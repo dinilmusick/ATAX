@@ -79,7 +79,12 @@ export type LedgerFactory = (
   env?: Record<string, string | undefined>,
   fetcher?: typeof fetch
 ) => Promise<Pick<LedgerDb, 'rpc' | 'ping'>>;
-export type VaultFactory = (env: Record<string, string | undefined>, fetcher: typeof fetch) => ReturnType<typeof createVaultService> & { getComputeAccountUsage?: ReturnType<typeof createVaultService>['getComputeAccountUsage'] };
+export type VaultFactory = (
+  env: Record<string, string | undefined>,
+  fetcher: typeof fetch
+) => Omit<ReturnType<typeof createVaultService>, 'getComputeAccountUsage'> & {
+  getComputeAccountUsage?: ReturnType<typeof createVaultService>['getComputeAccountUsage'];
+};
 
 export function createSettingsControlPlane(
   env: Record<string, string | undefined>,
