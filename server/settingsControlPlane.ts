@@ -1,4 +1,12 @@
 import { openControlPlaneLedger, type LedgerDb } from '../tools/atax-mcp/data-api-ledger.mjs';
+import {
+  ALL_PROVIDER_MANIFESTS,
+  CANONICAL_CAPABILITIES,
+  CAPABILITY_LABELS,
+  PROVIDER_IDS,
+} from '../tools/atax-mcp/provider-manifests.mjs';
+import type { BackupPolicyInput } from '../tools/atax-mcp/backup-service.mjs';
+import type { ComputeRequestContract } from '../tools/atax-mcp/gravity-router.mjs';
 import { createVaultService, inspectSupabaseConnection, VaultError } from './supabaseVault.ts';
 
 export const SETTINGS_SESSION_COOKIE = 'atax_settings_session';
@@ -79,12 +87,13 @@ export type LedgerFactory = (
   env?: Record<string, string | undefined>,
   fetcher?: typeof fetch
 ) => Promise<Pick<LedgerDb, 'rpc' | 'ping'>>;
+
+type FullVault = ReturnType<typeof createVaultService>;
 export type VaultFactory = (
   env: Record<string, string | undefined>,
   fetcher: typeof fetch
-) => Omit<ReturnType<typeof createVaultService>, 'getComputeAccountUsage'> & {
-  getComputeAccountUsage?: ReturnType<typeof createVaultService>['getComputeAccountUsage'];
-};
+) => Pick<FullVault, 'listAccounts' | 'upsertSecret' | 'setAccountEnabled' | 'deleteAccount' | 'testAccountConnection'> &
+  Partial<Omit<FullVault, 'listAccounts' | 'upsertSecret' | 'setAccountEnabled' | 'deleteAccount' | 'testAccountConnection'>>;
 
 export function createSettingsControlPlane(
   env: Record<string, string | undefined>,
@@ -141,6 +150,18 @@ export function createSettingsControlPlane(
     } catch {
       return { status: baseStatus(true, false, false), httpStatus: 503 };
     }
+  }
+
+  function catalog() {
+    return {
+      status: 200,
+      body: {
+        providerIds: PROVIDER_IDS,
+        capabilities: CANONICAL_CAPABILITIES,
+        capabilityLabels: CAPABILITY_LABELS,
+        manifests: ALL_PROVIDER_MANIFESTS,
+      },
+    };
   }
 
   async function unlock(
@@ -229,6 +250,29 @@ export function createSettingsControlPlane(
     }
   }
 
+  async function resolveSessionOwner(): Promise<string | null> {
+    try {
+      const connection = await db();
+      const subject = await connection.rpc('atax_mcp_instance_owner_subject_v1', {});
+      if (typeof subject === 'string' && /^[\w.@:-]{3,200}$/.test(subject)) return subject;
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function requireOwnerSession(
+    request: Request
+  ): Promise<{ ok: true; ownerSubject: string } | { ok: false; status: number; error: string }> {
+    const auth = await requireSession(request);
+    if (!auth.ok) return auth;
+    const ownerSubject = await resolveSessionOwner();
+    if (!ownerSubject) {
+      return { ok: false, status: 503, error: 'Instance owner not configured or session invalid.' };
+    }
+    return { ok: true, ownerSubject };
+  }
+
   async function listProviders(request: Request) {
     const auth = await requireSession(request);
     if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
@@ -242,6 +286,23 @@ export function createSettingsControlPlane(
     }
   }
 
+  async function capabilityOverview(request: Request) {
+    const auth = await requireOwnerSession(request);
+    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+    try {
+      if (vault.getCapabilityOverview) {
+        return { body: await vault.getCapabilityOverview(auth.ownerSubject), status: 200 };
+      }
+      const accounts = await vault.listAccounts();
+      return { body: { ownerSubject: auth.ownerSubject, accounts, checkedAt: new Date().toISOString() }, status: 200 };
+    } catch (err) {
+      return {
+        body: { error: err instanceof Error ? err.message : 'Capability overview unavailable.' },
+        status: err instanceof VaultError ? err.statusCode : 502,
+      };
+    }
+  }
+
   async function upsertProvider(request: Request, body: Record<string, unknown>) {
     if (!sameOriginRequest(request)) {
       return { body: { error: 'Cross-origin mutation rejected.' }, status: 403 };
@@ -249,12 +310,22 @@ export function createSettingsControlPlane(
     const auth = await requireSession(request);
     if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
     try {
+      const metadata =
+        body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata)
+          ? (body.metadata as Record<string, unknown>)
+          : undefined;
+      const policyConstraints =
+        body.policyConstraints && typeof body.policyConstraints === 'object' && !Array.isArray(body.policyConstraints)
+          ? (body.policyConstraints as Record<string, unknown>)
+          : undefined;
       const saved = await vault.upsertSecret({
         provider: String(body.provider || ''),
         alias: String(body.alias || ''),
         credential: String(body.credential || ''),
         accountId: typeof body.accountId === 'string' ? body.accountId : null,
         enabled: body.enabled !== false,
+        ...(metadata ? { metadata } : {}),
+        ...(policyConstraints ? { policyConstraints } : {}),
       });
       return { body: { account: saved }, status: 201 };
     } catch (err) {
@@ -269,18 +340,13 @@ export function createSettingsControlPlane(
     if (!sameOriginRequest(request)) {
       return { body: { error: 'Cross-origin mutation rejected.' }, status: 403 };
     }
-    const auth = await requireSession(request);
+    const auth = await requireOwnerSession(request);
     if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
     if (typeof enabled !== 'boolean') {
       return { body: { error: 'Boolean enabled field is required.' }, status: 400 };
     }
-    const hash = await sessionHashFromRequest(request);
-    const ownerSubject = hash ? await resolveSessionOwner(hash) : null;
-    if (!ownerSubject) {
-      return { body: { error: 'Instance owner not configured or session invalid.' }, status: 503 };
-    }
     try {
-      await vault.setAccountEnabled(ownerSubject, provider, alias, enabled);
+      await vault.setAccountEnabled(auth.ownerSubject, provider, alias, enabled);
       return { body: { ok: true }, status: 200 };
     } catch (err) {
       return {
@@ -294,15 +360,10 @@ export function createSettingsControlPlane(
     if (!sameOriginRequest(request)) {
       return { body: { error: 'Cross-origin mutation rejected.' }, status: 403 };
     }
-    const auth = await requireSession(request);
+    const auth = await requireOwnerSession(request);
     if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
-    const hash = await sessionHashFromRequest(request);
-    const ownerSubject = hash ? await resolveSessionOwner(hash) : null;
-    if (!ownerSubject) {
-      return { body: { error: 'Instance owner not configured or session invalid.' }, status: 503 };
-    }
     try {
-      await vault.deleteAccount(ownerSubject, provider, alias);
+      await vault.deleteAccount(auth.ownerSubject, provider, alias);
       return { body: { ok: true }, status: 200 };
     } catch (err) {
       return {
@@ -312,34 +373,11 @@ export function createSettingsControlPlane(
     }
   }
 
-  async function resolveSessionOwner(hash: string): Promise<string | null> {
-    // Resolve the authenticated instance owner subject from the canonical DB,
-    // so the owner is always derived from the authoritative source, never from
-    // user-supplied input or session metadata.
-    try {
-      const connection = await db();
-      const subject = await connection.rpc('atax_mcp_instance_owner_subject_v1', {});
-      if (typeof subject === 'string' && /^[\w.@:-]{3,200}$/.test(subject)) return subject;
-      return null;
-    } catch {
-      return null;
-    }
-  }
-
   async function testProvider(request: Request, provider: string, alias: string) {
-    const auth = await requireSession(request);
+    const auth = await requireOwnerSession(request);
     if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
-    // Phase 1 bug fix: resolve the authenticated owner subject from the DB
-    // before calling testAccountConnection. Previously undefined was passed,
-    // causing the Supabase RPC that retrieves the encrypted credential to fail
-    // with "Provider account unavailable" because no owner subject was supplied.
-    const hash = await sessionHashFromRequest(request);
-    const ownerSubject = hash ? await resolveSessionOwner(hash) : null;
-    if (!ownerSubject) {
-      return { body: { error: 'Instance owner not configured or session invalid.' }, status: 503 };
-    }
     try {
-      return { body: await vault.testAccountConnection(ownerSubject, provider, alias), status: 200 };
+      return { body: await vault.testAccountConnection(auth.ownerSubject, provider, alias), status: 200 };
     } catch (err) {
       return {
         body: { error: err instanceof Error ? err.message : 'Provider test failed.' },
@@ -348,31 +386,183 @@ export function createSettingsControlPlane(
     }
   }
 
-
-  async function computeAccountUsage(request: Request, provider: string, alias: string) {
-    const auth = await requireSession(request);
+  async function computeAccountUsage(request: Request, provider: string, alias: string, capability?: string) {
+    const auth = await requireOwnerSession(request);
     if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
-    const hash = await sessionHashFromRequest(request);
-    const ownerSubject = hash ? await resolveSessionOwner(hash) : null;
-    if (!ownerSubject) return { body: { error: 'Instance owner not configured or session invalid.' }, status: 503 };
     try {
-      if (!vault.getComputeAccountUsage) return { body: { error: 'Compute usage probe is not available in this control-plane implementation.' }, status: 501 };
-      return { body: await vault.getComputeAccountUsage(ownerSubject, provider, alias), status: 200 };
+      if (vault.getCapabilityUsage) {
+        return { body: await vault.getCapabilityUsage(auth.ownerSubject, provider, alias, capability), status: 200 };
+      }
+      if (!vault.getComputeAccountUsage) {
+        return { body: { error: 'Usage probe is not available in this control-plane implementation.' }, status: 501 };
+      }
+      return { body: await vault.getComputeAccountUsage(auth.ownerSubject, provider, alias), status: 200 };
     } catch (err) {
-      return { body: { error: err instanceof Error ? err.message : 'Compute usage probe failed.' }, status: err instanceof VaultError ? err.statusCode : 502 };
+      return {
+        body: { error: err instanceof Error ? err.message : 'Usage probe failed.' },
+        status: err instanceof VaultError ? err.statusCode : 502,
+      };
+    }
+  }
+
+  async function evaluateRouting(request: Request, body: Record<string, unknown>) {
+    if (!sameOriginRequest(request)) {
+      return { body: { error: 'Cross-origin request rejected.' }, status: 403 };
+    }
+    const auth = await requireOwnerSession(request);
+    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+    try {
+      if (!vault.evaluateRouting) {
+        return { body: { error: 'Routing evaluator unavailable.' }, status: 501 };
+      }
+      const kind = body.kind === 'compute' ? 'compute' : 'ci_cd';
+      const req = (body.request && typeof body.request === 'object' ? body.request : body) as ComputeRequestContract;
+      return { body: await vault.evaluateRouting(auth.ownerSubject, { kind, request: req }), status: 200 };
+    } catch (err) {
+      return {
+        body: { error: err instanceof Error ? err.message : 'Routing evaluation failed.' },
+        status: err instanceof VaultError ? err.statusCode : 502,
+      };
+    }
+  }
+
+  async function executeRouting(request: Request, body: Record<string, unknown>) {
+    if (!sameOriginRequest(request)) {
+      return { body: { error: 'Cross-origin mutation rejected.' }, status: 403 };
+    }
+    const auth = await requireOwnerSession(request);
+    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+    try {
+      if (!vault.executeRouting) {
+        return { body: { error: 'Routing executor unavailable.' }, status: 501 };
+      }
+      const kind = body.kind === 'compute' ? 'compute' : 'ci_cd';
+      const req = (body.request && typeof body.request === 'object' ? body.request : body) as ComputeRequestContract;
+      const dispatch =
+        body.dispatch && typeof body.dispatch === 'object'
+          ? (body.dispatch as Record<string, unknown>)
+          : undefined;
+      return {
+        body: await vault.executeRouting(auth.ownerSubject, { kind, request: req, dispatch }),
+        status: 200,
+      };
+    } catch (err) {
+      return {
+        body: { error: err instanceof Error ? err.message : 'Routing execution failed.' },
+        status: err instanceof VaultError ? err.statusCode : 502,
+      };
+    }
+  }
+
+  async function listRoutingExecutions(request: Request) {
+    const auth = await requireOwnerSession(request);
+    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+    try {
+      const executions = vault.listRoutingExecutions
+        ? await vault.listRoutingExecutions(auth.ownerSubject, 30)
+        : [];
+      return { body: { executions }, status: 200 };
+    } catch (err) {
+      return {
+        body: { error: err instanceof Error ? err.message : 'Unable to load routing executions.' },
+        status: err instanceof VaultError ? err.statusCode : 502,
+      };
+    }
+  }
+
+  async function listBackups(request: Request) {
+    const auth = await requireOwnerSession(request);
+    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+    try {
+      const policies = vault.listBackupPolicies ? await vault.listBackupPolicies(auth.ownerSubject) : [];
+      return { body: { policies }, status: 200 };
+    } catch (err) {
+      return {
+        body: { error: err instanceof Error ? err.message : 'Unable to load backup policies.' },
+        status: err instanceof VaultError ? err.statusCode : 502,
+      };
+    }
+  }
+
+  async function upsertBackup(request: Request, body: Record<string, unknown>) {
+    if (!sameOriginRequest(request)) {
+      return { body: { error: 'Cross-origin mutation rejected.' }, status: 403 };
+    }
+    const auth = await requireOwnerSession(request);
+    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+    try {
+      if (!vault.upsertBackupPolicy) {
+        return { body: { error: 'Backup registry unavailable.' }, status: 501 };
+      }
+      const policy = await vault.upsertBackupPolicy(auth.ownerSubject, body as unknown as BackupPolicyInput);
+      return { body: { policy }, status: 201 };
+    } catch (err) {
+      return {
+        body: { error: err instanceof Error ? err.message : 'Unable to save backup policy.' },
+        status: err instanceof VaultError ? err.statusCode : 502,
+      };
+    }
+  }
+
+  async function deleteBackup(request: Request, policyId: string) {
+    if (!sameOriginRequest(request)) {
+      return { body: { error: 'Cross-origin mutation rejected.' }, status: 403 };
+    }
+    const auth = await requireOwnerSession(request);
+    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+    try {
+      if (!vault.deleteBackupPolicy) {
+        return { body: { error: 'Backup registry unavailable.' }, status: 501 };
+      }
+      await vault.deleteBackupPolicy(auth.ownerSubject, policyId);
+      return { body: { ok: true }, status: 200 };
+    } catch (err) {
+      return {
+        body: { error: err instanceof Error ? err.message : 'Unable to delete backup policy.' },
+        status: err instanceof VaultError ? err.statusCode : 502,
+      };
+    }
+  }
+
+  async function syncBackup(request: Request, policyId: string) {
+    if (!sameOriginRequest(request)) {
+      return { body: { error: 'Cross-origin mutation rejected.' }, status: 403 };
+    }
+    const auth = await requireOwnerSession(request);
+    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+    try {
+      if (!vault.syncBackupPolicy) {
+        return { body: { error: 'Backup sync unavailable.' }, status: 501 };
+      }
+      const result = await vault.syncBackupPolicy(auth.ownerSubject, policyId);
+      return { body: result, status: 200 };
+    } catch (err) {
+      return {
+        body: { error: err instanceof Error ? err.message : 'Backup sync failed.' },
+        status: err instanceof VaultError ? err.statusCode : 502,
+      };
     }
   }
 
   return {
     status,
+    catalog,
     unlock,
     logout,
     listProviders,
+    capabilityOverview,
     upsertProvider,
     setEnabled,
     deleteProvider,
     testProvider,
     computeAccountUsage,
+    evaluateRouting,
+    executeRouting,
+    listRoutingExecutions,
+    listBackups,
+    upsertBackup,
+    deleteBackup,
+    syncBackup,
     authenticated,
   };
 }
@@ -405,6 +595,10 @@ export async function dispatchSettingsRequest(
     return { status: result.httpStatus, body: result.status };
   }
 
+  if (request.method === 'GET' && path === '/api/settings/catalog') {
+    return controller.catalog();
+  }
+
   if (request.method === 'POST' && path === '/api/settings/auth/unlock') {
     try {
       const body = await readJson();
@@ -422,6 +616,11 @@ export async function dispatchSettingsRequest(
 
   if (request.method === 'GET' && path === '/api/settings/providers') {
     const result = await controller.listProviders(request);
+    return { status: result.status, body: result.body };
+  }
+
+  if (request.method === 'GET' && path === '/api/settings/capabilities/overview') {
+    const result = await controller.capabilityOverview(request);
     return { status: result.status, body: result.body };
   }
 
@@ -445,13 +644,14 @@ export async function dispatchSettingsRequest(
     return { status: result.status, body: result.body };
   }
 
-
   const usageMatch = path.match(/^\/api\/settings\/providers\/([^/]+)\/([^/]+)\/usage$/);
   if (usageMatch && request.method === 'GET') {
+    const capability = url.searchParams.get('capability') || undefined;
     const result = await controller.computeAccountUsage(
       request,
       decodeURIComponent(usageMatch[1]),
-      decodeURIComponent(usageMatch[2])
+      decodeURIComponent(usageMatch[2]),
+      capability
     );
     return { status: result.status, body: result.body };
   }
@@ -479,6 +679,58 @@ export async function dispatchSettingsRequest(
       decodeURIComponent(deleteMatch[1]),
       decodeURIComponent(deleteMatch[2])
     );
+    return { status: result.status, body: result.body };
+  }
+
+  if (request.method === 'POST' && path === '/api/settings/routing/evaluate') {
+    try {
+      const body = await readJson();
+      const result = await controller.evaluateRouting(request, body);
+      return { status: result.status, body: result.body };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Invalid request.' } };
+    }
+  }
+
+  if (request.method === 'POST' && path === '/api/settings/routing/execute') {
+    try {
+      const body = await readJson();
+      const result = await controller.executeRouting(request, body);
+      return { status: result.status, body: result.body };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Invalid request.' } };
+    }
+  }
+
+  if (request.method === 'GET' && path === '/api/settings/routing/executions') {
+    const result = await controller.listRoutingExecutions(request);
+    return { status: result.status, body: result.body };
+  }
+
+  if (request.method === 'GET' && path === '/api/settings/backups') {
+    const result = await controller.listBackups(request);
+    return { status: result.status, body: result.body };
+  }
+
+  if (request.method === 'POST' && path === '/api/settings/backups') {
+    try {
+      const body = await readJson();
+      const result = await controller.upsertBackup(request, body);
+      return { status: result.status, body: result.body };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Invalid request.' } };
+    }
+  }
+
+  const backupSyncMatch = path.match(/^\/api\/settings\/backups\/([^/]+)\/sync$/);
+  if (backupSyncMatch && request.method === 'POST') {
+    const result = await controller.syncBackup(request, decodeURIComponent(backupSyncMatch[1]));
+    return { status: result.status, body: result.body };
+  }
+
+  const backupDeleteMatch = path.match(/^\/api\/settings\/backups\/([^/]+)$/);
+  if (backupDeleteMatch && request.method === 'DELETE') {
+    const result = await controller.deleteBackup(request, decodeURIComponent(backupDeleteMatch[1]));
     return { status: result.status, body: result.body };
   }
 
