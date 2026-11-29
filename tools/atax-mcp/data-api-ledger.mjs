@@ -14,11 +14,11 @@ const MAX_PAYLOAD_BYTES = 1048576; // 1 MB
 const MAX_RECURSION_DEPTH = 16;
 
 /**
- * Canonical allowlist of the 35 ATAX PostgreSQL RPC functions in the public schema.
+ * Canonical allowlist of the 73 ATAX PostgreSQL RPC functions in the public schema.
  * Rejects arbitrary function dispatch prior to network transmission.
  */
 export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
-  // Context & Snapshot (3)
+  // Context & Snapshot (7)
   'agent_context_overview',
   'atax_worker_suitability_v1',
   'atax_worker_intelligence_profile_upsert_v1',
@@ -43,7 +43,7 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   'vision_ledger_attach_tldraw',
   'atax_goal_create_system_omni',
 
-  // Tasks, Claims, Leases & Loops (10)
+  // Tasks, Claims, Leases & Loops (11)
   'task_ledger_claim_next',
   'atax_goal_claim_safe',
   'task_ledger_check_claim',
@@ -65,7 +65,7 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   // Restricted Socket Gateway Transaction (1)
   'atax_socket_execute_v1',
 
-  // Skills Registry & Runtime Configuration (9)
+  // Skills Registry & Runtime Configuration & Unified Capability/Backup/Routing (18)
   'atax_mcp_skills_search_v1',
   'atax_mcp_skill_get_v1',
   'atax_mcp_skills_catalog_v1',
@@ -75,6 +75,37 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   'atax_mcp_skill_register_v1',
   'atax_mcp_runtime_config_v1',
   'atax_mcp_socket_config_v1',
+  'atax_mcp_audit_provider_test_v2',
+  'atax_mcp_capability_usage_list_v1',
+  'atax_mcp_upsert_capability_usage_v1',
+  'atax_mcp_backup_policies_list_v1',
+  'atax_mcp_backup_policy_upsert_v1',
+  'atax_mcp_backup_policy_delete_v1',
+  'atax_mcp_backup_run_record_v1',
+  'atax_mcp_routing_execution_record_v1',
+  'atax_mcp_routing_executions_list_v1',
+
+  // Capability Registry & MCP Adapter (20)
+  'atax_mcp_capabilities_search_v1',
+  'atax_mcp_capability_create_v1',
+  'atax_mcp_capability_get_v1',
+  'atax_mcp_capability_update_v1',
+  'atax_mcp_capability_delete_v1',
+  'atax_mcp_capability_resolve_v1',
+  'atax_mcp_capability_skill_attach_v1',
+  'atax_mcp_capability_skill_detach_v1',
+  'atax_mcp_capability_endpoint_upsert_v1',
+  'atax_mcp_capability_endpoint_get_v1',
+  'atax_mcp_capability_endpoint_delete_v1',
+  'atax_mcp_capability_server_upsert_v1',
+  'atax_mcp_capability_server_list_v1',
+  'atax_mcp_capability_server_sync_tools_v1',
+  'atax_mcp_capability_mcp_export_upsert_v1',
+  'atax_mcp_capability_mcp_export_get_v1',
+  'atax_mcp_goal_set_capabilities_v1',
+  'atax_mcp_task_set_capabilities_v1',
+  'atax_mcp_hydrate_capabilities_v1',
+  'atax_mcp_task_hydrate_v1',
 ]));
 
 export const ALLOWED_RPCS = CANONICAL_RPC_ALLOWLIST;
@@ -91,7 +122,9 @@ export const INSTANCE_CONTROL_PLANE_RPCS = Object.freeze(new Set([
   'atax_mcp_revoke_instance_session_v1',
   'atax_mcp_instance_owner_subject_v1',
   'atax_mcp_provider_summary_v1',
+  'atax_mcp_provider_summary_v2',
   'atax_mcp_upsert_provider_v1',
+  'atax_mcp_upsert_provider_v2',
   'atax_mcp_set_provider_enabled_v1',
   'atax_mcp_delete_provider_v1',
   'atax_mcp_audit_provider_test_v1',
@@ -377,7 +410,7 @@ export async function mapPostgrestError(response, rpcName = null, apiKey = null,
       return new LedgerError('Agent identity is required', 'AGENT_IDENTITY_REQUIRED', 400, rpcName);
     }
 
-    if (/^[a-zA-Z0-9_\- ,.:;!'"]{1,200}$/.test(sanitized)) {
+    if (/^[a-zA-Z0-9_\- ,.:;!?'"]{1,200}$/.test(sanitized)) {
       return new LedgerError(sanitized, 'LEDGER_RULE_VIOLATION', 400, rpcName);
     }
     return new LedgerError('Canonical operation rejected by ledger constraint', 'LEDGER_RULE_VIOLATION', 400, rpcName);
@@ -410,7 +443,7 @@ export async function mapPostgrestError(response, rpcName = null, apiKey = null,
   }
 
   // 6. Plpgsql exception or 400 without P0001 code
-  if (status === 400 && sanitized && /^[a-zA-Z0-9_\- ,.:;!'"]{1,200}$/.test(sanitized)) {
+  if (status === 400 && sanitized && /^[a-zA-Z0-9_\- ,.:;!?'"]{1,200}$/.test(sanitized)) {
     return new LedgerError(sanitized, 'LEDGER_RULE_VIOLATION', 400, rpcName);
   }
 
