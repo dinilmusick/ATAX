@@ -234,14 +234,14 @@ test('Config 1.11: Zero secret leakage in thrown config error messages', () => {
 // 2. ALLOWLIST ENFORCEMENT (assertAllowedRpc & CANONICAL_RPC_ALLOWLIST)
 // ============================================================================
 
-test('Allowlist 2.1: Allowlist contains exactly 64 canonical functions and is frozen', () => {
-  assert.equal(CANONICAL_RPC_ALLOWLIST.size, 64);
+test('Allowlist 2.1: Allowlist contains exactly 73 canonical functions and is frozen', () => {
+  assert.equal(CANONICAL_RPC_ALLOWLIST.size, 73);
   assert.ok(Object.isFrozen(CANONICAL_RPC_ALLOWLIST));
   assert.equal(ALLOWED_RPCS, CANONICAL_RPC_ALLOWLIST);
 });
 
-test('Allowlist 2.2: All 64 canonical ATAX functions are allowed without exception', () => {
-  const expected64 = [
+test('Allowlist 2.2: All 73 canonical ATAX functions are allowed without exception', () => {
+  const expected = [
     'agent_context_overview', 'atax_context_snapshot', 'system_improvement_context',
     'goal_ledger_overview', 'goal_ledger_get_by_key', 'goal_ledger_resume_by_key',
     'goal_ledger_blocker_overview', 'goal_ledger_set_priority', 'goal_ledger_add_dependency',
@@ -259,6 +259,11 @@ test('Allowlist 2.2: All 64 canonical ATAX functions are allowed without excepti
     'atax_mcp_skills_search_v1', 'atax_mcp_skill_get_v1', 'atax_mcp_skills_catalog_v1',
     'atax_mcp_skills_search_v2', 'atax_mcp_skill_get_v2', 'atax_mcp_skill_executable_spec_v2', 'atax_mcp_skill_register_v1',
     'atax_mcp_runtime_config_v1', 'atax_mcp_socket_config_v1',
+    'atax_mcp_audit_provider_test_v2', 'atax_mcp_capability_usage_list_v1',
+    'atax_mcp_upsert_capability_usage_v1', 'atax_mcp_backup_policies_list_v1',
+    'atax_mcp_backup_policy_upsert_v1', 'atax_mcp_backup_policy_delete_v1',
+    'atax_mcp_backup_run_record_v1', 'atax_mcp_routing_execution_record_v1',
+    'atax_mcp_routing_executions_list_v1',
     'atax_mcp_capabilities_search_v1', 'atax_mcp_capability_create_v1', 'atax_mcp_capability_get_v1',
     'atax_mcp_capability_update_v1', 'atax_mcp_capability_delete_v1', 'atax_mcp_capability_resolve_v1',
     'atax_mcp_capability_skill_attach_v1', 'atax_mcp_capability_skill_detach_v1',
@@ -269,7 +274,7 @@ test('Allowlist 2.2: All 64 canonical ATAX functions are allowed without excepti
     'atax_mcp_hydrate_capabilities_v1', 'atax_mcp_task_hydrate_v1',
   ];
 
-  for (const name of expected64) {
+  for (const name of expected) {
     assert.ok(CANONICAL_RPC_ALLOWLIST.has(name), `Missing canonical function: ${name}`);
     assert.doesNotThrow(() => assertAllowedRpc(name), `Unexpected rejection of canonical function: ${name}`);
   }
