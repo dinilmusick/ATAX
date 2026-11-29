@@ -1,17 +1,28 @@
 -- Human/agent execution boundary and human lease release.
--- 1. Agent claim paths never select human-execution tasks.
+-- 1. Agent claim paths never select human-execution tasks, while preserving
+--    the 5-minute heartbeat / 120s lease cap and fencing recovery predicates.
 -- 2. A human claim never stomps an active agent lease.
 -- 3. Humans can release their own workspace claim with the fencing token.
 
 CREATE OR REPLACE FUNCTION public.task_ledger_claim_next(agent_id_in text,agent_name_in text,agent_type_in text default 'worker',capabilities_in text[] default '{}',lease_seconds_in integer default 900)
 returns setof public.tasks language plpgsql set search_path to public as $$
-declare candidate_id uuid; previous_status text; previous_agent_id text; previous_heartbeat timestamptz; previous_claim_token uuid; previous_heartbeat_context jsonb; previous_loop_author text; task_out public.tasks; lease_value integer:=greatest(600,least(coalesce(lease_seconds_in,600),86400)); goal_key_value text;
+declare candidate_id uuid; previous_status text; previous_agent_id text; previous_heartbeat timestamptz; previous_claim_token uuid; previous_heartbeat_context jsonb; previous_loop_author text; task_out public.tasks; lease_value integer:=greatest(30,least(coalesce(lease_seconds_in,120),120)); goal_key_value text;
 begin
   if nullif(btrim(agent_id_in),'') is null or nullif(btrim(agent_name_in),'') is null then raise exception 'agent identity is required'; end if;
   select t.id,t.status,t.claimed_by_agent_id,t.heartbeat_at,t.claim_token,t.heartbeat_context,t.loop_author_agent_id,g.goal_key into candidate_id,previous_status,previous_agent_id,previous_heartbeat,previous_claim_token,previous_heartbeat_context,previous_loop_author,goal_key_value
   from public.tasks t join public.goals g on g.id=t.goal_id where t.status in ('queued','running') and t.attempt_count<t.max_attempts
     and t.execution_actor_type='agent'
-    and (t.status='queued' or (t.status='running' and coalesce(t.heartbeat_at,'-infinity'::timestamptz)<=now()-interval '5 minutes'))
+    and (
+      t.status='queued'
+      or (
+        t.status='running'
+        and t.claim_expires_at is not null
+        and t.claim_expires_at<=now()
+        and t.claim_token is not null
+        and coalesce(t.heartbeat_at,'-infinity'::timestamptz)<=now()-interval '5 minutes'
+        and coalesce(t.claim_expires_at,'-infinity'::timestamptz)<=statement_timestamp()
+      )
+    )
     and t.required_capabilities<@coalesce(capabilities_in,'{}'::text[]) and not exists(select 1 from public.tasks child where child.parent_task_id=t.id)
     and (t.parent_task_id is null or not exists(select 1 from public.tasks p where p.id=t.parent_task_id and p.status in ('failed','cancelled','abandoned','blocked')))
     and g.status in ('ready','active')
@@ -44,18 +55,27 @@ CREATE OR REPLACE FUNCTION public.goal_ledger_claim_task(
   capabilities_in text[] default '{}',session_id_in text default null,lease_seconds_in integer default 900)
 returns setof public.tasks language plpgsql set search_path to public as $$
 declare
-  goal_id_value uuid; creator_id text; candidate_id uuid; previous_status text; previous_agent_id text;
+  goal_id_value uuid; candidate_id uuid; previous_status text; previous_agent_id text;
   previous_heartbeat timestamptz; previous_claim_token uuid; previous_heartbeat_context jsonb;
-  task_out public.tasks; lease_value integer:=greatest(600,least(coalesce(lease_seconds_in,600),86400)); goal_key_value text;
+  task_out public.tasks; lease_value integer:=greatest(30,least(coalesce(lease_seconds_in,120),120)); goal_key_value text;
 begin
   if nullif(btrim(goal_name_in),'') is null or nullif(btrim(agent_id_in),'') is null or nullif(btrim(agent_name_in),'') is null or nullif(btrim(session_id_in),'') is null then raise exception 'goal name, agent identity and unique chat session_id are required'; end if;
-  select id,created_by_agent_id,goal_key into goal_id_value,creator_id,goal_key_value from public.goals where lower(name)=lower(btrim(goal_name_in)) and (auth.uid() is null or owner_user_id=auth.uid()) and status in ('ready','active');
+  select id,goal_key into goal_id_value,goal_key_value from public.goals where lower(name)=lower(btrim(goal_name_in)) and (auth.uid() is null or owner_user_id=auth.uid()) and status in ('ready','active');
   if goal_id_value is null then raise exception 'goal not found or access denied: %',goal_name_in; end if;
-  if agent_id_in=creator_id then raise exception 'worker agent_id must differ from the orchestrator agent_id'; end if;
   select t.id,t.status,t.claimed_by_agent_id,t.heartbeat_at,t.claim_token,t.heartbeat_context into candidate_id,previous_status,previous_agent_id,previous_heartbeat,previous_claim_token,previous_heartbeat_context
   from public.tasks t where t.goal_id=goal_id_value and t.status in ('queued','running') and t.attempt_count<t.max_attempts
     and t.execution_actor_type='agent'
-    and (t.status='queued' or (t.status='running' and coalesce(t.heartbeat_at,'-infinity'::timestamptz)<=now()-interval '5 minutes'))
+    and (
+      t.status='queued'
+      or (
+        t.status='running'
+        and t.claim_expires_at is not null
+        and t.claim_expires_at<=now()
+        and t.claim_token is not null
+        and coalesce(t.heartbeat_at,'-infinity'::timestamptz)<=now()-interval '5 minutes'
+        and coalesce(t.claim_expires_at,'-infinity'::timestamptz)<=statement_timestamp()
+      )
+    )
     and t.required_capabilities<@coalesce(capabilities_in,'{}'::text[])
     and not exists(select 1 from public.tasks child where child.parent_task_id=t.id)
     and (t.parent_task_id is null or not exists(select 1 from public.tasks p where p.id=t.parent_task_id and p.status in ('failed','cancelled','abandoned','blocked')))
