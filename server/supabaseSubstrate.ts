@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { inspectSupabaseConnection, sanitizeVaultMessage } from './supabaseVault.ts';
 import type {
   GoalGraphNodeData,
+  HumanWorkspaceSummary,
   SkillRecord,
   SkillsSubstrateResponse,
   SubstrateSubsystem,
@@ -178,6 +179,32 @@ function deriveOccupancy(row: Record<string, unknown>, nowMs: number): TaskOccup
     leaseState,
     currentStep,
     blocker,
+  };
+}
+
+function summarizeHumanWorkspace(raw: unknown): HumanWorkspaceSummary | null {
+  const cfg = asRecord(raw);
+  if (Object.keys(cfg).length === 0) return null;
+  const resources = asArray(cfg.resources)
+    .map((entry) => {
+      const rec = asRecord(entry);
+      const url = typeof rec.url === 'string' ? rec.url : '';
+      return {
+        label: typeof rec.label === 'string' && rec.label.trim() ? rec.label.trim() : url,
+        url,
+        description: typeof rec.description === 'string' && rec.description.trim() ? rec.description.trim() : null,
+      };
+    })
+    .filter((r) => r.url);
+  const resultCfg = asRecord(cfg.result);
+  return {
+    instructions:
+      typeof cfg.instructions === 'string' && cfg.instructions.trim() ? cfg.instructions.trim() : null,
+    resources,
+    resultPrompt:
+      typeof resultCfg.prompt === 'string' && resultCfg.prompt.trim()
+        ? resultCfg.prompt.trim()
+        : null,
   };
 }
 
@@ -630,7 +657,7 @@ export function createSubstrateService(
         'goals?select=id,goal_key,name,description,status,goal_type,target,user_priority,goal_loop_definition,goal_loop_iteration,system_id,deadline_at,metadata,created_at,updated_at&status=not.in.(archived,cancelled)&order=user_priority.desc.nullslast,updated_at.desc'
       ),
       api.selectAll(
-        'tasks?select=id,task_key,goal_id,parent_task_id,task_name,description,task_type,status,verification_status,priority,claimed_by_agent_id,claimed_by_agent_name,claimed_at,heartbeat_at,claim_expires_at,current_step,blocker,blocker_notoriety,input_contract,output_contract,required_tools,required_capabilities,acceptance_criteria,verification_plan,loop_definition,task_definition,checkpoints,started_at,due_at,metadata,updated_at&status=not.in.(cancelled,abandoned)&order=priority.asc,started_at.asc'
+        'tasks?select=id,task_key,goal_id,parent_task_id,task_name,description,task_type,status,verification_status,priority,execution_actor_type,human_workspace,claimed_by_agent_id,claimed_by_agent_name,claimed_at,heartbeat_at,claim_expires_at,current_step,blocker,blocker_notoriety,input_contract,output_contract,required_tools,required_capabilities,acceptance_criteria,verification_plan,loop_definition,task_definition,checkpoints,started_at,due_at,metadata,updated_at&status=not.in.(cancelled,abandoned)&order=priority.asc,started_at.asc'
       ),
       api.selectAll('systems?select=id,system_key,name'),
     ]);
@@ -890,6 +917,8 @@ export function createSubstrateService(
           taskType: String(r.task_type || 'general'),
           status: String(r.status || 'queued'),
           verificationStatus: String(r.verification_status || 'not_started'),
+          executionActorType: r.execution_actor_type === 'human' ? 'human' : 'agent',
+          humanWorkspace: summarizeHumanWorkspace(r.human_workspace),
           evalScript: deriveEvalScript(r),
           inputs: formatContractKeys(r.input_contract),
           outputs: formatContractKeys(r.output_contract),
@@ -1076,6 +1105,8 @@ export function createSubstrateService(
             taskType: String(t.task_type || 'general'),
             status: String(t.status || 'queued'),
             verificationStatus: String(t.verification_status || 'not_started'),
+            executionActorType: t.execution_actor_type === 'human' ? 'human' : 'agent',
+            humanWorkspace: summarizeHumanWorkspace(t.human_workspace),
             evalScript: deriveEvalScript(t),
             inputs: formatContractKeys(t.input_contract),
             outputs: formatContractKeys(t.output_contract),

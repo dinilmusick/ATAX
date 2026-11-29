@@ -57,6 +57,7 @@ import type {
   VisionGraphNodeData,
   VisionsGoalsSubstrateResponse,
 } from '../types/substrate';
+import { HumanTaskWorkspace } from './HumanTaskWorkspace';
 import {
   buildVisionsGoalsGraph,
   formatContextUsage,
@@ -569,7 +570,17 @@ const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
           className="pt-1 flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums"
           style={{ borderTop: `1px solid ${palette.dividerColor}`, color: palette.mutedColor }}
         >
-          <span className="truncate">{leaseLabel(task.occupancy.leaseState)}</span>
+          <span className="truncate">
+            {task.executionActorType === 'human' && (
+              <span
+                className="mr-1.5 px-1 py-px rounded-xs bg-[#B45309] text-[#FFFBEB] text-[9px] font-semibold"
+                data-human-task="true"
+              >
+                HUMAN
+              </span>
+            )}
+            {leaseLabel(task.occupancy.leaseState)}
+          </span>
           {ctx ? (
             <span className="font-semibold shrink-0" style={{ color: palette.titleColor }}>
               {ctx.percent}% ctx
@@ -652,6 +663,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     () => loadDeadlineOverrides()
   );
   const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [humanWorkspaceTask, setHumanWorkspaceTask] = useState<{
+    id: string;
+    title: string;
+  } | null>(null);
 
   const { zoomIn, zoomOut, fitView, screenToFlowPosition } = useReactFlow();
   const canvasWrapperRef = useRef<HTMLDivElement | null>(null);
@@ -751,6 +766,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         taskType: n.subtitle || 'flow',
         status: n.status || 'queued',
         verificationStatus: 'not_started',
+        executionActorType: 'agent',
+        humanWorkspace: null,
         evalScript: '',
         inputs: [],
         outputs: [],
@@ -1001,6 +1018,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             taskType: cn.subtitle || 'flow',
             status: cn.status,
             verificationStatus: 'not_started',
+            executionActorType: 'agent',
+            humanWorkspace: null,
             evalScript: '',
             inputs: [],
             outputs: [],
@@ -1579,6 +1598,15 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       } else if (node.type === 'goalNode') {
         enterGoal(node.id);
       } else if (node.type === 'taskNode') {
+        const taskData = node.data as Partial<TaskGraphNodeData>;
+        if (taskData.executionActorType === 'human') {
+          setContextMenu(null);
+          setHumanWorkspaceTask({
+            id: node.id,
+            title: typeof taskData.title === 'string' ? taskData.title : 'Human Task',
+          });
+          return;
+        }
         enterTask(node.id);
       }
     },
@@ -2772,6 +2800,22 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   </p>
                 </div>
 
+                {activeSelectedItem.data.executionActorType === 'human' && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setHumanWorkspaceTask({
+                        id: activeSelectedItem.data.id,
+                        title: activeSelectedItem.data.title,
+                      })
+                    }
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#B45309] hover:bg-[#92400E] text-[#FFFBEB] font-mono text-xs font-semibold rounded-xs transition-colors cursor-pointer"
+                  >
+                    <span>Open Human Workspace</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+
                 {!(navScope.level === 'task' && navScope.taskId === activeSelectedItem.data.id) && (
                   <div>
                     <button
@@ -2898,6 +2942,15 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               </div>
             )}
           </aside>
+        )}
+
+        {humanWorkspaceTask && (
+          <HumanTaskWorkspace
+            taskId={humanWorkspaceTask.id}
+            taskTitle={humanWorkspaceTask.title}
+            onClose={() => setHumanWorkspaceTask(null)}
+            onCompleted={fetchData}
+          />
         )}
       </div>
     </div>
