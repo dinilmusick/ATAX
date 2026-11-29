@@ -1,0 +1,141 @@
+export interface NormalizedUsageSnapshot {
+  capability: string;
+  quota_total: number | null;
+  quota_used: number | null;
+  quota_remaining: number | null;
+  unit: string;
+  reset_at: string | null;
+  observed_at: string | null;
+  source: string;
+  confidence: 'fresh' | 'stale' | 'estimated_from_observed' | 'unavailable' | 'error';
+  fresh: boolean;
+  stale: boolean;
+  age_seconds: number | null;
+  reset_elapsed: boolean;
+  hard_limit: number | null;
+  soft_limit: number | null;
+  concurrency_remaining: number | null;
+  health_state: 'healthy' | 'degraded' | 'unhealthy';
+  consecutive_errors: number;
+  note: string | null;
+}
+
+export interface ComputeRequestContract {
+  capability?: string;
+  runtime?: string;
+  os?: string;
+  architecture?: string;
+  cpu?: number;
+  memoryMb?: number;
+  diskMb?: number;
+  persistentStorageMb?: number;
+  network?: string;
+  timeoutSeconds?: number;
+  persistenceRequired?: boolean;
+  secretsRequired?: boolean;
+  repositorySourceRequired?: boolean;
+  requireNativeRepositoryHost?: boolean;
+  artifactsRequired?: boolean;
+  concurrency?: number;
+  region?: string;
+  visibility?: 'public' | 'private';
+  sourceProvider?: string;
+  requiresExternalRepoIntegration?: boolean;
+  preferredProviders?: string[];
+  explicitAccount?: { provider: string; alias: string };
+  securityConstraints?: { requireIsolatedRunner?: boolean; [k: string]: unknown };
+  localRuntimeAvailable?: boolean;
+  localRuntimeAuthorized?: boolean;
+  localRuntimeSufficient?: boolean;
+  requireRemoteEvidence?: boolean;
+  allowDirectPrivateGithubActions?: boolean;
+  forceFmrl?: boolean;
+  mode?: string;
+}
+
+export interface RoutingCandidateResult {
+  provider: string;
+  providerLabel: string;
+  alias: string;
+  accountId: string | null;
+  identity: string | null;
+  capability: string;
+  eligible: boolean;
+  weight: number;
+  fitScore: number;
+  reasons: string[];
+  reason: string;
+  remaining_native_quota: number | null;
+  quota_total: number | null;
+  quota_used: number | null;
+  unit: string;
+  reset_at: string | null;
+  confidence: string;
+  health_state: string;
+  contract: Record<string, unknown> | null;
+  usage: NormalizedUsageSnapshot | null;
+}
+
+export function normalizeUsageSnapshot(
+  raw?: Record<string, unknown>,
+  manifest?: Record<string, unknown> | null,
+  nowMs?: number
+): NormalizedUsageSnapshot;
+
+export function evaluateCapabilityEligibility(
+  account: Record<string, unknown>,
+  capability: string,
+  request?: ComputeRequestContract,
+  nowMs?: number
+): {
+  eligible: boolean;
+  reasons: string[];
+  fitScore: number;
+  contract: Record<string, unknown> | null;
+  usage: NormalizedUsageSnapshot | null;
+};
+
+export function computeCapabilityWeight(
+  account: Record<string, unknown>,
+  capability: string,
+  eligibility: ReturnType<typeof evaluateCapabilityEligibility>,
+  request?: ComputeRequestContract
+): number;
+
+export function selectBestAccountForCapability(
+  accounts: Array<Record<string, unknown>>,
+  capability: string,
+  request?: ComputeRequestContract,
+  nowMs?: number
+): {
+  capability: string;
+  selected: RoutingCandidateResult | null;
+  candidates: RoutingCandidateResult[];
+  evaluatedAt: string;
+};
+
+export function routeCicdExecution(
+  accounts: Array<Record<string, unknown>>,
+  request?: ComputeRequestContract,
+  nowMs?: number
+): {
+  tier: string;
+  execution_mode: string;
+  selected: Partial<RoutingCandidateResult> | null;
+  candidates: RoutingCandidateResult[];
+  fmrl_used: boolean;
+  reason: string;
+  evaluatedAt: string;
+};
+
+export function routeComputeExecution(
+  accounts: Array<Record<string, unknown>>,
+  request?: ComputeRequestContract,
+  nowMs?: number
+): {
+  capability: string;
+  selected: RoutingCandidateResult | null;
+  candidates: RoutingCandidateResult[];
+  evaluatedAt: string;
+  contractValidated: Record<string, unknown>;
+};
