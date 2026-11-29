@@ -24,6 +24,7 @@ async function substrateResponse(path: string, env: Record<string, unknown>) {
     const suitabilityRoute = /^\/api\/substrate\/worksockets\/([0-9a-f-]{36})\/suitability$/i.exec(path);
     if (suitabilityRoute) return json(await service.getWorkSocketSuitability(suitabilityRoute[1]));
     if (path === '/api/substrate/skills') return json(await service.getSkillsCatalog());
+    if (path === '/api/substrate/capabilities') return json(await service.getCapabilitiesCatalog());
     return json({ error: 'Not found' }, 404);
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Supabase substrate unavailable.';
