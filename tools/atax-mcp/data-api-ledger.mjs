@@ -14,11 +14,11 @@ const MAX_PAYLOAD_BYTES = 1048576; // 1 MB
 const MAX_RECURSION_DEPTH = 16;
 
 /**
- * Canonical allowlist of the 35 ATAX PostgreSQL RPC functions in the public schema.
+ * Canonical allowlist of the 64 ATAX PostgreSQL RPC functions in the public schema.
  * Rejects arbitrary function dispatch prior to network transmission.
  */
 export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
-  // Context & Snapshot (3)
+  // Context & Snapshot (7)
   'agent_context_overview',
   'atax_worker_suitability_v1',
   'atax_worker_intelligence_profile_upsert_v1',
@@ -43,7 +43,7 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   'vision_ledger_attach_tldraw',
   'atax_goal_create_system_omni',
 
-  // Tasks, Claims, Leases & Loops (10)
+  // Tasks, Claims, Leases & Loops (11)
   'task_ledger_claim_next',
   'atax_goal_claim_safe',
   'task_ledger_check_claim',
@@ -75,6 +75,28 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   'atax_mcp_skill_register_v1',
   'atax_mcp_runtime_config_v1',
   'atax_mcp_socket_config_v1',
+
+  // Capability Registry & MCP Adapter (20)
+  'atax_mcp_capabilities_search_v1',
+  'atax_mcp_capability_create_v1',
+  'atax_mcp_capability_get_v1',
+  'atax_mcp_capability_update_v1',
+  'atax_mcp_capability_delete_v1',
+  'atax_mcp_capability_resolve_v1',
+  'atax_mcp_capability_skill_attach_v1',
+  'atax_mcp_capability_skill_detach_v1',
+  'atax_mcp_capability_endpoint_upsert_v1',
+  'atax_mcp_capability_endpoint_get_v1',
+  'atax_mcp_capability_endpoint_delete_v1',
+  'atax_mcp_capability_server_upsert_v1',
+  'atax_mcp_capability_server_list_v1',
+  'atax_mcp_capability_server_sync_tools_v1',
+  'atax_mcp_capability_mcp_export_upsert_v1',
+  'atax_mcp_capability_mcp_export_get_v1',
+  'atax_mcp_goal_set_capabilities_v1',
+  'atax_mcp_task_set_capabilities_v1',
+  'atax_mcp_hydrate_capabilities_v1',
+  'atax_mcp_task_hydrate_v1',
 ]));
 
 export const ALLOWED_RPCS = CANONICAL_RPC_ALLOWLIST;
