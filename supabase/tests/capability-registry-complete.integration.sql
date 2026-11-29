@@ -8,6 +8,7 @@ declare
   target_system_id uuid;
   created_goal jsonb;
   goal_uuid uuid;
+  goal_key_val text;
   task_uuid uuid;
   rejected boolean;
 begin
@@ -256,9 +257,10 @@ begin
   );
 
   goal_uuid := (created_goal->'goal'->>'id')::uuid;
+  goal_key_val := created_goal->'goal'->>'goal_key';
   select id into task_uuid from public.tasks where goal_id = goal_uuid limit 1;
 
-  perform public.atax_mcp_goal_set_capabilities_v1(goal_uuid, array['edge-deploy']);
+  perform public.atax_mcp_goal_set_capabilities_v1(goal_key_val, array['edge-deploy']);
   perform public.atax_mcp_task_set_capabilities_v1(task_uuid, array['edge-deploy']);
 
   res := public.atax_mcp_task_hydrate_v1(task_uuid);
