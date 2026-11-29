@@ -3,6 +3,7 @@
 --    the 5-minute heartbeat / 120s lease cap and fencing recovery predicates.
 -- 2. A human claim never stomps an active agent lease.
 -- 3. Humans can release their own workspace claim with the fencing token.
+-- 4. Human result submission marks task checkpoints succeeded so bounded-v2 completion succeeds.
 
 CREATE OR REPLACE FUNCTION public.task_ledger_claim_next(agent_id_in text,agent_name_in text,agent_type_in text default 'worker',capabilities_in text[] default '{}',lease_seconds_in integer default 900)
 returns setof public.tasks language plpgsql set search_path to public as $$
@@ -143,6 +144,71 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.task_ledger_submit_human_result(
+  task_id_in uuid,
+  human_subject_in text,
+  claim_token_in uuid,
+  result_in jsonb,
+  result_summary_in text DEFAULT NULL
+) RETURNS public.tasks
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+DECLARE
+  task_out public.tasks;
+BEGIN
+  IF nullif(btrim(human_subject_in),'') IS NULL OR claim_token_in IS NULL THEN
+    RAISE EXCEPTION 'Human task claim is required';
+  END IF;
+
+  UPDATE public.tasks
+  SET checkpoints=CASE
+        WHEN jsonb_typeof(checkpoints)='array' AND jsonb_array_length(checkpoints) > 0 THEN
+          (
+            SELECT coalesce(
+              jsonb_agg(cp || jsonb_build_object('status','succeeded','passed',true)),
+              '[]'::jsonb
+            )
+            FROM jsonb_array_elements(checkpoints) cp
+          )
+        ELSE checkpoints
+      END,
+      result=coalesce(result_in,'{}'::jsonb),
+      result_summary=result_summary_in,
+      result_submitted_at=now(),
+      status='completed',
+      verification_status='not_required',
+      verification_report=jsonb_build_object(
+        'mode','human_completion',
+        'subject',human_subject_in,
+        'completed_at',now()
+      ),
+      outcome=result_summary_in,
+      completed_at=now(),
+      heartbeat_at=now(),
+      updated_at=now(),
+      claim_expires_at=NULL
+  WHERE id=task_id_in
+    AND execution_actor_type='human'
+    AND status='running'
+    AND claimed_by_human_subject=human_subject_in
+    AND claim_token=claim_token_in
+  RETURNING * INTO task_out;
+
+  IF task_out.id IS NULL THEN
+    RAISE EXCEPTION 'Human task claim not found, expired, or not owned by this human';
+  END IF;
+
+  INSERT INTO public.task_events(task_id,event_type,agent_id,message,payload)
+  VALUES(
+    task_id_in,'completed',human_subject_in,
+    coalesce(result_summary_in,'Human task completed'),
+    jsonb_build_object('actor_type','human','result',coalesce(result_in,'{}'::jsonb))
+  );
+  RETURN task_out;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION public.task_ledger_release_human(
   task_id_in uuid,
   human_subject_in text,
@@ -188,8 +254,10 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.task_ledger_claim_human(uuid,text,integer) FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION public.task_ledger_submit_human_result(uuid,text,uuid,jsonb,text) FROM PUBLIC,anon,authenticated;
 REVOKE ALL ON FUNCTION public.task_ledger_release_human(uuid,text,uuid) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.task_ledger_claim_human(uuid,text,integer) TO service_role;
+GRANT EXECUTE ON FUNCTION public.task_ledger_submit_human_result(uuid,text,uuid,jsonb,text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.task_ledger_release_human(uuid,text,uuid) TO service_role;
 
 COMMENT ON COLUMN public.tasks.execution_actor_type IS 'Explicit execution actor for the task socket: agent (default) or human.';
