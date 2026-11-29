@@ -7,7 +7,7 @@ BEGIN;
 DO $test$
 DECLARE
   created jsonb;
-  task_id uuid;
+  v_task_id uuid;
   claimed public.tasks;
   released public.tasks;
   denied boolean := false;
@@ -33,8 +33,8 @@ BEGIN
     ),
     null,'{}'::jsonb
   );
-  task_id := (created->>'root_task_id')::uuid;
-  IF task_id IS NULL THEN RAISE EXCEPTION 'Missing root task id'; END IF;
+  v_task_id := (created->>'root_task_id')::uuid;
+  IF v_task_id IS NULL THEN RAISE EXCEPTION 'Missing root task id'; END IF;
 
   UPDATE public.tasks
   SET execution_actor_type='human',
@@ -46,7 +46,7 @@ BEGIN
         )),
         'result',jsonb_build_object('prompt','Final verdict','required',true)
       )
-  WHERE id=task_id;
+  WHERE id=v_task_id;
 
   -- 1. Agent claim paths must never select human-execution tasks.
   claimed := public.task_ledger_claim_next(
@@ -58,7 +58,7 @@ BEGIN
   END IF;
 
   -- 2. Human claim succeeds with a lease and fencing token.
-  claimed := public.task_ledger_claim_human(task_id,'owner-human',3600);
+  claimed := public.task_ledger_claim_human(v_task_id,'owner-human',3600);
   IF claimed.execution_actor_type IS DISTINCT FROM 'human'
      OR claimed.claimed_by_human_subject IS DISTINCT FROM 'owner-human'
      OR claimed.claim_token IS NULL
@@ -67,10 +67,10 @@ BEGIN
     RAISE EXCEPTION 'Human claim did not establish a fenced lease';
   END IF;
   IF NOT EXISTS (
-    SELECT 1 FROM public.task_events
-    WHERE task_id=task_id AND event_type='claimed'
-      AND agent_id='owner-human'
-      AND payload->>'actor_type'='human'
+    SELECT 1 FROM public.task_events e
+    WHERE e.task_id=v_task_id AND e.event_type='claimed'
+      AND e.agent_id='owner-human'
+      AND e.payload->>'actor_type'='human'
   ) THEN
     RAISE EXCEPTION 'Human claim event was not recorded';
   END IF;
@@ -87,7 +87,7 @@ BEGIN
   -- 4. A different human cannot claim while the lease is valid.
   denied := false;
   BEGIN
-    PERFORM public.task_ledger_claim_human(task_id,'other-human',3600);
+    PERFORM public.task_ledger_claim_human(v_task_id,'other-human',3600);
   EXCEPTION WHEN OTHERS THEN
     denied := true;
   END;
@@ -99,7 +99,7 @@ BEGIN
   denied := false;
   BEGIN
     PERFORM public.task_ledger_submit_human_result(
-      task_id,'owner-human',gen_random_uuid(),
+      v_task_id,'owner-human',gen_random_uuid(),
       jsonb_build_object('content','forged'),'forged result'
     );
   EXCEPTION WHEN OTHERS THEN
@@ -113,7 +113,7 @@ BEGIN
   denied := false;
   BEGIN
     PERFORM public.task_ledger_submit_human_result(
-      task_id,'other-human',(SELECT claim_token FROM public.tasks WHERE id=task_id),
+      v_task_id,'other-human',(SELECT claim_token FROM public.tasks WHERE id=v_task_id),
       jsonb_build_object('content','stolen'),'stolen result'
     );
   EXCEPTION WHEN OTHERS THEN
@@ -124,8 +124,8 @@ BEGIN
   END IF;
 
   -- 7. The owner can release the claim back to the queue.
-  SELECT * INTO claimed FROM public.tasks WHERE id=task_id;
-  released := public.task_ledger_release_human(task_id,'owner-human',claimed.claim_token);
+  SELECT * INTO claimed FROM public.tasks WHERE id=v_task_id;
+  released := public.task_ledger_release_human(v_task_id,'owner-human',claimed.claim_token);
   IF released.status IS DISTINCT FROM 'queued'
      OR released.claimed_by_human_subject IS NOT NULL
      OR released.claim_token IS NOT NULL
@@ -134,10 +134,10 @@ BEGIN
   END IF;
 
   -- 8. Release with a wrong token is rejected.
-  claimed := public.task_ledger_claim_human(task_id,'owner-human',3600);
+  claimed := public.task_ledger_claim_human(v_task_id,'owner-human',3600);
   denied := false;
   BEGIN
-    PERFORM public.task_ledger_release_human(task_id,'owner-human',gen_random_uuid());
+    PERFORM public.task_ledger_release_human(v_task_id,'owner-human',gen_random_uuid());
   EXCEPTION WHEN OTHERS THEN
     denied := true;
   END;
@@ -147,7 +147,7 @@ BEGIN
 
   -- 9. Owned submission completes the task into the canonical ledger.
   claimed := public.task_ledger_submit_human_result(
-    task_id,
+    v_task_id,
     'owner-human',
     claimed.claim_token,
     jsonb_build_object('content','Reviewed the evidence; verdict recorded.'),
@@ -162,10 +162,10 @@ BEGIN
     RAISE EXCEPTION 'Human result submission did not finalize the canonical task';
   END IF;
   IF NOT EXISTS (
-    SELECT 1 FROM public.task_events
-    WHERE task_id=task_id AND event_type='completed'
-      AND agent_id='owner-human'
-      AND payload->>'actor_type'='human'
+    SELECT 1 FROM public.task_events e
+    WHERE e.task_id=v_task_id AND e.event_type='completed'
+      AND e.agent_id='owner-human'
+      AND e.payload->>'actor_type'='human'
   ) THEN
     RAISE EXCEPTION 'Human completion event was not recorded';
   END IF;
@@ -173,7 +173,7 @@ BEGIN
   -- 10. A completed human task cannot be claimed or resubmitted.
   denied := false;
   BEGIN
-    PERFORM public.task_ledger_claim_human(task_id,'owner-human',3600);
+    PERFORM public.task_ledger_claim_human(v_task_id,'owner-human',3600);
   EXCEPTION WHEN OTHERS THEN
     denied := true;
   END;
@@ -183,7 +183,7 @@ BEGIN
   denied := false;
   BEGIN
     PERFORM public.task_ledger_submit_human_result(
-      task_id,'owner-human',gen_random_uuid(),
+      v_task_id,'owner-human',gen_random_uuid(),
       jsonb_build_object('content','late'),'late submission'
     );
   EXCEPTION WHEN OTHERS THEN
@@ -204,11 +204,11 @@ BEGIN
       claimed_at=now(),
       claim_expires_at=now()+interval '10 minutes',
       heartbeat_at=now()
-  WHERE id=task_id;
+  WHERE id=v_task_id;
 
   denied := false;
   BEGIN
-    PERFORM public.task_ledger_claim_human(task_id,'owner-human',3600);
+    PERFORM public.task_ledger_claim_human(v_task_id,'owner-human',3600);
   EXCEPTION WHEN OTHERS THEN
     denied := true;
   END;
@@ -217,7 +217,7 @@ BEGIN
   END IF;
   IF EXISTS (
     SELECT 1 FROM public.tasks
-    WHERE id=task_id AND claimed_by_human_subject IS NOT NULL
+    WHERE id=v_task_id AND claimed_by_human_subject IS NOT NULL
   ) THEN
     RAISE EXCEPTION 'Human claim overwrote the agent lease owner';
   END IF;
