@@ -98,7 +98,7 @@ test('independent verification cannot be conferred by read/write owner OAuth pol
 });
 
 test('same owner across OAuth clients uses identical substrate identity and fenced claims',async()=>{
-  const args={jsonrpc:'2.0',id:101,method:'tools/call',params:{name:'atax_task_claim_next',arguments:{capabilities:['backend'],lease_seconds:300}}};
+  const args={jsonrpc:'2.0',id:101,method:'tools/call',params:{name:'atax_task_claim_next',arguments:{lease_seconds:300}}};
   const call=async(token)=>handler(new Request(resource,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(args)}),config);
   const clientA=await (await call(await jwt({azp:'oauth-client-a'}))).json();
   const clientB=await (await call(await jwt({azp:'oauth-client-b'}))).json();
