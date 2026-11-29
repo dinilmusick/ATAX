@@ -164,6 +164,47 @@ test('handleConsentApi proxies details and approve/deny to Supabase GoTrue with 
   assert.equal(calls[1].body, JSON.stringify({ action: 'approve' }));
 });
 
+test('production Worker human task routes dispatch without falling through to generic 404', async () => {
+  const humanTaskId = '11111111-1111-4111-8111-111111111111';
+
+  const unconfigured = await worker.fetch(
+    new Request(`https://atax.example/api/substrate/human-tasks/${humanTaskId}/workspace`),
+    {}
+  );
+  assert.equal(unconfigured.status, 503);
+
+  const configuredEnv = {
+    ATAX_SUPABASE_URL: 'https://vcaerawuwffziufvpbvw.supabase.co',
+    ATAX_SUPABASE_SECRET_KEY: 'sb_secret_test_key_0123456789abcdef',
+  };
+
+  const unauthenticated = await worker.fetch(
+    new Request(`https://atax.example/api/substrate/human-tasks/${humanTaskId}/workspace`),
+    configuredEnv
+  );
+  assert.equal(unauthenticated.status, 401);
+  const unauthBody = await unauthenticated.json() as { error?: string };
+  assert.match(String(unauthBody.error), /Authenticated human session/);
+
+  const unknownAction = await worker.fetch(
+    new Request(`https://atax.example/api/substrate/human-tasks/${humanTaskId}/execute`),
+    configuredEnv
+  );
+  assert.equal(unknownAction.status, 404);
+
+  const crossOrigin = await worker.fetch(
+    new Request(`https://atax.example/api/substrate/human-tasks/${humanTaskId}/claim`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://evil.example' },
+      body: '{}',
+    }),
+    configuredEnv
+  );
+  assert.equal(crossOrigin.status, 403);
+  const crossOriginBody = await crossOrigin.json() as { error?: string };
+  assert.match(String(crossOriginBody.error), /Cross-origin/);
+});
+
 test('production Worker /api/substrate/visual-state responds to GET and POST', async () => {
   const realWorker = createDashboardWorker();
   const getRes = await realWorker.fetch(new Request('https://atax.example/api/substrate/visual-state'), {});

@@ -5,6 +5,10 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSettingsControlPlane, dispatchSettingsRequest } from './server/settingsControlPlane.ts';
 import { createSubstrateService } from './server/supabaseSubstrate.ts';
+import {
+  createHumanTaskWorkspaceService,
+  dispatchHumanTaskRequest,
+} from './server/humanTaskWorkspace.ts';
 import { inspectSupabaseConnection } from './server/supabaseVault.ts';
 import { createHandler as createMcpHandler } from './tools/atax-mcp/worker.mjs';
 import { getVisualState, setVisualState } from './tools/atax-mcp/visual-store.mjs';
@@ -109,6 +113,38 @@ app.use('/api/settings', (req, res) => {
 
 const substrateService = createSubstrateService(process.env);
 const skillService = createSkillService(process.env);
+const humanTaskService = createHumanTaskWorkspaceService(process.env);
+
+async function handleHumanTask(req: express.Request, res: express.Response) {
+  const host = req.get('host') || 'localhost:3000';
+  const protocol = req.protocol === 'https' ? 'https' : 'http';
+  const url = `${protocol}://${host}${req.originalUrl}`;
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(req.headers)) {
+    if (Array.isArray(value)) headers.set(key, value.join(', '));
+    else if (typeof value === 'string') headers.set(key, value);
+  }
+  const request = new Request(url, {
+    method: req.method,
+    headers,
+    body: req.method === 'GET' || req.method === 'HEAD' ? undefined : JSON.stringify(req.body ?? {}),
+  });
+
+  try {
+    const result = await dispatchHumanTaskRequest(request, humanTaskService);
+    if (!result) {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Human task request failed.' });
+  }
+}
+
+app.all('/api/substrate/human-tasks/:taskId/:action', (req, res) => {
+  void handleHumanTask(req, res);
+});
 
 async function handleSubstrate(
   res: express.Response,

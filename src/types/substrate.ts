@@ -248,6 +248,20 @@ export interface TaskCheckpointSummary {
   predicateKey?: string | null;
 }
 
+export type TaskExecutionActorType = 'agent' | 'human';
+
+export interface HumanWorkspaceResourceSummary {
+  label: string;
+  url: string;
+  description: string | null;
+}
+
+export interface HumanWorkspaceSummary {
+  instructions: string | null;
+  resources: HumanWorkspaceResourceSummary[];
+  resultPrompt: string | null;
+}
+
 export interface TaskOccupancyInfo {
   agentDisplayLabel: string | null;
   claimedAt: string | null;
@@ -268,6 +282,8 @@ export interface TaskGraphNodeData {
   taskType: string;
   status: string;
   verificationStatus: string;
+  executionActorType: TaskExecutionActorType;
+  humanWorkspace: HumanWorkspaceSummary | null;
   evalScript: string;
   inputs: string[];
   outputs: string[];

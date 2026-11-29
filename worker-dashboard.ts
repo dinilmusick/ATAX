@@ -1,4 +1,8 @@
 import { createSettingsControlPlane, dispatchSettingsRequest, jsonHeaders } from './server/settingsControlPlane.ts';
+import {
+  createHumanTaskWorkspaceService,
+  dispatchHumanTaskRequest,
+} from './server/humanTaskWorkspace.ts';
 import { createSubstrateService } from './server/supabaseSubstrate.ts';
 import { handleConsentApi, renderConsentPage } from './server/oauthConsent.ts';
 import { createHandler as createMcpHandler } from './tools/atax-mcp/worker.mjs';
@@ -95,6 +99,13 @@ export function createDashboardWorker(
           }
         }
         return json(getVisualState());
+      }
+
+      if (url.pathname.startsWith('/api/substrate/human-tasks/')) {
+        const service = createHumanTaskWorkspaceService(env as Record<string, string | undefined>);
+        const result = await dispatchHumanTaskRequest(request, service);
+        if (!result) return json({ error: 'Not found' }, 404);
+        return json(result.body, result.status);
       }
 
       if (url.pathname.startsWith('/api/')) {
