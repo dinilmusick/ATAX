@@ -4,20 +4,21 @@ A capability is the semantic container for everything an agent can use for a coh
 
 ## Surfaces
 
-- Skills: instructions and agent procedures.
-- Assets: scripts, code, configs, references and tests attached through the existing skill package model.
-- Endpoints: normal application APIs with natural-language descriptions, schemas, authentication references and side-effect metadata.
-- MCP servers: connections to externally hosted MCP servers; ATAX stores connection metadata, never credentials.
-- MCP exports: a declarative manifest for exposing selected capability endpoints through a generic ATAX MCP adapter.
+- **Skills**: instructions and agent procedures resolved from `public.skills` and `public.skill_versions`.
+- **Assets**: scripts, code, configs, references, and tests attached through `public.skill_assets`.
+- **Endpoints**: application APIs in `public.capability_endpoints` with natural-language descriptions, JSON schemas, `auth_reference` pointers, and safety metadata (`side_effect`, `idempotent`, `confirmation_required`).
+- **MCP servers**: connections to externally hosted MCP servers in `public.capability_mcp_servers` with synchronized tool schemas in `public.capability_mcp_tools`; ATAX stores connection metadata and `auth_reference`, never credentials.
+- **MCP exports**: declarative manifests in `public.capability_mcp_exports` that expose selected `mcp_exposed=true` endpoints through the generic ATAX MCP adapter (`tools/atax-mcp/capability-adapter.mjs`).
 
 MCP is an access surface, not the capability's primary data model.
 
-## Planned resolution flow
+## Resolution and Hydration Flow
 
-Task -> required capability -> skills/assets/endpoints/MCP servers -> executable access surface -> evidence -> independent verification.
+`Task / Goal (required_capabilities)` -> `atax_mcp_task_hydrate_v1` / `atax_mcp_capability_resolve_v1` -> `skills + skill_assets + endpoints + mcp_servers + mcp_exports` -> `atax_capability_endpoint_invoke` / external execution -> evidence -> independent verification.
 
-This scaffold defines storage and discovery contracts. Follow-up implementation should add CRUD/RPC orchestration, MCP discovery/synchronization, endpoint invocation, generated MCP serving, and ledger capability requirements.
+## Security Boundary
 
-## Security boundary
-
-Credentials remain in the existing credential/Vault path. Capability records contain references, not secrets. Endpoint and MCP-server URLs must not contain embedded credentials. Write and destructive operations declare their side-effect and confirmation policy.
+- Credentials remain in the existing credential/Vault path (`atax_private.provider_accounts` / server-side `CAPABILITY_AUTH_*` / provider env aliases).
+- Capability records, metadata, schemas, and URIs reject embedded credentials, secret-bearing keys, and raw tokens (`atax_capability_assert_no_secrets_v1`, `atax_capability_assert_safe_uri_v1`, `atax_capability_assert_safe_auth_ref_v1`).
+- Read endpoints must use `GET`, `HEAD`, or `OPTIONS`. Destructive endpoints must set `confirmation_required = true`, and invocation fails closed until `confirmed: true` is supplied.
+- Mutating RPCs are restricted to `service_role`; `anon` and `authenticated` cannot mutate capability records.
