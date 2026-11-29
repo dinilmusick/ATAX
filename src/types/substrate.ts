@@ -85,12 +85,51 @@ export interface NodeDeadlineOverride {
 
 export type ProviderType = string;
 
+export interface NormalizedUsageSnapshot {
+  capability: string;
+  quota_total: number | null;
+  quota_used: number | null;
+  quota_remaining: number | null;
+  unit: string;
+  reset_at: string | null;
+  observed_at: string | null;
+  source: string;
+  confidence: 'fresh' | 'stale' | 'estimated_from_observed' | 'unavailable' | 'error';
+  fresh: boolean;
+  stale: boolean;
+  age_seconds: number | null;
+  reset_elapsed: boolean;
+  hard_limit: number | null;
+  soft_limit: number | null;
+  concurrency_remaining: number | null;
+  health_state: 'healthy' | 'degraded' | 'unhealthy';
+  consecutive_errors: number;
+  note: string | null;
+}
+
+export interface CapabilityWeightSummary {
+  eligible: boolean;
+  weight: number;
+  reasons: string[];
+  quota_unit: string;
+}
+
 export interface ProviderAccountSummary {
   id: string;
   provider: ProviderType;
   alias: string;
   accountId: string | null;
   enabled: boolean;
+  metadata?: Record<string, unknown>;
+  policyConstraints?: Record<string, unknown>;
+  verifiedIdentity?: string | null;
+  lastProbeOk?: boolean | null;
+  lastProbeStatus?: number | null;
+  lastProbeSummary?: string | null;
+  lastProbeAt?: string | null;
+  capabilities?: Record<string, Record<string, unknown>>;
+  usageSnapshots?: Record<string, NormalizedUsageSnapshot>;
+  capabilityWeights?: Record<string, CapabilityWeightSummary>;
   createdAt: string;
   updatedAt: string;
 }
@@ -122,8 +161,93 @@ export interface ProviderTestResult {
   checkedAt: string;
   apiReachable?: boolean;
   authVerified?: boolean;
+  verifiedIdentity?: string | null;
   computeSupported?: boolean;
   inferenceSupported?: boolean;
+}
+
+export interface BackupEndpoint {
+  provider: string;
+  alias: string;
+  repository: string;
+  branch?: string;
+  visibility?: 'private' | 'public';
+  mirrorId?: string | number | null;
+  executionSourceAllowed?: boolean;
+}
+
+export interface BackupPolicyRecord {
+  id: string;
+  name: string;
+  enabled: boolean;
+  source: BackupEndpoint;
+  destinations: BackupEndpoint[];
+  syncMode: 'manual' | 'scheduled_poll' | 'webhook_verified';
+  scheduleCron: string | null;
+  branchPolicy: string;
+  refs: string[];
+  visibilityPolicy: 'match_source' | 'private_only' | 'allow_public';
+  lfsPolicy: string;
+  artifactPolicy: string;
+  conflictPolicy: 'source_wins' | 'fail_on_conflict' | 'manual_review';
+  lastSyncAt: string | null;
+  lastVerifiedState: Record<string, unknown> | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RoutingCandidateSummary {
+  provider: string;
+  providerLabel: string;
+  alias: string;
+  accountId: string | null;
+  identity: string | null;
+  capability: string;
+  eligible: boolean;
+  weight: number;
+  fitScore: number;
+  reasons: string[];
+  reason: string;
+  remaining_native_quota: number | null;
+  quota_total: number | null;
+  quota_used: number | null;
+  unit: string;
+  reset_at: string | null;
+  confidence: string;
+  health_state: string;
+}
+
+export interface RoutingEvaluationResponse {
+  router: 'ci_cd' | 'compute';
+  tier?: string;
+  execution_mode?: string;
+  fmrl_used?: boolean;
+  capability?: string;
+  reason?: string;
+  selected: Partial<RoutingCandidateSummary> | null;
+  candidates: RoutingCandidateSummary[];
+  evaluatedAt: string;
+}
+
+export interface RoutingExecutionRecord {
+  id: string;
+  routerKind: 'ci_cd' | 'compute';
+  capability: string;
+  tier: string;
+  executionMode: string;
+  provider: string;
+  alias: string;
+  executionId: string | null;
+  externalRunId: string | null;
+  status: string;
+  weight: number | null;
+  reason: string | null;
+  estimatedUsage: Record<string, unknown>;
+  actualUsage: Record<string, unknown>;
+  evidence: Record<string, unknown>;
+  cleanupVerified: boolean | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export type SystemRelationType =
@@ -315,7 +439,6 @@ export interface VisionsGoalsSubstrateResponse {
   fetchedAt: string;
 }
 
-
 export interface WorkSocketBudgetSummary {
   maxInput: number;
   maxOutput: number;
@@ -427,7 +550,6 @@ export interface WorkSocketSuitabilityResponse {
   candidates: WorkSocketSuitabilityCandidate[];
 }
 
-
 export interface SkillRecord {
   id: number;
   name: string;
@@ -448,5 +570,70 @@ export interface SkillRecord {
 export interface SkillsSubstrateResponse {
   skills: SkillRecord[];
   categories: string[];
+  fetchedAt: string;
+}
+
+export interface CapabilitySkillAttachment {
+  skillId: number;
+  slug: string;
+  name: string;
+  role: string;
+  priority: number;
+}
+
+export interface CapabilityEndpointRecord {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  method: string;
+  urlTemplate: string;
+  authReference: string | null;
+  sideEffect: 'read' | 'write' | 'destructive' | string;
+  idempotent: boolean;
+  mcpExposed: boolean;
+  confirmationRequired: boolean;
+}
+
+export interface CapabilityMcpToolRecord {
+  toolName: string;
+  description: string;
+}
+
+export interface CapabilityMcpServerRecord {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  serverUri: string;
+  transport: string;
+  authReference: string | null;
+  status: string;
+  tools: CapabilityMcpToolRecord[];
+}
+
+export interface CapabilityMcpExportRecord {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  transport: string;
+  enabled: boolean;
+}
+
+export interface CapabilityRecord {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  status: string;
+  skills: CapabilitySkillAttachment[];
+  endpoints: CapabilityEndpointRecord[];
+  mcpServers: CapabilityMcpServerRecord[];
+  mcpExports: CapabilityMcpExportRecord[];
+}
+
+export interface CapabilitiesSubstrateResponse {
+  capabilities: CapabilityRecord[];
   fetchedAt: string;
 }
