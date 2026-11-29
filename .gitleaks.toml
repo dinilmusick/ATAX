@@ -128,7 +128,7 @@ id = "gitlab-pat"
   condition = "AND"
   regexTarget = "match"
   paths = ['''tools/atax-mcp/unified-platform\.test\.mjs$''']
-  regexes = ['''(?:glpat-alpha-secret-token-11111|glpat-beta-secret-token-22222|glpat-verysecret-gitlab-123456)''']
+  regexes = ['''glpat-(?:alpha-secret-token|beta-secret-token|verysecret-gitlab)''']
 
 [[rules]]
 id = "jwt"
