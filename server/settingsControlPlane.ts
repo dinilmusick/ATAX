@@ -343,6 +343,20 @@ export function createSettingsControlPlane(
     }
   }
 
+
+  async function computeAccountUsage(request: Request, provider: string, alias: string) {
+    const auth = await requireSession(request);
+    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+    const hash = await sessionHashFromRequest(request);
+    const ownerSubject = hash ? await resolveSessionOwner(hash) : null;
+    if (!ownerSubject) return { body: { error: 'Instance owner not configured or session invalid.' }, status: 503 };
+    try {
+      return { body: await vault.getComputeAccountUsage(ownerSubject, provider, alias), status: 200 };
+    } catch (err) {
+      return { body: { error: err instanceof Error ? err.message : 'Compute usage probe failed.' }, status: err instanceof VaultError ? err.statusCode : 502 };
+    }
+  }
+
   return {
     status,
     unlock,
@@ -352,6 +366,7 @@ export function createSettingsControlPlane(
     setEnabled,
     deleteProvider,
     testProvider,
+    computeAccountUsage,
     authenticated,
   };
 }
@@ -420,6 +435,17 @@ export async function dispatchSettingsRequest(
       request,
       decodeURIComponent(testMatch[1]),
       decodeURIComponent(testMatch[2])
+    );
+    return { status: result.status, body: result.body };
+  }
+
+
+  const usageMatch = path.match(/^\/api\/settings\/providers\/([^/]+)\/([^/]+)\/usage$/);
+  if (usageMatch && request.method === 'GET') {
+    const result = await controller.computeAccountUsage(
+      request,
+      decodeURIComponent(usageMatch[1]),
+      decodeURIComponent(usageMatch[2])
     );
     return { status: result.status, body: result.body };
   }
