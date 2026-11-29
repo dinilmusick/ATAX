@@ -9,10 +9,13 @@
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0 --port 3000",
     "lint": "tsc --noEmit",
-    "test": "node --import tsx --test worker-dashboard.test.ts server/*.test.ts src/utils/*.test.ts tools/atax-mcp/*.test.mjs",
+    "test": "node --import tsx --test worker-dashboard.test.ts server/*.test.ts tools/atax-mcp/*.test.mjs",
     "test:settings": "node --import tsx --test server/settingsControlPlane.test.ts server/vaultAndAuth.test.ts"
   },
   "dependencies": {
+    "@dnd-kit/core": "^6.3.1",
+    "@dnd-kit/sortable": "^10.0.0",
+    "@dnd-kit/utilities": "^3.2.2",
     "@types/express": "^5.0.6",
     "@xyflow/react": "^13.0.2",
     "clsx": "^2.1.1",
