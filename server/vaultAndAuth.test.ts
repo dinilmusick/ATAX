@@ -166,6 +166,11 @@ test('createVaultService calls singleton instance owner and PostgREST Vault RPCs
             token: 'synthetic-github-credential-value',
           },
           {
+            provider: 'cloudflare',
+            alias: 'MAIN',
+            token: 'synthetic-cloudflare-credential-value',
+          },
+          {
             provider: 'neon',
             alias: 'PRIMARY',
             token: 'synthetic-neon-credential-value',
@@ -211,6 +216,9 @@ test('createVaultService calls singleton instance owner and PostgREST Vault RPCs
     }
     if (url === 'https://api.github.com/user') {
       return Response.json({ login: 'dinilmusick' });
+    }
+    if (url === 'https://api.cloudflare.com/client/v4/accounts?per_page=5') {
+      return Response.json({ success: true, result: [{ id: 'cf-account-1', name: 'Main Account' }] });
     }
     if (url === 'https://console.neon.tech/api/v2/users/me') {
       return Response.json({ id: 'neon-u1', email: 'dev@neon.example' });
@@ -286,6 +294,13 @@ test('createVaultService calls singleton instance owner and PostgREST Vault RPCs
   assert.equal(vercelProbe.authVerified, true);
   assert.equal(vercelProbe.summary, 'Verified Vercel account @dinil-vercel.');
   assert.equal(JSON.stringify(vercelProbe).includes('synthetic-vercel-credential-value'), false);
+
+  const cloudflareProbe = await vault.testAccountConnection('dinilmusick', 'cloudflare', 'MAIN');
+  assert.equal(cloudflareProbe.ok, true);
+  assert.equal(cloudflareProbe.apiReachable, true);
+  assert.equal(cloudflareProbe.authVerified, true);
+  assert.equal(cloudflareProbe.summary, 'Verified Cloudflare credential (1 account(s) accessible).');
+  assert.equal(JSON.stringify(cloudflareProbe).includes('synthetic-cloudflare-credential-value'), false);
 });
 
 test('provider-specific compute probes validate authenticated payloads and distinguish reachability vs auth vs compute support', async () => {
@@ -400,6 +415,38 @@ test('provider-specific AI inference probes validate authenticated payloads for 
     assert.equal(res.inferenceSupported, true, provider);
     assert.equal(res.computeSupported, false, provider);
   }
+});
+
+test('provider test failure summaries include the provider error message without leaking the credential', async () => {
+  const secretKey = 'sb_secret_failure_test_key_0123456789';
+  const fakeFetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith('/rest/v1/rpc/atax_mcp_instance_owner_subject_v1')) return Response.json('dinilmusick');
+    if (url.endsWith('/rest/v1/rpc/atax_mcp_audit_provider_test_v1')) return new Response(null, { status: 204 });
+    if (url.endsWith('/rest/v1/rpc/atax_mcp_runtime_config_v1')) {
+      return Response.json({
+        settings: { MCP_OWNER_SUBJECT: 'dinilmusick' },
+        accounts: [{ provider: 'github', alias: 'PERSONAL', token: 'expired-github-token-1234567890' }],
+      });
+    }
+    if (url === 'https://api.github.com/user') {
+      return Response.json({ message: 'Bad credentials', documentation_url: 'https://docs.github.com/rest' }, { status: 401 });
+    }
+    return new Response('Not found', { status: 404 });
+  }) as typeof fetch;
+
+  const vault = createVaultService(
+    { ATAX_SUPABASE_URL: 'https://abc.supabase.co', ATAX_SUPABASE_SECRET_KEY: secretKey },
+    fakeFetch
+  );
+
+  const probe = await vault.testAccountConnection('dinilmusick', 'github', 'PERSONAL');
+  assert.equal(probe.ok, false);
+  assert.equal(probe.statusCode, 401);
+  assert.equal(probe.apiReachable, true);
+  assert.equal(probe.authVerified, false);
+  assert.equal(probe.summary, 'Provider rejected credential (HTTP 401): Bad credentials');
+  assert.equal(JSON.stringify(probe).includes('expired-github-token-1234567890'), false);
 });
 
 // ---------------------------------------------------------------------------
