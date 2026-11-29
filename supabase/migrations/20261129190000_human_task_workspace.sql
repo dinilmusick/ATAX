@@ -118,7 +118,7 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.task_ledger_claim_human(uuid,text,integer) FROM public,anon,authenticated;
-REVOKE ALL ON FUNCTION public.task_ledger_submit_human_result(uuid,text,uuid,jsonb,text) FROM public,anon,authenticated;
+REVOKE ALL ON FUNCTION public.task_ledger_claim_human(uuid,text,integer) FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION public.task_ledger_submit_human_result(uuid,text,uuid,jsonb,text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.task_ledger_claim_human(uuid,text,integer) TO service_role;
 GRANT EXECUTE ON FUNCTION public.task_ledger_submit_human_result(uuid,text,uuid,jsonb,text) TO service_role;
