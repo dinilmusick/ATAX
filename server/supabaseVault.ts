@@ -405,7 +405,7 @@ export function createVaultService(
 
     const probeSpecs: Record<string, { url: string; method: 'GET' | 'POST'; body?: string; authStyle?: 'bearer' | 'goog' | 'anthropic' }> = {
       github: { url: 'https://api.github.com/user', method: 'GET' },
-      cloudflare: { url: 'https://api.cloudflare.com/client/v4/user/tokens/verify', method: 'GET' },
+      cloudflare: { url: 'https://api.cloudflare.com/client/v4/accounts?per_page=5', method: 'GET' },
       neon: { url: 'https://console.neon.tech/api/v2/users/me', method: 'GET' },
       vercel: { url: 'https://api.vercel.com/v2/user', method: 'GET' },
       supabase: { url: 'https://api.supabase.com/v1/organizations', method: 'GET' },
@@ -480,13 +480,16 @@ export function createVaultService(
         ...(spec.body ? { body: spec.body } : {}),
       });
       const data = await res.json().catch(() => null);
+      const providerMessage = data && typeof (data as Record<string, unknown>).message === 'string'
+        ? String((data as Record<string, unknown>).message).replace(/\s+/g, ' ').trim().slice(0, 160)
+        : '';
       if (!res.ok) {
         result = {
           ok: false,
           provider,
           alias,
           statusCode: res.status,
-          summary: `Provider rejected credential (HTTP ${res.status}).`,
+          summary: `Provider rejected credential (HTTP ${res.status})${providerMessage ? `: ${providerMessage}` : '.'}`,
           checkedAt: new Date().toISOString(),
           apiReachable: true,
           authVerified: false,
@@ -507,17 +510,19 @@ export function createVaultService(
           inferenceSupported,
         };
       } else if (provider === 'cloudflare' && data && (data as Record<string, unknown>).success === true) {
-        const resultObj = (data as Record<string, unknown>).result as Record<string, unknown> | undefined;
-        const cfStatus = typeof resultObj?.status === 'string' ? resultObj.status : 'active';
+        const cfAccounts = (data as Record<string, unknown>).result;
+        const accountCount = Array.isArray(cfAccounts) ? cfAccounts.length : 0;
         result = {
-          ok: cfStatus === 'active',
+          ok: accountCount > 0,
           provider,
           alias,
           statusCode: res.status,
-          summary: `Cloudflare token status: ${cfStatus}`,
+          summary: accountCount > 0
+            ? `Verified Cloudflare credential (${accountCount} account(s) accessible).`
+            : 'Cloudflare credential accepted, but no accounts are accessible to it.',
           checkedAt: new Date().toISOString(),
           apiReachable: true,
-          authVerified: cfStatus === 'active',
+          authVerified: true,
           computeSupported,
           inferenceSupported,
         };
