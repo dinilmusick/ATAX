@@ -3,7 +3,8 @@
 --    the 5-minute heartbeat / 120s lease cap and fencing recovery predicates.
 -- 2. A human claim never stomps an active agent lease.
 -- 3. Humans can release their own workspace claim with the fencing token.
--- 4. Human result submission marks task checkpoints succeeded so bounded-v2 completion succeeds.
+-- 4. Human result submission marks task checkpoints succeeded and closes any
+--    agent-only loop gate so bounded-v2 human tasks complete cleanly.
 
 CREATE OR REPLACE FUNCTION public.task_ledger_claim_next(agent_id_in text,agent_name_in text,agent_type_in text default 'worker',capabilities_in text[] default '{}',lease_seconds_in integer default 900)
 returns setof public.tasks language plpgsql set search_path to public as $$
@@ -162,7 +163,8 @@ BEGIN
   END IF;
 
   UPDATE public.tasks
-  SET checkpoints=CASE
+  SET loop_enabled=false,
+      checkpoints=CASE
         WHEN jsonb_typeof(checkpoints)='array' AND jsonb_array_length(checkpoints) > 0 THEN
           (
             SELECT coalesce(
