@@ -75,7 +75,6 @@ export const computeTools=[
       return {
         providerId:a.providerId,
         alias:selected.alias,
-        accountId:selected.accountId??null,
         configuredWeight:selected.weight??1,
         configuredRemainingFraction:selected.remainingFraction??null,
         routingUsage:stats,
