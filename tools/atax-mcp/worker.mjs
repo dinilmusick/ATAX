@@ -14,7 +14,8 @@ import {resolveBudget, estimateTextTokens} from '../socket-budget/index.mjs';
 import {skillTools} from './skill-tools.mjs';
 import {capabilityTools} from './capability-tools.mjs';
 import {getVisualState} from './visual-store.mjs';
-/** ATAX MCP adapter: stateless JSON-RPC 2.0 / Streamable HTTP, no resident agents. */\nconst PROTOCOL = '2025-06-18';
+/** ATAX MCP adapter: stateless JSON-RPC 2.0 / Streamable HTTP, no resident agents. */
+const PROTOCOL = '2025-06-18';
 const SUPPORTED = new Set(['2025-11-25', '2025-06-18', '2025-03-26']);
 const MAX_BODY_BYTES = 1024 * 1024;
 const JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
