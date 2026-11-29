@@ -748,8 +748,62 @@ export function createVaultService(
     return result;
   }
 
+  async function getComputeAccountUsage(
+    suppliedOwner: string | null | undefined,
+    providerRaw: string,
+    aliasRaw: string
+  ): Promise<Record<string, unknown>> {
+    if (!suppliedOwner) throw new VaultError('Instance owner subject is required.', 503);
+    const { provider, alias } = validateProviderKey(providerRaw, aliasRaw);
+    if (!COMPUTE_SUPPORTED_PROVIDERS.has(provider)) throw new VaultError('Usage is only available for supported compute providers.', 400);
+    const db = await open();
+    const owner = await ownerSubject(db, suppliedOwner);
+    const cfg = (await db.rpc('atax_mcp_runtime_config_v1', {})) as { accounts?: Array<{ provider: string; alias: string; token: string; accountId?: string | null }> } | undefined;
+    const match = Array.isArray(cfg?.accounts) ? cfg.accounts.find((a) => a.provider === provider && a.alias === alias) : undefined;
+    if (!match?.token) throw new VaultError('Active Vault secret not found for this alias.', 404);
+    const headers: Record<string, string> = { Accept: 'application/json', Authorization: `Bearer ${match.token}`, 'User-Agent': 'atax-control-plane' };
+    const checkedAt = new Date().toISOString();
+    const routingUsage = { totalCalls: 0, successfulCalls: 0, failedCalls: 0, remainingFraction: null as number | null };
+    if (provider === 'fly') {
+      const response = await fetcher('https://api.fly.io/graphql', {
+        method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8000),
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: 'query { currentUser { email organizations { nodes { id slug name type viewerRole } } } }' }),
+      });
+      const data = await response.json().catch(() => null) as any;
+      if (!response.ok) throw new VaultError(`Fly.io usage probe failed (HTTP ${response.status}).`, response.status >= 500 ? 502 : response.status);
+      const orgs = Array.isArray(data?.data?.currentUser?.organizations?.nodes) ? data.data.currentUser.organizations.nodes : [];
+      return {
+        provider, alias, checkedAt, providerReachable: true, authVerified: true, accountId: match.accountId ?? null,
+        usage: {
+          organizations: orgs.map((org: any) => ({ id: typeof org?.id === 'string' ? org.id : null, slug: typeof org?.slug === 'string' ? org.slug : null, name: typeof org?.name === 'string' ? org.name : null, type: typeof org?.type === 'string' ? org.type : null, role: typeof org?.viewerRole === 'string' ? org.viewerRole : null })),
+          organizationCount: orgs.length,
+          billingBalance: null,
+          billingBalanceNote: 'Fly exposes purchased-credit balance through its current Fly MCP account tool; the token API used by ATAX does not provide a stable public balance field.',
+        },
+        routingUsage,
+      };
+    }
+    const response = await fetcher('https://api.render.com/v1/services?limit=1', {
+      method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(8000), headers,
+    });
+    const data = await response.json().catch(() => null) as any;
+    if (!response.ok) throw new VaultError(`Render usage probe failed (HTTP ${response.status}).`, response.status >= 500 ? 502 : response.status);
+    return {
+      provider, alias, checkedAt, providerReachable: true, authVerified: true, accountId: match.accountId ?? null,
+      usage: {
+        servicesVisibleInProbe: Array.isArray(data) ? data.length : 0,
+        billingUsage: null,
+        billingUsageNote: 'Render exposes current billing usage in its dashboard; the public API does not expose workspace billing usage totals.',
+        apiRateLimit: { limit: Number(response.headers.get('RateLimit-Limit') || 0) || null, remaining: Number(response.headers.get('RateLimit-Remaining') || 0) || null, reset: Number(response.headers.get('RateLimit-Reset') || 0) || null },
+      },
+      routingUsage,
+    };
+  }
+
   return {
     listAccounts,
+    getComputeAccountUsage,
     upsertSecret,
     setAccountEnabled,
     deleteAccount,
