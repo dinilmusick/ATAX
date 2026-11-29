@@ -36,6 +36,23 @@ interface SettingsViewProps {
 }
 
 type SettingsCategoryTab = 'infra' | 'compute' | 'inference';
+type ComputeUsageSnapshot = {
+  provider: string;
+  alias: string;
+  checkedAt: string;
+  providerReachable?: boolean;
+  authVerified?: boolean;
+  usage?: {
+    organizationCount?: number;
+    servicesVisibleInProbe?: number;
+    billingBalance?: number | null;
+    billingBalanceNote?: string;
+    billingUsage?: unknown;
+    billingUsageNote?: string;
+    apiRateLimit?: {limit:number|null;remaining:number|null;reset:number|null};
+  };
+  routingUsage?: {totalCalls:number;successfulCalls:number;failedCalls:number;remainingFraction:number|null};
+};
 
 function ProviderIcon({provider,className='w-4 h-4'}:{provider:ProviderType;className?:string}){
   if(provider==='github') return <GitBranch className={className}/>;
@@ -90,6 +107,7 @@ export function SettingsView({refreshTick=0,onLoadingChange}:SettingsViewProps){
   const [busyKey,setBusyKey]=useState<string|null>(null);
   const [confirmDeleteKey,setConfirmDeleteKey]=useState<string|null>(null);
   const [testResults,setTestResults]=useState<Record<string,ProviderTestResult>>({});
+  const [computeUsage,setComputeUsage]=useState<Record<string,ComputeUsageSnapshot>>({});
   const credentialRef=useRef<HTMLInputElement|null>(null);
 
   const loadStatus=useCallback(async()=>{
@@ -128,6 +146,22 @@ export function SettingsView({refreshTick=0,onLoadingChange}:SettingsViewProps){
 
   useEffect(()=>{void loadStatus();},[loadStatus,refreshTick]);
   useEffect(()=>{void loadAccounts();},[loadAccounts,refreshTick]);
+  useEffect(()=>{
+    if(!authenticated){setComputeUsage({});return;}
+    const computeAccounts=accounts.filter(account=>COMPUTE_PROVIDERS.some(provider=>provider.id===account.provider));
+    if(computeAccounts.length===0){setComputeUsage({});return;}
+    let cancelled=false;
+    void Promise.all(computeAccounts.map(async account=>{
+      const key=`${account.provider}:${account.alias}`;
+      try{
+        const res=await fetch(`/api/settings/providers/${encodeURIComponent(account.provider)}/${encodeURIComponent(account.alias)}/usage`,{cache:'no-store'});
+        const data=await jsonResponse<ComputeUsageSnapshot & {error?:string}>(res);
+        if(res.ok&&!cancelled) setComputeUsage(prev=>({...prev,[key]:data}));
+      }catch{}
+    }));
+    return ()=>{cancelled=true;};
+  },[accounts,authenticated]);
+
 
   const handleUnlock=async(event:React.FormEvent)=>{
     event.preventDefault();
