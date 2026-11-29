@@ -1,5 +1,3 @@
-import {resolveAccountCapabilities,getProviderManifest} from './provider-manifests.mjs';
-
 /** Named provider credentials for one ATAX Worker. Tokens never leave this module. */
 const PREFIX = Object.freeze({
   github: ['GH_KEY_', 'GH_TOKEN_'],
@@ -8,18 +6,10 @@ const PREFIX = Object.freeze({
   vercel: ['VERCEL_KEY_', 'VERCEL_TOKEN_'],
   supabase: ['SUPABASE_KEY_', 'SUPABASE_ACCESS_TOKEN_'],
 });
-const EXTRA_PREFIX = Object.freeze({
-  gitlab: ['GITLAB_KEY_', 'GITLAB_TOKEN_'],
-  circleci: ['CIRCLECI_KEY_', 'CIRCLECI_TOKEN_'],
-  azure_devops: ['AZURE_DEVOPS_KEY_', 'AZURE_DEVOPS_TOKEN_'],
-  bitbucket: ['BITBUCKET_KEY_', 'BITBUCKET_TOKEN_'],
-  google_cloud: ['GOOGLE_CLOUD_KEY_', 'GOOGLE_CLOUD_TOKEN_'],
-});
 const COMPUTE_PREFIX='FRNES_KEY_';
 const COMPUTE_JSON='FRNES_COMPUTE_ACCOUNTS_JSON';
 const AI_PREFIX='AI_KEY_';
 const AI_JSON='AI_INFERENCE_ACCOUNTS_JSON';
-const UNIFIED_JSON='MCP_UNIFIED_ACCOUNTS_JSON';
 const PROVIDER_ID=/^[a-z][a-z0-9_-]{1,63}$/;
 const ALIAS = /^[A-Z][A-Z0-9_]{0,47}$/;
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -178,121 +168,6 @@ function safeAccounts(env,principal){
     accounts:[...standard,{provider:'compute',kind:'compute',providers:[...computeProviders].sort().map(provider=>({provider,aliases:availableComputeAccounts(env,principal,provider)}))}],
     inference,
   };
-}
-
-function collectAllUnifiedEntries(env) {
-  const byKey=new Map();
-  const upsert=(entry)=>{
-    if(!entry||!PROVIDER_ID.test(entry.provider)||!ALIAS.test(entry.alias)||typeof entry.token!=='string'||!entry.token.trim())return;
-    const k=`${entry.provider}:${entry.alias}`;
-    const prev=byKey.get(k)||{};
-    byKey.set(k,{
-      id:entry.id??prev.id??null,
-      provider:entry.provider,
-      alias:entry.alias,
-      token:entry.token,
-      accountId:entry.accountId??prev.accountId??null,
-      metadata:{...(prev.metadata||{}),...(entry.metadata||{})},
-      policyConstraints:{...(prev.policyConstraints||{}),...(entry.policyConstraints||{})},
-      verifiedIdentity:entry.verifiedIdentity??prev.verifiedIdentity??null,
-      lastProbeOk:entry.lastProbeOk??prev.lastProbeOk??null,
-      lastProbeAt:entry.lastProbeAt??prev.lastProbeAt??null,
-      enabled:entry.enabled!==false,
-    });
-  };
-  for(const [provider,prefixes] of Object.entries({...PREFIX,...EXTRA_PREFIX})) {
-    for(const prefix of prefixes) for(const key of Object.keys(env||{})) {
-      if(!key.startsWith(prefix))continue;
-      const alias=key.slice(prefix.length);
-      if(!ALIAS.test(alias)||typeof env[key]!=='string'||!env[key].trim())continue;
-      let accountId=null;
-      if(provider==='cloudflare')accountId=env['CLOUDFLARE_ACCOUNT_ID_'+alias]||null;
-      else if(provider==='neon')accountId=env['NEON_ORG_ID_'+alias]||null;
-      else if(provider==='vercel')accountId=env['VERCEL_TEAM_ID_'+alias]||null;
-      else if(provider==='supabase')accountId=env['SUPABASE_ORG_SLUG_'+alias]||null;
-      upsert({provider,alias,token:env[key],accountId});
-    }
-  }
-  for(const key of Object.keys(env||{})) {
-    if(key.startsWith(COMPUTE_PREFIX)) {
-      const rest=key.slice(COMPUTE_PREFIX.length);
-      const parts=rest.split('__');
-      const rawProv=parts[0];
-      const provider=getProviderManifest(rawProv)?rawProv:rawProv.replace(/_/g,'-');
-      const alias=parts[1]||'';
-      if(PROVIDER_ID.test(provider)&&ALIAS.test(alias))upsert({provider,alias,token:env[key]});
-    } else if(key.startsWith(AI_PREFIX)) {
-      const rest=key.slice(AI_PREFIX.length);
-      const parts=rest.split('__');
-      const provider=parts[0].replace(/_/g,'-');
-      const alias=parts[1]||'';
-      if(PROVIDER_ID.test(provider)&&ALIAS.test(alias))upsert({provider,alias,token:env[key]});
-    }
-  }
-  for(const item of parseJsonEntries(env,COMPUTE_JSON,'Invalid FRNES compute account configuration')) {
-    if(item&&typeof item==='object'&&typeof item.providerId==='string'&&typeof item.alias==='string') {
-      upsert({provider:item.providerId,alias:item.alias.toUpperCase(),token:item.token,metadata:item.metadata,policyConstraints:item.policyConstraints});
-    }
-  }
-  for(const item of parseJsonEntries(env,AI_JSON,'Invalid AI inference account configuration')) {
-    if(item&&typeof item==='object'&&typeof item.providerId==='string'&&typeof item.alias==='string') {
-      upsert({provider:item.providerId,alias:item.alias.toUpperCase(),token:item.token});
-    }
-  }
-  for(const item of parseJsonEntries(env,UNIFIED_JSON,'Invalid unified account configuration')) {
-    if(item&&typeof item==='object'&&typeof item.provider==='string'&&typeof item.alias==='string') {
-      upsert({...item,alias:item.alias.toUpperCase()});
-    }
-  }
-  return byKey;
-}
-
-export function buildUnifiedAccounts(env,principal,usageRows=[]) {
-  if(!isOwnerPrincipal(env,principal))return [];
-  const entries=collectAllUnifiedEntries(env);
-  const usageByAcct=new Map();
-  for(const row of (Array.isArray(usageRows)?usageRows:[])) {
-    if(!row||!row.provider||!row.alias||!row.capability)continue;
-    const k=`${row.provider}:${String(row.alias).toUpperCase()}`;
-    if(!usageByAcct.has(k))usageByAcct.set(k,{});
-    usageByAcct.get(k)[row.capability]=row;
-  }
-  return [...entries.values()]
-    .sort((a,b)=>a.provider.localeCompare(b.provider)||a.alias.localeCompare(b.alias))
-    .map(entry=>{
-      const usageMap=usageByAcct.get(`${entry.provider}:${entry.alias}`)||{};
-      const capabilities=resolveAccountCapabilities(entry.provider,entry);
-      return {
-        id:entry.id,
-        provider:entry.provider,
-        alias:entry.alias,
-        accountId:entry.accountId,
-        enabled:entry.enabled!==false,
-        metadata:entry.metadata||{},
-        policyConstraints:entry.policyConstraints||{},
-        verifiedIdentity:entry.verifiedIdentity||null,
-        lastProbeOk:entry.lastProbeOk??null,
-        lastProbeAt:entry.lastProbeAt??null,
-        capabilities,
-        usageSnapshots:usageMap,
-        hasCredential:true,
-      };
-    });
-}
-
-export function resolveUnifiedCredential(env,principal,providerRaw,requestedAlias) {
-  if(!isOwnerPrincipal(env,principal))throw new Error('Provider account unavailable or not authorized');
-  const provider=String(providerRaw||'').trim().toLowerCase();
-  if(!PROVIDER_ID.test(provider))throw new Error('Invalid provider identifier');
-  if(requestedAlias!==undefined&&requestedAlias!==null&&(typeof requestedAlias!=='string'||!ALIAS.test(requestedAlias.toUpperCase()))) {
-    throw new Error('Invalid account alias');
-  }
-  const entries=[...collectAllUnifiedEntries(env).values()].filter(e=>e.provider===provider);
-  const alias=requestedAlias===undefined||requestedAlias===null?(entries.length===1?entries[0].alias:null):requestedAlias.toUpperCase();
-  const found=alias?entries.find(e=>e.alias===alias):null;
-  if(found)return found;
-  if(!alias&&entries.length>1)throw new Error('Specify an account alias when multiple accounts are configured');
-  throw new Error('Provider account unavailable or not authorized');
 }
 async function providerGet(fetcher,url,token) {
   const res=await fetcher(url,{method:'GET',redirect:'manual',headers:{

@@ -51,15 +51,14 @@ sequenceDiagram
 4. **JWKS Caching:** Keys are cached per `createHandler()` instance for 5 minutes; an unknown `kid` forces an immediate JWKS refresh before failing closed.
 5. **Owner Pinning (`isOwnerPrincipal`):** Only when `claims.sub === env.MCP_ATAX_OWNER_JWT_SUBJECT` (and length >= 3) are `MCP_AUTH_OWNER_SCOPES` granted. Other authenticated Google/Supabase users receive no owner tools, no resources, and zero provider accounts.
 
-## 4. Multi-Account Vault & Last-Resort FMRL CI Scoping
+## 4. Multi-Account GitHub & FMRL CI Scoping
 
-- Credentials across all 24 supported providers (`github`, `cloudflare`, `vercel`, `neon`, `circleci`, `gitlab`, `azure_devops`, `bitbucket`, `google_cloud`, etc.) live encrypted in **Supabase Vault** keyed by `(owner_subject, provider, alias)` and exposed to the Worker runtime via `MCP_UNIFIED_ACCOUNTS_JSON` plus legacy `GH_KEY_<ALIAS>` / `CF_KEY_<ALIAS>` bindings.
-- `resolveProviderAccount(env, principal, provider, requestedAlias)`:
+- Credentials live in **Supabase Vault** keyed by `(owner_subject, provider, alias)` and exposed to the Worker as `GH_KEY_<ALIAS>`.
+- `resolveProviderAccount(env, principal, 'github', requestedAlias)`:
   - Rejects non-owners immediately.
-  - Auto-selects when exactly one active account exists for that provider (or resolves via `gravity-router.mjs` when using `atax_routing_evaluate` / `atax_ci_run` / `atax_compute_request`).
-  - Requires explicit `account` alias when multiple accounts exist on single-account tools (never guesses or falls back).
-- **FMRL Last-Resort Controller & Consistency:**
-  - `atax_ci_run` routes `local_runtime -> external_ci (CircleCI, Azure DevOps, GitLab, Bitbucket) -> github_actions -> fmrl_last_resort` and invokes FMRL only when no higher-tier path is eligible.
+  - Auto-selects when exactly one account exists.
+  - Requires explicit `account` alias when multiple accounts exist (never guesses or falls back).
+- **FMRL Controller & Consistency:**
   - `assertOwner(env)` validates `MCP_GITHUB_OWNER` format without locking the runtime to a hardcoded developer handle.
   - `atax_fmrl_create_run_dispose` returns `{ request_id, account, dispatched_account, controller }`.
   - `atax_fmrl_get_status` accepts `account` and optional `dispatched_account`, failing closed before touching GitHub if they mismatch, and verifies cleanup via anonymous `GET /repos/<owner>/FMRL-<run_id>-<attempt>` returning `404`.

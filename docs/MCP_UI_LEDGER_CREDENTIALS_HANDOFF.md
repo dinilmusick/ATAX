@@ -32,12 +32,11 @@ ATAX_SUPABASE_SECRET_KEY=
 
 Introduce versioned migrations and server-owned transactions for a private provider-account registry. Suggested internal structure, subject to schema reconciliation:
 
-- `atax_private.provider_accounts`: opaque ID, owner/principal ID, provider (any of the 24 registered providers: `github`, `cloudflare`, `vercel`, `neon`, `supabase`, `circleci`, `gitlab`, `azure_devops`, `bitbucket`, `google_cloud`, `fly_io`, `render`, `railway`, etc.), normalized alias, optional provider account/organization/project ID, scoped capability metadata, policy constraints, verified identity, last probe/status, vault secret reference, created/updated/rotated timestamps.
+- `atax_private.provider_accounts`: opaque ID, owner/principal ID, provider (`github` | `cloudflare` | `vercel`), normalized alias, optional provider account/organization ID, scoped capability metadata, status, vault secret reference, created/updated/rotated timestamps.
 - `atax_private.mcp_server_settings`: authenticated owner identity policy, OAuth resource configuration, canonical GitHub owner/FMRL policies, approved workflows and feature flags (no plaintext secrets).
 - `atax_private.provider_credential_audit`: actor, provider-account reference, action (`create`, `rotate`, `test`, `disable`, `delete`), timestamp and redacted status. **Never record credential content.**
-- `atax_private.provider_capability_usage`, `atax_private.repository_backup_policies`, `atax_private.repository_backup_runs`, and `atax_private.routing_executions`: native-unit quota snapshots, independent `1 -> N` mirror policies/runs, and auditable gravity-routed CI/compute execution records.
 
-Preserve multiple separately named accounts per provider. Never automatically select an arbitrary account when multiple are configured outside explicit capacity-gravity routing (`atax_routing_evaluate` / `atax_ci_run` / `atax_compute_request`). Use an explicit account selector/opaque ID when targeting a specific account and verify the authenticated principal is authorized for that account and operation. Keep provider-specific adapters narrowly scoped and audited.
+Preserve multiple separately named GitHub, Cloudflare and Vercel accounts. Never automatically select an arbitrary account when multiple are configured. Use an explicit account selector/opaque ID and verify the authenticated principal is authorized for that account and operation. Keep provider-specific adapters narrowly scoped and audited; Vercel is **not currently implemented** in the existing MCP provider adapter and must not appear live in the UI until a real adapter and tests exist.
 
 All privileged mutation/decryption must occur in authenticated server code and guarded SQL/RPC transactions with explicit grants. Follow row-level security where appropriate, prohibit direct public table access, resist account-ID substitution, and test owner isolation. Do not place private credentials or secrets in public Git repositories, workflow inputs, logs, database query results to agents, or UI responses.
 
@@ -47,35 +46,24 @@ The previous read-only UI handoff (`docs/AI_STUDIO_REACT_HANDOFF.md`) is **expan
 
 Minimum UI:
 1. **MCP connection/status**: ledger transport configured/unconfigured; maintainer vs restricted socket release status; real signed-in identity; no secrets displayed.
-2. **Unified Providers & Accounts**: 24-provider capability catalog (`GET /api/settings/catalog`), capability filter pills/drawer, multi-account Vault list (`atax_private.provider_accounts`), native-unit quota meters, and metadata/policy constraints editor; add as many accounts per provider as required.
+2. **Provider accounts**: separate GitHub, Cloudflare and Vercel sections; list aliases, capability scope, owner, last test/rotation and connected/disabled status; add as many accounts as required.
 3. **Add / rotate / revoke credentials**: protected write-only forms delivered to the authenticated server over HTTPS, with no browser persistence, query-string tokens or secret echo. Display masked status, never stored values. Confirm destructive revocations.
-4. **Connection probe & live usage**: server-side least-privilege provider probe using only the selected account (`test` + native-unit usage refresh); show safe verified identity and quota snapshot; no raw upstream tokens or payloads.
-5. **Repository Backups (`1 -> N`)**: independent backup policy editor (`source -> 0..N destination mirrors`), conflict/visibility policy, manual sync trigger, and verified destination SHA receipts.
-6. **CI/CD & Compute Gravity Router**: interactive capability evaluator and dispatcher (`A. local_runtime -> B. external_ci -> C. github_actions -> D. fmrl_last_resort`), Cloud Shell contract telemetry, and recent execution logs.
-7. **Existing graph read views**: Universe → Systems → Visions → Goals → Tasks, dependencies, heartbeat/lease evidence and independent verification; retain prior UI handoff semantics.
+4. **Connection test**: server-side least-privilege provider probe using only the selected account; show a safe success/error result; no raw upstream tokens or payloads.
+5. **Access and policy**: owner identities, approved GitHub/FMRL targets, OAuth settings, workflow grants and independently verified deployment/health indicators, all loaded from the ledger after authorization.
+6. **Existing graph read views**: Universe → Systems → Visions → Goals → Tasks, dependencies, heartbeat/lease evidence and independent verification; retain prior UI handoff semantics.
 
-Frontend uses an authenticated same-origin server adapter and **no browser database connection**. The UI lives cleanly in `src/` with thin shared handlers (`server/settingsControlPlane.ts`, `server/supabaseVault.ts`, `server/supabaseSubstrate.ts`) consumed by both `worker-dashboard.ts` and `server.ts`. Never import `ATAX_SUPABASE_SECRET_KEY` or `ATAX_SUPABASE_URL` into the browser bundle or return raw Vault secrets.
+Frontend uses an authenticated same-origin server adapter and **no browser database connection**. The UI lives cleanly in `src/` with thin shared handlers (`server/settingsControlPlane.ts`, `server/supabaseVault.ts`, `server/supabaseSubstrate.ts`) consumed by both `worker-dashboard.ts` and `server.ts`. Never import `ATAX_SUPABASE_SECRET_KEY` or `ATAX_SUPABASE_URL` into the browser bundle or return raw Vault secrets. No vendor-specific Luth/ULTRST dependency.
 
 Implemented server API routes:
 ```
 GET    /api/settings/status
-GET    /api/settings/catalog
 POST   /api/settings/auth/unlock
 POST   /api/settings/auth/logout
 GET    /api/settings/providers
 POST   /api/settings/providers
 POST   /api/settings/providers/:provider/:alias/test
-GET    /api/settings/providers/:provider/:alias/usage
 PATCH  /api/settings/providers/:provider/:alias/enabled
 DELETE /api/settings/providers/:provider/:alias
-GET    /api/settings/capabilities/overview
-POST   /api/settings/routing/evaluate
-POST   /api/settings/routing/execute
-GET    /api/settings/routing/executions
-GET    /api/settings/backups
-POST   /api/settings/backups
-POST   /api/settings/backups/:id/sync
-DELETE /api/settings/backups/:id
 GET    /api/substrate/systems
 GET    /api/substrate/visions-goals
 GET    /api/substrate/skills
@@ -93,7 +81,7 @@ All routes must authenticate and authorize server-side. Enforce input schema, si
 
 - Clean MCP/UI server launch with **only** `ATAX_SUPABASE_URL` and `ATAX_SUPABASE_SECRET_KEY` configured over HTTPS Data API / PostgREST; zero PostgreSQL TCP drivers (`postgres.js`) or legacy per-provider env secrets.
 - Secure owner login and durable configuration retrieval using ledger data, without a browser-held privileged database credential.
-- Add, enumerate, rotate, test and disable multiple accounts across providers (GitHub, Cloudflare, Vercel, Neon, CircleCI, GitLab, Azure DevOps, Bitbucket, Google Cloud, etc.) with native-unit capacity tracking and independent backup policies.
+- Add, enumerate, rotate, test and disable **two or more** GitHub accounts and Cloudflare accounts; Vercel only after its real adapter succeeds.
 - Negative checks: anonymous user, cross-owner ID, stale session, denied scope, restricted socket, invalid token, secret echo, logged URL/credential, CSRF and leaked React bundle all fail closed.
 - Live task claim/fence/verification behavior remains unchanged; existing ChatGPT direct GitHub + Supabase connectors still function during MCP downtime.
 - Exact-SHA tests, security gates, disposable DB migration/RLS, deployment and independently observed end-to-end evidence are attached to a reviewed PR before merge/production activation. No unverified PR is merged merely to make the UI generator see it.

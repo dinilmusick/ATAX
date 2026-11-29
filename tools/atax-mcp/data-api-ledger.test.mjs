@@ -234,13 +234,13 @@ test('Config 1.11: Zero secret leakage in thrown config error messages', () => {
 // 2. ALLOWLIST ENFORCEMENT (assertAllowedRpc & CANONICAL_RPC_ALLOWLIST)
 // ============================================================================
 
-test('Allowlist 2.1: Allowlist contains exactly 53 canonical functions and is frozen', () => {
-  assert.equal(CANONICAL_RPC_ALLOWLIST.size, 53);
+test('Allowlist 2.1: Allowlist contains exactly 73 canonical functions and is frozen', () => {
+  assert.equal(CANONICAL_RPC_ALLOWLIST.size, 73);
   assert.ok(Object.isFrozen(CANONICAL_RPC_ALLOWLIST));
   assert.equal(ALLOWED_RPCS, CANONICAL_RPC_ALLOWLIST);
 });
 
-test('Allowlist 2.2: All canonical ATAX functions are allowed without exception', () => {
+test('Allowlist 2.2: All 73 canonical ATAX functions are allowed without exception', () => {
   const expected = [
     'agent_context_overview', 'atax_context_snapshot', 'system_improvement_context',
     'goal_ledger_overview', 'goal_ledger_get_by_key', 'goal_ledger_resume_by_key',
@@ -257,12 +257,21 @@ test('Allowlist 2.2: All canonical ATAX functions are allowed without exception'
     'task_ledger_claim_verification_for_task', 'task_ledger_verify_result_claimed',
     'atax_socket_execute_v1',
     'atax_mcp_skills_search_v1', 'atax_mcp_skill_get_v1', 'atax_mcp_skills_catalog_v1',
+    'atax_mcp_skills_search_v2', 'atax_mcp_skill_get_v2', 'atax_mcp_skill_executable_spec_v2', 'atax_mcp_skill_register_v1',
     'atax_mcp_runtime_config_v1', 'atax_mcp_socket_config_v1',
     'atax_mcp_audit_provider_test_v2', 'atax_mcp_capability_usage_list_v1',
     'atax_mcp_upsert_capability_usage_v1', 'atax_mcp_backup_policies_list_v1',
     'atax_mcp_backup_policy_upsert_v1', 'atax_mcp_backup_policy_delete_v1',
     'atax_mcp_backup_run_record_v1', 'atax_mcp_routing_execution_record_v1',
     'atax_mcp_routing_executions_list_v1',
+    'atax_mcp_capabilities_search_v1', 'atax_mcp_capability_create_v1', 'atax_mcp_capability_get_v1',
+    'atax_mcp_capability_update_v1', 'atax_mcp_capability_delete_v1', 'atax_mcp_capability_resolve_v1',
+    'atax_mcp_capability_skill_attach_v1', 'atax_mcp_capability_skill_detach_v1',
+    'atax_mcp_capability_endpoint_upsert_v1', 'atax_mcp_capability_endpoint_get_v1', 'atax_mcp_capability_endpoint_delete_v1',
+    'atax_mcp_capability_server_upsert_v1', 'atax_mcp_capability_server_list_v1', 'atax_mcp_capability_server_sync_tools_v1',
+    'atax_mcp_capability_mcp_export_upsert_v1', 'atax_mcp_capability_mcp_export_get_v1',
+    'atax_mcp_goal_set_capabilities_v1', 'atax_mcp_task_set_capabilities_v1',
+    'atax_mcp_hydrate_capabilities_v1', 'atax_mcp_task_hydrate_v1',
   ];
 
   for (const name of expected) {

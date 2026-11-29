@@ -2,27 +2,22 @@
 
 ## Tool-selection rule — begin here
 
-**ATAX is a persistent control plane, NOT an execution runner or agent scheduler.** Always hydrate canonical Supabase context and current skills first. Then use tools in strict order (`A -> B -> C -> D`):
+**ATAX is a persistent control plane, NOT an execution runner or agent scheduler.** Always hydrate canonical Supabase context and current skills first. Then use tools in this order:
 
-1. **A. `local_runtime`:** clone the actual target repository in the agent's own container; edit and test there. **Never** use `dinilmusick/ATAX` as a target checkout.
-2. **B. Eligible `external_ci` / `C. github_actions`:** call `atax_ci_run` (or `atax_routing_evaluate`) first. The gravity router automatically ranks eligible external CI accounts (`circleci`, `azure_devops`, `gitlab` with tier/external-repo gating, `bitbucket`) by native-unit remaining capacity before falling back to permitted GitHub Actions.
-3. **Need a permanent GitHub repository or 1->N backup:** invoke `atax_github_repository_create` (persistent repos, never `FMRL-*`) and manage independent repository mirroring via `atax_backup_policy_upsert` + `atax_backup_sync`. GitHub-native ATAX scripts `tools/github/create_repository.py` and `repository_lifecycle.py` remain valid for agents with repository access.
-4. **D. `fmrl_last_resort` (only when A/B/C are unavailable):** invoke `atax_ci_run` (which selects FMRL only as last resort) or `atax_fmrl_create_run_dispose` with the exact 40-character lowercase target commit SHA, then **poll** `atax_fmrl_get_status` (or `atax_ci_inspect`) with its returned correlation ID. The controller runs `.github/workflows/private-repo-ci.yml` on ATAX as a pure control plane and provisions a **public FMRL-*** repository for one finite job. Private source is cloned only inside its ephemeral runner, never committed to FMRL or ATAX.
-5. **Mandatory end state:** record both the CI outcome and (when FMRL was used) independent FMRL 404 deletion proof as evidence in the Supabase ledger, then have a separate verifier review it. If execution or cleanup fails, retain a blocker; **never** claim success or use ATAX Actions / Agent-Workspace-1 as fallback.
+1. **Local target available:** clone the actual target repository in the agent's own container; edit and test there. **Never** use `dinilmusick/ATAX` as a target checkout.
+2. **Need a permanent GitHub repository:** invoke `atax_github_repository_create`, optionally `atax_github_repository_inspect` to inspect it. New application and framework repositories are persistent; **do not** name them `FMRL-*`. GitHub-native ATAX scripts `tools/github/create_repository.py` and `repository_lifecycle.py` remain valid for agents with repository access.
+3. **Need remote CI for an allowed private target:** invoke `atax_fmrl_create_run_dispose` with the exact 40-character lowercase target commit SHA, then **poll** `atax_fmrl_get_status` with its returned `request_id`. The controller runs `.github/workflows/private-repo-ci.yml` on ATAX as a pure control plane and provisions a **public FMRL-*** repository for one finite job. Private source is cloned only inside its ephemeral runner, never committed to FMRL or ATAX.
+4. **Mandatory end state:** record both the CI outcome and independent FMRL 404 deletion proof as evidence in the Supabase ledger, then have a separate verifier review it. If execution or cleanup fails, retain a blocker; **never** claim success or use ATAX Actions / Agent-Workspace-1 as fallback.
 
 ### MCP tools and exact access scopes
 
 | Tool | Scope | Purpose |
 | --- | --- | --- |
 | `atax_github_workflows_guide` | `atax:read` | Discover workflow choice and strict safety boundaries. |
-| `atax_providers_list` / `atax_accounts_list` / `atax_capabilities_list` / `atax_capability_spec` | `atax:read` | Inspect the 24-provider registry, active accounts, and capability contracts. |
-| `atax_account_probe` / `atax_capacity_usage` | `atax:read` | Probe account identity and refresh native-unit quota snapshots. |
-| `atax_routing_evaluate` / `atax_ci_run` / `atax_ci_inspect` / `atax_compute_request` | `atax:read` / `atax:fmrl:execute` | Evaluate capacity gravity (`A -> B -> C -> D`) and dispatch/inspect CI or compute workloads. |
-| `atax_backup_policy_list` / `atax_backup_policy_upsert` / `atax_backup_policy_delete` / `atax_backup_sync` | `atax:read` / `atax:write` | Manage independent `1 -> 0..N` repository backup & mirror policies. |
 | `atax_github_repository_inspect` | `atax:github:read` | Verify owner, URL, visibility and default branch. |
 | `atax_github_repository_create` | `atax:github:create` | Create a **permanent** GitHub repository, private by default, initialized by default; reject reserved `FMRL-*` and `ATAX`. |
-| `atax_fmrl_create_run_dispose` | `atax:fmrl:execute` | Direct last-resort dispatch of canonical FMRL controller for an allowlisted private target at an exact SHA. |
-| `atax_fmrl_get_status` | `atax:fmrl:execute` | Retrieve a specific FMRL controller run by correlation ID; check terminal CI status, cleanup steps, and independent public 404. |
+| `atax_fmrl_create_run_dispose` | `atax:fmrl:execute` | Dispatch current canonical FMRL controller for an allowlisted private target at an exact SHA. Returns *dispatch acknowledgement*, **not** completion. |
+| `atax_fmrl_get_status` | `atax:fmrl:execute` | Retrieve a specific controller run by correlation ID (or ID+run ID); check terminal CI status, successful bridge provision/cleanup steps, and independent public 404. |
 
 The server also advertises this guide as MCP resource `atax://guides/github-workflows` and an MCP prompt named `atax-github-workflow`. The `initialize` response tells incoming agents to read the guide before GitHub work. The MCP GitHub path is **optional**; GitHub-native ATAX scripts and direct Supabase operations do not require MCP uptime.
 

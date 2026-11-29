@@ -20,13 +20,13 @@ const s = (description,maxLength=256)=>({type:'string',minLength:1,maxLength,des
 const tool = (name,description,scope,inputSchema,invoke)=>({name,description,scope,inputSchema,invoke});
 
 export const githubGuide = Object.freeze({
-  title:'ATAX GitHub, external CI, and disposable FMRL workflows',
-  canonical:'GitHub-native repo/tools remains fully supported; this MCP surface and the unified capability/gravity router share the same ATAX control plane.',
+  title:'ATAX GitHub and disposable FMRL workflows',
+  canonical:'GitHub-native repo/tools remains fully supported; this MCP surface is an alternate interface to the same ATAX control plane.',
   order:[
     'Always hydrate ATAX Supabase context and current skills and claim an eligible ledger task before work.',
-    'CI/CD routing order is strictly: (A) authorized local container runtime -> (B) eligible external CI (CircleCI, Azure Pipelines, GitLab, Bitbucket) -> (C) GitHub Actions where permitted -> (D) disposable public FMRL-* bridge ONLY as LAST RESORT.',
-    'Create a permanent project with atax_github_repository_create. It never creates FMRL repositories or grants CI execution. Repository backups live independently under atax_backup_policy_*.',
-    'Only when Tiers A-C are unavailable/insufficient for a private GitHub target, call atax_fmrl_create_run_dispose (or atax_ci_run) with exact 40-character target commit SHA. This provisions FMRL-*, runs checks, and ALWAYS deletes FMRL.',
+    'Use your own agent container and clone the TARGET repo there when possible; never use ATAX as a checkout workspace.',
+    'Create a permanent project with atax_github_repository_create. It never creates FMRL repositories or grants CI execution.',
+    'For private-target remote CI when local execution is unavailable/insufficient, call atax_fmrl_create_run_dispose with exact 40-character target commit SHA. This dispatches ATAX control-plane workflow; it alone provisions FMRL-*, runs checks and always attempts cleanup.',
     'Poll atax_fmrl_get_status with the returned request_id. Dispatch acceptance is NOT an execution result. Verify controller and disposable CI result plus independent bridge deletion/404. Failed cleanup is a blocker, never success.',
     'Record the precise result and evidence in the canonical ledger; obtain a separate verifier. Do not self-verify.',
   ],
@@ -34,7 +34,6 @@ export const githubGuide = Object.freeze({
     'FMRL public repos contain ONLY a trusted static CI bridge; a private target is cloned only inside the FMRL ephemeral runner.',
     'Do not put private source, secrets, target SHA, private target paths or raw logs in public FMRL commits, artifacts or MCP responses.',
     'Never run target code or private checkouts in ATAX Actions, nor fall back to Agent-Workspace-1.',
-    'Backup mirror repositories are passive safety destinations and MUST NEVER become accidental canonical CI/execution sources.',
     'Do not reuse one MCP operator token for worker and independent verifier; tool permissions are scope-gated.',
     'Permanent repositories and disposable FMRL have separate creation permissions; FMRL has mandatory teardown on failure as well as success.',
     'Never mistake a GitHub 403/429 rate-limit error for deletion proof; only independent 404 (plus precreation evidence) verifies cleanup.',

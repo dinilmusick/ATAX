@@ -13,9 +13,9 @@ This document configures **only the third mode**, the single-owner remote MCP Wo
 | --- | --- | --- |
 | **GitHub connector only** | Repository-level GitHub connection; trusted GitHub Actions secrets or a separately authorized runtime powers live Supabase RPC calls. A plain GitHub connector **cannot** read database secrets or live state automatically. | One ATAX Supabase ledger; GitHub-only live task bridge parity remains to be certified |
 | **GitHub + Supabase connectors** | Existing ChatGPT/agent direct GitHub and Supabase tools, each using its own granted account authorization. No MCP dependency. | The **same** ATAX Supabase ledger |
-| **Remote MCP** | Client authenticates to the MCP resource; the Worker admits only the configured owner and consumes owner-managed **Supabase Vault + Worker secrets** for unified providers (`github`, `cloudflare`, `vercel`, `neon`, `circleci`, `gitlab`, `azure_devops`, `bitbucket`, `google_cloud`, etc.) and the canonical ledger. | The **same** ATAX Supabase ledger and guarded RPCs |
+| **Remote MCP** | Client authenticates to the MCP resource; the Worker admits only the configured owner and consumes owner-managed **Cloudflare Worker secrets** for GitHub/Cloudflare/Supabase. | The **same** ATAX Supabase ledger and guarded RPCs |
 
-Do not make either direct connector path depend on MCP uptime, Cloudflare deployment, Worker credentials or Worker code. All three must use the canonical task-socket claim, fencing, checkpoint and independent verification contracts; no vendor-specific agent identity or resident orchestration. The Worker exposes the unified 24-provider capability registry, native-unit capacity gravity router, independent repository backup/mirror policies, and GitHub/FMRL/Cloudflare/Vercel/CI/Compute tools; full three-mode tool parity remains an **acceptance target** until GitHub-only bridge parity is certified.
+Do not make either direct connector path depend on MCP uptime, Cloudflare deployment, Worker credentials or Worker code. All three must use the canonical task-socket claim, fencing, checkpoint and independent verification contracts; no vendor-specific agent identity or resident orchestration. The Worker currently exposes bounded GitHub operations and Cloudflare read-only diagnostics; full three-mode tool parity is an **acceptance target**, not current fact.
 
 ## Task sockets: substrate invariant
 
@@ -59,13 +59,13 @@ Owner authentication policies (`MCP_OWNER_SUBJECT`, `MCP_SHARED_TOKEN_SHA256`, `
 
 ## Add named provider accounts via Supabase Vault
 
-Manage named credentials across all 24 supported providers (**GitHub**, **Cloudflare**, **Vercel**, **Neon**, **Supabase**, **CircleCI**, **GitLab**, **Azure DevOps**, **Bitbucket**, **Google Cloud**, **Fly.io**, **Render**, **Railway**, etc.) through the authenticated Settings UI (`/api/settings/providers`), which stores tokens encrypted inside **Supabase Vault** (`atax_private.provider_accounts` + `vault.secrets`) under the singleton instance owner. Never store secret values in git, `wrangler.toml`, chats, issues, or logs.
+Manage named **GitHub** and **Cloudflare** credentials through the authenticated Settings UI (`/api/settings/providers`), which stores tokens encrypted inside **Supabase Vault** (`atax_private.provider_accounts` + `vault.secrets`) under the singleton instance owner. Never store secret values in git, `wrangler.toml`, chats, issues, or logs.
 
-Initialize the instance passkey once via Supabase SQL Editor (`SELECT atax_private.initialize_instance_passkey_v1('<12+ char passkey>');`), then unlock the Settings UI with `Enter passkey` to add, test, enable/disable, rotate, revoke aliases, configure independent `1 -> N` repository backup policies (`/api/settings/backups`), or evaluate/execute capacity-gravity routing (`/api/settings/routing/*`).
+Initialize the instance passkey once via Supabase SQL Editor (`SELECT atax_private.initialize_instance_passkey_v1('<12+ char passkey>');`), then unlock the Settings UI with `Enter passkey` to add, test, enable/disable, rotate, or revoke aliases.
 
 - **Troubleshooting Settings `Test` button:** `/api/settings/providers/:provider/:alias/test` resolves the instance owner from the canonical database before calling `vault.testAccountConnection(ownerSubject, provider, alias)` and returns `503` if the instance owner is not configured or session is invalid, or `404` if the account alias is disabled in Vault (only enabled accounts are active in `atax_mcp_runtime_config_v1`).
-- **Multi-account & Gravity Routing:** `atax_accounts_list` / `atax_provider_accounts_list` list aliases only. Single-provider tools require an explicit `account` when >1 active account exists; `atax_routing_evaluate`, `atax_ci_run`, and `atax_compute_request` evaluate eligible accounts in native quota units and pick the top-weighted eligible candidate cleanly (`A. local_runtime -> B. external_ci -> C. github_actions -> D. fmrl_last_resort`).
-- Configure `MCP_GITHUB_OWNER` (valid GitHub login for the ATAX controller repo); FMRL last-resort dispatch accepts any target repository under this owner. Selected credentials never leak in responses or logs.
+- **Multi-account GitHub + FMRL:** `atax_provider_accounts_list` lists aliases only. When two or more GitHub accounts are registered (e.g. `PERSONAL`, `WORK`), callers must specify `account` explicitly on every GitHub and FMRL tool call; `atax_fmrl_create_run_dispose` returns `dispatched_account`, which can be passed back to `atax_fmrl_get_status` to enforce same-account polling.
+- Configure `MCP_GITHUB_OWNER` (valid GitHub login for the ATAX controller repo); FMRL dispatch accepts any target repository under this owner. Selected GitHub credentials never leak in responses or logs.
 
 ## GitHub repository secrets are a separate boundary
 
@@ -84,7 +84,7 @@ Do not grant secrets to arbitrary PR workflows, untrusted code, or general-purpo
 
 ## Release/verification contract
 
-1. Run `npm test` (including `node --test tools/atax-mcp/*.test.mjs server/*.test.ts`) and `npm run lint` on the exact commit; verify zero multi-user credential leaks and zero secret values in results.
+1. Run `node --check` on every Worker module and `node --test tools/atax-mcp/*.test.mjs` on the exact commit; verify no multi-user credential vault, no Vercel tools and no secret values in results.
 2. Confirm the target Worker actually has `ATAX_SUPABASE_URL` and `ATAX_SUPABASE_SECRET_KEY` secrets configured, and verified owner OAuth admission. Provider credentials are managed via Supabase Vault, not direct Worker secrets. A public `/health` result alone does not prove readiness.
 3. Verify an unauthorized identity gets no tools; the actual owner completes `initialize`, `tools/list`, `atax_context`, `atax_skill_get`, named account listing and GitHub/Cloudflare reads.
 4. Verify real GitHub repository operation and FMRL controller execution/cleanup; ensure test actors and an independent verifier retain distinct identities and scopes.

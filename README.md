@@ -138,7 +138,7 @@ ATAX maintains preemptive strategic guidance as durable state. State-changing MC
 
 ### Private-repository CI
 
-ATAX routes CI/CD strictly through `A. local_runtime -> B. external_ci (eligible CircleCI, Azure DevOps, GitLab, Bitbucket) -> C. permitted github_actions -> D. fmrl_last_resort`. When no preferred local or external CI runner is eligible/permitted for a private repository, agents invoke `atax_ci_run` (or `atax_fmrl_create_run_dispose` directly) to use the disposable FMRL bridge, poll `atax_fmrl_get_status` to terminal state, and require independent HTTP 404 cleanup verification before accepting CI evidence. Direct private-repository workflow dispatch outside permitted bounds stays blocked.
+For private repositories, agents must prefer the disposable FMRL System inside ATAX rather than dispatching or rerunning private GitHub Actions. Direct private-repository workflow dispatch/rerun is blocked by the MCP gateway. Use atax_fmrl_create_run_dispose, poll atax_fmrl_get_status to terminal state, and require independent cleanup verification before accepting CI evidence.
 
 ## Resume or create work
 
@@ -153,16 +153,15 @@ For a new objective, describe the outcome normally. The orchestrator creates a t
 ATAX is **only the control plane and tool source**, never a checkout workspace or GitHub Actions runner for target code. No target/private checkout, installation, build, test, `act` invocation, or coding commands may run in `dinilmusick/ATAX` Actions. The historical ATAX-as-workspace and Agent-Workspace-1 patterns are forbidden.
 
 Execution priority:
-1. **`local_runtime`:** Use the agent's own container/runtime; clone the **target repository** directly there (if authorized), edit and test locally. ATAX tools may be downloaded as tooling, but the ATAX repository must not become the target checkout or runner.
-2. **Eligible `external_ci`:** When remote CI is needed, prefer eligible external CI providers (`circleci`, `azure_devops`, `gitlab` honoring tier/external-repo gating, `bitbucket`) selected by native-unit capacity gravity.
-3. **Permitted `github_actions`:** Use direct GitHub Actions on the target repository when permitted by policy.
-4. **`fmrl_last_resort`:** Only when local execution, eligible external CI, and permitted GitHub Actions are unavailable or ineligible, provision an **FMRL-prefixed, one-job disposable public repository** through `tools/github/disposable_workspace.py` or ATAX's control-plane workflow (`atax_ci_run` / `atax_fmrl_create_run_dispose`). This is the **only** remote ATAX-orchestrated GitHub compute location for private targets.
-5. **Strict FMRL isolation & cleanup:** The FMRL public repository contains only bridge workflow code. Authorized private source is checked out **only inside its transient runner** and never pushed, artifacted, cached, or committed to the public repository. The checkout token is used only by the clone step; target commands receive no repository token. Run and inspect checks, record evidence, obtain independent verification, **delete FMRL**, and independently confirm the repository returns 404. Deletion is mandatory on failure as well as success; failed cleanup is a blocker, not completion.
-6. If no eligible CI route succeeds and FMRL cannot be provisioned, report the blocker and preserve work in the ledger. **Never fall back to ATAX or unpermitted private-repository Actions execution.**
+1. Use the agent's own container/runtime; clone the **target repository** directly there (if authorized), edit and test locally. ATAX tools may be downloaded as tooling, but the ATAX repository must not become the target checkout or runner.
+2. If local execution is unavailable, inaccessible, insufficient, or remote public Actions evidence is required, provision an **FMRL-prefixed, one-job disposable public repository** through `tools/github/disposable_workspace.py` or ATAX's control-plane workflow. This is the **only** remote GitHub compute location for private targets.
+3. The FMRL public repository contains only bridge workflow code. Authorized private source is checked out **only inside its transient runner** and never pushed, artifacted, cached, or committed to the public repository. The checkout token is used only by the clone step; target commands receive no repository token.
+4. Run and inspect checks, record evidence, obtain independent verification, **delete FMRL**, and independently confirm the repository returns 404. Deletion is mandatory on failure as well as success; failed cleanup is a blocker, not completion.
+5. If FMRL cannot be provisioned, report the blocker and preserve work in the ledger. **Never fall back to ATAX or private-repository Actions execution.**
 
 A new permanent repository (plain or Skipo) is a different lifecycle from disposable FMRL compute. Keep the two workflows separate.
 
-Container-first execution does not require ATAX to host target code. FMRL is a last-resort disposable public compute bridge for private target CI; it is deleted after verification. Use `tools/github/disposable_workspace.py` and `.github/workflows/private-repo-ci.yml` only as the provisioning/control-plane entry points.
+Container-first execution does not require ATAX to host target code. FMRL is a disposable public compute bridge for private target CI; it is deleted after verification. Use `tools/github/disposable_workspace.py` and `.github/workflows/private-repo-ci.yml` only as the provisioning/control-plane entry points.
 
 ## Architecture
 
@@ -218,4 +217,17 @@ User-defined goal priority is a separate normalized 0..1 signal. Claim ordering 
 
 ## Private-repository CI boundary
 
-See [Mandatory FMRL execution boundary](#mandatory-fmrl-execution-boundary) above (`A. local_runtime -> B. external_ci -> C. github_actions -> D. fmrl_last_resort`). The former direct ATAX CI implementation and issue-triggered development runner are retired. Any legacy reference to ATAX as the execution repository is superseded by this rule.
+## Mandatory FMRL execution boundary
+
+ATAX is **only the control plane and tool source**, never a checkout workspace or GitHub Actions runner for target code. No target/private checkout, installation, build, test, `act` invocation, or coding commands may run in `dinilmusick/ATAX` Actions. The historical ATAX-as-workspace and Agent-Workspace-1 patterns are forbidden.
+
+Execution priority:
+1. Use the agent's own container/runtime; clone the **target repository** directly there (if authorized), edit and test locally. ATAX tools may be downloaded as tooling, but the ATAX repository must not become the target checkout or runner.
+2. If local execution is unavailable, inaccessible, insufficient, or remote public Actions evidence is required, provision an **FMRL-prefixed, one-job disposable public repository** through `tools/github/disposable_workspace.py` or ATAX's control-plane workflow. This is the **only** remote GitHub compute location for private targets.
+3. The FMRL public repository contains only bridge workflow code. Authorized private source is checked out **only inside its transient runner** and never pushed, artifacted, cached, or committed to the public repository. The checkout token is used only by the clone step; target commands receive no repository token.
+4. Run and inspect checks, record evidence, obtain independent verification, **delete FMRL**, and independently confirm the repository returns 404. Deletion is mandatory on failure as well as success; failed cleanup is a blocker, not completion.
+5. If FMRL cannot be provisioned, report the blocker and preserve work in the ledger. **Never fall back to ATAX or private-repository Actions execution.**
+
+A new permanent repository (plain or Skipo) is a different lifecycle from disposable FMRL compute. Keep the two workflows separate.
+
+The former direct ATAX CI implementation and issue-triggered development runner are retired. Any legacy reference to ATAX as the execution repository is superseded by this rule.

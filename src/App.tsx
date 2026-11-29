@@ -44,15 +44,15 @@ export default function App() {
     <div className="min-h-screen bg-[#140D0B] text-[#F2EBE1] flex flex-col">
       {/* Top Bar: Wordmark — Icon-Only Tab Navigation — Icon-Only Primary Action */}
       <header className="border-b border-[#382821] bg-[#1A110E] sticky top-0 z-40">
-        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-8">
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        <div className="max-w-[1440px] mx-auto px-6 h-16 flex items-center justify-between gap-8">
+          <div className="flex items-center gap-3 shrink-0">
             <HayateCrest />
-            <span className="font-display text-base sm:text-lg font-bold tracking-[0.14em] uppercase text-[#F7F3EC] whitespace-nowrap hidden sm:inline">
+            <span className="font-display text-lg font-bold tracking-[0.14em] uppercase text-[#F7F3EC] whitespace-nowrap">
               ATAX
             </span>
           </div>
 
-          <nav aria-label="Primary Substrate Views" className="flex items-center gap-1.5 sm:gap-2">
+          <nav aria-label="Primary Substrate Views" className="flex items-center gap-2">
             <IconButton
               label="Systems"
               active={activeTab === 'systems'}
@@ -90,7 +90,7 @@ export default function App() {
             </IconButton>
 
             <IconButton
-              label="Settings & Accounts"
+              label="Vault & Environment Settings"
               active={activeTab === 'settings'}
               variant="accent"
               onClick={() => setActiveTab('settings')}
@@ -112,7 +112,7 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 flex flex-col">
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-6 py-5 flex flex-col">
         {activeTab === 'systems' && (
           <SystemsGraphView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}

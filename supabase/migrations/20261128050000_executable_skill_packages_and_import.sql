@@ -38,82 +38,7 @@ declare
   asset jsonb;
   asset_count integer := 0;
 begin
-  if skill_slug !~ '^[a-z0-9]+(?:-[a-z0-9]+)*(slug_in text)
-returns jsonb
-language sql
-stable
-security definer
-set search_path = pg_catalog, public
-as $function$
-  select coalesce(jsonb_build_object(
-    'skill',to_jsonb(s),
-    'version',to_jsonb(v),
-    'assets',coalesce((
-      select jsonb_agg(to_jsonb(a) order by a.asset_path)
-      from public.skill_assets a where a.version_id=v.id
-    ),'[]'::jsonb)
-  ),jsonb_build_object('status','not_found','code','SKILL_NOT_FOUND'))
-  from public.skills s
-  join public.skill_versions v on v.id=s.current_version_id and v.is_published=true
-  where s.slug=slug_in and s.status='active'
-  limit 1;
-$function$;
-
-create or replace function public.atax_mcp_skills_search_v2(query_in text)
-returns setof jsonb
-language sql
-stable
-security definer
-set search_path = pg_catalog, public
-as $function$
-  select jsonb_build_object(
-    'id',s.id,'name',s.name,'slug',s.slug,'description',s.description,
-    'status',s.status,'current_version_id',s.current_version_id,
-    'version',v.version,
-    'executable',coalesce((v.manifest->'executable') is not null,false),
-    'asset_count',(select count(*) from public.skill_assets a where a.version_id=v.id)
-  )
-  from public.skills s
-  join public.skill_versions v on v.id=s.current_version_id and v.is_published=true
-  where s.status='active'
-    and (
-      nullif(btrim(query_in),'') is null
-      or lower(s.name) like '%'||lower(btrim(query_in))||'%'
-      or lower(s.slug) like '%'||lower(btrim(query_in))||'%'
-      or lower(coalesce(s.description,'')) like '%'||lower(btrim(query_in))||'%'
-      or lower(v.instructions) like '%'||lower(btrim(query_in))||'%'
-    )
-  order by s.name;
-$function$;
-
-create or replace function public.atax_mcp_skill_executable_spec_v2(slug_in text)
-returns jsonb
-language plpgsql
-stable
-security definer
-set search_path = pg_catalog, public
-as $function$
-declare m jsonb;
-begin
-  select v.manifest into m
-  from public.skills s join public.skill_versions v on v.id=s.current_version_id
-  where s.slug=slug_in and s.status='active' and v.is_published=true;
-  if m is null then return jsonb_build_object('status','not_found','code','SKILL_NOT_FOUND'); end if;
-  if coalesce(m->>'kind','')='instruction-skill' then
-    return jsonb_build_object('status','ok','kind','instruction-skill','execution',coalesce(m->'executable','{}'::jsonb),'source',coalesce(m->'source','{}'::jsonb));
-  end if;
-  if m->'executable' is null or jsonb_typeof(m->'executable')<>'object' then return jsonb_build_object('status','not_executable','code','SKILL_NOT_EXECUTABLE'); end if;
-  return public.atax_mcp_skill_executable_spec_v1(slug_in);
-end;
-$function$;
-
-grant execute on function public.atax_mcp_skill_register_v1(jsonb) to service_role;
-grant execute on function public.atax_mcp_skill_get_v2(text) to anon,authenticated,service_role;
-grant execute on function public.atax_mcp_skills_search_v1(text) to anon,authenticated,service_role;
-grant execute on function public.atax_mcp_skill_executable_spec_v2(text) to anon,authenticated,service_role;
-
-notify pgrst,'reload schema';
- or length(skill_slug) > 120 then raise exception 'invalid skill slug'; end if;
+  if skill_slug !~ '^[a-z0-9]+(?:-[a-z0-9]+)*$' or length(skill_slug) > 120 then raise exception 'invalid skill slug'; end if;
   if length(skill_name) not between 1 and 200 then raise exception 'invalid skill name'; end if;
   if length(version_text) > 64 then raise exception 'invalid skill version'; end if;
   if length(instructions_text) > 200000 then raise exception 'skill instructions too large'; end if;
@@ -202,21 +127,23 @@ stable
 security definer
 set search_path = pg_catalog, public
 as $function$
-declare m jsonb; e jsonb;
+declare m jsonb;
 begin
   select v.manifest into m
   from public.skills s join public.skill_versions v on v.id=s.current_version_id
   where s.slug=slug_in and s.status='active' and v.is_published=true;
   if m is null then return jsonb_build_object('status','not_found','code','SKILL_NOT_FOUND'); end if;
-  e:=m->'executable';
-  if e is null or jsonb_typeof(e)<>'object' then return jsonb_build_object('status','not_executable','code','SKILL_NOT_EXECUTABLE'); end if;
+  if coalesce(m->>'kind','')='instruction-skill' then
+    return jsonb_build_object('status','ok','kind','instruction-skill','execution',coalesce(m->'executable','{}'::jsonb),'source',coalesce(m->'source','{}'::jsonb));
+  end if;
+  if m->'executable' is null or jsonb_typeof(m->'executable')<>'object' then return jsonb_build_object('status','not_executable','code','SKILL_NOT_EXECUTABLE'); end if;
   return public.atax_mcp_skill_executable_spec_v1(slug_in);
 end;
 $function$;
 
 grant execute on function public.atax_mcp_skill_register_v1(jsonb) to service_role;
 grant execute on function public.atax_mcp_skill_get_v2(text) to anon,authenticated,service_role;
-grant execute on function public.atax_mcp_skills_search_v1(text) to anon,authenticated,service_role;
+grant execute on function public.atax_mcp_skills_search_v2(text) to anon,authenticated,service_role;
 grant execute on function public.atax_mcp_skill_executable_spec_v2(text) to anon,authenticated,service_role;
 
 notify pgrst,'reload schema';
