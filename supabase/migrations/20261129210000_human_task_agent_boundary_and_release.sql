@@ -163,7 +163,7 @@ BEGIN
   END IF;
 
   UPDATE public.tasks
-  SET loop_enabled=false,
+  SET loop_definition=coalesce(loop_definition,'{}'::jsonb) || '{"enabled":false}'::jsonb,
       checkpoints=CASE
         WHEN jsonb_typeof(checkpoints)='array' AND jsonb_array_length(checkpoints) > 0 THEN
           (
