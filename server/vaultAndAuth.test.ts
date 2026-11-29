@@ -568,3 +568,104 @@ test('createVaultService scrubs secrets and URLs from upstream PostgREST errors'
   assert.equal(scrubbed.includes('abc.supabase.co'), false);
   assert.equal(scrubbed.includes('abc.def.ghi'), false);
 });
+
+test('unified providers validate cleanly, persist metadata via _v2, and evaluate capability overview + native usage', async () => {
+  const secretKey = 'sb_secret_unified_test_key_0123456789';
+  const calls: Array<{ url: string; body: Record<string, unknown> | null }> = [];
+
+  for (const p of ['gitlab', 'circleci', 'azure_devops', 'bitbucket', 'google_cloud']) {
+    const validated = validateProviderInput({
+      provider: p,
+      alias: 'MAIN',
+      credential: 'synthetic-token-1234567890',
+      metadata: { plan_tier: 'premium' },
+    });
+    assert.equal(validated.provider, p);
+    assert.equal(validated.metadata?.plan_tier, 'premium');
+  }
+
+  const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+    calls.push({ url, body });
+
+    if (url.endsWith('/rest/v1/rpc/atax_mcp_instance_owner_subject_v1')) return Response.json('dinilmusick');
+    if (url.endsWith('/rest/v1/rpc/atax_mcp_upsert_provider_v2')) return Response.json('22222222-2222-4222-8222-222222222222');
+    if (url.endsWith('/rest/v1/rpc/atax_mcp_provider_summary_v1')) {
+      return Response.json([
+        {
+          id: '22222222-2222-4222-8222-222222222222',
+          provider: 'gitlab',
+          alias: 'MAIN',
+          accountId: 'dinil-group',
+          enabled: true,
+          metadata: { plan_tier: 'premium', namespace_id: '55' },
+          policyConstraints: {},
+          createdAt: '2026-11-29T00:00:00Z',
+          updatedAt: '2026-11-29T00:00:00Z',
+        },
+      ]);
+    }
+    if (url.endsWith('/rest/v1/rpc/atax_mcp_capability_usage_list_v1')) {
+      return Response.json([
+        {
+          provider: 'gitlab',
+          alias: 'MAIN',
+          capability: 'ci_cd',
+          quota_total: 10000,
+          quota_used: 250,
+          quota_remaining: 9750,
+          unit: 'compute_minutes',
+          observed_at: new Date().toISOString(),
+          confidence: 'fresh',
+        },
+      ]);
+    }
+    if (url.endsWith('/rest/v1/rpc/atax_mcp_runtime_config_v1')) {
+      return Response.json({
+        settings: { MCP_OWNER_SUBJECT: 'dinilmusick' },
+        accounts: [
+          {
+            provider: 'gitlab',
+            alias: 'MAIN',
+            token: 'glpat-secret-123456',
+            metadata: { plan_tier: 'premium', namespace_id: '55' },
+          },
+        ],
+      });
+    }
+    if (url.endsWith('/rest/v1/rpc/atax_mcp_upsert_capability_usage_v1')) {
+      return new Response(null, { status: 204 });
+    }
+    if (url === 'https://gitlab.com/api/graphql') {
+      return Response.json({ data: { ciMinutesUsage: { months: [{ nodes: [{ minutes: 250 }] }] } } });
+    }
+    return new Response('Not found', { status: 404 });
+  }) as typeof fetch;
+
+  const vault = createVaultService(
+    { ATAX_SUPABASE_URL: 'https://abc.supabase.co', ATAX_SUPABASE_SECRET_KEY: secretKey },
+    fakeFetch
+  );
+
+  const up = await vault.upsertSecret({
+    provider: 'gitlab',
+    alias: 'MAIN',
+    credential: 'glpat-secret-123456',
+    accountId: 'dinil-group',
+    metadata: { plan_tier: 'premium', namespace_id: '55' },
+  });
+  assert.equal(up.provider, 'gitlab');
+  assert.ok(calls.some((c) => c.url.endsWith('/atax_mcp_upsert_provider_v2')));
+
+  const overview = await vault.getCapabilityOverview('dinilmusick');
+  assert.equal(overview.accounts.length, 1);
+  const glAcct = overview.accounts[0] as unknown as Record<string, unknown>;
+  assert.ok((glAcct.capabilityWeights as Record<string, { weight: number }>).ci_cd.weight > 0);
+
+  const usage = await vault.getCapabilityUsage('dinilmusick', 'gitlab', 'MAIN', 'ci_cd');
+  const snap = usage.snapshot as Record<string, unknown>;
+  assert.equal(snap.unit, 'compute_minutes');
+  assert.equal(snap.quota_remaining, 9750);
+  assert.equal(JSON.stringify(usage).includes('glpat-secret-123456'), false);
+});

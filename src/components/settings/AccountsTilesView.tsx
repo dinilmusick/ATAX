@@ -1,0 +1,505 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ExternalLink,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Plus,
+  RefreshCw,
+  X,
+} from 'lucide-react';
+import {
+  PROVIDER_CATALOG,
+  type ProviderCatalogEntry,
+} from '../../libraries/providerCatalog';
+import type { ProviderAccountSummary, ProviderTestResult } from '../../types/substrate';
+import { DndTileGrid, SortableTile } from '../DndTileGrid';
+
+interface AccountsTilesViewProps {
+  accounts: ProviderAccountSummary[];
+  loadingAccounts: boolean;
+  testResults: Record<string, ProviderTestResult>;
+  rotateTarget: ProviderAccountSummary | null;
+  onClearRotateTarget: () => void;
+  onInspectAccount: (entry: ProviderCatalogEntry, account: ProviderAccountSummary) => void;
+  onSaveAccount: (input: {
+    provider: string;
+    alias: string;
+    accountId: string | null;
+    credential: string;
+    metadata: Record<string, unknown>;
+  }) => Promise<void>;
+}
+
+function defaultMetadataFor(entry: ProviderCatalogEntry): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const field of entry.metadataFields || []) {
+    if (field.defaultValue !== undefined) {
+      out[field.key] = field.defaultValue;
+    }
+  }
+  return out;
+}
+
+function accountTileId(account: ProviderAccountSummary): string {
+  return `${account.provider}:${account.alias}`;
+}
+
+export function AccountsTilesView({
+  accounts,
+  loadingAccounts,
+  testResults,
+  rotateTarget,
+  onClearRotateTarget,
+  onInspectAccount,
+  onSaveAccount,
+}: AccountsTilesViewProps) {
+  const [tileOrder, setTileOrder] = useState<string[]>([]);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [isRotating, setIsRotating] = useState(false);
+
+  const [selectedProviderId, setSelectedProviderId] = useState<string>('github');
+  const [aliasInput, setAliasInput] = useState('PRIMARY');
+  const [accountIdInput, setAccountIdInput] = useState('');
+  const [credentialInput, setCredentialInput] = useState('');
+  const [showCredential, setShowCredential] = useState(false);
+  const [metadataInput, setMetadataInput] = useState<Record<string, unknown>>({});
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const activeEntry = useMemo(
+    () =>
+      PROVIDER_CATALOG.find((p) => p.id === selectedProviderId) ||
+      PROVIDER_CATALOG[0],
+    [selectedProviderId]
+  );
+
+  const groupedProviders = useMemo(() => {
+    const groups: Array<{ label: string; items: ProviderCatalogEntry[] }> = [
+      {
+        label: 'Infrastructure, VCS & CI',
+        items: PROVIDER_CATALOG.filter((p) => p.category === 'infra'),
+      },
+      {
+        label: 'Cloud Compute',
+        items: PROVIDER_CATALOG.filter((p) => p.category === 'compute'),
+      },
+      {
+        label: 'AI Inference',
+        items: PROVIDER_CATALOG.filter((p) => p.category === 'inference'),
+      },
+    ];
+    return groups.filter((g) => g.items.length > 0);
+  }, []);
+
+  const orderedAccounts = useMemo(() => {
+    const withId = accounts.map((account) => ({
+      ...account,
+      id: accountTileId(account),
+      accountRecord: account,
+    }));
+    if (tileOrder.length === 0) return withId;
+    const rank = new Map<string, number>();
+    tileOrder.forEach((id, idx) => rank.set(id, idx));
+    return [...withId].sort((a, b) => {
+      const ra = rank.get(a.id);
+      const rb = rank.get(b.id);
+      if (ra !== undefined && rb !== undefined) return ra - rb;
+      if (ra !== undefined) return -1;
+      if (rb !== undefined) return 1;
+      return 0;
+    });
+  }, [accounts, tileOrder]);
+
+  const openCreateDialog = () => {
+    const initial = PROVIDER_CATALOG.find((p) => p.id === 'github') || PROVIDER_CATALOG[0];
+    setIsRotating(false);
+    setSelectedProviderId(initial.id);
+    setAliasInput('PRIMARY');
+    setAccountIdInput('');
+    setCredentialInput('');
+    setShowCredential(false);
+    setMetadataInput(defaultMetadataFor(initial));
+    setFormError(null);
+    setDialogOpen(true);
+  };
+
+  const closeDialog = useCallback(() => {
+    setDialogOpen(false);
+    setFormError(null);
+    setCredentialInput('');
+    setShowCredential(false);
+    onClearRotateTarget();
+  }, [onClearRotateTarget]);
+
+  useEffect(() => {
+    if (!rotateTarget) return;
+    const entry =
+      PROVIDER_CATALOG.find((p) => p.id === rotateTarget.provider) || PROVIDER_CATALOG[0];
+    setIsRotating(true);
+    setSelectedProviderId(entry.id);
+    setAliasInput(rotateTarget.alias);
+    setAccountIdInput(rotateTarget.accountId || '');
+    setCredentialInput('');
+    setShowCredential(false);
+    setMetadataInput({
+      ...defaultMetadataFor(entry),
+      ...(rotateTarget.metadata || {}),
+    });
+    setFormError(null);
+    setDialogOpen(true);
+  }, [rotateTarget]);
+
+  useEffect(() => {
+    if (!dialogOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeDialog();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [dialogOpen, closeDialog]);
+
+  const handleProviderChange = (providerId: string) => {
+    setSelectedProviderId(providerId);
+    const entry = PROVIDER_CATALOG.find((p) => p.id === providerId);
+    setMetadataInput(entry ? defaultMetadataFor(entry) : {});
+    setFormError(null);
+  };
+
+  const handleSave = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setFormError(null);
+    const alias = aliasInput.trim().toUpperCase();
+    if (!/^[A-Z][A-Z0-9_]{0,47}$/.test(alias)) {
+      setFormError('Alias must start with A-Z and use 1-48 uppercase letters, digits, or underscores.');
+      return;
+    }
+    if (credentialInput.trim().length < 16) {
+      setFormError('Credential must be at least 16 characters.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      await onSaveAccount({
+        provider: activeEntry.id,
+        alias,
+        accountId: accountIdInput.trim() || null,
+        credential: credentialInput.trim(),
+        metadata: { ...defaultMetadataFor(activeEntry), ...metadataInput },
+      });
+      closeDialog();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to save account.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-xs text-[#A89688]">
+          {loadingAccounts
+            ? 'Loading accounts…'
+            : `${accounts.length} ${accounts.length === 1 ? 'account' : 'accounts'} configured · Click an account tile to manage, or drag to reorder`}
+        </p>
+        {loadingAccounts && <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#8F7B70]" />}
+      </div>
+
+      <section className="border border-[#3F2E27] bg-[#1A110E] rounded-sm overflow-hidden">
+        <DndTileGrid
+          items={orderedAccounts}
+          onReorder={setTileOrder}
+          ariaLabel="Created account tiles"
+          gridClassName="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 p-4"
+          renderTile={(item) => {
+            const acct = item.accountRecord;
+            const entry = PROVIDER_CATALOG.find((p) => p.id === acct.provider);
+            const testRes = testResults[item.id];
+            const probeOk = testRes ? testRes.ok : acct.lastProbeOk;
+
+            const tileTone = !acct.enabled
+              ? 'border-[#4A362D] bg-[#160F0D] text-[#A89688] hover:border-[#7C695D]'
+              : probeOk === true
+                ? 'border-[#2EAD68]/75 bg-[#112A1D] text-[#E8FBF0] hover:border-[#4ADE80]'
+                : probeOk === false
+                  ? 'border-[#DC2626]/75 bg-[#2E1315] text-[#FEE8E8] hover:border-[#F87171]'
+                  : 'border-[#5A4439] bg-[#211613] text-[#F7F3EC] hover:border-[#DF6B3B]';
+
+            const statusText = !acct.enabled
+              ? 'Disabled'
+              : probeOk === true
+                ? 'Verified'
+                : probeOk === false
+                  ? 'Check Failed'
+                  : 'Active';
+
+            const statusColor = !acct.enabled
+              ? 'text-[#8F7B70]'
+              : probeOk === true
+                ? 'text-[#6EE7A8]'
+                : probeOk === false
+                  ? 'text-[#FCA5A5]'
+                  : 'text-[#DF6B3B]';
+
+            return (
+              <SortableTile
+                key={item.id}
+                id={item.id}
+                dataAttributes={{
+                  'data-account-tile': item.id,
+                  'data-account-provider': acct.provider,
+                }}
+                onClick={() => {
+                  if (entry) onInspectAccount(entry, acct);
+                }}
+                title={`${entry?.label || acct.provider} (${acct.alias}) — Click to manage account`}
+                ariaLabel={`${entry?.label || acct.provider} account ${acct.alias}, ${statusText}`}
+                className={tileTone}
+                header={
+                  <>
+                    <span className="text-[11px] font-semibold truncate">
+                      {entry?.label || acct.provider}
+                    </span>
+                    <span className={`text-[10px] font-mono uppercase shrink-0 ${statusColor}`}>
+                      {statusText}
+                    </span>
+                  </>
+                }
+                body={
+                  <div className="space-y-0.5">
+                    <div className="text-sm font-mono font-semibold text-[#F7F3EC] truncate">
+                      {acct.alias}
+                    </div>
+                    <div className="text-[11px] opacity-80 truncate">
+                      {acct.verifiedIdentity || acct.accountId || 'Connected account'}
+                    </div>
+                  </div>
+                }
+                footer={
+                  <>
+                    <span className="min-w-0 flex-1 truncate text-[10px] font-mono opacity-75">
+                      {acct.provider}
+                    </span>
+                    <span className="text-[10px] font-mono opacity-75 shrink-0">
+                      Manage
+                    </span>
+                  </>
+                }
+              />
+            );
+          }}
+          trailingSlot={
+            <button
+              type="button"
+              data-add-account-tile="true"
+              onClick={openCreateDialog}
+              aria-label="Add Account"
+              className="w-full min-w-0 h-[112px] p-3 rounded-sm border border-dashed border-[#5A4439] bg-[#160E0C] hover:bg-[#211613] hover:border-[#DF6B3B] text-[#CBBFB2] hover:text-[#F7F3EC] flex flex-col items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DF6B3B]"
+            >
+              <span className="w-8 h-8 rounded-sm border border-[#4A362D] bg-[#1F1512] flex items-center justify-center">
+                <Plus className="w-4 h-4 text-[#DF6B3B]" />
+              </span>
+              <span className="text-xs font-medium">Add Account</span>
+            </button>
+          }
+        />
+      </section>
+
+      {dialogOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+          onClick={closeDialog}
+        >
+          <div
+            role="dialog"
+            aria-label={isRotating ? `Rotate ${activeEntry.label} Account` : 'Create Account'}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg bg-[#160E0C] border border-[#4A362D] rounded-sm shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+          >
+            <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-[#382821] bg-[#1A110E]">
+              <div className="min-w-0">
+                <h2 className="font-display text-base font-bold text-[#F7F3EC]">
+                  {isRotating ? `Rotate ${activeEntry.label} Credential` : 'Add Account'}
+                </h2>
+                <p className="text-xs text-[#A89688] mt-0.5">
+                  Select an account provider and store its encrypted credential in Vault.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close account dialog"
+                onClick={closeDialog}
+                className="p-1.5 border border-[#3F2E27] bg-[#211613] text-[#D8CFC2] hover:text-[#F7F3EC] hover:border-[#DF6B3B] rounded-sm shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSave} className="p-5 space-y-4 overflow-y-auto">
+              <label className="block text-xs text-[#B9AA9D]">
+                Account Provider
+                <select
+                  aria-label="Account provider"
+                  value={activeEntry.id}
+                  disabled={isRotating}
+                  onChange={(e) => handleProviderChange(e.target.value)}
+                  className="mt-1.5 w-full px-3 py-2 text-sm border border-[#4A362D] bg-[#1D1411] text-[#F7F3EC] rounded-sm focus:outline-none focus:border-[#DF6B3B] disabled:opacity-60"
+                >
+                  {groupedProviders.map((group) => (
+                    <optgroup key={group.label} label={group.label}>
+                      {group.items.map((provider) => (
+                        <option key={provider.id} value={provider.id}>
+                          {provider.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ))}
+                </select>
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="block text-xs text-[#B9AA9D]">
+                  Account Alias
+                  <input
+                    value={aliasInput}
+                    disabled={isRotating}
+                    onChange={(e) => setAliasInput(e.target.value)}
+                    placeholder="PRIMARY"
+                    className="mt-1.5 w-full px-3 py-2 text-xs border border-[#4A362D] bg-[#1D1411] text-[#F7F3EC] rounded-sm font-mono focus:outline-none focus:border-[#DF6B3B] disabled:opacity-60"
+                  />
+                </label>
+
+                <label className="block text-xs text-[#B9AA9D]">
+                  {activeEntry.accountIdLabel || 'Account / Org ID (optional)'}
+                  <input
+                    value={accountIdInput}
+                    onChange={(e) => setAccountIdInput(e.target.value)}
+                    placeholder={activeEntry.accountIdPlaceholder || 'optional-id'}
+                    className="mt-1.5 w-full px-3 py-2 text-xs border border-[#4A362D] bg-[#1D1411] text-[#F7F3EC] rounded-sm font-mono focus:outline-none focus:border-[#DF6B3B]"
+                  />
+                </label>
+              </div>
+
+              <div className="text-xs text-[#B9AA9D]">
+                <label className="block">
+                  Credential
+                  <div className="relative mt-1.5">
+                    <input
+                      type={showCredential ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      value={credentialInput}
+                      onChange={(e) => setCredentialInput(e.target.value)}
+                      placeholder={activeEntry.tokenPlaceholder}
+                      className="w-full px-3 py-2 pr-9 text-xs border border-[#4A362D] bg-[#1D1411] text-[#F7F3EC] rounded-sm font-mono focus:outline-none focus:border-[#DF6B3B]"
+                    />
+                    <button
+                      type="button"
+                      aria-label="Toggle credential visibility"
+                      onClick={() => setShowCredential((v) => !v)}
+                      className="absolute right-2.5 top-2 text-[#8F7B70] hover:text-[#F7F3EC]"
+                    >
+                      {showCredential ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </label>
+                <a
+                  href={activeEntry.apiKeyUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-1.5 inline-flex items-center gap-1 text-[11px] text-[#DF6B3B] hover:underline"
+                >
+                  {activeEntry.apiKeyLinkLabel}
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              </div>
+
+              {(activeEntry.metadataFields || []).length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  {(activeEntry.metadataFields || []).map((field) => {
+                    const rawVal = metadataInput[field.key] ?? field.defaultValue ?? '';
+                    if (field.type === 'boolean') {
+                      return (
+                        <label
+                          key={field.key}
+                          className="flex items-center gap-2 text-xs text-[#D8CFC2] border border-[#3F2E27] bg-[#1D1411] px-3 py-2 rounded-sm"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={Boolean(rawVal)}
+                            onChange={(e) =>
+                              setMetadataInput((prev) => ({ ...prev, [field.key]: e.target.checked }))
+                            }
+                          />
+                          <span>{field.label}</span>
+                        </label>
+                      );
+                    }
+                    if (field.type === 'select' && field.options) {
+                      return (
+                        <label key={field.key} className="block text-xs text-[#B9AA9D]">
+                          {field.label}
+                          <select
+                            value={String(rawVal)}
+                            onChange={(e) =>
+                              setMetadataInput((prev) => ({ ...prev, [field.key]: e.target.value }))
+                            }
+                            className="mt-1.5 w-full px-3 py-2 text-xs border border-[#4A362D] bg-[#1D1411] text-[#F7F3EC] rounded-sm"
+                          >
+                            {field.options.map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      );
+                    }
+                    return (
+                      <label key={field.key} className="block text-xs text-[#B9AA9D]">
+                        {field.label}
+                        <input
+                          value={String(rawVal)}
+                          onChange={(e) =>
+                            setMetadataInput((prev) => ({ ...prev, [field.key]: e.target.value }))
+                          }
+                          placeholder={field.placeholder}
+                          className="mt-1.5 w-full px-3 py-2 text-xs border border-[#4A362D] bg-[#1D1411] text-[#F7F3EC] rounded-sm font-mono"
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+
+              {formError && (
+                <div role="alert" className="text-xs text-[#FF9A7B] border border-[#C83214] bg-[#2B1410] px-3 py-2 rounded-sm">
+                  {formError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#2E211C]">
+                <button
+                  type="button"
+                  onClick={closeDialog}
+                  className="px-3.5 py-2 text-xs border border-[#3F2E27] text-[#CBBFB2] hover:text-[#F7F3EC] rounded-sm"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[#C94A1B] hover:bg-[#DF5926] text-white rounded-sm disabled:opacity-50"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  {saving ? 'Saving…' : isRotating ? 'Save Credential' : 'Create Account'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

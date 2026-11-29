@@ -139,6 +139,27 @@ app.get('/api/substrate/visions-goals', (_req, res) => {
   );
 });
 
+app.get('/api/substrate/worksockets', (_req, res) => {
+  void handleSubstrate(
+    res,
+    () => substrateService.getWorkSockets(),
+    'Unable to query WorkSockets from Supabase.'
+  );
+});
+
+app.get('/api/substrate/worksockets/:taskId/suitability', (req, res) => {
+  const taskId = String(req.params.taskId || '').trim();
+  if (!/^[0-9a-f-]{36}$/i.test(taskId)) {
+    res.status(400).json({ error: 'A valid task UUID is required for suitability evaluation.' });
+    return;
+  }
+  void handleSubstrate(
+    res,
+    () => substrateService.getWorkSocketSuitability(taskId),
+    'Unable to evaluate WorkSocket suitability from Supabase.'
+  );
+});
+
 app.get('/api/skills', async (req, res) => {
   try {
     res.json(await skillService.search(typeof req.query.q === 'string' ? req.query.q : ''));
@@ -257,6 +278,10 @@ app.all(['/mcp', '/api/mcp', '/socket', '/health'], (req, res) => {
 
 app.use('/.well-known', (req, res) => {
   void handleMcp(req, res);
+});
+
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'API route not found' });
 });
 
 const PORT = 3000;

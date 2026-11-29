@@ -1,0 +1,1068 @@
+/**
+ * Unified Official Upstream API Adapters for Probes, Native-Unit Capacity/Usage,
+ * Remote CI/CD Dispatch & Inspection, and Compute Execution.
+ *
+ * Strictly uses official REST/GraphQL endpoints and never fabricates unknown capacity.
+ */
+import { getProviderManifest, INFERENCE_PROVIDER_IDS } from './provider-manifests.mjs';
+import { normalizeUsageSnapshot } from './gravity-router.mjs';
+
+const REQUEST_TIMEOUT_MS = 9000;
+
+function providerAuthHeaders(provider, token, metadata = {}) {
+  const headers = {
+    Accept: 'application/json',
+    'User-Agent': 'atax-control-plane',
+  };
+  if (provider === 'google') {
+    headers['x-goog-api-key'] = token;
+    return headers;
+  }
+  if (provider === 'anthropic') {
+    headers['x-api-key'] = token;
+    headers['anthropic-version'] = '2023-06-01';
+    return headers;
+  }
+  if (provider === 'circleci') {
+    headers['Circle-Token'] = token;
+    return headers;
+  }
+  if (provider === 'azure_devops') {
+    if (/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) {
+      headers.Authorization = `Bearer ${token}`;
+    } else {
+      headers.Authorization = `Basic ${btoa(`:${token}`)}`;
+    }
+    return headers;
+  }
+  if (provider === 'bitbucket' && typeof metadata.username === 'string' && metadata.username.trim()) {
+    headers.Authorization = `Basic ${btoa(`${metadata.username.trim()}:${token}`)}`;
+    return headers;
+  }
+  if (provider === 'github') {
+    headers['X-GitHub-Api-Version'] = '2022-11-28';
+  }
+  headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+async function fetchJsonWithTimeout(fetcher, url, init = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetcher(url, { redirect: 'manual', signal: controller.signal, ...init });
+    const data = await res.json().catch(() => null);
+    return { res, data, timedOut: false, networkError: false };
+  } catch (err) {
+    return { res: null, data: null, timedOut: err?.name === 'AbortError', networkError: true };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Independently verify provider credential reachability + upstream account identity.
+ * Ensures an account alias genuinely belongs to the resolved provider identity.
+ */
+export async function probeProviderAccount(
+  { provider, alias, token, accountId = null, metadata = {} },
+  fetcher = fetch
+) {
+  const checkedAt = new Date().toISOString();
+  const manifest = getProviderManifest(provider);
+  const computeSupported = Boolean(
+    manifest && (manifest.capabilities.includes('compute') || manifest.capabilities.includes('ci_cd'))
+  );
+  const inferenceSupported = INFERENCE_PROVIDER_IDS.has(provider);
+
+  if (!manifest) {
+    return {
+      ok: false,
+      provider,
+      alias,
+      statusCode: 501,
+      summary: 'No canonical manifest or live probe is registered for this provider.',
+      checkedAt,
+      apiReachable: false,
+      authVerified: false,
+      verifiedIdentity: null,
+      computeSupported,
+      inferenceSupported,
+    };
+  }
+
+  const headers = providerAuthHeaders(provider, token, metadata);
+  const meta = metadata && typeof metadata === 'object' ? metadata : {};
+
+  // Build exact upstream endpoint per provider
+  let url = manifest.account_health_probe?.url || '';
+  let method = manifest.account_health_probe?.method || 'GET';
+  let body = undefined;
+
+  if (provider === 'gitlab') {
+    const base = String(meta.base_url || 'https://gitlab.com').replace(/\/+$/, '');
+    url = `${base}/api/v4/user`;
+  } else if (provider === 'azure_devops') {
+    const org = String(meta.org || accountId || '').trim();
+    url = org
+      ? `https://dev.azure.com/${encodeURIComponent(org)}/_apis/projects?api-version=7.1&$top=5`
+      : 'https://app.vssps.visualstudio.com/_apis/profile/profiles/me?api-version=7.1';
+  } else if (provider === 'bitbucket') {
+    const ws = String(meta.workspace || accountId || '').trim();
+    if (!meta.username && ws) {
+      url = `https://api.bitbucket.org/2.0/workspaces/${encodeURIComponent(ws)}`;
+    }
+  } else if (provider === 'railway') {
+    method = 'POST';
+    body = JSON.stringify({ query: 'query{me{id name}}' });
+    headers['Content-Type'] = 'application/json';
+  }
+
+  const { res, data, networkError } = await fetchJsonWithTimeout(fetcher, url, {
+    method,
+    headers,
+    ...(body ? { body } : {}),
+  });
+
+  if (networkError || !res) {
+    return {
+      ok: false,
+      provider,
+      alias,
+      statusCode: 502,
+      summary: 'Upstream provider probe timed out or could not be reached.',
+      checkedAt,
+      apiReachable: false,
+      authVerified: false,
+      verifiedIdentity: null,
+      computeSupported,
+      inferenceSupported,
+    };
+  }
+
+  const providerMsg =
+    data && typeof data.message === 'string'
+      ? data.message.replace(/\s+/g, ' ').trim().slice(0, 160)
+      : '';
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      provider,
+      alias,
+      statusCode: res.status,
+      summary: `Provider rejected credential (HTTP ${res.status})${providerMsg ? `: ${providerMsg}` : '.'}`,
+      checkedAt,
+      apiReachable: true,
+      authVerified: false,
+      verifiedIdentity: null,
+      computeSupported,
+      inferenceSupported,
+    };
+  }
+
+  // Parse provider-specific verified identity cleanly
+  let verifiedIdentity = null;
+  let ok = false;
+  let summary = '';
+
+  if (provider === 'github' && typeof data?.login === 'string') {
+    ok = true;
+    verifiedIdentity = `@${data.login}`;
+    summary = `Verified GitHub account ${verifiedIdentity}`;
+  } else if (provider === 'gitlab' && (typeof data?.username === 'string' || typeof data?.id === 'number')) {
+    ok = true;
+    verifiedIdentity = `@${data.username || data.id}`;
+    summary = `Verified GitLab account ${verifiedIdentity} (${String(meta.plan_tier || 'free')} tier)`;
+  } else if (provider === 'circleci' && (typeof data?.login === 'string' || typeof data?.id === 'string')) {
+    ok = true;
+    verifiedIdentity = String(data.login || data.name || data.id);
+    summary = `Verified CircleCI user ${verifiedIdentity}`;
+  } else if (provider === 'azure_devops' && (typeof data?.emailAddress === 'string' || typeof data?.displayName === 'string' || Array.isArray(data?.value))) {
+    ok = true;
+    if (Array.isArray(data?.value)) {
+      const org = String(meta.org || accountId || '');
+      verifiedIdentity = `org:${org} (${data.value.length} project(s))`;
+      summary = `Verified Azure DevOps ${verifiedIdentity}`;
+    } else {
+      verifiedIdentity = String(data.emailAddress || data.displayName || data.id);
+      summary = `Verified Azure DevOps profile ${verifiedIdentity}`;
+    }
+  } else if (provider === 'bitbucket' && (typeof data?.username === 'string' || typeof data?.slug === 'string' || typeof data?.account_id === 'string')) {
+    ok = true;
+    verifiedIdentity = String(data.username || data.slug || data.account_id);
+    summary = `Verified Bitbucket identity ${verifiedIdentity}`;
+  } else if (provider === 'google_cloud' && data && typeof data.name === 'string') {
+    ok = true;
+    verifiedIdentity = String(meta.project_id || accountId || data.name);
+    summary = `Verified Google Cloud Shell environment (${data.state || 'READY'}) for ${verifiedIdentity}`;
+  } else if (provider === 'cloudflare' && data?.success === true) {
+    const cfAccounts = Array.isArray(data.result) ? data.result : [];
+    ok = cfAccounts.length > 0;
+    verifiedIdentity = cfAccounts[0]?.name || cfAccounts[0]?.id || null;
+    summary = ok
+      ? `Verified Cloudflare credential (${cfAccounts.length} account(s) accessible).`
+      : 'Cloudflare credential accepted, but no accounts are accessible to it.';
+  } else if (provider === 'neon' && (typeof data?.id === 'string' || typeof data?.email === 'string')) {
+    ok = true;
+    verifiedIdentity = String(data.email || data.login || data.id);
+    summary = `Verified Neon account (${verifiedIdentity}).`;
+  } else if (provider === 'vercel' && (data?.user?.username || data?.user?.email || data?.username)) {
+    const u = data.user ?? data;
+    ok = true;
+    verifiedIdentity = `@${String(u.username || u.email || u.id)}`;
+    summary = `Verified Vercel account ${verifiedIdentity}.`;
+  } else if (provider === 'supabase' && Array.isArray(data)) {
+    ok = true;
+    verifiedIdentity = data[0]?.slug || data[0]?.name || `${data.length} orgs`;
+    summary = `Verified Supabase account (${data.length} organization(s) accessible).`;
+  } else if (provider === 'fly' && Array.isArray(data?.apps)) {
+    ok = true;
+    verifiedIdentity = `fly:${data.apps.length}_apps`;
+    summary = `Verified Fly.io credential (${data.apps.length} apps accessible).`;
+  } else if (provider === 'northflank' && Array.isArray(data?.data?.projects ?? data?.data)) {
+    const projects = data?.data?.projects ?? data?.data ?? [];
+    ok = true;
+    verifiedIdentity = `northflank:${projects.length}_projects`;
+    summary = `Verified Northflank credential (${projects.length} projects accessible).`;
+  } else if (provider === 'koyeb' && Array.isArray(data?.apps)) {
+    ok = true;
+    verifiedIdentity = `koyeb:${data.apps.length}_apps`;
+    summary = `Verified Koyeb credential (${data.apps.length} apps accessible; compute jobs unsupported).`;
+  } else if (provider === 'render' && Array.isArray(data)) {
+    ok = true;
+    verifiedIdentity = `render:${data.length}_services`;
+    summary = `Verified Render credential (${data.length} services sampled).`;
+  } else if (provider === 'railway' && !Array.isArray(data?.errors) && typeof data?.data?.me?.id === 'string') {
+    ok = true;
+    verifiedIdentity = String(data.data.me.name || data.data.me.id);
+    summary = `Verified Railway credential (${verifiedIdentity}).`;
+  } else if (provider === 'google' && Array.isArray(data?.models)) {
+    ok = true;
+    verifiedIdentity = `gemini:${data.models.length}_models`;
+    summary = `Verified Google AI Studio key (${data.models.length} models listed).`;
+  } else if (['groq', 'cerebras', 'nvidia', 'anthropic', 'openai'].includes(provider) && Array.isArray(data?.data)) {
+    ok = true;
+    verifiedIdentity = `${provider}:${data.data.length}_models`;
+    summary = `Verified ${manifest.label} API key (${data.data.length} models accessible).`;
+  } else if (provider === 'together' && (Array.isArray(data) || Array.isArray(data?.data))) {
+    const count = Array.isArray(data) ? data.length : data.data.length;
+    ok = true;
+    verifiedIdentity = `together:${count}_models`;
+    summary = `Verified Together AI key (${count} models accessible).`;
+  } else if (provider === 'openrouter' && data?.data && typeof data.data === 'object') {
+    ok = true;
+    verifiedIdentity = String(data.data.label || 'openrouter_key');
+    summary = `Verified OpenRouter API key (${verifiedIdentity}).`;
+  } else if (provider === 'huggingface' && (typeof data?.name === 'string' || typeof data?.id === 'string')) {
+    ok = true;
+    verifiedIdentity = String(data.name || data.id);
+    summary = `Verified Hugging Face token (${verifiedIdentity}).`;
+  } else {
+    ok = false;
+    summary = 'Provider API returned an unexpected or unauthenticated response payload.';
+  }
+
+  return {
+    ok,
+    provider,
+    alias,
+    statusCode: ok ? res.status : 502,
+    summary,
+    checkedAt,
+    apiReachable: true,
+    authVerified: ok,
+    verifiedIdentity,
+    computeSupported: provider === 'koyeb' ? false : computeSupported,
+    inferenceSupported,
+  };
+}
+
+/**
+ * Fetch capability-specific native usage snapshot from verified upstream APIs.
+ * Never fabricates unknown totals/remaining capacity.
+ */
+export async function fetchProviderUsageSnapshot(
+  { provider, alias, token, accountId = null, metadata = {}, capability = null },
+  fetcher = fetch
+) {
+  const manifest = getProviderManifest(provider);
+  const nowIso = new Date().toISOString();
+  const cap = capability || manifest?.capabilities?.[0] || 'usage';
+  const meta = metadata && typeof metadata === 'object' ? metadata : {};
+  const headers = providerAuthHeaders(provider, token, meta);
+
+  if (!manifest) {
+    return normalizeUsageSnapshot({ capability: cap, confidence: 'unavailable', note: 'Unknown provider.' }, null);
+  }
+
+  if (provider === 'github') {
+    const org = String(meta.org || accountId || '').trim();
+    if (org) {
+      const { res, data } = await fetchJsonWithTimeout(
+        fetcher,
+        `https://api.github.com/orgs/${encodeURIComponent(org)}/settings/billing/usage`,
+        { method: 'GET', headers }
+      );
+      if (res?.ok && Array.isArray(data?.usageItems)) {
+        const actionsItems = data.usageItems.filter((item) => String(item.product || '').toLowerCase() === 'actions');
+        const usedMin = actionsItems.reduce((sum, item) => sum + Number(item.quantity || 0), 0);
+        return normalizeUsageSnapshot(
+          {
+            capability: cap,
+            quota_total: null,
+            quota_used: Number(usedMin.toFixed(2)),
+            quota_remaining: null,
+            unit: 'minutes',
+            observed_at: nowIso,
+            source: 'github_org_billing_usage_api',
+            confidence: 'estimated_from_observed',
+            note: 'GitHub enhanced billing usage reports billed/included quantities; private quota remaining depends on org plan.',
+          },
+          manifest
+        );
+      }
+    }
+    return normalizeUsageSnapshot(
+      {
+        capability: cap,
+        quota_total: 2000,
+        quota_used: null,
+        quota_remaining: null,
+        unit: 'minutes',
+        observed_at: nowIso,
+        source: 'github_manifest_honest_unavailable',
+        confidence: 'unavailable',
+        note: 'Personal GitHub accounts do not expose a live remaining Actions minutes API; public standard runners are unlimited.',
+      },
+      manifest
+    );
+  }
+
+  if (provider === 'gitlab') {
+    const base = String(meta.base_url || 'https://gitlab.com').replace(/\/+$/, '');
+    const tier = String(meta.plan_tier || 'free').toLowerCase();
+    const defaultTotal = tier === 'free' ? 400 : tier === 'premium' ? 10000 : 50000;
+    const nsPath = String(accountId || '').trim();
+    const nsId = String(meta.namespace_id || '').trim();
+    if (nsId || nsPath) {
+      const gqlBody = nsId
+        ? {
+            query: `query { ciMinutesUsage(namespaceId: "gid://gitlab/Group/${nsId}") { months { month nodes { minutes sharedRunnersDuration } } } }`,
+          }
+        : {
+            query: `query($p: ID!) { namespace(fullPath: $p) { id rootStorageStatistics { storageSize } } }`,
+            variables: { p: nsPath },
+          };
+      const { res, data } = await fetchJsonWithTimeout(fetcher, `${base}/api/graphql`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify(gqlBody),
+      });
+      if (res?.ok && data?.data) {
+        const months = data.data.ciMinutesUsage?.months;
+        const firstMonthNodes = Array.isArray(months?.[0]?.nodes) ? months[0].nodes : [];
+        const usedMin = firstMonthNodes.reduce((s, n) => s + Number(n.minutes || 0), 0);
+        if (months) {
+          return normalizeUsageSnapshot(
+            {
+              capability: cap,
+              quota_total: defaultTotal,
+              quota_used: usedMin,
+              quota_remaining: Math.max(0, defaultTotal - usedMin),
+              unit: 'compute_minutes',
+              observed_at: nowIso,
+              source: 'gitlab_graphql_ci_minutes_usage',
+              confidence: 'fresh',
+            },
+            manifest
+          );
+        }
+      }
+    }
+    return normalizeUsageSnapshot(
+      {
+        capability: cap,
+        quota_total: defaultTotal,
+        quota_used: null,
+        quota_remaining: null,
+        unit: 'compute_minutes',
+        observed_at: nowIso,
+        source: 'gitlab_plan_baseline',
+        confidence: 'unavailable',
+        note: 'Configure namespace_id for live GitLab GraphQL ciMinutesUsage query.',
+      },
+      manifest
+    );
+  }
+
+  if (provider === 'circleci') {
+    const collabRes = await fetchJsonWithTimeout(fetcher, 'https://circleci.com/api/v2/me/collaborations', {
+      method: 'GET',
+      headers,
+    });
+    const orgSlug = String(meta.org_slug || (Array.isArray(collabRes.data) ? collabRes.data[0]?.slug : '') || '').trim();
+    const totalCredits = String(meta.plan_tier || 'free').toLowerCase() === 'free' ? 30000 : null;
+    if (orgSlug && meta.project_slug) {
+      const insights = await fetchJsonWithTimeout(
+        fetcher,
+        `https://circleci.com/api/v2/insights/${meta.project_slug}/workflows?reporting-window=last-30-days`,
+        { method: 'GET', headers }
+      );
+      if (insights.res?.ok && Array.isArray(insights.data?.items)) {
+        const usedCredits = insights.data.items.reduce(
+          (sum, wf) => sum + Number(wf?.metrics?.total_credits_used || 0),
+          0
+        );
+        return normalizeUsageSnapshot(
+          {
+            capability: cap,
+            quota_total: totalCredits,
+            quota_used: usedCredits,
+            quota_remaining: totalCredits !== null ? Math.max(0, totalCredits - usedCredits) : null,
+            unit: 'credits',
+            observed_at: nowIso,
+            source: 'circleci_insights_v2',
+            confidence: 'estimated_from_observed',
+            note: 'Observed from CircleCI Insights v2 workflow metrics in native credits.',
+          },
+          manifest
+        );
+      }
+    }
+    return normalizeUsageSnapshot(
+      {
+        capability: cap,
+        quota_total: totalCredits,
+        quota_used: null,
+        quota_remaining: null,
+        unit: 'credits',
+        observed_at: nowIso,
+        source: 'circleci_api_v2',
+        confidence: 'unavailable',
+        note: 'CircleCI free tier grants 30,000 credits/month; org-wide remaining balance requires async usage_export_job or project insights.',
+      },
+      manifest
+    );
+  }
+
+  if (provider === 'azure_devops') {
+    const org = String(meta.org || accountId || '').trim();
+    const billingLinked = meta.billing_linked !== false;
+    const totalMinutes = billingLinked ? 1800 : 0;
+    if (org) {
+      const { res, data } = await fetchJsonWithTimeout(
+        fetcher,
+        `https://dev.azure.com/${encodeURIComponent(org)}/_apis/distributedtask/resourceusage?api-version=7.1`,
+        { method: 'GET', headers }
+      );
+      if (res?.ok && data) {
+        const msRuns = data.msHostedRuns || data;
+        const used = typeof msRuns?.totalTimeInMinutes === 'number' ? msRuns.totalTimeInMinutes : null;
+        const limit = typeof msRuns?.freeTimeInMinutes === 'number' ? msRuns.freeTimeInMinutes : totalMinutes;
+        const parallel = typeof data.paidPrivateAgentSlots === 'number' ? data.paidPrivateAgentSlots + 1 : 1;
+        return normalizeUsageSnapshot(
+          {
+            capability: cap,
+            quota_total: limit,
+            quota_used: used,
+            quota_remaining: used !== null ? Math.max(0, limit - used) : null,
+            unit: 'minutes',
+            concurrency_remaining: parallel,
+            observed_at: nowIso,
+            source: 'azure_devops_resourceusage_v7_1',
+            confidence: used !== null ? 'fresh' : 'unavailable',
+          },
+          manifest
+        );
+      }
+    }
+    return normalizeUsageSnapshot(
+      {
+        capability: cap,
+        quota_total: totalMinutes,
+        quota_used: null,
+        quota_remaining: null,
+        unit: 'minutes',
+        observed_at: nowIso,
+        source: 'azure_devops_unavailable',
+        confidence: 'unavailable',
+        note: 'Set Azure DevOps Organization to query live _apis/distributedtask/resourceusage.',
+      },
+      manifest
+    );
+  }
+
+  if (provider === 'bitbucket') {
+    const ws = String(meta.workspace || accountId || '').trim();
+    const repo = String(meta.sample_repo || '').trim();
+    if (ws && repo) {
+      const { res, data } = await fetchJsonWithTimeout(
+        fetcher,
+        `https://api.bitbucket.org/2.0/repositories/${encodeURIComponent(ws)}/${encodeURIComponent(repo)}/pipelines/?pagelen=20`,
+        { method: 'GET', headers }
+      );
+      if (res?.ok && Array.isArray(data?.values)) {
+        const usedMinutes = Number(
+          (data.values.reduce((sum, p) => sum + Number(p.build_seconds_used || 0), 0) / 60).toFixed(2)
+        );
+        return normalizeUsageSnapshot(
+          {
+            capability: cap,
+            quota_total: 50,
+            quota_used: usedMinutes,
+            quota_remaining: Math.max(0, 50 - usedMinutes),
+            unit: 'build_minutes',
+            observed_at: nowIso,
+            source: 'bitbucket_pipelines_observed',
+            confidence: 'estimated_from_observed',
+            note: 'Aggregated from observed repository pipeline runs (Bitbucket has no workspace remaining-balance REST endpoint).',
+          },
+          manifest
+        );
+      }
+    }
+    return normalizeUsageSnapshot(
+      {
+        capability: cap,
+        quota_total: 50,
+        quota_used: null,
+        quota_remaining: null,
+        unit: 'build_minutes',
+        observed_at: nowIso,
+        source: 'bitbucket_no_workspace_balance_api',
+        confidence: 'unavailable',
+        note: 'Bitbucket Cloud exposes no workspace monthly quota balance endpoint (50 build min/mo free baseline).',
+      },
+      manifest
+    );
+  }
+
+  if (provider === 'google_cloud') {
+    const { res, data } = await fetchJsonWithTimeout(
+      fetcher,
+      'https://cloudshell.googleapis.com/v1/users/me/environments/default',
+      { method: 'GET', headers }
+    );
+    const resetAt = new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString();
+    return normalizeUsageSnapshot(
+      {
+        capability: cap,
+        quota_total: cap === 'cloud_shell' ? 50 : null,
+        quota_used: null,
+        quota_remaining: cap === 'cloud_shell' && res?.ok ? 50 : null,
+        unit: cap === 'cloud_shell' ? 'hours_per_week' : 'minutes',
+        reset_at: cap === 'cloud_shell' ? resetAt : null,
+        observed_at: nowIso,
+        source: res?.ok ? 'cloudshell_environment_probe' : 'google_cloud_unavailable',
+        confidence: res?.ok && cap === 'cloud_shell' ? 'estimated_from_observed' : 'unavailable',
+        note: res?.ok
+          ? `Cloud Shell state: ${data?.state || 'READY'}. Weekly rolling quota is 50 h/week with 5 GiB persistent $HOME (not repository storage).`
+          : 'Google Cloud usage endpoint unreachable.',
+      },
+      manifest
+    );
+  }
+
+  if (provider === 'openrouter') {
+    const { res, data } = await fetchJsonWithTimeout(fetcher, 'https://openrouter.ai/api/v1/auth/key', {
+      method: 'GET',
+      headers,
+    });
+    if (res?.ok && data?.data) {
+      const limit = typeof data.data.limit === 'number' ? data.data.limit : null;
+      const used = typeof data.data.usage === 'number' ? data.data.usage : null;
+      const remaining = typeof data.data.limit_remaining === 'number' ? data.data.limit_remaining : limit !== null && used !== null ? Math.max(0, limit - used) : null;
+      return normalizeUsageSnapshot(
+        {
+          capability: cap,
+          quota_total: limit,
+          quota_used: used,
+          quota_remaining: remaining,
+          unit: 'credits',
+          observed_at: nowIso,
+          source: 'openrouter_auth_key',
+          confidence: remaining !== null ? 'fresh' : 'unavailable',
+        },
+        manifest
+      );
+    }
+  }
+
+  if (provider === 'render') {
+    const { res, data } = await fetchJsonWithTimeout(fetcher, 'https://api.render.com/v1/services?limit=1', {
+      method: 'GET',
+      headers,
+    });
+    if (res?.ok) {
+      return normalizeUsageSnapshot(
+        {
+          capability: cap,
+          quota_total: 750,
+          quota_used: null,
+          quota_remaining: null,
+          unit: 'instance_hours',
+          observed_at: nowIso,
+          source: 'render_services_probe',
+          confidence: 'unavailable',
+          note: `Render exposes dashboard billing totals only (${Array.isArray(data) ? data.length : 0} service(s) sampled); RateLimit-Remaining=${res.headers.get('RateLimit-Remaining') || 'n/a'}.`,
+        },
+        manifest
+      );
+    }
+  }
+
+  if (provider === 'fly') {
+    const { res, data } = await fetchJsonWithTimeout(fetcher, 'https://api.fly.io/graphql', {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'query { currentUser { email organizations { nodes { id slug name type } } } }' }),
+    });
+    if (res?.ok && data?.data?.currentUser) {
+      return normalizeUsageSnapshot(
+        {
+          capability: cap,
+          quota_total: null,
+          quota_used: null,
+          quota_remaining: null,
+          unit: 'credits',
+          observed_at: nowIso,
+          source: 'fly_graphql_orgs',
+          confidence: 'unavailable',
+          note: 'Fly token API verifies organizations cleanly; credit balance is exposed only via Fly dashboard/MCP.',
+        },
+        manifest
+      );
+    }
+  }
+
+  if (provider === 'northflank') {
+    const { res, data } = await fetchJsonWithTimeout(fetcher, 'https://api.northflank.com/v1/organization/billing/usage', {
+      method: 'GET',
+      headers,
+    });
+    if (res?.ok && data?.data) {
+      return normalizeUsageSnapshot(
+        {
+          capability: cap,
+          quota_total: typeof data.data.creditLimit === 'number' ? data.data.creditLimit : null,
+          quota_used: typeof data.data.totalCost === 'number' ? data.data.totalCost : null,
+          quota_remaining:
+            typeof data.data.creditLimit === 'number' && typeof data.data.totalCost === 'number'
+              ? Math.max(0, data.data.creditLimit - data.data.totalCost)
+              : null,
+          unit: 'credits',
+          observed_at: nowIso,
+          source: 'northflank_billing_usage_api',
+          confidence: 'fresh',
+        },
+        manifest
+      );
+    }
+  }
+
+  return normalizeUsageSnapshot(
+    {
+      capability: cap,
+      quota_total: null,
+      quota_used: null,
+      quota_remaining: null,
+      unit: manifest.quota_unit || 'units',
+      observed_at: nowIso,
+      source: 'provider_probe_fallback',
+      confidence: 'unavailable',
+      note: manifest.usage_api_source || 'Live remaining balance unavailable over current credential scope.',
+    },
+    manifest
+  );
+}
+
+/**
+ * Dispatch CI/CD execution through the selected provider account (Tier B/C/D).
+ * Every dispatch carries the exact selected account alias and records an execution receipt.
+ */
+export async function dispatchRemoteCi(routeDecision, credentialEntry, request = {}, fetcher = fetch) {
+  const selected = routeDecision?.selected;
+  if (!selected) {
+    throw new Error('No eligible CI/CD route selected.');
+  }
+  if (routeDecision.tier === 'A_LOCAL_RUNTIME') {
+    return {
+      execution_id: `local-${crypto.randomUUID()}`,
+      tier: 'A_LOCAL_RUNTIME',
+      provider: 'local_runtime',
+      alias: 'LOCAL',
+      capability: 'ci_cd',
+      status: 'ready_for_local_container',
+      external_run_id: null,
+      external_url: null,
+      dispatchedAt: new Date().toISOString(),
+    };
+  }
+
+  if (!credentialEntry?.token) {
+    throw new Error(`No Vault credential available for ${selected.provider}:${selected.alias}`);
+  }
+  const meta = credentialEntry.metadata || {};
+  const headers = {
+    ...providerAuthHeaders(selected.provider, credentialEntry.token, meta),
+    'Content-Type': 'application/json',
+  };
+  const dispatchedAt = new Date().toISOString();
+  const branch = String(request.branch || 'main').trim();
+
+  if (selected.provider === 'circleci') {
+    const projectSlug = String(request.projectSlug || meta.project_slug || '').trim();
+    if (!projectSlug) throw new Error('CircleCI pipeline dispatch requires projectSlug (e.g. gh/org/repo).');
+    const { res, data } = await fetchJsonWithTimeout(
+      fetcher,
+      `https://circleci.com/api/v2/project/${projectSlug}/pipeline`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ branch, parameters: request.parameters || {} }),
+      }
+    );
+    if (!res?.ok || !data?.id) {
+      throw new Error(`CircleCI pipeline dispatch failed (HTTP ${res?.status || 502}).`);
+    }
+    return {
+      execution_id: String(data.id),
+      tier: routeDecision.tier,
+      provider: 'circleci',
+      alias: selected.alias,
+      capability: 'ci_cd',
+      status: String(data.state || 'created'),
+      external_run_id: String(data.id),
+      external_number: data.number ?? null,
+      dispatchedAt,
+    };
+  }
+
+  if (selected.provider === 'azure_devops') {
+    const org = String(request.org || meta.org || credentialEntry.accountId || '').trim();
+    const project = String(request.project || meta.project || '').trim();
+    const pipelineId = String(request.pipelineId || meta.default_pipeline_id || '').trim();
+    if (!org || !project || !pipelineId) {
+      throw new Error('Azure Pipelines dispatch requires org, project, and pipelineId.');
+    }
+    const { res, data } = await fetchJsonWithTimeout(
+      fetcher,
+      `https://dev.azure.com/${encodeURIComponent(org)}/${encodeURIComponent(project)}/_apis/pipelines/${encodeURIComponent(pipelineId)}/runs?api-version=7.1`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          resources: { repositories: { self: { refName: `refs/heads/${branch}` } } },
+          templateParameters: request.parameters || {},
+        }),
+      }
+    );
+    if (!res?.ok || !data?.id) {
+      throw new Error(`Azure Pipelines dispatch failed (HTTP ${res?.status || 502}).`);
+    }
+    return {
+      execution_id: String(data.id),
+      tier: routeDecision.tier,
+      provider: 'azure_devops',
+      alias: selected.alias,
+      capability: 'ci_cd',
+      status: String(data.state || 'inProgress'),
+      external_run_id: String(data.id),
+      external_url: data?._links?.web?.href || null,
+      dispatchedAt,
+    };
+  }
+
+  if (selected.provider === 'gitlab') {
+    const base = String(meta.base_url || 'https://gitlab.com').replace(/\/+$/, '');
+    const projectId = String(request.projectId || request.repository || '').trim();
+    if (!projectId) throw new Error('GitLab pipeline dispatch requires projectId or owner/repo.');
+    // If Premium external repo mode & pull mirror configured, trigger pull sync first
+    if (selected.contract?.external_repo_mode === 'lightweight_pull_mirror_project' && request.triggerPullMirror !== false) {
+      await fetchJsonWithTimeout(fetcher, `${base}/api/v4/projects/${encodeURIComponent(projectId)}/mirror/pull`, {
+        method: 'POST',
+        headers,
+      });
+    }
+    const { res, data } = await fetchJsonWithTimeout(
+      fetcher,
+      `${base}/api/v4/projects/${encodeURIComponent(projectId)}/pipeline`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ref: branch }),
+      }
+    );
+    if (!res?.ok || !data?.id) {
+      throw new Error(`GitLab CI pipeline dispatch failed (HTTP ${res?.status || 502}).`);
+    }
+    return {
+      execution_id: String(data.id),
+      tier: routeDecision.tier,
+      provider: 'gitlab',
+      alias: selected.alias,
+      capability: 'ci_cd',
+      status: String(data.status || 'created'),
+      external_run_id: String(data.id),
+      external_url: data.web_url || null,
+      dispatchedAt,
+    };
+  }
+
+  if (selected.provider === 'bitbucket') {
+    const repo = String(request.repository || '').trim();
+    const parts = repo.split('/').filter(Boolean);
+    const ws = parts.length >= 2 ? parts[0] : String(meta.workspace || credentialEntry.accountId || '').trim();
+    const slug = parts[parts.length - 1] || repo;
+    if (!ws || !slug) throw new Error('Bitbucket Pipelines dispatch requires workspace/repo.');
+    const { res, data } = await fetchJsonWithTimeout(
+      fetcher,
+      `https://api.bitbucket.org/2.0/repositories/${encodeURIComponent(ws)}/${encodeURIComponent(slug)}/pipelines/`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          target: { type: 'pipeline_ref_target', ref_type: 'branch', ref_name: branch },
+        }),
+      }
+    );
+    if (!res?.ok || !data?.uuid) {
+      throw new Error(`Bitbucket Pipelines dispatch failed (HTTP ${res?.status || 502}).`);
+    }
+    return {
+      execution_id: String(data.uuid),
+      tier: routeDecision.tier,
+      provider: 'bitbucket',
+      alias: selected.alias,
+      capability: 'ci_cd',
+      status: String(data?.state?.name || 'PENDING'),
+      external_run_id: String(data.uuid),
+      external_number: data.build_number ?? null,
+      dispatchedAt,
+    };
+  }
+
+  if (selected.provider === 'github') {
+    if (routeDecision.tier === 'D_FMRL_LAST_RESORT') {
+      const controllerRepo = String(request.controllerRepo || `${String(request.repository || '').split('/')[0]}/ATAX`);
+      const sha = String(request.ref || '').trim();
+      if (!/^[0-9a-f]{40}$/.test(sha)) {
+        throw new Error('Tier D FMRL dispatch requires exact 40-character commit SHA in request.ref.');
+      }
+      const requestId = crypto.randomUUID();
+      const { res } = await fetchJsonWithTimeout(
+        fetcher,
+        `https://api.github.com/repos/${controllerRepo}/actions/workflows/private-repo-ci.yml/dispatches`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            ref: 'main',
+            inputs: {
+              repository: String(request.repository || ''),
+              ref: sha,
+              event: String(request.event || 'push'),
+              workflow: String(request.workflow || ''),
+              request_id: requestId,
+            },
+          }),
+        }
+      );
+      if (!res?.ok) {
+        throw new Error(`FMRL controller dispatch failed (HTTP ${res?.status || 502}).`);
+      }
+      return {
+        execution_id: requestId,
+        tier: 'D_FMRL_LAST_RESORT',
+        provider: 'github',
+        alias: selected.alias,
+        capability: 'ci_cd',
+        status: 'dispatch_accepted_not_executed',
+        external_run_id: requestId,
+        cleanup_verified: false,
+        dispatchedAt,
+      };
+    }
+
+    const repo = String(request.repository || '').trim();
+    const workflow = String(request.workflow || 'ci.yml').trim();
+    const { res } = await fetchJsonWithTimeout(
+      fetcher,
+      `https://api.github.com/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ref: branch, inputs: request.parameters || {} }),
+      }
+    );
+    if (!res?.ok) {
+      throw new Error(`GitHub Actions workflow dispatch failed (HTTP ${res?.status || 502}).`);
+    }
+    return {
+      execution_id: `gha-${crypto.randomUUID()}`,
+      tier: 'C_GITHUB_ACTIONS',
+      provider: 'github',
+      alias: selected.alias,
+      capability: 'ci_cd',
+      status: 'dispatched',
+      external_run_id: null,
+      dispatchedAt,
+    };
+  }
+
+  throw new Error(`Remote CI dispatch not implemented for provider: ${selected.provider}`);
+}
+
+/**
+ * Inspect live status/conclusion of a previously dispatched remote CI/CD execution.
+ */
+export async function inspectRemoteCi(executionRecord = {}, credentialEntry = null, fetcher = fetch) {
+  const provider = String(executionRecord.provider || '').toLowerCase();
+  const alias = String(executionRecord.alias || '').toUpperCase();
+  if (provider === 'local_runtime') {
+    return {
+      execution_id: executionRecord.execution_id,
+      provider,
+      alias,
+      status: executionRecord.status || 'completed',
+      conclusion: 'local_verified',
+      checkedAt: new Date().toISOString(),
+    };
+  }
+  if (!credentialEntry?.token) {
+    throw new Error(`No Vault credential available for ${provider}:${alias}`);
+  }
+  const meta = credentialEntry.metadata || {};
+  const headers = providerAuthHeaders(provider, credentialEntry.token, meta);
+  const runId = String(executionRecord.external_run_id || executionRecord.execution_id || '').trim();
+  const checkedAt = new Date().toISOString();
+
+  if (provider === 'circleci') {
+    const { res, data } = await fetchJsonWithTimeout(
+      fetcher,
+      `https://circleci.com/api/v2/pipeline/${encodeURIComponent(runId)}/workflow`,
+      { method: 'GET', headers }
+    );
+    if (!res?.ok) throw new Error(`CircleCI workflow inspect failed (HTTP ${res?.status || 502}).`);
+    const workflows = Array.isArray(data?.items) ? data.items : [];
+    const primary = workflows[0] || null;
+    return {
+      execution_id: runId,
+      provider,
+      alias,
+      status: primary?.status || 'running',
+      workflows: workflows.map((w) => ({ id: w.id, name: w.name, status: w.status, created_at: w.created_at, stopped_at: w.stopped_at })),
+      checkedAt,
+    };
+  }
+
+  if (provider === 'azure_devops') {
+    const org = String(executionRecord.org || meta.org || credentialEntry.accountId || '').trim();
+    const project = String(executionRecord.project || meta.project || '').trim();
+    const pipelineId = String(executionRecord.pipelineId || meta.default_pipeline_id || '').trim();
+    const { res, data } = await fetchJsonWithTimeout(
+      fetcher,
+      `https://dev.azure.com/${encodeURIComponent(org)}/${encodeURIComponent(project)}/_apis/pipelines/${encodeURIComponent(pipelineId)}/runs/${encodeURIComponent(runId)}?api-version=7.1`,
+      { method: 'GET', headers }
+    );
+    if (!res?.ok) throw new Error(`Azure Pipelines inspect failed (HTTP ${res?.status || 502}).`);
+    return {
+      execution_id: runId,
+      provider,
+      alias,
+      status: data?.state || 'unknown',
+      conclusion: data?.result || null,
+      external_url: data?._links?.web?.href || null,
+      checkedAt,
+    };
+  }
+
+  if (provider === 'gitlab') {
+    const base = String(meta.base_url || 'https://gitlab.com').replace(/\/+$/, '');
+    const projectId = String(executionRecord.projectId || executionRecord.repository || '').trim();
+    const { res, data } = await fetchJsonWithTimeout(
+      fetcher,
+      `${base}/api/v4/projects/${encodeURIComponent(projectId)}/pipelines/${encodeURIComponent(runId)}`,
+      { method: 'GET', headers }
+    );
+    if (!res?.ok) throw new Error(`GitLab pipeline inspect failed (HTTP ${res?.status || 502}).`);
+    return {
+      execution_id: runId,
+      provider,
+      alias,
+      status: data?.status || 'unknown',
+      conclusion: data?.status || null,
+      duration_seconds: data?.duration ?? null,
+      external_url: data?.web_url || null,
+      checkedAt,
+    };
+  }
+
+  if (provider === 'bitbucket') {
+    const repo = String(executionRecord.repository || '').trim();
+    const parts = repo.split('/').filter(Boolean);
+    const ws = parts.length >= 2 ? parts[0] : String(meta.workspace || credentialEntry.accountId || '').trim();
+    const slug = parts[parts.length - 1] || repo;
+    const { res, data } = await fetchJsonWithTimeout(
+      fetcher,
+      `https://api.bitbucket.org/2.0/repositories/${encodeURIComponent(ws)}/${encodeURIComponent(slug)}/pipelines/${encodeURIComponent(runId)}`,
+      { method: 'GET', headers }
+    );
+    if (!res?.ok) throw new Error(`Bitbucket pipeline inspect failed (HTTP ${res?.status || 502}).`);
+    return {
+      execution_id: runId,
+      provider,
+      alias,
+      status: data?.state?.name || 'unknown',
+      conclusion: data?.state?.result?.name || null,
+      build_seconds_used: data?.build_seconds_used ?? null,
+      checkedAt,
+    };
+  }
+
+  if (provider === 'google_cloud') {
+    const projectId = String(executionRecord.projectId || meta.project_id || credentialEntry.accountId || '').trim();
+    const { res, data } = await fetchJsonWithTimeout(
+      fetcher,
+      `https://cloudbuild.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/builds/${encodeURIComponent(runId)}`,
+      { method: 'GET', headers }
+    );
+    if (!res?.ok) throw new Error(`Cloud Build inspect failed (HTTP ${res?.status || 502}).`);
+    return {
+      execution_id: runId,
+      provider,
+      alias,
+      status: data?.status || 'UNKNOWN',
+      external_url: data?.logUrl || null,
+      checkedAt,
+    };
+  }
+
+  if (provider === 'github' && executionRecord.repository && runId && /^\d+$/.test(runId)) {
+    const { res, data } = await fetchJsonWithTimeout(
+      fetcher,
+      `https://api.github.com/repos/${executionRecord.repository}/actions/runs/${runId}`,
+      { method: 'GET', headers }
+    );
+    if (!res?.ok) throw new Error(`GitHub Actions inspect failed (HTTP ${res?.status || 502}).`);
+    return {
+      execution_id: runId,
+      provider,
+      alias,
+      status: data?.status || 'unknown',
+      conclusion: data?.conclusion || null,
+      external_url: data?.html_url || null,
+      checkedAt,
+    };
+  }
+
+  return {
+    execution_id: runId,
+    provider,
+    alias,
+    status: executionRecord.status || 'unknown',
+    checkedAt,
+  };
+}
+

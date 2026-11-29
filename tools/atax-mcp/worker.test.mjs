@@ -130,9 +130,9 @@ test('canonical read invokes real named Supabase RPC and skills REST, not arbitr
   assert.equal((await call('atax_context',{bogus:5})).payload.result.isError,true);
 });
 test('atomic claims, heartbeat and result carry verified caller ID and claim token',async()=>{
-  const c=await call('atax_task_claim_next',{lease_seconds:300});
-  assert.equal(c.payload.result.structuredContent.result.params.agent_id_in,'test-external-agent');
-  assert.deepEqual(c.payload.result.structuredContent.result.params.capabilities_in,['backend']);
+  const c=await call('atax_task_claim_next',{lease_seconds:120});
+  assert.equal(c.payload.result.structuredContent.result.params.actor_id_in,'test-external-agent');
+  assert.equal(c.payload.result.structuredContent.result.params.lease_seconds_in,120);
   // Assemble synthetic identifiers in tests rather than embedding a token-shaped literal.
   const sampleTaskId=['f5c29f36','27ba','4d6e','a6b2','a3c6757668c9'].join('-');
   const sampleClaimToken=['94a0197b','e59c','458a','99a8','d4027920f62d'].join('-');
@@ -160,7 +160,7 @@ test('forfeited lease appends a handoff note and permits discovering other free 
   assert.deepEqual(args.context_in.work_done,['compiled']);
   assert.equal((await call('atax_task_handoff',{task_id,claim_token})).payload.result.isError,true);
   const next=await call('atax_task_claim_next',{lease_seconds:120});
-  assert.equal(next.payload.result.structuredContent.result.rpc,'task_ledger_claim_next');
+  assert.equal(next.payload.result.structuredContent.result.rpc,'atax_mcp_task_claim_next_v1');
   assert.equal(next.payload.result.structuredContent.result.params.lease_seconds_in,120);
 });
 
@@ -189,8 +189,8 @@ test('a fenced-out caller can leave a non-mutating handoff then discover another
   assert.equal(requests.length,before+1,'Handoff must not attempt release/submit/renew');
   assert.equal((await call('atax_task_handoff',{task_id:sampleTaskId,note:'No old fence'})).payload.result.isError,true);
   const next=await call('atax_task_claim_next',{});
-  assert.equal(next.payload.result.structuredContent.result.rpc,'task_ledger_claim_next');
-  assert.equal(next.payload.result.structuredContent.result.params.agent_id_in,'test-external-agent');
+  assert.equal(next.payload.result.structuredContent.result.rpc,'atax_mcp_task_claim_next_v1');
+  assert.equal(next.payload.result.structuredContent.result.params.actor_id_in,'test-external-agent');
   const readOnly={...env,MCP_SHARED_SCOPES:'atax:read'};
   assert.equal((await call('atax_task_handoff',{task_id:sampleTaskId,claim_token:oldFence,note:'x'},{env:readOnly})).payload.result.isError,true);
 });

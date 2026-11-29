@@ -44,9 +44,9 @@ Optional `MCP_ALLOWED_ORIGINS` (comma-separated exact HTTPS origin strings) enab
 **Important:** This is deliberately a **single-owner** gateway. No multi-user BYOC onboarding, tenant credential storage, or shared access to the owner's ledger is supported. `SUPABASE_SECRET_KEY`/service-role credentials must remain server-side only.
 
 
-## First-class GitHub and disposable FMRL tools
+## First-class GitHub, Unified Routing & Last-Resort FMRL tools
 
-The server exposes `atax_github_workflows_guide` (always read first), `atax_github_repository_create` and `atax_github_repository_inspect` for permanent repositories, plus `atax_fmrl_create_run_dispose` and `atax_fmrl_get_status` for **automatic provision → run → mandatory delete and independent 404**. The FMRL tools call the existing ATAX GitHub Actions *controller*, never run target code in ATAX. Tools have distinct operator permissions: `atax:github:read`, `atax:github:create` and `atax:fmrl:execute`. Set `MCP_GITHUB_OWNER`, `MCP_FMRL_ALLOWED_TARGETS`, and at least one named `GH_KEY_<ALIAS>` Worker secret with the appropriate repository/Actions rights. The FMRL tools take an optional `account` selector and use that same named token for dispatch/status. FMRL dispatch requires the target repository to be under `MCP_GITHUB_OWNER`. Full setup, security and agent examples: [GITHUB_TOOLS.md](GITHUB_TOOLS.md).
+The server exposes `atax_github_workflows_guide` (always read first), `atax_github_repository_create` and `atax_github_repository_inspect` for permanent repositories, unified capability/routing/backup tools (`atax_providers_list`, `atax_accounts_list`, `atax_capabilities_list`, `atax_capability_spec`, `atax_account_probe`, `atax_capacity_usage`, `atax_routing_evaluate`, `atax_ci_run`, `atax_ci_inspect`, `atax_compute_request`, `atax_backup_*`), plus `atax_fmrl_create_run_dispose` and `atax_fmrl_get_status` for **last-resort automatic provision → run → mandatory delete and independent 404**. CI routing strictly prefers `local_runtime -> external_ci (CircleCI, Azure DevOps, GitLab, Bitbucket) -> github_actions -> fmrl_last_resort`, and FMRL calls the ATAX GitHub Actions *controller* rather than running target code in ATAX. Tools enforce distinct operator permissions (`atax:read`, `atax:write`, `atax:github:read`, `atax:github:create`, `atax:fmrl:execute`). Full setup, security and agent examples: [GITHUB_TOOLS.md](GITHUB_TOOLS.md).
 
 
 ## Single-owner provider secrets — managed in Supabase Vault
@@ -57,10 +57,9 @@ See **[OWNER_SETUP.md](OWNER_SETUP.md)** for the complete credential map, GitHub
 | --- | --- | --- |
 | Worker secret | `ATAX_SUPABASE_URL` | Canonical ATAX Supabase HTTPS API URL |
 | Worker secret | `ATAX_SUPABASE_SECRET_KEY` | Canonical ledger server key for HTTPS Data API / PostgREST |
-| Supabase Vault | GitHub alias (`PERSONAL`, `WORK`, `<ALIAS>`) | Dynamically selected named GitHub accounts (`GH_KEY_<ALIAS>` in runtime config) |
-| Supabase Vault | Cloudflare alias (`PRIMARY`, `WORK`, `<ALIAS>`) | Dynamically selected named Cloudflare accounts (`CF_KEY_<ALIAS>` in runtime config) |
+| Supabase Vault | Multi-provider accounts (`github`, `cloudflare`, `vercel`, `neon`, `circleci`, `gitlab`, `azure_devops`, `bitbucket`, `google_cloud`, etc.) | Encrypted per-alias credentials, metadata, policy constraints & native quota bindings hydrated via `MCP_UNIFIED_ACCOUNTS_JSON` + legacy `GH_KEY_<ALIAS>` / `CF_KEY_<ALIAS>` |
 
-Duplicate alias bindings fail closed; secret *values* never appear in MCP tool results. Use `atax_provider_accounts_list` to discover aliases, then pass the explicit `account` selector when more than one is configured. **Vercel is not implemented** (`501 Not Implemented` in Vault; skipped in MCP runtime config), and no per-user tenant routing is used.
+Duplicate alias bindings fail closed; secret *values* never appear in MCP tool results. Use `atax_accounts_list` / `atax_provider_accounts_list` to discover aliases, and either pass an explicit `account` selector on single-account tools or route by native-unit capacity gravity via `atax_ci_run` / `atax_compute_request`.
 
 GitHub **repository secrets** and Cloudflare **Worker secrets** are independent stores. The same alias names can be configured in both, but GitHub Actions must explicitly map its own repository secrets into trusted workflow jobs; ordinary direct ChatGPT GitHub/Supabase connectors use their existing connector authentication. **Neither direct connector depends on this Worker.**
 
@@ -68,7 +67,7 @@ GitHub **repository secrets** and Cloudflare **Worker secrets** are independent 
 
 The Worker uses one Supabase server-side key for the same ledger accessed directly through the ChatGPT Supabase connector. It admits canonical ledger tools, provider tools, resources and prompts **only to the verified owner**, identified by (1) the actually verified bootstrap bearer and its exact shared subject, or (2) the verified OAuth JWT subject pinned in `MCP_ATAX_OWNER_JWT_SUBJECT`. The signed JWT's scope claims alone are never enough to gain owner access. Required per-tool scopes still apply after owner authentication.
 
-Provider credentials are stored encrypted in **Supabase Vault** under the singleton instance owner (`atax_private.provider_accounts`) and loaded by `atax_mcp_runtime_config_v1` over HTTPS Data API — never tenant enrollment or per-user credential delegation. Cloudflare provider tools are diagnostics only; the direct GitHub/Supabase connector path keeps operating independently. A separate verifier identity and properly scoped verification authority remain required by ATAX's task governance.
+Provider credentials are stored encrypted in **Supabase Vault** under the singleton instance owner (`atax_private.provider_accounts`) and loaded by `atax_mcp_runtime_config_v1` over HTTPS Data API — never tenant enrollment or per-user credential delegation. Direct GitHub/Supabase connector paths keep operating independently. A separate verifier identity and properly scoped verification authority remain required by ATAX's task governance.
 
 ## MCP client configuration
 

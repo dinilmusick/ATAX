@@ -5,6 +5,30 @@ import {
   sanitizeErrorMessage,
   type LedgerDb,
 } from '../tools/atax-mcp/data-api-ledger.mjs';
+import {
+  getProviderManifest,
+  resolveAccountCapabilities,
+  INFERENCE_PROVIDER_IDS,
+} from '../tools/atax-mcp/provider-manifests.mjs';
+import {
+  computeCapabilityWeight,
+  evaluateCapabilityEligibility,
+  normalizeUsageSnapshot,
+  routeCicdExecution,
+  routeComputeExecution,
+  type ComputeRequestContract,
+} from '../tools/atax-mcp/gravity-router.mjs';
+import {
+  executeBackupSync,
+  validateBackupPolicy,
+  type BackupPolicyInput,
+  type CredentialEntry,
+} from '../tools/atax-mcp/backup-service.mjs';
+import {
+  dispatchRemoteCi,
+  fetchProviderUsageSnapshot,
+  probeProviderAccount,
+} from '../tools/atax-mcp/provider-adapters.mjs';
 
 export type ProviderType = string;
 
@@ -14,6 +38,14 @@ export interface ProviderAccountSummary {
   alias: string;
   accountId: string | null;
   enabled: boolean;
+  metadata?: Record<string, unknown>;
+  policyConstraints?: Record<string, unknown>;
+  verifiedIdentity?: string | null;
+  lastProbeOk?: boolean | null;
+  lastProbeStatus?: number | null;
+  lastProbeSummary?: string | null;
+  lastProbeAt?: string | null;
+  capabilities?: Record<string, Record<string, unknown>>;
   createdAt: string;
   updatedAt: string;
 }
@@ -35,6 +67,8 @@ export interface UpsertSecretInput {
   actorSubject?: string;
   accountId?: string | null;
   enabled?: boolean;
+  metadata?: Record<string, unknown>;
+  policyConstraints?: Record<string, unknown>;
 }
 
 export interface ValidatedUpsertInput {
@@ -43,6 +77,8 @@ export interface ValidatedUpsertInput {
   credential: string;
   accountId: string | null;
   enabled: boolean;
+  metadata: Record<string, unknown>;
+  policyConstraints: Record<string, unknown>;
 }
 
 export interface ProviderTestResult {
@@ -54,6 +90,7 @@ export interface ProviderTestResult {
   checkedAt: string;
   apiReachable?: boolean;
   authVerified?: boolean;
+  verifiedIdentity?: string | null;
   computeSupported?: boolean;
   inferenceSupported?: boolean;
 }
@@ -69,21 +106,13 @@ export class VaultError extends Error {
 
 const VALID_PROVIDERS = /^[a-z][a-z0-9_-]{1,63}$/;
 const RESERVED_PROVIDERS = new Set(['__proto__', 'constructor', 'prototype']);
-const COMPUTE_SUPPORTED_PROVIDERS = new Set(['fly', 'northflank', 'render', 'railway']);
-const INFERENCE_SUPPORTED_PROVIDERS = new Set([
-  'google',
-  'groq',
-  'cerebras',
-  'together',
-  'nvidia',
-  'openrouter',
-  'huggingface',
-  'anthropic',
-  'openai',
-]);
 const ALIAS_REGEX = /^[A-Z][A-Z0-9_]{0,47}$/;
 const ACCOUNT_ID_REGEX = /^[A-Za-z0-9_-]{1,128}$/;
 const SUBJECT_REGEX = /^[\w.@:-]{3,200}$/;
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
 
 function assertValidProviderId(raw: unknown): ProviderType {
   const provider = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
@@ -170,12 +199,21 @@ export function validateProviderInput(input: UpsertSecretInput): ValidatedUpsert
     accountId = trimmed;
   }
 
+  if (input.metadata !== undefined && !isPlainObject(input.metadata)) {
+    throw new VaultError('Provider metadata must be a JSON object.', 400);
+  }
+  if (input.policyConstraints !== undefined && !isPlainObject(input.policyConstraints)) {
+    throw new VaultError('Provider policy constraints must be a JSON object.', 400);
+  }
+
   return {
     provider: providerRaw,
     alias,
     credential,
     accountId,
     enabled: input.enabled !== false,
+    metadata: isPlainObject(input.metadata) ? input.metadata : {},
+    policyConstraints: isPlainObject(input.policyConstraints) ? input.policyConstraints : {},
   };
 }
 
@@ -195,6 +233,19 @@ export type VaultLedgerOpener = (
   bootstrapEnv?: Record<string, string | undefined>,
   fetcher?: typeof fetch
 ) => Promise<Pick<LedgerDb, 'rpc'>>;
+
+type RuntimeAccount = {
+  id?: string;
+  provider: string;
+  alias: string;
+  token: string;
+  accountId?: string | null;
+  metadata?: Record<string, unknown>;
+  policyConstraints?: Record<string, unknown>;
+  verifiedIdentity?: string | null;
+  lastProbeOk?: boolean | null;
+  lastProbeAt?: string | null;
+};
 
 export function createVaultService(
   env: Record<string, string | undefined> = process.env,
@@ -245,6 +296,23 @@ export function createVaultService(
     return owner;
   }
 
+  async function safeRpc<T = unknown>(
+    db: Awaited<ReturnType<typeof open>>,
+    name: string,
+    params: Record<string, unknown>,
+    fallback: T
+  ): Promise<T> {
+    try {
+      const res = await db.rpc(name, params);
+      return (res ?? fallback) as T;
+    } catch (err) {
+      if (err instanceof VaultError && (err.statusCode === 404 || err.message.includes('Could not find the function'))) {
+        return fallback;
+      }
+      throw err;
+    }
+  }
+
   async function listAccounts(suppliedOwner?: string): Promise<ProviderAccountSummary[]> {
     const db = await open();
     const owner = await ownerSubject(db, suppliedOwner);
@@ -252,15 +320,30 @@ export function createVaultService(
     if (!Array.isArray(raw)) return [];
     return raw
       .filter((item): item is Record<string, unknown> => item !== null && typeof item === 'object')
-      .map((item) => ({
-        id: String(item.id || ''),
-        provider: String(item.provider || 'github') as ProviderType,
-        alias: String(item.alias || ''),
-        accountId: item.accountId ? String(item.accountId) : null,
-        enabled: item.enabled !== false,
-        createdAt: String(item.createdAt || ''),
-        updatedAt: String(item.updatedAt || ''),
-      }));
+      .map((item) => {
+        const provider = String(item.provider || 'github') as ProviderType;
+        const accountId = item.accountId ? String(item.accountId) : null;
+        const metadata = isPlainObject(item.metadata) ? item.metadata : {};
+        const policyConstraints = isPlainObject(item.policyConstraints) ? item.policyConstraints : {};
+        const capabilities = resolveAccountCapabilities(provider, { accountId, metadata, policyConstraints });
+        return {
+          id: String(item.id || ''),
+          provider,
+          alias: String(item.alias || ''),
+          accountId,
+          enabled: item.enabled !== false,
+          metadata,
+          policyConstraints,
+          verifiedIdentity: typeof item.verifiedIdentity === 'string' ? item.verifiedIdentity : null,
+          lastProbeOk: typeof item.lastProbeOk === 'boolean' ? item.lastProbeOk : null,
+          lastProbeStatus: typeof item.lastProbeStatus === 'number' ? item.lastProbeStatus : null,
+          lastProbeSummary: typeof item.lastProbeSummary === 'string' ? item.lastProbeSummary : null,
+          lastProbeAt: typeof item.lastProbeAt === 'string' ? item.lastProbeAt : null,
+          capabilities,
+          createdAt: String(item.createdAt || ''),
+          updatedAt: String(item.updatedAt || ''),
+        };
+      });
   }
 
   async function upsertSecret(input: UpsertSecretInput): Promise<{
@@ -269,6 +352,8 @@ export function createVaultService(
     alias: string;
     accountId: string | null;
     enabled: boolean;
+    metadata?: Record<string, unknown>;
+    policyConstraints?: Record<string, unknown>;
   }> {
     const valid = validateProviderInput(input);
     const db = await open();
@@ -277,15 +362,45 @@ export function createVaultService(
     if (actor !== owner) {
       throw new VaultError('ATAX provider actor authorization failed.', 403);
     }
-    const idRaw = await db.rpc('atax_mcp_upsert_provider_v1', {
-      owner_subject_in: owner,
-      provider_in: valid.provider,
-      alias_in: valid.alias,
-      credential_in: valid.credential,
-      actor_subject_in: owner,
-      account_id_in: valid.accountId,
-      enabled_in: valid.enabled,
-    });
+
+    const hasExtendedFields =
+      Object.keys(valid.metadata).length > 0 || Object.keys(valid.policyConstraints).length > 0;
+
+    let idRaw: unknown = null;
+    if (hasExtendedFields) {
+      try {
+        idRaw = await db.rpc('atax_mcp_upsert_provider_v2', {
+          owner_subject_in: owner,
+          provider_in: valid.provider,
+          alias_in: valid.alias,
+          credential_in: valid.credential,
+          actor_subject_in: owner,
+          account_id_in: valid.accountId,
+          enabled_in: valid.enabled,
+          metadata_in: valid.metadata,
+          policy_constraints_in: valid.policyConstraints,
+        });
+      } catch (err) {
+        if (err instanceof VaultError && err.statusCode === 404) {
+          idRaw = null;
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    if (!idRaw) {
+      idRaw = await db.rpc('atax_mcp_upsert_provider_v1', {
+        owner_subject_in: owner,
+        provider_in: valid.provider,
+        alias_in: valid.alias,
+        credential_in: valid.credential,
+        actor_subject_in: owner,
+        account_id_in: valid.accountId,
+        enabled_in: valid.enabled,
+      });
+    }
+
     const id = typeof idRaw === 'string' ? idRaw : idRaw ? String(idRaw) : '';
     if (!id) {
       throw new VaultError('Supabase Vault did not return a credential reference.', 502);
@@ -296,6 +411,9 @@ export function createVaultService(
       alias: valid.alias,
       accountId: valid.accountId,
       enabled: valid.enabled,
+      ...(hasExtendedFields
+        ? { metadata: valid.metadata, policyConstraints: valid.policyConstraints }
+        : {}),
     };
   }
 
@@ -341,6 +459,26 @@ export function createVaultService(
     });
   }
 
+  async function loadRuntimeConfigValidated(
+    db: Awaited<ReturnType<typeof open>>,
+    owner: string
+  ): Promise<{ accounts: RuntimeAccount[]; ownerMismatch: boolean }> {
+    const cfg = (await db.rpc('atax_mcp_runtime_config_v1', {})) as
+      | { settings?: Record<string, unknown>; accounts?: RuntimeAccount[] }
+      | undefined;
+    const configuredOwner =
+      typeof cfg?.settings?.MCP_OWNER_SUBJECT === 'string'
+        ? cfg.settings.MCP_OWNER_SUBJECT
+        : null;
+    if (configuredOwner && configuredOwner !== owner) {
+      return { accounts: [], ownerMismatch: true };
+    }
+    return {
+      accounts: Array.isArray(cfg?.accounts) ? cfg.accounts : [],
+      ownerMismatch: false,
+    };
+  }
+
   async function testAccountConnection(
     suppliedOwner: string | null | undefined,
     providerRaw: string,
@@ -355,21 +493,15 @@ export function createVaultService(
     const { provider, alias } = validateProviderKey(providerRaw, aliasRaw);
     const db = await open();
     const owner = await ownerSubject(db, suppliedOwner);
-    const cfg = (await db.rpc('atax_mcp_runtime_config_v1', {})) as
-      | {
-          settings?: Record<string, unknown>;
-          accounts?: Array<{ provider: string; alias: string; token: string }>;
-        }
-      | undefined;
+    const { accounts, ownerMismatch } = await loadRuntimeConfigValidated(db, owner);
 
-    const computeSupported = COMPUTE_SUPPORTED_PROVIDERS.has(provider);
-    const inferenceSupported = INFERENCE_SUPPORTED_PROVIDERS.has(provider);
+    const manifest = getProviderManifest(provider);
+    const computeSupported = Boolean(
+      provider !== 'koyeb' && manifest && (manifest.capabilities.includes('compute') || manifest.capabilities.includes('ci_cd'))
+    );
+    const inferenceSupported = INFERENCE_PROVIDER_IDS.has(provider);
 
-    const configuredOwner =
-      typeof cfg?.settings?.MCP_OWNER_SUBJECT === 'string'
-        ? cfg.settings.MCP_OWNER_SUBJECT
-        : null;
-    if (configuredOwner && configuredOwner !== owner) {
+    if (ownerMismatch) {
       return {
         ok: false,
         provider,
@@ -384,10 +516,7 @@ export function createVaultService(
       };
     }
 
-    const match = Array.isArray(cfg?.accounts)
-      ? cfg.accounts.find((a) => a.provider === provider && a.alias === alias)
-      : undefined;
-
+    const match = accounts.find((a) => a.provider === provider && a.alias === alias);
     if (!match || !match.token) {
       return {
         ok: false,
@@ -403,33 +532,7 @@ export function createVaultService(
       };
     }
 
-    const probeSpecs: Record<string, { url: string; method: 'GET' | 'POST'; body?: string; authStyle?: 'bearer' | 'goog' | 'anthropic' }> = {
-      github: { url: 'https://api.github.com/user', method: 'GET' },
-      cloudflare: { url: 'https://api.cloudflare.com/client/v4/accounts?per_page=5', method: 'GET' },
-      neon: { url: 'https://console.neon.tech/api/v2/users/me', method: 'GET' },
-      vercel: { url: 'https://api.vercel.com/v2/user', method: 'GET' },
-      supabase: { url: 'https://api.supabase.com/v1/organizations', method: 'GET' },
-      fly: { url: 'https://api.machines.dev/v1/apps?org_slug=personal', method: 'GET' },
-      northflank: { url: 'https://api.northflank.com/v1/projects', method: 'GET' },
-      koyeb: { url: 'https://app.koyeb.com/v1/apps', method: 'GET' },
-      render: { url: 'https://api.render.com/v1/services?limit=1', method: 'GET' },
-      railway: {
-        url: 'https://backboard.railway.com/graphql/v2',
-        method: 'POST',
-        body: JSON.stringify({ query: 'query{me{id name}}' }),
-      },
-      google: { url: 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1', method: 'GET', authStyle: 'goog' },
-      groq: { url: 'https://api.groq.com/openai/v1/models', method: 'GET' },
-      cerebras: { url: 'https://api.cerebras.ai/v1/models', method: 'GET' },
-      together: { url: 'https://api.together.xyz/v1/models', method: 'GET' },
-      nvidia: { url: 'https://integrate.api.nvidia.com/v1/models', method: 'GET' },
-      openrouter: { url: 'https://openrouter.ai/api/v1/auth/key', method: 'GET' },
-      huggingface: { url: 'https://huggingface.co/api/whoami-v2', method: 'GET' },
-      anthropic: { url: 'https://api.anthropic.com/v1/models', method: 'GET', authStyle: 'anthropic' },
-      openai: { url: 'https://api.openai.com/v1/models', method: 'GET' },
-    };
-    const spec = probeSpecs[provider];
-    if (!spec) {
+    if (!manifest) {
       const result: ProviderTestResult = {
         ok: false,
         provider,
@@ -454,298 +557,125 @@ export function createVaultService(
       return result;
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    let result: ProviderTestResult;
-    try {
-      const headers: Record<string, string> = {
-        Accept: 'application/json',
-        'User-Agent': 'atax-control-plane',
-      };
-      if (spec.authStyle === 'goog') {
-        headers['x-goog-api-key'] = match.token;
-      } else if (spec.authStyle === 'anthropic') {
-        headers['x-api-key'] = match.token;
-        headers['anthropic-version'] = '2023-06-01';
-      } else {
-        headers.Authorization = `Bearer ${match.token}`;
-      }
-      if (spec.body) headers['Content-Type'] = 'application/json';
-
-      const res = await fetcher(spec.url, {
-        method: spec.method,
-        redirect: 'manual',
-        signal: controller.signal,
-        headers,
-        ...(spec.body ? { body: spec.body } : {}),
-      });
-      const data = await res.json().catch(() => null);
-      const providerMessage = data && typeof (data as Record<string, unknown>).message === 'string'
-        ? String((data as Record<string, unknown>).message).replace(/\s+/g, ' ').trim().slice(0, 160)
-        : '';
-      if (!res.ok) {
-        result = {
-          ok: false,
-          provider,
-          alias,
-          statusCode: res.status,
-          summary: `Provider rejected credential (HTTP ${res.status})${providerMessage ? `: ${providerMessage}` : '.'}`,
-          checkedAt: new Date().toISOString(),
-          apiReachable: true,
-          authVerified: false,
-          computeSupported,
-          inferenceSupported,
-        };
-      } else if (provider === 'github' && data && typeof (data as Record<string, unknown>).login === 'string') {
-        result = {
-          ok: true,
-          provider,
-          alias,
-          statusCode: res.status,
-          summary: `Verified GitHub account @${(data as Record<string, unknown>).login}`,
-          checkedAt: new Date().toISOString(),
-          apiReachable: true,
-          authVerified: true,
-          computeSupported,
-          inferenceSupported,
-        };
-      } else if (provider === 'cloudflare' && data && (data as Record<string, unknown>).success === true) {
-        const cfAccounts = (data as Record<string, unknown>).result;
-        const accountCount = Array.isArray(cfAccounts) ? cfAccounts.length : 0;
-        result = {
-          ok: accountCount > 0,
-          provider,
-          alias,
-          statusCode: res.status,
-          summary: accountCount > 0
-            ? `Verified Cloudflare credential (${accountCount} account(s) accessible).`
-            : 'Cloudflare credential accepted, but no accounts are accessible to it.',
-          checkedAt: new Date().toISOString(),
-          apiReachable: true,
-          authVerified: true,
-          computeSupported,
-          inferenceSupported,
-        };
-      } else if (provider === 'neon' && data && (typeof (data as Record<string, unknown>).id === 'string' || typeof (data as Record<string, unknown>).email === 'string')) {
-        const label = String((data as Record<string, unknown>).email || (data as Record<string, unknown>).login || (data as Record<string, unknown>).id);
-        result = {
-          ok: true,
-          provider,
-          alias,
-          statusCode: res.status,
-          summary: `Verified Neon account (${label}).`,
-          checkedAt: new Date().toISOString(),
-          apiReachable: true,
-          authVerified: true,
-          computeSupported,
-          inferenceSupported,
-        };
-      } else if (provider === 'vercel' && data && typeof ((data as Record<string, any>).user?.username ?? (data as Record<string, any>).user?.email ?? (data as Record<string, any>).username) === 'string') {
-        const u = (data as Record<string, any>).user ?? (data as Record<string, any>);
-        result = {
-          ok: true,
-          provider,
-          alias,
-          statusCode: res.status,
-          summary: `Verified Vercel account @${String(u.username || u.email || u.id)}.`,
-          checkedAt: new Date().toISOString(),
-          apiReachable: true,
-          authVerified: true,
-          computeSupported,
-          inferenceSupported,
-        };
-      } else if (provider === 'supabase' && Array.isArray(data)) {
-        result = {
-          ok: true,
-          provider,
-          alias,
-          statusCode: res.status,
-          summary: `Verified Supabase account (${data.length} organization(s) accessible).`,
-          checkedAt: new Date().toISOString(),
-          apiReachable: true,
-          authVerified: true,
-          computeSupported,
-          inferenceSupported,
-        };
-      } else if (provider === 'fly' && data && Array.isArray((data as Record<string, unknown>).apps)) {
-        result = {
-          ok: true,
-          provider,
-          alias,
-          statusCode: res.status,
-          summary: `Verified Fly.io credential (${((data as Record<string, unknown>).apps as unknown[]).length} apps accessible).`,
-          checkedAt: new Date().toISOString(),
-          apiReachable: true,
-          authVerified: true,
-          computeSupported,
-          inferenceSupported,
-        };
-      } else if (provider === 'northflank' && data && Array.isArray(((data as Record<string, any>).data?.projects ?? (data as Record<string, any>).data))) {
-        const projects = ((data as Record<string, any>).data?.projects ?? (data as Record<string, any>).data) as unknown[];
-        result = {
-          ok: true,
-          provider,
-          alias,
-          statusCode: res.status,
-          summary: `Verified Northflank credential (${projects.length} projects accessible).`,
-          checkedAt: new Date().toISOString(),
-          apiReachable: true,
-          authVerified: true,
-          computeSupported,
-          inferenceSupported,
-        };
-      } else if (provider === 'koyeb' && data && Array.isArray((data as Record<string, unknown>).apps)) {
-        result = {
-          ok: true,
-          provider,
-          alias,
-          statusCode: res.status,
-          summary: `Verified Koyeb credential (${((data as Record<string, unknown>).apps as unknown[]).length} apps accessible; compute execution not yet implemented).`,
-          checkedAt: new Date().toISOString(),
-          apiReachable: true,
-          authVerified: true,
-          computeSupported: false,
-          inferenceSupported,
-        };
-      } else if (provider === 'render' && Array.isArray(data)) {
-        result = {
-          ok: true,
-          provider,
-          alias,
-          statusCode: res.status,
-          summary: `Verified Render credential (${data.length} services sampled).`,
-          checkedAt: new Date().toISOString(),
-          apiReachable: true,
-          authVerified: true,
-          computeSupported,
-          inferenceSupported,
-        };
-      } else if (provider === 'railway' && data && !Array.isArray((data as Record<string, any>).errors) && typeof (data as Record<string, any>).data?.me?.id === 'string') {
-        result = {
-          ok: true,
-          provider,
-          alias,
-          statusCode: res.status,
-          summary: `Verified Railway credential (${String((data as Record<string, any>).data.me.name || (data as Record<string, any>).data.me.id)}).`,
-          checkedAt: new Date().toISOString(),
-          apiReachable: true,
-          authVerified: true,
-          computeSupported,
-          inferenceSupported,
-        };
-      } else if (provider === 'google' && data && Array.isArray((data as Record<string, unknown>).models)) {
-        result = {
-          ok: true,
-          provider,
-          alias,
-          statusCode: res.status,
-          summary: `Verified Google AI Studio key (${((data as Record<string, unknown>).models as unknown[]).length} models listed).`,
-          checkedAt: new Date().toISOString(),
-          apiReachable: true,
-          authVerified: true,
-          computeSupported,
-          inferenceSupported,
-        };
-      } else if (
-        (provider === 'groq' || provider === 'cerebras' || provider === 'nvidia' || provider === 'anthropic' || provider === 'openai') &&
-        data &&
-        Array.isArray((data as Record<string, unknown>).data)
-      ) {
-        result = {
-          ok: true,
-          provider,
-          alias,
-          statusCode: res.status,
-          summary: `Verified ${provider} API key (${((data as Record<string, unknown>).data as unknown[]).length} models accessible).`,
-          checkedAt: new Date().toISOString(),
-          apiReachable: true,
-          authVerified: true,
-          computeSupported,
-          inferenceSupported,
-        };
-      } else if (provider === 'together' && (Array.isArray(data) || (data && Array.isArray((data as Record<string, unknown>).data)))) {
-        const count = Array.isArray(data) ? data.length : ((data as Record<string, unknown>).data as unknown[]).length;
-        result = {
-          ok: true,
-          provider,
-          alias,
-          statusCode: res.status,
-          summary: `Verified Together AI key (${count} models accessible).`,
-          checkedAt: new Date().toISOString(),
-          apiReachable: true,
-          authVerified: true,
-          computeSupported,
-          inferenceSupported,
-        };
-      } else if (provider === 'openrouter' && data && typeof (data as Record<string, any>).data === 'object' && (data as Record<string, any>).data !== null) {
-        result = {
-          ok: true,
-          provider,
-          alias,
-          statusCode: res.status,
-          summary: 'Verified OpenRouter API key.',
-          checkedAt: new Date().toISOString(),
-          apiReachable: true,
-          authVerified: true,
-          computeSupported,
-          inferenceSupported,
-        };
-      } else if (provider === 'huggingface' && data && (typeof (data as Record<string, unknown>).name === 'string' || typeof (data as Record<string, unknown>).id === 'string')) {
-        result = {
-          ok: true,
-          provider,
-          alias,
-          statusCode: res.status,
-          summary: `Verified Hugging Face token (${String((data as Record<string, unknown>).name || (data as Record<string, unknown>).id)}).`,
-          checkedAt: new Date().toISOString(),
-          apiReachable: true,
-          authVerified: true,
-          computeSupported,
-          inferenceSupported,
-        };
-      } else {
-        result = {
-          ok: false,
-          provider,
-          alias,
-          statusCode: 502,
-          summary: 'Provider API returned an unexpected or unauthenticated response payload.',
-          checkedAt: new Date().toISOString(),
-          apiReachable: true,
-          authVerified: false,
-          computeSupported,
-          inferenceSupported,
-        };
-      }
-    } catch {
-      result = {
-        ok: false,
+    const probe = await probeProviderAccount(
+      {
         provider,
         alias,
-        statusCode: 502,
-        summary: 'Upstream provider probe timed out or could not be reached.',
-        checkedAt: new Date().toISOString(),
-        apiReachable: false,
-        authVerified: false,
-        computeSupported,
-        inferenceSupported,
-      };
-    } finally {
-      clearTimeout(timer);
-    }
+        token: match.token,
+        accountId: match.accountId ?? null,
+        metadata: match.metadata ?? {},
+      },
+      fetcher
+    );
+
+    const result: ProviderTestResult = {
+      ok: probe.ok,
+      provider,
+      alias,
+      statusCode: probe.statusCode,
+      summary: probe.summary,
+      checkedAt: probe.checkedAt,
+      apiReachable: probe.apiReachable,
+      authVerified: probe.authVerified,
+      verifiedIdentity: probe.verifiedIdentity,
+      computeSupported: probe.computeSupported,
+      inferenceSupported: probe.inferenceSupported,
+    };
 
     try {
-      await db.rpc('atax_mcp_audit_provider_test_v1', {
+      await db.rpc('atax_mcp_audit_provider_test_v2', {
         provider_in: provider,
         alias_in: alias,
         ok_in: result.ok,
         status_code_in: result.statusCode,
         actor_subject_in: owner,
+        verified_identity_in: probe.verifiedIdentity ?? null,
+        summary_in: result.summary,
       });
     } catch {
-      // Audit failure must not turn a verified provider response into a secret-bearing error.
+      try {
+        await db.rpc('atax_mcp_audit_provider_test_v1', {
+          provider_in: provider,
+          alias_in: alias,
+          ok_in: result.ok,
+          status_code_in: result.statusCode,
+          actor_subject_in: owner,
+        });
+      } catch {
+        // Audit failure must not turn a verified provider response into a secret-bearing error.
+      }
     }
     return result;
+  }
+
+  async function getCapabilityUsage(
+    suppliedOwner: string | null | undefined,
+    providerRaw: string,
+    aliasRaw: string,
+    capability?: string
+  ): Promise<Record<string, unknown>> {
+    if (!suppliedOwner) throw new VaultError('Instance owner subject is required.', 503);
+    const { provider, alias } = validateProviderKey(providerRaw, aliasRaw);
+    const db = await open();
+    const owner = await ownerSubject(db, suppliedOwner);
+    const { accounts, ownerMismatch } = await loadRuntimeConfigValidated(db, owner);
+    if (ownerMismatch) throw new VaultError('Configured Vault owner mismatch.', 403);
+    const match = accounts.find((a) => a.provider === provider && a.alias === alias);
+    if (!match?.token) throw new VaultError('Active Vault secret not found for this alias.', 404);
+
+    const snapshot = await fetchProviderUsageSnapshot(
+      {
+        provider,
+        alias,
+        token: match.token,
+        accountId: match.accountId ?? null,
+        metadata: match.metadata ?? {},
+        capability: capability || null,
+      },
+      fetcher
+    );
+
+    const capKey = String(snapshot.capability || capability || 'usage');
+    await safeRpc(
+      db,
+      'atax_mcp_upsert_capability_usage_v1',
+      {
+        owner_subject_in: owner,
+        provider_in: provider,
+        alias_in: alias,
+        capability_in: capKey,
+        snapshot_in: snapshot,
+      },
+      null
+    );
+
+    return {
+      provider,
+      alias,
+      checkedAt: snapshot.observed_at || new Date().toISOString(),
+      providerReachable: snapshot.confidence !== 'error',
+      authVerified: snapshot.confidence !== 'error',
+      accountId: match.accountId ?? null,
+      snapshot,
+      usage: {
+        unit: snapshot.unit,
+        quota_total: snapshot.quota_total,
+        quota_used: snapshot.quota_used,
+        quota_remaining: snapshot.quota_remaining,
+        reset_at: snapshot.reset_at,
+        confidence: snapshot.confidence,
+        note: snapshot.note,
+      },
+      routingUsage: {
+        totalCalls: 0,
+        successfulCalls: 0,
+        failedCalls: 0,
+        remainingFraction:
+          typeof snapshot.quota_total === 'number' && snapshot.quota_total > 0 && typeof snapshot.quota_remaining === 'number'
+            ? Number((snapshot.quota_remaining / snapshot.quota_total).toFixed(4))
+            : null,
+      },
+    };
   }
 
   async function getComputeAccountUsage(
@@ -753,60 +683,279 @@ export function createVaultService(
     providerRaw: string,
     aliasRaw: string
   ): Promise<Record<string, unknown>> {
-    if (!suppliedOwner) throw new VaultError('Instance owner subject is required.', 503);
-    const { provider, alias } = validateProviderKey(providerRaw, aliasRaw);
-    if (!COMPUTE_SUPPORTED_PROVIDERS.has(provider)) throw new VaultError('Usage is only available for supported compute providers.', 400);
+    return getCapabilityUsage(suppliedOwner, providerRaw, aliasRaw);
+  }
+
+  async function getCapabilityOverview(suppliedOwner?: string) {
     const db = await open();
     const owner = await ownerSubject(db, suppliedOwner);
-    const cfg = (await db.rpc('atax_mcp_runtime_config_v1', {})) as { accounts?: Array<{ provider: string; alias: string; token: string; accountId?: string | null }> } | undefined;
-    const match = Array.isArray(cfg?.accounts) ? cfg.accounts.find((a) => a.provider === provider && a.alias === alias) : undefined;
-    if (!match?.token) throw new VaultError('Active Vault secret not found for this alias.', 404);
-    const headers: Record<string, string> = { Accept: 'application/json', Authorization: `Bearer ${match.token}`, 'User-Agent': 'atax-control-plane' };
-    const checkedAt = new Date().toISOString();
-    const routingUsage = { totalCalls: 0, successfulCalls: 0, failedCalls: 0, remainingFraction: null as number | null };
-    if (provider === 'fly') {
-      const response = await fetcher('https://api.fly.io/graphql', {
-        method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(8000),
-        headers: { ...headers, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: 'query { currentUser { email organizations { nodes { id slug name type viewerRole } } } }' }),
-      });
-      const data = await response.json().catch(() => null) as any;
-      if (!response.ok) throw new VaultError(`Fly.io usage probe failed (HTTP ${response.status}).`, response.status >= 500 ? 502 : response.status);
-      const orgs = Array.isArray(data?.data?.currentUser?.organizations?.nodes) ? data.data.currentUser.organizations.nodes : [];
+    const accounts = await listAccounts(owner);
+    const usageRows = await safeRpc<Array<Record<string, unknown>>>(
+      db,
+      'atax_mcp_capability_usage_list_v1',
+      { owner_subject_in: owner },
+      []
+    );
+
+    const usageMap = new Map<string, Record<string, Record<string, unknown>>>();
+    for (const row of usageRows) {
+      if (!row || typeof row !== 'object') continue;
+      const p = String(row.provider || '');
+      const a = String(row.alias || '').toUpperCase();
+      const c = String(row.capability || '');
+      if (!p || !a || !c) continue;
+      const k = `${p}:${a}`;
+      if (!usageMap.has(k)) usageMap.set(k, {});
+      usageMap.get(k)![c] = row;
+    }
+
+    const enriched = accounts.map((acct) => {
+      const manifest = getProviderManifest(acct.provider);
+      const usages = usageMap.get(`${acct.provider}:${acct.alias.toUpperCase()}`) || {};
+      const capabilityWeights: Record<string, Record<string, unknown>> = {};
+      const normalizedSnapshots: Record<string, unknown> = {};
+      for (const [cap, contract] of Object.entries(acct.capabilities || {})) {
+        const accountWithUsage = { ...acct, usageSnapshots: usages };
+        const elig = evaluateCapabilityEligibility(accountWithUsage, cap, {});
+        const weight = computeCapabilityWeight(accountWithUsage, cap, elig, {});
+        normalizedSnapshots[cap] = elig.usage || normalizeUsageSnapshot({ capability: cap }, manifest ? { ...manifest } : null);
+        capabilityWeights[cap] = {
+          eligible: elig.eligible,
+          weight,
+          reasons: elig.reasons,
+          quota_unit: contract.quota_unit || manifest?.quota_unit || 'units',
+        };
+      }
       return {
-        provider, alias, checkedAt, providerReachable: true, authVerified: true, accountId: match.accountId ?? null,
-        usage: {
-          organizations: orgs.map((org: any) => ({ id: typeof org?.id === 'string' ? org.id : null, slug: typeof org?.slug === 'string' ? org.slug : null, name: typeof org?.name === 'string' ? org.name : null, type: typeof org?.type === 'string' ? org.type : null, role: typeof org?.viewerRole === 'string' ? org.viewerRole : null })),
-          organizationCount: orgs.length,
-          billingBalance: null,
-          billingBalanceNote: 'Fly exposes purchased-credit balance through its current Fly MCP account tool; the token API used by ATAX does not provide a stable public balance field.',
-        },
-        routingUsage,
+        ...acct,
+        usageSnapshots: normalizedSnapshots,
+        capabilityWeights,
+      };
+    });
+
+    return {
+      ownerSubject: owner,
+      accounts: enriched,
+      checkedAt: new Date().toISOString(),
+    };
+  }
+
+  async function evaluateRouting(
+    suppliedOwner: string | undefined,
+    input: { kind?: 'ci_cd' | 'compute'; request?: ComputeRequestContract }
+  ) {
+    const overview = await getCapabilityOverview(suppliedOwner);
+    const req = input.request || {};
+    const isCicd = input.kind === 'ci_cd' || (!input.kind && (!req.capability || req.capability === 'ci_cd'));
+    if (isCicd) {
+      return {
+        router: 'ci_cd',
+        ...routeCicdExecution(overview.accounts, req),
       };
     }
-    const response = await fetcher('https://api.render.com/v1/services?limit=1', {
-      method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(8000), headers,
-    });
-    const data = await response.json().catch(() => null) as any;
-    if (!response.ok) throw new VaultError(`Render usage probe failed (HTTP ${response.status}).`, response.status >= 500 ? 502 : response.status);
     return {
-      provider, alias, checkedAt, providerReachable: true, authVerified: true, accountId: match.accountId ?? null,
-      usage: {
-        servicesVisibleInProbe: Array.isArray(data) ? data.length : 0,
-        billingUsage: null,
-        billingUsageNote: 'Render exposes current billing usage in its dashboard; the public API does not expose workspace billing usage totals.',
-        apiRateLimit: { limit: Number(response.headers.get('RateLimit-Limit') || 0) || null, remaining: Number(response.headers.get('RateLimit-Remaining') || 0) || null, reset: Number(response.headers.get('RateLimit-Reset') || 0) || null },
-      },
-      routingUsage,
+      router: 'compute',
+      ...routeComputeExecution(overview.accounts, req),
     };
+  }
+
+  async function executeRouting(
+    suppliedOwner: string | undefined,
+    input: {
+      kind?: 'ci_cd' | 'compute';
+      request?: ComputeRequestContract;
+      dispatch?: {
+        repository?: string;
+        ref?: string;
+        branch?: string;
+        workflow?: string;
+        project?: string;
+        definitionId?: number;
+      };
+    }
+  ) {
+    const db = await open();
+    const owner = await ownerSubject(db, suppliedOwner);
+    const evaluation = await evaluateRouting(owner, input);
+
+    if (evaluation.router === 'ci_cd') {
+      const cicdEval = evaluation as ReturnType<typeof routeCicdExecution> & { router: string };
+      if (cicdEval.tier === 'A_LOCAL_RUNTIME') {
+        return { ...cicdEval, dispatched: false };
+      }
+      if (!cicdEval.selected?.provider || !cicdEval.selected?.alias) {
+        return { ...cicdEval, dispatched: false };
+      }
+      const { accounts } = await loadRuntimeConfigValidated(db, owner);
+      const cred = accounts.find(
+        (a) => a.provider === cicdEval.selected?.provider && a.alias === cicdEval.selected?.alias
+      );
+      if (!cred) {
+        throw new VaultError('Selected routing account credential not available.', 404);
+      }
+      let execution: Record<string, unknown> | null = null;
+      if (input.dispatch?.repository) {
+        execution = await dispatchRemoteCi(
+          cicdEval,
+          { token: cred.token, accountId: cred.accountId ?? null, metadata: cred.metadata ?? {} },
+          { ...input.dispatch, owner },
+          fetcher
+        );
+      }
+      const executionRecordId = await safeRpc(
+        db,
+        'atax_mcp_routing_execution_record_v1',
+        {
+          owner_subject_in: owner,
+          execution_in: {
+            router_kind: 'ci_cd',
+            capability: 'ci_cd',
+            tier: cicdEval.tier,
+            execution_mode: cicdEval.execution_mode,
+            provider: cicdEval.selected.provider,
+            alias: cicdEval.selected.alias,
+            execution_id: execution?.execution_id || execution?.request_id || execution?.external_run_id || null,
+            external_run_id: execution?.external_run_id ? String(execution.external_run_id) : null,
+            status: execution?.status || execution?.state || 'planned',
+            weight: cicdEval.selected.weight ?? null,
+            reason: cicdEval.reason,
+            estimated_usage: {
+              unit: cicdEval.selected.unit || 'units',
+              remaining_before: cicdEval.selected.remaining_native_quota ?? null,
+            },
+            evidence: execution || { dry_run: true },
+          },
+        },
+        null
+      );
+      return { ...cicdEval, executionRecordId, execution };
+    }
+
+    const compEval = evaluation as ReturnType<typeof routeComputeExecution> & { router: string };
+    const executionRecordId = compEval.selected
+      ? await safeRpc(
+          db,
+          'atax_mcp_routing_execution_record_v1',
+          {
+            owner_subject_in: owner,
+            execution_in: {
+              router_kind: 'compute',
+              capability: compEval.capability,
+              tier: 'COMPUTE_GRAVITY',
+              execution_mode:
+                compEval.selected.provider === 'google_cloud' ? 'cloud_shell_or_gcp' : 'provider_compute',
+              provider: compEval.selected.provider,
+              alias: compEval.selected.alias,
+              status: 'selected',
+              weight: compEval.selected.weight,
+              reason: compEval.selected.reason,
+              estimated_usage: {
+                unit: compEval.selected.unit,
+                remaining_before: compEval.selected.remaining_native_quota,
+              },
+              evidence: { contract: compEval.contractValidated },
+            },
+          },
+          null
+        )
+      : null;
+    return { ...compEval, executionRecordId };
+  }
+
+  async function listRoutingExecutions(suppliedOwner?: string, limit = 30) {
+    const db = await open();
+    const owner = await ownerSubject(db, suppliedOwner);
+    const list = await safeRpc<Array<Record<string, unknown>>>(
+      db,
+      'atax_mcp_routing_executions_list_v1',
+      { owner_subject_in: owner, limit_in: limit },
+      []
+    );
+    return Array.isArray(list) ? list : [];
+  }
+
+  async function listBackupPolicies(suppliedOwner?: string) {
+    const db = await open();
+    const owner = await ownerSubject(db, suppliedOwner);
+    const list = await safeRpc<Array<Record<string, unknown>>>(
+      db,
+      'atax_mcp_backup_policies_list_v1',
+      { owner_subject_in: owner },
+      []
+    );
+    return Array.isArray(list) ? list : [];
+  }
+
+  async function upsertBackupPolicy(suppliedOwner: string | undefined, policyInput: BackupPolicyInput) {
+    const validation = validateBackupPolicy(policyInput);
+    if (!validation.valid) {
+      throw new VaultError(`Invalid backup policy: ${validation.errors.join(' ')}`, 400);
+    }
+    const db = await open();
+    const owner = await ownerSubject(db, suppliedOwner);
+    return db.rpc('atax_mcp_backup_policy_upsert_v1', {
+      owner_subject_in: owner,
+      policy_in: validation.policy,
+    });
+  }
+
+  async function deleteBackupPolicy(suppliedOwner: string | undefined, policyId: string) {
+    if (!/^[0-9a-f-]{36}$/i.test(String(policyId || ''))) {
+      throw new VaultError('Invalid backup policy UUID.', 400);
+    }
+    const db = await open();
+    const owner = await ownerSubject(db, suppliedOwner);
+    await db.rpc('atax_mcp_backup_policy_delete_v1', {
+      owner_subject_in: owner,
+      policy_id_in: policyId,
+    });
+  }
+
+  async function syncBackupPolicy(suppliedOwner: string | undefined, policyId: string) {
+    const policies = await listBackupPolicies(suppliedOwner);
+    const policy = policies.find((p) => String(p.id) === policyId) as unknown as BackupPolicyInput | undefined;
+    if (!policy) throw new VaultError('Backup policy not found.', 404);
+
+    const db = await open();
+    const owner = await ownerSubject(db, suppliedOwner);
+    const { accounts } = await loadRuntimeConfigValidated(db, owner);
+    const credMap = new Map<string, CredentialEntry>();
+    for (const acct of accounts) {
+      credMap.set(`${acct.provider}:${acct.alias}`, {
+        token: acct.token,
+        accountId: acct.accountId ?? null,
+        metadata: acct.metadata ?? {},
+      });
+    }
+    const result = await executeBackupSync(policy, credMap, fetcher);
+    await safeRpc(
+      db,
+      'atax_mcp_backup_run_record_v1',
+      {
+        owner_subject_in: owner,
+        policy_id_in: policyId,
+        run_in: result,
+      },
+      null
+    );
+    return result;
   }
 
   return {
     listAccounts,
+    getCapabilityOverview,
+    getCapabilityUsage,
     getComputeAccountUsage,
     upsertSecret,
     setAccountEnabled,
     deleteAccount,
     testAccountConnection,
+    evaluateRouting,
+    executeRouting,
+    listRoutingExecutions,
+    listBackupPolicies,
+    upsertBackupPolicy,
+    deleteBackupPolicy,
+    syncBackupPolicy,
   };
 }

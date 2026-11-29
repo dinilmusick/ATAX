@@ -12,6 +12,7 @@ import {createConfiguredSocketWorker} from './socket-worker.mjs';
 import {visualTools, visualResourceDefs} from './visual-tools.mjs';
 import {resolveBudget, estimateTextTokens} from '../socket-budget/index.mjs';
 import {skillTools} from './skill-tools.mjs';
+import {unifiedTools} from './unified-tools.mjs';
 import {getVisualState} from './visual-store.mjs';
 /** ATAX MCP adapter: stateless JSON-RPC 2.0 / Streamable HTTP, no resident agents. */
 const PROTOCOL = '2025-06-18';
@@ -64,11 +65,11 @@ const ATAX_INTRO_DOCUMENTATION = {
     'Use goal and task dependencies to express strategy and execution order; ATAX is the graph, not merely a task queue.'
   ],
   guidance: 'Preemptive guidance is durable state. Tool actions update it, but normal responses do not include the documentation. When the next strategic move is unclear, call atax_preemptive_guidance_get to retrieve the current guidance and graph briefing.',
-  privateCi: 'For private-repository remote CI, prefer ATAX FMRL disposable execution rather than consuming private-repository GitHub Actions quota. FMRL is ephemeral, must be polled to terminal state, and cleanup must be independently verified. Never execute private target code in ATAX Actions.',
-  execution: 'ATAX never spawns or schedules agents. It provides durable state, routing, authorization and external execution interfaces; the incoming agent performs the work.'
+  privateCi: 'CI/CD routing order: (A) authorized local container runtime -> (B) eligible external CI (CircleCI, Azure Pipelines, GitLab, Bitbucket) via atax_ci_run -> (C) GitHub Actions where permitted -> (D) disposable ATAX FMRL-* as LAST RESORT, always polled to terminal state and independently 404-verified on cleanup. Never execute private target code in ATAX Actions.',
+  execution: 'ATAX never spawns or schedules agents. It provides durable state, capability gravity routing, independent repository backup policies, authorization and external execution interfaces; the incoming agent performs the work.'
 };
 
-const TOOLS = [...computeTools, ...inferenceTools,
+const TOOLS = [...computeTools, ...inferenceTools, ...unifiedTools,
 
   tool('atax_intro_documentation', 'Read the concise ATAX operating manual for agents. Use this to understand the strategic graph, planning workflow, on-demand preemptive guidance and private-repository FMRL CI policy.', 'atax:read', one('intro', {}), () => ATAX_INTRO_DOCUMENTATION),
   tool('atax_strategy_resolve', 'Preferred strategic entry point for substantive objectives. Resolve the request against the live System → Vision/Target → Goal graph and return compact candidate work before any task creation or claim.', 'atax:read', one('strategy resolve',{objective:S.text('Natural-language user objective',4000),system_key:{type:'string',maxLength:120,description:'Optional known canonical System key'}},['objective']), async (a,db) => {
@@ -181,7 +182,7 @@ function scrubSecrets(text, env){
   let clean=String(text);
   for(const [key,val] of Object.entries(env||{})){
     if(typeof val!=='string'||val.length<12)continue;
-    if(key==='FRNES_COMPUTE_ACCOUNTS_JSON'||key==='AI_INFERENCE_ACCOUNTS_JSON'){
+    if(key==='FRNES_COMPUTE_ACCOUNTS_JSON'||key==='AI_INFERENCE_ACCOUNTS_JSON'||key==='MCP_UNIFIED_ACCOUNTS_JSON'){
       try{
         const parsed=JSON.parse(val);
         if(Array.isArray(parsed)){
@@ -197,6 +198,11 @@ function scrubSecrets(text, env){
     if(key.startsWith('GH_KEY_')||key.startsWith('GH_TOKEN_')||key.startsWith('CF_KEY_')||key.startsWith('CLOUDFLARE_TOKEN_')||
        key.startsWith('NEON_KEY_')||key.startsWith('NEON_TOKEN_')||key.startsWith('VERCEL_KEY_')||key.startsWith('VERCEL_TOKEN_')||
        key.startsWith('SUPABASE_KEY_')||key.startsWith('SUPABASE_ACCESS_TOKEN_')||
+       key.startsWith('GITLAB_KEY_')||key.startsWith('GITLAB_TOKEN_')||
+       key.startsWith('CIRCLECI_KEY_')||key.startsWith('CIRCLECI_TOKEN_')||
+       key.startsWith('AZURE_DEVOPS_KEY_')||key.startsWith('AZURE_DEVOPS_TOKEN_')||
+       key.startsWith('BITBUCKET_KEY_')||key.startsWith('BITBUCKET_TOKEN_')||
+       key.startsWith('GOOGLE_CLOUD_KEY_')||key.startsWith('GOOGLE_CLOUD_TOKEN_')||
        key.startsWith('FRNES_KEY_')||key.startsWith('AI_KEY_')||key==='FRNES_SERVICE_TOKEN'||
        key==='ATAX_SUPABASE_SECRET_KEY'||key==='SUPABASE_SERVICE_ROLE_KEY'||key==='SUPABASE_SECRET_KEY'||key==='MCP_SHARED_TOKEN_SHA256'){
       clean=clean.split(val).join('[REDACTED]');
