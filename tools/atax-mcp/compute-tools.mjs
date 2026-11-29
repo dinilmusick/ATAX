@@ -1,7 +1,7 @@
 // FRNES compute adapter gateway contract.
 /** ATAX compute control-plane adapter. FRNES owns provider accounts and execution; ATAX owns policy and routing. */
 import {listAllComputeAccounts,resolveComputeAccount} from './provider-accounts.mjs';
-import {rankWeightedAccounts,recordAccountUsage,selectWeightedAccount} from './weighted-rotation.mjs';
+import {getAccountUsage,rankWeightedAccounts,recordAccountUsage,selectWeightedAccount} from './weighted-rotation.mjs';
 
 const schema=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false});
 const tool=(name,description,scope,inputSchema,invoke)=>({name,description,scope,inputSchema,invoke});
@@ -61,6 +61,32 @@ function orderWeightedComputeAccounts(candidates){
 }
 
 export const computeTools=[
+  tool(
+    'atax_compute_account_usage',
+    'Read safe usage and routing statistics for configured cloud-compute accounts without exposing credentials. Provider billing totals are reported only when the provider API exposes them.',
+    'atax:read',
+    schema({
+      providerId:{type:'string',minLength:1,maxLength:64},
+      alias:{type:'string',minLength:1,maxLength:48},
+    },['providerId','alias']),
+    async(a,_db,p,ctx)=>{
+      const selected=resolveComputeAccount(ctx.env,p,a.providerId,a.alias);
+      const stats=getAccountUsage(a.providerId,selected.alias);
+      return {
+        providerId:a.providerId,
+        alias:selected.alias,
+        accountId:selected.accountId??null,
+        configuredWeight:selected.weight??1,
+        configuredRemainingFraction:selected.remainingFraction??null,
+        routingUsage:stats,
+        providerBillingUsage:null,
+        providerBillingUsageNote:a.providerId==='fly'
+          ?'Fly purchased-credit balance is available through the current Fly MCP account tool; ATAX token access does not rely on an unstable billing field.'
+          :'Render exposes billing usage in its dashboard; the public Render API does not expose workspace billing totals.',
+        fetchedAt:new Date().toISOString(),
+      };
+    }
+  ),
   tool(
     'atax_compute_capabilities',
     'Discover FRNES compute providers and currently executable environment capabilities without exposing credentials.',
