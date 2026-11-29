@@ -1,6 +1,13 @@
 import { createHash } from 'node:crypto';
 import { inspectSupabaseConnection, sanitizeVaultMessage } from './supabaseVault.ts';
 import type {
+  CapabilitiesSubstrateResponse,
+  CapabilityEndpointRecord,
+  CapabilityMcpExportRecord,
+  CapabilityMcpServerRecord,
+  CapabilityMcpToolRecord,
+  CapabilityRecord,
+  CapabilitySkillAttachment,
   GoalGraphNodeData,
   HumanWorkspaceSummary,
   SkillRecord,
@@ -1558,11 +1565,168 @@ export function createSubstrateService(
     throw new Error(skillsRes.error || 'Unable to read skills catalog from Supabase.');
   }
 
+  async function getCapabilitiesCatalog(): Promise<CapabilitiesSubstrateResponse> {
+    const api = resolveApi();
+    const fetchedAt = new Date().toISOString();
+
+    const [
+      capsRes,
+      capSkillsRes,
+      skillsRes,
+      endpointsRes,
+      serversRes,
+      toolsRes,
+      exportsRes,
+    ] = await Promise.all([
+      api.selectAll('capabilities?select=id,slug,name,description,status&order=name.asc'),
+      api.selectAll('capability_skills?select=capability_id,skill_id,role,priority&order=priority.desc'),
+      api.selectAll('skills?select=id,slug,name'),
+      api.selectAll(
+        'capability_endpoints?select=id,capability_id,slug,name,description,method,url_template,auth_reference,side_effect,idempotent,mcp_exposed,confirmation_required&order=name.asc'
+      ),
+      api.selectAll(
+        'capability_mcp_servers?select=id,capability_id,slug,name,description,server_uri,transport,auth_reference,status&order=name.asc'
+      ),
+      api.selectAll('capability_mcp_tools?select=mcp_server_id,tool_name,description&order=tool_name.asc'),
+      api.selectAll(
+        'capability_mcp_exports?select=id,capability_id,slug,name,description,transport,enabled&order=name.asc'
+      ),
+    ]);
+
+    if (!capsRes.ok) {
+      throw new Error(capsRes.error || 'Unable to read capabilities registry from Supabase.');
+    }
+
+    const skillById = new Map<number, { slug: string; name: string }>();
+    if (skillsRes.ok) {
+      for (const s of skillsRes.rows) {
+        skillById.set(Number(s.id), {
+          slug: String(s.slug || ''),
+          name: String(s.name || s.slug || ''),
+        });
+      }
+    }
+
+    const skillsByCap = new Map<string, CapabilitySkillAttachment[]>();
+    if (capSkillsRes.ok) {
+      for (const cs of capSkillsRes.rows) {
+        const capId = String(cs.capability_id || '');
+        const skillId = Number(cs.skill_id);
+        if (!capId || !Number.isFinite(skillId)) continue;
+        const skillMeta = skillById.get(skillId);
+        const list = skillsByCap.get(capId) ?? [];
+        list.push({
+          skillId,
+          slug: skillMeta?.slug || `skill-${skillId}`,
+          name: skillMeta?.name || `Skill #${skillId}`,
+          role: String(cs.role || 'supporting'),
+          priority: Number(cs.priority ?? 0),
+        });
+        skillsByCap.set(capId, list);
+      }
+    }
+
+    const endpointsByCap = new Map<string, CapabilityEndpointRecord[]>();
+    if (endpointsRes.ok) {
+      for (const ep of endpointsRes.rows) {
+        const capId = String(ep.capability_id || '');
+        if (!capId) continue;
+        const list = endpointsByCap.get(capId) ?? [];
+        list.push({
+          id: String(ep.id || ''),
+          slug: String(ep.slug || ''),
+          name: String(ep.name || ep.slug || ''),
+          description: String(ep.description || ''),
+          method: String(ep.method || 'GET').toUpperCase(),
+          urlTemplate: String(ep.url_template || ''),
+          authReference: typeof ep.auth_reference === 'string' && ep.auth_reference.trim() ? ep.auth_reference.trim() : null,
+          sideEffect: String(ep.side_effect || 'read'),
+          idempotent: ep.idempotent === true,
+          mcpExposed: ep.mcp_exposed === true,
+          confirmationRequired: ep.confirmation_required === true,
+        });
+        endpointsByCap.set(capId, list);
+      }
+    }
+
+    const toolsByServer = new Map<string, CapabilityMcpToolRecord[]>();
+    if (toolsRes.ok) {
+      for (const t of toolsRes.rows) {
+        const sid = String(t.mcp_server_id || '');
+        if (!sid) continue;
+        const list = toolsByServer.get(sid) ?? [];
+        list.push({
+          toolName: String(t.tool_name || ''),
+          description: String(t.description || ''),
+        });
+        toolsByServer.set(sid, list);
+      }
+    }
+
+    const serversByCap = new Map<string, CapabilityMcpServerRecord[]>();
+    if (serversRes.ok) {
+      for (const srv of serversRes.rows) {
+        const capId = String(srv.capability_id || '');
+        const srvId = String(srv.id || '');
+        if (!capId || !srvId) continue;
+        const list = serversByCap.get(capId) ?? [];
+        list.push({
+          id: srvId,
+          slug: String(srv.slug || ''),
+          name: String(srv.name || srv.slug || ''),
+          description: String(srv.description || ''),
+          serverUri: String(srv.server_uri || ''),
+          transport: String(srv.transport || 'streamable-http'),
+          authReference: typeof srv.auth_reference === 'string' && srv.auth_reference.trim() ? srv.auth_reference.trim() : null,
+          status: String(srv.status || 'active'),
+          tools: toolsByServer.get(srvId) ?? [],
+        });
+        serversByCap.set(capId, list);
+      }
+    }
+
+    const exportsByCap = new Map<string, CapabilityMcpExportRecord[]>();
+    if (exportsRes.ok) {
+      for (const ex of exportsRes.rows) {
+        const capId = String(ex.capability_id || '');
+        if (!capId) continue;
+        const list = exportsByCap.get(capId) ?? [];
+        list.push({
+          id: String(ex.id || ''),
+          slug: String(ex.slug || ''),
+          name: String(ex.name || ex.slug || ''),
+          description: String(ex.description || ''),
+          transport: String(ex.transport || 'streamable-http'),
+          enabled: ex.enabled !== false,
+        });
+        exportsByCap.set(capId, list);
+      }
+    }
+
+    const capabilities: CapabilityRecord[] = capsRes.rows.map((cap) => {
+      const id = String(cap.id || '');
+      return {
+        id,
+        slug: String(cap.slug || ''),
+        name: String(cap.name || cap.slug || ''),
+        description: String(cap.description || ''),
+        status: String(cap.status || 'active'),
+        skills: skillsByCap.get(id) ?? [],
+        endpoints: endpointsByCap.get(id) ?? [],
+        mcpServers: serversByCap.get(id) ?? [],
+        mcpExports: exportsByCap.get(id) ?? [],
+      };
+    });
+
+    return { capabilities, fetchedAt };
+  }
+
   return {
     getSystemsGraph,
     getVisionsGoalsGraph,
     getWorkSockets,
     getWorkSocketSuitability,
     getSkillsCatalog,
+    getCapabilitiesCatalog,
   };
 }
