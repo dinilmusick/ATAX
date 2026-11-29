@@ -97,8 +97,8 @@ test('Challenger 1.1: Non-allowlisted RPC invocations are rejected pre-flight wi
   assert.equal(fetchCallCount, 0, 'Fetcher was invoked despite pre-flight rejection!');
 });
 
-test('Challenger 1.2: All 44 canonical RPCs are permitted by allowlist', () => {
-  assert.equal(CANONICAL_RPC_ALLOWLIST.size, 39, 'CANONICAL_RPC_ALLOWLIST must contain exactly 44 functions');
+test('Challenger 1.2: All canonical RPCs are permitted by allowlist', () => {
+  assert.equal(CANONICAL_RPC_ALLOWLIST.size, 44, 'CANONICAL_RPC_ALLOWLIST must contain exactly 44 functions');
   for (const rpcName of CANONICAL_RPC_ALLOWLIST) {
     assert.doesNotThrow(() => assertAllowedRpc(rpcName), `Canonical RPC was incorrectly rejected: ${rpcName}`);
   }
