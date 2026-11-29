@@ -130,7 +130,7 @@ test('canonical read invokes real named Supabase RPC and skills REST, not arbitr
   assert.equal((await call('atax_context',{bogus:5})).payload.result.isError,true);
 });
 test('atomic claims, heartbeat and result carry verified caller ID and claim token',async()=>{
-  const c=await call('atax_task_claim_next',{lease_seconds:300,capabilities:['backend']});
+  const c=await call('atax_task_claim_next',{lease_seconds:300});
   assert.equal(c.payload.result.structuredContent.result.params.agent_id_in,'test-external-agent');
   assert.deepEqual(c.payload.result.structuredContent.result.params.capabilities_in,['backend']);
   // Assemble synthetic identifiers in tests rather than embedding a token-shaped literal.
@@ -159,7 +159,7 @@ test('forfeited lease appends a handoff note and permits discovering other free 
   assert.equal(args.previous_claim_token_in,claim_token);
   assert.deepEqual(args.context_in.work_done,['compiled']);
   assert.equal((await call('atax_task_handoff',{task_id,claim_token})).payload.result.isError,true);
-  const next=await call('atax_task_claim_next',{capabilities:['backend'],lease_seconds:120});
+  const next=await call('atax_task_claim_next',{lease_seconds:120});
   assert.equal(next.payload.result.structuredContent.result.rpc,'task_ledger_claim_next');
   assert.equal(next.payload.result.structuredContent.result.params.lease_seconds_in,120);
 });
@@ -188,7 +188,7 @@ test('a fenced-out caller can leave a non-mutating handoff then discover another
   });
   assert.equal(requests.length,before+1,'Handoff must not attempt release/submit/renew');
   assert.equal((await call('atax_task_handoff',{task_id:sampleTaskId,note:'No old fence'})).payload.result.isError,true);
-  const next=await call('atax_task_claim_next',{capabilities:[]});
+  const next=await call('atax_task_claim_next',{});
   assert.equal(next.payload.result.structuredContent.result.rpc,'task_ledger_claim_next');
   assert.equal(next.payload.result.structuredContent.result.params.agent_id_in,'test-external-agent');
   const readOnly={...env,MCP_SHARED_SCOPES:'atax:read'};
@@ -292,7 +292,7 @@ test('governed creation, dependencies and loop contract use canonical RPCs with 
   const contract=await call('atax_task_loop_contract',{task_id:'task-test',claim_token:'claim-test',loop_definition:{enabled:true},parameter_contract:{},completion_parameters:[],checkpoints:{}});
   assert.equal(contract.payload.result.structuredContent.result.rpc,'task_ledger_finalize_loop_script');
   const claim=await call('atax_goal_claim_task',{goal_key:'test-goal'});
-  assert.equal(claim.payload.result.structuredContent.result.rpc,'atax_goal_claim_safe');
+  assert.equal(claim.payload.result.structuredContent.result.rpc,'atax_mcp_goal_claim_task_v1');
   const dependent=await call('atax_goal_add_dependency',{goal_key:'a',prerequisite_goal_key:'b',dependency_type:'blocking'});
   assert.equal(dependent.payload.result.structuredContent.result.params.created_by_agent_id_in,'test-external-agent');
   const pending=await call('atax_verification_pending');
