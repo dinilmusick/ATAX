@@ -12,9 +12,9 @@ import {createConfiguredSocketWorker} from './socket-worker.mjs';
 import {visualTools, visualResourceDefs} from './visual-tools.mjs';
 import {resolveBudget, estimateTextTokens} from '../socket-budget/index.mjs';
 import {skillTools} from './skill-tools.mjs';
+import {capabilityTools} from './capability-tools.mjs';
 import {getVisualState} from './visual-store.mjs';
-/** ATAX MCP adapter: stateless JSON-RPC 2.0 / Streamable HTTP, no resident agents. */
-const PROTOCOL = '2025-06-18';
+/** ATAX MCP adapter: stateless JSON-RPC 2.0 / Streamable HTTP, no resident agents. */\nconst PROTOCOL = '2025-06-18';
 const SUPPORTED = new Set(['2025-11-25', '2025-06-18', '2025-03-26']);
 const MAX_BODY_BYTES = 1024 * 1024;
 const JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -132,7 +132,7 @@ const TOOLS = [...computeTools, ...inferenceTools,
   tool('atax_socket_workflow_request', 'Submit a preauthorised workflow intent to the canonical transaction outbox', 'atax:write', one('workflow request',{task_id:S.text('Canonical task UUID',36),claim_token:S.text('Current fenced claim UUID',36),workflow_key:S.text('Workflow key',64),inputs:{type:'object'}},['task_id','claim_token','workflow_key','inputs']), (a,db,p)=>db.rpc('atax_socket_execute_v1',{command_in:mcpSocketCommand(a,p.id,'workflow_request','socket:workflow:request',{workflow_key:a.workflow_key,inputs:a.inputs})})),
   tool('atax_socket_task_status', 'Retrieve minimal task state and remaining quota', 'atax:write', one('task status',{task_id:S.text('Canonical task UUID',36),claim_token:S.text('Current fenced claim UUID',36)},['task_id','claim_token']), (a,db,p)=>db.rpc('atax_socket_execute_v1',{command_in:mcpSocketCommand(a,p.id,'task_status','socket:task:status',{})})),
 ];
-TOOLS.push(...githubTools,...providerTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...verificationTools,...visualTools,...skillTools);
+TOOLS.push(...githubTools,...providerTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...verificationTools,...visualTools,...skillTools,...capabilityTools);
 const byName = new Map(TOOLS.map(t=>[t.name,t]));
 const resourceDefs = [
   {uri:'atax://documentation/intro',name:'ATAX agent introduction',mimeType:'application/json',description:'Concise strategy-first operating manual for agents'},
@@ -197,6 +197,7 @@ function scrubSecrets(text, env){
     if(key.startsWith('GH_KEY_')||key.startsWith('GH_TOKEN_')||key.startsWith('CF_KEY_')||key.startsWith('CLOUDFLARE_TOKEN_')||
        key.startsWith('NEON_KEY_')||key.startsWith('NEON_TOKEN_')||key.startsWith('VERCEL_KEY_')||key.startsWith('VERCEL_TOKEN_')||
        key.startsWith('SUPABASE_KEY_')||key.startsWith('SUPABASE_ACCESS_TOKEN_')||
+       key.startsWith('CAPABILITY_AUTH_')||
        key.startsWith('FRNES_KEY_')||key.startsWith('AI_KEY_')||key==='FRNES_SERVICE_TOKEN'||
        key==='ATAX_SUPABASE_SECRET_KEY'||key==='SUPABASE_SERVICE_ROLE_KEY'||key==='SUPABASE_SECRET_KEY'||key==='MCP_SHARED_TOKEN_SHA256'){
       clean=clean.split(val).join('[REDACTED]');
