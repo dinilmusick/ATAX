@@ -22,12 +22,25 @@ const baseEnv={
 
 test('ATAX exposes FRNES compute capability and lifecycle tools with strict schemas',()=>{
   assert.deepEqual(computeTools.map(x=>x.name),[
+    'atax_compute_account_usage',
     'atax_compute_capabilities',
     'atax_compute_execute',
     'atax_compute_status',
     'atax_compute_destroy',
   ]);
   assert.equal(computeTools.every(x=>x.inputSchema.additionalProperties===false),true);
+});
+
+test('ATAX exposes safe per-account usage statistics without credentials',async()=>{
+  resetAccountUsage();
+  const usage=findCompute('atax_compute_account_usage');
+  const result=await usage.invoke({providerId:'fly',alias:'DEV'},null,owner,{env:baseEnv,fetcher:fetch});
+  assert.equal(result.providerId,'fly');
+  assert.equal(result.alias,'DEV');
+  assert.equal(result.routingUsage.totalCalls,0);
+  assert.equal(result.providerBillingUsage,null);
+  assert.match(result.providerBillingUsageNote,/Fly purchased-credit balance/);
+  assert.equal(JSON.stringify(result).includes('secret-value'),false);
 });
 
 test('ATAX compute adapter rejects missing, non-HTTPS, and credential-bearing FRNES endpoints',async()=>{
