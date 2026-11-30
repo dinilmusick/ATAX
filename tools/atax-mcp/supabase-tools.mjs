@@ -51,10 +51,15 @@ async function supabaseRequest(fetcher, path, token, {method = 'GET', body} = {}
     ...(body === undefined ? {} : {body: JSON.stringify(body)}),
   });
   let parsed = null;
-  try {
-    if (res.status !== 204) parsed = await res.json();
-  } catch {
-    if (res.ok) throw new Error('Supabase API returned invalid JSON');
+  if (res.status !== 204) {
+    const rawText = await res.text();
+    if (rawText && rawText.trim().length > 0) {
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        if (res.ok) throw new Error('Supabase API returned invalid JSON');
+      }
+    }
   }
   if (!res.ok) {
     const msg = parsed?.message || parsed?.error || `HTTP ${res.status}`;
