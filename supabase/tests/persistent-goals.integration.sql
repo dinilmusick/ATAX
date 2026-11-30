@@ -120,8 +120,15 @@ begin
     raise exception 'Independent verification did not persist';
   end if;
 
-  insert into public.agent_registry(agent_id,agent_name,agent_type,enabled)
-  values('smoke-verifier','Smoke Verifier','verifier',true)
+  insert into public.agent_registry(user_id,agent_id,agent_name,agent_type,enabled)
+  values(
+    coalesce(
+      (select owner_user_id from public.goals where id=goal_id_value),
+      (select user_id from public.agent_registry limit 1),
+      (select id from auth.users limit 1)
+    ),
+    'smoke-verifier','Smoke Verifier','verifier',true
+  )
   on conflict (agent_id) do update set enabled=true, agent_type='verifier';
 
   final_goal := public.goal_ledger_finalize(
