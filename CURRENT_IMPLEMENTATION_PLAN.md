@@ -512,3 +512,10 @@ The Agent Task heartbeat Sticky Note remains a projection of the canonical persi
 ### Browser execution boundary
 
 Browser access remains a capability. Human and Agent Tasks use separately instantiated task-scoped browser capabilities/environments. No browser session, cookie/storage state, or browser identity is shared between human and agent execution.
+
+### Implemented modules
+
+- `src/utils/executionProjection.ts`: canonical activity state vocabulary (`idle`, `human_active`, `agent_active`, `both_active`, `blocked_error`), `Task -> Goal -> Vision` upward propagation, `public.task_events` projection, typed port compatibility, and `Eval` pass/fail gating.
+- `src/components/TaskWorkspace.tsx`: unified Task Workspace for both Human and Agent Tasks.
+- `src/components/ObjectEvalNodes.tsx`: `ObjectVariableNode` (`Get`/`Set`) and `EvalFlowNode` (`source-in`/`expected-in` -> `gated-out`).
+- `server/supabaseSubstrate.ts` & `server.ts`: durable `task_events` & `heartbeat_context` projection and `GET /api/substrate/tasks/:taskId/workspace`.
