@@ -95,6 +95,41 @@ export interface ProviderTestResult {
   inferenceSupported?: boolean;
 }
 
+export interface ExportedCredentialItem {
+  provider: ProviderType;
+  alias: string;
+  credential: string;
+  accountId: string | null;
+  enabled: boolean;
+  metadata: Record<string, unknown>;
+  policyConstraints: Record<string, unknown>;
+}
+
+export interface CredentialsExportPayload {
+  schemaVersion: 'atax-credentials.v1';
+  exportedAt: string;
+  ownerSubject: string;
+  credentials: ExportedCredentialItem[];
+  skippedWithoutSecret?: Array<{ provider: string; alias: string; reason: string }>;
+}
+
+export interface CredentialsImportItemResult {
+  provider: string;
+  alias: string;
+  status: 'added' | 'skipped_existing' | 'invalid';
+  reason?: string;
+}
+
+export interface CredentialsImportResult {
+  ok: true;
+  schemaVersion: 'atax-credentials.v1';
+  totalInPayload: number;
+  added: number;
+  skippedExisting: number;
+  invalid: number;
+  results: CredentialsImportItemResult[];
+}
+
 export class VaultError extends Error {
   readonly statusCode: number;
   constructor(message: string, statusCode = 400) {
@@ -476,6 +511,180 @@ export function createVaultService(
     return {
       accounts: Array.isArray(cfg?.accounts) ? cfg.accounts : [],
       ownerMismatch: false,
+    };
+  }
+
+  async function exportCredentials(suppliedOwner?: string): Promise<CredentialsExportPayload> {
+    const db = await open();
+    const owner = await ownerSubject(db, suppliedOwner);
+    const [{ accounts: runtimeAccounts, ownerMismatch }, summaries] = await Promise.all([
+      loadRuntimeConfigValidated(db, owner),
+      listAccounts(owner),
+    ]);
+    if (ownerMismatch) {
+      throw new VaultError('Configured Vault owner does not match the instance owner.', 403);
+    }
+
+    const runtimeByKey = new Map<string, RuntimeAccount>();
+    for (const acct of runtimeAccounts) {
+      const key = `${String(acct.provider || '').toLowerCase()}:${String(acct.alias || '').toUpperCase()}`;
+      runtimeByKey.set(key, acct);
+    }
+
+    const credentials: ExportedCredentialItem[] = [];
+    const skippedWithoutSecret: Array<{ provider: string; alias: string; reason: string }> = [];
+    const seenKeys = new Set<string>();
+
+    for (const summary of summaries) {
+      const provider = summary.provider.toLowerCase();
+      const alias = summary.alias.toUpperCase();
+      const key = `${provider}:${alias}`;
+      seenKeys.add(key);
+      const runtime = runtimeByKey.get(key);
+      if (!runtime?.token) {
+        skippedWithoutSecret.push({
+          provider,
+          alias,
+          reason: summary.enabled
+            ? 'Secret token not returned by runtime vault config.'
+            : 'Account is disabled; disabled secrets are not decrypted by runtime config.',
+        });
+        continue;
+      }
+      credentials.push({
+        provider,
+        alias,
+        credential: runtime.token,
+        accountId: summary.accountId ?? runtime.accountId ?? null,
+        enabled: summary.enabled,
+        metadata: summary.metadata ?? runtime.metadata ?? {},
+        policyConstraints: summary.policyConstraints ?? runtime.policyConstraints ?? {},
+      });
+    }
+
+    for (const runtime of runtimeAccounts) {
+      const provider = String(runtime.provider || '').toLowerCase();
+      const alias = String(runtime.alias || '').toUpperCase();
+      const key = `${provider}:${alias}`;
+      if (seenKeys.has(key) || !runtime.token) continue;
+      seenKeys.add(key);
+      credentials.push({
+        provider,
+        alias,
+        credential: runtime.token,
+        accountId: runtime.accountId ?? null,
+        enabled: true,
+        metadata: isPlainObject(runtime.metadata) ? runtime.metadata : {},
+        policyConstraints: isPlainObject(runtime.policyConstraints) ? runtime.policyConstraints : {},
+      });
+    }
+
+    return {
+      schemaVersion: 'atax-credentials.v1',
+      exportedAt: new Date().toISOString(),
+      ownerSubject: owner,
+      credentials,
+      ...(skippedWithoutSecret.length > 0 ? { skippedWithoutSecret } : {}),
+    };
+  }
+
+  async function importCredentials(
+    suppliedOwner: string | undefined,
+    rawItems: unknown[]
+  ): Promise<CredentialsImportResult> {
+    const db = await open();
+    const owner = await ownerSubject(db, suppliedOwner);
+    const existingAccounts = await listAccounts(owner);
+    const existingKeys = new Set(
+      existingAccounts.map((a) => `${a.provider.toLowerCase()}:${a.alias.toUpperCase()}`)
+    );
+
+    const results: CredentialsImportItemResult[] = [];
+    let added = 0;
+    let skippedExisting = 0;
+    let invalid = 0;
+
+    for (const raw of rawItems) {
+      if (!isPlainObject(raw)) {
+        invalid += 1;
+        results.push({
+          provider: 'unknown',
+          alias: 'UNKNOWN',
+          status: 'invalid',
+          reason: 'Entry must be a JSON object.',
+        });
+        continue;
+      }
+
+      const credentialRaw =
+        typeof raw.credential === 'string'
+          ? raw.credential
+          : typeof raw.token === 'string'
+            ? raw.token
+            : '';
+
+      let validated: ValidatedUpsertInput;
+      try {
+        validated = validateProviderInput({
+          provider: String(raw.provider || ''),
+          alias: String(raw.alias || ''),
+          credential: credentialRaw,
+          accountId: typeof raw.accountId === 'string' ? raw.accountId : null,
+          enabled: raw.enabled !== false,
+          metadata: isPlainObject(raw.metadata) ? raw.metadata : {},
+          policyConstraints: isPlainObject(raw.policyConstraints) ? raw.policyConstraints : {},
+        });
+      } catch (err) {
+        invalid += 1;
+        results.push({
+          provider: String(raw.provider || 'unknown'),
+          alias: String(raw.alias || 'UNKNOWN'),
+          status: 'invalid',
+          reason: err instanceof Error ? err.message : 'Invalid credential entry.',
+        });
+        continue;
+      }
+
+      const key = `${validated.provider}:${validated.alias}`;
+      if (existingKeys.has(key)) {
+        skippedExisting += 1;
+        results.push({
+          provider: validated.provider,
+          alias: validated.alias,
+          status: 'skipped_existing',
+          reason: 'Credential with this provider and alias already exists.',
+        });
+        continue;
+      }
+
+      await upsertSecret({
+        ownerSubject: owner,
+        provider: validated.provider,
+        alias: validated.alias,
+        credential: validated.credential,
+        accountId: validated.accountId,
+        enabled: validated.enabled,
+        metadata: validated.metadata,
+        policyConstraints: validated.policyConstraints,
+      });
+
+      existingKeys.add(key);
+      added += 1;
+      results.push({
+        provider: validated.provider,
+        alias: validated.alias,
+        status: 'added',
+      });
+    }
+
+    return {
+      ok: true,
+      schemaVersion: 'atax-credentials.v1',
+      totalInPayload: rawItems.length,
+      added,
+      skippedExisting,
+      invalid,
+      results,
     };
   }
 
@@ -947,6 +1156,8 @@ export function createVaultService(
     getCapabilityUsage,
     getComputeAccountUsage,
     upsertSecret,
+    exportCredentials,
+    importCredentials,
     setAccountEnabled,
     deleteAccount,
     testAccountConnection,
