@@ -234,13 +234,13 @@ test('Config 1.11: Zero secret leakage in thrown config error messages', () => {
 // 2. ALLOWLIST ENFORCEMENT (assertAllowedRpc & CANONICAL_RPC_ALLOWLIST)
 // ============================================================================
 
-test('Allowlist 2.1: Allowlist contains exactly 73 canonical functions and is frozen', () => {
-  assert.equal(CANONICAL_RPC_ALLOWLIST.size, 73);
+test('Allowlist 2.1: Allowlist contains exactly 83 canonical functions and is frozen', () => {
+  assert.equal(CANONICAL_RPC_ALLOWLIST.size, 83);
   assert.ok(Object.isFrozen(CANONICAL_RPC_ALLOWLIST));
   assert.equal(ALLOWED_RPCS, CANONICAL_RPC_ALLOWLIST);
 });
 
-test('Allowlist 2.2: All 73 canonical ATAX functions are allowed without exception', () => {
+test('Allowlist 2.2: All 83 canonical ATAX functions are allowed without exception', () => {
   const expected = [
     'agent_context_overview', 'atax_context_snapshot', 'system_improvement_context',
     'goal_ledger_overview', 'goal_ledger_get_by_key', 'goal_ledger_resume_by_key',
@@ -272,6 +272,11 @@ test('Allowlist 2.2: All 73 canonical ATAX functions are allowed without excepti
     'atax_mcp_capability_mcp_export_upsert_v1', 'atax_mcp_capability_mcp_export_get_v1',
     'atax_mcp_goal_set_capabilities_v1', 'atax_mcp_task_set_capabilities_v1',
     'atax_mcp_hydrate_capabilities_v1', 'atax_mcp_task_hydrate_v1',
+    'atax_mcp_capability_service_upsert_v1', 'atax_mcp_capability_services_list_v1',
+    'atax_mcp_service_account_link_v1', 'atax_mcp_capability_script_upsert_v1',
+    'atax_mcp_capability_repository_upsert_v1', 'atax_mcp_repository_asset_store_v1',
+    'atax_mcp_repository_operation_upsert_v1', 'atax_mcp_code_execution_record_v1',
+    'atax_mcp_workflow_upsert_v1', 'atax_mcp_workflows_list_v1',
   ];
 
   for (const name of expected) {
