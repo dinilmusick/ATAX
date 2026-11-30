@@ -350,9 +350,9 @@ BEGIN
   IF EXISTS(SELECT 1 FROM public.tasks WHERE id IN (c1,c2) AND status<>'waiting') THEN
     RAISE EXCEPTION 'FAIL: children leaked into legacy queued pool'; END IF;
 
-  -- A second invocation/session can safely replay the exact same fenced split.
-  outcome:=public.socket_atomize_task(p,inv_same.id,inv_same.secret,fence,
-    'test-split-key',definition);
+  -- The same invocation can safely replay the exact same fenced split.
+  outcome:=public.socket_atomize_task(p,inv_unrelated_worker.id,inv_unrelated_worker.secret,fence,
+    'test-split-key',definition,jsonb_build_object('checkpoint','persisted'));
   IF NOT (outcome->>'duplicate')::boolean OR
     (SELECT count(*) FROM public.socket_atomization_children WHERE parent_task_id=p)<>2 THEN
     RAISE EXCEPTION 'FAIL: split retry duplicated children'; END IF;
