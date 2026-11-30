@@ -114,7 +114,7 @@ By default, authenticated OAuth users see an empty tool list until their Supabas
 UPDATE atax_private.mcp_server_settings
 SET settings = settings || jsonb_build_object(
   'MCP_ATAX_OWNER_JWT_SUBJECT', '0154efd9-c589-4cf2-96e5-9ec6728d17f0',
-  'MCP_AUTH_OWNER_SCOPES', 'atax:read atax:write atax:verify atax:github:read atax:github:create atax:cloudflare:read atax:fmrl:execute'
+  'MCP_AUTH_OWNER_SCOPES', 'atax:read atax:write atax:verify atax:github:read atax:github:create atax:cloudflare:read atax:supabase:read atax:supabase:write atax:fmrl:execute'
 )
 WHERE id = true;
 ```
