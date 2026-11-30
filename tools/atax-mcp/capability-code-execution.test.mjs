@@ -74,7 +74,7 @@ test('ontology: provider manifests normalize to Services + TargetEnvironments wi
   assert.deepEqual(ghManifest.capabilities, legacyCapsSnapshot);
   assert.ok(services.some((s) => s.id === 'github:ci_cd' && s.type === 'api'));
   assert.ok(services.some((s) => s.id === 'github:fmrl_bridge' && s.type === 'api'));
-  assert.ok(environments.some((e) => e.id === 'github:ubuntu_latest'));
+  assert.ok(environments.some((e) => e.id === 'github:ubuntu-latest'));
   assert.ok(environments.some((e) => e.id === 'github:fmrl_disposable_bridge' && e.environmentKind === 'fmrl'));
 
   const catalog = buildCanonicalEnvironmentCatalog();
@@ -147,7 +147,7 @@ test('routing: target-environment compatibility is evaluated BEFORE account grav
       operatingSystem: 'linux',
       persistenceRequired: true,
     },
-    targetEnvironments: ['cloudflare:v8_isolate_workers', 'github:ubuntu_latest'],
+    targetEnvironments: ['cloudflare:v8_isolate_workers', 'github:ubuntu-latest'],
   };
 
   const accounts = [
@@ -178,7 +178,7 @@ test('routing: target-environment compatibility is evaluated BEFORE account grav
   assert.equal(decision.fallbackUsed, true);
   assert.equal(decision.fallbackChain[0].environmentId, 'cloudflare:v8_isolate_workers');
   assert.equal(decision.fallbackChain[0].compatible, false);
-  assert.equal(decision.selected?.environmentId, 'github:ubuntu_latest');
+  assert.equal(decision.selected?.environmentId, 'github:ubuntu-latest');
   assert.equal(decision.selected?.account.providerId, 'github');
   assert.equal(decision.selected?.account.alias, 'GH_MAIN');
   assert.ok((decision.selected?.weight || 0) > 0);
@@ -189,7 +189,7 @@ test('routing: ordered fallback handles unavailable environments and unauthorize
     id: 'script-node-build',
     language: 'node',
     runtime: 'node',
-    targetEnvironments: ['local_runtime:container', 'github:ubuntu_latest', 'gitlab:saas-linux-small-amd64'],
+    targetEnvironments: ['local_runtime:container', 'github:ubuntu-latest', 'gitlab:saas-linux-small-amd64'],
   };
 
   const accounts = [
@@ -204,7 +204,7 @@ test('routing: ordered fallback handles unavailable environments and unauthorize
     request: {
       localRuntimeAvailable: true,
       localRuntimeAuthorized: false,
-      unavailableEnvironmentIds: ['github:ubuntu_latest'],
+      unavailableEnvironmentIds: ['github:ubuntu-latest'],
     },
     nowMs: NOW_MS,
   });
@@ -223,7 +223,7 @@ test('account isolation & gravity: isolates owner accounts, prefers higher quota
     id: 'script-ci-test',
     language: 'node',
     runtime: 'node',
-    targetEnvironments: ['github:ubuntu_latest'],
+    targetEnvironments: ['github:ubuntu-latest'],
   };
 
   const accounts = [
@@ -281,7 +281,7 @@ test('repository assets: stores source as SHA-256 asset, fails closed on tamper,
     revision: 'abc123def456',
     language: 'python',
     runtime: 'python',
-    targetEnvironments: ['github:ubuntu_latest'],
+    targetEnvironments: ['github:ubuntu-latest'],
     operations: [
       {
         id: 'op-run-etl',
@@ -289,7 +289,7 @@ test('repository assets: stores source as SHA-256 asset, fails closed on tamper,
         name: 'Run ETL',
         entrypoint: 'scripts/run_etl.py',
         runtime: 'python',
-        targetEnvironments: ['github:ubuntu_latest'],
+        targetEnvironments: ['github:ubuntu-latest'],
         inputSchema: { required: ['dataset'] },
       },
     ],
@@ -301,7 +301,7 @@ test('repository assets: stores source as SHA-256 asset, fails closed on tamper,
   assert.ok(stored.contentSha256);
   assert.ok(stored.assetRef.startsWith('asset://repo/repo-data-pipeline/'));
 
-  const materialized = await materializeRepositoryAsset(repo, stored, 'github:ubuntu_latest');
+  const materialized = await materializeRepositoryAsset(repo, stored, 'github:ubuntu-latest');
   assert.equal(materialized.verifiedIntegrity, true);
   assert.equal(materialized.files.length, 1);
   assert.equal(materialized.originUrl, repo.originUrl);
@@ -312,7 +312,7 @@ test('repository assets: stores source as SHA-256 asset, fails closed on tamper,
       materializeRepositoryAsset(
         repo,
         { ...stored, archivePayload: '{"tampered":true}' },
-        'github:ubuntu_latest'
+        'github:ubuntu-latest'
       ),
     /SHA-256 integrity verification/
   );
@@ -340,7 +340,7 @@ test('repository assets: stores source as SHA-256 asset, fails closed on tamper,
     accounts: [makeAccount({ provider: 'github', alias: 'GH_MAIN' })],
     nowMs: NOW_MS,
   });
-  assert.equal(plan.decision.selected?.environmentId, 'github:ubuntu_latest');
+  assert.equal(plan.decision.selected?.environmentId, 'github:ubuntu-latest');
   assert.equal(plan.materialized?.verifiedIntegrity, true);
 });
 
@@ -353,7 +353,7 @@ test('workflow composition: composes Capabilities with upstream->downstream bind
         id: 'script-fetch',
         language: 'node',
         runtime: 'node',
-        targetEnvironments: ['github:ubuntu_latest'],
+        targetEnvironments: ['github:ubuntu-latest'],
       },
     ],
   };
@@ -365,7 +365,7 @@ test('workflow composition: composes Capabilities with upstream->downstream bind
         id: 'script-analyze',
         language: 'python',
         runtime: 'python',
-        targetEnvironments: ['github:ubuntu_latest'],
+        targetEnvironments: ['github:ubuntu-latest'],
       },
     ],
   };
@@ -401,7 +401,7 @@ test('workflow composition: composes Capabilities with upstream->downstream bind
   assert.equal(result.status, 'planned');
   assert.equal(result.steps.length, 2);
   assert.equal(result.steps[1].resolvedInputs.sourceUri, 'asset://batch/001');
-  assert.equal(result.steps[1].routingDecision?.selected?.environmentId, 'github:ubuntu_latest');
+  assert.equal(result.steps[1].routingDecision?.selected?.environmentId, 'github:ubuntu-latest');
 });
 
 test('mcp gateway: exposes Capability, Service, Code, Execution, and Workflow tools', () => {
