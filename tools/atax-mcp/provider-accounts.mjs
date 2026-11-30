@@ -23,6 +23,7 @@ const UNIFIED_JSON='MCP_UNIFIED_ACCOUNTS_JSON';
 const PROVIDER_ID=/^[a-z][a-z0-9_-]{1,63}$/;
 const ALIAS = /^[A-Z][A-Z0-9_]{0,47}$/;
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
+const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 const PAGES_NAME = /^[a-z0-9][a-z0-9-]{0,56}[a-z0-9]$/;
 const REPO_FULL = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/;
 const tool = (name,description,scope,inputSchema,invoke)=>({name,description,scope,inputSchema,invoke});
@@ -398,6 +399,41 @@ async function cloudflareWorkerInspect(a,_db,p,ctx) {
     warnings,
   };
 }
+async function cloudflareWorkerSecretsList(a,_db,p,ctx) {
+  const selected=resolveProviderAccount(ctx.env,p,'cloudflare',a.account);
+  const id=resolveCloudflareAccountId(ctx,selected,a.account_id);
+  if(!a.script_id||!ID.test(a.script_id))throw new Error('Valid script_id is required');
+  const url='https://api.cloudflare.com/client/v4/accounts/'+encodeURIComponent(id)+'/workers/scripts/'+encodeURIComponent(a.script_id)+'/secrets';
+  const payload=await providerGet(ctx.fetcher,url,selected.token);
+  if(payload.success!==true)throw new Error('Cloudflare Worker secrets query failed');
+  return {
+    operation:'cloudflare_worker_secrets_list',
+    account:selected.alias,
+    cloudflare_account_id:id,
+    script_id:a.script_id,
+    secrets:limited(payload.result,100).map(x=>({name:x.name,type:x.type??null})),
+  };
+}
+async function cloudflareWorkerSecretDelete(a,_db,p,ctx) {
+  const selected=resolveProviderAccount(ctx.env,p,'cloudflare',a.account);
+  const id=resolveCloudflareAccountId(ctx,selected,a.account_id);
+  if(!a.script_id||!ID.test(a.script_id))throw new Error('Valid script_id is required');
+  if(!a.secret_name||!SECRET_NAME.test(a.secret_name))throw new Error('Valid secret_name is required');
+  const url='https://api.cloudflare.com/client/v4/accounts/'+encodeURIComponent(id)+'/workers/scripts/'+encodeURIComponent(a.script_id)+'/secrets/'+encodeURIComponent(a.secret_name);
+  const res=await providerRequest(ctx.fetcher,url,selected.token,{method:'DELETE'});
+  if(!res.ok||res.data?.success===false) {
+    const msg=res.data?.errors?.[0]?.message||'Cloudflare Worker secret delete failed';
+    throw new Error('Cloudflare Worker secret delete failed (HTTP '+res.status+': '+msg+')');
+  }
+  return {
+    operation:'cloudflare_worker_secret_delete',
+    account:selected.alias,
+    cloudflare_account_id:id,
+    script_id:a.script_id,
+    secret_name:a.secret_name,
+    deleted:true,
+  };
+}
 async function resolveWorkerTag(ctx,selected,id,a) {
   let workerTag=a.worker_tag;
   if(!workerTag) {
@@ -616,6 +652,8 @@ export const providerTools=[
   tool('atax_cloudflare_accounts_list','Read Cloudflare accounts accessible to a selected owner secret.','atax:cloudflare:read',accountSchema(),cloudflareAccounts),
   tool('atax_cloudflare_workers_list','List Cloudflare Worker scripts with selected owner secret and account ID.','atax:cloudflare:read',accountSchema({account_id:{type:'string',maxLength:128}}),cloudflareWorkers),
   tool('atax_cloudflare_worker_inspect','Inspect a Cloudflare Worker active deployments, recent versions, and workers.dev subdomain status.','atax:cloudflare:read',accountSchema({account_id:{type:'string',maxLength:128},script_id:{type:'string',maxLength:128},version_limit:{type:'integer',minimum:1,maximum:20}},['script_id']),cloudflareWorkerInspect),
+  tool('atax_cloudflare_worker_secrets_list','List secret names and types on a Cloudflare Worker script without exposing secret values.','atax:cloudflare:read',accountSchema({account_id:{type:'string',maxLength:128},script_id:{type:'string',maxLength:128}},['script_id']),cloudflareWorkerSecretsList),
+  tool('atax_cloudflare_worker_secret_delete','Delete a named secret from a Cloudflare Worker script.','atax:write',accountSchema({account_id:{type:'string',maxLength:128},script_id:{type:'string',maxLength:128},secret_name:{type:'string',maxLength:128}},['script_id','secret_name']),cloudflareWorkerSecretDelete),
   tool('atax_cloudflare_worker_builds_list','List Cloudflare Workers Builds for a Worker tag or script_id.','atax:cloudflare:read',accountSchema({account_id:{type:'string',maxLength:128},worker_tag:{type:'string',maxLength:128},script_id:{type:'string',maxLength:128},limit:{type:'integer',minimum:1,maximum:50}}),cloudflareWorkerBuilds),
   tool('atax_cloudflare_worker_build_trigger','Trigger a new Cloudflare Workers Build for a trigger_uuid, worker_tag, or script_id.','atax:github:create',accountSchema({account_id:{type:'string',maxLength:128},trigger_uuid:{type:'string',maxLength:128},worker_tag:{type:'string',maxLength:128},script_id:{type:'string',maxLength:128},branch:{type:'string',maxLength:120}}),cloudflareWorkerBuildTrigger),
   tool('atax_cloudflare_build_logs_get','Read bounded Cloudflare Workers Build logs for a build_uuid.','atax:cloudflare:read',accountSchema({account_id:{type:'string',maxLength:128},build_uuid:{type:'string',maxLength:128},tail_lines:{type:'integer',minimum:1,maximum:500}},['build_uuid']),cloudflareBuildLogs),
