@@ -92,6 +92,8 @@ test('Cloudflare provider calls use only requested credential; redact upstream e
     if(url.includes('/builds/builds/'))return Response.json({success:true,result:{lines:['step 1 ok','ERR_PNPM_OUTDATED_LOCKFILE']}});
     if(url.endsWith('/workers/subdomain'))return Response.json({success:true,result:{subdomain:'my-acct'}});
     if(url.endsWith('/workers/scripts/app/subdomain'))return Response.json({success:true,result:{enabled:true}});
+    if(url.endsWith('/workers/scripts/app/secrets')&&(!options?.method||options.method==='GET'))return Response.json({success:true,result:[{name:'APP_URL',type:'secret_text',secret:'DO_NOT_RETURN'},{name:'SYSTEM_DATABASE_URL_1',type:'secret_text'}]});
+    if(url.endsWith('/workers/scripts/app/secrets/SYSTEM_DATABASE_URL_1')&&options?.method==='DELETE')return Response.json({success:true,result:{name:'SYSTEM_DATABASE_URL_1'}});
     if(url.endsWith('/workers/scripts/app/deployments'))return Response.json({success:true,result:{deployments:[{id:'dep-1',source:'wrangler',strategy:'percentage',created_on:'2026-11-27T18:35:14Z',versions:[{version_id:'ver-1',percentage:100}]}]}});
     if(url.includes('/workers/scripts/app/versions'))return Response.json({success:true,result:{items:[{id:'ver-1',number:42,metadata:{created_on:'2026-11-27T18:35:14Z',source:'wrangler'}}]}});
     if(url.includes('/workers/scripts'))return Response.json({success:true,result:[{id:'app',tag:'tag-app-123',modified_on:'2026-11-22',secret:'DO_NOT_RETURN'}]});
@@ -100,6 +102,8 @@ test('Cloudflare provider calls use only requested credential; redact upstream e
   const accounts=await invoke('atax_cloudflare_accounts_list',{account:'WORK'},oauthOwner,env,fetcher);
   const scripts=await invoke('atax_cloudflare_workers_list',{account:'WORK'},oauthOwner,env,fetcher);
   const inspect=await invoke('atax_cloudflare_worker_inspect',{account:'WORK',script_id:'app'},oauthOwner,env,fetcher);
+  const secrets=await invoke('atax_cloudflare_worker_secrets_list',{account:'WORK',script_id:'app'},oauthOwner,env,fetcher);
+  const deleted=await invoke('atax_cloudflare_worker_secret_delete',{account:'WORK',script_id:'app',secret_name:'SYSTEM_DATABASE_URL_1'},oauthOwner,env,fetcher);
   const builds=await invoke('atax_cloudflare_worker_builds_list',{account:'WORK',script_id:'app'},oauthOwner,env,fetcher);
   const triggered=await invoke('atax_cloudflare_worker_build_trigger',{account:'WORK',script_id:'app',branch:'main'},oauthOwner,env,fetcher);
   const logs=await invoke('atax_cloudflare_build_logs_get',{account:'WORK',build_uuid:'856f46e5-bac5-4733-ba7f-9362b70f778e',tail_lines:10},oauthOwner,env,fetcher);
@@ -109,13 +113,16 @@ test('Cloudflare provider calls use only requested credential; redact upstream e
   assert.equal(inspect.workers_dev_url,'https://app.my-acct.workers.dev');
   assert.equal(inspect.deployments[0].id,'dep-1');
   assert.equal(inspect.versions[0].number,42);
+  assert.deepEqual(secrets.secrets,[{name:'APP_URL',type:'secret_text'},{name:'SYSTEM_DATABASE_URL_1',type:'secret_text'}]);
+  assert.equal(deleted.deleted,true);
+  assert.equal(deleted.secret_name,'SYSTEM_DATABASE_URL_1');
   assert.equal(builds.worker_tag,'tag-app-123');
   assert.equal(builds.builds[0].build_outcome,'fail');
   assert.equal(triggered.build_uuid,'build-new-1');
   assert.equal(triggered.trigger_uuid,'trig-1');
   assert.deepEqual(logs.lines,['step 1 ok','ERR_PNPM_OUTDATED_LOCKFILE']);
   assert.ok(requests.every(x=>x.options.headers.authorization==='Bearer cloudflare-work-test'));
-  assert.ok(!JSON.stringify({accounts,scripts,inspect,builds,triggered,logs}).includes('DO_NOT_RETURN'));
+  assert.ok(!JSON.stringify({accounts,scripts,inspect,secrets,deleted,builds,triggered,logs}).includes('DO_NOT_RETURN'));
   await assert.rejects(invoke('atax_cloudflare_workers_list',{account:'WORK',account_id:'wrong'},owner,env,fetcher),/differs/);
   await assert.rejects(invoke('atax_cloudflare_accounts_list',{account:'WORK'},outsider,env,fetcher),/not authorized/);
 });
