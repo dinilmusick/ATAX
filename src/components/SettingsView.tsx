@@ -1,10 +1,13 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  CheckCircle2,
+  Download,
   KeyRound,
   Lock,
   RefreshCw,
   Settings,
   Unlock,
+  Upload,
 } from 'lucide-react';
 import {
   type ProviderCatalogEntry,
@@ -49,6 +52,11 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
     entry: ProviderCatalogEntry;
     account: ProviderAccountSummary;
   } | null>(null);
+
+  const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [transferNotice, setTransferNotice] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadStatus = useCallback(async () => {
     setLoadingStatus(true);
@@ -138,7 +146,127 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
     setDrawerState(null);
     setRotateTarget(null);
     setPasskey('');
+    setTransferNotice(null);
     await loadStatus();
+  };
+
+  const handleExportCredentials = async () => {
+    setExporting(true);
+    setStatusError(null);
+    setTransferNotice(null);
+    try {
+      const res = await fetch('/api/settings/credentials/export', { cache: 'no-store' });
+      const data = await jsonResponse<{
+        schemaVersion?: string;
+        credentials?: unknown[];
+        skippedWithoutSecret?: Array<{ provider: string; alias: string }>;
+        error?: string;
+      }>(res);
+      if (res.status === 401) {
+        await loadStatus();
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(data.error || `Export failed (HTTP ${res.status})`);
+      }
+
+      const jsonText = JSON.stringify(data, null, 2);
+      const blob = new Blob([jsonText], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const dateStr = new Date().toISOString().slice(0, 10);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `atax-credentials-${dateStr}.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+
+      const exportedCount = Array.isArray(data.credentials) ? data.credentials.length : 0;
+      const skippedCount = Array.isArray(data.skippedWithoutSecret)
+        ? data.skippedWithoutSecret.length
+        : 0;
+      setTransferNotice(
+        skippedCount > 0
+          ? `Exported ${exportedCount} credential(s) to JSON (${skippedCount} disabled account(s) skipped).`
+          : `Exported ${exportedCount} credential(s) to JSON.`
+      );
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'Unable to export credentials.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleImportFiles = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = event.target.files ? Array.from(event.target.files) : [];
+    event.target.value = '';
+    if (files.length === 0) return;
+
+    setImporting(true);
+    setStatusError(null);
+    setTransferNotice(null);
+
+    try {
+      const combinedCredentials: unknown[] = [];
+      for (const file of files) {
+        const text = await file.text();
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          throw new Error(`"${file.name}" is not valid JSON.`);
+        }
+        if (Array.isArray(parsed)) {
+          combinedCredentials.push(...parsed);
+        } else if (parsed && typeof parsed === 'object') {
+          const obj = parsed as Record<string, unknown>;
+          if (Array.isArray(obj.credentials)) {
+            combinedCredentials.push(...obj.credentials);
+          } else if (Array.isArray(obj.accounts)) {
+            combinedCredentials.push(...obj.accounts);
+          } else {
+            throw new Error(`"${file.name}" must contain a "credentials" array.`);
+          }
+        } else {
+          throw new Error(`"${file.name}" must be a JSON object or array.`);
+        }
+      }
+
+      const res = await fetch('/api/settings/credentials/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          schemaVersion: 'atax-credentials.v1',
+          credentials: combinedCredentials,
+        }),
+      });
+      const data = await jsonResponse<{
+        added?: number;
+        skippedExisting?: number;
+        invalid?: number;
+        error?: string;
+      }>(res);
+      if (res.status === 401) {
+        await loadStatus();
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(data.error || `Import failed (HTTP ${res.status})`);
+      }
+
+      const added = data.added ?? 0;
+      const skipped = data.skippedExisting ?? 0;
+      const invalid = data.invalid ?? 0;
+      setTransferNotice(
+        `Imported ${files.length} file(s): ${added} added, ${skipped} existing skipped${invalid > 0 ? `, ${invalid} invalid` : ''}.`
+      );
+      await loadAccounts();
+    } catch (err) {
+      setStatusError(err instanceof Error ? err.message : 'Unable to import credentials JSON.');
+    } finally {
+      setImporting(false);
+    }
   };
 
   const handleSaveAccount = async (input: {
@@ -274,21 +402,50 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
             Settings &amp; Accounts
           </h1>
         </div>
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           {authenticated && (
-            <button
-              type="button"
-              onClick={() => void handleLock()}
-              className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium border border-[#4A362D] bg-[#211613] text-[#F2EBE1] hover:border-[#C83214] rounded-sm"
-            >
-              <Lock className="w-3.5 h-3.5 text-[#E04819]" />
-              Lock Vault
-            </button>
+            <>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".json,application/json"
+                multiple
+                aria-label="Import credentials JSON file"
+                onChange={(e) => void handleImportFiles(e)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={exporting}
+                onClick={() => void handleExportCredentials()}
+                className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium border border-[#4A362D] bg-[#211613] text-[#F2EBE1] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-[#DF6B3B]" />
+                {exporting ? 'Exporting…' : 'Export JSON'}
+              </button>
+              <button
+                type="button"
+                disabled={importing}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium border border-[#4A362D] bg-[#211613] text-[#F2EBE1] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5 text-[#6EE7A8]" />
+                {importing ? 'Importing…' : 'Import JSON'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleLock()}
+                className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium border border-[#4A362D] bg-[#211613] text-[#F2EBE1] hover:border-[#C83214] rounded-sm cursor-pointer"
+              >
+                <Lock className="w-3.5 h-3.5 text-[#E04819]" />
+                Lock Vault
+              </button>
+            </>
           )}
           <button
             type="button"
             onClick={() => void loadStatus()}
-            className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium border border-[#3F2E27] bg-[#1A110E] text-[#D8CFC2] hover:text-[#F7F3EC] rounded-sm"
+            className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium border border-[#3F2E27] bg-[#1A110E] text-[#D8CFC2] hover:text-[#F7F3EC] rounded-sm cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingStatus ? 'animate-spin' : ''}`} />
             Refresh
@@ -299,6 +456,16 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
       {statusError && (
         <div role="alert" className="border border-[#C83214] bg-[#2B1410] px-4 py-2.5 text-xs text-[#F7F3EC] rounded-sm">
           {statusError}
+        </div>
+      )}
+
+      {transferNotice && (
+        <div
+          role="status"
+          className="border border-[#2EAD68]/70 bg-[#112A1D] px-4 py-2.5 text-xs text-[#E8FBF0] rounded-sm flex items-center gap-2"
+        >
+          <CheckCircle2 className="w-4 h-4 text-[#6EE7A8] shrink-0" />
+          <span>{transferNotice}</span>
         </div>
       )}
 
