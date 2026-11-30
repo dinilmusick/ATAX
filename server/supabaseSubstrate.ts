@@ -1673,8 +1673,15 @@ export function createSubstrateService(
       ),
     ]);
 
-    if (!capsRes.ok) {
-      throw new Error(capsRes.error || 'Unable to read capabilities registry from Supabase.');
+    let effectiveCapsRows = capsRes.ok ? capsRes.rows : [];
+    let fallbackSkillRows: Array<Record<string, unknown>> = [];
+    if (!capsRes.ok && !skillsRes.ok) {
+      const rpc = await api.callRpc('atax_mcp_skills_catalog_v1');
+      if (rpc.ok) {
+        fallbackSkillRows = asArray(rpc.rows[0]?.catalog).map(asRecord);
+      } else {
+        throw new Error(capsRes.error || 'Unable to read capabilities registry from Supabase.');
+      }
     }
 
     const versionById = new Map<string, { instructions?: string; manifest?: Record<string, unknown> }>();
@@ -1773,6 +1780,21 @@ export function createSubstrateService(
           instructions: ver?.instructions,
           status: String(s.status || 'active'),
           repos: Array.from(repoSet.values()),
+        });
+      }
+    } else if (fallbackSkillRows.length > 0) {
+      for (const s of fallbackSkillRows) {
+        const sid = Number(s.id || 0);
+        const slug = String(s.slug || '');
+        if (!slug) continue;
+        skillById.set(sid || skillById.size + 1, {
+          id: sid || skillById.size + 1,
+          slug,
+          name: String(s.name || slug),
+          description: String(s.description || ''),
+          instructions: typeof s.instructions === 'string' ? s.instructions : undefined,
+          status: String(s.status || 'active'),
+          repos: [],
         });
       }
     }
@@ -2003,7 +2025,7 @@ export function createSubstrateService(
       }
     }
 
-    const capabilities: CapabilityRecord[] = capsRes.rows.map((cap) => {
+    const capabilities: CapabilityRecord[] = effectiveCapsRows.map((cap) => {
       const id = String(cap.id || '');
       const slug = String(cap.slug || '');
       const name = String(cap.name || slug || '');
