@@ -323,7 +323,7 @@ BEGIN
 
   IF EXISTS(SELECT 1 FROM public.socket_atomizations WHERE parent_task_id=p)
      OR EXISTS(SELECT 1 FROM public.socket_atomization_children WHERE parent_task_id=p)
-     OR EXISTS(SELECT 1 FROM public.tasks child WHERE child.parent_task_id=p) THEN
+     OR EXISTS(SELECT 1 FROM public.tasks child_task WHERE child_task.parent_task_id=p) THEN
     RAISE EXCEPTION 'FAIL: rejected child authority escalation left partial child state';
   END IF;
 
@@ -350,9 +350,9 @@ BEGIN
   IF EXISTS(SELECT 1 FROM public.tasks WHERE id IN (c1,c2) AND status<>'waiting') THEN
     RAISE EXCEPTION 'FAIL: children leaked into legacy queued pool'; END IF;
 
-  -- A second invocation/session can safely replay the exact same fenced split.
-  outcome:=public.socket_atomize_task(p,inv_same.id,inv_same.secret,fence,
-    'test-split-key',definition);
+  -- The same invocation can safely replay the exact same fenced split.
+  outcome:=public.socket_atomize_task(p,inv_unrelated_worker.id,inv_unrelated_worker.secret,fence,
+    'test-split-key',definition,jsonb_build_object('checkpoint','persisted'));
   IF NOT (outcome->>'duplicate')::boolean OR
     (SELECT count(*) FROM public.socket_atomization_children WHERE parent_task_id=p)<>2 THEN
     RAISE EXCEPTION 'FAIL: split retry duplicated children'; END IF;
@@ -530,6 +530,7 @@ BEGIN
   SELECT child_task_id INTO nested_c1 FROM public.socket_atomization_children
     WHERE parent_task_id=p_crash AND ordinal=1;
   claim:=public.socket_claim_child(nested_c1,inv_exec.id,inv_exec.secret);
+  PERFORM pg_temp.socket_fixture_pass_checkpoints(nested_c1,inv_exec.agent_id,claim.claim_token);
   PERFORM public.socket_stop_for_atomization(nested_c1,inv_exec.id,inv_exec.secret,
     claim.claim_token,'recursive-scope',jsonb_build_object('partial','checkpoint'));
   -- The same authenticated executor may author the recursive split.
@@ -576,7 +577,6 @@ BEGIN
     jsonb_build_object('evidence',jsonb_build_array('nested second verified')));
   -- The same caller that atomised and executed both descendants may finalize
   -- the parent once every descendant has passed evidence verification.
-  PERFORM pg_temp.socket_fixture_pass_checkpoints(nested_c1,inv_exec.agent_id,NULL);
   child:=public.socket_finalize_parent(nested_c1,inv_exec.id,inv_exec.secret,
     jsonb_build_object('evidence',jsonb_build_array('grandchildren verified by same principal')));
   IF child.status<>'completed' OR child.verification_status<>'verified' THEN

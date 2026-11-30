@@ -10,7 +10,6 @@ fi
 command -v psql >/dev/null
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 db="$SOCKET_TEST_DATABASE_URL"
-psql "$db" -v ON_ERROR_STOP=1 -q -f "$root/supabase/migrations/20261122170000_socket_atomization_v1.sql" >/dev/null
 
 id="race-$RANDOM-$(date +%s)"
 name="socket-$id"

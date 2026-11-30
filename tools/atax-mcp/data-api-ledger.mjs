@@ -14,7 +14,7 @@ const MAX_PAYLOAD_BYTES = 1048576; // 1 MB
 const MAX_RECURSION_DEPTH = 16;
 
 /**
- * Canonical allowlist of the 73 ATAX PostgreSQL RPC functions in the public schema.
+ * Canonical allowlist of ATAX PostgreSQL RPC functions in the public schema.
  * Rejects arbitrary function dispatch prior to network transmission.
  */
 export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
@@ -106,6 +106,18 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   'atax_mcp_task_set_capabilities_v1',
   'atax_mcp_hydrate_capabilities_v1',
   'atax_mcp_task_hydrate_v1',
+
+  // Capability -> Service -> Account & Code -> TargetEnvironment Ontology (10)
+  'atax_mcp_capability_service_upsert_v1',
+  'atax_mcp_capability_services_list_v1',
+  'atax_mcp_service_account_link_v1',
+  'atax_mcp_capability_script_upsert_v1',
+  'atax_mcp_capability_repository_upsert_v1',
+  'atax_mcp_repository_asset_store_v1',
+  'atax_mcp_repository_operation_upsert_v1',
+  'atax_mcp_code_execution_record_v1',
+  'atax_mcp_workflow_upsert_v1',
+  'atax_mcp_workflows_list_v1',
 ]));
 
 export const ALLOWED_RPCS = CANONICAL_RPC_ALLOWLIST;
@@ -410,7 +422,7 @@ export async function mapPostgrestError(response, rpcName = null, apiKey = null,
       return new LedgerError('Agent identity is required', 'AGENT_IDENTITY_REQUIRED', 400, rpcName);
     }
 
-    if (/^[a-zA-Z0-9_\- ,.:;!?'"]{1,200}$/.test(sanitized)) {
+    if (/^[a-zA-Z0-9_\- ,.:;!?'\"]{1,200}$/.test(sanitized)) {
       return new LedgerError(sanitized, 'LEDGER_RULE_VIOLATION', 400, rpcName);
     }
     return new LedgerError('Canonical operation rejected by ledger constraint', 'LEDGER_RULE_VIOLATION', 400, rpcName);
@@ -443,7 +455,7 @@ export async function mapPostgrestError(response, rpcName = null, apiKey = null,
   }
 
   // 6. Plpgsql exception or 400 without P0001 code
-  if (status === 400 && sanitized && /^[a-zA-Z0-9_\- ,.:;!?'"]{1,200}$/.test(sanitized)) {
+  if (status === 400 && sanitized && /^[a-zA-Z0-9_\- ,.:;!?'\"]{1,200}$/.test(sanitized)) {
     return new LedgerError(sanitized, 'LEDGER_RULE_VIOLATION', 400, rpcName);
   }
 

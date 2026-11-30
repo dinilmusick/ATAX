@@ -247,6 +247,14 @@ app.get('/api/substrate/skills', (_req, res) => {
   );
 });
 
+app.get('/api/substrate/capabilities', (_req, res) => {
+  void handleSubstrate(
+    res,
+    () => substrateService.getCapabilitiesCatalog(),
+    'Unable to query capabilities catalog from Supabase.'
+  );
+});
+
 app.get('/api/substrate/visual-state', (_req, res) => {
   res.json(getVisualState());
 });

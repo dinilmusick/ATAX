@@ -25,6 +25,7 @@ import {
   buildUnifiedAccounts,
   resolveUnifiedCredential,
 } from './provider-accounts.mjs';
+import { normalizeProviderManifestToServices } from './service-environment-adapter.mjs';
 
 const tool = (name, description, scope, inputSchema, invoke) => ({
   name,
@@ -140,7 +141,7 @@ function summarizeCandidate(c) {
 export const unifiedTools = [
   tool(
     'atax_providers_list',
-    'List canonical infrastructure, VCS, CI/CD, compute, cloud shell, storage, and AI inference provider manifests with native quota units and capability contracts. Filterable by capability.',
+    'List canonical infrastructure, VCS, CI/CD, compute, cloud shell, storage, and AI inference provider manifests with native quota units, normalized Services, and Target Environments. Filterable by capability.',
     'atax:read',
     schema({
       capability: {
@@ -156,19 +157,24 @@ export const unifiedTools = [
         capability_labels: CAPABILITY_LABELS,
         filter_capability: a.capability || null,
         count: manifests.length,
-        providers: manifests.map((m) => ({
-          provider_id: m.provider_id,
-          label: m.label,
-          capabilities: m.capabilities,
-          quota_unit: m.quota_unit,
-          quota_scope: m.quota_scope,
-          quota_reset_semantics: m.quota_reset_semantics,
-          repository_model: m.repository_model,
-          ci_cd_execution_model: m.ci_cd_execution_model,
-          compute_runtime_environments: m.compute_runtime_environments,
-          routing_policy_constraints: m.routing_policy_constraints,
-          unsupported_operations: m.unsupported_operations,
-        })),
+        providers: manifests.map((m) => {
+          const normalized = normalizeProviderManifestToServices(m);
+          return {
+            provider_id: m.provider_id,
+            label: m.label,
+            capabilities: m.capabilities,
+            services: normalized.services,
+            target_environments: normalized.environments,
+            quota_unit: m.quota_unit,
+            quota_scope: m.quota_scope,
+            quota_reset_semantics: m.quota_reset_semantics,
+            repository_model: m.repository_model,
+            ci_cd_execution_model: m.ci_cd_execution_model,
+            compute_runtime_environments: m.compute_runtime_environments,
+            routing_policy_constraints: m.routing_policy_constraints,
+            unsupported_operations: m.unsupported_operations,
+          };
+        }),
       };
     }
   ),
@@ -255,6 +261,7 @@ export const unifiedTools = [
     async (a) => {
       const manifest = getProviderManifest(a.provider);
       if (!manifest) throw new Error(`Unknown provider: ${a.provider}`);
+      const normalized = normalizeProviderManifestToServices(manifest);
       const cap = a.capability ? String(a.capability).trim().toLowerCase() : null;
       if (cap && !manifest.capability_contracts?.[cap]) {
         return {
@@ -270,6 +277,8 @@ export const unifiedTools = [
         provider: manifest.provider_id,
         label: manifest.label,
         supported: true,
+        services: normalized.services,
+        target_environments: normalized.environments,
         manifest: cap
           ? {
               provider_id: manifest.provider_id,
