@@ -777,52 +777,131 @@ export async function fetchProviderUsageSnapshot(
   }
 
   if (provider === 'supabase') {
-    let projectRef = String(meta.project_ref || '').trim();
-    if (!projectRef) {
-      const projRes = await fetchJsonWithTimeout(fetcher, 'https://api.supabase.com/v1/projects', {
+    let orgSlug = String(accountId || meta.organization_slug || meta.org_slug || '').trim();
+    const orgsRes = await fetchJsonWithTimeout(fetcher, 'https://api.supabase.com/v1/organizations', {
+      method: 'GET',
+      headers,
+    });
+    if (!orgSlug && orgsRes.res?.ok && Array.isArray(orgsRes.data) && orgsRes.data.length > 0) {
+      orgSlug = String(orgsRes.data[0]?.slug || orgsRes.data[0]?.id || '').trim();
+    }
+
+    const [orgDetailRes, entRes, projRes] = await Promise.all([
+      orgSlug
+        ? fetchJsonWithTimeout(fetcher, `https://api.supabase.com/v1/organizations/${encodeURIComponent(orgSlug)}`, {
+            method: 'GET',
+            headers,
+          })
+        : Promise.resolve({ res: null, data: null }),
+      orgSlug
+        ? fetchJsonWithTimeout(
+            fetcher,
+            `https://api.supabase.com/v1/organizations/${encodeURIComponent(orgSlug)}/entitlements`,
+            { method: 'GET', headers }
+          )
+        : Promise.resolve({ res: null, data: null }),
+      fetchJsonWithTimeout(fetcher, 'https://api.supabase.com/v1/projects', {
         method: 'GET',
         headers,
-      });
-      if (projRes.res?.ok && Array.isArray(projRes.data)) {
-        const activeProj = projRes.data.find((p) => p?.status === 'ACTIVE_HEALTHY') || projRes.data[0];
-        projectRef = String(activeProj?.id || activeProj?.ref || '').trim();
-      }
+      }),
+    ]);
+
+    const allProjects = projRes.res?.ok && Array.isArray(projRes.data) ? projRes.data : [];
+    const orgProjects = orgSlug
+      ? allProjects.filter((p) => p?.organization_slug === orgSlug || p?.organization_id === orgSlug)
+      : allProjects;
+    const activeProjects = orgProjects.filter(
+      (p) => p?.status && !['INACTIVE', 'PAUSING', 'REMOVED'].includes(p.status)
+    );
+    const plan = orgDetailRes.res?.ok && orgDetailRes.data?.plan ? String(orgDetailRes.data.plan).toLowerCase() : null;
+    const freeActiveLimit = plan === 'free' || (!plan && typeof meta.quota_total !== 'number') ? 2 : null;
+
+    let projectRef = String(meta.project_ref || '').trim();
+    if (!projectRef) {
+      const activeProj = activeProjects.find((p) => p?.status === 'ACTIVE_HEALTHY') || activeProjects[0] || orgProjects[0];
+      projectRef = String(activeProj?.id || activeProj?.ref || '').trim();
     }
+
     if (projectRef) {
-      const usageRes = await fetchJsonWithTimeout(
-        fetcher,
-        `https://api.supabase.com/v1/projects/${encodeURIComponent(projectRef)}/analytics/endpoints/usage.api-counts`,
-        { method: 'GET', headers }
-      );
-      if (usageRes.res?.ok && usageRes.data) {
-        const rows = Array.isArray(usageRes.data?.result)
-          ? usageRes.data.result
-          : Array.isArray(usageRes.data)
-            ? usageRes.data
-            : [];
-        const usedRequests = rows.reduce((sum, r) => {
-          return (
-            sum +
-            Number(r?.total_rest_requests || 0) +
-            Number(r?.total_auth_requests || 0) +
-            Number(r?.total_storage_requests || 0) +
-            Number(r?.total_realtime_requests || 0) +
-            Number(r?.count || 0)
-          );
-        }, 0);
-        const monthlyLimit =
-          typeof meta.quota_total === 'number' && Number.isFinite(meta.quota_total) ? meta.quota_total : 50000;
+      const [usageRes, reqCountRes, diskRes] = await Promise.all([
+        fetchJsonWithTimeout(
+          fetcher,
+          `https://api.supabase.com/v1/projects/${encodeURIComponent(projectRef)}/analytics/endpoints/usage.api-counts`,
+          { method: 'GET', headers }
+        ),
+        fetchJsonWithTimeout(
+          fetcher,
+          `https://api.supabase.com/v1/projects/${encodeURIComponent(projectRef)}/analytics/endpoints/usage.api-requests-count`,
+          { method: 'GET', headers }
+        ),
+        fetchJsonWithTimeout(
+          fetcher,
+          `https://api.supabase.com/v1/projects/${encodeURIComponent(projectRef)}/config/disk/util`,
+          { method: 'GET', headers }
+        ),
+      ]);
+
+      const rows =
+        usageRes.res?.ok && usageRes.data
+          ? Array.isArray(usageRes.data?.result)
+            ? usageRes.data.result
+            : Array.isArray(usageRes.data)
+              ? usageRes.data
+              : []
+          : [];
+      let usedRequests = rows.reduce((sum, r) => {
+        return (
+          sum +
+          Number(r?.total_rest_requests || 0) +
+          Number(r?.total_auth_requests || 0) +
+          Number(r?.total_storage_requests || 0) +
+          Number(r?.total_realtime_requests || 0) +
+          Number(r?.count || 0)
+        );
+      }, 0);
+      if (usedRequests === 0 && reqCountRes.res?.ok && Array.isArray(reqCountRes.data?.result)) {
+        usedRequests = reqCountRes.data.result.reduce((sum, r) => sum + Number(r?.count || 0), 0);
+      }
+
+      const hasApiTelemetry = Boolean(usageRes.res?.ok || reqCountRes.res?.ok);
+      const diskPct =
+        diskRes.res?.ok && typeof diskRes.data?.metrics?.fs_used_bytes === 'number' && typeof diskRes.data?.metrics?.fs_size_bytes === 'number' && diskRes.data.metrics.fs_size_bytes > 0
+          ? `${Math.round((diskRes.data.metrics.fs_used_bytes / diskRes.data.metrics.fs_size_bytes) * 100)}% disk`
+          : null;
+      const entitlementFeatures = Array.isArray(entRes.data?.entitlements) ? entRes.data.entitlements.length : null;
+      const quotaTotal =
+        typeof meta.quota_total === 'number' && Number.isFinite(meta.quota_total)
+          ? meta.quota_total
+          : plan === 'free'
+            ? 50000
+            : null;
+
+      if (hasApiTelemetry || orgProjects.length > 0) {
         return normalizeUsageSnapshot(
           {
             capability: cap,
-            quota_total: monthlyLimit,
-            quota_used: usedRequests,
-            quota_remaining: Math.max(0, monthlyLimit - usedRequests),
-            unit: 'api_requests',
+            quota_total: quotaTotal,
+            quota_used: hasApiTelemetry ? usedRequests : activeProjects.length,
+            quota_remaining:
+              quotaTotal !== null && hasApiTelemetry
+                ? Math.max(0, quotaTotal - usedRequests)
+                : freeActiveLimit !== null && !hasApiTelemetry
+                  ? Math.max(0, freeActiveLimit - activeProjects.length)
+                  : null,
+            unit: hasApiTelemetry ? 'api_requests' : 'active_projects',
+            concurrency_remaining: freeActiveLimit !== null ? Math.max(0, freeActiveLimit - activeProjects.length) : null,
             observed_at: nowIso,
-            source: 'supabase_management_usage_api_counts',
-            confidence: 'estimated_from_observed',
-            note: `Observed API requests for Supabase project ${projectRef}.`,
+            source: hasApiTelemetry ? 'supabase_management_usage_api_counts' : 'supabase_management_projects_quota',
+            confidence: hasApiTelemetry ? 'estimated_from_observed' : 'fresh',
+            note: [
+              `Plan: ${plan || 'unknown'}`,
+              `Projects: ${activeProjects.length} active / ${orgProjects.length} total${freeActiveLimit !== null ? ` (free limit ${freeActiveLimit})` : ''}`,
+              hasApiTelemetry ? `Project ${projectRef}: ${usedRequests} API requests observed` : null,
+              diskPct,
+              entitlementFeatures !== null ? `${entitlementFeatures} org entitlements` : null,
+            ]
+              .filter(Boolean)
+              .join(' · '),
           },
           manifest
         );
