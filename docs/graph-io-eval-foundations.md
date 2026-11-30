@@ -155,3 +155,10 @@ The distinction is capability ownership, not a second browser hierarchy:
 Other environment access follows the same pattern: a capability can provision or expose an execution environment, and the resulting environment/session belongs to that capability invocation and Task scope. Browser access must therefore be represented, routed, persisted, and visualized using the existing capability/execution model rather than as a special workspace subsystem.
 
 Workspace UI may surface the active browser capability, environment/session state, and execution events, but this is a projection of the Task's canonical execution ledger. It does not create a shared browser session or a second reporting channel.
+
+## Implemented Runtime & UI Surface
+
+- **Projection Engine**: `src/utils/executionProjection.ts` (`deriveTaskActivityState`, `propagateActivityStates`, `projectTaskExecution`, `arePortTypesCompatible`, `evaluateEvalNode`).
+- **Server Projection & Endpoint**: `server/supabaseSubstrate.ts` (`getVisionsGoalsGraph`, `getTaskWorkspace`, `getWorkSockets`) and `GET /api/substrate/tasks/:taskId/workspace` in `server.ts`.
+- **Unified Task Workspace**: `src/components/TaskWorkspace.tsx` renders both Human Tasks and Agent Tasks using the same canonical workspace shape (context, capabilities & isolated browser/runtime sessions, typed I/O, acceptance/Eval, evidence, execution state, `task_events` log, and Agent heartbeat Sticky Note).
+- **Graph Nodes & Persistence**: `src/components/ObjectEvalNodes.tsx` (`ObjectVariableNode`, `EvalFlowNode`), `src/components/GraphAnnotationNodes.tsx` (named Sticky Notes, lightweight downstream proxies, active context glow, and read-only Heartbeat note), and `tools/atax-mcp/visual-store.mjs`.
