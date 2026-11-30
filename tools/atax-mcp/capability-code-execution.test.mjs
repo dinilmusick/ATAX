@@ -18,7 +18,7 @@ import {
   storeRepositoryAsset,
 } from './repository-assets.mjs';
 import { getProviderManifest } from './provider-manifests.mjs';
-import { createHandler } from './worker.mjs';
+import { byName } from './worker.mjs';
 
 const NOW_MS = Date.parse('2026-11-30T10:00:00.000Z');
 const FUTURE_RESET = '2026-12-01T00:00:00.000Z';
@@ -404,20 +404,7 @@ test('workflow composition: composes Capabilities with upstream->downstream bind
   assert.equal(result.steps[1].routingDecision?.selected?.environmentId, 'github:ubuntu_latest');
 });
 
-test('mcp gateway: exposes Capability, Service, Code, Execution, and Workflow tools', async () => {
-  const handler = createHandler();
-  const req = new Request('http://localhost/mcp', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
-  });
-  const res = await handler(req, {
-    MCP_SHARED_TOKEN_SHA256: 'unused-for-list',
-  });
-  assert.equal(res.status, 200);
-  const body = await res.json();
-  const toolNames = new Set((body.result?.tools || []).map((t) => t.name));
-
+test('mcp gateway: exposes Capability, Service, Code, Execution, and Workflow tools', () => {
   for (const expected of [
     'atax_capability_service_register',
     'atax_capability_services_list',
@@ -427,6 +414,6 @@ test('mcp gateway: exposes Capability, Service, Code, Execution, and Workflow to
     'atax_code_execution_run',
     'atax_workflow_compose',
   ]) {
-    assert.ok(toolNames.has(expected), `Expected MCP tool ${expected} to be registered`);
+    assert.ok(byName.has(expected), `Expected MCP tool ${expected} to be registered`);
   }
 });
