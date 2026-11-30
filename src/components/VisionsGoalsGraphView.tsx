@@ -2511,6 +2511,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 node.type === 'multiInSingleOutNode' ||
                 node.type === 'singleInMultiOutNode' ||
                 node.type === 'fanOutNode' ||
+                node.type === 'objectVariableNode' ||
+                node.type === 'evalFlowNode' ||
                 customDomainIds.has(node.id);
               const label =
                 String(node.data?.title || node.data?.name || node.data?.readableKey || node.id);
@@ -2578,11 +2580,31 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           onAddBranchingNode={handleAddBranchingNodeAt}
           onAddStickyNote={handleAddStickyNoteAt}
           onAddGroupingBox={handleAddGroupingBoxAt}
+          onAddObjectVariable={handleAddObjectVariableAt}
+          onAddEvalNode={handleAddEvalNodeAt}
           onInspectNode={(nodeId) => selectNodeById(nodeId)}
           onDeleteNode={handleDeleteNode}
           onResetNodePosition={handleResetSingleNodePosition}
           onDeleteEdge={handleDeleteCustomEdge}
         />
+
+        {connectionWarning && (
+          <div
+            role="alert"
+            className="absolute top-3 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2 bg-[#7F1D1D] border border-[#F87171] text-[#FEE2E2] px-3 py-1.5 rounded-xs font-mono text-xs shadow-lg"
+          >
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            <span>{connectionWarning}</span>
+            <button
+              type="button"
+              onClick={() => setConnectionWarning(null)}
+              className="ml-1 hover:text-white cursor-pointer"
+              aria-label="Dismiss connection warning"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Empty Nested Level State */}
         {!loading && !hasVisibleNodes && (
@@ -2640,11 +2662,17 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     ? `Task · ${activeSelectedItem.data.readableKey}`
                     : activeSelectedItem.kind === 'branching'
                     ? `Branching · ${activeSelectedItem.data.kind.replace(/_/g, ' ')}`
+                    : activeSelectedItem.kind === 'object_variable'
+                    ? `Scoped Variable · ${activeSelectedItem.data.ownerScope}`
+                    : activeSelectedItem.kind === 'eval_node'
+                    ? `Eval Gate · ${activeSelectedItem.data.sourceType}`
                     : 'Flow Connection'}
                 </div>
                 <h2 className="font-display text-lg font-bold tracking-tight text-[#18120F] mt-0.5 truncate">
                   {activeSelectedItem.kind === 'edge'
                     ? activeSelectedItem.data.label || 'Flow Edge'
+                    : activeSelectedItem.kind === 'object_variable'
+                    ? activeSelectedItem.data.name
                     : activeSelectedItem.data.title}
                 </h2>
               </div>
@@ -2818,6 +2846,151 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     <span>Delete Branching Node</span>
                   </button>
                 </div>
+              </div>
+            )}
+
+            {activeSelectedItem.kind === 'object_variable' && (
+              <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs font-mono">
+                <div className="bg-[#D2D8CA] border border-[#B6BEAE] p-3 rounded-xs space-y-1">
+                  <div>
+                    <span className="text-[#6B5A4E]">Scope:</span>{' '}
+                    <strong className="uppercase">{activeSelectedItem.data.ownerScope}</strong>
+                  </div>
+                  <div>
+                    <span className="text-[#6B5A4E]">Operations:</span>{' '}
+                    <strong>Get ({activeSelectedItem.data.valueType})</strong> /{' '}
+                    <strong>Set ({activeSelectedItem.data.valueType})</strong>
+                  </div>
+                </div>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[10px] uppercase text-[#6B5A4E]">Variable Name</span>
+                  <input
+                    type="text"
+                    value={activeSelectedItem.data.name}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setObjectVariables((prev) => {
+                        const next = prev.map((v) =>
+                          v.id === activeSelectedItem.data.id ? { ...v, name: val } : v
+                        );
+                        saveObjectVariables(next);
+                        return next;
+                      });
+                    }}
+                    className="bg-[#EEF1EA] border border-[#9DA594] px-2.5 py-1.5 rounded-xs text-[#18120F]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[10px] uppercase text-[#6B5A4E]">Declared Type</span>
+                  <select
+                    value={activeSelectedItem.data.valueType}
+                    onChange={(e) => {
+                      const val = e.target.value as PortDataType;
+                      setObjectVariables((prev) => {
+                        const next = prev.map((v) =>
+                          v.id === activeSelectedItem.data.id ? { ...v, valueType: val } : v
+                        );
+                        saveObjectVariables(next);
+                        return next;
+                      });
+                    }}
+                    className="bg-[#EEF1EA] border border-[#9DA594] px-2.5 py-1.5 rounded-xs text-[#18120F]"
+                  >
+                    <option value="string">string</option>
+                    <option value="number">number</option>
+                    <option value="boolean">boolean</option>
+                    <option value="json">json</option>
+                    <option value="artifact">artifact</option>
+                    <option value="list">list</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[10px] uppercase text-[#6B5A4E]">Current Value</span>
+                  <textarea
+                    rows={3}
+                    value={activeSelectedItem.data.value}
+                    onChange={(e) =>
+                      handleUpdateObjectValue(activeSelectedItem.data.id, e.target.value)
+                    }
+                    className="bg-[#EEF1EA] border border-[#9DA594] px-2.5 py-1.5 rounded-xs text-[#18120F]"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] text-xs font-semibold rounded-xs cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Variable</span>
+                </button>
+              </div>
+            )}
+
+            {activeSelectedItem.kind === 'eval_node' && (
+              <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs font-mono">
+                <label className="flex flex-col gap-1">
+                  <span className="text-[10px] uppercase text-[#6B5A4E]">Eval Title</span>
+                  <input
+                    type="text"
+                    value={activeSelectedItem.data.title}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setEvalNodes((prev) => {
+                        const next = prev.map((en) =>
+                          en.id === activeSelectedItem.data.id ? { ...en, title: val } : en
+                        );
+                        saveEvalNodes(next);
+                        return next;
+                      });
+                    }}
+                    className="bg-[#EEF1EA] border border-[#9DA594] px-2.5 py-1.5 rounded-xs text-[#18120F]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[10px] uppercase text-[#6B5A4E]">Expected Target</span>
+                  <input
+                    type="text"
+                    value={activeSelectedItem.data.expectedValue}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setEvalNodes((prev) => {
+                        const next = prev.map((en) =>
+                          en.id === activeSelectedItem.data.id ? { ...en, expectedValue: val } : en
+                        );
+                        saveEvalNodes(next);
+                        return next;
+                      });
+                    }}
+                    className="bg-[#EEF1EA] border border-[#9DA594] px-2.5 py-1.5 rounded-xs text-[#18120F]"
+                  />
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-[10px] uppercase text-[#6B5A4E]">Evaluator Logic / Predicate</span>
+                  <input
+                    type="text"
+                    value={activeSelectedItem.data.evaluatorScript}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setEvalNodes((prev) => {
+                        const next = prev.map((en) =>
+                          en.id === activeSelectedItem.data.id ? { ...en, evaluatorScript: val } : en
+                        );
+                        saveEvalNodes(next);
+                        return next;
+                      });
+                    }}
+                    placeholder="equals | nonempty | contains:text | regex:pattern | gt:0"
+                    className="bg-[#EEF1EA] border border-[#9DA594] px-2.5 py-1.5 rounded-xs text-[#18120F]"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] text-xs font-semibold rounded-xs cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Eval Gate</span>
+                </button>
               </div>
             )}
 
@@ -3114,21 +3287,46 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   </p>
                 </div>
 
-                {activeSelectedItem.data.executionActorType === 'human' && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setHumanWorkspaceTask({
-                        id: activeSelectedItem.data.id,
-                        title: activeSelectedItem.data.title,
-                      })
-                    }
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#B45309] hover:bg-[#92400E] text-[#FFFBEB] font-mono text-xs font-semibold rounded-xs transition-colors cursor-pointer"
-                  >
-                    <span>Open Human Workspace</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setWorkspaceTask(activeSelectedItem.data)
+                  }
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#0F5132] hover:bg-[#146C43] text-[#ECFDF5] font-mono text-xs font-semibold rounded-xs transition-colors cursor-pointer"
+                >
+                  <span>
+                    {activeSelectedItem.data.executionActorType === 'human'
+                      ? 'Open Human Task Workspace'
+                      : 'Open Agent Task Workspace'}
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+
+                <div className="pt-2 border-t border-[#C5CBBF]">
+                  <div className="font-mono text-[10px] uppercase tracking-wider text-[#6B5A4E] mb-1.5">
+                    Scoped Variables (Object Nodes)
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(['string', 'json'] as PortDataType[]).map((vt) => (
+                      <button
+                        key={vt}
+                        type="button"
+                        onClick={() =>
+                          handleAddObjectVariableAt(200, 200, {
+                            ownerScope: 'task',
+                            ownerId: activeSelectedItem.data.id,
+                            valueType: vt,
+                          })
+                        }
+                        className="inline-flex items-center justify-center gap-1 px-2 py-1.5 bg-[#D2D8CA] hover:bg-[#C5CBBF] border border-[#9DA594] rounded-xs font-mono text-[10px] text-[#18120F] cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <Box className="w-3 h-3 text-[#0F766E]" />
+                        <span>+ {vt} Var</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
 
                 {!(navScope.level === 'task' && navScope.taskId === activeSelectedItem.data.id) && (
                   <div>
@@ -3258,12 +3456,14 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           </aside>
         )}
 
-        {humanWorkspaceTask && (
-          <HumanTaskWorkspace
-            taskId={humanWorkspaceTask.id}
-            taskTitle={humanWorkspaceTask.title}
-            onClose={() => setHumanWorkspaceTask(null)}
+        {workspaceTask && (
+          <TaskWorkspace
+            task={workspaceTask}
+            contextNotes={stickyNotes.filter((n) => n.scopeKey === scopeKey)}
+            scopedVariables={objectVariables.filter((v) => v.scopeKey === scopeKey)}
+            onClose={() => setWorkspaceTask(null)}
             onCompleted={fetchData}
+            onRefresh={fetchData}
           />
         )}
       </div>
