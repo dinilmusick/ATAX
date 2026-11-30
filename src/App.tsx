@@ -1,10 +1,19 @@
 import React, { useCallback, useState } from 'react';
-import { Activity, BookOpen, Cpu, GitBranch, RefreshCw, Settings } from 'lucide-react';
+import {
+  Activity,
+  BookOpen,
+  Cpu,
+  GitBranch,
+  RefreshCw,
+  Settings,
+  Workflow,
+} from 'lucide-react';
 import type { ActiveTab } from './types/substrate';
 import { IconButton } from './components/IconButton';
 import { SystemsGraphView } from './components/SystemsGraphView';
 import { VisionsGoalsGraphView } from './components/VisionsGoalsGraphView';
 import { SkillCatalogView } from './components/SkillCatalogView';
+import { WorkflowsView } from './components/WorkflowsView';
 import { WorkSocketsView } from './components/WorkSocketsView';
 import { SettingsView } from './components/SettingsView';
 
@@ -81,12 +90,21 @@ export default function App() {
             </IconButton>
 
             <IconButton
-              label="Skill Catalog"
+              label="Capabilities"
               active={activeTab === 'skills'}
               variant="accent"
               onClick={() => setActiveTab('skills')}
             >
               <BookOpen className="w-4 h-4" />
+            </IconButton>
+
+            <IconButton
+              label="Workflows"
+              active={activeTab === 'workflows'}
+              variant="accent"
+              onClick={() => setActiveTab('workflows')}
+            >
+              <Workflow className="w-4 h-4" />
             </IconButton>
 
             <IconButton
@@ -124,6 +142,9 @@ export default function App() {
         )}
         {activeTab === 'skills' && (
           <SkillCatalogView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
+        )}
+        {activeTab === 'workflows' && (
+          <WorkflowsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}
         {activeTab === 'settings' && (
           <SettingsView
