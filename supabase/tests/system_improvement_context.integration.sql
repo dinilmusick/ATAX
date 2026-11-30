@@ -1,10 +1,15 @@
 -- Independent regression checks for canonical self-improvement hydration.
+begin;
 DO $$
 DECLARE
   ctx jsonb;
   cycle_count integer;
   obstacle jsonb;
 BEGIN
+  INSERT INTO public.systems (id, system_key, name, system_type, status)
+  VALUES ('924961be-3da3-4cf7-9aa2-a3ca834fae68'::uuid, 'atax', 'ATAX', 'agent-substrate', 'active')
+  ON CONFLICT (id) DO NOTHING;
+
   SELECT public.system_improvement_context('924961be-3da3-4cf7-9aa2-a3ca834fae68'::uuid)
   INTO ctx;
 
@@ -25,3 +30,4 @@ BEGIN
     END IF;
   END LOOP;
 END $$;
+rollback;
