@@ -282,7 +282,6 @@ export function routeCodeExecution({
         const isFmrl = resolvedEnv.environmentKind === 'fmrl' || svcId === 'github:fmrl_bridge';
         const eligRequest = {
           ...request,
-          runtime: effectiveCode.runtime || effectiveCode.language,
           os: resolvedEnv.operatingSystem,
           architecture: resolvedEnv.architecture,
           memoryMb: effectiveCode.environmentRequirements?.memoryMb ?? resolvedEnv.memoryMb,
