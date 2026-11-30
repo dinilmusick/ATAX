@@ -1,4 +1,4 @@
-export type ActiveTab = 'systems' | 'visions' | 'worksockets' | 'skills' | 'settings';
+export type ActiveTab = 'systems' | 'visions' | 'worksockets' | 'skills' | 'workflows' | 'settings';
 
 export type BranchingNodeKind = 'multi_in_single_out' | 'single_in_multi_out' | 'fan_out';
 
@@ -8,6 +8,8 @@ export type NodeTypeKey =
   | 'task'
   | 'system'
   | 'subsystem'
+  | 'capability'
+  | 'capability_aspect'
   | BranchingNodeKind;
 
 export type DeadlineUrgencyLevel = 'green' | 'yellow' | 'orange' | 'red' | 'none';
@@ -579,6 +581,29 @@ export interface CapabilitySkillAttachment {
   name: string;
   role: string;
   priority: number;
+  description?: string;
+  instructions?: string;
+}
+
+export interface CapabilityScriptRecord {
+  id: string;
+  skillId?: number;
+  skillSlug?: string;
+  name: string;
+  path: string;
+  assetType: string;
+  executable: boolean;
+  mode?: string | null;
+  inputs: string[];
+  outputs: string[];
+  description?: string;
+}
+
+export interface CapabilityRepoRecord {
+  repository: string;
+  branch?: string;
+  path?: string;
+  role?: string;
 }
 
 export interface CapabilityEndpointRecord {
@@ -588,6 +613,8 @@ export interface CapabilityEndpointRecord {
   description: string;
   method: string;
   urlTemplate: string;
+  inputSchema?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
   authReference: string | null;
   sideEffect: 'read' | 'write' | 'destructive' | string;
   idempotent: boolean;
@@ -598,6 +625,7 @@ export interface CapabilityEndpointRecord {
 export interface CapabilityMcpToolRecord {
   toolName: string;
   description: string;
+  inputSchema?: Record<string, unknown>;
 }
 
 export interface CapabilityMcpServerRecord {
@@ -627,7 +655,10 @@ export interface CapabilityRecord {
   name: string;
   description: string;
   status: string;
+  isSkillBacked?: boolean;
   skills: CapabilitySkillAttachment[];
+  scripts: CapabilityScriptRecord[];
+  repos: CapabilityRepoRecord[];
   endpoints: CapabilityEndpointRecord[];
   mcpServers: CapabilityMcpServerRecord[];
   mcpExports: CapabilityMcpExportRecord[];
@@ -636,4 +667,50 @@ export interface CapabilityRecord {
 export interface CapabilitiesSubstrateResponse {
   capabilities: CapabilityRecord[];
   fetchedAt: string;
+}
+
+export type WorkflowAspectKind = 'mcp' | 'api' | 'scripts' | 'repo' | 'skills';
+
+export interface WorkflowDefinition {
+  id: string;
+  name: string;
+  description: string;
+  status: 'draft' | 'active' | 'archived';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkflowCapabilityNodeItem {
+  id: string;
+  workflowId: string;
+  capabilityId: string;
+  capabilitySlug: string;
+  label: string;
+  x: number;
+  y: number;
+}
+
+export interface WorkflowAspectSelectedItem {
+  id: string;
+  label: string;
+  detail?: string;
+  text?: string;
+  inputs?: string[];
+  outputs?: string[];
+}
+
+export interface WorkflowAspectNodeItem {
+  id: string;
+  workflowId: string;
+  parentCapabilityNodeId: string;
+  capabilitySlug: string;
+  aspectKind: WorkflowAspectKind;
+  direction: 'input' | 'output';
+  title: string;
+  subtitle: string;
+  selectedItems: WorkflowAspectSelectedItem[];
+  inputs: string[];
+  outputs: string[];
+  x: number;
+  y: number;
 }
