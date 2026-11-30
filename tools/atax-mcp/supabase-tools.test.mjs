@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {supabaseTools} from './supabase-tools.mjs';
+import {fetchProviderUsageSnapshot} from './provider-adapters.mjs';
 
 const owner = {id: 'owner', authMethod: 'shared'};
 const outsider = {id: 'outsider', authMethod: 'jwt'};
@@ -109,4 +110,174 @@ test('Supabase project, API keys, SQL, functions, advisors and HTTP 403/500 erro
   await assert.rejects(invoke('atax_supabase_account_get', {account: 'WORK'}, owner, env, async () => Response.json({message: 'Forbidden'}, {status: 403})), /HTTP 403/);
   await assert.rejects(invoke('atax_supabase_account_get', {account: 'WORK'}, owner, env, async () => Response.json({error: 'Internal Server Error'}, {status: 500})), /HTTP 500/);
   await assert.rejects(invoke('atax_supabase_account_get', {account: 'WORK'}, owner, env, async () => new Response('not-json', {status: 200})), /invalid JSON/);
+});
+
+test('Supabase project update, delete, lifecycle, regions, and usage/quota endpoints', async () => {
+  const seen = [];
+  const fetcher = async (url, opts) => {
+    seen.push({url, opts});
+    if (url.endsWith('/organizations')) {
+      return Response.json([{id: 'org-1', slug: 'work-org', name: 'Work Org'}]);
+    }
+    if (url.endsWith('/organizations/work-org')) {
+      return Response.json({id: 'org-1', slug: 'work-org', name: 'Work Org', plan: 'free'});
+    }
+    if (url.endsWith('/organizations/work-org/entitlements')) {
+      return Response.json({entitlements: [{feature: {key: 'projects'}, config: {enabled: true}}]});
+    }
+    if (url.endsWith('/projects') && (!opts.method || opts.method === 'GET')) {
+      return Response.json([
+        {id: REF, name: 'atax-prod', organization_slug: 'work-org', status: 'ACTIVE_HEALTHY'},
+        {id: 'bbbbbbbbbbbbbbbbbbbb', name: 'paused-db', organization_slug: 'work-org', status: 'INACTIVE'},
+      ]);
+    }
+    if (url.includes('/analytics/endpoints/usage.api-counts')) {
+      return Response.json({result: [{total_rest_requests: 120, total_auth_requests: 30, total_storage_requests: 5, total_realtime_requests: 2}]});
+    }
+    if (url.includes('/analytics/endpoints/usage.api-requests-count')) {
+      return Response.json({result: [{count: 157}]});
+    }
+    if (url.endsWith(`/projects/${REF}/config/disk/util`)) {
+      return Response.json({metrics: {fs_used_bytes: 104857600, fs_size_bytes: 524288000}});
+    }
+    if (url.includes('/projects/available-regions')) {
+      return Response.json([{code: 'us-east-1', name: 'East US'}]);
+    }
+    if (url.endsWith(`/projects/${REF}`) && opts.method === 'PATCH') {
+      return Response.json({id: REF, name: 'atax-renamed', status: 'ACTIVE_HEALTHY'});
+    }
+    if (url.endsWith(`/projects/${REF}/pause`) && opts.method === 'POST') {
+      return Response.json({status: 'PAUSING'});
+    }
+    if (url.endsWith(`/projects/${REF}`) && opts.method === 'DELETE') {
+      return Response.json({id: 1, ref: REF, name: 'atax-renamed'});
+    }
+    throw new Error('Unexpected URL ' + url + ' ' + opts.method);
+  };
+
+  const usage = await invoke('atax_supabase_usage_get', {account: 'WORK'}, owner, env, fetcher);
+  assert.equal(usage.operation, 'supabase_usage_get');
+  assert.equal(usage.organization.plan, 'free');
+  assert.equal(usage.projects_quota.total_projects, 2);
+  assert.equal(usage.projects_quota.active_projects, 1);
+  assert.equal(usage.projects_quota.free_active_projects_remaining, 1);
+  assert.equal(usage.project_usage.observed_api_requests, 157);
+  assert.equal(usage.project_usage.disk_utilization.metrics.fs_used_bytes, 104857600);
+
+  const regions = await invoke('atax_supabase_regions_list', {account: 'WORK'}, owner, env, fetcher);
+  assert.equal(regions.regions[0].code, 'us-east-1');
+
+  const updated = await invoke('atax_supabase_project_update', {account: 'WORK', project_ref: REF, name: 'atax-renamed'}, owner, env, fetcher);
+  assert.equal(updated.project.name, 'atax-renamed');
+
+  const paused = await invoke('atax_supabase_project_lifecycle', {account: 'WORK', project_ref: REF, action: 'pause'}, owner, env, fetcher);
+  assert.equal(paused.operation, 'supabase_project_pause');
+
+  const deleted = await invoke('atax_supabase_project_delete', {account: 'WORK', project_ref: REF}, owner, env, fetcher);
+  assert.equal(deleted.deleted, true);
+
+  const snap = await fetchProviderUsageSnapshot({provider: 'supabase', alias: 'WORK', token: 'supa-work-secret', accountId: 'work-org'}, fetcher);
+  assert.equal(snap.unit, 'api_requests');
+  assert.equal(snap.quota_used, 157);
+  assert.equal(snap.quota_total, 50000);
+  assert.equal(snap.concurrency_remaining, 1);
+  assert.match(snap.note, /Plan: free/);
+  assert.match(snap.note, /1 active \/ 2 total/);
+});
+
+test('Supabase database migrations, branches, password, config, and secrets management', async () => {
+  const fetcher = async (url, opts) => {
+    if (url.endsWith(`/projects/${REF}/database/migrations`) && (!opts.method || opts.method === 'GET')) {
+      return Response.json([{version: '2026113001', name: 'init'}]);
+    }
+    if (url.endsWith(`/projects/${REF}/database/migrations`) && opts.method === 'POST') {
+      return Response.json({version: '2026113002'});
+    }
+    if (url.includes(`/projects/${REF}/database/migrations?gte=2026113002`) && opts.method === 'DELETE') {
+      return Response.json({rolled_back: ['2026113002']});
+    }
+    if (url.endsWith(`/projects/${REF}/branches`) && (!opts.method || opts.method === 'GET')) {
+      return Response.json([{id: 'br-1', name: 'feat-db', project_ref: 'bbbbbbbbbbbbbbbbbbbb'}]);
+    }
+    if (url.endsWith(`/projects/${REF}/branches`) && opts.method === 'POST') {
+      return Response.json({id: 'br-2', name: 'staging-db', project_ref: 'cccccccccccccccccccc'});
+    }
+    if (url.endsWith('/branches/br-2') && opts.method === 'PATCH') {
+      return Response.json({id: 'br-2', name: 'staging-v2', persistent: true});
+    }
+    if (url.endsWith('/branches/br-2/merge') && opts.method === 'POST') {
+      return Response.json({workflow_run_id: 'run-1'});
+    }
+    if (url.endsWith('/branches/br-2') && opts.method === 'DELETE') {
+      return new Response(null, {status: 204});
+    }
+    if (url.endsWith(`/projects/${REF}/database/password`) && opts.method === 'PATCH') {
+      return Response.json({updated: true});
+    }
+    if (url.endsWith(`/projects/${REF}/config/database/postgres`) && (!opts.method || opts.method === 'GET')) {
+      return Response.json({max_connections: 60});
+    }
+    if (url.endsWith(`/projects/${REF}/config/database/pooler`) && (!opts.method || opts.method === 'GET')) {
+      return Response.json([{pool_mode: 'transaction'}]);
+    }
+    if (url.endsWith(`/projects/${REF}/database/backups`)) {
+      return Response.json({backups: []});
+    }
+    if (url.endsWith(`/projects/${REF}/config/database/postgres`) && opts.method === 'PUT') {
+      return Response.json({max_connections: 100});
+    }
+    if (url.endsWith(`/projects/${REF}/secrets`) && (!opts.method || opts.method === 'GET')) {
+      return Response.json([{name: 'MY_SECRET', value: 'hashed', updated_at: '2026-11-30T00:00:00Z'}]);
+    }
+    if (url.endsWith(`/projects/${REF}/secrets`) && opts.method === 'POST') {
+      return new Response(null, {status: 201});
+    }
+    if (url.endsWith(`/projects/${REF}/secrets`) && opts.method === 'DELETE') {
+      return new Response(null, {status: 204});
+    }
+    throw new Error('Unexpected URL ' + url + ' ' + opts.method);
+  };
+
+  const migs = await invoke('atax_supabase_migrations_list', {account: 'WORK', project_ref: REF}, owner, env, fetcher);
+  assert.equal(migs.migrations[0].version, '2026113001');
+
+  const applied = await invoke('atax_supabase_migration_apply', {account: 'WORK', project_ref: REF, name: 'add_items', query: 'create table items(id int primary key);'}, owner, env, fetcher);
+  assert.equal(applied.result.version, '2026113002');
+
+  const rolledBack = await invoke('atax_supabase_migration_rollback', {account: 'WORK', project_ref: REF, gte: '2026113002'}, owner, env, fetcher);
+  assert.deepEqual(rolledBack.result.rolled_back, ['2026113002']);
+
+  const branches = await invoke('atax_supabase_branches_list', {account: 'WORK', project_ref: REF}, owner, env, fetcher);
+  assert.equal(branches.branches[0].name, 'feat-db');
+
+  const brCreated = await invoke('atax_supabase_branch_create', {account: 'WORK', project_ref: REF, branch_name: 'staging-db', persistent: true}, owner, env, fetcher);
+  assert.equal(brCreated.branch.id, 'br-2');
+
+  const brUpdated = await invoke('atax_supabase_branch_update', {account: 'WORK', branch_id_or_ref: 'br-2', branch_name: 'staging-v2', persistent: true}, owner, env, fetcher);
+  assert.equal(brUpdated.branch.name, 'staging-v2');
+
+  const brMerged = await invoke('atax_supabase_branch_action', {account: 'WORK', branch_id_or_ref: 'br-2', action: 'merge'}, owner, env, fetcher);
+  assert.equal(brMerged.result.workflow_run_id, 'run-1');
+
+  const brDeleted = await invoke('atax_supabase_branch_delete', {account: 'WORK', branch_id_or_ref: 'br-2'}, owner, env, fetcher);
+  assert.equal(brDeleted.deleted, true);
+
+  const pwUpdated = await invoke('atax_supabase_database_password_update', {account: 'WORK', project_ref: REF, password: 'new-strong-password'}, owner, env, fetcher);
+  assert.equal(pwUpdated.updated, true);
+
+  const dbCfg = await invoke('atax_supabase_database_config_get', {account: 'WORK', project_ref: REF}, owner, env, fetcher);
+  assert.equal(dbCfg.postgres.max_connections, 60);
+
+  const dbCfgUpd = await invoke('atax_supabase_database_config_update', {account: 'WORK', project_ref: REF, target: 'postgres', config: {max_connections: 100}}, owner, env, fetcher);
+  assert.equal(dbCfgUpd.config.max_connections, 100);
+
+  const secList = await invoke('atax_supabase_secrets_list', {account: 'WORK', project_ref: REF}, owner, env, fetcher);
+  assert.equal(secList.secrets[0].name, 'MY_SECRET');
+  assert.equal(secList.secrets[0].value, undefined);
+
+  const secUpsert = await invoke('atax_supabase_secrets_upsert', {account: 'WORK', project_ref: REF, secrets: [{name: 'MY_SECRET', value: 'secret-val'}]}, owner, env, fetcher);
+  assert.equal(secUpsert.count, 1);
+
+  const secDel = await invoke('atax_supabase_secrets_delete', {account: 'WORK', project_ref: REF, names: ['MY_SECRET']}, owner, env, fetcher);
+  assert.deepEqual(secDel.deleted, ['MY_SECRET']);
 });
