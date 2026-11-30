@@ -145,13 +145,12 @@ test('routing: target-environment compatibility is evaluated BEFORE account grav
     runtime: 'python',
     environmentRequirements: {
       operatingSystem: 'linux',
-      persistenceRequired: true,
     },
     targetEnvironments: ['cloudflare:v8_isolate_workers', 'github:ubuntu-latest'],
   };
 
   const accounts = [
-    // Cloudflare has huge quota, but v8_isolate_workers is incompatible with Python + persistence
+    // Cloudflare has huge quota, but v8_isolate_workers is incompatible with Python + Linux
     makeAccount({
       provider: 'cloudflare',
       alias: 'CF_HUGE',
