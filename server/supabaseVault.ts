@@ -918,6 +918,58 @@ export function createVaultService(
       usageMap.get(k)![c] = row;
     }
 
+    const accountsNeedingRefresh = accounts.filter((acct) => {
+      if (!acct.enabled) return false;
+      const existing = usageMap.get(`${acct.provider}:${acct.alias.toUpperCase()}`) || {};
+      const entries = Object.values(existing);
+      if (entries.length === 0) return true;
+      return entries.every((row) => row?.confidence === 'unavailable' || row?.confidence === 'stale');
+    });
+
+    if (accountsNeedingRefresh.length > 0) {
+      const { accounts: runtimeAccounts } = await loadRuntimeConfigValidated(db, owner).catch(() => ({
+        accounts: [] as RuntimeAccount[],
+      }));
+      const runtimeByKey = new Map<string, RuntimeAccount>();
+      for (const ra of runtimeAccounts) {
+        runtimeByKey.set(`${String(ra.provider || '').toLowerCase()}:${String(ra.alias || '').toUpperCase()}`, ra);
+      }
+      await Promise.allSettled(
+        accountsNeedingRefresh.map(async (acct) => {
+          const key = `${acct.provider}:${acct.alias.toUpperCase()}`;
+          const runtime = runtimeByKey.get(key);
+          if (!runtime?.token) return;
+          const manifest = getProviderManifest(acct.provider);
+          const primaryCap = manifest?.capabilities?.[0] || Object.keys(acct.capabilities || {})[0] || 'usage';
+          const live = await fetchProviderUsageSnapshot(
+            {
+              provider: acct.provider,
+              alias: acct.alias,
+              token: runtime.token,
+              accountId: runtime.accountId ?? acct.accountId ?? null,
+              metadata: runtime.metadata ?? acct.metadata ?? {},
+              capability: primaryCap,
+            },
+            fetcher
+          );
+          if (!usageMap.has(key)) usageMap.set(key, {});
+          usageMap.get(key)![primaryCap] = live as unknown as Record<string, unknown>;
+          await safeRpc(
+            db,
+            'atax_mcp_upsert_capability_usage_v1',
+            {
+              owner_subject_in: owner,
+              provider_in: acct.provider,
+              alias_in: acct.alias,
+              capability_in: String(live.capability || primaryCap),
+              snapshot_in: live,
+            },
+            null
+          ).catch(() => null);
+        })
+      );
+    }
+
     const enriched = accounts.map((acct) => {
       const manifest = getProviderManifest(acct.provider);
       const usages = usageMap.get(`${acct.provider}:${acct.alias.toUpperCase()}`) || {};
