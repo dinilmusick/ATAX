@@ -9,6 +9,9 @@ import type {
   NodeTypeKey,
   SavedNodePositionsMap,
   StickyNoteItem,
+  WorkflowAspectNodeItem,
+  WorkflowCapabilityNodeItem,
+  WorkflowDefinition,
 } from '../types/substrate';
 
 export const DEFAULT_NODE_BODY_COLORS: Record<NodeTypeKey, string> = {
@@ -17,6 +20,8 @@ export const DEFAULT_NODE_BODY_COLORS: Record<NodeTypeKey, string> = {
   task: '#0D1E36',
   system: '#24130E',
   subsystem: '#1E1233',
+  capability: '#1C1427',
+  capability_aspect: '#14242B',
   multi_in_single_out: '#0B2A30',
   single_in_multi_out: '#331016',
   fan_out: '#162712',
@@ -60,6 +65,9 @@ const STORAGE_KEYS = {
   customDomainNodes: 'atax.customDomainNodes.v1',
   customEdges: 'atax.customEdges.v1',
   savedPositions: 'atax.nodePositions.v1',
+  workflows: 'atax.workflows.v1',
+  workflowCapabilityNodes: 'atax.workflowCapabilityNodes.v1',
+  workflowAspectNodes: 'atax.workflowAspectNodes.v1',
 };
 
 function canUseStorage(): boolean {
@@ -90,6 +98,9 @@ export function syncVisualStateToServer(): void {
         branchingNodes: loadBranchingNodes(),
         customDomainNodes: loadCustomDomainNodes(),
         customEdges: loadCustomEdges(),
+        workflows: loadWorkflows(),
+        workflowCapabilityNodes: loadWorkflowCapabilityNodes(),
+        workflowAspectNodes: loadWorkflowAspectNodes(),
         savedPositions: loadSavedNodePositions(),
         nodeColors: loadNodeColorPreferences(),
         deadlineOverrides: loadDeadlineOverrides(),
@@ -127,6 +138,15 @@ export async function pullVisualStateFromServer(): Promise<boolean> {
     }
     if (Array.isArray(data.customEdges)) {
       writeJsonToStorage(STORAGE_KEYS.customEdges, data.customEdges, false);
+    }
+    if (Array.isArray(data.workflows)) {
+      writeJsonToStorage(STORAGE_KEYS.workflows, data.workflows, false);
+    }
+    if (Array.isArray(data.workflowCapabilityNodes)) {
+      writeJsonToStorage(STORAGE_KEYS.workflowCapabilityNodes, data.workflowCapabilityNodes, false);
+    }
+    if (Array.isArray(data.workflowAspectNodes)) {
+      writeJsonToStorage(STORAGE_KEYS.workflowAspectNodes, data.workflowAspectNodes, false);
     }
     if (data.savedPositions && typeof data.savedPositions === 'object') {
       writeJsonToStorage(STORAGE_KEYS.savedPositions, data.savedPositions, false);
@@ -254,6 +274,48 @@ export function loadSavedNodePositions(): SavedNodePositionsMap {
 
 export function saveSavedNodePositions(map: SavedNodePositionsMap): void {
   writeJsonToStorage(STORAGE_KEYS.savedPositions, map);
+}
+
+export function loadWorkflows(): WorkflowDefinition[] {
+  const parsed = readJsonFromStorage<unknown>(STORAGE_KEYS.workflows, []);
+  return Array.isArray(parsed) ? (parsed as WorkflowDefinition[]) : [];
+}
+
+export function saveWorkflows(items: WorkflowDefinition[]): void {
+  writeJsonToStorage(STORAGE_KEYS.workflows, items);
+}
+
+export function loadWorkflowCapabilityNodes(): WorkflowCapabilityNodeItem[] {
+  const parsed = readJsonFromStorage<unknown>(STORAGE_KEYS.workflowCapabilityNodes, []);
+  return Array.isArray(parsed) ? (parsed as WorkflowCapabilityNodeItem[]) : [];
+}
+
+export function saveWorkflowCapabilityNodes(items: WorkflowCapabilityNodeItem[]): void {
+  writeJsonToStorage(STORAGE_KEYS.workflowCapabilityNodes, items);
+}
+
+export function loadWorkflowAspectNodes(): WorkflowAspectNodeItem[] {
+  const parsed = readJsonFromStorage<unknown>(STORAGE_KEYS.workflowAspectNodes, []);
+  return Array.isArray(parsed) ? (parsed as WorkflowAspectNodeItem[]) : [];
+}
+
+export function saveWorkflowAspectNodes(items: WorkflowAspectNodeItem[]): void {
+  writeJsonToStorage(STORAGE_KEYS.workflowAspectNodes, items);
+}
+
+export function createWorkflowDefinition(
+  name: string,
+  description = 'Chain capabilities across MCP servers, APIs, scripts, repos, and skills.'
+): WorkflowDefinition {
+  const now = new Date().toISOString();
+  return {
+    id: `wf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    name: name.trim() || 'Untitled Workflow',
+    description: description.trim(),
+    status: 'draft',
+    createdAt: now,
+    updatedAt: now,
+  };
 }
 
 export function createStickyNote(
