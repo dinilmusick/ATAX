@@ -89,3 +89,19 @@ The implementation must define compatibility rules and preserve them across pers
 - Tests cover valid/invalid typed connections, context references/proxies, capability/workflow inputs, Eval pass/fail gating, and completion only after successful acceptance.
 
 This document is a foundation specification, not permission to bypass existing graph or ledger contracts. Implementation should proceed from the authoritative current repository state.
+
+
+## Agent heartbeat as live workspace context
+
+For an active Agent Task, the agent's persisted heartbeat/report message is the canonical live execution signal. The Task workspace should surface this as a dedicated **heartbeat Sticky Note** inside the Agent Task workspace.
+
+Heartbeat Sticky Note contract:
+- one stable note identity per Agent Task execution/workspace;
+- note content is replaced/updated from the latest persisted heartbeat/report event;
+- latest heartbeat timestamp is shown as metadata;
+- the note is read-only from the workspace when it represents agent-owned reporting;
+- historical heartbeat events remain in the durable execution/event ledger rather than being overwritten or lost;
+- if heartbeat updates stop, the workspace must retain the last known heartbeat and timestamp so the final observed agent state remains visible;
+- the note is a projection of canonical ledger state, not a second reporting channel.
+
+This makes the agent's latest self-report continuously visible inside the same workspace while preserving the durable event history needed to diagnose agent death or interruption. The workspace must not synthesize heartbeat text when no persisted heartbeat exists.
