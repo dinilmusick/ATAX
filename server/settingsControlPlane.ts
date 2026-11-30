@@ -286,6 +286,61 @@ export function createSettingsControlPlane(
     }
   }
 
+  async function exportCredentials(request: Request) {
+    const auth = await requireOwnerSession(request);
+    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+    try {
+      if (!vault.exportCredentials) {
+        return { body: { error: 'Credentials export is unavailable.' }, status: 501 };
+      }
+      return { body: await vault.exportCredentials(auth.ownerSubject), status: 200 };
+    } catch (err) {
+      return {
+        body: { error: err instanceof Error ? err.message : 'Credentials export failed.' },
+        status: err instanceof VaultError ? err.statusCode : 502,
+      };
+    }
+  }
+
+  async function importCredentials(request: Request, rawPayload: unknown) {
+    if (!sameOriginRequest(request)) {
+      return { body: { error: 'Cross-origin mutation rejected.' }, status: 403 };
+    }
+    const auth = await requireOwnerSession(request);
+    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+    if (!vault.importCredentials) {
+      return { body: { error: 'Credentials import is unavailable.' }, status: 501 };
+    }
+
+    let items: unknown[] | null = null;
+    if (Array.isArray(rawPayload)) {
+      items = rawPayload;
+    } else if (rawPayload && typeof rawPayload === 'object') {
+      const obj = rawPayload as Record<string, unknown>;
+      if (Array.isArray(obj.credentials)) {
+        items = obj.credentials;
+      } else if (Array.isArray(obj.accounts)) {
+        items = obj.accounts;
+      }
+    }
+
+    if (!items) {
+      return {
+        body: { error: 'Import payload must contain a "credentials" array.' },
+        status: 400,
+      };
+    }
+
+    try {
+      return { body: await vault.importCredentials(auth.ownerSubject, items), status: 200 };
+    } catch (err) {
+      return {
+        body: { error: err instanceof Error ? err.message : 'Credentials import failed.' },
+        status: err instanceof VaultError ? err.statusCode : 502,
+      };
+    }
+  }
+
   async function capabilityOverview(request: Request) {
     const auth = await requireOwnerSession(request);
     if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
@@ -550,6 +605,8 @@ export function createSettingsControlPlane(
     unlock,
     logout,
     listProviders,
+    exportCredentials,
+    importCredentials,
     capabilityOverview,
     upsertProvider,
     setEnabled,
@@ -616,6 +673,20 @@ export async function dispatchSettingsRequest(
 
   if (request.method === 'GET' && path === '/api/settings/providers') {
     const result = await controller.listProviders(request);
+    return { status: result.status, body: result.body };
+  }
+
+  if (request.method === 'GET' && path === '/api/settings/credentials/export') {
+    const result = await controller.exportCredentials(request);
+    return { status: result.status, body: result.body };
+  }
+
+  if (request.method === 'POST' && path === '/api/settings/credentials/import') {
+    const body = await request.json().catch(() => null);
+    if (body === null || (typeof body !== 'object' && !Array.isArray(body))) {
+      return { status: 400, body: { error: 'Request body must be a JSON object or array.' } };
+    }
+    const result = await controller.importCredentials(request, body);
     return { status: result.status, body: result.body };
   }
 
