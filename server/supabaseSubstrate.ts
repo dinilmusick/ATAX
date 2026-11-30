@@ -931,7 +931,8 @@ export function createSubstrateService(
         );
         const requiredCaps = asArray(r.required_capabilities).map((c) => String(c));
         const toolsAvailable = Array.from(new Set([...requiredTools, ...requiredCaps])).filter(Boolean);
-        const executionActorType = r.execution_actor_type === 'human' ? 'human' : 'agent';
+        const executionActorType: 'human' | 'agent' =
+          r.execution_actor_type === 'human' ? 'human' : 'agent';
         const occupancy = deriveOccupancy(r, nowMs);
         const execution = projectTaskExecution({
           taskId,
@@ -1361,7 +1362,8 @@ export function createSubstrateService(
         const budget = budgetByTask.get(id);
         const requiredCapabilities = asArray(row.required_capabilities).map(String);
         const occupancy = deriveOccupancy(row, nowMs);
-        const executionActorType = row.execution_actor_type === 'human' ? 'human' : 'agent';
+        const executionActorType: 'human' | 'agent' =
+          row.execution_actor_type === 'human' ? 'human' : 'agent';
         const activityState = deriveTaskActivityState({
           status: String(row.status || 'queued'),
           blocker: occupancy.blocker,
