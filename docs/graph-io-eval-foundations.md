@@ -105,3 +105,34 @@ Heartbeat Sticky Note contract:
 - the note is a projection of canonical ledger state, not a second reporting channel.
 
 This makes the agent's latest self-report continuously visible inside the same workspace while preserving the durable event history needed to diagnose agent death or interruption. The workspace must not synthesize heartbeat text when no persisted heartbeat exists.
+
+
+## Scoped Variables and Object Nodes
+
+Typed inputs are backed by **scoped variables**, not by a generic standalone object-data layer.
+
+Vision, Goal, and Task each have their own variable scope. The node details panel provides a small tile menu for creating an Object Node in that node's scope. The Object Node is a simple named value definition: the user defines whatever typed value the variable represents. It is not itself a new strategic work-node level.
+
+Each scoped Object Node exposes two operations within its owning scope:
+
+- **Get** — read the current value of the named variable.
+- **Set** — write the variable when a compatible typed output is connected to the setter.
+
+Example: Vision -> Object XYZ -> Vision scope variable XYZ (Get / Set).
+
+A Goal can produce a compatible typed output and connect it to the Vision-scoped XYZ.Set operation. That writes the value into the Vision's scoped variable. The same variable can then be read through XYZ.Get by compatible graph inputs in the Vision scope and by descendants that are explicitly wired to consume it.
+
+The same model applies recursively to Goal-scoped and Task-scoped variables. Scope determines ownership and persistence; graph connections determine which values flow between scopes. A descendant does not gain implicit write access merely because it is nested. It must expose a compatible typed output and connect it to the parent variable's Set operation.
+
+Object Nodes therefore provide the graph's variable interface:
+
+- **Definition** — name, declared type/schema, and current value.
+- **Get** — typed read from the variable.
+- **Set** — typed write to the variable.
+- **Scope** — Vision, Goal, or Task ownership.
+- **Persistence** — current value is durable with the owning scope.
+- **Compatibility** — Set accepts only compatible typed outputs; Get can feed only compatible typed inputs.
+
+This establishes an actual scoped data-flow model: Tasks and Goals can exchange typed values with enclosing scopes through explicit connections, while each scope retains ownership of its variables. Eval can consume a variable through Get or use a compatible value produced by an Object Node as its typed input/expected result.
+
+The UI must make the scope and variable name obvious and must distinguish Get from Set visually. It should not require users to create duplicate object nodes merely to read and write the same variable.
