@@ -585,6 +585,31 @@ export interface CapabilitySkillAttachment {
   instructions?: string;
 }
 
+export interface CapabilityServiceAccountLink {
+  provider: string;
+  alias: string;
+  accountId: string | null;
+  verifiedIdentity?: string | null;
+  enabled?: boolean;
+  priority?: number;
+}
+
+export interface CapabilityServiceRecord {
+  id: string;
+  slug: string;
+  name: string;
+  serviceType: 'api' | 'mcp';
+  description: string;
+  provider?: string | null;
+  transport?: string | null;
+  baseUri?: string | null;
+  authReference: string | null;
+  status: string;
+  sourceKind?: 'capability_services' | 'capability_endpoints' | 'capability_mcp_servers' | string;
+  operationsCount?: number;
+  linkedAccounts: CapabilityServiceAccountLink[];
+}
+
 export interface CapabilityScriptRecord {
   id: string;
   skillId?: number;
@@ -594,16 +619,45 @@ export interface CapabilityScriptRecord {
   assetType: string;
   executable: boolean;
   mode?: string | null;
+  language?: string | null;
+  runtime?: string | null;
+  runtimeVersion?: string | null;
+  dependencies?: string[];
+  targetEnvironments?: string[];
+  selectedEnvironment?: string | null;
+  compatibilityStatus?: string | null;
   inputs: string[];
   outputs: string[];
   description?: string;
 }
 
+export interface CapabilityRepoOperationRecord {
+  id: string;
+  slug: string;
+  name: string;
+  description?: string;
+  entrypoint?: string | null;
+  runtime?: string | null;
+  targetEnvironments?: string[];
+  sideEffect?: string;
+  idempotent?: boolean;
+}
+
 export interface CapabilityRepoRecord {
+  id?: string;
+  slug?: string;
+  name?: string;
   repository: string;
+  originUrl?: string | null;
   branch?: string;
   path?: string;
   role?: string;
+  sourceAssetRef?: string | null;
+  sourceAssetSha256?: string | null;
+  revision?: string | null;
+  syncStatus?: string | null;
+  targetEnvironments?: string[];
+  operations?: CapabilityRepoOperationRecord[];
 }
 
 export interface CapabilityEndpointRecord {
@@ -657,6 +711,7 @@ export interface CapabilityRecord {
   status: string;
   isSkillBacked?: boolean;
   skills: CapabilitySkillAttachment[];
+  services?: CapabilityServiceRecord[];
   scripts: CapabilityScriptRecord[];
   repos: CapabilityRepoRecord[];
   endpoints: CapabilityEndpointRecord[];
