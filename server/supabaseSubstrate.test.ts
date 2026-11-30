@@ -418,6 +418,38 @@ test('getSkillsCatalog queries skills registry via Data API and falls back clean
   assert.equal(rpcRes.skills[0].slug, 'fallback-skill');
 });
 
+test('getCapabilitiesCatalog falls back cleanly to skills when capabilities table returns HTTP 404', async () => {
+  const mockFetcher = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/rest/v1/capabilities?')) {
+      return new Response('Not Found', { status: 404 });
+    }
+    if (url.includes('/rest/v1/skills?')) {
+      return Response.json([
+        {
+          id: 7,
+          slug: 'cloudflare-deploy',
+          name: 'Cloudflare Deploy',
+          description: 'Deploy Workers via Cloudflare',
+          status: 'active',
+          current_version_id: null,
+          metadata: {},
+        },
+      ]);
+    }
+    if (url.includes('/rest/v1/skill_')) {
+      return Response.json([]);
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  const svc = createSubstrateService(makeEnv(), mockFetcher);
+  const res = await svc.getCapabilitiesCatalog();
+  assert.equal(res.capabilities.length, 1);
+  assert.equal(res.capabilities[0].slug, 'cloudflare-deploy');
+  assert.equal(res.capabilities[0].isSkillBacked, true);
+});
+
 test('createSubstrateService rejects unconfigured env with Data API instructions', async () => {
   const svc = createSubstrateService({});
   await assert.rejects(

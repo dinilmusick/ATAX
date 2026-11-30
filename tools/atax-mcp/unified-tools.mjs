@@ -190,6 +190,26 @@ export const unifiedTools = [
     async (a, db, p, ctx) => {
       const usageRows = await safeLoadUsageRows(db, p);
       let accounts = buildUnifiedAccounts(ctx.env, p, usageRows);
+      const needsRefresh = accounts.filter((acc) => {
+        if (!acc.enabled) return false;
+        const snaps = Object.values(acc.usageSnapshots || {});
+        return snaps.length === 0 || snaps.every((s) => s?.confidence === 'unavailable');
+      });
+      if (needsRefresh.length > 0 && ctx.fetcher) {
+        await Promise.allSettled(
+          needsRefresh.map(async (acc) => {
+            try {
+              const entry = resolveUnifiedCredential(ctx.env, p, acc.provider, acc.alias);
+              const cap = getProviderManifest(acc.provider)?.capabilities?.[0] || 'usage';
+              const live = await fetchProviderUsageSnapshot({ ...entry, capability: cap }, ctx.fetcher);
+              acc.usageSnapshots[cap] = live;
+              await safePersistUsage(db, p, acc.provider, acc.alias, live.capability || cap, live);
+            } catch {
+              // Keep unavailable snapshot when live probe cannot run
+            }
+          })
+        );
+      }
       if (a.provider) {
         const prov = String(a.provider).trim().toLowerCase();
         accounts = accounts.filter((acc) => acc.provider === prov);

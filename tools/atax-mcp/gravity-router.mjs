@@ -70,12 +70,17 @@ export function normalizeUsageSnapshot(raw = {}, manifest = null, nowMs = Date.n
 
 function getEffectiveUsage(account, capability, manifest, nowMs) {
   const snapshots = account?.usageSnapshots || {};
-  const specific = snapshots[capability] || snapshots[manifest?.provider_id] || account?.usageSnapshot || null;
+  const caps = resolveAccountCapabilities(account.provider, account);
+  const capContract = caps[capability] || {};
+  const expectedUnit = capContract.quota_unit || manifest?.quota_unit || 'units';
+  const unitMatch =
+    Object.values(snapshots).find(
+      (s) => s && typeof s === 'object' && s.unit === expectedUnit && s.confidence && s.confidence !== 'unavailable'
+    ) || null;
+  const specific = snapshots[capability] || snapshots[manifest?.provider_id] || unitMatch || account?.usageSnapshot || null;
   if (specific) {
     return normalizeUsageSnapshot({ capability, ...specific }, manifest, nowMs);
   }
-  const caps = resolveAccountCapabilities(account.provider, account);
-  const capContract = caps[capability] || {};
   const defaultQuota =
     typeof capContract.default_monthly_quota === 'number'
       ? capContract.default_monthly_quota
