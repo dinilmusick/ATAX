@@ -156,6 +156,16 @@ test('endpoint invocation enforces confirmation, prevents SSRF, resolves auth_re
   );
 });
 
+test('resolveAuthHeader resolves AI inference vault keys for capability endpoints', () => {
+  const env = { AI_KEY_groq__TODADJP_GMAIL_COM: 'gsk_live_probe_token_123456' };
+  const prefixed = resolveAuthHeader('ai:groq:TODADJP_GMAIL_COM', env);
+  assert.equal(prefixed.headers.authorization, 'Bearer gsk_live_probe_token_123456');
+  assert.equal(prefixed.secretValue, 'gsk_live_probe_token_123456');
+  const direct = resolveAuthHeader('groq:TODADJP_GMAIL_COM', env);
+  assert.equal(direct.headers.authorization, 'Bearer gsk_live_probe_token_123456');
+  assert.throws(() => resolveAuthHeader('groq:TODADJP_GMAIL_COM', {}), /Credential unavailable/);
+});
+
 test('atax_capability_mcp_server_sync discovers tools from remote MCP server without leaking auth', async () => {
   const calls = [];
   const syncTool = capabilityTools.find((t) => t.name === 'atax_capability_mcp_server_sync');

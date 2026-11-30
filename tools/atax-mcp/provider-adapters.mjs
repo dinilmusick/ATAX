@@ -573,16 +573,54 @@ export async function fetchProviderUsageSnapshot(
       const limit = typeof data.data.limit === 'number' ? data.data.limit : null;
       const used = typeof data.data.usage === 'number' ? data.data.usage : null;
       const remaining = typeof data.data.limit_remaining === 'number' ? data.data.limit_remaining : limit !== null && used !== null ? Math.max(0, limit - used) : null;
+      if (limit !== null) {
+        return normalizeUsageSnapshot(
+          {
+            capability: cap,
+            quota_total: limit,
+            quota_used: used,
+            quota_remaining: remaining,
+            unit: 'credits',
+            observed_at: nowIso,
+            source: 'openrouter_auth_key',
+            confidence: remaining !== null ? 'fresh' : 'unavailable',
+          },
+          manifest
+        );
+      }
+      const creditsRes = await fetchJsonWithTimeout(fetcher, 'https://openrouter.ai/api/v1/credits', {
+        method: 'GET',
+        headers,
+      });
+      const credits = creditsRes.res?.ok ? creditsRes.data?.data : null;
+      const totalCredits = typeof credits?.total_credits === 'number' ? credits.total_credits : null;
+      const totalUsage = typeof credits?.total_usage === 'number' ? credits.total_usage : null;
+      if (totalCredits !== null) {
+        return normalizeUsageSnapshot(
+          {
+            capability: cap,
+            quota_total: totalCredits,
+            quota_used: totalUsage,
+            quota_remaining: totalUsage !== null ? Math.max(0, Number((totalCredits - totalUsage).toFixed(6))) : null,
+            unit: 'credits',
+            observed_at: nowIso,
+            source: 'openrouter_credits_api',
+            confidence: 'fresh',
+            note: 'Key has no credit limit; total purchased credits and usage from the OpenRouter credits API.',
+          },
+          manifest
+        );
+      }
       return normalizeUsageSnapshot(
         {
           capability: cap,
-          quota_total: limit,
+          quota_total: null,
           quota_used: used,
-          quota_remaining: remaining,
+          quota_remaining: null,
           unit: 'credits',
           observed_at: nowIso,
           source: 'openrouter_auth_key',
-          confidence: remaining !== null ? 'fresh' : 'unavailable',
+          confidence: 'unavailable',
         },
         manifest
       );

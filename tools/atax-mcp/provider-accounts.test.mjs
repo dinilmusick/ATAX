@@ -233,3 +233,38 @@ test('fetchProviderUsageSnapshot falls back to legacy Neon consumption keys when
   assert.equal(neonSnap.quota_used,1);
   assert.equal(neonSnap.quota_remaining,190.9);
 });
+
+test('fetchProviderUsageSnapshot uses the OpenRouter credits API when the key has no credit limit',async()=>{
+  const urls=[];
+  const snap=await fetchProviderUsageSnapshot(
+    {provider:'openrouter',alias:'TODADJP_GMAIL_COM',token:'or-tok',capability:'inference'},
+    async(url)=>{
+      urls.push(url);
+      return url.endsWith('/auth/key')
+        ? Response.json({data:{label:'main',usage:0.010287872,limit:null,limit_remaining:null}})
+        : Response.json({data:{total_credits:50,total_usage:12.5}});
+    }
+  );
+  assert.ok(urls.some(u=>u.endsWith('/api/v1/credits')));
+  assert.equal(snap.source,'openrouter_credits_api');
+  assert.equal(snap.confidence,'fresh');
+  assert.equal(snap.quota_total,50);
+  assert.equal(snap.quota_used,12.5);
+  assert.equal(snap.quota_remaining,37.5);
+});
+
+test('fetchProviderUsageSnapshot keeps key-limit quota when the OpenRouter key has a credit limit',async()=>{
+  const urls=[];
+  const snap=await fetchProviderUsageSnapshot(
+    {provider:'openrouter',alias:'TODADJP_GMAIL_COM',token:'or-tok',capability:'inference'},
+    async(url)=>{
+      urls.push(url);
+      return Response.json({data:{label:'main',usage:2,limit:20,limit_remaining:18}});
+    }
+  );
+  assert.ok(!urls.some(u=>u.endsWith('/api/v1/credits')));
+  assert.equal(snap.source,'openrouter_auth_key');
+  assert.equal(snap.confidence,'fresh');
+  assert.equal(snap.quota_total,20);
+  assert.equal(snap.quota_remaining,18);
+});
