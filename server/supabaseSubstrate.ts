@@ -7,6 +7,8 @@ import type {
   CapabilityMcpServerRecord,
   CapabilityMcpToolRecord,
   CapabilityRecord,
+  CapabilityRepoRecord,
+  CapabilityScriptRecord,
   CapabilitySkillAttachment,
   GoalGraphNodeData,
   HumanWorkspaceSummary,
@@ -442,7 +444,6 @@ export function createSubstrateService(
     }
 
     if (systemsRes.ok) {
-
       const functionsBySystem = new Map<string, SystemFunctionSummary[]>();
       if (fnRes.ok) {
         for (const r of fnRes.rows) {
@@ -563,7 +564,6 @@ export function createSubstrateService(
       return { universes, systems, edges, fetchedAt };
     }
 
-    // Fallback to canonical RPC agent_context_overview() if direct table SELECT is restricted
     const overviewRes = overviewRpc ?? { ok: false as const, error: 'Unavailable' };
     if (overviewRes.ok && overviewRes.rows[0]?.overview) {
       const ov = asRecord(overviewRes.rows[0].overview);
@@ -838,7 +838,6 @@ export function createSubstrateService(
         goal.visionId = derived.id;
       }
 
-      // Recalculate goalsCount and aggregate earliest start/deadline onto visions
       const goalsPerVision = new Map<string, GoalGraphNodeData[]>();
       for (const g of rawGoals) {
         if (!g.visionId) continue;
@@ -889,7 +888,6 @@ export function createSubstrateService(
         }
       }
 
-      // Map goal -> vision via vision_target_goals
       const goalToVision = new Map<string, { visionId: string; targetLabel: string }>();
       if (linksRes.ok) {
         for (const l of linksRes.rows) {
@@ -902,7 +900,6 @@ export function createSubstrateService(
         }
       }
 
-      // Build tasks first so we can aggregate counts & progress per goal
       const tasksByGoal = new Map<string, TaskGraphNodeData[]>();
       const tasks: TaskGraphNodeData[] = tasksRes.rows.map((r, idx) => {
         const taskId = String(r.id);
@@ -1068,7 +1065,6 @@ export function createSubstrateService(
       return { visions, goals, tasks, edges, fetchedAt };
     }
 
-    // Fallback to canonical goal_ledger_overview(NULL) RPC if direct SELECT is restricted
     const rpcRes = overviewRpc ?? { ok: false as const, error: 'Unavailable' };
     if (rpcRes.ok && rpcRes.rows[0]?.overview) {
       const ov = asRecord(rpcRes.rows[0].overview);
@@ -1135,7 +1131,6 @@ export function createSubstrateService(
           });
         });
 
-        // Build task dependency edges from overview dependencies
         rawTasks.forEach((t, ti) => {
           const targetId = String(t.id || t.task_key || `${goalId}-t-${ti}`);
           for (const dep of asArray(t.dependencies)) {
@@ -1186,7 +1181,6 @@ export function createSubstrateService(
       : 'Unable to read visions & goals from Supabase.';
     throw new Error(errMsg);
   }
-
 
   async function getWorkSockets(): Promise<WorkSocketSubstrateResponse> {
     const api = resolveApi();
@@ -1540,7 +1534,6 @@ export function createSubstrateService(
       return { skills, categories, fetchedAt };
     }
 
-    // Fallback to canonical RPC atax_mcp_skills_catalog_v1()
     const rpcRes = catalogRpc ?? { ok: false as const, error: 'Unavailable' };
     if (rpcRes.ok) {
       const raw = asArray(rpcRes.rows[0]?.catalog).map(asRecord);
@@ -1573,21 +1566,25 @@ export function createSubstrateService(
       capsRes,
       capSkillsRes,
       skillsRes,
+      skillVersionsRes,
+      skillAssetsRes,
       endpointsRes,
       serversRes,
       toolsRes,
       exportsRes,
     ] = await Promise.all([
-      api.selectAll('capabilities?select=id,slug,name,description,status&order=name.asc'),
+      api.selectAll('capabilities?select=id,slug,name,description,status,metadata&order=name.asc'),
       api.selectAll('capability_skills?select=capability_id,skill_id,role,priority&order=priority.desc'),
-      api.selectAll('skills?select=id,slug,name'),
+      api.selectAll('skills?select=id,slug,name,description,status,current_version_id,metadata&status=in.(active,deprecated)'),
+      api.selectAll('skill_versions?select=id,skill_id,instructions,manifest'),
+      api.selectAll('skill_assets?select=id,skill_id,path,asset_type,executable,mode,metadata'),
       api.selectAll(
-        'capability_endpoints?select=id,capability_id,slug,name,description,method,url_template,auth_reference,side_effect,idempotent,mcp_exposed,confirmation_required&order=name.asc'
+        'capability_endpoints?select=id,capability_id,slug,name,description,method,url_template,input_schema,output_schema,auth_reference,side_effect,idempotent,mcp_exposed,confirmation_required&order=name.asc'
       ),
       api.selectAll(
         'capability_mcp_servers?select=id,capability_id,slug,name,description,server_uri,transport,auth_reference,status&order=name.asc'
       ),
-      api.selectAll('capability_mcp_tools?select=mcp_server_id,tool_name,description&order=tool_name.asc'),
+      api.selectAll('capability_mcp_tools?select=mcp_server_id,tool_name,description,input_schema&order=tool_name.asc'),
       api.selectAll(
         'capability_mcp_exports?select=id,capability_id,slug,name,description,transport,enabled&order=name.asc'
       ),
@@ -1597,22 +1594,105 @@ export function createSubstrateService(
       throw new Error(capsRes.error || 'Unable to read capabilities registry from Supabase.');
     }
 
-    const skillById = new Map<number, { slug: string; name: string }>();
-    if (skillsRes.ok) {
-      for (const s of skillsRes.rows) {
-        skillById.set(Number(s.id), {
-          slug: String(s.slug || ''),
-          name: String(s.name || s.slug || ''),
+    const versionById = new Map<string, { instructions?: string; manifest?: Record<string, unknown> }>();
+    if (skillVersionsRes.ok) {
+      for (const v of skillVersionsRes.rows) {
+        versionById.set(String(v.id), {
+          instructions: typeof v.instructions === 'string' ? v.instructions : undefined,
+          manifest: asRecord(v.manifest),
         });
       }
     }
 
+    const assetsBySkillId = new Map<number, CapabilityScriptRecord[]>();
+    if (skillAssetsRes.ok) {
+      for (const asset of skillAssetsRes.rows) {
+        const skillId = Number(asset.skill_id);
+        if (!Number.isFinite(skillId)) continue;
+        const assetType = String(asset.asset_type || 'code');
+        const path = String(asset.path || '');
+        if (!path) continue;
+        if (assetType === 'instruction' && asset.executable !== true) continue;
+        const assetMeta = asRecord(asset.metadata);
+        const inputs = formatContractKeys(assetMeta.inputs || assetMeta.input_schema || assetMeta.parameters);
+        const outputs = formatContractKeys(assetMeta.outputs || assetMeta.output_schema);
+        const list = assetsBySkillId.get(skillId) ?? [];
+        list.push({
+          id: String(asset.id || `${skillId}:${path}`),
+          skillId,
+          name: path.split('/').pop() || path,
+          path,
+          assetType,
+          executable: asset.executable === true,
+          mode: typeof asset.mode === 'string' ? asset.mode : null,
+          inputs: inputs.length > 0 ? inputs : ['input'],
+          outputs: outputs.length > 0 ? outputs : ['output'],
+          description: typeof assetMeta.description === 'string' ? assetMeta.description : undefined,
+        });
+        assetsBySkillId.set(skillId, list);
+      }
+    }
+
+    const skillById = new Map<
+      number,
+      {
+        id: number;
+        slug: string;
+        name: string;
+        description: string;
+        instructions?: string;
+        status: string;
+        repos: CapabilityRepoRecord[];
+      }
+    >();
+    if (skillsRes.ok) {
+      for (const s of skillsRes.rows) {
+        const sid = Number(s.id);
+        const ver = s.current_version_id ? versionById.get(String(s.current_version_id)) : undefined;
+        const meta = asRecord(s.metadata);
+        const manifestSrc = asRecord(ver?.manifest?.source);
+        const repoSet = new Map<string, CapabilityRepoRecord>();
+        const addRepo = (repoVal: unknown, role = 'source') => {
+          if (typeof repoVal === 'string' && repoVal.trim()) {
+            const key = repoVal.trim();
+            if (!repoSet.has(key)) repoSet.set(key, { repository: key, role });
+          } else if (repoVal && typeof repoVal === 'object') {
+            const r = asRecord(repoVal);
+            const repoName = typeof r.repository === 'string' ? r.repository.trim() : '';
+            if (repoName && !repoSet.has(repoName)) {
+              repoSet.set(repoName, {
+                repository: repoName,
+                branch: typeof r.branch === 'string' ? r.branch : undefined,
+                path: typeof r.path === 'string' ? r.path : undefined,
+                role: typeof r.role === 'string' ? r.role : role,
+              });
+            }
+          }
+        };
+        addRepo(manifestSrc.repository, 'skill-source');
+        addRepo(meta.repository, 'skill-source');
+        for (const r of asArray(meta.repos)) addRepo(r, 'skill-source');
+
+        skillById.set(sid, {
+          id: sid,
+          slug: String(s.slug || ''),
+          name: String(s.name || s.slug || ''),
+          description: String(s.description || ''),
+          instructions: ver?.instructions,
+          status: String(s.status || 'active'),
+          repos: Array.from(repoSet.values()),
+        });
+      }
+    }
+
+    const attachedSkillIds = new Set<number>();
     const skillsByCap = new Map<string, CapabilitySkillAttachment[]>();
     if (capSkillsRes.ok) {
       for (const cs of capSkillsRes.rows) {
         const capId = String(cs.capability_id || '');
         const skillId = Number(cs.skill_id);
         if (!capId || !Number.isFinite(skillId)) continue;
+        attachedSkillIds.add(skillId);
         const skillMeta = skillById.get(skillId);
         const list = skillsByCap.get(capId) ?? [];
         list.push({
@@ -1621,6 +1701,8 @@ export function createSubstrateService(
           name: skillMeta?.name || `Skill #${skillId}`,
           role: String(cs.role || 'supporting'),
           priority: Number(cs.priority ?? 0),
+          description: skillMeta?.description || undefined,
+          instructions: skillMeta?.instructions,
         });
         skillsByCap.set(capId, list);
       }
@@ -1639,6 +1721,8 @@ export function createSubstrateService(
           description: String(ep.description || ''),
           method: String(ep.method || 'GET').toUpperCase(),
           urlTemplate: String(ep.url_template || ''),
+          inputSchema: asRecord(ep.input_schema),
+          outputSchema: asRecord(ep.output_schema),
           authReference: typeof ep.auth_reference === 'string' && ep.auth_reference.trim() ? ep.auth_reference.trim() : null,
           sideEffect: String(ep.side_effect || 'read'),
           idempotent: ep.idempotent === true,
@@ -1658,6 +1742,7 @@ export function createSubstrateService(
         list.push({
           toolName: String(t.tool_name || ''),
           description: String(t.description || ''),
+          inputSchema: asRecord(t.input_schema),
         });
         toolsByServer.set(sid, list);
       }
@@ -1705,19 +1790,113 @@ export function createSubstrateService(
 
     const capabilities: CapabilityRecord[] = capsRes.rows.map((cap) => {
       const id = String(cap.id || '');
+      const meta = asRecord(cap.metadata);
+      const attachedSkills = skillsByCap.get(id) ?? [];
+
+      const scriptMap = new Map<string, CapabilityScriptRecord>();
+      for (const sk of attachedSkills) {
+        for (const asset of assetsBySkillId.get(sk.skillId) ?? []) {
+          scriptMap.set(`${sk.skillId}:${asset.path}`, { ...asset, skillSlug: sk.slug });
+        }
+      }
+      for (const rawScript of asArray(meta.scripts)) {
+        const sr = asRecord(rawScript);
+        const path = String(sr.path || sr.name || '');
+        if (!path) continue;
+        const sid = String(sr.id || `meta:${path}`);
+        if (!scriptMap.has(sid)) {
+          scriptMap.set(sid, {
+            id: sid,
+            name: String(sr.name || path.split('/').pop() || path),
+            path,
+            assetType: String(sr.assetType || sr.asset_type || 'script'),
+            executable: sr.executable !== false,
+            mode: typeof sr.mode === 'string' ? sr.mode : null,
+            inputs: formatContractKeys(sr.inputs),
+            outputs: formatContractKeys(sr.outputs),
+            description: typeof sr.description === 'string' ? sr.description : undefined,
+          });
+        }
+      }
+
+      const repoMap = new Map<string, CapabilityRepoRecord>();
+      const pushRepo = (entry: unknown, defaultRole = 'associated') => {
+        if (typeof entry === 'string' && entry.trim()) {
+          const k = entry.trim();
+          if (!repoMap.has(k)) repoMap.set(k, { repository: k, role: defaultRole });
+        } else if (entry && typeof entry === 'object') {
+          const r = asRecord(entry);
+          const repoName = String(r.repository || r.repo || '').trim();
+          if (repoName && !repoMap.has(repoName)) {
+            repoMap.set(repoName, {
+              repository: repoName,
+              branch: typeof r.branch === 'string' ? r.branch : undefined,
+              path: typeof r.path === 'string' ? r.path : undefined,
+              role: typeof r.role === 'string' ? r.role : defaultRole,
+            });
+          }
+        }
+      };
+      pushRepo(meta.repository);
+      pushRepo(meta.repo);
+      for (const r of asArray(meta.repos)) pushRepo(r);
+      for (const r of asArray(meta.repositories)) pushRepo(r);
+      for (const sk of attachedSkills) {
+        for (const r of skillById.get(sk.skillId)?.repos ?? []) {
+          pushRepo(r, r.role || 'skill-source');
+        }
+      }
+
       return {
         id,
         slug: String(cap.slug || ''),
         name: String(cap.name || cap.slug || ''),
         description: String(cap.description || ''),
         status: String(cap.status || 'active'),
-        skills: skillsByCap.get(id) ?? [],
+        isSkillBacked: false,
+        skills: attachedSkills,
+        scripts: Array.from(scriptMap.values()),
+        repos: Array.from(repoMap.values()),
         endpoints: endpointsByCap.get(id) ?? [],
         mcpServers: serversByCap.get(id) ?? [],
         mcpExports: exportsByCap.get(id) ?? [],
       };
     });
 
+    // Unify standalone skills (not yet linked via capability_skills) so every skill/script/repo is a Capability
+    for (const sk of skillById.values()) {
+      if (attachedSkillIds.has(sk.id)) continue;
+      const scripts = (assetsBySkillId.get(sk.id) ?? []).map((a) => ({
+        ...a,
+        skillSlug: sk.slug,
+      }));
+      capabilities.push({
+        id: `skill-cap:${sk.id}`,
+        slug: sk.slug,
+        name: sk.name,
+        description: sk.description,
+        status: sk.status,
+        isSkillBacked: true,
+        skills: [
+          {
+            skillId: sk.id,
+            slug: sk.slug,
+            name: sk.name,
+            role: 'primary',
+            priority: 100,
+            description: sk.description || undefined,
+            instructions: sk.instructions,
+          },
+        ],
+        scripts,
+        repos: sk.repos,
+        endpoints: [],
+        mcpServers: [],
+        mcpExports: [],
+      });
+    }
+
+    capabilities.sort((a, b) => a.name.localeCompare(b.name));
     return { capabilities, fetchedAt };
   }
 
