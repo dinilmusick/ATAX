@@ -199,3 +199,54 @@ begin
   return task_out;
 end;
 $$;
+
+-- Allow targeted verification claims on submitted waiting tasks as well as completed tasks,
+-- preserving unified-principal verification.
+CREATE OR REPLACE FUNCTION public.task_ledger_claim_verification_for_task(
+  task_id_in uuid,
+  verifier_agent_id_in text,
+  lease_seconds_in integer DEFAULT 900
+)
+RETURNS SETOF public.tasks
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path TO 'public', 'pg_temp'
+AS $function$
+DECLARE
+  candidate_id uuid;
+  claimed public.tasks;
+  lease_value integer := greatest(30, least(coalesce(lease_seconds_in, 900), 86400));
+BEGIN
+  IF task_id_in IS NULL OR nullif(btrim(verifier_agent_id_in), '') IS NULL THEN
+    RAISE EXCEPTION 'Task ID and independent verifier identity are required';
+  END IF;
+
+  SELECT t.id INTO candidate_id
+  FROM public.tasks t
+  WHERE t.id = task_id_in
+    AND t.status IN ('completed', 'waiting')
+    AND t.verification_status = 'pending'
+    AND t.result_submitted_at IS NOT NULL
+    AND (t.verification_claim_expires_at IS NULL
+         OR t.verification_claim_expires_at <= statement_timestamp())
+    AND NOT EXISTS (
+      SELECT 1 FROM public.tasks child WHERE child.parent_task_id = t.id
+    )
+  FOR UPDATE SKIP LOCKED
+  LIMIT 1;
+
+  IF candidate_id IS NULL THEN
+    RETURN;
+  END IF;
+
+  UPDATE public.tasks
+  SET verification_claimed_by_agent_id = verifier_agent_id_in,
+      verification_claim_token = gen_random_uuid(),
+      verification_claim_expires_at = statement_timestamp() + make_interval(secs => lease_value),
+      updated_at = statement_timestamp()
+  WHERE id = candidate_id
+  RETURNING * INTO claimed;
+
+  RETURN NEXT claimed;
+END;
+$function$;
