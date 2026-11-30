@@ -20,6 +20,7 @@ import type {
   WorkSocketSuitabilityResponse,
   WorkSocketTaskRecord,
 } from '../types/substrate';
+import { getActivityToken } from '../utils/executionProjection';
 
 interface WorkSocketsViewProps {
   refreshTick?: number;
@@ -355,6 +356,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
               {filteredTasks.map((task) => {
                 const isExpanded = expanded === task.id;
                 const predicatesPassed = task.predicates.filter((p) => p.passed).length;
+                const activityToken = getActivityToken(task.activityState);
                 const leaseTone = task.occupancy.leaseState === 'lease_valid'
                   ? 'text-[#9BE2B2]'
                   : task.occupancy.leaseState === 'lease_expired'
@@ -373,6 +375,21 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                           <div className="flex items-center flex-wrap gap-2">
                             <span className="font-mono text-[10px] text-[#DF6B3B]">{task.taskKey}</span>
                             <span className={`text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 border rounded-sm ${statusTone(task.status)}`}>{task.status}</span>
+                            <span
+                              className="inline-flex items-center gap-1 text-[9px] font-mono px-1.5 py-0.5 border rounded-sm"
+                              style={{
+                                color: activityToken.color,
+                                borderColor: activityToken.borderColor,
+                                backgroundColor: activityToken.bgColor,
+                              }}
+                            >
+                              <span
+                                aria-hidden="true"
+                                className={`w-1.5 h-1.5 rounded-full ${activityToken.animate ? 'atax-activity-pulse' : ''}`}
+                                style={{ backgroundColor: activityToken.color }}
+                              />
+                              <span>{activityToken.label}</span>
+                            </span>
                             {task.executionModel === 'bounded-v2' && (
                               <span className="text-[9px] font-mono text-[#B6D2F2] border border-[#486587] px-1.5 py-0.5 rounded-sm">bounded-v2</span>
                             )}
