@@ -81,7 +81,10 @@ export function evaluateEnvironmentEligibility(
       serviceIds: environment.serviceIds,
     };
   }
-  return evaluateCodeEnvironmentCompatibility(request, environment) as EnvironmentEligibility;
+  return evaluateCodeEnvironmentCompatibility(
+    request as unknown as Record<string, unknown>,
+    environment as unknown as Record<string, unknown>,
+  ) as EnvironmentEligibility;
 }
 
 export function routeCodeExecutionRequest(params: {
@@ -92,5 +95,5 @@ export function routeCodeExecutionRequest(params: {
   request?: Record<string, unknown>;
   nowMs?: number;
 }): CodeExecutionDecision {
-  return routeCodeExecution(params as never) as CodeExecutionDecision;
+  return routeCodeExecution(params as never) as unknown as CodeExecutionDecision;
 }
