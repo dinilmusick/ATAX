@@ -1,11 +1,13 @@
 import React, { useEffect, useRef } from 'react';
 import {
+  Box,
   BoxSelect,
   GitBranch,
   GitMerge,
   Info,
   PlusSquare,
   RotateCcw,
+  ShieldCheck,
   Split,
   StickyNote,
   Trash2,
@@ -49,6 +51,8 @@ interface GraphContextMenuProps {
   onAddBranchingNode: (kind: BranchingNodeKind, flowX: number, flowY: number) => void;
   onAddStickyNote: (flowX: number, flowY: number) => void;
   onAddGroupingBox: (flowX: number, flowY: number) => void;
+  onAddObjectVariable?: (flowX: number, flowY: number) => void;
+  onAddEvalNode?: (flowX: number, flowY: number) => void;
   onInspectNode?: (nodeId: string) => void;
   onDeleteNode?: (nodeId: string) => void;
   onResetNodePosition?: (nodeId: string) => void;
@@ -63,6 +67,8 @@ export function GraphContextMenu({
   onAddBranchingNode,
   onAddStickyNote,
   onAddGroupingBox,
+  onAddObjectVariable,
+  onAddEvalNode,
   onInspectNode,
   onDeleteNode,
   onResetNodePosition,
@@ -169,6 +175,43 @@ export function GraphContextMenu({
             <Split className="w-3.5 h-3.5 text-[#84CC16] shrink-0" />
             <span>Fan-Out Node</span>
           </button>
+
+          {(onAddObjectVariable || onAddEvalNode) && (
+            <>
+              <div className="my-1 border-t border-[#382821]" />
+              <div className="px-3 py-1 text-[10px] uppercase tracking-wider text-[#B9AA9D]">
+                Variables & Eval
+              </div>
+              {onAddObjectVariable && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onAddObjectVariable(menu.flowX, menu.flowY);
+                    onClose();
+                  }}
+                  className="w-full px-3 py-2 flex items-center gap-2.5 text-left hover:bg-[#2C1E19] text-[#F7F3EC] transition-colors cursor-pointer"
+                >
+                  <Box className="w-3.5 h-3.5 text-[#14B8A6] shrink-0" />
+                  <span>Add Object Variable</span>
+                </button>
+              )}
+              {onAddEvalNode && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onAddEvalNode(menu.flowX, menu.flowY);
+                    onClose();
+                  }}
+                  className="w-full px-3 py-2 flex items-center gap-2.5 text-left hover:bg-[#2C1E19] text-[#F7F3EC] transition-colors cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-[#A855F7] shrink-0" />
+                  <span>Add Eval Gate</span>
+                </button>
+              )}
+            </>
+          )}
 
           <div className="my-1 border-t border-[#382821]" />
           <div className="px-3 py-1 text-[10px] uppercase tracking-wider text-[#B9AA9D]">

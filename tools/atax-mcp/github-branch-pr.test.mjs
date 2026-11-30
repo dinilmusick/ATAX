@@ -177,3 +177,48 @@ test('ATAX MCP branch merge resolves 409 conflicts with 2-parent Git Data commit
   assert.equal(res.result.structuredContent.result.sha, mergeSha);
   assert.deepEqual(res.result.structuredContent.result.parents, [baseSha, headSha]);
 });
+
+test('ATAX MCP file patch applies unique edits and rejects missing or ambiguous edits', async () => {
+  const fileSha = '7'.repeat(40);
+  const commitSha = '8'.repeat(40);
+  let putBody = null;
+  const fetcher = async (url, options = {}) => {
+    if (url === 'https://issuer.example/oauth/jwks') return Response.json({ keys: [pub] });
+    if (url === 'https://api.github.com/repos/dinilmusick/Aiko/contents/package-lock.json?ref=feat%2Fx' && (!options.method || options.method === 'GET')) {
+      return Response.json({
+        type: 'file',
+        encoding: 'base64',
+        sha: fileSha,
+        content: Buffer.from('{"version":"3.0.31","dup":"x","dup2":"x"}\n', 'utf8').toString('base64'),
+      });
+    }
+    if (url === 'https://api.github.com/repos/dinilmusick/Aiko/contents/package-lock.json' && options.method === 'PUT') {
+      putBody = JSON.parse(options.body);
+      return Response.json({ commit: { sha: commitSha, html_url: 'https://github.com/dinilmusick/Aiko/commit/' + commitSha }, content: { sha: '9'.repeat(40) } });
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+
+  const handler = createRuntimeHandler(fetcher, async (e) => ({ ...e, __ledgerDb: { rpc: async () => ({ ok: true }) } }));
+  const callPatch = async (edits) => {
+    const tok = await makeJwt('owner-1');
+    const req = new Request(resource, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'atax_github_file_patch', arguments: { repository: 'dinilmusick/Aiko', path: 'package-lock.json', branch: 'feat/x', message: 'chore: patch lockfile', edits } } }),
+    });
+    return (await handler(req, env)).json();
+  };
+
+  const ok = await callPatch([{ search: '"version":"3.0.31"', replace: '"version":"3.0.33"' }]);
+  assert.equal(ok.result.isError, undefined);
+  assert.equal(ok.result.structuredContent.result.operation, 'file_patch');
+  assert.equal(ok.result.structuredContent.result.edits_applied, 1);
+  assert.equal(Buffer.from(putBody.content, 'base64').toString('utf8'), '{"version":"3.0.33","dup":"x","dup2":"x"}\n');
+
+  const missing = await callPatch([{ search: '"missing"', replace: '"x"' }]);
+  assert.equal(missing.result.isError, true);
+
+  const ambiguous = await callPatch([{ search: '"x"', replace: '"y"' }]);
+  assert.equal(ambiguous.result.isError, true);
+});

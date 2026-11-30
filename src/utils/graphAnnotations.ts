@@ -3,12 +3,17 @@ import type {
   BranchingNodeKind,
   CustomDomainNodeItem,
   CustomEdgeItem,
+  EvalNodeItem,
+  GoalGraphNodeData,
   GroupingBoxItem,
   NodeColorPreferences,
   NodeDeadlineOverride,
   NodeTypeKey,
+  ObjectVariableItem,
+  PortDataType,
   SavedNodePositionsMap,
   StickyNoteItem,
+  VariableScopeLevel,
   WorkflowAspectNodeItem,
   WorkflowCapabilityNodeItem,
   WorkflowDefinition,
@@ -22,6 +27,8 @@ export const DEFAULT_NODE_BODY_COLORS: Record<NodeTypeKey, string> = {
   subsystem: '#1E1233',
   capability: '#1C1427',
   capability_aspect: '#14242B',
+  object_variable: '#132A2E',
+  eval_node: '#2A1B2E',
   multi_in_single_out: '#0B2A30',
   single_in_multi_out: '#331016',
   fan_out: '#162712',
@@ -63,6 +70,8 @@ const STORAGE_KEYS = {
   deadlines: 'atax.nodeDeadlines.v1',
   branchingNodes: 'atax.branchingNodes.v1',
   customDomainNodes: 'atax.customDomainNodes.v1',
+  objectVariables: 'atax.objectVariables.v1',
+  evalNodes: 'atax.evalNodes.v1',
   customEdges: 'atax.customEdges.v1',
   savedPositions: 'atax.nodePositions.v1',
   workflows: 'atax.workflows.v1',
@@ -97,6 +106,8 @@ export function syncVisualStateToServer(): void {
         groupBoxes: loadGroupingBoxes(),
         branchingNodes: loadBranchingNodes(),
         customDomainNodes: loadCustomDomainNodes(),
+        objectVariables: loadObjectVariables(),
+        evalNodes: loadEvalNodes(),
         customEdges: loadCustomEdges(),
         workflows: loadWorkflows(),
         workflowCapabilityNodes: loadWorkflowCapabilityNodes(),
@@ -135,6 +146,12 @@ export async function pullVisualStateFromServer(): Promise<boolean> {
     }
     if (Array.isArray(data.customDomainNodes)) {
       writeJsonToStorage(STORAGE_KEYS.customDomainNodes, data.customDomainNodes, false);
+    }
+    if (Array.isArray(data.objectVariables)) {
+      writeJsonToStorage(STORAGE_KEYS.objectVariables, data.objectVariables, false);
+    }
+    if (Array.isArray(data.evalNodes)) {
+      writeJsonToStorage(STORAGE_KEYS.evalNodes, data.evalNodes, false);
     }
     if (Array.isArray(data.customEdges)) {
       writeJsonToStorage(STORAGE_KEYS.customEdges, data.customEdges, false);
@@ -256,6 +273,24 @@ export function saveCustomDomainNodes(items: CustomDomainNodeItem[]): void {
   writeJsonToStorage(STORAGE_KEYS.customDomainNodes, items);
 }
 
+export function loadObjectVariables(): ObjectVariableItem[] {
+  const parsed = readJsonFromStorage<unknown>(STORAGE_KEYS.objectVariables, []);
+  return Array.isArray(parsed) ? (parsed as ObjectVariableItem[]) : [];
+}
+
+export function saveObjectVariables(items: ObjectVariableItem[]): void {
+  writeJsonToStorage(STORAGE_KEYS.objectVariables, items);
+}
+
+export function loadEvalNodes(): EvalNodeItem[] {
+  const parsed = readJsonFromStorage<unknown>(STORAGE_KEYS.evalNodes, []);
+  return Array.isArray(parsed) ? (parsed as EvalNodeItem[]) : [];
+}
+
+export function saveEvalNodes(items: EvalNodeItem[]): void {
+  writeJsonToStorage(STORAGE_KEYS.evalNodes, items);
+}
+
 export function loadCustomEdges(): CustomEdgeItem[] {
   const parsed = readJsonFromStorage<unknown>(STORAGE_KEYS.customEdges, []);
   return Array.isArray(parsed) ? (parsed as CustomEdgeItem[]) : [];
@@ -318,21 +353,143 @@ export function createWorkflowDefinition(
   };
 }
 
+export function ensureUniqueStickyNoteName(
+  notes: StickyNoteItem[],
+  scopeKey: string,
+  desiredName: string,
+  excludeId?: string
+): string {
+  const base = desiredName.trim() || 'Context Note';
+  const taken = new Set(
+    notes
+      .filter((n) => n.scopeKey === scopeKey && n.id !== excludeId)
+      .map((n) => (n.name || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  if (!taken.has(base.toLowerCase())) return base;
+  let counter = 2;
+  while (taken.has(`${base} (${counter})`.toLowerCase())) {
+    counter += 1;
+  }
+  return `${base} (${counter})`;
+}
+
 export function createStickyNote(
   scopeKey: string,
   x: number,
   y: number,
-  color = STICKY_NOTE_COLORS[0].hex
+  color = STICKY_NOTE_COLORS[0].hex,
+  name?: string,
+  existingNotes: StickyNoteItem[] = []
 ): StickyNoteItem {
+  const uniqueName = ensureUniqueStickyNoteName(
+    existingNotes,
+    scopeKey,
+    name || `Context ${existingNotes.filter((n) => n.scopeKey === scopeKey).length + 1}`
+  );
   return {
     id: `sticky-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     scopeKey,
+    name: uniqueName,
     text: '',
     color,
     x: Math.round(x),
     y: Math.round(y),
     width: 220,
     height: 164,
+    sourceNoteId: null,
+    isProxy: false,
+    readOnly: false,
+  };
+}
+
+/**
+ * Vision context -> Goal context -> Task context.
+ * Downstream scopes expose lightweight read-only proxy nodes backed by the same stable ID.
+ */
+export function resolveScopedContextNotes(
+  allNotes: StickyNoteItem[],
+  targetScopeKey: string,
+  parentScopeKeys: string[]
+): StickyNoteItem[] {
+  const localNotes = allNotes.filter((n) => n.scopeKey === targetScopeKey);
+  const localSourceIds = new Set(
+    localNotes.map((n) => n.sourceNoteId || n.id)
+  );
+
+  const proxies: StickyNoteItem[] = [];
+  let proxyIdx = 0;
+  for (const parentScope of parentScopeKeys) {
+    if (!parentScope || parentScope === targetScopeKey) continue;
+    for (const parentNote of allNotes) {
+      if (parentNote.scopeKey !== parentScope || parentNote.isHeartbeat) continue;
+      const stableId = parentNote.sourceNoteId || parentNote.id;
+      if (localSourceIds.has(stableId)) continue;
+      localSourceIds.add(stableId);
+      proxies.push({
+        id: `proxy:${targetScopeKey}:${stableId}`,
+        scopeKey: targetScopeKey,
+        name: parentNote.name || `Inherited Context ${proxyIdx + 1}`,
+        text: parentNote.text,
+        color: parentNote.color,
+        x: 24 + (proxyIdx % 3) * 240,
+        y: -200 - Math.floor(proxyIdx / 3) * 180,
+        width: 210,
+        height: 140,
+        sourceNoteId: stableId,
+        isProxy: true,
+        readOnly: true,
+      });
+      proxyIdx += 1;
+    }
+  }
+
+  return [...localNotes, ...proxies];
+}
+
+export function createObjectVariable(
+  scopeKey: string,
+  ownerScope: VariableScopeLevel,
+  ownerId: string,
+  name: string,
+  valueType: PortDataType,
+  value: string,
+  x: number,
+  y: number
+): ObjectVariableItem {
+  return {
+    id: `objvar-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    scopeKey,
+    ownerScope,
+    ownerId,
+    name: name.trim() || 'variable',
+    valueType,
+    value,
+    x: Math.round(x),
+    y: Math.round(y),
+  };
+}
+
+export function createEvalNode(
+  scopeKey: string,
+  title: string,
+  sourceType: PortDataType,
+  expectedValue: string,
+  evaluatorScript: string,
+  x: number,
+  y: number
+): EvalNodeItem {
+  return {
+    id: `eval-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    scopeKey,
+    title: title.trim() || 'Eval Gate',
+    sourceType,
+    expectedValue,
+    evaluatorScript: evaluatorScript.trim() || 'equals',
+    lastStatus: 'pending',
+    lastEvaluatedAt: null,
+    x: Math.round(x),
+    y: Math.round(y),
   };
 }
 
@@ -449,7 +606,9 @@ export function createCustomEdge(
   target: string,
   sourceHandle?: string | null,
   targetHandle?: string | null,
-  label?: string
+  label?: string,
+  sourceType?: PortDataType,
+  targetType?: PortDataType
 ): CustomEdgeItem | null {
   if (!source || !target || source === target) return null;
   return {
@@ -459,6 +618,9 @@ export function createCustomEdge(
     target,
     sourceHandle: sourceHandle ?? null,
     targetHandle: targetHandle ?? null,
+    ...(sourceType ? { sourceType } : {}),
+    ...(targetType ? { targetType } : {}),
+    ...(sourceType || targetType ? { typed: true } : {}),
     label: label?.trim() || 'flow',
   };
 }

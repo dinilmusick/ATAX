@@ -35,6 +35,8 @@ function defaultState() {
     groupBoxes: [],
     branchingNodes: [],
     customDomainNodes: [],
+    objectVariables: [],
+    evalNodes: [],
     customEdges: [],
     workflows: [],
     workflowCapabilityNodes: [],
@@ -116,6 +118,8 @@ export function setVisualState(incoming) {
     groupBoxes: Array.isArray(incoming.groupBoxes) ? incoming.groupBoxes : storeState.groupBoxes,
     branchingNodes: Array.isArray(incoming.branchingNodes) ? incoming.branchingNodes : storeState.branchingNodes,
     customDomainNodes: Array.isArray(incoming.customDomainNodes) ? incoming.customDomainNodes : storeState.customDomainNodes,
+    objectVariables: Array.isArray(incoming.objectVariables) ? incoming.objectVariables : storeState.objectVariables,
+    evalNodes: Array.isArray(incoming.evalNodes) ? incoming.evalNodes : storeState.evalNodes,
     customEdges: Array.isArray(incoming.customEdges) ? incoming.customEdges : storeState.customEdges,
     workflows: Array.isArray(incoming.workflows) ? incoming.workflows : storeState.workflows,
     workflowCapabilityNodes: Array.isArray(incoming.workflowCapabilityNodes)
@@ -411,6 +415,9 @@ export function addCustomEdge(edge) {
     target: edge.target,
     sourceHandle,
     targetHandle,
+    ...(edge.sourceType ? { sourceType: edge.sourceType } : {}),
+    ...(edge.targetType ? { targetType: edge.targetType } : {}),
+    ...(edge.typed ? { typed: Boolean(edge.typed) } : {}),
     label: edge.label?.trim() || 'flow',
   };
   storeState.customEdges = [...storeState.customEdges, record];

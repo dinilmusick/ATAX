@@ -473,3 +473,49 @@ Security:
 - FMRL deletion is mandatory and independently verified.
 - existing accounts/aliases/credentials must not be lost.
 - all terminal implementation claims require independent verification.
+
+
+## Graph workspace execution projection
+
+The graph workspace must visualize real execution state from the canonical durable execution/event ledger. It must not invent a parallel activity/reporting channel.
+
+### Active context projection
+
+When an Agent Task actually reads or uses a context node, the corresponding context node may receive a subtle low-saturation glow while that execution event is current. The visual state is derived from persisted execution events and changes as the active execution target changes.
+
+### Active capability projection
+
+When an Agent Task actually invokes a capability, the corresponding capability UI receives the same subtle active-use treatment. Browser automation is treated identically: the browser capability is highlighted when the agent is actively using its task-scoped browser environment.
+
+### Execution log
+
+The Task workspace includes a small structured execution log projected from the existing durable event ledger. It records real execution events such as context reads, capability invocation, environment/browser actions, state transitions, heartbeat/report updates, evidence production, and verification events. The log is not a second reporting store and must not synthesize activity that has no persisted source event.
+
+### Activity state
+
+Task activity is projected from durable execution state:
+
+- idle: neutral gray;
+- human active: pastel blue + small running/processing animation;
+- agent active: pastel green + the same animation;
+- both active: pastel purple + the same animation;
+- blocked/error: red, independently of actor identity.
+
+Activity propagates upward from active descendant Tasks to their containing Goal and Vision for visualization only. Parent nodes do not acquire execution claims merely to display descendant activity.
+
+The same activity vocabulary is used in the Active Sockets surface. Animation is a projection of actual durable execution state, not cosmetic-only state.
+
+### Agent heartbeat
+
+The Agent Task heartbeat Sticky Note remains a projection of the canonical persisted heartbeat/report event. The latest heartbeat is visible in the workspace, while historical heartbeat events remain in the execution ledger.
+
+### Browser execution boundary
+
+Browser access remains a capability. Human and Agent Tasks use separately instantiated task-scoped browser capabilities/environments. No browser session, cookie/storage state, or browser identity is shared between human and agent execution.
+
+### Implemented modules
+
+- `src/utils/executionProjection.ts`: canonical activity state vocabulary (`idle`, `human_active`, `agent_active`, `both_active`, `blocked_error`), `Task -> Goal -> Vision` upward propagation, `public.task_events` projection, typed port compatibility, and `Eval` pass/fail gating.
+- `src/components/TaskWorkspace.tsx`: unified Task Workspace for both Human and Agent Tasks.
+- `src/components/ObjectEvalNodes.tsx`: `ObjectVariableNode` (`Get`/`Set`) and `EvalFlowNode` (`source-in`/`expected-in` -> `gated-out`).
+- `server/supabaseSubstrate.ts` & `server.ts`: durable `task_events` & `heartbeat_context` projection and `GET /api/substrate/tasks/:taskId/workspace`.

@@ -175,6 +175,14 @@ app.get('/api/substrate/visions-goals', (_req, res) => {
   );
 });
 
+app.get('/api/substrate/tasks/:taskId/workspace', (req, res) => {
+  void handleSubstrate(
+    res,
+    () => substrateService.getTaskWorkspace(req.params.taskId),
+    'Unable to query task workspace from Supabase.'
+  );
+});
+
 app.get('/api/skills', async (req, res) => {
   try {
     res.json(await skillService.search(typeof req.query.q === 'string' ? req.query.q : ''));

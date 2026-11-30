@@ -400,6 +400,35 @@ async function putFile(a,_db,p,ctx){
   const data=requireOk(await githubRequest(ctx.fetcher,url,selected.token,{method:'PUT',body}),'GitHub file put');
   return {operation:'file_put',account:selected.alias,repository:repo,path,commit_sha:data.commit?.sha,commit_url:data.commit?.html_url,content_sha:data.content?.sha};
 }
+async function patchFile(a,_db,p,ctx){
+  const selected=resolveProviderAccount(ctx.env,p,'github',a.account);
+  const repo=String(a.repository||'');
+  if(!FULL_NAME.test(repo))throw new Error('Invalid GitHub repository owner/name');
+  const path=String(a.path||'').replace(/^\/+/,'');
+  if(!path)throw new Error('File path required');
+  const message=String(a.message||'').trim();
+  if(!message)throw new Error('Commit message is required');
+  if(!Array.isArray(a.edits)||a.edits.length===0)throw new Error('At least one edit is required');
+  let getUrl=`${API}/repos/${repo}/contents/${encodeURI(path)}`;
+  if(a.branch)getUrl+=`?ref=${encodeURIComponent(a.branch)}`;
+  const fileData=requireOk(await githubRequest(ctx.fetcher,getUrl,selected.token),'GitHub file lookup');
+  if(Array.isArray(fileData)||fileData.type!=='file'||fileData.encoding!=='base64'||!fileData.sha)
+    throw new Error('Target path is not a regular text file');
+  let content=Buffer.from(fileData.content||'','base64').toString('utf8');
+  for(const edit of a.edits){
+    const search=edit?.search;
+    const replace=edit?.replace;
+    if(typeof search!=='string'||search.length===0||typeof replace!=='string')
+      throw new Error('Each edit requires a non-empty search string and string replace');
+    const first=content.indexOf(search);
+    if(first===-1)throw new Error('Edit search string not found in file');
+    if(content.indexOf(search,first+1)!==-1)
+      throw new Error('Edit search string matched multiple locations; provide a more specific search string');
+    content=content.slice(0,first)+replace+content.slice(first+search.length);
+  }
+  const putRes=await putFile({...a,path,content,sha:fileData.sha},_db,p,ctx);
+  return {...putRes,operation:'file_patch',edits_applied:a.edits.length};
+}
 
 async function putFileGitData(a,_db,p,ctx){
   const selected=resolveProviderAccount(ctx.env,p,'github',a.account);
@@ -632,6 +661,9 @@ export const githubTools=[
   tool('atax_github_file_put',
     'Create or update a file directly on a GitHub branch via the Contents API with a commit message. Enables remote coding via GitHub without local dirty state.',
     'atax:github:create',one('Put file on GitHub',{repository:s('GitHub owner/name repository',205),path:s('File path in repository to create or update',1000),content:{type:'string',description:'File UTF-8 text content'},message:s('Git commit message',1000),branch:s('Optional target branch name (defaults to default branch)',120),sha:s('Blob SHA of the file being replaced (required when updating an existing file)',40),account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential'}},['repository','path','content','message']),putFile),
+  tool('atax_github_file_patch',
+    'Patch an existing file on a GitHub branch by applying exact search-and-replace edits without resending the full file content.',
+    'atax:github:create',one('Patch file on GitHub',{repository:s('GitHub owner/name repository',205),path:s('File path in repository to patch',1000),message:s('Git commit message',1000),branch:s('Optional target branch name (defaults to default branch)',120),edits:{type:'array',minItems:1,maxItems:25,items:{type:'object',properties:{search:{type:'string',minLength:1,description:'Exact unique substring to replace'},replace:{type:'string',description:'Replacement UTF-8 text'}},required:['search','replace'],additionalProperties:false},description:'Ordered list of exact search-and-replace edits'},account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential'}},['repository','path','message','edits']),patchFile),
   tool('atax_github_file_put_gitdata',
     'Create or update a GitHub file through the Git Data API, including workflow files when the repository token permits repository writes. Uses an exact branch head and refuses non-fast-forward updates.',
     'atax:github:create',one('Put file via Git Data API',{repository:s('GitHub owner/name repository',205),path:s('File path in repository to create or update',1000),content:{type:'string',description:'File UTF-8 text content'},message:s('Git commit message',1000),branch:s('Target branch name (default main)',120),expected_head:s('Optional exact 40-character current commit SHA',40),account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential'}},['repository','path','content','message']),putFileGitData),
