@@ -8,11 +8,11 @@ Formalize the graph contract for the existing ATAX graph before implementation e
 
 The strategic work hierarchy is:
 
-`System -> Vision -> Goal -> Task`
+`Vision -> Goal -> Task`
 
-**Vision contains Goals; Goals contain Tasks. There is no Target work-node layer between Vision and Goal.**
+**Vision contains Goals; Goals contain Tasks. There is no System -> Vision edge in the Vision Board, and there is no Target work-node layer between Vision and Goal.** Systems and Subsystems are a separate graph/domain and must not be inferred as parents of Vision Board nodes unless a future explicit integration contract defines that relationship.
 
-This foundation must not introduce, preserve, or infer a Vision -> Target -> Goal hierarchy. Any existing code/documentation that claims Target is a strategic work node must be reconciled against the authoritative current graph implementation.
+This foundation must not introduce, preserve, or infer a System -> Vision or Vision -> Target -> Goal hierarchy. Any existing code/documentation that claims either is a strategic work-node relationship must be reconciled against the authoritative current graph implementation.
 
 ## Canonical node inputs
 
@@ -136,3 +136,22 @@ Object Nodes therefore provide the graph's variable interface:
 This establishes an actual scoped data-flow model: Tasks and Goals can exchange typed values with enclosing scopes through explicit connections, while each scope retains ownership of its variables. Eval can consume a variable through Get or use a compatible value produced by an Object Node as its typed input/expected result.
 
 The UI must make the scope and variable name obvious and must distinguish Get from Set visually. It should not require users to create duplicate object nodes merely to read and write the same variable.
+
+## Capability-based environment access
+
+Browser access is a **capability**, not a separate workspace/environment abstraction. The same capability model used to access external execution environments and provider-backed environments (for example Fly.io environments or Google Cloud Shell) also governs browser access.
+
+The canonical model is:
+
+`Task -> capability -> environment/session`
+
+A browser is an environment made available through a browser capability. The capability may provide an interactive browser for a Human Task or Playwright/Cloudflare Browser Run automation for an Agent Task. These are separate task-scoped capability instances and sessions; they must not share browser state, cookies, storage, or session identity.
+
+The distinction is capability ownership, not a second browser hierarchy:
+
+- **Human Task** -> human browser capability -> human-scoped interactive browser environment/session.
+- **Agent Task** -> browser automation capability -> agent-scoped Playwright/Cloudflare Browser Run environment/session.
+
+Other environment access follows the same pattern: a capability can provision or expose an execution environment, and the resulting environment/session belongs to that capability invocation and Task scope. Browser access must therefore be represented, routed, persisted, and visualized using the existing capability/execution model rather than as a special workspace subsystem.
+
+Workspace UI may surface the active browser capability, environment/session state, and execution events, but this is a projection of the Task's canonical execution ledger. It does not create a shared browser session or a second reporting channel.
