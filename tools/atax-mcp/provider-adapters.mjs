@@ -661,6 +661,266 @@ export async function fetchProviderUsageSnapshot(
     }
   }
 
+  if (provider === 'cloudflare') {
+    let cfAccountId = String(accountId || meta.account_id || '').trim();
+    if (!cfAccountId) {
+      const acctRes = await fetchJsonWithTimeout(
+        fetcher,
+        'https://api.cloudflare.com/client/v4/accounts?page=1&per_page=5',
+        { method: 'GET', headers }
+      );
+      if (acctRes.res?.ok && acctRes.data?.success && Array.isArray(acctRes.data?.result)) {
+        cfAccountId = String(acctRes.data.result[0]?.id || '').trim();
+      }
+    }
+    if (cfAccountId) {
+      const now = new Date();
+      const dayStart = `${now.toISOString().slice(0, 10)}T00:00:00Z`;
+      const nextMidnight = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)).toISOString();
+      const tier = String(meta.plan_tier || 'free').toLowerCase();
+      const dailyLimit =
+        typeof meta.quota_total === 'number' && Number.isFinite(meta.quota_total)
+          ? meta.quota_total
+          : tier === 'paid'
+            ? 10000000
+            : 100000;
+      const gqlQuery = {
+        query:
+          'query($accountTag: String!, $since: Time!, $until: Time!) { viewer { accounts(filter: { accountTag: $accountTag }) { workersInvocationsAdaptiveGroups(limit: 100, filter: { datetime_geq: $since, datetime_leq: $until }) { sum { requests subrequests } } } } }',
+        variables: { accountTag: cfAccountId, since: dayStart, until: nowIso },
+      };
+      const gqlRes = await fetchJsonWithTimeout(fetcher, 'https://api.cloudflare.com/client/v4/graphql', {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify(gqlQuery),
+      });
+      const accountsNode = gqlRes.data?.data?.viewer?.accounts;
+      if (gqlRes.res?.ok && !Array.isArray(gqlRes.data?.errors) && Array.isArray(accountsNode)) {
+        const groups = Array.isArray(accountsNode[0]?.workersInvocationsAdaptiveGroups)
+          ? accountsNode[0].workersInvocationsAdaptiveGroups
+          : [];
+        const usedRequests = groups.reduce((sum, g) => sum + Number(g?.sum?.requests || 0), 0);
+        return normalizeUsageSnapshot(
+          {
+            capability: cap,
+            quota_total: dailyLimit,
+            quota_used: usedRequests,
+            quota_remaining: Math.max(0, dailyLimit - usedRequests),
+            unit: 'requests',
+            reset_at: nextMidnight,
+            observed_at: nowIso,
+            source: 'cloudflare_graphql_workers_invocations',
+            confidence: 'fresh',
+            note: `Cloudflare Workers GraphQL invocations today (${usedRequests}/${dailyLimit} daily requests).`,
+          },
+          manifest
+        );
+      }
+    }
+  }
+
+  if (provider === 'neon') {
+    let orgId = String(accountId || meta.org_id || '').trim();
+    if (!orgId) {
+      const orgsRes = await fetchJsonWithTimeout(
+        fetcher,
+        'https://console.neon.tech/api/v2/users/me/organizations',
+        { method: 'GET', headers }
+      );
+      if (orgsRes.res?.ok && Array.isArray(orgsRes.data?.organizations)) {
+        orgId = String(orgsRes.data.organizations[0]?.id || '').trim();
+      }
+    }
+    const tier = String(meta.plan_tier || 'free').toLowerCase();
+    const monthlyLimit =
+      typeof meta.quota_total === 'number' && Number.isFinite(meta.quota_total)
+        ? meta.quota_total
+        : tier === 'free'
+          ? 191.9
+          : null;
+    if (orgId) {
+      const now = new Date();
+      const monthStart = `${now.toISOString().slice(0, 7)}-01T00:00:00Z`;
+      const nextMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString();
+      const consRes = await fetchJsonWithTimeout(
+        fetcher,
+        `https://console.neon.tech/api/v2/consumption_history/v2/projects?from=${encodeURIComponent(monthStart)}&to=${encodeURIComponent(nowIso)}&granularity=monthly&org_id=${encodeURIComponent(orgId)}`,
+        { method: 'GET', headers }
+      );
+      if (consRes.res?.ok && Array.isArray(consRes.data?.projects)) {
+        let computeSeconds = 0;
+        for (const proj of consRes.data.projects) {
+          for (const period of Array.isArray(proj?.periods) ? proj.periods : []) {
+            for (const c of Array.isArray(period?.consumption) ? period.consumption : []) {
+              computeSeconds += Number(c?.compute_time_seconds ?? c?.active_time_seconds ?? 0);
+            }
+          }
+        }
+        const usedHours = Number((computeSeconds / 3600).toFixed(3));
+        return normalizeUsageSnapshot(
+          {
+            capability: cap,
+            quota_total: monthlyLimit,
+            quota_used: usedHours,
+            quota_remaining: monthlyLimit !== null ? Math.max(0, Number((monthlyLimit - usedHours).toFixed(3))) : null,
+            unit: 'compute_hours',
+            reset_at: nextMonth,
+            observed_at: nowIso,
+            source: 'neon_consumption_history_v2',
+            confidence: 'fresh',
+            note: `Neon monthly compute usage across ${consRes.data.projects.length} project(s).`,
+          },
+          manifest
+        );
+      }
+    }
+  }
+
+  if (provider === 'supabase') {
+    let projectRef = String(meta.project_ref || '').trim();
+    if (!projectRef) {
+      const projRes = await fetchJsonWithTimeout(fetcher, 'https://api.supabase.com/v1/projects', {
+        method: 'GET',
+        headers,
+      });
+      if (projRes.res?.ok && Array.isArray(projRes.data)) {
+        const activeProj = projRes.data.find((p) => p?.status === 'ACTIVE_HEALTHY') || projRes.data[0];
+        projectRef = String(activeProj?.id || activeProj?.ref || '').trim();
+      }
+    }
+    if (projectRef) {
+      const usageRes = await fetchJsonWithTimeout(
+        fetcher,
+        `https://api.supabase.com/v1/projects/${encodeURIComponent(projectRef)}/analytics/endpoints/usage.api-counts`,
+        { method: 'GET', headers }
+      );
+      if (usageRes.res?.ok && usageRes.data) {
+        const rows = Array.isArray(usageRes.data?.result)
+          ? usageRes.data.result
+          : Array.isArray(usageRes.data)
+            ? usageRes.data
+            : [];
+        const usedRequests = rows.reduce((sum, r) => {
+          return (
+            sum +
+            Number(r?.total_rest_requests || 0) +
+            Number(r?.total_auth_requests || 0) +
+            Number(r?.total_storage_requests || 0) +
+            Number(r?.total_realtime_requests || 0) +
+            Number(r?.count || 0)
+          );
+        }, 0);
+        const monthlyLimit =
+          typeof meta.quota_total === 'number' && Number.isFinite(meta.quota_total) ? meta.quota_total : 50000;
+        return normalizeUsageSnapshot(
+          {
+            capability: cap,
+            quota_total: monthlyLimit,
+            quota_used: usedRequests,
+            quota_remaining: Math.max(0, monthlyLimit - usedRequests),
+            unit: 'api_requests',
+            observed_at: nowIso,
+            source: 'supabase_management_usage_api_counts',
+            confidence: 'estimated_from_observed',
+            note: `Observed API requests for Supabase project ${projectRef}.`,
+          },
+          manifest
+        );
+      }
+    }
+  }
+
+  if (provider === 'vercel') {
+    const teamQs = accountId || meta.team_id ? `&teamId=${encodeURIComponent(String(accountId || meta.team_id))}` : '';
+    const { res, data } = await fetchJsonWithTimeout(
+      fetcher,
+      `https://api.vercel.com/v2/deployments?limit=20${teamQs}`,
+      { method: 'GET', headers }
+    );
+    if (res?.ok) {
+      const rlLimit = Number(res.headers.get('x-ratelimit-limit'));
+      const rlRem = Number(res.headers.get('x-ratelimit-remaining'));
+      const hasRl = Number.isFinite(rlLimit) && rlLimit > 0 && Number.isFinite(rlRem);
+      const depCount = Array.isArray(data?.deployments) ? data.deployments.length : null;
+      return normalizeUsageSnapshot(
+        {
+          capability: cap,
+          quota_total: hasRl ? rlLimit : 100,
+          quota_used: hasRl ? Math.max(0, rlLimit - rlRem) : depCount,
+          quota_remaining: hasRl ? rlRem : depCount !== null ? Math.max(0, 100 - depCount) : null,
+          unit: hasRl ? 'requests' : 'deployments_per_day',
+          observed_at: nowIso,
+          source: 'vercel_deployments_api',
+          confidence: hasRl ? 'fresh' : depCount !== null ? 'estimated_from_observed' : 'unavailable',
+          note: `Vercel deployments API sampled (${depCount ?? 0} recent deployment(s)).`,
+        },
+        manifest
+      );
+    }
+  }
+
+  if (['groq', 'cerebras', 'openai', 'together', 'nvidia', 'anthropic', 'google', 'huggingface'].includes(provider)) {
+    const probeUrl =
+      provider === 'huggingface'
+        ? 'https://huggingface.co/api/whoami-v2'
+        : provider === 'google'
+          ? 'https://generativelanguage.googleapis.com/v1beta/models'
+          : manifest.account_health_probe?.url;
+    if (probeUrl) {
+      const { res } = await fetchJsonWithTimeout(fetcher, probeUrl, { method: 'GET', headers });
+      if (res?.ok) {
+        const parseNum = (h) => {
+          const v = res.headers.get(h);
+          if (v === null || v === '') return null;
+          const n = Number(v);
+          return Number.isFinite(n) ? n : null;
+        };
+        const tokLimit =
+          parseNum('x-ratelimit-limit-tokens') ??
+          parseNum('anthropic-ratelimit-tokens-limit');
+        const tokRem =
+          parseNum('x-ratelimit-remaining-tokens') ??
+          parseNum('anthropic-ratelimit-tokens-remaining');
+        const reqLimit =
+          parseNum('x-ratelimit-limit-requests') ??
+          parseNum('anthropic-ratelimit-requests-limit') ??
+          parseNum('x-ratelimit-limit');
+        const reqRem =
+          parseNum('x-ratelimit-remaining-requests') ??
+          parseNum('anthropic-ratelimit-requests-remaining') ??
+          parseNum('x-ratelimit-remaining') ??
+          parseNum('ratelimit-remaining');
+        const useTokens = tokLimit !== null && tokRem !== null;
+        const total = useTokens ? tokLimit : reqLimit;
+        const remaining = useTokens ? tokRem : reqRem;
+        const unit = useTokens ? 'tokens_per_minute' : manifest.quota_unit || 'requests_per_minute';
+        const resetHeader =
+          res.headers.get('x-ratelimit-reset-tokens') ||
+          res.headers.get('x-ratelimit-reset-requests') ||
+          res.headers.get('anthropic-ratelimit-tokens-reset') ||
+          null;
+        return normalizeUsageSnapshot(
+          {
+            capability: cap,
+            quota_total: total,
+            quota_used: total !== null && remaining !== null ? Math.max(0, total - remaining) : null,
+            quota_remaining: remaining,
+            unit,
+            reset_at: resetHeader && !Number.isNaN(Date.parse(resetHeader)) ? resetHeader : null,
+            observed_at: nowIso,
+            source: `${provider}_live_probe`,
+            confidence: remaining !== null ? 'fresh' : 'unavailable',
+            note:
+              remaining !== null
+                ? `Live rate-limit headers from ${manifest.label} (${remaining}${total !== null ? `/${total}` : ''} ${unit}).`
+                : `${manifest.label} API reachable (HTTP ${res.status}); endpoint did not emit rate-limit headers on GET.`,
+          },
+          manifest
+        );
+      }
+    }
+  }
+
   return normalizeUsageSnapshot(
     {
       capability: cap,
