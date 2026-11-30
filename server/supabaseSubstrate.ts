@@ -7,8 +7,11 @@ import type {
   CapabilityMcpServerRecord,
   CapabilityMcpToolRecord,
   CapabilityRecord,
+  CapabilityRepoOperationRecord,
   CapabilityRepoRecord,
   CapabilityScriptRecord,
+  CapabilityServiceAccountLink,
+  CapabilityServiceRecord,
   CapabilitySkillAttachment,
   GoalGraphNodeData,
   HumanWorkspaceSummary,
@@ -1572,6 +1575,11 @@ export function createSubstrateService(
       serversRes,
       toolsRes,
       exportsRes,
+      capServicesRes,
+      serviceAccountLinksRes,
+      capScriptsRes,
+      capReposRes,
+      repoOpsRes,
     ] = await Promise.all([
       api.selectAll('capabilities?select=id,slug,name,description,status,metadata&order=name.asc'),
       api.selectAll('capability_skills?select=capability_id,skill_id,role,priority&order=priority.desc'),
@@ -1587,6 +1595,19 @@ export function createSubstrateService(
       api.selectAll('capability_mcp_tools?select=mcp_server_id,tool_name,description,input_schema&order=tool_name.asc'),
       api.selectAll(
         'capability_mcp_exports?select=id,capability_id,slug,name,description,transport,enabled&order=name.asc'
+      ),
+      api.selectAll(
+        'capability_services?select=id,capability_id,slug,name,service_type,description,provider,transport,base_uri,auth_reference,status,metadata&order=name.asc'
+      ),
+      api.selectAll('service_account_links?select=service_id,provider,alias,account_id,priority,enabled'),
+      api.selectAll(
+        'capability_scripts?select=id,capability_id,slug,name,description,language,runtime,runtime_version,dependencies,target_environments,entrypoint,input_schema,output_schema,status,metadata&order=name.asc'
+      ),
+      api.selectAll(
+        'capability_repositories?select=id,capability_id,slug,name,origin_url,default_branch,source_asset_ref,source_asset_sha256,revision,sync_status,target_environments,status,metadata&order=name.asc'
+      ),
+      api.selectAll(
+        'repository_operations?select=id,repository_id,slug,name,description,entrypoint,runtime,target_environments,side_effect,idempotent&order=name.asc'
       ),
     ]);
 
@@ -1616,6 +1637,10 @@ export function createSubstrateService(
         const assetMeta = asRecord(asset.metadata);
         const inputs = formatContractKeys(assetMeta.inputs || assetMeta.input_schema || assetMeta.parameters);
         const outputs = formatContractKeys(assetMeta.outputs || assetMeta.output_schema);
+        const targetEnvs = asArray(assetMeta.target_environments || assetMeta.targetEnvironments)
+          .map((e) => String(e))
+          .filter(Boolean);
+        const deps = asArray(assetMeta.dependencies).map((d) => String(d)).filter(Boolean);
         const list = assetsBySkillId.get(skillId) ?? [];
         list.push({
           id: String(asset.id || `${skillId}:${path}`),
@@ -1625,6 +1650,11 @@ export function createSubstrateService(
           assetType,
           executable: asset.executable === true,
           mode: typeof asset.mode === 'string' ? asset.mode : null,
+          language: typeof assetMeta.language === 'string' ? assetMeta.language : null,
+          runtime: typeof assetMeta.runtime === 'string' ? assetMeta.runtime : null,
+          runtimeVersion: typeof assetMeta.runtime_version === 'string' ? assetMeta.runtime_version : null,
+          dependencies: deps.length > 0 ? deps : undefined,
+          targetEnvironments: targetEnvs.length > 0 ? targetEnvs : undefined,
           inputs: inputs.length > 0 ? inputs : ['input'],
           outputs: outputs.length > 0 ? outputs : ['output'],
           description: typeof assetMeta.description === 'string' ? assetMeta.description : undefined,
@@ -1788,12 +1818,180 @@ export function createSubstrateService(
       }
     }
 
+    const accountLinksByService = new Map<string, CapabilityServiceAccountLink[]>();
+    if (serviceAccountLinksRes.ok) {
+      for (const link of serviceAccountLinksRes.rows) {
+        const sid = String(link.service_id || '');
+        if (!sid) continue;
+        const list = accountLinksByService.get(sid) ?? [];
+        list.push({
+          provider: String(link.provider || ''),
+          alias: String(link.alias || ''),
+          accountId: typeof link.account_id === 'string' ? link.account_id : null,
+          enabled: link.enabled !== false,
+          priority: Number(link.priority ?? 100),
+        });
+        accountLinksByService.set(sid, list);
+      }
+    }
+
+    const servicesByCap = new Map<string, CapabilityServiceRecord[]>();
+    if (capServicesRes.ok) {
+      for (const svc of capServicesRes.rows) {
+        const capId = String(svc.capability_id || '');
+        const svcId = String(svc.id || '');
+        if (!capId || !svcId) continue;
+        const serviceType = svc.service_type === 'mcp' ? 'mcp' : 'api';
+        const list = servicesByCap.get(capId) ?? [];
+        list.push({
+          id: svcId,
+          slug: String(svc.slug || ''),
+          name: String(svc.name || svc.slug || ''),
+          serviceType,
+          description: String(svc.description || ''),
+          provider: typeof svc.provider === 'string' ? svc.provider : null,
+          transport: typeof svc.transport === 'string' ? svc.transport : null,
+          baseUri: typeof svc.base_uri === 'string' ? svc.base_uri : null,
+          authReference: typeof svc.auth_reference === 'string' && svc.auth_reference.trim()
+            ? svc.auth_reference.trim()
+            : null,
+          status: String(svc.status || 'active'),
+          sourceKind: 'capability_services',
+          linkedAccounts: accountLinksByService.get(svcId) ?? [],
+        });
+        servicesByCap.set(capId, list);
+      }
+    }
+
+    const scriptsByCap = new Map<string, CapabilityScriptRecord[]>();
+    if (capScriptsRes.ok) {
+      for (const sc of capScriptsRes.rows) {
+        const capId = String(sc.capability_id || '');
+        if (!capId) continue;
+        const inputs = formatContractKeys(sc.input_schema);
+        const outputs = formatContractKeys(sc.output_schema);
+        const targetEnvs = asArray(sc.target_environments).map((e) => String(e)).filter(Boolean);
+        const deps = asArray(sc.dependencies).map((d) => String(d)).filter(Boolean);
+        const entrypoint = typeof sc.entrypoint === 'string' && sc.entrypoint ? sc.entrypoint : String(sc.slug || '');
+        const list = scriptsByCap.get(capId) ?? [];
+        list.push({
+          id: String(sc.id || sc.slug || ''),
+          name: String(sc.name || sc.slug || ''),
+          path: entrypoint,
+          assetType: 'script',
+          executable: sc.status !== 'disabled',
+          language: typeof sc.language === 'string' ? sc.language : null,
+          runtime: typeof sc.runtime === 'string' ? sc.runtime : null,
+          runtimeVersion: typeof sc.runtime_version === 'string' ? sc.runtime_version : null,
+          dependencies: deps.length > 0 ? deps : undefined,
+          targetEnvironments: targetEnvs.length > 0 ? targetEnvs : undefined,
+          inputs: inputs.length > 0 ? inputs : ['input'],
+          outputs: outputs.length > 0 ? outputs : ['output'],
+          description: typeof sc.description === 'string' ? sc.description : undefined,
+        });
+        scriptsByCap.set(capId, list);
+      }
+    }
+
+    const opsByRepoId = new Map<string, CapabilityRepoOperationRecord[]>();
+    if (repoOpsRes.ok) {
+      for (const op of repoOpsRes.rows) {
+        const repoId = String(op.repository_id || '');
+        if (!repoId) continue;
+        const list = opsByRepoId.get(repoId) ?? [];
+        list.push({
+          id: String(op.id || op.slug || ''),
+          slug: String(op.slug || ''),
+          name: String(op.name || op.slug || ''),
+          description: typeof op.description === 'string' ? op.description : undefined,
+          entrypoint: typeof op.entrypoint === 'string' ? op.entrypoint : null,
+          runtime: typeof op.runtime === 'string' ? op.runtime : null,
+          targetEnvironments: asArray(op.target_environments).map((e) => String(e)).filter(Boolean),
+          sideEffect: typeof op.side_effect === 'string' ? op.side_effect : undefined,
+          idempotent: op.idempotent === true,
+        });
+        opsByRepoId.set(repoId, list);
+      }
+    }
+
+    const reposByCap = new Map<string, CapabilityRepoRecord[]>();
+    if (capReposRes.ok) {
+      for (const repo of capReposRes.rows) {
+        const capId = String(repo.capability_id || '');
+        const repoId = String(repo.id || '');
+        if (!capId || !repoId) continue;
+        const originUrl = typeof repo.origin_url === 'string' ? repo.origin_url : null;
+        const list = reposByCap.get(capId) ?? [];
+        list.push({
+          id: repoId,
+          slug: typeof repo.slug === 'string' ? repo.slug : undefined,
+          name: typeof repo.name === 'string' ? repo.name : undefined,
+          repository: originUrl || String(repo.name || repo.slug || ''),
+          originUrl,
+          branch: typeof repo.default_branch === 'string' ? repo.default_branch : undefined,
+          role: 'registered-repository',
+          sourceAssetRef: typeof repo.source_asset_ref === 'string' ? repo.source_asset_ref : null,
+          sourceAssetSha256: typeof repo.source_asset_sha256 === 'string' ? repo.source_asset_sha256 : null,
+          revision: typeof repo.revision === 'string' ? repo.revision : null,
+          syncStatus: typeof repo.sync_status === 'string' ? repo.sync_status : null,
+          targetEnvironments: asArray(repo.target_environments).map((e) => String(e)).filter(Boolean),
+          operations: opsByRepoId.get(repoId) ?? [],
+        });
+        reposByCap.set(capId, list);
+      }
+    }
+
     const capabilities: CapabilityRecord[] = capsRes.rows.map((cap) => {
       const id = String(cap.id || '');
+      const slug = String(cap.slug || '');
+      const name = String(cap.name || slug || '');
       const meta = asRecord(cap.metadata);
       const attachedSkills = skillsByCap.get(id) ?? [];
+      const endpoints = endpointsByCap.get(id) ?? [];
+      const mcpServers = serversByCap.get(id) ?? [];
+      const mcpExports = exportsByCap.get(id) ?? [];
+
+      const serviceMap = new Map<string, CapabilityServiceRecord>();
+      for (const svc of servicesByCap.get(id) ?? []) {
+        serviceMap.set(`${svc.serviceType}:${svc.slug}`, svc);
+      }
+      if (endpoints.length > 0 && !Array.from(serviceMap.values()).some((s) => s.serviceType === 'api')) {
+        serviceMap.set(`api:${slug}-api`, {
+          id: `${id}:api`,
+          slug: `${slug}-api`,
+          name: `${name} API`,
+          serviceType: 'api',
+          description: `${endpoints.length} HTTP endpoint(s)`,
+          authReference: endpoints.find((e) => e.authReference)?.authReference ?? null,
+          status: 'active',
+          sourceKind: 'capability_endpoints',
+          operationsCount: endpoints.length,
+          linkedAccounts: [],
+        });
+      }
+      for (const srv of mcpServers) {
+        if (!serviceMap.has(`mcp:${srv.slug}`)) {
+          serviceMap.set(`mcp:${srv.slug}`, {
+            id: srv.id,
+            slug: srv.slug,
+            name: srv.name,
+            serviceType: 'mcp',
+            description: srv.description,
+            transport: srv.transport,
+            baseUri: srv.serverUri,
+            authReference: srv.authReference,
+            status: srv.status,
+            sourceKind: 'capability_mcp_servers',
+            operationsCount: srv.tools.length,
+            linkedAccounts: [],
+          });
+        }
+      }
 
       const scriptMap = new Map<string, CapabilityScriptRecord>();
+      for (const sc of scriptsByCap.get(id) ?? []) {
+        scriptMap.set(sc.id, sc);
+      }
       for (const sk of attachedSkills) {
         for (const asset of assetsBySkillId.get(sk.skillId) ?? []) {
           scriptMap.set(`${sk.skillId}:${asset.path}`, { ...asset, skillSlug: sk.slug });
@@ -1812,6 +2010,11 @@ export function createSubstrateService(
             assetType: String(sr.assetType || sr.asset_type || 'script'),
             executable: sr.executable !== false,
             mode: typeof sr.mode === 'string' ? sr.mode : null,
+            language: typeof sr.language === 'string' ? sr.language : null,
+            runtime: typeof sr.runtime === 'string' ? sr.runtime : null,
+            runtimeVersion: typeof sr.runtime_version === 'string' ? sr.runtime_version : null,
+            dependencies: asArray(sr.dependencies).map((d) => String(d)).filter(Boolean),
+            targetEnvironments: asArray(sr.target_environments || sr.targetEnvironments).map((e) => String(e)).filter(Boolean),
             inputs: formatContractKeys(sr.inputs),
             outputs: formatContractKeys(sr.outputs),
             description: typeof sr.description === 'string' ? sr.description : undefined,
@@ -1820,6 +2023,9 @@ export function createSubstrateService(
       }
 
       const repoMap = new Map<string, CapabilityRepoRecord>();
+      for (const r of reposByCap.get(id) ?? []) {
+        repoMap.set(r.repository, r);
+      }
       const pushRepo = (entry: unknown, defaultRole = 'associated') => {
         if (typeof entry === 'string' && entry.trim()) {
           const k = entry.trim();
@@ -1849,17 +2055,18 @@ export function createSubstrateService(
 
       return {
         id,
-        slug: String(cap.slug || ''),
-        name: String(cap.name || cap.slug || ''),
+        slug,
+        name,
         description: String(cap.description || ''),
         status: String(cap.status || 'active'),
         isSkillBacked: false,
         skills: attachedSkills,
+        services: Array.from(serviceMap.values()),
         scripts: Array.from(scriptMap.values()),
         repos: Array.from(repoMap.values()),
-        endpoints: endpointsByCap.get(id) ?? [],
-        mcpServers: serversByCap.get(id) ?? [],
-        mcpExports: exportsByCap.get(id) ?? [],
+        endpoints,
+        mcpServers,
+        mcpExports,
       };
     });
 
@@ -1888,6 +2095,7 @@ export function createSubstrateService(
             instructions: sk.instructions,
           },
         ],
+        services: [],
         scripts,
         repos: sk.repos,
         endpoints: [],
