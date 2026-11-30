@@ -120,8 +120,12 @@ begin
     raise exception 'Independent verification did not persist';
   end if;
 
+  insert into public.agent_registry(agent_id,agent_name,agent_type,enabled)
+  values('smoke-verifier','Smoke Verifier','verifier',true)
+  on conflict (agent_id) do update set enabled=true, agent_type='verifier';
+
   final_goal := public.goal_ledger_finalize(
-    goal_name,'smoke-orchestrator',jsonb_build_object('verified',true)
+    goal_name,'smoke-verifier',jsonb_build_object('verified',true)
   );
   if final_goal.status<>'completed' then raise exception 'Goal did not finalize'; end if;
   resumed := public.goal_ledger_resume(goal_name);
