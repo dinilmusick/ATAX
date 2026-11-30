@@ -20,6 +20,7 @@ import {
 import {
   AlertTriangle,
   ArrowRight,
+  Box,
   CalendarClock,
   ChevronLeft,
   ChevronRight,
@@ -31,6 +32,7 @@ import {
   Loader2,
   Maximize2,
   Palette,
+  Plus,
   RotateCcw,
   Split,
   Target,
@@ -45,19 +47,34 @@ import type {
   BranchingNodeKind,
   CustomDomainNodeItem,
   CustomEdgeItem,
+  EvalNodeItem,
   GoalGraphNodeData,
   GroupingBoxItem,
   NodeColorPreferences,
   NodeDeadlineOverride,
   NodeTypeKey,
+  ObjectVariableItem,
+  PortDataType,
   SavedNodePositionsMap,
   StickyNoteItem,
   TaskGraphNodeData,
   TaskOccupancyInfo,
+  VariableScopeLevel,
   VisionGraphNodeData,
   VisionsGoalsSubstrateResponse,
 } from '../types/substrate';
-import { HumanTaskWorkspace } from './HumanTaskWorkspace';
+import { TaskWorkspace } from './TaskWorkspace';
+import {
+  EVAL_NODE_SIZE,
+  EvalFlowNode,
+  OBJECT_VARIABLE_NODE_SIZE,
+  ObjectVariableNode,
+} from './ObjectEvalNodes';
+import {
+  arePortTypesCompatible,
+  getActivityToken,
+  parseTypedHandle,
+} from '../utils/executionProjection';
 import {
   buildVisionsGoalsGraph,
   formatContextUsage,
@@ -76,27 +93,35 @@ import {
   createBranchingNode,
   createCustomDomainNode,
   createCustomEdge,
+  createEvalNode,
   createGroupingBox,
+  createObjectVariable,
   createStickyNote,
   DEFAULT_NODE_BODY_COLORS,
   defaultPortLabelsForBranching,
+  ensureUniqueStickyNoteName,
   loadBranchingNodes,
   loadCustomDomainNodes,
   loadCustomEdges,
   loadDeadlineOverrides,
+  loadEvalNodes,
   loadGroupingBoxes,
   loadNodeColorPreferences,
+  loadObjectVariables,
   loadSavedNodePositions,
   loadStickyNotes,
   NODE_COLOR_PRESETS,
   pullVisualStateFromServer,
   resolveNodeBodyColor,
+  resolveScopedContextNotes,
   saveBranchingNodes,
   saveCustomDomainNodes,
   saveCustomEdges,
   saveDeadlineOverrides,
+  saveEvalNodes,
   saveGroupingBoxes,
   saveNodeColorPreferences,
+  saveObjectVariables,
   saveSavedNodePositions,
   saveStickyNotes,
 } from '../utils/graphAnnotations';
@@ -127,6 +152,8 @@ type SelectedGraphItem =
   | { kind: 'goal'; data: GoalGraphNodeData; isCustom?: boolean }
   | { kind: 'task'; data: TaskGraphNodeData; isCustom?: boolean }
   | { kind: 'branching'; data: BranchingNodeItem }
+  | { kind: 'object_variable'; data: ObjectVariableItem }
+  | { kind: 'eval_node'; data: EvalNodeItem }
   | { kind: 'edge'; data: CustomEdgeItem };
 
 type EnrichedVisionNodeData = VisionGraphNodeData & {
@@ -227,6 +254,7 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
     status: vision.status,
     defaultStroke: '#34D399',
   });
+  const activity = getActivityToken(vision.activityState);
   const stroke = selected ? highlight.selectedStrokeColor : highlight.strokeColor;
 
   return (
@@ -291,8 +319,9 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
           >
             <span
               aria-hidden="true"
-              className="w-2 h-2 rounded-full shrink-0"
-              style={{ backgroundColor: highlight.strokeColor }}
+              title={`Activity: ${activity.label}`}
+              className={`w-2 h-2 rounded-full shrink-0 ${activity.animate ? 'atax-activity-pulse' : ''}`}
+              style={{ backgroundColor: activity.color }}
             />
             <span>{highlight.remainingLabel}</span>
           </span>
@@ -353,6 +382,7 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
     status: goal.status,
     defaultStroke: '#F59E0B',
   });
+  const activity = getActivityToken(goal.activityState);
   const stroke = selected ? highlight.selectedStrokeColor : highlight.strokeColor;
   const isDone = goal.status === 'verified' || goal.status === 'completed';
 
@@ -417,8 +447,9 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
           >
             <span
               aria-hidden="true"
-              className="w-2 h-2 rounded-full shrink-0"
-              style={{ backgroundColor: highlight.strokeColor }}
+              title={`Activity: ${activity.label}`}
+              className={`w-2 h-2 rounded-full shrink-0 ${activity.animate ? 'atax-activity-pulse' : ''}`}
+              style={{ backgroundColor: activity.color }}
             />
             <span>{highlight.remainingLabel}</span>
           </span>
@@ -488,6 +519,7 @@ const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
     status: task.status,
     defaultStroke: '#38BDF8',
   });
+  const activity = getActivityToken(task.execution?.activityState || 'idle');
   const stroke = selected ? highlight.selectedStrokeColor : highlight.strokeColor;
   const ctx = task.contextLimit ? formatContextUsage(task.contextLimit) : null;
 
@@ -552,8 +584,9 @@ const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
           >
             <span
               aria-hidden="true"
-              className="w-1.5 h-1.5 rounded-full shrink-0"
-              style={{ backgroundColor: highlight.strokeColor }}
+              title={`Activity: ${activity.label}`}
+              className={`w-2 h-2 rounded-full shrink-0 ${activity.animate ? 'atax-activity-pulse' : ''}`}
+              style={{ backgroundColor: activity.color }}
             />
             <span>{highlight.remainingLabel}</span>
           </span>
@@ -609,6 +642,8 @@ const nodeTypes = {
   multiInSingleOutNode: MultiInSingleOutNode,
   singleInMultiOutNode: SingleInMultiOutNode,
   fanOutNode: FanOutNode,
+  objectVariableNode: ObjectVariableNode,
+  evalFlowNode: EvalFlowNode,
   stickyNoteNode: StickyNoteNode,
   groupBoxNode: GroupBoxNode,
 };
@@ -655,7 +690,12 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   const [customDomainNodes, setCustomDomainNodes] = useState<CustomDomainNodeItem[]>(() =>
     loadCustomDomainNodes()
   );
+  const [objectVariables, setObjectVariables] = useState<ObjectVariableItem[]>(() =>
+    loadObjectVariables()
+  );
+  const [evalNodes, setEvalNodes] = useState<EvalNodeItem[]>(() => loadEvalNodes());
   const [customEdges, setCustomEdges] = useState<CustomEdgeItem[]>(() => loadCustomEdges());
+  const [connectionWarning, setConnectionWarning] = useState<string | null>(null);
   const [savedPositions, setSavedPositions] = useState<SavedNodePositionsMap>(() =>
     loadSavedNodePositions()
   );
@@ -663,10 +703,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     () => loadDeadlineOverrides()
   );
   const [appearanceOpen, setAppearanceOpen] = useState(false);
-  const [humanWorkspaceTask, setHumanWorkspaceTask] = useState<{
-    id: string;
-    title: string;
-  } | null>(null);
+  const [workspaceTask, setWorkspaceTask] = useState<TaskGraphNodeData | null>(null);
 
   const { zoomIn, zoomOut, fitView, screenToFlowPosition } = useReactFlow();
   const canvasWrapperRef = useRef<HTMLDivElement | null>(null);
@@ -683,6 +720,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       setGroupBoxes(loadGroupingBoxes());
       setBranchingNodes(loadBranchingNodes());
       setCustomDomainNodes(loadCustomDomainNodes());
+      setObjectVariables(loadObjectVariables());
+      setEvalNodes(loadEvalNodes());
       setCustomEdges(loadCustomEdges());
       setSavedPositions(loadSavedNodePositions());
       setColorPrefs(loadNodeColorPreferences());
