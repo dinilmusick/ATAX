@@ -5,6 +5,7 @@
  * - Branching Logic: Multi-In Selector, Single-In Router, Fan-Out Fork
  * - Custom Flow Edges: handle-to-handle directed connections
  * - Custom Domain Nodes: Visions, Goals, Tasks, Systems, Subsystems
+ * - Workflows: Workflow definitions, capability nodes, aspect split nodes
  * - Node Layout Coordinates & Body Color Preferences
  * - Deadline Urgency Overrides
  * Zero external npm runtime dependencies. Works in Node.js and Worker environments.
@@ -19,6 +20,8 @@ export const DEFAULT_NODE_BODY_COLORS = Object.freeze({
   task: '#0D1E36',
   system: '#24130E',
   subsystem: '#1E1233',
+  capability: '#1C1427',
+  capability_aspect: '#14242B',
   multi_in_single_out: '#0B2A30',
   single_in_multi_out: '#331016',
   fan_out: '#162712',
@@ -33,6 +36,9 @@ function defaultState() {
     branchingNodes: [],
     customDomainNodes: [],
     customEdges: [],
+    workflows: [],
+    workflowCapabilityNodes: [],
+    workflowAspectNodes: [],
     savedPositions: {},
     nodeColors: {
       byType: { ...DEFAULT_NODE_BODY_COLORS },
@@ -111,6 +117,13 @@ export function setVisualState(incoming) {
     branchingNodes: Array.isArray(incoming.branchingNodes) ? incoming.branchingNodes : storeState.branchingNodes,
     customDomainNodes: Array.isArray(incoming.customDomainNodes) ? incoming.customDomainNodes : storeState.customDomainNodes,
     customEdges: Array.isArray(incoming.customEdges) ? incoming.customEdges : storeState.customEdges,
+    workflows: Array.isArray(incoming.workflows) ? incoming.workflows : storeState.workflows,
+    workflowCapabilityNodes: Array.isArray(incoming.workflowCapabilityNodes)
+      ? incoming.workflowCapabilityNodes
+      : storeState.workflowCapabilityNodes,
+    workflowAspectNodes: Array.isArray(incoming.workflowAspectNodes)
+      ? incoming.workflowAspectNodes
+      : storeState.workflowAspectNodes,
     savedPositions: incoming.savedPositions && typeof incoming.savedPositions === 'object' ? incoming.savedPositions : storeState.savedPositions,
     nodeColors: incoming.nodeColors && typeof incoming.nodeColors === 'object' ? {
       byType: { ...DEFAULT_NODE_BODY_COLORS, ...(incoming.nodeColors.byType || {}) },
@@ -303,7 +316,6 @@ export function updateBranchingNode(id, patch) {
 export function deleteBranchingNode(id) {
   const beforeNodes = storeState.branchingNodes.length;
   storeState.branchingNodes = storeState.branchingNodes.filter((n) => n.id !== id);
-  // Also clean up any custom edges connected to this node
   const beforeEdges = storeState.customEdges.length;
   storeState.customEdges = storeState.customEdges.filter(
     (e) => e.source !== id && e.target !== id
@@ -372,7 +384,6 @@ export function addCustomEdge(edge) {
   const sourceHandle = edge.sourceHandle ?? null;
   const targetHandle = edge.targetHandle ?? null;
 
-  // Deduplicate
   const exists = storeState.customEdges.some(
     (e) =>
       e.scopeKey === scopeKey &&
