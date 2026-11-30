@@ -281,3 +281,99 @@ test('Supabase database migrations, branches, password, config, and secrets mana
   const secDel = await invoke('atax_supabase_secrets_delete', {account: 'WORK', project_ref: REF, names: ['MY_SECRET']}, owner, env, fetcher);
   assert.deepEqual(secDel.deleted, ['MY_SECRET']);
 });
+
+test('Supabase Edge Functions CRUD, Storage buckets, Auth/PostgREST config, and TypeScript types', async () => {
+  const fetcher = async (url, opts) => {
+    if (url.endsWith(`/projects/${REF}/functions/hello`) && (!opts.method || opts.method === 'GET')) {
+      return Response.json({id: 'fn-1', slug: 'hello', name: 'hello', status: 'ACTIVE', verify_jwt: true});
+    }
+    if (url.endsWith(`/projects/${REF}/functions/hello/body`)) {
+      return new Response('export default async () => new Response("ok");', {status: 200});
+    }
+    if (url.endsWith(`/projects/${REF}/functions`) && opts.method === 'POST') {
+      return Response.json({id: 'fn-2', slug: 'new-fn', name: 'new-fn', verify_jwt: false});
+    }
+    if (url.endsWith(`/projects/${REF}/functions/new-fn`) && opts.method === 'PATCH') {
+      return Response.json({id: 'fn-2', slug: 'new-fn', verify_jwt: true});
+    }
+    if (url.endsWith(`/projects/${REF}/functions/new-fn`) && opts.method === 'DELETE') {
+      return new Response(null, {status: 204});
+    }
+    if (url.endsWith(`/projects/${REF}/storage/buckets`) && (!opts.method || opts.method === 'GET')) {
+      return Response.json([{id: 'avatars', name: 'avatars', public: true}]);
+    }
+    if (url.endsWith(`/projects/${REF}/storage/buckets/avatars`) && (!opts.method || opts.method === 'GET')) {
+      return Response.json({id: 'avatars', name: 'avatars', public: true});
+    }
+    if (url.endsWith(`/projects/${REF}/storage/buckets`) && opts.method === 'POST') {
+      return Response.json({id: 'uploads', name: 'uploads', public: false});
+    }
+    if (url.endsWith(`/projects/${REF}/storage/buckets/uploads`) && opts.method === 'PATCH') {
+      return Response.json({id: 'uploads', name: 'uploads', public: true});
+    }
+    if (url.endsWith(`/projects/${REF}/storage/buckets/uploads`) && opts.method === 'DELETE') {
+      return new Response(null, {status: 204});
+    }
+    if (url.endsWith(`/projects/${REF}/config/auth`) && (!opts.method || opts.method === 'GET')) {
+      return Response.json({site_url: 'https://atax.example'});
+    }
+    if (url.endsWith(`/projects/${REF}/config/auth`) && opts.method === 'PATCH') {
+      return Response.json({site_url: 'https://atax.dextro1n1laevo.workers.dev'});
+    }
+    if (url.endsWith(`/projects/${REF}/postgrest`) && (!opts.method || opts.method === 'GET')) {
+      return Response.json({db_schema: 'public', max_rows: 1000});
+    }
+    if (url.endsWith(`/projects/${REF}/postgrest`) && opts.method === 'PATCH') {
+      return Response.json({db_schema: 'public,atax_private', max_rows: 2000});
+    }
+    if (url.includes(`/projects/${REF}/types/typescript`)) {
+      return Response.json({types: 'export type Database = { public: {} };'});
+    }
+    throw new Error('Unexpected URL ' + url + ' ' + opts.method);
+  };
+
+  const fnGet = await invoke('atax_supabase_function_get', {account: 'WORK', project_ref: REF, slug: 'hello'}, owner, env, fetcher);
+  assert.equal(fnGet.function.slug, 'hello');
+
+  const fnBody = await invoke('atax_supabase_function_body_get', {account: 'WORK', project_ref: REF, slug: 'hello'}, owner, env, fetcher);
+  assert.match(fnBody.body, /new Response/);
+
+  const fnCreate = await invoke('atax_supabase_function_create', {account: 'WORK', project_ref: REF, slug: 'new-fn', body: 'export default () => {}', verify_jwt: false}, owner, env, fetcher);
+  assert.equal(fnCreate.function.slug, 'new-fn');
+
+  const fnUpdate = await invoke('atax_supabase_function_update', {account: 'WORK', project_ref: REF, slug: 'new-fn', verify_jwt: true}, owner, env, fetcher);
+  assert.equal(fnUpdate.function.verify_jwt, true);
+
+  const fnDelete = await invoke('atax_supabase_function_delete', {account: 'WORK', project_ref: REF, slug: 'new-fn'}, owner, env, fetcher);
+  assert.equal(fnDelete.deleted, true);
+
+  const buckets = await invoke('atax_supabase_storage_buckets_list', {account: 'WORK', project_ref: REF}, owner, env, fetcher);
+  assert.equal(buckets.buckets[0].id, 'avatars');
+
+  const bucketGet = await invoke('atax_supabase_storage_bucket_get', {account: 'WORK', project_ref: REF, bucket_id: 'avatars'}, owner, env, fetcher);
+  assert.equal(bucketGet.bucket.public, true);
+
+  const bucketCreate = await invoke('atax_supabase_storage_bucket_create', {account: 'WORK', project_ref: REF, name: 'uploads', public: false}, owner, env, fetcher);
+  assert.equal(bucketCreate.bucket.id, 'uploads');
+
+  const bucketUpdate = await invoke('atax_supabase_storage_bucket_update', {account: 'WORK', project_ref: REF, bucket_id: 'uploads', public: true}, owner, env, fetcher);
+  assert.equal(bucketUpdate.bucket.public, true);
+
+  const bucketDelete = await invoke('atax_supabase_storage_bucket_delete', {account: 'WORK', project_ref: REF, bucket_id: 'uploads'}, owner, env, fetcher);
+  assert.equal(bucketDelete.deleted, true);
+
+  const authGet = await invoke('atax_supabase_auth_config_get', {account: 'WORK', project_ref: REF}, owner, env, fetcher);
+  assert.equal(authGet.config.site_url, 'https://atax.example');
+
+  const authUpd = await invoke('atax_supabase_auth_config_update', {account: 'WORK', project_ref: REF, config: {site_url: 'https://atax.dextro1n1laevo.workers.dev'}}, owner, env, fetcher);
+  assert.equal(authUpd.config.site_url, 'https://atax.dextro1n1laevo.workers.dev');
+
+  const pgGet = await invoke('atax_supabase_postgrest_config_get', {account: 'WORK', project_ref: REF}, owner, env, fetcher);
+  assert.equal(pgGet.config.max_rows, 1000);
+
+  const pgUpd = await invoke('atax_supabase_postgrest_config_update', {account: 'WORK', project_ref: REF, config: {max_rows: 2000}}, owner, env, fetcher);
+  assert.equal(pgUpd.config.max_rows, 2000);
+
+  const types = await invoke('atax_supabase_typescript_types_get', {account: 'WORK', project_ref: REF, included_schemas: 'public'}, owner, env, fetcher);
+  assert.match(types.types, /export type Database/);
+});
