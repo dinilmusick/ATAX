@@ -209,6 +209,16 @@ begin
   if claimed.id is distinct from task_id then
     raise exception 'Waiting-state fixture task was not claimable';
   end if;
+  for checkpoint_index in 0..jsonb_array_length(claimed.checkpoints)-1 loop
+    perform public.record_checkpoint_predicate_result(
+      task_id,checkpoint_index::smallint,'builtin.evidence_present',1,
+      jsonb_build_object('checkpoint',checkpoint_index,'evidence',jsonb_build_array('checkpoint passed')),
+      jsonb_build_object('ok',true,'checkpoint',checkpoint_index),
+      true,
+      jsonb_build_array(jsonb_build_object('type','sql-test','result','passed')),
+      'integration-test-worker',claimed.claim_token::text
+    );
+  end loop;
   perform public.task_ledger_submit_result(
     task_id,'integration-test-worker',claimed.claim_token,
     jsonb_build_object('ok',true),'Waiting partial submission',
