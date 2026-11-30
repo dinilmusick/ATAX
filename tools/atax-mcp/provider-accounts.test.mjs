@@ -148,7 +148,7 @@ test('fetchProviderUsageSnapshot queries live APIs for cloudflare, neon, supabas
   const cfSnap=await fetchProviderUsageSnapshot(
     {provider:'cloudflare',alias:'TODADJP',token:'cf-tok',accountId:'acct-1',capability:'compute'},
     async(url)=>url.includes('/graphql')
-      ? Response.json({data:{viewer:{accounts:[{workersInvocationsAdaptiveGroups:[{sum:{requests:1250,subrequests:400}}]}]}}})
+      ? Response.json({data:{viewer:{accounts:[{workersInvocationsAdaptive:[{sum:{requests:1250,subrequests:400}}]}]}}})
       : Response.json({success:true,result:[]})
   );
   assert.equal(cfSnap.confidence,'fresh');
@@ -188,7 +188,7 @@ test('fetchProviderUsageSnapshot tolerates partial Cloudflare GraphQL errors whe
     {provider:'cloudflare',alias:'TODADJP',token:'cf-tok',accountId:'acct-1',capability:'compute'},
     async(url)=>url.includes('/graphql')
       ? Response.json({
-          data:{viewer:{accounts:[{workersInvocationsAdaptiveGroups:[{sum:{requests:900,subrequests:100}}]}]}},
+          data:{viewer:{accounts:[{workersInvocationsAdaptive:[{sum:{requests:900,subrequests:100}}]}]}},
           errors:[{message:'intermittent analytics timeout'}],
         })
       : Response.json({success:true,result:[]})

@@ -686,7 +686,7 @@ export async function fetchProviderUsageSnapshot(
             : 100000;
       const gqlQuery = {
         query:
-          'query($accountTag: String!, $since: Time!, $until: Time!) { viewer { accounts(filter: { accountTag: $accountTag }) { workersInvocationsAdaptiveGroups(limit: 100, filter: { datetime_geq: $since, datetime_leq: $until }) { sum { requests subrequests } } } } }',
+          'query($accountTag: String!, $since: Time!, $until: Time!) { viewer { accounts(filter: { accountTag: $accountTag }) { workersInvocationsAdaptive(limit: 100, filter: { datetime_geq: $since, datetime_leq: $until }) { sum { requests subrequests } } } } }',
         variables: { accountTag: cfAccountId, since: dayStart, until: nowIso },
       };
       const gqlRes = await fetchJsonWithTimeout(fetcher, 'https://api.cloudflare.com/client/v4/graphql', {
@@ -703,8 +703,8 @@ export async function fetchProviderUsageSnapshot(
         .slice(0, 240);
       const accountsNode = gqlRes.data?.data?.viewer?.accounts;
       if (gqlRes.res?.ok && Array.isArray(accountsNode)) {
-        const groups = Array.isArray(accountsNode[0]?.workersInvocationsAdaptiveGroups)
-          ? accountsNode[0].workersInvocationsAdaptiveGroups
+        const groups = Array.isArray(accountsNode[0]?.workersInvocationsAdaptive)
+          ? accountsNode[0].workersInvocationsAdaptive
           : [];
         const usedRequests = groups.reduce((sum, g) => sum + Number(g?.sum?.requests || 0), 0);
         return normalizeUsageSnapshot(
@@ -733,7 +733,7 @@ export async function fetchProviderUsageSnapshot(
           observed_at: nowIso,
           source: 'cloudflare_graphql_unavailable',
           confidence: 'unavailable',
-          note: `Cloudflare Workers GraphQL unavailable (HTTP ${gqlRes.res?.status ?? 'unknown'}${errorSummary ? `: ${errorSummary}` : ''}). Token requires Account Analytics:Read permission for workersInvocationsAdaptiveGroups.`,
+          note: `Cloudflare Workers GraphQL unavailable (HTTP ${gqlRes.res?.status ?? 'unknown'}${errorSummary ? `: ${errorSummary}` : ''}). Token requires Account Analytics:Read permission for workersInvocationsAdaptive.`,
         },
         manifest
       );

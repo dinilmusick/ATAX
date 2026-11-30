@@ -398,7 +398,7 @@ export const PROVIDER_MANIFESTS = Object.freeze({
     quota_unit: 'requests',
     quota_scope: 'account_daily_or_monthly',
     quota_reset_semantics: 'daily_utc_for_free_workers',
-    usage_api_source: 'GET /accounts/{id}/billable-usage & POST /client/v4/graphql workersInvocationsAdaptiveGroups',
+    usage_api_source: 'GET /accounts/{id}/billable-usage & POST /client/v4/graphql workersInvocationsAdaptive',
     artifact_storage_behavior: 'R2 / KV / D1 / Pages static bundles',
     deployment_targets: ['workers.dev', 'pages.dev', 'custom_domains'],
     network_storage_limits: { free_worker_script_mb: 3, free_daily_requests: 100000 },
