@@ -82,3 +82,23 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #C83214;
 }
+
+/* Canonical durable execution activity pulse & active context glow */
+@keyframes atax-activity-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(1.22);
+  }
+}
+
+.atax-activity-pulse {
+  animation: atax-activity-pulse 1.8s ease-in-out infinite;
+}
+
+.atax-context-glow {
+  box-shadow: 0 0 0 2px rgba(134, 239, 172, 0.45), 0 0 18px 2px rgba(134, 239, 172, 0.22);
+}
