@@ -144,6 +144,25 @@ export function resolveAuthHeader(authReference, env = {}) {
     }
   }
 
+  const aliasOriginal = parts.length >= 2 ? parts[parts.length - 1] : '';
+  const aiProvider = (
+    parts.length >= 3 && parts[0].toLowerCase() === 'ai' ? parts[parts.length - 2] : provider
+  )
+    .toLowerCase()
+    .replace(/-/g, '_');
+  if (aiProvider && /^[A-Za-z][A-Za-z0-9_]{0,47}$/.test(aliasOriginal)) {
+    for (const key of [
+      `AI_KEY_${aiProvider}__${aliasOriginal}`,
+      `AI_KEY_${aiProvider}__${alias}`,
+      `AI_KEY_${aiProvider.toUpperCase()}__${alias}`,
+    ]) {
+      const val = env[key];
+      if (typeof val === 'string' && val.trim()) {
+        return { headers: { authorization: `Bearer ${val.trim()}` }, secretValue: val.trim() };
+      }
+    }
+  }
+
   throw new Error(`Credential unavailable for auth_reference: ${ref}`);
 }
 

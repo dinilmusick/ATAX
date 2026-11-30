@@ -573,16 +573,54 @@ export async function fetchProviderUsageSnapshot(
       const limit = typeof data.data.limit === 'number' ? data.data.limit : null;
       const used = typeof data.data.usage === 'number' ? data.data.usage : null;
       const remaining = typeof data.data.limit_remaining === 'number' ? data.data.limit_remaining : limit !== null && used !== null ? Math.max(0, limit - used) : null;
+      if (limit !== null) {
+        return normalizeUsageSnapshot(
+          {
+            capability: cap,
+            quota_total: limit,
+            quota_used: used,
+            quota_remaining: remaining,
+            unit: 'credits',
+            observed_at: nowIso,
+            source: 'openrouter_auth_key',
+            confidence: remaining !== null ? 'fresh' : 'unavailable',
+          },
+          manifest
+        );
+      }
+      const creditsRes = await fetchJsonWithTimeout(fetcher, 'https://openrouter.ai/api/v1/credits', {
+        method: 'GET',
+        headers,
+      });
+      const credits = creditsRes.res?.ok ? creditsRes.data?.data : null;
+      const totalCredits = typeof credits?.total_credits === 'number' ? credits.total_credits : null;
+      const totalUsage = typeof credits?.total_usage === 'number' ? credits.total_usage : null;
+      if (totalCredits !== null) {
+        return normalizeUsageSnapshot(
+          {
+            capability: cap,
+            quota_total: totalCredits,
+            quota_used: totalUsage,
+            quota_remaining: totalUsage !== null ? Math.max(0, Number((totalCredits - totalUsage).toFixed(6))) : null,
+            unit: 'credits',
+            observed_at: nowIso,
+            source: 'openrouter_credits_api',
+            confidence: 'fresh',
+            note: 'Key has no credit limit; total purchased credits and usage from the OpenRouter credits API.',
+          },
+          manifest
+        );
+      }
       return normalizeUsageSnapshot(
         {
           capability: cap,
-          quota_total: limit,
+          quota_total: null,
           quota_used: used,
-          quota_remaining: remaining,
+          quota_remaining: null,
           unit: 'credits',
           observed_at: nowIso,
           source: 'openrouter_auth_key',
-          confidence: remaining !== null ? 'fresh' : 'unavailable',
+          confidence: 'unavailable',
         },
         manifest
       );
@@ -686,7 +724,7 @@ export async function fetchProviderUsageSnapshot(
             : 100000;
       const gqlQuery = {
         query:
-          'query($accountTag: String!, $since: Time!, $until: Time!) { viewer { accounts(filter: { accountTag: $accountTag }) { workersInvocationsAdaptiveGroups(limit: 100, filter: { datetime_geq: $since, datetime_leq: $until }) { sum { requests subrequests } } } } }',
+          'query($accountTag: String!, $since: Time!, $until: Time!) { viewer { accounts(filter: { accountTag: $accountTag }) { workersInvocationsAdaptive(limit: 100, filter: { datetime_geq: $since, datetime_leq: $until }) { sum { requests subrequests } } } } }',
         variables: { accountTag: cfAccountId, since: dayStart, until: nowIso },
       };
       const gqlRes = await fetchJsonWithTimeout(fetcher, 'https://api.cloudflare.com/client/v4/graphql', {
@@ -694,10 +732,17 @@ export async function fetchProviderUsageSnapshot(
         headers: { ...headers, 'Content-Type': 'application/json' },
         body: JSON.stringify(gqlQuery),
       });
+      const gqlErrors = Array.isArray(gqlRes.data?.errors) ? gqlRes.data.errors : [];
+      const errorSummary = gqlErrors
+        .map((e) => String(e?.message || '').trim())
+        .filter(Boolean)
+        .slice(0, 3)
+        .join('; ')
+        .slice(0, 240);
       const accountsNode = gqlRes.data?.data?.viewer?.accounts;
-      if (gqlRes.res?.ok && !Array.isArray(gqlRes.data?.errors) && Array.isArray(accountsNode)) {
-        const groups = Array.isArray(accountsNode[0]?.workersInvocationsAdaptiveGroups)
-          ? accountsNode[0].workersInvocationsAdaptiveGroups
+      if (gqlRes.res?.ok && Array.isArray(accountsNode)) {
+        const groups = Array.isArray(accountsNode[0]?.workersInvocationsAdaptive)
+          ? accountsNode[0].workersInvocationsAdaptive
           : [];
         const usedRequests = groups.reduce((sum, g) => sum + Number(g?.sum?.requests || 0), 0);
         return normalizeUsageSnapshot(
@@ -711,11 +756,25 @@ export async function fetchProviderUsageSnapshot(
             observed_at: nowIso,
             source: 'cloudflare_graphql_workers_invocations',
             confidence: 'fresh',
-            note: `Cloudflare Workers GraphQL invocations today (${usedRequests}/${dailyLimit} daily requests).`,
+            note: `Cloudflare Workers GraphQL invocations today (${usedRequests}/${dailyLimit} daily requests).${errorSummary ? ` Partial GraphQL errors: ${errorSummary}` : ''}`,
           },
           manifest
         );
       }
+      return normalizeUsageSnapshot(
+        {
+          capability: cap,
+          quota_total: dailyLimit,
+          quota_used: null,
+          quota_remaining: null,
+          unit: 'requests',
+          observed_at: nowIso,
+          source: 'cloudflare_graphql_unavailable',
+          confidence: 'unavailable',
+          note: `Cloudflare Workers GraphQL unavailable (HTTP ${gqlRes.res?.status ?? 'unknown'}${errorSummary ? `: ${errorSummary}` : ''}). Token requires Account Analytics:Read permission for workersInvocationsAdaptive.`,
+        },
+        manifest
+      );
     }
   }
 
@@ -738,42 +797,69 @@ export async function fetchProviderUsageSnapshot(
         : tier === 'free'
           ? 191.9
           : null;
-    if (orgId) {
-      const now = new Date();
-      const monthStart = `${now.toISOString().slice(0, 7)}-01T00:00:00Z`;
-      const nextMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString();
-      const consRes = await fetchJsonWithTimeout(
-        fetcher,
-        `https://console.neon.tech/api/v2/consumption_history/v2/projects?from=${encodeURIComponent(monthStart)}&to=${encodeURIComponent(nowIso)}&granularity=monthly&org_id=${encodeURIComponent(orgId)}`,
-        { method: 'GET', headers }
-      );
-      if (consRes.res?.ok && Array.isArray(consRes.data?.projects)) {
-        let computeSeconds = 0;
-        for (const proj of consRes.data.projects) {
-          for (const period of Array.isArray(proj?.periods) ? proj.periods : []) {
-            for (const c of Array.isArray(period?.consumption) ? period.consumption : []) {
-              computeSeconds += Number(c?.compute_time_seconds ?? c?.active_time_seconds ?? 0);
+    const now = new Date();
+    const monthStart = `${now.toISOString().slice(0, 7)}-01T00:00:00Z`;
+    const nextMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString();
+    const orgQs = orgId ? `&org_id=${encodeURIComponent(orgId)}` : '';
+    const consRes = await fetchJsonWithTimeout(
+      fetcher,
+      `https://console.neon.tech/api/v2/consumption_history/v2/projects?from=${encodeURIComponent(monthStart)}&to=${encodeURIComponent(nowIso)}&granularity=monthly${orgQs}&metrics=compute_unit_seconds`,
+      { method: 'GET', headers }
+    );
+    if (consRes.res?.ok && Array.isArray(consRes.data?.projects)) {
+      let computeSeconds = 0;
+      for (const proj of consRes.data.projects) {
+        for (const period of Array.isArray(proj?.periods) ? proj.periods : []) {
+          for (const c of Array.isArray(period?.consumption) ? period.consumption : []) {
+            if (Array.isArray(c?.metrics)) {
+              for (const m of c.metrics) {
+                if (m?.metric_name === 'compute_unit_seconds') {
+                  computeSeconds += Number(m?.value || 0);
+                }
+              }
+            } else {
+              computeSeconds += Number(c?.compute_unit_seconds ?? c?.compute_time_seconds ?? c?.active_time_seconds ?? 0);
             }
           }
         }
-        const usedHours = Number((computeSeconds / 3600).toFixed(3));
-        return normalizeUsageSnapshot(
-          {
-            capability: cap,
-            quota_total: monthlyLimit,
-            quota_used: usedHours,
-            quota_remaining: monthlyLimit !== null ? Math.max(0, Number((monthlyLimit - usedHours).toFixed(3))) : null,
-            unit: 'compute_hours',
-            reset_at: nextMonth,
-            observed_at: nowIso,
-            source: 'neon_consumption_history_v2',
-            confidence: 'fresh',
-            note: `Neon monthly compute usage across ${consRes.data.projects.length} project(s).`,
-          },
-          manifest
-        );
       }
+      const usedHours = Number((computeSeconds / 3600).toFixed(3));
+      return normalizeUsageSnapshot(
+        {
+          capability: cap,
+          quota_total: monthlyLimit,
+          quota_used: usedHours,
+          quota_remaining: monthlyLimit !== null ? Math.max(0, Number((monthlyLimit - usedHours).toFixed(3))) : null,
+          unit: 'compute_hours',
+          reset_at: nextMonth,
+          observed_at: nowIso,
+          source: 'neon_consumption_history_v2',
+          confidence: 'fresh',
+          note: `Neon monthly compute usage across ${consRes.data.projects.length} project(s).`,
+        },
+        manifest
+      );
     }
+    const neonErr =
+      typeof consRes.data?.message === 'string'
+        ? consRes.data.message
+        : typeof consRes.data?.error === 'string'
+          ? consRes.data.error
+          : null;
+    return normalizeUsageSnapshot(
+      {
+        capability: cap,
+        quota_total: monthlyLimit,
+        quota_used: null,
+        quota_remaining: null,
+        unit: 'compute_hours',
+        observed_at: nowIso,
+        source: 'neon_consumption_history_unavailable',
+        confidence: 'unavailable',
+        note: `Neon consumption history v2 unavailable (HTTP ${consRes.res?.status ?? 'unknown'}${neonErr ? `: ${neonErr.slice(0, 160)}` : ''}). v2 metrics require a Launch plan or above; free-plan credentials may be denied access.`,
+      },
+      manifest
+    );
   }
 
   if (provider === 'supabase') {

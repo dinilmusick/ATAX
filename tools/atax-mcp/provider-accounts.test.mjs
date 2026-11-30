@@ -148,7 +148,7 @@ test('fetchProviderUsageSnapshot queries live APIs for cloudflare, neon, supabas
   const cfSnap=await fetchProviderUsageSnapshot(
     {provider:'cloudflare',alias:'TODADJP',token:'cf-tok',accountId:'acct-1',capability:'compute'},
     async(url)=>url.includes('/graphql')
-      ? Response.json({data:{viewer:{accounts:[{workersInvocationsAdaptiveGroups:[{sum:{requests:1250,subrequests:400}}]}]}}})
+      ? Response.json({data:{viewer:{accounts:[{workersInvocationsAdaptive:[{sum:{requests:1250,subrequests:400}}]}]}}})
       : Response.json({success:true,result:[]})
   );
   assert.equal(cfSnap.confidence,'fresh');
@@ -156,10 +156,16 @@ test('fetchProviderUsageSnapshot queries live APIs for cloudflare, neon, supabas
   assert.equal(cfSnap.quota_used,1250);
   assert.equal(cfSnap.quota_remaining,98750);
 
+  const neonUrls=[];
   const neonSnap=await fetchProviderUsageSnapshot(
     {provider:'neon',alias:'TODADJP',token:'neon-tok',accountId:'org-1',capability:'storage'},
-    async()=>Response.json({projects:[{periods:[{consumption:[{compute_time_seconds:7200}]}]}]})
+    async(url)=>{
+      neonUrls.push(url);
+      return Response.json({projects:[{periods:[{consumption:[{metrics:[{metric_name:'compute_unit_seconds',value:7200}]}]}]}]});
+    }
   );
+  assert.ok(neonUrls.some(u=>u.includes('metrics=compute_unit_seconds')));
+  assert.ok(neonUrls.some(u=>u.includes('org_id=org-1')));
   assert.equal(neonSnap.confidence,'fresh');
   assert.equal(neonSnap.quota_used,2);
   assert.equal(neonSnap.quota_remaining,189.9);
@@ -175,4 +181,90 @@ test('fetchProviderUsageSnapshot queries live APIs for cloudflare, neon, supabas
   assert.equal(groqSnap.quota_total,6000);
   assert.equal(groqSnap.quota_remaining,5400);
   assert.equal(groqSnap.unit,'tokens_per_minute');
+});
+
+test('fetchProviderUsageSnapshot tolerates partial Cloudflare GraphQL errors when data is present',async()=>{
+  const cfSnap=await fetchProviderUsageSnapshot(
+    {provider:'cloudflare',alias:'TODADJP',token:'cf-tok',accountId:'acct-1',capability:'compute'},
+    async(url)=>url.includes('/graphql')
+      ? Response.json({
+          data:{viewer:{accounts:[{workersInvocationsAdaptive:[{sum:{requests:900,subrequests:100}}]}]}},
+          errors:[{message:'intermittent analytics timeout'}],
+        })
+      : Response.json({success:true,result:[]})
+  );
+  assert.equal(cfSnap.source,'cloudflare_graphql_workers_invocations');
+  assert.equal(cfSnap.confidence,'fresh');
+  assert.equal(cfSnap.quota_used,900);
+  assert.ok(cfSnap.note.includes('Partial GraphQL errors'));
+  assert.ok(cfSnap.note.includes('intermittent analytics timeout'));
+});
+
+test('fetchProviderUsageSnapshot reports Cloudflare GraphQL failure details instead of a blank fallback',async()=>{
+  const cfSnap=await fetchProviderUsageSnapshot(
+    {provider:'cloudflare',alias:'TODADJP',token:'cf-tok',accountId:'acct-1',capability:'compute'},
+    async(url)=>url.includes('/graphql')
+      ? Response.json({errors:[{message:'account is not authorized for analytics'}]},{status:200})
+      : Response.json({success:true,result:[]})
+  );
+  assert.equal(cfSnap.source,'cloudflare_graphql_unavailable');
+  assert.equal(cfSnap.confidence,'unavailable');
+  assert.ok(cfSnap.note.includes('account is not authorized for analytics'));
+  assert.ok(cfSnap.note.includes('Account Analytics:Read'));
+});
+
+test('fetchProviderUsageSnapshot surfaces Neon consumption history failures with plan context',async()=>{
+  const neonSnap=await fetchProviderUsageSnapshot(
+    {provider:'neon',alias:'TODADJP',token:'neon-tok',accountId:'org-1',capability:'storage'},
+    async()=>Response.json({message:'Consumption history v2 is not available on the free plan'},{status:403})
+  );
+  assert.equal(neonSnap.source,'neon_consumption_history_unavailable');
+  assert.equal(neonSnap.confidence,'unavailable');
+  assert.ok(neonSnap.note.includes('HTTP 403'));
+  assert.ok(neonSnap.note.includes('free plan'));
+});
+
+test('fetchProviderUsageSnapshot falls back to legacy Neon consumption keys when metrics array is absent',async()=>{
+  const neonSnap=await fetchProviderUsageSnapshot(
+    {provider:'neon',alias:'TODADJP',token:'neon-tok',accountId:'org-1',capability:'storage'},
+    async()=>Response.json({projects:[{periods:[{consumption:[{compute_time_seconds:3600}]}]}]})
+  );
+  assert.equal(neonSnap.confidence,'fresh');
+  assert.equal(neonSnap.quota_used,1);
+  assert.equal(neonSnap.quota_remaining,190.9);
+});
+
+test('fetchProviderUsageSnapshot uses the OpenRouter credits API when the key has no credit limit',async()=>{
+  const urls=[];
+  const snap=await fetchProviderUsageSnapshot(
+    {provider:'openrouter',alias:'TODADJP_GMAIL_COM',token:'or-tok',capability:'inference'},
+    async(url)=>{
+      urls.push(url);
+      return url.endsWith('/auth/key')
+        ? Response.json({data:{label:'main',usage:0.010287872,limit:null,limit_remaining:null}})
+        : Response.json({data:{total_credits:50,total_usage:12.5}});
+    }
+  );
+  assert.ok(urls.some(u=>u.endsWith('/api/v1/credits')));
+  assert.equal(snap.source,'openrouter_credits_api');
+  assert.equal(snap.confidence,'fresh');
+  assert.equal(snap.quota_total,50);
+  assert.equal(snap.quota_used,12.5);
+  assert.equal(snap.quota_remaining,37.5);
+});
+
+test('fetchProviderUsageSnapshot keeps key-limit quota when the OpenRouter key has a credit limit',async()=>{
+  const urls=[];
+  const snap=await fetchProviderUsageSnapshot(
+    {provider:'openrouter',alias:'TODADJP_GMAIL_COM',token:'or-tok',capability:'inference'},
+    async(url)=>{
+      urls.push(url);
+      return Response.json({data:{label:'main',usage:2,limit:20,limit_remaining:18}});
+    }
+  );
+  assert.ok(!urls.some(u=>u.endsWith('/api/v1/credits')));
+  assert.equal(snap.source,'openrouter_auth_key');
+  assert.equal(snap.confidence,'fresh');
+  assert.equal(snap.quota_total,20);
+  assert.equal(snap.quota_remaining,18);
 });
