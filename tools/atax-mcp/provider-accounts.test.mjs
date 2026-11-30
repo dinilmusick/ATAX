@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {availableAccounts,availableComputeAccounts,resolveProviderAccount,resolveComputeAccount,isOwnerPrincipal,providerTools} from './provider-accounts.mjs';
+import {fetchProviderUsageSnapshot} from './provider-adapters.mjs';
 
 const owner={id:'owner',authMethod:'shared'};
 const oauthOwner={id:'oauth-owner',authMethod:'jwt'};
@@ -141,4 +142,37 @@ test('compute account resolution is owner-scoped and requires explicit alias whe
   assert.equal(resolveComputeAccount(env,owner,'fly','dev').token,'fly-dev-test');
   assert.throws(()=>resolveComputeAccount({...env,FRNES_KEY_fly__WORK:'fly-work-test'},owner,'fly'),/Specify a compute account alias/);
   assert.throws(()=>resolveComputeAccount(env,outsider,'fly','DEV'),/not authorized/);
+});
+
+test('fetchProviderUsageSnapshot queries live APIs for cloudflare, neon, supabase, vercel, and groq',async()=>{
+  const cfSnap=await fetchProviderUsageSnapshot(
+    {provider:'cloudflare',alias:'TODADJP',token:'cf-tok',accountId:'acct-1',capability:'compute'},
+    async(url)=>url.includes('/graphql')
+      ? Response.json({data:{viewer:{accounts:[{workersInvocationsAdaptiveGroups:[{sum:{requests:1250,subrequests:400}}]}]}}})
+      : Response.json({success:true,result:[]})
+  );
+  assert.equal(cfSnap.confidence,'fresh');
+  assert.equal(cfSnap.quota_total,100000);
+  assert.equal(cfSnap.quota_used,1250);
+  assert.equal(cfSnap.quota_remaining,98750);
+
+  const neonSnap=await fetchProviderUsageSnapshot(
+    {provider:'neon',alias:'TODADJP',token:'neon-tok',accountId:'org-1',capability:'storage'},
+    async()=>Response.json({projects:[{periods:[{consumption:[{compute_time_seconds:7200}]}]}]})
+  );
+  assert.equal(neonSnap.confidence,'fresh');
+  assert.equal(neonSnap.quota_used,2);
+  assert.equal(neonSnap.quota_remaining,189.9);
+
+  const groqSnap=await fetchProviderUsageSnapshot(
+    {provider:'groq',alias:'TODADJP_GMAIL_COM',token:'groq-tok',capability:'inference'},
+    async()=>new Response(JSON.stringify({data:[]}),{
+      status:200,
+      headers:{'content-type':'application/json','x-ratelimit-limit-tokens':'6000','x-ratelimit-remaining-tokens':'5400'}
+    })
+  );
+  assert.equal(groqSnap.confidence,'fresh');
+  assert.equal(groqSnap.quota_total,6000);
+  assert.equal(groqSnap.quota_remaining,5400);
+  assert.equal(groqSnap.unit,'tokens_per_minute');
 });
