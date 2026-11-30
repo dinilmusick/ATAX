@@ -853,6 +853,20 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   }, [rawSubstrate, navScope]);
 
   // Sticky note & grouping box mutation callbacks
+  const handleUpdateNoteName = useCallback(
+    (id: string, name: string) => {
+      setStickyNotes((prev) => {
+        const current = prev.find((n) => n.id === id);
+        if (!current) return prev;
+        const unique = ensureUniqueStickyNoteName(prev, current.scopeKey, name, id);
+        const next = prev.map((n) => (n.id === id ? { ...n, name: unique } : n));
+        saveStickyNotes(next);
+        return next;
+      });
+    },
+    []
+  );
+
   const handleUpdateNoteText = useCallback((id: string, text: string) => {
     setStickyNotes((prev) => {
       const next = prev.map((n) => (n.id === id ? { ...n, text } : n));
@@ -942,6 +956,14 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     },
     []
   );
+
+  const handleUpdateObjectValue = useCallback((id: string, value: string) => {
+    setObjectVariables((prev) => {
+      const next = prev.map((v) => (v.id === id ? { ...v, value } : v));
+      saveObjectVariables(next);
+      return next;
+    });
+  }, []);
 
   const decorateNodeData = useCallback(
     (nodeType: NodeTypeKey, nodeId: string, baseData: Record<string, unknown>) => ({
@@ -1104,33 +1126,152 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           };
         });
 
-      const scopedNotes: Node[] = stickyNotes
-        .filter((n) => n.scopeKey === targetScopeKey)
-        .map((n) => ({
-          id: n.id,
-          type: 'stickyNoteNode',
-          position: { x: n.x, y: n.y },
-          width: n.width,
-          height: n.height,
-          zIndex: 15,
-          style: { width: n.width, height: n.height, zIndex: 15 },
-          data: {
+      const scopedNotes: Node[] = (() => {
+        const parentScopes: string[] = [];
+        if (navScope.level === 'goal') {
+          const goalObj = substrateData?.goals.find((g) => g.id === navScope.goalId);
+          if (goalObj?.visionId) parentScopes.push(`visions:vision:${goalObj.visionId}`);
+        } else if (navScope.level === 'task') {
+          const taskObj = substrateData?.tasks.find((t) => t.id === navScope.taskId);
+          if (taskObj?.goalId) {
+            parentScopes.push(`visions:goal:${taskObj.goalId}`);
+            const goalObj = substrateData?.goals.find((g) => g.id === taskObj.goalId);
+            if (goalObj?.visionId) parentScopes.push(`visions:vision:${goalObj.visionId}`);
+          }
+        }
+        const resolved = resolveScopedContextNotes(stickyNotes, targetScopeKey, parentScopes);
+
+        // Include canonical Agent Heartbeat Sticky Note when focused on an Agent Task
+        if (navScope.level === 'task') {
+          const taskObj = substrateData?.tasks.find((t) => t.id === navScope.taskId);
+          if (taskObj && taskObj.executionActorType === 'agent' && taskObj.execution?.heartbeat) {
+            const hb = taskObj.execution.heartbeat;
+            resolved.push({
+              id: hb.noteId,
+              scopeKey: targetScopeKey,
+              name: 'Agent Heartbeat',
+              text: hb.text || '',
+              color: '#BBF7D0',
+              x: 24,
+              y: -195,
+              width: 240,
+              height: 150,
+              isHeartbeat: true,
+              readOnly: true,
+              heartbeatAt: hb.heartbeatAt,
+              taskId: taskObj.id,
+            });
+          }
+        }
+
+        const activeContextIds = new Set(
+          (substrateData?.tasks || [])
+            .map((t) => t.execution?.activeContextNodeId)
+            .filter((id): id is string => Boolean(id))
+        );
+
+        return resolved.map((n) => {
+          const saved = scopedSavedPos[n.id];
+          const pos = saved ? { x: saved.x, y: saved.y } : { x: n.x, y: n.y };
+          const stableId = n.sourceNoteId || n.id;
+          const isActive = activeContextIds.has(n.id) || activeContextIds.has(stableId);
+          return {
             id: n.id,
-            text: n.text,
-            color: n.color,
-            disableFloat: true,
-            onUpdateText: handleUpdateNoteText,
-            onUpdateColor: handleUpdateNoteColor,
-            onDelete: handleDeleteNote,
-            onResizeFinish: handleResizeNote,
-          } satisfies StickyNoteNodeData,
-        }));
+            type: 'stickyNoteNode',
+            position: pos,
+            width: n.width,
+            height: n.height,
+            zIndex: 15,
+            style: { width: n.width, height: n.height, zIndex: 15 },
+            data: {
+              id: n.id,
+              name: n.name,
+              text: n.text,
+              color: n.color,
+              sourceNoteId: n.sourceNoteId,
+              isProxy: n.isProxy,
+              readOnly: n.readOnly,
+              isHeartbeat: n.isHeartbeat,
+              heartbeatAt: n.heartbeatAt,
+              activeContext: isActive,
+              disableFloat: true,
+              onUpdateName: handleUpdateNoteName,
+              onUpdateText: handleUpdateNoteText,
+              onUpdateColor: handleUpdateNoteColor,
+              onDelete: handleDeleteNote,
+              onResizeFinish: handleResizeNote,
+            } satisfies StickyNoteNodeData,
+          };
+        });
+      })();
+
+      const scopedObjectVars: Node[] = objectVariables
+        .filter((ov) => ov.scopeKey === targetScopeKey)
+        .map((ov) => {
+          const saved = scopedSavedPos[ov.id];
+          const pos = saved ? { x: saved.x, y: saved.y } : { x: ov.x, y: ov.y };
+          return {
+            id: ov.id,
+            type: 'objectVariableNode',
+            position: pos,
+            width: OBJECT_VARIABLE_NODE_SIZE.width,
+            height: OBJECT_VARIABLE_NODE_SIZE.height,
+            style: {
+              width: OBJECT_VARIABLE_NODE_SIZE.width,
+              height: OBJECT_VARIABLE_NODE_SIZE.height,
+            },
+            data: decorateNodeData('object_variable', ov.id, {
+              ...ov,
+              onUpdateValue: handleUpdateObjectValue,
+            }),
+          };
+        });
+
+      const scopedEvalNodes: Node[] = evalNodes
+        .filter((en) => en.scopeKey === targetScopeKey)
+        .map((en) => {
+          const saved = scopedSavedPos[en.id];
+          const pos = saved ? { x: saved.x, y: saved.y } : { x: en.x, y: en.y };
+          const incomingSourceEdge = customEdges.find(
+            (ce) =>
+              ce.scopeKey === targetScopeKey &&
+              ce.target === en.id &&
+              (ce.targetHandle || '').startsWith('source-in')
+          );
+          const upstreamVar = incomingSourceEdge
+            ? objectVariables.find((ov) => ov.id === incomingSourceEdge.source)
+            : undefined;
+          const upstreamTask = incomingSourceEdge
+            ? substrateData?.tasks.find((t) => t.id === incomingSourceEdge.source)
+            : undefined;
+          const upstreamValue =
+            upstreamVar !== undefined
+              ? upstreamVar.value
+              : upstreamTask !== undefined
+              ? upstreamTask.occupancy.currentStep || upstreamTask.status
+              : undefined;
+
+          return {
+            id: en.id,
+            type: 'evalFlowNode',
+            position: pos,
+            width: EVAL_NODE_SIZE.width,
+            height: EVAL_NODE_SIZE.height,
+            style: { width: EVAL_NODE_SIZE.width, height: EVAL_NODE_SIZE.height },
+            data: decorateNodeData('eval_node', en.id, {
+              ...en,
+              upstreamValue,
+            }),
+          };
+        });
 
       return [
         ...scopedGroups,
         ...substrateNodes,
         ...scopedCustomDomain,
         ...scopedBranching,
+        ...scopedObjectVars,
+        ...scopedEvalNodes,
         ...scopedNotes,
       ];
     },
@@ -1140,16 +1281,23 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       baseSubstrateGraph.nodes,
       customDomainNodes,
       branchingNodes,
+      objectVariables,
+      evalNodes,
+      customEdges,
+      navScope,
+      substrateData,
       stickyNotes,
       decorateNodeData,
       handleUpdateGroupTitle,
       handleUpdateGroupColor,
       handleDeleteGroup,
       handleResizeGroup,
+      handleUpdateNoteName,
       handleUpdateNoteText,
       handleUpdateNoteColor,
       handleDeleteNote,
       handleResizeNote,
+      handleUpdateObjectValue,
     ]
   );
 
@@ -1228,6 +1376,30 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         if (changed) saveBranchingNodes(next);
         return changed ? next : prev;
       });
+
+      setObjectVariables((prev) => {
+        let changed = false;
+        const next = prev.map((n) => {
+          const u = updateMap.get(n.id);
+          if (!u) return n;
+          changed = true;
+          return { ...n, x: u.x, y: u.y };
+        });
+        if (changed) saveObjectVariables(next);
+        return changed ? next : prev;
+      });
+
+      setEvalNodes((prev) => {
+        let changed = false;
+        const next = prev.map((n) => {
+          const u = updateMap.get(n.id);
+          if (!u) return n;
+          changed = true;
+          return { ...n, x: u.x, y: u.y };
+        });
+        if (changed) saveEvalNodes(next);
+        return changed ? next : prev;
+      });
     },
     [scopeKey]
   );
@@ -1291,19 +1463,34 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     setEdges,
   ]);
 
-  // Connect nodes by dragging from any handle to any handle
+  // Connect nodes by dragging from any handle to any handle, enforcing typed port compatibility
   const handleConnect = useCallback(
     (connection: Connection) => {
       if (!connection.source || !connection.target || connection.source === connection.target) {
         return;
       }
+      const srcPort = parseTypedHandle(connection.sourceHandle);
+      const tgtPort = parseTypedHandle(connection.targetHandle);
+      if (!arePortTypesCompatible(srcPort.dataType, tgtPort.dataType)) {
+        setConnectionWarning(
+          `Incompatible typed connection: ${srcPort.dataType} output cannot connect to ${tgtPort.dataType} input.`
+        );
+        return;
+      }
+      setConnectionWarning(null);
+      const label =
+        srcPort.dataType !== 'any' || tgtPort.dataType !== 'any'
+          ? `${srcPort.dataType}`
+          : 'flow';
       const created = createCustomEdge(
         scopeKey,
         connection.source,
         connection.target,
         connection.sourceHandle,
         connection.targetHandle,
-        'flow'
+        label,
+        srcPort.dataType,
+        tgtPort.dataType
       );
       if (!created) return;
       setCustomEdges((prev) => {
@@ -1414,14 +1601,77 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
   const handleAddStickyNoteAt = useCallback(
     (flowX: number, flowY: number) => {
-      const note = createStickyNote(scopeKey, flowX - 110, flowY - 82);
       setStickyNotes((prev) => {
+        const note = createStickyNote(scopeKey, flowX - 110, flowY - 82, undefined, undefined, prev);
         const next = [...prev, note];
         saveStickyNotes(next);
         return next;
       });
     },
     [scopeKey]
+  );
+
+  const handleAddObjectVariableAt = useCallback(
+    (
+      flowX: number,
+      flowY: number,
+      opts?: { ownerScope?: VariableScopeLevel; ownerId?: string; name?: string; valueType?: PortDataType }
+    ) => {
+      const ownerScope: VariableScopeLevel =
+        opts?.ownerScope ||
+        (navScope.level === 'task'
+          ? 'task'
+          : navScope.level === 'goal'
+          ? 'goal'
+          : 'vision');
+      const ownerId =
+        opts?.ownerId ||
+        (navScope.level === 'task'
+          ? navScope.taskId
+          : navScope.level === 'goal'
+          ? navScope.goalId
+          : navScope.level === 'vision'
+          ? navScope.visionId
+          : 'root');
+      const count = objectVariables.filter((v) => v.scopeKey === scopeKey).length + 1;
+      const item = createObjectVariable(
+        scopeKey,
+        ownerScope,
+        ownerId,
+        opts?.name || `var_${count}`,
+        opts?.valueType || 'string',
+        '',
+        flowX - OBJECT_VARIABLE_NODE_SIZE.width * 0.5,
+        flowY - OBJECT_VARIABLE_NODE_SIZE.height * 0.5
+      );
+      setObjectVariables((prev) => {
+        const next = [...prev, item];
+        saveObjectVariables(next);
+        return next;
+      });
+    },
+    [navScope, objectVariables, scopeKey]
+  );
+
+  const handleAddEvalNodeAt = useCallback(
+    (flowX: number, flowY: number) => {
+      const count = evalNodes.filter((e) => e.scopeKey === scopeKey).length + 1;
+      const item = createEvalNode(
+        scopeKey,
+        `Eval Gate ${count}`,
+        'string',
+        '',
+        'nonempty',
+        flowX - EVAL_NODE_SIZE.width * 0.5,
+        flowY - EVAL_NODE_SIZE.height * 0.5
+      );
+      setEvalNodes((prev) => {
+        const next = [...prev, item];
+        saveEvalNodes(next);
+        return next;
+      });
+    },
+    [evalNodes, scopeKey]
   );
 
   const handleAddGroupingBoxAt = useCallback(
@@ -1456,6 +1706,16 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     setCustomDomainNodes((prev) => {
       const next = prev.filter((c) => c.id !== nodeId);
       if (next.length !== prev.length) saveCustomDomainNodes(next);
+      return next;
+    });
+    setObjectVariables((prev) => {
+      const next = prev.filter((v) => v.id !== nodeId);
+      if (next.length !== prev.length) saveObjectVariables(next);
+      return next;
+    });
+    setEvalNodes((prev) => {
+      const next = prev.filter((e) => e.id !== nodeId);
+      if (next.length !== prev.length) saveEvalNodes(next);
       return next;
     });
     setCustomEdges((prev) => {
@@ -1600,6 +1860,16 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         setSelectedItem({ kind: 'branching', data: branching });
         return;
       }
+      const objVar = objectVariables.find((v) => v.id === nodeId);
+      if (objVar) {
+        setSelectedItem({ kind: 'object_variable', data: objVar });
+        return;
+      }
+      const evalNode = evalNodes.find((e) => e.id === nodeId);
+      if (evalNode) {
+        setSelectedItem({ kind: 'eval_node', data: evalNode });
+        return;
+      }
       if (!substrateData) return;
       const v = substrateData.visions.find((x) => x.id === nodeId);
       if (v) {
@@ -1616,7 +1886,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         setSelectedItem({ kind: 'task', data: t, isCustom: customDomainIds.has(t.id) });
       }
     },
-    [branchingNodes, substrateData, customDomainIds]
+    [branchingNodes, objectVariables, evalNodes, substrateData, customDomainIds]
   );
 
   const handleNodeClick = useCallback(
@@ -1637,19 +1907,16 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       } else if (node.type === 'goalNode') {
         enterGoal(node.id);
       } else if (node.type === 'taskNode') {
-        const taskData = node.data as Partial<TaskGraphNodeData>;
-        if (taskData.executionActorType === 'human') {
+        const foundTask = substrateData?.tasks.find((t) => t.id === node.id);
+        if (foundTask) {
           setContextMenu(null);
-          setHumanWorkspaceTask({
-            id: node.id,
-            title: typeof taskData.title === 'string' ? taskData.title : 'Human Task',
-          });
+          setWorkspaceTask(foundTask);
           return;
         }
         enterTask(node.id);
       }
     },
-    [enterVision, enterGoal, enterTask]
+    [enterVision, enterGoal, enterTask, substrateData]
   );
 
   const handleEdgeClick = useCallback(
@@ -1670,6 +1937,14 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       const latest = branchingNodes.find((b) => b.id === selectedItem.data.id);
       return latest ? { kind: 'branching', data: latest } : null;
     }
+    if (selectedItem.kind === 'object_variable') {
+      const latest = objectVariables.find((v) => v.id === selectedItem.data.id);
+      return latest ? { kind: 'object_variable', data: latest } : null;
+    }
+    if (selectedItem.kind === 'eval_node') {
+      const latest = evalNodes.find((e) => e.id === selectedItem.data.id);
+      return latest ? { kind: 'eval_node', data: latest } : null;
+    }
     if (selectedItem.kind === 'edge') {
       const latest = customEdges.find((e) => e.id === selectedItem.data.id);
       return latest ? { kind: 'edge', data: latest } : null;
@@ -1685,7 +1960,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     }
     const latest = substrateData.tasks.find((t) => t.id === selectedItem.data.id);
     return latest ? { kind: 'task', data: latest, isCustom: selectedItem.isCustom } : null;
-  }, [selectedItem, branchingNodes, customEdges, substrateData]);
+  }, [selectedItem, branchingNodes, objectVariables, evalNodes, customEdges, substrateData]);
 
   // 4-level hierarchy breadcrumbs
   const scopedTask = useMemo(() => {
