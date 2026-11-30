@@ -5,6 +5,8 @@ const SLUG_OR_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const PROJECT_REF = /^[a-z]{20}$/;
 const VERSION = /^[A-Za-z0-9_.-]{1,64}$/;
 const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const FUNCTION_SLUG = /^[a-z0-9][a-z0-9_-]{0,127}$/;
+const BUCKET_ID = /^[A-Za-z0-9._-]{1,128}$/;
 
 const tool = (name, description, scope, inputSchema, invoke) => ({name, description, scope, inputSchema, invoke});
 const schema = (properties = {}, required = []) => ({type: 'object', properties, required, additionalProperties: false});
@@ -597,6 +599,28 @@ async function supabaseSecretsDelete(a, _db, p, ctx) {
   };
 }
 
+async function supabaseTextRequest(fetcher, path, token) {
+  const res = await fetcher(`${SUPABASE_API}${path}`, {
+    method: 'GET',
+    redirect: 'manual',
+    headers: {
+      authorization: `Bearer ${token}`,
+      accept: 'text/plain, application/typescript, application/javascript, application/json',
+      'user-agent': 'atax-mcp-control-plane',
+    },
+  });
+  const rawText = await res.text();
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const parsed = JSON.parse(rawText);
+      msg = parsed?.message || parsed?.error || msg;
+    } catch {}
+    throw new Error(`Supabase API request failed (HTTP ${res.status}: ${String(msg).slice(0, 200)})`);
+  }
+  return rawText;
+}
+
 async function supabaseFunctionsList(a, _db, p, ctx) {
   const selected = resolveProviderAccount(ctx.env, p, 'supabase', a.account);
   const ref = assertProjectRef(a.project_ref);
@@ -615,6 +639,268 @@ async function supabaseFunctionsList(a, _db, p, ctx) {
           verify_jwt: fn.verify_jwt ?? null,
         }))
       : [],
+  };
+}
+
+function assertFunctionSlug(val) {
+  const slug = String(val || '').trim();
+  if (!FUNCTION_SLUG.test(slug)) throw new Error('Valid Edge Function slug is required');
+  return slug;
+}
+
+function assertBucketId(val) {
+  const id = String(val || '').trim();
+  if (!BUCKET_ID.test(id)) throw new Error('Valid Storage bucket_id is required');
+  return id;
+}
+
+async function supabaseFunctionGet(a, _db, p, ctx) {
+  const selected = resolveProviderAccount(ctx.env, p, 'supabase', a.account);
+  const ref = assertProjectRef(a.project_ref);
+  const slug = assertFunctionSlug(a.slug);
+  const fn = await supabaseRequest(ctx.fetcher, `/projects/${encodeURIComponent(ref)}/functions/${encodeURIComponent(slug)}`, selected.token);
+  return {
+    operation: 'supabase_function_get',
+    account: selected.alias,
+    project_ref: ref,
+    function: fn,
+  };
+}
+
+async function supabaseFunctionBodyGet(a, _db, p, ctx) {
+  const selected = resolveProviderAccount(ctx.env, p, 'supabase', a.account);
+  const ref = assertProjectRef(a.project_ref);
+  const slug = assertFunctionSlug(a.slug);
+  const body = await supabaseTextRequest(ctx.fetcher, `/projects/${encodeURIComponent(ref)}/functions/${encodeURIComponent(slug)}/body`, selected.token);
+  return {
+    operation: 'supabase_function_body_get',
+    account: selected.alias,
+    project_ref: ref,
+    slug,
+    body: body.slice(0, 65536),
+    truncated: body.length > 65536,
+  };
+}
+
+async function supabaseFunctionCreate(a, _db, p, ctx) {
+  const selected = resolveProviderAccount(ctx.env, p, 'supabase', a.account);
+  const ref = assertProjectRef(a.project_ref);
+  const slug = assertFunctionSlug(a.slug);
+  const body = {
+    slug,
+    name: String(a.name || slug).trim(),
+    body: String(a.body || ''),
+  };
+  if (!body.body.trim()) throw new Error('Edge Function body is required');
+  if (a.verify_jwt !== undefined) body.verify_jwt = Boolean(a.verify_jwt);
+  if (a.import_map !== undefined) body.import_map = Boolean(a.import_map);
+  if (a.entrypoint_path !== undefined) body.entrypoint_path = String(a.entrypoint_path).trim();
+  if (a.import_map_path !== undefined) body.import_map_path = String(a.import_map_path).trim();
+  const fn = await supabaseRequest(ctx.fetcher, `/projects/${encodeURIComponent(ref)}/functions`, selected.token, {
+    method: 'POST',
+    body,
+  });
+  return {
+    operation: 'supabase_function_create',
+    account: selected.alias,
+    project_ref: ref,
+    function: fn,
+  };
+}
+
+async function supabaseFunctionUpdate(a, _db, p, ctx) {
+  const selected = resolveProviderAccount(ctx.env, p, 'supabase', a.account);
+  const ref = assertProjectRef(a.project_ref);
+  const slug = assertFunctionSlug(a.slug);
+  const body = {};
+  if (a.name !== undefined) body.name = String(a.name).trim();
+  if (a.body !== undefined) body.body = String(a.body);
+  if (a.verify_jwt !== undefined) body.verify_jwt = Boolean(a.verify_jwt);
+  if (a.import_map !== undefined) body.import_map = Boolean(a.import_map);
+  if (a.entrypoint_path !== undefined) body.entrypoint_path = String(a.entrypoint_path).trim();
+  if (a.import_map_path !== undefined) body.import_map_path = String(a.import_map_path).trim();
+  if (Object.keys(body).length === 0) throw new Error('At least one Edge Function field to update is required');
+  const fn = await supabaseRequest(ctx.fetcher, `/projects/${encodeURIComponent(ref)}/functions/${encodeURIComponent(slug)}`, selected.token, {
+    method: 'PATCH',
+    body,
+  });
+  return {
+    operation: 'supabase_function_update',
+    account: selected.alias,
+    project_ref: ref,
+    slug,
+    function: fn,
+  };
+}
+
+async function supabaseFunctionDelete(a, _db, p, ctx) {
+  const selected = resolveProviderAccount(ctx.env, p, 'supabase', a.account);
+  const ref = assertProjectRef(a.project_ref);
+  const slug = assertFunctionSlug(a.slug);
+  await supabaseRequest(ctx.fetcher, `/projects/${encodeURIComponent(ref)}/functions/${encodeURIComponent(slug)}`, selected.token, {
+    method: 'DELETE',
+  });
+  return {
+    operation: 'supabase_function_delete',
+    account: selected.alias,
+    project_ref: ref,
+    slug,
+    deleted: true,
+  };
+}
+
+async function supabaseStorageBucketsList(a, _db, p, ctx) {
+  const selected = resolveProviderAccount(ctx.env, p, 'supabase', a.account);
+  const ref = assertProjectRef(a.project_ref);
+  const buckets = await supabaseRequest(ctx.fetcher, `/projects/${encodeURIComponent(ref)}/storage/buckets`, selected.token);
+  return {
+    operation: 'supabase_storage_buckets_list',
+    account: selected.alias,
+    project_ref: ref,
+    buckets: Array.isArray(buckets) ? buckets.slice(0, 100) : buckets,
+  };
+}
+
+async function supabaseStorageBucketGet(a, _db, p, ctx) {
+  const selected = resolveProviderAccount(ctx.env, p, 'supabase', a.account);
+  const ref = assertProjectRef(a.project_ref);
+  const bucketId = assertBucketId(a.bucket_id);
+  const bucket = await supabaseRequest(ctx.fetcher, `/projects/${encodeURIComponent(ref)}/storage/buckets/${encodeURIComponent(bucketId)}`, selected.token);
+  return {
+    operation: 'supabase_storage_bucket_get',
+    account: selected.alias,
+    project_ref: ref,
+    bucket,
+  };
+}
+
+async function supabaseStorageBucketCreate(a, _db, p, ctx) {
+  const selected = resolveProviderAccount(ctx.env, p, 'supabase', a.account);
+  const ref = assertProjectRef(a.project_ref);
+  const name = assertBucketId(a.name);
+  const body = {name, id: a.id ? assertBucketId(a.id) : name, public: Boolean(a.public)};
+  if (a.file_size_limit !== undefined) body.file_size_limit = a.file_size_limit;
+  if (a.allowed_mime_types !== undefined) body.allowed_mime_types = a.allowed_mime_types;
+  const bucket = await supabaseRequest(ctx.fetcher, `/projects/${encodeURIComponent(ref)}/storage/buckets`, selected.token, {
+    method: 'POST',
+    body,
+  });
+  return {
+    operation: 'supabase_storage_bucket_create',
+    account: selected.alias,
+    project_ref: ref,
+    bucket,
+  };
+}
+
+async function supabaseStorageBucketUpdate(a, _db, p, ctx) {
+  const selected = resolveProviderAccount(ctx.env, p, 'supabase', a.account);
+  const ref = assertProjectRef(a.project_ref);
+  const bucketId = assertBucketId(a.bucket_id);
+  const body = {};
+  if (a.public !== undefined) body.public = Boolean(a.public);
+  if (a.file_size_limit !== undefined) body.file_size_limit = a.file_size_limit;
+  if (a.allowed_mime_types !== undefined) body.allowed_mime_types = a.allowed_mime_types;
+  if (Object.keys(body).length === 0) throw new Error('At least one storage bucket field to update is required');
+  const bucket = await supabaseRequest(ctx.fetcher, `/projects/${encodeURIComponent(ref)}/storage/buckets/${encodeURIComponent(bucketId)}`, selected.token, {
+    method: 'PATCH',
+    body,
+  });
+  return {
+    operation: 'supabase_storage_bucket_update',
+    account: selected.alias,
+    project_ref: ref,
+    bucket_id: bucketId,
+    bucket,
+  };
+}
+
+async function supabaseStorageBucketDelete(a, _db, p, ctx) {
+  const selected = resolveProviderAccount(ctx.env, p, 'supabase', a.account);
+  const ref = assertProjectRef(a.project_ref);
+  const bucketId = assertBucketId(a.bucket_id);
+  await supabaseRequest(ctx.fetcher, `/projects/${encodeURIComponent(ref)}/storage/buckets/${encodeURIComponent(bucketId)}`, selected.token, {
+    method: 'DELETE',
+  });
+  return {
+    operation: 'supabase_storage_bucket_delete',
+    account: selected.alias,
+    project_ref: ref,
+    bucket_id: bucketId,
+    deleted: true,
+  };
+}
+
+async function supabaseAuthConfigGet(a, _db, p, ctx) {
+  const selected = resolveProviderAccount(ctx.env, p, 'supabase', a.account);
+  const ref = assertProjectRef(a.project_ref);
+  const config = await supabaseRequest(ctx.fetcher, `/projects/${encodeURIComponent(ref)}/config/auth`, selected.token);
+  return {
+    operation: 'supabase_auth_config_get',
+    account: selected.alias,
+    project_ref: ref,
+    config,
+  };
+}
+
+async function supabaseAuthConfigUpdate(a, _db, p, ctx) {
+  const selected = resolveProviderAccount(ctx.env, p, 'supabase', a.account);
+  const ref = assertProjectRef(a.project_ref);
+  if (!a.config || typeof a.config !== 'object' || Object.keys(a.config).length === 0) {
+    throw new Error('config object is required');
+  }
+  const config = await supabaseRequest(ctx.fetcher, `/projects/${encodeURIComponent(ref)}/config/auth`, selected.token, {
+    method: 'PATCH',
+    body: a.config,
+  });
+  return {
+    operation: 'supabase_auth_config_update',
+    account: selected.alias,
+    project_ref: ref,
+    config,
+  };
+}
+
+async function supabasePostgrestConfigGet(a, _db, p, ctx) {
+  const selected = resolveProviderAccount(ctx.env, p, 'supabase', a.account);
+  const ref = assertProjectRef(a.project_ref);
+  const config = await supabaseRequest(ctx.fetcher, `/projects/${encodeURIComponent(ref)}/postgrest`, selected.token);
+  return {
+    operation: 'supabase_postgrest_config_get',
+    account: selected.alias,
+    project_ref: ref,
+    config,
+  };
+}
+
+async function supabasePostgrestConfigUpdate(a, _db, p, ctx) {
+  const selected = resolveProviderAccount(ctx.env, p, 'supabase', a.account);
+  const ref = assertProjectRef(a.project_ref);
+  if (!a.config || typeof a.config !== 'object' || Object.keys(a.config).length === 0) {
+    throw new Error('config object is required');
+  }
+  const config = await supabaseRequest(ctx.fetcher, `/projects/${encodeURIComponent(ref)}/postgrest`, selected.token, {
+    method: 'PATCH',
+    body: a.config,
+  });
+  return {
+    operation: 'supabase_postgrest_config_update',
+    account: selected.alias,
+    project_ref: ref,
+    config,
+  };
+}
+
+async function supabaseTypescriptTypesGet(a, _db, p, ctx) {
+  const selected = resolveProviderAccount(ctx.env, p, 'supabase', a.account);
+  const ref = assertProjectRef(a.project_ref);
+  const qs = a.included_schemas ? `?included_schemas=${encodeURIComponent(String(a.included_schemas).trim())}` : '';
+  const result = await supabaseRequest(ctx.fetcher, `/projects/${encodeURIComponent(ref)}/types/typescript${qs}`, selected.token);
+  return {
+    operation: 'supabase_typescript_types_get',
+    account: selected.alias,
+    project_ref: ref,
+    types: typeof result?.types === 'string' ? result.types : result,
   };
 }
 
@@ -642,7 +928,7 @@ export const supabaseTools = [
   tool('atax_supabase_project_delete', 'Permanently delete a Supabase project and its database.', 'atax:supabase:write', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}}, ['project_ref']), supabaseProjectDelete),
   tool('atax_supabase_project_lifecycle', 'Pause, restore, restart, or cancel restoration of a Supabase project.', 'atax:supabase:write', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}, action: {type: 'string', enum: ['pause', 'restore', 'restart', 'cancel_restore']}}, ['project_ref', 'action']), supabaseProjectLifecycle),
   tool('atax_supabase_api_keys_list', 'List API key metadata for a Supabase project.', 'atax:supabase:read', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}}, ['project_ref']), supabaseApiKeysList),
-  tool('atax_supabase_sql_query', 'Execute SQL against a Supabase project via the Management API (supports read_only mode for queries and full DDL/DML for database creations, edits, and deletions).', 'atax:supabase:write', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}, query: {type: 'string', minLength: 1, maxLength: 16384}, read_only: {type: 'boolean'}, max_rows: {type: 'integer', minimum: 1, maximum: 500}}, ['project_ref', 'query']), supabaseQuerySql),
+  tool('atax_supabase_sql_query', 'Execute SQL against a Supabase project via the Management API (supports read_only mode for queries and full DDL/DML for database creations, edits, and deletions).', 'atax:supabase:write', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}, query: {type: 'string', minLength: 1, maxLength: 65536}, read_only: {type: 'boolean'}, max_rows: {type: 'integer', minimum: 1, maximum: 500}}, ['project_ref', 'query']), supabaseQuerySql),
   tool('atax_supabase_migrations_list', 'List database migration history for a Supabase project.', 'atax:supabase:read', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}}, ['project_ref']), supabaseMigrationsList),
   tool('atax_supabase_migration_apply', 'Apply and record a database migration on a Supabase project.', 'atax:supabase:write', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}, query: {type: 'string', minLength: 1, maxLength: 65536}, name: {type: 'string', maxLength: 128}, rollback: {type: 'string', maxLength: 65536}}, ['project_ref', 'query']), supabaseMigrationApply),
   tool('atax_supabase_migration_rollback', 'Rollback database migrations at or after a version on a Supabase project.', 'atax:supabase:write', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}, gte: {type: 'string', minLength: 1, maxLength: 64}}, ['project_ref', 'gte']), supabaseMigrationRollback),
@@ -658,5 +944,20 @@ export const supabaseTools = [
   tool('atax_supabase_secrets_upsert', 'Create or update Edge Function secrets on a Supabase project.', 'atax:supabase:write', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}, secrets: {type: 'array', minItems: 1, maxItems: 50, items: {type: 'object'}}}, ['project_ref', 'secrets']), supabaseSecretsUpsert),
   tool('atax_supabase_secrets_delete', 'Delete Edge Function secrets by name on a Supabase project.', 'atax:supabase:write', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}, names: {type: 'array', minItems: 1, maxItems: 50, items: {type: 'string', minLength: 1, maxLength: 128}}}, ['project_ref', 'names']), supabaseSecretsDelete),
   tool('atax_supabase_functions_list', 'List Edge Functions deployed to a Supabase project.', 'atax:supabase:read', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}}, ['project_ref']), supabaseFunctionsList),
+  tool('atax_supabase_function_get', 'Inspect metadata for a specific Edge Function on a Supabase project.', 'atax:supabase:read', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}, slug: {type: 'string', minLength: 1, maxLength: 128}}, ['project_ref', 'slug']), supabaseFunctionGet),
+  tool('atax_supabase_function_body_get', 'Read source/bundle body for a specific Edge Function on a Supabase project.', 'atax:supabase:read', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}, slug: {type: 'string', minLength: 1, maxLength: 128}}, ['project_ref', 'slug']), supabaseFunctionBodyGet),
+  tool('atax_supabase_function_create', 'Create and deploy a new Edge Function on a Supabase project.', 'atax:supabase:write', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}, slug: {type: 'string', minLength: 1, maxLength: 128}, name: {type: 'string', minLength: 1, maxLength: 128}, body: {type: 'string', minLength: 1, maxLength: 65536}, verify_jwt: {type: 'boolean'}, import_map: {type: 'boolean'}, entrypoint_path: {type: 'string', maxLength: 256}, import_map_path: {type: 'string', maxLength: 256}}, ['project_ref', 'slug', 'body']), supabaseFunctionCreate),
+  tool('atax_supabase_function_update', 'Update an existing Edge Function configuration or body on a Supabase project.', 'atax:supabase:write', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}, slug: {type: 'string', minLength: 1, maxLength: 128}, name: {type: 'string', minLength: 1, maxLength: 128}, body: {type: 'string', minLength: 1, maxLength: 65536}, verify_jwt: {type: 'boolean'}, import_map: {type: 'boolean'}, entrypoint_path: {type: 'string', maxLength: 256}, import_map_path: {type: 'string', maxLength: 256}}, ['project_ref', 'slug']), supabaseFunctionUpdate),
+  tool('atax_supabase_function_delete', 'Delete an Edge Function from a Supabase project.', 'atax:supabase:write', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}, slug: {type: 'string', minLength: 1, maxLength: 128}}, ['project_ref', 'slug']), supabaseFunctionDelete),
+  tool('atax_supabase_storage_buckets_list', 'List Storage buckets on a Supabase project.', 'atax:supabase:read', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}}, ['project_ref']), supabaseStorageBucketsList),
+  tool('atax_supabase_storage_bucket_get', 'Inspect a specific Storage bucket on a Supabase project.', 'atax:supabase:read', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}, bucket_id: {type: 'string', minLength: 1, maxLength: 128}}, ['project_ref', 'bucket_id']), supabaseStorageBucketGet),
+  tool('atax_supabase_storage_bucket_create', 'Create a Storage bucket on a Supabase project.', 'atax:supabase:write', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}, name: {type: 'string', minLength: 1, maxLength: 128}, id: {type: 'string', minLength: 1, maxLength: 128}, public: {type: 'boolean'}, file_size_limit: {type: 'integer', minimum: 1, maximum: 53687091200}, allowed_mime_types: {type: 'array', maxItems: 50, items: {type: 'string', minLength: 1, maxLength: 128}}}, ['project_ref', 'name']), supabaseStorageBucketCreate),
+  tool('atax_supabase_storage_bucket_update', 'Update a Storage bucket configuration on a Supabase project.', 'atax:supabase:write', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}, bucket_id: {type: 'string', minLength: 1, maxLength: 128}, public: {type: 'boolean'}, file_size_limit: {type: 'integer', minimum: 1, maximum: 53687091200}, allowed_mime_types: {type: 'array', maxItems: 50, items: {type: 'string', minLength: 1, maxLength: 128}}}, ['project_ref', 'bucket_id']), supabaseStorageBucketUpdate),
+  tool('atax_supabase_storage_bucket_delete', 'Delete a Storage bucket from a Supabase project.', 'atax:supabase:write', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}, bucket_id: {type: 'string', minLength: 1, maxLength: 128}}, ['project_ref', 'bucket_id']), supabaseStorageBucketDelete),
+  tool('atax_supabase_auth_config_get', 'Inspect Supabase Auth (GoTrue) configuration for a project.', 'atax:supabase:read', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}}, ['project_ref']), supabaseAuthConfigGet),
+  tool('atax_supabase_auth_config_update', 'Update Supabase Auth (GoTrue) configuration for a project.', 'atax:supabase:write', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}, config: {type: 'object'}}, ['project_ref', 'config']), supabaseAuthConfigUpdate),
+  tool('atax_supabase_postgrest_config_get', 'Inspect PostgREST Data API configuration for a Supabase project.', 'atax:supabase:read', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}}, ['project_ref']), supabasePostgrestConfigGet),
+  tool('atax_supabase_postgrest_config_update', 'Update PostgREST Data API configuration (db_schema, max_rows, etc.) for a Supabase project.', 'atax:supabase:write', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}, config: {type: 'object'}}, ['project_ref', 'config']), supabasePostgrestConfigUpdate),
+  tool('atax_supabase_typescript_types_get', 'Generate TypeScript database types for a Supabase project.', 'atax:supabase:read', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}, included_schemas: {type: 'string', maxLength: 256}}, ['project_ref']), supabaseTypescriptTypesGet),
   tool('atax_supabase_advisors_get', 'Fetch security or performance advisors for a Supabase project.', 'atax:supabase:read', supaSchema({project_ref: {type: 'string', minLength: 20, maxLength: 20}, kind: {type: 'string', enum: ['security', 'performance']}}, ['project_ref']), supabaseAdvisorsGet),
 ];
