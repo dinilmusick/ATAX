@@ -10,19 +10,74 @@ export type NodeTypeKey =
   | 'subsystem'
   | 'capability'
   | 'capability_aspect'
+  | 'object_variable'
+  | 'eval_node'
   | BranchingNodeKind;
+
+export type ActivityState =
+  | 'idle'
+  | 'human_active'
+  | 'agent_active'
+  | 'both_active'
+  | 'blocked_error';
+
+export type PortDataType =
+  | 'string'
+  | 'number'
+  | 'boolean'
+  | 'json'
+  | 'artifact'
+  | 'list'
+  | 'any';
+
+export type VariableScopeLevel = 'vision' | 'goal' | 'task';
 
 export type DeadlineUrgencyLevel = 'green' | 'yellow' | 'orange' | 'red' | 'none';
 
 export interface StickyNoteItem {
   id: string;
   scopeKey: string;
+  name?: string;
   text: string;
   color: string;
   x: number;
   y: number;
   width: number;
   height: number;
+  sourceNoteId?: string | null;
+  isProxy?: boolean;
+  readOnly?: boolean;
+  isHeartbeat?: boolean;
+  heartbeatAt?: string | null;
+  taskId?: string | null;
+}
+
+export interface ObjectVariableItem {
+  id: string;
+  scopeKey: string;
+  ownerScope: VariableScopeLevel;
+  ownerId: string;
+  name: string;
+  valueType: PortDataType;
+  value: string;
+  description?: string;
+  x: number;
+  y: number;
+}
+
+export type EvalStatus = 'pending' | 'pass' | 'fail';
+
+export interface EvalNodeItem {
+  id: string;
+  scopeKey: string;
+  title: string;
+  sourceType: PortDataType;
+  expectedValue: string;
+  evaluatorScript: string;
+  lastStatus?: EvalStatus;
+  lastEvaluatedAt?: string | null;
+  x: number;
+  y: number;
 }
 
 export interface GroupingBoxItem {
@@ -70,6 +125,9 @@ export interface CustomEdgeItem {
   target: string;
   sourceHandle?: string | null;
   targetHandle?: string | null;
+  sourceType?: PortDataType;
+  targetType?: PortDataType;
+  typed?: boolean;
   label?: string;
 }
 
@@ -333,6 +391,7 @@ export interface VisionGraphNodeData {
   targetType: string;
   targetLabel: string;
   status: string;
+  activityState?: ActivityState;
   goalsCount: number;
   createdAt?: string | null;
   deadlineAt?: string | null;
@@ -351,6 +410,7 @@ export interface GoalGraphNodeData {
   goalType: string;
   priority: number;
   status: string;
+  activityState?: ActivityState;
   blockerNotoriety: number;
   progress: number;
   maxIterations: number;
@@ -398,6 +458,64 @@ export interface TaskOccupancyInfo {
   blocker: string | null;
 }
 
+export type ExecutionEventCategory =
+  | 'context_read'
+  | 'capability_invocation'
+  | 'environment_action'
+  | 'state_transition'
+  | 'heartbeat'
+  | 'evidence'
+  | 'verification'
+  | 'other';
+
+export interface ExecutionLogEntry {
+  id: string;
+  taskId: string;
+  eventType: string;
+  category: ExecutionEventCategory;
+  actorType: TaskExecutionActorType;
+  actorLabel: string | null;
+  message: string;
+  occurredAt: string | null;
+  contextNodeId?: string | null;
+  contextNodeName?: string | null;
+  capabilitySlug?: string | null;
+  environmentKind?: string | null;
+  environmentSessionId?: string | null;
+  payload?: Record<string, unknown>;
+}
+
+export interface CapabilityEnvironmentProjection {
+  capabilitySlug: string;
+  capabilityName: string;
+  environmentKind: 'browser' | 'cloud_shell' | 'container' | 'vm' | 'runtime' | string;
+  sessionScope: 'human_task' | 'agent_task';
+  sessionId: string | null;
+  active: boolean;
+  status: 'idle' | 'active' | 'completed' | 'error';
+  lastActionAt: string | null;
+  lastActionMessage: string | null;
+  isolationBoundary: string;
+}
+
+export interface TaskExecutionProjection {
+  activityState: ActivityState;
+  activeContextNodeId: string | null;
+  activeContextName: string | null;
+  activeCapabilitySlug: string | null;
+  activeEnvironmentKind: string | null;
+  activeEnvironmentSessionId: string | null;
+  heartbeat: {
+    noteId: string;
+    text: string | null;
+    heartbeatAt: string | null;
+    currentStep: string | null;
+    stale: boolean;
+  };
+  capabilities: CapabilityEnvironmentProjection[];
+  executionLog: ExecutionLogEntry[];
+}
+
 export interface TaskGraphNodeData {
   id: string;
   readableKey: string;
@@ -417,6 +535,7 @@ export interface TaskGraphNodeData {
   contextLimit: TaskContextLimit | null;
   checkpoints: TaskCheckpointSummary[];
   occupancy: TaskOccupancyInfo;
+  execution?: TaskExecutionProjection;
   blockerNotoriety: number;
   startedAt?: string | null;
   dueAt?: string | null;
@@ -485,6 +604,8 @@ export interface WorkSocketTaskRecord {
   name: string;
   description: string;
   status: string;
+  executionActorType?: TaskExecutionActorType;
+  activityState?: ActivityState;
   executionModel: string;
   taskRole: string;
   loopScriptStatus: string;
