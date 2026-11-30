@@ -306,6 +306,63 @@ test('getVisionsGoalsGraph excludes sensitive lease tokens, hashes agent IDs, an
   const t2 = res.tasks.find((t) => t.id === 't2')!;
   assert.equal(t2.occupancy.leaseState, 'lease_expired');
   assert.equal(t2.contextLimit, null);
+
+  // Activity propagation: g1 has valid agent task t1 -> agent_active -> v1 is agent_active
+  assert.equal(t1.execution?.activityState, 'agent_active');
+  assert.equal(g1.activityState, 'agent_active');
+  assert.equal(res.visions.find((v) => v.id === 'v1')!.activityState, 'agent_active');
+});
+
+test('getTaskWorkspace returns canonical execution projection including task_events and isolated browser capability', async () => {
+  const futureExpiry = new Date(Date.now() + 600_000).toISOString();
+  const mockFetcher = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/rest/v1/tasks?')) {
+      return Response.json([
+        {
+          id: 't-ws-1',
+          task_key: 'T-WS-1',
+          goal_id: null,
+          task_name: 'Agent Browser Task',
+          task_type: 'execution',
+          status: 'running',
+          verification_status: 'not_started',
+          execution_actor_type: 'agent',
+          claimed_by_agent_id: 'agent-ws',
+          claimed_by_agent_name: 'AgentWS',
+          claimed_at: '2026-11-30T11:00:00.000Z',
+          heartbeat_at: '2026-11-30T11:05:00.000Z',
+          claim_expires_at: futureExpiry,
+          current_step: 'Browsing target page',
+          required_tools: ['browser-automation'],
+          required_capabilities: [],
+          checkpoints: [],
+        },
+      ]);
+    }
+    if (url.includes('/rest/v1/task_events?')) {
+      return Response.json([
+        {
+          id: 42,
+          task_id: 't-ws-1',
+          event_type: 'browser_action',
+          agent_id: 'agent-ws',
+          message: 'Navigated to target URL',
+          payload: { capability_slug: 'browser-automation', session_id: 'pw-1' },
+          occurred_at: '2026-11-30T11:04:00.000Z',
+        },
+      ]);
+    }
+    return Response.json([]);
+  }) as typeof fetch;
+
+  const svc = createSubstrateService(makeEnv(), mockFetcher);
+  const ws = await svc.getTaskWorkspace('t-ws-1');
+  assert.equal(ws.id, 't-ws-1');
+  assert.equal(ws.execution?.activityState, 'agent_active');
+  assert.equal(ws.execution?.activeCapabilitySlug, 'browser-automation');
+  assert.equal(ws.execution?.executionLog.length, 1);
+  assert.equal(ws.execution?.capabilities[0].sessionScope, 'agent_task');
 });
 
 test('getSkillsCatalog queries skills registry via Data API and falls back cleanly on RPC', async () => {

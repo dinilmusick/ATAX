@@ -1,13 +1,21 @@
 import React from 'react';
 import { NodeResizer, type NodeProps, type ResizeParams } from '@xyflow/react';
-import { GripHorizontal, StickyNote, Trash2 } from 'lucide-react';
+import { Activity, GripHorizontal, Link2, StickyNote, Trash2 } from 'lucide-react';
 import { GROUP_BOX_COLORS, STICKY_NOTE_COLORS } from '../utils/graphAnnotations';
 
 export interface StickyNoteNodeData extends Record<string, unknown> {
   id: string;
+  name?: string;
   text: string;
   color: string;
+  sourceNoteId?: string | null;
+  isProxy?: boolean;
+  readOnly?: boolean;
+  isHeartbeat?: boolean;
+  heartbeatAt?: string | null;
+  activeContext?: boolean;
   disableFloat?: boolean;
+  onUpdateName?: (id: string, name: string) => void;
   onUpdateText: (id: string, text: string) => void;
   onUpdateColor: (id: string, color: string) => void;
   onDelete: (id: string) => void;
@@ -20,17 +28,27 @@ export const StickyNoteNode = React.memo(function StickyNoteNode({
 }: NodeProps) {
   const note = data as unknown as StickyNoteNodeData;
   const bg = note.color || STICKY_NOTE_COLORS[0].hex;
+  const isReadOnly = Boolean(note.readOnly || note.isProxy || note.isHeartbeat);
 
   return (
     <div
       data-node-id={note.id}
       data-testid={`sticky-note-${note.id}`}
-      className="relative w-full h-full flex flex-col"
+      data-active-context={note.activeContext ? 'true' : 'false'}
+      data-heartbeat-note={note.isHeartbeat ? 'true' : 'false'}
+      data-proxy-note={note.isProxy ? 'true' : 'false'}
+      className={`relative w-full h-full flex flex-col transition-shadow ${
+        note.activeContext ? 'atax-context-glow' : ''
+      }`}
       style={{
         backgroundColor: bg,
         color: '#18120F',
         clipPath: 'polygon(0 0, calc(100% - 18px) 0, 100% 18px, 100% 100%, 0 100%)',
-        outline: selected ? '2px solid #F7F3EC' : '1px solid rgba(24, 18, 15, 0.28)',
+        outline: note.activeContext
+          ? '2px solid #4ADE80'
+          : selected
+          ? '2px solid #F7F3EC'
+          : '1px solid rgba(24, 18, 15, 0.28)',
       }}
     >
       <NodeResizer
@@ -59,47 +77,84 @@ export const StickyNoteNode = React.memo(function StickyNoteNode({
       />
 
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 px-2.5 pt-2 pb-1.5 pr-6 border-b border-[#18120F]/15 cursor-grab active:cursor-grabbing">
-        <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase tracking-wider text-[#2C221D]">
-          <StickyNote className="w-3 h-3 shrink-0" />
-          <span>Note</span>
-        </span>
-        <div className="nodrag flex items-center gap-1">
-          {STICKY_NOTE_COLORS.map((swatch) => (
-            <button
-              key={swatch.hex}
-              type="button"
-              aria-label={`Set sticky note color ${swatch.label}`}
-              title={swatch.label}
-              onClick={() => note.onUpdateColor(note.id, swatch.hex)}
-              className={`w-3 h-3 rounded-full border transition-transform cursor-pointer ${
-                bg.toLowerCase() === swatch.hex.toLowerCase()
-                  ? 'border-[#18120F] scale-125'
-                  : 'border-[#18120F]/35 hover:scale-110'
-              }`}
-              style={{ backgroundColor: swatch.hex }}
+      <div className="flex items-center justify-between gap-1.5 px-2.5 pt-2 pb-1.5 pr-6 border-b border-[#18120F]/15 cursor-grab active:cursor-grabbing">
+        <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase tracking-wider text-[#2C221D] min-w-0 flex-1">
+          {note.isHeartbeat ? (
+            <Activity className="w-3 h-3 shrink-0 text-[#166534]" />
+          ) : note.isProxy ? (
+            <Link2 className="w-3 h-3 shrink-0 text-[#0369A1]" />
+          ) : (
+            <StickyNote className="w-3 h-3 shrink-0" />
+          )}
+          {!isReadOnly && note.onUpdateName ? (
+            <input
+              type="text"
+              aria-label="Sticky note name"
+              value={note.name || 'Context Note'}
+              onChange={(e) => note.onUpdateName?.(note.id, e.target.value)}
+              className="nodrag nowheel w-full bg-transparent font-mono text-[10px] font-bold uppercase tracking-wider text-[#2C221D] focus:outline-none focus:underline"
             />
-          ))}
-          <button
-            type="button"
-            aria-label={`Delete sticky note ${note.id}`}
-            title="Delete sticky note"
-            onClick={() => note.onDelete(note.id)}
-            className="ml-1 p-0.5 text-[#3B2A23] hover:text-[#B91C1C] transition-colors cursor-pointer"
-          >
-            <Trash2 className="w-3 h-3" />
-          </button>
-        </div>
+          ) : (
+            <span className="truncate">{note.name || (note.isHeartbeat ? 'Agent Heartbeat' : 'Context Note')}</span>
+          )}
+        </span>
+        {note.isProxy && (
+          <span className="shrink-0 px-1 py-px rounded-xs bg-[#0369A1]/15 text-[#075985] font-mono text-[8px] font-bold uppercase">
+            Proxy
+          </span>
+        )}
+        {note.isHeartbeat && (
+          <span className="shrink-0 px-1 py-px rounded-xs bg-[#166534]/15 text-[#14532D] font-mono text-[8px] font-bold uppercase">
+            Live
+          </span>
+        )}
+        {!isReadOnly && (
+          <div className="nodrag flex items-center gap-1 shrink-0">
+            {STICKY_NOTE_COLORS.map((swatch) => (
+              <button
+                key={swatch.hex}
+                type="button"
+                aria-label={`Set sticky note color ${swatch.label}`}
+                title={swatch.label}
+                onClick={() => note.onUpdateColor(note.id, swatch.hex)}
+                className={`w-3 h-3 rounded-full border transition-transform cursor-pointer ${
+                  bg.toLowerCase() === swatch.hex.toLowerCase()
+                    ? 'border-[#18120F] scale-125'
+                    : 'border-[#18120F]/35 hover:scale-110'
+                }`}
+                style={{ backgroundColor: swatch.hex }}
+              />
+            ))}
+            <button
+              type="button"
+              aria-label={`Delete sticky note ${note.id}`}
+              title="Delete sticky note"
+              onClick={() => note.onDelete(note.id)}
+              className="ml-1 p-0.5 text-[#3B2A23] hover:text-[#B91C1C] transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Editable Body */}
+      {/* Body */}
       <textarea
         aria-label="Sticky note text"
         value={note.text}
-        onChange={(e) => note.onUpdateText(note.id, e.target.value)}
-        placeholder="Write note..."
+        readOnly={isReadOnly}
+        onChange={(e) => {
+          if (!isReadOnly) note.onUpdateText(note.id, e.target.value);
+        }}
+        placeholder={isReadOnly ? 'No persisted heartbeat yet.' : 'Write context note...'}
         className="nodrag nowheel flex-1 w-full resize-none bg-transparent px-2.5 py-2 font-sans text-xs font-medium leading-relaxed text-[#18120F] placeholder:text-[#4A3E36]/70 focus:outline-none"
       />
+
+      {note.isHeartbeat && note.heartbeatAt && (
+        <div className="px-2.5 py-1 border-t border-[#18120F]/15 font-mono text-[9px] text-[#3B2A23] truncate">
+          Heartbeat: {new Date(note.heartbeatAt).toLocaleString()}
+        </div>
+      )}
     </div>
   );
 });

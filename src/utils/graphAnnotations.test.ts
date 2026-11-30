@@ -5,12 +5,16 @@ import {
   createBranchingNode,
   createCustomDomainNode,
   createCustomEdge,
+  createEvalNode,
   createGroupingBox,
+  createObjectVariable,
   createStickyNote,
   DEFAULT_NODE_BODY_COLORS,
   defaultPortLabelsForBranching,
+  ensureUniqueStickyNoteName,
   isPointInsideRect,
   resolveNodeBodyColor,
+  resolveScopedContextNotes,
 } from './graphAnnotations';
 
 test('DEFAULT_NODE_BODY_COLORS assigns distinct body colors to each node type', () => {
@@ -77,4 +81,29 @@ test('createCustomEdge rejects self-loops and appendUniqueCustomEdge deduplicate
   assert.equal(list.length, 1);
   list = appendUniqueCustomEdge(list, e3);
   assert.equal(list.length, 2);
+});
+
+test('sticky notes enforce unique names within scope and propagate lightweight proxies downstream', () => {
+  const n1 = createStickyNote('visions:vision:v1', 0, 0, undefined, 'Architecture Spec', []);
+  const n2 = createStickyNote('visions:vision:v1', 50, 50, undefined, 'Architecture Spec', [n1]);
+  assert.equal(n1.name, 'Architecture Spec');
+  assert.equal(n2.name, 'Architecture Spec (2)');
+  assert.equal(ensureUniqueStickyNoteName([n1, n2], 'visions:vision:v1', 'Architecture Spec'), 'Architecture Spec (3)');
+
+  const resolved = resolveScopedContextNotes([n1, n2], 'visions:goal:g1', ['visions:vision:v1']);
+  assert.equal(resolved.length, 2);
+  assert.equal(resolved[0].isProxy, true);
+  assert.equal(resolved[0].readOnly, true);
+  assert.equal(resolved[0].sourceNoteId, n1.id);
+});
+
+test('createObjectVariable and createEvalNode scaffold scoped variables and Eval gates', () => {
+  const v = createObjectVariable('visions:vision:v1', 'vision', 'v1', 'target_sha', 'string', 'abc123', 100, 120);
+  assert.equal(v.ownerScope, 'vision');
+  assert.equal(v.valueType, 'string');
+  assert.equal(v.value, 'abc123');
+
+  const ev = createEvalNode('visions:goal:g1', 'Gate 1', 'string', 'abc123', 'equals', 300, 120);
+  assert.equal(ev.sourceType, 'string');
+  assert.equal(ev.lastStatus, 'pending');
 });

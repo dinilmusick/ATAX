@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
 import { inspectSupabaseConnection, sanitizeVaultMessage } from './supabaseVault.ts';
+import {
+  deriveTaskActivityState,
+  projectTaskExecution,
+  propagateActivityStates,
+} from '../src/utils/executionProjection.ts';
 import type {
   CapabilitiesSubstrateResponse,
   CapabilityEndpointRecord,
@@ -651,6 +656,7 @@ export function createSubstrateService(
     let taskDepsRes: SafeQueryResult = { ok: false, error: 'Skipped' };
     let budgetsRes: SafeQueryResult = { ok: false, error: 'Skipped' };
     let atomEdgesRes: SafeQueryResult = { ok: false, error: 'Skipped' };
+    let taskEventsRes: SafeQueryResult = { ok: false, error: 'Skipped' };
     let overviewRpc: SafeQueryResult | null = null;
 
     let rawSystemsRes: SafeQueryResult;
@@ -664,7 +670,7 @@ export function createSubstrateService(
         'goals?select=id,goal_key,name,description,status,goal_type,target,user_priority,goal_loop_definition,goal_loop_iteration,system_id,deadline_at,metadata,created_at,updated_at&status=not.in.(archived,cancelled)&order=user_priority.desc.nullslast,updated_at.desc'
       ),
       api.selectAll(
-        'tasks?select=id,task_key,goal_id,parent_task_id,task_name,description,task_type,status,verification_status,priority,execution_actor_type,human_workspace,claimed_by_agent_id,claimed_by_agent_name,claimed_at,heartbeat_at,claim_expires_at,current_step,blocker,blocker_notoriety,input_contract,output_contract,required_tools,required_capabilities,acceptance_criteria,verification_plan,loop_definition,task_definition,checkpoints,started_at,due_at,metadata,updated_at&status=not.in.(cancelled,abandoned)&order=priority.asc,started_at.asc'
+        'tasks?select=id,task_key,goal_id,parent_task_id,task_name,description,task_type,status,verification_status,priority,execution_actor_type,human_workspace,claimed_by_agent_id,claimed_by_agent_name,claimed_by_human_subject,claimed_at,heartbeat_at,heartbeat_context,claim_expires_at,current_step,blocker,blocker_notoriety,input_contract,output_contract,required_tools,required_capabilities,acceptance_criteria,verification_plan,loop_definition,task_definition,checkpoints,started_at,due_at,metadata,updated_at&status=not.in.(cancelled,abandoned)&order=priority.asc,started_at.asc'
       ),
       api.selectAll('systems?select=id,system_key,name'),
     ]);
@@ -706,14 +712,18 @@ export function createSubstrateService(
     }
 
     if (goalsRes.ok && tasksRes.ok) {
-      const [rawGoalDeps, rawTaskDeps, rawBudgets, rawAtomEdges] = await Promise.all([
+      const [rawGoalDeps, rawTaskDeps, rawBudgets, rawAtomEdges, rawTaskEvents] = await Promise.all([
         api.selectAll('goal_dependencies?select=id,goal_id,depends_on_goal_id,dependency_type'),
         api.selectAll('task_dependencies?select=id,task_id,depends_on_task_id,dependency_type'),
         api.selectAll('socket_task_budgets?select=task_id,max_total,input_used,output_used'),
         api.selectAll(
           'socket_atomization_edges?select=source_task_id,target_task_id,dependency_type,source_output,target_input'
         ),
+        api.selectAll(
+          'task_events?select=id,task_id,event_type,agent_id,message,payload,occurred_at&order=occurred_at.desc&limit=2000'
+        ),
       ]);
+      taskEventsRes = rawTaskEvents;
       goalDepsRes = rawGoalDeps.ok
         ? {
             ok: true,
@@ -900,6 +910,17 @@ export function createSubstrateService(
         }
       }
 
+      const rawEventsByTask = new Map<string, Array<Record<string, unknown>>>();
+      if (taskEventsRes.ok) {
+        for (const ev of taskEventsRes.rows) {
+          const tid = String(ev.task_id || '');
+          if (!tid) continue;
+          const list = rawEventsByTask.get(tid) ?? [];
+          list.push(ev);
+          rawEventsByTask.set(tid, list);
+        }
+      }
+
       const tasksByGoal = new Map<string, TaskGraphNodeData[]>();
       const tasks: TaskGraphNodeData[] = tasksRes.rows.map((r, idx) => {
         const taskId = String(r.id);
@@ -910,6 +931,25 @@ export function createSubstrateService(
         );
         const requiredCaps = asArray(r.required_capabilities).map((c) => String(c));
         const toolsAvailable = Array.from(new Set([...requiredTools, ...requiredCaps])).filter(Boolean);
+        const executionActorType: 'human' | 'agent' =
+          r.execution_actor_type === 'human' ? 'human' : 'agent';
+        const occupancy = deriveOccupancy(r, nowMs);
+        const execution = projectTaskExecution({
+          taskId,
+          status: String(r.status || 'queued'),
+          executionActorType,
+          leaseState: occupancy.leaseState,
+          claimedByAgentId: typeof r.claimed_by_agent_id === 'string' ? r.claimed_by_agent_id : null,
+          claimedByHumanSubject:
+            typeof r.claimed_by_human_subject === 'string' ? r.claimed_by_human_subject : null,
+          blocker: occupancy.blocker,
+          heartbeatAt: occupancy.heartbeatAt,
+          currentStep: occupancy.currentStep,
+          heartbeatContext: asRecord(r.heartbeat_context),
+          toolsAvailable,
+          events: rawEventsByTask.get(taskId) ?? [],
+          nowMs,
+        });
 
         const task: TaskGraphNodeData = {
           id: taskId,
@@ -921,7 +961,7 @@ export function createSubstrateService(
           taskType: String(r.task_type || 'general'),
           status: String(r.status || 'queued'),
           verificationStatus: String(r.verification_status || 'not_started'),
-          executionActorType: r.execution_actor_type === 'human' ? 'human' : 'agent',
+          executionActorType,
           humanWorkspace: summarizeHumanWorkspace(r.human_workspace),
           evalScript: deriveEvalScript(r),
           inputs: formatContractKeys(r.input_contract),
@@ -929,7 +969,8 @@ export function createSubstrateService(
           toolsAvailable,
           contextLimit: budgetByTask.get(taskId) ?? null,
           checkpoints: parseCheckpoints(r.checkpoints),
-          occupancy: deriveOccupancy(r, nowMs),
+          occupancy,
+          execution,
           blockerNotoriety: Number(r.blocker_notoriety || 0),
           startedAt: extractTimestamp(r.started_at),
           dueAt: extractTimestamp(r.due_at) || extractTimestamp(meta.due_at) || extractTimestamp(meta.deadline_at),
@@ -1023,6 +1064,7 @@ export function createSubstrateService(
         : [];
 
       const visions = assignVisionsToAllGoals(baseVisions, goals, goalTargetsById);
+      const propagated = propagateActivityStates(visions, goals, tasks);
 
       const edges: VisionGoalTaskEdge[] = [];
       if (goalDepsRes.ok) {
@@ -1062,7 +1104,13 @@ export function createSubstrateService(
         }
       }
 
-      return { visions, goals, tasks, edges, fetchedAt };
+      return {
+        visions: propagated.visions,
+        goals: propagated.goals,
+        tasks: propagated.tasks,
+        edges,
+        fetchedAt,
+      };
     }
 
     const rpcRes = overviewRpc ?? { ok: false as const, error: 'Unavailable' };
@@ -1201,7 +1249,7 @@ export function createSubstrateService(
       profilesRes,
     ] = await Promise.all([
       api.selectAll(
-        'tasks?select=id,task_key,goal_id,parent_task_id,task_name,description,status,verification_status,task_role,execution_model,loop_script_status,claimed_by_agent_id,claimed_by_agent_name,claimed_session_id,claimed_at,heartbeat_at,claim_expires_at,current_step,blocker,required_capabilities,updated_at&status=not.in.(cancelled,abandoned)&order=updated_at.desc&limit=3000'
+        'tasks?select=id,task_key,goal_id,parent_task_id,task_name,description,status,verification_status,execution_actor_type,task_role,execution_model,loop_script_status,claimed_by_agent_id,claimed_by_agent_name,claimed_by_human_subject,claimed_session_id,claimed_at,heartbeat_at,claim_expires_at,current_step,blocker,required_capabilities,updated_at&status=not.in.(cancelled,abandoned)&order=updated_at.desc&limit=3000'
       ),
       api.selectAll('goals?select=id,goal_key,name,system_id'),
       api.selectAll('systems?select=id,system_key'),
@@ -1314,6 +1362,18 @@ export function createSubstrateService(
         const budget = budgetByTask.get(id);
         const requiredCapabilities = asArray(row.required_capabilities).map(String);
         const occupancy = deriveOccupancy(row, nowMs);
+        const executionActorType: 'human' | 'agent' =
+          row.execution_actor_type === 'human' ? 'human' : 'agent';
+        const activityState = deriveTaskActivityState({
+          status: String(row.status || 'queued'),
+          blocker: occupancy.blocker,
+          executionActorType,
+          leaseState: occupancy.leaseState,
+          claimedByHumanSubject:
+            typeof row.claimed_by_human_subject === 'string' ? row.claimed_by_human_subject : null,
+          claimedByAgentId:
+            typeof row.claimed_by_agent_id === 'string' ? row.claimed_by_agent_id : null,
+        });
         return {
           id,
           taskKey: String(row.task_key || id),
@@ -1327,6 +1387,8 @@ export function createSubstrateService(
           name: String(row.task_name || row.task_key || 'Untitled task'),
           description: String(row.description || ''),
           status: String(row.status || 'queued'),
+          executionActorType,
+          activityState,
           executionModel: String(row.execution_model || 'legacy'),
           taskRole: String(row.task_role || 'execution'),
           loopScriptStatus: String(row.loop_script_status || 'missing'),
@@ -1900,9 +1962,23 @@ export function createSubstrateService(
     return { capabilities, fetchedAt };
   }
 
+  async function getTaskWorkspace(taskId: string): Promise<TaskGraphNodeData> {
+    const normalizedId = String(taskId || '').trim();
+    if (!normalizedId) {
+      throw new Error('Task ID is required.');
+    }
+    const graph = await getVisionsGoalsGraph();
+    const found = graph.tasks.find((t) => t.id === normalizedId || t.readableKey === normalizedId);
+    if (!found) {
+      throw new Error(`Task not found: ${normalizedId}`);
+    }
+    return found;
+  }
+
   return {
     getSystemsGraph,
     getVisionsGoalsGraph,
+    getTaskWorkspace,
     getWorkSockets,
     getWorkSocketSuitability,
     getSkillsCatalog,
