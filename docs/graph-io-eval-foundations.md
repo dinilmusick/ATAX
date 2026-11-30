@@ -2,18 +2,30 @@
 
 ## Purpose
 
-Formalize the graph contract for Vision, Target, Goal, and Task nodes before implementation expands the existing graph UI/runtime.
+Formalize the graph contract for the existing ATAX graph before implementation expands graph UI/runtime behavior.
+
+## Canonical strategic hierarchy
+
+The strategic work hierarchy is:
+
+`System -> Vision -> Goal -> Task`
+
+**Vision contains Goals; Goals contain Tasks. There is no Target work-node layer between Vision and Goal.**
+
+This foundation must not introduce, preserve, or infer a Vision -> Target -> Goal hierarchy. Any existing code/documentation that claims Target is a strategic work node must be reconciled against the authoritative current graph implementation.
 
 ## Canonical node inputs
 
-Strategic/executable nodes expose these input classes:
+Vision, Goal, and Task nodes should converge on the same classes of graph input where applicable:
 
-1. **Context** — loosely structured external context, represented canonically by Sticky Note nodes and references to them. Context may contain text, links, code, documents, or other supported context.
-2. **Capabilities** — individual executable capabilities available to the node.
+1. **Context** — external/raw context represented canonically by Sticky Note nodes and references to them. Context may contain text, links, code, documents, or other supported context.
+2. **Capabilities** — executable capabilities available to the node.
 3. **Capability workflows** — composed/chained capabilities available as higher-level operations.
 4. **Typed input** — node-specific schema-defined parameters.
 
 Nodes produce a **typed output** according to their declared output contract.
+
+The implementation must preserve any node-specific distinctions already present in the repository rather than flattening them prematurely.
 
 ## Sticky Note context model
 
@@ -21,9 +33,11 @@ Sticky Note is a first-class graph context node, not merely an annotation.
 
 A Sticky Note has a stable internal identity and a unique human-readable name within its graph scope. When context crosses a graph boundary, downstream nodes use a lightweight reference/proxy rather than duplicating the source content.
 
-The same model applies recursively:
+The intended composition is:
 
-System/Vision/Target/Goal/Task graphs may define and consume scoped Sticky Notes according to the graph's context contract.
+`Vision context -> Goal context -> Task context`
+
+A Goal can consume a full Sticky Note available from the surrounding Vision graph through a lightweight local proxy/reference. A Task can similarly consume context available from its Goal through a local proxy/reference. Local Sticky Notes remain editable at their owning scope.
 
 ## Eval as a flow/control node
 
@@ -31,42 +45,47 @@ Eval is not a passive input to the evaluated node. It is a first-class flow/cont
 
 Canonical contract:
 
-- **Task/Goal/Vision output input** — the typed output being evaluated.
+- **Source output input** — the typed output produced by the Vision, Goal, or Task being evaluated.
 - **Expected result input** — the expected value/schema/acceptance target.
 - **Evaluator logic** — executable evaluation logic, potentially a script/predicate.
-- **Output** — the original typed output, released only when evaluation passes.
+- **Output** — the original typed source output, released only when evaluation passes.
 
 Semantics:
 
 `source.output -> Eval(source.output, expected, evaluator) -> gated output`
 
-A passing evaluation releases the source output to downstream graph nodes. A failing evaluation emits no accepted output and therefore cannot satisfy the node's completion/acceptance boundary.
+A passing evaluation releases the original source output to downstream graph nodes. A failing evaluation emits no accepted output, so downstream flow cannot consume a passing result.
 
-Eval should support the existing ATAX acceptance/verification model rather than replacing independent verification. The implementation must reconcile this graph-level gate with the canonical ledger's acceptance criteria, evidence, and verification records.
+There is no required separate boolean output. Pass/fail is represented by whether the typed source output is released.
 
-## Strategic hierarchy
+Eval applies at all three work levels:
 
-The existing ATAX hierarchy includes:
+`Vision output -> Eval`
+`Goal output -> Eval`
+`Task output -> Eval`
 
-`System -> Vision -> Target -> Goal -> Task`
+Eval should complement, not bypass, the existing ATAX acceptance/evidence/independent-verification model. The implementation must determine how graph-level gating maps to durable completion and verification semantics.
 
-The new I/O contract must preserve **Target** as a first-class node. Do not collapse the hierarchy to Vision -> Goal -> Task.
+## Typed connections and outputs
 
-## Execution boundary
+Typed outputs are first-class graph ports. Connections should be type-compatible.
 
-ATAX remains the control plane and durable ledger. Agent execution remains external/transient. Graph I/O declares what a node receives and produces; it does not turn the ATAX repository into an execution workspace.
+A compatible output can be dragged to a compatible downstream input. Where an output represents a branching/control condition, the graph may create a flow/control node such as Eval or another supported flow node rather than introducing ad-hoc edge semantics.
+
+The implementation must define compatibility rules and preserve them across persistence, API, and UI.
 
 ## Acceptance criteria for implementation
 
-- Existing Vision/Target/Goal/Task schemas are inspected before schema changes.
-- Existing Sticky Note implementation is reused rather than duplicated.
-- Existing capability and capability-workflow mechanisms are reused.
-- Existing task parameter contracts are reconciled with typed input/output.
-- Existing Eval implementation is inspected and migrated/reconciled rather than duplicated.
-- Eval gates downstream graph flow on successful evaluation.
+- Inspect the authoritative current Vision/Goal/Task graph implementation before changing schemas.
+- Do not introduce a Target work-node layer.
+- Reuse the existing Sticky Note/context implementation rather than creating a parallel context system.
+- Reuse existing capability and capability-workflow mechanisms.
+- Reconcile existing parameter contracts with typed input/output.
+- Inspect and reconcile any existing Eval implementation rather than duplicating it.
+- Eval gates downstream typed output on successful evaluation.
 - Node completion remains tied to acceptance/verification semantics.
-- Graph UI makes the distinct input/output channels visible and connectable.
+- Graph UI makes distinct input/output channels visible and connectable.
 - Existing graph behavior and durable ledger contracts remain compatible.
-- Tests cover valid/invalid typed connections, context references, capability/workflow inputs, Eval pass/fail gating, and completion only after successful acceptance.
+- Tests cover valid/invalid typed connections, context references/proxies, capability/workflow inputs, Eval pass/fail gating, and completion only after successful acceptance.
 
-This document is a foundation specification, not permission to bypass the existing graph or ledger contracts. Implementation should proceed from the current repository state and preserve authoritative existing behavior unless the inspected implementation proves it must change.
+This document is a foundation specification, not permission to bypass existing graph or ledger contracts. Implementation should proceed from the authoritative current repository state.
