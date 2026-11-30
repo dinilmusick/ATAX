@@ -323,7 +323,7 @@ BEGIN
 
   IF EXISTS(SELECT 1 FROM public.socket_atomizations WHERE parent_task_id=p)
      OR EXISTS(SELECT 1 FROM public.socket_atomization_children WHERE parent_task_id=p)
-     OR EXISTS(SELECT 1 FROM public.tasks child WHERE child.parent_task_id=p) THEN
+     OR EXISTS(SELECT 1 FROM public.tasks child_task WHERE child_task.parent_task_id=p) THEN
     RAISE EXCEPTION 'FAIL: rejected child authority escalation left partial child state';
   END IF;
 
