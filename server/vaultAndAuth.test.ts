@@ -529,6 +529,125 @@ test('Phase1 regression: account isolation — only the requested alias credenti
   assert.notEqual(usedTokens[0], 'token-personal-acct-unique', 'Credentials must never be confused between accounts');
 });
 
+test('exportCredentials and importCredentials are additive and idempotent', async () => {
+  const secretKey = ['synthetic', 'test', 'key', 'exportimport', '0123456789abcdef'].join('-');
+  const stored: Array<{
+    id: string;
+    provider: string;
+    alias: string;
+    token: string;
+    accountId: string | null;
+    enabled: boolean;
+    metadata: Record<string, unknown>;
+    policyConstraints: Record<string, unknown>;
+  }> = [
+    {
+      id: 'id-1',
+      provider: 'github',
+      alias: 'PRIMARY',
+      token: 'synthetic-github-token-0123456789',
+      accountId: 'dinilmusick',
+      enabled: true,
+      metadata: {},
+      policyConstraints: {},
+    },
+  ];
+  let upsertCount = 0;
+
+  const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+    if (url.endsWith('/rest/v1/rpc/atax_mcp_instance_owner_subject_v1')) {
+      return Response.json('dinilmusick');
+    }
+    if (url.endsWith('/rest/v1/rpc/atax_mcp_provider_summary_v1')) {
+      return Response.json(
+        stored.map((s) => ({
+          id: s.id,
+          provider: s.provider,
+          alias: s.alias,
+          accountId: s.accountId,
+          enabled: s.enabled,
+          metadata: s.metadata,
+          policyConstraints: s.policyConstraints,
+          createdAt: '2026-11-30T00:00:00Z',
+          updatedAt: '2026-11-30T00:00:00Z',
+        }))
+      );
+    }
+    if (url.endsWith('/rest/v1/rpc/atax_mcp_runtime_config_v1')) {
+      return Response.json({
+        settings: { MCP_OWNER_SUBJECT: 'dinilmusick' },
+        accounts: stored.filter((s) => s.enabled),
+      });
+    }
+    if (
+      url.endsWith('/rest/v1/rpc/atax_mcp_upsert_provider_v1') ||
+      url.endsWith('/rest/v1/rpc/atax_mcp_upsert_provider_v2')
+    ) {
+      upsertCount += 1;
+      const newId = `id-${stored.length + 1}`;
+      stored.push({
+        id: newId,
+        provider: String(body.provider_in),
+        alias: String(body.alias_in),
+        token: String(body.credential_in),
+        accountId: body.account_id_in ?? null,
+        enabled: body.enabled_in !== false,
+        metadata: body.metadata_in ?? {},
+        policyConstraints: body.policy_constraints_in ?? {},
+      });
+      return Response.json(newId);
+    }
+    return new Response('Not found', { status: 404 });
+  }) as typeof fetch;
+
+  const vault = createVaultService(
+    { ATAX_SUPABASE_URL: 'https://abc.supabase.co', ATAX_SUPABASE_SECRET_KEY: secretKey },
+    fakeFetch
+  );
+
+  // 1. Export current credentials
+  const exported = await vault.exportCredentials('dinilmusick');
+  assert.equal(exported.schemaVersion, 'atax-credentials.v1');
+  assert.equal(exported.credentials.length, 1);
+  assert.equal(exported.credentials[0].provider, 'github');
+  assert.equal(exported.credentials[0].alias, 'PRIMARY');
+  assert.equal(exported.credentials[0].credential, 'synthetic-github-token-0123456789');
+
+  // 2. Re-importing identical export is idempotent (0 added, 1 skipped, 0 upserts)
+  const reimport = await vault.importCredentials('dinilmusick', exported.credentials);
+  assert.equal(reimport.added, 0);
+  assert.equal(reimport.skippedExisting, 1);
+  assert.equal(upsertCount, 0);
+
+  // 3. Importing a second file with overlapping + new + duplicate-in-batch credentials is additive & idempotent
+  const secondImport = await vault.importCredentials('dinilmusick', [
+    {
+      provider: 'github',
+      alias: 'PRIMARY',
+      credential: 'synthetic-different-token-ignored-because-exists',
+    },
+    {
+      provider: 'gitlab',
+      alias: 'WORK',
+      credential: 'synthetic-gitlab-token-0123456789',
+      accountId: 'gl-acct',
+    },
+    {
+      provider: 'gitlab',
+      alias: 'WORK',
+      credential: 'synthetic-gitlab-token-duplicate-in-same-file',
+    },
+  ]);
+  assert.equal(secondImport.added, 1);
+  assert.equal(secondImport.skippedExisting, 2);
+  assert.equal(upsertCount, 1);
+  assert.equal(stored.length, 2);
+  assert.equal(stored[1].provider, 'gitlab');
+  assert.equal(stored[1].alias, 'WORK');
+});
+
 test('createVaultService scrubs secrets and URLs from upstream PostgREST errors', async () => {
   const secretKey = 'sb_secret_leaky_key_0123456789abcdef';
   const baseUrl = 'https://abc.supabase.co';
