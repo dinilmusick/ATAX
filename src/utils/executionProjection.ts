@@ -447,7 +447,11 @@ export function projectTaskExecution(input: {
       proj.lastActionAt = ev.occurredAt;
       proj.lastActionMessage = ev.message;
       if (ev.environmentSessionId) {
-        proj.sessionId = ev.environmentSessionId;
+        proj.sessionId =
+          proj.environmentKind === 'browser' &&
+          !ev.environmentSessionId.startsWith(`${sessionScope}:`)
+            ? `${sessionScope}:${input.taskId}:${ev.environmentSessionId}`
+            : ev.environmentSessionId;
       }
     }
   }
@@ -456,6 +460,9 @@ export function projectTaskExecution(input: {
     const activeProj = capMap.get(activeCapabilitySlug)!;
     activeProj.active = true;
     activeProj.status = 'active';
+    if (!activeEnvironmentSessionId && activeProj.sessionId) {
+      activeEnvironmentSessionId = activeProj.sessionId;
+    }
   }
 
   // Heartbeat Sticky Note projection (strictly from persisted state, never synthesized)
