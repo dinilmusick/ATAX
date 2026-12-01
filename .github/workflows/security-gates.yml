@@ -73,8 +73,14 @@ jobs:
       - name: Audit toolchain and sample dependencies
         run: |
           mkdir -p artifacts/security
-          npm audit --prefix tools/react-typescript-fullstack --audit-level="$NPM_AUDIT_LEVEL" --json > artifacts/security/toolchain-npm-audit.json
-          npm audit --prefix examples/quality-sample --audit-level="$NPM_AUDIT_LEVEL" --json > artifacts/security/sample-npm-audit.json
+          if ! npm audit --prefix tools/react-typescript-fullstack --audit-level="$NPM_AUDIT_LEVEL" --json > artifacts/security/toolchain-npm-audit.json; then
+            npm audit --prefix tools/react-typescript-fullstack --audit-level="$NPM_AUDIT_LEVEL" || true
+            exit 1
+          fi
+          if ! npm audit --prefix examples/quality-sample --audit-level="$NPM_AUDIT_LEVEL" --json > artifacts/security/sample-npm-audit.json; then
+            npm audit --prefix examples/quality-sample --audit-level="$NPM_AUDIT_LEVEL" || true
+            exit 1
+          fi
 
       - name: Install pinned Gitleaks binary
         run: |
