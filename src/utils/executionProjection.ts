@@ -517,9 +517,12 @@ export function parseTypedHandle(
   handleId?: string | null
 ): { role: string; dataType: PortDataType } {
   if (!handleId) return { role: 'default', dataType: 'any' };
-  const parts = handleId.split(':');
-  const role = parts[0] || 'default';
-  const rawType = (parts[1] || 'any').toLowerCase();
+  const colonIdx = handleId.indexOf(':');
+  if (colonIdx === -1) {
+    return { role: handleId, dataType: 'any' };
+  }
+  const role = handleId.slice(0, colonIdx) || 'default';
+  const rawType = (handleId.slice(colonIdx + 1) || 'any').toLowerCase();
   const validTypes: PortDataType[] = [
     'string',
     'number',
@@ -533,6 +536,119 @@ export function parseTypedHandle(
     ? (rawType as PortDataType)
     : 'any';
   return { role, dataType };
+}
+
+export interface ConnectionValidationResult {
+  valid: boolean;
+  reason?: string;
+  sourceType: PortDataType;
+  targetType: PortDataType;
+  label: string;
+}
+
+export function validateVisionsGraphConnection(
+  connection: {
+    source?: string | null;
+    target?: string | null;
+    sourceHandle?: string | null;
+    targetHandle?: string | null;
+  },
+  existingEdges: Array<{
+    source: string;
+    target: string;
+    sourceHandle?: string | null;
+    targetHandle?: string | null;
+  }> = []
+): ConnectionValidationResult {
+  if (!connection.source || !connection.target || connection.source === connection.target) {
+    return {
+      valid: false,
+      reason: 'Connections must join two distinct nodes.',
+      sourceType: 'any',
+      targetType: 'any',
+      label: 'flow',
+    };
+  }
+
+  const srcPort = parseTypedHandle(connection.sourceHandle);
+  const tgtPort = parseTypedHandle(connection.targetHandle);
+
+  // Context input accepts Sticky Notes (out-ctx), branching outputs (out-*), or generic 'any'
+  if (tgtPort.role === 'in-ctx') {
+    if (
+      srcPort.role !== 'out-ctx' &&
+      !/^out-\d+$/.test(srcPort.role) &&
+      srcPort.role !== 'out' &&
+      srcPort.role !== 'default'
+    ) {
+      return {
+        valid: false,
+        reason: 'Context input expects a Sticky Note, Context output, or Branching output.',
+        sourceType: srcPort.dataType,
+        targetType: 'any',
+        label: 'context',
+      };
+    }
+    return {
+      valid: true,
+      sourceType: srcPort.dataType,
+      targetType: 'any',
+      label: 'context',
+    };
+  }
+
+  // Capabilities input accepts multi-in capability or branching streams
+  if (tgtPort.role === 'in-cap') {
+    return {
+      valid: true,
+      sourceType: srcPort.dataType,
+      targetType: 'any',
+      label: 'capabilities',
+    };
+  }
+
+  // Typed Input port is strictly single-in and type-checked
+  if (tgtPort.role === 'in-typed') {
+    const alreadyConnected = existingEdges.some(
+      (e) =>
+        e.target === connection.target &&
+        (e.targetHandle === connection.targetHandle ||
+          parseTypedHandle(e.targetHandle).role === 'in-typed')
+    );
+    if (alreadyConnected) {
+      return {
+        valid: false,
+        reason: 'Typed Input is single-in and already connected. Remove the existing wire or insert a Multi-In Selector.',
+        sourceType: srcPort.dataType,
+        targetType: tgtPort.dataType,
+        label: tgtPort.dataType,
+      };
+    }
+  }
+
+  if (!arePortTypesCompatible(srcPort.dataType, tgtPort.dataType)) {
+    return {
+      valid: false,
+      reason: `Incompatible typed connection: ${srcPort.dataType} output cannot connect to ${tgtPort.dataType} input.`,
+      sourceType: srcPort.dataType,
+      targetType: tgtPort.dataType,
+      label: srcPort.dataType,
+    };
+  }
+
+  const label =
+    srcPort.dataType !== 'any'
+      ? srcPort.dataType
+      : tgtPort.dataType !== 'any'
+        ? tgtPort.dataType
+        : 'flow';
+
+  return {
+    valid: true,
+    sourceType: srcPort.dataType,
+    targetType: tgtPort.dataType,
+    label,
+  };
 }
 
 export interface EvalEvaluationResult {

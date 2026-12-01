@@ -10,9 +10,11 @@ import type {
   NodeDeadlineOverride,
   NodeTypeKey,
   ObjectVariableItem,
+  ObjectVariableOperation,
   PortDataType,
   SavedNodePositionsMap,
   StickyNoteItem,
+  TaskExecutionActorType,
   VariableScopeLevel,
   WorkflowAspectNodeItem,
   WorkflowCapabilityNodeItem,
@@ -23,6 +25,8 @@ export const DEFAULT_NODE_BODY_COLORS: Record<NodeTypeKey, string> = {
   vision: '#0A2920',
   goal: '#2E1A05',
   task: '#0D1E36',
+  agent_task: '#0B1D3A',
+  human_task: '#2B190B',
   system: '#24130E',
   subsystem: '#1E1233',
   capability: '#1C1427',
@@ -148,7 +152,11 @@ export async function pullVisualStateFromServer(): Promise<boolean> {
       writeJsonToStorage(STORAGE_KEYS.customDomainNodes, data.customDomainNodes, false);
     }
     if (Array.isArray(data.objectVariables)) {
-      writeJsonToStorage(STORAGE_KEYS.objectVariables, data.objectVariables, false);
+      writeJsonToStorage(
+        STORAGE_KEYS.objectVariables,
+        normalizeScopedVariables(data.objectVariables as ObjectVariableItem[]),
+        false
+      );
     }
     if (Array.isArray(data.evalNodes)) {
       writeJsonToStorage(STORAGE_KEYS.evalNodes, data.evalNodes, false);
@@ -273,13 +281,95 @@ export function saveCustomDomainNodes(items: CustomDomainNodeItem[]): void {
   writeJsonToStorage(STORAGE_KEYS.customDomainNodes, items);
 }
 
+export function getEncompassedScopeKey(
+  ownerScope: VariableScopeLevel,
+  ownerId: string
+): string {
+  if (ownerScope === 'vision') {
+    return ownerId && ownerId !== 'root' ? `visions:vision:${ownerId}` : 'visions:root';
+  }
+  if (ownerScope === 'goal') {
+    return `visions:goal:${ownerId}`;
+  }
+  return `visions:task:${ownerId}`;
+}
+
+export function normalizeScopedVariables(items: ObjectVariableItem[]): ObjectVariableItem[] {
+  return items.map((item) => {
+    const variableKey =
+      item.variableKey ||
+      `var:${item.ownerScope}:${item.ownerId}:${item.name.trim().toLowerCase() || item.id}`;
+    // Fix legacy mis-scoped variables created at outer level instead of owner's encompassed graph
+    if (
+      !item.operation &&
+      item.ownerScope === 'vision' &&
+      item.ownerId &&
+      item.ownerId !== 'root' &&
+      item.scopeKey === 'visions:root'
+    ) {
+      return {
+        ...item,
+        variableKey,
+        scopeKey: getEncompassedScopeKey('vision', item.ownerId),
+      };
+    }
+    if (
+      !item.operation &&
+      item.ownerScope === 'goal' &&
+      item.ownerId &&
+      (item.scopeKey === 'visions:root' || item.scopeKey.startsWith('visions:vision:'))
+    ) {
+      return {
+        ...item,
+        variableKey,
+        scopeKey: getEncompassedScopeKey('goal', item.ownerId),
+      };
+    }
+    if (
+      !item.operation &&
+      item.ownerScope === 'task' &&
+      item.ownerId &&
+      !item.scopeKey.startsWith(`visions:task:${item.ownerId}`)
+    ) {
+      return {
+        ...item,
+        variableKey,
+        scopeKey: getEncompassedScopeKey('task', item.ownerId),
+      };
+    }
+    return item.variableKey ? item : { ...item, variableKey };
+  });
+}
+
+export function getVariableDefinitionsForScopes(
+  items: ObjectVariableItem[],
+  availableScopeKeys: string[]
+): ObjectVariableItem[] {
+  const scopeSet = new Set(availableScopeKeys);
+  const seen = new Map<string, ObjectVariableItem>();
+  for (const item of items) {
+    const ownerEncompassed = getEncompassedScopeKey(item.ownerScope, item.ownerId);
+    if (!scopeSet.has(item.scopeKey) && !scopeSet.has(ownerEncompassed)) continue;
+    const key =
+      item.variableKey ||
+      `var:${item.ownerScope}:${item.ownerId}:${item.name.trim().toLowerCase() || item.id}`;
+    const existing = seen.get(key);
+    if (!existing || item.operation === 'definition') {
+      seen.set(key, { ...item, variableKey: key });
+    }
+  }
+  return Array.from(seen.values());
+}
+
 export function loadObjectVariables(): ObjectVariableItem[] {
   const parsed = readJsonFromStorage<unknown>(STORAGE_KEYS.objectVariables, []);
-  return Array.isArray(parsed) ? (parsed as ObjectVariableItem[]) : [];
+  return Array.isArray(parsed)
+    ? normalizeScopedVariables(parsed as ObjectVariableItem[])
+    : [];
 }
 
 export function saveObjectVariables(items: ObjectVariableItem[]): void {
-  writeJsonToStorage(STORAGE_KEYS.objectVariables, items);
+  writeJsonToStorage(STORAGE_KEYS.objectVariables, normalizeScopedVariables(items));
 }
 
 export function loadEvalNodes(): EvalNodeItem[] {
@@ -455,14 +545,21 @@ export function createObjectVariable(
   valueType: PortDataType,
   value: string,
   x: number,
-  y: number
+  y: number,
+  opts?: { operation?: ObjectVariableOperation; variableKey?: string }
 ): ObjectVariableItem {
+  const cleanName = name.trim() || 'variable';
+  const variableKey =
+    opts?.variableKey ||
+    `var:${ownerScope}:${ownerId}:${cleanName.toLowerCase()}-${Date.now().toString(36)}`;
   return {
     id: `objvar-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     scopeKey,
     ownerScope,
     ownerId,
-    name: name.trim() || 'variable',
+    variableKey,
+    operation: opts?.operation ?? 'both',
+    name: cleanName,
     valueType,
     value,
     x: Math.round(x),
@@ -569,19 +666,27 @@ export function createCustomDomainNode(
   x: number,
   y: number,
   parentId?: string | null,
-  indexHint = 1
+  indexHint = 1,
+  opts?: {
+    executionActorType?: TaskExecutionActorType;
+    inputType?: PortDataType;
+    outputType?: PortDataType;
+    title?: string;
+    description?: string;
+  }
 ): CustomDomainNodeItem {
+  const actorType = domainKind === 'task' ? opts?.executionActorType || 'agent' : undefined;
   const prefixMap: Record<CustomDomainNodeItem['domainKind'], string> = {
     vision: 'VIS-NEW',
     goal: 'GOAL-NEW',
-    task: 'TASK-NEW',
+    task: actorType === 'human' ? 'HUMAN-NEW' : 'AGENT-NEW',
     system: 'SYS-NEW',
     subsystem: 'SUB-NEW',
   };
   const titleMap: Record<CustomDomainNodeItem['domainKind'], string> = {
     vision: `Custom Vision ${indexHint}`,
     goal: `Custom Goal ${indexHint}`,
-    task: `Custom Task ${indexHint}`,
+    task: actorType === 'human' ? `Human Task ${indexHint}` : `Agent Task ${indexHint}`,
     system: `Custom System ${indexHint}`,
     subsystem: `Custom Subsystem ${indexHint}`,
   };
@@ -590,11 +695,23 @@ export function createCustomDomainNode(
     scopeKey,
     domainKind,
     parentId: parentId ?? null,
+    ...(actorType ? { executionActorType: actorType } : {}),
+    ...(opts?.inputType ? { inputType: opts.inputType } : { inputType: 'any' }),
+    ...(opts?.outputType ? { outputType: opts.outputType } : { outputType: 'any' }),
     readableKey: `${prefixMap[domainKind]}-${indexHint}`,
-    title: titleMap[domainKind],
-    description: 'User-created flow node. Click to edit details or connect edges.',
-    status: 'active',
-    subtitle: domainKind === 'system' || domainKind === 'subsystem' ? 'service' : 'flow',
+    title: opts?.title?.trim() || titleMap[domainKind],
+    description:
+      opts?.description?.trim() ||
+      (actorType === 'human'
+        ? 'Human-executed workbench task. Double-click to open the Human Task Workspace.'
+        : 'User-created flow node. Click to edit details or connect edges.'),
+    status: actorType === 'human' ? 'queued' : 'active',
+    subtitle:
+      domainKind === 'system' || domainKind === 'subsystem'
+        ? 'service'
+        : actorType === 'human'
+          ? 'human_review'
+          : 'flow',
     x: Math.round(x),
     y: Math.round(y),
   };

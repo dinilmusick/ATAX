@@ -56,12 +56,13 @@ deliberately not in the MCP agent allowlist.
 
 ## UI
 
-Task nodes carry `executionActorType` and a `humanWorkspace` summary. Double-clicking a
-human task in the task graph opens `HumanTaskWorkspace` (a task-scoped modal) instead of the
-agent execution drill-in. The workspace shows instructions/context, renders the configured
-resource links, requires the final-result input, and submits completion through the claim
-token/ownership flow. The claim token is kept in task-scoped session storage; the submitted
-result is persisted only in the canonical Supabase task ledger.
+Goal and Task context menus provide separate **Add Agent Task** and **Add Human Task** creation entries (as do handle-drag compatible spawn menus), and the creation dialog configures each node's typed input and typed output ports alongside `Capabilities` (`in-cap:capabilities`) and `Context` (`in-ctx:context`).
+
+On the canvas, Task nodes render distinct SVG bodies by `executionActorType`:
+- **Agent Task** (`'agent'`): cobalt ticket silhouette with dog-ear corner and `AGENT` badge. Double-clicking opens `TaskWorkspace` (agent execution, capabilities/workflows, typed I/O, scoped variables, live heartbeat Sticky Note, and event log).
+- **Human Task** (`'human'`): amber workbench dossier silhouette with chamfered top-right edge and `HUMAN` badge. Double-clicking opens `HumanTaskWorkspace` (instructions, context notes, scoped variables, resource links, claim/release lease controls, and final-result submission).
+
+For canonical Supabase human tasks, claim/submit/release calls persist directly to the Supabase ledger via the server API; for newly authored custom canvas Human Tasks not yet backed by a remote ledger row, `HumanTaskWorkspace` accepts a `fallbackTask` projection with local claim/release/submit state transitions.
 
 ## Tests
 

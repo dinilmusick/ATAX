@@ -16,6 +16,8 @@ import {
   type Edge,
   type Node,
   type NodeProps,
+  type OnConnectEnd,
+  type OnConnectStart,
 } from '@xyflow/react';
 import {
   AlertTriangle,
@@ -106,6 +108,12 @@ import {
 } from './BranchingLogicNodes';
 import { GraphAppearancePopover } from './GraphAppearancePopover';
 import { GraphContextMenu, type ContextMenuState } from './GraphContextMenu';
+import {
+  buildSpawnEdgeParams,
+  getCompatibleSpawnOptions,
+  type CompatibleSpawnOption,
+  type HandleDragOrigin,
+} from '../utils/graphSpawn';
 
 interface SystemsGraphViewProps {
   refreshTick?: number;
@@ -499,6 +507,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
 
   const { zoomIn, zoomOut, fitView, screenToFlowPosition } = useReactFlow();
   const canvasWrapperRef = useRef<HTMLDivElement | null>(null);
+  const connectOriginRef = useRef<HandleDragOrigin | null>(null);
 
   const scopeKey = useMemo(
     () => (focusedSystemId ? `systems:system:${focusedSystemId}` : 'systems:root'),
@@ -1054,7 +1063,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
   }, [focusedSystemId]);
 
   const handleAddDomainNodeAt = useCallback(
-    (flowX: number, flowY: number) => {
+    (flowX: number, flowY: number): string => {
       const count =
         customDomainNodes.filter(
           (n) => n.scopeKey === scopeKey && n.domainKind === domainAddConfig.kind
@@ -1072,12 +1081,13 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
         saveCustomDomainNodes(next);
         return next;
       });
+      return item.id;
     },
     [customDomainNodes, domainAddConfig, scopeKey]
   );
 
   const handleAddBranchingNodeAt = useCallback(
-    (kind: BranchingNodeKind, flowX: number, flowY: number) => {
+    (kind: BranchingNodeKind, flowX: number, flowY: number): string => {
       const item = createBranchingNode(
         scopeKey,
         kind,
@@ -1089,20 +1099,29 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
         saveBranchingNodes(next);
         return next;
       });
+      return item.id;
     },
     [scopeKey]
   );
 
   const handleAddStickyNoteAt = useCallback(
-    (flowX: number, flowY: number) => {
-      const note = createStickyNote(scopeKey, flowX - 110, flowY - 82);
+    (flowX: number, flowY: number): string => {
+      const note = createStickyNote(
+        scopeKey,
+        flowX - 110,
+        flowY - 82,
+        undefined,
+        undefined,
+        stickyNotes
+      );
       setStickyNotes((prev) => {
         const next = [...prev, note];
         saveStickyNotes(next);
         return next;
       });
+      return note.id;
     },
-    [scopeKey]
+    [scopeKey, stickyNotes]
   );
 
   const handleAddGroupingBoxAt = useCallback(
@@ -1118,38 +1137,156 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
     [groupBoxes, scopeKey]
   );
 
-  const handleDeleteNode = useCallback((nodeId: string) => {
-    setStickyNotes((prev) => {
-      const next = prev.filter((n) => n.id !== nodeId);
-      if (next.length !== prev.length) saveStickyNotes(next);
-      return next;
-    });
-    setGroupBoxes((prev) => {
-      const next = prev.filter((g) => g.id !== nodeId);
-      if (next.length !== prev.length) saveGroupingBoxes(next);
-      return next;
-    });
-    setBranchingNodes((prev) => {
-      const next = prev.filter((b) => b.id !== nodeId);
-      if (next.length !== prev.length) saveBranchingNodes(next);
-      return next;
-    });
-    setCustomDomainNodes((prev) => {
-      const next = prev.filter((c) => c.id !== nodeId);
-      if (next.length !== prev.length) saveCustomDomainNodes(next);
-      return next;
-    });
-    setCustomEdges((prev) => {
-      const next = prev.filter((e) => e.source !== nodeId && e.target !== nodeId);
-      if (next.length !== prev.length) saveCustomEdges(next);
-      return next;
-    });
-    setSelectedItem((prev) => {
-      if (!prev) return null;
-      if (prev.kind === 'edge') return prev;
-      return prev.data.id === nodeId ? null : prev;
-    });
-  }, []);
+  const handleDeleteNode = useCallback(
+    (nodeId: string) => {
+      setStickyNotes((prev) => {
+        const next = prev.filter((n) => n.id !== nodeId);
+        if (next.length !== prev.length) saveStickyNotes(next);
+        return next;
+      });
+      setGroupBoxes((prev) => {
+        const next = prev.filter((g) => g.id !== nodeId);
+        if (next.length !== prev.length) saveGroupingBoxes(next);
+        return next;
+      });
+      setBranchingNodes((prev) => {
+        const next = prev.filter((b) => b.id !== nodeId);
+        if (next.length !== prev.length) saveBranchingNodes(next);
+        return next;
+      });
+      setCustomDomainNodes((prev) => {
+        const next = prev.filter((c) => c.id !== nodeId);
+        if (next.length !== prev.length) saveCustomDomainNodes(next);
+        return next;
+      });
+      setCustomEdges((prev) => {
+        const next = prev.filter((e) => e.source !== nodeId && e.target !== nodeId);
+        if (next.length !== prev.length) saveCustomEdges(next);
+        return next;
+      });
+      setSavedPositions((prev) => {
+        const scopeMap = prev[scopeKey];
+        if (!scopeMap || !(nodeId in scopeMap)) return prev;
+        const nextScope = { ...scopeMap };
+        delete nextScope[nodeId];
+        const next = { ...prev, [scopeKey]: nextScope };
+        saveSavedNodePositions(next);
+        return next;
+      });
+      setSelectedItem((prev) => {
+        if (!prev) return null;
+        if (prev.kind === 'edge') return prev;
+        return prev.data.id === nodeId ? null : prev;
+      });
+    },
+    [scopeKey]
+  );
+
+  const handleNodesDelete = useCallback(
+    (deleted: Node[]) => {
+      for (const n of deleted) {
+        handleDeleteNode(n.id);
+      }
+    },
+    [handleDeleteNode]
+  );
+
+  const handleConnectStart: OnConnectStart = useCallback(
+    (_, params) => {
+      if (!params.nodeId) {
+        connectOriginRef.current = null;
+        return;
+      }
+      const node = nodes.find((n) => n.id === params.nodeId);
+      connectOriginRef.current = {
+        graphKind: 'systems',
+        nodeId: params.nodeId,
+        nodeType: node?.type || 'node',
+        handleId: params.handleId ?? null,
+        handleType: params.handleType === 'target' ? 'target' : 'source',
+      };
+    },
+    [nodes]
+  );
+
+  const handleConnectEnd: OnConnectEnd = useCallback(
+    (event) => {
+      const origin = connectOriginRef.current;
+      connectOriginRef.current = null;
+      if (!origin) return;
+
+      const targetEl = event.target as HTMLElement | null;
+      if (targetEl && targetEl.closest('.react-flow__handle')) {
+        return;
+      }
+
+      const mouseEvent = event as MouseEvent;
+      const touchEvent = event as TouchEvent;
+      const clientX =
+        typeof mouseEvent.clientX === 'number'
+          ? mouseEvent.clientX
+          : touchEvent.changedTouches?.[0]?.clientX ?? 420;
+      const clientY =
+        typeof mouseEvent.clientY === 'number'
+          ? mouseEvent.clientY
+          : touchEvent.changedTouches?.[0]?.clientY ?? 300;
+      const flowPos = screenToFlowPosition({ x: clientX, y: clientY });
+      const options = getCompatibleSpawnOptions({
+        origin,
+        focusedSystemId,
+      });
+      if (options.length === 0) return;
+
+      setAppearanceOpen(false);
+      setContextMenu({
+        kind: 'handle_spawn',
+        clientX,
+        clientY,
+        flowX: Math.round(flowPos.x),
+        flowY: Math.round(flowPos.y),
+        origin,
+        options,
+      });
+    },
+    [focusedSystemId, screenToFlowPosition]
+  );
+
+  const handleSelectSpawnOption = useCallback(
+    (
+      origin: HandleDragOrigin,
+      option: CompatibleSpawnOption,
+      flowX: number,
+      flowY: number
+    ) => {
+      let spawnedId = '';
+      if (option.actionType === 'spawn_system' || option.actionType === 'spawn_subsystem') {
+        spawnedId = handleAddDomainNodeAt(flowX, flowY);
+      } else if (option.actionType === 'spawn_branching' && option.branchKind) {
+        spawnedId = handleAddBranchingNodeAt(option.branchKind, flowX, flowY);
+      } else if (option.actionType === 'spawn_sticky') {
+        spawnedId = handleAddStickyNoteAt(flowX, flowY);
+      }
+      if (!spawnedId) return;
+
+      const edgeParams = buildSpawnEdgeParams(origin, spawnedId, option);
+      const created = createCustomEdge(
+        scopeKey,
+        edgeParams.source,
+        edgeParams.target,
+        edgeParams.sourceHandle,
+        edgeParams.targetHandle,
+        edgeParams.label
+      );
+      if (created) {
+        setCustomEdges((prev) => {
+          const next = appendUniqueCustomEdge(prev, created);
+          saveCustomEdges(next);
+          return next;
+        });
+      }
+    },
+    [handleAddBranchingNodeAt, handleAddDomainNodeAt, handleAddStickyNoteAt, scopeKey]
+  );
 
   const handleResetSingleNodePosition = useCallback(
     (nodeId: string) => {
@@ -1587,6 +1724,9 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             onConnect={handleConnect}
+            onConnectStart={handleConnectStart}
+            onConnectEnd={handleConnectEnd}
+            onNodesDelete={handleNodesDelete}
             onEdgesDelete={handleEdgesDelete}
             nodeTypes={nodeTypes}
             onlyRenderVisibleElements
@@ -1702,6 +1842,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
           onAddBranchingNode={handleAddBranchingNodeAt}
           onAddStickyNote={handleAddStickyNoteAt}
           onAddGroupingBox={handleAddGroupingBoxAt}
+          onSelectSpawnOption={handleSelectSpawnOption}
           onInspectNode={(nodeId) => selectNodeById(nodeId)}
           onDeleteNode={handleDeleteNode}
           onResetNodePosition={handleResetSingleNodePosition}

@@ -12,7 +12,10 @@ import {
   DEFAULT_NODE_BODY_COLORS,
   defaultPortLabelsForBranching,
   ensureUniqueStickyNoteName,
+  getEncompassedScopeKey,
+  getVariableDefinitionsForScopes,
   isPointInsideRect,
+  normalizeScopedVariables,
   resolveNodeBodyColor,
   resolveScopedContextNotes,
 } from './graphAnnotations';
@@ -125,4 +128,66 @@ test('Vision -> Goal -> Task context propagation keeps proxy references without 
     taskResolved.map((n) => n.sourceNoteId).sort(),
     [goalNote.id, visionNote.id].sort()
   );
+});
+
+test('getEncompassedScopeKey and normalizeScopedVariables place owner variables inside their encompassed inner graph', () => {
+  assert.equal(getEncompassedScopeKey('vision', 'v-123'), 'visions:vision:v-123');
+  assert.equal(getEncompassedScopeKey('goal', 'g-456'), 'visions:goal:g-456');
+  assert.equal(getEncompassedScopeKey('task', 't-789'), 'visions:task:t-789');
+
+  const legacyMisScoped = {
+    id: 'objvar-legacy',
+    scopeKey: 'visions:root',
+    ownerScope: 'vision' as const,
+    ownerId: 'v-123',
+    name: 'release_sha',
+    valueType: 'string' as const,
+    value: 'main',
+    x: 200,
+    y: 200,
+  };
+  const normalized = normalizeScopedVariables([legacyMisScoped]);
+  assert.equal(normalized[0].scopeKey, 'visions:vision:v-123');
+
+  const defs = getVariableDefinitionsForScopes(normalized, ['visions:vision:v-123']);
+  assert.equal(defs.length, 1);
+  assert.equal(defs[0].name, 'release_sha');
+  assert.equal(getVariableDefinitionsForScopes(normalized, ['visions:root']).length, 0);
+});
+
+test('createCustomDomainNode distinguishes Agent vs Human task and sets typed input/output ports', () => {
+  const agentTask = createCustomDomainNode('visions:goal:g1', 'task', 100, 120, 'g1', 1, {
+    executionActorType: 'agent',
+    inputType: 'json',
+    outputType: 'artifact',
+    title: 'Generate Report',
+  });
+  const humanTask = createCustomDomainNode('visions:goal:g1', 'task', 300, 120, 'g1', 2, {
+    executionActorType: 'human',
+    inputType: 'artifact',
+    outputType: 'boolean',
+    title: 'Sign Off Release',
+  });
+  assert.equal(agentTask.executionActorType, 'agent');
+  assert.equal(agentTask.inputType, 'json');
+  assert.equal(agentTask.outputType, 'artifact');
+  assert.equal(humanTask.executionActorType, 'human');
+  assert.equal(humanTask.inputType, 'artifact');
+  assert.equal(humanTask.outputType, 'boolean');
+  assert.notEqual(agentTask.readableKey, humanTask.readableKey);
+});
+
+test('delete A -> add B -> delete A & B -> add C invariant never resurrects deleted nodes', () => {
+  const a = createCustomDomainNode('visions:root', 'vision', 10, 10, null, 1, { title: 'A' });
+  const b = createCustomDomainNode('visions:root', 'vision', 20, 20, null, 2, { title: 'B' });
+  const c = createCustomDomainNode('visions:root', 'vision', 30, 30, null, 3, { title: 'C' });
+
+  let list = [a];
+  list = list.filter((n) => n.id !== a.id);
+  list = [...list, b];
+  assert.deepEqual(list.map((n) => n.title), ['B']);
+
+  list = list.filter((n) => n.id !== a.id && n.id !== b.id);
+  list = [...list, c];
+  assert.deepEqual(list.map((n) => n.title), ['C']);
 });

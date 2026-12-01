@@ -18,45 +18,62 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
   selected,
 }: NodeProps) {
   const variable = data as unknown as EnrichedObjectVariableNodeData;
+  const op = variable.operation || 'both';
+  const showSet = op === 'set' || op === 'both';
+  const showGet = op === 'get' || op === 'both';
   const fill = variable.customBodyColor || DEFAULT_NODE_BODY_COLORS.object_variable;
-  const stroke = selected ? '#5EEAD4' : '#14B8A6';
+  const baseStroke = op === 'set' ? '#F59E0B' : '#14B8A6';
+  const stroke = selected ? (op === 'set' ? '#FDE68A' : '#5EEAD4') : baseStroke;
 
   return (
     <div
       data-node-id={variable.id}
       data-node-shape="object-variable"
+      data-var-operation={op}
       className="relative w-full h-full rounded-sm flex flex-col justify-between p-3 select-none cursor-grab active:cursor-grabbing"
       style={{
         backgroundColor: fill,
         border: `${selected ? 2 : 1.5}px solid ${stroke}`,
-        boxShadow: selected ? '0 0 0 3px rgba(20, 184, 166, 0.25)' : undefined,
+        boxShadow: selected
+          ? `0 0 0 3px ${op === 'set' ? 'rgba(245, 158, 11, 0.25)' : 'rgba(20, 184, 166, 0.25)'}`
+          : undefined,
       }}
     >
-      <Handle
-        id={`set:${variable.valueType}`}
-        type="target"
-        position={Position.Left}
-        style={{ top: '55%', backgroundColor: '#F59E0B', borderColor: fill }}
-        className="!w-3.5 !h-3.5 !border-2 !rounded-full"
-      />
-      <span
-        className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[9px] font-bold uppercase text-[#FCD34D]"
-        style={{ top: '55%' }}
-      >
-        Set
-      </span>
+      {showSet && (
+        <>
+          <Handle
+            id={`set:${variable.valueType}`}
+            type="target"
+            position={Position.Left}
+            style={{ top: '55%', backgroundColor: '#F59E0B', borderColor: fill }}
+            className="!w-3.5 !h-3.5 !border-2 !rounded-full"
+          />
+          <span
+            className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[9px] font-bold uppercase text-[#FCD34D]"
+            style={{ top: '55%' }}
+          >
+            Set
+          </span>
+        </>
+      )}
 
       <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
-        <span className="inline-flex items-center gap-1 text-[#5EEAD4] font-semibold uppercase tracking-wider truncate">
+        <span
+          className={`inline-flex items-center gap-1 font-semibold uppercase tracking-wider truncate ${
+            op === 'set' ? 'text-[#FCD34D]' : 'text-[#5EEAD4]'
+          }`}
+        >
           <Box className="w-3.5 h-3.5 shrink-0" />
-          <span>{variable.ownerScope} Var</span>
+          <span>
+            {op === 'get' ? 'Get' : op === 'set' ? 'Set' : 'Var'} · {variable.ownerScope}
+          </span>
         </span>
         <span className="px-1.5 py-px rounded-xs bg-[#0F2428] border border-[#14B8A6]/40 text-[#99F6E4] text-[9px] uppercase">
           {variable.valueType}
         </span>
       </div>
 
-      <div className="px-6 my-auto">
+      <div className={`${showSet ? 'pl-6' : 'pl-1'} ${showGet ? 'pr-6' : 'pr-1'} my-auto`}>
         <div className="font-display text-xs font-bold text-[#F7F3EC] truncate">
           {variable.name}
         </div>
@@ -72,22 +89,28 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
 
       <div className="flex items-center justify-between text-[9px] font-mono text-[#94A3B8] border-t border-white/10 pt-1">
         <span className="truncate">Scope: {variable.ownerScope}</span>
-        <span className="text-[#5EEAD4] font-semibold">Get / Set</span>
+        <span className={`font-semibold ${op === 'set' ? 'text-[#FCD34D]' : 'text-[#5EEAD4]'}`}>
+          {op === 'get' ? 'Get Value' : op === 'set' ? 'Set Value' : 'Get / Set'}
+        </span>
       </div>
 
-      <span
-        className="pointer-events-none absolute right-2.5 -translate-y-1/2 font-mono text-[9px] font-bold uppercase text-[#5EEAD4]"
-        style={{ top: '55%' }}
-      >
-        Get
-      </span>
-      <Handle
-        id={`get:${variable.valueType}`}
-        type="source"
-        position={Position.Right}
-        style={{ top: '55%', backgroundColor: '#14B8A6', borderColor: fill }}
-        className="!w-3.5 !h-3.5 !border-2 !rounded-full"
-      />
+      {showGet && (
+        <>
+          <span
+            className="pointer-events-none absolute right-2.5 -translate-y-1/2 font-mono text-[9px] font-bold uppercase text-[#5EEAD4]"
+            style={{ top: '55%' }}
+          >
+            Get
+          </span>
+          <Handle
+            id={`get:${variable.valueType}`}
+            type="source"
+            position={Position.Right}
+            style={{ top: '55%', backgroundColor: '#14B8A6', borderColor: fill }}
+            className="!w-3.5 !h-3.5 !border-2 !rounded-full"
+          />
+        </>
+      )}
     </div>
   );
 });

@@ -100,6 +100,9 @@ export const TaskWorkspace = React.memo(function TaskWorkspace({
   const loadWorkspace = useCallback(async () => {
     setLoadError(null);
     setActionError(null);
+    if (initialTask.id.startsWith('custom-task-')) {
+      return;
+    }
     try {
       const taskRes = await fetch(
         `/api/substrate/tasks/${encodeURIComponent(initialTask.id)}/workspace`

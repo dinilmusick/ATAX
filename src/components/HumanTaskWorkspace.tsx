@@ -9,6 +9,11 @@ import {
   Send,
   X,
 } from 'lucide-react';
+import type {
+  ObjectVariableItem,
+  StickyNoteItem,
+  TaskGraphNodeData,
+} from '../types/substrate';
 import {
   claimHumanTask,
   clearStoredClaimToken,
@@ -24,6 +29,9 @@ import {
 interface HumanTaskWorkspaceProps {
   taskId: string;
   taskTitle: string;
+  fallbackTask?: TaskGraphNodeData;
+  contextNotes?: StickyNoteItem[];
+  scopedVariables?: ObjectVariableItem[];
   onClose: () => void;
   onCompleted: () => void;
 }
@@ -42,13 +50,58 @@ function leaseTone(claim: HumanTaskWorkspaceView['claim']): string {
   return 'text-[#F87171]';
 }
 
+function buildFallbackHumanView(task: TaskGraphNodeData): HumanTaskWorkspaceView {
+  return {
+    task: {
+      id: task.id,
+      taskKey: task.readableKey,
+      goalId: task.goalId ?? null,
+      title: task.title,
+      description: task.description || null,
+      status: task.status,
+      inputs: task.inputs || [],
+      outputs: task.outputs || [],
+      checkpoints: (task.checkpoints || []).map((cp) => ({
+        parameterId: cp.parameterId,
+        predicateKey: cp.predicateKey,
+        objective: cp.objective,
+        status: cp.status,
+      })),
+    },
+    workspace: {
+      instructions:
+        task.humanWorkspace?.instructions ||
+        task.description ||
+        'Complete this human task and submit the output matching its typed output port.',
+      context: null,
+      resources: task.humanWorkspace?.resources || [],
+      resultPrompt: task.humanWorkspace?.resultPrompt || 'Submit verified human deliverable',
+      resultPlaceholder: 'Enter the verified human deliverable for this task...',
+      resultRequired: true,
+    },
+    claim: {
+      claimed: false,
+      mine: false,
+      subject: null,
+      claimedAt: null,
+      leaseExpiresAt: null,
+      leaseExpired: false,
+    },
+    result: null,
+  };
+}
+
 export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
   taskId,
   taskTitle,
+  fallbackTask,
+  contextNotes = [],
+  scopedVariables = [],
   onClose,
   onCompleted,
 }: HumanTaskWorkspaceProps) {
   const [view, setView] = useState<HumanTaskWorkspaceView | null>(null);
+  const [isLocalDraft, setIsLocalDraft] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -77,13 +130,24 @@ export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
   const load = useCallback(async () => {
     setLoadError(null);
     setActionError(null);
+    if (taskId.startsWith('custom-task-') && fallbackTask) {
+      setIsLocalDraft(true);
+      applyView(buildFallbackHumanView(fallbackTask));
+      return;
+    }
     try {
       const next = await fetchHumanTaskWorkspace(taskId);
+      setIsLocalDraft(false);
       applyView(next);
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Unable to load the human task workspace.');
+      if (fallbackTask) {
+        setIsLocalDraft(true);
+        applyView(buildFallbackHumanView(fallbackTask));
+      } else {
+        setLoadError(err instanceof Error ? err.message : 'Unable to load the human task workspace.');
+      }
     }
-  }, [taskId, applyView]);
+  }, [taskId, applyView, fallbackTask]);
 
   useEffect(() => {
     void load();
@@ -92,6 +156,24 @@ export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
   const handleClaim = useCallback(async () => {
     setBusy(true);
     setActionError(null);
+    if (isLocalDraft && view) {
+      const localToken = `local-claim-${taskId}-${Date.now()}`;
+      storeClaimToken(taskId, localToken);
+      setClaimToken(localToken);
+      setView({
+        ...view,
+        claim: {
+          claimed: true,
+          mine: true,
+          subject: 'Local Reviewer',
+          claimedAt: new Date().toISOString(),
+          leaseExpiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+          leaseExpired: false,
+        },
+      });
+      setBusy(false);
+      return;
+    }
     try {
       const claim = await claimHumanTask(taskId);
       storeClaimToken(taskId, claim.claimToken);
@@ -102,12 +184,29 @@ export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
     } finally {
       setBusy(false);
     }
-  }, [taskId, load]);
+  }, [taskId, load, isLocalDraft, view]);
 
   const handleRelease = useCallback(async () => {
     if (!claimToken) return;
     setBusy(true);
     setActionError(null);
+    if (isLocalDraft && view) {
+      clearStoredClaimToken(taskId);
+      setClaimToken(null);
+      setView({
+        ...view,
+        claim: {
+          claimed: false,
+          mine: false,
+          subject: null,
+          claimedAt: null,
+          leaseExpiresAt: null,
+          leaseExpired: false,
+        },
+      });
+      setBusy(false);
+      return;
+    }
     try {
       await releaseHumanTaskClaim(taskId, claimToken);
       clearStoredClaimToken(taskId);
@@ -118,7 +217,7 @@ export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
     } finally {
       setBusy(false);
     }
-  }, [taskId, claimToken, load]);
+  }, [taskId, claimToken, load, isLocalDraft, view]);
 
   const handleRefreshView = useCallback(async () => {
     setBusy(true);
@@ -138,6 +237,22 @@ export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
     }
     setBusy(true);
     setActionError(null);
+    if (isLocalDraft) {
+      clearStoredClaimToken(taskId);
+      setClaimToken(null);
+      setSubmitted(true);
+      setView({
+        ...view,
+        task: { ...view.task, status: 'completed' },
+        result: {
+          submittedAt: new Date().toISOString(),
+          summary: summaryText.trim() || resultText.trim(),
+        },
+      });
+      onCompleted();
+      setBusy(false);
+      return;
+    }
     try {
       await submitHumanTaskResult(taskId, {
         claimToken,
@@ -154,7 +269,7 @@ export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
     } finally {
       setBusy(false);
     }
-  }, [view, claimToken, resultText, summaryText, taskId, onCompleted, load]);
+  }, [view, claimToken, resultText, summaryText, taskId, onCompleted, load, isLocalDraft]);
 
   const resultValidationError = view
     ? validateFinalResult(resultText, view.workspace.resultRequired)
@@ -172,8 +287,8 @@ export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
       <div className="w-full max-w-3xl max-h-[85vh] flex flex-col bg-[#F2EBE1] border border-[#382821] rounded-md shadow-2xl">
         <header className="flex items-center justify-between gap-4 border-b border-[#C5CBBF] px-5 py-3 bg-[#1A110E] rounded-t-md">
           <div className="min-w-0">
-            <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#89776B]">
-              Human Task Workspace
+            <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#F59E0B]">
+              Human Task Workspace {isLocalDraft ? '· Canvas Draft' : ''}
             </div>
             <h2 className="font-display text-sm font-bold text-[#F7F3EC] truncate">
               {taskTitle}
@@ -227,7 +342,11 @@ export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
                 <div className="flex items-start gap-2 bg-[#0A231A] border border-[#22C58B]/60 text-[#6EE7B7] px-3 py-2 rounded-xs font-mono">
                   <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
                   <div>
-                    <div className="font-semibold">Task completed and recorded in the ledger.</div>
+                    <div className="font-semibold">
+                      {isLocalDraft
+                        ? 'Human task output recorded in canvas workspace.'
+                        : 'Task completed and recorded in the ledger.'}
+                    </div>
                     {view.result?.summary && (
                       <div className="text-[#A7F3D0] mt-1 break-words">{view.result.summary}</div>
                     )}
@@ -254,6 +373,53 @@ export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
                   </p>
                 )}
               </section>
+
+              {contextNotes.length > 0 && (
+                <section>
+                  <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#6B5A4E] mb-1.5">
+                    Attached Context Notes ({contextNotes.length})
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {contextNotes.map((note) => (
+                      <div
+                        key={note.id}
+                        className="p-2.5 rounded-xs border border-[#B6BEAE] text-[#18120F]"
+                        style={{ backgroundColor: note.color || '#FEF08A' }}
+                      >
+                        <div className="font-mono text-[10px] font-bold uppercase mb-1 truncate">
+                          {note.name || 'Context Note'}
+                        </div>
+                        <p className="text-[11px] whitespace-pre-wrap line-clamp-3">
+                          {note.text || '—'}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {scopedVariables.length > 0 && (
+                <section>
+                  <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#6B5A4E] mb-1.5">
+                    Scoped Variables ({scopedVariables.length})
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {scopedVariables.map((v) => (
+                      <div
+                        key={v.variableKey || v.id}
+                        className="bg-[#D2D8CA] border border-[#B6BEAE] px-2.5 py-1.5 rounded-xs font-mono text-[11px] flex items-center justify-between gap-2 text-[#18120F]"
+                      >
+                        <span className="font-semibold truncate">
+                          {v.ownerScope}.{v.name}
+                        </span>
+                        <span className="text-[#0369A1] truncate">
+                          {v.value || `<${v.valueType}>`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
 
               {view.workspace.resources.length > 0 && (
                 <section>

@@ -8,6 +8,7 @@ import {
   parseTypedHandle,
   projectTaskExecution,
   propagateActivityStates,
+  validateVisionsGraphConnection,
 } from './executionProjection.ts';
 import type {
   GoalGraphNodeData,
@@ -269,4 +270,58 @@ test('arePortTypesCompatible and evaluateEvalNode enforce typed connections and 
   assert.equal(failRes.status, 'fail');
   assert.equal(failRes.outputReleased, false);
   assert.equal(failRes.outputValue, null);
+});
+
+test('validateVisionsGraphConnection enforces multi-in cap/ctx and single-in typed input ports', () => {
+  assert.deepEqual(parseTypedHandle('in-cap:capabilities'), { role: 'in-cap', dataType: 'any' });
+  assert.deepEqual(parseTypedHandle('in-ctx:context'), { role: 'in-ctx', dataType: 'any' });
+  assert.deepEqual(parseTypedHandle('in-typed:json'), { role: 'in-typed', dataType: 'json' });
+  assert.deepEqual(parseTypedHandle('out-typed:json'), { role: 'out-typed', dataType: 'json' });
+
+  // Multi-in capabilities allows multiple incoming connections
+  const capRes = validateVisionsGraphConnection(
+    { source: 'b2', target: 't1', sourceHandle: 'out-0', targetHandle: 'in-cap:capabilities' },
+    [{ source: 'b1', target: 't1', sourceHandle: 'out-0', targetHandle: 'in-cap:capabilities' }]
+  );
+  assert.equal(capRes.valid, true);
+
+  // Context input rejects typed non-context outputs, accepts sticky out-ctx:context
+  const ctxOk = validateVisionsGraphConnection({
+    source: 'sticky-1',
+    target: 't1',
+    sourceHandle: 'out-ctx:context',
+    targetHandle: 'in-ctx:context',
+  });
+  assert.equal(ctxOk.valid, true);
+
+  const ctxBad = validateVisionsGraphConnection({
+    source: 't0',
+    target: 't1',
+    sourceHandle: 'out-typed:number',
+    targetHandle: 'in-ctx:context',
+  });
+  assert.equal(ctxBad.valid, false);
+
+  // Typed Input is single-in & type-checked
+  const typedFirst = validateVisionsGraphConnection({
+    source: 't0',
+    target: 't1',
+    sourceHandle: 'out-typed:json',
+    targetHandle: 'in-typed:json',
+  });
+  assert.equal(typedFirst.valid, true);
+
+  const typedSecond = validateVisionsGraphConnection(
+    { source: 't2', target: 't1', sourceHandle: 'out-typed:json', targetHandle: 'in-typed:json' },
+    [{ source: 't0', target: 't1', sourceHandle: 'out-typed:json', targetHandle: 'in-typed:json' }]
+  );
+  assert.equal(typedSecond.valid, false);
+
+  const typedMismatch = validateVisionsGraphConnection({
+    source: 't0',
+    target: 't1',
+    sourceHandle: 'out-typed:string',
+    targetHandle: 'in-typed:number',
+  });
+  assert.equal(typedMismatch.valid, false);
 });

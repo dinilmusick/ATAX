@@ -6,6 +6,8 @@ export type NodeTypeKey =
   | 'vision'
   | 'goal'
   | 'task'
+  | 'agent_task'
+  | 'human_task'
   | 'system'
   | 'subsystem'
   | 'capability'
@@ -52,11 +54,15 @@ export interface StickyNoteItem {
   taskId?: string | null;
 }
 
+export type ObjectVariableOperation = 'definition' | 'get' | 'set' | 'both';
+
 export interface ObjectVariableItem {
   id: string;
   scopeKey: string;
   ownerScope: VariableScopeLevel;
   ownerId: string;
+  variableKey?: string;
+  operation?: ObjectVariableOperation;
   name: string;
   valueType: PortDataType;
   value: string;
@@ -109,6 +115,9 @@ export interface CustomDomainNodeItem {
   scopeKey: string;
   domainKind: 'vision' | 'goal' | 'task' | 'system' | 'subsystem';
   parentId?: string | null;
+  executionActorType?: TaskExecutionActorType;
+  inputType?: PortDataType;
+  outputType?: PortDataType;
   readableKey: string;
   title: string;
   description: string;
@@ -392,6 +401,8 @@ export interface VisionGraphNodeData {
   targetLabel: string;
   status: string;
   activityState?: ActivityState;
+  inputType?: PortDataType;
+  outputType?: PortDataType;
   goalsCount: number;
   createdAt?: string | null;
   deadlineAt?: string | null;
@@ -411,6 +422,8 @@ export interface GoalGraphNodeData {
   priority: number;
   status: string;
   activityState?: ActivityState;
+  inputType?: PortDataType;
+  outputType?: PortDataType;
   blockerNotoriety: number;
   progress: number;
   maxIterations: number;
@@ -527,6 +540,8 @@ export interface TaskGraphNodeData {
   status: string;
   verificationStatus: string;
   executionActorType: TaskExecutionActorType;
+  inputType?: PortDataType;
+  outputType?: PortDataType;
   humanWorkspace: HumanWorkspaceSummary | null;
   evalScript: string;
   inputs: string[];

@@ -64,6 +64,7 @@ import {
 } from './BranchingLogicNodes';
 import { GroupBoxNode, StickyNoteNode } from './GraphAnnotationNodes';
 import { GraphAppearancePopover } from './GraphAppearancePopover';
+import { GraphContextMenu, type ContextMenuState } from './GraphContextMenu';
 import { DndTileGrid, SortableTile } from './DndTileGrid';
 import { IconButton } from './IconButton';
 import {
@@ -103,6 +104,13 @@ import {
   saveWorkflowCapabilityNodes,
   saveWorkflows,
 } from '../utils/graphAnnotations';
+import {
+  buildSpawnEdgeParams,
+  getCompatibleSpawnOptions,
+  parseWorkflowAspectHandle,
+  type CompatibleSpawnOption,
+  type HandleDragOrigin,
+} from '../utils/graphSpawn';
 
 interface WorkflowsViewProps {
   refreshTick?: number;
@@ -316,6 +324,13 @@ function WorkflowCanvas({
 
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [paneMenu, setPaneMenu] = useState<PaneMenuState | null>(null);
+  const [handleSpawnMenu, setHandleSpawnMenu] = useState<ContextMenuState>(null);
+  const [pendingCapConnect, setPendingCapConnect] = useState<{
+    origin: HandleDragOrigin;
+    option: CompatibleSpawnOption;
+    flowX: number;
+    flowY: number;
+  } | null>(null);
   const [capSearch, setCapSearch] = useState('');
   const [splitDialog, setSplitDialog] = useState<PendingSplitDialog | null>(null);
   const [selectedCandidateIds, setSelectedCandidateIds] = useState<string[]>([]);
@@ -323,10 +338,7 @@ function WorkflowCanvas({
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [addCapOpen, setAddCapOpen] = useState(false);
 
-  const connectOriginRef = useRef<{
-    nodeId: string;
-    handleId: string | null;
-  } | null>(null);
+  const connectOriginRef = useRef<HandleDragOrigin | null>(null);
 
   const capabilitiesBySlug = useMemo(() => {
     const map = new Map<string, CapabilityRecord>();
@@ -337,55 +349,97 @@ function WorkflowCanvas({
   }, [capabilities]);
 
   const persistCapNodes = useCallback(
-    (nextForWorkflow: WorkflowCapabilityNodeItem[]) => {
-      setCapNodes(nextForWorkflow);
-      const others = loadWorkflowCapabilityNodes().filter((n) => n.workflowId !== workflow.id);
-      saveWorkflowCapabilityNodes([...others, ...nextForWorkflow]);
+    (
+      updater:
+        | WorkflowCapabilityNodeItem[]
+        | ((prev: WorkflowCapabilityNodeItem[]) => WorkflowCapabilityNodeItem[])
+    ) => {
+      setCapNodes((prev) => {
+        const nextForWorkflow = typeof updater === 'function' ? updater(prev) : updater;
+        const others = loadWorkflowCapabilityNodes().filter((n) => n.workflowId !== workflow.id);
+        saveWorkflowCapabilityNodes([...others, ...nextForWorkflow]);
+        return nextForWorkflow;
+      });
     },
     [workflow.id]
   );
 
   const persistAspectNodes = useCallback(
-    (nextForWorkflow: WorkflowAspectNodeItem[]) => {
-      setAspectNodes(nextForWorkflow);
-      const others = loadWorkflowAspectNodes().filter((n) => n.workflowId !== workflow.id);
-      saveWorkflowAspectNodes([...others, ...nextForWorkflow]);
+    (
+      updater:
+        | WorkflowAspectNodeItem[]
+        | ((prev: WorkflowAspectNodeItem[]) => WorkflowAspectNodeItem[])
+    ) => {
+      setAspectNodes((prev) => {
+        const nextForWorkflow = typeof updater === 'function' ? updater(prev) : updater;
+        const others = loadWorkflowAspectNodes().filter((n) => n.workflowId !== workflow.id);
+        saveWorkflowAspectNodes([...others, ...nextForWorkflow]);
+        return nextForWorkflow;
+      });
     },
     [workflow.id]
   );
 
   const persistBranchingNodes = useCallback(
-    (nextForScope: BranchingNodeItem[]) => {
-      setBranchingNodes(nextForScope);
-      const others = loadBranchingNodes().filter((b) => b.scopeKey !== scopeKey);
-      saveBranchingNodes([...others, ...nextForScope]);
+    (
+      updater:
+        | BranchingNodeItem[]
+        | ((prev: BranchingNodeItem[]) => BranchingNodeItem[])
+    ) => {
+      setBranchingNodes((prev) => {
+        const nextForScope = typeof updater === 'function' ? updater(prev) : updater;
+        const others = loadBranchingNodes().filter((b) => b.scopeKey !== scopeKey);
+        saveBranchingNodes([...others, ...nextForScope]);
+        return nextForScope;
+      });
     },
     [scopeKey]
   );
 
   const persistStickyNotes = useCallback(
-    (nextForScope: StickyNoteItem[]) => {
-      setStickyNotes(nextForScope);
-      const others = loadStickyNotes().filter((s) => s.scopeKey !== scopeKey);
-      saveStickyNotes([...others, ...nextForScope]);
+    (
+      updater:
+        | StickyNoteItem[]
+        | ((prev: StickyNoteItem[]) => StickyNoteItem[])
+    ) => {
+      setStickyNotes((prev) => {
+        const nextForScope = typeof updater === 'function' ? updater(prev) : updater;
+        const others = loadStickyNotes().filter((s) => s.scopeKey !== scopeKey);
+        saveStickyNotes([...others, ...nextForScope]);
+        return nextForScope;
+      });
     },
     [scopeKey]
   );
 
   const persistGroupBoxes = useCallback(
-    (nextForScope: GroupingBoxItem[]) => {
-      setGroupBoxes(nextForScope);
-      const others = loadGroupingBoxes().filter((g) => g.scopeKey !== scopeKey);
-      saveGroupingBoxes([...others, ...nextForScope]);
+    (
+      updater:
+        | GroupingBoxItem[]
+        | ((prev: GroupingBoxItem[]) => GroupingBoxItem[])
+    ) => {
+      setGroupBoxes((prev) => {
+        const nextForScope = typeof updater === 'function' ? updater(prev) : updater;
+        const others = loadGroupingBoxes().filter((g) => g.scopeKey !== scopeKey);
+        saveGroupingBoxes([...others, ...nextForScope]);
+        return nextForScope;
+      });
     },
     [scopeKey]
   );
 
   const persistCustomEdges = useCallback(
-    (nextForScope: CustomEdgeItem[]) => {
-      setCustomEdges(nextForScope);
-      const others = loadCustomEdges().filter((e) => e.scopeKey !== scopeKey);
-      saveCustomEdges([...others, ...nextForScope]);
+    (
+      updater:
+        | CustomEdgeItem[]
+        | ((prev: CustomEdgeItem[]) => CustomEdgeItem[])
+    ) => {
+      setCustomEdges((prev) => {
+        const nextForScope = typeof updater === 'function' ? updater(prev) : updater;
+        const others = loadCustomEdges().filter((e) => e.scopeKey !== scopeKey);
+        saveCustomEdges([...others, ...nextForScope]);
+        return nextForScope;
+      });
     },
     [scopeKey]
   );
@@ -393,34 +447,40 @@ function WorkflowCanvas({
   const updatePositions = useCallback(
     (updates: Array<{ id: string; x: number; y: number; nodeType?: string }>) => {
       if (updates.length === 0) return;
+      const updateMap = new Map(updates.map((u) => [u.id, u]));
 
-      const capMap = new Map(capNodes.map((n) => [n.id, n]));
-      const aspMap = new Map(aspectNodes.map((n) => [n.id, n]));
-      const brMap = new Map(branchingNodes.map((n) => [n.id, n]));
+      persistCapNodes((prev) => {
+        let changed = false;
+        const next = prev.map((item) => {
+          const u = updateMap.get(item.id);
+          if (!u) return item;
+          changed = true;
+          return { ...item, x: u.x, y: u.y };
+        });
+        return changed ? next : prev;
+      });
 
-      let capChanged = false;
-      let aspChanged = false;
-      let brChanged = false;
+      persistAspectNodes((prev) => {
+        let changed = false;
+        const next = prev.map((item) => {
+          const u = updateMap.get(item.id);
+          if (!u) return item;
+          changed = true;
+          return { ...item, x: u.x, y: u.y };
+        });
+        return changed ? next : prev;
+      });
 
-      for (const u of updates) {
-        if (capMap.has(u.id)) {
-          const item = capMap.get(u.id)!;
-          capMap.set(u.id, { ...item, x: u.x, y: u.y });
-          capChanged = true;
-        } else if (aspMap.has(u.id)) {
-          const item = aspMap.get(u.id)!;
-          aspMap.set(u.id, { ...item, x: u.x, y: u.y });
-          aspChanged = true;
-        } else if (brMap.has(u.id)) {
-          const item = brMap.get(u.id)!;
-          brMap.set(u.id, { ...item, x: u.x, y: u.y });
-          brChanged = true;
-        }
-      }
-
-      if (capChanged) persistCapNodes(Array.from(capMap.values()));
-      if (aspChanged) persistAspectNodes(Array.from(aspMap.values()));
-      if (brChanged) persistBranchingNodes(Array.from(brMap.values()));
+      persistBranchingNodes((prev) => {
+        let changed = false;
+        const next = prev.map((item) => {
+          const u = updateMap.get(item.id);
+          if (!u) return item;
+          changed = true;
+          return { ...item, x: u.x, y: u.y };
+        });
+        return changed ? next : prev;
+      });
 
       setSavedPositions((prev) => {
         const nextScope = { ...(prev[scopeKey] || {}) };
@@ -432,30 +492,22 @@ function WorkflowCanvas({
         return next;
       });
     },
-    [
-      aspectNodes,
-      branchingNodes,
-      capNodes,
-      persistAspectNodes,
-      persistBranchingNodes,
-      persistCapNodes,
-      scopeKey,
-    ]
+    [persistAspectNodes, persistBranchingNodes, persistCapNodes, scopeKey]
   );
 
   const handleAnnotationDragStop = useCallback(
     (node: Node) => {
       if (node.type === 'stickyNoteNode') {
-        persistStickyNotes(
-          stickyNotes.map((s) =>
+        persistStickyNotes((prev) =>
+          prev.map((s) =>
             s.id === node.id
               ? { ...s, x: Math.round(node.position.x), y: Math.round(node.position.y) }
               : s
           )
         );
       } else if (node.type === 'groupBoxNode') {
-        persistGroupBoxes(
-          groupBoxes.map((g) =>
+        persistGroupBoxes((prev) =>
+          prev.map((g) =>
             g.id === node.id
               ? { ...g, x: Math.round(node.position.x), y: Math.round(node.position.y) }
               : g
@@ -463,7 +515,7 @@ function WorkflowCanvas({
         );
       }
     },
-    [groupBoxes, persistGroupBoxes, persistStickyNotes, stickyNotes]
+    [persistGroupBoxes, persistStickyNotes]
   );
 
   const rfNodes = useMemo<Node[]>(() => {
@@ -480,14 +532,14 @@ function WorkflowCanvas({
         data: {
           ...box,
           onUpdateTitle: (id: string, title: string) =>
-            persistGroupBoxes(groupBoxes.map((g) => (g.id === id ? { ...g, title } : g))),
+            persistGroupBoxes((prev) => prev.map((g) => (g.id === id ? { ...g, title } : g))),
           onUpdateColor: (id: string, color: string) =>
-            persistGroupBoxes(groupBoxes.map((g) => (g.id === id ? { ...g, color } : g))),
+            persistGroupBoxes((prev) => prev.map((g) => (g.id === id ? { ...g, color } : g))),
           onDelete: (id: string) =>
-            persistGroupBoxes(groupBoxes.filter((g) => g.id !== id)),
+            persistGroupBoxes((prev) => prev.filter((g) => g.id !== id)),
           onResizeFinish: (id: string, width: number, height: number, x: number, y: number) =>
-            persistGroupBoxes(
-              groupBoxes.map((g) =>
+            persistGroupBoxes((prev) =>
+              prev.map((g) =>
                 g.id === id
                   ? {
                       ...g,
@@ -573,14 +625,14 @@ function WorkflowCanvas({
         data: {
           ...note,
           onUpdateText: (id: string, text: string) =>
-            persistStickyNotes(stickyNotes.map((s) => (s.id === id ? { ...s, text } : s))),
+            persistStickyNotes((prev) => prev.map((s) => (s.id === id ? { ...s, text } : s))),
           onUpdateColor: (id: string, color: string) =>
-            persistStickyNotes(stickyNotes.map((s) => (s.id === id ? { ...s, color } : s))),
+            persistStickyNotes((prev) => prev.map((s) => (s.id === id ? { ...s, color } : s))),
           onDelete: (id: string) =>
-            persistStickyNotes(stickyNotes.filter((s) => s.id !== id)),
+            persistStickyNotes((prev) => prev.filter((s) => s.id !== id)),
           onResizeFinish: (id: string, width: number, height: number, x: number, y: number) =>
-            persistStickyNotes(
-              stickyNotes.map((s) =>
+            persistStickyNotes((prev) =>
+              prev.map((s) =>
                 s.id === id
                   ? {
                       ...s,
@@ -661,22 +713,29 @@ function WorkflowCanvas({
         'chain'
       );
       if (edge) {
-        persistCustomEdges(appendUniqueCustomEdge(customEdges, edge));
+        persistCustomEdges((prev) => appendUniqueCustomEdge(prev, edge));
       }
     },
-    [customEdges, persistCustomEdges, scopeKey]
+    [persistCustomEdges, scopeKey]
   );
 
-  const handleConnectStart: OnConnectStart = useCallback((_, params) => {
-    if (!params.nodeId) {
-      connectOriginRef.current = null;
-      return;
-    }
-    connectOriginRef.current = {
-      nodeId: params.nodeId,
-      handleId: params.handleId ?? null,
-    };
-  }, []);
+  const handleConnectStart: OnConnectStart = useCallback(
+    (_, params) => {
+      if (!params.nodeId) {
+        connectOriginRef.current = null;
+        return;
+      }
+      const rfNode = nodes.find((n) => n.id === params.nodeId);
+      connectOriginRef.current = {
+        graphKind: 'workflows',
+        nodeId: params.nodeId,
+        nodeType: rfNode?.type || 'node',
+        handleId: params.handleId ?? null,
+        handleType: params.handleType === 'target' ? 'target' : 'source',
+      };
+    },
+    [nodes]
+  );
 
   const handleConnectEnd: OnConnectEnd = useCallback(
     (event) => {
@@ -689,20 +748,6 @@ function WorkflowCanvas({
         return;
       }
 
-      const capNode = capNodes.find((n) => n.id === origin.nodeId);
-      if (!capNode) return;
-
-      const parsed = parseCapabilityHandle(origin.handleId);
-      if (!parsed) return;
-
-      const cap =
-        capabilitiesBySlug.get(capNode.capabilitySlug) ||
-        capabilities.find((c) => c.id === capNode.capabilityId);
-      if (!cap) return;
-
-      const candidates = buildCandidatesForAspect(cap, parsed.aspectKind);
-      if (candidates.length === 0) return;
-
       const mouseEvent = event as MouseEvent;
       const touchEvent = event as TouchEvent;
       const clientX =
@@ -713,20 +758,35 @@ function WorkflowCanvas({
         typeof mouseEvent.clientY === 'number'
           ? mouseEvent.clientY
           : touchEvent.changedTouches?.[0]?.clientY ?? 300;
-
       const flowPos = screenToFlowPosition({ x: clientX, y: clientY });
-      setSelectedCandidateIds(candidates.length === 1 ? [candidates[0].id] : []);
-      setSplitDialog({
-        sourceNodeId: capNode.id,
-        sourceHandleId: origin.handleId!,
-        capability: cap,
-        aspectKind: parsed.aspectKind,
-        direction: parsed.direction,
-        screenX: clientX,
-        screenY: clientY,
+
+      let options = getCompatibleSpawnOptions({ origin });
+      const capNode = capNodes.find((n) => n.id === origin.nodeId);
+      const parsedAspect = parseWorkflowAspectHandle(origin.handleId);
+      if (capNode && parsedAspect) {
+        const cap =
+          capabilitiesBySlug.get(capNode.capabilitySlug) ||
+          capabilities.find((c) => c.id === capNode.capabilityId);
+        const candidates = cap ? buildCandidatesForAspect(cap, parsedAspect.aspectKind) : [];
+        if (candidates.length === 0) {
+          options = options.filter((o) => o.actionType !== 'split_workflow_aspect');
+        }
+      } else {
+        options = options.filter((o) => o.actionType !== 'split_workflow_aspect');
+      }
+
+      if (options.length === 0) return;
+
+      setPaneMenu(null);
+      setSplitDialog(null);
+      setHandleSpawnMenu({
+        kind: 'handle_spawn',
+        clientX,
+        clientY,
         flowX: Math.round(flowPos.x),
         flowY: Math.round(flowPos.y),
-        candidates,
+        origin,
+        options,
       });
     },
     [capNodes, capabilities, capabilitiesBySlug, screenToFlowPosition]
@@ -772,7 +832,7 @@ function WorkflowCanvas({
         y: splitDialog.flowY,
       };
 
-      persistAspectNodes([...aspectNodes, newAspectNode]);
+      persistAspectNodes((prev) => [...prev, newAspectNode]);
 
       const isSkill = splitDialog.aspectKind === 'skills';
       const firstInputHandle = isSkill
@@ -806,26 +866,18 @@ function WorkflowCanvas({
             );
 
       if (edge) {
-        persistCustomEdges(appendUniqueCustomEdge(customEdges, edge));
+        persistCustomEdges((prev) => appendUniqueCustomEdge(prev, edge));
       }
 
       setSplitDialog(null);
       setSelectedCandidateIds([]);
       setSelectedNodeId(newAspectNodeId);
     },
-    [
-      aspectNodes,
-      customEdges,
-      persistAspectNodes,
-      persistCustomEdges,
-      scopeKey,
-      splitDialog,
-      workflow.id,
-    ]
+    [persistAspectNodes, persistCustomEdges, scopeKey, splitDialog, workflow.id]
   );
 
   const handleAddCapabilityNode = useCallback(
-    (cap: CapabilityRecord, x: number, y: number) => {
+    (cap: CapabilityRecord, x: number, y: number): string => {
       const id = `wf-cap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const item: WorkflowCapabilityNodeItem = {
         id,
@@ -836,29 +888,61 @@ function WorkflowCanvas({
         x: Math.round(x),
         y: Math.round(y),
       };
-      persistCapNodes([...capNodes, item]);
+      persistCapNodes((prev) => [...prev, item]);
       setPaneMenu(null);
       setAddCapOpen(false);
       setSelectedNodeId(id);
+
+      if (pendingCapConnect) {
+        const aspectParsed = parseWorkflowAspectHandle(pendingCapConnect.origin.handleId);
+        const resolvedNewHandle =
+          pendingCapConnect.origin.handleType === 'source'
+            ? aspectParsed
+              ? `in:${aspectParsed.aspectKind}`
+              : 'in:mcp'
+            : aspectParsed
+              ? `out:${aspectParsed.aspectKind}`
+              : 'out:skills';
+        const edgeParams = buildSpawnEdgeParams(pendingCapConnect.origin, id, {
+          ...pendingCapConnect.option,
+          newNodeHandleId: resolvedNewHandle,
+        });
+        const edge = createCustomEdge(
+          scopeKey,
+          edgeParams.source,
+          edgeParams.target,
+          edgeParams.sourceHandle,
+          edgeParams.targetHandle,
+          edgeParams.label
+        );
+        if (edge) {
+          persistCustomEdges((prev) => appendUniqueCustomEdge(prev, edge));
+        }
+        setPendingCapConnect(null);
+      }
+
+      return id;
     },
-    [capNodes, persistCapNodes, workflow.id]
+    [pendingCapConnect, persistCapNodes, persistCustomEdges, scopeKey, workflow.id]
   );
 
   const handleAddBranching = useCallback(
-    (kind: BranchingNodeKind, x: number, y: number) => {
+    (kind: BranchingNodeKind, x: number, y: number): string => {
       const item = createBranchingNode(scopeKey, kind, x, y);
-      persistBranchingNodes([...branchingNodes, item]);
+      persistBranchingNodes((prev) => [...prev, item]);
       setPaneMenu(null);
       setSelectedNodeId(item.id);
+      return item.id;
     },
-    [branchingNodes, persistBranchingNodes, scopeKey]
+    [persistBranchingNodes, scopeKey]
   );
 
   const handleAddSticky = useCallback(
-    (x: number, y: number) => {
-      const item = createStickyNote(scopeKey, x, y);
-      persistStickyNotes([...stickyNotes, item]);
+    (x: number, y: number): string => {
+      const item = createStickyNote(scopeKey, x, y, undefined, undefined, stickyNotes);
+      persistStickyNotes((prev) => [...prev, item]);
       setPaneMenu(null);
+      return item.id;
     },
     [persistStickyNotes, scopeKey, stickyNotes]
   );
@@ -866,39 +950,138 @@ function WorkflowCanvas({
   const handleAddGroupBox = useCallback(
     (x: number, y: number) => {
       const item = createGroupingBox(scopeKey, x, y);
-      persistGroupBoxes([...groupBoxes, item]);
+      persistGroupBoxes((prev) => [...prev, item]);
       setPaneMenu(null);
     },
-    [groupBoxes, persistGroupBoxes, scopeKey]
+    [persistGroupBoxes, scopeKey]
+  );
+
+  const handleSelectSpawnOption = useCallback(
+    (
+      origin: HandleDragOrigin,
+      option: CompatibleSpawnOption,
+      flowX: number,
+      flowY: number
+    ) => {
+      if (option.actionType === 'split_workflow_aspect') {
+        const capNode = capNodes.find((n) => n.id === origin.nodeId);
+        const parsed = parseCapabilityHandle(origin.handleId);
+        if (!capNode || !parsed) return;
+        const cap =
+          capabilitiesBySlug.get(capNode.capabilitySlug) ||
+          capabilities.find((c) => c.id === capNode.capabilityId);
+        if (!cap) return;
+        const candidates = buildCandidatesForAspect(cap, parsed.aspectKind);
+        if (candidates.length === 0) return;
+
+        setSelectedCandidateIds(candidates.length === 1 ? [candidates[0].id] : []);
+        setSplitDialog({
+          sourceNodeId: capNode.id,
+          sourceHandleId: origin.handleId!,
+          capability: cap,
+          aspectKind: parsed.aspectKind,
+          direction: parsed.direction,
+          screenX: handleSpawnMenu?.kind === 'handle_spawn' ? handleSpawnMenu.clientX : 420,
+          screenY: handleSpawnMenu?.kind === 'handle_spawn' ? handleSpawnMenu.clientY : 300,
+          flowX,
+          flowY,
+          candidates,
+        });
+        return;
+      }
+
+      if (option.actionType === 'spawn_workflow_capability') {
+        setPendingCapConnect({ origin, option, flowX, flowY });
+        setAddCapOpen(true);
+        return;
+      }
+
+      let spawnedId = '';
+      if (option.actionType === 'spawn_branching' && option.branchKind) {
+        spawnedId = handleAddBranching(
+          option.branchKind,
+          flowX - BRANCHING_NODE_SIZE.width * 0.5,
+          flowY - BRANCHING_NODE_SIZE.height * 0.5
+        );
+      } else if (option.actionType === 'spawn_sticky') {
+        spawnedId = handleAddSticky(flowX - 110, flowY - 82);
+      }
+
+      if (!spawnedId) return;
+      const edgeParams = buildSpawnEdgeParams(origin, spawnedId, option);
+      const edge = createCustomEdge(
+        scopeKey,
+        edgeParams.source,
+        edgeParams.target,
+        edgeParams.sourceHandle,
+        edgeParams.targetHandle,
+        edgeParams.label
+      );
+      if (edge) {
+        persistCustomEdges((prev) => appendUniqueCustomEdge(prev, edge));
+      }
+    },
+    [
+      capNodes,
+      capabilities,
+      capabilitiesBySlug,
+      handleAddBranching,
+      handleAddSticky,
+      handleSpawnMenu,
+      persistCustomEdges,
+      scopeKey,
+    ]
   );
 
   const handleDeleteNode = useCallback(
     (nodeId: string) => {
-      persistCapNodes(capNodes.filter((n) => n.id !== nodeId));
-      persistAspectNodes(aspectNodes.filter((n) => n.id !== nodeId));
-      persistBranchingNodes(branchingNodes.filter((b) => b.id !== nodeId));
-      persistStickyNotes(stickyNotes.filter((s) => s.id !== nodeId));
-      persistGroupBoxes(groupBoxes.filter((g) => g.id !== nodeId));
-      persistCustomEdges(
-        customEdges.filter((e) => e.source !== nodeId && e.target !== nodeId)
+      persistCapNodes((prev) => prev.filter((n) => n.id !== nodeId));
+      persistAspectNodes((prev) => prev.filter((n) => n.id !== nodeId));
+      persistBranchingNodes((prev) => prev.filter((b) => b.id !== nodeId));
+      persistStickyNotes((prev) => prev.filter((s) => s.id !== nodeId));
+      persistGroupBoxes((prev) => prev.filter((g) => g.id !== nodeId));
+      persistCustomEdges((prev) =>
+        prev.filter((e) => e.source !== nodeId && e.target !== nodeId)
       );
-      if (selectedNodeId === nodeId) setSelectedNodeId(null);
+      setSavedPositions((prev) => {
+        const scopeMap = prev[scopeKey];
+        if (!scopeMap || !(nodeId in scopeMap)) return prev;
+        const nextScope = { ...scopeMap };
+        delete nextScope[nodeId];
+        const next = { ...prev, [scopeKey]: nextScope };
+        saveSavedNodePositions(next);
+        return next;
+      });
+      setSelectedNodeId((prev) => (prev === nodeId ? null : prev));
     },
     [
-      aspectNodes,
-      branchingNodes,
-      capNodes,
-      customEdges,
-      groupBoxes,
       persistAspectNodes,
       persistBranchingNodes,
       persistCapNodes,
       persistCustomEdges,
       persistGroupBoxes,
       persistStickyNotes,
-      selectedNodeId,
-      stickyNotes,
+      scopeKey,
     ]
+  );
+
+  const handleNodesDelete = useCallback(
+    (deleted: Node[]) => {
+      for (const n of deleted) {
+        handleDeleteNode(n.id);
+      }
+    },
+    [handleDeleteNode]
+  );
+
+  const handleEdgesDelete = useCallback(
+    (deleted: Edge[]) => {
+      if (deleted.length === 0) return;
+      const deletedIds = new Set(deleted.map((e) => e.id));
+      persistCustomEdges((prev) => prev.filter((e) => !deletedIds.has(e.id)));
+      setSelectedEdgeId((prev) => (prev && deletedIds.has(prev) ? null : prev));
+    },
+    [persistCustomEdges]
   );
 
   const filteredCapChoices = useMemo(() => {
@@ -963,7 +1146,10 @@ function WorkflowCanvas({
           <div className="relative">
             <button
               type="button"
-              onClick={() => setAddCapOpen((v) => !v)}
+              onClick={() => {
+                setPendingCapConnect(null);
+                setAddCapOpen((v) => !v);
+              }}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-xs cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -972,6 +1158,21 @@ function WorkflowCanvas({
 
             {addCapOpen && (
               <div className="absolute right-0 mt-1.5 w-80 bg-[#1B120F] border border-[#594238] shadow-2xl rounded-sm p-2.5 z-50 space-y-2">
+                {pendingCapConnect && (
+                  <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-xs bg-[#261611] border border-[#DF6B3B]/60 text-[10px] font-mono text-[#F7F3EC]">
+                    <span>Pick capability to connect to dropped wire</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingCapConnect(null);
+                        setAddCapOpen(false);
+                      }}
+                      className="text-[#A89688] hover:text-[#F7F3EC] cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-[#8C7263] absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
@@ -990,8 +1191,12 @@ function WorkflowCanvas({
                       onClick={() =>
                         handleAddCapabilityNode(
                           cap,
-                          160 + (capNodes.length % 4) * 360,
-                          120 + Math.floor(capNodes.length / 4) * 240
+                          pendingCapConnect
+                            ? pendingCapConnect.flowX - CAPABILITY_WORKFLOW_NODE_SIZE.width * 0.5
+                            : 160 + (capNodes.length % 4) * 360,
+                          pendingCapConnect
+                            ? pendingCapConnect.flowY - CAPABILITY_WORKFLOW_NODE_SIZE.height * 0.5
+                            : 120 + Math.floor(capNodes.length / 4) * 240
                         )
                       }
                       className="w-full text-left px-2.5 py-1.5 rounded-xs hover:bg-[#2A1C17] border border-transparent hover:border-[#4A362D] space-y-0.5 cursor-pointer"
@@ -1085,6 +1290,9 @@ function WorkflowCanvas({
             connectionMode={ConnectionMode.Loose}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
+            onNodesDelete={handleNodesDelete}
+            onEdgesDelete={handleEdgesDelete}
+            deleteKeyCode={['Backspace', 'Delete']}
             onConnect={handleConnect}
             onConnectStart={handleConnectStart}
             onConnectEnd={handleConnectEnd}
@@ -1095,25 +1303,30 @@ function WorkflowCanvas({
               setSelectedNodeId(node.id);
               setSelectedEdgeId(null);
               setPaneMenu(null);
+              setHandleSpawnMenu(null);
               setSplitDialog(null);
             }}
             onEdgeClick={(_, edge) => {
               setSelectedEdgeId(edge.id);
               setSelectedNodeId(null);
               setPaneMenu(null);
+              setHandleSpawnMenu(null);
               setSplitDialog(null);
             }}
             onPaneClick={() => {
               setSelectedNodeId(null);
               setSelectedEdgeId(null);
               setPaneMenu(null);
+              setHandleSpawnMenu(null);
               setSplitDialog(null);
               setAddCapOpen(false);
+              setPendingCapConnect(null);
             }}
             onPaneContextMenu={(e) => {
               e.preventDefault();
               const flowPos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
               setSplitDialog(null);
+              setHandleSpawnMenu(null);
               setPaneMenu({
                 screenX: e.clientX,
                 screenY: e.clientY,
@@ -1247,6 +1460,17 @@ function WorkflowCanvas({
               </div>
             </div>
           )}
+
+          <GraphContextMenu
+            menu={handleSpawnMenu}
+            domainAddLabel="Add Capability"
+            onClose={() => setHandleSpawnMenu(null)}
+            onAddDomainNode={() => {}}
+            onAddBranchingNode={(kind, fx, fy) => handleAddBranching(kind, fx, fy)}
+            onAddStickyNote={(fx, fy) => handleAddSticky(fx, fy)}
+            onAddGroupingBox={(fx, fy) => handleAddGroupBox(fx, fy)}
+            onSelectSpawnOption={handleSelectSpawnOption}
+          />
 
           {/* Wire-Drop Aspect Selection Dialogue */}
           {splitDialog && (
@@ -1494,6 +1718,8 @@ function WorkflowCanvas({
                   </div>
                   <button
                     type="button"
+                    title="Remove node"
+                    aria-label="Remove node"
                     onClick={() => handleDeleteNode(selectedBranchNode.id)}
                     className="p-1 text-[#A89688] hover:text-[#F87171] cursor-pointer"
                   >
@@ -1507,8 +1733,8 @@ function WorkflowCanvas({
                       type="text"
                       value={selectedBranchNode.title}
                       onChange={(e) =>
-                        persistBranchingNodes(
-                          branchingNodes.map((b) =>
+                        persistBranchingNodes((prev) =>
+                          prev.map((b) =>
                             b.id === selectedBranchNode.id ? { ...b, title: e.target.value } : b
                           )
                         )
@@ -1522,8 +1748,8 @@ function WorkflowCanvas({
                       type="text"
                       value={selectedBranchNode.rule}
                       onChange={(e) =>
-                        persistBranchingNodes(
-                          branchingNodes.map((b) =>
+                        persistBranchingNodes((prev) =>
+                          prev.map((b) =>
                             b.id === selectedBranchNode.id ? { ...b, rule: e.target.value } : b
                           )
                         )
@@ -1542,8 +1768,8 @@ function WorkflowCanvas({
                       value={selectedBranchNode.portCount}
                       onChange={(e) => {
                         const count = Math.min(4, Math.max(2, Number(e.target.value) || 2));
-                        persistBranchingNodes(
-                          branchingNodes.map((b) =>
+                        persistBranchingNodes((prev) =>
+                          prev.map((b) =>
                             b.id === selectedBranchNode.id
                               ? {
                                   ...b,
@@ -1569,8 +1795,10 @@ function WorkflowCanvas({
                   </div>
                   <button
                     type="button"
+                    title="Remove edge"
+                    aria-label="Remove edge"
                     onClick={() => {
-                      persistCustomEdges(customEdges.filter((e) => e.id !== selectedEdge.id));
+                      persistCustomEdges((prev) => prev.filter((e) => e.id !== selectedEdge.id));
                       setSelectedEdgeId(null);
                     }}
                     className="p-1 text-[#A89688] hover:text-[#F87171] cursor-pointer"
@@ -1584,8 +1812,8 @@ function WorkflowCanvas({
                     type="text"
                     value={selectedEdge.label || ''}
                     onChange={(e) =>
-                      persistCustomEdges(
-                        customEdges.map((ce) =>
+                      persistCustomEdges((prev) =>
+                        prev.map((ce) =>
                           ce.id === selectedEdge.id ? { ...ce, label: e.target.value } : ce
                         )
                       )

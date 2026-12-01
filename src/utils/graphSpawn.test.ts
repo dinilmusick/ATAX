@@ -1,0 +1,171 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildSpawnEdgeParams,
+  getCompatibleSpawnOptions,
+  parseWorkflowAspectHandle,
+} from './graphSpawn';
+import { createObjectVariable, getEncompassedScopeKey } from './graphAnnotations';
+
+test('getCompatibleSpawnOptions returns context-compatible sources when dragging from in-ctx:context', () => {
+  const options = getCompatibleSpawnOptions({
+    origin: {
+      graphKind: 'visions',
+      nodeId: 'vision-1',
+      nodeType: 'visionNode',
+      handleId: 'in-ctx:context',
+      handleType: 'target',
+    },
+    navLevel: 'root',
+  });
+
+  const actionTypes = options.map((o) => o.actionType);
+  assert.ok(actionTypes.includes('spawn_sticky'));
+  assert.ok(actionTypes.includes('spawn_branching'));
+  // Context input should NOT suggest incompatible domain nodes or variables directly
+  assert.equal(actionTypes.includes('spawn_vision'), false);
+  assert.equal(actionTypes.includes('spawn_var_get'), false);
+});
+
+test('getCompatibleSpawnOptions separates Agent Task and Human Task in goal scope and filters scoped variables by type', () => {
+  const strVar = createObjectVariable(
+    getEncompassedScopeKey('goal', 'goal-1'),
+    'goal',
+    'goal-1',
+    'repo_branch',
+    'string',
+    'main',
+    0,
+    0,
+    { operation: 'definition' }
+  );
+  const numVar = createObjectVariable(
+    getEncompassedScopeKey('goal', 'goal-1'),
+    'goal',
+    'goal-1',
+    'retry_count',
+    'number',
+    '3',
+    0,
+    0,
+    { operation: 'definition' }
+  );
+
+  const fromTypedIn = getCompatibleSpawnOptions({
+    origin: {
+      graphKind: 'visions',
+      nodeId: 'task-1',
+      nodeType: 'taskNode',
+      handleId: 'in-typed:string',
+      handleType: 'target',
+    },
+    navLevel: 'goal',
+    availableVariables: [strVar, numVar],
+  });
+
+  assert.ok(fromTypedIn.some((o) => o.actionType === 'spawn_agent_task'));
+  assert.ok(fromTypedIn.some((o) => o.actionType === 'spawn_human_task'));
+  assert.ok(fromTypedIn.some((o) => o.actionType === 'spawn_var_get' && o.variableName === 'repo_branch'));
+  assert.equal(
+    fromTypedIn.some((o) => o.actionType === 'spawn_var_get' && o.variableName === 'retry_count'),
+    false
+  );
+
+  const fromTypedOut = getCompatibleSpawnOptions({
+    origin: {
+      graphKind: 'visions',
+      nodeId: 'task-1',
+      nodeType: 'taskNode',
+      handleId: 'out-typed:number',
+      handleType: 'source',
+    },
+    navLevel: 'goal',
+    availableVariables: [strVar, numVar],
+  });
+
+  assert.ok(fromTypedOut.some((o) => o.actionType === 'spawn_var_set' && o.variableName === 'retry_count'));
+  assert.equal(
+    fromTypedOut.some((o) => o.actionType === 'spawn_var_set' && o.variableName === 'repo_branch'),
+    false
+  );
+});
+
+test('getCompatibleSpawnOptions supports systems and workflows graphs including aspect splitting', () => {
+  const sysOptions = getCompatibleSpawnOptions({
+    origin: {
+      graphKind: 'systems',
+      nodeId: 'sys-1',
+      nodeType: 'systemNode',
+      handleId: 's-right',
+      handleType: 'source',
+    },
+    focusedSystemId: null,
+  });
+  assert.ok(sysOptions.some((o) => o.actionType === 'spawn_system'));
+  assert.ok(sysOptions.some((o) => o.actionType === 'spawn_branching'));
+
+  const subOptions = getCompatibleSpawnOptions({
+    origin: {
+      graphKind: 'systems',
+      nodeId: 'sub-1',
+      nodeType: 'subsystemNode',
+      handleId: 't-left',
+      handleType: 'target',
+    },
+    focusedSystemId: 'sys-1',
+  });
+  assert.ok(subOptions.some((o) => o.actionType === 'spawn_subsystem'));
+  assert.ok(subOptions.some((o) => o.actionType === 'spawn_sticky'));
+
+  assert.deepEqual(parseWorkflowAspectHandle('out:skills'), {
+    direction: 'output',
+    aspectKind: 'skills',
+  });
+
+  const wfOptions = getCompatibleSpawnOptions({
+    origin: {
+      graphKind: 'workflows',
+      nodeId: 'wf-cap-1',
+      nodeType: 'capabilityNode',
+      handleId: 'out:skills',
+      handleType: 'source',
+    },
+  });
+  assert.equal(wfOptions[0].actionType, 'split_workflow_aspect');
+  assert.ok(wfOptions.some((o) => o.actionType === 'spawn_workflow_capability'));
+  assert.ok(wfOptions.some((o) => o.actionType === 'spawn_branching'));
+});
+
+test('buildSpawnEdgeParams wires source and target correctly regardless of drag direction', () => {
+  const fromSource = buildSpawnEdgeParams(
+    {
+      graphKind: 'visions',
+      nodeId: 'goal-1',
+      nodeType: 'goalNode',
+      handleId: 'out-typed:json',
+      handleType: 'source',
+    },
+    'new-goal-2',
+    { newNodeHandleId: 'in-typed:json', edgeLabel: 'json' }
+  );
+  assert.equal(fromSource.source, 'goal-1');
+  assert.equal(fromSource.target, 'new-goal-2');
+  assert.equal(fromSource.sourceHandle, 'out-typed:json');
+  assert.equal(fromSource.targetHandle, 'in-typed:json');
+
+  const fromTarget = buildSpawnEdgeParams(
+    {
+      graphKind: 'visions',
+      nodeId: 'goal-1',
+      nodeType: 'goalNode',
+      handleId: 'in-ctx:context',
+      handleType: 'target',
+    },
+    'sticky-9',
+    { newNodeHandleId: 'out-ctx:context', edgeLabel: 'context' }
+  );
+  assert.equal(fromTarget.source, 'sticky-9');
+  assert.equal(fromTarget.target, 'goal-1');
+  assert.equal(fromTarget.sourceHandle, 'out-ctx:context');
+  assert.equal(fromTarget.targetHandle, 'in-ctx:context');
+});

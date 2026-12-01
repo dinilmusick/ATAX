@@ -14,24 +14,21 @@ The strategic work hierarchy is:
 
 This foundation must not introduce, preserve, or infer a System -> Vision or Vision -> Target -> Goal hierarchy. Any existing code/documentation that claims either is a strategic work-node relationship must be reconciled against the authoritative current graph implementation.
 
-## Canonical node inputs
+## Canonical node inputs and outputs
 
-Vision, Goal, and Task nodes should converge on the same classes of graph input where applicable:
+Vision, Goal, Agent Task, and Human Task nodes share a structured 3-input / 1-output port contract:
 
-1. **Context** — external/raw context represented canonically by Sticky Note nodes and references to them. Context may contain text, links, code, documents, or other supported context.
-2. **Capabilities** — executable capabilities available to the node.
-3. **Capability workflows** — composed/chained capabilities available as higher-level operations.
-4. **Typed input** — node-specific schema-defined parameters.
+1. **Capabilities** (`in-cap:capabilities`, multi-in) — executable capabilities and capability workflows attached to the node.
+2. **Context** (`in-ctx:context`, multi-in) — Sticky Notes (`out-ctx:context`), context references/proxies, or branching outputs converging into the node.
+3. **Typed input** (`in-typed:<type>`, single-in) — node-specific schema-defined input parameter configured when creating the node (and editable in its inspector).
 
-Nodes produce a **typed output** according to their declared output contract.
-
-The implementation must preserve any node-specific distinctions already present in the repository rather than flattening them prematurely.
+Nodes produce one **typed output** (`out-typed:<type>`, single-out) configured when creating the node. Silent backward-compatibility fallback handles (`in`/`out`) are retained only at zero opacity so legacy substrate links remain anchored.
 
 ## Sticky Note context model
 
 Sticky Note is a first-class graph context node, not merely an annotation.
 
-A Sticky Note has a stable internal identity and a unique human-readable name within its graph scope. When context crosses a graph boundary, downstream nodes use a lightweight reference/proxy rather than duplicating the source content.
+A Sticky Note has a stable internal identity, a unique human-readable name within its graph scope, and an explicit right-side context source handle (`out-ctx:context`) that connects cleanly to downstream Context inputs (`in-ctx:context`). When context crosses a graph boundary, downstream nodes use a lightweight reference/proxy rather than duplicating the source content.
 
 The intended composition is:
 
@@ -66,13 +63,11 @@ Eval applies at all three work levels:
 
 Eval should complement, not bypass, the existing ATAX acceptance/evidence/independent-verification model. The implementation must determine how graph-level gating maps to durable completion and verification semantics.
 
-## Typed connections and outputs
+## Typed connections, outputs, and drag-from-handle spawning
 
-Typed outputs are first-class graph ports. Connections should be type-compatible.
+Typed outputs are first-class graph ports validated by `validateVisionsGraphConnection`. Connections must respect direction, port type compatibility, single-input cardinality on `in-typed:*`, multi-in cardinality on `in-cap:capabilities` and `in-ctx:context`, and typed-vs-context channel separation.
 
-A compatible output can be dragged to a compatible downstream input. Where an output represents a branching/control condition, the graph may create a flow/control node such as Eval or another supported flow node rather than introducing ad-hoc edge semantics.
-
-The implementation must define compatibility rules and preserve them across persistence, API, and UI.
+Dragging a wire from any handle onto empty canvas across all three graph views (Visions/Goals/Tasks, Systems/Subsystems, and Capability Workflows) opens a compatible-spawn context menu (`src/utils/graphSpawn.ts`) filtered by the origin handle's direction, channel, and type. Selecting an entry spawns the target node at the drop location already wired to the origin handle (opening the node creation dialog or capability/aspect picker when user configuration is needed).
 
 ## Acceptance criteria for implementation
 
@@ -109,33 +104,25 @@ This makes the agent's latest self-report continuously visible inside the same w
 
 ## Scoped Variables and Object Nodes
 
-Typed inputs are backed by **scoped variables**, not by a generic standalone object-data layer.
+Typed inputs are backed by **scoped variables**, not by a stray outer-canvas object variable menu entry.
 
-Vision, Goal, and Task each have their own variable scope. The node details panel provides a small tile menu for creating an Object Node in that node's scope. The Object Node is a simple named value definition: the user defines whatever typed value the variable represents. It is not itself a new strategic work-node level.
+Vision, Goal, and Task each own an encompassed variable scope (`visions:vision:<id>`, `visions:goal:<id>`, `visions:task:<id>`). Inside the owner node's details panel, a **Scoped Variables tile menu** displays existing variables alongside a **`+` Add Variable tile**. Clicking `+` opens a variable creation dialog to set the variable's **Name**, **Type** (`PortDataType`), and **Initial Value**.
 
-Each scoped Object Node exposes two operations within its owning scope:
+Created definitions are stored with `operation: 'definition'` inside the owner's encompassed scope (`getEncompassedScopeKey`)—they never spawn onto the outer/root canvas—and become selectable inside that encompassed inner graph (and descendant Goal/Task scopes) via the canvas context menu and handle-drag compatible spawn menu as dedicated operations:
 
-- **Get** — read the current value of the named variable.
-- **Set** — write the variable when a compatible typed output is connected to the setter.
+- **Get (`operation: 'get'`)** — read-only right-hand output node (`get:<type>`) that supplies the variable's current value to compatible inputs.
+- **Set (`operation: 'set'`)** — left-hand input setter node (`set:<type>`) that updates the variable when wired from a compatible typed output.
 
-Example: Vision -> Object XYZ -> Vision scope variable XYZ (Get / Set).
-
-A Goal can produce a compatible typed output and connect it to the Vision-scoped XYZ.Set operation. That writes the value into the Vision's scoped variable. The same variable can then be read through XYZ.Get by compatible graph inputs in the Vision scope and by descendants that are explicitly wired to consume it.
-
-The same model applies recursively to Goal-scoped and Task-scoped variables. Scope determines ownership and persistence; graph connections determine which values flow between scopes. A descendant does not gain implicit write access merely because it is nested. It must expose a compatible typed output and connect it to the parent variable's Set operation.
+Example: Defining `XYZ` inside a Vision's details panel Scoped Variables tile menu stores `XYZ` in `visions:vision:<visionId>` so `XYZ (Get)` and `XYZ (Set)` can be spawned inside that Vision's inner graph and descendant Goal/Task graphs without polluting `visions:root`.
 
 Object Nodes therefore provide the graph's variable interface:
 
-- **Definition** — name, declared type/schema, and current value.
-- **Get** — typed read from the variable.
-- **Set** — typed write to the variable.
-- **Scope** — Vision, Goal, or Task ownership.
+- **Definition** — stored on the owner's encompassed scope (`name`, declared `valueType`, and initial/current `value`).
+- **Get** — typed read from the variable (`get:<type>`).
+- **Set** — typed write to the variable (`set:<type>`).
+- **Scope** — Vision, Goal, or Task encompassed ownership.
 - **Persistence** — current value is durable with the owning scope.
 - **Compatibility** — Set accepts only compatible typed outputs; Get can feed only compatible typed inputs.
-
-This establishes an actual scoped data-flow model: Tasks and Goals can exchange typed values with enclosing scopes through explicit connections, while each scope retains ownership of its variables. Eval can consume a variable through Get or use a compatible value produced by an Object Node as its typed input/expected result.
-
-The UI must make the scope and variable name obvious and must distinguish Get from Set visually. It should not require users to create duplicate object nodes merely to read and write the same variable.
 
 ## Capability-based environment access
 
@@ -158,7 +145,8 @@ Workspace UI may surface the active browser capability, environment/session stat
 
 ## Implemented Runtime & UI Surface
 
-- **Projection Engine**: `src/utils/executionProjection.ts` (`deriveTaskActivityState`, `propagateActivityStates`, `projectTaskExecution`, `arePortTypesCompatible`, `evaluateEvalNode`).
+- **Projection & Port Validation Engine**: `src/utils/executionProjection.ts` (`deriveTaskActivityState`, `propagateActivityStates`, `projectTaskExecution`, `arePortTypesCompatible`, `validateVisionsGraphConnection`, `evaluateEvalNode`).
+- **Handle-Drag Spawn Engine**: `src/utils/graphSpawn.ts` (`getCompatibleSpawnOptions`, `buildSpawnEdgeParams`, `parseWorkflowAspectHandle`) powering drag-from-handle spawn menus in `VisionsGoalsGraphView.tsx`, `SystemsGraphView.tsx`, and `WorkflowsView.tsx`.
 - **Server Projection & Endpoint**: `server/supabaseSubstrate.ts` (`getVisionsGoalsGraph`, `getTaskWorkspace`, `getWorkSockets`), `GET /api/substrate/tasks/:taskId/workspace` in `server.ts`, and `worker-dashboard.ts`.
-- **Unified Task Workspace**: `src/components/TaskWorkspace.tsx` renders both Human Tasks and Agent Tasks using the same canonical workspace shape (context, capabilities & isolated browser/runtime sessions, capability workflows, typed I/O, scoped variables, acceptance/Eval, evidence, execution state, `task_events` log, and Agent heartbeat Sticky Note).
-- **Graph Nodes & Persistence**: `src/components/ObjectEvalNodes.tsx` (`ObjectVariableNode`, `EvalFlowNode`), `src/components/GraphAnnotationNodes.tsx` (named Sticky Notes, lightweight downstream proxies, active context glow, and read-only Heartbeat note), and `tools/atax-mcp/visual-store.mjs`.
+- **Separated Task Nodes & Workspaces**: Goal/Task spawn menus expose distinct **Add Agent Task** (cobalt dog-ear ticket SVG chassis) and **Add Human Task** (amber chamfered dossier SVG chassis) entries; double-clicking an Agent Task opens `src/components/TaskWorkspace.tsx`, while double-clicking a Human Task opens `src/components/HumanTaskWorkspace.tsx`.
+- **Graph Nodes & Persistence**: `src/components/ObjectEvalNodes.tsx` (distinct `Get`, `Set`, `Definition`, and `EvalFlowNode`), `src/components/GraphAnnotationNodes.tsx` (named Sticky Notes with `out-ctx:context` source handle, lightweight downstream proxies, active context glow, and read-only Heartbeat note), and `tools/atax-mcp/visual-store.mjs`.

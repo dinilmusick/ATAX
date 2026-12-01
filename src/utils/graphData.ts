@@ -25,8 +25,8 @@ export function formatContextUsage(limit: TaskContextLimit): {
 export const SYSTEM_NODE_SIZE = { width: 300, height: 124 };
 export const SUBSYSTEM_NODE_SIZE = { width: 268, height: 90 };
 export const VISION_NODE_SIZE = { width: 356, height: 162 };
-export const GOAL_NODE_SIZE = { width: 304, height: 118 };
-export const TASK_NODE_SIZE = { width: 276, height: 98 };
+export const GOAL_NODE_SIZE = { width: 316, height: 132 };
+export const TASK_NODE_SIZE = { width: 296, height: 124 };
 
 export interface SystemsGraphBuildOptions {
   systems: SubstrateSystem[];
@@ -341,6 +341,8 @@ function buildStyledEdges(rawEdges: VisionGoalTaskEdge[], visibleIds: Set<string
         type: 'smoothstep',
         source: e.source,
         target: e.target,
+        sourceHandle: 'out',
+        targetHandle: 'in',
         label: e.label,
         animated: false,
         zIndex: 25,

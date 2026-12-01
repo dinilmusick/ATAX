@@ -8,7 +8,7 @@ Vision → Goal → Task
 Systems and Subsystems are a separate graph/domain. Do not introduce System → Vision.
 
 ## Task workspace
-Human Task and Agent Task open through the same Task Workspace model: context, capabilities, typed inputs, typed outputs, acceptance/evaluation, evidence, execution state, and execution log.
+Agent Task and Human Task are separate node variants in Goal/Task spawn menus and on the canvas (cobalt dog-ear ticket vs amber chamfered dossier), opening through actor-dedicated workspace modals (`TaskWorkspace` for Agent Tasks and `HumanTaskWorkspace` for Human Tasks) while projecting the same canonical domains: context, capabilities, typed inputs/outputs, scoped variables, acceptance/evaluation, evidence, execution state, and execution log.
 
 ## Execution projection
 Project only canonical durable state: task execution state, claim/lease, heartbeat/report state, execution step, task events, evidence, and verification. Do not create a second reporting/event store.
@@ -34,15 +34,13 @@ Browser is a capability, not a separate subsystem.
 Never share browser state between task types. Never fabricate a browser session identifier when no real session exists.
 
 ## Scoped variables
-Vision, Goal, and Task each own a variable scope.
-The Object Variable node is the graph representation of a scoped variable: name, declared type/schema, value, Get output, and Set input.
+Vision, Goal, and Task each own an encompassed variable scope (`visions:vision:<id>`, `visions:goal:<id>`, `visions:task:<id>`). Variables are created via the Scoped Variables tile menu (`+` tile + Type/Name/Value dialog) inside the owner node's details panel rather than via a stray outer-canvas menu entry.
+Definitions (`operation: 'definition'`) persist in the owner's encompassed scope and surface inside that inner graph (and descendant Goal/Task scopes) as dedicated Get (`get:<type>`) and Set (`set:<type>`) nodes.
 Set accepts only compatible typed outputs. Get emits the declared type.
-Scope ownership is explicit. Descendants do not gain implicit write access to ancestor variables.
-Required flows include Vision variable ← compatible Goal output via Vision.Set; Goal variable ← compatible Task output via Goal.Set; and Task-local variables to compatible local consumers.
-Variable definitions and values must be canonical durable state, not localStorage-only UI state.
+Scope ownership is explicit. Descendants do not gain implicit write access to ancestor variables without connecting to a parent variable's Set operation.
 
 ## Typed I/O
-Typed inputs and outputs are first-class graph ports. Compatible connections must survive persistence, API round-trip, reload, and UI rendering. Incompatible connections must be rejected.
+Vision, Goal, Agent Task, and Human Task nodes always expose three structured inputs (`Capabilities`, `Context`, and single configured `Typed Input`) and one configured `Typed Output`. Compatible connections—including wires dragged from handles onto empty canvas to spawn connected nodes via `getCompatibleSpawnOptions`—are validated by `validateVisionsGraphConnection` and persisted across reload and UI rendering; incompatible connections are rejected.
 
 ## Eval
 Eval is a first-class flow/control node: source typed output + expected result + evaluator → Eval → gated typed output on pass; downstream flow is blocked on fail.

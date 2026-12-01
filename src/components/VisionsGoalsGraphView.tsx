@@ -16,10 +16,13 @@ import {
   type Edge,
   type Node,
   type NodeProps,
+  type OnConnectEnd,
+  type OnConnectStart,
 } from '@xyflow/react';
 import {
   AlertTriangle,
   ArrowRight,
+  Bot,
   Box,
   CalendarClock,
   ChevronLeft,
@@ -36,8 +39,8 @@ import {
   RotateCcw,
   Split,
   Target,
-  Terminal,
   Trash2,
+  UserCheck,
   X,
   ZoomIn,
   ZoomOut,
@@ -57,6 +60,7 @@ import type {
   PortDataType,
   SavedNodePositionsMap,
   StickyNoteItem,
+  TaskExecutionActorType,
   TaskGraphNodeData,
   TaskOccupancyInfo,
   VariableScopeLevel,
@@ -64,6 +68,7 @@ import type {
   VisionsGoalsSubstrateResponse,
   WorkflowDefinition,
 } from '../types/substrate';
+import { HumanTaskWorkspace } from './HumanTaskWorkspace';
 import { TaskWorkspace } from './TaskWorkspace';
 import {
   EVAL_NODE_SIZE,
@@ -72,10 +77,9 @@ import {
   ObjectVariableNode,
 } from './ObjectEvalNodes';
 import {
-  arePortTypesCompatible,
   evaluateEvalNode,
   getActivityToken,
-  parseTypedHandle,
+  validateVisionsGraphConnection,
 } from '../utils/executionProjection';
 import {
   buildVisionsGoalsGraph,
@@ -102,6 +106,8 @@ import {
   DEFAULT_NODE_BODY_COLORS,
   defaultPortLabelsForBranching,
   ensureUniqueStickyNoteName,
+  getEncompassedScopeKey,
+  getVariableDefinitionsForScopes,
   loadBranchingNodes,
   loadCustomDomainNodes,
   loadCustomEdges,
@@ -128,6 +134,12 @@ import {
   saveSavedNodePositions,
   saveStickyNotes,
 } from '../utils/graphAnnotations';
+import {
+  buildSpawnEdgeParams,
+  getCompatibleSpawnOptions,
+  type CompatibleSpawnOption,
+  type HandleDragOrigin,
+} from '../utils/graphSpawn';
 import { useGraphInteraction } from '../hooks/useGraphInteraction';
 import { IconButton } from './IconButton';
 import {
@@ -243,9 +255,39 @@ function toCustomFlowEdge(ce: CustomEdgeItem): Edge {
   };
 }
 
+const PORT_DATA_TYPES: PortDataType[] = [
+  'any',
+  'string',
+  'number',
+  'boolean',
+  'json',
+  'artifact',
+  'list',
+];
+
+function shortPortType(t?: PortDataType | string | null): string {
+  const val = (t || 'any').toLowerCase();
+  switch (val) {
+    case 'string':
+      return 'STR';
+    case 'number':
+      return 'NUM';
+    case 'boolean':
+      return 'BOOL';
+    case 'json':
+      return 'JSON';
+    case 'artifact':
+      return 'ART';
+    case 'list':
+      return 'LIST';
+    default:
+      return 'ANY';
+  }
+}
+
 /**
  * VISION NODE — Crowned Observatory Archway / Stepped Citadel Crest (356 x 162)
- * Lightweight crisp SVG rendering (no heavy CSS drop-shadow stacks).
+ * Structured 3-In (Capabilities, Context, Typed Input) + 1-Out (Typed Output).
  */
 const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps) {
   const vision = data as unknown as EnrichedVisionNodeData;
@@ -259,6 +301,8 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
   });
   const activity = getActivityToken(vision.activityState);
   const stroke = selected ? highlight.selectedStrokeColor : highlight.strokeColor;
+  const inputType = vision.inputType || 'any';
+  const outputType = vision.outputType || 'any';
 
   return (
     <div
@@ -299,15 +343,59 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
         <polygon points="178,0 185,7 178,14 171,7" fill={stroke} />
       </svg>
 
+      {/* Structured Left Inputs: Capabilities (multi), Context (multi), Typed Input (single) */}
+      <Handle
+        id="in-cap:capabilities"
+        type="target"
+        position={Position.Left}
+        title="Capabilities (multi-in)"
+        style={{ top: '28%', backgroundColor: '#2DD4BF', borderColor: fill }}
+        className="!w-3 !h-3 !border-2 !rounded-full"
+      />
+      <span
+        className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#5EEAD4]"
+        style={{ top: '28%' }}
+      >
+        Cap
+      </span>
+
+      <Handle
+        id="in-ctx:context"
+        type="target"
+        position={Position.Left}
+        title="Context (multi-in)"
+        style={{ top: '53%', backgroundColor: '#FBBF24', borderColor: fill }}
+        className="!w-3 !h-3 !border-2 !rounded-full"
+      />
+      <span
+        className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#FCD34D]"
+        style={{ top: '53%' }}
+      >
+        Ctx
+      </span>
+
+      <Handle
+        id={`in-typed:${inputType}`}
+        type="target"
+        position={Position.Left}
+        title={`Typed Input (${inputType}, single-in)`}
+        style={{ top: '78%', backgroundColor: stroke, borderColor: fill }}
+        className="!w-3 !h-3 !border-2 !rounded-none"
+      />
+      <span
+        className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#A7F3D0]"
+        style={{ top: '78%' }}
+      >
+        {shortPortType(inputType)}
+      </span>
       <Handle
         id="in"
         type="target"
         position={Position.Left}
-        style={{ backgroundColor: stroke, borderColor: fill }}
-        className="!w-3.5 !h-3.5 !border-2 !rounded-full"
+        style={{ top: '78%', opacity: 0, width: 1, height: 1, pointerEvents: 'none' }}
       />
 
-      <div className="relative z-10 w-full h-full flex flex-col justify-between px-6 pt-5 pb-3.5">
+      <div className="relative z-10 w-full h-full flex flex-col justify-between pl-10 pr-10 pt-5 pb-3.5">
         <div
           className="flex items-center justify-between gap-2 text-[10px] font-mono"
           style={{ color: palette.mutedColor }}
@@ -361,19 +449,33 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
         </div>
       </div>
 
+      <span
+        className="pointer-events-none absolute right-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#A7F3D0]"
+        style={{ top: '50%' }}
+      >
+        {shortPortType(outputType)}
+      </span>
+      <Handle
+        id={`out-typed:${outputType}`}
+        type="source"
+        position={Position.Right}
+        title={`Typed Output (${outputType})`}
+        style={{ top: '50%', backgroundColor: stroke, borderColor: fill }}
+        className="!w-3.5 !h-3.5 !border-2 !rounded-full"
+      />
       <Handle
         id="out"
         type="source"
         position={Position.Right}
-        style={{ backgroundColor: stroke, borderColor: fill }}
-        className="!w-3.5 !h-3.5 !border-2 !rounded-full"
+        style={{ top: '50%', opacity: 0, width: 1, height: 1, pointerEvents: 'none' }}
       />
     </div>
   );
 });
 
 /**
- * GOAL NODE — Faceted Pointed Hexagon (304 x 118)
+ * GOAL NODE — Faceted Pointed Hexagon (316 x 132)
+ * Structured 3-In (Capabilities, Context, Typed Input) + 1-Out (Typed Output).
  */
 const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
   const goal = data as unknown as EnrichedGoalNodeData;
@@ -388,6 +490,8 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
   const activity = getActivityToken(goal.activityState);
   const stroke = selected ? highlight.selectedStrokeColor : highlight.strokeColor;
   const isDone = goal.status === 'verified' || goal.status === 'completed';
+  const inputType = goal.inputType || 'any';
+  const outputType = goal.outputType || 'any';
 
   return (
     <div
@@ -397,14 +501,14 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
       className="group relative w-full h-full cursor-grab active:cursor-grabbing select-none"
     >
       <svg
-        viewBox="0 0 304 118"
+        viewBox="0 0 316 132"
         className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
         preserveAspectRatio="none"
         aria-hidden="true"
       >
         {selected && (
           <polygon
-            points="24,2 280,2 302,59 280,116 24,116 2,59"
+            points="24,2 292,2 314,66 292,130 24,130 2,66"
             fill="none"
             stroke={stroke}
             strokeOpacity={0.32}
@@ -412,14 +516,14 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
           />
         )}
         <polygon
-          points="24,2 280,2 302,59 280,116 24,116 2,59"
+          points="24,2 292,2 314,66 292,130 24,130 2,66"
           fill={fill}
           stroke={stroke}
           strokeWidth={selected ? 2.75 : 2}
           strokeLinejoin="miter"
         />
         <polygon
-          points="27,7 277,7 296,59 277,111 27,111 8,59"
+          points="27,7 289,7 308,66 289,125 27,125 8,66"
           fill="none"
           stroke={stroke}
           strokeOpacity={0.24}
@@ -428,14 +532,57 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
       </svg>
 
       <Handle
+        id="in-cap:capabilities"
+        type="target"
+        position={Position.Left}
+        title="Capabilities (multi-in)"
+        style={{ top: '26%', backgroundColor: '#2DD4BF', borderColor: fill }}
+        className="!w-3 !h-3 !border-2 !rounded-full"
+      />
+      <span
+        className="pointer-events-none absolute left-3 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#5EEAD4]"
+        style={{ top: '26%' }}
+      >
+        Cap
+      </span>
+
+      <Handle
+        id="in-ctx:context"
+        type="target"
+        position={Position.Left}
+        title="Context (multi-in)"
+        style={{ top: '52%', backgroundColor: '#FBBF24', borderColor: fill }}
+        className="!w-3 !h-3 !border-2 !rounded-full"
+      />
+      <span
+        className="pointer-events-none absolute left-3 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#FCD34D]"
+        style={{ top: '52%' }}
+      >
+        Ctx
+      </span>
+
+      <Handle
+        id={`in-typed:${inputType}`}
+        type="target"
+        position={Position.Left}
+        title={`Typed Input (${inputType}, single-in)`}
+        style={{ top: '78%', backgroundColor: stroke, borderColor: fill }}
+        className="!w-3 !h-3 !border-2 !rounded-none"
+      />
+      <span
+        className="pointer-events-none absolute left-3 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#FDE68A]"
+        style={{ top: '78%' }}
+      >
+        {shortPortType(inputType)}
+      </span>
+      <Handle
         id="in"
         type="target"
         position={Position.Left}
-        style={{ backgroundColor: stroke, borderColor: fill }}
-        className="!w-3.5 !h-3.5 !border-2 !rounded-full"
+        style={{ top: '78%', opacity: 0, width: 1, height: 1, pointerEvents: 'none' }}
       />
 
-      <div className="relative z-10 w-full h-full flex flex-col justify-between px-8 py-3">
+      <div className="relative z-10 w-full h-full flex flex-col justify-between pl-11 pr-10 py-3">
         <div
           className="flex items-center justify-between gap-2 text-[10px] font-mono"
           style={{ color: palette.mutedColor }}
@@ -498,88 +645,190 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
         </div>
       </div>
 
+      <span
+        className="pointer-events-none absolute right-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#FDE68A]"
+        style={{ top: '50%' }}
+      >
+        {shortPortType(outputType)}
+      </span>
+      <Handle
+        id={`out-typed:${outputType}`}
+        type="source"
+        position={Position.Right}
+        title={`Typed Output (${outputType})`}
+        style={{ top: '50%', backgroundColor: stroke, borderColor: fill }}
+        className="!w-3.5 !h-3.5 !border-2 !rounded-full"
+      />
       <Handle
         id="out"
         type="source"
         position={Position.Right}
-        style={{ backgroundColor: stroke, borderColor: fill }}
-        className="!w-3.5 !h-3.5 !border-2 !rounded-full"
+        style={{ top: '50%', opacity: 0, width: 1, height: 1, pointerEvents: 'none' }}
       />
     </div>
   );
 });
 
 /**
- * TASK NODE — Dog-Ear Notched Engineering Ticket (276 x 98)
+ * TASK NODE — Distinct visual bodies for Agent Task (cobalt dog-ear ticket)
+ * vs Human Task (amber chamfered workbench dossier) (296 x 124).
+ * Structured 3-In (Capabilities, Context, Typed Input) + 1-Out (Typed Output).
  */
 const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
   const task = data as unknown as EnrichedTaskNodeData;
-  const fill = task.customBodyColor || DEFAULT_NODE_BODY_COLORS.task;
+  const isHuman = task.executionActorType === 'human';
+  const fill =
+    task.customBodyColor ||
+    DEFAULT_NODE_BODY_COLORS[isHuman ? 'human_task' : 'agent_task'];
   const palette = getContrastTextPalette(fill);
   const highlight = computeDeadlineHighlight({
     startAt: task.deadlineOverride?.startAt || task.startedAt,
     deadlineAt: task.deadlineOverride?.deadlineAt || task.dueAt,
     status: task.status,
-    defaultStroke: '#38BDF8',
+    defaultStroke: isHuman ? '#F59E0B' : '#38BDF8',
   });
   const activity = getActivityToken(task.execution?.activityState || 'idle');
   const stroke = selected ? highlight.selectedStrokeColor : highlight.strokeColor;
   const ctx = task.contextLimit ? formatContextUsage(task.contextLimit) : null;
+  const inputType = task.inputType || 'any';
+  const outputType = task.outputType || 'any';
 
   return (
     <div
       data-node-id={task.id}
-      data-node-shape="task-notched-ticket"
+      data-actor-type={isHuman ? 'human' : 'agent'}
+      data-node-shape={isHuman ? 'human-task-workbench' : 'agent-task-chassis'}
       data-deadline-level={highlight.level}
       className="group relative w-full h-full cursor-grab active:cursor-grabbing select-none"
     >
       <svg
-        viewBox="0 0 276 98"
+        viewBox="0 0 296 124"
         className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
         preserveAspectRatio="none"
         aria-hidden="true"
       >
-        {selected && (
-          <polygon
-            points="2,2 254,2 274,22 274,96 2,96"
-            fill="none"
-            stroke={stroke}
-            strokeOpacity={0.32}
-            strokeWidth={6}
-          />
+        {isHuman ? (
+          <>
+            {selected && (
+              <polygon
+                points="12,2 284,2 294,12 294,112 284,122 12,122 2,112 2,12"
+                fill="none"
+                stroke={stroke}
+                strokeOpacity={0.32}
+                strokeWidth={6}
+              />
+            )}
+            <polygon
+              points="12,2 284,2 294,12 294,112 284,122 12,122 2,112 2,12"
+              fill={fill}
+              stroke={stroke}
+              strokeWidth={selected ? 2.5 : 1.75}
+              strokeLinejoin="miter"
+            />
+            <polygon
+              points="16,7 280,7 289,16 289,108 280,117 16,117 7,108 7,16"
+              fill="none"
+              stroke={stroke}
+              strokeOpacity={0.25}
+              strokeWidth={1}
+            />
+            <rect x="2" y="18" width="5" height="88" fill={stroke} fillOpacity={0.65} />
+          </>
+        ) : (
+          <>
+            {selected && (
+              <polygon
+                points="2,2 272,2 294,24 294,122 2,122"
+                fill="none"
+                stroke={stroke}
+                strokeOpacity={0.32}
+                strokeWidth={6}
+              />
+            )}
+            <polygon
+              points="2,2 272,2 294,24 294,122 2,122"
+              fill={fill}
+              stroke={stroke}
+              strokeWidth={selected ? 2.5 : 1.75}
+              strokeLinejoin="miter"
+            />
+            <polygon
+              points="272,2 272,24 294,24"
+              fill={palette.isLight ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.12)'}
+              stroke={stroke}
+              strokeWidth={1.25}
+              strokeLinejoin="miter"
+            />
+          </>
         )}
-        <polygon
-          points="2,2 254,2 274,22 274,96 2,96"
-          fill={fill}
-          stroke={stroke}
-          strokeWidth={selected ? 2.5 : 1.75}
-          strokeLinejoin="miter"
-        />
-        <polygon
-          points="254,2 254,22 274,22"
-          fill={palette.isLight ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.12)'}
-          stroke={stroke}
-          strokeWidth={1.25}
-          strokeLinejoin="miter"
-        />
       </svg>
 
+      {/* Structured Left Inputs: Capabilities (multi), Context (multi), Typed Input (single) */}
+      <Handle
+        id="in-cap:capabilities"
+        type="target"
+        position={Position.Left}
+        title="Capabilities (multi-in)"
+        style={{ top: '26%', backgroundColor: '#2DD4BF', borderColor: fill }}
+        className="!w-3 !h-3 !border-2 !rounded-full"
+      />
+      <span
+        className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#5EEAD4]"
+        style={{ top: '26%' }}
+      >
+        Cap
+      </span>
+
+      <Handle
+        id="in-ctx:context"
+        type="target"
+        position={Position.Left}
+        title="Context (multi-in)"
+        style={{ top: '52%', backgroundColor: '#FBBF24', borderColor: fill }}
+        className="!w-3 !h-3 !border-2 !rounded-full"
+      />
+      <span
+        className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#FCD34D]"
+        style={{ top: '52%' }}
+      >
+        Ctx
+      </span>
+
+      <Handle
+        id={`in-typed:${inputType}`}
+        type="target"
+        position={Position.Left}
+        title={`Typed Input (${inputType}, single-in)`}
+        style={{ top: '78%', backgroundColor: stroke, borderColor: fill }}
+        className="!w-3 !h-3 !border-2 !rounded-none"
+      />
+      <span
+        className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase"
+        style={{ top: '78%', color: isHuman ? '#FDE68A' : '#BAE6FD' }}
+      >
+        {shortPortType(inputType)}
+      </span>
       <Handle
         id="in"
         type="target"
         position={Position.Left}
-        style={{ backgroundColor: stroke, borderColor: fill }}
-        className="!w-3 !h-3 !border-2 !rounded-none"
+        style={{ top: '78%', opacity: 0, width: 1, height: 1, pointerEvents: 'none' }}
       />
 
-      <div className="relative z-10 w-full h-full flex flex-col justify-between px-4 py-2.5 pr-7">
+      <div className="relative z-10 w-full h-full flex flex-col justify-between pl-10 pr-9 py-2.5">
         <div
           className="flex items-center justify-between gap-2 text-[10px] font-mono min-w-0"
           style={{ color: palette.mutedColor }}
         >
           <span className="inline-flex items-center gap-1.5 font-semibold tracking-wider uppercase truncate min-w-0">
-            <Terminal className="w-3.5 h-3.5 shrink-0" style={{ color: stroke }} />
-            <span className="truncate">Task · {task.readableKey}</span>
+            {isHuman ? (
+              <UserCheck className="w-3.5 h-3.5 shrink-0" style={{ color: stroke }} />
+            ) : (
+              <Bot className="w-3.5 h-3.5 shrink-0" style={{ color: stroke }} />
+            )}
+            <span className="truncate">
+              {isHuman ? 'Human' : 'Agent'} · {task.readableKey}
+            </span>
           </span>
           <span
             className="inline-flex items-center gap-1 font-semibold shrink-0"
@@ -607,12 +856,19 @@ const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
           style={{ borderTop: `1px solid ${palette.dividerColor}`, color: palette.mutedColor }}
         >
           <span className="truncate">
-            {task.executionActorType === 'human' && (
+            {isHuman ? (
               <span
                 className="mr-1.5 px-1 py-px rounded-xs bg-[#B45309] text-[#FFFBEB] text-[9px] font-semibold"
                 data-human-task="true"
               >
                 HUMAN
+              </span>
+            ) : (
+              <span
+                className="mr-1.5 px-1 py-px rounded-xs bg-[#0369A1]/40 border border-[#38BDF8]/40 text-[#BAE6FD] text-[9px] font-semibold"
+                data-agent-task="true"
+              >
+                AGENT
               </span>
             )}
             {leaseLabel(task.occupancy.leaseState)}
@@ -627,12 +883,25 @@ const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
         </div>
       </div>
 
+      <span
+        className="pointer-events-none absolute right-2 -translate-y-1/2 font-mono text-[8px] font-bold uppercase"
+        style={{ top: '50%', color: isHuman ? '#FDE68A' : '#BAE6FD' }}
+      >
+        {shortPortType(outputType)}
+      </span>
+      <Handle
+        id={`out-typed:${outputType}`}
+        type="source"
+        position={Position.Right}
+        title={`Typed Output (${outputType})`}
+        style={{ top: '50%', backgroundColor: stroke, borderColor: fill }}
+        className="!w-3 !h-3 !border-2 !rounded-full"
+      />
       <Handle
         id="out"
         type="source"
         position={Position.Right}
-        style={{ backgroundColor: stroke, borderColor: fill }}
-        className="!w-3 !h-3 !border-2 !rounded-none"
+        style={{ top: '50%', opacity: 0, width: 1, height: 1, pointerEvents: 'none' }}
       />
     </div>
   );
@@ -708,7 +977,26 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   );
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [workspaceTask, setWorkspaceTask] = useState<TaskGraphNodeData | null>(null);
+  const [domainCreateDialog, setDomainCreateDialog] = useState<{
+    domainKind: 'vision' | 'goal' | 'task';
+    actorType?: TaskExecutionActorType;
+    flowX: number;
+    flowY: number;
+    title: string;
+    description: string;
+    inputType: PortDataType;
+    outputType: PortDataType;
+    connectFrom?: { origin: HandleDragOrigin; option: CompatibleSpawnOption };
+  } | null>(null);
+  const [varCreateDialog, setVarCreateDialog] = useState<{
+    ownerScope: VariableScopeLevel;
+    ownerId: string;
+    name: string;
+    valueType: PortDataType;
+    initialValue: string;
+  } | null>(null);
 
+  const connectOriginRef = useRef<HandleDragOrigin | null>(null);
   const { zoomIn, zoomOut, fitView, screenToFlowPosition } = useReactFlow();
   const canvasWrapperRef = useRef<HTMLDivElement | null>(null);
 
@@ -769,6 +1057,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         targetType: 'custom',
         targetLabel: n.subtitle || 'flow',
         status: n.status || 'active',
+        inputType: n.inputType || 'any',
+        outputType: n.outputType || 'any',
         goalsCount: customDomainNodes.filter((g) => g.domainKind === 'goal' && g.parentId === n.id)
           .length,
         createdAt: null,
@@ -787,6 +1077,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         goalType: n.subtitle || 'flow',
         priority: 0.75,
         status: n.status || 'active',
+        inputType: n.inputType || 'any',
+        outputType: n.outputType || 'any',
         blockerNotoriety: 0,
         progress: 0,
         maxIterations: 0,
@@ -810,11 +1102,13 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         taskType: n.subtitle || 'flow',
         status: n.status || 'queued',
         verificationStatus: 'not_started',
-        executionActorType: 'agent',
+        executionActorType: n.executionActorType || 'agent',
+        inputType: n.inputType || 'any',
+        outputType: n.outputType || 'any',
         humanWorkspace: null,
         evalScript: '',
-        inputs: [],
-        outputs: [],
+        inputs: n.inputType ? [`typed:${n.inputType}`] : [],
+        outputs: n.outputType ? [`typed:${n.outputType}`] : [],
         toolsAvailable: [],
         contextLimit: null,
         checkpoints: [],
@@ -964,7 +1258,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
   const handleUpdateObjectValue = useCallback((id: string, value: string) => {
     setObjectVariables((prev) => {
-      const next = prev.map((v) => (v.id === id ? { ...v, value } : v));
+      const target = prev.find((v) => v.id === id);
+      const sharedKey = target?.variableKey;
+      const next = prev.map((v) =>
+        v.id === id || (sharedKey && v.variableKey === sharedKey) ? { ...v, value } : v
+      );
       saveObjectVariables(next);
       return next;
     });
@@ -1007,8 +1305,15 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         }));
 
       const substrateNodes: Node[] = baseSubstrateGraph.nodes.map((node) => {
+        const actor = (node.data as { executionActorType?: string })?.executionActorType;
         const nodeType: NodeTypeKey =
-          node.type === 'visionNode' ? 'vision' : node.type === 'goalNode' ? 'goal' : 'task';
+          node.type === 'visionNode'
+            ? 'vision'
+            : node.type === 'goalNode'
+              ? 'goal'
+              : actor === 'human'
+                ? 'human_task'
+                : 'agent_task';
         const saved = scopedSavedPos[node.id];
         return {
           ...node,
@@ -1031,6 +1336,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               targetType: 'custom',
               targetLabel: cn.subtitle || 'flow',
               status: cn.status,
+              inputType: cn.inputType || 'any',
+              outputType: cn.outputType || 'any',
               goalsCount: customDomainNodes.filter(
                 (g) => g.domainKind === 'goal' && g.parentId === cn.id
               ).length,
@@ -1056,6 +1363,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               goalType: cn.subtitle || 'flow',
               priority: 0.75,
               status: cn.status,
+              inputType: cn.inputType || 'any',
+              outputType: cn.outputType || 'any',
               blockerNotoriety: 0,
               progress: 0,
               maxIterations: 0,
@@ -1075,6 +1384,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               data: decorateNodeData('goal', cn.id, gData as unknown as Record<string, unknown>),
             };
           }
+          const actorType: TaskExecutionActorType = cn.executionActorType || 'agent';
           const tData: TaskGraphNodeData = {
             id: cn.id,
             readableKey: cn.readableKey,
@@ -1084,11 +1394,13 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             taskType: cn.subtitle || 'flow',
             status: cn.status,
             verificationStatus: 'not_started',
-            executionActorType: 'agent',
+            executionActorType: actorType,
+            inputType: cn.inputType || 'any',
+            outputType: cn.outputType || 'any',
             humanWorkspace: null,
             evalScript: '',
-            inputs: [],
-            outputs: [],
+            inputs: cn.inputType ? [`typed:${cn.inputType}`] : [],
+            outputs: cn.outputType ? [`typed:${cn.outputType}`] : [],
             toolsAvailable: [],
             contextLimit: null,
             checkpoints: [],
@@ -1111,7 +1423,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             width: TASK_NODE_SIZE.width,
             height: TASK_NODE_SIZE.height,
             style: { width: TASK_NODE_SIZE.width, height: TASK_NODE_SIZE.height },
-            data: decorateNodeData('task', cn.id, tData as unknown as Record<string, unknown>),
+            data: decorateNodeData(
+              actorType === 'human' ? 'human_task' : 'agent_task',
+              cn.id,
+              tData as unknown as Record<string, unknown>
+            ),
           };
         });
 
@@ -1211,7 +1527,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       })();
 
       const scopedObjectVars: Node[] = objectVariables
-        .filter((ov) => ov.scopeKey === targetScopeKey)
+        .filter((ov) => ov.scopeKey === targetScopeKey && ov.operation !== 'definition')
         .map((ov) => {
           const saved = scopedSavedPos[ov.id];
           const pos = saved ? { x: saved.x, y: saved.y } : { x: ov.x, y: ov.y };
@@ -1502,34 +1818,25 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     setEdges,
   ]);
 
-  // Connect nodes by dragging from any handle to any handle, enforcing typed port compatibility
+  // Connect nodes by dragging from any handle to any handle, enforcing structured port rules
   const handleConnect = useCallback(
     (connection: Connection) => {
-      if (!connection.source || !connection.target || connection.source === connection.target) {
-        return;
-      }
-      const srcPort = parseTypedHandle(connection.sourceHandle);
-      const tgtPort = parseTypedHandle(connection.targetHandle);
-      if (!arePortTypesCompatible(srcPort.dataType, tgtPort.dataType)) {
-        setConnectionWarning(
-          `Incompatible typed connection: ${srcPort.dataType} output cannot connect to ${tgtPort.dataType} input.`
-        );
+      const scopedExistingEdges = customEdges.filter((ce) => ce.scopeKey === scopeKey);
+      const validation = validateVisionsGraphConnection(connection, scopedExistingEdges);
+      if (!validation.valid) {
+        if (validation.reason) setConnectionWarning(validation.reason);
         return;
       }
       setConnectionWarning(null);
-      const label =
-        srcPort.dataType !== 'any' || tgtPort.dataType !== 'any'
-          ? `${srcPort.dataType}`
-          : 'flow';
       const created = createCustomEdge(
         scopeKey,
-        connection.source,
-        connection.target,
+        connection.source!,
+        connection.target!,
         connection.sourceHandle,
         connection.targetHandle,
-        label,
-        srcPort.dataType,
-        tgtPort.dataType
+        validation.label,
+        validation.sourceType,
+        validation.targetType
       );
       if (!created) return;
       setCustomEdges((prev) => {
@@ -1538,7 +1845,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         return next;
       });
     },
-    [scopeKey]
+    [customEdges, scopeKey]
   );
 
   const handleDeleteCustomEdge = useCallback((edgeId: string) => {
@@ -1566,6 +1873,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       return {
         label: 'Add Goal',
         kind: 'goal' as const,
+        mode: 'single' as const,
         parentId: navScope.visionId,
         width: GOAL_NODE_SIZE.width,
         height: GOAL_NODE_SIZE.height,
@@ -1575,6 +1883,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       return {
         label: 'Add Task',
         kind: 'task' as const,
+        mode: 'task_split' as const,
         parentId: navScope.goalId,
         width: TASK_NODE_SIZE.width,
         height: TASK_NODE_SIZE.height,
@@ -1584,6 +1893,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       return {
         label: 'Add Subtask',
         kind: 'task' as const,
+        mode: 'task_split' as const,
         parentId: navScope.taskId,
         width: TASK_NODE_SIZE.width,
         height: TASK_NODE_SIZE.height,
@@ -1592,37 +1902,164 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     return {
       label: 'Add Vision',
       kind: 'vision' as const,
+      mode: 'single' as const,
       parentId: null,
       width: VISION_NODE_SIZE.width,
       height: VISION_NODE_SIZE.height,
     };
   }, [navScope]);
 
-  const handleAddDomainNodeAt = useCallback(
-    (flowX: number, flowY: number) => {
+  const openDomainCreateDialog = useCallback(
+    (
+      domainKind: 'vision' | 'goal' | 'task',
+      flowX: number,
+      flowY: number,
+      opts?: {
+        actorType?: TaskExecutionActorType;
+        inputType?: PortDataType;
+        outputType?: PortDataType;
+        connectFrom?: { origin: HandleDragOrigin; option: CompatibleSpawnOption };
+      }
+    ) => {
       const count =
         customDomainNodes.filter(
-          (n) => n.scopeKey === scopeKey && n.domainKind === domainAddConfig.kind
+          (n) =>
+            n.scopeKey === scopeKey &&
+            n.domainKind === domainKind &&
+            (!opts?.actorType || (n.executionActorType || 'agent') === opts.actorType)
         ).length + 1;
-      const item = createCustomDomainNode(
-        scopeKey,
-        domainAddConfig.kind,
-        flowX - domainAddConfig.width * 0.5,
-        flowY - domainAddConfig.height * 0.5,
-        domainAddConfig.parentId,
-        count
-      );
-      setCustomDomainNodes((prev) => {
-        const next = [...prev, item];
-        saveCustomDomainNodes(next);
-        return next;
+      const defaultTitle =
+        domainKind === 'vision'
+          ? `Custom Vision ${count}`
+          : domainKind === 'goal'
+            ? `Custom Goal ${count}`
+            : opts?.actorType === 'human'
+              ? `Human Task ${count}`
+              : `Agent Task ${count}`;
+      setDomainCreateDialog({
+        domainKind,
+        actorType: opts?.actorType,
+        flowX,
+        flowY,
+        title: defaultTitle,
+        description: '',
+        inputType: opts?.inputType || 'any',
+        outputType: opts?.outputType || 'any',
+        connectFrom: opts?.connectFrom,
       });
     },
-    [customDomainNodes, domainAddConfig, scopeKey]
+    [customDomainNodes, scopeKey]
+  );
+
+  const commitDomainCreateDialog = useCallback(() => {
+    if (!domainCreateDialog) return;
+    const { domainKind, actorType, flowX, flowY, title, description, inputType, outputType, connectFrom } =
+      domainCreateDialog;
+    const width =
+      domainKind === 'vision'
+        ? VISION_NODE_SIZE.width
+        : domainKind === 'goal'
+          ? GOAL_NODE_SIZE.width
+          : TASK_NODE_SIZE.width;
+    const height =
+      domainKind === 'vision'
+        ? VISION_NODE_SIZE.height
+        : domainKind === 'goal'
+          ? GOAL_NODE_SIZE.height
+          : TASK_NODE_SIZE.height;
+    const parentId =
+      domainKind === 'goal' && navScope.level === 'vision'
+        ? navScope.visionId
+        : domainKind === 'task' && navScope.level === 'goal'
+          ? navScope.goalId
+          : domainKind === 'task' && navScope.level === 'task'
+            ? navScope.taskId
+            : domainAddConfig.parentId;
+
+    const count =
+      customDomainNodes.filter((n) => n.scopeKey === scopeKey && n.domainKind === domainKind).length + 1;
+    const item = createCustomDomainNode(
+      scopeKey,
+      domainKind,
+      flowX - width * 0.5,
+      flowY - height * 0.5,
+      parentId,
+      count,
+      {
+        executionActorType: actorType,
+        inputType,
+        outputType,
+        title,
+        description: description || undefined,
+      }
+    );
+    setCustomDomainNodes((prev) => {
+      const next = [...prev, item];
+      saveCustomDomainNodes(next);
+      return next;
+    });
+
+    if (connectFrom) {
+      const { origin, option } = connectFrom;
+      const fixedPort =
+        option.newNodeHandleId === 'in-ctx:context' ||
+        option.newNodeHandleId === 'in-cap:capabilities';
+      const resolvedHandle = fixedPort
+        ? option.newNodeHandleId
+        : origin.handleType === 'source'
+          ? `in-typed:${inputType}`
+          : `out-typed:${outputType}`;
+      const edgeParams = buildSpawnEdgeParams(origin, item.id, {
+        ...option,
+        newNodeHandleId: resolvedHandle,
+      });
+      const edge = createCustomEdge(
+        scopeKey,
+        edgeParams.source,
+        edgeParams.target,
+        edgeParams.sourceHandle,
+        edgeParams.targetHandle,
+        edgeParams.label,
+        edgeParams.sourceType,
+        edgeParams.targetType
+      );
+      if (edge) {
+        setCustomEdges((prev) => {
+          const next = appendUniqueCustomEdge(prev, edge);
+          saveCustomEdges(next);
+          return next;
+        });
+      }
+    }
+
+    setDomainCreateDialog(null);
+  }, [customDomainNodes, domainAddConfig.parentId, domainCreateDialog, navScope, scopeKey]);
+
+  const handleAddDomainNodeAt = useCallback(
+    (flowX: number, flowY: number) => {
+      openDomainCreateDialog(domainAddConfig.kind, flowX, flowY, {
+        actorType: domainAddConfig.kind === 'task' ? 'agent' : undefined,
+      });
+    },
+    [domainAddConfig.kind, openDomainCreateDialog]
+  );
+
+  const handleAddAgentTaskAt = useCallback(
+    (flowX: number, flowY: number) => {
+      openDomainCreateDialog('task', flowX, flowY, { actorType: 'agent' });
+    },
+    [openDomainCreateDialog]
+  );
+
+  const handleAddHumanTaskAt = useCallback(
+    (flowX: number, flowY: number) => {
+      openDomainCreateDialog('task', flowX, flowY, { actorType: 'human' });
+    },
+    [openDomainCreateDialog]
   );
 
   const handleAddBranchingNodeAt = useCallback(
-    (kind: BranchingNodeKind, flowX: number, flowY: number) => {
+    (kind: BranchingNodeKind, flowX: number, flowY: number): string => {
       const item = createBranchingNode(
         scopeKey,
         kind,
@@ -1634,71 +2071,69 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         saveBranchingNodes(next);
         return next;
       });
+      return item.id;
     },
     [scopeKey]
   );
 
   const handleAddStickyNoteAt = useCallback(
-    (flowX: number, flowY: number) => {
+    (flowX: number, flowY: number): string => {
+      const note = createStickyNote(
+        scopeKey,
+        flowX - 110,
+        flowY - 82,
+        undefined,
+        undefined,
+        stickyNotes
+      );
       setStickyNotes((prev) => {
-        const note = createStickyNote(scopeKey, flowX - 110, flowY - 82, undefined, undefined, prev);
         const next = [...prev, note];
         saveStickyNotes(next);
         return next;
       });
+      return note.id;
     },
-    [scopeKey]
+    [scopeKey, stickyNotes]
   );
 
-  const handleAddObjectVariableAt = useCallback(
+  const handleSpawnScopedVariableAt = useCallback(
     (
+      definition: ObjectVariableItem,
+      operation: 'get' | 'set',
       flowX: number,
-      flowY: number,
-      opts?: { ownerScope?: VariableScopeLevel; ownerId?: string; name?: string; valueType?: PortDataType }
-    ) => {
-      const ownerScope: VariableScopeLevel =
-        opts?.ownerScope ||
-        (navScope.level === 'task'
-          ? 'task'
-          : navScope.level === 'goal'
-          ? 'goal'
-          : 'vision');
-      const ownerId =
-        opts?.ownerId ||
-        (navScope.level === 'task'
-          ? navScope.taskId
-          : navScope.level === 'goal'
-          ? navScope.goalId
-          : navScope.level === 'vision'
-          ? navScope.visionId
-          : 'root');
-      const count = objectVariables.filter((v) => v.scopeKey === scopeKey).length + 1;
+      flowY: number
+    ): string => {
       const item = createObjectVariable(
         scopeKey,
-        ownerScope,
-        ownerId,
-        opts?.name || `var_${count}`,
-        opts?.valueType || 'string',
-        '',
+        definition.ownerScope,
+        definition.ownerId,
+        definition.name,
+        definition.valueType,
+        definition.value,
         flowX - OBJECT_VARIABLE_NODE_SIZE.width * 0.5,
-        flowY - OBJECT_VARIABLE_NODE_SIZE.height * 0.5
+        flowY - OBJECT_VARIABLE_NODE_SIZE.height * 0.5,
+        {
+          operation,
+          variableKey: definition.variableKey,
+        }
       );
       setObjectVariables((prev) => {
         const next = [...prev, item];
         saveObjectVariables(next);
         return next;
       });
+      return item.id;
     },
-    [navScope, objectVariables, scopeKey]
+    [scopeKey]
   );
 
   const handleAddEvalNodeAt = useCallback(
-    (flowX: number, flowY: number) => {
+    (flowX: number, flowY: number, sourceType: PortDataType = 'string'): string => {
       const count = evalNodes.filter((e) => e.scopeKey === scopeKey).length + 1;
       const item = createEvalNode(
         scopeKey,
         `Eval Gate ${count}`,
-        'string',
+        sourceType,
         '',
         'nonempty',
         flowX - EVAL_NODE_SIZE.width * 0.5,
@@ -1709,65 +2144,94 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         saveEvalNodes(next);
         return next;
       });
+      return item.id;
     },
     [evalNodes, scopeKey]
   );
 
   const handleAddGroupingBoxAt = useCallback(
     (flowX: number, flowY: number) => {
-      const count = groupBoxes.filter((g) => g.scopeKey === scopeKey).length + 1;
-      const box = createGroupingBox(scopeKey, flowX - 240, flowY - 150, `Group ${count}`);
       setGroupBoxes((prev) => {
+        const count = prev.filter((g) => g.scopeKey === scopeKey).length + 1;
+        const box = createGroupingBox(scopeKey, flowX - 240, flowY - 150, `Group ${count}`);
         const next = [...prev, box];
         saveGroupingBoxes(next);
         return next;
       });
     },
-    [groupBoxes, scopeKey]
+    [scopeKey]
   );
 
-  const handleDeleteNode = useCallback((nodeId: string) => {
-    setStickyNotes((prev) => {
-      const next = prev.filter((n) => n.id !== nodeId);
-      if (next.length !== prev.length) saveStickyNotes(next);
-      return next;
-    });
-    setGroupBoxes((prev) => {
-      const next = prev.filter((g) => g.id !== nodeId);
-      if (next.length !== prev.length) saveGroupingBoxes(next);
-      return next;
-    });
-    setBranchingNodes((prev) => {
-      const next = prev.filter((b) => b.id !== nodeId);
-      if (next.length !== prev.length) saveBranchingNodes(next);
-      return next;
-    });
-    setCustomDomainNodes((prev) => {
-      const next = prev.filter((c) => c.id !== nodeId);
-      if (next.length !== prev.length) saveCustomDomainNodes(next);
-      return next;
-    });
-    setObjectVariables((prev) => {
-      const next = prev.filter((v) => v.id !== nodeId);
-      if (next.length !== prev.length) saveObjectVariables(next);
-      return next;
-    });
-    setEvalNodes((prev) => {
-      const next = prev.filter((e) => e.id !== nodeId);
-      if (next.length !== prev.length) saveEvalNodes(next);
-      return next;
-    });
-    setCustomEdges((prev) => {
-      const next = prev.filter((e) => e.source !== nodeId && e.target !== nodeId);
-      if (next.length !== prev.length) saveCustomEdges(next);
-      return next;
-    });
-    setSelectedItem((prev) => {
-      if (!prev) return null;
-      if (prev.kind === 'edge') return prev;
-      return prev.data.id === nodeId ? null : prev;
-    });
-  }, []);
+  const handleDeleteNode = useCallback(
+    (nodeId: string) => {
+      setStickyNotes((prev) => {
+        const next = prev.filter((n) => n.id !== nodeId);
+        if (next.length !== prev.length) saveStickyNotes(next);
+        return next;
+      });
+      setGroupBoxes((prev) => {
+        const next = prev.filter((g) => g.id !== nodeId);
+        if (next.length !== prev.length) saveGroupingBoxes(next);
+        return next;
+      });
+      setBranchingNodes((prev) => {
+        const next = prev.filter((b) => b.id !== nodeId);
+        if (next.length !== prev.length) saveBranchingNodes(next);
+        return next;
+      });
+      setCustomDomainNodes((prev) => {
+        const next = prev.filter((c) => c.id !== nodeId);
+        if (next.length !== prev.length) saveCustomDomainNodes(next);
+        return next;
+      });
+      setObjectVariables((prev) => {
+        const next = prev.filter((v) => v.id !== nodeId);
+        if (next.length !== prev.length) saveObjectVariables(next);
+        return next;
+      });
+      setEvalNodes((prev) => {
+        const next = prev.filter((e) => e.id !== nodeId);
+        if (next.length !== prev.length) saveEvalNodes(next);
+        return next;
+      });
+      setCustomEdges((prev) => {
+        const next = prev.filter((e) => e.source !== nodeId && e.target !== nodeId);
+        if (next.length !== prev.length) saveCustomEdges(next);
+        return next;
+      });
+      setSavedPositions((prev) => {
+        const scopeMap = prev[scopeKey];
+        if (!scopeMap || !(nodeId in scopeMap)) return prev;
+        const nextScope = { ...scopeMap };
+        delete nextScope[nodeId];
+        const next = { ...prev, [scopeKey]: nextScope };
+        saveSavedNodePositions(next);
+        return next;
+      });
+      setDeadlineOverrides((prev) => {
+        if (!(nodeId in prev)) return prev;
+        const next = { ...prev };
+        delete next[nodeId];
+        saveDeadlineOverrides(next);
+        return next;
+      });
+      setSelectedItem((prev) => {
+        if (!prev) return null;
+        if (prev.kind === 'edge') return prev;
+        return prev.data.id === nodeId ? null : prev;
+      });
+    },
+    [scopeKey]
+  );
+
+  const handleNodesDelete = useCallback(
+    (deleted: Node[]) => {
+      for (const n of deleted) {
+        handleDeleteNode(n.id);
+      }
+    },
+    [handleDeleteNode]
+  );
 
   const handleResetSingleNodePosition = useCallback(
     (nodeId: string) => {
@@ -2035,6 +2499,170 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     return null;
   }, [navScope, scopedGoal, substrateData]);
 
+  const availableScopedVars = useMemo(() => {
+    if (navScope.level === 'root') return [];
+    const availableKeys = [scopeKey];
+    if (navScope.level === 'goal' && scopedGoal?.visionId) {
+      availableKeys.push(`visions:vision:${scopedGoal.visionId}`);
+    } else if (navScope.level === 'task') {
+      if (scopedTask?.goalId) {
+        availableKeys.push(`visions:goal:${scopedTask.goalId}`);
+      }
+      if (scopedGoal?.visionId) {
+        availableKeys.push(`visions:vision:${scopedGoal.visionId}`);
+      }
+    }
+    return getVariableDefinitionsForScopes(objectVariables, availableKeys);
+  }, [navScope, objectVariables, scopeKey, scopedGoal?.visionId, scopedTask?.goalId]);
+
+  const handleConnectStart: OnConnectStart = useCallback(
+    (_, params) => {
+      if (!params.nodeId) {
+        connectOriginRef.current = null;
+        return;
+      }
+      const node = nodes.find((n) => n.id === params.nodeId);
+      connectOriginRef.current = {
+        graphKind: 'visions',
+        nodeId: params.nodeId,
+        nodeType: node?.type || 'node',
+        handleId: params.handleId ?? null,
+        handleType: params.handleType === 'target' ? 'target' : 'source',
+      };
+    },
+    [nodes]
+  );
+
+  const handleConnectEnd: OnConnectEnd = useCallback(
+    (event) => {
+      const origin = connectOriginRef.current;
+      connectOriginRef.current = null;
+      if (!origin) return;
+
+      const targetEl = event.target as HTMLElement | null;
+      if (targetEl && targetEl.closest('.react-flow__handle')) {
+        return;
+      }
+
+      const mouseEvent = event as MouseEvent;
+      const touchEvent = event as TouchEvent;
+      const clientX =
+        typeof mouseEvent.clientX === 'number'
+          ? mouseEvent.clientX
+          : touchEvent.changedTouches?.[0]?.clientX ?? 420;
+      const clientY =
+        typeof mouseEvent.clientY === 'number'
+          ? mouseEvent.clientY
+          : touchEvent.changedTouches?.[0]?.clientY ?? 300;
+      const flowPos = screenToFlowPosition({ x: clientX, y: clientY });
+      const options = getCompatibleSpawnOptions({
+        origin,
+        navLevel: navScope.level,
+        availableVariables: availableScopedVars,
+      });
+      if (options.length === 0) return;
+
+      setAppearanceOpen(false);
+      setContextMenu({
+        kind: 'handle_spawn',
+        clientX,
+        clientY,
+        flowX: Math.round(flowPos.x),
+        flowY: Math.round(flowPos.y),
+        origin,
+        options,
+      });
+    },
+    [availableScopedVars, navScope.level, screenToFlowPosition]
+  );
+
+  const handleSelectSpawnOption = useCallback(
+    (
+      origin: HandleDragOrigin,
+      option: CompatibleSpawnOption,
+      flowX: number,
+      flowY: number
+    ) => {
+      if (
+        option.actionType === 'spawn_vision' ||
+        option.actionType === 'spawn_goal' ||
+        option.actionType === 'spawn_agent_task' ||
+        option.actionType === 'spawn_human_task'
+      ) {
+        const domainKind =
+          option.actionType === 'spawn_vision'
+            ? 'vision'
+            : option.actionType === 'spawn_goal'
+              ? 'goal'
+              : 'task';
+        const actorType: TaskExecutionActorType | undefined =
+          option.actionType === 'spawn_human_task'
+            ? 'human'
+            : option.actionType === 'spawn_agent_task'
+              ? 'agent'
+              : undefined;
+        openDomainCreateDialog(domainKind, flowX, flowY, {
+          actorType,
+          inputType: option.suggestedInputType || 'any',
+          outputType: option.suggestedOutputType || 'any',
+          connectFrom: { origin, option },
+        });
+        return;
+      }
+
+      let spawnedId = '';
+      if (option.actionType === 'spawn_branching' && option.branchKind) {
+        spawnedId = handleAddBranchingNodeAt(option.branchKind, flowX, flowY);
+      } else if (option.actionType === 'spawn_sticky') {
+        spawnedId = handleAddStickyNoteAt(flowX, flowY);
+      } else if (option.actionType === 'spawn_eval') {
+        spawnedId = handleAddEvalNodeAt(flowX, flowY, option.variableType || 'string');
+      } else if (
+        (option.actionType === 'spawn_var_get' || option.actionType === 'spawn_var_set') &&
+        option.variableId
+      ) {
+        const def = availableScopedVars.find((v) => v.id === option.variableId);
+        if (def) {
+          spawnedId = handleSpawnScopedVariableAt(
+            def,
+            option.actionType === 'spawn_var_get' ? 'get' : 'set',
+            flowX,
+            flowY
+          );
+        }
+      }
+
+      if (!spawnedId) return;
+      const edgeParams = buildSpawnEdgeParams(origin, spawnedId, option);
+      const created = createCustomEdge(
+        scopeKey,
+        edgeParams.source,
+        edgeParams.target,
+        edgeParams.sourceHandle,
+        edgeParams.targetHandle,
+        edgeParams.label,
+        edgeParams.sourceType,
+        edgeParams.targetType
+      );
+      if (created) {
+        setCustomEdges((prev) => {
+          const next = appendUniqueCustomEdge(prev, created);
+          saveCustomEdges(next);
+          return next;
+        });
+      }
+    },
+    [
+      availableScopedVars,
+      handleAddBranchingNodeAt,
+      handleAddEvalNodeAt,
+      handleAddStickyNoteAt,
+      handleSpawnScopedVariableAt,
+      openDomainCreateDialog,
+      scopeKey,
+    ]
+  );
+
   const breadcrumbs = useMemo(() => {
     const crumbs: Array<{
       id: string;
@@ -2084,7 +2712,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       crumbs.push({
         id: scopedTask.id,
         label: scopedTask.title,
-        icon: Terminal,
+        icon: scopedTask.executionActorType === 'human' ? UserCheck : Bot,
       });
     }
 
@@ -2480,7 +3108,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           nodeTypes={[
             { key: 'vision', label: 'Vision (Archway)' },
             { key: 'goal', label: 'Goal (Hexagon)' },
-            { key: 'task', label: 'Task (Ticket)' },
+            { key: 'agent_task', label: 'Agent Task (Ticket)' },
+            { key: 'human_task', label: 'Human Task (Workbench)' },
             { key: 'multi_in_single_out', label: 'Multi-In Selector' },
             { key: 'single_in_multi_out', label: 'Single-In Router' },
             { key: 'fan_out', label: 'Fan-Out Node' },
@@ -2498,6 +3127,9 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             onConnect={handleConnect}
+            onConnectStart={handleConnectStart}
+            onConnectEnd={handleConnectEnd}
+            onNodesDelete={handleNodesDelete}
             onEdgesDelete={handleEdgesDelete}
             nodeTypes={nodeTypes}
             onlyRenderVisibleElements
@@ -2614,13 +3246,18 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         <GraphContextMenu
           menu={contextMenu}
           domainAddLabel={domainAddConfig.label}
+          domainAddMode={domainAddConfig.mode}
+          scopedVariablesInScope={availableScopedVars}
           onClose={() => setContextMenu(null)}
           onAddDomainNode={handleAddDomainNodeAt}
+          onAddAgentTask={handleAddAgentTaskAt}
+          onAddHumanTask={handleAddHumanTaskAt}
           onAddBranchingNode={handleAddBranchingNodeAt}
           onAddStickyNote={handleAddStickyNoteAt}
           onAddGroupingBox={handleAddGroupingBoxAt}
-          onAddObjectVariable={handleAddObjectVariableAt}
           onAddEvalNode={handleAddEvalNodeAt}
+          onSpawnScopedVariable={handleSpawnScopedVariableAt}
+          onSelectSpawnOption={handleSelectSpawnOption}
           onInspectNode={(nodeId) => selectNodeById(nodeId)}
           onDeleteNode={handleDeleteNode}
           onResetNodePosition={handleResetSingleNodePosition}
@@ -3137,31 +3774,107 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     </button>
                   </div>
                 )}
-                <div className="pt-2 border-t border-[#C5CBBF]">
-                  <div className="font-mono text-[10px] uppercase tracking-wider text-[#6B5A4E] mb-1.5">
-                    Scoped Variables (Vision Scope)
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {(['string', 'json', 'number', 'boolean'] as PortDataType[]).map((vt) => (
-                      <button
-                        key={vt}
-                        type="button"
-                        onClick={() =>
-                          handleAddObjectVariableAt(200, 200, {
-                            ownerScope: 'vision',
-                            ownerId: activeSelectedItem.data.id,
-                            valueType: vt,
-                          })
-                        }
-                        className="inline-flex items-center justify-center gap-1 px-2 py-1.5 bg-[#D2D8CA] hover:bg-[#C5CBBF] border border-[#9DA594] rounded-xs font-mono text-[10px] text-[#18120F] cursor-pointer"
-                      >
-                        <Plus className="w-3 h-3" />
-                        <Box className="w-3 h-3 text-[#0F766E]" />
-                        <span>+ {vt} Var</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                {(() => {
+                  const ownerId = activeSelectedItem.data.id;
+                  const targetScope = getEncompassedScopeKey('vision', ownerId);
+                  const ownerVars = getVariableDefinitionsForScopes(objectVariables, [targetScope]);
+                  const isInsideOwnerGraph = scopeKey === targetScope;
+                  return (
+                    <div className="pt-2 border-t border-[#C5CBBF] space-y-2" data-testid="scoped-vars-tile-section">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-[10px] uppercase tracking-wider text-[#6B5A4E]">
+                          Scoped Variables (Vision Inner Graph)
+                        </span>
+                        <span className="font-mono text-[10px] text-[#0F766E]">
+                          {ownerVars.length} defined
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {ownerVars.map((v) => (
+                          <div
+                            key={v.variableKey || v.id}
+                            className="flex flex-col justify-between gap-1.5 p-2 rounded-xs bg-[#D2D8CA] border border-[#9DA594] text-[#18120F]"
+                          >
+                            <div className="flex items-center justify-between gap-1 min-w-0">
+                              <span className="font-mono text-[11px] font-bold truncate">
+                                {v.name}
+                              </span>
+                              <span className="px-1 py-px rounded-xs bg-[#0F2428] text-[#99F6E4] font-mono text-[8px] uppercase shrink-0">
+                                {v.valueType}
+                              </span>
+                            </div>
+                            <div className="font-mono text-[10px] text-[#5D5046] truncate">
+                              init: {v.value || '""'}
+                            </div>
+                            <div className="flex items-center justify-between gap-1 pt-1 border-t border-[#B6BEAE]">
+                              {isInsideOwnerGraph ? (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSpawnScopedVariableAt(v, 'get', 220, 220)}
+                                    className="px-1.5 py-0.5 rounded-xs bg-[#0F766E] text-[#ECFDF5] font-mono text-[9px] font-semibold cursor-pointer"
+                                  >
+                                    + Get
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSpawnScopedVariableAt(v, 'set', 260, 220)}
+                                    className="px-1.5 py-0.5 rounded-xs bg-[#B45309] text-[#FFFBEB] font-mono text-[9px] font-semibold cursor-pointer"
+                                  >
+                                    + Set
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => enterVision(ownerId)}
+                                  className="font-mono text-[9px] text-[#0F5132] hover:underline cursor-pointer"
+                                >
+                                  Use inside graph →
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                aria-label={`Delete variable ${v.name}`}
+                                onClick={() => {
+                                  setObjectVariables((prev) => {
+                                    const next = prev.filter(
+                                      (item) =>
+                                        item.id !== v.id &&
+                                        (!v.variableKey || item.variableKey !== v.variableKey)
+                                    );
+                                    saveObjectVariables(next);
+                                    return next;
+                                  });
+                                }}
+                                className="p-0.5 text-[#6B5A4E] hover:text-[#B91C1C] cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                        <button
+                          type="button"
+                          data-testid={`add-var-tile-vision-${ownerId}`}
+                          onClick={() =>
+                            setVarCreateDialog({
+                              ownerScope: 'vision',
+                              ownerId,
+                              name: `vision_var_${ownerVars.length + 1}`,
+                              valueType: 'string',
+                              initialValue: '',
+                            })
+                          }
+                          className="min-h-[76px] flex flex-col items-center justify-center gap-1 p-2 rounded-xs border border-dashed border-[#0F766E] bg-[#E5EAE0] hover:bg-[#D2D8CA] text-[#0F766E] font-mono text-[10px] font-semibold cursor-pointer transition-colors"
+                        >
+                          <Plus className="w-4 h-4" />
+                          <span>Add Variable</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
                 {renderSidebarAppearanceAndDeadline(activeSelectedItem.data.id, 'vision', {
                   defaultStart: activeSelectedItem.data.createdAt,
                   defaultDeadline: activeSelectedItem.data.deadlineAt,
@@ -3281,31 +3994,107 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     </button>
                   </div>
                 )}
-                <div className="pt-2 border-t border-[#C5CBBF]">
-                  <div className="font-mono text-[10px] uppercase tracking-wider text-[#6B5A4E] mb-1.5">
-                    Scoped Variables (Goal Scope)
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {(['string', 'json', 'number', 'boolean'] as PortDataType[]).map((vt) => (
-                      <button
-                        key={vt}
-                        type="button"
-                        onClick={() =>
-                          handleAddObjectVariableAt(200, 200, {
-                            ownerScope: 'goal',
-                            ownerId: activeSelectedItem.data.id,
-                            valueType: vt,
-                          })
-                        }
-                        className="inline-flex items-center justify-center gap-1 px-2 py-1.5 bg-[#D2D8CA] hover:bg-[#C5CBBF] border border-[#9DA594] rounded-xs font-mono text-[10px] text-[#18120F] cursor-pointer"
-                      >
-                        <Plus className="w-3 h-3" />
-                        <Box className="w-3 h-3 text-[#0F766E]" />
-                        <span>+ {vt} Var</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                {(() => {
+                  const ownerId = activeSelectedItem.data.id;
+                  const targetScope = getEncompassedScopeKey('goal', ownerId);
+                  const ownerVars = getVariableDefinitionsForScopes(objectVariables, [targetScope]);
+                  const isInsideOwnerGraph = scopeKey === targetScope;
+                  return (
+                    <div className="pt-2 border-t border-[#C5CBBF] space-y-2" data-testid="scoped-vars-tile-section">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-[10px] uppercase tracking-wider text-[#6B5A4E]">
+                          Scoped Variables (Goal Inner Graph)
+                        </span>
+                        <span className="font-mono text-[10px] text-[#0F766E]">
+                          {ownerVars.length} defined
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {ownerVars.map((v) => (
+                          <div
+                            key={v.variableKey || v.id}
+                            className="flex flex-col justify-between gap-1.5 p-2 rounded-xs bg-[#D2D8CA] border border-[#9DA594] text-[#18120F]"
+                          >
+                            <div className="flex items-center justify-between gap-1 min-w-0">
+                              <span className="font-mono text-[11px] font-bold truncate">
+                                {v.name}
+                              </span>
+                              <span className="px-1 py-px rounded-xs bg-[#0F2428] text-[#99F6E4] font-mono text-[8px] uppercase shrink-0">
+                                {v.valueType}
+                              </span>
+                            </div>
+                            <div className="font-mono text-[10px] text-[#5D5046] truncate">
+                              init: {v.value || '""'}
+                            </div>
+                            <div className="flex items-center justify-between gap-1 pt-1 border-t border-[#B6BEAE]">
+                              {isInsideOwnerGraph ? (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSpawnScopedVariableAt(v, 'get', 220, 220)}
+                                    className="px-1.5 py-0.5 rounded-xs bg-[#0F766E] text-[#ECFDF5] font-mono text-[9px] font-semibold cursor-pointer"
+                                  >
+                                    + Get
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSpawnScopedVariableAt(v, 'set', 260, 220)}
+                                    className="px-1.5 py-0.5 rounded-xs bg-[#B45309] text-[#FFFBEB] font-mono text-[9px] font-semibold cursor-pointer"
+                                  >
+                                    + Set
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => enterGoal(ownerId)}
+                                  className="font-mono text-[9px] text-[#B45309] hover:underline cursor-pointer"
+                                >
+                                  Use inside graph →
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                aria-label={`Delete variable ${v.name}`}
+                                onClick={() => {
+                                  setObjectVariables((prev) => {
+                                    const next = prev.filter(
+                                      (item) =>
+                                        item.id !== v.id &&
+                                        (!v.variableKey || item.variableKey !== v.variableKey)
+                                    );
+                                    saveObjectVariables(next);
+                                    return next;
+                                  });
+                                }}
+                                className="p-0.5 text-[#6B5A4E] hover:text-[#B91C1C] cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                        <button
+                          type="button"
+                          data-testid={`add-var-tile-goal-${ownerId}`}
+                          onClick={() =>
+                            setVarCreateDialog({
+                              ownerScope: 'goal',
+                              ownerId,
+                              name: `goal_var_${ownerVars.length + 1}`,
+                              valueType: 'string',
+                              initialValue: '',
+                            })
+                          }
+                          className="min-h-[76px] flex flex-col items-center justify-center gap-1 p-2 rounded-xs border border-dashed border-[#0F766E] bg-[#E5EAE0] hover:bg-[#D2D8CA] text-[#0F766E] font-mono text-[10px] font-semibold cursor-pointer transition-colors"
+                        >
+                          <Plus className="w-4 h-4" />
+                          <span>Add Variable</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
                 {renderSidebarAppearanceAndDeadline(activeSelectedItem.data.id, 'goal', {
                   defaultStart: activeSelectedItem.data.createdAt,
                   defaultDeadline: activeSelectedItem.data.deadlineAt,
@@ -3416,31 +4205,107 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
 
-                <div className="pt-2 border-t border-[#C5CBBF]">
-                  <div className="font-mono text-[10px] uppercase tracking-wider text-[#6B5A4E] mb-1.5">
-                    Scoped Variables (Object Nodes)
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {(['string', 'json'] as PortDataType[]).map((vt) => (
-                      <button
-                        key={vt}
-                        type="button"
-                        onClick={() =>
-                          handleAddObjectVariableAt(200, 200, {
-                            ownerScope: 'task',
-                            ownerId: activeSelectedItem.data.id,
-                            valueType: vt,
-                          })
-                        }
-                        className="inline-flex items-center justify-center gap-1 px-2 py-1.5 bg-[#D2D8CA] hover:bg-[#C5CBBF] border border-[#9DA594] rounded-xs font-mono text-[10px] text-[#18120F] cursor-pointer"
-                      >
-                        <Plus className="w-3 h-3" />
-                        <Box className="w-3 h-3 text-[#0F766E]" />
-                        <span>+ {vt} Var</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                {(() => {
+                  const ownerId = activeSelectedItem.data.id;
+                  const targetScope = getEncompassedScopeKey('task', ownerId);
+                  const ownerVars = getVariableDefinitionsForScopes(objectVariables, [targetScope]);
+                  const isInsideOwnerGraph = scopeKey === targetScope;
+                  return (
+                    <div className="pt-2 border-t border-[#C5CBBF] space-y-2" data-testid="scoped-vars-tile-section">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-[10px] uppercase tracking-wider text-[#6B5A4E]">
+                          Scoped Variables (Task Inner Graph)
+                        </span>
+                        <span className="font-mono text-[10px] text-[#0F766E]">
+                          {ownerVars.length} defined
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {ownerVars.map((v) => (
+                          <div
+                            key={v.variableKey || v.id}
+                            className="flex flex-col justify-between gap-1.5 p-2 rounded-xs bg-[#D2D8CA] border border-[#9DA594] text-[#18120F]"
+                          >
+                            <div className="flex items-center justify-between gap-1 min-w-0">
+                              <span className="font-mono text-[11px] font-bold truncate">
+                                {v.name}
+                              </span>
+                              <span className="px-1 py-px rounded-xs bg-[#0F2428] text-[#99F6E4] font-mono text-[8px] uppercase shrink-0">
+                                {v.valueType}
+                              </span>
+                            </div>
+                            <div className="font-mono text-[10px] text-[#5D5046] truncate">
+                              init: {v.value || '""'}
+                            </div>
+                            <div className="flex items-center justify-between gap-1 pt-1 border-t border-[#B6BEAE]">
+                              {isInsideOwnerGraph ? (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSpawnScopedVariableAt(v, 'get', 220, 220)}
+                                    className="px-1.5 py-0.5 rounded-xs bg-[#0F766E] text-[#ECFDF5] font-mono text-[9px] font-semibold cursor-pointer"
+                                  >
+                                    + Get
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleSpawnScopedVariableAt(v, 'set', 260, 220)}
+                                    className="px-1.5 py-0.5 rounded-xs bg-[#B45309] text-[#FFFBEB] font-mono text-[9px] font-semibold cursor-pointer"
+                                  >
+                                    + Set
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => enterTask(ownerId)}
+                                  className="font-mono text-[9px] text-[#0369A1] hover:underline cursor-pointer"
+                                >
+                                  Use inside graph →
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                aria-label={`Delete variable ${v.name}`}
+                                onClick={() => {
+                                  setObjectVariables((prev) => {
+                                    const next = prev.filter(
+                                      (item) =>
+                                        item.id !== v.id &&
+                                        (!v.variableKey || item.variableKey !== v.variableKey)
+                                    );
+                                    saveObjectVariables(next);
+                                    return next;
+                                  });
+                                }}
+                                className="p-0.5 text-[#6B5A4E] hover:text-[#B91C1C] cursor-pointer"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                        <button
+                          type="button"
+                          data-testid={`add-var-tile-task-${ownerId}`}
+                          onClick={() =>
+                            setVarCreateDialog({
+                              ownerScope: 'task',
+                              ownerId,
+                              name: `task_var_${ownerVars.length + 1}`,
+                              valueType: 'string',
+                              initialValue: '',
+                            })
+                          }
+                          className="min-h-[76px] flex flex-col items-center justify-center gap-1 p-2 rounded-xs border border-dashed border-[#0F766E] bg-[#E5EAE0] hover:bg-[#D2D8CA] text-[#0F766E] font-mono text-[10px] font-semibold cursor-pointer transition-colors"
+                        >
+                          <Plus className="w-4 h-4" />
+                          <span>Add Variable</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {!(navScope.level === 'task' && navScope.taskId === activeSelectedItem.data.id) && (
                   <div>
@@ -3549,11 +4414,17 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   </div>
                 )}
 
-                {renderSidebarAppearanceAndDeadline(activeSelectedItem.data.id, 'task', {
-                  defaultStart: activeSelectedItem.data.startedAt,
-                  defaultDeadline: activeSelectedItem.data.dueAt,
-                  status: activeSelectedItem.data.status,
-                })}
+                {renderSidebarAppearanceAndDeadline(
+                  activeSelectedItem.data.id,
+                  activeSelectedItem.data.executionActorType === 'human'
+                    ? 'human_task'
+                    : 'agent_task',
+                  {
+                    defaultStart: activeSelectedItem.data.startedAt,
+                    defaultDeadline: activeSelectedItem.data.dueAt,
+                    status: activeSelectedItem.data.status,
+                  }
+                )}
 
                 {activeSelectedItem.isCustom && (
                   <button
@@ -3568,6 +4439,267 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               </div>
             )}
           </aside>
+        )}
+
+        {domainCreateDialog && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B0705]/80 p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Create node"
+            data-testid="domain-node-create-dialog"
+          >
+            <div className="w-full max-w-md bg-[#1B120F] border border-[#594238] rounded-sm shadow-2xl p-5 space-y-4 text-[#F7F3EC] font-mono text-xs">
+              <div className="flex items-center justify-between border-b border-[#382821] pb-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-[#DF6B3B]">
+                  {domainCreateDialog.domainKind === 'vision'
+                    ? 'Create Vision Node'
+                    : domainCreateDialog.domainKind === 'goal'
+                      ? 'Create Goal Node'
+                      : domainCreateDialog.actorType === 'human'
+                        ? 'Create Human Task Node'
+                        : 'Create Agent Task Node'}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Cancel node creation"
+                  onClick={() => setDomainCreateDialog(null)}
+                  className="text-[#B9AA9D] hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <label className="flex flex-col gap-1">
+                <span className="text-[10px] uppercase text-[#B9AA9D]">Node Title</span>
+                <input
+                  type="text"
+                  autoFocus
+                  aria-label="New node title"
+                  value={domainCreateDialog.title}
+                  onChange={(e) =>
+                    setDomainCreateDialog((prev) =>
+                      prev ? { ...prev, title: e.target.value } : null
+                    )
+                  }
+                  className="bg-[#120C0A] border border-[#433129] px-2.5 py-1.5 rounded-xs text-[#F7F3EC] focus:outline-none focus:border-[#DF6B3B]"
+                />
+              </label>
+
+              <div className="grid grid-cols-2 gap-3">
+                <label className="flex flex-col gap-1">
+                  <span className="text-[10px] uppercase text-[#B9AA9D]">
+                    Typed Input (Single-In)
+                  </span>
+                  <select
+                    aria-label="Typed input port type"
+                    value={domainCreateDialog.inputType}
+                    onChange={(e) =>
+                      setDomainCreateDialog((prev) =>
+                        prev ? { ...prev, inputType: e.target.value as PortDataType } : null
+                      )
+                    }
+                    className="bg-[#120C0A] border border-[#433129] px-2 py-1.5 rounded-xs text-[#F7F3EC]"
+                  >
+                    {PORT_DATA_TYPES.map((pt) => (
+                      <option key={`in-${pt}`} value={pt}>
+                        {pt}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[10px] uppercase text-[#B9AA9D]">
+                    Typed Output (Single-Out)
+                  </span>
+                  <select
+                    aria-label="Typed output port type"
+                    value={domainCreateDialog.outputType}
+                    onChange={(e) =>
+                      setDomainCreateDialog((prev) =>
+                        prev ? { ...prev, outputType: e.target.value as PortDataType } : null
+                      )
+                    }
+                    className="bg-[#120C0A] border border-[#433129] px-2 py-1.5 rounded-xs text-[#F7F3EC]"
+                  >
+                    {PORT_DATA_TYPES.map((pt) => (
+                      <option key={`out-${pt}`} value={pt}>
+                        {pt}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <label className="flex flex-col gap-1">
+                <span className="text-[10px] uppercase text-[#B9AA9D]">
+                  Description (Optional)
+                </span>
+                <textarea
+                  rows={2}
+                  aria-label="New node description"
+                  value={domainCreateDialog.description}
+                  onChange={(e) =>
+                    setDomainCreateDialog((prev) =>
+                      prev ? { ...prev, description: e.target.value } : null
+                    )
+                  }
+                  placeholder="Optional node specification..."
+                  className="bg-[#120C0A] border border-[#433129] px-2.5 py-1.5 rounded-xs text-[#F7F3EC] focus:outline-none focus:border-[#DF6B3B]"
+                />
+              </label>
+
+              <div className="text-[10px] text-[#B9AA9D] bg-[#120C0A] border border-[#382821] px-2.5 py-2 rounded-xs">
+                Always includes <strong className="text-[#5EEAD4]">Capabilities (multi-in)</strong>,{' '}
+                <strong className="text-[#FCD34D]">Context (multi-in)</strong>,{' '}
+                <strong className="text-[#F7F3EC]">Typed In ({domainCreateDialog.inputType})</strong>, and{' '}
+                <strong className="text-[#F7F3EC]">Typed Out ({domainCreateDialog.outputType})</strong>.
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#382821]">
+                <button
+                  type="button"
+                  onClick={() => setDomainCreateDialog(null)}
+                  className="px-3 py-1.5 border border-[#433129] text-[#B9AA9D] hover:text-white rounded-xs cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  data-testid="confirm-create-domain-node"
+                  onClick={commitDomainCreateDialog}
+                  className="px-4 py-1.5 bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] font-semibold rounded-xs cursor-pointer"
+                >
+                  Create Node
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {varCreateDialog && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B0705]/80 p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Create scoped variable"
+            data-testid="scoped-var-create-dialog"
+          >
+            <div className="w-full max-w-sm bg-[#1B120F] border border-[#14B8A6] rounded-sm shadow-2xl p-5 space-y-4 text-[#F7F3EC] font-mono text-xs">
+              <div className="flex items-center justify-between border-b border-[#382821] pb-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-[#5EEAD4]">
+                  New Scoped Variable ({varCreateDialog.ownerScope})
+                </span>
+                <button
+                  type="button"
+                  aria-label="Cancel variable creation"
+                  onClick={() => setVarCreateDialog(null)}
+                  className="text-[#B9AA9D] hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <label className="flex flex-col gap-1">
+                <span className="text-[10px] uppercase text-[#B9AA9D]">Variable Name</span>
+                <input
+                  type="text"
+                  autoFocus
+                  aria-label="Variable name"
+                  value={varCreateDialog.name}
+                  onChange={(e) =>
+                    setVarCreateDialog((prev) => (prev ? { ...prev, name: e.target.value } : null))
+                  }
+                  className="bg-[#120C0A] border border-[#433129] px-2.5 py-1.5 rounded-xs text-[#F7F3EC] focus:outline-none focus:border-[#14B8A6]"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="text-[10px] uppercase text-[#B9AA9D]">Variable Type</span>
+                <select
+                  aria-label="Variable type"
+                  value={varCreateDialog.valueType}
+                  onChange={(e) =>
+                    setVarCreateDialog((prev) =>
+                      prev ? { ...prev, valueType: e.target.value as PortDataType } : null
+                    )
+                  }
+                  className="bg-[#120C0A] border border-[#433129] px-2 py-1.5 rounded-xs text-[#F7F3EC]"
+                >
+                  <option value="string">string</option>
+                  <option value="number">number</option>
+                  <option value="boolean">boolean</option>
+                  <option value="json">json</option>
+                  <option value="artifact">artifact</option>
+                  <option value="list">list</option>
+                  <option value="any">any</option>
+                </select>
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="text-[10px] uppercase text-[#B9AA9D]">Initial Value</span>
+                <input
+                  type="text"
+                  aria-label="Variable initial value"
+                  value={varCreateDialog.initialValue}
+                  onChange={(e) =>
+                    setVarCreateDialog((prev) =>
+                      prev ? { ...prev, initialValue: e.target.value } : null
+                    )
+                  }
+                  placeholder={`Initial ${varCreateDialog.valueType} value...`}
+                  className="bg-[#120C0A] border border-[#433129] px-2.5 py-1.5 rounded-xs text-[#F7F3EC] focus:outline-none focus:border-[#14B8A6]"
+                />
+              </label>
+
+              <div className="text-[10px] text-[#B9AA9D] bg-[#120C0A] border border-[#382821] px-2.5 py-2 rounded-xs">
+                Available as <strong className="text-[#5EEAD4]">Get</strong> /{' '}
+                <strong className="text-[#FCD34D]">Set</strong> nodes inside the graph encompassed by this{' '}
+                {varCreateDialog.ownerScope}.
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#382821]">
+                <button
+                  type="button"
+                  onClick={() => setVarCreateDialog(null)}
+                  className="px-3 py-1.5 border border-[#433129] text-[#B9AA9D] hover:text-white rounded-xs cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  data-testid="confirm-create-scoped-var"
+                  onClick={() => {
+                    const innerScope = getEncompassedScopeKey(
+                      varCreateDialog.ownerScope,
+                      varCreateDialog.ownerId
+                    );
+                    const def = createObjectVariable(
+                      innerScope,
+                      varCreateDialog.ownerScope,
+                      varCreateDialog.ownerId,
+                      varCreateDialog.name,
+                      varCreateDialog.valueType,
+                      varCreateDialog.initialValue,
+                      200,
+                      200,
+                      { operation: 'definition' }
+                    );
+                    setObjectVariables((prev) => {
+                      const next = [...prev, def];
+                      saveObjectVariables(next);
+                      return next;
+                    });
+                    setVarCreateDialog(null);
+                  }}
+                  className="px-4 py-1.5 bg-[#0F766E] hover:bg-[#14B8A6] text-[#F7F3EC] font-semibold rounded-xs cursor-pointer"
+                >
+                  Save Variable
+                </button>
+              </div>
+            </div>
+          </div>
         )}
 
         {workspaceTask && (() => {
@@ -3597,10 +4729,25 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             (n) => wiredNoteIds.has(n.id) && !seenNoteIds.has(n.sourceNoteId || n.id)
           );
           const taskContextNotes = [...propagatedNotes, ...wiredNotes];
-          const allowedVarScopes = new Set([taskScopeKey, scopeKey, ...parentScopes]);
-          const taskScopedVariables = objectVariables.filter((v) =>
-            allowedVarScopes.has(v.scopeKey)
-          );
+          const taskScopedVariables = getVariableDefinitionsForScopes(objectVariables, [
+            taskScopeKey,
+            scopeKey,
+            ...parentScopes,
+          ]);
+
+          if (workspaceTask.executionActorType === 'human') {
+            return (
+              <HumanTaskWorkspace
+                taskId={workspaceTask.id}
+                taskTitle={workspaceTask.title}
+                fallbackTask={workspaceTask}
+                contextNotes={taskContextNotes}
+                scopedVariables={taskScopedVariables}
+                onClose={() => setWorkspaceTask(null)}
+                onCompleted={fetchData}
+              />
+            );
+          }
 
           return (
             <TaskWorkspace
