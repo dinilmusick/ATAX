@@ -36,11 +36,13 @@ Never share browser state between task types. Never fabricate a browser session 
 ## Scoped variables
 Vision, Goal, and Task each own an encompassed variable scope (`visions:vision:<id>`, `visions:goal:<id>`, `visions:task:<id>`). Variables are created via the Scoped Variables tile menu (`+` tile + Type/Name/Value dialog) inside the owner node's details panel rather than via a stray outer-canvas menu entry.
 Definitions (`operation: 'definition'`) persist in the owner's encompassed scope and surface inside that inner graph (and descendant Goal/Task scopes) as dedicated Get (`get:<type>`) and Set (`set:<type>`) nodes.
+Additionally, inside any node's encompassed graph, the enclosing parent node's configured **Typed Input** is dynamically surfaced in `Node I/O Ports` as a Get-only port variable (`portBinding: 'input'`) and its **Typed Output** is surfaced as a Set-only port variable (`portBinding: 'output'`), enabling child Tasks to feed Goal outputs and child Goals to feed Vision outputs.
 Set accepts only compatible typed outputs. Get emits the declared type.
 Scope ownership is explicit. Descendants do not gain implicit write access to ancestor variables without connecting to a parent variable's Set operation.
 
-## Typed I/O
+## Typed I/O & Field Breaking
 Vision, Goal, Agent Task, and Human Task nodes always expose three structured inputs (`Capabilities`, `Context`, and single configured `Typed Input`) and one configured `Typed Output`. Compatible connections—including wires dragged from handles onto empty canvas to spawn connected nodes via `getCompatibleSpawnOptions`—are validated by `validateVisionsGraphConnection` and persisted across reload and UI rendering; incompatible connections are rejected.
+Dragging from a Getter node's output handle spawns a `break_output` Field Break node (`in-whole` -> 1+ `field-out` handles) to extract single or multiple fields for different child nodes; inversely, dragging from a Setter node's input handle spawns a `break_input` Field Break node (1+ `field-in` handles -> `out-whole`) so multiple child nodes can write separate fields into one parent output or variable.
 
 ## Eval
 Eval is a first-class flow/control node: source typed output + expected result + evaluator → Eval → gated typed output on pass; downstream flow is blocked on fail.

@@ -112,14 +112,16 @@ Created definitions are stored with `operation: 'definition'` inside the owner's
 
 - **Get (`operation: 'get'`)** — read-only right-hand output node (`get:<type>`) that supplies the variable's current value to compatible inputs.
 - **Set (`operation: 'set'`)** — left-hand input setter node (`set:<type>`) that updates the variable when wired from a compatible typed output.
+- **Parent Typed I/O Ports (`portBinding: 'input' | 'output'`)** — inside any Vision, Goal, or Task's encompassed graph, the parent node's configured **Typed Input** is dynamically populated in the `Node I/O Ports` spawn menu as a **Get Input** node (`portBinding: 'input'`, Get-only), and the parent node's configured **Typed Output** is dynamically populated as a **Set Output** node (`portBinding: 'output'`, Set-only), allowing Task outputs to feed parent Goal outputs and Goal outputs to feed parent Vision outputs.
+- **Field Break (`fieldBreakNode`, `break_output` / `break_input`)** — dragging from a Getter output handle (`get:<type>`) offers **Break Output Into Fields...** (`in-whole:<type>` -> 1+ `field-out.<fieldId>:<fieldType>` handles) so separate child nodes can consume individual fields; inversely, dragging from a Setter input handle (`set:<type>`) offers **Break Input Into Fields...** (1+ `field-in.<fieldId>:<fieldType>` handles -> `out-whole:<type>`) so multiple child nodes can write separate fields into a single parent output or variable.
 
 Example: Defining `XYZ` inside a Vision's details panel Scoped Variables tile menu stores `XYZ` in `visions:vision:<visionId>` so `XYZ (Get)` and `XYZ (Set)` can be spawned inside that Vision's inner graph and descendant Goal/Task graphs without polluting `visions:root`.
 
 Object Nodes therefore provide the graph's variable interface:
 
 - **Definition** — stored on the owner's encompassed scope (`name`, declared `valueType`, and initial/current `value`).
-- **Get** — typed read from the variable (`get:<type>`).
-- **Set** — typed write to the variable (`set:<type>`).
+- **Get** — typed read from the variable or parent Typed Input (`get:<type>`).
+- **Set** — typed write to the variable or parent Typed Output (`set:<type>`).
 - **Scope** — Vision, Goal, or Task encompassed ownership.
 - **Persistence** — current value is durable with the owning scope.
 - **Compatibility** — Set accepts only compatible typed outputs; Get can feed only compatible typed inputs.
@@ -146,7 +148,7 @@ Workspace UI may surface the active browser capability, environment/session stat
 ## Implemented Runtime & UI Surface
 
 - **Projection & Port Validation Engine**: `src/utils/executionProjection.ts` (`deriveTaskActivityState`, `propagateActivityStates`, `projectTaskExecution`, `arePortTypesCompatible`, `validateVisionsGraphConnection`, `evaluateEvalNode`).
-- **Handle-Drag Spawn Engine**: `src/utils/graphSpawn.ts` (`getCompatibleSpawnOptions`, `buildSpawnEdgeParams`, `parseWorkflowAspectHandle`) powering drag-from-handle spawn menus in `VisionsGoalsGraphView.tsx`, `SystemsGraphView.tsx`, and `WorkflowsView.tsx`.
+- **Handle-Drag Spawn & Field Break Engine**: `src/utils/graphSpawn.ts` (`getCompatibleSpawnOptions`, `buildSpawnEdgeParams`, `parseWorkflowAspectHandle`) and `src/utils/graphFields.ts` (`buildParentPortVariables`, `inferFieldsFromJsonValue`, `extractFieldPreviewValue`, `assembleFieldsToJson`) powering drag-from-handle spawn menus and field splitting/assembling in `VisionsGoalsGraphView.tsx`, `SystemsGraphView.tsx`, and `WorkflowsView.tsx`.
 - **Server Projection & Endpoint**: `server/supabaseSubstrate.ts` (`getVisionsGoalsGraph`, `getTaskWorkspace`, `getWorkSockets`), `GET /api/substrate/tasks/:taskId/workspace` in `server.ts`, and `worker-dashboard.ts`.
 - **Separated Task Nodes & Workspaces**: Goal/Task spawn menus expose distinct **Add Agent Task** (cobalt dog-ear ticket SVG chassis) and **Add Human Task** (amber chamfered dossier SVG chassis) entries; double-clicking an Agent Task opens `src/components/TaskWorkspace.tsx`, while double-clicking a Human Task opens `src/components/HumanTaskWorkspace.tsx`.
-- **Graph Nodes & Persistence**: `src/components/ObjectEvalNodes.tsx` (distinct `Get`, `Set`, `Definition`, and `EvalFlowNode`), `src/components/GraphAnnotationNodes.tsx` (named Sticky Notes with `out-ctx:context` source handle, lightweight downstream proxies, active context glow, and read-only Heartbeat note), and `tools/atax-mcp/visual-store.mjs`.
+- **Graph Nodes & Persistence**: `src/components/ObjectEvalNodes.tsx` (distinct `Get`, `Set`, `Definition`, `FieldBreakFlowNode`, and `EvalFlowNode`), `src/components/GraphAnnotationNodes.tsx` (named Sticky Notes with `out-ctx:context` source handle, lightweight downstream proxies, active context glow, and read-only Heartbeat note), and `tools/atax-mcp/visual-store.mjs`.

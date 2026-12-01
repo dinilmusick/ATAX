@@ -1,28 +1,191 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-01T09:26:35.983Z",
-  "stickyNotes": [
-    {
-      "id": "test-sticky",
-      "scopeKey": "root",
-      "text": "Hi",
-      "color": "#FEF08A",
-      "x": 10,
-      "y": 10,
-      "width": 200,
-      "height": 150
-    }
-  ],
+  "updatedAt": "2026-12-01T11:12:14.142Z",
+  "stickyNotes": [],
   "groupBoxes": [],
   "branchingNodes": [],
-  "customDomainNodes": [],
-  "objectVariables": [],
+  "customDomainNodes": [
+    {
+      "id": "custom-vision-1796118979867-4jyjm",
+      "scopeKey": "visions:root",
+      "domainKind": "vision",
+      "parentId": null,
+      "inputType": "json",
+      "outputType": "artifact",
+      "readableKey": "VIS-NEW-1",
+      "title": "Port & Break Vision",
+      "description": "User-created flow node. Click to edit details or connect edges.",
+      "status": "active",
+      "subtitle": "flow",
+      "x": -317,
+      "y": 168
+    },
+    {
+      "id": "custom-goal-1796118981880-9h484",
+      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
+      "domainKind": "goal",
+      "parentId": "custom-vision-1796118979867-4jyjm",
+      "inputType": "string",
+      "outputType": "any",
+      "readableKey": "GOAL-NEW-1",
+      "title": "Repo Goal",
+      "description": "User-created flow node. Click to edit details or connect edges.",
+      "status": "active",
+      "subtitle": "flow",
+      "x": 690,
+      "y": 340
+    }
+  ],
+  "objectVariables": [
+    {
+      "id": "objvar-1796118980661-j39tv",
+      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
+      "ownerScope": "vision",
+      "ownerId": "custom-vision-1796118979867-4jyjm",
+      "variableKey": "port:vision:custom-vision-1796118979867-4jyjm:input",
+      "operation": "get",
+      "portBinding": "input",
+      "name": "Vision Input",
+      "valueType": "json",
+      "value": "{\"repo\":\"atax\",\"count\":3}",
+      "x": 28,
+      "y": 383
+    },
+    {
+      "id": "objvar-1796118982110-a70zg",
+      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
+      "ownerScope": "vision",
+      "ownerId": "custom-vision-1796118979867-4jyjm",
+      "variableKey": "port:vision:custom-vision-1796118979867-4jyjm:output",
+      "operation": "set",
+      "portBinding": "output",
+      "name": "Vision Output",
+      "valueType": "artifact",
+      "value": "",
+      "x": 422,
+      "y": 480
+    }
+  ],
+  "fieldBreakNodes": [
+    {
+      "id": "fbreak-1796118981209-6tyv9",
+      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
+      "direction": "break_output",
+      "title": "Break Vision Input",
+      "parentType": "json",
+      "sourceVariableId": "objvar-1796118980661-j39tv",
+      "fields": [
+        {
+          "id": "fld_1",
+          "name": "repo",
+          "valueType": "string"
+        },
+        {
+          "id": "fld_2",
+          "name": "count",
+          "valueType": "number"
+        }
+      ],
+      "x": 286,
+      "y": 376
+    },
+    {
+      "id": "fbreak-1796118982930-acr4g",
+      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
+      "direction": "break_input",
+      "title": "Assemble Vision Output",
+      "parentType": "artifact",
+      "sourceVariableId": "objvar-1796118982110-a70zg",
+      "fields": [
+        {
+          "id": "fld_1",
+          "name": "summary",
+          "valueType": "string"
+        },
+        {
+          "id": "fld_1_p3hn",
+          "name": "verified",
+          "valueType": "boolean"
+        }
+      ],
+      "x": 125,
+      "y": 454
+    }
+  ],
   "evalNodes": [],
-  "customEdges": [],
+  "customEdges": [
+    {
+      "id": "cedge-1796118981210-v9c20",
+      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
+      "source": "objvar-1796118980661-j39tv",
+      "target": "fbreak-1796118981209-6tyv9",
+      "sourceHandle": "get:json",
+      "targetHandle": "in-whole:json",
+      "sourceType": "json",
+      "targetType": "json",
+      "typed": true,
+      "label": "json"
+    },
+    {
+      "id": "cedge-1796118981881-1q5rj",
+      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
+      "source": "fbreak-1796118981209-6tyv9",
+      "target": "custom-goal-1796118981880-9h484",
+      "sourceHandle": "field-out.fld_1:string",
+      "targetHandle": "in-typed:string",
+      "sourceType": "string",
+      "targetType": "string",
+      "typed": true,
+      "label": "string"
+    },
+    {
+      "id": "cedge-1796118982930-3bbue",
+      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
+      "source": "fbreak-1796118982930-acr4g",
+      "target": "objvar-1796118982110-a70zg",
+      "sourceHandle": "out-whole:artifact",
+      "targetHandle": "set:artifact",
+      "sourceType": "artifact",
+      "targetType": "artifact",
+      "typed": true,
+      "label": "artifact"
+    }
+  ],
   "workflows": [],
   "workflowCapabilityNodes": [],
   "workflowAspectNodes": [],
-  "savedPositions": {},
+  "savedPositions": {
+    "visions:root": {
+      "custom-vision-1796118979867-4jyjm": {
+        "x": -317,
+        "y": 168
+      }
+    },
+    "visions:vision:vision-domain:embr": {
+      "bb7547de-025f-4b31-adfd-c35902a43c2d": {
+        "x": 129,
+        "y": -103
+      }
+    },
+    "visions:goal:bb7547de-025f-4b31-adfd-c35902a43c2d": {
+      "cbc3e170-b9c9-466e-abc9-9842eb18429c": {
+        "x": -75,
+        "y": -8
+      },
+      "cfa4904c-03f1-417e-8e6e-277b8eb6f1bc": {
+        "x": -135,
+        "y": 205
+      },
+      "1cd10b6c-537a-4962-ad93-c670ecc2bd16": {
+        "x": 334,
+        "y": 189
+      },
+      "2f3cf62e-8dd0-4c4e-b47e-217ea172e444": {
+        "x": 354,
+        "y": -35
+      }
+    }
+  },
   "nodeColors": {
     "byType": {
       "vision": "#0A2920",
@@ -33,10 +196,13 @@
       "capability": "#1C1427",
       "capability_aspect": "#14242B",
       "object_variable": "#132A2E",
+      "field_break": "#142233",
       "eval_node": "#2A1B2E",
       "multi_in_single_out": "#0B2A30",
       "single_in_multi_out": "#331016",
-      "fan_out": "#162712"
+      "fan_out": "#162712",
+      "agent_task": "#0B1D3A",
+      "human_task": "#2B190B"
     },
     "byNodeId": {}
   },

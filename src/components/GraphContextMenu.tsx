@@ -61,6 +61,7 @@ interface GraphContextMenuProps {
   menu: ContextMenuState;
   domainAddLabel: string;
   domainAddMode?: 'single' | 'task_split';
+  parentPortVariables?: ObjectVariableItem[];
   scopedVariablesInScope?: ObjectVariableItem[];
   onClose: () => void;
   onAddDomainNode: (flowX: number, flowY: number) => void;
@@ -89,6 +90,12 @@ interface GraphContextMenuProps {
 }
 
 function renderSpawnOptionIcon(option: CompatibleSpawnOption) {
+  if (option.actionType === 'break_var_output') {
+    return <Split className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />;
+  }
+  if (option.actionType === 'break_var_input') {
+    return <GitMerge className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />;
+  }
   if (option.actionType === 'spawn_agent_task') {
     return <Bot className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />;
   }
@@ -131,6 +138,7 @@ export function GraphContextMenu({
   menu,
   domainAddLabel,
   domainAddMode = 'single',
+  parentPortVariables = [],
   scopedVariablesInScope = [],
   onClose,
   onAddDomainNode,
@@ -174,7 +182,7 @@ export function GraphContextMenu({
     menu.kind === 'handle_spawn'
       ? Math.min(420, 72 + menu.options.length * 42)
       : menu.kind === 'pane'
-        ? Math.min(540, 400 + scopedVariablesInScope.length * 40)
+        ? Math.min(580, 400 + (parentPortVariables.length + scopedVariablesInScope.length) * 40)
         : 160;
   const left =
     typeof window !== 'undefined'
@@ -351,6 +359,54 @@ export function GraphContextMenu({
                 <ShieldCheck className="w-3.5 h-3.5 text-[#A855F7] shrink-0" />
                 <span>Add Eval Gate</span>
               </button>
+            </>
+          )}
+
+          {onSpawnScopedVariable && parentPortVariables.length > 0 && (
+            <>
+              <div className="my-1 border-t border-[#382821]" />
+              <div className="px-3 py-1 text-[10px] uppercase tracking-wider text-[#B9AA9D]">
+                Node I/O Ports
+              </div>
+              {parentPortVariables.map((pv) => {
+                const isInput = pv.portBinding === 'input';
+                return (
+                  <div
+                    key={pv.variableKey || pv.id}
+                    className="px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-[#2C1E19]"
+                  >
+                    <div className="min-w-0 flex items-center gap-1.5">
+                      <Box
+                        className="w-3 h-3 shrink-0"
+                        style={{ color: isInput ? '#14B8A6' : '#F59E0B' }}
+                      />
+                      <span className="truncate text-[11px]">{pv.name}</span>
+                      <span className="text-[9px] text-[#94A3B8] uppercase">({pv.valueType})</span>
+                    </div>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      aria-label={isInput ? `Get ${pv.name}` : `Set ${pv.name}`}
+                      onClick={() => {
+                        onSpawnScopedVariable(
+                          pv,
+                          isInput ? 'get' : 'set',
+                          menu.flowX,
+                          menu.flowY
+                        );
+                        onClose();
+                      }}
+                      className={`px-1.5 py-0.5 rounded-xs text-[10px] font-semibold cursor-pointer shrink-0 ${
+                        isInput
+                          ? 'bg-[#0F2428] border border-[#14B8A6]/50 text-[#5EEAD4] hover:bg-[#14B8A6]/20'
+                          : 'bg-[#2E1A05] border border-[#F59E0B]/50 text-[#FCD34D] hover:bg-[#F59E0B]/20'
+                      }`}
+                    >
+                      {isInput ? 'Get' : 'Set'}
+                    </button>
+                  </div>
+                );
+              })}
             </>
           )}
 

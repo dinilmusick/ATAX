@@ -25,6 +25,8 @@ export type CompatibleSpawnActionType =
   | 'spawn_human_task'
   | 'spawn_var_get'
   | 'spawn_var_set'
+  | 'break_var_output'
+  | 'break_var_input'
   | 'spawn_eval'
   | 'spawn_branching'
   | 'spawn_sticky'
@@ -35,7 +37,7 @@ export type CompatibleSpawnActionType =
 
 export interface CompatibleSpawnOption {
   id: string;
-  category: 'domain' | 'variable' | 'eval' | 'branching' | 'annotation' | 'workflow';
+  category: 'domain' | 'variable' | 'field_break' | 'eval' | 'branching' | 'annotation' | 'workflow';
   actionType: CompatibleSpawnActionType;
   label: string;
   subtitle?: string;
@@ -44,6 +46,7 @@ export interface CompatibleSpawnOption {
   variableId?: string;
   variableName?: string;
   variableType?: PortDataType;
+  parentType?: PortDataType;
   suggestedInputType?: PortDataType;
   suggestedOutputType?: PortDataType;
   aspectKind?: WorkflowAspectKind;
@@ -326,20 +329,39 @@ export function getCompatibleSpawnOptions(params: {
     ];
   }
 
-  // Source handle (out-typed:<T>, get:<T>, gated-out:<T>, out-*, out)
+  // Source handle (out-typed:<T>, get:<T>, field-out.*:<T>, out-whole:<T>, gated-out:<T>, out-*, out)
   if (origin.handleType === 'source') {
     const emittedType = parsed.dataType;
-    const compatibleVars = availableVariables.filter((v) =>
-      arePortTypesCompatible(emittedType, v.valueType)
+    const compatibleVars = availableVariables.filter(
+      (v) => v.portBinding !== 'input' && arePortTypesCompatible(emittedType, v.valueType)
     );
-    return [
+    const options: CompatibleSpawnOption[] = [];
+
+    if (origin.nodeType === 'objectVariableNode') {
+      options.push({
+        id: `break-var-output-${origin.nodeId}`,
+        category: 'field_break',
+        actionType: 'break_var_output',
+        label: 'Break Output Into Fields...',
+        subtitle: `Extract 1 or more typed fields (${emittedType})`,
+        accentColor: '#38BDF8',
+        variableId: origin.nodeId,
+        parentType: emittedType,
+        newNodeHandleId: `in-whole:${emittedType}`,
+        edgeLabel: emittedType,
+      });
+    }
+
+    options.push(
       ...addDomainSpawnOptions(navLevel, 'as_target', emittedType),
       ...compatibleVars.map((v) => ({
         id: `var-set-${v.id}`,
         category: 'variable' as const,
         actionType: 'spawn_var_set' as const,
         label: `Set ${v.name}`,
-        subtitle: `${v.ownerScope} · ${v.valueType}`,
+        subtitle: v.portBinding === 'output'
+          ? `Parent ${v.ownerScope} output · ${v.valueType}`
+          : `${v.ownerScope} · ${v.valueType}`,
         accentColor: '#F59E0B',
         variableId: v.id,
         variableName: v.name,
@@ -358,23 +380,44 @@ export function getCompatibleSpawnOptions(params: {
         newNodeHandleId: `source-in:${emittedType}`,
         edgeLabel: emittedType,
       },
-      ...addBranchingSpawnOptions('as_target', emittedType === 'any' ? 'flow' : emittedType),
-    ];
+      ...addBranchingSpawnOptions('as_target', emittedType === 'any' ? 'flow' : emittedType)
+    );
+
+    return options;
   }
 
-  // Target handle (in-typed:<T>, set:<T>, source-in:<T>, expected-in:<T>, in-*, in)
+  // Target handle (in-typed:<T>, set:<T>, field-in.*:<T>, in-whole:<T>, source-in:<T>, expected-in:<T>, in-*, in)
   const desiredType = parsed.dataType;
-  const compatibleVars = availableVariables.filter((v) =>
-    arePortTypesCompatible(v.valueType, desiredType)
+  const compatibleVars = availableVariables.filter(
+    (v) => v.portBinding !== 'output' && arePortTypesCompatible(v.valueType, desiredType)
   );
-  return [
+  const options: CompatibleSpawnOption[] = [];
+
+  if (origin.nodeType === 'objectVariableNode') {
+    options.push({
+      id: `break-var-input-${origin.nodeId}`,
+      category: 'field_break',
+      actionType: 'break_var_input',
+      label: 'Break Input Into Fields...',
+      subtitle: `Assign 1 or more child outputs (${desiredType})`,
+      accentColor: '#F59E0B',
+      variableId: origin.nodeId,
+      parentType: desiredType,
+      newNodeHandleId: `out-whole:${desiredType}`,
+      edgeLabel: desiredType,
+    });
+  }
+
+  options.push(
     ...addDomainSpawnOptions(navLevel, 'as_source', desiredType),
     ...compatibleVars.map((v) => ({
       id: `var-get-${v.id}`,
       category: 'variable' as const,
       actionType: 'spawn_var_get' as const,
       label: `Get ${v.name}`,
-      subtitle: `${v.ownerScope} · ${v.valueType}`,
+      subtitle: v.portBinding === 'input'
+        ? `Parent ${v.ownerScope} input · ${v.valueType}`
+        : `${v.ownerScope} · ${v.valueType}`,
       accentColor: '#14B8A6',
       variableId: v.id,
       variableName: v.name,
@@ -393,8 +436,10 @@ export function getCompatibleSpawnOptions(params: {
       newNodeHandleId: `gated-out:${desiredType}`,
       edgeLabel: desiredType,
     },
-    ...addBranchingSpawnOptions('as_source', desiredType === 'any' ? 'flow' : desiredType),
-  ];
+    ...addBranchingSpawnOptions('as_source', desiredType === 'any' ? 'flow' : desiredType)
+  );
+
+  return options;
 }
 
 export function buildSpawnEdgeParams(

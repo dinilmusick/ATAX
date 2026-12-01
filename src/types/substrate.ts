@@ -13,6 +13,7 @@ export type NodeTypeKey =
   | 'capability'
   | 'capability_aspect'
   | 'object_variable'
+  | 'field_break'
   | 'eval_node'
   | BranchingNodeKind;
 
@@ -63,10 +64,31 @@ export interface ObjectVariableItem {
   ownerId: string;
   variableKey?: string;
   operation?: ObjectVariableOperation;
+  portBinding?: 'input' | 'output' | null;
   name: string;
   valueType: PortDataType;
   value: string;
   description?: string;
+  x: number;
+  y: number;
+}
+
+export type FieldBreakDirection = 'break_output' | 'break_input';
+
+export interface FieldPieceSpec {
+  id: string;
+  name: string;
+  valueType: PortDataType;
+}
+
+export interface FieldBreakNodeItem {
+  id: string;
+  scopeKey: string;
+  direction: FieldBreakDirection;
+  title: string;
+  parentType: PortDataType;
+  sourceVariableId?: string | null;
+  fields: FieldPieceSpec[];
   x: number;
   y: number;
 }

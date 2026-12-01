@@ -169,3 +169,61 @@ test('buildSpawnEdgeParams wires source and target correctly regardless of drag 
   assert.equal(fromTarget.sourceHandle, 'out-ctx:context');
   assert.equal(fromTarget.targetHandle, 'in-ctx:context');
 });
+
+test('getCompatibleSpawnOptions exposes break options on Getter/Setter handles and enforces Get-only/Set-only parent ports', () => {
+  const parentIn = createObjectVariable(
+    getEncompassedScopeKey('vision', 'v1'),
+    'vision',
+    'v1',
+    'Vision Input',
+    'json',
+    '{"repo":"atax"}',
+    0,
+    0,
+    { operation: 'definition', variableKey: 'port:vision:v1:input', portBinding: 'input' }
+  );
+  const parentOut = createObjectVariable(
+    getEncompassedScopeKey('vision', 'v1'),
+    'vision',
+    'v1',
+    'Vision Output',
+    'json',
+    '',
+    0,
+    0,
+    { operation: 'definition', variableKey: 'port:vision:v1:output', portBinding: 'output' }
+  );
+
+  // Dragging from a Getter node's output handle offers Break Output Into Fields AND Set Parent Output, never Set Parent Input
+  const fromGetterOut = getCompatibleSpawnOptions({
+    origin: {
+      graphKind: 'visions',
+      nodeId: 'get-node-1',
+      nodeType: 'objectVariableNode',
+      handleId: 'get:json',
+      handleType: 'source',
+    },
+    navLevel: 'vision',
+    availableVariables: [parentIn, parentOut],
+  });
+  assert.equal(fromGetterOut[0].actionType, 'break_var_output');
+  assert.ok(fromGetterOut.some((o) => o.actionType === 'spawn_var_set' && o.variableName === 'Vision Output'));
+  assert.equal(fromGetterOut.some((o) => o.actionType === 'spawn_var_set' && o.variableName === 'Vision Input'), false);
+
+  // Dragging from a Setter node's input handle offers Break Input Into Fields AND Get Parent Input, never Get Parent Output
+  const fromSetterIn = getCompatibleSpawnOptions({
+    origin: {
+      graphKind: 'visions',
+      nodeId: 'set-node-1',
+      nodeType: 'objectVariableNode',
+      handleId: 'set:json',
+      handleType: 'target',
+    },
+    navLevel: 'vision',
+    availableVariables: [parentIn, parentOut],
+  });
+  assert.equal(fromSetterIn[0].actionType, 'break_var_input');
+  assert.ok(fromSetterIn.some((o) => o.actionType === 'spawn_var_get' && o.variableName === 'Vision Input'));
+  assert.equal(fromSetterIn.some((o) => o.actionType === 'spawn_var_get' && o.variableName === 'Vision Output'), false);
+});
+

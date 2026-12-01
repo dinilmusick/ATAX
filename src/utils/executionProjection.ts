@@ -626,6 +626,24 @@ export function validateVisionsGraphConnection(
     }
   }
 
+  // Field Break whole-input and individual field-in.* handles are single-in per handle ID
+  if (tgtPort.role === 'in-whole' || tgtPort.role.startsWith('field-in.')) {
+    const alreadyConnected = existingEdges.some(
+      (e) =>
+        e.target === connection.target &&
+        (e.targetHandle || '') === (connection.targetHandle || '')
+    );
+    if (alreadyConnected) {
+      return {
+        valid: false,
+        reason: `Port "${tgtPort.role}" is single-in and already connected. Remove the existing wire first.`,
+        sourceType: srcPort.dataType,
+        targetType: tgtPort.dataType,
+        label: tgtPort.dataType,
+      };
+    }
+  }
+
   if (!arePortTypesCompatible(srcPort.dataType, tgtPort.dataType)) {
     return {
       valid: false,

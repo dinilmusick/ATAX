@@ -324,4 +324,60 @@ test('validateVisionsGraphConnection enforces multi-in cap/ctx and single-in typ
     targetHandle: 'in-typed:number',
   });
   assert.equal(typedMismatch.valid, false);
+
+  // FieldBreak distinct field-in.* handles allow multiple child nodes to set separate fields independently
+  const field1Ok = validateVisionsGraphConnection({
+    source: 'task-1',
+    target: 'fbreak-1',
+    sourceHandle: 'out-typed:string',
+    targetHandle: 'field-in.fld_1:string',
+  });
+  assert.equal(field1Ok.valid, true);
+
+  const field2Ok = validateVisionsGraphConnection(
+    {
+      source: 'task-2',
+      target: 'fbreak-1',
+      sourceHandle: 'out-typed:number',
+      targetHandle: 'field-in.fld_2:number',
+    },
+    [
+      {
+        source: 'task-1',
+        target: 'fbreak-1',
+        sourceHandle: 'out-typed:string',
+        targetHandle: 'field-in.fld_1:string',
+      },
+    ]
+  );
+  assert.equal(field2Ok.valid, true);
+
+  // Duplicate wire onto the exact same field-in.* handle is blocked
+  const field1Dup = validateVisionsGraphConnection(
+    {
+      source: 'task-3',
+      target: 'fbreak-1',
+      sourceHandle: 'out-typed:string',
+      targetHandle: 'field-in.fld_1:string',
+    },
+    [
+      {
+        source: 'task-1',
+        target: 'fbreak-1',
+        sourceHandle: 'out-typed:string',
+        targetHandle: 'field-in.fld_1:string',
+      },
+    ]
+  );
+  assert.equal(field1Dup.valid, false);
+
+  // Type mismatch on a field-in.* handle is rejected
+  const fieldTypeMismatch = validateVisionsGraphConnection({
+    source: 'task-3',
+    target: 'fbreak-1',
+    sourceHandle: 'out-typed:boolean',
+    targetHandle: 'field-in.fld_2:number',
+  });
+  assert.equal(fieldTypeMismatch.valid, false);
 });
+

@@ -6,6 +6,7 @@ import {
   createCustomDomainNode,
   createCustomEdge,
   createEvalNode,
+  createFieldBreakNode,
   createGroupingBox,
   createObjectVariable,
   createStickyNote,
@@ -191,3 +192,37 @@ test('delete A -> add B -> delete A & B -> add C invariant never resurrects dele
   list = [...list, c];
   assert.deepEqual(list.map((n) => n.title), ['C']);
 });
+
+test('createFieldBreakNode initializes break_output and break_input specs cleanly', () => {
+  const breakOut = createFieldBreakNode(
+    'visions:vision:v1',
+    'break_output',
+    'Split Vision Input',
+    'json',
+    [
+      { id: 'fld_1', name: 'repo', valueType: 'string' },
+      { id: 'fld_2', name: 'count', valueType: 'number' },
+    ],
+    220,
+    180,
+    'var-get-1'
+  );
+  assert.equal(breakOut.direction, 'break_output');
+  assert.equal(breakOut.parentType, 'json');
+  assert.equal(breakOut.fields.length, 2);
+  assert.equal(breakOut.sourceVariableId, 'var-get-1');
+
+  const breakIn = createFieldBreakNode(
+    'visions:goal:g1',
+    'break_input',
+    '',
+    'artifact',
+    [],
+    300,
+    240
+  );
+  assert.equal(breakIn.title, 'Assemble Fields (Set)');
+  assert.equal(breakIn.fields.length, 1);
+  assert.equal(breakIn.fields[0].name, 'field_1');
+});
+

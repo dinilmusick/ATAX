@@ -543,6 +543,8 @@ Graph Workspace & Typed I/O UI (`VisionsGoalsGraphView`, `SystemsGraphView`, `Wo
 - Dragging a wire from any handle onto empty canvas across all three graphs opens a compatible-spawn context menu (`src/utils/graphSpawn.ts`) that spawns and wires compatible nodes.
 - Vision, Goal, Agent Task, and Human Task nodes always expose three structured inputs (`Capabilities`, `Context`, and configured `Typed Input`) and one configured `Typed Output`, validated by `validateVisionsGraphConnection`.
 - Vision, Goal, and Task details panels render a **Scoped Variables** tile menu with a `+` variable dialog; variable definitions live inside the owner's encompassed inner graph scope (`visions:vision:<id>`, `visions:goal:<id>`, `visions:task:<id>`) and materialize inside inner graphs as distinct `Get` and `Set` nodes (replacing legacy outer-canvas object variable creation).
+- Every encompassed graph dynamically exposes the enclosing parent node's **Typed Input** as a Get-only port (`Get ... Input`) and its **Typed Output** as a Set-only port (`Set ... Output`) in `Node I/O Ports`, allowing child nodes to read parent inputs and set parent outputs across all nesting levels.
+- Dragging from a Getter output handle (`get:<type>`) or Setter input handle (`set:<type>`) can spawn connected **Field Break** nodes (`FieldBreakFlowNode`, `src/utils/graphFields.ts`) that split a parent/variable output into single or multiple typed `field-out` handles or assemble multiple typed `field-in` handles back into the Setter input.
 - Goal/Task spawn menus separate **Add Agent Task** (cobalt ticket node -> double-click opens `TaskWorkspace`) from **Add Human Task** (amber workbench dossier -> double-click opens `HumanTaskWorkspace`).
 
 ## 15. MIGRATION / IMPLEMENTATION ORDER

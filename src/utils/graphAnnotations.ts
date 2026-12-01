@@ -4,6 +4,9 @@ import type {
   CustomDomainNodeItem,
   CustomEdgeItem,
   EvalNodeItem,
+  FieldBreakDirection,
+  FieldBreakNodeItem,
+  FieldPieceSpec,
   GoalGraphNodeData,
   GroupingBoxItem,
   NodeColorPreferences,
@@ -32,6 +35,7 @@ export const DEFAULT_NODE_BODY_COLORS: Record<NodeTypeKey, string> = {
   capability: '#1C1427',
   capability_aspect: '#14242B',
   object_variable: '#132A2E',
+  field_break: '#142233',
   eval_node: '#2A1B2E',
   multi_in_single_out: '#0B2A30',
   single_in_multi_out: '#331016',
@@ -75,6 +79,7 @@ const STORAGE_KEYS = {
   branchingNodes: 'atax.branchingNodes.v1',
   customDomainNodes: 'atax.customDomainNodes.v1',
   objectVariables: 'atax.objectVariables.v1',
+  fieldBreakNodes: 'atax.fieldBreakNodes.v1',
   evalNodes: 'atax.evalNodes.v1',
   customEdges: 'atax.customEdges.v1',
   savedPositions: 'atax.nodePositions.v1',
@@ -111,6 +116,7 @@ export function syncVisualStateToServer(): void {
         branchingNodes: loadBranchingNodes(),
         customDomainNodes: loadCustomDomainNodes(),
         objectVariables: loadObjectVariables(),
+        fieldBreakNodes: loadFieldBreakNodes(),
         evalNodes: loadEvalNodes(),
         customEdges: loadCustomEdges(),
         workflows: loadWorkflows(),
@@ -157,6 +163,9 @@ export async function pullVisualStateFromServer(): Promise<boolean> {
         normalizeScopedVariables(data.objectVariables as ObjectVariableItem[]),
         false
       );
+    }
+    if (Array.isArray(data.fieldBreakNodes)) {
+      writeJsonToStorage(STORAGE_KEYS.fieldBreakNodes, data.fieldBreakNodes, false);
     }
     if (Array.isArray(data.evalNodes)) {
       writeJsonToStorage(STORAGE_KEYS.evalNodes, data.evalNodes, false);
@@ -372,6 +381,15 @@ export function saveObjectVariables(items: ObjectVariableItem[]): void {
   writeJsonToStorage(STORAGE_KEYS.objectVariables, normalizeScopedVariables(items));
 }
 
+export function loadFieldBreakNodes(): FieldBreakNodeItem[] {
+  const parsed = readJsonFromStorage<unknown>(STORAGE_KEYS.fieldBreakNodes, []);
+  return Array.isArray(parsed) ? (parsed as FieldBreakNodeItem[]) : [];
+}
+
+export function saveFieldBreakNodes(items: FieldBreakNodeItem[]): void {
+  writeJsonToStorage(STORAGE_KEYS.fieldBreakNodes, items);
+}
+
 export function loadEvalNodes(): EvalNodeItem[] {
   const parsed = readJsonFromStorage<unknown>(STORAGE_KEYS.evalNodes, []);
   return Array.isArray(parsed) ? (parsed as EvalNodeItem[]) : [];
@@ -546,7 +564,11 @@ export function createObjectVariable(
   value: string,
   x: number,
   y: number,
-  opts?: { operation?: ObjectVariableOperation; variableKey?: string }
+  opts?: {
+    operation?: ObjectVariableOperation;
+    variableKey?: string;
+    portBinding?: 'input' | 'output' | null;
+  }
 ): ObjectVariableItem {
   const cleanName = name.trim() || 'variable';
   const variableKey =
@@ -559,9 +581,43 @@ export function createObjectVariable(
     ownerId,
     variableKey,
     operation: opts?.operation ?? 'both',
+    ...(opts?.portBinding ? { portBinding: opts.portBinding } : {}),
     name: cleanName,
     valueType,
     value,
+    x: Math.round(x),
+    y: Math.round(y),
+  };
+}
+
+export function createFieldBreakNode(
+  scopeKey: string,
+  direction: FieldBreakDirection,
+  title: string,
+  parentType: PortDataType,
+  fields: FieldPieceSpec[],
+  x: number,
+  y: number,
+  sourceVariableId?: string | null
+): FieldBreakNodeItem {
+  const cleanFields: FieldPieceSpec[] =
+    fields.length > 0
+      ? fields.map((f, idx) => ({
+          id: f.id || `fld_${idx + 1}`,
+          name: f.name.trim() || `field_${idx + 1}`,
+          valueType: f.valueType || 'string',
+        }))
+      : [{ id: 'fld_1', name: 'field_1', valueType: 'string' }];
+  return {
+    id: `fbreak-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    scopeKey,
+    direction,
+    title:
+      title.trim() ||
+      (direction === 'break_output' ? 'Break Fields (Get)' : 'Assemble Fields (Set)'),
+    parentType: parentType || 'any',
+    sourceVariableId: sourceVariableId ?? null,
+    fields: cleanFields,
     x: Math.round(x),
     y: Math.round(y),
   };

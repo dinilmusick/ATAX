@@ -51,6 +51,9 @@ import type {
   CustomDomainNodeItem,
   CustomEdgeItem,
   EvalNodeItem,
+  FieldBreakDirection,
+  FieldBreakNodeItem,
+  FieldPieceSpec,
   GoalGraphNodeData,
   GroupingBoxItem,
   NodeColorPreferences,
@@ -73,12 +76,16 @@ import { TaskWorkspace } from './TaskWorkspace';
 import {
   EVAL_NODE_SIZE,
   EvalFlowNode,
+  FIELD_BREAK_NODE_WIDTH,
+  FieldBreakFlowNode,
+  getFieldBreakNodeSize,
   OBJECT_VARIABLE_NODE_SIZE,
   ObjectVariableNode,
 } from './ObjectEvalNodes';
 import {
   evaluateEvalNode,
   getActivityToken,
+  parseTypedHandle,
   validateVisionsGraphConnection,
 } from '../utils/executionProjection';
 import {
@@ -100,6 +107,7 @@ import {
   createCustomDomainNode,
   createCustomEdge,
   createEvalNode,
+  createFieldBreakNode,
   createGroupingBox,
   createObjectVariable,
   createStickyNote,
@@ -113,6 +121,7 @@ import {
   loadCustomEdges,
   loadDeadlineOverrides,
   loadEvalNodes,
+  loadFieldBreakNodes,
   loadGroupingBoxes,
   loadNodeColorPreferences,
   loadObjectVariables,
@@ -128,12 +137,21 @@ import {
   saveCustomEdges,
   saveDeadlineOverrides,
   saveEvalNodes,
+  saveFieldBreakNodes,
   saveGroupingBoxes,
   saveNodeColorPreferences,
   saveObjectVariables,
   saveSavedNodePositions,
   saveStickyNotes,
 } from '../utils/graphAnnotations';
+import {
+  assembleFieldsToJson,
+  buildParentPortVariables,
+  createFieldPieceId,
+  extractFieldPreviewValue,
+  inferFieldsFromJsonValue,
+  parseFieldHandleRole,
+} from '../utils/graphFields';
 import {
   buildSpawnEdgeParams,
   getCompatibleSpawnOptions,
@@ -168,6 +186,7 @@ type SelectedGraphItem =
   | { kind: 'task'; data: TaskGraphNodeData; isCustom?: boolean }
   | { kind: 'branching'; data: BranchingNodeItem }
   | { kind: 'object_variable'; data: ObjectVariableItem }
+  | { kind: 'field_break'; data: FieldBreakNodeItem }
   | { kind: 'eval_node'; data: EvalNodeItem }
   | { kind: 'edge'; data: CustomEdgeItem };
 
@@ -915,6 +934,7 @@ const nodeTypes = {
   singleInMultiOutNode: SingleInMultiOutNode,
   fanOutNode: FanOutNode,
   objectVariableNode: ObjectVariableNode,
+  fieldBreakNode: FieldBreakFlowNode,
   evalFlowNode: EvalFlowNode,
   stickyNoteNode: StickyNoteNode,
   groupBoxNode: GroupBoxNode,
@@ -965,6 +985,9 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   const [objectVariables, setObjectVariables] = useState<ObjectVariableItem[]>(() =>
     loadObjectVariables()
   );
+  const [fieldBreakNodes, setFieldBreakNodes] = useState<FieldBreakNodeItem[]>(() =>
+    loadFieldBreakNodes()
+  );
   const [evalNodes, setEvalNodes] = useState<EvalNodeItem[]>(() => loadEvalNodes());
   const [customEdges, setCustomEdges] = useState<CustomEdgeItem[]>(() => loadCustomEdges());
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>(() => loadWorkflows());
@@ -995,6 +1018,17 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     valueType: PortDataType;
     initialValue: string;
   } | null>(null);
+  const [fieldBreakDialog, setFieldBreakDialog] = useState<{
+    direction: FieldBreakDirection;
+    title: string;
+    parentType: PortDataType;
+    sourceVariableId: string | null;
+    flowX: number;
+    flowY: number;
+    fields: FieldPieceSpec[];
+    origin: HandleDragOrigin;
+    option: CompatibleSpawnOption;
+  } | null>(null);
 
   const connectOriginRef = useRef<HandleDragOrigin | null>(null);
   const { zoomIn, zoomOut, fitView, screenToFlowPosition } = useReactFlow();
@@ -1013,6 +1047,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       setBranchingNodes(loadBranchingNodes());
       setCustomDomainNodes(loadCustomDomainNodes());
       setObjectVariables(loadObjectVariables());
+      setFieldBreakNodes(loadFieldBreakNodes());
       setEvalNodes(loadEvalNodes());
       setCustomEdges(loadCustomEdges());
       setWorkflows(loadWorkflows());
@@ -1526,36 +1561,77 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         });
       })();
 
-      const scopedObjectVars: Node[] = objectVariables
-        .filter((ov) => ov.scopeKey === targetScopeKey && ov.operation !== 'definition')
-        .map((ov) => {
-          const saved = scopedSavedPos[ov.id];
-          const pos = saved ? { x: saved.x, y: saved.y } : { x: ov.x, y: ov.y };
-          return {
-            id: ov.id,
-            type: 'objectVariableNode',
-            position: pos,
-            width: OBJECT_VARIABLE_NODE_SIZE.width,
-            height: OBJECT_VARIABLE_NODE_SIZE.height,
-            style: {
-              width: OBJECT_VARIABLE_NODE_SIZE.width,
-              height: OBJECT_VARIABLE_NODE_SIZE.height,
-            },
-            data: decorateNodeData('object_variable', ov.id, {
-              ...ov,
-              onUpdateValue: handleUpdateObjectValue,
-            }),
-          };
-        });
+      const resolveLiveVariableType = (ov: ObjectVariableItem): PortDataType => {
+        if (!ov.portBinding || !substrateData) return ov.valueType;
+        if (ov.ownerScope === 'vision') {
+          const parent = substrateData.visions.find((x) => x.id === ov.ownerId);
+          return (ov.portBinding === 'input' ? parent?.inputType : parent?.outputType) || ov.valueType;
+        }
+        if (ov.ownerScope === 'goal') {
+          const parent = substrateData.goals.find((x) => x.id === ov.ownerId);
+          return (ov.portBinding === 'input' ? parent?.inputType : parent?.outputType) || ov.valueType;
+        }
+        const parent = substrateData.tasks.find((x) => x.id === ov.ownerId);
+        return (ov.portBinding === 'input' ? parent?.inputType : parent?.outputType) || ov.valueType;
+      };
 
       const resolveUpstreamValue = (
         sourceId: string,
+        sourceHandle?: string | null,
         visited = new Set<string>()
       ): string | undefined => {
-        if (visited.has(sourceId)) return undefined;
-        visited.add(sourceId);
+        const visitKey = `${sourceId}:${sourceHandle || ''}`;
+        if (visited.has(visitKey)) return undefined;
+        visited.add(visitKey);
         const ov = objectVariables.find((v) => v.id === sourceId);
-        if (ov) return ov.value;
+        if (ov) {
+          if (ov.value) return ov.value;
+          if (ov.operation === 'set') {
+            const incoming = customEdges.find(
+              (ce) =>
+                ce.scopeKey === targetScopeKey &&
+                ce.target === ov.id &&
+                (ce.targetHandle || '').startsWith('set')
+            );
+            return incoming ? resolveUpstreamValue(incoming.source, incoming.sourceHandle, visited) : undefined;
+          }
+          return ov.value;
+        }
+        const fb = fieldBreakNodes.find((f) => f.id === sourceId);
+        if (fb) {
+          if (fb.direction === 'break_output') {
+            const incoming = customEdges.find(
+              (ce) =>
+                ce.scopeKey === targetScopeKey &&
+                ce.target === fb.id &&
+                (ce.targetHandle || '').startsWith('in-whole')
+            );
+            const rawWhole = incoming
+              ? resolveUpstreamValue(incoming.source, incoming.sourceHandle, visited)
+              : undefined;
+            const role = parseTypedHandle(sourceHandle).role;
+            const fieldMeta = parseFieldHandleRole(role);
+            if (fieldMeta) {
+              const targetField = fb.fields.find((f) => f.id === fieldMeta.fieldId);
+              if (targetField) {
+                return extractFieldPreviewValue(rawWhole, targetField.name);
+              }
+            }
+            return rawWhole;
+          }
+          const fieldVals: Record<string, string | undefined> = {};
+          for (const field of fb.fields) {
+            const edge = customEdges.find((ce) => {
+              if (ce.scopeKey !== targetScopeKey || ce.target !== fb.id) return false;
+              const parsedRole = parseFieldHandleRole(parseTypedHandle(ce.targetHandle).role);
+              return parsedRole?.fieldId === field.id;
+            });
+            if (edge) {
+              fieldVals[field.id] = resolveUpstreamValue(edge.source, edge.sourceHandle, visited);
+            }
+          }
+          return assembleFieldsToJson(fb.fields, fieldVals);
+        }
         const t = substrateData?.tasks.find((x) => x.id === sourceId);
         if (t) return t.occupancy.currentStep || t.status;
         const g = substrateData?.goals.find((x) => x.id === sourceId);
@@ -1570,7 +1646,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               ce.target === upstreamEval.id &&
               (ce.targetHandle || '').startsWith('source-in')
           );
-          const val = edge ? resolveUpstreamValue(edge.source, visited) : undefined;
+          const val = edge ? resolveUpstreamValue(edge.source, edge.sourceHandle, visited) : undefined;
           const res = evaluateEvalNode({
             sourceValue: val ?? null,
             expectedValue: upstreamEval.expectedValue,
@@ -1580,6 +1656,106 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         }
         return undefined;
       };
+
+      const scopedObjectVars: Node[] = objectVariables
+        .filter((ov) => ov.scopeKey === targetScopeKey && ov.operation !== 'definition')
+        .map((ov) => {
+          const saved = scopedSavedPos[ov.id];
+          const pos = saved ? { x: saved.x, y: saved.y } : { x: ov.x, y: ov.y };
+          const liveType = resolveLiveVariableType(ov);
+          const incomingSetEdge =
+            ov.operation === 'set'
+              ? customEdges.find(
+                  (ce) =>
+                    ce.scopeKey === targetScopeKey &&
+                    ce.target === ov.id &&
+                    (ce.targetHandle || '').startsWith('set')
+                )
+              : undefined;
+          const upstreamPreviewValue = incomingSetEdge
+            ? resolveUpstreamValue(incomingSetEdge.source, incomingSetEdge.sourceHandle)
+            : undefined;
+          return {
+            id: ov.id,
+            type: 'objectVariableNode',
+            position: pos,
+            width: OBJECT_VARIABLE_NODE_SIZE.width,
+            height: OBJECT_VARIABLE_NODE_SIZE.height,
+            style: {
+              width: OBJECT_VARIABLE_NODE_SIZE.width,
+              height: OBJECT_VARIABLE_NODE_SIZE.height,
+            },
+            data: decorateNodeData('object_variable', ov.id, {
+              ...ov,
+              valueType: liveType,
+              upstreamPreviewValue,
+              onUpdateValue: handleUpdateObjectValue,
+            }),
+          };
+        });
+
+      const scopedFieldBreaks: Node[] = fieldBreakNodes
+        .filter((fb) => fb.scopeKey === targetScopeKey)
+        .map((fb) => {
+          const saved = scopedSavedPos[fb.id];
+          const pos = saved ? { x: saved.x, y: saved.y } : { x: fb.x, y: fb.y };
+          const size = getFieldBreakNodeSize(fb.fields.length);
+
+          if (fb.direction === 'break_output') {
+            const incomingWhole = customEdges.find(
+              (ce) =>
+                ce.scopeKey === targetScopeKey &&
+                ce.target === fb.id &&
+                (ce.targetHandle || '').startsWith('in-whole')
+            );
+            const upstreamWholeValue = incomingWhole
+              ? resolveUpstreamValue(incomingWhole.source, incomingWhole.sourceHandle)
+              : undefined;
+            const extractedValues: Record<string, string | undefined> = {};
+            for (const f of fb.fields) {
+              extractedValues[f.id] = extractFieldPreviewValue(upstreamWholeValue, f.name);
+            }
+            return {
+              id: fb.id,
+              type: 'fieldBreakNode',
+              position: pos,
+              width: size.width,
+              height: size.height,
+              style: { width: size.width, height: size.height },
+              data: decorateNodeData('field_break', fb.id, {
+                ...fb,
+                upstreamWholeValue,
+                extractedValues,
+              }),
+            };
+          }
+
+          const fieldValues: Record<string, string | undefined> = {};
+          for (const f of fb.fields) {
+            const edge = customEdges.find((ce) => {
+              if (ce.scopeKey !== targetScopeKey || ce.target !== fb.id) return false;
+              const parsedRole = parseFieldHandleRole(parseTypedHandle(ce.targetHandle).role);
+              return parsedRole?.fieldId === f.id;
+            });
+            if (edge) {
+              fieldValues[f.id] = resolveUpstreamValue(edge.source, edge.sourceHandle);
+            }
+          }
+          const assembledValue = assembleFieldsToJson(fb.fields, fieldValues);
+          return {
+            id: fb.id,
+            type: 'fieldBreakNode',
+            position: pos,
+            width: size.width,
+            height: size.height,
+            style: { width: size.width, height: size.height },
+            data: decorateNodeData('field_break', fb.id, {
+              ...fb,
+              fieldValues,
+              assembledValue,
+            }),
+          };
+        });
 
       const scopedEvalNodes: Node[] = evalNodes
         .filter((en) => en.scopeKey === targetScopeKey)
@@ -1599,10 +1775,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               (ce.targetHandle || '').startsWith('expected-in')
           );
           const upstreamValue = incomingSourceEdge
-            ? resolveUpstreamValue(incomingSourceEdge.source)
+            ? resolveUpstreamValue(incomingSourceEdge.source, incomingSourceEdge.sourceHandle)
             : undefined;
           const upstreamExpected = incomingExpectedEdge
-            ? resolveUpstreamValue(incomingExpectedEdge.source)
+            ? resolveUpstreamValue(incomingExpectedEdge.source, incomingExpectedEdge.sourceHandle)
             : undefined;
 
           return {
@@ -1626,6 +1802,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         ...scopedCustomDomain,
         ...scopedBranching,
         ...scopedObjectVars,
+        ...scopedFieldBreaks,
         ...scopedEvalNodes,
         ...scopedNotes,
       ];
@@ -1637,6 +1814,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       customDomainNodes,
       branchingNodes,
       objectVariables,
+      fieldBreakNodes,
       evalNodes,
       customEdges,
       navScope,
@@ -1753,6 +1931,18 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           return { ...n, x: u.x, y: u.y };
         });
         if (changed) saveEvalNodes(next);
+        return changed ? next : prev;
+      });
+
+      setFieldBreakNodes((prev) => {
+        let changed = false;
+        const next = prev.map((n) => {
+          const u = updateMap.get(n.id);
+          if (!u) return n;
+          changed = true;
+          return { ...n, x: u.x, y: u.y };
+        });
+        if (changed) saveFieldBreakNodes(next);
         return changed ? next : prev;
       });
     },
@@ -2115,6 +2305,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         {
           operation,
           variableKey: definition.variableKey,
+          portBinding: definition.portBinding ?? null,
         }
       );
       setObjectVariables((prev) => {
@@ -2192,6 +2383,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       setEvalNodes((prev) => {
         const next = prev.filter((e) => e.id !== nodeId);
         if (next.length !== prev.length) saveEvalNodes(next);
+        return next;
+      });
+      setFieldBreakNodes((prev) => {
+        const next = prev.filter((f) => f.id !== nodeId);
+        if (next.length !== prev.length) saveFieldBreakNodes(next);
         return next;
       });
       setCustomEdges((prev) => {
@@ -2312,6 +2508,24 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         saveCustomDomainNodes(next);
         return next;
       });
+      if (patch.inputType || patch.outputType) {
+        setCustomEdges((prev) => {
+          let changed = false;
+          const next = prev.map((ce) => {
+            if (patch.inputType && ce.target === nodeId && (ce.targetHandle || '').startsWith('in-typed:')) {
+              changed = true;
+              return { ...ce, targetHandle: `in-typed:${patch.inputType}`, targetType: patch.inputType };
+            }
+            if (patch.outputType && ce.source === nodeId && (ce.sourceHandle || '').startsWith('out-typed:')) {
+              changed = true;
+              return { ...ce, sourceHandle: `out-typed:${patch.outputType}`, sourceType: patch.outputType };
+            }
+            return ce;
+          });
+          if (changed) saveCustomEdges(next);
+          return changed ? next : prev;
+        });
+      }
     },
     []
   );
@@ -2323,6 +2537,58 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         saveBranchingNodes(next);
         return next;
       });
+    },
+    []
+  );
+
+  const updateFieldBreakNode = useCallback(
+    (nodeId: string, patch: Partial<FieldBreakNodeItem>) => {
+      setFieldBreakNodes((prev) => {
+        const next = prev.map((fb) => (fb.id === nodeId ? { ...fb, ...patch } : fb));
+        saveFieldBreakNodes(next);
+        return next;
+      });
+      if (patch.fields) {
+        const fieldTypeMap = new Map(patch.fields.map((f) => [f.id, f.valueType]));
+        setCustomEdges((prev) => {
+          let changed = false;
+          const next = prev.map((ce) => {
+            if (ce.source === nodeId && ce.sourceHandle) {
+              const parsed = parseTypedHandle(ce.sourceHandle);
+              const meta = parseFieldHandleRole(parsed.role);
+              if (meta) {
+                const updatedType = fieldTypeMap.get(meta.fieldId);
+                if (updatedType && updatedType !== parsed.dataType) {
+                  changed = true;
+                  return {
+                    ...ce,
+                    sourceHandle: `field-out.${meta.fieldId}:${updatedType}`,
+                    sourceType: updatedType,
+                  };
+                }
+              }
+            }
+            if (ce.target === nodeId && ce.targetHandle) {
+              const parsed = parseTypedHandle(ce.targetHandle);
+              const meta = parseFieldHandleRole(parsed.role);
+              if (meta) {
+                const updatedType = fieldTypeMap.get(meta.fieldId);
+                if (updatedType && updatedType !== parsed.dataType) {
+                  changed = true;
+                  return {
+                    ...ce,
+                    targetHandle: `field-in.${meta.fieldId}:${updatedType}`,
+                    targetType: updatedType,
+                  };
+                }
+              }
+            }
+            return ce;
+          });
+          if (changed) saveCustomEdges(next);
+          return changed ? next : prev;
+        });
+      }
     },
     []
   );
@@ -2368,6 +2634,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         setSelectedItem({ kind: 'object_variable', data: objVar });
         return;
       }
+      const fieldBreak = fieldBreakNodes.find((f) => f.id === nodeId);
+      if (fieldBreak) {
+        setSelectedItem({ kind: 'field_break', data: fieldBreak });
+        return;
+      }
       const evalNode = evalNodes.find((e) => e.id === nodeId);
       if (evalNode) {
         setSelectedItem({ kind: 'eval_node', data: evalNode });
@@ -2389,7 +2660,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         setSelectedItem({ kind: 'task', data: t, isCustom: customDomainIds.has(t.id) });
       }
     },
-    [branchingNodes, objectVariables, evalNodes, substrateData, customDomainIds]
+    [branchingNodes, objectVariables, fieldBreakNodes, evalNodes, substrateData, customDomainIds]
   );
 
   const handleNodeClick = useCallback(
@@ -2444,6 +2715,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       const latest = objectVariables.find((v) => v.id === selectedItem.data.id);
       return latest ? { kind: 'object_variable', data: latest } : null;
     }
+    if (selectedItem.kind === 'field_break') {
+      const latest = fieldBreakNodes.find((f) => f.id === selectedItem.data.id);
+      return latest ? { kind: 'field_break', data: latest } : null;
+    }
     if (selectedItem.kind === 'eval_node') {
       const latest = evalNodes.find((e) => e.id === selectedItem.data.id);
       return latest ? { kind: 'eval_node', data: latest } : null;
@@ -2463,7 +2738,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     }
     const latest = substrateData.tasks.find((t) => t.id === selectedItem.data.id);
     return latest ? { kind: 'task', data: latest, isCustom: selectedItem.isCustom } : null;
-  }, [selectedItem, branchingNodes, objectVariables, evalNodes, customEdges, substrateData]);
+  }, [selectedItem, branchingNodes, objectVariables, fieldBreakNodes, evalNodes, customEdges, substrateData]);
 
   // 4-level hierarchy breadcrumbs
   const scopedTask = useMemo(() => {
@@ -2499,6 +2774,22 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     return null;
   }, [navScope, scopedGoal, substrateData]);
 
+  const parentPortVars = useMemo(() => {
+    const parentNode =
+      navScope.level === 'vision'
+        ? scopedVision
+        : navScope.level === 'goal'
+          ? scopedGoal
+          : navScope.level === 'task'
+            ? scopedTask
+            : null;
+    return buildParentPortVariables({
+      navLevel: navScope.level,
+      parentNode,
+      existingVariables: objectVariables,
+    });
+  }, [navScope.level, objectVariables, scopedGoal, scopedTask, scopedVision]);
+
   const availableScopedVars = useMemo(() => {
     if (navScope.level === 'root') return [];
     const availableKeys = [scopeKey];
@@ -2514,6 +2805,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     }
     return getVariableDefinitionsForScopes(objectVariables, availableKeys);
   }, [navScope, objectVariables, scopeKey, scopedGoal?.visionId, scopedTask?.goalId]);
+
+  const allAvailableSpawnVars = useMemo(
+    () => [...parentPortVars, ...availableScopedVars],
+    [parentPortVars, availableScopedVars]
+  );
 
   const handleConnectStart: OnConnectStart = useCallback(
     (_, params) => {
@@ -2558,7 +2854,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       const options = getCompatibleSpawnOptions({
         origin,
         navLevel: navScope.level,
-        availableVariables: availableScopedVars,
+        availableVariables: allAvailableSpawnVars,
       });
       if (options.length === 0) return;
 
@@ -2573,8 +2869,52 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         options,
       });
     },
-    [availableScopedVars, navScope.level, screenToFlowPosition]
+    [allAvailableSpawnVars, navScope.level, screenToFlowPosition]
   );
+
+  const commitFieldBreakDialog = useCallback(() => {
+    if (!fieldBreakDialog) return;
+    const size = getFieldBreakNodeSize(fieldBreakDialog.fields.length);
+    const created = createFieldBreakNode(
+      scopeKey,
+      fieldBreakDialog.direction,
+      fieldBreakDialog.title,
+      fieldBreakDialog.parentType,
+      fieldBreakDialog.fields,
+      fieldBreakDialog.flowX - FIELD_BREAK_NODE_WIDTH * 0.5,
+      fieldBreakDialog.flowY - size.height * 0.5,
+      fieldBreakDialog.sourceVariableId
+    );
+    setFieldBreakNodes((prev) => {
+      const next = [...prev, created];
+      saveFieldBreakNodes(next);
+      return next;
+    });
+
+    const edgeParams = buildSpawnEdgeParams(
+      fieldBreakDialog.origin,
+      created.id,
+      fieldBreakDialog.option
+    );
+    const edge = createCustomEdge(
+      scopeKey,
+      edgeParams.source,
+      edgeParams.target,
+      edgeParams.sourceHandle,
+      edgeParams.targetHandle,
+      edgeParams.label,
+      edgeParams.sourceType,
+      edgeParams.targetType
+    );
+    if (edge) {
+      setCustomEdges((prev) => {
+        const next = appendUniqueCustomEdge(prev, edge);
+        saveCustomEdges(next);
+        return next;
+      });
+    }
+    setFieldBreakDialog(null);
+  }, [fieldBreakDialog, scopeKey]);
 
   const handleSelectSpawnOption = useCallback(
     (
@@ -2583,6 +2923,36 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       flowX: number,
       flowY: number
     ) => {
+      if (
+        option.actionType === 'break_var_output' ||
+        option.actionType === 'break_var_input'
+      ) {
+        const sourceVar = objectVariables.find((v) => v.id === origin.nodeId);
+        const direction: FieldBreakDirection =
+          option.actionType === 'break_var_output' ? 'break_output' : 'break_input';
+        const parentType: PortDataType =
+          option.parentType || sourceVar?.valueType || 'json';
+        const starterFields = inferFieldsFromJsonValue(
+          sourceVar?.value,
+          parentType
+        );
+        setFieldBreakDialog({
+          direction,
+          title:
+            direction === 'break_output'
+              ? `Break ${sourceVar?.name || 'Getter'}`
+              : `Assemble ${sourceVar?.name || 'Setter'}`,
+          parentType,
+          sourceVariableId: sourceVar?.id || origin.nodeId,
+          flowX,
+          flowY,
+          fields: starterFields,
+          origin,
+          option,
+        });
+        return;
+      }
+
       if (
         option.actionType === 'spawn_vision' ||
         option.actionType === 'spawn_goal' ||
@@ -2621,7 +2991,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         (option.actionType === 'spawn_var_get' || option.actionType === 'spawn_var_set') &&
         option.variableId
       ) {
-        const def = availableScopedVars.find((v) => v.id === option.variableId);
+        const def = allAvailableSpawnVars.find((v) => v.id === option.variableId);
         if (def) {
           spawnedId = handleSpawnScopedVariableAt(
             def,
@@ -2653,11 +3023,12 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       }
     },
     [
-      availableScopedVars,
+      allAvailableSpawnVars,
       handleAddBranchingNodeAt,
       handleAddEvalNodeAt,
       handleAddStickyNoteAt,
       handleSpawnScopedVariableAt,
+      objectVariables,
       openDomainCreateDialog,
       scopeKey,
     ]
@@ -3113,6 +3484,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             { key: 'multi_in_single_out', label: 'Multi-In Selector' },
             { key: 'single_in_multi_out', label: 'Single-In Router' },
             { key: 'fan_out', label: 'Fan-Out Node' },
+            { key: 'field_break', label: 'Field Break (Split/Assemble)' },
           ]}
           colorPrefs={colorPrefs}
           onChangeTypeColor={handleChangeTypeColor}
@@ -3183,6 +3555,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 node.type === 'singleInMultiOutNode' ||
                 node.type === 'fanOutNode' ||
                 node.type === 'objectVariableNode' ||
+                node.type === 'fieldBreakNode' ||
                 node.type === 'evalFlowNode' ||
                 customDomainIds.has(node.id);
               const label =
@@ -3232,6 +3605,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 if (n.type === 'multiInSingleOutNode') return '#06B6D4';
                 if (n.type === 'singleInMultiOutNode') return '#F43F5E';
                 if (n.type === 'fanOutNode') return '#84CC16';
+                if (n.type === 'fieldBreakNode') return '#38BDF8';
                 return n.type === 'visionNode'
                   ? '#10B981'
                   : n.type === 'goalNode'
@@ -3248,6 +3622,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           domainAddLabel={domainAddConfig.label}
           domainAddMode={domainAddConfig.mode}
           scopedVariablesInScope={availableScopedVars}
+          parentPortVariables={parentPortVars}
           onClose={() => setContextMenu(null)}
           onAddDomainNode={handleAddDomainNodeAt}
           onAddAgentTask={handleAddAgentTaskAt}
@@ -3340,6 +3715,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     ? `Branching · ${activeSelectedItem.data.kind.replace(/_/g, ' ')}`
                     : activeSelectedItem.kind === 'object_variable'
                     ? `Scoped Variable · ${activeSelectedItem.data.ownerScope}`
+                    : activeSelectedItem.kind === 'field_break'
+                    ? activeSelectedItem.data.direction === 'break_output'
+                      ? 'Field Break · Break Getter'
+                      : 'Field Break · Assemble Setter'
                     : activeSelectedItem.kind === 'eval_node'
                     ? `Eval Gate · ${activeSelectedItem.data.sourceType}`
                     : 'Flow Connection'}
@@ -3602,6 +3981,139 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               </div>
             )}
 
+            {activeSelectedItem.kind === 'field_break' && (
+              <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs font-mono">
+                <div className="bg-[#D2D8CA] border border-[#B6BEAE] p-3 rounded-xs space-y-1">
+                  <div className="flex items-center gap-1.5 font-semibold text-[#18120F]">
+                    {activeSelectedItem.data.direction === 'break_output' ? (
+                      <Split className="w-4 h-4 text-[#0369A1]" />
+                    ) : (
+                      <GitMerge className="w-4 h-4 text-[#B45309]" />
+                    )}
+                    <span>
+                      {activeSelectedItem.data.direction === 'break_output'
+                        ? 'Break Getter Output Into Fields'
+                        : 'Assemble Child Outputs Into Setter Input'}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-[#6B5A4E]">Parent Port Type:</span>{' '}
+                    <strong className="uppercase">{activeSelectedItem.data.parentType}</strong>
+                  </div>
+                </div>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-[10px] uppercase text-[#6B5A4E]">Node Title</span>
+                  <input
+                    type="text"
+                    aria-label="Field break node title"
+                    value={activeSelectedItem.data.title}
+                    onChange={(e) =>
+                      updateFieldBreakNode(activeSelectedItem.data.id, { title: e.target.value })
+                    }
+                    className="bg-[#EEF1EA] border border-[#9DA594] px-2.5 py-1.5 rounded-xs text-[#18120F]"
+                  />
+                </label>
+
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] uppercase tracking-wider text-[#6B5A4E]">
+                      Fields ({activeSelectedItem.data.fields.length})
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="inspector-add-field-piece"
+                      onClick={() => {
+                        const nextFields: FieldPieceSpec[] = [
+                          ...activeSelectedItem.data.fields,
+                          {
+                            id: createFieldPieceId(),
+                            name: `field_${activeSelectedItem.data.fields.length + 1}`,
+                            valueType: 'string',
+                          },
+                        ];
+                        updateFieldBreakNode(activeSelectedItem.data.id, { fields: nextFields });
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs bg-[#0369A1] text-[#F0F9FF] text-[10px] font-semibold cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      <span>Add Field</span>
+                    </button>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    {activeSelectedItem.data.fields.map((field, idx) => (
+                      <div
+                        key={field.id}
+                        className="flex items-center gap-1.5 bg-[#D2D8CA] border border-[#B6BEAE] p-1.5 rounded-xs"
+                      >
+                        <input
+                          type="text"
+                          aria-label={`Field ${idx + 1} name`}
+                          value={field.name}
+                          onChange={(e) => {
+                            const nextFields = activeSelectedItem.data.fields.map((item) =>
+                              item.id === field.id ? { ...item, name: e.target.value } : item
+                            );
+                            updateFieldBreakNode(activeSelectedItem.data.id, { fields: nextFields });
+                          }}
+                          className="min-w-0 flex-1 bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-[11px] text-[#18120F]"
+                        />
+                        <select
+                          aria-label={`Field ${idx + 1} type`}
+                          value={field.valueType}
+                          onChange={(e) => {
+                            const val = e.target.value as PortDataType;
+                            const nextFields = activeSelectedItem.data.fields.map((item) =>
+                              item.id === field.id ? { ...item, valueType: val } : item
+                            );
+                            updateFieldBreakNode(activeSelectedItem.data.id, { fields: nextFields });
+                          }}
+                          className="bg-[#EEF1EA] border border-[#9DA594] px-1.5 py-1 rounded-xs text-[11px] text-[#18120F]"
+                        >
+                          {PORT_DATA_TYPES.map((pt) => (
+                            <option key={`fb-insp-${field.id}-${pt}`} value={pt}>
+                              {pt}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={activeSelectedItem.data.fields.length <= 1}
+                          aria-label={`Remove field ${field.name}`}
+                          onClick={() => {
+                            if (activeSelectedItem.data.fields.length <= 1) return;
+                            const nextFields = activeSelectedItem.data.fields.filter(
+                              (item) => item.id !== field.id
+                            );
+                            updateFieldBreakNode(activeSelectedItem.data.id, { fields: nextFields });
+                          }}
+                          className="p-1 text-[#6B5A4E] hover:text-[#B91C1C] disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {renderSidebarAppearanceAndDeadline(
+                  activeSelectedItem.data.id,
+                  'field_break',
+                  { showDeadline: false }
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
+                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] text-xs font-semibold rounded-xs cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Field Break Node</span>
+                </button>
+              </div>
+            )}
+
             {activeSelectedItem.kind === 'eval_node' && (
               <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs font-mono">
                 <label className="flex flex-col gap-1">
@@ -3734,6 +4246,46 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                         className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
                       />
                     </label>
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[10px] uppercase text-[#5D5046]">Typed Input</span>
+                        <select
+                          aria-label="Vision typed input"
+                          value={activeSelectedItem.data.inputType || 'any'}
+                          onChange={(e) =>
+                            updateCustomDomainField(activeSelectedItem.data.id, {
+                              inputType: e.target.value as PortDataType,
+                            })
+                          }
+                          className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
+                        >
+                          {PORT_DATA_TYPES.map((pt) => (
+                            <option key={`vis-in-${pt}`} value={pt}>
+                              {pt}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[10px] uppercase text-[#5D5046]">Typed Output</span>
+                        <select
+                          aria-label="Vision typed output"
+                          value={activeSelectedItem.data.outputType || 'any'}
+                          onChange={(e) =>
+                            updateCustomDomainField(activeSelectedItem.data.id, {
+                              outputType: e.target.value as PortDataType,
+                            })
+                          }
+                          className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
+                        >
+                          {PORT_DATA_TYPES.map((pt) => (
+                            <option key={`vis-out-${pt}`} value={pt}>
+                              {pt}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
                   </div>
                 )}
                 <div>
@@ -3932,6 +4484,46 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                         className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
                       />
                     </label>
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[10px] uppercase text-[#5D5046]">Typed Input</span>
+                        <select
+                          aria-label="Goal typed input"
+                          value={activeSelectedItem.data.inputType || 'any'}
+                          onChange={(e) =>
+                            updateCustomDomainField(activeSelectedItem.data.id, {
+                              inputType: e.target.value as PortDataType,
+                            })
+                          }
+                          className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
+                        >
+                          {PORT_DATA_TYPES.map((pt) => (
+                            <option key={`goal-in-${pt}`} value={pt}>
+                              {pt}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[10px] uppercase text-[#5D5046]">Typed Output</span>
+                        <select
+                          aria-label="Goal typed output"
+                          value={activeSelectedItem.data.outputType || 'any'}
+                          onChange={(e) =>
+                            updateCustomDomainField(activeSelectedItem.data.id, {
+                              outputType: e.target.value as PortDataType,
+                            })
+                          }
+                          className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
+                        >
+                          {PORT_DATA_TYPES.map((pt) => (
+                            <option key={`goal-out-${pt}`} value={pt}>
+                              {pt}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
                   </div>
                 )}
                 <div>
@@ -4159,6 +4751,46 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                         className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
                       />
                     </label>
+                    <div className="grid grid-cols-2 gap-2 pt-1">
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[10px] uppercase text-[#5D5046]">Typed Input</span>
+                        <select
+                          aria-label="Task typed input"
+                          value={activeSelectedItem.data.inputType || 'any'}
+                          onChange={(e) =>
+                            updateCustomDomainField(activeSelectedItem.data.id, {
+                              inputType: e.target.value as PortDataType,
+                            })
+                          }
+                          className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
+                        >
+                          {PORT_DATA_TYPES.map((pt) => (
+                            <option key={`task-in-${pt}`} value={pt}>
+                              {pt}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1">
+                        <span className="text-[10px] uppercase text-[#5D5046]">Typed Output</span>
+                        <select
+                          aria-label="Task typed output"
+                          value={activeSelectedItem.data.outputType || 'any'}
+                          onChange={(e) =>
+                            updateCustomDomainField(activeSelectedItem.data.id, {
+                              outputType: e.target.value as PortDataType,
+                            })
+                          }
+                          className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
+                        >
+                          {PORT_DATA_TYPES.map((pt) => (
+                            <option key={`task-out-${pt}`} value={pt}>
+                              {pt}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
                   </div>
                 )}
 
@@ -4696,6 +5328,191 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   className="px-4 py-1.5 bg-[#0F766E] hover:bg-[#14B8A6] text-[#F7F3EC] font-semibold rounded-xs cursor-pointer"
                 >
                   Save Variable
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {fieldBreakDialog && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B0705]/80 p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Configure field break node"
+            data-testid="field-break-create-dialog"
+          >
+            <div className="w-full max-w-md bg-[#1B120F] border border-[#38BDF8] rounded-sm shadow-2xl p-5 space-y-4 text-[#F7F3EC] font-mono text-xs">
+              <div className="flex items-center justify-between border-b border-[#382821] pb-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#7DD3FC]">
+                  {fieldBreakDialog.direction === 'break_output' ? (
+                    <Split className="w-4 h-4" />
+                  ) : (
+                    <GitMerge className="w-4 h-4 text-[#FCD34D]" />
+                  )}
+                  <span>
+                    {fieldBreakDialog.direction === 'break_output'
+                      ? 'Break Output Into Fields'
+                      : 'Break Input Into Fields'}
+                  </span>
+                  <span className="px-1.5 py-px rounded-xs bg-[#082F49] text-[#BAE6FD] text-[9px]">
+                    {fieldBreakDialog.parentType}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  aria-label="Cancel field break creation"
+                  onClick={() => setFieldBreakDialog(null)}
+                  className="text-[#B9AA9D] hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <label className="flex flex-col gap-1">
+                <span className="text-[10px] uppercase text-[#B9AA9D]">Node Title</span>
+                <input
+                  type="text"
+                  autoFocus
+                  aria-label="Field break title"
+                  value={fieldBreakDialog.title}
+                  onChange={(e) =>
+                    setFieldBreakDialog((prev) =>
+                      prev ? { ...prev, title: e.target.value } : null
+                    )
+                  }
+                  className="bg-[#120C0A] border border-[#433129] px-2.5 py-1.5 rounded-xs text-[#F7F3EC] focus:outline-none focus:border-[#38BDF8]"
+                />
+              </label>
+
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[10px] uppercase text-[#B9AA9D]">
+                    Fields ({fieldBreakDialog.fields.length})
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="add-field-piece-btn"
+                    onClick={() =>
+                      setFieldBreakDialog((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              fields: [
+                                ...prev.fields,
+                                {
+                                  id: createFieldPieceId(),
+                                  name: `field_${prev.fields.length + 1}`,
+                                  valueType: 'string',
+                                },
+                              ],
+                            }
+                          : null
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs bg-[#0369A1] hover:bg-[#0284C7] text-[#F0F9FF] text-[10px] font-semibold cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>Add Field</span>
+                  </button>
+                </div>
+
+                <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1">
+                  {fieldBreakDialog.fields.map((field, idx) => (
+                    <div
+                      key={field.id}
+                      className="flex items-center gap-1.5 bg-[#120C0A] border border-[#382821] p-1.5 rounded-xs"
+                    >
+                      <input
+                        type="text"
+                        aria-label={`Field ${idx + 1} name`}
+                        value={field.name}
+                        onChange={(e) =>
+                          setFieldBreakDialog((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  fields: prev.fields.map((item) =>
+                                    item.id === field.id
+                                      ? { ...item, name: e.target.value }
+                                      : item
+                                  ),
+                                }
+                              : null
+                          )
+                        }
+                        placeholder="field_name"
+                        className="min-w-0 flex-1 bg-[#1B120F] border border-[#433129] px-2 py-1 rounded-xs text-[#F7F3EC] focus:outline-none focus:border-[#38BDF8]"
+                      />
+                      <select
+                        aria-label={`Field ${idx + 1} type`}
+                        value={field.valueType}
+                        onChange={(e) =>
+                          setFieldBreakDialog((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  fields: prev.fields.map((item) =>
+                                    item.id === field.id
+                                      ? { ...item, valueType: e.target.value as PortDataType }
+                                      : item
+                                  ),
+                                }
+                              : null
+                          )
+                        }
+                        className="bg-[#1B120F] border border-[#433129] px-2 py-1 rounded-xs text-[#F7F3EC]"
+                      >
+                        {PORT_DATA_TYPES.map((pt) => (
+                          <option key={`fbd-${field.id}-${pt}`} value={pt}>
+                            {pt}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={fieldBreakDialog.fields.length <= 1}
+                        aria-label={`Remove field ${idx + 1}`}
+                        onClick={() =>
+                          setFieldBreakDialog((prev) =>
+                            prev && prev.fields.length > 1
+                              ? {
+                                  ...prev,
+                                  fields: prev.fields.filter((item) => item.id !== field.id),
+                                }
+                              : prev
+                          )
+                        }
+                        className="p-1 text-[#B9AA9D] hover:text-[#FCA5A5] disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="text-[10px] text-[#B9AA9D] bg-[#120C0A] border border-[#382821] px-2.5 py-2 rounded-xs">
+                {fieldBreakDialog.direction === 'break_output'
+                  ? 'Extracts one or more fields from the Getter output so separate child nodes can consume individual pieces.'
+                  : 'Collects one or more field outputs from child nodes and assembles them into the Setter input.'}
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#382821]">
+                <button
+                  type="button"
+                  onClick={() => setFieldBreakDialog(null)}
+                  className="px-3 py-1.5 border border-[#433129] text-[#B9AA9D] hover:text-white rounded-xs cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  data-testid="confirm-create-field-break"
+                  onClick={commitFieldBreakDialog}
+                  className="px-4 py-1.5 bg-[#0369A1] hover:bg-[#0284C7] text-[#F7F3EC] font-semibold rounded-xs cursor-pointer"
+                >
+                  Spawn Field Break
                 </button>
               </div>
             </div>
