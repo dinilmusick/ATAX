@@ -86,6 +86,7 @@ const STORAGE_KEYS = {
   workflows: 'atax.workflows.v1',
   workflowCapabilityNodes: 'atax.workflowCapabilityNodes.v1',
   workflowAspectNodes: 'atax.workflowAspectNodes.v1',
+  nodePortSchemas: 'atax.nodePortSchemas.v1',
 };
 
 function canUseStorage(): boolean {
@@ -125,6 +126,7 @@ export function syncVisualStateToServer(): void {
         savedPositions: loadSavedNodePositions(),
         nodeColors: loadNodeColorPreferences(),
         deadlineOverrides: loadDeadlineOverrides(),
+        nodePortSchemas: loadNodePortSchemas(),
       };
       await fetch('/api/substrate/visual-state', {
         method: 'POST',
@@ -190,6 +192,9 @@ export async function pullVisualStateFromServer(): Promise<boolean> {
     }
     if (data.deadlineOverrides && typeof data.deadlineOverrides === 'object') {
       writeJsonToStorage(STORAGE_KEYS.deadlines, data.deadlineOverrides, false);
+    }
+    if (data.nodePortSchemas && typeof data.nodePortSchemas === 'object' && !Array.isArray(data.nodePortSchemas)) {
+      writeJsonToStorage(STORAGE_KEYS.nodePortSchemas, data.nodePortSchemas, false);
     }
     return true;
   } catch {
@@ -288,6 +293,24 @@ export function loadCustomDomainNodes(): CustomDomainNodeItem[] {
 
 export function saveCustomDomainNodes(items: CustomDomainNodeItem[]): void {
   writeJsonToStorage(STORAGE_KEYS.customDomainNodes, items);
+}
+
+export interface NodePortSchemaOverride {
+  inputFields?: FieldPieceSpec[];
+  outputFields?: FieldPieceSpec[];
+}
+
+export type NodePortSchemasMap = Record<string, NodePortSchemaOverride>;
+
+export function loadNodePortSchemas(): NodePortSchemasMap {
+  const parsed = readJsonFromStorage<unknown>(STORAGE_KEYS.nodePortSchemas, {});
+  return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+    ? (parsed as NodePortSchemasMap)
+    : {};
+}
+
+export function saveNodePortSchemas(schemas: NodePortSchemasMap): void {
+  writeJsonToStorage(STORAGE_KEYS.nodePortSchemas, schemas);
 }
 
 export function getEncompassedScopeKey(
@@ -568,6 +591,7 @@ export function createObjectVariable(
     operation?: ObjectVariableOperation;
     variableKey?: string;
     portBinding?: 'input' | 'output' | null;
+    schemaFields?: FieldPieceSpec[];
   }
 ): ObjectVariableItem {
   const cleanName = name.trim() || 'variable';
@@ -582,6 +606,7 @@ export function createObjectVariable(
     variableKey,
     operation: opts?.operation ?? 'both',
     ...(opts?.portBinding ? { portBinding: opts.portBinding } : {}),
+    ...(opts?.schemaFields && opts.schemaFields.length > 0 ? { schemaFields: opts.schemaFields } : {}),
     name: cleanName,
     valueType,
     value,
@@ -727,6 +752,8 @@ export function createCustomDomainNode(
     executionActorType?: TaskExecutionActorType;
     inputType?: PortDataType;
     outputType?: PortDataType;
+    inputFields?: FieldPieceSpec[];
+    outputFields?: FieldPieceSpec[];
     title?: string;
     description?: string;
   }
@@ -754,6 +781,8 @@ export function createCustomDomainNode(
     ...(actorType ? { executionActorType: actorType } : {}),
     ...(opts?.inputType ? { inputType: opts.inputType } : { inputType: 'any' }),
     ...(opts?.outputType ? { outputType: opts.outputType } : { outputType: 'any' }),
+    ...(opts?.inputFields && opts.inputFields.length > 0 ? { inputFields: opts.inputFields } : {}),
+    ...(opts?.outputFields && opts.outputFields.length > 0 ? { outputFields: opts.outputFields } : {}),
     readableKey: `${prefixMap[domainKind]}-${indexHint}`,
     title: opts?.title?.trim() || titleMap[domainKind],
     description:

@@ -1,5 +1,6 @@
 import type {
   BranchingNodeKind,
+  FieldPieceSpec,
   ObjectVariableItem,
   PortDataType,
   WorkflowAspectKind,
@@ -49,6 +50,7 @@ export interface CompatibleSpawnOption {
   parentType?: PortDataType;
   suggestedInputType?: PortDataType;
   suggestedOutputType?: PortDataType;
+  presetFields?: FieldPieceSpec[];
   aspectKind?: WorkflowAspectKind;
   aspectDirection?: 'input' | 'output';
   /** Handle ID on the newly spawned node */
@@ -197,12 +199,14 @@ export function getCompatibleSpawnOptions(params: {
   origin: HandleDragOrigin;
   navLevel?: 'root' | 'vision' | 'goal' | 'task';
   availableVariables?: ObjectVariableItem[];
+  allVariables?: ObjectVariableItem[];
   focusedSystemId?: string | null;
 }): CompatibleSpawnOption[] {
   const {
     origin,
     navLevel = 'root',
     availableVariables = [],
+    allVariables = [],
     focusedSystemId = null,
   } = params;
 
@@ -338,18 +342,72 @@ export function getCompatibleSpawnOptions(params: {
     const options: CompatibleSpawnOption[] = [];
 
     if (origin.nodeType === 'objectVariableNode') {
-      options.push({
-        id: `break-var-output-${origin.nodeId}`,
-        category: 'field_break',
-        actionType: 'break_var_output',
-        label: 'Break Output Into Fields...',
-        subtitle: `Extract 1 or more typed fields (${emittedType})`,
-        accentColor: '#38BDF8',
-        variableId: origin.nodeId,
-        parentType: emittedType,
-        newNodeHandleId: `in-whole:${emittedType}`,
-        edgeLabel: emittedType,
-      });
+      const candidates = [...allVariables, ...availableVariables];
+      const originVar =
+        candidates.find((v) => v.id === origin.nodeId) ||
+        candidates.find((v) => v.variableKey && origin.nodeId.includes(v.variableKey));
+      const schemaFields = originVar?.schemaFields || [];
+
+      if (schemaFields.length > 0) {
+        const fieldNames = schemaFields.map((f) => f.name).join(', ');
+        const shortNames = fieldNames.length > 32 ? fieldNames.slice(0, 30) + '...' : fieldNames;
+        options.push({
+          id: `break-all-fields-${origin.nodeId}`,
+          category: 'field_break',
+          actionType: 'break_var_output',
+          label: `Break All Fields (${shortNames})`,
+          subtitle: `Extract all ${schemaFields.length} defined fields (${shortNames})`,
+          accentColor: '#38BDF8',
+          variableId: origin.nodeId,
+          parentType: emittedType,
+          presetFields: schemaFields,
+          newNodeHandleId: `in-whole:${emittedType}`,
+          edgeLabel: emittedType,
+        });
+
+        for (const f of schemaFields) {
+          options.push({
+            id: `break-single-${origin.nodeId}-${f.id}`,
+            category: 'field_break',
+            actionType: 'break_var_output',
+            label: `Extract '${f.name}' (${f.valueType})`,
+            subtitle: `Single defined field from schema`,
+            accentColor: '#38BDF8',
+            variableId: origin.nodeId,
+            parentType: emittedType,
+            presetFields: [f],
+            newNodeHandleId: `in-whole:${emittedType}`,
+            edgeLabel: f.name,
+          });
+        }
+
+        options.push({
+          id: `break-var-output-config-${origin.nodeId}`,
+          category: 'field_break',
+          actionType: 'break_var_output',
+          label: 'Configure Field Break...',
+          subtitle: `Select or customize from ${schemaFields.length} defined fields`,
+          accentColor: '#0284C7',
+          variableId: origin.nodeId,
+          parentType: emittedType,
+          presetFields: schemaFields,
+          newNodeHandleId: `in-whole:${emittedType}`,
+          edgeLabel: emittedType,
+        });
+      } else {
+        options.push({
+          id: `break-var-output-${origin.nodeId}`,
+          category: 'field_break',
+          actionType: 'break_var_output',
+          label: 'Break Output Into Fields...',
+          subtitle: `Extract 1 or more typed fields (${emittedType})`,
+          accentColor: '#38BDF8',
+          variableId: origin.nodeId,
+          parentType: emittedType,
+          newNodeHandleId: `in-whole:${emittedType}`,
+          edgeLabel: emittedType,
+        });
+      }
     }
 
     options.push(
@@ -393,20 +451,74 @@ export function getCompatibleSpawnOptions(params: {
   );
   const options: CompatibleSpawnOption[] = [];
 
-  if (origin.nodeType === 'objectVariableNode') {
-    options.push({
-      id: `break-var-input-${origin.nodeId}`,
-      category: 'field_break',
-      actionType: 'break_var_input',
-      label: 'Break Input Into Fields...',
-      subtitle: `Assign 1 or more child outputs (${desiredType})`,
-      accentColor: '#F59E0B',
-      variableId: origin.nodeId,
-      parentType: desiredType,
-      newNodeHandleId: `out-whole:${desiredType}`,
-      edgeLabel: desiredType,
-    });
-  }
+    if (origin.nodeType === 'objectVariableNode') {
+      const candidates = [...allVariables, ...availableVariables];
+      const originVar =
+        candidates.find((v) => v.id === origin.nodeId) ||
+        candidates.find((v) => v.variableKey && origin.nodeId.includes(v.variableKey));
+      const schemaFields = originVar?.schemaFields || [];
+
+      if (schemaFields.length > 0) {
+        const fieldNames = schemaFields.map((f) => f.name).join(', ');
+        const shortNames = fieldNames.length > 32 ? fieldNames.slice(0, 30) + '...' : fieldNames;
+        options.push({
+          id: `assemble-all-fields-${origin.nodeId}`,
+          category: 'field_break',
+          actionType: 'break_var_input',
+          label: `Assemble All Fields (${shortNames})`,
+          subtitle: `Assign all ${schemaFields.length} defined fields (${shortNames})`,
+          accentColor: '#F59E0B',
+          variableId: origin.nodeId,
+          parentType: desiredType,
+          presetFields: schemaFields,
+          newNodeHandleId: `out-whole:${desiredType}`,
+          edgeLabel: desiredType,
+        });
+
+        for (const f of schemaFields) {
+          options.push({
+            id: `assemble-single-${origin.nodeId}-${f.id}`,
+            category: 'field_break',
+            actionType: 'break_var_input',
+            label: `Assemble '${f.name}' (${f.valueType})`,
+            subtitle: `Single defined field into schema`,
+            accentColor: '#F59E0B',
+            variableId: origin.nodeId,
+            parentType: desiredType,
+            presetFields: [f],
+            newNodeHandleId: `out-whole:${desiredType}`,
+            edgeLabel: f.name,
+          });
+        }
+
+        options.push({
+          id: `break-var-input-config-${origin.nodeId}`,
+          category: 'field_break',
+          actionType: 'break_var_input',
+          label: 'Configure Field Break...',
+          subtitle: `Select or customize from ${schemaFields.length} defined fields`,
+          accentColor: '#D97706',
+          variableId: origin.nodeId,
+          parentType: desiredType,
+          presetFields: schemaFields,
+          newNodeHandleId: `out-whole:${desiredType}`,
+          edgeLabel: desiredType,
+        });
+      } else {
+        options.push({
+          id: `break-var-input-${origin.nodeId}`,
+          category: 'field_break',
+          actionType: 'break_var_input',
+          label: 'Break Input Into Fields...',
+          subtitle: `Assign 1 or more child outputs (${desiredType})`,
+          accentColor: '#F59E0B',
+          variableId: origin.nodeId,
+          parentType: desiredType,
+          newNodeHandleId: `out-whole:${desiredType}`,
+          edgeLabel: desiredType,
+        });
+      }
+    }
 
   options.push(
     ...addDomainSpawnOptions(navLevel, 'as_source', desiredType),

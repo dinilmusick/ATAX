@@ -124,11 +124,13 @@ import {
   loadFieldBreakNodes,
   loadGroupingBoxes,
   loadNodeColorPreferences,
+  loadNodePortSchemas,
   loadObjectVariables,
   loadSavedNodePositions,
   loadStickyNotes,
   loadWorkflows,
   NODE_COLOR_PRESETS,
+  type NodePortSchemasMap,
   pullVisualStateFromServer,
   resolveNodeBodyColor,
   resolveScopedContextNotes,
@@ -140,6 +142,7 @@ import {
   saveFieldBreakNodes,
   saveGroupingBoxes,
   saveNodeColorPreferences,
+  saveNodePortSchemas,
   saveObjectVariables,
   saveSavedNodePositions,
   saveStickyNotes,
@@ -1029,6 +1032,15 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     origin: HandleDragOrigin;
     option: CompatibleSpawnOption;
   } | null>(null);
+  const [nodePortSchemas, setNodePortSchemas] = useState<NodePortSchemasMap>(() => loadNodePortSchemas());
+  const [nodeFieldDialog, setNodeFieldDialog] = useState<{
+    nodeId: string;
+    nodeTitle: string;
+    portDirection: 'input' | 'output';
+    fieldId?: string;
+    name: string;
+    valueType: PortDataType;
+  } | null>(null);
 
   const connectOriginRef = useRef<HandleDragOrigin | null>(null);
   const { zoomIn, zoomOut, fitView, screenToFlowPosition } = useReactFlow();
@@ -1054,6 +1066,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       setSavedPositions(loadSavedNodePositions());
       setColorPrefs(loadNodeColorPreferences());
       setDeadlineOverrides(loadDeadlineOverrides());
+      setNodePortSchemas(loadNodePortSchemas());
 
       const res = await fetch('/api/substrate/visions-goals');
       if (!res.ok) {
@@ -1094,6 +1107,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         status: n.status || 'active',
         inputType: n.inputType || 'any',
         outputType: n.outputType || 'any',
+        inputFields: nodePortSchemas[n.id]?.inputFields ?? n.inputFields ?? [],
+        outputFields: nodePortSchemas[n.id]?.outputFields ?? n.outputFields ?? [],
         goalsCount: customDomainNodes.filter((g) => g.domainKind === 'goal' && g.parentId === n.id)
           .length,
         createdAt: null,
@@ -1114,6 +1129,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         status: n.status || 'active',
         inputType: n.inputType || 'any',
         outputType: n.outputType || 'any',
+        inputFields: nodePortSchemas[n.id]?.inputFields ?? n.inputFields ?? [],
+        outputFields: nodePortSchemas[n.id]?.outputFields ?? n.outputFields ?? [],
         blockerNotoriety: 0,
         progress: 0,
         maxIterations: 0,
@@ -1140,6 +1157,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         executionActorType: n.executionActorType || 'agent',
         inputType: n.inputType || 'any',
         outputType: n.outputType || 'any',
+        inputFields: nodePortSchemas[n.id]?.inputFields ?? n.inputFields ?? [],
+        outputFields: nodePortSchemas[n.id]?.outputFields ?? n.outputFields ?? [],
         humanWorkspace: null,
         evalScript: '',
         inputs: n.inputType ? [`typed:${n.inputType}`] : [],
@@ -1160,9 +1179,30 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         position: { x: n.x, y: n.y },
       }));
 
-    const mergedVisions = [...rawSubstrate.visions, ...customVisions];
-    const mergedGoals = [...rawSubstrate.goals, ...customGoals];
-    const mergedTasks = [...rawSubstrate.tasks, ...customTasks];
+    const mergedVisions: VisionGraphNodeData[] = rawSubstrate.visions
+      .map((v) => ({
+        ...v,
+        inputFields: nodePortSchemas[v.id]?.inputFields ?? v.inputFields ?? [],
+        outputFields: nodePortSchemas[v.id]?.outputFields ?? v.outputFields ?? [],
+      }))
+      .concat(customVisions);
+
+    const mergedGoals: GoalGraphNodeData[] = rawSubstrate.goals
+      .map((g) => ({
+        ...g,
+        inputFields: nodePortSchemas[g.id]?.inputFields ?? g.inputFields ?? [],
+        outputFields: nodePortSchemas[g.id]?.outputFields ?? g.outputFields ?? [],
+      }))
+      .concat(customGoals);
+
+    const mergedTasks: TaskGraphNodeData[] = rawSubstrate.tasks
+      .map((t) => ({
+        ...t,
+        inputFields: nodePortSchemas[t.id]?.inputFields ?? t.inputFields ?? [],
+        outputFields: nodePortSchemas[t.id]?.outputFields ?? t.outputFields ?? [],
+      }))
+      .concat(customTasks);
+
     const normalized = normalizeVisionsHierarchy(mergedVisions, mergedGoals);
 
     return {
@@ -1171,7 +1211,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       goals: normalized.goals,
       tasks: mergedTasks,
     };
-  }, [rawSubstrate, customDomainNodes]);
+  }, [rawSubstrate, customDomainNodes, nodePortSchemas]);
 
   // Base layout computed ONLY from rawSubstrate + navScope so adding custom nodes never shifts existing ones
   const baseSubstrateGraph = useMemo(() => {
@@ -2306,6 +2346,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           operation,
           variableKey: definition.variableKey,
           portBinding: definition.portBinding ?? null,
+          schemaFields: definition.schemaFields,
         }
       );
       setObjectVariables((prev) => {
@@ -2593,6 +2634,33 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     []
   );
 
+  const updateNodePortSchema = useCallback(
+    (
+      nodeId: string,
+      portDirection: 'input' | 'output',
+      updater: (prevFields: FieldPieceSpec[]) => FieldPieceSpec[]
+    ) => {
+      setNodePortSchemas((prev) => {
+        const currentOverride = prev[nodeId] || {};
+        const targetFields =
+          portDirection === 'input'
+            ? currentOverride.inputFields || []
+            : currentOverride.outputFields || [];
+        const updatedFields = updater(targetFields);
+        const nextMap: NodePortSchemasMap = {
+          ...prev,
+          [nodeId]: {
+            ...currentOverride,
+            [portDirection === 'input' ? 'inputFields' : 'outputFields']: updatedFields,
+          },
+        };
+        saveNodePortSchemas(nextMap);
+        return nextMap;
+      });
+    },
+    []
+  );
+
   const enterVision = useCallback((visionId: string) => {
     setSelectedItem(null);
     setContextMenu(null);
@@ -2855,6 +2923,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         origin,
         navLevel: navScope.level,
         availableVariables: allAvailableSpawnVars,
+        allVariables: objectVariables,
       });
       if (options.length === 0) return;
 
@@ -2869,7 +2938,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         options,
       });
     },
-    [allAvailableSpawnVars, navScope.level, screenToFlowPosition]
+    [allAvailableSpawnVars, navScope.level, objectVariables, screenToFlowPosition]
   );
 
   const commitFieldBreakDialog = useCallback(() => {
@@ -2932,10 +3001,64 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           option.actionType === 'break_var_output' ? 'break_output' : 'break_input';
         const parentType: PortDataType =
           option.parentType || sourceVar?.valueType || 'json';
-        const starterFields = inferFieldsFromJsonValue(
-          sourceVar?.value,
-          parentType
-        );
+
+        const isConfigOption = option.id.includes('-config-');
+        if (option.presetFields && option.presetFields.length > 0 && !isConfigOption) {
+          const fields = option.presetFields;
+          const size = getFieldBreakNodeSize(fields.length);
+          const title =
+            direction === 'break_output'
+              ? fields.length === 1
+                ? `Extract ${fields[0].name}`
+                : `Break ${sourceVar?.name || 'Input'}`
+              : fields.length === 1
+                ? `Assemble ${fields[0].name}`
+                : `Assemble ${sourceVar?.name || 'Output'}`;
+
+          const created = createFieldBreakNode(
+            scopeKey,
+            direction,
+            title,
+            parentType,
+            fields,
+            flowX - FIELD_BREAK_NODE_WIDTH * 0.5,
+            flowY - size.height * 0.5,
+            sourceVar?.id || origin.nodeId
+          );
+          setFieldBreakNodes((prev) => {
+            const next = [...prev, created];
+            saveFieldBreakNodes(next);
+            return next;
+          });
+
+          const edgeParams = buildSpawnEdgeParams(origin, created.id, option);
+          const edge = createCustomEdge(
+            scopeKey,
+            edgeParams.source,
+            edgeParams.target,
+            edgeParams.sourceHandle,
+            edgeParams.targetHandle,
+            edgeParams.label,
+            edgeParams.sourceType,
+            edgeParams.targetType
+          );
+          if (edge) {
+            setCustomEdges((prev) => {
+              const next = appendUniqueCustomEdge(prev, edge);
+              saveCustomEdges(next);
+              return next;
+            });
+          }
+          return;
+        }
+
+        const definedFields =
+          option.presetFields && option.presetFields.length > 0
+            ? option.presetFields
+            : sourceVar?.schemaFields && sourceVar.schemaFields.length > 0
+              ? sourceVar.schemaFields
+              : inferFieldsFromJsonValue(sourceVar?.value, parentType);
+
         setFieldBreakDialog({
           direction,
           title:
@@ -2946,7 +3069,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           sourceVariableId: sourceVar?.id || origin.nodeId,
           flowX,
           flowY,
-          fields: starterFields,
+          fields: definedFields,
           origin,
           option,
         });

@@ -12,6 +12,8 @@ export interface ParentPortNodeSummary {
   title?: string;
   inputType?: PortDataType;
   outputType?: PortDataType;
+  inputFields?: FieldPieceSpec[];
+  outputFields?: FieldPieceSpec[];
 }
 
 export function buildParentPortVariables(params: {
@@ -36,8 +38,10 @@ export function buildParentPortVariables(params: {
     return nonEmpty?.value ?? '';
   };
 
-  const inputType: PortDataType = parentNode.inputType || 'any';
-  const outputType: PortDataType = parentNode.outputType || 'any';
+  const inputFields = parentNode.inputFields || [];
+  const outputFields = parentNode.outputFields || [];
+  const inputType: PortDataType = parentNode.inputType || (inputFields.length > 0 ? 'json' : 'any');
+  const outputType: PortDataType = parentNode.outputType || (outputFields.length > 0 ? 'json' : 'any');
 
   const inputPortVar: ObjectVariableItem = {
     id: `port-def:${navLevel}:${parentNode.id}:input`,
@@ -50,6 +54,7 @@ export function buildParentPortVariables(params: {
     name: `${labelPrefix} Input`,
     valueType: inputType,
     value: findPersistedValue(inputKey),
+    schemaFields: inputFields,
     description: `Typed input port of ${parentNode.title || labelPrefix}`,
     x: 160,
     y: 160,
@@ -66,6 +71,7 @@ export function buildParentPortVariables(params: {
     name: `${labelPrefix} Output`,
     valueType: outputType,
     value: findPersistedValue(outputKey),
+    schemaFields: outputFields,
     description: `Typed output port of ${parentNode.title || labelPrefix}`,
     x: 160,
     y: 320,

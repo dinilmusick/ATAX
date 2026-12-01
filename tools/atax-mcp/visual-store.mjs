@@ -51,6 +51,7 @@ function defaultState() {
       byNodeId: {},
     },
     deadlineOverrides: {},
+    nodePortSchemas: {},
   };
 }
 
@@ -139,6 +140,7 @@ export function setVisualState(incoming) {
       byNodeId: { ...(incoming.nodeColors.byNodeId || {}) },
     } : storeState.nodeColors,
     deadlineOverrides: incoming.deadlineOverrides && typeof incoming.deadlineOverrides === 'object' ? incoming.deadlineOverrides : storeState.deadlineOverrides,
+    nodePortSchemas: incoming.nodePortSchemas && typeof incoming.nodePortSchemas === 'object' && !Array.isArray(incoming.nodePortSchemas) ? incoming.nodePortSchemas : storeState.nodePortSchemas,
     updatedAt: new Date().toISOString(),
   };
   saveStoreToDisk();

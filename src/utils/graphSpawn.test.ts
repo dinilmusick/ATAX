@@ -227,3 +227,75 @@ test('getCompatibleSpawnOptions exposes break options on Getter/Setter handles a
   assert.equal(fromSetterIn.some((o) => o.actionType === 'spawn_var_get' && o.variableName === 'Vision Output'), false);
 });
 
+test('getCompatibleSpawnOptions prioritizes defined schemaFields when breaking getter output or assembling setter input', () => {
+  const schemaFields = [
+    { id: 'fld_user', name: 'user_id', valueType: 'string' as const },
+    { id: 'fld_score', name: 'score', valueType: 'number' as const },
+  ];
+  const parentInWithSchema = createObjectVariable(
+    getEncompassedScopeKey('vision', 'v2'),
+    'vision',
+    'v2',
+    'Vision Input',
+    'json',
+    '',
+    0,
+    0,
+    {
+      operation: 'definition',
+      variableKey: 'port:vision:v2:input',
+      portBinding: 'input',
+      schemaFields,
+    }
+  );
+
+  const getterInstance = createObjectVariable(
+    getEncompassedScopeKey('vision', 'v2'),
+    'vision',
+    'v2',
+    'Vision Input',
+    'json',
+    '',
+    100,
+    100,
+    {
+      operation: 'get',
+      variableKey: 'port:vision:v2:input',
+      portBinding: 'input',
+      schemaFields,
+    }
+  );
+
+  const options = getCompatibleSpawnOptions({
+    origin: {
+      graphKind: 'visions',
+      nodeId: getterInstance.id,
+      nodeType: 'objectVariableNode',
+      handleId: 'get:json',
+      handleType: 'source',
+    },
+    navLevel: 'vision',
+    availableVariables: [parentInWithSchema],
+    allVariables: [getterInstance],
+  });
+
+  const breakAll = options.find((o) => o.id.startsWith('break-all-fields-'));
+  assert.ok(breakAll, 'Should provide Break All Fields option');
+  assert.equal(breakAll?.presetFields?.length, 2);
+  assert.equal(breakAll?.label.includes('user_id'), true);
+
+  const extractUser = options.find((o) => o.id.includes('fld_user'));
+  assert.ok(extractUser, 'Should provide Extract user_id option');
+  assert.equal(extractUser?.presetFields?.[0].name, 'user_id');
+  assert.equal(extractUser?.presetFields?.[0].valueType, 'string');
+
+  const extractScore = options.find((o) => o.id.includes('fld_score'));
+  assert.ok(extractScore, 'Should provide Extract score option');
+  assert.equal(extractScore?.presetFields?.[0].name, 'score');
+  assert.equal(extractScore?.presetFields?.[0].valueType, 'number');
+
+  const configureOption = options.find((o) => o.id.startsWith('break-var-output-config-'));
+  assert.ok(configureOption, 'Should provide Configure Field Break option');
+  assert.equal(configureOption?.presetFields?.length, 2);
+});
+

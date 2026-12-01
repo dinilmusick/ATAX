@@ -69,6 +69,7 @@ export interface ObjectVariableItem {
   valueType: PortDataType;
   value: string;
   description?: string;
+  schemaFields?: FieldPieceSpec[];
   x: number;
   y: number;
 }
@@ -140,6 +141,8 @@ export interface CustomDomainNodeItem {
   executionActorType?: TaskExecutionActorType;
   inputType?: PortDataType;
   outputType?: PortDataType;
+  inputFields?: FieldPieceSpec[];
+  outputFields?: FieldPieceSpec[];
   readableKey: string;
   title: string;
   description: string;
@@ -425,6 +428,8 @@ export interface VisionGraphNodeData {
   activityState?: ActivityState;
   inputType?: PortDataType;
   outputType?: PortDataType;
+  inputFields?: FieldPieceSpec[];
+  outputFields?: FieldPieceSpec[];
   goalsCount: number;
   createdAt?: string | null;
   deadlineAt?: string | null;
@@ -446,6 +451,8 @@ export interface GoalGraphNodeData {
   activityState?: ActivityState;
   inputType?: PortDataType;
   outputType?: PortDataType;
+  inputFields?: FieldPieceSpec[];
+  outputFields?: FieldPieceSpec[];
   blockerNotoriety: number;
   progress: number;
   maxIterations: number;
@@ -564,6 +571,8 @@ export interface TaskGraphNodeData {
   executionActorType: TaskExecutionActorType;
   inputType?: PortDataType;
   outputType?: PortDataType;
+  inputFields?: FieldPieceSpec[];
+  outputFields?: FieldPieceSpec[];
   humanWorkspace: HumanWorkspaceSummary | null;
   evalScript: string;
   inputs: string[];
