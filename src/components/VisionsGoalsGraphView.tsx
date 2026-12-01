@@ -1290,7 +1290,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             : undefined;
 
           return {
-            id: en.id,\n            type: 'evalFlowNode',
+            id: en.id,
+            type: 'evalFlowNode',
             position: pos,
             width: EVAL_NODE_SIZE.width,
             height: EVAL_NODE_SIZE.height,
