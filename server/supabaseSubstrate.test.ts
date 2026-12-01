@@ -450,6 +450,64 @@ test('getCapabilitiesCatalog falls back cleanly to skills when capabilities tabl
   assert.equal(res.capabilities[0].isSkillBacked, true);
 });
 
+test('getWorkSockets falls back to base tasks columns when optional human-actor columns return HTTP 400', async () => {
+  const futureExpiry = new Date(Date.now() + 600_000).toISOString();
+  const mockFetcher = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/rest/v1/tasks?')) {
+      if (url.includes('execution_actor_type') || url.includes('claimed_by_human_subject')) {
+        return new Response(
+          JSON.stringify({ code: '42703', message: 'column tasks.execution_actor_type does not exist' }),
+          { status: 400, headers: { 'content-type': 'application/json' } }
+        );
+      }
+      return Response.json([
+        {
+          id: 't-ws-fallback',
+          task_key: 'T-WS-FB',
+          goal_id: 'g1',
+          parent_task_id: null,
+          task_name: 'Fallback WorkSocket Task',
+          description: 'Runs on schema without human-actor columns',
+          status: 'running',
+          verification_status: 'not_started',
+          task_role: 'execution',
+          execution_model: 'bounded-v2',
+          loop_script_status: 'ready',
+          claimed_by_agent_id: 'agent-1',
+          claimed_by_agent_name: 'AgentOne',
+          claimed_session_id: 'sess-1',
+          claimed_at: '2026-11-30T10:00:00.000Z',
+          heartbeat_at: '2026-11-30T10:05:00.000Z',
+          claim_expires_at: futureExpiry,
+          current_step: 'Executing',
+          blocker: null,
+          required_capabilities: ['supabase'],
+          updated_at: '2026-11-30T10:05:00.000Z',
+        },
+      ]);
+    }
+    if (url.includes('/rest/v1/goals?')) {
+      return Response.json([{ id: 'g1', goal_key: 'G-1', name: 'Goal One', system_id: 's1' }]);
+    }
+    if (url.includes('/rest/v1/systems?')) {
+      return Response.json([{ id: 's1', system_key: 'atax' }]);
+    }
+    if (url.includes('/rest/v1/socket_task_authority?') || url.includes('/rest/v1/socket_context_cursors?') || url.includes('/rest/v1/agent_intelligence_profiles?')) {
+      return new Response('Not Found', { status: 404 });
+    }
+    return Response.json([]);
+  }) as typeof fetch;
+
+  const svc = createSubstrateService(makeEnv(), mockFetcher);
+  const res = await svc.getWorkSockets();
+  assert.equal(res.tasks.length, 1);
+  assert.equal(res.tasks[0].id, 't-ws-fallback');
+  assert.equal(res.tasks[0].executionActorType, 'agent');
+  assert.equal(res.tasks[0].goalKey, 'G-1');
+  assert.equal(res.tasks[0].systemKey, 'atax');
+});
+
 test('createSubstrateService rejects unconfigured env with Data API instructions', async () => {
   const svc = createSubstrateService({});
   await assert.rejects(

@@ -714,6 +714,12 @@ export function createSubstrateService(
       };
     }
 
+    if (goalsRes.ok && !tasksRes.ok) {
+      tasksRes = await api.selectAll(
+        'tasks?select=id,task_key,goal_id,parent_task_id,task_name,description,task_type,status,verification_status,priority,claimed_by_agent_id,claimed_by_agent_name,claimed_at,heartbeat_at,heartbeat_context,claim_expires_at,current_step,blocker,blocker_notoriety,input_contract,output_contract,required_tools,required_capabilities,acceptance_criteria,verification_plan,loop_definition,task_definition,checkpoints,started_at,due_at,metadata,updated_at&status=not.in.(cancelled,abandoned)&order=priority.asc,started_at.asc'
+      );
+    }
+
     if (goalsRes.ok && tasksRes.ok) {
       const [rawGoalDeps, rawTaskDeps, rawBudgets, rawAtomEdges, rawTaskEvents] = await Promise.all([
         api.selectAll('goal_dependencies?select=id,goal_id,depends_on_goal_id,dependency_type'),
@@ -1281,8 +1287,15 @@ export function createSubstrateService(
       ),
     ]);
 
-    if (!tasksRes.ok) {
-      throw new Error(tasksRes.error || 'Unable to read WorkSocket tasks from Supabase.');
+    let resolvedTasksRes = tasksRes;
+    if (!resolvedTasksRes.ok) {
+      resolvedTasksRes = await api.selectAll(
+        'tasks?select=id,task_key,goal_id,parent_task_id,task_name,description,status,verification_status,task_role,execution_model,loop_script_status,claimed_by_agent_id,claimed_by_agent_name,claimed_session_id,claimed_at,heartbeat_at,claim_expires_at,current_step,blocker,required_capabilities,updated_at&status=not.in.(cancelled,abandoned)&order=updated_at.desc&limit=3000'
+      );
+    }
+
+    if (!resolvedTasksRes.ok) {
+      throw new Error(resolvedTasksRes.error || 'Unable to read WorkSocket tasks from Supabase.');
     }
 
     const goalById = new Map<string, Record<string, unknown>>(
@@ -1346,7 +1359,7 @@ export function createSubstrateService(
       }
     }
 
-    const tasks: WorkSocketTaskRecord[] = tasksRes.rows
+    const tasks: WorkSocketTaskRecord[] = resolvedTasksRes.rows
       .filter((row) => {
         const id = String(row.id || '');
         return Boolean(
