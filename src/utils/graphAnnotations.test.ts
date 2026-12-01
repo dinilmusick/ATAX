@@ -107,3 +107,22 @@ test('createObjectVariable and createEvalNode scaffold scoped variables and Eval
   assert.equal(ev.sourceType, 'string');
   assert.equal(ev.lastStatus, 'pending');
 });
+
+test('Vision -> Goal -> Task context propagation keeps proxy references without duplicating content', () => {
+  const visionNote = createStickyNote('visions:vision:v1', 0, 0, undefined, 'Vision Spec', []);
+  visionNote.text = 'Authoritative Vision spec';
+  const goalNote = createStickyNote('visions:goal:g1', 10, 10, undefined, 'Goal Note', []);
+  goalNote.text = 'Goal local note';
+
+  const taskResolved = resolveScopedContextNotes(
+    [visionNote, goalNote],
+    'visions:task:t1',
+    ['visions:goal:g1', 'visions:vision:v1']
+  );
+  assert.equal(taskResolved.length, 2);
+  assert.equal(taskResolved.every((n) => n.isProxy && n.readOnly), true);
+  assert.deepEqual(
+    taskResolved.map((n) => n.sourceNoteId).sort(),
+    [goalNote.id, visionNote.id].sort()
+  );
+});
