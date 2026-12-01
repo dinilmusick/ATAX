@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Pencil, Plus, Trash2, X } from 'lucide-react';
 import type { FieldPieceSpec, PortDataType, VariableScopeLevel } from '../types/substrate';
-import { isFieldNameDuplicate } from '../utils/graphFields';
+import { isFieldNameDuplicate, isPortDefined } from '../utils/graphFields';
 
 const PORT_DATA_TYPE_OPTIONS: PortDataType[] = [
   'any',
@@ -88,7 +88,7 @@ export function NodePortFieldsSection({
                 </option>
               ))}
             </select>
-            {isInsideOwnerGraph && onSpawnPortNode && (
+            {isInsideOwnerGraph && onSpawnPortNode && isPortDefined(portType, fields) && (
               <button
                 type="button"
                 data-testid={`spawn-${portDirection}-port-btn`}

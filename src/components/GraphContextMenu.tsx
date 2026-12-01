@@ -131,6 +131,9 @@ function renderSpawnOptionIcon(option: CompatibleSpawnOption) {
   if (option.actionType === 'spawn_workflow_capability') {
     return <Cpu className="w-3.5 h-3.5 text-[#DF6B3B] shrink-0" />;
   }
+  if (option.actionType === 'spawn_workflow_subworkflow') {
+    return <Workflow className="w-3.5 h-3.5 text-[#A78BFA] shrink-0" />;
+  }
   return <PlusSquare className="w-3.5 h-3.5 shrink-0" style={{ color: option.accentColor }} />;
 }
 

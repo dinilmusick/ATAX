@@ -11,7 +11,14 @@ import {
 } from './server/humanTaskWorkspace.ts';
 import { inspectSupabaseConnection } from './server/supabaseVault.ts';
 import { createHandler as createMcpHandler } from './tools/atax-mcp/worker.mjs';
-import { getVisualState, setVisualState } from './tools/atax-mcp/visual-store.mjs';
+import {
+  createCapabilityInStore,
+  deleteCapabilityFromStore,
+  getVisualState,
+  mergeCapabilitiesWithStore,
+  setVisualState,
+  updateCapabilityInStore,
+} from './tools/atax-mcp/visual-store.mjs';
 import { createSkillService } from './server/skills.ts';
 
 const rootDir = dirname(fileURLToPath(import.meta.url));
@@ -247,12 +254,69 @@ app.get('/api/substrate/skills', (_req, res) => {
   );
 });
 
-app.get('/api/substrate/capabilities', (_req, res) => {
-  void handleSubstrate(
-    res,
-    () => substrateService.getCapabilitiesCatalog(),
-    'Unable to query capabilities catalog from Supabase.'
-  );
+app.get('/api/substrate/capabilities', async (_req, res) => {
+  const conn = inspectSupabaseConnection(process.env);
+  if (!conn.configured) {
+    res.json({
+      capabilities: mergeCapabilitiesWithStore([]),
+      fetchedAt: new Date().toISOString(),
+    });
+    return;
+  }
+  try {
+    const base = await substrateService.getCapabilitiesCatalog();
+    res.json({
+      capabilities: mergeCapabilitiesWithStore(base.capabilities || []),
+      fetchedAt: base.fetchedAt || new Date().toISOString(),
+    });
+  } catch (err) {
+    const overlayCaps = mergeCapabilitiesWithStore([]);
+    if (overlayCaps.length > 0) {
+      res.json({
+        capabilities: overlayCaps,
+        fetchedAt: new Date().toISOString(),
+      });
+      return;
+    }
+    res.status(502).json({
+      error: err instanceof Error ? err.message : 'Unable to query capabilities catalog from Supabase.',
+    });
+  }
+});
+
+app.post('/api/substrate/capabilities', (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    if (!body.name || typeof body.name !== 'string' || !body.name.trim()) {
+      res.status(400).json({ error: 'Capability name is required.' });
+      return;
+    }
+    const created = createCapabilityInStore(body);
+    res.status(201).json({ capability: created });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create capability.' });
+  }
+});
+
+app.put('/api/substrate/capabilities/:id', (req, res) => {
+  try {
+    const id = decodeURIComponent(req.params.id);
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const updated = updateCapabilityInStore(id, body);
+    res.json({ capability: updated });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update capability.' });
+  }
+});
+
+app.delete('/api/substrate/capabilities/:id', (req, res) => {
+  try {
+    const id = decodeURIComponent(req.params.id);
+    const result = deleteCapabilityFromStore(id);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to delete capability.' });
+  }
 });
 
 app.get('/api/substrate/visual-state', (_req, res) => {

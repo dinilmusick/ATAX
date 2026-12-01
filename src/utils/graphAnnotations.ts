@@ -1,4 +1,5 @@
 import type {
+  AttachedCapabilityItem,
   BranchingNodeItem,
   BranchingNodeKind,
   CustomDomainNodeItem,
@@ -22,7 +23,12 @@ import type {
   WorkflowAspectNodeItem,
   WorkflowCapabilityNodeItem,
   WorkflowDefinition,
+  WorkflowSubWorkflowNodeItem,
 } from '../types/substrate';
+import {
+  loadSavedViewports,
+  saveSavedViewportsMap,
+} from './graphViewport';
 
 export const DEFAULT_NODE_BODY_COLORS: Record<NodeTypeKey, string> = {
   vision: '#0A2920',
@@ -33,7 +39,9 @@ export const DEFAULT_NODE_BODY_COLORS: Record<NodeTypeKey, string> = {
   system: '#24130E',
   subsystem: '#1E1233',
   capability: '#1C1427',
+  attached_capability: '#1C1427',
   capability_aspect: '#14242B',
+  sub_workflow: '#1B1932',
   object_variable: '#132A2E',
   field_break: '#142233',
   eval_node: '#2A1B2E',
@@ -86,7 +94,9 @@ const STORAGE_KEYS = {
   workflows: 'atax.workflows.v1',
   workflowCapabilityNodes: 'atax.workflowCapabilityNodes.v1',
   workflowAspectNodes: 'atax.workflowAspectNodes.v1',
+  workflowSubWorkflowNodes: 'atax.workflowSubWorkflowNodes.v1',
   nodePortSchemas: 'atax.nodePortSchemas.v1',
+  attachedCapabilities: 'atax.attachedCapabilities.v1',
 };
 
 function canUseStorage(): boolean {
@@ -123,7 +133,10 @@ export function syncVisualStateToServer(): void {
         workflows: loadWorkflows(),
         workflowCapabilityNodes: loadWorkflowCapabilityNodes(),
         workflowAspectNodes: loadWorkflowAspectNodes(),
+        workflowSubWorkflowNodes: loadWorkflowSubWorkflowNodes(),
+        attachedCapabilities: loadAttachedCapabilities(),
         savedPositions: loadSavedNodePositions(),
+        savedViewports: loadSavedViewports(),
         nodeColors: loadNodeColorPreferences(),
         deadlineOverrides: loadDeadlineOverrides(),
         nodePortSchemas: loadNodePortSchemas(),
@@ -184,8 +197,21 @@ export async function pullVisualStateFromServer(): Promise<boolean> {
     if (Array.isArray(data.workflowAspectNodes)) {
       writeJsonToStorage(STORAGE_KEYS.workflowAspectNodes, data.workflowAspectNodes, false);
     }
+    if (Array.isArray(data.workflowSubWorkflowNodes)) {
+      writeJsonToStorage(STORAGE_KEYS.workflowSubWorkflowNodes, data.workflowSubWorkflowNodes, false);
+    }
+    if (Array.isArray(data.attachedCapabilities)) {
+      writeJsonToStorage(STORAGE_KEYS.attachedCapabilities, data.attachedCapabilities, false);
+    }
     if (data.savedPositions && typeof data.savedPositions === 'object') {
       writeJsonToStorage(STORAGE_KEYS.savedPositions, data.savedPositions, false);
+    }
+    if (data.savedViewports && typeof data.savedViewports === 'object' && !Array.isArray(data.savedViewports)) {
+      const existingViewports = loadSavedViewports();
+      saveSavedViewportsMap({
+        ...(data.savedViewports as Record<string, { x: number; y: number; zoom: number }>),
+        ...existingViewports,
+      });
     }
     if (data.nodeColors && typeof data.nodeColors === 'object') {
       writeJsonToStorage(STORAGE_KEYS.colors, data.nodeColors, false);
@@ -200,6 +226,37 @@ export async function pullVisualStateFromServer(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export function loadAttachedCapabilities(): AttachedCapabilityItem[] {
+  return readJsonFromStorage<AttachedCapabilityItem[]>(STORAGE_KEYS.attachedCapabilities, []);
+}
+
+export function saveAttachedCapabilities(items: AttachedCapabilityItem[]): void {
+  writeJsonToStorage(STORAGE_KEYS.attachedCapabilities, items);
+}
+
+export function createAttachedCapability(
+  scopeKey: string,
+  kind: 'capability' | 'workflow',
+  targetId: string,
+  title: string,
+  x: number,
+  y: number,
+  targetSlug?: string,
+  description?: string
+): AttachedCapabilityItem {
+  return {
+    id: `attcap-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    scopeKey,
+    kind,
+    targetId,
+    targetSlug,
+    title,
+    description,
+    x: Math.round(x),
+    y: Math.round(y),
+  };
 }
 
 function writeJsonToStorage(key: string, value: unknown, shouldSync = true): void {
@@ -470,6 +527,15 @@ export function loadWorkflowAspectNodes(): WorkflowAspectNodeItem[] {
 
 export function saveWorkflowAspectNodes(items: WorkflowAspectNodeItem[]): void {
   writeJsonToStorage(STORAGE_KEYS.workflowAspectNodes, items);
+}
+
+export function loadWorkflowSubWorkflowNodes(): WorkflowSubWorkflowNodeItem[] {
+  const parsed = readJsonFromStorage<unknown>(STORAGE_KEYS.workflowSubWorkflowNodes, []);
+  return Array.isArray(parsed) ? (parsed as WorkflowSubWorkflowNodeItem[]) : [];
+}
+
+export function saveWorkflowSubWorkflowNodes(items: WorkflowSubWorkflowNodeItem[]): void {
+  writeJsonToStorage(STORAGE_KEYS.workflowSubWorkflowNodes, items);
 }
 
 export function createWorkflowDefinition(

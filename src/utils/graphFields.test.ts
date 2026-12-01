@@ -7,6 +7,7 @@ import {
   extractFieldPreviewValue,
   inferFieldsFromJsonValue,
   isFieldNameDuplicate,
+  isPortDefined,
   parseFieldHandleRole,
   removePortField,
   resolveLiveSchemaFieldsForVariable,
@@ -15,11 +16,53 @@ import {
 } from './graphFields';
 import { createObjectVariable, getEncompassedScopeKey } from './graphAnnotations';
 
-test('buildParentPortVariables exposes Get-only Input and Set-only Output for vision, goal, and task scopes', () => {
+test('isPortDefined strictly checks whether fields or non-any portType are present', () => {
+  assert.equal(isPortDefined('any', []), false);
+  assert.equal(isPortDefined(undefined, []), false);
+  assert.equal(isPortDefined(null, []), false);
+  assert.equal(isPortDefined('string', []), true);
+  assert.equal(isPortDefined('json', []), true);
+  assert.equal(isPortDefined('any', [{ id: 'f1', name: 'repo', valueType: 'string' }]), true);
+});
+
+test('buildParentPortVariables returns no ports when inputs and outputs are undefined, and only returns defined ports', () => {
   assert.deepEqual(
     buildParentPortVariables({ navLevel: 'root', parentNode: { id: 'v1' } }),
     []
   );
+
+  // Both undefined (empty fields, 'any' type)
+  assert.deepEqual(
+    buildParentPortVariables({
+      navLevel: 'vision',
+      parentNode: { id: 'v0', title: 'Empty Vision', inputType: 'any', outputType: 'any', inputFields: [], outputFields: [] },
+    }),
+    []
+  );
+
+  // Only input defined
+  const onlyInput = buildParentPortVariables({
+    navLevel: 'goal',
+    parentNode: { id: 'g0', title: 'Input Only Goal', inputType: 'string', outputType: 'any', inputFields: [], outputFields: [] },
+  });
+  assert.equal(onlyInput.length, 1);
+  assert.equal(onlyInput[0].portBinding, 'input');
+  assert.equal(onlyInput[0].name, 'Goal Input');
+
+  // Only output defined via fields
+  const onlyOutput = buildParentPortVariables({
+    navLevel: 'task',
+    parentNode: {
+      id: 't0',
+      title: 'Output Only Task',
+      inputType: 'any',
+      inputFields: [],
+      outputFields: [{ id: 'f1', name: 'result', valueType: 'string' }],
+    },
+  });
+  assert.equal(onlyOutput.length, 1);
+  assert.equal(onlyOutput[0].portBinding, 'output');
+  assert.equal(onlyOutput[0].name, 'Task Output');
 
   const visionScope = getEncompassedScopeKey('vision', 'v1');
   const existing = [
@@ -64,6 +107,7 @@ test('buildParentPortVariables exposes Get-only Input and Set-only Output for vi
     navLevel: 'task',
     parentNode: { id: 't1', title: 'Task One', inputType: 'boolean', outputType: 'json' },
   });
+  assert.equal(taskPorts[0].name, 'Task Input');
   assert.equal(taskPorts[0].name, 'Task Input');
   assert.equal(taskPorts[1].name, 'Task Output');
   assert.equal(taskPorts[1].valueType, 'json');

@@ -22,9 +22,11 @@ export const DEFAULT_NODE_BODY_COLORS = Object.freeze({
   subsystem: '#1E1233',
   capability: '#1C1427',
   capability_aspect: '#14242B',
+  sub_workflow: '#1B1932',
   object_variable: '#132A2E',
   field_break: '#142233',
   eval_node: '#2A1B2E',
+  attached_capability: '#1C1427',
   multi_in_single_out: '#0B2A30',
   single_in_multi_out: '#331016',
   fan_out: '#162712',
@@ -45,13 +47,19 @@ function defaultState() {
     workflows: [],
     workflowCapabilityNodes: [],
     workflowAspectNodes: [],
+    workflowSubWorkflowNodes: [],
+    attachedCapabilities: [],
     savedPositions: {},
+    savedViewports: {},
     nodeColors: {
       byType: { ...DEFAULT_NODE_BODY_COLORS },
       byNodeId: {},
     },
     deadlineOverrides: {},
     nodePortSchemas: {},
+    customCapabilities: [],
+    capabilityOverrides: {},
+    deletedCapabilityIds: [],
   };
 }
 
@@ -134,7 +142,16 @@ export function setVisualState(incoming) {
     workflowAspectNodes: Array.isArray(incoming.workflowAspectNodes)
       ? incoming.workflowAspectNodes
       : storeState.workflowAspectNodes,
+    workflowSubWorkflowNodes: Array.isArray(incoming.workflowSubWorkflowNodes)
+      ? incoming.workflowSubWorkflowNodes
+      : storeState.workflowSubWorkflowNodes,
+    attachedCapabilities: Array.isArray(incoming.attachedCapabilities)
+      ? incoming.attachedCapabilities
+      : storeState.attachedCapabilities,
     savedPositions: incoming.savedPositions && typeof incoming.savedPositions === 'object' ? incoming.savedPositions : storeState.savedPositions,
+    savedViewports: incoming.savedViewports && typeof incoming.savedViewports === 'object' && !Array.isArray(incoming.savedViewports)
+      ? incoming.savedViewports
+      : storeState.savedViewports,
     nodeColors: incoming.nodeColors && typeof incoming.nodeColors === 'object' ? {
       byType: { ...DEFAULT_NODE_BODY_COLORS, ...(incoming.nodeColors.byType || {}) },
       byNodeId: { ...(incoming.nodeColors.byNodeId || {}) },
@@ -145,6 +162,163 @@ export function setVisualState(incoming) {
   };
   saveStoreToDisk();
   return getVisualState();
+}
+
+// ---------------- CAPABILITY OVERLAY ----------------
+
+function slugifyCap(input) {
+  const cleaned = String(input || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return cleaned || `capability-${Date.now().toString(36)}`;
+}
+
+function normalizeCapPayload(input, fallbackId) {
+  const name = String(input?.name || input?.slug || 'Untitled Capability').trim();
+  const slug = slugifyCap(input?.slug || name);
+  const id = String(input?.id || fallbackId || `custom-cap-${slug}-${Date.now().toString(36)}`).trim();
+  return {
+    id,
+    slug,
+    name,
+    description: typeof input?.description === 'string' ? input.description : '',
+    status: typeof input?.status === 'string' && input.status.trim() ? input.status.trim() : 'active',
+    isSkillBacked: Boolean(input?.isSkillBacked),
+    skills: Array.isArray(input?.skills) ? input.skills : [],
+    services: Array.isArray(input?.services) ? input.services : [],
+    scripts: Array.isArray(input?.scripts) ? input.scripts : [],
+    repos: Array.isArray(input?.repos) ? input.repos : [],
+    endpoints: Array.isArray(input?.endpoints) ? input.endpoints : [],
+    mcpServers: Array.isArray(input?.mcpServers) ? input.mcpServers : [],
+    mcpExports: Array.isArray(input?.mcpExports) ? input.mcpExports : [],
+  };
+}
+
+export function getCapabilityOverlayState() {
+  return {
+    customCapabilities: Array.isArray(storeState.customCapabilities) ? storeState.customCapabilities : [],
+    capabilityOverrides:
+      storeState.capabilityOverrides && typeof storeState.capabilityOverrides === 'object'
+        ? storeState.capabilityOverrides
+        : {},
+    deletedCapabilityIds: Array.isArray(storeState.deletedCapabilityIds)
+      ? storeState.deletedCapabilityIds
+      : [],
+  };
+}
+
+export function mergeCapabilitiesWithStore(baseCapabilities = []) {
+  const overlay = getCapabilityOverlayState();
+  const deleted = new Set(overlay.deletedCapabilityIds);
+  const overrides = overlay.capabilityOverrides;
+  const resultMap = new Map();
+
+  const applyOverride = (cap, override) => {
+    if (!override) return cap;
+    return {
+      ...cap,
+      ...(override.name !== undefined ? { name: override.name } : {}),
+      ...(override.slug !== undefined ? { slug: override.slug } : {}),
+      ...(override.description !== undefined ? { description: override.description } : {}),
+      ...(override.status !== undefined ? { status: override.status } : {}),
+      ...(override.skills !== undefined ? { skills: override.skills } : {}),
+      ...(override.services !== undefined ? { services: override.services } : {}),
+      ...(override.scripts !== undefined ? { scripts: override.scripts } : {}),
+      ...(override.repos !== undefined ? { repos: override.repos } : {}),
+      ...(override.endpoints !== undefined ? { endpoints: override.endpoints } : {}),
+      ...(override.mcpServers !== undefined ? { mcpServers: override.mcpServers } : {}),
+      ...(override.mcpExports !== undefined ? { mcpExports: override.mcpExports } : {}),
+    };
+  };
+
+  for (const base of baseCapabilities) {
+    if (!base || deleted.has(base.id) || deleted.has(base.slug)) continue;
+    const override = overrides[base.id] || overrides[base.slug];
+    const merged = applyOverride(base, override);
+    resultMap.set(merged.id, merged);
+  }
+
+  for (const custom of overlay.customCapabilities) {
+    if (!custom || deleted.has(custom.id) || deleted.has(custom.slug)) continue;
+    const normalized = normalizeCapPayload(custom, custom.id);
+    const override = overrides[normalized.id] || overrides[normalized.slug];
+    resultMap.set(normalized.id, applyOverride(normalized, override));
+  }
+
+  return Array.from(resultMap.values()).sort((a, b) =>
+    String(a.name || '').localeCompare(String(b.name || ''))
+  );
+}
+
+export function createCapabilityInStore(input) {
+  const record = normalizeCapPayload(input);
+  storeState.deletedCapabilityIds = (storeState.deletedCapabilityIds || []).filter(
+    (d) => d !== record.id && d !== record.slug
+  );
+  storeState.customCapabilities = [
+    ...(storeState.customCapabilities || []).filter((c) => c.id !== record.id),
+    record,
+  ];
+  saveStoreToDisk();
+  return record;
+}
+
+export function updateCapabilityInStore(idOrSlug, patch) {
+  const customIdx = (storeState.customCapabilities || []).findIndex(
+    (c) => c.id === idOrSlug || c.slug === idOrSlug
+  );
+  if (customIdx >= 0) {
+    const existing = storeState.customCapabilities[customIdx];
+    const updated = normalizeCapPayload({ ...existing, ...patch, id: existing.id }, existing.id);
+    storeState.customCapabilities[customIdx] = updated;
+    if (storeState.capabilityOverrides?.[existing.id]) {
+      delete storeState.capabilityOverrides[existing.id];
+    }
+    saveStoreToDisk();
+    return updated;
+  }
+
+  const key = String(idOrSlug);
+  const existingOverride = storeState.capabilityOverrides?.[key] || {};
+  const mergedOverride = {
+    ...existingOverride,
+    ...(patch.name !== undefined ? { name: String(patch.name).trim() } : {}),
+    ...(patch.slug !== undefined ? { slug: slugifyCap(patch.slug) } : {}),
+    ...(patch.description !== undefined ? { description: String(patch.description) } : {}),
+    ...(patch.status !== undefined ? { status: String(patch.status) } : {}),
+    ...(Array.isArray(patch.skills) ? { skills: patch.skills } : {}),
+    ...(Array.isArray(patch.services) ? { services: patch.services } : {}),
+    ...(Array.isArray(patch.scripts) ? { scripts: patch.scripts } : {}),
+    ...(Array.isArray(patch.repos) ? { repos: patch.repos } : {}),
+    ...(Array.isArray(patch.endpoints) ? { endpoints: patch.endpoints } : {}),
+    ...(Array.isArray(patch.mcpServers) ? { mcpServers: patch.mcpServers } : {}),
+    ...(Array.isArray(patch.mcpExports) ? { mcpExports: patch.mcpExports } : {}),
+  };
+  storeState.capabilityOverrides = {
+    ...(storeState.capabilityOverrides || {}),
+    [key]: mergedOverride,
+  };
+  saveStoreToDisk();
+  return normalizeCapPayload({ id: key, ...patch, ...mergedOverride }, key);
+}
+
+export function deleteCapabilityFromStore(idOrSlug) {
+  const key = String(idOrSlug);
+  storeState.customCapabilities = (storeState.customCapabilities || []).filter(
+    (c) => c.id !== key && c.slug !== key
+  );
+  if (storeState.capabilityOverrides && storeState.capabilityOverrides[key]) {
+    const nextOverrides = { ...storeState.capabilityOverrides };
+    delete nextOverrides[key];
+    storeState.capabilityOverrides = nextOverrides;
+  }
+  const deleted = new Set(storeState.deletedCapabilityIds || []);
+  deleted.add(key);
+  storeState.deletedCapabilityIds = Array.from(deleted);
+  saveStoreToDisk();
+  return { success: true, id: key };
 }
 
 // ---------------- STICKY NOTES ----------------

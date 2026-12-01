@@ -7,18 +7,23 @@ import {
   Globe,
   Server,
   Terminal,
+  Workflow,
 } from 'lucide-react';
 import type {
   CapabilityRecord,
   WorkflowAspectKind,
   WorkflowAspectNodeItem,
   WorkflowCapabilityNodeItem,
+  WorkflowDefinition,
+  WorkflowSubWorkflowNodeItem,
 } from '../types/substrate';
 import { DEFAULT_NODE_BODY_COLORS } from '../utils/graphAnnotations';
 import { getContrastTextPalette } from '../utils/deadlineHighlight';
+import type { SubWorkflowPortSpec } from '../utils/workflowComposition';
 
 export const CAPABILITY_WORKFLOW_NODE_SIZE = { width: 320, height: 196 };
 export const CAPABILITY_ASPECT_NODE_SIZE = { width: 292, height: 176 };
+export const SUB_WORKFLOW_NODE_SIZE = { width: 304, height: 176 };
 
 export interface EnrichedCapabilityWorkflowNodeData extends WorkflowCapabilityNodeItem {
   capability?: CapabilityRecord;
@@ -27,6 +32,18 @@ export interface EnrichedCapabilityWorkflowNodeData extends WorkflowCapabilityNo
 }
 
 export interface EnrichedCapabilityAspectNodeData extends WorkflowAspectNodeItem {
+  customBodyColor?: string;
+  [key: string]: unknown;
+}
+
+export interface EnrichedSubWorkflowNodeData extends WorkflowSubWorkflowNodeItem {
+  targetWorkflow?: WorkflowDefinition;
+  inputPorts: SubWorkflowPortSpec[];
+  outputPorts: SubWorkflowPortSpec[];
+  capabilityCount: number;
+  aspectCount: number;
+  nestedWorkflowCount: number;
+  stepLabels: string[];
   customBodyColor?: string;
   [key: string]: unknown;
 }
@@ -347,6 +364,141 @@ export const CapabilityAspectNode = React.memo(function CapabilityAspectNode({
                 borderColor: fill,
               }}
               className="!w-3 !h-3 !border-2 !rounded-full"
+            />
+          </React.Fragment>
+        );
+      })}
+    </div>
+  );
+});
+
+/**
+ * Callable Sub-Workflow Node inside another Workflow:
+ * - Exposes workflow input/output handles derived from the child workflow's nodes.
+ * - Double-clicking enters the referenced child workflow.
+ */
+export const SubWorkflowCallNode = React.memo(function SubWorkflowCallNode({
+  data,
+  selected,
+}: NodeProps) {
+  const node = data as unknown as EnrichedSubWorkflowNodeData;
+  const fill = node.customBodyColor || DEFAULT_NODE_BODY_COLORS.sub_workflow;
+  const palette = getContrastTextPalette(fill);
+  const accent = '#A78BFA';
+  const stroke = selected ? '#F7F3EC' : accent;
+
+  const inputPorts =
+    node.inputPorts && node.inputPorts.length > 0
+      ? node.inputPorts
+      : [{ id: 'wf-in:input', label: 'Input', kind: 'workflow' as const }];
+  const outputPorts =
+    node.outputPorts && node.outputPorts.length > 0
+      ? node.outputPorts
+      : [{ id: 'wf-out:output', label: 'Output', kind: 'workflow' as const }];
+
+  return (
+    <div
+      data-node-id={node.id}
+      data-target-workflow-id={node.targetWorkflowId}
+      className="relative w-full h-full rounded-sm cursor-grab active:cursor-grabbing select-none"
+      style={{
+        backgroundColor: fill,
+        border: `${selected ? '2px' : '1.5px'} solid ${stroke}`,
+        boxShadow: selected ? '0 0 0 2px rgba(167, 139, 250, 0.35)' : '0 8px 20px rgba(0,0,0,0.4)',
+      }}
+    >
+      {inputPorts.map((port, idx) => {
+        const top = getPortTopPercent(idx, inputPorts.length);
+        const color = port.kind === 'workflow' ? accent : ASPECT_META[port.kind].color;
+        return (
+          <React.Fragment key={port.id}>
+            <Handle
+              id={port.id}
+              type="target"
+              position={Position.Left}
+              style={{
+                top: `${top}%`,
+                backgroundColor: color,
+                borderColor: fill,
+              }}
+              className="!w-3.5 !h-3.5 !border-2 !rounded-full"
+            />
+            <span
+              className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-semibold uppercase tracking-tight max-w-[54px] truncate"
+              style={{ top: `${top}%`, color }}
+              title={port.label}
+            >
+              {port.label}
+            </span>
+          </React.Fragment>
+        );
+      })}
+
+      <div className="w-full h-full flex flex-col justify-between px-16 py-3">
+        <div
+          className="flex items-center justify-between gap-1.5 font-mono text-[9px] font-semibold uppercase tracking-wider"
+          style={{ color: accent }}
+        >
+          <span className="inline-flex items-center gap-1 truncate">
+            <Workflow className="w-3.5 h-3.5 shrink-0" />
+            <span>Sub-Workflow</span>
+          </span>
+          <span style={{ color: palette.mutedColor }}>
+            {node.targetWorkflow?.status || 'active'}
+          </span>
+        </div>
+
+        <div className="my-auto space-y-1 overflow-hidden">
+          <h3
+            className="font-display text-sm font-bold leading-snug line-clamp-1"
+            style={{ color: palette.titleColor }}
+          >
+            {node.targetWorkflow?.name || node.label}
+          </h3>
+          {node.targetWorkflow?.description && (
+            <p
+              className="text-[10px] leading-snug line-clamp-2"
+              style={{ color: palette.bodyColor }}
+            >
+              {node.targetWorkflow.description}
+            </p>
+          )}
+          <div className="font-mono text-[9px] truncate" style={{ color: palette.mutedColor }}>
+            {node.capabilityCount ?? 0} cap · {node.nestedWorkflowCount ?? 0} sub-wf · {node.aspectCount ?? 0} aspects
+          </div>
+        </div>
+
+        <div
+          className="pt-1 border-t font-mono text-[9px] flex items-center justify-between gap-2"
+          style={{ borderColor: palette.dividerColor, color: palette.mutedColor }}
+        >
+          <span>Double-click to open</span>
+          <span>Callable</span>
+        </div>
+      </div>
+
+      {outputPorts.map((port, idx) => {
+        const top = getPortTopPercent(idx, outputPorts.length);
+        const color = port.kind === 'workflow' ? accent : ASPECT_META[port.kind].color;
+        return (
+          <React.Fragment key={port.id}>
+            <span
+              className="pointer-events-none absolute right-2.5 -translate-y-1/2 font-mono text-[8px] font-semibold uppercase tracking-tight text-right max-w-[54px] truncate"
+              style={{ top: `${top}%`, color }}
+              title={port.label}
+            >
+              {port.label}
+            </span>
+            <Handle
+              id={port.id}
+              type="source"
+              position={Position.Right}
+              style={{
+                top: `${top}%`,
+                backgroundColor: color,
+                borderColor: fill,
+              }}
+              className="!w-3.5 !h-3.5 !border-2 !rounded-full"
             />
           </React.Fragment>
         );

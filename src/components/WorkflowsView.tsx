@@ -3,7 +3,6 @@ import {
   Background,
   BackgroundVariant,
   ConnectionMode,
-  Controls,
   MarkerType,
   MiniMap,
   ReactFlow,
@@ -21,14 +20,15 @@ import {
 import '@xyflow/react/dist/style.css';
 import {
   ArrowLeft,
+  ArrowUpRight,
   BookOpen,
   Check,
+  ChevronRight,
   Cpu,
   FolderGit2,
   GitBranch,
   GitMerge,
   Globe,
-  Palette,
   Plus,
   Search,
   Server,
@@ -47,7 +47,6 @@ import type {
   CustomEdgeItem,
   GroupingBoxItem,
   NodeColorPreferences,
-  NodeTypeKey,
   SavedNodePositionsMap,
   StickyNoteItem,
   WorkflowAspectKind,
@@ -55,6 +54,7 @@ import type {
   WorkflowAspectSelectedItem,
   WorkflowCapabilityNodeItem,
   WorkflowDefinition,
+  WorkflowSubWorkflowNodeItem,
 } from '../types/substrate';
 import {
   BRANCHING_NODE_SIZE,
@@ -63,19 +63,19 @@ import {
   SingleInMultiOutNode,
 } from './BranchingLogicNodes';
 import { GroupBoxNode, StickyNoteNode } from './GraphAnnotationNodes';
-import { GraphAppearancePopover } from './GraphAppearancePopover';
 import { GraphContextMenu, type ContextMenuState } from './GraphContextMenu';
 import { DndTileGrid, SortableTile } from './DndTileGrid';
 import { IconButton } from './IconButton';
 import {
   CAPABILITY_ASPECT_NODE_SIZE,
   CAPABILITY_WORKFLOW_NODE_SIZE,
+  SUB_WORKFLOW_NODE_SIZE,
   CapabilityAspectNode,
   CapabilityWorkflowNode,
+  SubWorkflowCallNode,
 } from './WorkflowNodes';
 import { useGraphInteraction } from '../hooks/useGraphInteraction';
 import {
-  DEFAULT_NODE_BODY_COLORS,
   appendUniqueCustomEdge,
   createBranchingNode,
   createCustomEdge,
@@ -91,19 +91,33 @@ import {
   loadStickyNotes,
   loadWorkflowAspectNodes,
   loadWorkflowCapabilityNodes,
+  loadWorkflowSubWorkflowNodes,
   loadWorkflows,
   pullVisualStateFromServer,
   resolveNodeBodyColor,
   saveBranchingNodes,
   saveCustomEdges,
   saveGroupingBoxes,
-  saveNodeColorPreferences,
   saveSavedNodePositions,
   saveStickyNotes,
   saveWorkflowAspectNodes,
   saveWorkflowCapabilityNodes,
+  saveWorkflowSubWorkflowNodes,
   saveWorkflows,
+  syncVisualStateToServer,
 } from '../utils/graphAnnotations';
+import {
+  computeOriginViewport,
+  loadSavedViewports,
+  resolveInitialViewportAction,
+  saveSavedViewport,
+  shouldIgnoreViewportShortcut,
+} from '../utils/graphViewport';
+import {
+  cascadeDeleteWorkflowSubNodes,
+  deriveSubWorkflowPorts,
+  getCallableWorkflowOptions,
+} from '../utils/workflowComposition';
 import {
   buildSpawnEdgeParams,
   getCompatibleSpawnOptions,
@@ -120,20 +134,13 @@ interface WorkflowsViewProps {
 const WORKFLOW_NODE_TYPES: NodeTypes = {
   capabilityNode: CapabilityWorkflowNode,
   capabilityAspectNode: CapabilityAspectNode,
+  subWorkflowNode: SubWorkflowCallNode,
   multiInSingleOutNode: MultiInSingleOutNode,
   singleInMultiOutNode: SingleInMultiOutNode,
   fanOutNode: FanOutNode,
   stickyNoteNode: StickyNoteNode,
   groupBoxNode: GroupBoxNode,
 };
-
-const WORKFLOW_APPEARANCE_TYPES: Array<{ key: NodeTypeKey; label: string }> = [
-  { key: 'capability', label: 'Capability' },
-  { key: 'capability_aspect', label: 'Aspect Node' },
-  { key: 'multi_in_single_out', label: 'Multi-In Selector' },
-  { key: 'single_in_multi_out', label: 'Branch Router' },
-  { key: 'fan_out', label: 'Fan-Out Fork' },
-];
 
 interface AspectCandidate {
   id: string;
@@ -283,25 +290,36 @@ function parseCapabilityHandle(
 
 interface WorkflowCanvasProps {
   workflow: WorkflowDefinition;
+  allWorkflows: WorkflowDefinition[];
   capabilities: CapabilityRecord[];
-  onBack: () => void;
+  workflowTrail: WorkflowDefinition[];
+  onBackToGrid: () => void;
+  onNavigateToTrailIndex: (index: number) => void;
+  onOpenSubWorkflow: (targetWorkflowId: string) => void;
   onUpdateWorkflow: (updated: WorkflowDefinition) => void;
 }
 
 function WorkflowCanvas({
   workflow,
+  allWorkflows,
   capabilities,
-  onBack,
+  workflowTrail,
+  onBackToGrid,
+  onNavigateToTrailIndex,
+  onOpenSubWorkflow,
   onUpdateWorkflow,
 }: WorkflowCanvasProps) {
   const scopeKey = `workflow:${workflow.id}`;
-  const { screenToFlowPosition, fitView } = useReactFlow();
+  const { screenToFlowPosition, fitView, setViewport, getViewport } = useReactFlow();
 
   const [capNodes, setCapNodes] = useState<WorkflowCapabilityNodeItem[]>(() =>
     loadWorkflowCapabilityNodes().filter((n) => n.workflowId === workflow.id)
   );
   const [aspectNodes, setAspectNodes] = useState<WorkflowAspectNodeItem[]>(() =>
     loadWorkflowAspectNodes().filter((n) => n.workflowId === workflow.id)
+  );
+  const [subWorkflowNodes, setSubWorkflowNodes] = useState<WorkflowSubWorkflowNodeItem[]>(() =>
+    loadWorkflowSubWorkflowNodes().filter((n) => n.workflowId === workflow.id)
   );
   const [branchingNodes, setBranchingNodes] = useState<BranchingNodeItem[]>(() =>
     loadBranchingNodes().filter((b) => b.scopeKey === scopeKey)
@@ -315,14 +333,11 @@ function WorkflowCanvas({
   const [customEdges, setCustomEdges] = useState<CustomEdgeItem[]>(() =>
     loadCustomEdges().filter((e) => e.scopeKey === scopeKey)
   );
-  const [colorPrefs, setColorPrefs] = useState<NodeColorPreferences>(() =>
-    loadNodeColorPreferences()
-  );
+  const [colorPrefs] = useState<NodeColorPreferences>(() => loadNodeColorPreferences());
   const [savedPositions, setSavedPositions] = useState<SavedNodePositionsMap>(() =>
     loadSavedNodePositions()
   );
 
-  const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [paneMenu, setPaneMenu] = useState<PaneMenuState | null>(null);
   const [handleSpawnMenu, setHandleSpawnMenu] = useState<ContextMenuState>(null);
   const [pendingCapConnect, setPendingCapConnect] = useState<{
@@ -331,14 +346,23 @@ function WorkflowCanvas({
     flowX: number;
     flowY: number;
   } | null>(null);
+  const [pendingSubWorkflowConnect, setPendingSubWorkflowConnect] = useState<{
+    origin: HandleDragOrigin;
+    option: CompatibleSpawnOption;
+    flowX: number;
+    flowY: number;
+  } | null>(null);
   const [capSearch, setCapSearch] = useState('');
+  const [subWorkflowSearch, setSubWorkflowSearch] = useState('');
   const [splitDialog, setSplitDialog] = useState<PendingSplitDialog | null>(null);
   const [selectedCandidateIds, setSelectedCandidateIds] = useState<string[]>([]);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [addCapOpen, setAddCapOpen] = useState(false);
+  const [addWorkflowOpen, setAddWorkflowOpen] = useState(false);
 
   const connectOriginRef = useRef<HandleDragOrigin | null>(null);
+  const initializedViewportScopeRef = useRef<string | null>(null);
 
   const capabilitiesBySlug = useMemo(() => {
     const map = new Map<string, CapabilityRecord>();
@@ -347,6 +371,24 @@ function WorkflowCanvas({
     }
     return map;
   }, [capabilities]);
+
+  const workflowsById = useMemo(() => {
+    const map = new Map<string, WorkflowDefinition>();
+    for (const wf of allWorkflows) {
+      map.set(wf.id, wf);
+    }
+    return map;
+  }, [allWorkflows]);
+
+  const allSubWorkflowNodesLive = useMemo(() => {
+    const others = loadWorkflowSubWorkflowNodes().filter((n) => n.workflowId !== workflow.id);
+    return [...others, ...subWorkflowNodes];
+  }, [subWorkflowNodes, workflow.id]);
+
+  const callableWorkflowOptions = useMemo(
+    () => getCallableWorkflowOptions(workflow.id, allWorkflows, allSubWorkflowNodesLive),
+    [allSubWorkflowNodesLive, allWorkflows, workflow.id]
+  );
 
   const persistCapNodes = useCallback(
     (
@@ -374,6 +416,22 @@ function WorkflowCanvas({
         const nextForWorkflow = typeof updater === 'function' ? updater(prev) : updater;
         const others = loadWorkflowAspectNodes().filter((n) => n.workflowId !== workflow.id);
         saveWorkflowAspectNodes([...others, ...nextForWorkflow]);
+        return nextForWorkflow;
+      });
+    },
+    [workflow.id]
+  );
+
+  const persistSubWorkflowNodes = useCallback(
+    (
+      updater:
+        | WorkflowSubWorkflowNodeItem[]
+        | ((prev: WorkflowSubWorkflowNodeItem[]) => WorkflowSubWorkflowNodeItem[])
+    ) => {
+      setSubWorkflowNodes((prev) => {
+        const nextForWorkflow = typeof updater === 'function' ? updater(prev) : updater;
+        const others = loadWorkflowSubWorkflowNodes().filter((n) => n.workflowId !== workflow.id);
+        saveWorkflowSubWorkflowNodes([...others, ...nextForWorkflow]);
         return nextForWorkflow;
       });
     },
@@ -471,6 +529,17 @@ function WorkflowCanvas({
         return changed ? next : prev;
       });
 
+      persistSubWorkflowNodes((prev) => {
+        let changed = false;
+        const next = prev.map((item) => {
+          const u = updateMap.get(item.id);
+          if (!u) return item;
+          changed = true;
+          return { ...item, x: u.x, y: u.y };
+        });
+        return changed ? next : prev;
+      });
+
       persistBranchingNodes((prev) => {
         let changed = false;
         const next = prev.map((item) => {
@@ -492,7 +561,7 @@ function WorkflowCanvas({
         return next;
       });
     },
-    [persistAspectNodes, persistBranchingNodes, persistCapNodes, scopeKey]
+    [persistAspectNodes, persistBranchingNodes, persistCapNodes, persistSubWorkflowNodes, scopeKey]
   );
 
   const handleAnnotationDragStop = useCallback(
@@ -520,6 +589,14 @@ function WorkflowCanvas({
 
   const rfNodes = useMemo<Node[]>(() => {
     const scopePos = savedPositions[scopeKey] || {};
+    const allCapsSnapshot = [
+      ...loadWorkflowCapabilityNodes().filter((n) => n.workflowId !== workflow.id),
+      ...capNodes,
+    ];
+    const allAspectsSnapshot = [
+      ...loadWorkflowAspectNodes().filter((n) => n.workflowId !== workflow.id),
+      ...aspectNodes,
+    ];
     const list: Node[] = [];
 
     for (const box of groupBoxes) {
@@ -595,6 +672,34 @@ function WorkflowCanvas({
       });
     }
 
+    for (const sw of subWorkflowNodes) {
+      const pos = scopePos[sw.id] || { x: sw.x, y: sw.y };
+      const targetWorkflow = workflowsById.get(sw.targetWorkflowId);
+      const summary = deriveSubWorkflowPorts({
+        targetWorkflowId: sw.targetWorkflowId,
+        capNodes: allCapsSnapshot,
+        aspectNodes: allAspectsSnapshot,
+        subWorkflowNodes: allSubWorkflowNodesLive,
+        capabilitiesBySlug,
+      });
+      list.push({
+        id: sw.id,
+        type: 'subWorkflowNode',
+        position: pos,
+        style: {
+          width: SUB_WORKFLOW_NODE_SIZE.width,
+          height: SUB_WORKFLOW_NODE_SIZE.height,
+        },
+        zIndex: 20,
+        data: {
+          ...sw,
+          targetWorkflow,
+          ...summary,
+          customBodyColor: resolveNodeBodyColor(colorPrefs, 'sub_workflow', sw.id),
+        },
+      });
+    }
+
     for (const br of branchingNodes) {
       const pos = scopePos[br.id] || { x: br.x, y: br.y };
       const typeMap: Record<BranchingNodeKind, string> = {
@@ -650,6 +755,7 @@ function WorkflowCanvas({
 
     return list;
   }, [
+    allSubWorkflowNodesLive,
     aspectNodes,
     branchingNodes,
     capNodes,
@@ -662,6 +768,9 @@ function WorkflowCanvas({
     savedPositions,
     scopeKey,
     stickyNotes,
+    subWorkflowNodes,
+    workflow.id,
+    workflowsById,
   ]);
 
   const rfEdges = useMemo<Edge[]>(() => {
@@ -694,6 +803,36 @@ function WorkflowCanvas({
   useEffect(() => {
     setEdges(rfEdges);
   }, [rfEdges, setEdges]);
+
+  // Restore saved viewport (zoom + pan) for this workflow, or fit only if unvisited
+  useEffect(() => {
+    if (initializedViewportScopeRef.current === scopeKey) return;
+    initializedViewportScopeRef.current = scopeKey;
+    const action = resolveInitialViewportAction(scopeKey, loadSavedViewports());
+    const timer = window.setTimeout(() => {
+      if (action.mode === 'restore') {
+        setViewport(action.viewport, { duration: 0 });
+      } else {
+        fitView({ padding: 0.2, duration: 180, maxZoom: 1.15 });
+      }
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [fitView, scopeKey, setViewport]);
+
+  // Press 'o' to pan to origin (0, 0) while preserving zoom
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      if (event.key !== 'o' && event.key !== 'O') return;
+      if (shouldIgnoreViewportShortcut(event.target as HTMLElement | null)) return;
+      event.preventDefault();
+      const originViewport = computeOriginViewport(getViewport().zoom);
+      setViewport(originViewport, { duration: 180 });
+      saveSavedViewport(scopeKey, originViewport, syncVisualStateToServer);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [getViewport, scopeKey, setViewport]);
 
   const { onNodeDragStart, onNodeDrag, onNodeDragStop } = useGraphInteraction({
     setNodes,
@@ -926,6 +1065,50 @@ function WorkflowCanvas({
     [pendingCapConnect, persistCapNodes, persistCustomEdges, scopeKey, workflow.id]
   );
 
+  const handleAddSubWorkflowNode = useCallback(
+    (targetWf: WorkflowDefinition, x: number, y: number): string => {
+      const id = `wf-sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const item: WorkflowSubWorkflowNodeItem = {
+        id,
+        workflowId: workflow.id,
+        targetWorkflowId: targetWf.id,
+        label: targetWf.name,
+        x: Math.round(x),
+        y: Math.round(y),
+      };
+      persistSubWorkflowNodes((prev) => [...prev, item]);
+      setPaneMenu(null);
+      setAddWorkflowOpen(false);
+      setSelectedNodeId(id);
+
+      if (pendingSubWorkflowConnect) {
+        const resolvedNewHandle =
+          pendingSubWorkflowConnect.origin.handleType === 'source'
+            ? 'wf-in:input'
+            : 'wf-out:output';
+        const edgeParams = buildSpawnEdgeParams(pendingSubWorkflowConnect.origin, id, {
+          ...pendingSubWorkflowConnect.option,
+          newNodeHandleId: resolvedNewHandle,
+        });
+        const edge = createCustomEdge(
+          scopeKey,
+          edgeParams.source,
+          edgeParams.target,
+          edgeParams.sourceHandle,
+          edgeParams.targetHandle,
+          edgeParams.label
+        );
+        if (edge) {
+          persistCustomEdges((prev) => appendUniqueCustomEdge(prev, edge));
+        }
+        setPendingSubWorkflowConnect(null);
+      }
+
+      return id;
+    },
+    [pendingSubWorkflowConnect, persistCustomEdges, persistSubWorkflowNodes, scopeKey, workflow.id]
+  );
+
   const handleAddBranching = useCallback(
     (kind: BranchingNodeKind, x: number, y: number): string => {
       const item = createBranchingNode(scopeKey, kind, x, y);
@@ -992,7 +1175,15 @@ function WorkflowCanvas({
 
       if (option.actionType === 'spawn_workflow_capability') {
         setPendingCapConnect({ origin, option, flowX, flowY });
+        setAddWorkflowOpen(false);
         setAddCapOpen(true);
+        return;
+      }
+
+      if (option.actionType === 'spawn_workflow_subworkflow') {
+        setPendingSubWorkflowConnect({ origin, option, flowX, flowY });
+        setAddCapOpen(false);
+        setAddWorkflowOpen(true);
         return;
       }
 
@@ -1037,6 +1228,7 @@ function WorkflowCanvas({
     (nodeId: string) => {
       persistCapNodes((prev) => prev.filter((n) => n.id !== nodeId));
       persistAspectNodes((prev) => prev.filter((n) => n.id !== nodeId));
+      persistSubWorkflowNodes((prev) => prev.filter((n) => n.id !== nodeId));
       persistBranchingNodes((prev) => prev.filter((b) => b.id !== nodeId));
       persistStickyNotes((prev) => prev.filter((s) => s.id !== nodeId));
       persistGroupBoxes((prev) => prev.filter((g) => g.id !== nodeId));
@@ -1061,6 +1253,7 @@ function WorkflowCanvas({
       persistCustomEdges,
       persistGroupBoxes,
       persistStickyNotes,
+      persistSubWorkflowNodes,
       scopeKey,
     ]
   );
@@ -1095,62 +1288,113 @@ function WorkflowCanvas({
     );
   }, [capabilities, capSearch]);
 
+  const filteredCallableWorkflowChoices = useMemo(() => {
+    const q = subWorkflowSearch.trim().toLowerCase();
+    if (!q) return callableWorkflowOptions;
+    return callableWorkflowOptions.filter(
+      (w) =>
+        w.name.toLowerCase().includes(q) ||
+        w.description.toLowerCase().includes(q)
+    );
+  }, [callableWorkflowOptions, subWorkflowSearch]);
+
   const selectedCapNode = capNodes.find((n) => n.id === selectedNodeId) || null;
   const selectedAspectNode = aspectNodes.find((n) => n.id === selectedNodeId) || null;
+  const selectedSubWorkflowNode = subWorkflowNodes.find((n) => n.id === selectedNodeId) || null;
   const selectedBranchNode = branchingNodes.find((b) => b.id === selectedNodeId) || null;
   const selectedEdge = customEdges.find((e) => e.id === selectedEdgeId) || null;
 
   return (
     <div className="flex flex-col h-[calc(100vh-7.5rem)] border border-[#382821] bg-[#160F0D] rounded-sm overflow-hidden relative">
-      {/* Top Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 border-b border-[#382821] bg-[#1A110E] z-20">
-        <div className="flex items-center gap-3 min-w-0">
+      {/* Top Breadcrumb Bar (Full-Width) */}
+      <div className="h-12 shrink-0 px-4 border-b border-[#382821] bg-[#1A110E] flex items-center gap-3 z-20">
+        <nav
+          aria-label="Workflow hierarchy"
+          className="flex items-center gap-1.5 min-w-0 flex-1 w-full overflow-x-auto py-1"
+        >
           <button
             type="button"
-            onClick={onBack}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono bg-[#241814] hover:bg-[#33221C] border border-[#4A362D] text-[#F2EBE1] rounded-xs cursor-pointer"
+            onClick={
+              workflowTrail.length > 1
+                ? () => onNavigateToTrailIndex(workflowTrail.length - 2)
+                : onBackToGrid
+            }
+            aria-label={
+              workflowTrail.length > 1
+                ? 'Back to parent workflow'
+                : 'Back to workflows list'
+            }
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-xs border border-[#3F2E27] bg-[#241814] hover:bg-[#33221C] hover:border-[#DF6B3B] text-[#D8CFC2] hover:text-[#F7F3EC] transition-colors cursor-pointer mr-1 shrink-0 font-mono text-[11px] font-light"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Workflows
+            <ArrowLeft className="w-3 h-3" />
+            <span>Back</span>
           </button>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h2 className="font-display text-base font-bold text-[#F7F3EC] truncate">
-                {workflow.name}
-              </h2>
-              <select
-                aria-label="Workflow status"
-                value={workflow.status}
-                onChange={(e) =>
-                  onUpdateWorkflow({
-                    ...workflow,
-                    status: e.target.value as WorkflowDefinition['status'],
-                    updatedAt: new Date().toISOString(),
-                  })
-                }
-                className="bg-[#140D0B] border border-[#4A362D] text-[10px] font-mono uppercase text-[#DF6B3B] px-1.5 py-0.5 rounded-xs cursor-pointer"
-              >
-                <option value="draft">draft</option>
-                <option value="active">active</option>
-                <option value="archived">archived</option>
-              </select>
-            </div>
-            <p className="text-[11px] font-mono text-[#9C8A7C] truncate">
-              Right-click canvas to add Capabilities or Branching Logic · Drag any handle onto empty
-              canvas to split into specific endpoints, scripts, MCP tools, repos, or skills
-            </p>
-          </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+          <ol className="flex items-center gap-1.5 font-mono text-[11px] font-light text-[#B9AA9D] list-none p-0 m-0">
+            <li className="inline-flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={onBackToGrid}
+                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-xs hover:bg-[#2C1E19] hover:text-[#F7F3EC] text-[#D8CFC2] font-light transition-colors cursor-pointer"
+              >
+                <Workflow className="w-3 h-3 text-[#DF6B3B] shrink-0" />
+                <span>Workflows</span>
+              </button>
+            </li>
+            {workflowTrail.map((crumbWf, idx) => {
+              const isLast = idx === workflowTrail.length - 1;
+              return (
+                <li key={`${crumbWf.id}-${idx}`} className="inline-flex items-center gap-1.5 shrink-0">
+                  <ChevronRight className="w-3 h-3 text-[#6E584B] shrink-0" aria-hidden="true" />
+                  {isLast ? (
+                    <span
+                      aria-current="location"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs bg-[#241814] text-[#F7F3EC] border border-[#594238] font-normal truncate max-w-[260px]"
+                    >
+                      <span className="truncate">{crumbWf.name}</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onNavigateToTrailIndex(idx)}
+                      className="inline-flex items-center gap-1.5 px-2 py-1 rounded-xs hover:bg-[#2C1E19] hover:text-[#F7F3EC] text-[#D8CFC2] font-light transition-colors cursor-pointer truncate max-w-[220px]"
+                    >
+                      <span className="truncate">{crumbWf.name}</span>
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+
+          <select
+            aria-label="Workflow status"
+            value={workflow.status}
+            onChange={(e) =>
+              onUpdateWorkflow({
+                ...workflow,
+                status: e.target.value as WorkflowDefinition['status'],
+                updatedAt: new Date().toISOString(),
+              })
+            }
+            className="ml-2 bg-[#140D0B] border border-[#4A362D] text-[10px] font-mono font-light uppercase text-[#DF6B3B] px-1.5 py-0.5 rounded-xs cursor-pointer shrink-0"
+          >
+            <option value="draft">draft</option>
+            <option value="active">active</option>
+            <option value="archived">archived</option>
+          </select>
+        </nav>
+
+        <div className="flex items-center gap-1.5 shrink-0">
           <div className="relative">
             <button
               type="button"
               onClick={() => {
                 setPendingCapConnect(null);
+                setAddWorkflowOpen(false);
                 setAddCapOpen((v) => !v);
               }}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-xs cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-mono bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-xs cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               Add Capability
@@ -1218,6 +1462,90 @@ function WorkflowCanvas({
             )}
           </div>
 
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setPendingSubWorkflowConnect(null);
+                setAddCapOpen(false);
+                setAddWorkflowOpen((v) => !v);
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-mono bg-[#2A1F42] hover:bg-[#3A2B5A] border border-[#A78BFA]/50 text-[#EDE9FE] rounded-xs cursor-pointer"
+            >
+              <Workflow className="w-3.5 h-3.5 text-[#A78BFA]" />
+              Call Workflow
+            </button>
+
+            {addWorkflowOpen && (
+              <div className="absolute right-0 mt-1.5 w-80 bg-[#1B120F] border border-[#A78BFA]/60 shadow-2xl rounded-sm p-2.5 z-50 space-y-2">
+                {pendingSubWorkflowConnect && (
+                  <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-xs bg-[#22193A] border border-[#A78BFA]/60 text-[10px] font-mono text-[#EDE9FE]">
+                    <span>Pick workflow to call on dropped wire</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingSubWorkflowConnect(null);
+                        setAddWorkflowOpen(false);
+                      }}
+                      className="text-[#C4B5FD] hover:text-[#F7F3EC] cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                )}
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[#8C7263] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={subWorkflowSearch}
+                    onChange={(e) => setSubWorkflowSearch(e.target.value)}
+                    placeholder="Filter callable workflows..."
+                    className="w-full bg-[#120C0A] border border-[#433129] text-xs text-[#F2EBE1] pl-8 pr-2 py-1.5 rounded-xs focus:outline-none focus:border-[#A78BFA]"
+                  />
+                </div>
+                <div className="max-h-60 overflow-y-auto space-y-1">
+                  {filteredCallableWorkflowChoices.map((wfChoice) => (
+                    <button
+                      key={wfChoice.id}
+                      type="button"
+                      onClick={() =>
+                        handleAddSubWorkflowNode(
+                          wfChoice,
+                          pendingSubWorkflowConnect
+                            ? pendingSubWorkflowConnect.flowX - SUB_WORKFLOW_NODE_SIZE.width * 0.5
+                            : 180 + (subWorkflowNodes.length % 4) * 340,
+                          pendingSubWorkflowConnect
+                            ? pendingSubWorkflowConnect.flowY - SUB_WORKFLOW_NODE_SIZE.height * 0.5
+                            : 180 + Math.floor(subWorkflowNodes.length / 4) * 220
+                        )
+                      }
+                      className="w-full text-left px-2.5 py-1.5 rounded-xs hover:bg-[#251D3A] border border-transparent hover:border-[#A78BFA]/40 space-y-0.5 cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-[#F7F3EC] truncate">
+                          {wfChoice.name}
+                        </span>
+                        <span className="font-mono text-[9px] uppercase text-[#A78BFA] shrink-0">
+                          {wfChoice.status}
+                        </span>
+                      </div>
+                      {wfChoice.description && (
+                        <div className="text-[10px] text-[#A89688] truncate">
+                          {wfChoice.description}
+                        </div>
+                      )}
+                    </button>
+                  ))}
+                  {filteredCallableWorkflowChoices.length === 0 && (
+                    <div className="text-xs font-mono text-[#7C695D] p-2 text-center">
+                      No other cycle-free workflows available
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
           <IconButton
             label="Add Multi-In Selector"
             onClick={() => handleAddBranching('multi_in_single_out', 220, 220)}
@@ -1239,50 +1567,12 @@ function WorkflowCanvas({
           <IconButton label="Add Sticky Note" onClick={() => handleAddSticky(240, 140)}>
             <StickyNote className="w-4 h-4 text-[#FEF08A]" />
           </IconButton>
-          <IconButton
-            label="Node Colors"
-            active={appearanceOpen}
-            onClick={() => setAppearanceOpen((v) => !v)}
-          >
-            <Palette className="w-4 h-4" />
-          </IconButton>
-          <button
-            type="button"
-            onClick={() => fitView({ padding: 0.2 })}
-            className="px-2.5 py-1.5 text-xs font-mono bg-[#241814] hover:bg-[#33221C] border border-[#4A362D] text-[#DFE4D8] rounded-xs cursor-pointer"
-          >
-            Fit
-          </button>
         </div>
       </div>
 
-      <GraphAppearancePopover
-        open={appearanceOpen}
-        onClose={() => setAppearanceOpen(false)}
-        nodeTypes={WORKFLOW_APPEARANCE_TYPES}
-        colorPrefs={colorPrefs}
-        showDeadlineLegend={false}
-        onChangeTypeColor={(nodeType, color) => {
-          const next = {
-            ...colorPrefs,
-            byType: { ...colorPrefs.byType, [nodeType]: color },
-          };
-          setColorPrefs(next);
-          saveNodeColorPreferences(next);
-        }}
-        onResetColors={() => {
-          const next = {
-            byType: { ...DEFAULT_NODE_BODY_COLORS },
-            byNodeId: {},
-          };
-          setColorPrefs(next);
-          saveNodeColorPreferences(next);
-        }}
-      />
-
       {/* Canvas + Inspector */}
       <div className="flex-1 flex min-h-0 relative">
-        <div className="flex-1 h-full relative">
+        <div className="flex-1 h-full relative" data-testid="workflows-react-flow">
           <ReactFlow
             nodes={nodes}
             edges={edges}
@@ -1299,6 +1589,16 @@ function WorkflowCanvas({
             onNodeDragStart={onNodeDragStart}
             onNodeDrag={onNodeDrag}
             onNodeDragStop={onNodeDragStop}
+            zoomOnDoubleClick={false}
+            onNodeDoubleClick={(_, node) => {
+              if (node.type === 'subWorkflowNode') {
+                const targetWorkflowId = (node.data as { targetWorkflowId?: string })
+                  ?.targetWorkflowId;
+                if (targetWorkflowId && workflowsById.has(targetWorkflowId)) {
+                  onOpenSubWorkflow(targetWorkflowId);
+                }
+              }
+            }}
             onNodeClick={(_, node) => {
               setSelectedNodeId(node.id);
               setSelectedEdgeId(null);
@@ -1313,6 +1613,9 @@ function WorkflowCanvas({
               setHandleSpawnMenu(null);
               setSplitDialog(null);
             }}
+            onMoveEnd={(_, viewport) => {
+              saveSavedViewport(scopeKey, viewport, syncVisualStateToServer);
+            }}
             onPaneClick={() => {
               setSelectedNodeId(null);
               setSelectedEdgeId(null);
@@ -1320,13 +1623,17 @@ function WorkflowCanvas({
               setHandleSpawnMenu(null);
               setSplitDialog(null);
               setAddCapOpen(false);
+              setAddWorkflowOpen(false);
               setPendingCapConnect(null);
+              setPendingSubWorkflowConnect(null);
             }}
             onPaneContextMenu={(e) => {
               e.preventDefault();
               const flowPos = screenToFlowPosition({ x: e.clientX, y: e.clientY });
               setSplitDialog(null);
               setHandleSpawnMenu(null);
+              setAddCapOpen(false);
+              setAddWorkflowOpen(false);
               setPaneMenu({
                 screenX: e.clientX,
                 screenY: e.clientY,
@@ -1334,7 +1641,6 @@ function WorkflowCanvas({
                 flowY: Math.round(flowPos.y),
               });
             }}
-            fitView
             className="bg-[#120C0A]"
           >
             <Background
@@ -1343,7 +1649,6 @@ function WorkflowCanvas({
               size={1}
               color="#382821"
             />
-            <Controls className="!bg-[#1B120F] !border-[#4A362D] !text-[#F2EBE1]" />
             <MiniMap
               className="!bg-[#1B120F] !border-[#4A362D]"
               nodeColor="#DF6B3B"
@@ -1385,7 +1690,7 @@ function WorkflowCanvas({
                   placeholder="Search capability..."
                   className="w-full bg-[#120C0A] border border-[#433129] text-xs text-[#F2EBE1] px-2 py-1 rounded-xs focus:outline-none focus:border-[#DF6B3B]"
                 />
-                <div className="max-h-36 overflow-y-auto space-y-0.5">
+                <div className="max-h-28 overflow-y-auto space-y-0.5">
                   {filteredCapChoices.map((cap) => (
                     <button
                       key={cap.id}
@@ -1401,6 +1706,37 @@ function WorkflowCanvas({
                       </span>
                     </button>
                   ))}
+                </div>
+              </div>
+
+              <div className="pt-1.5 border-t border-[#382821] space-y-1">
+                <div className="font-mono text-[10px] uppercase text-[#A78BFA]">
+                  Call Sub-Workflow
+                </div>
+                <div className="max-h-24 overflow-y-auto space-y-0.5">
+                  {callableWorkflowOptions.map((wfChoice) => (
+                    <button
+                      key={wfChoice.id}
+                      type="button"
+                      onClick={() =>
+                        handleAddSubWorkflowNode(wfChoice, paneMenu.flowX, paneMenu.flowY)
+                      }
+                      className="w-full text-left px-2 py-1 text-xs rounded-xs hover:bg-[#251D3A] flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-1.5 truncate">
+                        <Workflow className="w-3 h-3 text-[#A78BFA] shrink-0" />
+                        <span className="truncate">{wfChoice.name}</span>
+                      </span>
+                      <span className="font-mono text-[9px] uppercase text-[#A78BFA] shrink-0">
+                        {wfChoice.status}
+                      </span>
+                    </button>
+                  ))}
+                  {callableWorkflowOptions.length === 0 && (
+                    <div className="px-2 py-1 text-[10px] font-mono text-[#7C695D]">
+                      No cycle-free workflows to call
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1579,7 +1915,11 @@ function WorkflowCanvas({
         </div>
 
         {/* Right Inspector Panel */}
-        {(selectedCapNode || selectedAspectNode || selectedBranchNode || selectedEdge) && (
+        {(selectedCapNode ||
+          selectedAspectNode ||
+          selectedSubWorkflowNode ||
+          selectedBranchNode ||
+          selectedEdge) && (
           <aside className="w-80 border-l border-[#382821] bg-[#1A110E] p-4 overflow-y-auto space-y-4">
             {selectedCapNode && (
               <>
@@ -1710,6 +2050,84 @@ function WorkflowCanvas({
               </>
             )}
 
+            {selectedSubWorkflowNode && (() => {
+              const targetWf = workflowsById.get(selectedSubWorkflowNode.targetWorkflowId);
+              const allCapsSnapshot = [
+                ...loadWorkflowCapabilityNodes().filter((n) => n.workflowId !== workflow.id),
+                ...capNodes,
+              ];
+              const allAspectsSnapshot = [
+                ...loadWorkflowAspectNodes().filter((n) => n.workflowId !== workflow.id),
+                ...aspectNodes,
+              ];
+              const summary = deriveSubWorkflowPorts({
+                targetWorkflowId: selectedSubWorkflowNode.targetWorkflowId,
+                capNodes: allCapsSnapshot,
+                aspectNodes: allAspectsSnapshot,
+                subWorkflowNodes: allSubWorkflowNodesLive,
+                capabilitiesBySlug,
+              });
+              return (
+                <>
+                  <div className="flex items-center justify-between gap-2 border-b border-[#382821] pb-2">
+                    <div className="inline-flex items-center gap-1.5 font-mono text-xs font-bold uppercase text-[#A78BFA]">
+                      <Workflow className="w-3.5 h-3.5" />
+                      Sub-Workflow Call
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="Remove sub-workflow node"
+                      onClick={() => handleDeleteNode(selectedSubWorkflowNode.id)}
+                      className="p-1 text-[#A89688] hover:text-[#F87171] cursor-pointer"
+                      title="Remove node"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="font-display text-sm font-bold text-[#F7F3EC]">
+                      {targetWf?.name || selectedSubWorkflowNode.label}
+                    </div>
+                    {targetWf?.description && (
+                      <p className="text-xs text-[#CBBFB2]">{targetWf.description}</p>
+                    )}
+                  </div>
+                  <div className="font-mono text-[11px] text-[#A89688] space-y-1 pt-2 border-t border-[#382821]">
+                    <div>Capabilities: {summary.capabilityCount}</div>
+                    <div>Nested Sub-Workflows: {summary.nestedWorkflowCount}</div>
+                    <div>Aspects: {summary.aspectCount}</div>
+                  </div>
+                  {summary.stepLabels.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="font-mono text-[10px] uppercase text-[#9C8A7C]">
+                        Included Steps
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {summary.stepLabels.map((step, i) => (
+                          <span
+                            key={`${step}-${i}`}
+                            className="font-mono text-[10px] px-1.5 py-0.5 bg-[#120C0A] border border-[#382821] text-[#DDD6FE] rounded-xs"
+                          >
+                            {step}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {targetWf && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenSubWorkflow(targetWf.id)}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-mono bg-[#2A1F42] hover:bg-[#3A2B5A] border border-[#A78BFA]/50 text-[#EDE9FE] rounded-xs cursor-pointer"
+                    >
+                      <span>Open Sub-Workflow</span>
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </>
+              );
+            })()}
+
             {selectedBranchNode && (
               <>
                 <div className="flex items-center justify-between gap-2 border-b border-[#382821] pb-2">
@@ -1833,7 +2251,7 @@ function WorkflowCanvas({
 export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsViewProps) {
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>(() => loadWorkflows());
   const [capabilities, setCapabilities] = useState<CapabilityRecord[]>([]);
-  const [activeWorkflowId, setActiveWorkflowId] = useState<string | null>(null);
+  const [workflowStack, setWorkflowStack] = useState<string[]>([]);
   const [newName, setNewName] = useState('');
   const [newDescription, setNewDescription] = useState('');
   const [creating, setCreating] = useState(false);
@@ -1868,12 +2286,19 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
     return () => controller.abort();
   }, [fetchCapabilitiesAndState, refreshTick]);
 
-  const activeWorkflow = useMemo(
-    () => workflows.find((w) => w.id === activeWorkflowId) || null,
-    [activeWorkflowId, workflows]
+  const workflowTrail = useMemo(
+    () =>
+      workflowStack
+        .map((id) => workflows.find((w) => w.id === id))
+        .filter((w): w is WorkflowDefinition => Boolean(w)),
+    [workflowStack, workflows]
   );
 
+  const activeWorkflow =
+    workflowTrail.length > 0 ? workflowTrail[workflowTrail.length - 1] : null;
+
   const capNodesAll = loadWorkflowCapabilityNodes();
+  const subWorkflowNodesAll = loadWorkflowSubWorkflowNodes();
   const customEdgesAll = loadCustomEdges();
 
   const handleCreateWorkflow = (e: React.FormEvent) => {
@@ -1888,7 +2313,7 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
     setNewName('');
     setNewDescription('');
     setCreating(false);
-    setActiveWorkflowId(created.id);
+    setWorkflowStack([created.id]);
   };
 
   const handleDeleteWorkflow = (id: string, event: React.MouseEvent) => {
@@ -1898,21 +2323,42 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
     saveWorkflows(next);
     saveWorkflowCapabilityNodes(loadWorkflowCapabilityNodes().filter((n) => n.workflowId !== id));
     saveWorkflowAspectNodes(loadWorkflowAspectNodes().filter((n) => n.workflowId !== id));
+
+    const cascaded = cascadeDeleteWorkflowSubNodes({
+      deletedWorkflowId: id,
+      subWorkflowNodes: loadWorkflowSubWorkflowNodes(),
+      customEdges: loadCustomEdges(),
+    });
+    saveWorkflowSubWorkflowNodes(cascaded.subWorkflowNodes);
+    saveCustomEdges(cascaded.customEdges);
+
     const scopeKey = `workflow:${id}`;
-    saveCustomEdges(loadCustomEdges().filter((e) => e.scopeKey !== scopeKey));
     saveBranchingNodes(loadBranchingNodes().filter((b) => b.scopeKey !== scopeKey));
     saveStickyNotes(loadStickyNotes().filter((s) => s.scopeKey !== scopeKey));
     saveGroupingBoxes(loadGroupingBoxes().filter((g) => g.scopeKey !== scopeKey));
-    if (activeWorkflowId === id) setActiveWorkflowId(null);
+    setWorkflowStack((prev) => prev.filter((wfId) => wfId !== id));
   };
 
   if (activeWorkflow) {
     return (
       <ReactFlowProvider>
         <WorkflowCanvas
+          key={activeWorkflow.id}
           workflow={activeWorkflow}
+          allWorkflows={workflows}
           capabilities={capabilities}
-          onBack={() => setActiveWorkflowId(null)}
+          workflowTrail={workflowTrail}
+          onBackToGrid={() => setWorkflowStack([])}
+          onNavigateToTrailIndex={(idx) =>
+            setWorkflowStack((prev) => prev.slice(0, idx + 1))
+          }
+          onOpenSubWorkflow={(targetWorkflowId) =>
+            setWorkflowStack((prev) =>
+              prev[prev.length - 1] === targetWorkflowId
+                ? prev
+                : [...prev, targetWorkflowId]
+            )
+          }
           onUpdateWorkflow={(updated) => {
             const next = workflows.map((w) => (w.id === updated.id ? updated : w));
             setWorkflows(next);
@@ -2013,6 +2459,7 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
             }}
             renderTile={(wf) => {
               const nodeCount = capNodesAll.filter((n) => n.workflowId === wf.id).length;
+              const subCount = subWorkflowNodesAll.filter((n) => n.workflowId === wf.id).length;
               const edgeCount = customEdgesAll.filter(
                 (e) => e.scopeKey === `workflow:${wf.id}`
               ).length;
@@ -2022,7 +2469,7 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
                   id={wf.id}
                   className="bg-[#211613] border-[#433129] hover:border-[#DF6B3B]"
                   ariaLabel={`Open workflow ${wf.name}`}
-                  onClick={() => setActiveWorkflowId(wf.id)}
+                  onClick={() => setWorkflowStack([wf.id])}
                   header={
                     <>
                       <span className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-[#DF6B3B] truncate">
@@ -2055,7 +2502,7 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
                   }
                   footer={
                     <span className="font-mono text-[10px] text-[#9C8A7C]">
-                      {nodeCount} cap · {edgeCount} edges
+                      {nodeCount} cap{subCount > 0 ? ` · ${subCount} sub` : ''} · {edgeCount} edges
                     </span>
                   }
                 />

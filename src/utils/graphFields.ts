@@ -16,6 +16,14 @@ export interface ParentPortNodeSummary {
   outputFields?: FieldPieceSpec[];
 }
 
+export function isPortDefined(
+  portType?: PortDataType | null,
+  fields?: FieldPieceSpec[] | null
+): boolean {
+  if (fields && fields.length > 0) return true;
+  return Boolean(portType && portType !== 'any');
+}
+
 export function buildParentPortVariables(params: {
   navLevel: 'root' | VariableScopeLevel;
   parentNode: ParentPortNodeSummary | null | undefined;
@@ -40,44 +48,56 @@ export function buildParentPortVariables(params: {
 
   const inputFields = parentNode.inputFields || [];
   const outputFields = parentNode.outputFields || [];
-  const inputType: PortDataType = parentNode.inputType || (inputFields.length > 0 ? 'json' : 'any');
-  const outputType: PortDataType = parentNode.outputType || (outputFields.length > 0 ? 'json' : 'any');
+  const isInputDefined = isPortDefined(parentNode.inputType, inputFields);
+  const isOutputDefined = isPortDefined(parentNode.outputType, outputFields);
 
-  const inputPortVar: ObjectVariableItem = {
-    id: `port-def:${navLevel}:${parentNode.id}:input`,
-    scopeKey,
-    ownerScope: navLevel,
-    ownerId: parentNode.id,
-    variableKey: inputKey,
-    operation: 'definition',
-    portBinding: 'input',
-    name: `${labelPrefix} Input`,
-    valueType: inputType,
-    value: findPersistedValue(inputKey),
-    schemaFields: inputFields,
-    description: `Typed input port of ${parentNode.title || labelPrefix}`,
-    x: 160,
-    y: 160,
-  };
+  if (!isInputDefined && !isOutputDefined) {
+    return [];
+  }
 
-  const outputPortVar: ObjectVariableItem = {
-    id: `port-def:${navLevel}:${parentNode.id}:output`,
-    scopeKey,
-    ownerScope: navLevel,
-    ownerId: parentNode.id,
-    variableKey: outputKey,
-    operation: 'definition',
-    portBinding: 'output',
-    name: `${labelPrefix} Output`,
-    valueType: outputType,
-    value: findPersistedValue(outputKey),
-    schemaFields: outputFields,
-    description: `Typed output port of ${parentNode.title || labelPrefix}`,
-    x: 160,
-    y: 320,
-  };
+  const result: ObjectVariableItem[] = [];
 
-  return [inputPortVar, outputPortVar];
+  if (isInputDefined) {
+    const inputType: PortDataType = parentNode.inputType || (inputFields.length > 0 ? 'json' : 'any');
+    result.push({
+      id: `port-def:${navLevel}:${parentNode.id}:input`,
+      scopeKey,
+      ownerScope: navLevel,
+      ownerId: parentNode.id,
+      variableKey: inputKey,
+      operation: 'definition',
+      portBinding: 'input',
+      name: `${labelPrefix} Input`,
+      valueType: inputType,
+      value: findPersistedValue(inputKey),
+      schemaFields: inputFields,
+      description: `Typed input port of ${parentNode.title || labelPrefix}`,
+      x: 160,
+      y: 160,
+    });
+  }
+
+  if (isOutputDefined) {
+    const outputType: PortDataType = parentNode.outputType || (outputFields.length > 0 ? 'json' : 'any');
+    result.push({
+      id: `port-def:${navLevel}:${parentNode.id}:output`,
+      scopeKey,
+      ownerScope: navLevel,
+      ownerId: parentNode.id,
+      variableKey: outputKey,
+      operation: 'definition',
+      portBinding: 'output',
+      name: `${labelPrefix} Output`,
+      valueType: outputType,
+      value: findPersistedValue(outputKey),
+      schemaFields: outputFields,
+      description: `Typed output port of ${parentNode.title || labelPrefix}`,
+      x: 160,
+      y: 320,
+    });
+  }
+
+  return result;
 }
 
 export function inferPortTypeFromJsValue(val: unknown): PortDataType {

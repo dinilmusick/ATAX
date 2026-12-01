@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-01T13:51:38.212Z",
+  "updatedAt": "2026-12-01T14:47:47.440Z",
   "stickyNotes": [],
   "groupBoxes": [],
   "branchingNodes": [],
@@ -154,6 +154,7 @@
   "workflows": [],
   "workflowCapabilityNodes": [],
   "workflowAspectNodes": [],
+  "workflowSubWorkflowNodes": [],
   "savedPositions": {
     "visions:root": {
       "custom-vision-1796118979867-4jyjm": {
@@ -187,6 +188,23 @@
     },
     "visions:vision:c464aa50-7364-46d6-b2ec-1ea11669c331": {}
   },
+  "savedViewports": {
+    "visions:root": {
+      "x": 160,
+      "y": 90,
+      "zoom": 0.7173
+    },
+    "systems:root": {
+      "x": 0,
+      "y": 0,
+      "zoom": 1.5174
+    },
+    "workflow:wf-1796136349080-w1xtj": {
+      "x": 0,
+      "y": 0,
+      "zoom": 1.4142
+    }
+  },
   "nodeColors": {
     "byType": {
       "vision": "#0A2920",
@@ -196,6 +214,7 @@
       "subsystem": "#1E1233",
       "capability": "#1C1427",
       "capability_aspect": "#14242B",
+      "sub_workflow": "#1B1932",
       "object_variable": "#132A2E",
       "field_break": "#142233",
       "eval_node": "#2A1B2E",
@@ -215,5 +234,10 @@
       "outputFields": [],
       "outputType": "json"
     }
-  }
+  },
+  "customCapabilities": [],
+  "capabilityOverrides": {},
+  "deletedCapabilityIds": [
+    "custom-cap-qa-smoke-capability-mx4t60q0"
+  ]
 }

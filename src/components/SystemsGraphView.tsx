@@ -31,17 +31,11 @@ import {
   GitMerge,
   Info,
   Loader2,
-  Maximize2,
-  Orbit,
-  Palette,
-  RotateCcw,
   Server,
   Shield,
   Split,
   Trash2,
   X,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
 import type {
   BranchingNodeItem,
@@ -91,7 +85,17 @@ import {
   saveNodeColorPreferences,
   saveSavedNodePositions,
   saveStickyNotes,
+  syncVisualStateToServer,
 } from '../utils/graphAnnotations';
+import {
+  computeOriginViewport,
+  getStoredViewport,
+  isValidViewport,
+  loadSavedViewports,
+  resolveInitialViewportAction,
+  saveSavedViewport,
+  shouldIgnoreViewportShortcut,
+} from '../utils/graphViewport';
 import { useGraphInteraction } from '../hooks/useGraphInteraction';
 import { IconButton } from './IconButton';
 import {
@@ -106,7 +110,6 @@ import {
   MultiInSingleOutNode,
   SingleInMultiOutNode,
 } from './BranchingLogicNodes';
-import { GraphAppearancePopover } from './GraphAppearancePopover';
 import { GraphContextMenu, type ContextMenuState } from './GraphContextMenu';
 import {
   buildSpawnEdgeParams,
@@ -223,6 +226,13 @@ function BidirectionalHandles({ accentColor = '#E04819' }: { accentColor?: strin
   );
 }
 
+function formatNodeDeadline(deadline?: string | null): string | null {
+  if (!deadline) return null;
+  const d = new Date(deadline);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
 /**
  * SYSTEM NODE — Chamfered Octagonal Hardware Chassis (300 x 124)
  */
@@ -231,7 +241,10 @@ const SystemNode = React.memo(function SystemNode({ data, selected }: NodeProps)
   const fill = sys.customBodyColor || DEFAULT_NODE_BODY_COLORS.system;
   const palette = getContrastTextPalette(fill);
   const stroke = selected ? '#FF9E80' : '#E04819';
-  const isActive = sys.status === 'active';
+  const deadlineFormatted = formatNodeDeadline(
+    (sys as { deadlineOverride?: { deadlineAt?: string }; deadlineAt?: string }).deadlineOverride?.deadlineAt ||
+    (sys as { deadlineAt?: string }).deadlineAt
+  );
 
   return (
     <div
@@ -272,61 +285,23 @@ const SystemNode = React.memo(function SystemNode({ data, selected }: NodeProps)
 
       <BidirectionalHandles accentColor={stroke} />
 
-      <div className="relative z-10 w-full h-full flex flex-col justify-between px-5 py-3.5">
-        <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
-          <span
-            className="inline-flex items-center gap-1.5 font-semibold tracking-wider uppercase truncate"
-            style={{ color: palette.bodyColor }}
-          >
-            <SystemIcon type={sys.systemType} accentColor={stroke} />
-            <span>System · {sys.systemKey}</span>
-          </span>
-          <span
-            className="uppercase font-semibold shrink-0"
-            style={{
-              color: isActive
-                ? palette.isLight
-                  ? '#15803D'
-                  : '#6EE7B7'
-                : palette.isLight
-                ? '#B45309'
-                : '#FCD34D',
-            }}
-          >
-            {sys.status}
-          </span>
-        </div>
-
-        <div className="my-auto py-0.5">
-          <h3
-            className="font-display text-sm font-bold leading-snug truncate"
-            style={{ color: palette.titleColor }}
-          >
-            {sys.name}
-          </h3>
-          <div
-            className="text-[11px] font-mono truncate mt-0.5"
-            style={{ color: palette.mutedColor }}
-          >
-            {sys.universeName ? `${sys.universeName} · ${sys.systemType}` : sys.systemType}
-          </div>
-        </div>
-
-        <div
-          className="pt-1.5 flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums"
-          style={{ borderTop: `1px solid ${palette.dividerColor}`, color: palette.mutedColor }}
+      {/* Minimalist Node Body: Title and Deadline Date Only */}
+      <div className="relative z-10 w-full h-full flex flex-col items-center justify-center text-center px-6 py-3.5">
+        <h3
+          className="font-display text-sm font-bold leading-snug line-clamp-3"
+          style={{ color: palette.titleColor }}
+          title={sys.name}
         >
-          <span>
-            v{sys.contextVersion} · {sys.memoriesCount} mem · {sys.constraintsCount} cstr
-          </span>
-          <span
-            className="inline-flex items-center gap-1 font-semibold shrink-0"
-            style={{ color: palette.titleColor }}
+          {sys.name}
+        </h3>
+        {deadlineFormatted && (
+          <div
+            className="text-[11px] font-mono tracking-tight mt-1 font-medium"
+            style={{ color: stroke }}
           >
-            <span>{sys.subsystems.length} sub</span>
-            <ArrowRight className="w-3 h-3 opacity-75 group-hover:translate-x-0.5 transition-transform" />
-          </span>
-        </div>
+            {deadlineFormatted}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -340,13 +315,16 @@ const SubsystemNode = React.memo(function SubsystemNode({ data, selected }: Node
   const fill = sub.customBodyColor || DEFAULT_NODE_BODY_COLORS.subsystem;
   const palette = getContrastTextPalette(fill);
   const stroke = selected ? '#DDD6FE' : '#A78BFA';
-  const isActive = sub.status === 'active';
+  const deadlineFormatted = formatNodeDeadline(
+    (sub as { deadlineOverride?: { deadlineAt?: string }; deadlineAt?: string }).deadlineOverride?.deadlineAt ||
+    (sub as { deadlineAt?: string }).deadlineAt
+  );
 
   return (
     <div
       data-node-id={sub.id}
       data-node-shape="subsystem-d-blade"
-      className="group relative w-full h-full cursor-grab active:cursor-grabbing select-none flex items-center gap-3 px-3.5 py-2.5"
+      className="group relative w-full h-full cursor-grab active:cursor-grabbing select-none"
     >
       <svg
         viewBox="0 0 268 90"
@@ -374,50 +352,23 @@ const SubsystemNode = React.memo(function SubsystemNode({ data, selected }: Node
 
       <BidirectionalHandles accentColor={stroke} />
 
-      <div
-        className="relative z-10 w-11 h-11 rounded-full flex items-center justify-center shrink-0"
-        style={{
-          backgroundColor: palette.trackBg,
-          border: `1px solid ${stroke}`,
-        }}
-      >
-        <Box className="w-4 h-4" style={{ color: palette.titleColor }} />
-      </div>
-
-      <div className="relative z-10 min-w-0 flex-1 flex flex-col justify-between h-full py-0.5">
-        <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
-          <span
-            className="font-semibold truncate uppercase tracking-wider"
-            style={{ color: palette.bodyColor }}
-          >
-            {sub.readableKey}
-          </span>
-          <span
-            className="uppercase font-semibold shrink-0"
-            style={{
-              color: isActive
-                ? palette.isLight
-                  ? '#15803D'
-                  : '#6EE7B7'
-                : palette.isLight
-                ? '#B45309'
-                : '#FCD34D',
-            }}
-          >
-            {sub.status}
-          </span>
-        </div>
-
-        <div
-          className="font-display text-xs font-bold truncate"
+      {/* Minimalist Node Body: Title and Deadline Date Only */}
+      <div className="relative z-10 w-full h-full flex flex-col items-center justify-center text-center px-6 py-2.5">
+        <h3
+          className="font-display text-xs font-bold leading-snug line-clamp-3"
           style={{ color: palette.titleColor }}
+          title={sub.name}
         >
           {sub.name}
-        </div>
-
-        <div className="font-mono text-[10px] truncate" style={{ color: palette.mutedColor }}>
-          {sub.contract || sub.subsystemType}
-        </div>
+        </h3>
+        {deadlineFormatted && (
+          <div
+            className="text-[10px] font-mono tracking-tight mt-1 font-medium"
+            style={{ color: stroke }}
+          >
+            {deadlineFormatted}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -485,7 +436,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [showWormholes, setShowWormholes] = useState(true);
+  const [showWormholes] = useState(true);
   const [focusedSystemId, setFocusedSystemId] = useState<string | null>(null);
   const [selectedItem, setSelectedItem] = useState<SelectedSystemItem | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState>(null);
@@ -503,9 +454,8 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
   const [savedPositions, setSavedPositions] = useState<SavedNodePositionsMap>(() =>
     loadSavedNodePositions()
   );
-  const [appearanceOpen, setAppearanceOpen] = useState(false);
 
-  const { zoomIn, zoomOut, fitView, screenToFlowPosition } = useReactFlow();
+  const { fitView, getViewport, setViewport, screenToFlowPosition } = useReactFlow();
   const canvasWrapperRef = useRef<HTMLDivElement | null>(null);
   const connectOriginRef = useRef<HandleDragOrigin | null>(null);
 
@@ -965,23 +915,62 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
     onPositionsCommit: handlePositionsCommit,
   });
 
-  const prevFittedScopeRef = useRef<string | null>(null);
+  const persistCurrentViewport = useCallback(() => {
+    try {
+      const vp = getViewport();
+      if (vp && isValidViewport(vp)) {
+        saveSavedViewport(scopeKey, vp, syncVisualStateToServer);
+      }
+    } catch {
+      // ignore
+    }
+  }, [getViewport, scopeKey]);
+
+  useEffect(() => {
+    return () => {
+      persistCurrentViewport();
+    };
+  }, [persistCurrentViewport]);
+
+  const appliedScopeRef = useRef<string | null>(null);
   useEffect(() => {
     const freshNodes = buildAllScopedNodes(scopeKey);
     const freshEdges = buildAllScopedEdges(scopeKey);
     setNodes(freshNodes);
     setEdges(freshEdges);
 
-    const fitKey = `${scopeKey}:${rawSystems.length > 0 ? 'loaded' : 'empty'}`;
-    if (rawSystems.length > 0 && prevFittedScopeRef.current !== fitKey) {
-      prevFittedScopeRef.current = fitKey;
-      const timer = window.setTimeout(() => {
-        fitView({ padding: 0.2, duration: 180, maxZoom: 1.15 });
-      }, 80);
-      return () => window.clearTimeout(timer);
-    }
-    return undefined;
-  }, [baseSubstrateGraph, scopeKey, rawSystems.length]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (appliedScopeRef.current === scopeKey) return;
+
+    let canceled = false;
+    const stored = getStoredViewport(scopeKey);
+    requestAnimationFrame(() => {
+      if (canceled) return;
+      appliedScopeRef.current = scopeKey;
+      if (stored && isValidViewport(stored)) {
+        setViewport(stored, { duration: 0 });
+      } else {
+        fitView({ padding: 0.2, duration: 0, maxZoom: 1.15 });
+      }
+    });
+
+    return () => {
+      canceled = true;
+    };
+  }, [baseSubstrateGraph, scopeKey, rawSystems.length, fitView, setViewport]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      if (event.key !== 'o' && event.key !== 'O') return;
+      if (shouldIgnoreViewportShortcut(event.target as HTMLElement | null)) return;
+      event.preventDefault();
+      const originViewport = computeOriginViewport(getViewport().zoom);
+      setViewport(originViewport, { duration: 180 });
+      saveSavedViewport(scopeKey, originViewport, syncVisualStateToServer);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [getViewport, scopeKey, setViewport]);
 
   useEffect(() => {
     const targetNodes = buildAllScopedNodes(scopeKey);
@@ -1237,7 +1226,6 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
       });
       if (options.length === 0) return;
 
-      setAppearanceOpen(false);
       setContextMenu({
         kind: 'handle_spawn',
         clientX,
@@ -1307,17 +1295,6 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
     [baseSubstrateGraph.nodes, scopeKey, setNodes]
   );
 
-  const handleChangeTypeColor = useCallback((nodeType: NodeTypeKey, color: string) => {
-    setColorPrefs((prev) => {
-      const next: NodeColorPreferences = {
-        ...prev,
-        byType: { ...prev.byType, [nodeType]: color },
-      };
-      saveNodeColorPreferences(next);
-      return next;
-    });
-  }, []);
-
   const handleChangeNodeColor = useCallback((nodeId: string, color: string | null) => {
     setColorPrefs((prev) => {
       const nextByNode = { ...prev.byNodeId };
@@ -1333,15 +1310,6 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
       saveNodeColorPreferences(next);
       return next;
     });
-  }, []);
-
-  const handleResetAllColors = useCallback(() => {
-    const next: NodeColorPreferences = {
-      byType: { ...DEFAULT_NODE_BODY_COLORS },
-      byNodeId: {},
-    };
-    setColorPrefs(next);
-    saveNodeColorPreferences(next);
   }, []);
 
   const updateCustomDomainField = useCallback(
@@ -1366,37 +1334,12 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
     []
   );
 
-  const handleReset = useCallback(() => {
-    setSelectedItem(null);
-    setContextMenu(null);
-    setSavedPositions((prev) => {
-      const next = { ...prev };
-      delete next[scopeKey];
-      saveSavedNodePositions(next);
-      return next;
-    });
-    const freshNodes = buildAllScopedNodes(scopeKey).map((n) => {
-      const base = baseSubstrateGraph.nodes.find((bn) => bn.id === n.id);
-      return base ? { ...n, position: { ...base.position } } : n;
-    });
-    setNodes(freshNodes);
-    setEdges(buildAllScopedEdges(scopeKey));
-    window.setTimeout(() => fitView({ padding: 0.2, duration: 180, maxZoom: 1.15 }), 60);
-  }, [
-    scopeKey,
-    buildAllScopedNodes,
-    buildAllScopedEdges,
-    baseSubstrateGraph.nodes,
-    setNodes,
-    setEdges,
-    fitView,
-  ]);
-
   const enterSystem = useCallback((systemId: string) => {
+    persistCurrentViewport();
     setSelectedItem(null);
     setContextMenu(null);
     setFocusedSystemId(systemId);
-  }, []);
+  }, [persistCurrentViewport]);
 
   const selectNodeById = useCallback(
     (nodeId: string, nodeType?: string) => {
@@ -1505,6 +1448,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
         label: 'Systems',
         icon: Cpu,
         onClick: () => {
+          persistCurrentViewport();
           setSelectedItem(null);
           setContextMenu(null);
           setFocusedSystemId(null);
@@ -1520,13 +1464,14 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
     }
 
     return crumbs;
-  }, [focusedSystem]);
+  }, [focusedSystem, persistCurrentViewport]);
 
   const handleBack = useCallback(() => {
+    persistCurrentViewport();
     setSelectedItem(null);
     setContextMenu(null);
     setFocusedSystemId(null);
-  }, []);
+  }, [persistCurrentViewport]);
 
   const handleInspectCurrentSystem = useCallback(() => {
     if (focusedSystem) {
@@ -1596,11 +1541,11 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
 
   return (
     <div className="flex flex-col w-full h-[calc(100vh-112px)] min-h-[680px] border border-[#3B2A23] bg-[#140D0B] overflow-hidden">
-      {/* Top Canvas Bar: Nested Breadcrumbs on Left, Appearance & Viewport Controls on Right */}
-      <div className="h-14 shrink-0 px-4 border-b border-[#382821] bg-[#18100D] flex items-center justify-between gap-4 z-20">
+      {/* Top Canvas Bar: Full-Width Nested Breadcrumbs */}
+      <div className="h-12 shrink-0 px-4 border-b border-[#382821] bg-[#18100D] flex items-center z-20">
         <nav
           aria-label="Systems nesting hierarchy"
-          className="flex items-center gap-1.5 min-w-0 max-w-[65%] overflow-x-auto py-1"
+          className="flex items-center gap-1.5 min-w-0 flex-1 w-full overflow-x-auto py-1"
         >
           {focusedSystem && (
             <button
@@ -1608,14 +1553,14 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
               onClick={handleBack}
               aria-label="Go back to Systems"
               title="Back"
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-xs border border-[#3F2E27] bg-[#1F1512] text-[#D8CFC2] hover:text-[#F7F3EC] hover:border-[#E04819] transition-colors cursor-pointer mr-1 shrink-0 font-mono text-xs"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-xs border border-[#3F2E27] bg-[#1F1512] text-[#D8CFC2] hover:text-[#F7F3EC] hover:border-[#E04819] transition-colors cursor-pointer mr-1 shrink-0 font-mono text-[11px] font-light"
             >
-              <ChevronLeft className="w-3.5 h-3.5" />
+              <ChevronLeft className="w-3 h-3" />
               <span>Back</span>
             </button>
           )}
 
-          <ol className="flex items-center gap-1.5 font-mono text-xs text-[#B9AA9D] list-none p-0 m-0">
+          <ol className="flex items-center gap-1.5 font-mono text-[11px] font-light text-[#B9AA9D] list-none p-0 m-0">
             {breadcrumbs.map((crumb, idx) => {
               const isLast = idx === breadcrumbs.length - 1;
               const Icon = crumb.icon;
@@ -1627,18 +1572,18 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                   {isLast ? (
                     <span
                       aria-current="location"
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs bg-[#241814] text-[#F7F3EC] border border-[#594238] font-semibold truncate max-w-[260px]"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs bg-[#241814] text-[#F7F3EC] border border-[#594238] font-normal truncate max-w-[260px]"
                     >
-                      {Icon && <Icon className="w-3.5 h-3.5 text-[#E04819] shrink-0" />}
+                      {Icon && <Icon className="w-3 h-3 text-[#E04819] shrink-0" />}
                       <span className="truncate">{crumb.label}</span>
                     </span>
                   ) : (
                     <button
                       type="button"
                       onClick={crumb.onClick}
-                      className="inline-flex items-center gap-1.5 px-2 py-1 rounded-xs hover:bg-[#2C1E19] hover:text-[#F7F3EC] text-[#D8CFC2] transition-colors cursor-pointer truncate max-w-[200px]"
+                      className="inline-flex items-center gap-1.5 px-2 py-1 rounded-xs hover:bg-[#2C1E19] hover:text-[#F7F3EC] text-[#D8CFC2] font-light transition-colors cursor-pointer truncate max-w-[220px]"
                     >
-                      {Icon && <Icon className="w-3.5 h-3.5 text-[#DF6B3B] shrink-0" />}
+                      {Icon && <Icon className="w-3 h-3 text-[#DF6B3B] shrink-0" />}
                       <span className="truncate">{crumb.label}</span>
                     </button>
                   )}
@@ -1651,72 +1596,15 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
             <IconButton
               label="View current System details"
               onClick={handleInspectCurrentSystem}
-              className="ml-1 shrink-0"
+              className="ml-1 shrink-0 !w-7 !h-7"
             >
               <Info className="w-3.5 h-3.5" />
             </IconButton>
           )}
         </nav>
-
-        <div className="flex items-center gap-1.5 shrink-0">
-          <span className="hidden xl:inline-block font-mono text-[11px] text-[#8C7263] mr-1.5 whitespace-nowrap">
-            Drag: move · Handles: connect · Right-click: add
-          </span>
-          <IconButton
-            label="Node Colors"
-            active={appearanceOpen}
-            variant="accent"
-            onClick={() => setAppearanceOpen((v) => !v)}
-          >
-            <Palette className="w-4 h-4" />
-          </IconButton>
-          <div className="w-px h-6 bg-[#3D2B24] mx-1" />
-          <IconButton label="Zoom In" onClick={() => zoomIn({ duration: 150 })}>
-            <ZoomIn className="w-4 h-4" />
-          </IconButton>
-          <IconButton label="Zoom Out" onClick={() => zoomOut({ duration: 150 })}>
-            <ZoomOut className="w-4 h-4" />
-          </IconButton>
-          <IconButton
-            label="Fit View"
-            onClick={() => fitView({ padding: 0.2, duration: 200, maxZoom: 1.15 })}
-          >
-            <Maximize2 className="w-4 h-4" />
-          </IconButton>
-          <div className="w-px h-6 bg-[#3D2B24] mx-1" />
-          {!focusedSystem && (
-            <IconButton
-              label={showWormholes ? 'Hide System Wormholes' : 'Show System Wormholes'}
-              active={showWormholes}
-              variant="accent"
-              onClick={() => setShowWormholes((v) => !v)}
-            >
-              <Orbit className="w-4 h-4" />
-            </IconButton>
-          )}
-          <IconButton label="Reset Node Positions" onClick={handleReset}>
-            <RotateCcw className="w-4 h-4" />
-          </IconButton>
-        </div>
       </div>
 
       <div ref={canvasWrapperRef} className="relative flex-1 hayate-contour-bg">
-        <GraphAppearancePopover
-          open={appearanceOpen}
-          onClose={() => setAppearanceOpen(false)}
-          nodeTypes={[
-            { key: 'system', label: 'System (Octagon)' },
-            { key: 'subsystem', label: 'Subsystem (D-Blade)' },
-            { key: 'multi_in_single_out', label: 'Multi-In Selector' },
-            { key: 'single_in_multi_out', label: 'Single-In Router' },
-            { key: 'fan_out', label: 'Fan-Out Node' },
-          ]}
-          colorPrefs={colorPrefs}
-          onChangeTypeColor={handleChangeTypeColor}
-          onResetColors={handleResetAllColors}
-          showDeadlineLegend={false}
-        />
-
         <div className="absolute inset-0 w-full h-full" data-testid="systems-react-flow">
           <ReactFlow
             nodes={nodes}
@@ -1752,14 +1640,15 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
             onNodeDragStop={onNodeDragStop}
             onNodeClick={handleNodeClick}
             onEdgeClick={handleEdgeClick}
+            onMoveEnd={(_, viewport) => {
+              saveSavedViewport(scopeKey, viewport, syncVisualStateToServer);
+            }}
             onPaneClick={() => {
               setSelectedItem(null);
-              setAppearanceOpen(false);
               setContextMenu(null);
             }}
             onPaneContextMenu={(event) => {
               event.preventDefault();
-              setAppearanceOpen(false);
               const flow = screenToFlowPosition({ x: event.clientX, y: event.clientY });
               setContextMenu({
                 kind: 'pane',
@@ -1771,7 +1660,6 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
             }}
             onNodeContextMenu={(event, node) => {
               event.preventDefault();
-              setAppearanceOpen(false);
               const flow = screenToFlowPosition({ x: event.clientX, y: event.clientY });
               const isDeletable =
                 node.type === 'stickyNoteNode' ||
@@ -1796,7 +1684,6 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
             }}
             onEdgeContextMenu={(event, edge) => {
               event.preventDefault();
-              setAppearanceOpen(false);
               const isCustomEdge = customEdges.some((ce) => ce.id === edge.id);
               setContextMenu({
                 kind: 'edge',
@@ -1807,8 +1694,6 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                 isCustomEdge,
               });
             }}
-            fitView
-            fitViewOptions={{ padding: 0.2 }}
             minZoom={0.18}
             maxZoom={1.6}
           >

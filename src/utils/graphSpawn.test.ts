@@ -415,4 +415,67 @@ test('getCompatibleSpawnOptions resolves newly defined parent port fields even o
   assert.deepEqual(fallbackBreak?.presetFields, []);
 });
 
+test('getCompatibleSpawnOptions returns only capabilities and workflows when dragging from in-cap:capabilities', () => {
+  const options = getCompatibleSpawnOptions({
+    origin: {
+      graphKind: 'visions',
+      nodeId: 'task-1',
+      nodeType: 'taskNode',
+      handleId: 'in-cap:capabilities',
+      handleType: 'target',
+    },
+    navLevel: 'goal',
+    capabilities: [
+      {
+        id: 'cap-playwright',
+        slug: 'playwright-testing',
+        name: 'Playwright Testing',
+        description: 'End to end browser testing capability',
+        status: 'active',
+        skills: [],
+        scripts: [],
+        repos: [],
+        endpoints: [],
+        mcpServers: [],
+        mcpExports: [],
+      },
+    ],
+    workflows: [
+      {
+        id: 'wf-ci-smoke',
+        name: 'CI Smoke Test Workflow',
+        description: 'Runs fast smoke checks',
+        status: 'active',
+        createdAt: '2026-01-01',
+        updatedAt: '2026-01-02',
+      },
+    ],
+  });
+
+  const categories = options.map((o) => o.category);
+  const actionTypes = options.map((o) => o.actionType);
+
+  // Must only contain capability and workflow
+  assert.ok(categories.includes('capability'));
+  assert.ok(categories.includes('workflow'));
+  assert.equal(categories.includes('branching'), false);
+  assert.equal(categories.includes('domain'), false);
+  assert.equal(categories.includes('variable'), false);
+
+  assert.ok(actionTypes.includes('spawn_attached_capability'));
+  assert.ok(actionTypes.includes('spawn_attached_workflow'));
+  assert.equal(actionTypes.includes('spawn_branching'), false);
+  assert.equal(actionTypes.includes('spawn_agent_task'), false);
+
+  // Verify labels and handles
+  const capOpt = options.find((o) => o.actionType === 'spawn_attached_capability');
+  assert.equal(capOpt?.label, 'Playwright Testing');
+  assert.equal(capOpt?.newNodeHandleId, 'out-cap:capabilities');
+
+  const wfOpt = options.find((o) => o.actionType === 'spawn_attached_workflow');
+  assert.equal(wfOpt?.label, 'CI Smoke Test Workflow');
+  assert.equal(wfOpt?.newNodeHandleId, 'out-cap:capabilities');
+});
+
+
 

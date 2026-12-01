@@ -33,21 +33,18 @@ import {
   GitMerge,
   Info,
   Loader2,
-  Maximize2,
-  Palette,
   Plus,
-  RotateCcw,
   Split,
   Target,
   Trash2,
   UserCheck,
   X,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
 import type {
+  AttachedCapabilityItem,
   BranchingNodeItem,
   BranchingNodeKind,
+  CapabilityRecord,
   CustomDomainNodeItem,
   CustomEdgeItem,
   EvalNodeItem,
@@ -105,6 +102,7 @@ import {
   appendUniqueCustomEdge,
   createBranchingNode,
   createCustomDomainNode,
+  createAttachedCapability,
   createCustomEdge,
   createEvalNode,
   createFieldBreakNode,
@@ -116,6 +114,7 @@ import {
   ensureUniqueStickyNoteName,
   getEncompassedScopeKey,
   getVariableDefinitionsForScopes,
+  loadAttachedCapabilities,
   loadBranchingNodes,
   loadCustomDomainNodes,
   loadCustomEdges,
@@ -134,6 +133,7 @@ import {
   pullVisualStateFromServer,
   resolveNodeBodyColor,
   resolveScopedContextNotes,
+  saveAttachedCapabilities,
   saveBranchingNodes,
   saveCustomDomainNodes,
   saveCustomEdges,
@@ -146,11 +146,22 @@ import {
   saveObjectVariables,
   saveSavedNodePositions,
   saveStickyNotes,
+  syncVisualStateToServer,
 } from '../utils/graphAnnotations';
+import {
+  computeOriginViewport,
+  getStoredViewport,
+  isValidViewport,
+  loadSavedViewports,
+  resolveInitialViewportAction,
+  saveSavedViewport,
+  shouldIgnoreViewportShortcut,
+} from '../utils/graphViewport';
 import {
   assembleFieldsToJson,
   buildParentPortVariables,
   extractFieldPreviewValue,
+  isPortDefined,
   parseFieldHandleRole,
   removePortField,
   resolveLiveSchemaFieldsForVariable,
@@ -171,13 +182,13 @@ import {
   type GroupBoxNodeData,
   type StickyNoteNodeData,
 } from './GraphAnnotationNodes';
+import { AttachedCapabilityNode } from './AttachedCapabilityNode';
 import {
   BRANCHING_NODE_SIZE,
   FanOutNode,
   MultiInSingleOutNode,
   SingleInMultiOutNode,
 } from './BranchingLogicNodes';
-import { GraphAppearancePopover } from './GraphAppearancePopover';
 import { GraphContextMenu, type ContextMenuState } from './GraphContextMenu';
 import {
   NodeFieldEditDialog,
@@ -314,6 +325,13 @@ function shortPortType(t?: PortDataType | string | null): string {
   }
 }
 
+function formatNodeDeadline(deadline?: string | null): string | null {
+  if (!deadline) return null;
+  const d = new Date(deadline);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+}
+
 /**
  * VISION NODE — Crowned Observatory Archway / Stepped Citadel Crest (356 x 162)
  * Structured 3-In (Capabilities, Context, Typed Input) + 1-Out (Typed Output).
@@ -328,10 +346,10 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
     status: vision.status,
     defaultStroke: '#34D399',
   });
-  const activity = getActivityToken(vision.activityState);
   const stroke = selected ? highlight.selectedStrokeColor : highlight.strokeColor;
   const inputType = vision.inputType || 'any';
   const outputType = vision.outputType || 'any';
+  const deadlineFormatted = formatNodeDeadline(vision.deadlineOverride?.deadlineAt || vision.deadlineAt);
 
   return (
     <div
@@ -379,14 +397,8 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
         position={Position.Left}
         title="Capabilities (multi-in)"
         style={{ top: '28%', backgroundColor: '#2DD4BF', borderColor: fill }}
-        className="!w-3 !h-3 !border-2 !rounded-full"
+        className="!w-3 !h-3 !border-2 !rounded-full cursor-crosshair"
       />
-      <span
-        className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#5EEAD4]"
-        style={{ top: '28%' }}
-      >
-        Cap
-      </span>
 
       <Handle
         id="in-ctx:context"
@@ -394,14 +406,8 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
         position={Position.Left}
         title="Context (multi-in)"
         style={{ top: '53%', backgroundColor: '#FBBF24', borderColor: fill }}
-        className="!w-3 !h-3 !border-2 !rounded-full"
+        className="!w-3 !h-3 !border-2 !rounded-full cursor-crosshair"
       />
-      <span
-        className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#FCD34D]"
-        style={{ top: '53%' }}
-      >
-        Ctx
-      </span>
 
       <Handle
         id={`in-typed:${inputType}`}
@@ -409,14 +415,8 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
         position={Position.Left}
         title={`Typed Input (${inputType}, single-in)`}
         style={{ top: '78%', backgroundColor: stroke, borderColor: fill }}
-        className="!w-3 !h-3 !border-2 !rounded-none"
+        className="!w-3 !h-3 !border-2 !rounded-none cursor-crosshair"
       />
-      <span
-        className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#A7F3D0]"
-        style={{ top: '78%' }}
-      >
-        {shortPortType(inputType)}
-      </span>
       <Handle
         id="in"
         type="target"
@@ -424,73 +424,32 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
         style={{ top: '78%', opacity: 0, width: 1, height: 1, pointerEvents: 'none' }}
       />
 
-      <div className="relative z-10 w-full h-full flex flex-col justify-between pl-10 pr-10 pt-5 pb-3.5">
-        <div
-          className="flex items-center justify-between gap-2 text-[10px] font-mono"
-          style={{ color: palette.mutedColor }}
+      {/* Minimalist Node Body: Title and Deadline Date Only */}
+      <div className="relative z-10 w-full h-full flex flex-col items-center justify-center text-center px-10 py-3.5">
+        <h3
+          className="font-display text-sm font-bold leading-snug line-clamp-3"
+          style={{ color: palette.titleColor }}
+          title={vision.title}
         >
-          <span className="inline-flex items-center gap-1.5 font-semibold tracking-wider uppercase truncate">
-            <Compass className="w-3.5 h-3.5 shrink-0" style={{ color: stroke }} />
-            <span>Vision · {vision.readableKey}</span>
-          </span>
-          <span
-            className="inline-flex items-center gap-1.5 font-semibold shrink-0"
-            style={{ color: highlight.level === 'none' ? palette.mutedColor : stroke }}
+          {vision.title}
+        </h3>
+        {deadlineFormatted && (
+          <div
+            className="text-[11px] font-mono tracking-tight mt-1.5 font-medium"
+            style={{ color: stroke }}
           >
-            <span
-              aria-hidden="true"
-              title={`Activity: ${activity.label}`}
-              className={`w-2 h-2 rounded-full shrink-0 ${activity.animate ? 'atax-activity-pulse' : ''}`}
-              style={{ backgroundColor: activity.color }}
-            />
-            <span>{highlight.remainingLabel}</span>
-          </span>
-        </div>
-
-        <div className="my-auto py-1">
-          <h3
-            className="font-display text-sm font-bold leading-snug line-clamp-2"
-            style={{ color: palette.titleColor }}
-          >
-            {vision.title}
-          </h3>
-          {vision.description && (
-            <p className="text-[11px] truncate mt-0.5" style={{ color: palette.mutedColor }}>
-              {vision.description}
-            </p>
-          )}
-        </div>
-
-        <div
-          className="pt-1.5 flex items-center justify-between gap-2 text-[11px] font-mono"
-          style={{ borderTop: `1px solid ${palette.dividerColor}`, color: palette.bodyColor }}
-        >
-          <span className="truncate uppercase text-[10px]" style={{ color: palette.mutedColor }}>
-            {vision.targetLabel ? `${vision.targetType}: ${vision.targetLabel}` : vision.targetType}
-          </span>
-          <span
-            className="inline-flex items-center gap-1 font-semibold shrink-0 tabular-nums"
-            style={{ color: palette.titleColor }}
-          >
-            <span>{vision.goalsCount} goals</span>
-            <ArrowRight className="w-3 h-3 opacity-80 group-hover:translate-x-0.5 transition-transform" />
-          </span>
-        </div>
+            {deadlineFormatted}
+          </div>
+        )}
       </div>
 
-      <span
-        className="pointer-events-none absolute right-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#A7F3D0]"
-        style={{ top: '50%' }}
-      >
-        {shortPortType(outputType)}
-      </span>
       <Handle
         id={`out-typed:${outputType}`}
         type="source"
         position={Position.Right}
         title={`Typed Output (${outputType})`}
         style={{ top: '50%', backgroundColor: stroke, borderColor: fill }}
-        className="!w-3.5 !h-3.5 !border-2 !rounded-full"
+        className="!w-3.5 !h-3.5 !border-2 !rounded-full cursor-crosshair"
       />
       <Handle
         id="out"
@@ -516,11 +475,10 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
     status: goal.status,
     defaultStroke: '#F59E0B',
   });
-  const activity = getActivityToken(goal.activityState);
   const stroke = selected ? highlight.selectedStrokeColor : highlight.strokeColor;
-  const isDone = goal.status === 'verified' || goal.status === 'completed';
   const inputType = goal.inputType || 'any';
   const outputType = goal.outputType || 'any';
+  const deadlineFormatted = formatNodeDeadline(goal.deadlineOverride?.deadlineAt || goal.deadlineAt);
 
   return (
     <div
@@ -566,14 +524,8 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
         position={Position.Left}
         title="Capabilities (multi-in)"
         style={{ top: '26%', backgroundColor: '#2DD4BF', borderColor: fill }}
-        className="!w-3 !h-3 !border-2 !rounded-full"
+        className="!w-3 !h-3 !border-2 !rounded-full cursor-crosshair"
       />
-      <span
-        className="pointer-events-none absolute left-3 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#5EEAD4]"
-        style={{ top: '26%' }}
-      >
-        Cap
-      </span>
 
       <Handle
         id="in-ctx:context"
@@ -581,14 +533,8 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
         position={Position.Left}
         title="Context (multi-in)"
         style={{ top: '52%', backgroundColor: '#FBBF24', borderColor: fill }}
-        className="!w-3 !h-3 !border-2 !rounded-full"
+        className="!w-3 !h-3 !border-2 !rounded-full cursor-crosshair"
       />
-      <span
-        className="pointer-events-none absolute left-3 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#FCD34D]"
-        style={{ top: '52%' }}
-      >
-        Ctx
-      </span>
 
       <Handle
         id={`in-typed:${inputType}`}
@@ -596,14 +542,8 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
         position={Position.Left}
         title={`Typed Input (${inputType}, single-in)`}
         style={{ top: '78%', backgroundColor: stroke, borderColor: fill }}
-        className="!w-3 !h-3 !border-2 !rounded-none"
+        className="!w-3 !h-3 !border-2 !rounded-none cursor-crosshair"
       />
-      <span
-        className="pointer-events-none absolute left-3 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#FDE68A]"
-        style={{ top: '78%' }}
-      >
-        {shortPortType(inputType)}
-      </span>
       <Handle
         id="in"
         type="target"
@@ -611,82 +551,32 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
         style={{ top: '78%', opacity: 0, width: 1, height: 1, pointerEvents: 'none' }}
       />
 
-      <div className="relative z-10 w-full h-full flex flex-col justify-between pl-11 pr-10 py-3">
-        <div
-          className="flex items-center justify-between gap-2 text-[10px] font-mono"
-          style={{ color: palette.mutedColor }}
-        >
-          <span className="inline-flex items-center gap-1.5 font-semibold tracking-wider uppercase truncate">
-            <Flag className="w-3.5 h-3.5 shrink-0" style={{ color: stroke }} />
-            <span>Goal · {goal.readableKey}</span>
-          </span>
-          <span
-            className="inline-flex items-center gap-1 font-semibold shrink-0"
-            style={{ color: highlight.level === 'none' ? palette.mutedColor : stroke }}
-          >
-            <span
-              aria-hidden="true"
-              title={`Activity: ${activity.label}`}
-              className={`w-2 h-2 rounded-full shrink-0 ${activity.animate ? 'atax-activity-pulse' : ''}`}
-              style={{ backgroundColor: activity.color }}
-            />
-            <span>{highlight.remainingLabel}</span>
-          </span>
-        </div>
-
+      {/* Minimalist Node Body: Title and Deadline Date Only */}
+      <div className="relative z-10 w-full h-full flex flex-col items-center justify-center text-center px-10 py-3">
         <h3
-          className="font-display text-sm font-bold leading-snug line-clamp-2 my-auto"
+          className="font-display text-sm font-bold leading-snug line-clamp-3"
           style={{ color: palette.titleColor }}
+          title={goal.title}
         >
           {goal.title}
         </h3>
-
-        <div className="space-y-1">
+        {deadlineFormatted && (
           <div
-            className="w-full h-1.5 rounded-full overflow-hidden"
-            style={{ backgroundColor: palette.trackBg, border: `1px solid ${palette.dividerColor}` }}
+            className="text-[11px] font-mono tracking-tight mt-1.5 font-medium"
+            style={{ color: stroke }}
           >
-            <div
-              className="h-full"
-              style={{
-                width: `${goal.progress}%`,
-                backgroundColor: isDone ? '#22C55E' : stroke,
-              }}
-            />
+            {deadlineFormatted}
           </div>
-          <div
-            className="flex items-center justify-between text-[10px] font-mono tabular-nums"
-            style={{ color: palette.mutedColor }}
-          >
-            <span>
-              {goal.maxIterations > 0
-                ? `Loop ${goal.currentIteration}/${goal.maxIterations} · ${goal.progress}%`
-                : `Iter ${goal.currentIteration} · ${goal.progress}%`}
-            </span>
-            <span
-              className="inline-flex items-center gap-1 font-semibold"
-              style={{ color: palette.titleColor }}
-            >
-              <span>{goal.tasksCount} tasks</span>
-              <ArrowRight className="w-3 h-3 opacity-75 group-hover:translate-x-0.5 transition-transform" />
-            </span>
-          </div>
-        </div>
+        )}
       </div>
 
-      <span
-        className="pointer-events-none absolute right-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#FDE68A]"
-        style={{ top: '50%' }}
-      >
-        {shortPortType(outputType)}
-      </span>
       <Handle
         id={`out-typed:${outputType}`}
         type="source"
         position={Position.Right}
         title={`Typed Output (${outputType})`}
         style={{ top: '50%', backgroundColor: stroke, borderColor: fill }}
-        className="!w-3.5 !h-3.5 !border-2 !rounded-full"
+        className="!w-3.5 !h-3.5 !border-2 !rounded-full cursor-crosshair"
       />
       <Handle
         id="out"
@@ -716,11 +606,10 @@ const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
     status: task.status,
     defaultStroke: isHuman ? '#F59E0B' : '#38BDF8',
   });
-  const activity = getActivityToken(task.execution?.activityState || 'idle');
   const stroke = selected ? highlight.selectedStrokeColor : highlight.strokeColor;
-  const ctx = task.contextLimit ? formatContextUsage(task.contextLimit) : null;
   const inputType = task.inputType || 'any';
   const outputType = task.outputType || 'any';
+  const deadlineFormatted = formatNodeDeadline(task.deadlineOverride?.deadlineAt || task.dueAt);
 
   return (
     <div
@@ -799,14 +688,8 @@ const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
         position={Position.Left}
         title="Capabilities (multi-in)"
         style={{ top: '26%', backgroundColor: '#2DD4BF', borderColor: fill }}
-        className="!w-3 !h-3 !border-2 !rounded-full"
+        className="!w-3 !h-3 !border-2 !rounded-full cursor-crosshair"
       />
-      <span
-        className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#5EEAD4]"
-        style={{ top: '26%' }}
-      >
-        Cap
-      </span>
 
       <Handle
         id="in-ctx:context"
@@ -814,14 +697,8 @@ const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
         position={Position.Left}
         title="Context (multi-in)"
         style={{ top: '52%', backgroundColor: '#FBBF24', borderColor: fill }}
-        className="!w-3 !h-3 !border-2 !rounded-full"
+        className="!w-3 !h-3 !border-2 !rounded-full cursor-crosshair"
       />
-      <span
-        className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#FCD34D]"
-        style={{ top: '52%' }}
-      >
-        Ctx
-      </span>
 
       <Handle
         id={`in-typed:${inputType}`}
@@ -829,14 +706,8 @@ const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
         position={Position.Left}
         title={`Typed Input (${inputType}, single-in)`}
         style={{ top: '78%', backgroundColor: stroke, borderColor: fill }}
-        className="!w-3 !h-3 !border-2 !rounded-none"
+        className="!w-3 !h-3 !border-2 !rounded-none cursor-crosshair"
       />
-      <span
-        className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase"
-        style={{ top: '78%', color: isHuman ? '#FDE68A' : '#BAE6FD' }}
-      >
-        {shortPortType(inputType)}
-      </span>
       <Handle
         id="in"
         type="target"
@@ -844,87 +715,32 @@ const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
         style={{ top: '78%', opacity: 0, width: 1, height: 1, pointerEvents: 'none' }}
       />
 
-      <div className="relative z-10 w-full h-full flex flex-col justify-between pl-10 pr-9 py-2.5">
-        <div
-          className="flex items-center justify-between gap-2 text-[10px] font-mono min-w-0"
-          style={{ color: palette.mutedColor }}
-        >
-          <span className="inline-flex items-center gap-1.5 font-semibold tracking-wider uppercase truncate min-w-0">
-            {isHuman ? (
-              <UserCheck className="w-3.5 h-3.5 shrink-0" style={{ color: stroke }} />
-            ) : (
-              <Bot className="w-3.5 h-3.5 shrink-0" style={{ color: stroke }} />
-            )}
-            <span className="truncate">
-              {isHuman ? 'Human' : 'Agent'} · {task.readableKey}
-            </span>
-          </span>
-          <span
-            className="inline-flex items-center gap-1 font-semibold shrink-0"
-            style={{ color: highlight.level === 'none' ? palette.mutedColor : stroke }}
-          >
-            <span
-              aria-hidden="true"
-              title={`Activity: ${activity.label}`}
-              className={`w-2 h-2 rounded-full shrink-0 ${activity.animate ? 'atax-activity-pulse' : ''}`}
-              style={{ backgroundColor: activity.color }}
-            />
-            <span>{highlight.remainingLabel}</span>
-          </span>
-        </div>
-
+      {/* Minimalist Node Body: Title and Deadline Date Only */}
+      <div className="relative z-10 w-full h-full flex flex-col items-center justify-center text-center px-9 py-2.5">
         <h3
-          className="font-display text-xs font-semibold leading-snug line-clamp-2 my-auto"
+          className="font-display text-xs font-semibold leading-snug line-clamp-3"
           style={{ color: palette.titleColor }}
+          title={task.title}
         >
           {task.title}
         </h3>
-
-        <div
-          className="pt-1 flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums"
-          style={{ borderTop: `1px solid ${palette.dividerColor}`, color: palette.mutedColor }}
-        >
-          <span className="truncate">
-            {isHuman ? (
-              <span
-                className="mr-1.5 px-1 py-px rounded-xs bg-[#B45309] text-[#FFFBEB] text-[9px] font-semibold"
-                data-human-task="true"
-              >
-                HUMAN
-              </span>
-            ) : (
-              <span
-                className="mr-1.5 px-1 py-px rounded-xs bg-[#0369A1]/40 border border-[#38BDF8]/40 text-[#BAE6FD] text-[9px] font-semibold"
-                data-agent-task="true"
-              >
-                AGENT
-              </span>
-            )}
-            {leaseLabel(task.occupancy.leaseState)}
-          </span>
-          {ctx ? (
-            <span className="font-semibold shrink-0" style={{ color: palette.titleColor }}>
-              {ctx.percent}% ctx
-            </span>
-          ) : (
-            <span className="truncate shrink-0">{task.taskType}</span>
-          )}
-        </div>
+        {deadlineFormatted && (
+          <div
+            className="text-[10px] font-mono tracking-tight mt-1.5 font-medium"
+            style={{ color: stroke }}
+          >
+            {deadlineFormatted}
+          </div>
+        )}
       </div>
 
-      <span
-        className="pointer-events-none absolute right-2 -translate-y-1/2 font-mono text-[8px] font-bold uppercase"
-        style={{ top: '50%', color: isHuman ? '#FDE68A' : '#BAE6FD' }}
-      >
-        {shortPortType(outputType)}
-      </span>
       <Handle
         id={`out-typed:${outputType}`}
         type="source"
         position={Position.Right}
         title={`Typed Output (${outputType})`}
         style={{ top: '50%', backgroundColor: stroke, borderColor: fill }}
-        className="!w-3 !h-3 !border-2 !rounded-full"
+        className="!w-3 !h-3 !border-2 !rounded-full cursor-crosshair"
       />
       <Handle
         id="out"
@@ -940,6 +756,7 @@ const nodeTypes = {
   visionNode: VisionNode,
   goalNode: GoalNode,
   taskNode: TaskNode,
+  attachedCapabilityNode: AttachedCapabilityNode,
   multiInSingleOutNode: MultiInSingleOutNode,
   singleInMultiOutNode: SingleInMultiOutNode,
   fanOutNode: FanOutNode,
@@ -1008,7 +825,6 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   const [deadlineOverrides, setDeadlineOverrides] = useState<Record<string, NodeDeadlineOverride>>(
     () => loadDeadlineOverrides()
   );
-  const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [workspaceTask, setWorkspaceTask] = useState<TaskGraphNodeData | null>(null);
   const [domainCreateDialog, setDomainCreateDialog] = useState<{
     domainKind: 'vision' | 'goal' | 'task';
@@ -1049,7 +865,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   const [nodeFieldDialog, setNodeFieldDialog] = useState<NodeFieldDialogState | null>(null);
 
   const connectOriginRef = useRef<HandleDragOrigin | null>(null);
-  const { zoomIn, zoomOut, fitView, screenToFlowPosition } = useReactFlow();
+  const { fitView, getViewport, setViewport, screenToFlowPosition } = useReactFlow();
   const canvasWrapperRef = useRef<HTMLDivElement | null>(null);
 
   const scopeKey = useMemo(() => getScopeKey(navScope), [navScope]);
@@ -2028,7 +1844,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     onPositionsCommit: handlePositionsCommit,
   });
 
-  // Fit viewport only when navigating to a new scope or loading fresh substrate
+  // Restore remembered viewport per scope, or fit on first visit when no viewport was saved yet
   const prevFittedScopeRef = useRef<string | null>(null);
   useEffect(() => {
     const freshNodes = buildAllScopedNodes(scopeKey);
@@ -2039,13 +1855,33 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     const fitKey = `${scopeKey}:${rawSubstrate ? 'loaded' : 'empty'}`;
     if (rawSubstrate && prevFittedScopeRef.current !== fitKey) {
       prevFittedScopeRef.current = fitKey;
+      const action = resolveInitialViewportAction(scopeKey, loadSavedViewports());
       const timer = window.setTimeout(() => {
-        fitView({ padding: 0.2, duration: 180, maxZoom: 1.15 });
-      }, 80);
+        if (action.mode === 'restore') {
+          setViewport(action.viewport, { duration: 0 });
+        } else {
+          fitView({ padding: 0.2, duration: 180, maxZoom: 1.15 });
+        }
+      }, 60);
       return () => window.clearTimeout(timer);
     }
     return undefined;
   }, [baseSubstrateGraph, scopeKey, rawSubstrate]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Pan to canvas origin (0, 0) when pressing 'o'
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      if (event.key !== 'o' && event.key !== 'O') return;
+      if (shouldIgnoreViewportShortcut(event.target as HTMLElement | null)) return;
+      event.preventDefault();
+      const originViewport = computeOriginViewport(getViewport().zoom);
+      setViewport(originViewport, { duration: 180 });
+      saveSavedViewport(scopeKey, originViewport, syncVisualStateToServer);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [getViewport, scopeKey, setViewport]);
 
   // Reconcile custom nodes, branching nodes, annotations, colors, deadlines, and custom edges without resetting dragged positions or camera
   useEffect(() => {
@@ -2522,17 +2358,6 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     [baseSubstrateGraph.nodes, scopeKey, setNodes]
   );
 
-  const handleChangeTypeColor = useCallback((nodeType: NodeTypeKey, color: string) => {
-    setColorPrefs((prev) => {
-      const next: NodeColorPreferences = {
-        ...prev,
-        byType: { ...prev.byType, [nodeType]: color },
-      };
-      saveNodeColorPreferences(next);
-      return next;
-    });
-  }, []);
-
   const handleChangeNodeColor = useCallback((nodeId: string, color: string | null) => {
     setColorPrefs((prev) => {
       const nextByNode = { ...prev.byNodeId };
@@ -2548,15 +2373,6 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       saveNodeColorPreferences(next);
       return next;
     });
-  }, []);
-
-  const handleResetAllColors = useCallback(() => {
-    const next: NodeColorPreferences = {
-      byType: { ...DEFAULT_NODE_BODY_COLORS },
-      byNodeId: {},
-    };
-    setColorPrefs(next);
-    saveNodeColorPreferences(next);
   }, []);
 
   const handleSetDeadlineOverride = useCallback(
@@ -3125,7 +2941,6 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       });
       if (options.length === 0) return;
 
-      setAppearanceOpen(false);
       setContextMenu({
         kind: 'handle_spawn',
         clientX,
@@ -3487,32 +3302,6 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     }
   }, [navScope.level, scopedTask, scopedGoal, scopedVision, customDomainIds]);
 
-  const handleReset = useCallback(() => {
-    setSelectedItem(null);
-    setContextMenu(null);
-    setSavedPositions((prev) => {
-      const next = { ...prev };
-      delete next[scopeKey];
-      saveSavedNodePositions(next);
-      return next;
-    });
-    const freshNodes = buildAllScopedNodes(scopeKey).map((n) => {
-      const base = baseSubstrateGraph.nodes.find((bn) => bn.id === n.id);
-      return base ? { ...n, position: { ...base.position } } : n;
-    });
-    setNodes(freshNodes);
-    setEdges(buildAllScopedEdges(scopeKey));
-    window.setTimeout(() => fitView({ padding: 0.2, duration: 180, maxZoom: 1.15 }), 60);
-  }, [
-    scopeKey,
-    buildAllScopedNodes,
-    buildAllScopedEdges,
-    baseSubstrateGraph.nodes,
-    setNodes,
-    setEdges,
-    fitView,
-  ]);
-
   if (loading && !substrateData) {
     return (
       <div className="flex flex-col items-center justify-center w-full h-[calc(100vh-112px)] min-h-[680px] bg-[#140D0B] text-[#D8CFC2]">
@@ -3724,11 +3513,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
   return (
     <div className="flex flex-col w-full h-[calc(100vh-112px)] min-h-[680px] border border-[#3B2A23] bg-[#140D0B] overflow-hidden">
-      {/* Top Canvas Bar: 4-Level Nested Breadcrumbs on Left, Appearance & Viewport Controls on Right */}
-      <div className="h-14 shrink-0 px-4 border-b border-[#382821] bg-[#18100D] flex items-center justify-between gap-4 z-20">
+      {/* Top Canvas Bar: Full-Width 4-Level Nested Breadcrumbs */}
+      <div className="h-12 shrink-0 px-4 border-b border-[#382821] bg-[#18100D] flex items-center z-20">
         <nav
           aria-label="Visions nesting hierarchy"
-          className="flex items-center gap-1.5 min-w-0 max-w-[65%] overflow-x-auto py-1"
+          className="flex items-center gap-1.5 min-w-0 flex-1 w-full overflow-x-auto py-1"
         >
           {navScope.level !== 'root' && (
             <button
@@ -3736,14 +3525,14 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               onClick={handleBack}
               aria-label="Go back one nesting level"
               title="Back"
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-xs border border-[#3F2E27] bg-[#1F1512] text-[#D8CFC2] hover:text-[#F7F3EC] hover:border-[#DF6B3B] transition-colors cursor-pointer mr-1 shrink-0 font-mono text-xs"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-xs border border-[#3F2E27] bg-[#1F1512] text-[#D8CFC2] hover:text-[#F7F3EC] hover:border-[#DF6B3B] transition-colors cursor-pointer mr-1 shrink-0 font-mono text-[11px] font-light"
             >
-              <ChevronLeft className="w-3.5 h-3.5" />
+              <ChevronLeft className="w-3 h-3" />
               <span>Back</span>
             </button>
           )}
 
-          <ol className="flex items-center gap-1.5 font-mono text-xs text-[#B9AA9D] list-none p-0 m-0">
+          <ol className="flex items-center gap-1.5 font-mono text-[11px] font-light text-[#B9AA9D] list-none p-0 m-0">
             {breadcrumbs.map((crumb, idx) => {
               const isLast = idx === breadcrumbs.length - 1;
               const Icon = crumb.icon;
@@ -3755,18 +3544,18 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   {isLast || !crumb.onClick ? (
                     <span
                       aria-current="location"
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs bg-[#241814] text-[#F7F3EC] border border-[#594238] font-semibold truncate max-w-[220px]"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs bg-[#241814] text-[#F7F3EC] border border-[#594238] font-normal truncate max-w-[260px]"
                     >
-                      {Icon && <Icon className="w-3.5 h-3.5 text-[#DF6B3B] shrink-0" />}
+                      {Icon && <Icon className="w-3 h-3 text-[#DF6B3B] shrink-0" />}
                       <span className="truncate">{crumb.label}</span>
                     </span>
                   ) : (
                     <button
                       type="button"
                       onClick={crumb.onClick}
-                      className="inline-flex items-center gap-1.5 px-2 py-1 rounded-xs hover:bg-[#2C1E19] hover:text-[#F7F3EC] text-[#D8CFC2] transition-colors cursor-pointer truncate max-w-[180px]"
+                      className="inline-flex items-center gap-1.5 px-2 py-1 rounded-xs hover:bg-[#2C1E19] hover:text-[#F7F3EC] text-[#D8CFC2] font-light transition-colors cursor-pointer truncate max-w-[220px]"
                     >
-                      {Icon && <Icon className="w-3.5 h-3.5 text-[#DF6B3B] shrink-0" />}
+                      {Icon && <Icon className="w-3 h-3 text-[#DF6B3B] shrink-0" />}
                       <span className="truncate">{crumb.label}</span>
                     </button>
                   )}
@@ -3785,66 +3574,15 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   : 'View current Vision details'
               }
               onClick={handleInspectCurrentScope}
-              className="ml-1 shrink-0"
+              className="ml-1 shrink-0 !w-7 !h-7"
             >
               <Info className="w-3.5 h-3.5" />
             </IconButton>
           )}
         </nav>
-
-        {/* Right: Appearance & Viewport Controls (Sticky Notes & Grouping Boxes live in right-click menu) */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <span className="hidden xl:inline-block font-mono text-[11px] text-[#8C7263] mr-1.5 whitespace-nowrap">
-            Drag: move · Handles: connect · Right-click: add
-          </span>
-          <IconButton
-            label="Node Colors & Deadlines"
-            active={appearanceOpen}
-            variant="accent"
-            onClick={() => setAppearanceOpen((v) => !v)}
-          >
-            <Palette className="w-4 h-4" />
-          </IconButton>
-          <div className="w-px h-6 bg-[#3D2B24] mx-1" />
-          <IconButton label="Zoom In" onClick={() => zoomIn({ duration: 150 })}>
-            <ZoomIn className="w-4 h-4" />
-          </IconButton>
-          <IconButton label="Zoom Out" onClick={() => zoomOut({ duration: 150 })}>
-            <ZoomOut className="w-4 h-4" />
-          </IconButton>
-          <IconButton
-            label="Fit View"
-            onClick={() => fitView({ padding: 0.2, duration: 200, maxZoom: 1.15 })}
-          >
-            <Maximize2 className="w-4 h-4" />
-          </IconButton>
-          <div className="w-px h-6 bg-[#3D2B24] mx-1" />
-          <IconButton label="Reset Node Positions" onClick={handleReset}>
-            <RotateCcw className="w-4 h-4" />
-          </IconButton>
-        </div>
       </div>
 
       <div ref={canvasWrapperRef} className="relative flex-1 hayate-contour-bg">
-        <GraphAppearancePopover
-          open={appearanceOpen}
-          onClose={() => setAppearanceOpen(false)}
-          nodeTypes={[
-            { key: 'vision', label: 'Vision (Archway)' },
-            { key: 'goal', label: 'Goal (Hexagon)' },
-            { key: 'agent_task', label: 'Agent Task (Ticket)' },
-            { key: 'human_task', label: 'Human Task (Workbench)' },
-            { key: 'multi_in_single_out', label: 'Multi-In Selector' },
-            { key: 'single_in_multi_out', label: 'Single-In Router' },
-            { key: 'fan_out', label: 'Fan-Out Node' },
-            { key: 'field_break', label: 'Field Break (Split/Assemble)' },
-          ]}
-          colorPrefs={colorPrefs}
-          onChangeTypeColor={handleChangeTypeColor}
-          onResetColors={handleResetAllColors}
-          showDeadlineLegend
-        />
-
         <div className="absolute inset-0 w-full h-full" data-testid="visions-goals-react-flow">
           <ReactFlow
             nodes={nodes}
@@ -3880,14 +3618,15 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             onNodeDragStop={onNodeDragStop}
             onNodeClick={handleNodeClick}
             onEdgeClick={handleEdgeClick}
+            onMoveEnd={(_, viewport) => {
+              saveSavedViewport(scopeKey, viewport, syncVisualStateToServer);
+            }}
             onPaneClick={() => {
               setSelectedItem(null);
-              setAppearanceOpen(false);
               setContextMenu(null);
             }}
             onPaneContextMenu={(event) => {
               event.preventDefault();
-              setAppearanceOpen(false);
               const flow = screenToFlowPosition({ x: event.clientX, y: event.clientY });
               setContextMenu({
                 kind: 'pane',
@@ -3899,7 +3638,6 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             }}
             onNodeContextMenu={(event, node) => {
               event.preventDefault();
-              setAppearanceOpen(false);
               const flow = screenToFlowPosition({ x: event.clientX, y: event.clientY });
               const isDeletable =
                 node.type === 'stickyNoteNode' ||
@@ -3927,7 +3665,6 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             }}
             onEdgeContextMenu={(event, edge) => {
               event.preventDefault();
-              setAppearanceOpen(false);
               const isCustomEdge = customEdges.some((ce) => ce.id === edge.id);
               setContextMenu({
                 kind: 'edge',
@@ -3938,8 +3675,6 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 isCustomEdge,
               });
             }}
-            fitView
-            fitViewOptions={{ padding: 0.2 }}
             minZoom={0.16}
             maxZoom={1.6}
           >

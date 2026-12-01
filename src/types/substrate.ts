@@ -12,9 +12,11 @@ export type NodeTypeKey =
   | 'subsystem'
   | 'capability'
   | 'capability_aspect'
+  | 'sub_workflow'
   | 'object_variable'
   | 'field_break'
   | 'eval_node'
+  | 'attached_capability'
   | BranchingNodeKind;
 
 export type ActivityState =
@@ -133,6 +135,18 @@ export interface BranchingNodeItem {
   y: number;
 }
 
+export interface AttachedCapabilityItem {
+  id: string;
+  scopeKey: string;
+  kind: 'capability' | 'workflow';
+  targetId: string;
+  targetSlug?: string;
+  title: string;
+  description?: string;
+  x: number;
+  y: number;
+}
+
 export interface CustomDomainNodeItem {
   id: string;
   scopeKey: string;
@@ -166,6 +180,14 @@ export interface CustomEdgeItem {
 }
 
 export type SavedNodePositionsMap = Record<string, Record<string, { x: number; y: number }>>;
+
+export interface GraphViewport {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+export type SavedViewportsMap = Record<string, GraphViewport>;
 
 export interface NodeColorPreferences {
   byType: Record<NodeTypeKey, string>;
@@ -933,6 +955,15 @@ export interface WorkflowAspectNodeItem {
   selectedItems: WorkflowAspectSelectedItem[];
   inputs: string[];
   outputs: string[];
+  x: number;
+  y: number;
+}
+
+export interface WorkflowSubWorkflowNodeItem {
+  id: string;
+  workflowId: string;
+  targetWorkflowId: string;
+  label: string;
   x: number;
   y: number;
 }

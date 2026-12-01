@@ -1,9 +1,11 @@
 import type {
   BranchingNodeKind,
+  CapabilityRecord,
   FieldPieceSpec,
   ObjectVariableItem,
   PortDataType,
   WorkflowAspectKind,
+  WorkflowDefinition,
 } from '../types/substrate';
 import { arePortTypesCompatible, parseTypedHandle } from './executionProjection';
 import { resolveLiveSchemaFieldsForVariable } from './graphFields';
@@ -35,15 +37,21 @@ export type CompatibleSpawnActionType =
   | 'spawn_system'
   | 'spawn_subsystem'
   | 'split_workflow_aspect'
-  | 'spawn_workflow_capability';
+  | 'spawn_workflow_capability'
+  | 'spawn_workflow_subworkflow'
+  | 'spawn_attached_capability'
+  | 'spawn_attached_workflow';
 
 export interface CompatibleSpawnOption {
   id: string;
-  category: 'domain' | 'variable' | 'field_break' | 'eval' | 'branching' | 'annotation' | 'workflow';
+  category: 'domain' | 'variable' | 'field_break' | 'eval' | 'branching' | 'annotation' | 'workflow' | 'capability';
   actionType: CompatibleSpawnActionType;
   label: string;
   subtitle?: string;
   accentColor: string;
+  capabilityId?: string;
+  capabilitySlug?: string;
+  targetWorkflowId?: string;
   branchKind?: BranchingNodeKind;
   variableId?: string;
   variableName?: string;
@@ -202,6 +210,8 @@ export function getCompatibleSpawnOptions(params: {
   availableVariables?: ObjectVariableItem[];
   allVariables?: ObjectVariableItem[];
   focusedSystemId?: string | null;
+  capabilities?: CapabilityRecord[];
+  workflows?: WorkflowDefinition[];
 }): CompatibleSpawnOption[] {
   const {
     origin,
@@ -209,6 +219,8 @@ export function getCompatibleSpawnOptions(params: {
     availableVariables = [],
     allVariables = [],
     focusedSystemId = null,
+    capabilities = [],
+    workflows = [],
   } = params;
 
   if (origin.graphKind === 'systems') {
@@ -277,6 +289,16 @@ export function getCompatibleSpawnOptions(params: {
       newNodeHandleId: isDraggingFromSource ? 'in:mcp' : 'out:skills',
       edgeLabel: aspectParsed ? aspectParsed.aspectKind : 'chain',
     });
+    options.push({
+      id: `wf-sub-${isDraggingFromSource ? 'target' : 'source'}`,
+      category: 'workflow',
+      actionType: 'spawn_workflow_subworkflow',
+      label: 'Sub-Workflow Node...',
+      subtitle: 'Call an existing workflow',
+      accentColor: '#A78BFA',
+      newNodeHandleId: isDraggingFromSource ? 'wf-in:input' : 'wf-out:output',
+      edgeLabel: 'workflow',
+    });
     options.push(
       ...addBranchingSpawnOptions(
         isDraggingFromSource ? 'as_target' : 'as_source',
@@ -318,11 +340,73 @@ export function getCompatibleSpawnOptions(params: {
     ];
   }
 
-  // Target: Capabilities multi-in
+  // Target: Capabilities multi-in -> ONLY capabilities and workflows!
   if (origin.handleType === 'target' && parsed.role === 'in-cap') {
+    const options: CompatibleSpawnOption[] = [];
+
+    for (const cap of capabilities) {
+      options.push({
+        id: `cap-opt-${cap.id || cap.slug}`,
+        category: 'capability',
+        actionType: 'spawn_attached_capability',
+        label: cap.name || cap.slug,
+        subtitle: cap.description
+          ? (cap.description.length > 50 ? `${cap.description.slice(0, 48)}...` : cap.description)
+          : `Capability: ${cap.slug}`,
+        accentColor: '#DF6B3B',
+        capabilityId: cap.id,
+        capabilitySlug: cap.slug,
+        newNodeHandleId: 'out-cap:capabilities',
+        edgeLabel: 'capability',
+      });
+    }
+
+    for (const wf of workflows) {
+      options.push({
+        id: `wf-opt-${wf.id}`,
+        category: 'workflow',
+        actionType: 'spawn_attached_workflow',
+        label: wf.name,
+        subtitle: wf.description
+          ? (wf.description.length > 50 ? `${wf.description.slice(0, 48)}...` : wf.description)
+          : 'Capability workflow',
+        accentColor: '#A78BFA',
+        targetWorkflowId: wf.id,
+        newNodeHandleId: 'out-cap:capabilities',
+        edgeLabel: 'workflow',
+      });
+    }
+
+    if (options.length === 0) {
+      options.push({
+        id: 'cap-opt-generic',
+        category: 'capability',
+        actionType: 'spawn_attached_capability',
+        label: 'Attach Capability...',
+        subtitle: 'Connect capability to input',
+        accentColor: '#DF6B3B',
+        newNodeHandleId: 'out-cap:capabilities',
+        edgeLabel: 'capability',
+      });
+      options.push({
+        id: 'wf-opt-generic',
+        category: 'workflow',
+        actionType: 'spawn_attached_workflow',
+        label: 'Attach Capability Workflow...',
+        subtitle: 'Connect workflow to input',
+        accentColor: '#A78BFA',
+        newNodeHandleId: 'out-cap:capabilities',
+        edgeLabel: 'workflow',
+      });
+    }
+
+    return options;
+  }
+
+  // Source: Attached Capability or Workflow output
+  if (origin.handleType === 'source' && parsed.role === 'out-cap') {
     return [
-      ...addBranchingSpawnOptions('as_source', 'capabilities'),
-      ...addDomainSpawnOptions(navLevel, 'as_source', 'any'),
+      ...addDomainSpawnOptions(navLevel, 'as_target', 'any', 'in-cap:capabilities'),
     ];
   }
 
