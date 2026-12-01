@@ -22,6 +22,8 @@ export const DEFAULT_NODE_BODY_COLORS = Object.freeze({
   subsystem: '#1E1233',
   capability: '#1C1427',
   capability_aspect: '#14242B',
+  object_variable: '#132A2E',
+  eval_node: '#2A1B2E',
   multi_in_single_out: '#0B2A30',
   single_in_multi_out: '#331016',
   fan_out: '#162712',
@@ -147,12 +149,19 @@ export function addStickyNote(item) {
   const record = {
     id,
     scopeKey: item.scopeKey || 'root',
+    ...(item.name !== undefined ? { name: String(item.name) } : {}),
     text: item.text || '',
     color: item.color || '#FEF08A',
     x: Math.round(item.x ?? 200),
     y: Math.round(item.y ?? 200),
     width: Math.round(item.width ?? 220),
     height: Math.round(item.height ?? 164),
+    ...(item.sourceNoteId !== undefined ? { sourceNoteId: item.sourceNoteId } : {}),
+    ...(item.isProxy !== undefined ? { isProxy: Boolean(item.isProxy) } : {}),
+    ...(item.readOnly !== undefined ? { readOnly: Boolean(item.readOnly) } : {}),
+    ...(item.isHeartbeat !== undefined ? { isHeartbeat: Boolean(item.isHeartbeat) } : {}),
+    ...(item.heartbeatAt !== undefined ? { heartbeatAt: item.heartbeatAt } : {}),
+    ...(item.taskId !== undefined ? { taskId: item.taskId } : {}),
   };
   storeState.stickyNotes = [...storeState.stickyNotes.filter((n) => n.id !== id), record];
   saveStoreToDisk();
@@ -165,6 +174,7 @@ export function updateStickyNote(id, patch) {
   const existing = storeState.stickyNotes[idx];
   const updated = {
     ...existing,
+    ...(patch.name !== undefined ? { name: String(patch.name) } : {}),
     ...(patch.text !== undefined ? { text: String(patch.text) } : {}),
     ...(patch.color ? { color: String(patch.color) } : {}),
     ...(patch.x !== undefined ? { x: Math.round(patch.x) } : {}),

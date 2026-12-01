@@ -14,12 +14,14 @@ import {
   ShieldCheck,
   StickyNote,
   Terminal,
+  Workflow,
   X,
 } from 'lucide-react';
 import type {
   ObjectVariableItem,
   StickyNoteItem,
   TaskGraphNodeData,
+  WorkflowDefinition,
 } from '../types/substrate';
 import { getActivityToken } from '../utils/executionProjection';
 import {
@@ -38,6 +40,7 @@ interface TaskWorkspaceProps {
   task: TaskGraphNodeData;
   contextNotes?: StickyNoteItem[];
   scopedVariables?: ObjectVariableItem[];
+  capabilityWorkflows?: WorkflowDefinition[];
   onClose: () => void;
   onCompleted: () => void;
   onRefresh?: () => Promise<void> | void;
@@ -54,6 +57,7 @@ export const TaskWorkspace = React.memo(function TaskWorkspace({
   task: initialTask,
   contextNotes = [],
   scopedVariables = [],
+  capabilityWorkflows = [],
   onClose,
   onCompleted,
   onRefresh,
@@ -418,6 +422,40 @@ export const TaskWorkspace = React.memo(function TaskWorkspace({
             </div>
           </section>
 
+          {/* Capability Workflows */}
+          <section data-testid="task-capability-workflows" className="space-y-2">
+            <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#6B5A4E] flex items-center gap-1.5">
+              <Workflow className="w-3.5 h-3.5" />
+              <span>Capability Workflows ({capabilityWorkflows.length})</span>
+            </h3>
+            {capabilityWorkflows.length === 0 ? (
+              <p className="text-[11px] font-mono text-[#6B5A4E]">
+                No chained capability workflows attached to this task.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {capabilityWorkflows.map((wf) => (
+                  <div
+                    key={wf.id}
+                    className="bg-[#E5EAE0] border border-[#B6BEAE] p-2.5 rounded-xs font-mono text-[11px]"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[#18120F] truncate">{wf.name}</span>
+                      <span className="px-1.5 py-px rounded-xs bg-[#D2D8CA] text-[#5D5046] text-[9px] uppercase">
+                        {wf.status}
+                      </span>
+                    </div>
+                    {wf.description && (
+                      <p className="text-[10px] text-[#5D5046] mt-1 line-clamp-2">
+                        {wf.description}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
           {/* Typed Inputs / Outputs & Scoped Variables */}
           <section className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] font-mono bg-[#D2D8CA] border border-[#B6BEAE] p-3 rounded-xs">
             <div className="min-w-0">
@@ -485,6 +523,12 @@ export const TaskWorkspace = React.memo(function TaskWorkspace({
                 <ShieldCheck className="w-3.5 h-3.5" />
                 <span>Acceptance / Eval</span>
               </h3>
+              {(humanView?.workspace.resultPrompt || liveTask.humanWorkspace?.resultPrompt) && (
+                <div className="bg-[#E5EAE0] border border-[#B6BEAE] px-2.5 py-1.5 rounded-xs font-mono text-[10px] text-[#2C221D]">
+                  <span className="text-[#6B5A4E] uppercase mr-1">Expected:</span>
+                  <span>{humanView?.workspace.resultPrompt || liveTask.humanWorkspace?.resultPrompt}</span>
+                </div>
+              )}
               <pre className="bg-[#18120F] text-[#7DD3FC] p-2.5 font-mono text-[10px] rounded-xs whitespace-pre-wrap break-all">
                 {liveTask.evalScript || 'No evaluation script recorded.'}
               </pre>

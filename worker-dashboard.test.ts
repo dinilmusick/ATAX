@@ -227,3 +227,14 @@ test('production Worker /api/substrate/visual-state responds to GET and POST', a
   const postState = await postRes.json() as { stickyNotes: Array<{ id: string }> };
   assert.ok(postState.stickyNotes.some((n) => n.id === 'test-sticky'));
 });
+
+test('production Worker /api/substrate/tasks/:taskId/workspace routes through substrate service', async () => {
+  const realWorker = createDashboardWorker();
+  const unconfigured = await realWorker.fetch(
+    new Request('https://atax.example/api/substrate/tasks/task-123/workspace'),
+    {}
+  );
+  assert.equal(unconfigured.status, 503);
+  const body = await unconfigured.json() as { error?: string };
+  assert.match(String(body.error), /ATAX_SUPABASE_URL|Supabase/i);
+});

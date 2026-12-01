@@ -159,6 +159,6 @@ Workspace UI may surface the active browser capability, environment/session stat
 ## Implemented Runtime & UI Surface
 
 - **Projection Engine**: `src/utils/executionProjection.ts` (`deriveTaskActivityState`, `propagateActivityStates`, `projectTaskExecution`, `arePortTypesCompatible`, `evaluateEvalNode`).
-- **Server Projection & Endpoint**: `server/supabaseSubstrate.ts` (`getVisionsGoalsGraph`, `getTaskWorkspace`, `getWorkSockets`) and `GET /api/substrate/tasks/:taskId/workspace` in `server.ts`.
-- **Unified Task Workspace**: `src/components/TaskWorkspace.tsx` renders both Human Tasks and Agent Tasks using the same canonical workspace shape (context, capabilities & isolated browser/runtime sessions, typed I/O, acceptance/Eval, evidence, execution state, `task_events` log, and Agent heartbeat Sticky Note).
+- **Server Projection & Endpoint**: `server/supabaseSubstrate.ts` (`getVisionsGoalsGraph`, `getTaskWorkspace`, `getWorkSockets`), `GET /api/substrate/tasks/:taskId/workspace` in `server.ts`, and `worker-dashboard.ts`.
+- **Unified Task Workspace**: `src/components/TaskWorkspace.tsx` renders both Human Tasks and Agent Tasks using the same canonical workspace shape (context, capabilities & isolated browser/runtime sessions, capability workflows, typed I/O, scoped variables, acceptance/Eval, evidence, execution state, `task_events` log, and Agent heartbeat Sticky Note).
 - **Graph Nodes & Persistence**: `src/components/ObjectEvalNodes.tsx` (`ObjectVariableNode`, `EvalFlowNode`), `src/components/GraphAnnotationNodes.tsx` (named Sticky Notes, lightweight downstream proxies, active context glow, and read-only Heartbeat note), and `tools/atax-mcp/visual-store.mjs`.

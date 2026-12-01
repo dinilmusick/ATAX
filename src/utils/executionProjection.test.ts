@@ -203,6 +203,47 @@ test('projectTaskExecution projects active context, browser capability isolation
   assert.equal(emptyProj.activeContextNodeId, null);
   assert.equal(emptyProj.capabilities[0].sessionScope, 'human_task');
   assert.equal(emptyProj.capabilities[0].capabilitySlug, 'human-browser');
+
+  // Human and Agent browser sessions must remain strictly isolated even if event carries generic session_id
+  const humanProj = projectTaskExecution({
+    taskId: 'task-human-1',
+    status: 'running',
+    executionActorType: 'human',
+    leaseState: 'lease_valid',
+    claimedByHumanSubject: 'human-1',
+    toolsAvailable: ['human-browser'],
+    events: [
+      {
+        id: 10,
+        event_type: 'browser_action',
+        message: 'Human opened interactive browser',
+        payload: { capability_slug: 'human-browser', session_id: 'shared-name' },
+        occurred_at: '2026-11-30T11:59:30Z',
+      },
+    ],
+    nowMs: now,
+  });
+  const agentProj = projectTaskExecution({
+    taskId: 'task-agent-1',
+    status: 'running',
+    executionActorType: 'agent',
+    leaseState: 'lease_valid',
+    claimedByAgentId: 'agent-1',
+    toolsAvailable: ['browser-automation'],
+    events: [
+      {
+        id: 11,
+        event_type: 'browser_action',
+        message: 'Agent opened Playwright',
+        payload: { capability_slug: 'browser-automation', session_id: 'shared-name' },
+        occurred_at: '2026-11-30T11:59:30Z',
+      },
+    ],
+    nowMs: now,
+  });
+  assert.notEqual(humanProj.capabilities[0].sessionId, agentProj.capabilities[0].sessionId);
+  assert.ok(humanProj.capabilities[0].sessionId?.startsWith('human_task:task-human-1:'));
+  assert.ok(agentProj.capabilities[0].sessionId?.startsWith('agent_task:task-agent-1:'));
 });
 
 test('arePortTypesCompatible and evaluateEvalNode enforce typed connections and pass/fail gating', () => {

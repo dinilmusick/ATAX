@@ -20,6 +20,10 @@ async function substrateResponse(path: string, env: Record<string, unknown>) {
   try {
     if (path === '/api/substrate/systems') return json(await service.getSystemsGraph());
     if (path === '/api/substrate/visions-goals') return json(await service.getVisionsGoalsGraph());
+    const taskWorkspaceRoute = /^\/api\/substrate\/tasks\/([^/]+)\/workspace$/i.exec(path);
+    if (taskWorkspaceRoute) {
+      return json(await service.getTaskWorkspace(decodeURIComponent(taskWorkspaceRoute[1])));
+    }
     if (path === '/api/substrate/worksockets') return json(await service.getWorkSockets());
     const suitabilityRoute = /^\/api\/substrate\/worksockets\/([0-9a-f-]{36})\/suitability$/i.exec(path);
     if (suitabilityRoute) return json(await service.getWorkSocketSuitability(suitabilityRoute[1]));
