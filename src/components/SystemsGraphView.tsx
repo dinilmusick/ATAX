@@ -9,6 +9,7 @@ import {
   Position,
   ReactFlow,
   ReactFlowProvider,
+  SelectionMode,
   useEdgesState,
   useNodesState,
   useReactFlow,
@@ -1622,6 +1623,9 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
             nodesDraggable
             nodesConnectable
             edgesFocusable
+            selectionOnDrag={true}
+            panOnDrag={[1, 2]}
+            selectionMode={SelectionMode.Partial}
             deleteKeyCode={['Backspace', 'Delete']}
             connectionLineStyle={{ stroke: '#E04819', strokeWidth: 2 }}
             defaultEdgeOptions={{

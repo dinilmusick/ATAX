@@ -7,6 +7,7 @@ import {
   MiniMap,
   ReactFlow,
   ReactFlowProvider,
+  SelectionMode,
   useEdgesState,
   useNodesState,
   useReactFlow,
@@ -1583,6 +1584,9 @@ function WorkflowCanvas({
             onNodesDelete={handleNodesDelete}
             onEdgesDelete={handleEdgesDelete}
             deleteKeyCode={['Backspace', 'Delete']}
+            selectionOnDrag={true}
+            panOnDrag={[1, 2]}
+            selectionMode={SelectionMode.Partial}
             onConnect={handleConnect}
             onConnectStart={handleConnectStart}
             onConnectEnd={handleConnectEnd}

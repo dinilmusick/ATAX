@@ -9,6 +9,7 @@ import {
   Position,
   ReactFlow,
   ReactFlowProvider,
+  SelectionMode,
   useEdgesState,
   useNodesState,
   useReactFlow,
@@ -3600,6 +3601,9 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             nodesDraggable
             nodesConnectable
             edgesFocusable
+            selectionOnDrag={true}
+            panOnDrag={[1, 2]}
+            selectionMode={SelectionMode.Partial}
             deleteKeyCode={['Backspace', 'Delete']}
             connectionLineStyle={{ stroke: '#DF6B3B', strokeWidth: 2 }}
             defaultEdgeOptions={{
