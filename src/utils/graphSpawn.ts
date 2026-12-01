@@ -6,6 +6,7 @@ import type {
   WorkflowAspectKind,
 } from '../types/substrate';
 import { arePortTypesCompatible, parseTypedHandle } from './executionProjection';
+import { resolveLiveSchemaFieldsForVariable } from './graphFields';
 
 export type SpawnGraphKind = 'visions' | 'systems' | 'workflows';
 
@@ -342,11 +343,12 @@ export function getCompatibleSpawnOptions(params: {
     const options: CompatibleSpawnOption[] = [];
 
     if (origin.nodeType === 'objectVariableNode') {
-      const candidates = [...allVariables, ...availableVariables];
-      const originVar =
-        candidates.find((v) => v.id === origin.nodeId) ||
-        candidates.find((v) => v.variableKey && origin.nodeId.includes(v.variableKey));
-      const schemaFields = originVar?.schemaFields || [];
+      const resolved = resolveLiveSchemaFieldsForVariable({
+        nodeId: origin.nodeId,
+        allVariables,
+        availableVariables,
+      });
+      const schemaFields = resolved.schemaFields;
 
       if (schemaFields.length > 0) {
         const fieldNames = schemaFields.map((f) => f.name).join(', ');
@@ -356,7 +358,7 @@ export function getCompatibleSpawnOptions(params: {
           category: 'field_break',
           actionType: 'break_var_output',
           label: `Break All Fields (${shortNames})`,
-          subtitle: `Extract all ${schemaFields.length} defined fields (${shortNames})`,
+          subtitle: `Extract all ${schemaFields.length} defined fields`,
           accentColor: '#38BDF8',
           variableId: origin.nodeId,
           parentType: emittedType,
@@ -371,7 +373,7 @@ export function getCompatibleSpawnOptions(params: {
             category: 'field_break',
             actionType: 'break_var_output',
             label: `Extract '${f.name}' (${f.valueType})`,
-            subtitle: `Single defined field from schema`,
+            subtitle: `Defined field from schema`,
             accentColor: '#38BDF8',
             variableId: origin.nodeId,
             parentType: emittedType,
@@ -385,8 +387,8 @@ export function getCompatibleSpawnOptions(params: {
           id: `break-var-output-config-${origin.nodeId}`,
           category: 'field_break',
           actionType: 'break_var_output',
-          label: 'Configure Field Break...',
-          subtitle: `Select or customize from ${schemaFields.length} defined fields`,
+          label: 'Choose Defined Fields...',
+          subtitle: `Pick a subset of the ${schemaFields.length} defined fields`,
           accentColor: '#0284C7',
           variableId: origin.nodeId,
           parentType: emittedType,
@@ -400,10 +402,13 @@ export function getCompatibleSpawnOptions(params: {
           category: 'field_break',
           actionType: 'break_var_output',
           label: 'Break Output Into Fields...',
-          subtitle: `Extract 1 or more typed fields (${emittedType})`,
+          subtitle: resolved.isParentPort
+            ? 'No fields defined yet — set fields in Details Pane'
+            : `No fields defined on ${emittedType} variable`,
           accentColor: '#38BDF8',
           variableId: origin.nodeId,
           parentType: emittedType,
+          presetFields: [],
           newNodeHandleId: `in-whole:${emittedType}`,
           edgeLabel: emittedType,
         });
@@ -452,11 +457,12 @@ export function getCompatibleSpawnOptions(params: {
   const options: CompatibleSpawnOption[] = [];
 
     if (origin.nodeType === 'objectVariableNode') {
-      const candidates = [...allVariables, ...availableVariables];
-      const originVar =
-        candidates.find((v) => v.id === origin.nodeId) ||
-        candidates.find((v) => v.variableKey && origin.nodeId.includes(v.variableKey));
-      const schemaFields = originVar?.schemaFields || [];
+      const resolved = resolveLiveSchemaFieldsForVariable({
+        nodeId: origin.nodeId,
+        allVariables,
+        availableVariables,
+      });
+      const schemaFields = resolved.schemaFields;
 
       if (schemaFields.length > 0) {
         const fieldNames = schemaFields.map((f) => f.name).join(', ');
@@ -466,7 +472,7 @@ export function getCompatibleSpawnOptions(params: {
           category: 'field_break',
           actionType: 'break_var_input',
           label: `Assemble All Fields (${shortNames})`,
-          subtitle: `Assign all ${schemaFields.length} defined fields (${shortNames})`,
+          subtitle: `Assign all ${schemaFields.length} defined fields`,
           accentColor: '#F59E0B',
           variableId: origin.nodeId,
           parentType: desiredType,
@@ -481,7 +487,7 @@ export function getCompatibleSpawnOptions(params: {
             category: 'field_break',
             actionType: 'break_var_input',
             label: `Assemble '${f.name}' (${f.valueType})`,
-            subtitle: `Single defined field into schema`,
+            subtitle: `Defined field from schema`,
             accentColor: '#F59E0B',
             variableId: origin.nodeId,
             parentType: desiredType,
@@ -495,8 +501,8 @@ export function getCompatibleSpawnOptions(params: {
           id: `break-var-input-config-${origin.nodeId}`,
           category: 'field_break',
           actionType: 'break_var_input',
-          label: 'Configure Field Break...',
-          subtitle: `Select or customize from ${schemaFields.length} defined fields`,
+          label: 'Choose Defined Fields...',
+          subtitle: `Pick a subset of the ${schemaFields.length} defined fields`,
           accentColor: '#D97706',
           variableId: origin.nodeId,
           parentType: desiredType,
@@ -510,10 +516,13 @@ export function getCompatibleSpawnOptions(params: {
           category: 'field_break',
           actionType: 'break_var_input',
           label: 'Break Input Into Fields...',
-          subtitle: `Assign 1 or more child outputs (${desiredType})`,
+          subtitle: resolved.isParentPort
+            ? 'No fields defined yet — set fields in Details Pane'
+            : `No fields defined on ${desiredType} variable`,
           accentColor: '#F59E0B',
           variableId: origin.nodeId,
           parentType: desiredType,
+          presetFields: [],
           newNodeHandleId: `out-whole:${desiredType}`,
           edgeLabel: desiredType,
         });

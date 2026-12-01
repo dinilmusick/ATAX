@@ -6,7 +6,12 @@ import {
   buildParentPortVariables,
   extractFieldPreviewValue,
   inferFieldsFromJsonValue,
+  isFieldNameDuplicate,
   parseFieldHandleRole,
+  removePortField,
+  resolveLiveSchemaFieldsForVariable,
+  syncFieldBreakFieldsWithSchema,
+  upsertPortField,
 } from './graphFields';
 import { createObjectVariable, getEncompassedScopeKey } from './graphAnnotations';
 
@@ -114,3 +119,94 @@ test('inferFieldsFromJsonValue, buildFieldHandleId, extractFieldPreviewValue, an
   );
   assert.deepEqual(JSON.parse(assembled), { summary: 'shipped', count: 5, ok: true });
 });
+
+test('resolveLiveSchemaFieldsForVariable prefers live parent port fields over stale spawned Getter/Setter copies', () => {
+  const visionScope = getEncompassedScopeKey('vision', 'v-live');
+  const staleGetter = createObjectVariable(
+    visionScope,
+    'vision',
+    'v-live',
+    'Vision Input',
+    'any',
+    '',
+    100,
+    100,
+    {
+      operation: 'get',
+      variableKey: 'port:vision:v-live:input',
+      portBinding: 'input',
+      schemaFields: [],
+    }
+  );
+  const livePortDef = createObjectVariable(
+    visionScope,
+    'vision',
+    'v-live',
+    'Vision Input',
+    'json',
+    '',
+    0,
+    0,
+    {
+      operation: 'definition',
+      variableKey: 'port:vision:v-live:input',
+      portBinding: 'input',
+      schemaFields: [
+        { id: 'fld_repo', name: 'repo', valueType: 'string' },
+        { id: 'fld_pr', name: 'pr_number', valueType: 'number' },
+      ],
+    }
+  );
+
+  const resolved = resolveLiveSchemaFieldsForVariable({
+    nodeId: staleGetter.id,
+    allVariables: [staleGetter],
+    availableVariables: [livePortDef],
+  });
+
+  assert.equal(resolved.isParentPort, true);
+  assert.equal(resolved.valueType, 'json');
+  assert.deepEqual(
+    resolved.schemaFields.map((f) => [f.id, f.name, f.valueType]),
+    [
+      ['fld_repo', 'repo', 'string'],
+      ['fld_pr', 'pr_number', 'number'],
+    ]
+  );
+});
+
+test('upsertPortField, removePortField, isFieldNameDuplicate, and syncFieldBreakFieldsWithSchema maintain consistent schemas', () => {
+  let fields = upsertPortField([], { name: 'repo_url', valueType: 'string' });
+  fields = upsertPortField(fields, { name: 'max_retries', valueType: 'number' });
+  assert.equal(fields.length, 2);
+  assert.equal(isFieldNameDuplicate(fields, 'REPO_URL'), true);
+  assert.equal(isFieldNameDuplicate(fields, 'REPO_URL', fields[0].id), false);
+
+  const edited = upsertPortField(fields, {
+    fieldId: fields[1].id,
+    name: 'retry_limit',
+    valueType: 'number',
+  });
+  assert.equal(edited[1].name, 'retry_limit');
+
+  const synced = syncFieldBreakFieldsWithSchema(
+    [
+      { id: fields[0].id, name: 'repo_url', valueType: 'string' },
+      { id: fields[1].id, name: 'max_retries', valueType: 'string' },
+      { id: 'fld_deleted', name: 'stale', valueType: 'boolean' },
+    ],
+    edited
+  );
+  assert.deepEqual(
+    synced.map((f) => [f.id, f.name, f.valueType]),
+    [
+      [fields[0].id, 'repo_url', 'string'],
+      [fields[1].id, 'retry_limit', 'number'],
+    ]
+  );
+
+  const afterRemove = removePortField(edited, fields[0].id);
+  assert.equal(afterRemove.length, 1);
+  assert.equal(afterRemove[0].name, 'retry_limit');
+});
+

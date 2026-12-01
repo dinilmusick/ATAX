@@ -271,3 +271,110 @@ export function assembleFieldsToJson(
   }
   return JSON.stringify(result);
 }
+
+export interface ResolvedVariableSchema {
+  originVar: ObjectVariableItem | undefined;
+  liveDef: ObjectVariableItem | undefined;
+  isParentPort: boolean;
+  schemaFields: FieldPieceSpec[];
+  valueType: PortDataType | undefined;
+}
+
+/**
+ * Resolves the authoritative live field schema for a Getter/Setter variable node.
+ * Prefers the live definition in `availableVariables` (such as Parent Port Input/Output)
+ * so edits to Input/Output fields in the Details Pane immediately reflect on already-spawned
+ * Getter/Setter nodes without stale copies.
+ */
+export function resolveLiveSchemaFieldsForVariable(params: {
+  nodeId: string;
+  allVariables?: ObjectVariableItem[];
+  availableVariables?: ObjectVariableItem[];
+}): ResolvedVariableSchema {
+  const { nodeId, allVariables = [], availableVariables = [] } = params;
+  const originVar =
+    allVariables.find((v) => v.id === nodeId) ||
+    availableVariables.find((v) => v.id === nodeId) ||
+    [...allVariables, ...availableVariables].find(
+      (v) => Boolean(v.variableKey) && nodeId.includes(v.variableKey as string)
+    );
+
+  const liveDef = originVar
+    ? availableVariables.find(
+        (v) =>
+          (Boolean(originVar.variableKey) && v.variableKey === originVar.variableKey) ||
+          (Boolean(originVar.portBinding) &&
+            v.portBinding === originVar.portBinding &&
+            v.ownerScope === originVar.ownerScope &&
+            v.ownerId === originVar.ownerId)
+      )
+    : undefined;
+
+  const isParentPort = Boolean(liveDef?.portBinding || originVar?.portBinding);
+  const schemaFields = liveDef
+    ? liveDef.schemaFields || []
+    : originVar?.schemaFields || [];
+  const valueType = liveDef?.valueType ?? originVar?.valueType;
+
+  return {
+    originVar,
+    liveDef,
+    isParentPort,
+    schemaFields,
+    valueType,
+  };
+}
+
+export function isFieldNameDuplicate(
+  fields: FieldPieceSpec[],
+  name: string,
+  excludeFieldId?: string
+): boolean {
+  const normalized = name.trim().toLowerCase();
+  if (!normalized) return false;
+  return fields.some(
+    (f) => f.id !== excludeFieldId && f.name.trim().toLowerCase() === normalized
+  );
+}
+
+export function upsertPortField(
+  fields: FieldPieceSpec[],
+  spec: { fieldId?: string; name: string; valueType: PortDataType }
+): FieldPieceSpec[] {
+  const trimmedName = spec.name.trim();
+  if (!trimmedName) return fields;
+  if (spec.fieldId && fields.some((f) => f.id === spec.fieldId)) {
+    return fields.map((f) =>
+      f.id === spec.fieldId ? { ...f, name: trimmedName, valueType: spec.valueType } : f
+    );
+  }
+  return [
+    ...fields,
+    {
+      id: createFieldPieceId(fields.length + 1),
+      name: trimmedName,
+      valueType: spec.valueType,
+    },
+  ];
+}
+
+export function removePortField(
+  fields: FieldPieceSpec[],
+  fieldId: string
+): FieldPieceSpec[] {
+  return fields.filter((f) => f.id !== fieldId);
+}
+
+export function syncFieldBreakFieldsWithSchema(
+  currentFields: FieldPieceSpec[],
+  definedSchemaFields: FieldPieceSpec[]
+): FieldPieceSpec[] {
+  const byId = new Map(definedSchemaFields.map((f) => [f.id, f]));
+  return currentFields
+    .filter((f) => byId.has(f.id))
+    .map((f) => {
+      const updated = byId.get(f.id)!;
+      return { ...f, name: updated.name, valueType: updated.valueType };
+    });
+}
+

@@ -296,6 +296,8 @@ export function saveCustomDomainNodes(items: CustomDomainNodeItem[]): void {
 }
 
 export interface NodePortSchemaOverride {
+  inputType?: PortDataType;
+  outputType?: PortDataType;
   inputFields?: FieldPieceSpec[];
   outputFields?: FieldPieceSpec[];
 }
@@ -380,6 +382,7 @@ export function getVariableDefinitionsForScopes(
   const scopeSet = new Set(availableScopeKeys);
   const seen = new Map<string, ObjectVariableItem>();
   for (const item of items) {
+    if (item.portBinding) continue;
     const ownerEncompassed = getEncompassedScopeKey(item.ownerScope, item.ownerId);
     if (!scopeSet.has(item.scopeKey) && !scopeSet.has(ownerEncompassed)) continue;
     const key =

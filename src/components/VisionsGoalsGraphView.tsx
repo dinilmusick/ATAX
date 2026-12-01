@@ -150,10 +150,12 @@ import {
 import {
   assembleFieldsToJson,
   buildParentPortVariables,
-  createFieldPieceId,
   extractFieldPreviewValue,
-  inferFieldsFromJsonValue,
   parseFieldHandleRole,
+  removePortField,
+  resolveLiveSchemaFieldsForVariable,
+  syncFieldBreakFieldsWithSchema,
+  upsertPortField,
 } from '../utils/graphFields';
 import {
   buildSpawnEdgeParams,
@@ -177,6 +179,11 @@ import {
 } from './BranchingLogicNodes';
 import { GraphAppearancePopover } from './GraphAppearancePopover';
 import { GraphContextMenu, type ContextMenuState } from './GraphContextMenu';
+import {
+  NodeFieldEditDialog,
+  NodePortFieldsSection,
+  type NodeFieldDialogState,
+} from './NodePortFieldsSection';
 
 interface VisionsGoalsGraphViewProps {
   refreshTick?: number;
@@ -1026,21 +1033,20 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     title: string;
     parentType: PortDataType;
     sourceVariableId: string | null;
+    sourceOwner?: {
+      nodeId: string;
+      nodeTitle: string;
+      portDirection: 'input' | 'output';
+    } | null;
     flowX: number;
     flowY: number;
-    fields: FieldPieceSpec[];
+    availableFields: FieldPieceSpec[];
+    selectedFieldIds: string[];
     origin: HandleDragOrigin;
     option: CompatibleSpawnOption;
   } | null>(null);
   const [nodePortSchemas, setNodePortSchemas] = useState<NodePortSchemasMap>(() => loadNodePortSchemas());
-  const [nodeFieldDialog, setNodeFieldDialog] = useState<{
-    nodeId: string;
-    nodeTitle: string;
-    portDirection: 'input' | 'output';
-    fieldId?: string;
-    name: string;
-    valueType: PortDataType;
-  } | null>(null);
+  const [nodeFieldDialog, setNodeFieldDialog] = useState<NodeFieldDialogState | null>(null);
 
   const connectOriginRef = useRef<HandleDragOrigin | null>(null);
   const { zoomIn, zoomOut, fitView, screenToFlowPosition } = useReactFlow();
@@ -1105,8 +1111,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         targetType: 'custom',
         targetLabel: n.subtitle || 'flow',
         status: n.status || 'active',
-        inputType: n.inputType || 'any',
-        outputType: n.outputType || 'any',
+        inputType: nodePortSchemas[n.id]?.inputType ?? n.inputType ?? 'any',
+        outputType: nodePortSchemas[n.id]?.outputType ?? n.outputType ?? 'any',
         inputFields: nodePortSchemas[n.id]?.inputFields ?? n.inputFields ?? [],
         outputFields: nodePortSchemas[n.id]?.outputFields ?? n.outputFields ?? [],
         goalsCount: customDomainNodes.filter((g) => g.domainKind === 'goal' && g.parentId === n.id)
@@ -1127,8 +1133,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         goalType: n.subtitle || 'flow',
         priority: 0.75,
         status: n.status || 'active',
-        inputType: n.inputType || 'any',
-        outputType: n.outputType || 'any',
+        inputType: nodePortSchemas[n.id]?.inputType ?? n.inputType ?? 'any',
+        outputType: nodePortSchemas[n.id]?.outputType ?? n.outputType ?? 'any',
         inputFields: nodePortSchemas[n.id]?.inputFields ?? n.inputFields ?? [],
         outputFields: nodePortSchemas[n.id]?.outputFields ?? n.outputFields ?? [],
         blockerNotoriety: 0,
@@ -1155,8 +1161,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         status: n.status || 'queued',
         verificationStatus: 'not_started',
         executionActorType: n.executionActorType || 'agent',
-        inputType: n.inputType || 'any',
-        outputType: n.outputType || 'any',
+        inputType: nodePortSchemas[n.id]?.inputType ?? n.inputType ?? 'any',
+        outputType: nodePortSchemas[n.id]?.outputType ?? n.outputType ?? 'any',
         inputFields: nodePortSchemas[n.id]?.inputFields ?? n.inputFields ?? [],
         outputFields: nodePortSchemas[n.id]?.outputFields ?? n.outputFields ?? [],
         humanWorkspace: null,
@@ -1182,25 +1188,31 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     const mergedVisions: VisionGraphNodeData[] = rawSubstrate.visions
       .map((v) => ({
         ...v,
+        inputType: nodePortSchemas[v.id]?.inputType ?? v.inputType,
+        outputType: nodePortSchemas[v.id]?.outputType ?? v.outputType,
         inputFields: nodePortSchemas[v.id]?.inputFields ?? v.inputFields ?? [],
         outputFields: nodePortSchemas[v.id]?.outputFields ?? v.outputFields ?? [],
-      }))
+      } as VisionGraphNodeData))
       .concat(customVisions);
 
     const mergedGoals: GoalGraphNodeData[] = rawSubstrate.goals
       .map((g) => ({
         ...g,
+        inputType: nodePortSchemas[g.id]?.inputType ?? g.inputType,
+        outputType: nodePortSchemas[g.id]?.outputType ?? g.outputType,
         inputFields: nodePortSchemas[g.id]?.inputFields ?? g.inputFields ?? [],
         outputFields: nodePortSchemas[g.id]?.outputFields ?? g.outputFields ?? [],
-      }))
+      } as GoalGraphNodeData))
       .concat(customGoals);
 
     const mergedTasks: TaskGraphNodeData[] = rawSubstrate.tasks
       .map((t) => ({
         ...t,
+        inputType: nodePortSchemas[t.id]?.inputType ?? t.inputType,
+        outputType: nodePortSchemas[t.id]?.outputType ?? t.outputType,
         inputFields: nodePortSchemas[t.id]?.inputFields ?? t.inputFields ?? [],
         outputFields: nodePortSchemas[t.id]?.outputFields ?? t.outputFields ?? [],
-      }))
+      } as TaskGraphNodeData))
       .concat(customTasks);
 
     const normalized = normalizeVisionsHierarchy(mergedVisions, mergedGoals);
@@ -1603,16 +1615,36 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
       const resolveLiveVariableType = (ov: ObjectVariableItem): PortDataType => {
         if (!ov.portBinding || !substrateData) return ov.valueType;
-        if (ov.ownerScope === 'vision') {
-          const parent = substrateData.visions.find((x) => x.id === ov.ownerId);
-          return (ov.portBinding === 'input' ? parent?.inputType : parent?.outputType) || ov.valueType;
+        const parent =
+          ov.ownerScope === 'vision'
+            ? substrateData.visions.find((x) => x.id === ov.ownerId)
+            : ov.ownerScope === 'goal'
+              ? substrateData.goals.find((x) => x.id === ov.ownerId)
+              : substrateData.tasks.find((x) => x.id === ov.ownerId);
+        const explicitType = ov.portBinding === 'input' ? parent?.inputType : parent?.outputType;
+        const fields = ov.portBinding === 'input' ? parent?.inputFields : parent?.outputFields;
+        if (explicitType && explicitType !== 'any') return explicitType;
+        if (fields && fields.length > 0) return 'json';
+        return explicitType || ov.valueType;
+      };
+
+      const resolveLiveVariableSchema = (ov: ObjectVariableItem): FieldPieceSpec[] => {
+        if (ov.portBinding && substrateData) {
+          const parent =
+            ov.ownerScope === 'vision'
+              ? substrateData.visions.find((x) => x.id === ov.ownerId)
+              : ov.ownerScope === 'goal'
+                ? substrateData.goals.find((x) => x.id === ov.ownerId)
+                : substrateData.tasks.find((x) => x.id === ov.ownerId);
+          return (ov.portBinding === 'input' ? parent?.inputFields : parent?.outputFields) || [];
         }
-        if (ov.ownerScope === 'goal') {
-          const parent = substrateData.goals.find((x) => x.id === ov.ownerId);
-          return (ov.portBinding === 'input' ? parent?.inputType : parent?.outputType) || ov.valueType;
+        if (ov.variableKey) {
+          const def = objectVariables.find(
+            (v) => v.operation === 'definition' && v.variableKey === ov.variableKey
+          );
+          if (def?.schemaFields) return def.schemaFields;
         }
-        const parent = substrateData.tasks.find((x) => x.id === ov.ownerId);
-        return (ov.portBinding === 'input' ? parent?.inputType : parent?.outputType) || ov.valueType;
+        return ov.schemaFields || [];
       };
 
       const resolveUpstreamValue = (
@@ -1728,6 +1760,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             data: decorateNodeData('object_variable', ov.id, {
               ...ov,
               valueType: liveType,
+              schemaFields: resolveLiveVariableSchema(ov),
               upstreamPreviewValue,
               onUpdateValue: handleUpdateObjectValue,
             }),
@@ -2634,31 +2667,196 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     []
   );
 
-  const updateNodePortSchema = useCallback(
-    (
-      nodeId: string,
-      portDirection: 'input' | 'output',
-      updater: (prevFields: FieldPieceSpec[]) => FieldPieceSpec[]
-    ) => {
+  const updateNodePortType = useCallback(
+    (nodeId: string, portDirection: 'input' | 'output', nextType: PortDataType) => {
       setNodePortSchemas((prev) => {
         const currentOverride = prev[nodeId] || {};
-        const targetFields =
-          portDirection === 'input'
-            ? currentOverride.inputFields || []
-            : currentOverride.outputFields || [];
-        const updatedFields = updater(targetFields);
         const nextMap: NodePortSchemasMap = {
           ...prev,
           [nodeId]: {
             ...currentOverride,
-            [portDirection === 'input' ? 'inputFields' : 'outputFields']: updatedFields,
+            [portDirection === 'input' ? 'inputType' : 'outputType']: nextType,
           },
         };
         saveNodePortSchemas(nextMap);
         return nextMap;
       });
+      if (customDomainIds.has(nodeId)) {
+        updateCustomDomainField(
+          nodeId,
+          portDirection === 'input' ? { inputType: nextType } : { outputType: nextType }
+        );
+      } else {
+        setCustomEdges((prev) => {
+          let changed = false;
+          const next = prev.map((ce) => {
+            if (
+              portDirection === 'input' &&
+              ce.target === nodeId &&
+              (ce.targetHandle || '').startsWith('in-typed:')
+            ) {
+              changed = true;
+              return { ...ce, targetHandle: `in-typed:${nextType}`, targetType: nextType };
+            }
+            if (
+              portDirection === 'output' &&
+              ce.source === nodeId &&
+              (ce.sourceHandle || '').startsWith('out-typed:')
+            ) {
+              changed = true;
+              return { ...ce, sourceHandle: `out-typed:${nextType}`, sourceType: nextType };
+            }
+            return ce;
+          });
+          if (changed) saveCustomEdges(next);
+          return changed ? next : prev;
+        });
+      }
+      setObjectVariables((prev) => {
+        let changed = false;
+        const next = prev.map((ov) => {
+          if (ov.ownerId === nodeId && ov.portBinding === portDirection && ov.valueType !== nextType) {
+            changed = true;
+            return { ...ov, valueType: nextType };
+          }
+          return ov;
+        });
+        if (changed) saveObjectVariables(next);
+        return changed ? next : prev;
+      });
     },
-    []
+    [customDomainIds, updateCustomDomainField]
+  );
+
+  const updateNodePortSchema = useCallback(
+    (
+      nodeId: string,
+      portDirection: 'input' | 'output',
+      baseFields: FieldPieceSpec[],
+      currentPortType: PortDataType,
+      updater: (prevFields: FieldPieceSpec[]) => FieldPieceSpec[]
+    ): FieldPieceSpec[] => {
+      const currentOverride = nodePortSchemas[nodeId] || {};
+      const existingFields =
+        portDirection === 'input'
+          ? currentOverride.inputFields ?? baseFields
+          : currentOverride.outputFields ?? baseFields;
+      const updatedFields = updater(existingFields);
+      const shouldPromoteToJson =
+        updatedFields.length > 0 && (!currentPortType || currentPortType === 'any');
+      const nextPortType: PortDataType | undefined = shouldPromoteToJson ? 'json' : undefined;
+
+      setNodePortSchemas((prev) => {
+        const override = prev[nodeId] || {};
+        const nextEntry = {
+          ...override,
+          [portDirection === 'input' ? 'inputFields' : 'outputFields']: updatedFields,
+          ...(nextPortType
+            ? { [portDirection === 'input' ? 'inputType' : 'outputType']: nextPortType }
+            : {}),
+        };
+        const nextMap: NodePortSchemasMap = {
+          ...prev,
+          [nodeId]: nextEntry,
+        };
+        saveNodePortSchemas(nextMap);
+        return nextMap;
+      });
+
+      if (nextPortType && customDomainIds.has(nodeId)) {
+        updateCustomDomainField(
+          nodeId,
+          portDirection === 'input' ? { inputType: nextPortType } : { outputType: nextPortType }
+        );
+      }
+
+      const matchingVarIds = new Set<string>();
+      for (const ov of objectVariables) {
+        if (ov.ownerId === nodeId && ov.portBinding === portDirection) {
+          matchingVarIds.add(ov.id);
+        }
+      }
+      for (const scopeKind of ['vision', 'goal', 'task'] as const) {
+        matchingVarIds.add(`port-def:${scopeKind}:${nodeId}:${portDirection}`);
+      }
+
+      setObjectVariables((prev) => {
+        let changed = false;
+        const next = prev.map((ov) => {
+          if (ov.ownerId === nodeId && ov.portBinding === portDirection) {
+            changed = true;
+            return {
+              ...ov,
+              schemaFields: updatedFields,
+              valueType: nextPortType ?? ov.valueType,
+            };
+          }
+          return ov;
+        });
+        if (changed) saveObjectVariables(next);
+        return changed ? next : prev;
+      });
+
+      const updatedFbIds = new Map<string, FieldPieceSpec[]>();
+      setFieldBreakNodes((prev) => {
+        let changed = false;
+        const next = prev.map((fb) => {
+          if (fb.sourceVariableId && matchingVarIds.has(fb.sourceVariableId)) {
+            const synced = syncFieldBreakFieldsWithSchema(fb.fields, updatedFields);
+            if (synced.length > 0) {
+              changed = true;
+              updatedFbIds.set(fb.id, synced);
+              return { ...fb, fields: synced };
+            }
+          }
+          return fb;
+        });
+        if (changed) saveFieldBreakNodes(next);
+        return changed ? next : prev;
+      });
+
+      if (updatedFbIds.size > 0) {
+        setCustomEdges((prev) => {
+          let changed = false;
+          const next = prev.map((ce) => {
+            const srcFields = updatedFbIds.get(ce.source);
+            if (srcFields && ce.sourceHandle) {
+              const parsed = parseTypedHandle(ce.sourceHandle);
+              const meta = parseFieldHandleRole(parsed.role);
+              const found = meta ? srcFields.find((f) => f.id === meta.fieldId) : undefined;
+              if (found && found.valueType !== parsed.dataType) {
+                changed = true;
+                return {
+                  ...ce,
+                  sourceHandle: `field-out.${found.id}:${found.valueType}`,
+                  sourceType: found.valueType,
+                };
+              }
+            }
+            const tgtFields = updatedFbIds.get(ce.target);
+            if (tgtFields && ce.targetHandle) {
+              const parsed = parseTypedHandle(ce.targetHandle);
+              const meta = parseFieldHandleRole(parsed.role);
+              const found = meta ? tgtFields.find((f) => f.id === meta.fieldId) : undefined;
+              if (found && found.valueType !== parsed.dataType) {
+                changed = true;
+                return {
+                  ...ce,
+                  targetHandle: `field-in.${found.id}:${found.valueType}`,
+                  targetType: found.valueType,
+                };
+              }
+            }
+            return ce;
+          });
+          if (changed) saveCustomEdges(next);
+          return changed ? next : prev;
+        });
+      }
+
+      return updatedFields;
+    },
+    [customDomainIds, nodePortSchemas, objectVariables, updateCustomDomainField]
   );
 
   const enterVision = useCallback((visionId: string) => {
@@ -2943,13 +3141,18 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
   const commitFieldBreakDialog = useCallback(() => {
     if (!fieldBreakDialog) return;
-    const size = getFieldBreakNodeSize(fieldBreakDialog.fields.length);
+    const selectedFields = fieldBreakDialog.availableFields.filter((f) =>
+      fieldBreakDialog.selectedFieldIds.includes(f.id)
+    );
+    if (selectedFields.length === 0) return;
+
+    const size = getFieldBreakNodeSize(selectedFields.length);
     const created = createFieldBreakNode(
       scopeKey,
       fieldBreakDialog.direction,
       fieldBreakDialog.title,
       fieldBreakDialog.parentType,
-      fieldBreakDialog.fields,
+      selectedFields,
       fieldBreakDialog.flowX - FIELD_BREAK_NODE_WIDTH * 0.5,
       fieldBreakDialog.flowY - size.height * 0.5,
       fieldBreakDialog.sourceVariableId
@@ -2996,11 +3199,16 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         option.actionType === 'break_var_output' ||
         option.actionType === 'break_var_input'
       ) {
-        const sourceVar = objectVariables.find((v) => v.id === origin.nodeId);
+        const resolved = resolveLiveSchemaFieldsForVariable({
+          nodeId: origin.nodeId,
+          allVariables: objectVariables,
+          availableVariables: allAvailableSpawnVars,
+        });
+        const sourceVar = resolved.originVar;
         const direction: FieldBreakDirection =
           option.actionType === 'break_var_output' ? 'break_output' : 'break_input';
         const parentType: PortDataType =
-          option.parentType || sourceVar?.valueType || 'json';
+          option.parentType || resolved.valueType || sourceVar?.valueType || 'json';
 
         const isConfigOption = option.id.includes('-config-');
         if (option.presetFields && option.presetFields.length > 0 && !isConfigOption) {
@@ -3055,9 +3263,21 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         const definedFields =
           option.presetFields && option.presetFields.length > 0
             ? option.presetFields
-            : sourceVar?.schemaFields && sourceVar.schemaFields.length > 0
-              ? sourceVar.schemaFields
-              : inferFieldsFromJsonValue(sourceVar?.value, parentType);
+            : resolved.schemaFields;
+
+        const portBinding = resolved.liveDef?.portBinding || sourceVar?.portBinding;
+        const ownerId = resolved.liveDef?.ownerId || sourceVar?.ownerId;
+        const ownerScope = resolved.liveDef?.ownerScope || sourceVar?.ownerScope;
+        let ownerTitle = sourceVar?.name || 'Node';
+        if (ownerId && substrateData) {
+          if (ownerScope === 'vision') {
+            ownerTitle = substrateData.visions.find((v) => v.id === ownerId)?.title || ownerTitle;
+          } else if (ownerScope === 'goal') {
+            ownerTitle = substrateData.goals.find((g) => g.id === ownerId)?.title || ownerTitle;
+          } else if (ownerScope === 'task') {
+            ownerTitle = substrateData.tasks.find((t) => t.id === ownerId)?.title || ownerTitle;
+          }
+        }
 
         setFieldBreakDialog({
           direction,
@@ -3067,9 +3287,18 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               : `Assemble ${sourceVar?.name || 'Setter'}`,
           parentType,
           sourceVariableId: sourceVar?.id || origin.nodeId,
+          sourceOwner:
+            ownerId && (portBinding === 'input' || portBinding === 'output')
+              ? {
+                  nodeId: ownerId,
+                  nodeTitle: ownerTitle,
+                  portDirection: portBinding,
+                }
+              : null,
           flowX,
           flowY,
-          fields: definedFields,
+          availableFields: definedFields,
+          selectedFieldIds: definedFields.map((f) => f.id),
           origin,
           option,
         });
@@ -3154,6 +3383,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       objectVariables,
       openDomainCreateDialog,
       scopeKey,
+      substrateData,
     ]
   );
 
@@ -4138,87 +4368,96 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   />
                 </label>
 
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] uppercase tracking-wider text-[#6B5A4E]">
-                      Fields ({activeSelectedItem.data.fields.length})
-                    </span>
-                    <button
-                      type="button"
-                      data-testid="inspector-add-field-piece"
-                      onClick={() => {
-                        const nextFields: FieldPieceSpec[] = [
-                          ...activeSelectedItem.data.fields,
-                          {
-                            id: createFieldPieceId(),
-                            name: `field_${activeSelectedItem.data.fields.length + 1}`,
-                            valueType: 'string',
-                          },
-                        ];
-                        updateFieldBreakNode(activeSelectedItem.data.id, { fields: nextFields });
-                      }}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs bg-[#0369A1] text-[#F0F9FF] text-[10px] font-semibold cursor-pointer"
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>Add Field</span>
-                    </button>
-                  </div>
+                {(() => {
+                  const linkedSchema = activeSelectedItem.data.sourceVariableId
+                    ? resolveLiveSchemaFieldsForVariable({
+                        nodeId: activeSelectedItem.data.sourceVariableId,
+                        allVariables: objectVariables,
+                        availableVariables: allAvailableSpawnVars,
+                      })
+                    : null;
+                  const definedFields = linkedSchema?.schemaFields || [];
+                  const activeIds = new Set(activeSelectedItem.data.fields.map((f) => f.id));
 
-                  <div className="space-y-1.5">
-                    {activeSelectedItem.data.fields.map((field, idx) => (
-                      <div
-                        key={field.id}
-                        className="flex items-center gap-1.5 bg-[#D2D8CA] border border-[#B6BEAE] p-1.5 rounded-xs"
-                      >
-                        <input
-                          type="text"
-                          aria-label={`Field ${idx + 1} name`}
-                          value={field.name}
-                          onChange={(e) => {
-                            const nextFields = activeSelectedItem.data.fields.map((item) =>
-                              item.id === field.id ? { ...item, name: e.target.value } : item
+                  if (definedFields.length > 0) {
+                    return (
+                      <div className="space-y-2" data-testid="field-break-defined-selector">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] uppercase tracking-wider text-[#6B5A4E]">
+                            Defined Fields ({activeSelectedItem.data.fields.length}/{definedFields.length})
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {definedFields.map((field) => {
+                            const included = activeIds.has(field.id);
+                            const isLastSelected =
+                              included && activeSelectedItem.data.fields.length <= 1;
+                            return (
+                              <button
+                                key={field.id}
+                                type="button"
+                                role="checkbox"
+                                aria-checked={included}
+                                disabled={isLastSelected}
+                                data-testid={`inspector-toggle-defined-field-${field.id}`}
+                                onClick={() => {
+                                  if (isLastSelected) return;
+                                  const nextFields = included
+                                    ? activeSelectedItem.data.fields.filter(
+                                        (item) => item.id !== field.id
+                                      )
+                                    : definedFields.filter(
+                                        (df) => df.id === field.id || activeIds.has(df.id)
+                                      );
+                                  updateFieldBreakNode(activeSelectedItem.data.id, {
+                                    fields: nextFields,
+                                  });
+                                }}
+                                className={`flex items-center justify-between gap-1.5 p-2 rounded-xs border text-left transition-colors cursor-pointer disabled:cursor-not-allowed ${
+                                  included
+                                    ? 'bg-[#D2D8CA] border-[#0F766E] text-[#18120F]'
+                                    : 'bg-[#E5EAE0] border-[#B6BEAE] text-[#6B5A4E] opacity-75 hover:opacity-100'
+                                }`}
+                              >
+                                <span className="font-mono text-[11px] font-bold truncate">
+                                  {field.name}
+                                </span>
+                                <span className="px-1 py-px rounded-xs bg-[#0F2428] text-[#99F6E4] font-mono text-[8px] uppercase shrink-0">
+                                  {field.valueType}
+                                </span>
+                              </button>
                             );
-                            updateFieldBreakNode(activeSelectedItem.data.id, { fields: nextFields });
-                          }}
-                          className="min-w-0 flex-1 bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-[11px] text-[#18120F]"
-                        />
-                        <select
-                          aria-label={`Field ${idx + 1} type`}
-                          value={field.valueType}
-                          onChange={(e) => {
-                            const val = e.target.value as PortDataType;
-                            const nextFields = activeSelectedItem.data.fields.map((item) =>
-                              item.id === field.id ? { ...item, valueType: val } : item
-                            );
-                            updateFieldBreakNode(activeSelectedItem.data.id, { fields: nextFields });
-                          }}
-                          className="bg-[#EEF1EA] border border-[#9DA594] px-1.5 py-1 rounded-xs text-[11px] text-[#18120F]"
-                        >
-                          {PORT_DATA_TYPES.map((pt) => (
-                            <option key={`fb-insp-${field.id}-${pt}`} value={pt}>
-                              {pt}
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          disabled={activeSelectedItem.data.fields.length <= 1}
-                          aria-label={`Remove field ${field.name}`}
-                          onClick={() => {
-                            if (activeSelectedItem.data.fields.length <= 1) return;
-                            const nextFields = activeSelectedItem.data.fields.filter(
-                              (item) => item.id !== field.id
-                            );
-                            updateFieldBreakNode(activeSelectedItem.data.id, { fields: nextFields });
-                          }}
-                          className="p-1 text-[#6B5A4E] hover:text-[#B91C1C] disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                          })}
+                        </div>
                       </div>
-                    ))}
-                  </div>
-                </div>
+                    );
+                  }
+
+                  return (
+                    <div className="space-y-2">
+                      <div className="text-[10px] uppercase tracking-wider text-[#6B5A4E]">
+                        Fields ({activeSelectedItem.data.fields.length})
+                      </div>
+                      <div className="bg-[#D2D8CA] border border-[#B6BEAE] p-2.5 rounded-xs text-[11px] text-[#5D5046]">
+                        No fields are currently defined on the linked Input/Output handle. Define
+                        fields in the parent node Details Pane to select from them here.
+                      </div>
+                      {activeSelectedItem.data.fields.map((field) => (
+                        <div
+                          key={field.id}
+                          className="flex items-center justify-between gap-1.5 bg-[#D2D8CA] border border-[#B6BEAE] px-2 py-1.5 rounded-xs"
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-bold text-[#18120F] truncate">{field.name}</span>
+                            <span className="px-1 py-px rounded-xs bg-[#0F2428] text-[#99F6E4] text-[8px] uppercase shrink-0">
+                              {field.valueType}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
 
                 {renderSidebarAppearanceAndDeadline(
                   activeSelectedItem.data.id,
@@ -4369,48 +4608,52 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                         className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
                       />
                     </label>
-                    <div className="grid grid-cols-2 gap-2 pt-1">
-                      <label className="flex flex-col gap-1">
-                        <span className="text-[10px] uppercase text-[#5D5046]">Typed Input</span>
-                        <select
-                          aria-label="Vision typed input"
-                          value={activeSelectedItem.data.inputType || 'any'}
-                          onChange={(e) =>
-                            updateCustomDomainField(activeSelectedItem.data.id, {
-                              inputType: e.target.value as PortDataType,
-                            })
-                          }
-                          className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
-                        >
-                          {PORT_DATA_TYPES.map((pt) => (
-                            <option key={`vis-in-${pt}`} value={pt}>
-                              {pt}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className="flex flex-col gap-1">
-                        <span className="text-[10px] uppercase text-[#5D5046]">Typed Output</span>
-                        <select
-                          aria-label="Vision typed output"
-                          value={activeSelectedItem.data.outputType || 'any'}
-                          onChange={(e) =>
-                            updateCustomDomainField(activeSelectedItem.data.id, {
-                              outputType: e.target.value as PortDataType,
-                            })
-                          }
-                          className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
-                        >
-                          {PORT_DATA_TYPES.map((pt) => (
-                            <option key={`vis-out-${pt}`} value={pt}>
-                              {pt}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    </div>
                   </div>
                 )}
+                <NodePortFieldsSection
+                  nodeId={activeSelectedItem.data.id}
+                  nodeTitle={activeSelectedItem.data.title}
+                  scopeLevel="vision"
+                  inputType={activeSelectedItem.data.inputType || 'any'}
+                  outputType={activeSelectedItem.data.outputType || 'any'}
+                  inputFields={activeSelectedItem.data.inputFields || []}
+                  outputFields={activeSelectedItem.data.outputFields || []}
+                  isInsideOwnerGraph={
+                    scopeKey === getEncompassedScopeKey('vision', activeSelectedItem.data.id)
+                  }
+                  onChangePortType={(dir, nextType) =>
+                    updateNodePortType(activeSelectedItem.data.id, dir, nextType)
+                  }
+                  onOpenFieldDialog={(dlg) => setNodeFieldDialog(dlg)}
+                  onDeleteField={(dir, fieldId) => {
+                    const baseFields =
+                      dir === 'input'
+                        ? activeSelectedItem.data.inputFields || []
+                        : activeSelectedItem.data.outputFields || [];
+                    const portType =
+                      dir === 'input'
+                        ? activeSelectedItem.data.inputType || 'any'
+                        : activeSelectedItem.data.outputType || 'any';
+                    updateNodePortSchema(activeSelectedItem.data.id, dir, baseFields, portType, (prev) =>
+                      removePortField(prev, fieldId)
+                    );
+                  }}
+                  onSpawnPortNode={(dir) => {
+                    const portVar = buildParentPortVariables({
+                      navLevel: 'vision',
+                      parentNode: activeSelectedItem.data,
+                      existingVariables: objectVariables,
+                    }).find((pv) => pv.portBinding === dir);
+                    if (portVar) {
+                      handleSpawnScopedVariableAt(
+                        portVar,
+                        dir === 'input' ? 'get' : 'set',
+                        dir === 'input' ? 220 : 280,
+                        220
+                      );
+                    }
+                  }}
+                />
                 <div>
                   <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#6B5A4E] mb-1.5">
                     Vision Description
@@ -4607,48 +4850,52 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                         className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
                       />
                     </label>
-                    <div className="grid grid-cols-2 gap-2 pt-1">
-                      <label className="flex flex-col gap-1">
-                        <span className="text-[10px] uppercase text-[#5D5046]">Typed Input</span>
-                        <select
-                          aria-label="Goal typed input"
-                          value={activeSelectedItem.data.inputType || 'any'}
-                          onChange={(e) =>
-                            updateCustomDomainField(activeSelectedItem.data.id, {
-                              inputType: e.target.value as PortDataType,
-                            })
-                          }
-                          className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
-                        >
-                          {PORT_DATA_TYPES.map((pt) => (
-                            <option key={`goal-in-${pt}`} value={pt}>
-                              {pt}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className="flex flex-col gap-1">
-                        <span className="text-[10px] uppercase text-[#5D5046]">Typed Output</span>
-                        <select
-                          aria-label="Goal typed output"
-                          value={activeSelectedItem.data.outputType || 'any'}
-                          onChange={(e) =>
-                            updateCustomDomainField(activeSelectedItem.data.id, {
-                              outputType: e.target.value as PortDataType,
-                            })
-                          }
-                          className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
-                        >
-                          {PORT_DATA_TYPES.map((pt) => (
-                            <option key={`goal-out-${pt}`} value={pt}>
-                              {pt}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    </div>
                   </div>
                 )}
+                <NodePortFieldsSection
+                  nodeId={activeSelectedItem.data.id}
+                  nodeTitle={activeSelectedItem.data.title}
+                  scopeLevel="goal"
+                  inputType={activeSelectedItem.data.inputType || 'any'}
+                  outputType={activeSelectedItem.data.outputType || 'any'}
+                  inputFields={activeSelectedItem.data.inputFields || []}
+                  outputFields={activeSelectedItem.data.outputFields || []}
+                  isInsideOwnerGraph={
+                    scopeKey === getEncompassedScopeKey('goal', activeSelectedItem.data.id)
+                  }
+                  onChangePortType={(dir, nextType) =>
+                    updateNodePortType(activeSelectedItem.data.id, dir, nextType)
+                  }
+                  onOpenFieldDialog={(dlg) => setNodeFieldDialog(dlg)}
+                  onDeleteField={(dir, fieldId) => {
+                    const baseFields =
+                      dir === 'input'
+                        ? activeSelectedItem.data.inputFields || []
+                        : activeSelectedItem.data.outputFields || [];
+                    const portType =
+                      dir === 'input'
+                        ? activeSelectedItem.data.inputType || 'any'
+                        : activeSelectedItem.data.outputType || 'any';
+                    updateNodePortSchema(activeSelectedItem.data.id, dir, baseFields, portType, (prev) =>
+                      removePortField(prev, fieldId)
+                    );
+                  }}
+                  onSpawnPortNode={(dir) => {
+                    const portVar = buildParentPortVariables({
+                      navLevel: 'goal',
+                      parentNode: activeSelectedItem.data,
+                      existingVariables: objectVariables,
+                    }).find((pv) => pv.portBinding === dir);
+                    if (portVar) {
+                      handleSpawnScopedVariableAt(
+                        portVar,
+                        dir === 'input' ? 'get' : 'set',
+                        dir === 'input' ? 220 : 280,
+                        220
+                      );
+                    }
+                  }}
+                />
                 <div>
                   <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#6B5A4E] mb-1.5">
                     Goal Directive
@@ -4874,48 +5121,53 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                         className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
                       />
                     </label>
-                    <div className="grid grid-cols-2 gap-2 pt-1">
-                      <label className="flex flex-col gap-1">
-                        <span className="text-[10px] uppercase text-[#5D5046]">Typed Input</span>
-                        <select
-                          aria-label="Task typed input"
-                          value={activeSelectedItem.data.inputType || 'any'}
-                          onChange={(e) =>
-                            updateCustomDomainField(activeSelectedItem.data.id, {
-                              inputType: e.target.value as PortDataType,
-                            })
-                          }
-                          className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
-                        >
-                          {PORT_DATA_TYPES.map((pt) => (
-                            <option key={`task-in-${pt}`} value={pt}>
-                              {pt}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                      <label className="flex flex-col gap-1">
-                        <span className="text-[10px] uppercase text-[#5D5046]">Typed Output</span>
-                        <select
-                          aria-label="Task typed output"
-                          value={activeSelectedItem.data.outputType || 'any'}
-                          onChange={(e) =>
-                            updateCustomDomainField(activeSelectedItem.data.id, {
-                              outputType: e.target.value as PortDataType,
-                            })
-                          }
-                          className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
-                        >
-                          {PORT_DATA_TYPES.map((pt) => (
-                            <option key={`task-out-${pt}`} value={pt}>
-                              {pt}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    </div>
                   </div>
                 )}
+
+                <NodePortFieldsSection
+                  nodeId={activeSelectedItem.data.id}
+                  nodeTitle={activeSelectedItem.data.title}
+                  scopeLevel="task"
+                  inputType={activeSelectedItem.data.inputType || 'any'}
+                  outputType={activeSelectedItem.data.outputType || 'any'}
+                  inputFields={activeSelectedItem.data.inputFields || []}
+                  outputFields={activeSelectedItem.data.outputFields || []}
+                  isInsideOwnerGraph={
+                    scopeKey === getEncompassedScopeKey('task', activeSelectedItem.data.id)
+                  }
+                  onChangePortType={(dir, nextType) =>
+                    updateNodePortType(activeSelectedItem.data.id, dir, nextType)
+                  }
+                  onOpenFieldDialog={(dlg) => setNodeFieldDialog(dlg)}
+                  onDeleteField={(dir, fieldId) => {
+                    const baseFields =
+                      dir === 'input'
+                        ? activeSelectedItem.data.inputFields || []
+                        : activeSelectedItem.data.outputFields || [];
+                    const portType =
+                      dir === 'input'
+                        ? activeSelectedItem.data.inputType || 'any'
+                        : activeSelectedItem.data.outputType || 'any';
+                    updateNodePortSchema(activeSelectedItem.data.id, dir, baseFields, portType, (prev) =>
+                      removePortField(prev, fieldId)
+                    );
+                  }}
+                  onSpawnPortNode={(dir) => {
+                    const portVar = buildParentPortVariables({
+                      navLevel: 'task',
+                      parentNode: activeSelectedItem.data,
+                      existingVariables: objectVariables,
+                    }).find((pv) => pv.portBinding === dir);
+                    if (portVar) {
+                      handleSpawnScopedVariableAt(
+                        portVar,
+                        dir === 'input' ? 'get' : 'set',
+                        dir === 'input' ? 220 : 280,
+                        220
+                      );
+                    }
+                  }}
+                />
 
                 <div className="flex items-center justify-between font-mono text-[11px] text-[#5D5046]">
                   <span>
@@ -5509,116 +5761,121 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               </label>
 
               <div className="space-y-2">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] uppercase text-[#B9AA9D]">
-                    Fields ({fieldBreakDialog.fields.length})
+                    Defined Fields ({fieldBreakDialog.selectedFieldIds.length}/
+                    {fieldBreakDialog.availableFields.length} selected)
                   </span>
-                  <button
-                    type="button"
-                    data-testid="add-field-piece-btn"
-                    onClick={() =>
-                      setFieldBreakDialog((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              fields: [
-                                ...prev.fields,
-                                {
-                                  id: createFieldPieceId(),
-                                  name: `field_${prev.fields.length + 1}`,
-                                  valueType: 'string',
-                                },
-                              ],
-                            }
-                          : null
-                      )
-                    }
-                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs bg-[#0369A1] hover:bg-[#0284C7] text-[#F0F9FF] text-[10px] font-semibold cursor-pointer"
-                  >
-                    <Plus className="w-3 h-3" />
-                    <span>Add Field</span>
-                  </button>
-                </div>
-
-                <div className="max-h-52 overflow-y-auto space-y-1.5 pr-1">
-                  {fieldBreakDialog.fields.map((field, idx) => (
-                    <div
-                      key={field.id}
-                      className="flex items-center gap-1.5 bg-[#120C0A] border border-[#382821] p-1.5 rounded-xs"
-                    >
-                      <input
-                        type="text"
-                        aria-label={`Field ${idx + 1} name`}
-                        value={field.name}
-                        onChange={(e) =>
-                          setFieldBreakDialog((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  fields: prev.fields.map((item) =>
-                                    item.id === field.id
-                                      ? { ...item, name: e.target.value }
-                                      : item
-                                  ),
-                                }
-                              : null
-                          )
-                        }
-                        placeholder="field_name"
-                        className="min-w-0 flex-1 bg-[#1B120F] border border-[#433129] px-2 py-1 rounded-xs text-[#F7F3EC] focus:outline-none focus:border-[#38BDF8]"
-                      />
-                      <select
-                        aria-label={`Field ${idx + 1} type`}
-                        value={field.valueType}
-                        onChange={(e) =>
-                          setFieldBreakDialog((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  fields: prev.fields.map((item) =>
-                                    item.id === field.id
-                                      ? { ...item, valueType: e.target.value as PortDataType }
-                                      : item
-                                  ),
-                                }
-                              : null
-                          )
-                        }
-                        className="bg-[#1B120F] border border-[#433129] px-2 py-1 rounded-xs text-[#F7F3EC]"
-                      >
-                        {PORT_DATA_TYPES.map((pt) => (
-                          <option key={`fbd-${field.id}-${pt}`} value={pt}>
-                            {pt}
-                          </option>
-                        ))}
-                      </select>
+                  {fieldBreakDialog.availableFields.length > 0 && (
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        disabled={fieldBreakDialog.fields.length <= 1}
-                        aria-label={`Remove field ${idx + 1}`}
                         onClick={() =>
                           setFieldBreakDialog((prev) =>
-                            prev && prev.fields.length > 1
+                            prev
                               ? {
                                   ...prev,
-                                  fields: prev.fields.filter((item) => item.id !== field.id),
+                                  selectedFieldIds: prev.availableFields.map((f) => f.id),
                                 }
-                              : prev
+                              : null
                           )
                         }
-                        className="p-1 text-[#B9AA9D] hover:text-[#FCA5A5] disabled:opacity-30 cursor-pointer disabled:cursor-not-allowed"
+                        className="px-2 py-0.5 rounded-xs bg-[#120C0A] border border-[#433129] text-[#7DD3FC] hover:border-[#38BDF8] text-[10px] cursor-pointer"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        Select All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFieldBreakDialog((prev) =>
+                            prev ? { ...prev, selectedFieldIds: [] } : null
+                          )
+                        }
+                        className="px-2 py-0.5 rounded-xs bg-[#120C0A] border border-[#433129] text-[#B9AA9D] hover:text-white text-[10px] cursor-pointer"
+                      >
+                        Clear
                       </button>
                     </div>
-                  ))}
+                  )}
                 </div>
+
+                {fieldBreakDialog.availableFields.length === 0 ? (
+                  <div
+                    data-testid="field-break-empty-schema"
+                    className="bg-[#120C0A] border border-[#433129] p-3 rounded-xs space-y-2.5 text-[11px] text-[#B9AA9D]"
+                  >
+                    <p>
+                      No fields are defined on this Input/Output handle yet. Define fields in the
+                      node&apos;s Details Pane first so you can break or assemble them here.
+                    </p>
+                    {fieldBreakDialog.sourceOwner && (
+                      <button
+                        type="button"
+                        data-testid="define-field-from-break-btn"
+                        onClick={() => {
+                          const owner = fieldBreakDialog.sourceOwner!;
+                          setNodeFieldDialog({
+                            nodeId: owner.nodeId,
+                            nodeTitle: owner.nodeTitle,
+                            portDirection: owner.portDirection,
+                            name: '',
+                            valueType: 'string',
+                          });
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs bg-[#0F766E] hover:bg-[#14B8A6] text-[#F7F3EC] text-[10px] font-semibold cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <span>
+                          Define Field on{' '}
+                          {fieldBreakDialog.sourceOwner.portDirection === 'input'
+                            ? 'Input'
+                            : 'Output'}{' '}
+                          Handle
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="max-h-52 overflow-y-auto grid grid-cols-2 gap-1.5 pr-1">
+                    {fieldBreakDialog.availableFields.map((field) => {
+                      const isSelected = fieldBreakDialog.selectedFieldIds.includes(field.id);
+                      return (
+                        <button
+                          key={field.id}
+                          type="button"
+                          role="checkbox"
+                          aria-checked={isSelected}
+                          data-testid={`break-field-option-${field.id}`}
+                          onClick={() =>
+                            setFieldBreakDialog((prev) => {
+                              if (!prev) return null;
+                              const nextIds = prev.selectedFieldIds.includes(field.id)
+                                ? prev.selectedFieldIds.filter((id) => id !== field.id)
+                                : [...prev.selectedFieldIds, field.id];
+                              return { ...prev, selectedFieldIds: nextIds };
+                            })
+                          }
+                          className={`flex items-center justify-between gap-1.5 p-2 rounded-xs border text-left transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'bg-[#082F49] border-[#38BDF8] text-[#F7F3EC]'
+                              : 'bg-[#120C0A] border-[#382821] text-[#B9AA9D] hover:border-[#594238]'
+                          }`}
+                        >
+                          <span className="font-semibold truncate">{field.name}</span>
+                          <span className="px-1 py-px rounded-xs bg-black/40 text-[#BAE6FD] text-[8px] uppercase shrink-0">
+                            {field.valueType}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               <div className="text-[10px] text-[#B9AA9D] bg-[#120C0A] border border-[#382821] px-2.5 py-2 rounded-xs">
                 {fieldBreakDialog.direction === 'break_output'
-                  ? 'Extracts one or more fields from the Getter output so separate child nodes can consume individual pieces.'
-                  : 'Collects one or more field outputs from child nodes and assembles them into the Setter input.'}
+                  ? 'Extracts selected defined fields from the Getter output so separate child nodes can consume individual pieces.'
+                  : 'Collects selected defined fields from child nodes and assembles them into the Setter input.'}
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#382821]">
@@ -5631,9 +5888,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 </button>
                 <button
                   type="button"
+                  disabled={fieldBreakDialog.selectedFieldIds.length === 0}
                   data-testid="confirm-create-field-break"
                   onClick={commitFieldBreakDialog}
-                  className="px-4 py-1.5 bg-[#0369A1] hover:bg-[#0284C7] text-[#F7F3EC] font-semibold rounded-xs cursor-pointer"
+                  className="px-4 py-1.5 bg-[#0369A1] hover:bg-[#0284C7] disabled:opacity-40 disabled:cursor-not-allowed text-[#F7F3EC] font-semibold rounded-xs cursor-pointer"
                 >
                   Spawn Field Break
                 </button>
@@ -5641,6 +5899,62 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             </div>
           </div>
         )}
+
+        {nodeFieldDialog && (() => {
+          const targetNode =
+            substrateData?.visions.find((v) => v.id === nodeFieldDialog.nodeId) ||
+            substrateData?.goals.find((g) => g.id === nodeFieldDialog.nodeId) ||
+            substrateData?.tasks.find((t) => t.id === nodeFieldDialog.nodeId);
+          const baseFields =
+            nodeFieldDialog.portDirection === 'input'
+              ? targetNode?.inputFields || []
+              : targetNode?.outputFields || [];
+          const currentPortType: PortDataType =
+            (nodeFieldDialog.portDirection === 'input'
+              ? targetNode?.inputType
+              : targetNode?.outputType) || 'any';
+          return (
+            <NodeFieldEditDialog
+              dialog={nodeFieldDialog}
+              existingFields={baseFields}
+              onClose={() => setNodeFieldDialog(null)}
+              onSave={(spec) => {
+                const updatedFields = updateNodePortSchema(
+                  nodeFieldDialog.nodeId,
+                  nodeFieldDialog.portDirection,
+                  baseFields,
+                  currentPortType,
+                  (prev) => upsertPortField(prev, spec)
+                );
+                if (
+                  fieldBreakDialog &&
+                  fieldBreakDialog.sourceOwner?.nodeId === nodeFieldDialog.nodeId &&
+                  fieldBreakDialog.sourceOwner?.portDirection === nodeFieldDialog.portDirection
+                ) {
+                  setFieldBreakDialog((prev) => {
+                    if (!prev) return null;
+                    const newField = updatedFields[updatedFields.length - 1];
+                    const nextSelected = newField && !spec.fieldId
+                      ? Array.from(new Set([...prev.selectedFieldIds, newField.id]))
+                      : prev.selectedFieldIds.filter((id) =>
+                          updatedFields.some((f) => f.id === id)
+                        );
+                    return {
+                      ...prev,
+                      parentType:
+                        prev.parentType === 'any' && updatedFields.length > 0
+                          ? 'json'
+                          : prev.parentType,
+                      availableFields: updatedFields,
+                      selectedFieldIds: nextSelected,
+                    };
+                  });
+                }
+                setNodeFieldDialog(null);
+              }}
+            />
+          );
+        })()}
 
         {workspaceTask && (() => {
           const taskScopeKey = `visions:task:${workspaceTask.id}`;

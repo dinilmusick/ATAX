@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-01T11:12:14.142Z",
+  "updatedAt": "2026-12-01T13:51:38.212Z",
   "stickyNotes": [],
   "groupBoxes": [],
   "branchingNodes": [],
@@ -184,7 +184,8 @@
         "x": 354,
         "y": -35
       }
-    }
+    },
+    "visions:vision:c464aa50-7364-46d6-b2ec-1ea11669c331": {}
   },
   "nodeColors": {
     "byType": {
@@ -206,5 +207,13 @@
     },
     "byNodeId": {}
   },
-  "deadlineOverrides": {}
+  "deadlineOverrides": {},
+  "nodePortSchemas": {
+    "c464aa50-7364-46d6-b2ec-1ea11669c331": {
+      "inputFields": [],
+      "inputType": "json",
+      "outputFields": [],
+      "outputType": "json"
+    }
+  }
 }

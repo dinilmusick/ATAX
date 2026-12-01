@@ -299,3 +299,120 @@ test('getCompatibleSpawnOptions prioritizes defined schemaFields when breaking g
   assert.equal(configureOption?.presetFields?.length, 2);
 });
 
+test('getCompatibleSpawnOptions resolves newly defined parent port fields even on previously spawned Getter/Setter nodes', () => {
+  const visionScope = getEncompassedScopeKey('vision', 'v3');
+  const staleSetter = createObjectVariable(
+    visionScope,
+    'vision',
+    'v3',
+    'Vision Output',
+    'json',
+    '',
+    220,
+    180,
+    {
+      operation: 'set',
+      variableKey: 'port:vision:v3:output',
+      portBinding: 'output',
+      schemaFields: [],
+    }
+  );
+  const liveOutputDef = createObjectVariable(
+    visionScope,
+    'vision',
+    'v3',
+    'Vision Output',
+    'json',
+    '',
+    0,
+    0,
+    {
+      operation: 'definition',
+      variableKey: 'port:vision:v3:output',
+      portBinding: 'output',
+      schemaFields: [
+        { id: 'fld_summary', name: 'summary', valueType: 'string' },
+        { id: 'fld_passed', name: 'passed', valueType: 'boolean' },
+      ],
+    }
+  );
+
+  const fromStaleSetter = getCompatibleSpawnOptions({
+    origin: {
+      graphKind: 'visions',
+      nodeId: staleSetter.id,
+      nodeType: 'objectVariableNode',
+      handleId: 'set:json',
+      handleType: 'target',
+    },
+    navLevel: 'vision',
+    availableVariables: [liveOutputDef],
+    allVariables: [staleSetter],
+  });
+
+  const assembleAll = fromStaleSetter.find((o) => o.id.startsWith('assemble-all-fields-'));
+  assert.ok(assembleAll);
+  assert.deepEqual(
+    assembleAll?.presetFields?.map((f) => f.name),
+    ['summary', 'passed']
+  );
+
+  const assembleSingle = fromStaleSetter.find((o) => o.id.includes('fld_summary'));
+  assert.ok(assembleSingle);
+  assert.equal(assembleSingle?.presetFields?.[0].name, 'summary');
+
+  const chooseOption = fromStaleSetter.find((o) => o.id.startsWith('break-var-input-config-'));
+  assert.ok(chooseOption);
+  assert.equal(chooseOption?.presetFields?.length, 2);
+
+  // Empty parent port schema must return empty presetFields instead of inventing field_1
+  const emptyPortDef = createObjectVariable(
+    visionScope,
+    'vision',
+    'v4',
+    'Vision Input',
+    'any',
+    '',
+    0,
+    0,
+    {
+      operation: 'definition',
+      variableKey: 'port:vision:v4:input',
+      portBinding: 'input',
+      schemaFields: [],
+    }
+  );
+  const getterForEmpty = createObjectVariable(
+    visionScope,
+    'vision',
+    'v4',
+    'Vision Input',
+    'any',
+    '',
+    100,
+    100,
+    {
+      operation: 'get',
+      variableKey: 'port:vision:v4:input',
+      portBinding: 'input',
+      schemaFields: [],
+    }
+  );
+  const emptyOptions = getCompatibleSpawnOptions({
+    origin: {
+      graphKind: 'visions',
+      nodeId: getterForEmpty.id,
+      nodeType: 'objectVariableNode',
+      handleId: 'get:any',
+      handleType: 'source',
+    },
+    navLevel: 'vision',
+    availableVariables: [emptyPortDef],
+    allVariables: [getterForEmpty],
+  });
+  const fallbackBreak = emptyOptions.find((o) => o.actionType === 'break_var_output');
+  assert.ok(fallbackBreak);
+  assert.deepEqual(fallbackBreak?.presetFields, []);
+});
+
+
