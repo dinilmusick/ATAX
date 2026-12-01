@@ -62,6 +62,7 @@ import type {
   VariableScopeLevel,
   VisionGraphNodeData,
   VisionsGoalsSubstrateResponse,
+  WorkflowDefinition,
 } from '../types/substrate';
 import { TaskWorkspace } from './TaskWorkspace';
 import {
@@ -72,6 +73,7 @@ import {
 } from './ObjectEvalNodes';
 import {
   arePortTypesCompatible,
+  evaluateEvalNode,
   getActivityToken,
   parseTypedHandle,
 } from '../utils/executionProjection';
@@ -110,6 +112,7 @@ import {
   loadObjectVariables,
   loadSavedNodePositions,
   loadStickyNotes,
+  loadWorkflows,
   NODE_COLOR_PRESETS,
   pullVisualStateFromServer,
   resolveNodeBodyColor,
@@ -695,6 +698,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   );
   const [evalNodes, setEvalNodes] = useState<EvalNodeItem[]>(() => loadEvalNodes());
   const [customEdges, setCustomEdges] = useState<CustomEdgeItem[]>(() => loadCustomEdges());
+  const [workflows, setWorkflows] = useState<WorkflowDefinition[]>(() => loadWorkflows());
   const [connectionWarning, setConnectionWarning] = useState<string | null>(null);
   const [savedPositions, setSavedPositions] = useState<SavedNodePositionsMap>(() =>
     loadSavedNodePositions()
@@ -723,6 +727,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       setObjectVariables(loadObjectVariables());
       setEvalNodes(loadEvalNodes());
       setCustomEdges(loadCustomEdges());
+      setWorkflows(loadWorkflows());
       setSavedPositions(loadSavedNodePositions());
       setColorPrefs(loadNodeColorPreferences());
       setDeadlineOverrides(loadDeadlineOverrides());
@@ -1227,6 +1232,39 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           };
         });
 
+      const resolveUpstreamValue = (
+        sourceId: string,
+        visited = new Set<string>()
+      ): string | undefined => {
+        if (visited.has(sourceId)) return undefined;
+        visited.add(sourceId);
+        const ov = objectVariables.find((v) => v.id === sourceId);
+        if (ov) return ov.value;
+        const t = substrateData?.tasks.find((x) => x.id === sourceId);
+        if (t) return t.occupancy.currentStep || t.status;
+        const g = substrateData?.goals.find((x) => x.id === sourceId);
+        if (g) return g.status;
+        const v = substrateData?.visions.find((x) => x.id === sourceId);
+        if (v) return v.status;
+        const upstreamEval = evalNodes.find((e) => e.id === sourceId);
+        if (upstreamEval) {
+          const edge = customEdges.find(
+            (ce) =>
+              ce.scopeKey === targetScopeKey &&
+              ce.target === upstreamEval.id &&
+              (ce.targetHandle || '').startsWith('source-in')
+          );
+          const val = edge ? resolveUpstreamValue(edge.source, visited) : undefined;
+          const res = evaluateEvalNode({
+            sourceValue: val ?? null,
+            expectedValue: upstreamEval.expectedValue,
+            evaluatorScript: upstreamEval.evaluatorScript,
+          });
+          return res.outputReleased && res.outputValue !== null ? res.outputValue : undefined;
+        }
+        return undefined;
+      };
+
       const scopedEvalNodes: Node[] = evalNodes
         .filter((en) => en.scopeKey === targetScopeKey)
         .map((en) => {
@@ -1238,22 +1276,21 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               ce.target === en.id &&
               (ce.targetHandle || '').startsWith('source-in')
           );
-          const upstreamVar = incomingSourceEdge
-            ? objectVariables.find((ov) => ov.id === incomingSourceEdge.source)
+          const incomingExpectedEdge = customEdges.find(
+            (ce) =>
+              ce.scopeKey === targetScopeKey &&
+              ce.target === en.id &&
+              (ce.targetHandle || '').startsWith('expected-in')
+          );
+          const upstreamValue = incomingSourceEdge
+            ? resolveUpstreamValue(incomingSourceEdge.source)
             : undefined;
-          const upstreamTask = incomingSourceEdge
-            ? substrateData?.tasks.find((t) => t.id === incomingSourceEdge.source)
+          const upstreamExpected = incomingExpectedEdge
+            ? resolveUpstreamValue(incomingExpectedEdge.source)
             : undefined;
-          const upstreamValue =
-            upstreamVar !== undefined
-              ? upstreamVar.value
-              : upstreamTask !== undefined
-              ? upstreamTask.occupancy.currentStep || upstreamTask.status
-              : undefined;
 
           return {
-            id: en.id,
-            type: 'evalFlowNode',
+            id: en.id,\n            type: 'evalFlowNode',
             position: pos,
             width: EVAL_NODE_SIZE.width,
             height: EVAL_NODE_SIZE.height,
@@ -1261,6 +1298,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             data: decorateNodeData('eval_node', en.id, {
               ...en,
               upstreamValue,
+              ...(upstreamExpected !== undefined ? { upstreamExpected } : {}),
             }),
           };
         });
@@ -2947,6 +2985,31 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   />
                 </label>
                 <label className="flex flex-col gap-1">
+                  <span className="text-[10px] uppercase text-[#6B5A4E]">Source Type</span>
+                  <select
+                    value={activeSelectedItem.data.sourceType}
+                    onChange={(e) => {
+                      const val = e.target.value as PortDataType;
+                      setEvalNodes((prev) => {
+                        const next = prev.map((en) =>
+                          en.id === activeSelectedItem.data.id ? { ...en, sourceType: val } : en
+                        );
+                        saveEvalNodes(next);
+                        return next;
+                      });
+                    }}
+                    className="bg-[#EEF1EA] border border-[#9DA594] px-2.5 py-1.5 rounded-xs text-[#18120F]"
+                  >
+                    <option value="string">string</option>
+                    <option value="number">number</option>
+                    <option value="boolean">boolean</option>
+                    <option value="json">json</option>
+                    <option value="artifact">artifact</option>
+                    <option value="list">list</option>
+                    <option value="any">any</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1">
                   <span className="text-[10px] uppercase text-[#6B5A4E]">Expected Target</span>
                   <input
                     type="text"
@@ -3073,6 +3136,31 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     </button>
                   </div>
                 )}
+                <div className="pt-2 border-t border-[#C5CBBF]">
+                  <div className="font-mono text-[10px] uppercase tracking-wider text-[#6B5A4E] mb-1.5">
+                    Scoped Variables (Vision Scope)
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(['string', 'json', 'number', 'boolean'] as PortDataType[]).map((vt) => (
+                      <button
+                        key={vt}
+                        type="button"
+                        onClick={() =>
+                          handleAddObjectVariableAt(200, 200, {
+                            ownerScope: 'vision',
+                            ownerId: activeSelectedItem.data.id,
+                            valueType: vt,
+                          })
+                        }
+                        className="inline-flex items-center justify-center gap-1 px-2 py-1.5 bg-[#D2D8CA] hover:bg-[#C5CBBF] border border-[#9DA594] rounded-xs font-mono text-[10px] text-[#18120F] cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <Box className="w-3 h-3 text-[#0F766E]" />
+                        <span>+ {vt} Var</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 {renderSidebarAppearanceAndDeadline(activeSelectedItem.data.id, 'vision', {
                   defaultStart: activeSelectedItem.data.createdAt,
                   defaultDeadline: activeSelectedItem.data.deadlineAt,
@@ -3192,6 +3280,31 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     </button>
                   </div>
                 )}
+                <div className="pt-2 border-t border-[#C5CBBF]">
+                  <div className="font-mono text-[10px] uppercase tracking-wider text-[#6B5A4E] mb-1.5">
+                    Scoped Variables (Goal Scope)
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(['string', 'json', 'number', 'boolean'] as PortDataType[]).map((vt) => (
+                      <button
+                        key={vt}
+                        type="button"
+                        onClick={() =>
+                          handleAddObjectVariableAt(200, 200, {
+                            ownerScope: 'goal',
+                            ownerId: activeSelectedItem.data.id,
+                            valueType: vt,
+                          })
+                        }
+                        className="inline-flex items-center justify-center gap-1 px-2 py-1.5 bg-[#D2D8CA] hover:bg-[#C5CBBF] border border-[#9DA594] rounded-xs font-mono text-[10px] text-[#18120F] cursor-pointer"
+                      >
+                        <Plus className="w-3 h-3" />
+                        <Box className="w-3 h-3 text-[#0F766E]" />
+                        <span>+ {vt} Var</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 {renderSidebarAppearanceAndDeadline(activeSelectedItem.data.id, 'goal', {
                   defaultStart: activeSelectedItem.data.createdAt,
                   defaultDeadline: activeSelectedItem.data.deadlineAt,
@@ -3456,16 +3569,50 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           </aside>
         )}
 
-        {workspaceTask && (
-          <TaskWorkspace
-            task={workspaceTask}
-            contextNotes={stickyNotes.filter((n) => n.scopeKey === scopeKey)}
-            scopedVariables={objectVariables.filter((v) => v.scopeKey === scopeKey)}
-            onClose={() => setWorkspaceTask(null)}
-            onCompleted={fetchData}
-            onRefresh={fetchData}
-          />
-        )}
+        {workspaceTask && (() => {
+          const taskScopeKey = `visions:task:${workspaceTask.id}`;
+          const taskGoal = workspaceTask.goalId
+            ? substrateData?.goals.find((g) => g.id === workspaceTask.goalId)
+            : undefined;
+          const parentScopes: string[] = [];
+          if (taskGoal) {
+            parentScopes.push(`visions:goal:${taskGoal.id}`);
+            if (taskGoal.visionId) {
+              parentScopes.push(`visions:vision:${taskGoal.visionId}`);
+            }
+          }
+          const propagatedNotes = resolveScopedContextNotes(
+            stickyNotes,
+            taskScopeKey,
+            parentScopes
+          );
+          const wiredNoteIds = new Set(
+            customEdges
+              .filter((ce) => ce.target === workspaceTask.id || ce.source === workspaceTask.id)
+              .flatMap((ce) => [ce.source, ce.target])
+          );
+          const seenNoteIds = new Set(propagatedNotes.map((n) => n.sourceNoteId || n.id));
+          const wiredNotes = stickyNotes.filter(
+            (n) => wiredNoteIds.has(n.id) && !seenNoteIds.has(n.sourceNoteId || n.id)
+          );
+          const taskContextNotes = [...propagatedNotes, ...wiredNotes];
+          const allowedVarScopes = new Set([taskScopeKey, scopeKey, ...parentScopes]);
+          const taskScopedVariables = objectVariables.filter((v) =>
+            allowedVarScopes.has(v.scopeKey)
+          );
+
+          return (
+            <TaskWorkspace
+              task={workspaceTask}
+              contextNotes={taskContextNotes}
+              scopedVariables={taskScopedVariables}
+              capabilityWorkflows={workflows}
+              onClose={() => setWorkspaceTask(null)}
+              onCompleted={fetchData}
+              onRefresh={fetchData}
+            />
+          );
+        })()}
       </div>
     </div>
   );
