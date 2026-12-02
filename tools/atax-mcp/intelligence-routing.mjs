@@ -25,7 +25,10 @@ export function normalizeIntelligenceRequirement(input = {}) {
 }
 
 export function normalizeIntelligenceProfile(input = {}) {
-  const req = normalizeIntelligenceRequirement(input);
+  const req = normalizeIntelligenceRequirement({
+    ...input,
+    requiredCapabilities: input.requiredCapabilities ?? input.capabilities ?? [],
+  });
   return Object.freeze({
     id: input.id ?? null,
     modelId: input.modelId ?? null,
