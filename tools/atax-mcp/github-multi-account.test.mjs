@@ -282,7 +282,7 @@ test('Phase4: pooled FMRL dispatch & status enforce account consistency and non-
     if(name==='atax_fmrl_run_get_v1')return {request_id:params.request_id_in,account_alias:'WORK',repository_full_name:pool.repository_full_name,pool_expires_at:pool.expires_at};
     if(name==='atax_fmrl_run_update_v1')return {status:params.status_in};
     throw Error('Unexpected RPC '+name);
-  };
+  }};
   const altHandler=createRuntimeHandler(fmrlFetcher,async e=>({...e,__ledgerDb:db}));
   const altEnv={...multiAccountEnv,MCP_GITHUB_OWNER:'alt-owner',__testFmrlSecretWriter:async()=>{}};
   const callAlt=async(name,args)=>{
