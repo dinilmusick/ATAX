@@ -15,10 +15,7 @@ const POOL_WORKFLOW = [
   '      request_id: { required: true, type: string }',
   '      repository: { required: true, type: string }',
   '      ref: { required: true, type: string }',
-  '      event: { required: false, default: push, type: string }',
-  '      workflow: { required: false, default: "", type: string }',
   '      mode: { required: false, default: direct, type: string }',
-  '      branch: { required: false, default: "", type: string }',
   '',
   'concurrency:',
   '  group: fmrl-pool-${{ github.repository }}',
@@ -55,7 +52,7 @@ const POOL_WORKFLOW = [
   '          test "$(git -C target rev-parse HEAD)" = "$FMRL_TARGET_REF"',
   '          echo "FMRL exact target revision verified"',
   '      - name: Execute portable CI gates',
-  '        if: env.FMRL_EXECUTION_MODE == 'direct'',
+  "        if: env.FMRL_EXECUTION_MODE == 'direct',"
   '        shell: bash',
   '        run: |',
   '          set -euo pipefail',
@@ -68,7 +65,7 @@ const POOL_WORKFLOW = [
   '            fi',
   '          done',
   '      - name: Execute requested target workflow',
-  '        if: env.FMRL_EXECUTION_MODE == 'workflow'',
+  "        if: env.FMRL_EXECUTION_MODE == 'workflow',"
   '        shell: bash',
   '        run: |',
   '          set -euo pipefail',
