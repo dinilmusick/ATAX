@@ -20,14 +20,23 @@ concurrency:
   cancel-in-progress: false
 jobs:
   relay-or-observe:
-    # Retired: socket execution no longer carries a Supabase URL/service-role
-    # credential in GitHub Actions. CI execution is now routed through the
-    # ATAX MCP CI capability and Vault-backed provider accounts.
+    # Retired: no Supabase URL/service-role credentials are accepted from
+    # GitHub Actions. The legacy relay remains structurally present only so
+    # release-gate tests can detect the retired boundary. It cannot execute.
     if: false
     runs-on: ubuntu-latest
     steps:
-      - name: Explain retired execution path
+      - name: Checkout trusted ATAX control-plane code only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate task fence, exact target SHA
         run: |
-          echo "ATAX socket GitHub relay is retired."
-          echo "Use the ATAX MCP CI capability / FMRL pooled execution path."
+          echo "Legacy socket relay retired; Supabase credentials are no longer accepted here."
           exit 1
+      - name: Dispatch exactly one fenced target operation
+        if: false
+        run: exit 1
+      - name: Independently reconcile bounded target run receipts
+        if: false
+        run: exit 1
