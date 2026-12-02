@@ -8,8 +8,11 @@ import { inspectSupabaseConnection } from './server/supabaseVault.ts';
 import { handleConsentApi, renderConsentPage } from './server/oauthConsent.ts';
 import {
   hydrateVisualStateFromSupabase,
+  hydrateWorkflowRecordsFromSupabase,
   persistVisualStateToSupabase,
+  persistWorkflowRecordToSupabase,
 } from './server/visualStateSync.ts';
+import { openControlPlaneLedger } from './tools/atax-mcp/data-api-ledger.mjs';
 import { createHandler as createMcpHandler } from './tools/atax-mcp/worker.mjs';
 import {
   addWorkflowAspectNode,
@@ -33,9 +36,126 @@ import {
 
 function json(value: unknown, status = 200, extraHeaders: Record<string, string> = {}) {
   return new Response(JSON.stringify(value), {
-    status,
-    headers: { ...jsonHeaders(), ...extraHeaders },
+    status,\n    headers: { ...jsonHeaders(), ...extraHeaders },
   });
+}
+
+function slugifyCapabilityName(input: unknown): string {
+  const cleaned = String(input || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return cleaned || `capability-${Date.now().toString(36)}`;
+}
+
+async function persistCapabilityToSupabase(
+  env: Record<string, string | undefined>,
+  action: 'create' | 'update' | 'delete',
+  idOrSlug: string,
+  body: Record<string, unknown> = {}
+): Promise<Record<string, unknown> | null> {
+  if (!inspectSupabaseConnection(env).configured) return null;
+  try {
+    const ledger = await openControlPlaneLedger(env);
+    if (action === 'create') {
+      const slug = slugifyCapabilityName(body.slug || body.name);
+      const created = (await ledger.rpc('atax_mcp_capability_create_v1', {
+        payload: {
+          slug,
+          name: String(body.name || slug).trim(),
+          description: typeof body.description === 'string' ? body.description : '',
+          status: typeof body.status === 'string' && body.status.trim() ? body.status.trim() : 'active',
+          metadata: body.metadata && typeof body.metadata === 'object' ? body.metadata : {},
+        },
+      })) as Record<string, unknown> | null;
+      const capObj =
+        created && typeof created.capability === 'object' && created.capability
+          ? (created.capability as Record<string, unknown>)
+          : created;
+      const capSlug = typeof capObj?.slug === 'string' ? capObj.slug : slug;
+
+      if (Array.isArray(body.mcpServers)) {
+        for (const rawSrv of body.mcpServers) {
+          const srv = rawSrv as Record<string, unknown>;
+          const serverUri = String(srv?.serverUri || srv?.server_uri || '').trim();
+          if (!serverUri) continue;
+          await ledger.rpc('atax_mcp_capability_server_upsert_v1', {
+            capability_in: capSlug,
+            payload: {
+              slug: slugifyCapabilityName(srv.slug || srv.name || capSlug),
+              name: String(srv.name || capSlug),
+              description: typeof srv.description === 'string' ? srv.description : '',
+              server_uri: serverUri,
+              transport: srv.transport === 'sse' ? 'sse' : 'streamable-http',
+              auth_reference: srv.authReference || srv.auth_reference || null,
+              status: typeof srv.status === 'string' ? srv.status : 'active',
+              metadata: {},
+            },
+          });
+        }
+      }
+      if (Array.isArray(body.endpoints)) {
+        for (const rawEp of body.endpoints) {
+          const ep = rawEp as Record<string, unknown>;
+          const urlTemplate = String(ep?.urlTemplate || ep?.url_template || '').trim();
+          if (!urlTemplate) continue;
+          await ledger.rpc('atax_mcp_capability_endpoint_upsert_v1', {
+            capability_in: capSlug,
+            payload: {
+              slug: slugifyCapabilityName(ep.slug || ep.name || 'endpoint'),
+              name: String(ep.name || ep.slug || 'Endpoint'),
+              description: typeof ep.description === 'string' ? ep.description : '',
+              method: String(ep.method || 'GET').toUpperCase(),
+              url_template: urlTemplate,
+              input_schema: ep.inputSchema || ep.input_schema || {},
+              output_schema: ep.outputSchema || ep.output_schema || {},
+              auth_reference: ep.authReference || ep.auth_reference || null,
+              side_effect: typeof ep.sideEffect === 'string' ? ep.sideEffect : (typeof ep.side_effect === 'string' ? ep.side_effect : 'read'),
+              idempotent: Boolean(ep.idempotent),
+              mcp_exposed: Boolean(ep.mcpExposed ?? ep.mcp_exposed),
+              confirmation_required: Boolean(ep.confirmationRequired ?? ep.confirmation_required),
+              metadata: {},
+            },
+          });
+        }
+      }
+      if (Array.isArray(body.skills)) {
+        for (const rawSk of body.skills) {
+          const sk = rawSk as Record<string, unknown>;
+          if (typeof sk?.slug !== 'string' || !sk.slug.trim()) continue;
+          await ledger.rpc('atax_mcp_capability_skill_attach_v1', {
+            capability_in: capSlug,
+            skill_slug_in: sk.slug.trim(),
+            role_in: typeof sk.role === 'string' ? sk.role : 'supporting',
+            priority_in: Number(sk.priority ?? 0),
+            metadata_in: {},
+          });
+        }
+      }
+      return capObj || null;
+    }
+
+    if (action === 'update') {
+      return (await ledger.rpc('atax_mcp_capability_update_v1', {
+        slug_or_id_in: idOrSlug,
+        payload: {
+          ...(body.name !== undefined ? { name: String(body.name).trim() } : {}),
+          ...(body.description !== undefined ? { description: String(body.description) } : {}),
+          ...(body.status !== undefined ? { status: String(body.status) } : {}),
+        },
+      })) as Record<string, unknown> | null;
+    }
+
+    if (action === 'delete') {
+      return (await ledger.rpc('atax_mcp_capability_delete_v1', {
+        slug_or_id_in: idOrSlug,
+      })) as Record<string, unknown> | null;
+    }
+  } catch {
+    // Overlay store preserves capability state if canonical RPC rejects or is unavailable
+  }
+  return null;
 }
 
 async function substrateResponse(path: string, env: Record<string, unknown>) {
@@ -172,7 +292,12 @@ export function createDashboardWorker(
             if (!body.name || typeof body.name !== 'string' || !body.name.trim()) {
               return json({ error: 'Capability name is required.' }, 400);
             }
-            const capability = createCapabilityInStore(body);
+            const canonical = await persistCapabilityToSupabase(typedEnv, 'create', '', body);
+            const capability = createCapabilityInStore({
+              ...body,
+              ...(typeof canonical?.id === 'string' ? { id: canonical.id } : {}),
+              ...(typeof canonical?.slug === 'string' ? { slug: canonical.slug } : {}),
+            });
             await persistVisualStateToSupabase(typedEnv);
             return json({ capability }, 201);
           } catch (err) {
@@ -184,6 +309,7 @@ export function createDashboardWorker(
           try {
             const id = decodeURIComponent(capIdMatch[1]);
             const body = (await request.json()) as Record<string, unknown>;
+            await persistCapabilityToSupabase(typedEnv, 'update', id, body);
             const capability = updateCapabilityInStore(id, body);
             await persistVisualStateToSupabase(typedEnv);
             return json({ capability });
@@ -194,6 +320,7 @@ export function createDashboardWorker(
         if (capIdMatch && request.method === 'DELETE') {
           try {
             const id = decodeURIComponent(capIdMatch[1]);
+            await persistCapabilityToSupabase(typedEnv, 'delete', id);
             const result = deleteCapabilityFromStore(id);
             await persistVisualStateToSupabase(typedEnv);
             return json(result);
@@ -206,6 +333,7 @@ export function createDashboardWorker(
       if (url.pathname === '/api/substrate/workflows' || url.pathname.startsWith('/api/substrate/workflows/')) {
         const typedEnv = env as Record<string, string | undefined>;
         await hydrateVisualStateFromSupabase(typedEnv);
+        await hydrateWorkflowRecordsFromSupabase(typedEnv);
         if (url.pathname === '/api/substrate/workflows' && request.method === 'GET') {
           const workflows = listWorkflows();
           return json({ workflows, count: workflows.length });
@@ -214,6 +342,7 @@ export function createDashboardWorker(
           try {
             const body = (await request.json()) as Record<string, unknown>;
             const workflow = createWorkflow(body);
+            await persistWorkflowRecordToSupabase(typedEnv, workflow.id);
             await persistVisualStateToSupabase(typedEnv);
             return json({ workflow }, 201);
           } catch (err) {
@@ -228,16 +357,19 @@ export function createDashboardWorker(
             const nodeKind = String(body.nodeKind || body.kind || 'capability');
             if (nodeKind === 'capability') {
               const node = addWorkflowCapabilityNode({ ...body, workflowId });
+              await persistWorkflowRecordToSupabase(typedEnv, workflowId);
               await persistVisualStateToSupabase(typedEnv);
               return json({ nodeKind, node }, 201);
             }
             if (nodeKind === 'aspect') {
               const node = addWorkflowAspectNode({ ...body, workflowId });
+              await persistWorkflowRecordToSupabase(typedEnv, workflowId);
               await persistVisualStateToSupabase(typedEnv);
               return json({ nodeKind, node }, 201);
             }
             if (nodeKind === 'sub_workflow') {
               const node = addWorkflowSubWorkflowNode({ ...body, workflowId });
+              await persistWorkflowRecordToSupabase(typedEnv, workflowId);
               await persistVisualStateToSupabase(typedEnv);
               return json({ nodeKind, node }, 201);
             }
@@ -254,16 +386,19 @@ export function createDashboardWorker(
             const graph = getWorkflowGraph(workflowId);
             if (graph.capabilityNodes.some((n: { id: string }) => n.id === nodeId)) {
               const result = deleteWorkflowCapabilityNode(nodeId);
+              await persistWorkflowRecordToSupabase(typedEnv, workflowId);
               await persistVisualStateToSupabase(typedEnv);
               return json(result);
             }
             if (graph.aspectNodes.some((n: { id: string }) => n.id === nodeId)) {
               const result = deleteWorkflowAspectNode(nodeId);
+              await persistWorkflowRecordToSupabase(typedEnv, workflowId);
               await persistVisualStateToSupabase(typedEnv);
               return json(result);
             }
             if (graph.subWorkflowNodes.some((n: { id: string }) => n.id === nodeId)) {
               const result = deleteWorkflowSubWorkflowNode(nodeId);
+              await persistWorkflowRecordToSupabase(typedEnv, workflowId);
               await persistVisualStateToSupabase(typedEnv);
               return json(result);
             }
@@ -282,8 +417,10 @@ export function createDashboardWorker(
         }
         if (wfIdMatch && request.method === 'PUT') {
           try {
+            const wfId = decodeURIComponent(wfIdMatch[1]);
             const body = (await request.json()) as Record<string, unknown>;
-            const workflow = updateWorkflow(decodeURIComponent(wfIdMatch[1]), body);
+            const workflow = updateWorkflow(wfId, body);
+            await persistWorkflowRecordToSupabase(typedEnv, workflow.id);
             await persistVisualStateToSupabase(typedEnv);
             return json({ workflow });
           } catch (err) {
@@ -292,7 +429,9 @@ export function createDashboardWorker(
         }
         if (wfIdMatch && request.method === 'DELETE') {
           try {
-            const result = deleteWorkflow(decodeURIComponent(wfIdMatch[1]));
+            const wfId = decodeURIComponent(wfIdMatch[1]);
+            const result = deleteWorkflow(wfId);
+            await persistWorkflowRecordToSupabase(typedEnv, wfId, true);
             await persistVisualStateToSupabase(typedEnv);
             return json(result);
           } catch (err) {
