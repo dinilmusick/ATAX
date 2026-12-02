@@ -58,6 +58,13 @@ id = "generic-api-key"
   regexes = ['''sb_secret_test_key_0123456789abcdef''']
 
   [[rules.allowlists]]
+  description = "Visual state sync tests use a deterministic non-secret Supabase fixture"
+  condition = "AND"
+  regexTarget = "match"
+  paths = ['''server/visualStateSync\.test\.ts$''']
+  regexes = ['''sb_secret_test_key_0123456789abcdef''']
+
+  [[rules.allowlists]]
   description = "Vault/auth test uses deterministic non-secret Supabase fixtures"
   condition = "AND"
   regexTarget = "match"
