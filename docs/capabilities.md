@@ -7,7 +7,7 @@ A capability is the semantic container for everything an agent can use for a coh
 - **Skills**: instructions and agent procedures resolved from `public.skills` and `public.skill_versions`.
 - **Assets**: scripts, code, configs, references, and tests attached through `public.skill_assets`.
 - **Endpoints**: application APIs in `public.capability_endpoints` with natural-language descriptions, JSON schemas, `auth_reference` pointers, and safety metadata (`side_effect`, `idempotent`, `confirmation_required`).
-- **MCP servers**: connections to externally hosted MCP servers in `public.capability_mcp_servers` with synchronized tool schemas in `public.capability_mcp_tools`; ATAX stores connection metadata and `auth_reference`, never credentials.
+- **MCP servers**: connections to externally hosted MCP servers in `public.capability_mcp_servers` with synchronized tool schemas in `public.capability_mcp_tools`; ATAX stores connection metadata and `auth_reference`, never credentials. See [tldraw Remote MCP Capability](tldraw-mcp.md) for the built-in `tldraw` capability (`https://mcp.tldraw.com/mcp`).
 - **MCP exports**: declarative manifests in `public.capability_mcp_exports` that expose selected `mcp_exposed=true` endpoints through the generic ATAX MCP adapter (`tools/atax-mcp/capability-adapter.mjs`).
 
 MCP is an access surface, not the capability's primary data model.
