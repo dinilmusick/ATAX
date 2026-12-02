@@ -13,7 +13,7 @@
 
 ## Activation (disabled by default)
 
-After independent migration review, configure the `socket_dispatch_config.github_token_secret_id` to an existing Supabase Vault secret, enable that row, and add reviewed enabled `socket_dispatch_allowed_targets` rows. Install the audited target workflow on protected `main`. In ATAX GitHub Actions secrets set `ATAX_SUPABASE_URL`, `ATAX_SUPABASE_SERVICE_ROLE_KEY`, `SOCKET_GITHUB_TOKEN`. Provision the fenced target-preflight credentials only within trusted protected target workflows; never pass them to checked-out code. Prefer short-lived GitHub App tokens with repo-limited permissions. FMRL deletion requires appropriately limited repository administration privileges.
+After independent migration review, configure the `socket_dispatch_config.github_token_secret_id` to an existing Supabase Vault secret, enable that row, and add reviewed enabled `socket_dispatch_allowed_targets` rows. Install the audited target workflow on protected `main`. The legacy GitHub socket relay is retired; do not configure Supabase URL/service-role credentials in GitHub Actions. Use the ATAX MCP CI capability and Vault-backed provider accounts. Provision the fenced target-preflight credentials only within trusted protected target workflows; never pass them to checked-out code. Prefer short-lived GitHub App tokens with repo-limited permissions. FMRL deletion requires appropriately limited repository administration privileges.
 
 No live token, target workflow allowlist or production migration is provisioned by this PR. Without operator activation the database pump is inert.
 
@@ -21,7 +21,7 @@ No live token, target workflow allowlist or production migration is provisioned 
 
 The ordinary target-workflow example uses `actions/checkout` in its own repository. **It is not suitable for a private target from a public FMRL bridge.** The dedicated `socket-fmrl.example.yml` in this directory is the socket-compatible, fixed-operation replacement for a disposable public FMRL's `.github/workflows/socket-fmrl.yml`.
 
-Provision the FMRL using the existing `tools/github/disposable_workspace.py` in an authorized local container with `--source owner/private-target --ref <exact 40-char SHA> --target FMRL-<first 20 hex of correlation> --mode direct`. The owner must match the private target owner. That tool installs an ordinary private-CI workflow and encrypted `FMRL_TARGET_REPOSITORY`, `FMRL_TARGET_REF` and `PRIVATE_REPO_TOKEN` secrets; these must **not** be added to public source, commands or logs. Install this socket-specific workflow independently on the disposable runner's protected `main` and provision its protected `ATAX_SUPABASE_URL` and `ATAX_SUPABASE_SERVICE_ROLE_KEY` secrets for the preflight step only. Only trusted operators may configure these sensitive values.
+FMRL execution is now provided by the MCP CI capability using provider/account-scoped 48-hour pools. The old GitHub socket relay path is retired and must not receive Supabase credentials.
 
 The disposable workflow checks the live request fence, exact SHA, correlation-bound FMRL repository identity and immutable source ref **before** fetching private code. It then clones the private source inside the runner using a clone-only credential in the clone step, removes the credential and Git remote, and runs only fixed test/build operations without source or service-role credentials. It suppresses raw target logs and scrubs transient files. The ATAX controller sees only GitHub's correlation-matched terminal status.
 

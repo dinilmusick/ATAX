@@ -26,6 +26,9 @@ ALTER TABLE public.capability_usage_snapshots ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.capability_usage_snapshots FROM PUBLIC, anon, authenticated;
 GRANT ALL ON TABLE public.capability_usage_snapshots TO service_role;
 
+DROP FUNCTION IF EXISTS public.atax_mcp_upsert_capability_usage_v1(text, text, text, text, jsonb);
+DROP FUNCTION IF EXISTS public.atax_mcp_capability_usage_list_v1(text);
+
 CREATE OR REPLACE FUNCTION public.atax_mcp_upsert_capability_usage_v1(
   owner_subject_in text,
   provider_in text,
