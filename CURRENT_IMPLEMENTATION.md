@@ -247,7 +247,100 @@ A workflow may:
 
 Capability composition is the orchestration boundary. Provider-specific routing must remain below this layer.
 
-## 4A. CANONICAL WORKSOCKET / DECOMPOSITION / INTELLIGENCE MODEL\n\nWork is represented by one WorkSocket lifecycle. Socket kinds are exactly:\n- system\n- subsystem\n- vision\n- goal\n- task\n\nThere is **no Target layer** in the canonical WorkSocket hierarchy.\n\nThe decomposition contract is:\n\nVision\n  ↓ decomposition/strategy work\nGoal Flow\n  ├─ sequence\n  ├─ parallel\n  ├─ join\n  └─ conditional\n       ↓\nGoal\n  ↓ decomposition work\nTask Flow\n  ├─ sequence\n  ├─ parallel\n  ├─ join\n  └─ conditional\n       ↓\nTask\n  ↓\nactual implementation/execution work\n\nCreating a Vision therefore includes work to determine the Goal Flow that can achieve it: child Goals, dependencies, inputs, outputs, branching conditions, joins, and execution order. Creating a Goal includes the analogous work of determining its Task Flow. A Task is the execution boundary and does not decompose into child work sockets.\n\nEvery WorkSocket may carry:\n- deadline;\n- priority/status;\n- bounded context;\n- intelligence requirement;\n- capability/tool requirements;\n- inputs/outputs;\n- parent authority;\n- evidence and verification state.\n\n### Intelligence\n\nIntelligence is a model-agnostic suitability signal, never an authorization boundary.\n\nEach inference model has an intelligence profile with:\n- scalar intelligence_score (0–100);\n- dimension scores: reasoning, planning, domain, tool_use, context, execution;\n- supported capabilities;\n- confidence and score version;\n- evidence/calibration metadata.\n\nEach WorkSocket has an intelligence requirement with:\n- minimum score;\n- dimension requirements;\n- dimension weights;\n- required capabilities.\n\nRouting computes suitability first, then combines it with deadline urgency, health and available quota. Authorization, claim ownership, leases, generation and tool scope remain independently enforced.\n\n### Transient internal-agent pacing\n\nExternal callers activate the ATAX MCP surface. Each activation advances a provider/model daily-quota counter. The quota layer calculates an instantiation opportunity gradually across the expected daily call volume rather than creating the full quota at once.\n\nWhen an opportunity is issued:\n1. the external/runtime layer obtains an inference model/account;\n2. the transient agent is hydrated into the canonical ledger with bounded context;\n3. the agent discovers compatible WorkSockets;\n4. the best socket is selected using intelligence suitability and deadline ordering;\n5. normal claim/lease/capability enforcement still applies;\n6. the agent executes externally and records evidence;\n7. the transient instance expires or finalizes and does not become a resident ATAX agent.\n\nATAX stores the durable identity, quota, routing and hydration state; it does not become a resident agent runtime.\n\n### Decomposition contract\n\nCanonical flow edges are sequence, parallel, join, and conditional. A Vision may contain only Goal children; a Goal may contain only Task children; Tasks are execution sockets. Flow inputs/outputs and conditional predicates are persisted as typed JSON contracts and validated before persistence.\n\n### Acceptance invariants\n\n- No Target node is required or introduced by the WorkSocket model.\n- Vision decomposition produces Goal Flow state before Goal execution.\n- Goal decomposition produces Task Flow state before Task execution.\n- Intelligence suitability cannot grant authority.\n- Deadline urgency cannot override intelligence eligibility.\n- Child authority is bounded by the parent.\n- Context exhaustion forces atomization or terminal failure.\n- Transient internal agents are hydrated with bounded context and must still use the canonical claim/lease lifecycle.\n- Daily provider/model quota is paced across caller activations.\n\n## 5. PROVIDER / SERVICE MODEL
+## 4A. CANONICAL WORKSOCKET / DECOMPOSITION / INTELLIGENCE MODEL
+
+Work is represented by one WorkSocket lifecycle. Socket kinds are exactly:
+- system
+- subsystem
+- vision
+- goal
+- task
+
+There is **no Target layer** in the canonical WorkSocket hierarchy.
+
+The decomposition contract is:
+
+Vision
+  ↓ decomposition/strategy work
+Goal Flow
+  ├─ sequence
+  ├─ parallel
+  ├─ join
+  └─ conditional
+       ↓
+Goal
+  ↓ decomposition work
+Task Flow
+  ├─ sequence
+  ├─ parallel
+  ├─ join
+  └─ conditional
+       ↓
+Task
+  ↓
+actual implementation/execution work
+
+Creating a Vision therefore includes work to determine the Goal Flow that can achieve it: child Goals, dependencies, inputs, outputs, branching conditions, joins, and execution order. Creating a Goal includes the analogous work of determining its Task Flow. A Task is the execution boundary and does not decompose into child work sockets.
+
+Every WorkSocket may carry:
+- deadline;
+- priority/status;
+- bounded context;
+- intelligence requirement;
+- capability/tool requirements;
+- inputs/outputs;
+- parent authority;
+- evidence and verification state.
+
+### Intelligence
+
+Intelligence is a model-agnostic suitability signal, never an authorization boundary.
+
+Each inference model has an intelligence profile with:
+- scalar intelligence_score (0–100);
+- dimension scores: reasoning, planning, domain, tool_use, context, execution;
+- supported capabilities;
+- confidence and score version;
+- evidence/calibration metadata.
+
+Each WorkSocket has an intelligence requirement with:
+- minimum score;
+- dimension requirements;
+- dimension weights;
+- required capabilities.
+
+Routing computes suitability first, then combines it with deadline urgency, health and available quota. Authorization, claim ownership, leases, generation and tool scope remain independently enforced.
+
+### Transient internal-agent pacing
+
+External callers activate the ATAX MCP surface. Each activation advances a provider/model daily-quota counter. The quota layer calculates an instantiation opportunity gradually across the expected daily call volume rather than creating the full quota at once.
+
+When an opportunity is issued:
+1. the external/runtime layer obtains an inference model/account;
+2. the transient agent is hydrated into the canonical ledger with bounded context;
+3. the agent discovers compatible WorkSockets;
+4. the best socket is selected using intelligence suitability and deadline ordering;
+5. normal claim/lease/capability enforcement still applies;
+6. the agent executes externally and records evidence;
+7. the transient instance expires or finalizes and does not become a resident ATAX agent.
+
+ATAX stores the durable identity, quota, routing and hydration state; it does not become a resident agent runtime.
+
+### Decomposition contract
+
+Canonical flow edges are sequence, parallel, join, and conditional. A Vision may contain only Goal children; a Goal may contain only Task children; Tasks are execution sockets. Flow inputs/outputs and conditional predicates are persisted as typed JSON contracts and validated before persistence.
+
+### Acceptance invariants
+
+- No Target node is required or introduced by the WorkSocket model.
+- Vision decomposition produces Goal Flow state before Goal execution.
+- Goal decomposition produces Task Flow state before Task execution.
+- Intelligence suitability cannot grant authority.
+- Deadline urgency cannot override intelligence eligibility.
+- Child authority is bounded by the parent.
+- Context exhaustion forces atomization or terminal failure.
+- Transient internal agents are hydrated with bounded context and must still use the canonical claim/lease lifecycle.
+- Daily provider/model quota is paced across caller activations.\n\n## 5. PROVIDER / SERVICE MODEL
 
 Provider is infrastructure/account identity, not the primary ATAX ontology.
 
