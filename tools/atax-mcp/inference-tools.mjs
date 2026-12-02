@@ -1,5 +1,6 @@
 /** Aiko-aligned AI inference providers with usage-based weighted account rotation and failover. */
 import { isOwnerPrincipal } from './provider-accounts.mjs';
+import { validateDecompositionFlow, WORK_SOCKET_TYPES } from './intelligence-routing.mjs';
 import {
   getAccountUsage,
   rankWeightedAccounts,
@@ -332,7 +333,60 @@ export async function executeWeightedInference(args, principal, env, fetcher) {
   throw lastError || new Error('All AI inference accounts failed');
 }
 
-export const inferenceTools = [
+const WORK_SOCKET_TYPE_ENUM = { type: 'string', enum: WORK_SOCKET_TYPES };
+const INTELLIGENCE_REQUIREMENT_SCHEMA = {
+  type: 'object',
+  properties: {
+    minimum: { type: 'number', minimum: 0, maximum: 100 },
+    dimensions: { type: 'object' },
+    weights: { type: 'object' },
+    requiredCapabilities: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 80 }, maxItems: 50 }
+  }
+};
+const intelligenceTools = [
+  tool('atax_intelligence_models','List the canonical model intelligence registry. Scores are routing suitability signals, never authorization.','atax:read',schema({}),(_a,db)=>db.rpc('atax_intelligence_model_catalog_v1',{})),
+  tool('atax_work_socket_upsert','Register or refresh a canonical WorkSocket intelligence/deadline contract. Vision decomposes to Goals; Goal decomposes to Tasks; Task is execution work.','atax:write',schema({
+    socketType:WORK_SOCKET_TYPE_ENUM,socketId:{type:'string',minLength:1,maxLength:160},parentSocketType:WORK_SOCKET_TYPE_ENUM,parentSocketId:{type:'string',minLength:1,maxLength:160},
+    intelligenceRequirement:INTELLIGENCE_REQUIREMENT_SCHEMA,deadlineAt:{type:'string',minLength:1,maxLength:80},status:{type:'string',minLength:1,maxLength:40},metadata:{type:'object'}
+  },['socketType','socketId']),(a,db)=>db.rpc('atax_work_socket_upsert_v1',{
+    socket_type_in:a.socketType,socket_id_in:a.socketId,parent_socket_type_in:a.parentSocketType??null,parent_socket_id_in:a.parentSocketId??null,
+    intelligence_requirement_in:a.intelligenceRequirement??{},deadline_at_in:a.deadlineAt??null,status_in:a.status??'ready',metadata_in:a.metadata??{}
+  })),
+  tool('atax_work_socket_set_intelligence','Set the intelligence requirement for an existing WorkSocket without changing its authorization boundary.','atax:write',schema({
+    socketType:WORK_SOCKET_TYPE_ENUM,socketId:{type:'string',minLength:1,maxLength:160},intelligenceRequirement:INTELLIGENCE_REQUIREMENT_SCHEMA
+  },['socketType','socketId','intelligenceRequirement']),(a,db)=>db.rpc('atax_work_socket_set_intelligence_v1',{
+    socket_type_in:a.socketType,socket_id_in:a.socketId,intelligence_requirement_in:a.intelligenceRequirement
+  })),
+  tool('atax_work_socket_discover','Discover WorkSockets ordered by deadline and intelligence requirement. Discovery never claims or authorizes work.','atax:read',schema({
+    socketType:WORK_SOCKET_TYPE_ENUM,minimumIntelligence:{type:'number',minimum:0,maximum:100},deadlineBefore:{type:'string',minLength:1,maxLength:80},limit:{type:'integer',minimum:1,maximum:100}
+  }),(a,db)=>db.rpc('atax_work_socket_discover_v1',{
+    socket_type_in:a.socketType??null,minimum_intelligence_in:a.minimumIntelligence??0,deadline_before_in:a.deadlineBefore??null,limit_in:a.limit??20
+  })),
+  tool('atax_decomposition_validate','Validate the canonical decomposition contract: Vision -> Goal Flow, Goal -> Task Flow, with sequence/parallel/join/conditional edges.','atax:read',schema({
+    parentType:WORK_SOCKET_TYPE_ENUM,flow:{type:'object'}
+  },['parentType','flow']),(a)=>validateDecompositionFlow(a.parentType,a.flow)),
+  tool('atax_decomposition_commit','Persist a validated Goal Flow or Task Flow. This stores strategy/decomposition state; it does not execute child work.','atax:write',schema({
+    parentType:{type:'string',enum:['vision','goal']},parentId:{type:'string',minLength:1,maxLength:160},flow:{type:'object'}
+  },['parentType','parentId','flow']),(a,db)=>{
+    const flow=validateDecompositionFlow(a.parentType,a.flow);
+    return db.rpc('atax_decomposition_flow_upsert_v1',{parent_socket_type_in:a.parentType,parent_socket_id_in:a.parentId,flow_kind_in:flow.kind,flow_in:flow});
+  }),
+  tool('atax_agent_quota_tick','Advance daily transient-agent quota pacing. Returns an instantiation opportunity; it does not create a resident agent.','atax:write',schema({
+    providerId:{type:'string',minLength:1,maxLength:64},modelId:{type:'string',minLength:1,maxLength:128},quotaTotal:{type:'integer',minimum:0,maximum:100000},expectedCallsPerDay:{type:'integer',minimum:1,maximum:100000}
+  },['providerId','modelId','quotaTotal']),(a,db)=>db.rpc('atax_agent_quota_tick_v1',{
+    provider_id_in:a.providerId,model_id_in:a.modelId,quota_total_in:a.quotaTotal,expected_calls_per_day_in:a.expectedCallsPerDay??100
+  })),
+  tool('atax_agent_hydrate','Persist a transient internal-agent identity and bounded hydrated context. The agent remains ephemeral and must obtain a normal socket claim before execution.','atax:write',schema({
+    agentId:{type:'string',minLength:36,maxLength:36},providerId:{type:'string',minLength:1,maxLength:64},modelId:{type:'string',minLength:1,maxLength:128},accountAlias:{type:'string',minLength:1,maxLength:48},
+    intelligenceProfile:{type:'object'},hydratedContext:{type:'object'},expiresAt:{type:'string',minLength:1,maxLength:80}
+  },['agentId','providerId','modelId','intelligenceProfile','hydratedContext']),(a,db)=>db.rpc('atax_agent_hydrate_v1',{
+    agent_id_in:a.agentId,provider_id_in:a.providerId,model_id_in:a.modelId,account_alias_in:a.accountAlias??null,intelligence_profile_in:a.intelligenceProfile??{},hydrated_context_in:a.hydratedContext??{},expires_at_in:a.expiresAt??null
+  })),
+  tool('atax_agent_attach_best','Attach a hydrated transient agent to the most compatible eligible WorkSocket using intelligence and deadline ordering.','atax:write',schema({agentId:{type:'string',minLength:36,maxLength:36}},['agentId']),(a,db)=>db.rpc('atax_agent_attach_best_v1',{agent_id_in:a.agentId}))
+];
+
+export const inferenceTools = [...intelligenceTools,
+
   tool(
     'atax_inference_providers',
     'List configured AI inference providers, group aliases, signup/API key URLs, and usage rotation stats without exposing credentials.',
