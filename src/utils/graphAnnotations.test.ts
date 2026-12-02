@@ -64,13 +64,17 @@ test('createBranchingNode creates all 3 branching logic node types with valid po
   assert.equal(defaultPortLabelsForBranching('fan_out', 4).length, 4);
 });
 
-test('createCustomDomainNode scaffolds contextual domain nodes cleanly', () => {
+test('createCustomDomainNode scaffolds contextual domain nodes cleanly with default string fields', () => {
   const goal = createCustomDomainNode('visions:vision:v1', 'goal', 240, 180, 'v1', 2);
   assert.equal(goal.domainKind, 'goal');
   assert.equal(goal.parentId, 'v1');
   assert.equal(goal.readableKey, 'GOAL-NEW-2');
   assert.equal(goal.x, 240);
   assert.equal(goal.y, 180);
+  assert.equal(goal.inputType, 'string');
+  assert.equal(goal.outputType, 'string');
+  assert.deepEqual(goal.inputFields, [{ id: 'fld_in_1', name: 'input', valueType: 'string' }]);
+  assert.deepEqual(goal.outputFields, [{ id: 'fld_out_1', name: 'output', valueType: 'string' }]);
 });
 
 test('createCustomEdge rejects self-loops and appendUniqueCustomEdge deduplicates identical connections', () => {

@@ -24,6 +24,23 @@ export function isPortDefined(
   return Boolean(portType && portType !== 'any');
 }
 
+export function createDefaultPortFields(
+  direction: 'input' | 'output',
+  portType: PortDataType = 'string'
+): FieldPieceSpec[] {
+  const resolvedType: PortDataType =
+    portType === 'number' || portType === 'boolean' || portType === 'string'
+      ? portType
+      : 'string';
+  return [
+    {
+      id: direction === 'input' ? 'fld_in_1' : 'fld_out_1',
+      name: direction,
+      valueType: resolvedType,
+    },
+  ];
+}
+
 export function buildParentPortVariables(params: {
   navLevel: 'root' | VariableScopeLevel;
   parentNode: ParentPortNodeSummary | null | undefined;

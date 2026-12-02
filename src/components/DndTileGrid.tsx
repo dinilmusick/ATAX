@@ -17,7 +17,7 @@ import { CSS } from '@dnd-kit/utilities';
 
 export interface SortableTileProps {
   id: string;
-  header: React.ReactNode;
+  header?: React.ReactNode;
   body: React.ReactNode;
   footer?: React.ReactNode;
   className?: string;
@@ -66,16 +66,18 @@ export function SortableTile({
       {...dataAttributes}
       {...attributes}
       {...listeners}
-      className={`group relative w-full min-w-0 h-[112px] p-3 overflow-hidden box-border rounded-sm border text-left flex flex-col justify-between gap-1 select-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DF6B3B] ${
+      className={`group relative w-full min-w-0 h-[112px] p-2.5 overflow-hidden box-border rounded-sm border text-left flex flex-col justify-between gap-1 select-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DF6B3B] ${
         isDragging ? 'z-30 opacity-85 shadow-xl cursor-grabbing' : 'cursor-pointer'
       } ${className}`}
     >
-      <div className="w-full min-w-0 flex items-center justify-between gap-2 shrink-0 overflow-hidden leading-tight">
-        {header}
-      </div>
+      {header !== undefined && (
+        <div className="w-full min-w-0 flex items-center justify-between gap-2 shrink-0 overflow-hidden leading-tight">
+          {header}
+        </div>
+      )}
 
-      <div className="w-full min-w-0 flex-1 overflow-hidden flex items-center">
-        <div className="w-full min-w-0 overflow-hidden">{body}</div>
+      <div className="w-full min-w-0 flex-1 overflow-hidden flex items-center justify-center">
+        <div className="w-full h-full min-w-0 overflow-hidden">{body}</div>
       </div>
 
       {footer !== undefined && (

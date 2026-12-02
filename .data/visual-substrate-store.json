@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-01T14:47:47.440Z",
+  "updatedAt": "2026-12-02T05:59:50.218Z",
   "stickyNotes": [],
   "groupBoxes": [],
   "branchingNodes": [],
@@ -34,6 +34,35 @@
       "subtitle": "flow",
       "x": 690,
       "y": 340
+    },
+    {
+      "id": "custom-vision-1796191055795-zdwso",
+      "scopeKey": "visions:root",
+      "domainKind": "vision",
+      "parentId": null,
+      "inputType": "string",
+      "outputType": "string",
+      "inputFields": [
+        {
+          "id": "fld_in_1",
+          "name": "input",
+          "valueType": "string"
+        }
+      ],
+      "outputFields": [
+        {
+          "id": "fld_out_1",
+          "name": "output",
+          "valueType": "string"
+        }
+      ],
+      "readableKey": "VIS-NEW-2",
+      "title": "Dynamic Long Wrapping Vision Node For Telemetry Verification",
+      "description": "User-created flow node. Click to edit details or connect edges.",
+      "status": "active",
+      "subtitle": "flow",
+      "x": -290,
+      "y": -95
     }
   ],
   "objectVariables": [
@@ -149,12 +178,46 @@
       "targetType": "artifact",
       "typed": true,
       "label": "artifact"
+    },
+    {
+      "id": "cedge-1796191189907-vdc3o",
+      "scopeKey": "visions:root",
+      "source": "attcap-1796191189907-c4gtf",
+      "target": "c464aa50-7364-46d6-b2ec-1ea11669c331",
+      "sourceHandle": "out-cap:capabilities",
+      "targetHandle": "in-cap:capabilities",
+      "sourceType": "any",
+      "targetType": "any",
+      "typed": true,
+      "label": "capability"
     }
   ],
-  "workflows": [],
+  "workflows": [
+    {
+      "id": "wf-1796191174507-sil6n",
+      "name": "E2E Deploy Pipeline",
+      "description": "Chain capabilities across MCP servers, APIs, scripts, repos, and skills.",
+      "status": "draft",
+      "createdAt": "2026-12-02T05:59:34.507Z",
+      "updatedAt": "2026-12-02T05:59:34.507Z"
+    }
+  ],
   "workflowCapabilityNodes": [],
   "workflowAspectNodes": [],
   "workflowSubWorkflowNodes": [],
+  "attachedCapabilities": [
+    {
+      "id": "attcap-1796191189907-c4gtf",
+      "scopeKey": "visions:root",
+      "kind": "capability",
+      "targetId": "skill-cap:23",
+      "targetSlug": "agent-systems-engineering",
+      "title": "AI Agent and Tooling Engineering",
+      "description": "Build reliable tool-using agents with explicit contracts, bounded orchestration, state management, and measurable evaluations.",
+      "x": -251,
+      "y": 140
+    }
+  ],
   "savedPositions": {
     "visions:root": {
       "custom-vision-1796118979867-4jyjm": {
@@ -197,7 +260,7 @@
     "systems:root": {
       "x": 0,
       "y": 0,
-      "zoom": 1.5174
+      "zoom": 1
     },
     "workflow:wf-1796136349080-w1xtj": {
       "x": 0,
@@ -218,6 +281,7 @@
       "object_variable": "#132A2E",
       "field_break": "#142233",
       "eval_node": "#2A1B2E",
+      "attached_capability": "#1C1427",
       "multi_in_single_out": "#0B2A30",
       "single_in_multi_out": "#331016",
       "fan_out": "#162712",

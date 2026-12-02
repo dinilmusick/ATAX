@@ -29,6 +29,7 @@ import {
   loadSavedViewports,
   saveSavedViewportsMap,
 } from './graphViewport';
+import { createDefaultPortFields } from './graphFields';
 
 export const DEFAULT_NODE_BODY_COLORS: Record<NodeTypeKey, string> = {
   vision: '#0A2920',
@@ -39,7 +40,7 @@ export const DEFAULT_NODE_BODY_COLORS: Record<NodeTypeKey, string> = {
   system: '#24130E',
   subsystem: '#1E1233',
   capability: '#1C1427',
-  attached_capability: '#1C1427',
+  attached_capability: '#20132C',
   capability_aspect: '#14242B',
   sub_workflow: '#1B1932',
   object_variable: '#132A2E',
@@ -842,16 +843,29 @@ export function createCustomDomainNode(
     system: `Custom System ${indexHint}`,
     subsystem: `Custom Subsystem ${indexHint}`,
   };
+  const resolvedInputType: PortDataType =
+    opts?.inputType && opts.inputType !== 'any' ? opts.inputType : 'string';
+  const resolvedOutputType: PortDataType =
+    opts?.outputType && opts.outputType !== 'any' ? opts.outputType : 'string';
+  const resolvedInputFields =
+    opts?.inputFields && opts.inputFields.length > 0
+      ? opts.inputFields
+      : createDefaultPortFields('input', resolvedInputType);
+  const resolvedOutputFields =
+    opts?.outputFields && opts.outputFields.length > 0
+      ? opts.outputFields
+      : createDefaultPortFields('output', resolvedOutputType);
+
   return {
     id: `custom-${domainKind}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     scopeKey,
     domainKind,
     parentId: parentId ?? null,
     ...(actorType ? { executionActorType: actorType } : {}),
-    ...(opts?.inputType ? { inputType: opts.inputType } : { inputType: 'any' }),
-    ...(opts?.outputType ? { outputType: opts.outputType } : { outputType: 'any' }),
-    ...(opts?.inputFields && opts.inputFields.length > 0 ? { inputFields: opts.inputFields } : {}),
-    ...(opts?.outputFields && opts.outputFields.length > 0 ? { outputFields: opts.outputFields } : {}),
+    inputType: resolvedInputType,
+    outputType: resolvedOutputType,
+    inputFields: resolvedInputFields,
+    outputFields: resolvedOutputFields,
     readableKey: `${prefixMap[domainKind]}-${indexHint}`,
     title: opts?.title?.trim() || titleMap[domainKind],
     description:

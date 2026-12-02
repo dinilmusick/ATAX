@@ -1,11 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
+  Cloud,
+  Cpu,
   ExternalLink,
   Eye,
   EyeOff,
+  GitBranch,
   KeyRound,
   Plus,
   RefreshCw,
+  ShieldCheck,
+  ShieldOff,
   X,
 } from 'lucide-react';
 import {
@@ -14,6 +20,19 @@ import {
 } from '../../libraries/providerCatalog';
 import type { ProviderAccountSummary, ProviderTestResult } from '../../types/substrate';
 import { DndTileGrid, SortableTile } from '../DndTileGrid';
+
+function ProviderGlyph({ category, className = 'w-8 h-8 text-[#DF6B3B]' }: { category?: string; className?: string }) {
+  switch (category) {
+    case 'infra':
+      return <GitBranch className={className} aria-hidden="true" />;
+    case 'compute':
+      return <Cloud className={className} aria-hidden="true" />;
+    case 'inference':
+      return <Cpu className={className} aria-hidden="true" />;
+    default:
+      return <KeyRound className={className} aria-hidden="true" />;
+  }
+}
 
 interface AccountsTilesViewProps {
   accounts: ProviderAccountSummary[];
@@ -243,6 +262,14 @@ export function AccountsTilesView({
                   ? 'text-[#FCA5A5]'
                   : 'text-[#DF6B3B]';
 
+            const StatusIcon = !acct.enabled
+              ? ShieldOff
+              : probeOk === true
+                ? ShieldCheck
+                : probeOk === false
+                  ? AlertCircle
+                  : KeyRound;
+
             return (
               <SortableTile
                 key={item.id}
@@ -254,38 +281,28 @@ export function AccountsTilesView({
                 onClick={() => {
                   if (entry) onInspectAccount(entry, acct);
                 }}
-                title={`${entry?.label || acct.provider} (${acct.alias}) — Click to manage account`}
+                title={`${entry?.label || acct.provider} (${acct.alias}) — ${statusText}`}
                 ariaLabel={`${entry?.label || acct.provider} account ${acct.alias}, ${statusText}`}
                 className={tileTone}
                 header={
                   <>
-                    <span className="text-[11px] font-semibold truncate">
+                    <span className="text-[10px] font-mono opacity-80 truncate">
                       {entry?.label || acct.provider}
                     </span>
-                    <span className={`text-[10px] font-mono uppercase shrink-0 ${statusColor}`}>
-                      {statusText}
-                    </span>
+                    <StatusIcon className={`w-3.5 h-3.5 shrink-0 ${statusColor}`} aria-hidden="true" />
                   </>
                 }
                 body={
-                  <div className="space-y-0.5">
-                    <div className="text-sm font-mono font-semibold text-[#F7F3EC] truncate">
-                      {acct.alias}
+                  <div className="h-full flex flex-col items-center justify-between text-center py-0.5">
+                    <div className="flex-[2] flex items-center justify-center min-h-0">
+                      <ProviderGlyph category={entry?.category} className="w-8 h-8 text-[#DF6B3B] shrink-0" />
                     </div>
-                    <div className="text-[11px] opacity-80 truncate">
-                      {acct.verifiedIdentity || acct.accountId || 'Connected account'}
+                    <div className="flex-1 flex items-center justify-center min-h-0 w-full">
+                      <span className="text-xs font-mono font-semibold text-[#F7F3EC] truncate max-w-full">
+                        {acct.alias}
+                      </span>
                     </div>
                   </div>
-                }
-                footer={
-                  <>
-                    <span className="min-w-0 flex-1 truncate text-[10px] font-mono opacity-75">
-                      {acct.provider}
-                    </span>
-                    <span className="text-[10px] font-mono opacity-75 shrink-0">
-                      Manage
-                    </span>
-                  </>
                 }
               />
             );
@@ -296,12 +313,10 @@ export function AccountsTilesView({
               data-add-account-tile="true"
               onClick={openCreateDialog}
               aria-label="Add Account"
-              className="w-full min-w-0 h-[112px] p-3 rounded-sm border border-dashed border-[#5A4439] bg-[#160E0C] hover:bg-[#211613] hover:border-[#DF6B3B] text-[#CBBFB2] hover:text-[#F7F3EC] flex flex-col items-center justify-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DF6B3B]"
+              title="Add Account"
+              className="w-full min-w-0 h-[112px] p-3 rounded-sm border border-dashed border-[#5A4439] bg-[#160E0C] hover:bg-[#211613] hover:border-[#DF6B3B] text-[#DF6B3B] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DF6B3B] cursor-pointer"
             >
-              <span className="w-8 h-8 rounded-sm border border-[#4A362D] bg-[#1F1512] flex items-center justify-center">
-                <Plus className="w-4 h-4 text-[#DF6B3B]" />
-              </span>
-              <span className="text-xs font-medium">Add Account</span>
+              <Plus className="w-7 h-7" />
             </button>
           }
         />

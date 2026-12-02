@@ -5,6 +5,8 @@ import type { EvalNodeItem, FieldBreakNodeItem, ObjectVariableItem } from '../ty
 import { DEFAULT_NODE_BODY_COLORS } from '../utils/graphAnnotations';
 import { evaluateEvalNode } from '../utils/executionProjection';
 import { buildFieldHandleId } from '../utils/graphFields';
+import { getContrastTextPalette } from '../utils/deadlineHighlight';
+import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
 
 export const OBJECT_VARIABLE_NODE_SIZE = { width: 244, height: 126 };
 export const EVAL_NODE_SIZE = { width: 268, height: 146 };
@@ -32,20 +34,16 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
   const op = variable.operation || 'both';
   const showSet = op === 'set' || op === 'both';
   const showGet = op === 'get' || op === 'both';
-  const isParentPort = variable.portBinding === 'input' || variable.portBinding === 'output';
   const fill = variable.customBodyColor || DEFAULT_NODE_BODY_COLORS.object_variable;
+  const palette = getContrastTextPalette(fill);
   const baseStroke = op === 'set' ? '#F59E0B' : '#14B8A6';
   const stroke = selected ? (op === 'set' ? '#FDE68A' : '#5EEAD4') : baseStroke;
-  const headerPrefix =
-    variable.portBinding === 'input'
-      ? 'Get Port'
-      : variable.portBinding === 'output'
-        ? 'Set Port'
-        : op === 'get'
-          ? 'Get'
-          : op === 'set'
-            ? 'Set'
-            : 'Var';
+  const titleLayout = computeNodeTitleLayout({
+    title: variable.name,
+    widthPx: OBJECT_VARIABLE_NODE_SIZE.width - 56,
+    heightPx: OBJECT_VARIABLE_NODE_SIZE.height,
+    compact: true,
+  });
 
   return (
     <div
@@ -53,7 +51,7 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
       data-node-shape="object-variable"
       data-var-operation={op}
       data-port-binding={variable.portBinding || undefined}
-      className="relative w-full h-full rounded-sm flex flex-col justify-between p-3 select-none cursor-grab active:cursor-grabbing"
+      className="relative w-full h-full rounded-sm flex flex-col justify-between px-7 py-2.5 select-none cursor-grab active:cursor-grabbing"
       style={{
         backgroundColor: fill,
         border: `${selected ? 2 : 1.5}px solid ${stroke}`,
@@ -68,68 +66,37 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
             id={`set:${variable.valueType}`}
             type="target"
             position={Position.Left}
-            style={{ top: '55%', backgroundColor: '#F59E0B', borderColor: fill }}
+            style={{ top: '50%', backgroundColor: '#F59E0B', borderColor: fill }}
             className="!w-3.5 !h-3.5 !border-2 !rounded-full"
           />
           <span
-            className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[9px] font-bold uppercase text-[#FCD34D]"
-            style={{ top: '55%' }}
+            className="pointer-events-none absolute left-2 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#FCD34D]"
+            style={{ top: '50%' }}
           >
             Set
           </span>
         </>
       )}
 
-      <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
+      <div className="flex-[2] flex items-center justify-center min-h-0">
+        <Box className="w-11 h-11 shrink-0" style={{ color: stroke }} />
+      </div>
+
+      <div className="flex-1 flex items-center justify-center text-center min-h-0">
         <span
-          className={`inline-flex items-center gap-1 font-semibold uppercase tracking-wider truncate ${
-            op === 'set' ? 'text-[#FCD34D]' : 'text-[#5EEAD4]'
-          }`}
+          title={variable.name}
+          className="font-display w-full text-center"
+          style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
         >
-          <Box className="w-3.5 h-3.5 shrink-0" />
-          <span>
-            {headerPrefix} · {variable.ownerScope}
-          </span>
-        </span>
-        <span className="px-1.5 py-px rounded-xs bg-[#0F2428] border border-[#14B8A6]/40 text-[#99F6E4] text-[9px] uppercase">
-          {variable.valueType}
-        </span>
-      </div>
-
-      <div className={`${showSet ? 'pl-6' : 'pl-1'} ${showGet ? 'pr-6' : 'pr-1'} my-auto`}>
-        <div className="font-display text-xs font-bold text-[#F7F3EC] truncate">
           {variable.name}
-        </div>
-        <input
-          type="text"
-          aria-label={`Value for ${variable.name}`}
-          value={variable.value}
-          onChange={(e) => variable.onUpdateValue?.(variable.id, e.target.value)}
-          placeholder={
-            variable.upstreamPreviewValue
-              ? `wired: ${variable.upstreamPreviewValue}`
-              : `<${variable.valueType}>`
-          }
-          className="nodrag nowheel mt-1 w-full bg-[#0A191C] border border-[#234E52] px-2 py-0.5 rounded-xs font-mono text-[10px] text-[#E2E8F0] focus:outline-none focus:border-[#5EEAD4]"
-        />
-      </div>
-
-      <div className="flex items-center justify-between text-[9px] font-mono text-[#94A3B8] border-t border-white/10 pt-1">
-        <span className="truncate">
-          {isParentPort
-            ? `Parent ${variable.ownerScope} ${variable.portBinding}`
-            : `Scope: ${variable.ownerScope}`}
-        </span>
-        <span className={`font-semibold ${op === 'set' ? 'text-[#FCD34D]' : 'text-[#5EEAD4]'}`}>
-          {op === 'get' ? 'Get Value' : op === 'set' ? 'Set Value' : 'Get / Set'}
         </span>
       </div>
 
       {showGet && (
         <>
           <span
-            className="pointer-events-none absolute right-2.5 -translate-y-1/2 font-mono text-[9px] font-bold uppercase text-[#5EEAD4]"
-            style={{ top: '55%' }}
+            className="pointer-events-none absolute right-2 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#5EEAD4]"
+            style={{ top: '50%' }}
           >
             Get
           </span>
@@ -137,7 +104,7 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
             id={`get:${variable.valueType}`}
             type="source"
             position={Position.Right}
-            style={{ top: '55%', backgroundColor: '#14B8A6', borderColor: fill }}
+            style={{ top: '50%', backgroundColor: '#14B8A6', borderColor: fill }}
             className="!w-3.5 !h-3.5 !border-2 !rounded-full"
           />
         </>
@@ -300,6 +267,7 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
 }: NodeProps) {
   const evalNode = data as unknown as EnrichedEvalNodeData;
   const fill = evalNode.customBodyColor || DEFAULT_NODE_BODY_COLORS.eval_node;
+  const palette = getContrastTextPalette(fill);
   const evaluation = evaluateEvalNode({
     sourceValue: evalNode.upstreamValue ?? null,
     expectedValue: evalNode.upstreamExpected ?? evalNode.expectedValue,
@@ -317,12 +285,19 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
       ? '#E9D5FF'
       : '#A855F7';
 
+  const titleLayout = computeNodeTitleLayout({
+    title: evalNode.title,
+    widthPx: EVAL_NODE_SIZE.width - 76,
+    heightPx: EVAL_NODE_SIZE.height,
+    compact: true,
+  });
+
   return (
     <div
       data-node-id={evalNode.id}
       data-node-shape="eval-gate"
       data-eval-status={effectiveStatus}
-      className="relative w-full h-full rounded-sm flex flex-col justify-between p-3 select-none cursor-grab active:cursor-grabbing"
+      className="relative w-full h-full rounded-sm flex flex-col justify-between px-9 py-3 select-none cursor-grab active:cursor-grabbing"
       style={{
         backgroundColor: fill,
         border: `${selected ? 2 : 1.75}px solid ${stroke}`,
@@ -356,48 +331,23 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
         Exp
       </span>
 
-      <div className="flex items-center justify-between gap-2 text-[10px] font-mono">
-        <span className="inline-flex items-center gap-1 text-[#E9D5FF] font-semibold uppercase tracking-wider truncate">
-          <ShieldCheck className="w-3.5 h-3.5 shrink-0" style={{ color: stroke }} />
-          <span>Eval · {evalNode.sourceType}</span>
-        </span>
+      <div className="flex-[2] flex items-center justify-center min-h-0 relative">
+        {effectiveStatus === 'pass' ? (
+          <CheckCircle2 className="w-12 h-12 shrink-0" style={{ color: stroke }} />
+        ) : effectiveStatus === 'fail' ? (
+          <XCircle className="w-12 h-12 shrink-0" style={{ color: stroke }} />
+        ) : (
+          <ShieldCheck className="w-12 h-12 shrink-0" style={{ color: stroke }} />
+        )}
+      </div>
+
+      <div className="flex-1 flex items-center justify-center text-center min-h-0">
         <span
-          className="inline-flex items-center gap-1 px-1.5 py-px rounded-xs text-[9px] font-bold uppercase"
-          style={{
-            backgroundColor: 'rgba(0,0,0,0.3)',
-            color: stroke,
-          }}
+          title={evalNode.title}
+          className="font-display w-full text-center"
+          style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
         >
-          {effectiveStatus === 'pass' ? (
-            <CheckCircle2 className="w-3 h-3" />
-          ) : effectiveStatus === 'fail' ? (
-            <XCircle className="w-3 h-3" />
-          ) : (
-            <Clock3 className="w-3 h-3" />
-          )}
-          <span>{effectiveStatus}</span>
-        </span>
-      </div>
-
-      <div className="pl-7 pr-9 my-auto space-y-0.5">
-        <div className="font-display text-xs font-bold text-[#F7F3EC] truncate">
           {evalNode.title}
-        </div>
-        <div className="font-mono text-[10px] text-[#CBD5E1] truncate">
-          fn: {evalNode.evaluatorScript || 'equals'}
-        </div>
-        <div className="font-mono text-[9px] text-[#94A3B8] truncate">
-          exp: {evalNode.expectedValue || '(non-empty)'}
-        </div>
-      </div>
-
-      <div className="flex items-center justify-between text-[9px] font-mono text-[#CBD5E1] border-t border-white/10 pt-1">
-        <span className="truncate">
-          {effectiveStatus === 'pass'
-            ? 'Released downstream'
-            : effectiveStatus === 'fail'
-            ? 'Blocked downstream'
-            : 'Waiting for input'}
         </span>
       </div>
 

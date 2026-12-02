@@ -1,14 +1,17 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   Bot,
   Box,
   BoxSelect,
+  ChevronRight,
   Cpu,
   GitBranch,
   GitMerge,
   Info,
   PlusSquare,
   RotateCcw,
+  Search,
   ShieldCheck,
   Split,
   StickyNote,
@@ -16,8 +19,19 @@ import {
   UserCheck,
   Workflow,
 } from 'lucide-react';
-import type { BranchingNodeKind, ObjectVariableItem } from '../types/substrate';
-import type { CompatibleSpawnOption, HandleDragOrigin } from '../utils/graphSpawn';
+import type {
+  BranchingNodeKind,
+  CapabilityRecord,
+  ObjectVariableItem,
+  WorkflowDefinition,
+} from '../types/substrate';
+import {
+  filterCapabilitiesByQuery,
+  filterWorkflowsByQuery,
+  type CompatibleSpawnOption,
+  type HandleDragOrigin,
+} from '../utils/graphSpawn';
+import { parseTypedHandle } from '../utils/executionProjection';
 
 export type ContextMenuState =
   | {
@@ -63,6 +77,8 @@ interface GraphContextMenuProps {
   domainAddMode?: 'single' | 'task_split';
   parentPortVariables?: ObjectVariableItem[];
   scopedVariablesInScope?: ObjectVariableItem[];
+  capabilities?: CapabilityRecord[];
+  workflows?: WorkflowDefinition[];
   onClose: () => void;
   onAddDomainNode: (flowX: number, flowY: number) => void;
   onAddAgentTask?: (flowX: number, flowY: number) => void;
@@ -143,6 +159,8 @@ export function GraphContextMenu({
   domainAddMode = 'single',
   parentPortVariables = [],
   scopedVariablesInScope = [],
+  capabilities = [],
+  workflows = [],
   onClose,
   onAddDomainNode,
   onAddAgentTask,
@@ -159,6 +177,13 @@ export function GraphContextMenu({
   onDeleteEdge,
 }: GraphContextMenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const [capPickerMode, setCapPickerMode] = useState<'root' | 'capability' | 'workflow'>('root');
+  const [pickerQuery, setPickerQuery] = useState('');
+
+  useEffect(() => {
+    setCapPickerMode('root');
+    setPickerQuery('');
+  }, [menu]);
 
   useEffect(() => {
     if (!menu) return;
@@ -178,15 +203,36 @@ export function GraphContextMenu({
     };
   }, [menu, onClose]);
 
+  const isCapHandleSpawn = Boolean(
+    menu &&
+      menu.kind === 'handle_spawn' &&
+      menu.origin.handleType === 'target' &&
+      parseTypedHandle(menu.origin.handleId).role === 'in-cap'
+  );
+
+  const filteredCapabilities = useMemo(
+    () => filterCapabilitiesByQuery(capabilities, pickerQuery),
+    [capabilities, pickerQuery]
+  );
+
+  const filteredWorkflows = useMemo(
+    () => filterWorkflowsByQuery(workflows, pickerQuery),
+    [workflows, pickerQuery]
+  );
+
   if (!menu) return null;
 
-  const menuWidth = menu.kind === 'handle_spawn' ? 284 : 256;
+  const menuWidth = isCapHandleSpawn ? 304 : menu.kind === 'handle_spawn' ? 284 : 256;
   const estimatedHeight =
-    menu.kind === 'handle_spawn'
-      ? Math.min(420, 72 + menu.options.length * 42)
-      : menu.kind === 'pane'
-        ? Math.min(580, 400 + (parentPortVariables.length + scopedVariablesInScope.length) * 40)
-        : 160;
+    isCapHandleSpawn
+      ? capPickerMode === 'root'
+        ? 156
+        : 360
+      : menu.kind === 'handle_spawn'
+        ? Math.min(420, 72 + menu.options.length * 42)
+        : menu.kind === 'pane'
+          ? Math.min(580, 400 + (parentPortVariables.length + scopedVariablesInScope.length) * 40)
+          : 160;
   const left =
     typeof window !== 'undefined'
       ? Math.min(menu.clientX, Math.max(8, window.innerWidth - menuWidth - 12))
@@ -254,7 +300,204 @@ export function GraphContextMenu({
       className="fixed z-50 bg-[#1B120F] border border-[#594238] shadow-2xl rounded-sm py-1.5 text-[#F7F3EC] font-mono text-xs max-h-[78vh] overflow-y-auto"
       style={{ left, top, width: menuWidth }}
     >
-      {menu.kind === 'handle_spawn' && (
+      {menu.kind === 'handle_spawn' && isCapHandleSpawn && (
+        <>
+          {capPickerMode === 'root' ? (
+            <>
+              <div className="px-3 py-1 flex items-center justify-between gap-2 border-b border-[#382821] mb-1">
+                <span className="text-[10px] uppercase tracking-wider text-[#2DD4BF] font-semibold">
+                  Attach Capability
+                </span>
+                <span className="text-[9px] text-[#B9AA9D] truncate">in-cap</span>
+              </div>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="cap-picker-open-capability"
+                onClick={() => {
+                  setCapPickerMode('capability');
+                  setPickerQuery('');
+                }}
+                className="w-full px-3 py-2.5 flex items-center justify-between gap-2.5 text-left hover:bg-[#2C1E19] text-[#F7F3EC] transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Cpu className="w-4 h-4 text-[#DF6B3B] shrink-0" />
+                  <span className="font-semibold truncate">Add Capability</span>
+                </span>
+                <span className="inline-flex items-center gap-1 text-[10px] text-[#B9AA9D] shrink-0">
+                  <span>{capabilities.length}</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="cap-picker-open-workflow"
+                onClick={() => {
+                  setCapPickerMode('workflow');
+                  setPickerQuery('');
+                }}
+                className="w-full px-3 py-2.5 flex items-center justify-between gap-2.5 text-left hover:bg-[#2C1E19] text-[#F7F3EC] transition-colors cursor-pointer"
+              >
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <Workflow className="w-4 h-4 text-[#A78BFA] shrink-0" />
+                  <span className="font-semibold truncate">Add Capability Workflow</span>
+                </span>
+                <span className="inline-flex items-center gap-1 text-[10px] text-[#B9AA9D] shrink-0">
+                  <span>{workflows.length}</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </span>
+              </button>
+            </>
+          ) : (
+            <div className="flex flex-col">
+              <div className="px-2.5 py-1.5 flex items-center gap-2 border-b border-[#382821]">
+                <button
+                  type="button"
+                  aria-label="Back to attach options"
+                  title="Back"
+                  data-testid="cap-picker-back-btn"
+                  onClick={() => {
+                    setCapPickerMode('root');
+                    setPickerQuery('');
+                  }}
+                  className="p-1 rounded-xs hover:bg-[#2C1E19] text-[#B9AA9D] hover:text-[#F7F3EC] cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                </button>
+                <span className="text-[10px] uppercase tracking-wider font-semibold text-[#F7F3EC]">
+                  {capPickerMode === 'capability' ? 'Capabilities' : 'Workflows'}
+                </span>
+              </div>
+
+              <div className="px-2.5 py-2 border-b border-[#382821]">
+                <div className="relative flex items-center">
+                  <Search className="w-3.5 h-3.5 text-[#8C7263] absolute left-2 pointer-events-none" />
+                  <input
+                    type="search"
+                    autoFocus
+                    value={pickerQuery}
+                    onChange={(e) => setPickerQuery(e.target.value)}
+                    placeholder={
+                      capPickerMode === 'capability'
+                        ? 'Search capabilities by name...'
+                        : 'Search workflows by name...'
+                    }
+                    aria-label={
+                      capPickerMode === 'capability'
+                        ? 'Search capabilities by name'
+                        : 'Search workflows by name'
+                    }
+                    data-testid="cap-picker-search-input"
+                    className="w-full bg-[#120C0A] border border-[#433129] pl-7 pr-2.5 py-1.5 rounded-xs text-[11px] text-[#F7F3EC] placeholder-[#7D6659] focus:outline-none focus:border-[#DF6B3B]"
+                  />
+                </div>
+              </div>
+
+              <div className="max-h-[260px] overflow-y-auto py-1" data-testid="cap-picker-list">
+                {capPickerMode === 'capability' ? (
+                  filteredCapabilities.length === 0 ? (
+                    <div className="px-3 py-3 text-[11px] text-[#B9AA9D] text-center">
+                      {capabilities.length === 0
+                        ? 'No capabilities defined in app.'
+                        : 'No matching capabilities.'}
+                    </div>
+                  ) : (
+                    filteredCapabilities.map((cap) => (
+                      <button
+                        key={cap.id || cap.slug}
+                        type="button"
+                        role="menuitem"
+                        data-testid={`cap-picker-item-${cap.slug}`}
+                        onClick={() => {
+                          onSelectSpawnOption?.(
+                            menu.origin,
+                            {
+                              id: `cap-opt-${cap.id || cap.slug}`,
+                              category: 'capability',
+                              actionType: 'spawn_attached_capability',
+                              label: cap.name || cap.slug,
+                              subtitle: cap.description || cap.slug,
+                              accentColor: '#DF6B3B',
+                              capabilityId: cap.id,
+                              capabilitySlug: cap.slug,
+                              newNodeHandleId: 'out-cap:capabilities',
+                              edgeLabel: 'capability',
+                            },
+                            menu.flowX,
+                            menu.flowY
+                          );
+                          onClose();
+                        }}
+                        className="w-full px-3 py-2 flex items-center gap-2.5 text-left hover:bg-[#2C1E19] text-[#F7F3EC] transition-colors cursor-pointer"
+                      >
+                        <Cpu className="w-3.5 h-3.5 text-[#DF6B3B] shrink-0" />
+                        <span className="min-w-0 flex-1">
+                          <span className="block font-semibold truncate">
+                            {cap.name || cap.slug}
+                          </span>
+                          {cap.slug && (
+                            <span className="block text-[9px] text-[#9C8A7C] truncate">
+                              {cap.slug}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    ))
+                  )
+                ) : filteredWorkflows.length === 0 ? (
+                  <div className="px-3 py-3 text-[11px] text-[#B9AA9D] text-center">
+                    {workflows.length === 0
+                      ? 'No workflows defined in app.'
+                      : 'No matching workflows.'}
+                  </div>
+                ) : (
+                  filteredWorkflows.map((wf) => (
+                    <button
+                      key={wf.id}
+                      type="button"
+                      role="menuitem"
+                      data-testid={`wf-picker-item-${wf.id}`}
+                      onClick={() => {
+                        onSelectSpawnOption?.(
+                          menu.origin,
+                          {
+                            id: `wf-opt-${wf.id}`,
+                            category: 'workflow',
+                            actionType: 'spawn_attached_workflow',
+                            label: wf.name,
+                            subtitle: wf.description || 'Capability workflow',
+                            accentColor: '#A78BFA',
+                            targetWorkflowId: wf.id,
+                            newNodeHandleId: 'out-cap:capabilities',
+                            edgeLabel: 'workflow',
+                          },
+                          menu.flowX,
+                          menu.flowY
+                        );
+                        onClose();
+                      }}
+                      className="w-full px-3 py-2 flex items-center gap-2.5 text-left hover:bg-[#2C1E19] text-[#F7F3EC] transition-colors cursor-pointer"
+                    >
+                      <Workflow className="w-3.5 h-3.5 text-[#A78BFA] shrink-0" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block font-semibold truncate">{wf.name}</span>
+                        {wf.description && (
+                          <span className="block text-[9px] text-[#9C8A7C] truncate">
+                            {wf.description}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </>
+      )}
+
+      {menu.kind === 'handle_spawn' && !isCapHandleSpawn && (
         <>
           <div className="px-3 py-1 flex items-center justify-between gap-2 border-b border-[#382821] mb-1">
             <span className="text-[10px] uppercase tracking-wider text-[#F59E0B] font-semibold">

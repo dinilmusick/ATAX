@@ -4,6 +4,7 @@ import { GitBranch, GitMerge, Split } from 'lucide-react';
 import type { BranchingNodeItem } from '../types/substrate';
 import { DEFAULT_NODE_BODY_COLORS, defaultPortLabelsForBranching } from '../utils/graphAnnotations';
 import { getContrastTextPalette } from '../utils/deadlineHighlight';
+import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
 
 export const BRANCHING_NODE_SIZE = { width: 256, height: 144 };
 
@@ -85,34 +86,30 @@ export const MultiInSingleOutNode = React.memo(function MultiInSingleOutNode({
         );
       })}
 
-      <div className="relative z-10 w-full h-full flex flex-col justify-between pl-14 pr-11 py-5">
-        <div
-          className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider"
-          style={{ color: palette.mutedColor }}
-        >
-          <GitMerge className="w-3.5 h-3.5 shrink-0" style={{ color: stroke }} />
-          <span className="truncate">Multi-In Selector</span>
-        </div>
-
-        <div className="my-auto">
-          <h3
-            className="font-display text-sm font-bold leading-snug line-clamp-2"
-            style={{ color: palette.titleColor }}
-          >
-            {node.title}
-          </h3>
-        </div>
-
-        <div
-          className="pt-1 border-t font-mono text-[10px] flex items-center justify-between gap-2"
-          style={{ borderColor: palette.dividerColor, color: palette.bodyColor }}
-        >
-          <span className="truncate">{node.rule || 'First Ready'}</span>
-          <span className="shrink-0 font-semibold" style={{ color: stroke }}>
-            {count}→1
-          </span>
-        </div>
-      </div>
+      {(() => {
+        const titleLayout = computeNodeTitleLayout({
+          title: node.title,
+          widthPx: BRANCHING_NODE_SIZE.width - 92,
+          heightPx: BRANCHING_NODE_SIZE.height,
+          compact: true,
+        });
+        return (
+          <div className="relative z-10 w-full h-full flex flex-col items-center justify-between pl-13 pr-9 py-3 text-center">
+            <div className="flex-[2] flex items-center justify-center min-h-0">
+              <GitMerge className="w-12 h-12 shrink-0" style={{ color: stroke }} />
+            </div>
+            <div className="flex-1 flex items-center justify-center w-full min-h-0">
+              <h3
+                className="font-display w-full text-center"
+                style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
+                title={node.title}
+              >
+                {node.title}
+              </h3>
+            </div>
+          </div>
+        );
+      })()}
 
       <Handle
         id="out-0"
@@ -178,34 +175,30 @@ export const SingleInMultiOutNode = React.memo(function SingleInMultiOutNode({
         className="!w-3.5 !h-3.5 !border-2 !rounded-full"
       />
 
-      <div className="relative z-10 w-full h-full flex flex-col justify-between pl-11 pr-16 py-5">
-        <div
-          className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider"
-          style={{ color: palette.mutedColor }}
-        >
-          <GitBranch className="w-3.5 h-3.5 shrink-0" style={{ color: stroke }} />
-          <span className="truncate">Branch Router</span>
-        </div>
-
-        <div className="my-auto">
-          <h3
-            className="font-display text-sm font-bold leading-snug line-clamp-2"
-            style={{ color: palette.titleColor }}
-          >
-            {node.title}
-          </h3>
-        </div>
-
-        <div
-          className="pt-1 border-t font-mono text-[10px] flex items-center justify-between gap-2"
-          style={{ borderColor: palette.dividerColor, color: palette.bodyColor }}
-        >
-          <span className="truncate">{node.rule || 'Condition Match'}</span>
-          <span className="shrink-0 font-semibold" style={{ color: stroke }}>
-            1→{count}
-          </span>
-        </div>
-      </div>
+      {(() => {
+        const titleLayout = computeNodeTitleLayout({
+          title: node.title,
+          widthPx: BRANCHING_NODE_SIZE.width - 96,
+          heightPx: BRANCHING_NODE_SIZE.height,
+          compact: true,
+        });
+        return (
+          <div className="relative z-10 w-full h-full flex flex-col items-center justify-between pl-9 pr-15 py-3 text-center">
+            <div className="flex-[2] flex items-center justify-center min-h-0">
+              <GitBranch className="w-12 h-12 shrink-0" style={{ color: stroke }} />
+            </div>
+            <div className="flex-1 flex items-center justify-center w-full min-h-0">
+              <h3
+                className="font-display w-full text-center"
+                style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
+                title={node.title}
+              >
+                {node.title}
+              </h3>
+            </div>
+          </div>
+        );
+      })()}
 
       {labels.map((label, idx) => {
         const top = getPortTopPercent(idx, count);
@@ -287,34 +280,30 @@ export const FanOutNode = React.memo(function FanOutNode({ data, selected }: Nod
         className="!w-3.5 !h-3.5 !border-2 !rounded-full"
       />
 
-      <div className="relative z-10 w-full h-full flex flex-col justify-between pl-16 pr-16 py-4">
-        <div
-          className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider"
-          style={{ color: palette.mutedColor }}
-        >
-          <Split className="w-3.5 h-3.5 shrink-0" style={{ color: stroke }} />
-          <span className="truncate">Fan-Out</span>
-        </div>
-
-        <div className="my-auto">
-          <h3
-            className="font-display text-sm font-bold leading-snug line-clamp-2"
-            style={{ color: palette.titleColor }}
-          >
-            {node.title}
-          </h3>
-        </div>
-
-        <div
-          className="pt-1 border-t font-mono text-[10px] flex items-center justify-between gap-2"
-          style={{ borderColor: palette.dividerColor, color: palette.bodyColor }}
-        >
-          <span className="truncate">{node.rule || 'Parallel Broadcast'}</span>
-          <span className="shrink-0 font-semibold" style={{ color: stroke }}>
-            ×{count}
-          </span>
-        </div>
-      </div>
+      {(() => {
+        const titleLayout = computeNodeTitleLayout({
+          title: node.title,
+          widthPx: BRANCHING_NODE_SIZE.width - 108,
+          heightPx: BRANCHING_NODE_SIZE.height,
+          compact: true,
+        });
+        return (
+          <div className="relative z-10 w-full h-full flex flex-col items-center justify-between pl-12 pr-15 py-3 text-center">
+            <div className="flex-[2] flex items-center justify-center min-h-0">
+              <Split className="w-12 h-12 shrink-0" style={{ color: stroke }} />
+            </div>
+            <div className="flex-1 flex items-center justify-center w-full min-h-0">
+              <h3
+                className="font-display w-full text-center"
+                style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
+                title={node.title}
+              >
+                {node.title}
+              </h3>
+            </div>
+          </div>
+        );
+      })()}
 
       {labels.map((label, idx) => {
         const top = getPortTopPercent(idx, count);

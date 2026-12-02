@@ -102,6 +102,11 @@ function addDomainSpawnOptions(
       ? 'Capabilities'
       : `type: ${portType}`;
 
+  const resolvedSuggestedIn: PortDataType =
+    direction === 'as_target' && portType !== 'any' ? portType : 'string';
+  const resolvedSuggestedOut: PortDataType =
+    direction === 'as_source' && portType !== 'any' ? portType : 'string';
+
   if (navLevel === 'root') {
     return [
       {
@@ -111,8 +116,8 @@ function addDomainSpawnOptions(
         label: 'Vision Node',
         subtitle: typeTag,
         accentColor: '#10B981',
-        suggestedInputType: direction === 'as_target' ? portType : 'any',
-        suggestedOutputType: direction === 'as_source' ? portType : 'any',
+        suggestedInputType: resolvedSuggestedIn,
+        suggestedOutputType: resolvedSuggestedOut,
         newNodeHandleId: handleOnNew,
         edgeLabel: fixedTargetHandle === 'in-ctx:context' ? 'context' : portType,
       },
@@ -127,8 +132,8 @@ function addDomainSpawnOptions(
         label: 'Goal Node',
         subtitle: typeTag,
         accentColor: '#F59E0B',
-        suggestedInputType: direction === 'as_target' ? portType : 'any',
-        suggestedOutputType: direction === 'as_source' ? portType : 'any',
+        suggestedInputType: resolvedSuggestedIn,
+        suggestedOutputType: resolvedSuggestedOut,
         newNodeHandleId: handleOnNew,
         edgeLabel: fixedTargetHandle === 'in-ctx:context' ? 'context' : portType,
       },
@@ -142,8 +147,8 @@ function addDomainSpawnOptions(
       label: 'Agent Task',
       subtitle: typeTag,
       accentColor: '#38BDF8',
-      suggestedInputType: direction === 'as_target' ? portType : 'any',
-      suggestedOutputType: direction === 'as_source' ? portType : 'any',
+      suggestedInputType: resolvedSuggestedIn,
+      suggestedOutputType: resolvedSuggestedOut,
       newNodeHandleId: handleOnNew,
       edgeLabel: fixedTargetHandle === 'in-ctx:context' ? 'context' : portType,
     },
@@ -154,8 +159,8 @@ function addDomainSpawnOptions(
       label: 'Human Task',
       subtitle: typeTag,
       accentColor: '#F59E0B',
-      suggestedInputType: direction === 'as_target' ? portType : 'any',
-      suggestedOutputType: direction === 'as_source' ? portType : 'any',
+      suggestedInputType: resolvedSuggestedIn,
+      suggestedOutputType: resolvedSuggestedOut,
       newNodeHandleId: handleOnNew,
       edgeLabel: fixedTargetHandle === 'in-ctx:context' ? 'context' : portType,
     },
@@ -683,4 +688,31 @@ export function buildSpawnEdgeParams(
     sourceType: newParsed.dataType,
     targetType: originParsed.dataType,
   };
+}
+
+export function filterCapabilitiesByQuery(
+  capabilities: CapabilityRecord[],
+  query: string
+): CapabilityRecord[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return capabilities;
+  return capabilities.filter(
+    (c) =>
+      c.name.toLowerCase().includes(q) ||
+      c.slug.toLowerCase().includes(q) ||
+      (c.description || '').toLowerCase().includes(q)
+  );
+}
+
+export function filterWorkflowsByQuery(
+  workflows: WorkflowDefinition[],
+  query: string
+): WorkflowDefinition[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return workflows;
+  return workflows.filter(
+    (w) =>
+      w.name.toLowerCase().includes(q) ||
+      (w.description || '').toLowerCase().includes(q)
+  );
 }

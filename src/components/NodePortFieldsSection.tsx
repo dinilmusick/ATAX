@@ -1,5 +1,19 @@
 import React, { useState } from 'react';
-import { Pencil, Plus, Trash2, X } from 'lucide-react';
+import {
+  ArrowDownToLine,
+  ArrowUpFromLine,
+  Braces,
+  CheckSquare,
+  FileCode,
+  Hash,
+  List,
+  Pencil,
+  Plus,
+  Sparkles,
+  Trash2,
+  Type,
+  X,
+} from 'lucide-react';
 import type { FieldPieceSpec, PortDataType, VariableScopeLevel } from '../types/substrate';
 import { isFieldNameDuplicate, isPortDefined } from '../utils/graphFields';
 
@@ -12,6 +26,31 @@ const PORT_DATA_TYPE_OPTIONS: PortDataType[] = [
   'artifact',
   'list',
 ];
+
+function PortTypeIcon({
+  valueType,
+  className = 'w-6 h-6 shrink-0',
+}: {
+  valueType: PortDataType;
+  className?: string;
+}) {
+  switch (valueType) {
+    case 'string':
+      return <Type className={className} />;
+    case 'number':
+      return <Hash className={className} />;
+    case 'boolean':
+      return <CheckSquare className={className} />;
+    case 'json':
+      return <Braces className={className} />;
+    case 'artifact':
+      return <FileCode className={className} />;
+    case 'list':
+      return <List className={className} />;
+    default:
+      return <Sparkles className={className} />;
+  }
+}
 
 export interface NodeFieldDialogState {
   nodeId: string;
@@ -57,11 +96,10 @@ export function NodePortFieldsSection({
     const portType = isInput ? inputType : outputType;
     const accentText = isInput ? 'text-[#0F766E]' : 'text-[#B45309]';
     const dashedBorder = isInput ? 'border-[#0F766E]' : 'border-[#B45309]';
-    const badgeClasses = isInput
-      ? 'bg-[#0F2428] text-[#99F6E4]'
-      : 'bg-[#2E1A05] text-[#FCD34D]';
     const scopeLabel =
       scopeLevel === 'vision' ? 'Vision' : scopeLevel === 'goal' ? 'Goal' : 'Task';
+    const spawnLabel = isInput ? 'Spawn Get Input Node' : 'Spawn Set Output Node';
+    const addLabel = isInput ? 'Add Input Field' : 'Add Output Field';
 
     return (
       <div
@@ -69,10 +107,13 @@ export function NodePortFieldsSection({
         data-testid={`${portDirection}-fields-tile-section`}
       >
         <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <span className="font-mono text-[10px] uppercase tracking-wider text-[#6B5A4E] block">
-              {isInput ? 'Input Handle Object' : 'Output Handle Object'}
-            </span>
+          <div className={`inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider font-semibold ${accentText}`}>
+            {isInput ? (
+              <ArrowDownToLine className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <ArrowUpFromLine className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span>{isInput ? 'In' : 'Out'}</span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <select
@@ -91,19 +132,25 @@ export function NodePortFieldsSection({
             {isInsideOwnerGraph && onSpawnPortNode && isPortDefined(portType, fields) && (
               <button
                 type="button"
+                aria-label={spawnLabel}
+                title={spawnLabel}
                 data-testid={`spawn-${portDirection}-port-btn`}
                 onClick={() => onSpawnPortNode(portDirection)}
-                className={`px-1.5 py-0.5 rounded-xs font-mono text-[9px] font-semibold cursor-pointer ${
+                className={`p-1 rounded-xs cursor-pointer ${
                   isInput
-                    ? 'bg-[#0F766E] text-[#ECFDF5]'
-                    : 'bg-[#B45309] text-[#FFFBEB]'
+                    ? 'bg-[#0F766E] text-[#ECFDF5] hover:bg-[#115E59]'
+                    : 'bg-[#B45309] text-[#FFFBEB] hover:bg-[#92400E]'
                 }`}
               >
-                {isInput ? '+ Get' : '+ Set'}
+                {isInput ? (
+                  <ArrowUpFromLine className="w-3 h-3" />
+                ) : (
+                  <ArrowDownToLine className="w-3 h-3" />
+                )}
               </button>
             )}
             <span className={`font-mono text-[10px] ${accentText} tabular-nums`}>
-              {fields.length} {fields.length === 1 ? 'field' : 'fields'}
+              {fields.length}
             </span>
           </div>
         </div>
@@ -112,26 +159,15 @@ export function NodePortFieldsSection({
           {fields.map((field) => (
             <div
               key={field.id}
+              title={`${field.name} (${field.valueType})`}
               data-testid={`${portDirection}-field-tile-${field.id}`}
-              className="flex flex-col justify-between gap-1.5 p-2 rounded-xs bg-[#D2D8CA] border border-[#9DA594] text-[#18120F]"
+              className="relative h-[78px] flex flex-col items-center justify-between p-2 rounded-xs bg-[#D2D8CA] border border-[#9DA594] text-[#18120F]"
             >
-              <div className="flex items-center justify-between gap-1 min-w-0">
-                <span className="font-mono text-[11px] font-bold truncate">
-                  {field.name}
-                </span>
-                <span
-                  className={`px-1 py-px rounded-xs ${badgeClasses} font-mono text-[8px] uppercase shrink-0`}
-                >
-                  {field.valueType}
-                </span>
-              </div>
-              <div className="font-mono text-[10px] text-[#5D5046] truncate">
-                {portDirection}.{field.name}
-              </div>
-              <div className="flex items-center justify-between gap-1 pt-1 border-t border-[#B6BEAE]">
+              <div className="w-full flex items-center justify-end gap-1 shrink-0">
                 <button
                   type="button"
                   aria-label={`Edit ${portDirection} field ${field.name}`}
+                  title={`Edit ${field.name}`}
                   data-testid={`edit-${portDirection}-field-${field.id}`}
                   onClick={() =>
                     onOpenFieldDialog({
@@ -143,14 +179,14 @@ export function NodePortFieldsSection({
                       valueType: field.valueType,
                     })
                   }
-                  className={`inline-flex items-center gap-1 font-mono text-[9px] font-semibold ${accentText} hover:underline cursor-pointer`}
+                  className={`p-0.5 ${accentText} hover:opacity-75 cursor-pointer`}
                 >
-                  <Pencil className="w-2.5 h-2.5" />
-                  <span>Edit</span>
+                  <Pencil className="w-3 h-3" />
                 </button>
                 <button
                   type="button"
                   aria-label={`Delete ${portDirection} field ${field.name}`}
+                  title={`Delete ${field.name}`}
                   data-testid={`delete-${portDirection}-field-${field.id}`}
                   onClick={() => onDeleteField(portDirection, field.id)}
                   className="p-0.5 text-[#6B5A4E] hover:text-[#B91C1C] cursor-pointer"
@@ -158,11 +194,21 @@ export function NodePortFieldsSection({
                   <Trash2 className="w-3 h-3" />
                 </button>
               </div>
+              <div className={`flex-[2] flex items-center justify-center min-h-0 ${accentText}`}>
+                <PortTypeIcon valueType={field.valueType} className="w-6 h-6 shrink-0" />
+              </div>
+              <div className="flex-1 w-full flex items-center justify-center min-h-0">
+                <span className="font-mono text-[10px] font-bold truncate max-w-full text-center">
+                  {field.name}
+                </span>
+              </div>
             </div>
           ))}
 
           <button
             type="button"
+            aria-label={addLabel}
+            title={addLabel}
             data-testid={`add-${portDirection}-field-tile-${nodeId}`}
             onClick={() =>
               onOpenFieldDialog({
@@ -173,10 +219,9 @@ export function NodePortFieldsSection({
                 valueType: 'string',
               })
             }
-            className={`min-h-[72px] flex flex-col items-center justify-center gap-1 p-2 rounded-xs border border-dashed ${dashedBorder} bg-[#E5EAE0] hover:bg-[#D2D8CA] ${accentText} font-mono text-[10px] font-semibold cursor-pointer transition-colors`}
+            className={`h-[78px] flex items-center justify-center p-2 rounded-xs border border-dashed ${dashedBorder} bg-[#E5EAE0] hover:bg-[#D2D8CA] ${accentText} cursor-pointer transition-colors`}
           >
-            <Plus className="w-4 h-4" />
-            <span>{isInput ? 'Add Input Field' : 'Add Output Field'}</span>
+            <Plus className="w-6 h-6" />
           </button>
         </div>
       </div>
@@ -184,7 +229,7 @@ export function NodePortFieldsSection({
   };
 
   return (
-    <div className="space-y-4" data-testid="node-port-fields-sections">
+    <div className="space-y-3" data-testid="node-port-fields-sections">
       {renderPortTileMenu('input')}
       {renderPortTileMenu('output')}
     </div>

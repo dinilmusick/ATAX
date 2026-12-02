@@ -4,6 +4,7 @@ import {
   assembleFieldsToJson,
   buildFieldHandleId,
   buildParentPortVariables,
+  createDefaultPortFields,
   extractFieldPreviewValue,
   inferFieldsFromJsonValue,
   isFieldNameDuplicate,
@@ -252,5 +253,18 @@ test('upsertPortField, removePortField, isFieldNameDuplicate, and syncFieldBreak
   const afterRemove = removePortField(edited, fields[0].id);
   assert.equal(afterRemove.length, 1);
   assert.equal(afterRemove[0].name, 'retry_limit');
+});
+
+test('createDefaultPortFields creates default string fields for input and output handles', () => {
+  const defaultIn = createDefaultPortFields('input');
+  const defaultOut = createDefaultPortFields('output');
+  assert.deepEqual(defaultIn, [{ id: 'fld_in_1', name: 'input', valueType: 'string' }]);
+  assert.deepEqual(defaultOut, [{ id: 'fld_out_1', name: 'output', valueType: 'string' }]);
+  assert.deepEqual(createDefaultPortFields('input', 'any'), [
+    { id: 'fld_in_1', name: 'input', valueType: 'string' },
+  ]);
+  assert.deepEqual(createDefaultPortFields('output', 'number'), [
+    { id: 'fld_out_1', name: 'output', valueType: 'number' },
+  ]);
 });
 

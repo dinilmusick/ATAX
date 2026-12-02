@@ -1,9 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
+  Cpu,
+  FolderGit2,
+  Globe,
   Loader2,
   Plus,
   Search,
+  Server,
+  Terminal,
   X,
 } from 'lucide-react';
 import type {
@@ -13,8 +19,32 @@ import type {
   SkillRecord,
   SkillsSubstrateResponse,
 } from '../types/substrate';
+import {
+  computeNodeTitleLayout,
+  getNodeTitleWrapStyle,
+  inferCapabilityVisualKind,
+  type CapabilityVisualKind,
+} from '../utils/nodeTypography';
 import { IconButton } from './IconButton';
 import { CapabilityDetailsModal } from './CapabilityDetailsModal';
+
+function CapabilityTileGlyph({ kind }: { kind: CapabilityVisualKind }) {
+  const cls = 'w-9 h-9 text-[#DF6B3B] shrink-0';
+  switch (kind) {
+    case 'mcp':
+      return <Server className={cls} aria-hidden="true" />;
+    case 'api':
+      return <Globe className={cls} aria-hidden="true" />;
+    case 'scripts':
+      return <Terminal className={cls} aria-hidden="true" />;
+    case 'repo':
+      return <FolderGit2 className={cls} aria-hidden="true" />;
+    case 'skills':
+      return <BookOpen className={cls} aria-hidden="true" />;
+    default:
+      return <Cpu className={cls} aria-hidden="true" />;
+  }
+}
 
 interface SkillCatalogViewProps {
   refreshTick?: number;
@@ -233,11 +263,12 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
 
           <button
             type="button"
+            aria-label="Add Capability"
+            title="Add Capability"
             onClick={() => setCreating(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-mono uppercase tracking-wider bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-sm cursor-pointer"
+            className="inline-flex items-center justify-center p-2 bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-sm cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            Add Capability
           </button>
         </div>
       </div>
@@ -323,29 +354,45 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
           aria-label="Capability tiles"
           className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5"
         >
-          {filteredCapabilities.map((cap) => (
-            <button
-              key={cap.id}
-              type="button"
-              data-capability-tile={cap.slug}
-              title={`${cap.name} — Double-click to inspect & edit components`}
-              onDoubleClick={() => setEditingCapability(cap)}
-              className="h-[54px] px-3 py-2 bg-[#211613] border border-[#433129] hover:border-[#DF6B3B] hover:bg-[#291B17] rounded-sm text-left flex items-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DF6B3B] cursor-pointer select-none overflow-hidden"
-            >
-              <span className="font-display text-xs font-medium text-[#F7F3EC] truncate w-full">
-                {cap.name}
-              </span>
-            </button>
-          ))}
+          {filteredCapabilities.map((cap) => {
+            const titleLayout = computeNodeTitleLayout({
+              title: cap.name,
+              widthPx: 148,
+              heightPx: 108,
+              compact: true,
+            });
+            return (
+              <button
+                key={cap.id}
+                type="button"
+                data-capability-tile={cap.slug}
+                title={`${cap.name} — Double-click to inspect & edit`}
+                onDoubleClick={() => setEditingCapability(cap)}
+                className="h-[108px] px-3 py-2.5 bg-[#211613] border border-[#433129] hover:border-[#DF6B3B] hover:bg-[#291B17] rounded-sm flex flex-col items-center justify-between text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DF6B3B] cursor-pointer select-none overflow-hidden"
+              >
+                <div className="flex-[2] flex items-center justify-center min-h-0">
+                  <CapabilityTileGlyph kind={inferCapabilityVisualKind(cap)} />
+                </div>
+                <div className="flex-1 w-full flex items-center justify-center min-h-0">
+                  <span
+                    className="font-display w-full text-center"
+                    style={getNodeTitleWrapStyle('#F7F3EC', titleLayout)}
+                  >
+                    {cap.name}
+                  </span>
+                </div>
+              </button>
+            );
+          })}
 
           <button
             type="button"
             onClick={() => setCreating(true)}
-            aria-label="Create new capability tile"
-            className="h-[54px] px-3 py-2 bg-[#160F0D] border border-dashed border-[#4A362D] hover:border-[#DF6B3B] hover:bg-[#211613] rounded-sm text-left flex items-center gap-2 text-[#B9AA9D] hover:text-[#F7F3EC] transition-colors cursor-pointer"
+            aria-label="New Capability"
+            title="New Capability"
+            className="h-[108px] px-3 py-2.5 bg-[#160F0D] border border-dashed border-[#4A362D] hover:border-[#DF6B3B] hover:bg-[#211613] rounded-sm flex items-center justify-center text-[#DF6B3B] transition-colors cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5 text-[#DF6B3B] shrink-0" />
-            <span className="font-mono text-xs truncate">New Capability</span>
+            <Plus className="w-7 h-7" />
           </button>
         </div>
       )}

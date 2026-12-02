@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildSpawnEdgeParams,
+  filterCapabilitiesByQuery,
+  filterWorkflowsByQuery,
   getCompatibleSpawnOptions,
   parseWorkflowAspectHandle,
 } from './graphSpawn';
@@ -475,6 +477,70 @@ test('getCompatibleSpawnOptions returns only capabilities and workflows when dra
   const wfOpt = options.find((o) => o.actionType === 'spawn_attached_workflow');
   assert.equal(wfOpt?.label, 'CI Smoke Test Workflow');
   assert.equal(wfOpt?.newNodeHandleId, 'out-cap:capabilities');
+});
+
+test('filterCapabilitiesByQuery and filterWorkflowsByQuery filter items by name case-insensitively', () => {
+  const caps = [
+    {
+      id: 'cap-1',
+      slug: 'supabase-mcp',
+      name: 'Supabase MCP',
+      description: 'Database bridge',
+      status: 'active' as const,
+      skills: [],
+      scripts: [],
+      repos: [],
+      endpoints: [],
+      mcpServers: [],
+      mcpExports: [],
+    },
+    {
+      id: 'cap-2',
+      slug: 'playwright-runner',
+      name: 'Playwright Testing',
+      description: 'Browser runner',
+      status: 'active' as const,
+      skills: [],
+      scripts: [],
+      repos: [],
+      endpoints: [],
+      mcpServers: [],
+      mcpExports: [],
+    },
+  ];
+  assert.equal(filterCapabilitiesByQuery(caps, '').length, 2);
+  assert.deepEqual(
+    filterCapabilitiesByQuery(caps, 'play').map((c) => c.id),
+    ['cap-2']
+  );
+  assert.deepEqual(
+    filterCapabilitiesByQuery(caps, 'supabase').map((c) => c.id),
+    ['cap-1']
+  );
+
+  const wfs = [
+    {
+      id: 'wf-1',
+      name: 'PR Release Pipeline',
+      description: 'Deploys PRs',
+      status: 'active' as const,
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    },
+    {
+      id: 'wf-2',
+      name: 'Nightly Security Audit',
+      description: 'Audits repos',
+      status: 'draft' as const,
+      createdAt: '2026-01-01',
+      updatedAt: '2026-01-01',
+    },
+  ];
+  assert.equal(filterWorkflowsByQuery(wfs, '').length, 2);
+  assert.deepEqual(
+    filterWorkflowsByQuery(wfs, 'security').map((w) => w.id),
+    ['wf-2']
+  );
 });
 
 

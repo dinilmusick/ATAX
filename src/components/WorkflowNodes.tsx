@@ -20,6 +20,7 @@ import type {
 import { DEFAULT_NODE_BODY_COLORS } from '../utils/graphAnnotations';
 import { getContrastTextPalette } from '../utils/deadlineHighlight';
 import type { SubWorkflowPortSpec } from '../utils/workflowComposition';
+import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
 
 export const CAPABILITY_WORKFLOW_NODE_SIZE = { width: 320, height: 196 };
 export const CAPABILITY_ASPECT_NODE_SIZE = { width: 292, height: 176 };
@@ -135,41 +136,31 @@ export const CapabilityWorkflowNode = React.memo(function CapabilityWorkflowNode
         );
       })}
 
-      {/* Center Body */}
-      <div className="w-full h-full flex flex-col justify-between px-16 py-3.5">
-        <div
-          className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider"
-          style={{ color: palette.mutedColor }}
-        >
-          <Cpu className="w-3.5 h-3.5 shrink-0 text-[#DF6B3B]" />
-          <span className="truncate">{node.capabilitySlug}</span>
-        </div>
-
-        <div className="my-auto space-y-1">
-          <h3
-            className="font-display text-sm font-bold leading-snug line-clamp-2"
-            style={{ color: palette.titleColor }}
-          >
-            {node.label || cap?.name || node.capabilitySlug}
-          </h3>
-          {cap?.description && (
-            <p
-              className="text-[10px] leading-snug line-clamp-2"
-              style={{ color: palette.bodyColor }}
-            >
-              {cap.description}
-            </p>
-          )}
-        </div>
-
-        <div
-          className="pt-1.5 border-t font-mono text-[9px] flex items-center justify-between gap-2"
-          style={{ borderColor: palette.dividerColor, color: palette.mutedColor }}
-        >
-          <span>Drag handle to split</span>
-          <span>{cap?.status || 'active'}</span>
-        </div>
-      </div>
+      {/* Center Body: 2/3 Icon + 1/3 Dynamic Wrapping Title */}
+      {(() => {
+        const displayTitle = node.label || cap?.name || node.capabilitySlug;
+        const titleLayout = computeNodeTitleLayout({
+          title: displayTitle,
+          widthPx: CAPABILITY_WORKFLOW_NODE_SIZE.width - 112,
+          heightPx: CAPABILITY_WORKFLOW_NODE_SIZE.height,
+        });
+        return (
+          <div className="w-full h-full flex flex-col items-center justify-between px-14 py-3 text-center">
+            <div className="flex-[2] flex items-center justify-center min-h-0">
+              <Cpu className="w-14 h-14 text-[#DF6B3B] shrink-0" />
+            </div>
+            <div className="flex-1 flex items-center justify-center w-full min-h-0">
+              <h3
+                className="font-display w-full text-center"
+                style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
+                title={displayTitle}
+              >
+                {displayTitle}
+              </h3>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Right Aspect Output Handles */}
       {rightPorts.map((port, idx) => {
@@ -201,8 +192,16 @@ export const CapabilityWorkflowNode = React.memo(function CapabilityWorkflowNode
   );
 });
 
-function AspectIcon({ kind, color }: { kind: WorkflowAspectKind; color: string }) {
-  const props = { className: 'w-3.5 h-3.5 shrink-0', style: { color } };
+function AspectIcon({
+  kind,
+  color,
+  className = 'w-12 h-12 shrink-0',
+}: {
+  kind: WorkflowAspectKind;
+  color: string;
+  className?: string;
+}) {
+  const props = { className, style: { color } };
   if (kind === 'mcp') return <Server {...props} />;
   if (kind === 'api') return <Globe {...props} />;
   if (kind === 'scripts') return <Terminal {...props} />;
@@ -280,66 +279,31 @@ export const CapabilityAspectNode = React.memo(function CapabilityAspectNode({
         );
       })}
 
-      {/* Center Content */}
-      <div className="w-full h-full flex flex-col justify-between px-14 py-3">
-        <div
-          className="flex items-center justify-between gap-1.5 font-mono text-[9px] font-semibold uppercase tracking-wider"
-          style={{ color: meta.color }}
-        >
-          <span className="inline-flex items-center gap-1 truncate">
-            <AspectIcon kind={node.aspectKind} color={meta.color} />
-            <span>
-              {meta.label} · {node.direction}
-            </span>
-          </span>
-        </div>
-
-        <div className="my-auto space-y-1 overflow-hidden">
-          <h4
-            className="font-display text-xs font-bold leading-snug line-clamp-1"
-            style={{ color: palette.titleColor }}
-          >
-            {node.title}
-          </h4>
-
-          {isSkillNode ? (
-            <div
-              className="text-[10px] leading-snug line-clamp-4 font-mono whitespace-pre-wrap"
-              style={{ color: palette.bodyColor }}
-            >
-              {node.selectedItems
-                .map((item) => item.text || item.detail || item.label)
-                .filter(Boolean)
-                .join('\n---\n')}
+      {/* Center Body: 2/3 Icon + 1/3 Dynamic Wrapping Title */}
+      {(() => {
+        const titleLayout = computeNodeTitleLayout({
+          title: node.title,
+          widthPx: CAPABILITY_ASPECT_NODE_SIZE.width - 104,
+          heightPx: CAPABILITY_ASPECT_NODE_SIZE.height,
+          compact: true,
+        });
+        return (
+          <div className="w-full h-full flex flex-col items-center justify-between px-13 py-3 text-center">
+            <div className="flex-[2] flex items-center justify-center min-h-0">
+              <AspectIcon kind={node.aspectKind} color={meta.color} className="w-12 h-12 shrink-0" />
             </div>
-          ) : (
-            <div className="space-y-0.5">
-              {node.selectedItems.slice(0, 2).map((item) => (
-                <div
-                  key={item.id}
-                  className="text-[10px] font-mono truncate"
-                  style={{ color: palette.bodyColor }}
-                  title={item.detail || item.label}
-                >
-                  {item.label}
-                </div>
-              ))}
-              {node.selectedItems.length > 2 && (
-                <div className="text-[9px] font-mono" style={{ color: palette.mutedColor }}>
-                  +{node.selectedItems.length - 2} more
-                </div>
-              )}
+            <div className="flex-1 flex items-center justify-center w-full min-h-0">
+              <h4
+                className="font-display w-full text-center"
+                style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
+                title={node.title}
+              >
+                {node.title}
+              </h4>
             </div>
-          )}
-        </div>
-
-        <div
-          className="pt-1 border-t font-mono text-[9px] truncate"
-          style={{ borderColor: palette.dividerColor, color: palette.mutedColor }}
-        >
-          {node.capabilitySlug}
-        </div>
-      </div>
+          </div>
+        );
+      })()}
 
       {/* Right Handles (outputs) */}
       {rightHandleLabels.map((label, idx) => {
@@ -434,48 +398,31 @@ export const SubWorkflowCallNode = React.memo(function SubWorkflowCallNode({
         );
       })}
 
-      <div className="w-full h-full flex flex-col justify-between px-16 py-3">
-        <div
-          className="flex items-center justify-between gap-1.5 font-mono text-[9px] font-semibold uppercase tracking-wider"
-          style={{ color: accent }}
-        >
-          <span className="inline-flex items-center gap-1 truncate">
-            <Workflow className="w-3.5 h-3.5 shrink-0" />
-            <span>Sub-Workflow</span>
-          </span>
-          <span style={{ color: palette.mutedColor }}>
-            {node.targetWorkflow?.status || 'active'}
-          </span>
-        </div>
-
-        <div className="my-auto space-y-1 overflow-hidden">
-          <h3
-            className="font-display text-sm font-bold leading-snug line-clamp-1"
-            style={{ color: palette.titleColor }}
-          >
-            {node.targetWorkflow?.name || node.label}
-          </h3>
-          {node.targetWorkflow?.description && (
-            <p
-              className="text-[10px] leading-snug line-clamp-2"
-              style={{ color: palette.bodyColor }}
-            >
-              {node.targetWorkflow.description}
-            </p>
-          )}
-          <div className="font-mono text-[9px] truncate" style={{ color: palette.mutedColor }}>
-            {node.capabilityCount ?? 0} cap · {node.nestedWorkflowCount ?? 0} sub-wf · {node.aspectCount ?? 0} aspects
+      {/* Center Body: 2/3 Icon + 1/3 Dynamic Wrapping Title */}
+      {(() => {
+        const displayTitle = node.targetWorkflow?.name || node.label;
+        const titleLayout = computeNodeTitleLayout({
+          title: displayTitle,
+          widthPx: SUB_WORKFLOW_NODE_SIZE.width - 112,
+          heightPx: SUB_WORKFLOW_NODE_SIZE.height,
+        });
+        return (
+          <div className="w-full h-full flex flex-col items-center justify-between px-14 py-3 text-center">
+            <div className="flex-[2] flex items-center justify-center min-h-0">
+              <Workflow className="w-12 h-12 shrink-0" style={{ color: accent }} />
+            </div>
+            <div className="flex-1 flex items-center justify-center w-full min-h-0">
+              <h3
+                className="font-display w-full text-center"
+                style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
+                title={displayTitle}
+              >
+                {displayTitle}
+              </h3>
+            </div>
           </div>
-        </div>
-
-        <div
-          className="pt-1 border-t font-mono text-[9px] flex items-center justify-between gap-2"
-          style={{ borderColor: palette.dividerColor, color: palette.mutedColor }}
-        >
-          <span>Double-click to open</span>
-          <span>Callable</span>
-        </div>
-      </div>
+        );
+      })()}
 
       {outputPorts.map((port, idx) => {
         const top = getPortTopPercent(idx, outputPorts.length);

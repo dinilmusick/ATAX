@@ -22,19 +22,24 @@ import {
 } from '@xyflow/react';
 import {
   AlertTriangle,
-  ArrowRight,
+  ArrowDownToLine,
+  ArrowUpFromLine,
   Bot,
   Box,
+  Briefcase,
   CalendarClock,
   ChevronLeft,
   ChevronRight,
   Compass,
   Flag,
+  FolderOpen,
   GitBranch,
   GitMerge,
   Info,
   Loader2,
+  Palette,
   Plus,
+  RotateCcw,
   Split,
   Target,
   Trash2,
@@ -175,6 +180,7 @@ import {
   type CompatibleSpawnOption,
   type HandleDragOrigin,
 } from '../utils/graphSpawn';
+import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
 import { useGraphInteraction } from '../hooks/useGraphInteraction';
 import { IconButton } from './IconButton';
 import {
@@ -183,7 +189,10 @@ import {
   type GroupBoxNodeData,
   type StickyNoteNodeData,
 } from './GraphAnnotationNodes';
-import { AttachedCapabilityNode } from './AttachedCapabilityNode';
+import {
+  ATTACHED_CAPABILITY_NODE_SIZE,
+  AttachedCapabilityNode,
+} from './AttachedCapabilityNode';
 import {
   BRANCHING_NODE_SIZE,
   FanOutNode,
@@ -350,7 +359,12 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
   const stroke = selected ? highlight.selectedStrokeColor : highlight.strokeColor;
   const inputType = vision.inputType || 'any';
   const outputType = vision.outputType || 'any';
-  const deadlineFormatted = formatNodeDeadline(vision.deadlineOverride?.deadlineAt || vision.deadlineAt);
+  const titleLayout = computeNodeTitleLayout({
+    title: vision.title,
+    widthPx: VISION_NODE_SIZE.width - 64,
+    heightPx: VISION_NODE_SIZE.height - 28,
+    compact: false,
+  });
 
   return (
     <div
@@ -425,23 +439,20 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
         style={{ top: '78%', opacity: 0, width: 1, height: 1, pointerEvents: 'none' }}
       />
 
-      {/* Minimalist Node Body: Title and Deadline Date Only */}
-      <div className="relative z-10 w-full h-full flex flex-col items-center justify-center text-center px-10 py-3.5">
-        <h3
-          className="font-display text-sm font-bold leading-snug line-clamp-3"
-          style={{ color: palette.titleColor }}
-          title={vision.title}
-        >
-          {vision.title}
-        </h3>
-        {deadlineFormatted && (
-          <div
-            className="text-[11px] font-mono tracking-tight mt-1.5 font-medium"
-            style={{ color: stroke }}
+      {/* Node Body: 2/3 Icon + 1/3 Dynamically Sized Wrapped Title */}
+      <div className="relative z-10 w-full h-full flex flex-col items-center justify-between text-center px-8 pt-4 pb-2.5">
+        <div className="flex-[2] flex items-center justify-center min-h-0">
+          <Compass className="w-14 h-14 shrink-0" style={{ color: stroke }} aria-hidden="true" />
+        </div>
+        <div className="flex-1 flex items-center justify-center min-h-0 w-full">
+          <h3
+            className="font-display w-full text-center"
+            style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
+            title={vision.title}
           >
-            {deadlineFormatted}
-          </div>
-        )}
+            {vision.title}
+          </h3>
+        </div>
       </div>
 
       <Handle
@@ -479,7 +490,12 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
   const stroke = selected ? highlight.selectedStrokeColor : highlight.strokeColor;
   const inputType = goal.inputType || 'any';
   const outputType = goal.outputType || 'any';
-  const deadlineFormatted = formatNodeDeadline(goal.deadlineOverride?.deadlineAt || goal.deadlineAt);
+  const titleLayout = computeNodeTitleLayout({
+    title: goal.title,
+    widthPx: GOAL_NODE_SIZE.width - 80,
+    heightPx: GOAL_NODE_SIZE.height - 16,
+    compact: true,
+  });
 
   return (
     <div
@@ -552,23 +568,20 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
         style={{ top: '78%', opacity: 0, width: 1, height: 1, pointerEvents: 'none' }}
       />
 
-      {/* Minimalist Node Body: Title and Deadline Date Only */}
-      <div className="relative z-10 w-full h-full flex flex-col items-center justify-center text-center px-10 py-3">
-        <h3
-          className="font-display text-sm font-bold leading-snug line-clamp-3"
-          style={{ color: palette.titleColor }}
-          title={goal.title}
-        >
-          {goal.title}
-        </h3>
-        {deadlineFormatted && (
-          <div
-            className="text-[11px] font-mono tracking-tight mt-1.5 font-medium"
-            style={{ color: stroke }}
+      {/* Node Body: 2/3 Icon + 1/3 Dynamically Sized Wrapped Title */}
+      <div className="relative z-10 w-full h-full flex flex-col items-center justify-between text-center px-10 py-2">
+        <div className="flex-[2] flex items-center justify-center min-h-0">
+          <Flag className="w-11 h-11 shrink-0" style={{ color: stroke }} aria-hidden="true" />
+        </div>
+        <div className="flex-1 flex items-center justify-center min-h-0 w-full">
+          <h3
+            className="font-display w-full text-center"
+            style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
+            title={goal.title}
           >
-            {deadlineFormatted}
-          </div>
-        )}
+            {goal.title}
+          </h3>
+        </div>
       </div>
 
       <Handle
@@ -610,7 +623,12 @@ const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
   const stroke = selected ? highlight.selectedStrokeColor : highlight.strokeColor;
   const inputType = task.inputType || 'any';
   const outputType = task.outputType || 'any';
-  const deadlineFormatted = formatNodeDeadline(task.deadlineOverride?.deadlineAt || task.dueAt);
+  const titleLayout = computeNodeTitleLayout({
+    title: task.title,
+    widthPx: TASK_NODE_SIZE.width - 56,
+    heightPx: TASK_NODE_SIZE.height - 16,
+    compact: true,
+  });
 
   return (
     <div
@@ -716,23 +734,24 @@ const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
         style={{ top: '78%', opacity: 0, width: 1, height: 1, pointerEvents: 'none' }}
       />
 
-      {/* Minimalist Node Body: Title and Deadline Date Only */}
-      <div className="relative z-10 w-full h-full flex flex-col items-center justify-center text-center px-9 py-2.5">
-        <h3
-          className="font-display text-xs font-semibold leading-snug line-clamp-3"
-          style={{ color: palette.titleColor }}
-          title={task.title}
-        >
-          {task.title}
-        </h3>
-        {deadlineFormatted && (
-          <div
-            className="text-[10px] font-mono tracking-tight mt-1.5 font-medium"
-            style={{ color: stroke }}
+      {/* Node Body: 2/3 Icon + 1/3 Dynamically Sized Wrapped Title */}
+      <div className="relative z-10 w-full h-full flex flex-col items-center justify-between text-center px-7 py-2">
+        <div className="flex-[2] flex items-center justify-center min-h-0">
+          {isHuman ? (
+            <UserCheck className="w-11 h-11 shrink-0" style={{ color: stroke }} aria-hidden="true" />
+          ) : (
+            <Bot className="w-11 h-11 shrink-0" style={{ color: stroke }} aria-hidden="true" />
+          )}
+        </div>
+        <div className="flex-1 flex items-center justify-center min-h-0 w-full">
+          <h3
+            className="font-display w-full text-center"
+            style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
+            title={task.title}
           >
-            {deadlineFormatted}
-          </div>
-        )}
+            {task.title}
+          </h3>
+        </div>
       </div>
 
       <Handle
@@ -819,6 +838,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   const [evalNodes, setEvalNodes] = useState<EvalNodeItem[]>(() => loadEvalNodes());
   const [customEdges, setCustomEdges] = useState<CustomEdgeItem[]>(() => loadCustomEdges());
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>(() => loadWorkflows());
+  const [capabilities, setCapabilities] = useState<CapabilityRecord[]>([]);
+  const [attachedCapabilities, setAttachedCapabilities] = useState<AttachedCapabilityItem[]>(() =>
+    loadAttachedCapabilities()
+  );
   const [connectionWarning, setConnectionWarning] = useState<string | null>(null);
   const [savedPositions, setSavedPositions] = useState<SavedNodePositionsMap>(() =>
     loadSavedNodePositions()
@@ -886,17 +909,26 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       setEvalNodes(loadEvalNodes());
       setCustomEdges(loadCustomEdges());
       setWorkflows(loadWorkflows());
+      setAttachedCapabilities(loadAttachedCapabilities());
       setSavedPositions(loadSavedNodePositions());
       setColorPrefs(loadNodeColorPreferences());
       setDeadlineOverrides(loadDeadlineOverrides());
       setNodePortSchemas(loadNodePortSchemas());
 
-      const res = await fetch('/api/substrate/visions-goals');
+      const [res, capPayload] = await Promise.all([
+        fetch('/api/substrate/visions-goals'),
+        fetch('/api/substrate/capabilities')
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+      ]);
       if (!res.ok) {
         throw new Error(`Failed to load Visions substrate (${res.status} ${res.statusText})`);
       }
       const json: VisionsGoalsSubstrateResponse = await res.json();
       setRawSubstrate(json);
+      if (capPayload && Array.isArray((capPayload as { capabilities?: unknown }).capabilities)) {
+        setCapabilities((capPayload as { capabilities: CapabilityRecord[] }).capabilities);
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1181,6 +1213,78 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     [colorPrefs, deadlineOverrides]
   );
 
+  const handleDeleteNode = useCallback(
+    (nodeId: string) => {
+      setStickyNotes((prev) => {
+        const next = prev.filter((n) => n.id !== nodeId);
+        if (next.length !== prev.length) saveStickyNotes(next);
+        return next;
+      });
+      setGroupBoxes((prev) => {
+        const next = prev.filter((g) => g.id !== nodeId);
+        if (next.length !== prev.length) saveGroupingBoxes(next);
+        return next;
+      });
+      setBranchingNodes((prev) => {
+        const next = prev.filter((b) => b.id !== nodeId);
+        if (next.length !== prev.length) saveBranchingNodes(next);
+        return next;
+      });
+      setCustomDomainNodes((prev) => {
+        const next = prev.filter((c) => c.id !== nodeId);
+        if (next.length !== prev.length) saveCustomDomainNodes(next);
+        return next;
+      });
+      setObjectVariables((prev) => {
+        const next = prev.filter((v) => v.id !== nodeId);
+        if (next.length !== prev.length) saveObjectVariables(next);
+        return next;
+      });
+      setEvalNodes((prev) => {
+        const next = prev.filter((e) => e.id !== nodeId);
+        if (next.length !== prev.length) saveEvalNodes(next);
+        return next;
+      });
+      setFieldBreakNodes((prev) => {
+        const next = prev.filter((f) => f.id !== nodeId);
+        if (next.length !== prev.length) saveFieldBreakNodes(next);
+        return next;
+      });
+      setAttachedCapabilities((prev) => {
+        const next = prev.filter((ac) => ac.id !== nodeId);
+        if (next.length !== prev.length) saveAttachedCapabilities(next);
+        return next;
+      });
+      setCustomEdges((prev) => {
+        const next = prev.filter((e) => e.source !== nodeId && e.target !== nodeId);
+        if (next.length !== prev.length) saveCustomEdges(next);
+        return next;
+      });
+      setSavedPositions((prev) => {
+        const scopeMap = prev[scopeKey];
+        if (!scopeMap || !(nodeId in scopeMap)) return prev;
+        const nextScope = { ...scopeMap };
+        delete nextScope[nodeId];
+        const next = { ...prev, [scopeKey]: nextScope };
+        saveSavedNodePositions(next);
+        return next;
+      });
+      setDeadlineOverrides((prev) => {
+        if (!(nodeId in prev)) return prev;
+        const next = { ...prev };
+        delete next[nodeId];
+        saveDeadlineOverrides(next);
+        return next;
+      });
+      setSelectedItem((prev) => {
+        if (!prev) return null;
+        if (prev.kind === 'edge') return prev;
+        return prev.data.id === nodeId ? null : prev;
+      });
+    },
+    [scopeKey]
+  );
+
   // Build full scoped nodes (group boxes + substrate + custom domain + branching + sticky notes)
   const buildAllScopedNodes = useCallback(
     (targetScopeKey: string): Node[] => {
@@ -1209,7 +1313,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         }));
 
       const substrateNodes: Node[] = baseSubstrateGraph.nodes.map((node) => {
-        const actor = (node.data as { executionActorType?: string })?.executionActorType;
+        const rawData = node.data as Record<string, unknown>;
+        const actor = (rawData as { executionActorType?: string })?.executionActorType;
         const nodeType: NodeTypeKey =
           node.type === 'visionNode'
             ? 'vision'
@@ -1219,10 +1324,18 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 ? 'human_task'
                 : 'agent_task';
         const saved = scopedSavedPos[node.id];
+        const schemaOverride = nodePortSchemas[node.id];
+        const mergedData: Record<string, unknown> = {
+          ...rawData,
+          ...(schemaOverride?.inputType ? { inputType: schemaOverride.inputType } : {}),
+          ...(schemaOverride?.outputType ? { outputType: schemaOverride.outputType } : {}),
+          ...(schemaOverride?.inputFields ? { inputFields: schemaOverride.inputFields } : {}),
+          ...(schemaOverride?.outputFields ? { outputFields: schemaOverride.outputFields } : {}),
+        };
         return {
           ...node,
           position: saved ? { x: saved.x, y: saved.y } : node.position,
-          data: decorateNodeData(nodeType, node.id, node.data as Record<string, unknown>),
+          data: decorateNodeData(nodeType, node.id, mergedData),
         };
       });
 
@@ -1231,6 +1344,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         .map((cn) => {
           const saved = scopedSavedPos[cn.id];
           const pos = saved ? { x: saved.x, y: saved.y } : { x: cn.x, y: cn.y };
+          const schemaOverride = nodePortSchemas[cn.id];
+          const resolvedInputType = schemaOverride?.inputType ?? cn.inputType ?? 'string';
+          const resolvedOutputType = schemaOverride?.outputType ?? cn.outputType ?? 'string';
+          const resolvedInputFields = schemaOverride?.inputFields ?? cn.inputFields ?? [];
+          const resolvedOutputFields = schemaOverride?.outputFields ?? cn.outputFields ?? [];
           if (cn.domainKind === 'vision') {
             const vData: VisionGraphNodeData = {
               id: cn.id,
@@ -1240,8 +1358,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               targetType: 'custom',
               targetLabel: cn.subtitle || 'flow',
               status: cn.status,
-              inputType: cn.inputType || 'any',
-              outputType: cn.outputType || 'any',
+              inputType: resolvedInputType,
+              outputType: resolvedOutputType,
+              inputFields: resolvedInputFields,
+              outputFields: resolvedOutputFields,
               goalsCount: customDomainNodes.filter(
                 (g) => g.domainKind === 'goal' && g.parentId === cn.id
               ).length,
@@ -1267,8 +1387,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               goalType: cn.subtitle || 'flow',
               priority: 0.75,
               status: cn.status,
-              inputType: cn.inputType || 'any',
-              outputType: cn.outputType || 'any',
+              inputType: resolvedInputType,
+              outputType: resolvedOutputType,
+              inputFields: resolvedInputFields,
+              outputFields: resolvedOutputFields,
               blockerNotoriety: 0,
               progress: 0,
               maxIterations: 0,
@@ -1299,12 +1421,14 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             status: cn.status,
             verificationStatus: 'not_started',
             executionActorType: actorType,
-            inputType: cn.inputType || 'any',
-            outputType: cn.outputType || 'any',
+            inputType: resolvedInputType,
+            outputType: resolvedOutputType,
+            inputFields: resolvedInputFields,
+            outputFields: resolvedOutputFields,
             humanWorkspace: null,
             evalScript: '',
-            inputs: cn.inputType ? [`typed:${cn.inputType}`] : [],
-            outputs: cn.outputType ? [`typed:${cn.outputType}`] : [],
+            inputs: resolvedInputType ? [`typed:${resolvedInputType}`] : [],
+            outputs: resolvedOutputType ? [`typed:${resolvedOutputType}`] : [],
             toolsAvailable: [],
             contextLimit: null,
             checkpoints: [],
@@ -1332,6 +1456,28 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               cn.id,
               tData as unknown as Record<string, unknown>
             ),
+          };
+        });
+
+      const scopedAttachedCaps: Node[] = attachedCapabilities
+        .filter((ac) => ac.scopeKey === targetScopeKey)
+        .map((ac) => {
+          const saved = scopedSavedPos[ac.id];
+          const pos = saved ? { x: saved.x, y: saved.y } : { x: ac.x, y: ac.y };
+          return {
+            id: ac.id,
+            type: 'attachedCapabilityNode',
+            position: pos,
+            width: ATTACHED_CAPABILITY_NODE_SIZE.width,
+            height: ATTACHED_CAPABILITY_NODE_SIZE.height,
+            style: {
+              width: ATTACHED_CAPABILITY_NODE_SIZE.width,
+              height: ATTACHED_CAPABILITY_NODE_SIZE.height,
+            },
+            data: decorateNodeData('attached_capability', ac.id, {
+              ...ac,
+              onDelete: handleDeleteNode,
+            }),
           };
         });
 
@@ -1690,6 +1836,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         ...scopedGroups,
         ...substrateNodes,
         ...scopedCustomDomain,
+        ...scopedAttachedCaps,
         ...scopedBranching,
         ...scopedObjectVars,
         ...scopedFieldBreaks,
@@ -1701,7 +1848,9 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       savedPositions,
       groupBoxes,
       baseSubstrateGraph.nodes,
+      nodePortSchemas,
       customDomainNodes,
+      attachedCapabilities,
       branchingNodes,
       objectVariables,
       fieldBreakNodes,
@@ -1711,6 +1860,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       substrateData,
       stickyNotes,
       decorateNodeData,
+      handleDeleteNode,
       handleUpdateGroupTitle,
       handleUpdateGroupColor,
       handleDeleteGroup,
@@ -1833,6 +1983,18 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           return { ...n, x: u.x, y: u.y };
         });
         if (changed) saveFieldBreakNodes(next);
+        return changed ? next : prev;
+      });
+
+      setAttachedCapabilities((prev) => {
+        let changed = false;
+        const next = prev.map((n) => {
+          const u = updateMap.get(n.id);
+          if (!u) return n;
+          changed = true;
+          return { ...n, x: u.x, y: u.y };
+        });
+        if (changed) saveAttachedCapabilities(next);
         return changed ? next : prev;
       });
     },
@@ -2043,8 +2205,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         flowY,
         title: defaultTitle,
         description: '',
-        inputType: opts?.inputType || 'any',
-        outputType: opts?.outputType || 'any',
+        inputType: opts?.inputType && opts.inputType !== 'any' ? opts.inputType : 'string',
+        outputType: opts?.outputType && opts.outputType !== 'any' ? opts.outputType : 'string',
         connectFrom: opts?.connectFrom,
       });
     },
@@ -2264,72 +2426,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     [scopeKey]
   );
 
-  const handleDeleteNode = useCallback(
-    (nodeId: string) => {
-      setStickyNotes((prev) => {
-        const next = prev.filter((n) => n.id !== nodeId);
-        if (next.length !== prev.length) saveStickyNotes(next);
-        return next;
-      });
-      setGroupBoxes((prev) => {
-        const next = prev.filter((g) => g.id !== nodeId);
-        if (next.length !== prev.length) saveGroupingBoxes(next);
-        return next;
-      });
-      setBranchingNodes((prev) => {
-        const next = prev.filter((b) => b.id !== nodeId);
-        if (next.length !== prev.length) saveBranchingNodes(next);
-        return next;
-      });
-      setCustomDomainNodes((prev) => {
-        const next = prev.filter((c) => c.id !== nodeId);
-        if (next.length !== prev.length) saveCustomDomainNodes(next);
-        return next;
-      });
-      setObjectVariables((prev) => {
-        const next = prev.filter((v) => v.id !== nodeId);
-        if (next.length !== prev.length) saveObjectVariables(next);
-        return next;
-      });
-      setEvalNodes((prev) => {
-        const next = prev.filter((e) => e.id !== nodeId);
-        if (next.length !== prev.length) saveEvalNodes(next);
-        return next;
-      });
-      setFieldBreakNodes((prev) => {
-        const next = prev.filter((f) => f.id !== nodeId);
-        if (next.length !== prev.length) saveFieldBreakNodes(next);
-        return next;
-      });
-      setCustomEdges((prev) => {
-        const next = prev.filter((e) => e.source !== nodeId && e.target !== nodeId);
-        if (next.length !== prev.length) saveCustomEdges(next);
-        return next;
-      });
-      setSavedPositions((prev) => {
-        const scopeMap = prev[scopeKey];
-        if (!scopeMap || !(nodeId in scopeMap)) return prev;
-        const nextScope = { ...scopeMap };
-        delete nextScope[nodeId];
-        const next = { ...prev, [scopeKey]: nextScope };
-        saveSavedNodePositions(next);
-        return next;
-      });
-      setDeadlineOverrides((prev) => {
-        if (!(nodeId in prev)) return prev;
-        const next = { ...prev };
-        delete next[nodeId];
-        saveDeadlineOverrides(next);
-        return next;
-      });
-      setSelectedItem((prev) => {
-        if (!prev) return null;
-        if (prev.kind === 'edge') return prev;
-        return prev.data.id === nodeId ? null : prev;
-      });
-    },
-    [scopeKey]
-  );
+
 
   const handleNodesDelete = useCallback(
     (deleted: Node[]) => {
@@ -3155,6 +3252,40 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         spawnedId = handleAddStickyNoteAt(flowX, flowY);
       } else if (option.actionType === 'spawn_eval') {
         spawnedId = handleAddEvalNodeAt(flowX, flowY, option.variableType || 'string');
+      } else if (option.actionType === 'spawn_attached_capability') {
+        const created = createAttachedCapability(
+          scopeKey,
+          'capability',
+          option.capabilityId || option.capabilitySlug || 'capability',
+          option.label,
+          flowX - ATTACHED_CAPABILITY_NODE_SIZE.width * 0.5,
+          flowY - ATTACHED_CAPABILITY_NODE_SIZE.height * 0.5,
+          option.capabilitySlug,
+          option.subtitle
+        );
+        setAttachedCapabilities((prev) => {
+          const next = [...prev, created];
+          saveAttachedCapabilities(next);
+          return next;
+        });
+        spawnedId = created.id;
+      } else if (option.actionType === 'spawn_attached_workflow') {
+        const created = createAttachedCapability(
+          scopeKey,
+          'workflow',
+          option.targetWorkflowId || 'workflow',
+          option.label,
+          flowX - ATTACHED_CAPABILITY_NODE_SIZE.width * 0.5,
+          flowY - ATTACHED_CAPABILITY_NODE_SIZE.height * 0.5,
+          undefined,
+          option.subtitle
+        );
+        setAttachedCapabilities((prev) => {
+          const next = [...prev, created];
+          saveAttachedCapabilities(next);
+          return next;
+        });
+        spawnedId = created.id;
       } else if (
         (option.actionType === 'spawn_var_get' || option.actionType === 'spawn_var_set') &&
         option.variableId
@@ -3329,6 +3460,118 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     );
   }
 
+  const renderScopedVarsTileSection = (
+    ownerScope: 'vision' | 'goal' | 'task',
+    ownerId: string,
+    onEnterGraph: () => void
+  ) => {
+    const targetScope = getEncompassedScopeKey(ownerScope, ownerId);
+    const ownerVars = getVariableDefinitionsForScopes(objectVariables, [targetScope]);
+    const isInsideOwnerGraph = scopeKey === targetScope;
+    return (
+      <div className="pt-2 border-t border-[#C5CBBF] space-y-2" data-testid="scoped-vars-tile-section">
+        <div className="flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-[#6B5A4E]">
+            <Box className="w-3.5 h-3.5 text-[#0F766E]" aria-hidden="true" />
+            <span>Vars</span>
+          </span>
+          <span className="font-mono text-[10px] text-[#0F766E] tabular-nums">
+            {ownerVars.length}
+          </span>
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          {ownerVars.map((v) => (
+            <div
+              key={v.variableKey || v.id}
+              className="flex flex-col justify-between gap-1 p-2 rounded-xs bg-[#D2D8CA] border border-[#9DA594] text-[#18120F]"
+            >
+              <div className="flex items-center justify-between gap-1">
+                <Box className="w-5 h-5 text-[#0F766E] shrink-0" aria-hidden="true" />
+                <span className="px-1 py-px rounded-xs bg-[#0F2428] text-[#99F6E4] font-mono text-[8px] uppercase shrink-0">
+                  {v.valueType}
+                </span>
+              </div>
+              <div className="font-mono text-[11px] font-bold truncate" title={v.name}>
+                {v.name}
+              </div>
+              <div className="flex items-center justify-between gap-1 pt-1 border-t border-[#B6BEAE]">
+                {isInsideOwnerGraph ? (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      aria-label={`Get ${v.name}`}
+                      title={`Spawn Get ${v.name}`}
+                      onClick={() => handleSpawnScopedVariableAt(v, 'get', 220, 220)}
+                      className="p-1 rounded-xs bg-[#0F766E] hover:bg-[#0D9488] text-[#ECFDF5] cursor-pointer"
+                    >
+                      <ArrowUpFromLine className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Set ${v.name}`}
+                      title={`Spawn Set ${v.name}`}
+                      onClick={() => handleSpawnScopedVariableAt(v, 'set', 260, 220)}
+                      className="p-1 rounded-xs bg-[#B45309] hover:bg-[#D97706] text-[#FFFBEB] cursor-pointer"
+                    >
+                      <ArrowDownToLine className="w-3 h-3" />
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    aria-label={`Open ${ownerScope} graph for ${v.name}`}
+                    title={`Open inner graph for ${v.name}`}
+                    onClick={onEnterGraph}
+                    className="p-1 rounded-xs bg-[#E5EAE0] hover:bg-[#C5CBBF] text-[#0F5132] cursor-pointer"
+                  >
+                    <FolderOpen className="w-3 h-3" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-label={`Delete variable ${v.name}`}
+                  title={`Delete ${v.name}`}
+                  onClick={() => {
+                    setObjectVariables((prev) => {
+                      const next = prev.filter(
+                        (item) =>
+                          item.id !== v.id &&
+                          (!v.variableKey || item.variableKey !== v.variableKey)
+                      );
+                      saveObjectVariables(next);
+                      return next;
+                    });
+                  }}
+                  className="p-1 text-[#6B5A4E] hover:text-[#B91C1C] cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+          ))}
+          <button
+            type="button"
+            data-testid={`add-var-tile-${ownerScope}-${ownerId}`}
+            aria-label={`Add ${ownerScope} variable`}
+            title={`Add ${ownerScope} variable`}
+            onClick={() =>
+              setVarCreateDialog({
+                ownerScope,
+                ownerId,
+                name: `${ownerScope}_var_${ownerVars.length + 1}`,
+                valueType: 'string',
+                initialValue: '',
+              })
+            }
+            className="min-h-[72px] flex items-center justify-center p-2 rounded-xs border border-dashed border-[#0F766E] bg-[#E5EAE0] hover:bg-[#D2D8CA] text-[#0F766E] cursor-pointer transition-colors"
+          >
+            <Plus className="w-6 h-6" />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   const renderSidebarAppearanceAndDeadline = (
     nodeId: string,
     nodeType: NodeTypeKey,
@@ -3362,19 +3605,21 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     };
 
     return (
-      <div className="pt-3 border-t border-[#C5CBBF] space-y-4">
+      <div className="pt-3 border-t border-[#C5CBBF] space-y-3">
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#6B5A4E]">
-              Body Color
-            </h3>
+            <span className="inline-flex items-center text-[#6B5A4E]" title="Body color">
+              <Palette className="w-3.5 h-3.5" aria-label="Body color" />
+            </span>
             {hasCustomNodeColor && (
               <button
                 type="button"
+                aria-label={`Use type default (${typeDefault})`}
+                title={`Use type default (${typeDefault})`}
                 onClick={() => handleChangeNodeColor(nodeId, null)}
-                className="font-mono text-[10px] text-[#C83214] hover:underline cursor-pointer"
+                className="p-1 text-[#C83214] hover:bg-[#D2D8CA] rounded-xs cursor-pointer"
               >
-                Use Type Default ({typeDefault})
+                <RotateCcw className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
@@ -3394,26 +3639,23 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 style={{ backgroundColor: preset.color }}
               />
             ))}
-            <label className="inline-flex items-center gap-1.5 ml-auto font-mono text-[10px] text-[#5D5046] cursor-pointer">
-              <span>Custom</span>
-              <input
-                type="color"
-                aria-label="Selected node custom body color"
-                value={currentColor}
-                onChange={(e) => handleChangeNodeColor(nodeId, e.target.value)}
-                className="w-6 h-5 border border-[#8C7263] rounded-xs cursor-pointer p-0 bg-transparent"
-              />
-            </label>
+            <input
+              type="color"
+              aria-label="Selected node custom body color"
+              title="Custom body color"
+              value={currentColor}
+              onChange={(e) => handleChangeNodeColor(nodeId, e.target.value)}
+              className="ml-auto w-6 h-5 border border-[#8C7263] rounded-xs cursor-pointer p-0 bg-transparent"
+            />
           </div>
         </div>
 
         {showDeadline && (
           <div className="space-y-2 pt-3 border-t border-[#C5CBBF]">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#6B5A4E] inline-flex items-center gap-1.5">
-                <CalendarClock className="w-3.5 h-3.5" />
-                <span>Deadline Window</span>
-              </h3>
+              <span className="inline-flex items-center text-[#6B5A4E]" title="Deadline window">
+                <CalendarClock className="w-3.5 h-3.5" aria-label="Deadline window" />
+              </span>
               <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold text-[#18120F]">
                 <span
                   aria-hidden="true"
@@ -3424,9 +3666,9 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               </span>
             </div>
 
-            <div className="grid grid-cols-1 gap-2 font-mono text-[11px]">
-              <label className="flex flex-col gap-1">
-                <span className="text-[10px] text-[#6B5A4E] uppercase">Start Time</span>
+            <div className="grid grid-cols-1 gap-1.5 font-mono text-[11px]">
+              <label className="flex items-center gap-2">
+                <span className="w-10 text-[10px] text-[#6B5A4E] uppercase shrink-0">Start</span>
                 <input
                   type="datetime-local"
                   aria-label="Node deadline start time"
@@ -3438,11 +3680,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                       deadlineAt: effectiveDeadline,
                     });
                   }}
-                  className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-[#18120F] text-xs"
+                  className="flex-1 min-w-0 bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-[#18120F] text-xs"
                 />
               </label>
-              <label className="flex flex-col gap-1">
-                <span className="text-[10px] text-[#6B5A4E] uppercase">Deadline</span>
+              <label className="flex items-center gap-2">
+                <span className="w-10 text-[10px] text-[#6B5A4E] uppercase shrink-0">Due</span>
                 <input
                   type="datetime-local"
                   aria-label="Node deadline target time"
@@ -3458,47 +3700,57 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                       });
                     }
                   }}
-                  className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-[#18120F] text-xs"
+                  className="flex-1 min-w-0 bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-[#18120F] text-xs"
                 />
               </label>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5 pt-1 font-mono text-[10px]">
+            <div className="flex items-center gap-1.5 pt-1">
               <button
                 type="button"
+                aria-label="Safe (80% remaining)"
+                title="Safe (80%)"
                 onClick={() => applyPresetWindow(100, 80)}
-                className="px-2 py-1 rounded-xs border border-[#22C55E] bg-[#DCFCE7] text-[#14532D] font-semibold cursor-pointer"
+                className="w-6 h-6 rounded-full border-2 border-[#22C55E] bg-[#DCFCE7] flex items-center justify-center cursor-pointer"
               >
-                Safe (80%)
+                <span className="w-2.5 h-2.5 rounded-full bg-[#22C55E]" />
               </button>
               <button
                 type="button"
+                aria-label="Half (40% remaining)"
+                title="Half (40%)"
                 onClick={() => applyPresetWindow(100, 40)}
-                className="px-2 py-1 rounded-xs border border-[#EAB308] bg-[#FEF9C3] text-[#713F12] font-semibold cursor-pointer"
+                className="w-6 h-6 rounded-full border-2 border-[#EAB308] bg-[#FEF9C3] flex items-center justify-center cursor-pointer"
               >
-                Half (40%)
+                <span className="w-2.5 h-2.5 rounded-full bg-[#EAB308]" />
               </button>
               <button
                 type="button"
+                aria-label="Urgent (15% remaining)"
+                title="Urgent (15%)"
                 onClick={() => applyPresetWindow(100, 15)}
-                className="px-2 py-1 rounded-xs border border-[#F97316] bg-[#FFEDD5] text-[#7C2D12] font-semibold cursor-pointer"
+                className="w-6 h-6 rounded-full border-2 border-[#F97316] bg-[#FFEDD5] flex items-center justify-center cursor-pointer"
               >
-                Urgent (15%)
+                <span className="w-2.5 h-2.5 rounded-full bg-[#F97316]" />
               </button>
               <button
                 type="button"
+                aria-label="Critical (<=5% remaining)"
+                title="Critical (<=5%)"
                 onClick={() => applyPresetWindow(100, 3)}
-                className="px-2 py-1 rounded-xs border border-[#EF4444] bg-[#FEE2E2] text-[#7F1D1D] font-semibold cursor-pointer"
+                className="w-6 h-6 rounded-full border-2 border-[#EF4444] bg-[#FEE2E2] flex items-center justify-center cursor-pointer"
               >
-                Critical (&le;5%)
+                <span className="w-2.5 h-2.5 rounded-full bg-[#EF4444]" />
               </button>
               {override && (
                 <button
                   type="button"
+                  aria-label="Clear deadline override"
+                  title="Clear deadline"
                   onClick={() => handleSetDeadlineOverride(nodeId, null)}
-                  className="ml-auto px-2 py-1 rounded-xs border border-[#8C7263] text-[#3B2A23] hover:bg-[#D2D8CA] cursor-pointer"
+                  className="ml-auto p-1 rounded-xs border border-[#8C7263] text-[#3B2A23] hover:bg-[#D2D8CA] cursor-pointer"
                 >
-                  Clear
+                  <RotateCcw className="w-3.5 h-3.5" />
                 </button>
               )}
             </div>
@@ -3652,6 +3904,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 node.type === 'objectVariableNode' ||
                 node.type === 'fieldBreakNode' ||
                 node.type === 'evalFlowNode' ||
+                node.type === 'attachedCapabilityNode' ||
                 customDomainIds.has(node.id);
               const label =
                 String(node.data?.title || node.data?.name || node.data?.readableKey || node.id);
@@ -3694,6 +3947,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 if (n.type === 'stickyNoteNode') return String(n.data?.color || '#FEF08A');
                 if (n.type === 'groupBoxNode') return 'rgba(224, 72, 25, 0.35)';
                 if (n.data?.customBodyColor) return String(n.data.customBodyColor);
+                if (n.type === 'attachedCapabilityNode') return '#A78BFA';
                 if (n.type === 'multiInSingleOutNode') return '#06B6D4';
                 if (n.type === 'singleInMultiOutNode') return '#F43F5E';
                 if (n.type === 'fanOutNode') return '#84CC16';
@@ -3715,6 +3969,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           domainAddMode={domainAddConfig.mode}
           scopedVariablesInScope={availableScopedVars}
           parentPortVariables={parentPortVars}
+          capabilities={capabilities}
+          workflows={workflows}
           onClose={() => setContextMenu(null)}
           onAddDomainNode={handleAddDomainNodeAt}
           onAddAgentTask={handleAddAgentTaskAt}
@@ -3834,48 +4090,41 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             </div>
 
             {activeSelectedItem.kind === 'edge' && (
-              <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
-                <div className="bg-[#D2D8CA] border border-[#B6BEAE] p-3 rounded-xs font-mono space-y-1">
-                  <div>
-                    <span className="text-[#6B5A4E]">From:</span> {activeSelectedItem.data.source}
-                  </div>
-                  <div>
-                    <span className="text-[#6B5A4E]">To:</span> {activeSelectedItem.data.target}
-                  </div>
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
+                <div className="bg-[#D2D8CA] border border-[#B6BEAE] px-2.5 py-2 rounded-xs font-mono text-[11px] truncate">
+                  {activeSelectedItem.data.source} → {activeSelectedItem.data.target}
                 </div>
-                <label className="flex flex-col gap-1 font-mono">
-                  <span className="text-[11px] uppercase tracking-wider text-[#6B5A4E]">
-                    Edge Label
-                  </span>
-                  <input
-                    type="text"
-                    value={activeSelectedItem.data.label || ''}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setCustomEdges((prev) => {
-                        const next = prev.map((ce) =>
-                          ce.id === activeSelectedItem.data.id ? { ...ce, label: val } : ce
-                        );
-                        saveCustomEdges(next);
-                        return next;
-                      });
-                    }}
-                    className="bg-[#EEF1EA] border border-[#9DA594] px-2.5 py-1.5 rounded-xs text-[#18120F]"
-                  />
-                </label>
+                <input
+                  type="text"
+                  aria-label="Edge label"
+                  placeholder="Edge label"
+                  value={activeSelectedItem.data.label || ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCustomEdges((prev) => {
+                      const next = prev.map((ce) =>
+                        ce.id === activeSelectedItem.data.id ? { ...ce, label: val } : ce
+                      );
+                      saveCustomEdges(next);
+                      return next;
+                    });
+                  }}
+                  className="w-full bg-[#EEF1EA] border border-[#9DA594] px-2.5 py-1.5 rounded-xs text-[#18120F] font-mono"
+                />
                 <button
                   type="button"
+                  aria-label="Delete connection"
+                  title="Delete connection"
                   onClick={() => handleDeleteCustomEdge(activeSelectedItem.data.id)}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] font-mono text-xs font-semibold rounded-xs transition-colors cursor-pointer"
+                  className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs transition-colors cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete Connection</span>
+                  <Trash2 className="w-4 h-4" />
                 </button>
               </div>
             )}
 
             {activeSelectedItem.kind === 'branching' && (
-              <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
                 <div className="flex items-center gap-2 font-mono text-[11px] text-[#5D5046] border-b border-[#C5CBBF] pb-2">
                   {activeSelectedItem.data.kind === 'multi_in_single_out' ? (
                     <GitMerge className="w-4 h-4 text-[#0E7490]" />
@@ -3885,11 +4134,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     <Split className="w-4 h-4 text-[#4D7C0F]" />
                   )}
                   <span className="uppercase font-semibold">
-                    {activeSelectedItem.data.kind === 'multi_in_single_out'
-                      ? 'Multi-In / Single-Out Selector'
-                      : activeSelectedItem.data.kind === 'single_in_multi_out'
-                      ? 'Single-In / Multi-Out Selector'
-                      : 'Fan-Out Parallel Node'}
+                    {activeSelectedItem.data.kind.replace(/_/g, ' ')}
                   </span>
                 </div>
 
@@ -3907,9 +4152,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 </label>
 
                 <label className="flex flex-col gap-1 font-mono">
-                  <span className="text-[10px] uppercase tracking-wider text-[#6B5A4E]">
-                    Selection / Routing Rule
-                  </span>
+                  <span className="text-[10px] uppercase tracking-wider text-[#6B5A4E]">Rule</span>
                   <input
                     type="text"
                     aria-label="Branching node rule"
@@ -3923,9 +4166,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
                 <label className="flex flex-col gap-1 font-mono">
                   <span className="text-[10px] uppercase tracking-wider text-[#6B5A4E]">
-                    {activeSelectedItem.data.kind === 'multi_in_single_out'
-                      ? 'Input Ports (2–4)'
-                      : 'Output Ports (2–4)'}
+                    Ports
                   </span>
                   <select
                     aria-label="Branching port count"
@@ -3946,35 +4187,31 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     }}
                     className="bg-[#EEF1EA] border border-[#9DA594] px-2.5 py-1.5 rounded-xs text-[#18120F]"
                   >
-                    <option value={2}>2 Ports</option>
-                    <option value={3}>3 Ports</option>
-                    <option value={4}>4 Ports</option>
+                    <option value={2}>2</option>
+                    <option value={3}>3</option>
+                    <option value={4}>4</option>
                   </select>
                 </label>
 
-                <div className="space-y-1.5 font-mono">
-                  <span className="text-[10px] uppercase tracking-wider text-[#6B5A4E]">
-                    Port Labels
-                  </span>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {activeSelectedItem.data.portLabels
-                      .slice(0, activeSelectedItem.data.portCount)
-                      .map((lbl, idx) => (
-                        <input
-                          key={`port-lbl-${idx}`}
-                          type="text"
-                          value={lbl}
-                          onChange={(e) => {
-                            const updated = [...activeSelectedItem.data.portLabels];
-                            updated[idx] = e.target.value;
-                            updateBranchingNodeField(activeSelectedItem.data.id, {
-                              portLabels: updated,
-                            });
-                          }}
-                          className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-[11px] text-[#18120F]"
-                        />
-                      ))}
-                  </div>
+                <div className="grid grid-cols-2 gap-1.5 font-mono">
+                  {activeSelectedItem.data.portLabels
+                    .slice(0, activeSelectedItem.data.portCount)
+                    .map((lbl, idx) => (
+                      <input
+                        key={`port-lbl-${idx}`}
+                        type="text"
+                        aria-label={`Port ${idx + 1} label`}
+                        value={lbl}
+                        onChange={(e) => {
+                          const updated = [...activeSelectedItem.data.portLabels];
+                          updated[idx] = e.target.value;
+                          updateBranchingNodeField(activeSelectedItem.data.id, {
+                            portLabels: updated,
+                          });
+                        }}
+                        className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-[11px] text-[#18120F]"
+                      />
+                    ))}
                 </div>
 
                 {renderSidebarAppearanceAndDeadline(
@@ -3986,33 +4223,32 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 <div className="pt-2 border-t border-[#C5CBBF]">
                   <button
                     type="button"
+                    aria-label="Delete branching node"
+                    title="Delete branching node"
                     onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] font-mono text-xs font-semibold rounded-xs transition-colors cursor-pointer"
+                    className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs transition-colors cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete Branching Node</span>
+                    <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
               </div>
             )}
 
             {activeSelectedItem.kind === 'object_variable' && (
-              <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs font-mono">
-                <div className="bg-[#D2D8CA] border border-[#B6BEAE] p-3 rounded-xs space-y-1">
-                  <div>
-                    <span className="text-[#6B5A4E]">Scope:</span>{' '}
-                    <strong className="uppercase">{activeSelectedItem.data.ownerScope}</strong>
-                  </div>
-                  <div>
-                    <span className="text-[#6B5A4E]">Operations:</span>{' '}
-                    <strong>Get ({activeSelectedItem.data.valueType})</strong> /{' '}
-                    <strong>Set ({activeSelectedItem.data.valueType})</strong>
-                  </div>
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs font-mono">
+                <div className="flex items-center justify-between gap-2 border-b border-[#C5CBBF] pb-2">
+                  <span className="uppercase font-semibold text-[#5D5046]">
+                    {activeSelectedItem.data.ownerScope}
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded-xs bg-[#0F2428] text-[#99F6E4] text-[10px] uppercase">
+                    {activeSelectedItem.data.valueType}
+                  </span>
                 </div>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[10px] uppercase text-[#6B5A4E]">Variable Name</span>
+                  <span className="text-[10px] uppercase text-[#6B5A4E]">Name</span>
                   <input
                     type="text"
+                    aria-label="Variable name"
                     value={activeSelectedItem.data.name}
                     onChange={(e) => {
                       const val = e.target.value;
@@ -4028,8 +4264,9 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[10px] uppercase text-[#6B5A4E]">Declared Type</span>
+                  <span className="text-[10px] uppercase text-[#6B5A4E]">Type</span>
                   <select
+                    aria-label="Variable type"
                     value={activeSelectedItem.data.valueType}
                     onChange={(e) => {
                       const val = e.target.value as PortDataType;
@@ -4052,9 +4289,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   </select>
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[10px] uppercase text-[#6B5A4E]">Current Value</span>
+                  <span className="text-[10px] uppercase text-[#6B5A4E]">Value</span>
                   <textarea
                     rows={3}
+                    aria-label="Variable value"
                     value={activeSelectedItem.data.value}
                     onChange={(e) =>
                       handleUpdateObjectValue(activeSelectedItem.data.id, e.target.value)
@@ -4064,38 +4302,36 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 </label>
                 <button
                   type="button"
+                  aria-label="Delete variable"
+                  title="Delete variable"
                   onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] text-xs font-semibold rounded-xs cursor-pointer"
+                  className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete Variable</span>
+                  <Trash2 className="w-4 h-4" />
                 </button>
               </div>
             )}
 
             {activeSelectedItem.kind === 'field_break' && (
-              <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs font-mono">
-                <div className="bg-[#D2D8CA] border border-[#B6BEAE] p-3 rounded-xs space-y-1">
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs font-mono">
+                <div className="flex items-center justify-between gap-2 border-b border-[#C5CBBF] pb-2">
                   <div className="flex items-center gap-1.5 font-semibold text-[#18120F]">
                     {activeSelectedItem.data.direction === 'break_output' ? (
                       <Split className="w-4 h-4 text-[#0369A1]" />
                     ) : (
                       <GitMerge className="w-4 h-4 text-[#B45309]" />
                     )}
-                    <span>
-                      {activeSelectedItem.data.direction === 'break_output'
-                        ? 'Break Getter Output Into Fields'
-                        : 'Assemble Child Outputs Into Setter Input'}
+                    <span className="uppercase">
+                      {activeSelectedItem.data.direction === 'break_output' ? 'Break' : 'Assemble'}
                     </span>
                   </div>
-                  <div>
-                    <span className="text-[#6B5A4E]">Parent Port Type:</span>{' '}
-                    <strong className="uppercase">{activeSelectedItem.data.parentType}</strong>
-                  </div>
+                  <span className="px-1.5 py-0.5 rounded-xs bg-[#0F2428] text-[#99F6E4] text-[10px] uppercase">
+                    {activeSelectedItem.data.parentType}
+                  </span>
                 </div>
 
                 <label className="flex flex-col gap-1">
-                  <span className="text-[10px] uppercase text-[#6B5A4E]">Node Title</span>
+                  <span className="text-[10px] uppercase text-[#6B5A4E]">Title</span>
                   <input
                     type="text"
                     aria-label="Field break node title"
@@ -4121,10 +4357,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   if (definedFields.length > 0) {
                     return (
                       <div className="space-y-2" data-testid="field-break-defined-selector">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-[10px] uppercase tracking-wider text-[#6B5A4E]">
-                            Defined Fields ({activeSelectedItem.data.fields.length}/{definedFields.length})
-                          </span>
+                        <div className="text-[10px] uppercase tracking-wider text-[#6B5A4E]">
+                          {activeSelectedItem.data.fields.length}/{definedFields.length}
                         </div>
                         <div className="grid grid-cols-2 gap-1.5">
                           {definedFields.map((field) => {
@@ -4173,25 +4407,16 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   }
 
                   return (
-                    <div className="space-y-2">
-                      <div className="text-[10px] uppercase tracking-wider text-[#6B5A4E]">
-                        Fields ({activeSelectedItem.data.fields.length})
-                      </div>
-                      <div className="bg-[#D2D8CA] border border-[#B6BEAE] p-2.5 rounded-xs text-[11px] text-[#5D5046]">
-                        No fields are currently defined on the linked Input/Output handle. Define
-                        fields in the parent node Details Pane to select from them here.
-                      </div>
+                    <div className="space-y-1.5">
                       {activeSelectedItem.data.fields.map((field) => (
                         <div
                           key={field.id}
                           className="flex items-center justify-between gap-1.5 bg-[#D2D8CA] border border-[#B6BEAE] px-2 py-1.5 rounded-xs"
                         >
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="font-bold text-[#18120F] truncate">{field.name}</span>
-                            <span className="px-1 py-px rounded-xs bg-[#0F2428] text-[#99F6E4] text-[8px] uppercase shrink-0">
-                              {field.valueType}
-                            </span>
-                          </div>
+                          <span className="font-bold text-[#18120F] truncate">{field.name}</span>
+                          <span className="px-1 py-px rounded-xs bg-[#0F2428] text-[#99F6E4] text-[8px] uppercase shrink-0">
+                            {field.valueType}
+                          </span>
                         </div>
                       ))}
                     </div>
@@ -4206,21 +4431,23 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
                 <button
                   type="button"
+                  aria-label="Delete field break node"
+                  title="Delete field break node"
                   onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] text-xs font-semibold rounded-xs cursor-pointer"
+                  className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete Field Break Node</span>
+                  <Trash2 className="w-4 h-4" />
                 </button>
               </div>
             )}
 
             {activeSelectedItem.kind === 'eval_node' && (
-              <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs font-mono">
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs font-mono">
                 <label className="flex flex-col gap-1">
-                  <span className="text-[10px] uppercase text-[#6B5A4E]">Eval Title</span>
+                  <span className="text-[10px] uppercase text-[#6B5A4E]">Title</span>
                   <input
                     type="text"
+                    aria-label="Eval title"
                     value={activeSelectedItem.data.title}
                     onChange={(e) => {
                       const val = e.target.value;
@@ -4236,8 +4463,9 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[10px] uppercase text-[#6B5A4E]">Source Type</span>
+                  <span className="text-[10px] uppercase text-[#6B5A4E]">Type</span>
                   <select
+                    aria-label="Eval source type"
                     value={activeSelectedItem.data.sourceType}
                     onChange={(e) => {
                       const val = e.target.value as PortDataType;
@@ -4261,9 +4489,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   </select>
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[10px] uppercase text-[#6B5A4E]">Expected Target</span>
+                  <span className="text-[10px] uppercase text-[#6B5A4E]">Target</span>
                   <input
                     type="text"
+                    aria-label="Expected target value"
                     value={activeSelectedItem.data.expectedValue}
                     onChange={(e) => {
                       const val = e.target.value;
@@ -4279,9 +4508,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[10px] uppercase text-[#6B5A4E]">Evaluator Logic / Predicate</span>
+                  <span className="text-[10px] uppercase text-[#6B5A4E]">Predicate</span>
                   <input
                     type="text"
+                    aria-label="Evaluator predicate"
                     value={activeSelectedItem.data.evaluatorScript}
                     onChange={(e) => {
                       const val = e.target.value;
@@ -4299,62 +4529,56 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 </label>
                 <button
                   type="button"
+                  aria-label="Delete eval gate"
+                  title="Delete eval gate"
                   onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] text-xs font-semibold rounded-xs cursor-pointer"
+                  className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete Eval Gate</span>
+                  <Trash2 className="w-4 h-4" />
                 </button>
               </div>
             )}
 
             {activeSelectedItem.kind === 'vision' && (
-              <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
                 <div className="font-mono text-[11px] text-[#5D5046] border-b border-[#C5CBBF] pb-2 flex items-center justify-between tabular-nums">
-                  <span>
-                    Status:{' '}
-                    <strong className="uppercase text-[#0F5132]">
-                      {activeSelectedItem.data.status.replace('_', ' ')}
-                    </strong>
-                  </span>
+                  <strong className="uppercase text-[#0F5132]">
+                    {activeSelectedItem.data.status.replace('_', ' ')}
+                  </strong>
                   <span>{activeSelectedItem.data.goalsCount} Goals</span>
                 </div>
                 {activeSelectedItem.isCustom && (
-                  <div className="space-y-2 bg-[#D2D8CA] border border-[#B6BEAE] p-3 rounded-xs font-mono">
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[10px] uppercase text-[#5D5046]">Title</span>
-                      <input
-                        type="text"
-                        value={activeSelectedItem.data.title}
-                        onChange={(e) =>
-                          updateCustomDomainField(activeSelectedItem.data.id, {
-                            title: e.target.value,
-                          })
-                        }
-                        className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[10px] uppercase text-[#5D5046]">Description</span>
-                      <textarea
-                        rows={2}
-                        value={activeSelectedItem.data.description}
-                        onChange={(e) =>
-                          updateCustomDomainField(activeSelectedItem.data.id, {
-                            description: e.target.value,
-                          })
-                        }
-                        className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
-                      />
-                    </label>
+                  <div className="space-y-2 bg-[#D2D8CA] border border-[#B6BEAE] p-2.5 rounded-xs font-mono">
+                    <input
+                      type="text"
+                      aria-label="Vision title"
+                      value={activeSelectedItem.data.title}
+                      onChange={(e) =>
+                        updateCustomDomainField(activeSelectedItem.data.id, {
+                          title: e.target.value,
+                        })
+                      }
+                      className="w-full bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
+                    />
+                    <textarea
+                      rows={2}
+                      aria-label="Vision description"
+                      value={activeSelectedItem.data.description}
+                      onChange={(e) =>
+                        updateCustomDomainField(activeSelectedItem.data.id, {
+                          description: e.target.value,
+                        })
+                      }
+                      className="w-full bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
+                    />
                   </div>
                 )}
                 <NodePortFieldsSection
                   nodeId={activeSelectedItem.data.id}
                   nodeTitle={activeSelectedItem.data.title}
                   scopeLevel="vision"
-                  inputType={activeSelectedItem.data.inputType || 'any'}
-                  outputType={activeSelectedItem.data.outputType || 'any'}
+                  inputType={activeSelectedItem.data.inputType || 'string'}
+                  outputType={activeSelectedItem.data.outputType || 'string'}
                   inputFields={activeSelectedItem.data.inputFields || []}
                   outputFields={activeSelectedItem.data.outputFields || []}
                   isInsideOwnerGraph={
@@ -4371,8 +4595,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                         : activeSelectedItem.data.outputFields || [];
                     const portType =
                       dir === 'input'
-                        ? activeSelectedItem.data.inputType || 'any'
-                        : activeSelectedItem.data.outputType || 'any';
+                        ? activeSelectedItem.data.inputType || 'string'
+                        : activeSelectedItem.data.outputType || 'string';
                     updateNodePortSchema(activeSelectedItem.data.id, dir, baseFields, portType, (prev) =>
                       removePortField(prev, fieldId)
                     );
@@ -4393,145 +4617,35 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     }
                   }}
                 />
-                <div>
-                  <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#6B5A4E] mb-1.5">
-                    Vision Description
-                  </h3>
-                  <p className="text-sm text-[#2C221D] leading-relaxed">
-                    {activeSelectedItem.data.description || 'No description recorded.'}
+                {!activeSelectedItem.isCustom && activeSelectedItem.data.description && (
+                  <p className="text-xs text-[#2C221D] leading-snug">
+                    {activeSelectedItem.data.description}
                   </p>
-                </div>
-                <div>
-                  <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#6B5A4E] mb-1.5">
-                    Target Alignment
-                  </h3>
-                  <div className="bg-[#D2D8CA] border border-[#B6BEAE] p-3 rounded-xs font-mono text-xs text-[#18120F]">
-                    <div>
-                      Type:{' '}
-                      <strong className="text-[#0F5132]">
-                        {activeSelectedItem.data.targetType}
-                      </strong>
-                    </div>
-                    {activeSelectedItem.data.targetLabel && (
-                      <div className="mt-1">Label: {activeSelectedItem.data.targetLabel}</div>
-                    )}
-                  </div>
+                )}
+                <div className="flex items-center justify-between gap-2 bg-[#D2D8CA] border border-[#B6BEAE] px-2.5 py-1.5 rounded-xs font-mono text-[11px] text-[#18120F]">
+                  <strong className="text-[#0F5132] uppercase">
+                    {activeSelectedItem.data.targetType}
+                  </strong>
+                  {activeSelectedItem.data.targetLabel && (
+                    <span className="truncate text-[#4C4039]">{activeSelectedItem.data.targetLabel}</span>
+                  )}
                 </div>
                 {!(
                   navScope.level === 'vision' && navScope.visionId === activeSelectedItem.data.id
                 ) && (
-                  <div className="pt-1">
-                    <button
-                      type="button"
-                      onClick={() => enterVision(activeSelectedItem.data.id)}
-                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#0F5132] hover:bg-[#146C43] text-[#ECFDF5] font-mono text-xs font-semibold rounded-xs transition-colors cursor-pointer"
-                    >
-                      <span>Open Goals Inside Vision</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    aria-label="Open goals inside vision"
+                    title="Open goals inside vision"
+                    onClick={() => enterVision(activeSelectedItem.data.id)}
+                    className="w-full inline-flex items-center justify-center p-2 bg-[#0F5132] hover:bg-[#146C43] text-[#ECFDF5] rounded-xs transition-colors cursor-pointer"
+                  >
+                    <FolderOpen className="w-4 h-4" />
+                  </button>
                 )}
-                {(() => {
-                  const ownerId = activeSelectedItem.data.id;
-                  const targetScope = getEncompassedScopeKey('vision', ownerId);
-                  const ownerVars = getVariableDefinitionsForScopes(objectVariables, [targetScope]);
-                  const isInsideOwnerGraph = scopeKey === targetScope;
-                  return (
-                    <div className="pt-2 border-t border-[#C5CBBF] space-y-2" data-testid="scoped-vars-tile-section">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-[10px] uppercase tracking-wider text-[#6B5A4E]">
-                          Scoped Variables (Vision Inner Graph)
-                        </span>
-                        <span className="font-mono text-[10px] text-[#0F766E]">
-                          {ownerVars.length} defined
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        {ownerVars.map((v) => (
-                          <div
-                            key={v.variableKey || v.id}
-                            className="flex flex-col justify-between gap-1.5 p-2 rounded-xs bg-[#D2D8CA] border border-[#9DA594] text-[#18120F]"
-                          >
-                            <div className="flex items-center justify-between gap-1 min-w-0">
-                              <span className="font-mono text-[11px] font-bold truncate">
-                                {v.name}
-                              </span>
-                              <span className="px-1 py-px rounded-xs bg-[#0F2428] text-[#99F6E4] font-mono text-[8px] uppercase shrink-0">
-                                {v.valueType}
-                              </span>
-                            </div>
-                            <div className="font-mono text-[10px] text-[#5D5046] truncate">
-                              init: {v.value || '""'}
-                            </div>
-                            <div className="flex items-center justify-between gap-1 pt-1 border-t border-[#B6BEAE]">
-                              {isInsideOwnerGraph ? (
-                                <div className="flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSpawnScopedVariableAt(v, 'get', 220, 220)}
-                                    className="px-1.5 py-0.5 rounded-xs bg-[#0F766E] text-[#ECFDF5] font-mono text-[9px] font-semibold cursor-pointer"
-                                  >
-                                    + Get
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSpawnScopedVariableAt(v, 'set', 260, 220)}
-                                    className="px-1.5 py-0.5 rounded-xs bg-[#B45309] text-[#FFFBEB] font-mono text-[9px] font-semibold cursor-pointer"
-                                  >
-                                    + Set
-                                  </button>
-                                </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => enterVision(ownerId)}
-                                  className="font-mono text-[9px] text-[#0F5132] hover:underline cursor-pointer"
-                                >
-                                  Use inside graph →
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                aria-label={`Delete variable ${v.name}`}
-                                onClick={() => {
-                                  setObjectVariables((prev) => {
-                                    const next = prev.filter(
-                                      (item) =>
-                                        item.id !== v.id &&
-                                        (!v.variableKey || item.variableKey !== v.variableKey)
-                                    );
-                                    saveObjectVariables(next);
-                                    return next;
-                                  });
-                                }}
-                                className="p-0.5 text-[#6B5A4E] hover:text-[#B91C1C] cursor-pointer"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                        <button
-                          type="button"
-                          data-testid={`add-var-tile-vision-${ownerId}`}
-                          onClick={() =>
-                            setVarCreateDialog({
-                              ownerScope: 'vision',
-                              ownerId,
-                              name: `vision_var_${ownerVars.length + 1}`,
-                              valueType: 'string',
-                              initialValue: '',
-                            })
-                          }
-                          className="min-h-[76px] flex flex-col items-center justify-center gap-1 p-2 rounded-xs border border-dashed border-[#0F766E] bg-[#E5EAE0] hover:bg-[#D2D8CA] text-[#0F766E] font-mono text-[10px] font-semibold cursor-pointer transition-colors"
-                        >
-                          <Plus className="w-4 h-4" />
-                          <span>Add Variable</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })()}
+                {renderScopedVarsTileSection('vision', activeSelectedItem.data.id, () =>
+                  enterVision(activeSelectedItem.data.id)
+                )}
                 {renderSidebarAppearanceAndDeadline(activeSelectedItem.data.id, 'vision', {
                   defaultStart: activeSelectedItem.data.createdAt,
                   defaultDeadline: activeSelectedItem.data.deadlineAt,
@@ -4540,63 +4654,57 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 {activeSelectedItem.isCustom && (
                   <button
                     type="button"
+                    aria-label="Delete custom vision"
+                    title="Delete custom vision"
                     onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] font-mono text-xs font-semibold rounded-xs transition-colors cursor-pointer"
+                    className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs transition-colors cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete Custom Vision</span>
+                    <Trash2 className="w-4 h-4" />
                   </button>
                 )}
               </div>
             )}
 
             {activeSelectedItem.kind === 'goal' && (
-              <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
                 <div className="font-mono text-[11px] text-[#5D5046] border-b border-[#C5CBBF] pb-2 flex items-center justify-between tabular-nums">
-                  <span>
-                    Status:{' '}
-                    <strong className="uppercase text-[#B45309]">
-                      {activeSelectedItem.data.status}
-                    </strong>
-                  </span>
-                  <span>Progress: {activeSelectedItem.data.progress}%</span>
+                  <strong className="uppercase text-[#B45309]">
+                    {activeSelectedItem.data.status}
+                  </strong>
+                  <span>{activeSelectedItem.data.progress}%</span>
                 </div>
                 {activeSelectedItem.isCustom && (
-                  <div className="space-y-2 bg-[#D2D8CA] border border-[#B6BEAE] p-3 rounded-xs font-mono">
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[10px] uppercase text-[#5D5046]">Title</span>
-                      <input
-                        type="text"
-                        value={activeSelectedItem.data.title}
-                        onChange={(e) =>
-                          updateCustomDomainField(activeSelectedItem.data.id, {
-                            title: e.target.value,
-                          })
-                        }
-                        className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[10px] uppercase text-[#5D5046]">Directive</span>
-                      <textarea
-                        rows={2}
-                        value={activeSelectedItem.data.description || ''}
-                        onChange={(e) =>
-                          updateCustomDomainField(activeSelectedItem.data.id, {
-                            description: e.target.value,
-                          })
-                        }
-                        className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
-                      />
-                    </label>
+                  <div className="space-y-2 bg-[#D2D8CA] border border-[#B6BEAE] p-2.5 rounded-xs font-mono">
+                    <input
+                      type="text"
+                      aria-label="Goal title"
+                      value={activeSelectedItem.data.title}
+                      onChange={(e) =>
+                        updateCustomDomainField(activeSelectedItem.data.id, {
+                          title: e.target.value,
+                        })
+                      }
+                      className="w-full bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
+                    />
+                    <textarea
+                      rows={2}
+                      aria-label="Goal directive"
+                      value={activeSelectedItem.data.description || ''}
+                      onChange={(e) =>
+                        updateCustomDomainField(activeSelectedItem.data.id, {
+                          description: e.target.value,
+                        })
+                      }
+                      className="w-full bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
+                    />
                   </div>
                 )}
                 <NodePortFieldsSection
                   nodeId={activeSelectedItem.data.id}
                   nodeTitle={activeSelectedItem.data.title}
                   scopeLevel="goal"
-                  inputType={activeSelectedItem.data.inputType || 'any'}
-                  outputType={activeSelectedItem.data.outputType || 'any'}
+                  inputType={activeSelectedItem.data.inputType || 'string'}
+                  outputType={activeSelectedItem.data.outputType || 'string'}
                   inputFields={activeSelectedItem.data.inputFields || []}
                   outputFields={activeSelectedItem.data.outputFields || []}
                   isInsideOwnerGraph={
@@ -4613,8 +4721,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                         : activeSelectedItem.data.outputFields || [];
                     const portType =
                       dir === 'input'
-                        ? activeSelectedItem.data.inputType || 'any'
-                        : activeSelectedItem.data.outputType || 'any';
+                        ? activeSelectedItem.data.inputType || 'string'
+                        : activeSelectedItem.data.outputType || 'string';
                     updateNodePortSchema(activeSelectedItem.data.id, dir, baseFields, portType, (prev) =>
                       removePortField(prev, fieldId)
                     );
@@ -4635,167 +4743,61 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     }
                   }}
                 />
-                <div>
-                  <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#6B5A4E] mb-1.5">
-                    Goal Directive
-                  </h3>
-                  <p className="text-sm text-[#2C221D] leading-relaxed">
-                    {activeSelectedItem.data.description || activeSelectedItem.data.title}
-                  </p>
-                </div>
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between font-mono text-[11px] text-[#5D5046] tabular-nums">
+                {!activeSelectedItem.isCustom &&
+                  activeSelectedItem.data.description &&
+                  activeSelectedItem.data.description !== activeSelectedItem.data.title && (
+                    <p className="text-xs text-[#2C221D] leading-snug">
+                      {activeSelectedItem.data.description}
+                    </p>
+                  )}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between font-mono text-[10px] text-[#5D5046] tabular-nums">
                     <span>
                       {activeSelectedItem.data.maxIterations > 0
-                        ? `Loop ${activeSelectedItem.data.currentIteration} / ${activeSelectedItem.data.maxIterations}`
-                        : `Iteration ${activeSelectedItem.data.currentIteration}`}
+                        ? `${activeSelectedItem.data.currentIteration}/${activeSelectedItem.data.maxIterations}`
+                        : `#${activeSelectedItem.data.currentIteration}`}
                     </span>
                     <span>{activeSelectedItem.data.tasksCount} Tasks</span>
                   </div>
-                  <div className="w-full h-2 bg-[#C5CBBF] rounded-full overflow-hidden">
+                  <div className="w-full h-1.5 bg-[#C5CBBF] rounded-full overflow-hidden">
                     <div
                       className="h-full bg-[#B45309]"
                       style={{ width: `${activeSelectedItem.data.progress}%` }}
                     />
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2 font-mono text-xs bg-[#D2D8CA] border border-[#B6BEAE] p-3 rounded-xs tabular-nums">
-                  <div>
-                    <span className="text-[#6B5A4E]">Priority:</span>{' '}
-                    <strong className="text-[#18120F]">
-                      {activeSelectedItem.data.priority.toFixed(2)}
-                    </strong>
+                <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] bg-[#D2D8CA] border border-[#B6BEAE] p-2 rounded-xs tabular-nums">
+                  <div className="truncate">
+                    <span className="text-[#6B5A4E]">P:</span>{' '}
+                    <strong>{activeSelectedItem.data.priority.toFixed(2)}</strong>
                   </div>
-                  <div>
-                    <span className="text-[#6B5A4E]">Notoriety:</span>{' '}
-                    <strong className="text-[#18120F]">
-                      {activeSelectedItem.data.blockerNotoriety}
-                    </strong>
+                  <div className="truncate">
+                    <span className="text-[#6B5A4E]">N:</span>{' '}
+                    <strong>{activeSelectedItem.data.blockerNotoriety}</strong>
                   </div>
-                  <div>
-                    <span className="text-[#6B5A4E]">Type:</span>{' '}
-                    <strong className="text-[#18120F]">{activeSelectedItem.data.goalType}</strong>
+                  <div className="truncate">
+                    <strong>{activeSelectedItem.data.goalType}</strong>
                   </div>
                   {activeSelectedItem.data.systemKey && (
                     <div className="truncate">
-                      <span className="text-[#6B5A4E]">System:</span>{' '}
-                      <strong className="text-[#18120F]">{activeSelectedItem.data.systemKey}</strong>
+                      <strong>{activeSelectedItem.data.systemKey}</strong>
                     </div>
                   )}
                 </div>
                 {!(navScope.level === 'goal' && navScope.goalId === activeSelectedItem.data.id) && (
-                  <div className="pt-1">
-                    <button
-                      type="button"
-                      onClick={() => enterGoal(activeSelectedItem.data.id)}
-                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#B45309] hover:bg-[#92400E] text-[#FEF3C7] font-mono text-xs font-semibold rounded-xs transition-colors cursor-pointer"
-                    >
-                      <span>Open Tasks Inside Goal</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    aria-label="Open tasks inside goal"
+                    title="Open tasks inside goal"
+                    onClick={() => enterGoal(activeSelectedItem.data.id)}
+                    className="w-full inline-flex items-center justify-center p-2 bg-[#B45309] hover:bg-[#92400E] text-[#FEF3C7] rounded-xs transition-colors cursor-pointer"
+                  >
+                    <FolderOpen className="w-4 h-4" />
+                  </button>
                 )}
-                {(() => {
-                  const ownerId = activeSelectedItem.data.id;
-                  const targetScope = getEncompassedScopeKey('goal', ownerId);
-                  const ownerVars = getVariableDefinitionsForScopes(objectVariables, [targetScope]);
-                  const isInsideOwnerGraph = scopeKey === targetScope;
-                  return (
-                    <div className="pt-2 border-t border-[#C5CBBF] space-y-2" data-testid="scoped-vars-tile-section">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-[10px] uppercase tracking-wider text-[#6B5A4E]">
-                          Scoped Variables (Goal Inner Graph)
-                        </span>
-                        <span className="font-mono text-[10px] text-[#0F766E]">
-                          {ownerVars.length} defined
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        {ownerVars.map((v) => (
-                          <div
-                            key={v.variableKey || v.id}
-                            className="flex flex-col justify-between gap-1.5 p-2 rounded-xs bg-[#D2D8CA] border border-[#9DA594] text-[#18120F]"
-                          >
-                            <div className="flex items-center justify-between gap-1 min-w-0">
-                              <span className="font-mono text-[11px] font-bold truncate">
-                                {v.name}
-                              </span>
-                              <span className="px-1 py-px rounded-xs bg-[#0F2428] text-[#99F6E4] font-mono text-[8px] uppercase shrink-0">
-                                {v.valueType}
-                              </span>
-                            </div>
-                            <div className="font-mono text-[10px] text-[#5D5046] truncate">
-                              init: {v.value || '""'}
-                            </div>
-                            <div className="flex items-center justify-between gap-1 pt-1 border-t border-[#B6BEAE]">
-                              {isInsideOwnerGraph ? (
-                                <div className="flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSpawnScopedVariableAt(v, 'get', 220, 220)}
-                                    className="px-1.5 py-0.5 rounded-xs bg-[#0F766E] text-[#ECFDF5] font-mono text-[9px] font-semibold cursor-pointer"
-                                  >
-                                    + Get
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSpawnScopedVariableAt(v, 'set', 260, 220)}
-                                    className="px-1.5 py-0.5 rounded-xs bg-[#B45309] text-[#FFFBEB] font-mono text-[9px] font-semibold cursor-pointer"
-                                  >
-                                    + Set
-                                  </button>
-                                </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => enterGoal(ownerId)}
-                                  className="font-mono text-[9px] text-[#B45309] hover:underline cursor-pointer"
-                                >
-                                  Use inside graph →
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                aria-label={`Delete variable ${v.name}`}
-                                onClick={() => {
-                                  setObjectVariables((prev) => {
-                                    const next = prev.filter(
-                                      (item) =>
-                                        item.id !== v.id &&
-                                        (!v.variableKey || item.variableKey !== v.variableKey)
-                                    );
-                                    saveObjectVariables(next);
-                                    return next;
-                                  });
-                                }}
-                                className="p-0.5 text-[#6B5A4E] hover:text-[#B91C1C] cursor-pointer"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                        <button
-                          type="button"
-                          data-testid={`add-var-tile-goal-${ownerId}`}
-                          onClick={() =>
-                            setVarCreateDialog({
-                              ownerScope: 'goal',
-                              ownerId,
-                              name: `goal_var_${ownerVars.length + 1}`,
-                              valueType: 'string',
-                              initialValue: '',
-                            })
-                          }
-                          className="min-h-[76px] flex flex-col items-center justify-center gap-1 p-2 rounded-xs border border-dashed border-[#0F766E] bg-[#E5EAE0] hover:bg-[#D2D8CA] text-[#0F766E] font-mono text-[10px] font-semibold cursor-pointer transition-colors"
-                        >
-                          <Plus className="w-4 h-4" />
-                          <span>Add Variable</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })()}
+                {renderScopedVarsTileSection('goal', activeSelectedItem.data.id, () =>
+                  enterGoal(activeSelectedItem.data.id)
+                )}
                 {renderSidebarAppearanceAndDeadline(activeSelectedItem.data.id, 'goal', {
                   defaultStart: activeSelectedItem.data.createdAt,
                   defaultDeadline: activeSelectedItem.data.deadlineAt,
@@ -4804,25 +4806,23 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 {activeSelectedItem.isCustom && (
                   <button
                     type="button"
+                    aria-label="Delete custom goal"
+                    title="Delete custom goal"
                     onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] font-mono text-xs font-semibold rounded-xs transition-colors cursor-pointer"
+                    className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs transition-colors cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete Custom Goal</span>
+                    <Trash2 className="w-4 h-4" />
                   </button>
                 )}
               </div>
             )}
 
             {activeSelectedItem.kind === 'task' && (
-              <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
                 <div className="font-mono text-[11px] text-[#5D5046] border-b border-[#C5CBBF] pb-2 flex items-center justify-between gap-2">
-                  <span>
-                    Status:{' '}
-                    <strong className="uppercase text-[#0369A1]">
-                      {activeSelectedItem.data.status}
-                    </strong>
-                  </span>
+                  <strong className="uppercase text-[#0369A1]">
+                    {activeSelectedItem.data.status}
+                  </strong>
                   <span
                     className={`px-2 py-0.5 border rounded-xs font-mono text-[10px] ${leaseBadgeClass(
                       activeSelectedItem.data.occupancy.leaseState
@@ -4833,33 +4833,29 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 </div>
 
                 {activeSelectedItem.isCustom && (
-                  <div className="space-y-2 bg-[#D2D8CA] border border-[#B6BEAE] p-3 rounded-xs font-mono">
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[10px] uppercase text-[#5D5046]">Title</span>
-                      <input
-                        type="text"
-                        value={activeSelectedItem.data.title}
-                        onChange={(e) =>
-                          updateCustomDomainField(activeSelectedItem.data.id, {
-                            title: e.target.value,
-                          })
-                        }
-                        className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[10px] uppercase text-[#5D5046]">Specification</span>
-                      <textarea
-                        rows={2}
-                        value={activeSelectedItem.data.description || ''}
-                        onChange={(e) =>
-                          updateCustomDomainField(activeSelectedItem.data.id, {
-                            description: e.target.value,
-                          })
-                        }
-                        className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
-                      />
-                    </label>
+                  <div className="space-y-2 bg-[#D2D8CA] border border-[#B6BEAE] p-2.5 rounded-xs font-mono">
+                    <input
+                      type="text"
+                      aria-label="Task title"
+                      value={activeSelectedItem.data.title}
+                      onChange={(e) =>
+                        updateCustomDomainField(activeSelectedItem.data.id, {
+                          title: e.target.value,
+                        })
+                      }
+                      className="w-full bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
+                    />
+                    <textarea
+                      rows={2}
+                      aria-label="Task specification"
+                      value={activeSelectedItem.data.description || ''}
+                      onChange={(e) =>
+                        updateCustomDomainField(activeSelectedItem.data.id, {
+                          description: e.target.value,
+                        })
+                      }
+                      className="w-full bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
+                    />
                   </div>
                 )}
 
@@ -4867,8 +4863,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   nodeId={activeSelectedItem.data.id}
                   nodeTitle={activeSelectedItem.data.title}
                   scopeLevel="task"
-                  inputType={activeSelectedItem.data.inputType || 'any'}
-                  outputType={activeSelectedItem.data.outputType || 'any'}
+                  inputType={activeSelectedItem.data.inputType || 'string'}
+                  outputType={activeSelectedItem.data.outputType || 'string'}
                   inputFields={activeSelectedItem.data.inputFields || []}
                   outputFields={activeSelectedItem.data.outputFields || []}
                   isInsideOwnerGraph={
@@ -4885,8 +4881,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                         : activeSelectedItem.data.outputFields || [];
                     const portType =
                       dir === 'input'
-                        ? activeSelectedItem.data.inputType || 'any'
-                        : activeSelectedItem.data.outputType || 'any';
+                        ? activeSelectedItem.data.inputType || 'string'
+                        : activeSelectedItem.data.outputType || 'string';
                     updateNodePortSchema(activeSelectedItem.data.id, dir, baseFields, portType, (prev) =>
                       removePortField(prev, fieldId)
                     );
@@ -4909,222 +4905,78 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 />
 
                 <div className="flex items-center justify-between font-mono text-[11px] text-[#5D5046]">
-                  <span>
-                    Type:{' '}
-                    <strong className="text-[#18120F]">{activeSelectedItem.data.taskType}</strong>
-                  </span>
-                  <span>
-                    Verification:{' '}
-                    <strong className="text-[#18120F]">
-                      {activeSelectedItem.data.verificationStatus}
-                    </strong>
-                  </span>
+                  <strong className="text-[#18120F]">{activeSelectedItem.data.taskType}</strong>
+                  <strong className="text-[#18120F]">
+                    {activeSelectedItem.data.verificationStatus}
+                  </strong>
                 </div>
 
                 {activeSelectedItem.data.occupancy.agentDisplayLabel && (
-                  <div className="bg-[#D2D8CA] border border-[#B6BEAE] px-3 py-2 rounded-xs font-mono text-[11px] text-[#18120F] truncate">
-                    Holder: {activeSelectedItem.data.occupancy.agentDisplayLabel}
+                  <div className="bg-[#D2D8CA] border border-[#B6BEAE] px-2.5 py-1.5 rounded-xs font-mono text-[11px] text-[#18120F] truncate">
+                    {activeSelectedItem.data.occupancy.agentDisplayLabel}
                   </div>
                 )}
 
-                <div>
-                  <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#6B5A4E] mb-1.5">
-                    Task Specification
-                  </h3>
-                  <p className="text-sm text-[#2C221D] leading-relaxed">
-                    {activeSelectedItem.data.description || activeSelectedItem.data.title}
-                  </p>
-                </div>
+                {!activeSelectedItem.isCustom &&
+                  activeSelectedItem.data.description &&
+                  activeSelectedItem.data.description !== activeSelectedItem.data.title && (
+                    <p className="text-xs text-[#2C221D] leading-snug">
+                      {activeSelectedItem.data.description}
+                    </p>
+                  )}
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    setWorkspaceTask(activeSelectedItem.data)
-                  }
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#0F5132] hover:bg-[#146C43] text-[#ECFDF5] font-mono text-xs font-semibold rounded-xs transition-colors cursor-pointer"
-                >
-                  <span>
-                    {activeSelectedItem.data.executionActorType === 'human'
-                      ? 'Open Human Task Workspace'
-                      : 'Open Agent Task Workspace'}
-                  </span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-
-                {(() => {
-                  const ownerId = activeSelectedItem.data.id;
-                  const targetScope = getEncompassedScopeKey('task', ownerId);
-                  const ownerVars = getVariableDefinitionsForScopes(objectVariables, [targetScope]);
-                  const isInsideOwnerGraph = scopeKey === targetScope;
-                  return (
-                    <div className="pt-2 border-t border-[#C5CBBF] space-y-2" data-testid="scoped-vars-tile-section">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-[10px] uppercase tracking-wider text-[#6B5A4E]">
-                          Scoped Variables (Task Inner Graph)
-                        </span>
-                        <span className="font-mono text-[10px] text-[#0F766E]">
-                          {ownerVars.length} defined
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-2 gap-1.5">
-                        {ownerVars.map((v) => (
-                          <div
-                            key={v.variableKey || v.id}
-                            className="flex flex-col justify-between gap-1.5 p-2 rounded-xs bg-[#D2D8CA] border border-[#9DA594] text-[#18120F]"
-                          >
-                            <div className="flex items-center justify-between gap-1 min-w-0">
-                              <span className="font-mono text-[11px] font-bold truncate">
-                                {v.name}
-                              </span>
-                              <span className="px-1 py-px rounded-xs bg-[#0F2428] text-[#99F6E4] font-mono text-[8px] uppercase shrink-0">
-                                {v.valueType}
-                              </span>
-                            </div>
-                            <div className="font-mono text-[10px] text-[#5D5046] truncate">
-                              init: {v.value || '""'}
-                            </div>
-                            <div className="flex items-center justify-between gap-1 pt-1 border-t border-[#B6BEAE]">
-                              {isInsideOwnerGraph ? (
-                                <div className="flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSpawnScopedVariableAt(v, 'get', 220, 220)}
-                                    className="px-1.5 py-0.5 rounded-xs bg-[#0F766E] text-[#ECFDF5] font-mono text-[9px] font-semibold cursor-pointer"
-                                  >
-                                    + Get
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleSpawnScopedVariableAt(v, 'set', 260, 220)}
-                                    className="px-1.5 py-0.5 rounded-xs bg-[#B45309] text-[#FFFBEB] font-mono text-[9px] font-semibold cursor-pointer"
-                                  >
-                                    + Set
-                                  </button>
-                                </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => enterTask(ownerId)}
-                                  className="font-mono text-[9px] text-[#0369A1] hover:underline cursor-pointer"
-                                >
-                                  Use inside graph →
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                aria-label={`Delete variable ${v.name}`}
-                                onClick={() => {
-                                  setObjectVariables((prev) => {
-                                    const next = prev.filter(
-                                      (item) =>
-                                        item.id !== v.id &&
-                                        (!v.variableKey || item.variableKey !== v.variableKey)
-                                    );
-                                    saveObjectVariables(next);
-                                    return next;
-                                  });
-                                }}
-                                className="p-0.5 text-[#6B5A4E] hover:text-[#B91C1C] cursor-pointer"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            </div>
-                          </div>
-                        ))}
-                        <button
-                          type="button"
-                          data-testid={`add-var-tile-task-${ownerId}`}
-                          onClick={() =>
-                            setVarCreateDialog({
-                              ownerScope: 'task',
-                              ownerId,
-                              name: `task_var_${ownerVars.length + 1}`,
-                              valueType: 'string',
-                              initialValue: '',
-                            })
-                          }
-                          className="min-h-[76px] flex flex-col items-center justify-center gap-1 p-2 rounded-xs border border-dashed border-[#0F766E] bg-[#E5EAE0] hover:bg-[#D2D8CA] text-[#0F766E] font-mono text-[10px] font-semibold cursor-pointer transition-colors"
-                        >
-                          <Plus className="w-4 h-4" />
-                          <span>Add Variable</span>
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })()}
-
-                {!(navScope.level === 'task' && navScope.taskId === activeSelectedItem.data.id) && (
-                  <div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label={
+                      activeSelectedItem.data.executionActorType === 'human'
+                        ? 'Open Human Task Workspace'
+                        : 'Open Agent Task Workspace'
+                    }
+                    title={
+                      activeSelectedItem.data.executionActorType === 'human'
+                        ? 'Open Human Task Workspace'
+                        : 'Open Agent Task Workspace'
+                    }
+                    onClick={() => setWorkspaceTask(activeSelectedItem.data)}
+                    className="flex-1 inline-flex items-center justify-center p-2 bg-[#0F5132] hover:bg-[#146C43] text-[#ECFDF5] rounded-xs transition-colors cursor-pointer"
+                  >
+                    <Briefcase className="w-4 h-4" />
+                  </button>
+                  {!(navScope.level === 'task' && navScope.taskId === activeSelectedItem.data.id) && (
                     <button
                       type="button"
+                      aria-label="Focus task scope"
+                      title="Focus task scope"
                       onClick={() => enterTask(activeSelectedItem.data.id)}
-                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#0369A1] hover:bg-[#075985] text-[#F0F9FF] font-mono text-xs font-semibold rounded-xs transition-colors cursor-pointer"
+                      className="flex-1 inline-flex items-center justify-center p-2 bg-[#0369A1] hover:bg-[#075985] text-[#F0F9FF] rounded-xs transition-colors cursor-pointer"
                     >
-                      <span>Focus Task Scope</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
+                      <FolderOpen className="w-4 h-4" />
                     </button>
-                  </div>
+                  )}
+                </div>
+
+                {renderScopedVarsTileSection('task', activeSelectedItem.data.id, () =>
+                  enterTask(activeSelectedItem.data.id)
                 )}
 
-                <div>
-                  <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#6B5A4E] mb-1.5">
-                    Evaluation Script
-                  </h3>
-                  <pre className="bg-[#18120F] text-[#7DD3FC] p-3 font-mono text-[11px] rounded-xs whitespace-pre-wrap break-all">
-                    {activeSelectedItem.data.evalScript || 'No evaluation script recorded.'}
+                {activeSelectedItem.data.evalScript && (
+                  <pre className="bg-[#18120F] text-[#7DD3FC] p-2.5 font-mono text-[11px] rounded-xs whitespace-pre-wrap break-all">
+                    {activeSelectedItem.data.evalScript}
                   </pre>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 text-[11px] font-mono bg-[#D2D8CA] border border-[#B6BEAE] p-3 rounded-xs">
-                  <div className="min-w-0">
-                    <div className="uppercase tracking-wider text-[#6B5A4E] text-[10px] mb-1">
-                      Inputs
-                    </div>
-                    {activeSelectedItem.data.inputs.length === 0 ? (
-                      <span className="text-[#6B5A4E]">None</span>
-                    ) : (
-                      <ul className="space-y-0.5 text-[#18120F]">
-                        {activeSelectedItem.data.inputs.map((inp) => (
-                          <li key={inp} className="truncate">
-                            {inp}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                  <div className="min-w-0 border-l border-[#B6BEAE] pl-2">
-                    <div className="uppercase tracking-wider text-[#6B5A4E] text-[10px] mb-1">
-                      Outputs
-                    </div>
-                    {activeSelectedItem.data.outputs.length === 0 ? (
-                      <span className="text-[#6B5A4E]">None</span>
-                    ) : (
-                      <ul className="space-y-0.5 text-[#18120F]">
-                        {activeSelectedItem.data.outputs.map((out) => (
-                          <li key={out} className="truncate">
-                            {out}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                </div>
+                )}
 
                 {activeSelectedItem.data.contextLimit && (
-                  <div className="pt-2 border-t border-[#C5CBBF] space-y-1.5">
+                  <div className="pt-2 border-t border-[#C5CBBF] space-y-1">
                     {(() => {
                       const ctx = formatContextUsage(activeSelectedItem.data.contextLimit);
                       return (
                         <>
-                          <div className="flex items-center justify-between text-[11px] font-mono tabular-nums">
-                            <span className="uppercase tracking-wider text-[#6B5A4E]">
-                              Context Budget
-                            </span>
-                            <span className="text-[#18120F] font-semibold">
-                              {ctx.usedLabel} / {ctx.maxLabel} ({ctx.percent}%)
-                            </span>
+                          <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-[#18120F]">
+                            <span>{ctx.usedLabel} / {ctx.maxLabel}</span>
+                            <span>{ctx.percent}%</span>
                           </div>
-                          <div className="w-full h-2 bg-[#C5CBBF] rounded-full overflow-hidden">
+                          <div className="w-full h-1.5 bg-[#C5CBBF] rounded-full overflow-hidden">
                             <div
                               className={`h-full ${
                                 ctx.percent >= 75 ? 'bg-[#C83214]' : 'bg-[#0369A1]'
@@ -5139,24 +4991,19 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 )}
 
                 {activeSelectedItem.data.checkpoints.length > 0 && (
-                  <div className="pt-2 border-t border-[#C5CBBF] space-y-2">
-                    <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#6B5A4E]">
-                      Checkpoints ({activeSelectedItem.data.checkpoints.length})
-                    </h3>
-                    <div className="space-y-1.5">
-                      {activeSelectedItem.data.checkpoints.map((cp) => (
-                        <div
-                          key={cp.parameterId}
-                          className="bg-[#D2D8CA] border border-[#B6BEAE] p-2 rounded-xs font-mono text-[11px]"
-                        >
-                          <div className="flex items-center justify-between text-[10px] text-[#5D5046]">
-                            <span>{cp.predicateKey || cp.parameterId}</span>
-                            <span className="uppercase font-semibold">{cp.status}</span>
-                          </div>
-                          <div className="text-[#18120F] mt-0.5">{cp.objective}</div>
+                  <div className="pt-2 border-t border-[#C5CBBF] space-y-1.5">
+                    {activeSelectedItem.data.checkpoints.map((cp) => (
+                      <div
+                        key={cp.parameterId}
+                        className="bg-[#D2D8CA] border border-[#B6BEAE] p-2 rounded-xs font-mono text-[11px]"
+                      >
+                        <div className="flex items-center justify-between text-[10px] text-[#5D5046]">
+                          <span>{cp.predicateKey || cp.parameterId}</span>
+                          <span className="uppercase font-semibold">{cp.status}</span>
                         </div>
-                      ))}
-                    </div>
+                        <div className="text-[#18120F] mt-0.5">{cp.objective}</div>
+                      </div>
+                    ))}
                   </div>
                 )}
 
@@ -5175,11 +5022,12 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 {activeSelectedItem.isCustom && (
                   <button
                     type="button"
+                    aria-label="Delete custom task"
+                    title="Delete custom task"
                     onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] font-mono text-xs font-semibold rounded-xs transition-colors cursor-pointer"
+                    className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs transition-colors cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete Custom Task</span>
+                    <Trash2 className="w-4 h-4" />
                   </button>
                 )}
               </div>

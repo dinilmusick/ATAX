@@ -22,16 +22,18 @@ import {
 } from '@xyflow/react';
 import {
   AlertTriangle,
-  ArrowRight,
   Box,
   ChevronLeft,
   ChevronRight,
   Cpu,
   Database,
+  FolderOpen,
   GitBranch,
   GitMerge,
   Info,
   Loader2,
+  Palette,
+  RotateCcw,
   Server,
   Shield,
   Split,
@@ -118,6 +120,7 @@ import {
   type CompatibleSpawnOption,
   type HandleDragOrigin,
 } from '../utils/graphSpawn';
+import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
 
 interface SystemsGraphViewProps {
   refreshTick?: number;
@@ -142,22 +145,24 @@ type SelectedSystemItem =
 function SystemIcon({
   type,
   accentColor,
+  className = 'w-4 h-4 shrink-0',
 }: {
   type: string;
   accentColor: string;
+  className?: string;
 }) {
   const style = { color: accentColor };
   switch (type) {
     case 'database':
-      return <Database className="w-4 h-4 shrink-0" style={style} />;
+      return <Database className={className} style={style} />;
     case 'repository':
-      return <GitBranch className="w-4 h-4 shrink-0" style={style} />;
+      return <GitBranch className={className} style={style} />;
     case 'workspace':
-      return <Shield className="w-4 h-4 shrink-0" style={style} />;
+      return <Shield className={className} style={style} />;
     case 'service':
-      return <Server className="w-4 h-4 shrink-0" style={style} />;
+      return <Server className={className} style={style} />;
     default:
-      return <Cpu className="w-4 h-4 shrink-0" style={style} />;
+      return <Cpu className={className} style={style} />;
   }
 }
 
@@ -242,10 +247,12 @@ const SystemNode = React.memo(function SystemNode({ data, selected }: NodeProps)
   const fill = sys.customBodyColor || DEFAULT_NODE_BODY_COLORS.system;
   const palette = getContrastTextPalette(fill);
   const stroke = selected ? '#FF9E80' : '#E04819';
-  const deadlineFormatted = formatNodeDeadline(
-    (sys as { deadlineOverride?: { deadlineAt?: string }; deadlineAt?: string }).deadlineOverride?.deadlineAt ||
-    (sys as { deadlineAt?: string }).deadlineAt
-  );
+  const titleLayout = computeNodeTitleLayout({
+    title: sys.name,
+    widthPx: SYSTEM_NODE_SIZE.width - 56,
+    heightPx: SYSTEM_NODE_SIZE.height - 16,
+    compact: true,
+  });
 
   return (
     <div
@@ -286,23 +293,20 @@ const SystemNode = React.memo(function SystemNode({ data, selected }: NodeProps)
 
       <BidirectionalHandles accentColor={stroke} />
 
-      {/* Minimalist Node Body: Title and Deadline Date Only */}
-      <div className="relative z-10 w-full h-full flex flex-col items-center justify-center text-center px-6 py-3.5">
-        <h3
-          className="font-display text-sm font-bold leading-snug line-clamp-3"
-          style={{ color: palette.titleColor }}
-          title={sys.name}
-        >
-          {sys.name}
-        </h3>
-        {deadlineFormatted && (
-          <div
-            className="text-[11px] font-mono tracking-tight mt-1 font-medium"
-            style={{ color: stroke }}
+      {/* Node Body: 2/3 Icon + 1/3 Dynamically Sized Wrapped Title */}
+      <div className="relative z-10 w-full h-full flex flex-col items-center justify-between text-center px-7 py-2">
+        <div className="flex-[2] flex items-center justify-center min-h-0">
+          <SystemIcon type={sys.systemType} accentColor={stroke} className="w-12 h-12 shrink-0" />
+        </div>
+        <div className="flex-1 flex items-center justify-center min-h-0 w-full">
+          <h3
+            className="font-display w-full text-center"
+            style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
+            title={sys.name}
           >
-            {deadlineFormatted}
-          </div>
-        )}
+            {sys.name}
+          </h3>
+        </div>
       </div>
     </div>
   );
@@ -316,10 +320,12 @@ const SubsystemNode = React.memo(function SubsystemNode({ data, selected }: Node
   const fill = sub.customBodyColor || DEFAULT_NODE_BODY_COLORS.subsystem;
   const palette = getContrastTextPalette(fill);
   const stroke = selected ? '#DDD6FE' : '#A78BFA';
-  const deadlineFormatted = formatNodeDeadline(
-    (sub as { deadlineOverride?: { deadlineAt?: string }; deadlineAt?: string }).deadlineOverride?.deadlineAt ||
-    (sub as { deadlineAt?: string }).deadlineAt
-  );
+  const titleLayout = computeNodeTitleLayout({
+    title: sub.name,
+    widthPx: SUBSYSTEM_NODE_SIZE.width - 64,
+    heightPx: SUBSYSTEM_NODE_SIZE.height - 12,
+    compact: true,
+  });
 
   return (
     <div
@@ -353,23 +359,20 @@ const SubsystemNode = React.memo(function SubsystemNode({ data, selected }: Node
 
       <BidirectionalHandles accentColor={stroke} />
 
-      {/* Minimalist Node Body: Title and Deadline Date Only */}
-      <div className="relative z-10 w-full h-full flex flex-col items-center justify-center text-center px-6 py-2.5">
-        <h3
-          className="font-display text-xs font-bold leading-snug line-clamp-3"
-          style={{ color: palette.titleColor }}
-          title={sub.name}
-        >
-          {sub.name}
-        </h3>
-        {deadlineFormatted && (
-          <div
-            className="text-[10px] font-mono tracking-tight mt-1 font-medium"
-            style={{ color: stroke }}
+      {/* Node Body: 2/3 Icon + 1/3 Dynamically Sized Wrapped Title */}
+      <div className="relative z-10 w-full h-full flex flex-col items-center justify-between text-center px-8 py-1.5">
+        <div className="flex-[2] flex items-center justify-center min-h-0">
+          <SystemIcon type={sub.subsystemType} accentColor={stroke} className="w-8 h-8 shrink-0" />
+        </div>
+        <div className="flex-1 flex items-center justify-center min-h-0 w-full">
+          <h3
+            className="font-display w-full text-center"
+            style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
+            title={sub.name}
           >
-            {deadlineFormatted}
-          </div>
-        )}
+            {sub.name}
+          </h3>
+        </div>
       </div>
     </div>
   );
@@ -1492,16 +1495,18 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
     return (
       <div className="pt-3 border-t border-[#C5CBBF] space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#6B5A4E]">
-            Body Color
-          </h3>
+          <span className="inline-flex items-center text-[#6B5A4E]" title="Body color">
+            <Palette className="w-3.5 h-3.5" aria-label="Body color" />
+          </span>
           {hasCustomNodeColor && (
             <button
               type="button"
+              aria-label={`Use type default (${typeDefault})`}
+              title={`Use type default (${typeDefault})`}
               onClick={() => handleChangeNodeColor(nodeId, null)}
-              className="font-mono text-[10px] text-[#C83214] hover:underline cursor-pointer"
+              className="p-1 text-[#C83214] hover:bg-[#D2D8CA] rounded-xs cursor-pointer"
             >
-              Use Type Default ({typeDefault})
+              <RotateCcw className="w-3.5 h-3.5" />
             </button>
           )}
         </div>
@@ -1521,16 +1526,14 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
               style={{ backgroundColor: preset.color }}
             />
           ))}
-          <label className="inline-flex items-center gap-1.5 ml-auto font-mono text-[10px] text-[#5D5046] cursor-pointer">
-            <span>Custom</span>
-            <input
-              type="color"
-              aria-label="Selected system node custom body color"
-              value={currentColor}
-              onChange={(e) => handleChangeNodeColor(nodeId, e.target.value)}
-              className="w-6 h-5 border border-[#8C7263] rounded-xs cursor-pointer p-0 bg-transparent"
-            />
-          </label>
+          <input
+            type="color"
+            aria-label="Selected system node custom body color"
+            title="Custom body color"
+            value={currentColor}
+            onChange={(e) => handleChangeNodeColor(nodeId, e.target.value)}
+            className="ml-auto w-6 h-5 border border-[#8C7263] rounded-xs cursor-pointer p-0 bg-transparent"
+          />
         </div>
       </div>
     );
@@ -1847,48 +1850,41 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
             </div>
 
             {activeSelectedItem.kind === 'edge' && (
-              <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
-                <div className="bg-[#D2D8CA] border border-[#B6BEAE] p-3 rounded-xs font-mono space-y-1">
-                  <div>
-                    <span className="text-[#6B5A4E]">From:</span> {activeSelectedItem.data.source}
-                  </div>
-                  <div>
-                    <span className="text-[#6B5A4E]">To:</span> {activeSelectedItem.data.target}
-                  </div>
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
+                <div className="bg-[#D2D8CA] border border-[#B6BEAE] px-2.5 py-2 rounded-xs font-mono text-[11px] truncate">
+                  {activeSelectedItem.data.source} → {activeSelectedItem.data.target}
                 </div>
-                <label className="flex flex-col gap-1 font-mono">
-                  <span className="text-[11px] uppercase tracking-wider text-[#6B5A4E]">
-                    Edge Label
-                  </span>
-                  <input
-                    type="text"
-                    value={activeSelectedItem.data.label || ''}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setCustomEdges((prev) => {
-                        const next = prev.map((ce) =>
-                          ce.id === activeSelectedItem.data.id ? { ...ce, label: val } : ce
-                        );
-                        saveCustomEdges(next);
-                        return next;
-                      });
-                    }}
-                    className="bg-[#EEF1EA] border border-[#9DA594] px-2.5 py-1.5 rounded-xs text-[#18120F]"
-                  />
-                </label>
+                <input
+                  type="text"
+                  aria-label="Edge label"
+                  placeholder="Edge label"
+                  value={activeSelectedItem.data.label || ''}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setCustomEdges((prev) => {
+                      const next = prev.map((ce) =>
+                        ce.id === activeSelectedItem.data.id ? { ...ce, label: val } : ce
+                      );
+                      saveCustomEdges(next);
+                      return next;
+                    });
+                  }}
+                  className="w-full bg-[#EEF1EA] border border-[#9DA594] px-2.5 py-1.5 rounded-xs text-[#18120F] font-mono"
+                />
                 <button
                   type="button"
+                  aria-label="Delete connection"
+                  title="Delete connection"
                   onClick={() => handleDeleteCustomEdge(activeSelectedItem.data.id)}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] font-mono text-xs font-semibold rounded-xs transition-colors cursor-pointer"
+                  className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs transition-colors cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete Connection</span>
+                  <Trash2 className="w-4 h-4" />
                 </button>
               </div>
             )}
 
             {activeSelectedItem.kind === 'branching' && (
-              <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
                 <div className="flex items-center gap-2 font-mono text-[11px] text-[#5D5046] border-b border-[#C5CBBF] pb-2">
                   {activeSelectedItem.data.kind === 'multi_in_single_out' ? (
                     <GitMerge className="w-4 h-4 text-[#0E7490]" />
@@ -1898,11 +1894,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                     <Split className="w-4 h-4 text-[#4D7C0F]" />
                   )}
                   <span className="uppercase font-semibold">
-                    {activeSelectedItem.data.kind === 'multi_in_single_out'
-                      ? 'Multi-In / Single-Out Selector'
-                      : activeSelectedItem.data.kind === 'single_in_multi_out'
-                      ? 'Single-In / Multi-Out Selector'
-                      : 'Fan-Out Parallel Node'}
+                    {activeSelectedItem.data.kind.replace(/_/g, ' ')}
                   </span>
                 </div>
 
@@ -1910,6 +1902,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                   <span className="text-[10px] uppercase tracking-wider text-[#6B5A4E]">Title</span>
                   <input
                     type="text"
+                    aria-label="Branching node title"
                     value={activeSelectedItem.data.title}
                     onChange={(e) =>
                       updateBranchingNodeField(activeSelectedItem.data.id, { title: e.target.value })
@@ -1919,11 +1912,10 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                 </label>
 
                 <label className="flex flex-col gap-1 font-mono">
-                  <span className="text-[10px] uppercase tracking-wider text-[#6B5A4E]">
-                    Selection / Routing Rule
-                  </span>
+                  <span className="text-[10px] uppercase tracking-wider text-[#6B5A4E]">Rule</span>
                   <input
                     type="text"
+                    aria-label="Branching node rule"
                     value={activeSelectedItem.data.rule}
                     onChange={(e) =>
                       updateBranchingNodeField(activeSelectedItem.data.id, { rule: e.target.value })
@@ -1933,12 +1925,9 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                 </label>
 
                 <label className="flex flex-col gap-1 font-mono">
-                  <span className="text-[10px] uppercase tracking-wider text-[#6B5A4E]">
-                    {activeSelectedItem.data.kind === 'multi_in_single_out'
-                      ? 'Input Ports (2–4)'
-                      : 'Output Ports (2–4)'}
-                  </span>
+                  <span className="text-[10px] uppercase tracking-wider text-[#6B5A4E]">Ports</span>
                   <select
+                    aria-label="Branching port count"
                     value={activeSelectedItem.data.portCount}
                     onChange={(e) => {
                       const nextCount = Number(e.target.value);
@@ -1956,9 +1945,9 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                     }}
                     className="bg-[#EEF1EA] border border-[#9DA594] px-2.5 py-1.5 rounded-xs text-[#18120F]"
                   >
-                    <option value={2}>2 Ports</option>
-                    <option value={3}>3 Ports</option>
-                    <option value={4}>4 Ports</option>
+                    <option value={2}>2</option>
+                    <option value={3}>3</option>
+                    <option value={4}>4</option>
                   </select>
                 </label>
 
@@ -1969,101 +1958,91 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
 
                 <button
                   type="button"
+                  aria-label="Delete branching node"
+                  title="Delete branching node"
                   onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
-                  className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] font-mono text-xs font-semibold rounded-xs transition-colors cursor-pointer"
+                  className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs transition-colors cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete Branching Node</span>
+                  <Trash2 className="w-4 h-4" />
                 </button>
               </div>
             )}
 
             {activeSelectedItem.kind === 'system' && (
-              <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
                 {activeSelectedItem.data.universeName && (
-                  <div className="font-mono text-[11px] text-[#5D5046] border-b border-[#C5CBBF] pb-2">
-                    Universe:{' '}
-                    <span className="font-semibold text-[#18120F]">
-                      {activeSelectedItem.data.universeName}
-                    </span>
+                  <div className="font-mono text-[11px] font-semibold text-[#18120F] border-b border-[#C5CBBF] pb-2 truncate">
+                    {activeSelectedItem.data.universeName}
                   </div>
                 )}
 
                 {activeSelectedItem.isCustom && (
-                  <div className="space-y-2 bg-[#D2D8CA] border border-[#B6BEAE] p-3 rounded-xs font-mono">
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[10px] uppercase text-[#5D5046]">Name</span>
-                      <input
-                        type="text"
-                        value={activeSelectedItem.data.name}
-                        onChange={(e) =>
-                          updateCustomDomainField(activeSelectedItem.data.id, {
-                            title: e.target.value,
-                          })
-                        }
-                        className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[10px] uppercase text-[#5D5046]">Role Description</span>
-                      <textarea
-                        rows={2}
-                        value={activeSelectedItem.data.description}
-                        onChange={(e) =>
-                          updateCustomDomainField(activeSelectedItem.data.id, {
-                            description: e.target.value,
-                          })
-                        }
-                        className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
-                      />
-                    </label>
+                  <div className="space-y-2 bg-[#D2D8CA] border border-[#B6BEAE] p-2.5 rounded-xs font-mono">
+                    <input
+                      type="text"
+                      aria-label="System name"
+                      value={activeSelectedItem.data.name}
+                      onChange={(e) =>
+                        updateCustomDomainField(activeSelectedItem.data.id, {
+                          title: e.target.value,
+                        })
+                      }
+                      className="w-full bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
+                    />
+                    <textarea
+                      rows={2}
+                      aria-label="System role description"
+                      value={activeSelectedItem.data.description}
+                      onChange={(e) =>
+                        updateCustomDomainField(activeSelectedItem.data.id, {
+                          description: e.target.value,
+                        })
+                      }
+                      className="w-full bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
+                    />
                   </div>
                 )}
 
                 {focusedSystemId !== activeSelectedItem.data.id && (
-                  <div>
-                    <button
-                      type="button"
-                      onClick={() => enterSystem(activeSelectedItem.data.id)}
-                      className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] font-mono text-xs font-semibold rounded-xs transition-colors cursor-pointer"
-                    >
-                      <span>Open Subsystems Inside System</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    aria-label="Open subsystems inside system"
+                    title="Open subsystems inside system"
+                    onClick={() => enterSystem(activeSelectedItem.data.id)}
+                    className="w-full inline-flex items-center justify-center p-2 bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-xs transition-colors cursor-pointer"
+                  >
+                    <FolderOpen className="w-4 h-4" />
+                  </button>
                 )}
 
-                <div>
-                  <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#6B5A4E] mb-1.5">
-                    Substrate Role
-                  </h3>
-                  <p className="text-sm text-[#2C221D] leading-relaxed">
-                    {activeSelectedItem.data.description || 'No description recorded.'}
+                {!activeSelectedItem.isCustom && activeSelectedItem.data.description && (
+                  <p className="text-xs text-[#2C221D] leading-snug">
+                    {activeSelectedItem.data.description}
                   </p>
-                </div>
+                )}
 
-                <div className="grid grid-cols-4 gap-2 border-y border-[#C5CBBF] py-3 font-mono tabular-nums">
+                <div className="grid grid-cols-4 gap-2 border-y border-[#C5CBBF] py-2 font-mono tabular-nums text-center">
                   <div>
-                    <div className="text-[10px] text-[#6B5A4E]">Version</div>
-                    <div className="text-sm font-semibold">
+                    <div className="text-[9px] uppercase text-[#6B5A4E]">Ver</div>
+                    <div className="text-xs font-semibold">
                       v{activeSelectedItem.data.contextVersion}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-[#6B5A4E]">Subsys</div>
-                    <div className="text-sm font-semibold">
+                    <div className="text-[9px] uppercase text-[#6B5A4E]">Sub</div>
+                    <div className="text-xs font-semibold">
                       {activeSelectedItem.data.subsystems.length}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-[#6B5A4E]">Memories</div>
-                    <div className="text-sm font-semibold">
+                    <div className="text-[9px] uppercase text-[#6B5A4E]">Mem</div>
+                    <div className="text-xs font-semibold">
                       {activeSelectedItem.data.memoriesCount}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-[#6B5A4E]">Constraints</div>
-                    <div className="text-sm font-semibold">
+                    <div className="text-[9px] uppercase text-[#6B5A4E]">Con</div>
+                    <div className="text-xs font-semibold">
                       {activeSelectedItem.data.constraintsCount}
                     </div>
                   </div>
@@ -2072,148 +2051,115 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                 {renderDrawerColorCustomizer(activeSelectedItem.data.id, 'system')}
 
                 {Object.keys(activeSelectedItem.data.parameters || {}).length > 0 && (
-                  <div>
-                    <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#6B5A4E] mb-2">
-                      Parameters
-                    </h3>
-                    <pre className="bg-[#D2D8CA] border border-[#B6BEAE] p-2.5 font-mono text-[11px] text-[#18120F] rounded-xs overflow-x-auto whitespace-pre-wrap break-all">
-                      {JSON.stringify(activeSelectedItem.data.parameters, null, 2)}
-                    </pre>
-                  </div>
+                  <pre className="bg-[#D2D8CA] border border-[#B6BEAE] p-2.5 font-mono text-[11px] text-[#18120F] rounded-xs overflow-x-auto whitespace-pre-wrap break-all">
+                    {JSON.stringify(activeSelectedItem.data.parameters, null, 2)}
+                  </pre>
                 )}
 
-                <div>
-                  <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#6B5A4E] mb-2">
-                    Nested Subsystems
-                  </h3>
-                  {activeSelectedItem.data.subsystems.length === 0 ? (
-                    <p className="font-mono text-[11px] text-[#6B5A4E]">
-                      No nested subsystems recorded.
-                    </p>
-                  ) : (
-                    <div className="space-y-2">
-                      {activeSelectedItem.data.subsystems.map((sub) => (
-                        <div
-                          key={sub.id}
-                          className="bg-[#D2D8CA] border border-[#B6BEAE] p-2.5 rounded-xs space-y-1"
-                        >
-                          <div className="flex items-center justify-between font-mono text-[10px]">
-                            <span className="text-[#C83214] font-semibold">{sub.readableKey}</span>
-                            <span className="uppercase text-[#5A4B42]">{sub.status}</span>
-                          </div>
-                          <div className="font-semibold text-[#18120F]">{sub.name}</div>
+                {activeSelectedItem.data.subsystems.length > 0 && (
+                  <div className="space-y-1.5">
+                    {activeSelectedItem.data.subsystems.map((sub) => (
+                      <div
+                        key={sub.id}
+                        className="bg-[#D2D8CA] border border-[#B6BEAE] p-2 rounded-xs space-y-0.5"
+                      >
+                        <div className="flex items-center justify-between font-mono text-[10px]">
+                          <span className="text-[#C83214] font-semibold">{sub.readableKey}</span>
+                          <span className="uppercase text-[#5A4B42]">{sub.status}</span>
+                        </div>
+                        <div className="font-semibold text-[#18120F]">{sub.name}</div>
+                        {sub.contract && (
                           <div className="font-mono text-[10px] text-[#4C4039] break-all">
                             {sub.contract}
                           </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
 
-                <div>
-                  <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#6B5A4E] mb-2">
-                    System Functions
-                  </h3>
-                  {activeSelectedItem.data.functions.length === 0 ? (
-                    <p className="font-mono text-[11px] text-[#6B5A4E]">No functions recorded.</p>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {activeSelectedItem.data.functions.map((fn) => (
-                        <div
-                          key={fn.key}
-                          className="bg-[#D2D8CA] border border-[#B6BEAE] p-3 rounded-xs space-y-1"
-                        >
-                          <div className="font-semibold text-[#18120F]">{fn.name}</div>
-                          <div className="font-mono text-[11px] text-[#C83214]">{fn.key}</div>
-                          <div className="font-mono text-[11px] text-[#4C4039] pt-1">
-                            In: {fn.inputContract}
-                          </div>
-                          <div className="font-mono text-[11px] text-[#4C4039]">
-                            Out: {fn.outputContract}
-                          </div>
+                {activeSelectedItem.data.functions.length > 0 && (
+                  <div className="space-y-1.5">
+                    {activeSelectedItem.data.functions.map((fn) => (
+                      <div
+                        key={fn.key}
+                        className="bg-[#D2D8CA] border border-[#B6BEAE] p-2.5 rounded-xs space-y-0.5"
+                      >
+                        <div className="font-semibold text-[#18120F]">{fn.name}</div>
+                        <div className="font-mono text-[10px] text-[#C83214]">{fn.key}</div>
+                        <div className="font-mono text-[10px] text-[#4C4039] pt-0.5">
+                          {fn.inputContract} → {fn.outputContract}
                         </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {activeSelectedItem.isCustom && (
                   <button
                     type="button"
+                    aria-label="Delete custom system"
+                    title="Delete custom system"
                     onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] font-mono text-xs font-semibold rounded-xs transition-colors cursor-pointer"
+                    className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs transition-colors cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete Custom System</span>
+                    <Trash2 className="w-4 h-4" />
                   </button>
                 )}
               </div>
             )}
 
             {activeSelectedItem.kind === 'subsystem' && (
-              <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
-                <div className="font-mono text-[11px] text-[#5D5046] border-b border-[#C5CBBF] pb-2">
-                  Parent System:{' '}
-                  <span className="font-semibold text-[#18120F]">
-                    {activeSelectedItem.data.systemName}
-                  </span>
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
+                <div className="font-mono text-[11px] font-semibold text-[#18120F] border-b border-[#C5CBBF] pb-2 truncate">
+                  {activeSelectedItem.data.systemName}
                 </div>
                 {activeSelectedItem.isCustom && (
-                  <div className="space-y-2 bg-[#D2D8CA] border border-[#B6BEAE] p-3 rounded-xs font-mono">
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[10px] uppercase text-[#5D5046]">Name</span>
-                      <input
-                        type="text"
-                        value={activeSelectedItem.data.name}
-                        onChange={(e) =>
-                          updateCustomDomainField(activeSelectedItem.data.id, {
-                            title: e.target.value,
-                          })
-                        }
-                        className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1">
-                      <span className="text-[10px] uppercase text-[#5D5046]">Responsibility</span>
-                      <textarea
-                        rows={2}
-                        value={activeSelectedItem.data.description}
-                        onChange={(e) =>
-                          updateCustomDomainField(activeSelectedItem.data.id, {
-                            description: e.target.value,
-                          })
-                        }
-                        className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
-                      />
-                    </label>
+                  <div className="space-y-2 bg-[#D2D8CA] border border-[#B6BEAE] p-2.5 rounded-xs font-mono">
+                    <input
+                      type="text"
+                      aria-label="Subsystem name"
+                      value={activeSelectedItem.data.name}
+                      onChange={(e) =>
+                        updateCustomDomainField(activeSelectedItem.data.id, {
+                          title: e.target.value,
+                        })
+                      }
+                      className="w-full bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
+                    />
+                    <textarea
+                      rows={2}
+                      aria-label="Subsystem responsibility"
+                      value={activeSelectedItem.data.description}
+                      onChange={(e) =>
+                        updateCustomDomainField(activeSelectedItem.data.id, {
+                          description: e.target.value,
+                        })
+                      }
+                      className="w-full bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
+                    />
                   </div>
                 )}
-                <div>
-                  <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#6B5A4E] mb-1.5">
-                    Subsystem Responsibility
-                  </h3>
-                  <p className="text-sm text-[#2C221D] leading-relaxed">
-                    {activeSelectedItem.data.description || 'No description recorded.'}
+                {!activeSelectedItem.isCustom && activeSelectedItem.data.description && (
+                  <p className="text-xs text-[#2C221D] leading-snug">
+                    {activeSelectedItem.data.description}
                   </p>
-                </div>
-                <div>
-                  <h3 className="font-mono text-[11px] uppercase tracking-wider text-[#6B5A4E] mb-1.5">
-                    Interface Contract
-                  </h3>
-                  <pre className="bg-[#18120F] text-[#DDD6FE] p-3 font-mono text-[11px] rounded-xs whitespace-pre-wrap break-all">
-                    {activeSelectedItem.data.contract || '{}'}
+                )}
+                {activeSelectedItem.data.contract && activeSelectedItem.data.contract !== '{}' && (
+                  <pre className="bg-[#18120F] text-[#DDD6FE] p-2.5 font-mono text-[11px] rounded-xs whitespace-pre-wrap break-all">
+                    {activeSelectedItem.data.contract}
                   </pre>
-                </div>
+                )}
                 {renderDrawerColorCustomizer(activeSelectedItem.data.id, 'subsystem')}
                 {activeSelectedItem.isCustom && (
                   <button
                     type="button"
+                    aria-label="Delete custom subsystem"
+                    title="Delete custom subsystem"
                     onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
-                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] font-mono text-xs font-semibold rounded-xs transition-colors cursor-pointer"
+                    className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs transition-colors cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete Custom Subsystem</span>
+                    <Trash2 className="w-4 h-4" />
                   </button>
                 )}
               </div>

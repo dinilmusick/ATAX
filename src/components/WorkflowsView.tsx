@@ -126,6 +126,7 @@ import {
   type CompatibleSpawnOption,
   type HandleDragOrigin,
 } from '../utils/graphSpawn';
+import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
 
 interface WorkflowsViewProps {
   refreshTick?: number;
@@ -1924,24 +1925,22 @@ function WorkflowCanvas({
           selectedSubWorkflowNode ||
           selectedBranchNode ||
           selectedEdge) && (
-          <aside className="w-80 border-l border-[#382821] bg-[#1A110E] p-4 overflow-y-auto space-y-4">
+          <aside className="w-80 border-l border-[#382821] bg-[#1A110E] p-4 overflow-y-auto space-y-3">
             {selectedCapNode && (
               <>
                 <div className="flex items-center justify-between gap-2 border-b border-[#382821] pb-2">
-                  <div className="inline-flex items-center gap-1.5 font-mono text-xs font-bold uppercase text-[#DF6B3B]">
-                    <Cpu className="w-3.5 h-3.5" />
-                    Capability Node
-                  </div>
+                  <Cpu className="w-4 h-4 text-[#DF6B3B]" aria-hidden="true" />
                   <button
                     type="button"
+                    aria-label="Remove capability node"
+                    title="Remove node"
                     onClick={() => handleDeleteNode(selectedCapNode.id)}
                     className="p-1 text-[#A89688] hover:text-[#F87171] cursor-pointer"
-                    title="Remove node"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
-                <div className="space-y-1">
+                <div className="space-y-0.5">
                   <div className="font-display text-sm font-bold text-[#F7F3EC]">
                     {selectedCapNode.label}
                   </div>
@@ -1954,22 +1953,27 @@ function WorkflowCanvas({
                   if (!cap) return null;
                   return (
                     <div className="space-y-2 text-xs text-[#CBBFB2]">
-                      {cap.description && <p>{cap.description}</p>}
-                      <div className="font-mono text-[11px] space-y-1 pt-2 border-t border-[#382821]">
-                        <div className="flex items-center gap-1.5 text-[#C084FC]">
-                          <BookOpen className="w-3 h-3" /> Skills: {cap.skills.length}
+                      {cap.description && <p className="leading-snug">{cap.description}</p>}
+                      <div className="grid grid-cols-5 gap-1 pt-2 border-t border-[#382821] font-mono text-[11px] text-center">
+                        <div className="flex flex-col items-center gap-0.5 text-[#C084FC]" title="Skills">
+                          <BookOpen className="w-3.5 h-3.5" />
+                          <span>{cap.skills.length}</span>
                         </div>
-                        <div className="flex items-center gap-1.5 text-[#38BDF8]">
-                          <Terminal className="w-3 h-3" /> Scripts: {cap.scripts.length}
+                        <div className="flex flex-col items-center gap-0.5 text-[#38BDF8]" title="Scripts">
+                          <Terminal className="w-3.5 h-3.5" />
+                          <span>{cap.scripts.length}</span>
                         </div>
-                        <div className="flex items-center gap-1.5 text-[#F59E0B]">
-                          <FolderGit2 className="w-3 h-3" /> Repos: {cap.repos.length}
+                        <div className="flex flex-col items-center gap-0.5 text-[#F59E0B]" title="Repos">
+                          <FolderGit2 className="w-3.5 h-3.5" />
+                          <span>{cap.repos.length}</span>
                         </div>
-                        <div className="flex items-center gap-1.5 text-[#DF6B3B]">
-                          <Globe className="w-3 h-3" /> API Endpoints: {cap.endpoints.length}
+                        <div className="flex flex-col items-center gap-0.5 text-[#DF6B3B]" title="API Endpoints">
+                          <Globe className="w-3.5 h-3.5" />
+                          <span>{cap.endpoints.length}</span>
                         </div>
-                        <div className="flex items-center gap-1.5 text-[#10B981]">
-                          <Server className="w-3 h-3" /> MCP Servers: {cap.mcpServers.length}
+                        <div className="flex flex-col items-center gap-0.5 text-[#10B981]" title="MCP Servers">
+                          <Server className="w-3.5 h-3.5" />
+                          <span>{cap.mcpServers.length}</span>
                         </div>
                       </div>
                     </div>
@@ -1986,14 +1990,15 @@ function WorkflowCanvas({
                   </div>
                   <button
                     type="button"
+                    aria-label="Remove aspect node"
+                    title="Remove node"
                     onClick={() => handleDeleteNode(selectedAspectNode.id)}
                     className="p-1 text-[#A89688] hover:text-[#F87171] cursor-pointer"
-                    title="Remove node"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
-                <div className="space-y-1">
+                <div className="space-y-0.5">
                   <div className="font-display text-sm font-bold text-[#F7F3EC]">
                     {selectedAspectNode.title}
                   </div>
@@ -2002,33 +2007,27 @@ function WorkflowCanvas({
                   </div>
                 </div>
                 {selectedAspectNode.inputs.length > 0 && (
-                  <div className="space-y-1">
-                    <div className="font-mono text-[10px] uppercase text-[#9C8A7C]">Inputs</div>
-                    <div className="flex flex-wrap gap-1">
-                      {selectedAspectNode.inputs.map((inp) => (
-                        <span
-                          key={inp}
-                          className="font-mono text-[10px] px-1.5 py-0.5 bg-[#120C0A] border border-[#382821] text-[#93C5FD] rounded-xs"
-                        >
-                          {inp}
-                        </span>
-                      ))}
-                    </div>
+                  <div className="flex flex-wrap gap-1">
+                    {selectedAspectNode.inputs.map((inp) => (
+                      <span
+                        key={inp}
+                        className="font-mono text-[10px] px-1.5 py-0.5 bg-[#120C0A] border border-[#382821] text-[#93C5FD] rounded-xs"
+                      >
+                        {inp}
+                      </span>
+                    ))}
                   </div>
                 )}
                 {selectedAspectNode.outputs.length > 0 && (
-                  <div className="space-y-1">
-                    <div className="font-mono text-[10px] uppercase text-[#9C8A7C]">Outputs</div>
-                    <div className="flex flex-wrap gap-1">
-                      {selectedAspectNode.outputs.map((out) => (
-                        <span
-                          key={out}
-                          className="font-mono text-[10px] px-1.5 py-0.5 bg-[#120C0A] border border-[#382821] text-[#6EE7B7] rounded-xs"
-                        >
-                          {out}
-                        </span>
-                      ))}
-                    </div>
+                  <div className="flex flex-wrap gap-1">
+                    {selectedAspectNode.outputs.map((out) => (
+                      <span
+                        key={out}
+                        className="font-mono text-[10px] px-1.5 py-0.5 bg-[#120C0A] border border-[#382821] text-[#6EE7B7] rounded-xs"
+                      >
+                        {out}
+                      </span>
+                    ))}
                   </div>
                 )}
                 <div className="space-y-2 pt-2 border-t border-[#382821]">
@@ -2074,10 +2073,7 @@ function WorkflowCanvas({
               return (
                 <>
                   <div className="flex items-center justify-between gap-2 border-b border-[#382821] pb-2">
-                    <div className="inline-flex items-center gap-1.5 font-mono text-xs font-bold uppercase text-[#A78BFA]">
-                      <Workflow className="w-3.5 h-3.5" />
-                      Sub-Workflow Call
-                    </div>
+                    <Workflow className="w-4 h-4 text-[#A78BFA]" aria-hidden="true" />
                     <button
                       type="button"
                       aria-label="Remove sub-workflow node"
@@ -2088,44 +2084,40 @@ function WorkflowCanvas({
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
                   </div>
-                  <div className="space-y-1">
+                  <div className="space-y-0.5">
                     <div className="font-display text-sm font-bold text-[#F7F3EC]">
                       {targetWf?.name || selectedSubWorkflowNode.label}
                     </div>
                     {targetWf?.description && (
-                      <p className="text-xs text-[#CBBFB2]">{targetWf.description}</p>
+                      <p className="text-xs text-[#CBBFB2] leading-snug">{targetWf.description}</p>
                     )}
                   </div>
-                  <div className="font-mono text-[11px] text-[#A89688] space-y-1 pt-2 border-t border-[#382821]">
-                    <div>Capabilities: {summary.capabilityCount}</div>
-                    <div>Nested Sub-Workflows: {summary.nestedWorkflowCount}</div>
-                    <div>Aspects: {summary.aspectCount}</div>
+                  <div className="flex items-center justify-between font-mono text-[11px] text-[#A89688] pt-2 border-t border-[#382821] tabular-nums">
+                    <span>{summary.capabilityCount} cap</span>
+                    <span>{summary.nestedWorkflowCount} sub</span>
+                    <span>{summary.aspectCount} asp</span>
                   </div>
                   {summary.stepLabels.length > 0 && (
-                    <div className="space-y-1">
-                      <div className="font-mono text-[10px] uppercase text-[#9C8A7C]">
-                        Included Steps
-                      </div>
-                      <div className="flex flex-wrap gap-1">
-                        {summary.stepLabels.map((step, i) => (
-                          <span
-                            key={`${step}-${i}`}
-                            className="font-mono text-[10px] px-1.5 py-0.5 bg-[#120C0A] border border-[#382821] text-[#DDD6FE] rounded-xs"
-                          >
-                            {step}
-                          </span>
-                        ))}
-                      </div>
+                    <div className="flex flex-wrap gap-1">
+                      {summary.stepLabels.map((step, i) => (
+                        <span
+                          key={`${step}-${i}`}
+                          className="font-mono text-[10px] px-1.5 py-0.5 bg-[#120C0A] border border-[#382821] text-[#DDD6FE] rounded-xs"
+                        >
+                          {step}
+                        </span>
+                      ))}
                     </div>
                   )}
                   {targetWf && (
                     <button
                       type="button"
+                      aria-label={`Open sub-workflow ${targetWf.name}`}
+                      title={`Open ${targetWf.name}`}
                       onClick={() => onOpenSubWorkflow(targetWf.id)}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-mono bg-[#2A1F42] hover:bg-[#3A2B5A] border border-[#A78BFA]/50 text-[#EDE9FE] rounded-xs cursor-pointer"
+                      className="w-full inline-flex items-center justify-center p-2 bg-[#2A1F42] hover:bg-[#3A2B5A] border border-[#A78BFA]/50 text-[#EDE9FE] rounded-xs cursor-pointer"
                     >
-                      <span>Open Sub-Workflow</span>
-                      <ArrowUpRight className="w-3.5 h-3.5" />
+                      <ArrowUpRight className="w-4 h-4" />
                     </button>
                   )}
                 </>
@@ -2135,9 +2127,7 @@ function WorkflowCanvas({
             {selectedBranchNode && (
               <>
                 <div className="flex items-center justify-between gap-2 border-b border-[#382821] pb-2">
-                  <div className="font-mono text-xs font-bold uppercase text-[#DF6B3B]">
-                    Branching Node
-                  </div>
+                  <GitBranch className="w-4 h-4 text-[#DF6B3B]" aria-hidden="true" />
                   <button
                     type="button"
                     title="Remove node"
@@ -2180,9 +2170,7 @@ function WorkflowCanvas({
                     />
                   </label>
                   <label className="block space-y-1">
-                    <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">
-                      Ports (2–4)
-                    </span>
+                    <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Ports</span>
                     <input
                       type="number"
                       min={2}
@@ -2212,9 +2200,7 @@ function WorkflowCanvas({
             {selectedEdge && (
               <>
                 <div className="flex items-center justify-between gap-2 border-b border-[#382821] pb-2">
-                  <div className="font-mono text-xs font-bold uppercase text-[#DF6B3B]">
-                    Workflow Edge
-                  </div>
+                  <ChevronRight className="w-4 h-4 text-[#DF6B3B]" aria-hidden="true" />
                   <button
                     type="button"
                     title="Remove edge"
@@ -2228,21 +2214,20 @@ function WorkflowCanvas({
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
-                <label className="block space-y-1 text-xs">
-                  <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Edge Label</span>
-                  <input
-                    type="text"
-                    value={selectedEdge.label || ''}
-                    onChange={(e) =>
-                      persistCustomEdges((prev) =>
-                        prev.map((ce) =>
-                          ce.id === selectedEdge.id ? { ...ce, label: e.target.value } : ce
-                        )
+                <input
+                  type="text"
+                  aria-label="Edge label"
+                  placeholder="Edge label"
+                  value={selectedEdge.label || ''}
+                  onChange={(e) =>
+                    persistCustomEdges((prev) =>
+                      prev.map((ce) =>
+                        ce.id === selectedEdge.id ? { ...ce, label: e.target.value } : ce
                       )
-                    }
-                    className="w-full bg-[#120C0A] border border-[#433129] px-2 py-1 rounded-xs text-[#F7F3EC]"
-                  />
-                </label>
+                    )
+                  }
+                  className="w-full bg-[#120C0A] border border-[#433129] px-2 py-1 rounded-xs text-xs text-[#F7F3EC]"
+                />
               </>
             )}
           </aside>
@@ -2300,10 +2285,6 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
 
   const activeWorkflow =
     workflowTrail.length > 0 ? workflowTrail[workflowTrail.length - 1] : null;
-
-  const capNodesAll = loadWorkflowCapabilityNodes();
-  const subWorkflowNodesAll = loadWorkflowSubWorkflowNodes();
-  const customEdgesAll = loadCustomEdges();
 
   const handleCreateWorkflow = (e: React.FormEvent) => {
     e.preventDefault();
@@ -2375,24 +2356,19 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#382821] pb-5">
-        <div>
-          <h2 className="font-display text-2xl font-bold tracking-tight text-[#F7F3EC]">
-            Capability Workflows
-          </h2>
-          <p className="text-sm text-[#B9AA9D] mt-1">
-            Drag tiles to reorder workflows, or open any workflow to chain capabilities, scripts,
-            APIs, MCP servers, repos, skills, and branching logic.
-          </p>
-        </div>
+      <div className="flex items-center justify-between gap-4 border-b border-[#382821] pb-4">
+        <h2 className="font-display text-2xl font-bold tracking-tight text-[#F7F3EC]">
+          Capability Workflows
+        </h2>
 
         <button
           type="button"
+          aria-label="Create workflow"
+          title="Create workflow"
           onClick={() => setCreating((v) => !v)}
-          className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-mono uppercase tracking-wider bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-sm cursor-pointer self-start sm:self-auto"
+          className="inline-flex items-center justify-center p-2 bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-sm cursor-pointer"
         >
           <Plus className="w-4 h-4" />
-          New Workflow
         </button>
       </div>
 
@@ -2438,15 +2414,20 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
       )}
 
       {workflows.length === 0 ? (
-        <div className="border border-[#3B2A23] bg-[#1B120F] p-12 text-center space-y-3 rounded-sm">
-          <Workflow className="w-8 h-8 text-[#DF6B3B] mx-auto" />
+        <div className="border border-[#3B2A23] bg-[#1B120F] p-12 flex flex-col items-center justify-center gap-3 rounded-sm">
+          <Workflow className="w-10 h-10 text-[#DF6B3B]" aria-hidden="true" />
           <div className="font-display text-base font-semibold text-[#F7F3EC]">
             No Workflows Yet
           </div>
-          <p className="text-xs text-[#B9AA9D] max-w-md mx-auto">
-            Create your first workflow to chain capabilities together using their MCP, API, script,
-            repository, and skill nodes.
-          </p>
+          <button
+            type="button"
+            aria-label="Create first workflow"
+            title="Create workflow"
+            onClick={() => setCreating(true)}
+            className="p-2.5 bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-xs cursor-pointer"
+          >
+            <Plus className="w-5 h-5" />
+          </button>
         </div>
       ) : (
         <div className="border border-[#382821] bg-[#160F0D] rounded-sm">
@@ -2461,12 +2442,24 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
               setWorkflows(next);
               saveWorkflows(next);
             }}
+            trailingSlot={
+              <button
+                type="button"
+                aria-label="New workflow"
+                title="New workflow"
+                onClick={() => setCreating(true)}
+                className="h-[108px] rounded-xs border border-dashed border-[#DF6B3B]/60 bg-[#211613]/60 hover:bg-[#2A1D18] text-[#DF6B3B] flex items-center justify-center cursor-pointer transition-colors"
+              >
+                <Plus className="w-7 h-7" />
+              </button>
+            }
             renderTile={(wf) => {
-              const nodeCount = capNodesAll.filter((n) => n.workflowId === wf.id).length;
-              const subCount = subWorkflowNodesAll.filter((n) => n.workflowId === wf.id).length;
-              const edgeCount = customEdgesAll.filter(
-                (e) => e.scopeKey === `workflow:${wf.id}`
-              ).length;
+              const layout = computeNodeTitleLayout({
+                title: wf.name,
+                widthPx: 180,
+                heightPx: 108,
+                compact: true,
+              });
               return (
                 <SortableTile
                   key={wf.id}
@@ -2474,40 +2467,35 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
                   className="bg-[#211613] border-[#433129] hover:border-[#DF6B3B]"
                   ariaLabel={`Open workflow ${wf.name}`}
                   onClick={() => setWorkflowStack([wf.id])}
-                  header={
-                    <>
-                      <span className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-[#DF6B3B] truncate">
-                        <Workflow className="w-3 h-3 shrink-0" />
-                        <span>{wf.status}</span>
-                      </span>
+                  body={
+                    <div className="relative h-full w-full flex flex-col items-center justify-between pt-1 pb-0.5">
                       <span
                         role="button"
                         tabIndex={0}
                         aria-label={`Delete workflow ${wf.name}`}
+                        title={`Delete ${wf.name}`}
                         onClick={(e) => handleDeleteWorkflow(wf.id, e)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             handleDeleteWorkflow(wf.id, e as unknown as React.MouseEvent);
                           }
                         }}
-                        className="p-0.5 text-[#8C7263] hover:text-[#F87171] cursor-pointer"
+                        className="absolute top-0 right-0 p-0.5 text-[#8C7263] hover:text-[#F87171] cursor-pointer"
                       >
                         <Trash2 className="w-3 h-3" />
                       </span>
-                    </>
-                  }
-                  body={
-                    <div className="space-y-0.5">
-                      <div className="font-display text-sm font-semibold text-[#F7F3EC] truncate">
-                        {wf.name}
+                      <div className="flex-[2] w-full flex items-center justify-center min-h-0">
+                        <Workflow className="w-9 h-9 text-[#DF6B3B]" aria-hidden="true" />
                       </div>
-                      <div className="text-[11px] text-[#A89688] truncate">{wf.description}</div>
+                      <div className="flex-1 w-full flex items-center justify-center px-1 min-h-0 overflow-hidden">
+                        <div
+                          className="font-display font-semibold text-[#F7F3EC] text-center w-full"
+                          style={getNodeTitleWrapStyle('#F7F3EC', layout)}
+                        >
+                          {wf.name}
+                        </div>
+                      </div>
                     </div>
-                  }
-                  footer={
-                    <span className="font-mono text-[10px] text-[#9C8A7C]">
-                      {nodeCount} cap{subCount > 0 ? ` · ${subCount} sub` : ''} · {edgeCount} edges
-                    </span>
                   }
                 />
               );
