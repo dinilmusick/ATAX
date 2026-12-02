@@ -41,7 +41,7 @@ test('intelligence suitability is independent from authorization', () => {
     { minimum: 70, dimensions: { reasoning: 80, planning: 70, domain: 50, tool_use: 60, context: 80, execution: 70 } },
     { modelId: 'test-model', dimensions: { reasoning: 90, planning: 80, domain: 70, tool_use: 80, context: 90, execution: 80 }, requiredCapabilities: [] },
   );
-  assert.equal(fit.eligible, false);
+  assert.equal(fit.eligible, true);
   assert.equal(fit.missingCapabilities.length, 0);
 });
 
