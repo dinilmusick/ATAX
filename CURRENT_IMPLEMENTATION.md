@@ -2,7 +2,7 @@
 
 Status: canonical implementation plan
 Target branch: main
-Purpose: define and scaffold the unified Capability / Service / Account / Code model and its execution routing.
+Purpose: define and scaffold the unified Capability / Service / Account / Code model plus the canonical WorkSocket, decomposition, intelligence-routing and transient-agent hydration contracts.
 Execution model: external transient agents; ATAX is the durable control plane, state, orchestration, and tool surface. ATAX does not spawn, schedule, or become the target runtime.
 
 ## 0. SOURCE OF TRUTH
@@ -247,7 +247,100 @@ A workflow may:
 
 Capability composition is the orchestration boundary. Provider-specific routing must remain below this layer.
 
-## 5. PROVIDER / SERVICE MODEL
+## 4A. CANONICAL WORKSOCKET / DECOMPOSITION / INTELLIGENCE MODEL
+
+Work is represented by one WorkSocket lifecycle. Socket kinds are exactly:
+- system
+- subsystem
+- vision
+- goal
+- task
+
+There is **no Target layer** in the canonical WorkSocket hierarchy.
+
+The decomposition contract is:
+
+Vision
+  ↓ decomposition/strategy work
+Goal Flow
+  ├─ sequence
+  ├─ parallel
+  ├─ join
+  └─ conditional
+       ↓
+Goal
+  ↓ decomposition work
+Task Flow
+  ├─ sequence
+  ├─ parallel
+  ├─ join
+  └─ conditional
+       ↓
+Task
+  ↓
+actual implementation/execution work
+
+Creating a Vision therefore includes work to determine the Goal Flow that can achieve it: child Goals, dependencies, inputs, outputs, branching conditions, joins, and execution order. Creating a Goal includes the analogous work of determining its Task Flow. A Task is the execution boundary and does not decompose into child work sockets.
+
+Every WorkSocket may carry:
+- deadline;
+- priority/status;
+- bounded context;
+- intelligence requirement;
+- capability/tool requirements;
+- inputs/outputs;
+- parent authority;
+- evidence and verification state.
+
+### Intelligence
+
+Intelligence is a model-agnostic suitability signal, never an authorization boundary.
+
+Each inference model has an intelligence profile with:
+- scalar intelligence_score (0–100);
+- dimension scores: reasoning, planning, domain, tool_use, context, execution;
+- supported capabilities;
+- confidence and score version;
+- evidence/calibration metadata.
+
+Each WorkSocket has an intelligence requirement with:
+- minimum score;
+- dimension requirements;
+- dimension weights;
+- required capabilities.
+
+Routing computes suitability first, then combines it with deadline urgency, health and available quota. Authorization, claim ownership, leases, generation and tool scope remain independently enforced.
+
+### Transient internal-agent pacing
+
+External callers activate the ATAX MCP surface. Each activation advances a provider/model daily-quota counter. The quota layer calculates an instantiation opportunity gradually across the expected daily call volume rather than creating the full quota at once.
+
+When an opportunity is issued:
+1. the external/runtime layer obtains an inference model/account;
+2. the transient agent is hydrated into the canonical ledger with bounded context;
+3. the agent discovers compatible WorkSockets;
+4. the best socket is selected using intelligence suitability and deadline ordering;
+5. normal claim/lease/capability enforcement still applies;
+6. the agent executes externally and records evidence;
+7. the transient instance expires or finalizes and does not become a resident ATAX agent.
+
+ATAX stores the durable identity, quota, routing and hydration state; it does not become a resident agent runtime.
+
+### Decomposition contract
+
+Canonical flow edges are sequence, parallel, join, and conditional. A Vision may contain only Goal children; a Goal may contain only Task children; Tasks are execution sockets. Flow inputs/outputs and conditional predicates are persisted as typed JSON contracts and validated before persistence.
+
+### Acceptance invariants
+
+- No Target node is required or introduced by the WorkSocket model.
+- Vision decomposition produces Goal Flow state before Goal execution.
+- Goal decomposition produces Task Flow state before Task execution.
+- Intelligence suitability cannot grant authority.
+- Deadline urgency cannot override intelligence eligibility.
+- Child authority is bounded by the parent.
+- Context exhaustion forces atomization or terminal failure.
+- Transient internal agents are hydrated with bounded context and must still use the canonical claim/lease lifecycle.
+- Daily provider/model quota is paced across caller activations.\n\n## 5. PROVIDER / SERVICE MODEL
 
 Provider is infrastructure/account identity, not the primary ATAX ontology.
 
