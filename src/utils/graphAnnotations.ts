@@ -12,6 +12,7 @@ import type {
   GroupingBoxItem,
   NodeColorPreferences,
   NodeDeadlineOverride,
+  NodeIconPreferences,
   NodeTypeKey,
   ObjectVariableItem,
   ObjectVariableOperation,
@@ -33,6 +34,7 @@ import {
   saveSavedViewportsMap,
 } from './graphViewport';
 import { createDefaultPortFields } from './graphFields';
+import { DEFAULT_NODE_SPRITE_ICONS } from './spriteIcons';
 
 export const DEFAULT_NODE_BODY_COLORS: Record<NodeTypeKey, string> = {
   vision: '#0A2920',
@@ -87,6 +89,7 @@ export const GROUP_BOX_COLORS: Array<{ label: string; hex: string }> = [
 
 const STORAGE_KEYS = {
   colors: 'atax.nodeColors.v1',
+  icons: 'atax.nodeIcons.v1',
   stickyNotes: 'atax.stickyNotes.v1',
   groupBoxes: 'atax.groupBoxes.v1',
   deadlines: 'atax.nodeDeadlines.v1',
@@ -146,6 +149,7 @@ export function syncVisualStateToServer(): void {
         savedPositions: loadSavedNodePositions(),
         savedViewports: loadSavedViewports(),
         nodeColors: loadNodeColorPreferences(),
+        nodeIcons: loadNodeIconPreferences(),
         deadlineOverrides: loadDeadlineOverrides(),
         nodePortSchemas: loadNodePortSchemas(),
         scriptNodes: loadScriptNodes(),
@@ -231,6 +235,9 @@ export async function pullVisualStateFromServer(): Promise<boolean> {
     }
     if (data.nodeColors && typeof data.nodeColors === 'object') {
       writeJsonToStorage(STORAGE_KEYS.colors, data.nodeColors, false);
+    }
+    if (data.nodeIcons && typeof data.nodeIcons === 'object') {
+      writeJsonToStorage(STORAGE_KEYS.icons, data.nodeIcons, false);
     }
     if (data.deadlineOverrides && typeof data.deadlineOverrides === 'object') {
       writeJsonToStorage(STORAGE_KEYS.deadlines, data.deadlineOverrides, false);
@@ -319,6 +326,29 @@ export function resolveNodeBodyColor(
     return prefs.byNodeId[nodeId];
   }
   return prefs.byType[nodeType] || DEFAULT_NODE_BODY_COLORS[nodeType];
+}
+
+export function loadNodeIconPreferences(): NodeIconPreferences {
+  const defaults: NodeIconPreferences = {
+    byType: { ...DEFAULT_NODE_SPRITE_ICONS },
+    byNodeId: {},
+  };
+  const parsed = readJsonFromStorage<Partial<NodeIconPreferences> | null>(
+    STORAGE_KEYS.icons,
+    null
+  );
+  if (!parsed || typeof parsed !== 'object') return defaults;
+  return {
+    byType: {
+      ...DEFAULT_NODE_SPRITE_ICONS,
+      ...(parsed.byType && typeof parsed.byType === 'object' ? parsed.byType : {}),
+    },
+    byNodeId: parsed.byNodeId && typeof parsed.byNodeId === 'object' ? parsed.byNodeId : {},
+  };
+}
+
+export function saveNodeIconPreferences(prefs: NodeIconPreferences): void {
+  writeJsonToStorage(STORAGE_KEYS.icons, prefs);
 }
 
 export function loadStickyNotes(): StickyNoteItem[] {

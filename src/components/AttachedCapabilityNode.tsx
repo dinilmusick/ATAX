@@ -1,9 +1,11 @@
 import React from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { Cpu, Trash2, Workflow } from 'lucide-react';
+import { Trash2 } from 'lucide-react';
 import { DEFAULT_NODE_BODY_COLORS } from '../utils/graphAnnotations';
 import { getContrastTextPalette } from '../utils/deadlineHighlight';
 import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
+import { resolveNodeSpriteState } from '../utils/spriteIcons';
+import { SpriteIcon } from './SpriteIcon';
 
 export const ATTACHED_CAPABILITY_NODE_SIZE = { width: 210, height: 108 };
 
@@ -19,6 +21,7 @@ export interface AttachedCapabilityNodeData extends Record<string, unknown> {
   isActive?: boolean;
   hideHandles?: boolean;
   customBodyColor?: string;
+  customIconId?: string;
   onDelete?: (id: string) => void;
 }
 
@@ -31,6 +34,10 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
   const isActive = Boolean(item.isActive);
   const hasUsage = typeof item.usageCount === 'number';
   const usageCount = item.usageCount ?? 0;
+  const spriteState = resolveNodeSpriteState({
+    isActive,
+    status: isActive ? 'active' : 'idle',
+  });
   const accentColor = isActive ? '#2DD4BF' : isWorkflow ? '#A78BFA' : '#DF6B3B';
   const bgColor = item.customBodyColor || DEFAULT_NODE_BODY_COLORS.attached_capability || '#20132C';
   const palette = getContrastTextPalette(bgColor);
@@ -105,11 +112,12 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
       )}
 
       <div className="flex-[2] flex items-center justify-center min-h-0">
-        {isWorkflow ? (
-          <Workflow className="w-10 h-10 shrink-0" style={{ color: accentColor }} />
-        ) : (
-          <Cpu className="w-10 h-10 shrink-0" style={{ color: accentColor }} />
-        )}
+        <SpriteIcon
+          packId={item.customIconId}
+          fallbackRole={isWorkflow ? 'sub_workflow' : 'attached_capability'}
+          state={spriteState}
+          size={44}
+        />
       </div>
 
       <div className="flex-1 flex items-center justify-center text-center min-h-0 px-1">

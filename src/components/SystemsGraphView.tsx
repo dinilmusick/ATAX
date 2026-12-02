@@ -22,11 +22,9 @@ import {
 } from '@xyflow/react';
 import {
   AlertTriangle,
-  Box,
   ChevronLeft,
   ChevronRight,
   Cpu,
-  Database,
   FolderOpen,
   GitBranch,
   GitMerge,
@@ -35,8 +33,6 @@ import {
   Palette,
   RefreshCw,
   RotateCcw,
-  Server,
-  Shield,
   Split,
   Trash2,
   X,
@@ -49,6 +45,7 @@ import type {
   CustomEdgeItem,
   GroupingBoxItem,
   NodeColorPreferences,
+  NodeIconPreferences,
   NodeTypeKey,
   SavedNodePositionsMap,
   StickyNoteItem,
@@ -78,6 +75,7 @@ import {
   loadCustomEdges,
   loadGroupingBoxes,
   loadNodeColorPreferences,
+  loadNodeIconPreferences,
   loadSavedNodePositions,
   loadStickyNotes,
   NODE_COLOR_PRESETS,
@@ -88,10 +86,19 @@ import {
   saveCustomEdges,
   saveGroupingBoxes,
   saveNodeColorPreferences,
+  saveNodeIconPreferences,
   saveSavedNodePositions,
   saveStickyNotes,
   syncVisualStateToServer,
 } from '../utils/graphAnnotations';
+import {
+  DEFAULT_NODE_SPRITE_ICONS,
+  resolveNodeSpriteIconId,
+  resolveNodeSpriteState,
+} from '../utils/spriteIcons';
+import { SpriteIcon } from './SpriteIcon';
+import { SpriteIconPicker } from './SpriteIconPicker';
+import { GraphAppearancePopover } from './GraphAppearancePopover';
 import {
   computeOriginViewport,
   getStoredViewport,
@@ -132,10 +139,12 @@ interface SystemsGraphViewProps {
 type SubsystemNodeData = SubstrateSubsystem & {
   systemName: string;
   customBodyColor?: string;
+  customIconId?: string;
 };
 
 type EnrichedSystemNodeData = SubstrateSystem & {
   customBodyColor?: string;
+  customIconId?: string;
 };
 
 type SelectedSystemItem =
@@ -143,30 +152,6 @@ type SelectedSystemItem =
   | { kind: 'subsystem'; data: SubsystemNodeData; isCustom?: boolean }
   | { kind: 'branching'; data: BranchingNodeItem }
   | { kind: 'edge'; data: CustomEdgeItem };
-
-function SystemIcon({
-  type,
-  accentColor,
-  className = 'w-4 h-4 shrink-0',
-}: {
-  type: string;
-  accentColor: string;
-  className?: string;
-}) {
-  const style = { color: accentColor };
-  switch (type) {
-    case 'database':
-      return <Database className={className} style={style} />;
-    case 'repository':
-      return <GitBranch className={className} style={style} />;
-    case 'workspace':
-      return <Shield className={className} style={style} />;
-    case 'service':
-      return <Server className={className} style={style} />;
-    default:
-      return <Cpu className={className} style={style} />;
-  }
-}
 
 function BidirectionalHandles({ accentColor = '#E04819' }: { accentColor?: string }) {
   return (
@@ -298,7 +283,12 @@ const SystemNode = React.memo(function SystemNode({ data, selected }: NodeProps)
       {/* Node Body: 2/3 Icon + 1/3 Dynamically Sized Wrapped Title */}
       <div className="relative z-10 w-full h-full flex flex-col items-center justify-between text-center px-7 py-2">
         <div className="flex-[2] flex items-center justify-center min-h-0">
-          <SystemIcon type={sys.systemType} accentColor={stroke} className="w-12 h-12 shrink-0" />
+          <SpriteIcon
+            packId={sys.customIconId}
+            fallbackRole="system"
+            state={resolveNodeSpriteState({ status: sys.status })}
+            size={48}
+          />
         </div>
         <div className="flex-1 flex items-center justify-center min-h-0 w-full">
           <h3
@@ -364,7 +354,12 @@ const SubsystemNode = React.memo(function SubsystemNode({ data, selected }: Node
       {/* Node Body: 2/3 Icon + 1/3 Dynamically Sized Wrapped Title */}
       <div className="relative z-10 w-full h-full flex flex-col items-center justify-between text-center px-8 py-1.5">
         <div className="flex-[2] flex items-center justify-center min-h-0">
-          <SystemIcon type={sub.subsystemType} accentColor={stroke} className="w-8 h-8 shrink-0" />
+          <SpriteIcon
+            packId={sub.customIconId}
+            fallbackRole="subsystem"
+            state={resolveNodeSpriteState({ status: sub.status })}
+            size={34}
+          />
         </div>
         <div className="flex-1 flex items-center justify-center min-h-0 w-full">
           <h3
@@ -448,6 +443,8 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
   const [contextMenu, setContextMenu] = useState<ContextMenuState>(null);
 
   const [colorPrefs, setColorPrefs] = useState<NodeColorPreferences>(() => loadNodeColorPreferences());
+  const [iconPrefs, setIconPrefs] = useState<NodeIconPreferences>(() => loadNodeIconPreferences());
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [stickyNotes, setStickyNotes] = useState<StickyNoteItem[]>(() => loadStickyNotes());
   const [groupBoxes, setGroupBoxes] = useState<GroupingBoxItem[]>(() => loadGroupingBoxes());
   const [branchingNodes, setBranchingNodes] = useState<BranchingNodeItem[]>(() =>
@@ -484,6 +481,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
         setCustomEdges(loadCustomEdges());
         setSavedPositions(loadSavedNodePositions());
         setColorPrefs(loadNodeColorPreferences());
+        setIconPrefs(loadNodeIconPreferences());
 
         const res = await fetch('/api/substrate/systems', { signal });
         const payload = (await res.json()) as Partial<SystemsSubstrateResponse> & { error?: string };
@@ -670,8 +668,9 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
     (nodeType: NodeTypeKey, nodeId: string, baseData: Record<string, unknown>) => ({
       ...baseData,
       customBodyColor: resolveNodeBodyColor(colorPrefs, nodeType, nodeId),
+      customIconId: resolveNodeSpriteIconId(iconPrefs, nodeType, nodeId),
     }),
-    [colorPrefs]
+    [colorPrefs, iconPrefs]
   );
 
   const buildAllScopedNodes = useCallback(
@@ -1168,6 +1167,14 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
         saveSavedNodePositions(next);
         return next;
       });
+      setIconPrefs((prev) => {
+        if (!(nodeId in prev.byNodeId)) return prev;
+        const nextByNode = { ...prev.byNodeId };
+        delete nextByNode[nodeId];
+        const next: NodeIconPreferences = { ...prev, byNodeId: nextByNode };
+        saveNodeIconPreferences(next);
+        return next;
+      });
       setSelectedItem((prev) => {
         if (!prev) return null;
         if (prev.kind === 'edge') return prev;
@@ -1316,6 +1323,63 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
       saveNodeColorPreferences(next);
       return next;
     });
+  }, []);
+
+  const handleChangeNodeIcon = useCallback((nodeId: string, iconId: string | null) => {
+    setIconPrefs((prev) => {
+      const nextByNode = { ...prev.byNodeId };
+      if (iconId) {
+        nextByNode[nodeId] = iconId;
+      } else {
+        delete nextByNode[nodeId];
+      }
+      const next: NodeIconPreferences = {
+        ...prev,
+        byNodeId: nextByNode,
+      };
+      saveNodeIconPreferences(next);
+      return next;
+    });
+  }, []);
+
+  const handleChangeTypeColor = useCallback((nodeType: NodeTypeKey, color: string) => {
+    setColorPrefs((prev) => {
+      const next: NodeColorPreferences = {
+        ...prev,
+        byType: { ...prev.byType, [nodeType]: color },
+      };
+      saveNodeColorPreferences(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetColors = useCallback(() => {
+    const next: NodeColorPreferences = {
+      byType: { ...DEFAULT_NODE_BODY_COLORS },
+      byNodeId: {},
+    };
+    setColorPrefs(next);
+    saveNodeColorPreferences(next);
+  }, []);
+
+  const handleChangeTypeIcon = useCallback((nodeType: NodeTypeKey, iconId: string) => {
+    setIconPrefs((prev) => {
+      const next: NodeIconPreferences = {
+        ...prev,
+        byType: { ...prev.byType, [nodeType]: iconId },
+      };
+      saveNodeIconPreferences(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetIcons = useCallback(() => {
+    const next: NodeIconPreferences = {
+      byType: { ...DEFAULT_NODE_SPRITE_ICONS },
+      byNodeId: {},
+    };
+    setIconPrefs(next);
+    saveNodeIconPreferences(next);
   }, []);
 
   const updateCustomDomainField = useCallback(
@@ -1493,48 +1557,67 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
     const typeDefault = colorPrefs.byType[nodeType] || DEFAULT_NODE_BODY_COLORS[nodeType];
     const currentColor = resolveNodeBodyColor(colorPrefs, nodeType, nodeId);
     const hasCustomNodeColor = Boolean(colorPrefs.byNodeId[nodeId]);
+    const defaultTypeIcon = resolveNodeSpriteIconId({ ...iconPrefs, byNodeId: {} }, nodeType);
+    const currentIcon = resolveNodeSpriteIconId(iconPrefs, nodeType, nodeId);
+    const hasCustomNodeIcon = Boolean(iconPrefs.byNodeId[nodeId]);
 
     return (
-      <div className="pt-3 border-t border-[#C5CBBF] space-y-2">
-        <div className="flex items-center justify-between gap-2">
-          <span className="inline-flex items-center text-[#6B5A4E]" title="Body color">
-            <Palette className="w-3.5 h-3.5" aria-label="Body color" />
-          </span>
-          {hasCustomNodeColor && (
-            <button
-              type="button"
-              aria-label={`Use type default (${typeDefault})`}
-              title={`Use type default (${typeDefault})`}
-              onClick={() => handleChangeNodeColor(nodeId, null)}
-              className="p-1 text-[#C83214] hover:bg-[#D2D8CA] rounded-xs cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          {NODE_COLOR_PRESETS.map((preset) => (
-            <button
-              key={`sys-node-color-${preset.color}`}
-              type="button"
-              aria-label={`Set selected node color to ${preset.label}`}
-              title={preset.label}
-              onClick={() => handleChangeNodeColor(nodeId, preset.color)}
-              className={`w-5 h-5 rounded-xs border transition-transform cursor-pointer ${
-                currentColor.toLowerCase() === preset.color.toLowerCase()
-                  ? 'border-[#18120F] ring-2 ring-[#C83214] scale-110'
-                  : 'border-[#8C7263] hover:scale-105'
-              }`}
-              style={{ backgroundColor: preset.color }}
+      <div className="pt-3 border-t border-[#C5CBBF] space-y-3">
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center text-[#6B5A4E]" title="Body color">
+              <Palette className="w-3.5 h-3.5" aria-label="Body color" />
+            </span>
+            {hasCustomNodeColor && (
+              <button
+                type="button"
+                aria-label={`Use type default (${typeDefault})`}
+                title={`Use type default (${typeDefault})`}
+                onClick={() => handleChangeNodeColor(nodeId, null)}
+                className="p-1 text-[#C83214] hover:bg-[#D2D8CA] rounded-xs cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {NODE_COLOR_PRESETS.map((preset) => (
+              <button
+                key={`sys-node-color-${preset.color}`}
+                type="button"
+                aria-label={`Set selected node color to ${preset.label}`}
+                title={preset.label}
+                onClick={() => handleChangeNodeColor(nodeId, preset.color)}
+                className={`w-5 h-5 rounded-xs border transition-transform cursor-pointer ${
+                  currentColor.toLowerCase() === preset.color.toLowerCase()
+                    ? 'border-[#18120F] ring-2 ring-[#C83214] scale-110'
+                    : 'border-[#8C7263] hover:scale-105'
+                }`}
+                style={{ backgroundColor: preset.color }}
+              />
+            ))}
+            <input
+              type="color"
+              aria-label="Selected system node custom body color"
+              title="Custom body color"
+              value={currentColor}
+              onChange={(e) => handleChangeNodeColor(nodeId, e.target.value)}
+              className="ml-auto w-6 h-5 border border-[#8C7263] rounded-xs cursor-pointer p-0 bg-transparent"
             />
-          ))}
-          <input
-            type="color"
-            aria-label="Selected system node custom body color"
-            title="Custom body color"
-            value={currentColor}
-            onChange={(e) => handleChangeNodeColor(nodeId, e.target.value)}
-            className="ml-auto w-6 h-5 border border-[#8C7263] rounded-xs cursor-pointer p-0 bg-transparent"
+          </div>
+        </div>
+
+        <div className="pt-2 border-t border-[#C5CBBF]">
+          <SpriteIconPicker
+            selectedIconId={currentIcon}
+            defaultIconId={defaultTypeIcon}
+            fallbackRole={nodeType}
+            hasOverride={hasCustomNodeIcon}
+            onSelect={(iconId) => handleChangeNodeIcon(nodeId, iconId)}
+            onReset={() => handleChangeNodeIcon(nodeId, null)}
+            tone="light"
+            title="Sprite Icon"
+            compact
           />
         </div>
       </div>
@@ -1607,9 +1690,37 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
             </IconButton>
           )}
         </nav>
+
+        <IconButton
+          label="Node appearance and icons"
+          tooltipSide="left"
+          active={appearanceOpen}
+          onClick={() => setAppearanceOpen((prev) => !prev)}
+          className="ml-2 shrink-0 !w-8 !h-8"
+        >
+          <Palette className="w-4 h-4" />
+        </IconButton>
       </div>
 
       <div ref={canvasWrapperRef} className="relative flex-1 hayate-contour-bg">
+        <GraphAppearancePopover
+          open={appearanceOpen}
+          onClose={() => setAppearanceOpen(false)}
+          nodeTypes={[
+            { key: 'system', label: 'Systems' },
+            { key: 'subsystem', label: 'Subsystems' },
+            { key: 'multi_in_single_out', label: 'Merge Nodes' },
+            { key: 'single_in_multi_out', label: 'Branch Nodes' },
+            { key: 'fan_out', label: 'Fan-Out Nodes' },
+          ]}
+          colorPrefs={colorPrefs}
+          onChangeTypeColor={handleChangeTypeColor}
+          onResetColors={handleResetColors}
+          iconPrefs={iconPrefs}
+          onChangeTypeIcon={handleChangeTypeIcon}
+          onResetIcons={handleResetIcons}
+          showDeadlineLegend={false}
+        />
         <div className="absolute inset-0 w-full h-full" data-testid="systems-react-flow">
           <ReactFlow
             nodes={nodes}
@@ -1654,6 +1765,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
             onPaneClick={() => {
               setSelectedItem(null);
               setContextMenu(null);
+              setAppearanceOpen(false);
             }}
             onPaneContextMenu={(event) => {
               event.preventDefault();

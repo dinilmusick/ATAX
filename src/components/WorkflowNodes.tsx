@@ -1,14 +1,5 @@
 import React from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import {
-  BookOpen,
-  Cpu,
-  FolderGit2,
-  Globe,
-  Server,
-  Terminal,
-  Workflow,
-} from 'lucide-react';
 import type {
   CapabilityRecord,
   WorkflowAspectKind,
@@ -21,6 +12,8 @@ import { DEFAULT_NODE_BODY_COLORS } from '../utils/graphAnnotations';
 import { getContrastTextPalette } from '../utils/deadlineHighlight';
 import type { SubWorkflowPortSpec } from '../utils/workflowComposition';
 import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
+import { resolveNodeSpriteState, type SpriteRoleKey } from '../utils/spriteIcons';
+import { SpriteIcon } from './SpriteIcon';
 
 export const CAPABILITY_WORKFLOW_NODE_SIZE = { width: 320, height: 196 };
 export const CAPABILITY_ASPECT_NODE_SIZE = { width: 292, height: 176 };
@@ -29,11 +22,15 @@ export const SUB_WORKFLOW_NODE_SIZE = { width: 304, height: 176 };
 export interface EnrichedCapabilityWorkflowNodeData extends WorkflowCapabilityNodeItem {
   capability?: CapabilityRecord;
   customBodyColor?: string;
+  customIconId?: string;
+  isActive?: boolean;
   [key: string]: unknown;
 }
 
 export interface EnrichedCapabilityAspectNodeData extends WorkflowAspectNodeItem {
   customBodyColor?: string;
+  customIconId?: string;
+  isActive?: boolean;
   [key: string]: unknown;
 }
 
@@ -46,6 +43,7 @@ export interface EnrichedSubWorkflowNodeData extends WorkflowSubWorkflowNodeItem
   nestedWorkflowCount: number;
   stepLabels: string[];
   customBodyColor?: string;
+  customIconId?: string;
   [key: string]: unknown;
 }
 
@@ -147,7 +145,15 @@ export const CapabilityWorkflowNode = React.memo(function CapabilityWorkflowNode
         return (
           <div className="w-full h-full flex flex-col items-center justify-between px-14 py-3 text-center">
             <div className="flex-[2] flex items-center justify-center min-h-0">
-              <Cpu className="w-14 h-14 text-[#DF6B3B] shrink-0" />
+              <SpriteIcon
+                packId={node.customIconId}
+                fallbackRole="capability"
+                state={resolveNodeSpriteState({
+                  isActive: Boolean(node.isActive),
+                  status: cap?.status === 'deprecated' || cap?.status === 'disabled' ? 'blocked' : 'idle',
+                })}
+                size={52}
+              />
             </div>
             <div className="flex-1 flex items-center justify-center w-full min-h-0">
               <h3
@@ -192,21 +198,12 @@ export const CapabilityWorkflowNode = React.memo(function CapabilityWorkflowNode
   );
 });
 
-function AspectIcon({
-  kind,
-  color,
-  className = 'w-12 h-12 shrink-0',
-}: {
-  kind: WorkflowAspectKind;
-  color: string;
-  className?: string;
-}) {
-  const props = { className, style: { color } };
-  if (kind === 'mcp') return <Server {...props} />;
-  if (kind === 'api') return <Globe {...props} />;
-  if (kind === 'scripts') return <Terminal {...props} />;
-  if (kind === 'repo') return <FolderGit2 {...props} />;
-  return <BookOpen {...props} />;
+function aspectDefaultPackId(kind: WorkflowAspectKind): string {
+  if (kind === 'mcp') return 'system-core';
+  if (kind === 'api') return 'vision-beacon';
+  if (kind === 'scripts') return 'flame-forge';
+  if (kind === 'repo') return 'gear-engine';
+  return 'magic-orb';
 }
 
 /**
@@ -290,7 +287,15 @@ export const CapabilityAspectNode = React.memo(function CapabilityAspectNode({
         return (
           <div className="w-full h-full flex flex-col items-center justify-between px-13 py-3 text-center">
             <div className="flex-[2] flex items-center justify-center min-h-0">
-              <AspectIcon kind={node.aspectKind} color={meta.color} className="w-12 h-12 shrink-0" />
+              <SpriteIcon
+                packId={node.customIconId || aspectDefaultPackId(node.aspectKind)}
+                fallbackRole={'capability_aspect' satisfies SpriteRoleKey}
+                state={resolveNodeSpriteState({
+                  isActive: Boolean(node.isActive),
+                  status: node.isActive ? 'active' : 'idle',
+                })}
+                size={48}
+              />
             </div>
             <div className="flex-1 flex items-center justify-center w-full min-h-0">
               <h4
@@ -409,7 +414,14 @@ export const SubWorkflowCallNode = React.memo(function SubWorkflowCallNode({
         return (
           <div className="w-full h-full flex flex-col items-center justify-between px-14 py-3 text-center">
             <div className="flex-[2] flex items-center justify-center min-h-0">
-              <Workflow className="w-12 h-12 shrink-0" style={{ color: accent }} />
+              <SpriteIcon
+                packId={node.customIconId}
+                fallbackRole="sub_workflow"
+                state={resolveNodeSpriteState({
+                  status: node.targetWorkflow?.status || 'draft',
+                })}
+                size={48}
+              />
             </div>
             <div className="flex-1 flex items-center justify-center w-full min-h-0">
               <h3

@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
-  Bot,
   CheckCircle2,
   Clock3,
   Cpu,
@@ -12,17 +11,33 @@ import {
   Search,
   Shield,
   TimerReset,
-  UserCheck,
   Workflow,
   X,
 } from 'lucide-react';
 import type {
+  NodeIconPreferences,
   WorkSocketSubstrateResponse,
   WorkSocketSuitabilityResponse,
   WorkSocketTaskRecord,
   WorkSocketWorkerRecord,
 } from '../types/substrate';
 import { getActivityToken } from '../utils/executionProjection';
+import {
+  loadNodeIconPreferences,
+  pullVisualStateFromServer,
+  saveNodeIconPreferences,
+} from '../utils/graphAnnotations';
+import {
+  DEFAULT_NODE_SPRITE_ICONS,
+  getWorkSocketTileKey,
+  getWorkerTileKey,
+  resolveNodeSpriteIconId,
+  resolveWorkSocketTaskRole,
+  resolveWorkSocketTileSpriteState,
+  resolveWorkerTileSpriteState,
+} from '../utils/spriteIcons';
+import { SpriteIcon } from './SpriteIcon';
+import { SpriteIconPicker } from './SpriteIconPicker';
 import { StatusLed } from './StatusLed';
 
 interface WorkSocketsViewProps {
@@ -51,34 +66,35 @@ function leaseLabel(task: WorkSocketTaskRecord): string {
   return 'Lease unknown';
 }
 
-function TaskSocketGlyph({ task }: { task: WorkSocketTaskRecord }) {
-  const activity = getActivityToken(task.activityState);
-  const roleLower = (task.taskRole || '').toLowerCase();
-  const isHuman = roleLower.includes('human');
-  const isCoord = roleLower.includes('coord') || roleLower.includes('parent') || task.childCount > 0;
-  const cls = 'w-9 h-9 shrink-0 transition-transform group-hover:scale-105';
-  if (isHuman) {
-    return <UserCheck className={cls} style={{ color: activity.color || '#F59E0B' }} aria-hidden="true" />;
-  }
-  if (isCoord) {
-    return <GitBranch className={cls} style={{ color: activity.color || '#DF6B3B' }} aria-hidden="true" />;
-  }
-  if (task.status === 'running') {
-    return <Bot className={cls} style={{ color: activity.color || '#38BDF8' }} aria-hidden="true" />;
-  }
-  return <Workflow className={cls} style={{ color: activity.color || '#DF6B3B' }} aria-hidden="true" />;
+function TaskSocketGlyph({
+  task,
+  iconPrefs,
+}: {
+  task: WorkSocketTaskRecord;
+  iconPrefs: NodeIconPreferences;
+}) {
+  const role = resolveWorkSocketTaskRole(task);
+  const tileKey = getWorkSocketTileKey(task.id);
+  const iconId = resolveNodeSpriteIconId(iconPrefs, role, tileKey);
+  const spriteState = resolveWorkSocketTileSpriteState(task);
+  return <SpriteIcon packId={iconId} fallbackRole={role} state={spriteState} size={36} />;
 }
 
-function WorkerProfileGlyph({ worker }: { worker: WorkSocketWorkerRecord }) {
+function WorkerProfileGlyph({
+  worker,
+  workerKey,
+  iconPrefs,
+}: {
+  worker: WorkSocketWorkerRecord;
+  workerKey: string;
+  iconPrefs: NodeIconPreferences;
+}) {
+  const tileKey = getWorkerTileKey(workerKey);
   const roleLower = (worker.role || '').toLowerCase();
-  const cls = `w-8 h-8 shrink-0 transition-transform group-hover:scale-105 ${worker.enabled ? 'text-[#DF6B3B]' : 'text-[#806E62]'}`;
-  if (roleLower.includes('human')) {
-    return <UserCheck className={cls} aria-hidden="true" />;
-  }
-  if (worker.source === 'intelligence_profile') {
-    return <Cpu className={cls} aria-hidden="true" />;
-  }
-  return <Bot className={cls} aria-hidden="true" />;
+  const fallbackRole = roleLower.includes('human') ? 'human_task' : 'worksocket_worker';
+  const iconId = resolveNodeSpriteIconId(iconPrefs, fallbackRole, tileKey);
+  const spriteState = resolveWorkerTileSpriteState(worker);
+  return <SpriteIcon packId={iconId} fallbackRole={fallbackRole} state={spriteState} size={32} />;
 }
 
 function BudgetMeter({ task }: { task: WorkSocketTaskRecord }) {
@@ -203,6 +219,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
   const [query, setQuery] = useState('');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedWorkerKey, setSelectedWorkerKey] = useState<string | null>(null);
+  const [iconPrefs, setIconPrefs] = useState<NodeIconPreferences>(() => loadNodeIconPreferences());
   const [suitabilityTaskId, setSuitabilityTaskId] = useState<string | null>(null);
   const [suitability, setSuitability] = useState<WorkSocketSuitabilityResponse | null>(null);
   const [suitabilityLoading, setSuitabilityLoading] = useState(false);
@@ -223,7 +240,10 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
     onLoadingChange?.(true);
     setError(null);
     try {
-      const response = await fetch('/api/substrate/worksockets', { signal, cache: 'no-store' });
+      const [response] = await Promise.all([
+        fetch('/api/substrate/worksockets', { signal, cache: 'no-store' }),
+        pullVisualStateFromServer().catch(() => false),
+      ]);
       const payload = await parseJsonSafely<WorkSocketSubstrateResponse>(response);
       if (!response.ok) throw new Error(payload.error || `WorkSocket query failed (HTTP ${response.status})`);
       setSnapshot({
@@ -231,6 +251,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
         workers: Array.isArray(payload.workers) ? payload.workers : [],
         fetchedAt: payload.fetchedAt || new Date().toISOString(),
       });
+      setIconPrefs(loadNodeIconPreferences());
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') return;
       setError(err instanceof Error ? err.message : 'Unable to load canonical WorkSocket state.');
@@ -241,6 +262,23 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
       }
     }
   }, [onLoadingChange]);
+
+  const handleChangeTileIcon = useCallback((tileKey: string, iconId: string | null) => {
+    setIconPrefs((prev) => {
+      const nextByNode = { ...prev.byNodeId };
+      if (iconId) {
+        nextByNode[tileKey] = iconId;
+      } else {
+        delete nextByNode[tileKey];
+      }
+      const next: NodeIconPreferences = {
+        ...prev,
+        byNodeId: nextByNode,
+      };
+      saveNodeIconPreferences(next);
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -399,11 +437,13 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
             >
               {filteredTasks.map((task) => {
                 const isSelected = selectedTaskId === task.id;
+                const tileState = resolveWorkSocketTileSpriteState(task);
                 return (
                   <button
                     key={task.id}
                     type="button"
                     data-socket-tile={task.id}
+                    data-tile-state={tileState}
                     data-testid={`work-socket-tile-${task.id}`}
                     aria-pressed={isSelected}
                     title={`${task.name} (${task.taskKey}) — ${leaseLabel(task)}`}
@@ -419,7 +459,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                     </span>
 
                     <div className="flex-[2] flex items-center justify-center min-h-0 pt-0.5">
-                      <TaskSocketGlyph task={task} />
+                      <TaskSocketGlyph task={task} iconPrefs={iconPrefs} />
                     </div>
 
                     <div className="flex-1 w-full flex items-center justify-center min-w-0">
@@ -504,6 +544,28 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                   </button>
                 </div>
               </div>
+
+              {(() => {
+                const role = resolveWorkSocketTaskRole(selectedTask);
+                const tileKey = getWorkSocketTileKey(selectedTask.id);
+                const selectedIconId = resolveNodeSpriteIconId(iconPrefs, role, tileKey);
+                const defaultIconId = resolveNodeSpriteIconId({ ...iconPrefs, byNodeId: {} }, role);
+                return (
+                  <div className="border-t border-[#382821] bg-[#160F0D] px-4 py-3">
+                    <SpriteIconPicker
+                      selectedIconId={selectedIconId}
+                      defaultIconId={defaultIconId}
+                      fallbackRole={role}
+                      hasOverride={Boolean(iconPrefs.byNodeId[tileKey])}
+                      onSelect={(iconId) => handleChangeTileIcon(tileKey, iconId)}
+                      onReset={() => handleChangeTileIcon(tileKey, null)}
+                      tone="dark"
+                      title="Tile Sprite Icon"
+                      compact
+                    />
+                  </div>
+                );
+              })()}
 
               <TaskDetails task={selectedTask} />
 
@@ -611,11 +673,13 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                 {workers.map((worker, index) => {
                   const key = `${worker.source}-${worker.label}-${index}`;
                   const isSelected = selectedWorkerKey === key;
+                  const tileState = resolveWorkerTileSpriteState(worker);
                   return (
                     <button
                       key={key}
                       type="button"
                       data-worker-tile={key}
+                      data-tile-state={tileState}
                       aria-pressed={isSelected}
                       title={`${worker.name} — ${worker.role}`}
                       onClick={() => setSelectedWorkerKey(isSelected ? null : key)}
@@ -629,7 +693,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                         <StatusLed status={worker.enabled ? 'active' : 'blocked'} size="sm" />
                       </span>
                       <div className="flex-[2] flex items-center justify-center min-h-0 pt-0.5">
-                        <WorkerProfileGlyph worker={worker} />
+                        <WorkerProfileGlyph worker={worker} workerKey={key} iconPrefs={iconPrefs} />
                       </div>
                       <div className="flex-1 w-full flex items-center justify-center min-w-0">
                         <span className="font-display text-[10px] font-medium text-[#F2EBE1] leading-tight line-clamp-2 w-full">
@@ -683,6 +747,27 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                       )}
                     </div>
                   )}
+                  {selectedWorkerKey && (() => {
+                    const tileKey = getWorkerTileKey(selectedWorkerKey);
+                    const roleLower = (selectedWorker.role || '').toLowerCase();
+                    const fallbackRole = roleLower.includes('human') ? 'human_task' : 'worksocket_worker';
+                    const selectedIconId = resolveNodeSpriteIconId(iconPrefs, fallbackRole, tileKey);
+                    return (
+                      <div className="pt-2 border-t border-[#382821]">
+                        <SpriteIconPicker
+                          selectedIconId={selectedIconId}
+                          defaultIconId={DEFAULT_NODE_SPRITE_ICONS[fallbackRole]}
+                          fallbackRole={fallbackRole}
+                          hasOverride={Boolean(iconPrefs.byNodeId[tileKey])}
+                          onSelect={(iconId) => handleChangeTileIcon(tileKey, iconId)}
+                          onReset={() => handleChangeTileIcon(tileKey, null)}
+                          tone="dark"
+                          title="Worker Icon"
+                          compact
+                        />
+                      </div>
+                    );
+                  })()}
                   <div className="text-[9px] font-mono text-[#806E62]">
                     {selectedWorker.source === 'socket_invocation' ? 'expires ' + formatWhen(selectedWorker.expiresAt) : 'seen ' + formatWhen(selectedWorker.lastSeenAt)}
                   </div>

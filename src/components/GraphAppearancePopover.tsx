@@ -1,7 +1,13 @@
 import React from 'react';
 import { Palette, RotateCcw, X } from 'lucide-react';
-import type { NodeColorPreferences, NodeTypeKey } from '../types/substrate';
+import type {
+  NodeColorPreferences,
+  NodeIconPreferences,
+  NodeTypeKey,
+} from '../types/substrate';
 import { DEFAULT_NODE_BODY_COLORS, NODE_COLOR_PRESETS } from '../utils/graphAnnotations';
+import { resolveNodeSpriteIconId } from '../utils/spriteIcons';
+import { SpriteIconPicker } from './SpriteIconPicker';
 
 interface GraphAppearancePopoverProps {
   open: boolean;
@@ -10,6 +16,9 @@ interface GraphAppearancePopoverProps {
   colorPrefs: NodeColorPreferences;
   onChangeTypeColor: (nodeType: NodeTypeKey, color: string) => void;
   onResetColors: () => void;
+  iconPrefs?: NodeIconPreferences;
+  onChangeTypeIcon?: (nodeType: NodeTypeKey, iconId: string) => void;
+  onResetIcons?: () => void;
   showDeadlineLegend?: boolean;
 }
 
@@ -27,6 +36,9 @@ export function GraphAppearancePopover({
   colorPrefs,
   onChangeTypeColor,
   onResetColors,
+  iconPrefs,
+  onChangeTypeIcon,
+  onResetIcons,
   showDeadlineLegend = true,
 }: GraphAppearancePopoverProps) {
   if (!open) return null;
@@ -34,20 +46,23 @@ export function GraphAppearancePopover({
   return (
     <div
       role="dialog"
-      aria-label="Node colors and deadline highlights"
-      className="absolute top-16 right-4 z-40 w-80 bg-[#1B120F] border border-[#594238] shadow-2xl rounded-sm text-[#F7F3EC] p-4 space-y-4"
+      aria-label="Node colors, sprite icons, and deadline highlights"
+      className="absolute top-16 right-4 z-40 w-80 max-h-[calc(100vh-140px)] overflow-y-auto bg-[#1B120F] border border-[#594238] shadow-2xl rounded-sm text-[#F7F3EC] p-4 space-y-4"
     >
       <div className="flex items-center justify-between gap-2 border-b border-[#382821] pb-2.5">
         <div className="inline-flex items-center gap-2 font-mono text-xs font-bold uppercase tracking-wider text-[#DFE4D8]">
           <Palette className="w-3.5 h-3.5 text-[#DF6B3B]" />
-          <span>Node Colors &amp; Deadlines</span>
+          <span>Node Appearance</span>
         </div>
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={onResetColors}
-            title="Reset default node colors"
-            aria-label="Reset default node colors"
+            onClick={() => {
+              onResetColors();
+              onResetIcons?.();
+            }}
+            title="Reset default node colors & icons"
+            aria-label="Reset default node colors and icons"
             className="p-1 text-[#D8CFC2] hover:text-[#F7F3EC] hover:bg-[#2C1E19] rounded-xs cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
@@ -63,15 +78,16 @@ export function GraphAppearancePopover({
         </div>
       </div>
 
-      {/* Per Node-Type Custom Body Colors */}
+      {/* Per Node-Type Custom Body Colors & Starter Sprite Icons */}
       <div className="space-y-3">
         <div className="font-mono text-[10px] uppercase tracking-wider text-[#B9AA9D]">
-          Body Color by Node Type
+          Body Color &amp; Sprite Icon by Type
         </div>
         {nodeTypes.map(({ key, label }) => {
           const current = colorPrefs.byType[key] || DEFAULT_NODE_BODY_COLORS[key];
+          const currentIcon = resolveNodeSpriteIconId(iconPrefs, key);
           return (
-            <div key={key} className="space-y-1.5">
+            <div key={key} className="space-y-2 pb-2 border-b border-[#2E201B] last:border-b-0">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-mono text-xs font-semibold text-[#F2EBE1]">{label}</span>
                 <label className="inline-flex items-center gap-2 cursor-pointer">
@@ -102,6 +118,16 @@ export function GraphAppearancePopover({
                   />
                 ))}
               </div>
+              {iconPrefs && onChangeTypeIcon && (
+                <SpriteIconPicker
+                  selectedIconId={currentIcon}
+                  fallbackRole={key}
+                  onSelect={(iconId) => onChangeTypeIcon(key, iconId)}
+                  tone="dark"
+                  title={`${label} Icon`}
+                  compact
+                />
+              )}
             </div>
           );
         })}

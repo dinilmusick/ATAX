@@ -1,12 +1,14 @@
 import React from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { Box, CheckCircle2, Clock3, GitMerge, ShieldCheck, Split, XCircle } from 'lucide-react';
+import { GitMerge, Split } from 'lucide-react';
 import type { EvalNodeItem, FieldBreakNodeItem, ObjectVariableItem } from '../types/substrate';
 import { DEFAULT_NODE_BODY_COLORS } from '../utils/graphAnnotations';
 import { evaluateEvalNode } from '../utils/executionProjection';
 import { buildFieldHandleId } from '../utils/graphFields';
 import { getContrastTextPalette } from '../utils/deadlineHighlight';
 import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
+import { resolveNodeSpriteState } from '../utils/spriteIcons';
+import { SpriteIcon } from './SpriteIcon';
 
 export const OBJECT_VARIABLE_NODE_SIZE = { width: 244, height: 126 };
 export const EVAL_NODE_SIZE = { width: 268, height: 146 };
@@ -22,6 +24,7 @@ export function getFieldBreakNodeSize(fieldsCount: number): { width: number; hei
 
 export type EnrichedObjectVariableNodeData = ObjectVariableItem & {
   customBodyColor?: string;
+  customIconId?: string;
   hideHandles?: boolean;
   upstreamPreviewValue?: string | null;
   onUpdateValue?: (id: string, value: string) => void;
@@ -103,7 +106,15 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
       )}
 
       <div className="flex-[2] flex items-center justify-center min-h-0">
-        <Box className="w-11 h-11 shrink-0" style={{ color: stroke }} />
+        <SpriteIcon
+          packId={variable.customIconId}
+          fallbackRole="object_variable"
+          state={resolveNodeSpriteState({
+            isActive: Boolean(variable.isActiveUsage),
+            status: variable.isActiveUsage ? 'active' : 'idle',
+          })}
+          size={46}
+        />
       </div>
 
       <div className="flex-1 flex items-center justify-center text-center min-h-0">
@@ -282,6 +293,7 @@ export const FieldBreakFlowNode = React.memo(function FieldBreakFlowNode({
 
 export type EnrichedEvalNodeData = EvalNodeItem & {
   customBodyColor?: string;
+  customIconId?: string;
   hideHandles?: boolean;
   upstreamValue?: string | null;
   upstreamExpected?: string | null;
@@ -385,13 +397,15 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
       )}
 
       <div className="flex-[2] flex items-center justify-center min-h-0 relative">
-        {effectiveStatus === 'pass' ? (
-          <CheckCircle2 className="w-12 h-12 shrink-0" style={{ color: stroke }} />
-        ) : effectiveStatus === 'fail' ? (
-          <XCircle className="w-12 h-12 shrink-0" style={{ color: stroke }} />
-        ) : (
-          <ShieldCheck className="w-12 h-12 shrink-0" style={{ color: stroke }} />
-        )}
+        <SpriteIcon
+          packId={evalNode.customIconId}
+          fallbackRole="eval_node"
+          state={resolveNodeSpriteState({
+            evalStatus: effectiveStatus,
+            isActive: Boolean(evalNode.isActiveUsage),
+          })}
+          size={48}
+        />
       </div>
 
       <div className="flex-1 flex items-center justify-center text-center min-h-0">

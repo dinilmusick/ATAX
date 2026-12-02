@@ -50,6 +50,8 @@ import type {
   CustomEdgeItem,
   GroupingBoxItem,
   NodeColorPreferences,
+  NodeIconPreferences,
+  NodeTypeKey,
   SavedNodePositionsMap,
   StickyNoteItem,
   WorkflowAspectKind,
@@ -90,6 +92,7 @@ import {
   loadCustomEdges,
   loadGroupingBoxes,
   loadNodeColorPreferences,
+  loadNodeIconPreferences,
   loadSavedNodePositions,
   loadStickyNotes,
   loadWorkflowAspectNodes,
@@ -101,6 +104,7 @@ import {
   saveBranchingNodes,
   saveCustomEdges,
   saveGroupingBoxes,
+  saveNodeIconPreferences,
   saveSavedNodePositions,
   saveStickyNotes,
   saveWorkflowAspectNodes,
@@ -109,6 +113,8 @@ import {
   saveWorkflows,
   syncVisualStateToServer,
 } from '../utils/graphAnnotations';
+import { SpriteIconPicker } from './SpriteIconPicker';
+import { resolveNodeSpriteIconId } from '../utils/spriteIcons';
 import {
   computeOriginViewport,
   loadSavedViewports,
@@ -338,9 +344,27 @@ function WorkflowCanvas({
     loadCustomEdges().filter((e) => e.scopeKey === scopeKey)
   );
   const [colorPrefs] = useState<NodeColorPreferences>(() => loadNodeColorPreferences());
+  const [iconPrefs, setIconPrefs] = useState<NodeIconPreferences>(() => loadNodeIconPreferences());
   const [savedPositions, setSavedPositions] = useState<SavedNodePositionsMap>(() =>
     loadSavedNodePositions()
   );
+
+  const handleChangeNodeIcon = useCallback((nodeId: string, iconId: string | null) => {
+    setIconPrefs((prev) => {
+      const nextByNode = { ...prev.byNodeId };
+      if (iconId) {
+        nextByNode[nodeId] = iconId;
+      } else {
+        delete nextByNode[nodeId];
+      }
+      const next: NodeIconPreferences = {
+        ...prev,
+        byNodeId: nextByNode,
+      };
+      saveNodeIconPreferences(next);
+      return next;
+    });
+  }, []);
 
   const [paneMenu, setPaneMenu] = useState<PaneMenuState | null>(null);
   const [handleSpawnMenu, setHandleSpawnMenu] = useState<ContextMenuState>(null);
@@ -654,12 +678,23 @@ function WorkflowCanvas({
           ...cn,
           capability: cap,
           customBodyColor: resolveNodeBodyColor(colorPrefs, 'capability', cn.id),
+          customIconId: resolveNodeSpriteIconId(iconPrefs, 'capability', cn.id),
         },
       });
     }
 
     for (const an of aspectNodes) {
       const pos = scopePos[an.id] || { x: an.x, y: an.y };
+      const aspectDefaultIcon =
+        an.aspectKind === 'mcp'
+          ? 'system-core'
+          : an.aspectKind === 'api'
+            ? 'vision-beacon'
+            : an.aspectKind === 'scripts'
+              ? 'flame-forge'
+              : an.aspectKind === 'repo'
+                ? 'gear-engine'
+                : 'magic-orb';
       list.push({
         id: an.id,
         type: 'capabilityAspectNode',
@@ -672,6 +707,7 @@ function WorkflowCanvas({
         data: {
           ...an,
           customBodyColor: resolveNodeBodyColor(colorPrefs, 'capability_aspect', an.id),
+          customIconId: iconPrefs.byNodeId[an.id] || iconPrefs.byType.capability_aspect || aspectDefaultIcon,
         },
       });
     }
@@ -700,6 +736,7 @@ function WorkflowCanvas({
           targetWorkflow,
           ...summary,
           customBodyColor: resolveNodeBodyColor(colorPrefs, 'sub_workflow', sw.id),
+          customIconId: resolveNodeSpriteIconId(iconPrefs, 'sub_workflow', sw.id),
         },
       });
     }
@@ -720,6 +757,8 @@ function WorkflowCanvas({
         data: {
           ...br,
           customBodyColor: resolveNodeBodyColor(colorPrefs, br.kind, br.id),
+          customIconId: resolveNodeSpriteIconId(iconPrefs, br.kind, br.id),
+          spriteState: workflow.status === 'active' ? 'active' : workflow.status === 'archived' ? 'blocked' : 'idle',
         },
       });
     }
@@ -767,6 +806,7 @@ function WorkflowCanvas({
     capabilitiesBySlug,
     colorPrefs,
     groupBoxes,
+    iconPrefs,
     persistGroupBoxes,
     persistStickyNotes,
     savedPositions,
@@ -774,6 +814,7 @@ function WorkflowCanvas({
     stickyNotes,
     subWorkflowNodes,
     workflow.id,
+    workflow.status,
     workflowsById,
   ]);
 
@@ -1248,6 +1289,14 @@ function WorkflowCanvas({
         saveSavedNodePositions(next);
         return next;
       });
+      setIconPrefs((prev) => {
+        if (!(nodeId in prev.byNodeId)) return prev;
+        const nextByNode = { ...prev.byNodeId };
+        delete nextByNode[nodeId];
+        const next: NodeIconPreferences = { ...prev, byNodeId: nextByNode };
+        saveNodeIconPreferences(next);
+        return next;
+      });
       setSelectedNodeId((prev) => (prev === nodeId ? null : prev));
     },
     [
@@ -1307,6 +1356,26 @@ function WorkflowCanvas({
   const selectedSubWorkflowNode = subWorkflowNodes.find((n) => n.id === selectedNodeId) || null;
   const selectedBranchNode = branchingNodes.find((b) => b.id === selectedNodeId) || null;
   const selectedEdge = customEdges.find((e) => e.id === selectedEdgeId) || null;
+
+  const renderWorkflowNodeIconPicker = (nodeId: string, nodeType: NodeTypeKey, defaultOverrideId?: string) => {
+    const typeDefault = defaultOverrideId || resolveNodeSpriteIconId({ ...iconPrefs, byNodeId: {} }, nodeType);
+    const currentIcon = iconPrefs.byNodeId[nodeId] || typeDefault;
+    return (
+      <div className="pt-3 border-t border-[#382821]">
+        <SpriteIconPicker
+          selectedIconId={currentIcon}
+          defaultIconId={typeDefault}
+          fallbackRole={nodeType}
+          hasOverride={Boolean(iconPrefs.byNodeId[nodeId])}
+          onSelect={(iconId) => handleChangeNodeIcon(nodeId, iconId)}
+          onReset={() => handleChangeNodeIcon(nodeId, null)}
+          tone="dark"
+          title="Node Sprite Icon"
+          compact
+        />
+      </div>
+    );
+  };
 
   return (
     <div className="flex flex-col h-[calc(100vh-7.5rem)] border border-[#382821] bg-[#160F0D] rounded-sm overflow-hidden relative">
@@ -1949,6 +2018,7 @@ function WorkflowCanvas({
                     </div>
                   );
                 })()}
+                {renderWorkflowNodeIconPicker(selectedCapNode.id, 'capability')}
               </>
             )}
 
@@ -2028,6 +2098,19 @@ function WorkflowCanvas({
                     </div>
                   ))}
                 </div>
+                {renderWorkflowNodeIconPicker(
+                  selectedAspectNode.id,
+                  'capability_aspect',
+                  selectedAspectNode.aspectKind === 'mcp'
+                    ? 'system-core'
+                    : selectedAspectNode.aspectKind === 'api'
+                      ? 'vision-beacon'
+                      : selectedAspectNode.aspectKind === 'scripts'
+                        ? 'flame-forge'
+                        : selectedAspectNode.aspectKind === 'repo'
+                          ? 'gear-engine'
+                          : 'magic-orb'
+                )}
               </>
             )}
 
@@ -2096,6 +2179,7 @@ function WorkflowCanvas({
                       <ArrowUpRight className="w-4 h-4" />
                     </button>
                   )}
+                  {renderWorkflowNodeIconPicker(selectedSubWorkflowNode.id, 'sub_workflow')}
                 </>
               );
             })()}
@@ -2169,6 +2253,7 @@ function WorkflowCanvas({
                       className="w-full bg-[#120C0A] border border-[#433129] px-2 py-1 rounded-xs text-[#F7F3EC]"
                     />
                   </label>
+                  {renderWorkflowNodeIconPicker(selectedBranchNode.id, selectedBranchNode.kind)}
                 </div>
               </>
             )}

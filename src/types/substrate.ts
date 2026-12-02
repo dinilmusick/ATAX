@@ -203,6 +203,11 @@ export interface NodeColorPreferences {
   byNodeId: Record<string, string>;
 }
 
+export interface NodeIconPreferences {
+  byType: Record<string, string>;
+  byNodeId: Record<string, string>;
+}
+
 export interface NodeDeadlineOverride {
   startAt: string;
   deadlineAt: string;

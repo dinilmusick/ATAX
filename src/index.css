@@ -121,3 +121,37 @@
 .atax-usage-glow {
   animation: atax-usage-glow 1.9s ease-in-out infinite;
 }
+
+/* Godot-style sprite-sheet frame stepping (background-position only, zero CSS transforms) */
+@keyframes atax-sprite-sheet-step {
+  from {
+    background-position: 0px var(--sprite-y, 0px);
+  }
+  to {
+    background-position: calc(var(--sprite-cols, 4) * var(--sprite-size, 44px) * -1) var(--sprite-y, 0px);
+  }
+}
+
+.atax-sprite-icon {
+  display: inline-block;
+  flex-shrink: 0;
+  width: var(--sprite-size, 44px);
+  height: var(--sprite-size, 44px);
+  background-repeat: no-repeat;
+  background-size: calc(var(--sprite-cols, 4) * var(--sprite-size, 44px))
+    calc(var(--sprite-rows, 4) * var(--sprite-size, 44px));
+  background-position: 0px var(--sprite-y, 0px);
+  user-select: none;
+  pointer-events: none;
+}
+
+.atax-sprite-icon--pixel {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.atax-sprite-icon--animated {
+  animation: atax-sprite-sheet-step var(--sprite-duration, 560ms) steps(var(--sprite-cols, 4), end)
+    infinite;
+}
+

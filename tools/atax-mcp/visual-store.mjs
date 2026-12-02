@@ -105,6 +105,10 @@ function defaultState() {
       byType: { ...DEFAULT_NODE_BODY_COLORS },
       byNodeId: {},
     },
+    nodeIcons: {
+      byType: {},
+      byNodeId: {},
+    },
     deadlineOverrides: {},
     nodePortSchemas: {},
     customCapabilities: [],
@@ -179,6 +183,14 @@ export function hasMeaningfulVisualState(candidate = storeState) {
   ) {
     return true;
   }
+  if (
+    candidate.nodeIcons &&
+    typeof candidate.nodeIcons === 'object' &&
+    ((candidate.nodeIcons.byNodeId && Object.keys(candidate.nodeIcons.byNodeId).length > 0) ||
+      (candidate.nodeIcons.byType && Object.keys(candidate.nodeIcons.byType).length > 0))
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -224,6 +236,10 @@ function normalizeFullState(parsed) {
     nodeColors: {
       byType: { ...DEFAULT_NODE_BODY_COLORS, ...(parsed.nodeColors?.byType || {}) },
       byNodeId: { ...(parsed.nodeColors?.byNodeId || {}) },
+    },
+    nodeIcons: {
+      byType: { ...(parsed.nodeIcons?.byType || {}) },
+      byNodeId: { ...(parsed.nodeIcons?.byNodeId || {}) },
     },
     deadlineOverrides:
       parsed.deadlineOverrides && typeof parsed.deadlineOverrides === 'object' && !Array.isArray(parsed.deadlineOverrides)
@@ -330,6 +346,10 @@ export function setVisualState(incoming) {
       byType: { ...DEFAULT_NODE_BODY_COLORS, ...(incoming.nodeColors.byType || {}) },
       byNodeId: { ...(incoming.nodeColors.byNodeId || {}) },
     } : storeState.nodeColors,
+    nodeIcons: incoming.nodeIcons && typeof incoming.nodeIcons === 'object' ? {
+      byType: { ...(incoming.nodeIcons.byType || {}) },
+      byNodeId: { ...(incoming.nodeIcons.byNodeId || {}) },
+    } : storeState.nodeIcons,
     deadlineOverrides: incoming.deadlineOverrides && typeof incoming.deadlineOverrides === 'object' ? incoming.deadlineOverrides : storeState.deadlineOverrides,
     nodePortSchemas: incoming.nodePortSchemas && typeof incoming.nodePortSchemas === 'object' && !Array.isArray(incoming.nodePortSchemas) ? incoming.nodePortSchemas : storeState.nodePortSchemas,
     updatedAt: new Date().toISOString(),
@@ -995,6 +1015,11 @@ export function deleteCustomDomainNode(id) {
     const nextByNodeId = { ...storeState.nodeColors.byNodeId };
     delete nextByNodeId[cleanId];
     storeState.nodeColors = { ...storeState.nodeColors, byNodeId: nextByNodeId };
+  }
+  if (storeState.nodeIcons?.byNodeId?.[cleanId]) {
+    const nextByNodeId = { ...storeState.nodeIcons.byNodeId };
+    delete nextByNodeId[cleanId];
+    storeState.nodeIcons = { ...storeState.nodeIcons, byNodeId: nextByNodeId };
   }
   if (storeState.deadlineOverrides?.[cleanId]) {
     const nextDeadlines = { ...storeState.deadlineOverrides };

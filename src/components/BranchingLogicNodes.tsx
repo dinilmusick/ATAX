@@ -1,15 +1,18 @@
 import React from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { GitBranch, GitMerge, Split } from 'lucide-react';
 import type { BranchingNodeItem } from '../types/substrate';
 import { DEFAULT_NODE_BODY_COLORS, defaultPortLabelsForBranching } from '../utils/graphAnnotations';
 import { getContrastTextPalette } from '../utils/deadlineHighlight';
 import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
+import type { IconSemanticState } from '../utils/spriteIcons';
+import { SpriteIcon } from './SpriteIcon';
 
 export const BRANCHING_NODE_SIZE = { width: 256, height: 144 };
 
 export type EnrichedBranchingNodeData = BranchingNodeItem & {
   customBodyColor?: string;
+  customIconId?: string;
+  spriteState?: IconSemanticState;
   hideHandles?: boolean;
 };
 
@@ -97,7 +100,12 @@ export const MultiInSingleOutNode = React.memo(function MultiInSingleOutNode({
         return (
           <div className="relative z-10 w-full h-full flex flex-col items-center justify-between pl-13 pr-9 py-3 text-center">
             <div className="flex-[2] flex items-center justify-center min-h-0">
-              <GitMerge className="w-12 h-12 shrink-0" style={{ color: stroke }} />
+              <SpriteIcon
+                packId={node.customIconId}
+                fallbackRole="multi_in_single_out"
+                state={node.spriteState || 'idle'}
+                size={46}
+              />
             </div>
             <div className="flex-1 flex items-center justify-center w-full min-h-0">
               <h3
@@ -190,7 +198,12 @@ export const SingleInMultiOutNode = React.memo(function SingleInMultiOutNode({
         return (
           <div className="relative z-10 w-full h-full flex flex-col items-center justify-between pl-9 pr-15 py-3 text-center">
             <div className="flex-[2] flex items-center justify-center min-h-0">
-              <GitBranch className="w-12 h-12 shrink-0" style={{ color: stroke }} />
+              <SpriteIcon
+                packId={node.customIconId}
+                fallbackRole="single_in_multi_out"
+                state={node.spriteState || 'idle'}
+                size={46}
+              />
             </div>
             <div className="flex-1 flex items-center justify-center w-full min-h-0">
               <h3
@@ -297,7 +310,12 @@ export const FanOutNode = React.memo(function FanOutNode({ data, selected }: Nod
         return (
           <div className="relative z-10 w-full h-full flex flex-col items-center justify-between pl-12 pr-15 py-3 text-center">
             <div className="flex-[2] flex items-center justify-center min-h-0">
-              <Split className="w-12 h-12 shrink-0" style={{ color: stroke }} />
+              <SpriteIcon
+                packId={node.customIconId}
+                fallbackRole="fan_out"
+                state={node.spriteState || 'idle'}
+                size={46}
+              />
             </div>
             <div className="flex-1 flex items-center justify-center w-full min-h-0">
               <h3

@@ -1,23 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  BookOpen,
-  Cpu,
-  FolderGit2,
-  Globe,
   Loader2,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
-  Server,
-  Terminal,
   X,
 } from 'lucide-react';
 import type {
   CapabilitiesSubstrateResponse,
   CapabilityRecord,
   CapabilityServiceRecord,
+  NodeIconPreferences,
   SkillRecord,
   SkillsSubstrateResponse,
 } from '../types/substrate';
@@ -27,25 +22,58 @@ import {
   inferCapabilityVisualKind,
   type CapabilityVisualKind,
 } from '../utils/nodeTypography';
+import { loadNodeIconPreferences } from '../utils/graphAnnotations';
+import {
+  resolveNodeSpriteIconId,
+  resolveNodeSpriteState,
+} from '../utils/spriteIcons';
 import { IconButton } from './IconButton';
 import { CapabilityDetailsModal } from './CapabilityDetailsModal';
+import { SpriteIcon } from './SpriteIcon';
 
-function CapabilityTileGlyph({ kind }: { kind: CapabilityVisualKind }) {
-  const cls = 'w-9 h-9 text-[#DF6B3B] shrink-0';
+function defaultPackForCapabilityKind(kind: CapabilityVisualKind): string {
   switch (kind) {
     case 'mcp':
-      return <Server className={cls} aria-hidden="true" />;
+      return 'system-core';
     case 'api':
-      return <Globe className={cls} aria-hidden="true" />;
+      return 'vision-beacon';
     case 'scripts':
-      return <Terminal className={cls} aria-hidden="true" />;
+      return 'flame-forge';
     case 'repo':
-      return <FolderGit2 className={cls} aria-hidden="true" />;
+      return 'gear-engine';
     case 'skills':
-      return <BookOpen className={cls} aria-hidden="true" />;
+      return 'magic-orb';
     default:
-      return <Cpu className={cls} aria-hidden="true" />;
+      return 'magic-orb';
   }
+}
+
+function CapabilityTileGlyph({
+  cap,
+  iconPrefs,
+}: {
+  cap: CapabilityRecord;
+  iconPrefs: NodeIconPreferences;
+}) {
+  const kind = inferCapabilityVisualKind(cap);
+  const overrideId =
+    iconPrefs.byNodeId[`capability_tile:${cap.id}`] ||
+    iconPrefs.byNodeId[`capability_tile:${cap.slug}`];
+  const packId =
+    overrideId ||
+    (iconPrefs.byType.capability_tile &&
+    iconPrefs.byType.capability_tile !== 'magic-orb'
+      ? iconPrefs.byType.capability_tile
+      : defaultPackForCapabilityKind(kind));
+  const resolvedId = resolveNodeSpriteIconId(
+    { ...iconPrefs, byType: { ...iconPrefs.byType, capability_tile: packId } },
+    'capability_tile',
+    `capability_tile:${cap.id}`
+  );
+  const spriteState = resolveNodeSpriteState({
+    status: cap.status === 'deprecated' || cap.status === 'disabled' ? 'blocked' : 'idle',
+  });
+  return <SpriteIcon packId={resolvedId} fallbackRole="capability_tile" state={spriteState} size={40} />;
 }
 
 interface SkillCatalogViewProps {
@@ -102,6 +130,7 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
   const [aspectFilter, setAspectFilter] = useState<AspectFilter>('all');
   const [creating, setCreating] = useState(false);
   const [editingCapability, setEditingCapability] = useState<CapabilityRecord | null>(null);
+  const [iconPrefs] = useState<NodeIconPreferences>(() => loadNodeIconPreferences());
 
   const fetchCapabilitiesAndSkills = useCallback(
     async (signal?: AbortSignal) => {
@@ -365,7 +394,7 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
                 className="h-[108px] px-3 py-2.5 bg-[#211613] border border-[#433129] hover:border-[#DF6B3B] hover:bg-[#291B17] rounded-sm flex flex-col items-center justify-between text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DF6B3B] cursor-pointer select-none overflow-hidden"
               >
                 <div className="flex-[2] flex items-center justify-center min-h-0">
-                  <CapabilityTileGlyph kind={inferCapabilityVisualKind(cap)} />
+                  <CapabilityTileGlyph cap={cap} iconPrefs={iconPrefs} />
                 </div>
                 <div className="flex-1 w-full flex items-center justify-center min-h-0">
                   <span

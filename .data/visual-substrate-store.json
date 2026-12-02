@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-02T09:46:13.615Z",
+  "updatedAt": "2026-12-02T10:39:35.816Z",
   "stickyNotes": [
     {
       "x": 630,
@@ -117,6 +117,36 @@
       "status": "queued",
       "parentId": "e0e0b506-2206-4bbf-8edb-2a0f44ae4381",
       "scopeKey": "visions:goal:e0e0b506-2206-4bbf-8edb-2a0f44ae4381",
+      "subtitle": "human_review",
+      "inputType": "string",
+      "domainKind": "task",
+      "outputType": "string",
+      "description": "Human-executed workbench task. Double-click to open the Human Task Workspace.",
+      "inputFields": [
+        {
+          "id": "fld_in_1",
+          "name": "input",
+          "valueType": "string"
+        }
+      ],
+      "readableKey": "HUMAN-NEW-1",
+      "outputFields": [
+        {
+          "id": "fld_out_1",
+          "name": "output",
+          "valueType": "string"
+        }
+      ],
+      "executionActorType": "human"
+    },
+    {
+      "x": 414,
+      "y": 298,
+      "id": "custom-task-1796204983893-n9zbt",
+      "title": "Human Task 1",
+      "status": "queued",
+      "parentId": "93d166fb-13ad-4c8a-8e02-f6813faea232",
+      "scopeKey": "visions:goal:93d166fb-13ad-4c8a-8e02-f6813faea232",
       "subtitle": "human_review",
       "inputType": "string",
       "domainKind": "task",
@@ -309,9 +339,52 @@
       "lastRunAt": null,
       "lastOutput": null,
       "lastDurationMs": null
+    },
+    {
+      "x": 636,
+      "y": 666,
+      "id": "script-1796204529565-x5zfi",
+      "code": "// Runs inside ATAX's sandboxed JS engine\nconst steps = ['parse', 'verify'];\nconsole.log('ready:', steps.join(' -> '));\nsteps.length;",
+      "title": "Step: Verify firmware flashing tel",
+      "width": 320,
+      "height": 256,
+      "lastLogs": [
+        "ready: parse -> verify"
+      ],
+      "runCount": 2,
+      "scopeKey": "visions:task:2f3cf62e-8dd0-4c4e-b47e-217ea172e444",
+      "lastError": null,
+      "lastRunAt": "2026-12-02T09:42:59.180Z",
+      "lastOutput": "2",
+      "lastDurationMs": 0
     }
   ],
-  "taskSteps": [],
+  "taskSteps": [
+    {
+      "id": "step-1796204442987-dqubr",
+      "links": [
+        {
+          "id": "lnk-1796204493774-39ok",
+          "url": "https://docs.espressif.com/",
+          "label": "ESP32 Docs"
+        }
+      ],
+      "order": 0,
+      "title": "Verify firmware flashing telemetry",
+      "taskId": "2f3cf62e-8dd0-4c4e-b47e-217ea172e444",
+      "scopeKey": "visions:task:2f3cf62e-8dd0-4c4e-b47e-217ea172e444",
+      "completed": true,
+      "createdAt": "2026-12-02T09:40:42.987Z",
+      "completedAt": "2026-12-02T09:46:03.254Z",
+      "completedBy": "user",
+      "scriptNodeIds": [
+        "script-1796204529565-x5zfi"
+      ],
+      "capabilitySlugs": [
+        "atax-js-sandbox"
+      ]
+    }
+  ],
   "savedPositions": {
     "visions:root": {
       "attcap-1796191189907-c4gtf": {
@@ -321,6 +394,10 @@
       "custom-vision-1796118979867-4jyjm": {
         "x": -539,
         "y": 363
+      },
+      "c464aa50-7364-46d6-b2ec-1ea11669c331": {
+        "x": 10,
+        "y": 86
       }
     },
     "visions:vision:vision-domain:embr": {
@@ -353,6 +430,12 @@
       "fbreak-1796118982930-acr4g": {
         "x": 28,
         "y": 586
+      }
+    },
+    "visions:goal:93d166fb-13ad-4c8a-8e02-f6813faea232": {
+      "custom-task-1796204983893-n9zbt": {
+        "x": 414,
+        "y": 298
       }
     },
     "visions:goal:bb7547de-025f-4b31-adfd-c35902a43c2d": {
@@ -409,23 +492,28 @@
   },
   "savedViewports": {
     "systems:root": {
-      "x": -6.5,
-      "y": 150.5,
-      "zoom": 1.15
+      "x": 0,
+      "y": 0,
+      "zoom": 1
     },
     "visions:root": {
-      "x": 316.08,
-      "y": 163.09,
-      "zoom": 0.5714
+      "x": 431.15,
+      "y": 99,
+      "zoom": 0.7213
     },
     "workflow:wf-1796136349080-w1xtj": {
       "x": 0,
       "y": 0,
       "zoom": 1.4142
     },
+    "workflow:wf-1796191174507-sil6n": {
+      "x": -76,
+      "y": -7,
+      "zoom": 1
+    },
     "visions:vision:vision-domain:embr": {
-      "x": 391.2,
-      "y": 277,
+      "x": 485.7,
+      "y": 275,
       "zoom": 1.15
     },
     "visions:vision:vision-domain:srkl": {
@@ -448,15 +536,25 @@
       "y": 184.34,
       "zoom": 0.5071
     },
+    "visions:task:custom-task-1796204983893-n9zbt": {
+      "x": -11.57,
+      "y": 167.79,
+      "zoom": 0.5783
+    },
     "visions:vision:custom-vision-1796118979867-4jyjm": {
-      "x": -476.55,
-      "y": -267.95,
-      "zoom": 1.15
+      "x": 111.52,
+      "y": -110.44,
+      "zoom": 0.91
     },
     "visions:goal:7babd19f-3d9c-46b4-b187-cb8ccfc57170": {
       "x": 277.09,
       "y": 221.69,
       "zoom": 0.9009
+    },
+    "visions:goal:88220b23-af49-41d1-9937-4226e3aff802": {
+      "x": 28.7,
+      "y": 216.1,
+      "zoom": 1.15
     },
     "visions:goal:93d166fb-13ad-4c8a-8e02-f6813faea232": {
       "x": -25.31,
@@ -483,6 +581,16 @@
       "y": 168.9,
       "zoom": 1.15
     },
+    "visions:goal:ec762cbc-d6b0-4ec3-bea9-d6e76dddcb55": {
+      "x": 461.2,
+      "y": 320.1,
+      "zoom": 1.15
+    },
+    "visions:goal:f3a52b78-7499-435f-839f-6d061b561934": {
+      "x": 242.7,
+      "y": 320.1,
+      "zoom": 1.15
+    },
     "visions:task:2f3cf62e-8dd0-4c4e-b47e-217ea172e444": {
       "x": 91.78,
       "y": -19.72,
@@ -498,10 +606,20 @@
       "y": 164.47,
       "zoom": 0.8434
     },
+    "visions:task:8985265c-269f-4f1e-a6f9-0395c570d11f": {
+      "x": 91.39,
+      "y": 204.34,
+      "zoom": 0.7299
+    },
     "visions:task:ab318377-ba87-4cb9-9515-e9bfa45b5a6a": {
       "x": 216.94,
       "y": 216.07,
       "zoom": 0.5028
+    },
+    "visions:task:c3df539d-8b9f-4a69-8ef1-530b5ee3e20c": {
+      "x": 260.65,
+      "y": 220.84,
+      "zoom": 0.5816
     },
     "visions:task:cbc3e170-b9c9-466e-abc9-9842eb18429c": {
       "x": 275.77,
@@ -523,10 +641,20 @@
       "y": 211.7,
       "zoom": 0.6678
     },
+    "systems:system:4d938d20-c29c-4be4-9286-c03ddd1dda0d": {
+      "x": -12.12,
+      "y": 5.58,
+      "zoom": 0.5467
+    },
     "visions:vision:0f40d235-0881-44ea-819c-1fb58f421b35": {
-      "x": -15.22,
-      "y": 195.74,
-      "zoom": 0.6343
+      "x": -19,
+      "y": 166.14,
+      "zoom": 0.7918
+    },
+    "visions:vision:c464aa50-7364-46d6-b2ec-1ea11669c331": {
+      "x": 210.94,
+      "y": 41.82,
+      "zoom": 0.4607
     },
     "visions:vision:vision-domain:mdt-compression-is-intelligence": {
       "x": 253.4,
@@ -555,6 +683,36 @@
       "task_checklist": "#16121E",
       "agent_task": "#0B1D3A",
       "human_task": "#2B190B"
+    },
+    "byNodeId": {}
+  },
+  "nodeIcons": {
+    "byType": {
+      "vision": "vision-beacon",
+      "goal": "goal-flag",
+      "task": "agent-bot",
+      "agent_task": "agent-bot",
+      "human_task": "human-engineer",
+      "system": "system-core",
+      "subsystem": "gear-engine",
+      "capability": "magic-orb",
+      "capability_aspect": "gear-engine",
+      "sub_workflow": "starship-craft",
+      "object_variable": "star-coin",
+      "field_break": "gear-engine",
+      "eval_node": "eval-shield",
+      "attached_capability": "magic-orb",
+      "script_node": "flame-forge",
+      "task_checklist": "goal-flag",
+      "multi_in_single_out": "cyber-crawler",
+      "single_in_multi_out": "wing-drone",
+      "fan_out": "starship-craft",
+      "worksocket_task": "explorer-bot",
+      "worksocket_agent_task": "agent-bot",
+      "worksocket_human_task": "human-engineer",
+      "worksocket_coord_task": "wing-drone",
+      "worksocket_worker": "cyber-crawler",
+      "capability_tile": "magic-orb"
     },
     "byNodeId": {}
   },

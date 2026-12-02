@@ -1,14 +1,18 @@
 import React, { useMemo } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { Code2, Play, Trash2 } from 'lucide-react';
+import { Play, Trash2 } from 'lucide-react';
 import type { ScriptNodeItem } from '../types/substrate';
 import { DEFAULT_NODE_BODY_COLORS } from '../utils/graphAnnotations';
 import { MAX_SCRIPT_LINES, validateScriptConstraints } from '../utils/scriptEngine';
+import { resolveNodeSpriteState } from '../utils/spriteIcons';
+import { SpriteIcon } from './SpriteIcon';
 
 export const SCRIPT_NODE_SIZE = { width: 320, height: 256 };
 
 export type EnrichedScriptNodeData = ScriptNodeItem & {
   customBodyColor?: string;
+  customIconId?: string;
+  isRunning?: boolean;
   hideHandles?: boolean;
   onUpdateTitle?: (id: string, title: string) => void;
   onUpdateCode?: (id: string, code: string) => void;
@@ -72,7 +76,20 @@ export const ScriptNode = React.memo(function ScriptNode({
       {/* Header (Drag Handle) */}
       <div className="px-2.5 py-1.5 border-b border-white/15 bg-black/25 flex items-center justify-between gap-1.5 cursor-grab active:cursor-grabbing">
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          <Code2 className="w-3.5 h-3.5 shrink-0 text-[#34D399]" />
+          <SpriteIcon
+            packId={item.customIconId}
+            fallbackRole="script_node"
+            state={resolveNodeSpriteState({
+              hasError,
+              isActive: Boolean(item.isRunning),
+              status: hasError
+                ? 'failed'
+                : runCount > 0
+                  ? 'completed'
+                  : 'idle',
+            })}
+            size={20}
+          />
           <input
             type="text"
             aria-label="Script node title"

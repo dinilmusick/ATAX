@@ -71,6 +71,7 @@ import type {
   GroupingBoxItem,
   NodeColorPreferences,
   NodeDeadlineOverride,
+  NodeIconPreferences,
   NodeTypeKey,
   ObjectVariableItem,
   PortDataType,
@@ -156,6 +157,7 @@ import {
   loadFieldBreakNodes,
   loadGroupingBoxes,
   loadNodeColorPreferences,
+  loadNodeIconPreferences,
   loadNodePortSchemas,
   loadObjectVariables,
   loadSavedNodePositions,
@@ -177,6 +179,7 @@ import {
   saveFieldBreakNodes,
   saveGroupingBoxes,
   saveNodeColorPreferences,
+  saveNodeIconPreferences,
   saveNodePortSchemas,
   saveObjectVariables,
   saveSavedNodePositions,
@@ -185,6 +188,14 @@ import {
   saveTaskSteps,
   syncVisualStateToServer,
 } from '../utils/graphAnnotations';
+import {
+  DEFAULT_NODE_SPRITE_ICONS,
+  resolveNodeSpriteIconId,
+  resolveNodeSpriteState,
+} from '../utils/spriteIcons';
+import { SpriteIcon } from './SpriteIcon';
+import { SpriteIconPicker } from './SpriteIconPicker';
+import { GraphAppearancePopover } from './GraphAppearancePopover';
 import {
   computeOriginViewport,
   getStoredViewport,
@@ -254,16 +265,19 @@ type SelectedGraphItem =
 
 type EnrichedVisionNodeData = VisionGraphNodeData & {
   customBodyColor?: string;
+  customIconId?: string;
   deadlineOverride?: NodeDeadlineOverride;
 };
 
 type EnrichedGoalNodeData = GoalGraphNodeData & {
   customBodyColor?: string;
+  customIconId?: string;
   deadlineOverride?: NodeDeadlineOverride;
 };
 
 type EnrichedTaskNodeData = TaskGraphNodeData & {
   customBodyColor?: string;
+  customIconId?: string;
   deadlineOverride?: NodeDeadlineOverride;
 };
 
@@ -420,7 +434,15 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
       {/* Node Body: 2/3 Icon + 1/3 Dynamically Sized Wrapped Title */}
       <div className="relative z-10 w-full h-full flex flex-col items-center justify-between text-center px-8 pt-4 pb-2.5">
         <div className="flex-[2] flex items-center justify-center min-h-0">
-          <Compass className="w-14 h-14 shrink-0" style={{ color: stroke }} aria-hidden="true" />
+          <SpriteIcon
+            packId={vision.customIconId}
+            fallbackRole="vision"
+            state={resolveNodeSpriteState({
+              status: vision.status,
+              activityState: vision.activityState,
+            })}
+            size={54}
+          />
         </div>
         <div className="flex-1 flex items-center justify-center min-h-0 w-full">
           <h3
@@ -549,7 +571,15 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
       {/* Node Body: 2/3 Icon + 1/3 Dynamically Sized Wrapped Title */}
       <div className="relative z-10 w-full h-full flex flex-col items-center justify-between text-center px-10 py-2">
         <div className="flex-[2] flex items-center justify-center min-h-0">
-          <Flag className="w-11 h-11 shrink-0" style={{ color: stroke }} aria-hidden="true" />
+          <SpriteIcon
+            packId={goal.customIconId}
+            fallbackRole="goal"
+            state={resolveNodeSpriteState({
+              status: goal.status,
+              activityState: goal.activityState,
+            })}
+            size={46}
+          />
         </div>
         <div className="flex-1 flex items-center justify-center min-h-0 w-full">
           <h3
@@ -715,11 +745,17 @@ const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
       {/* Node Body: 2/3 Icon + 1/3 Dynamically Sized Wrapped Title */}
       <div className="relative z-10 w-full h-full flex flex-col items-center justify-between text-center px-7 py-2">
         <div className="flex-[2] flex items-center justify-center min-h-0">
-          {isHuman ? (
-            <UserCheck className="w-11 h-11 shrink-0" style={{ color: stroke }} aria-hidden="true" />
-          ) : (
-            <Bot className="w-11 h-11 shrink-0" style={{ color: stroke }} aria-hidden="true" />
-          )}
+          <SpriteIcon
+            packId={task.customIconId}
+            fallbackRole={isHuman ? 'human_task' : 'agent_task'}
+            state={resolveNodeSpriteState({
+              status: task.status,
+              activityState: task.execution?.activityState,
+              leaseState: task.occupancy?.leaseState,
+              blocker: task.occupancy?.blocker,
+            })}
+            size={46}
+          />
         </div>
         <div className="flex-1 flex items-center justify-center min-h-0 w-full">
           <h3
@@ -801,6 +837,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   const [contextMenu, setContextMenu] = useState<ContextMenuState>(null);
 
   const [colorPrefs, setColorPrefs] = useState<NodeColorPreferences>(() => loadNodeColorPreferences());
+  const [iconPrefs, setIconPrefs] = useState<NodeIconPreferences>(() => loadNodeIconPreferences());
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [stickyNotes, setStickyNotes] = useState<StickyNoteItem[]>(() => loadStickyNotes());
   const [groupBoxes, setGroupBoxes] = useState<GroupingBoxItem[]>(() => loadGroupingBoxes());
   const [branchingNodes, setBranchingNodes] = useState<BranchingNodeItem[]>(() =>
@@ -904,6 +942,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       setAttachedCapabilities(loadAttachedCapabilities());
       setSavedPositions(loadSavedNodePositions());
       setColorPrefs(loadNodeColorPreferences());
+      setIconPrefs(loadNodeIconPreferences());
       setDeadlineOverrides(loadDeadlineOverrides());
       setNodePortSchemas(loadNodePortSchemas());
 
@@ -1473,9 +1512,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     (nodeType: NodeTypeKey, nodeId: string, baseData: Record<string, unknown>) => ({
       ...baseData,
       customBodyColor: resolveNodeBodyColor(colorPrefs, nodeType, nodeId),
+      customIconId: resolveNodeSpriteIconId(iconPrefs, nodeType, nodeId),
       deadlineOverride: deadlineOverrides[nodeId],
     }),
-    [colorPrefs, deadlineOverrides]
+    [colorPrefs, iconPrefs, deadlineOverrides]
   );
 
   const handleDeleteNode = useCallback(
@@ -1547,6 +1587,14 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         const next = { ...prev };
         delete next[nodeId];
         saveDeadlineOverrides(next);
+        return next;
+      });
+      setIconPrefs((prev) => {
+        if (!(nodeId in prev.byNodeId)) return prev;
+        const nextByNode = { ...prev.byNodeId };
+        delete nextByNode[nodeId];
+        const next: NodeIconPreferences = { ...prev, byNodeId: nextByNode };
+        saveNodeIconPreferences(next);
         return next;
       });
       setSelectedItem((prev) => {
@@ -3088,6 +3136,63 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     });
   }, []);
 
+  const handleChangeNodeIcon = useCallback((nodeId: string, iconId: string | null) => {
+    setIconPrefs((prev) => {
+      const nextByNode = { ...prev.byNodeId };
+      if (iconId) {
+        nextByNode[nodeId] = iconId;
+      } else {
+        delete nextByNode[nodeId];
+      }
+      const next: NodeIconPreferences = {
+        ...prev,
+        byNodeId: nextByNode,
+      };
+      saveNodeIconPreferences(next);
+      return next;
+    });
+  }, []);
+
+  const handleChangeTypeColor = useCallback((nodeType: NodeTypeKey, color: string) => {
+    setColorPrefs((prev) => {
+      const next: NodeColorPreferences = {
+        ...prev,
+        byType: { ...prev.byType, [nodeType]: color },
+      };
+      saveNodeColorPreferences(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetColors = useCallback(() => {
+    const next: NodeColorPreferences = {
+      byType: { ...DEFAULT_NODE_BODY_COLORS },
+      byNodeId: {},
+    };
+    setColorPrefs(next);
+    saveNodeColorPreferences(next);
+  }, []);
+
+  const handleChangeTypeIcon = useCallback((nodeType: NodeTypeKey, iconId: string) => {
+    setIconPrefs((prev) => {
+      const next: NodeIconPreferences = {
+        ...prev,
+        byType: { ...prev.byType, [nodeType]: iconId },
+      };
+      saveNodeIconPreferences(next);
+      return next;
+    });
+  }, []);
+
+  const handleResetIcons = useCallback(() => {
+    const next: NodeIconPreferences = {
+      byType: { ...DEFAULT_NODE_SPRITE_ICONS },
+      byNodeId: {},
+    };
+    setIconPrefs(next);
+    saveNodeIconPreferences(next);
+  }, []);
+
   const handleSetDeadlineOverride = useCallback(
     (nodeId: string, override: NodeDeadlineOverride | null) => {
       setDeadlineOverrides((prev) => {
@@ -4317,6 +4422,27 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           </div>
         </div>
 
+        {(() => {
+          const defaultTypeIcon = resolveNodeSpriteIconId({ ...iconPrefs, byNodeId: {} }, nodeType);
+          const currentIcon = resolveNodeSpriteIconId(iconPrefs, nodeType, nodeId);
+          const hasCustomNodeIcon = Boolean(iconPrefs.byNodeId[nodeId]);
+          return (
+            <div className="pt-3 border-t border-[#C5CBBF]">
+              <SpriteIconPicker
+                selectedIconId={currentIcon}
+                defaultIconId={defaultTypeIcon}
+                fallbackRole={nodeType}
+                hasOverride={hasCustomNodeIcon}
+                onSelect={(iconId) => handleChangeNodeIcon(nodeId, iconId)}
+                onReset={() => handleChangeNodeIcon(nodeId, null)}
+                tone="light"
+                title="Sprite Icon"
+                compact
+              />
+            </div>
+          );
+        })()}
+
         {showDeadline && (
           <div className="space-y-2 pt-3 border-t border-[#C5CBBF]">
             <div className="flex items-center justify-between gap-2">
@@ -4501,9 +4627,40 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             </IconButton>
           )}
         </nav>
+
+        <IconButton
+          label="Node appearance and icons"
+          tooltipSide="left"
+          active={appearanceOpen}
+          onClick={() => setAppearanceOpen((prev) => !prev)}
+          className="ml-2 shrink-0 !w-8 !h-8"
+        >
+          <Palette className="w-4 h-4" />
+        </IconButton>
       </div>
 
       <div ref={canvasWrapperRef} className="relative flex-1 hayate-contour-bg">
+        <GraphAppearancePopover
+          open={appearanceOpen}
+          onClose={() => setAppearanceOpen(false)}
+          nodeTypes={[
+            { key: 'vision', label: 'Visions' },
+            { key: 'goal', label: 'Goals' },
+            { key: 'agent_task', label: 'Agent Tasks' },
+            { key: 'human_task', label: 'Human Tasks' },
+            { key: 'object_variable', label: 'Variables' },
+            { key: 'eval_node', label: 'Eval Gates' },
+            { key: 'attached_capability', label: 'Capabilities' },
+            { key: 'script_node', label: 'Script Nodes' },
+          ]}
+          colorPrefs={colorPrefs}
+          onChangeTypeColor={handleChangeTypeColor}
+          onResetColors={handleResetColors}
+          iconPrefs={iconPrefs}
+          onChangeTypeIcon={handleChangeTypeIcon}
+          onResetIcons={handleResetIcons}
+          showDeadlineLegend
+        />
         <div className="absolute inset-0 w-full h-full" data-testid="visions-goals-react-flow">
           <ReactFlow
             nodes={nodes}
@@ -4549,6 +4706,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               setSelectedItem(null);
               setContextMenu(null);
               setDockCapabilityMenuOpen(false);
+              setAppearanceOpen(false);
             }}
             onPaneContextMenu={(event) => {
               event.preventDefault();
@@ -5160,6 +5318,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     className="bg-[#EEF1EA] border border-[#9DA594] px-2.5 py-1.5 rounded-xs text-[#18120F]"
                   />
                 </label>
+                {renderSidebarAppearanceAndDeadline(
+                  activeSelectedItem.data.id,
+                  'object_variable',
+                  { showDeadline: false }
+                )}
                 {!(
                   navScope.level === 'task' &&
                   isProjectedTaskInternalNodeId(activeSelectedItem.data.id, navScope.taskId)
@@ -5387,6 +5550,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     className="bg-[#EEF1EA] border border-[#9DA594] px-2.5 py-1.5 rounded-xs text-[#18120F]"
                   />
                 </label>
+                {renderSidebarAppearanceAndDeadline(
+                  activeSelectedItem.data.id,
+                  'eval_node',
+                  { showDeadline: false }
+                )}
                 {!(
                   navScope.level === 'task' &&
                   isProjectedTaskInternalNodeId(activeSelectedItem.data.id, navScope.taskId)
