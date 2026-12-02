@@ -6,8 +6,8 @@
 
 1. **Local target available:** clone the actual target repository in the agent's own container; edit and test there. **Never** use `dinilmusick/ATAX` as a target checkout.
 2. **Need a permanent GitHub repository:** invoke `atax_github_repository_create`, optionally `atax_github_repository_inspect` to inspect it. New application and framework repositories are persistent; **do not** name them `FMRL-*`. GitHub-native ATAX scripts `tools/github/create_repository.py` and `repository_lifecycle.py` remain valid for agents with repository access.
-3. **Need remote CI for an allowed private target:** invoke `atax_fmrl_create_run_dispose` with the exact 40-character lowercase target commit SHA, then **poll** `atax_fmrl_get_status` with its returned `request_id`. The controller runs `.github/workflows/private-repo-ci.yml` on ATAX as a pure control plane and provisions a **public FMRL-*** repository for one finite job. Private source is cloned only inside its ephemeral runner, never committed to FMRL or ATAX.
-4. **Mandatory end state:** record both the CI outcome and independent FMRL 404 deletion proof as evidence in the Supabase ledger, then have a separate verifier review it. If execution or cleanup fails, retain a blocker; **never** claim success or use ATAX Actions / Agent-Workspace-1 as fallback.
+3. **Need remote CI for an allowed private target:** invoke `atax_fmrl_create_run_dispose` with the exact 40-character lowercase target commit SHA, then **poll** `atax_fmrl_get_status` with its returned `request_id`. FMRL now uses a **provider/account-scoped public pool repository** rather than creating and deleting a repository for every run. A pool is reusable for **48 hours from creation**, then it is retired and replaced on the next eligible request. The pool registry and per-run correlation are durable in Supabase; the repository itself remains disposable. Private source is cloned only inside the ephemeral runner, never committed to FMRL or ATAX.
+4. **Mandatory end state:** record the CI outcome and the pool/lease evidence in the Supabase ledger, then have a separate verifier review it. When a pool reaches 48 hours, deletion must be independently verified before the replacement is accepted. A failed retirement/deletion is a blocker; never claim success or use ATAX Actions / Agent-Workspace-1 as fallback.
 
 ### MCP tools and exact access scopes
 
@@ -46,6 +46,12 @@ Call `tools/call` with:
 
 The result verifies the repository under the selected GitHub token's actual user identity and its visibility; the example assumes the `PERSONAL` credential belongs to `dinilmusick`. It is **not** an FMRL repository and will **not** be deleted by ATAX.
 
+### FMRL pool lifecycle
+
+FMRL pooling is provider-neutral. GitHub, GitLab and Bitbucket repositories may be used as disposable FMRL backing repositories, while CircleCI and Azure DevOps may supply the CI compute against a leased backing repository. Every provider/account combination has at most one active FMRL pool generation. The pool is reusable for 48 hours from `created_at`; executions update `last_used_at` but **do not extend the 48-hour lifetime**. At expiry the pool becomes retiring, is deleted, and its deletion is independently verified before a replacement pool is registered. This reduces repository churn while preserving the disposable security boundary.
+
+The canonical durable registry is `atax_private.fmrl_pools`. Provider adapters must resolve the pool by provider + account alias before provisioning a new repository. Permanent repository creation must never enter this registry.
+
 ### Example FMRL dispatch + cleanup verification
 
 **Preflight:** verify that the target is under `MCP_GITHUB_OWNER`, that a local container is unavailable/insufficient or independent remote CI is needed, that the exact target commit SHA has been resolved and that the ATAX task is properly claimed.
@@ -67,7 +73,20 @@ Do not trigger the FMRL controller with arbitrary repo/ref metadata or custom ex
 ### Boundaries and non-goals
 
 - No unbounded generic GitHub REST gateway, shell execution, arbitrary workflow dispatch or permanent repository deletion via MCP.
-- No FMRL public repository created from the generic permanent creation tool; no FMRL repository left behind intentionally.
-- No resident agents, background agent scheduling, hidden job queue, or persistence beyond the authoritative Supabase ledger and GitHub's finite run records.
+- No FMRL public repository created from the generic permanent creation tool; FMRL pools are temporary by policy and must never survive beyond their 48-hour generation.
+- No resident agents, background agent scheduling, hidden job queue, or persistence beyond the authoritative Supabase ledger, provider pool registry and external CI run records.
 - No unilateral self-verification; ledger task ownership/leases and independent verifier rules continue to apply.
 - A failure during GitHub creation, dispatch, polling or deletion must be reported as a real blocker, not substituted with fabricated evidence.
+
+
+## CI capability and provider routing
+
+CI is a first-class ATAX capability. Its service catalogue is provider-neutral and currently models GitHub Actions, GitLab CI, Bitbucket Pipelines, CircleCI, and Azure DevOps. GitHub/GitLab/Bitbucket can provide disposable repository backing; GitHub/GitLab/Bitbucket/CircleCI/Azure DevOps can provide CI compute. Account credentials are resolved from the MCP Vault provider-account registry, never from per-project Supabase credentials.
+
+FMRL load distribution is account-scoped: each configured provider account may have one active 48-hour pool generation, and executions can run in parallel across different accounts. A pool's expires_at is fixed from creation and is never extended by use. Expiry triggers verified deletion and replacement.
+
+### Supabase credential boundary
+
+The **canonical ATAX backend** remains the Cloudflare Worker configuration (ATAX_SUPABASE_URL and ATAX_SUPABASE_SECRET_KEY). Those are not FMRL account credentials and are not part of the CI capability's provider-account model. FMRL execution does **not** require putting a Supabase URL, service-role key, database URL, or Supabase account credential into the ATAX GitHub repository or an FMRL repository. External Supabase/Neon accounts are resolved through the MCP Vault.
+
+Do not add new GitHub Actions secrets or repository variables for external Supabase/Neon accounts. If an older ATAX GitHub repository secret exists solely for the retired FMRL/Supabase path, remove it from GitHub repository settings; the source tree must not introduce a new dependency on it.

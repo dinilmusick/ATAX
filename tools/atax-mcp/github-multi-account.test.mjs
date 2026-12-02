@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {createHandler as createRuntimeHandler} from './worker.mjs';
 import {resolveProviderAccount,availableAccounts,isOwnerPrincipal} from './provider-accounts.mjs';
+import {ensureGithubFmrlPool} from './fmrl-pool.mjs';
+import {seal} from './vendor/sealed-box.mjs';
 
 // ---------------------------------------------------------------------------
 // Phase 3: Multi-account GitHub hardening tests
@@ -261,40 +263,30 @@ test('Phase3: FMRL dispatch uses selected account credential in dispatch request
 // ---------------------------------------------------------------------------
 // Phase 4: CI / FMRL account consistency & alternate owner scoping
 // ---------------------------------------------------------------------------
-test('Phase4: FMRL dispatch & status enforce account consistency and non-hardcoded owner',async()=>{
+test('Phase4: pooled FMRL dispatch & status enforce account consistency and non-hardcoded owner',async()=>{
   const fmrlRequests=[];
-  const reqUuid='12e43a92-822d-4a30-82a5-5ecb9dd11acf';
+  let requestId=null;
+  const pool={status:'active',pool_id:'pool-work',repository_full_name:'alt-owner/FMRL-POOL-WORK-TEST',expires_at:'2026-12-04T15:00:00Z',generation:1};
   const fmrlFetcher=async(url,options={})=>{
     fmrlRequests.push({url,auth:options.headers?.authorization||'',method:options.method||'GET'});
     if(url==='https://issuer.example/oauth/jwks')return Response.json({keys:[pub]});
-    if(url==='https://api.github.com/repos/alt-owner/ATAX/actions/workflows/private-repo-ci.yml/dispatches'){
-      return new Response(null,{status:204});
-    }
-    if(url==='https://api.github.com/repos/alt-owner/ATAX/actions/workflows/private-repo-ci.yml/runs?event=workflow_dispatch&per_page=100'){
-      return Response.json({workflow_runs:[{
-        id:4444,display_title:'ATAX FMRL '+reqUuid,status:'completed',conclusion:'success',run_attempt:1,
-        html_url:'https://github.com/alt-owner/ATAX/actions/runs/4444'
-      }]});
-    }
-    if(url==='https://api.github.com/repos/alt-owner/ATAX/actions/runs/4444/jobs?per_page=100'){
-      return Response.json({jobs:[{steps:[
-        {name:'Provision disposable FMRL public repository',conclusion:'success'},
-        {name:'ALWAYS delete FMRL and verify absence',conclusion:'success'},
-      ]}]});
-    }
-    if(url==='https://api.github.com/repos/alt-owner/FMRL-4444-1'){
-      return Response.json({message:'Not Found'},{status:404});
-    }
+    if(url.includes('/actions/workflows/fmrl-pool.yml/dispatches'))return new Response(null,{status:204});
+    if(url.includes('/actions/workflows/fmrl-pool.yml/runs?'))return Response.json({workflow_runs:[{
+      id:4444,name:'FMRL '+requestId,status:'completed',conclusion:'success',run_attempt:1,
+      html_url:'https://github.com/alt-owner/FMRL-POOL-WORK-TEST/actions/runs/4444'
+    }]});
+    if(url.includes('/actions/runs/4444'))return Response.json({id:4444,status:'completed',conclusion:'success'});
     throw Error('Unexpected URL: '+url);
   };
-
-  const altHandler=createRuntimeHandler(fmrlFetcher,async e=>({
-    ...e,__ledgerDb:{rpc:async()=>({ok:true})}
-  }));
-  const altEnv={
-    ...multiAccountEnv,
-    MCP_GITHUB_OWNER:'alt-owner',
-  };
+  const db={rpc:async(name,params)=>{
+    if(name==='atax_fmrl_pool_lease_v1')return pool;
+    if(name==='atax_fmrl_run_register_v1'){requestId=params.request_id_in;return {status:'dispatched',request_id:requestId,pool_id:pool.pool_id};}
+    if(name==='atax_fmrl_run_get_v1')return {request_id:params.request_id_in,account_alias:'WORK',repository_full_name:pool.repository_full_name,pool_expires_at:pool.expires_at};
+    if(name==='atax_fmrl_run_update_v1')return {status:params.status_in};
+    throw Error('Unexpected RPC '+name);
+  }};
+  const altHandler=createRuntimeHandler(fmrlFetcher,async e=>({...e,__ledgerDb:db}));
+  const altEnv={...multiAccountEnv,MCP_GITHUB_OWNER:'alt-owner',__testFmrlSecretWriter:async()=>{}};
   const callAlt=async(name,args)=>{
     const tok=await makeJwt('owner-1');
     const req=new Request(resource,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+tok},
@@ -302,26 +294,24 @@ test('Phase4: FMRL dispatch & status enforce account consistency and non-hardcod
     return (await altHandler(req,altEnv)).json();
   };
 
-  // 1. Dispatch with WORK returns dispatched_account: 'WORK' and hits alt-owner/ATAX with WORK token
   const disp=await callAlt('atax_fmrl_create_run_dispose',{repository:'alt-owner/AppOne',ref:'b'.repeat(40),account:'WORK'});
   assert.equal(disp.result.isError,undefined);
   assert.equal(disp.result.structuredContent.result.account,'WORK');
   assert.equal(disp.result.structuredContent.result.dispatched_account,'WORK');
-  assert.equal(disp.result.structuredContent.result.controller,'alt-owner/ATAX');
-  assert.equal(fmrlRequests.find(x=>x.url.includes('/dispatches')).auth,'Bearer gh-token-work-987654321xx');
+  assert.equal(disp.result.structuredContent.result.pool_repository,pool.repository_full_name);
+  assert.equal(fmrlRequests.find(x=>x.url.includes('/actions/workflows/fmrl-pool.yml/dispatches')).auth,'Bearer gh-token-work-987654321xx');
 
-  // 2. Mismatched account in status polling (PERSONAL vs dispatched WORK) fails closed BEFORE calling GitHub
   const beforeMismatch=fmrlRequests.length;
-  const mismatch=await callAlt('atax_fmrl_get_status',{request_id:reqUuid,account:'PERSONAL',dispatched_account:'WORK'});
+  const mismatch=await callAlt('atax_fmrl_get_status',{request_id:requestId,account:'PERSONAL'});
   assert.equal(mismatch.result.isError,true);
   assert.equal(fmrlRequests.slice(beforeMismatch).filter(x=>x.url.includes('api.github.com')).length,0,
     'Account mismatch must fail before hitting GitHub API');
 
-  // 3. Matching WORK account polls status and verifies anonymous 404 on alt-owner/FMRL-4444-1
-  const status=await callAlt('atax_fmrl_get_status',{request_id:reqUuid,account:'WORK',dispatched_account:'WORK'});
+  const status=await callAlt('atax_fmrl_get_status',{request_id:requestId,account:'WORK'});
   assert.equal(status.result.isError,undefined);
   assert.equal(status.result.structuredContent.result.cleanup_verified,true);
-  const ghCalls=fmrlRequests.slice(beforeMismatch).filter(x=>x.url.includes('api.github.com')&&!x.url.includes('FMRL-'));
+  assert.equal(status.result.structuredContent.result.pool_repository,pool.repository_full_name);
+  const ghCalls=fmrlRequests.slice(beforeMismatch).filter(x=>x.url.includes('api.github.com'));
   assert.ok(ghCalls.every(x=>x.auth==='Bearer gh-token-work-987654321xx'));
 });
 
@@ -338,4 +328,62 @@ test('Phase4: concurrent GitHub operations against PERSONAL and WORK remain isol
   const reqB=capturedRequests.find(x=>x.url.endsWith('/RepoB'));
   assert.equal(reqA.auth,'Bearer gh-token-personal-123456789');
   assert.equal(reqB.auth,'Bearer gh-token-work-987654321xx');
+});
+
+test('Phase4: ensureGithubFmrlPool refuses to retire or replace pool when 404 verification fails',async()=>{
+  const calls=[];
+  const fetcher=async(url,options={})=>{
+    calls.push({url,method:options.method||'GET'});
+    if((options.method||'GET')==='DELETE')return new Response(null,{status:204});
+    if(url==='https://api.github.com/repos/dinilmusick/FMRL-POOL-OLD')return new Response('{}',{status:200});
+    throw new Error('Unexpected fetch: '+url);
+  };
+  const db={rpc:async(name)=>{
+    calls.push({rpc:name});
+    if(name==='atax_fmrl_pool_lease_v1')return {status:'expired',pool_id:'pool-old',repository_full_name:'dinilmusick/FMRL-POOL-OLD',generation:1};
+    throw new Error('Must not retire or register when 404 check fails: '+name);
+  }};
+  await assert.rejects(
+    ensureGithubFmrlPool({db,fetcher,selected:{alias:'PERSONAL',token:'gh-token-personal-123456789'},secretWriter:async()=>{}}),
+    /independently verified/
+  );
+  assert.equal(calls.some(c=>c.rpc==='atax_fmrl_pool_retire_v1'),false);
+  assert.equal(calls.some(c=>c.rpc==='atax_fmrl_pool_register_v1'),false);
+});
+
+test('Phase4: ensureGithubFmrlPool rotates expired pool after 404 verification succeeds',async()=>{
+  const order=[];
+  const fetcher=async(url,options={})=>{
+    const method=options.method||'GET';
+    order.push(method+' '+url);
+    if(method==='DELETE'&&url.endsWith('/FMRL-POOL-OLD'))return new Response(null,{status:404});
+    if(method==='GET'&&url.endsWith('/FMRL-POOL-OLD'))return new Response(null,{status:404});
+    if(url==='https://api.github.com/user')return Response.json({login:'dinilmusick'});
+    if(method==='POST'&&url==='https://api.github.com/user/repos'){
+      const body=JSON.parse(options.body||'{}');
+      return Response.json({full_name:`dinilmusick/${body.name}`});
+    }
+    if(method==='PUT'&&url.includes('/contents/.github/workflows/fmrl-pool.yml'))return Response.json({content:{sha:'abc'}});
+    throw new Error('Unexpected fetch: '+method+' '+url);
+  };
+  const db={rpc:async(name,params)=>{
+    order.push('RPC '+name);
+    if(name==='atax_fmrl_pool_lease_v1')return {status:'expired',pool_id:'pool-old',repository_full_name:'dinilmusick/FMRL-POOL-OLD',generation:1};
+    if(name==='atax_fmrl_pool_retire_v1')return {status:'retired',pool_id:params.pool_id_in};
+    if(name==='atax_fmrl_pool_register_v1')return {status:'active',pool_id:'pool-new',repository_full_name:params.repository_full_name_in,generation:2};
+    throw new Error('Unexpected RPC: '+name);
+  }};
+  const pool=await ensureGithubFmrlPool({db,fetcher,selected:{alias:'PERSONAL',token:'gh-token-personal-123456789'},secretWriter:async()=>{}});
+  assert.equal(pool.generation,2);
+  const retireIdx=order.indexOf('RPC atax_fmrl_pool_retire_v1');
+  const verifyIdx=order.indexOf('GET https://api.github.com/repos/dinilmusick/FMRL-POOL-OLD');
+  const regIdx=order.indexOf('RPC atax_fmrl_pool_register_v1');
+  assert.ok(verifyIdx>=0&&retireIdx>verifyIdx&&regIdx>retireIdx);
+});
+
+test('Phase4: vendored sealed-box produces ephemeral_pk(32) || boxed(msg+16)',()=>{
+  const msg=new TextEncoder().encode('private-repo-secret');
+  const pk=new Uint8Array(32).fill(7);
+  const sealed=seal(msg,pk);
+  assert.equal(sealed.length,32+msg.length+16);
 });

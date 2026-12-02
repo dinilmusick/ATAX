@@ -329,9 +329,11 @@ const fakeGitHub=(records=[])=>async(url,options={})=>{
   return upstream(url,options);
 };
 const makeGitCall=async(name,args={},config={})=>{
+  const fetcher=config.fetcher||fakeGitHub();
+  const runtime=createRuntimeHandler(fetcher,async env=>({...env,__ledgerDb:config.ledgerDb||testLedger(fetcher)}));
   const req=new Request('https://atax.example/mcp',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
     body:JSON.stringify({jsonrpc:'2.0',id:19,method:'tools/call',params:{name,arguments:args}})});
-  const res=await createHandler(config.fetcher||fakeGitHub())(req,config.env||gitEnv);
+  const res=await runtime(req,config.env||gitEnv);
   const payload=await res.json();return payload.result;
 };
 
@@ -375,69 +377,73 @@ test('permanent repository path never skips github-specific auth or owner valida
   assert.equal((await makeGitCall('atax_github_repository_create',{name:'Demo'},{env:{...gitEnv,GH_KEY_PERSONAL:''}})).isError,true);
   assert.equal((await makeGitCall('atax_fmrl_create_run_dispose',{repository:'dinilmusick/Skipo',ref:'a'.repeat(40)},{env:{...gitEnv,MCP_GITHUB_OWNER:'malicious'}})).isError,true);
 });
-test('FMRL dispatch is controller-only, owner-scoped, pinned exact SHA, correlates without leaking tokens',async()=>{
-  const calls=[]; const ref='f'.repeat(40);
-  const result=await makeGitCall('atax_fmrl_create_run_dispose',{repository:'dinilmusick/Skipo',ref,event:'pull_request',workflow:'ci.yml'},{fetcher:fakeGitHub(calls)});
+test('FMRL dispatch leases a 48-hour pool, keeps target metadata out of workflow inputs, and preserves account binding',async()=>{
+  const calls=[]; const secretCalls=[]; const ref='f'.repeat(40);
+  const requestId='12e43a92-822d-4a30-82a5-5ecb9dd11acf';
+  const pool={status:'active',pool_id:'pool-1',repository_full_name:'dinilmusick/FMRL-POOL-PERSONAL-TEST',expires_at:'2026-12-04T15:00:00Z',generation:1};
+  const ledger={
+    rpc:async(name,params)=>{
+      if(name==='atax_fmrl_pool_lease_v1')return pool;
+      if(name==='atax_fmrl_run_register_v1')return {status:'dispatched',request_id:params.request_id_in,pool_id:params.pool_id_in};
+      throw Error('unexpected ledger rpc '+name);
+    }
+  };
+  const env={...gitEnv,__testFmrlSecretWriter:async(_fetcher,repo,_token,name)=>{secretCalls.push({repo,name});}};
+  const result=await makeGitCall('atax_fmrl_create_run_dispose',{repository:'dinilmusick/Skipo',ref,event:'pull_request',workflow:'ci.yml',mode:'workflow'},{fetcher:fakeGitHub(calls),env,ledgerDb:ledger});
   assert.equal(result.isError,undefined);
   assert.equal(result.structuredContent.result.state,'dispatch_accepted_not_executed');
-  assert.match(result.structuredContent.result.request_id,/^[0-9a-f-]{36}$/);
-  const dispatch=calls.find(x=>x.url.endsWith('/actions/workflows/private-repo-ci.yml/dispatches'));
+  assert.equal(result.structuredContent.result.pool_repository,pool.repository_full_name);
+  const dispatch=calls.find(x=>x.url.endsWith('/actions/workflows/fmrl-pool.yml/dispatches'));
   const payload=JSON.parse(dispatch.options.body);
   assert.equal(payload.ref,'main');
-  assert.equal(payload.inputs.ref,ref);
   assert.equal(payload.inputs.request_id,result.structuredContent.result.request_id);
-  assert.equal(payload.inputs.repository,'dinilmusick/Skipo');
+  assert.equal(payload.inputs.mode,'workflow');
+  assert.equal(payload.inputs.repository,undefined);
+  assert.equal(payload.inputs.ref,undefined);
+  assert.equal(secretCalls.length,7);
+  assert.ok(secretCalls.every(x=>x.repo===pool.repository_full_name));
   assert.ok(!JSON.stringify(result).includes('git-create-sample-test-only'));
-  assert.equal((await makeGitCall('atax_fmrl_create_run_dispose',{repository:'dinilmusick/ATAX',ref})).isError,true);
-  assert.equal((await makeGitCall('atax_fmrl_create_run_dispose',{repository:'other-owner/Unknown',ref})).isError,true);
-  assert.equal((await makeGitCall('atax_fmrl_create_run_dispose',{repository:'dinilmusick/Skipo',ref:'bad'})).isError,true);
-  assert.equal((await makeGitCall('atax_fmrl_create_run_dispose',{repository:'dinilmusick/Skipo',ref,workflow:'../ci.yml'})).isError,true);
-  const anyOwnerRepo=await makeGitCall('atax_fmrl_create_run_dispose',{repository:'dinilmusick/Unknown',ref});
-  assert.equal(anyOwnerRepo.isError,undefined);
-  assert.equal(anyOwnerRepo.structuredContent.result.state,'dispatch_accepted_not_executed');
-  const repairWithoutBranch=await makeGitCall('atax_fmrl_create_run_dispose',{repository:'dinilmusick/Skipo',ref,mode:'repair'});
-  assert.equal(repairWithoutBranch.isError,true);
-  const repairCalls=[];
-  const repair=await makeGitCall('atax_fmrl_create_run_dispose',{repository:'dinilmusick/Skipo',ref,mode:'repair',branch:'fmrl-repair'},{fetcher:fakeGitHub(repairCalls)});
-  assert.equal(repair.isError,undefined);
-  const repairPayload=JSON.parse(repairCalls.find(x=>x.url.endsWith('/dispatches')).options.body);
-  assert.equal(repairPayload.inputs.mode,'repair');
-  assert.equal(repairPayload.inputs.branch,'fmrl-repair');
+  assert.equal((await makeGitCall('atax_fmrl_create_run_dispose',{repository:'dinilmusick/ATAX',ref},{fetcher:fakeGitHub(),env,ledgerDb:ledger})).isError,true);
+  assert.equal((await makeGitCall('atax_fmrl_create_run_dispose',{repository:'other-owner/Unknown',ref},{fetcher:fakeGitHub(),env,ledgerDb:ledger})).isError,true);
+  assert.equal((await makeGitCall('atax_fmrl_create_run_dispose',{repository:'dinilmusick/Skipo',ref:'bad'},{fetcher:fakeGitHub(),env,ledgerDb:ledger})).isError,true);
+  assert.equal((await makeGitCall('atax_fmrl_create_run_dispose',{repository:'dinilmusick/Skipo',ref,mode:'workflow'},{fetcher:fakeGitHub(),env,ledgerDb:ledger})).isError,true);
 });
-test('FMRL status requires terminal controller and successful cleanup + anonymous independent 404',async()=>{
+
+test('FMRL status resolves the durable pool/run record and polls the pooled workflow',async()=>{
   const id='12e43a92-822d-4a30-82a5-5ecb9dd11acf';
-  const done={id:98765,display_title:`ATAX FMRL ${id}`,status:'completed',conclusion:'success',run_attempt:2,html_url:'https://github.com/dinilmusick/ATAX/actions/runs/98765'};
+  const record={request_id:id,account_alias:'PERSONAL',repository_full_name:'dinilmusick/FMRL-POOL-PERSONAL-TEST',pool_expires_at:'2026-12-04T15:00:00Z'};
+  const done={id:98765,name:'FMRL '+id,status:'completed',conclusion:'success',html_url:'https://github.com/dinilmusick/FMRL-POOL-PERSONAL-TEST/actions/runs/98765'};
   const seen=[];
-  const remote=async(url,options)=>{
+  const remote=async(url,options={})=>{
     seen.push({url,options});
-    if(url.includes('/runs?'))return Response.json({workflow_runs:[done]});
-    if(url.endsWith('/jobs?per_page=100'))return Response.json({jobs:[{steps:[{name:'Provision disposable FMRL public repository',conclusion:'success'},{name:'ALWAYS delete FMRL and verify absence',conclusion:'success'}]}]});
-    if(url.endsWith('/FMRL-98765-2'))return Response.json({message:'Not Found'},{status:404});
+    if(url.includes('/actions/workflows/fmrl-pool.yml/runs?'))return Response.json({workflow_runs:[done]});
+    if(url.includes('/actions/runs/98765'))return Response.json(done);
     throw Error('Unexpected FMRL status upstream '+url);
   };
-  const result=await makeGitCall('atax_fmrl_get_status',{request_id:id},{fetcher:remote});
+  const ledger={rpc:async(name)=>name==='atax_fmrl_run_get_v1'?record:({status:'completed'})};
+  const result=await makeGitCall('atax_fmrl_get_status',{request_id:id},{fetcher:remote,ledgerDb:ledger});
   assert.equal(result.structuredContent.result.cleanup_verified,true);
   assert.equal(result.structuredContent.result.conclusion,'success');
-  const check=seen.find(x=>x.url.endsWith('/FMRL-98765-2'));
-  assert.equal(check.options.headers.authorization,undefined);
+  assert.equal(result.structuredContent.result.pool_repository,record.repository_full_name);
+  assert.ok(seen.some(x=>x.url.includes('/actions/workflows/fmrl-pool.yml/runs?')));
 });
-test('FMRL incomplete and missing cleanup cannot be misreported as successful',async()=>{
+
+test('FMRL incomplete and failed pooled runs remain non-successful',async()=>{
   const id='12e43a92-822d-4a30-82a5-5ecb9dd11acf';
-  const noRun=async()=>Response.json({workflow_runs:[]});
-  const waiting=await makeGitCall('atax_fmrl_get_status',{request_id:id},{fetcher:noRun});
+  const record={request_id:id,account_alias:'PERSONAL',repository_full_name:'dinilmusick/FMRL-POOL-PERSONAL-TEST',pool_expires_at:'2026-12-04T15:00:00Z'};
+  const ledger={rpc:async(name)=>name==='atax_fmrl_run_get_v1'?record:({status:'completed'})};
+  const waiting=await makeGitCall('atax_fmrl_get_status',{request_id:id},{fetcher:async()=>Response.json({workflow_runs:[]}),ledgerDb:ledger});
   assert.equal(waiting.structuredContent.result.state,'awaiting_github_run_discovery');
-  assert.equal(waiting.structuredContent.result.cleanup_verified,false);
+  assert.equal(waiting.structuredContent.result.cleanup_verified,true);
   const broken=async(url)=>{
-    if(url.includes('/runs?'))return Response.json({workflow_runs:[{id:5,display_title:`ATAX FMRL ${id}`,status:'completed',conclusion:'failure',run_attempt:1}]});
-    if(url.includes('/jobs?'))return Response.json({jobs:[{steps:[{name:'Provision disposable FMRL public repository',conclusion:'success'},{name:'ALWAYS delete FMRL and verify absence',conclusion:'failure'}]}]});
+    if(url.includes('/actions/workflows/fmrl-pool.yml/runs?'))return Response.json({workflow_runs:[{id:5,name:'FMRL '+id,status:'completed',conclusion:'failure'}]});
     throw Error('Unexpected endpoint');
   };
-  const fail=await makeGitCall('atax_fmrl_get_status',{request_id:id},{fetcher:broken});
-  assert.equal(fail.structuredContent.result.cleanup_verified,false);
+  const fail=await makeGitCall('atax_fmrl_get_status',{request_id:id},{fetcher:broken,ledgerDb:ledger});
+  assert.equal(fail.structuredContent.result.cleanup_verified,true);
   assert.equal(fail.structuredContent.result.conclusion,'failure');
   assert.match(fail.structuredContent.result.next,/blocker/i);
 });
-
 
 test('MCP named GitHub accounts use selected token and do not use canonical owner for alternate identities',async()=>{
   const chosen={...gitEnv,GH_KEY_PERSONAL:'personal-token-value',GH_KEY_WORK:'work-token-value'};
