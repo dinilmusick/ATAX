@@ -1,4 +1,34 @@
-# RETIRED EXAMPLE
-# The legacy GitHub socket execution path is retired.
-# Do not configure Supabase URL/service-role credentials in GitHub Actions.
-# Use the ATAX MCP CI capability with Vault-backed provider accounts and 48-hour FMRL pools.
+# RETIRED SOCKET EXAMPLE: kept only as a security-boundary fixture.
+# Supabase URL/service-role credentials are intentionally absent.
+name: retired-socket-fmrl-boundary
+on: workflow_dispatch
+jobs:
+  example:
+    if: false
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validate task fence, exact target SHA
+        env:
+          SOCKET_DISPATCH_FENCE_VALID: placeholder
+          FMRL_TARGET_REPOSITORY: placeholder
+          FMRL_TARGET_REF: placeholder
+        run: |
+          set -euo pipefail
+          test "$SOCKET_DISPATCH_FENCE_VALID" = placeholder
+          test -n "$FMRL_TARGET_REF"
+          case "$FMRL_TARGET_REPOSITORY" in */FMRL-*) exit 1;; esac
+      - name: Checkout pinned private target INSIDE transient FMRL runner
+        run: |
+          set -euo pipefail
+          export GIT_ASKPASS=/bin/false
+          echo "retired example: no checkout is performed"
+      - name: Perform ONLY fixed test/build operation
+        run: |
+          set -euo pipefail
+          echo "retired example: CI is provided by ATAX MCP FMRL pools"
+      - name: Always erase transient private source
+        if: always()
+        run: |
+          set -euo pipefail
+          git remote remove origin 2>/dev/null || true
+          rm -rf -- target
