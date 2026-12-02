@@ -1,3 +1,5 @@
+import nacl from './vendor/sealed-box.mjs';
+
 const API = 'https://api.github.com';
 const WORKFLOW_PATH = '.github/workflows/fmrl-pool.yml';
 const POOL_TTL_HOURS = 48;
@@ -112,13 +114,11 @@ async function putFile(fetcher, repository, path, content, token, message) {
 }
 
 async function putSecret(fetcher, repository, token, name, value) {
-  const sodium = (await import('libsodium-wrappers')).default;
-  await sodium.ready;
   const key=await gh(fetcher,API + '/repos/' + repository + '/actions/secrets/public-key',token);
-  const publicKey=sodium.from_base64(key.key,sodium.base64_variants.ORIGINAL);
-  const encrypted=sodium.crypto_box_seal(sodium.from_string(String(value)),publicKey);
+  const publicKey=Uint8Array.from(atob(key.key),c=>c.charCodeAt(0));
+  const encrypted=nacl.sealedbox(Buffer.from(String(value),'utf8'),nacl.randomBytes(24),publicKey);
   await gh(fetcher,API + '/repos/' + repository + '/actions/secrets/' + encodeURIComponent(name),token,'PUT',{
-    encrypted_value:sodium.to_base64(encrypted,sodium.base64_variants.ORIGINAL),
+    encrypted_value:btoa(String.fromCharCode(...encrypted)),
     key_id:key.key_id,
   });
 }
