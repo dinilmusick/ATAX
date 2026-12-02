@@ -2,7 +2,8 @@ FROM node:22-alpine
 WORKDIR /app
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=4173
 COPY --chown=node:node app.mjs server.mjs ./
-RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
+RUN apk update && apk upgrade --no-cache \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
   && test ! -e /usr/local/lib/node_modules/npm \
   && test ! -e /usr/local/bin/npm \
   && test ! -e /usr/local/bin/npx
