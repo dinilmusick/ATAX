@@ -76,7 +76,7 @@ A lease-loss event **forfeits the task socket, not the entire externally running
 ## Execution and verification
 
 - Compute normally occurs in the arriving agent's own container on the **target repository**. ATAX itself must never serve as the checkout or runner for target code.
-- If authorized local execution is insufficient, use an approved disposable **public FMRL-*** bridge; private target code exists only in its transient runner, then the FMRL repository is deleted and independently checked absent. The deprecated Agent-Workspace-1 and ATAX-native private-code execution paths are forbidden.
+- If authorized local execution is insufficient, use the approved FMRL CI capability. It leases a provider/account-scoped public pool for 48 hours, reuses it across finite runs, and clones private target code only inside transient runners. On pool expiry the repository is deleted and independently checked absent before replacement. The deprecated Agent-Workspace-1 and ATAX-native private-code execution paths are forbidden.
 - Every task has bounded actions, dependencies, outputs, verification criteria and finite loops; evidence is persisted before the agent leaves.
 - Submitted results are not verified results. An independent verifier reviews evidence under the canonical verification contract, and goals finalize only once acceptance criteria are satisfied.
 
