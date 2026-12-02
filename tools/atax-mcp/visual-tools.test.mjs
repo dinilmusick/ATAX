@@ -639,3 +639,86 @@ test('visual MCP ScriptNode (<=200L, no imports), TaskStep checklist CRUD, and t
   resetVisualState('all');
 });
 
+test('visual MCP workflows persist to and hydrate from Supabase RPCs across cold starts', async () => {
+  resetVisualState('all');
+  const persistedRows = new Map();
+  const coldHandler = createRuntimeHandler(
+    async () => new Response('{}'),
+    async (e) => ({
+      ...e,
+      __ledgerDb: {
+        rpc: async (name, params) => {
+          if (name === 'atax_mcp_workflow_upsert_v1') {
+            const p = params.payload;
+            persistedRows.set(p.slug, {
+              slug: p.slug,
+              name: p.name,
+              description: p.description,
+              status: p.status,
+              steps: p.steps,
+              edges: p.edges,
+              metadata: p.metadata,
+              updated_at: new Date().toISOString(),
+            });
+            return persistedRows.get(p.slug);
+          }
+          if (name === 'atax_mcp_workflows_list_v1') {
+            return Array.from(persistedRows.values());
+          }
+          return {};
+        },
+        skills: async () => [],
+        skill: async () => ({}),
+        request: async () => [],
+      },
+    })
+  );
+
+  const callCold = async (name, args = {}) => {
+    const res = await coldHandler(
+      new Request('https://atax.example/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer ' + token,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+      }),
+      env
+    );
+    return (await res.json()).result;
+  };
+
+  const created = await callCold('atax_workflow_create', {
+    name: 'Supabase Persisted Flow',
+    description: 'Stored in capability_workflows without code changes',
+    status: 'active',
+  });
+  const wfId = created.structuredContent.result.workflow.id;
+  assert.ok(persistedRows.has(wfId));
+
+  await callCold('atax_workflow_capability_node_add', {
+    workflow_id: wfId,
+    capability_id: 'tldraw',
+    capability_slug: 'tldraw',
+    label: 'tldraw',
+    x: 120,
+    y: 160,
+  });
+  assert.equal(persistedRows.get(wfId).metadata.capabilityNodes.length, 1);
+
+  // Simulate cold start by clearing in-memory visual store
+  resetVisualState('all');
+  const listed = await callCold('atax_workflow_list', {});
+  assert.equal(listed.structuredContent.result.count, 1);
+  assert.equal(listed.structuredContent.result.workflows[0].id, wfId);
+
+  const fetched = await callCold('atax_workflow_get', { id: wfId });
+  assert.equal(fetched.structuredContent.result.capabilityNodes.length, 1);
+  assert.equal(fetched.structuredContent.result.capabilityNodes[0].capabilitySlug, 'tldraw');
+
+  await callCold('atax_workflow_delete', { id: wfId });
+  assert.equal(persistedRows.get(wfId).metadata.deleted, true);
+  resetVisualState('all');
+});
+
