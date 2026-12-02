@@ -198,11 +198,38 @@ begin
   return jsonb_build_object('attached',true,'agent_id',agent_id_in,'socket',to_jsonb(w));
 end $$;
 
-revoke all on function public.atax_work_socket_upsert_v1(text,text,text,text,jsonb,timestamptz,text,jsonb) from public;
-revoke all on function public.atax_work_socket_set_intelligence_v1(text,text,jsonb) from public;
-revoke all on function public.atax_intelligence_model_catalog_v1() from public;
-revoke all on function public.atax_work_socket_discover_v1(text,numeric,timestamptz,integer) from public;
-revoke all on function public.atax_decomposition_flow_upsert_v1(text,text,text,jsonb) from public;
-revoke all on function public.atax_agent_quota_tick_v1(text,text,integer,integer) from public;
-revoke all on function public.atax_agent_hydrate_v1(uuid,text,text,text,jsonb,jsonb,timestamptz) from public;
-revoke all on function public.atax_agent_attach_best_v1(uuid) from public;
+revoke all on function public.atax_work_socket_upsert_v1(text,text,text,text,jsonb,timestamptz,text,jsonb) from public,anon,authenticated;
+revoke all on function public.atax_work_socket_set_intelligence_v1(text,text,jsonb) from public,anon,authenticated;
+revoke all on function public.atax_intelligence_model_catalog_v1() from public,anon,authenticated;
+revoke all on function public.atax_work_socket_discover_v1(text,numeric,timestamptz,integer) from public,anon,authenticated;
+revoke all on function public.atax_decomposition_flow_upsert_v1(text,text,text,jsonb) from public,anon,authenticated;
+revoke all on function public.atax_agent_quota_tick_v1(text,text,integer,integer) from public,anon,authenticated;
+revoke all on function public.atax_agent_hydrate_v1(uuid,text,text,text,jsonb,jsonb,timestamptz) from public,anon,authenticated;
+revoke all on function public.atax_agent_attach_best_v1(uuid) from public,anon,authenticated;
+
+grant execute on function public.atax_work_socket_upsert_v1(text,text,text,text,jsonb,timestamptz,text,jsonb) to service_role;
+grant execute on function public.atax_work_socket_set_intelligence_v1(text,text,jsonb) to service_role;
+grant execute on function public.atax_intelligence_model_catalog_v1() to service_role;
+grant execute on function public.atax_work_socket_discover_v1(text,numeric,timestamptz,integer) to service_role;
+grant execute on function public.atax_decomposition_flow_upsert_v1(text,text,text,jsonb) to service_role;
+grant execute on function public.atax_agent_quota_tick_v1(text,text,integer,integer) to service_role;
+grant execute on function public.atax_agent_hydrate_v1(uuid,text,text,text,jsonb,jsonb,timestamptz) to service_role;
+grant execute on function public.atax_agent_attach_best_v1(uuid) to service_role;
+
+alter table public.atax_work_sockets enable row level security;
+alter table public.atax_intelligence_models enable row level security;
+alter table public.atax_decomposition_flows enable row level security;
+alter table public.atax_agent_instances enable row level security;
+alter table public.atax_agent_daily_quota enable row level security;
+
+revoke all on table public.atax_work_sockets from public,anon,authenticated;
+revoke all on table public.atax_intelligence_models from public,anon,authenticated;
+revoke all on table public.atax_decomposition_flows from public,anon,authenticated;
+revoke all on table public.atax_agent_instances from public,anon,authenticated;
+revoke all on table public.atax_agent_daily_quota from public,anon,authenticated;
+
+grant all on table public.atax_work_sockets to service_role;
+grant all on table public.atax_intelligence_models to service_role;
+grant all on table public.atax_decomposition_flows to service_role;
+grant all on table public.atax_agent_instances to service_role;
+grant all on table public.atax_agent_daily_quota to service_role;
