@@ -162,6 +162,18 @@ async function capabilityEndpointInvoke(a, db, _p, ctx) {
 }
 
 async function capabilityMcpServersList(a, db) {
+  if (db?.__isLocalVisualOverlay) {
+    const key = a.capability ? String(a.capability) : null;
+    const caps = mergeCapabilitiesWithStore([]);
+    const filtered = key ? caps.filter((c) => c.id === key || c.slug === key) : caps;
+    return filtered.flatMap((c) =>
+      (c.mcpServers || []).map((srv) => ({
+        ...srv,
+        capability_id: c.id,
+        capability_slug: c.slug,
+      }))
+    );
+  }
   return db.rpc('atax_mcp_capability_server_list_v1', {
     capability_in: a.capability ?? null,
   });
