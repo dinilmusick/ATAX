@@ -25,8 +25,12 @@ create or replace function public.atax_fmrl_pool_lease_v1(provider_in text, acco
 returns jsonb language plpgsql security definer set search_path = public, atax_private as $$
 declare r atax_private.fmrl_pools%rowtype;
 begin
-  select * into r from atax_private.fmrl_pools where provider=lower(trim(provider_in)) and account_alias=upper(trim(account_alias_in)) and status='active' order by generation desc limit 1 for update;
+  perform pg_advisory_xact_lock(hashtext('fmrl_pool:' || lower(trim(provider_in)) || ':' || upper(trim(account_alias_in))));
+  select * into r from atax_private.fmrl_pools where provider=lower(trim(provider_in)) and account_alias=upper(trim(account_alias_in)) and status in ('active','retiring') order by generation desc limit 1 for update;
   if not found then return jsonb_build_object('status','missing'); end if;
+  if r.status = 'retiring' then
+    return jsonb_build_object('status','expired','pool_id',r.id,'repository_full_name',r.repository_full_name,'generation',r.generation,'retiring',true);
+  end if;
   if r.expires_at <= now() then
     update atax_private.fmrl_pools set status='retiring',updated_at=now() where id=r.id;
     return jsonb_build_object('status','expired','pool_id',r.id,'repository_full_name',r.repository_full_name,'generation',r.generation);
@@ -39,8 +43,14 @@ create or replace function public.atax_fmrl_pool_register_v1(provider_in text, a
 returns jsonb language plpgsql security definer set search_path = public, atax_private as $$
 declare next_generation bigint; r atax_private.fmrl_pools%rowtype;
 begin
+  perform pg_advisory_xact_lock(hashtext('fmrl_pool:' || lower(trim(provider_in)) || ':' || upper(trim(account_alias_in))));
+  if exists (
+    select 1 from atax_private.fmrl_pools
+     where provider=lower(trim(provider_in)) and account_alias=upper(trim(account_alias_in)) and status in ('active','retiring')
+  ) then
+    raise exception 'Active or retiring FMRL pool must be deleted and retired before registering replacement';
+  end if;
   select coalesce(max(generation),0)+1 into next_generation from atax_private.fmrl_pools where provider=lower(trim(provider_in)) and account_alias=upper(trim(account_alias_in));
-  update atax_private.fmrl_pools set status='retired',retired_at=coalesce(retired_at,now()),updated_at=now() where provider=lower(trim(provider_in)) and account_alias=upper(trim(account_alias_in)) and status in ('active','retiring');
   insert into atax_private.fmrl_pools(provider,account_alias,repository_provider,repository_full_name,expires_at,generation,last_used_at)
   values(lower(trim(provider_in)),upper(trim(account_alias_in)),lower(trim(repository_provider_in)),trim(repository_full_name_in),now()+interval '48 hours',next_generation,now()) returning * into r;
   return jsonb_build_object('status','active','pool_id',r.id,'repository_full_name',r.repository_full_name,'created_at',r.created_at,'expires_at',r.expires_at,'generation',r.generation);
