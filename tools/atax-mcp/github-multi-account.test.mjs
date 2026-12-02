@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {createHandler as createRuntimeHandler} from './worker.mjs';
 import {resolveProviderAccount,availableAccounts,isOwnerPrincipal} from './provider-accounts.mjs';
+import {ensureGithubFmrlPool} from './fmrl-pool.mjs';
+import {seal} from './vendor/sealed-box.mjs';
 
 // ---------------------------------------------------------------------------
 // Phase 3: Multi-account GitHub hardening tests
@@ -326,4 +328,62 @@ test('Phase4: concurrent GitHub operations against PERSONAL and WORK remain isol
   const reqB=capturedRequests.find(x=>x.url.endsWith('/RepoB'));
   assert.equal(reqA.auth,'Bearer gh-token-personal-123456789');
   assert.equal(reqB.auth,'Bearer gh-token-work-987654321xx');
+});
+
+test('Phase4: ensureGithubFmrlPool refuses to retire or replace pool when 404 verification fails',async()=>{
+  const calls=[];
+  const fetcher=async(url,options={})=>{
+    calls.push({url,method:options.method||'GET'});
+    if((options.method||'GET')==='DELETE')return new Response(null,{status:204});
+    if(url==='https://api.github.com/repos/dinilmusick/FMRL-POOL-OLD')return new Response('{}',{status:200});
+    throw new Error('Unexpected fetch: '+url);
+  };
+  const db={rpc:async(name)=>{
+    calls.push({rpc:name});
+    if(name==='atax_fmrl_pool_lease_v1')return {status:'expired',pool_id:'pool-old',repository_full_name:'dinilmusick/FMRL-POOL-OLD',generation:1};
+    throw new Error('Must not retire or register when 404 check fails: '+name);
+  }};
+  await assert.rejects(
+    ensureGithubFmrlPool({db,fetcher,selected:{alias:'PERSONAL',token:'gh-token-personal-123456789'},secretWriter:async()=>{}}),
+    /independently verified/
+  );
+  assert.equal(calls.some(c=>c.rpc==='atax_fmrl_pool_retire_v1'),false);
+  assert.equal(calls.some(c=>c.rpc==='atax_fmrl_pool_register_v1'),false);
+});
+
+test('Phase4: ensureGithubFmrlPool rotates expired pool after 404 verification succeeds',async()=>{
+  const order=[];
+  const fetcher=async(url,options={})=>{
+    const method=options.method||'GET';
+    order.push(method+' '+url);
+    if(method==='DELETE'&&url.endsWith('/FMRL-POOL-OLD'))return new Response(null,{status:404});
+    if(method==='GET'&&url.endsWith('/FMRL-POOL-OLD'))return new Response(null,{status:404});
+    if(url==='https://api.github.com/user')return Response.json({login:'dinilmusick'});
+    if(method==='POST'&&url==='https://api.github.com/user/repos'){
+      const body=JSON.parse(options.body||'{}');
+      return Response.json({full_name:`dinilmusick/${body.name}`});
+    }
+    if(method==='PUT'&&url.includes('/contents/.github/workflows/fmrl-pool.yml'))return Response.json({content:{sha:'abc'}});
+    throw new Error('Unexpected fetch: '+method+' '+url);
+  };
+  const db={rpc:async(name,params)=>{
+    order.push('RPC '+name);
+    if(name==='atax_fmrl_pool_lease_v1')return {status:'expired',pool_id:'pool-old',repository_full_name:'dinilmusick/FMRL-POOL-OLD',generation:1};
+    if(name==='atax_fmrl_pool_retire_v1')return {status:'retired',pool_id:params.pool_id_in};
+    if(name==='atax_fmrl_pool_register_v1')return {status:'active',pool_id:'pool-new',repository_full_name:params.repository_full_name_in,generation:2};
+    throw new Error('Unexpected RPC: '+name);
+  }};
+  const pool=await ensureGithubFmrlPool({db,fetcher,selected:{alias:'PERSONAL',token:'gh-token-personal-123456789'},secretWriter:async()=>{}});
+  assert.equal(pool.generation,2);
+  const retireIdx=order.indexOf('RPC atax_fmrl_pool_retire_v1');
+  const verifyIdx=order.indexOf('GET https://api.github.com/repos/dinilmusick/FMRL-POOL-OLD');
+  const regIdx=order.indexOf('RPC atax_fmrl_pool_register_v1');
+  assert.ok(verifyIdx>=0&&retireIdx>verifyIdx&&regIdx>retireIdx);
+});
+
+test('Phase4: vendored sealed-box produces ephemeral_pk(32) || boxed(msg+16)',()=>{
+  const msg=new TextEncoder().encode('private-repo-secret');
+  const pk=new Uint8Array(32).fill(7);
+  const sealed=seal(msg,pk);
+  assert.equal(sealed.length,32+msg.length+16);
 });
