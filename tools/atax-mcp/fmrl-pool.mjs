@@ -1,5 +1,3 @@
-import sodium from 'libsodium-wrappers';
-
 const API = 'https://api.github.com';
 const WORKFLOW_PATH = '.github/workflows/fmrl-pool.yml';
 const POOL_TTL_HOURS = 48;
@@ -114,6 +112,7 @@ async function putFile(fetcher, repository, path, content, token, message) {
 }
 
 async function putSecret(fetcher, repository, token, name, value) {
+  const sodium = (await import('libsodium-wrappers')).default;
   await sodium.ready;
   const key=await gh(fetcher,API + '/repos/' + repository + '/actions/secrets/public-key',token);
   const publicKey=sodium.from_base64(key.key,sodium.base64_variants.ORIGINAL);
