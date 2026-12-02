@@ -32,6 +32,52 @@ export const DEFAULT_NODE_BODY_COLORS = Object.freeze({
   fan_out: '#162712',
 });
 
+const BANNED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const VALID_PORT_TYPES = new Set(['string', 'number', 'boolean', 'json', 'artifact', 'list', 'any']);
+
+function assertSafeKey(value, label = 'key') {
+  if (typeof value !== 'string' || !value.trim() || value.length > 200) {
+    throw new Error(`Invalid ${label}`);
+  }
+  const clean = value.trim();
+  if (BANNED_KEYS.has(clean)) {
+    throw new Error(`Forbidden ${label}: ${clean}`);
+  }
+  return clean;
+}
+
+function normalizePortType(type, fallback = 'string') {
+  if (typeof type === 'string' && VALID_PORT_TYPES.has(type)) {
+    return type;
+  }
+  return fallback;
+}
+
+function normalizeFieldSpecs(fields, direction = 'input', defaultType = 'string') {
+  const prefix = direction === 'output' ? 'fld_out' : 'fld_in';
+  const baseName = direction === 'output' ? 'output_1' : 'input_1';
+  if (!Array.isArray(fields) || fields.length === 0) {
+    return [
+      {
+        id: `${prefix}_1`,
+        name: baseName,
+        valueType: defaultType === 'any' ? 'string' : defaultType,
+      },
+    ];
+  }
+  return fields.slice(0, 32).map((field, idx) => ({
+    id:
+      typeof field?.id === 'string' && field.id.trim()
+        ? assertSafeKey(field.id, 'field id')
+        : `${prefix}_${idx + 1}`,
+    name:
+      typeof field?.name === 'string' && field.name.trim()
+        ? field.name.trim().slice(0, 80)
+        : `field_${idx + 1}`,
+    valueType: normalizePortType(field?.valueType, 'string'),
+  }));
+}
+
 function defaultState() {
   return {
     version: 1,
@@ -67,6 +113,14 @@ let storeState = defaultState();
 let storeFilePath = null;
 
 function resolveStorePath() {
+  if (typeof process !== 'undefined') {
+    if (process.env?.ATAX_VISUAL_STORE_PATH === ':memory:' || process.env?.NODE_TEST_CONTEXT) {
+      return null;
+    }
+    if (process.env?.ATAX_VISUAL_STORE_PATH) {
+      return resolve(process.env.ATAX_VISUAL_STORE_PATH);
+    }
+  }
   if (storeFilePath) return storeFilePath;
   try {
     const cwd = process.cwd ? process.cwd() : '.';
@@ -321,6 +375,131 @@ export function deleteCapabilityFromStore(idOrSlug) {
   return { success: true, id: key };
 }
 
+function findCapabilityBaseOrStore(idOrSlug, baseCapabilities = []) {
+  const key = assertSafeKey(String(idOrSlug), 'capability id or slug');
+  const slug = slugifyCap(key);
+  const merged = mergeCapabilitiesWithStore(baseCapabilities);
+  const hit = merged.find((c) => c.id === key || c.slug === key);
+  if (hit) return hit;
+  const existingOverride =
+    storeState.capabilityOverrides?.[key] || storeState.capabilityOverrides?.[slug] || {};
+  return {
+    id: key,
+    slug,
+    name: existingOverride.name || key,
+    description: existingOverride.description || '',
+    status: existingOverride.status || 'active',
+    skills: existingOverride.skills || [],
+    services: existingOverride.services || [],
+    scripts: existingOverride.scripts || [],
+    repos: existingOverride.repos || [],
+    endpoints: existingOverride.endpoints || [],
+    mcpServers: existingOverride.mcpServers || [],
+    mcpExports: existingOverride.mcpExports || [],
+  };
+}
+
+export function registerCapabilityScriptInStore(capabilityIdOrSlug, scriptInput, baseCapabilities = []) {
+  const cap = findCapabilityBaseOrStore(capabilityIdOrSlug, baseCapabilities);
+  const name = String(scriptInput?.name || '').trim();
+  const path = String(scriptInput?.path || '').trim();
+  if (!name || !path) {
+    throw new Error('Script name and path are required');
+  }
+  const scriptId =
+    typeof scriptInput?.id === 'string' && scriptInput.id.trim()
+      ? assertSafeKey(scriptInput.id, 'script id')
+      : `scr-${slugifyCap(name)}-${Date.now().toString(36)}`;
+  const record = {
+    id: scriptId,
+    name: name.slice(0, 120),
+    path: path.slice(0, 512),
+    assetType: String(scriptInput?.assetType || 'script'),
+    executable: scriptInput?.executable !== undefined ? Boolean(scriptInput.executable) : true,
+    runtime: scriptInput?.runtime ? String(scriptInput.runtime).slice(0, 60) : null,
+    language: scriptInput?.language ? String(scriptInput.language).slice(0, 60) : null,
+    inputs: Array.isArray(scriptInput?.inputs) ? scriptInput.inputs.map((i) => String(i)) : [],
+    outputs: Array.isArray(scriptInput?.outputs) ? scriptInput.outputs.map((o) => String(o)) : [],
+    description: typeof scriptInput?.description === 'string' ? scriptInput.description.slice(0, 1000) : '',
+  };
+  const existingScripts = Array.isArray(cap.scripts) ? cap.scripts : [];
+  const nextScripts = [
+    ...existingScripts.filter((s) => s.id !== record.id && s.path !== record.path),
+    record,
+  ];
+  const updatedCap = updateCapabilityInStore(cap.id, {
+    name: cap.name,
+    slug: cap.slug,
+    scripts: nextScripts,
+  });
+  return { capability: updatedCap, script: record };
+}
+
+export function removeCapabilityScriptInStore(capabilityIdOrSlug, scriptIdOrPath, baseCapabilities = []) {
+  const cap = findCapabilityBaseOrStore(capabilityIdOrSlug, baseCapabilities);
+  const target = assertSafeKey(String(scriptIdOrPath), 'script id or path');
+  const existingScripts = Array.isArray(cap.scripts) ? cap.scripts : [];
+  const nextScripts = existingScripts.filter((s) => s.id !== target && s.path !== target);
+  const removed = nextScripts.length < existingScripts.length;
+  const updatedCap = updateCapabilityInStore(cap.id, {
+    name: cap.name,
+    slug: cap.slug,
+    scripts: nextScripts,
+  });
+  return { success: true, removed, capability: updatedCap };
+}
+
+export function registerCapabilityRepoInStore(capabilityIdOrSlug, repoInput, baseCapabilities = []) {
+  const cap = findCapabilityBaseOrStore(capabilityIdOrSlug, baseCapabilities);
+  const repository = String(repoInput?.repository || '').trim();
+  if (!repository) {
+    throw new Error('Repository owner/name is required');
+  }
+  const repoId =
+    typeof repoInput?.id === 'string' && repoInput.id.trim()
+      ? assertSafeKey(repoInput.id, 'repo id')
+      : `repo-${slugifyCap(repository)}-${Date.now().toString(36)}`;
+  const record = {
+    id: repoId,
+    slug: repoInput?.slug ? slugifyCap(repoInput.slug) : slugifyCap(repository),
+    name: String(repoInput?.name || repository).trim().slice(0, 160),
+    repository: repository.slice(0, 240),
+    originUrl: repoInput?.originUrl ? String(repoInput.originUrl).slice(0, 512) : null,
+    branch: repoInput?.branch ? String(repoInput.branch).slice(0, 80) : 'main',
+    path: repoInput?.path ? String(repoInput.path).slice(0, 256) : undefined,
+    role: repoInput?.role ? String(repoInput.role).slice(0, 80) : 'implementation',
+  };
+  const existingRepos = Array.isArray(cap.repos) ? cap.repos : [];
+  const nextRepos = [
+    ...existingRepos.filter(
+      (r) => r.id !== record.id && r.repository !== record.repository
+    ),
+    record,
+  ];
+  const updatedCap = updateCapabilityInStore(cap.id, {
+    name: cap.name,
+    slug: cap.slug,
+    repos: nextRepos,
+  });
+  return { capability: updatedCap, repo: record };
+}
+
+export function removeCapabilityRepoInStore(capabilityIdOrSlug, repoIdOrRepo, baseCapabilities = []) {
+  const cap = findCapabilityBaseOrStore(capabilityIdOrSlug, baseCapabilities);
+  const target = assertSafeKey(String(repoIdOrRepo), 'repo id or name');
+  const existingRepos = Array.isArray(cap.repos) ? cap.repos : [];
+  const nextRepos = existingRepos.filter(
+    (r) => r.id !== target && r.slug !== target && r.repository !== target
+  );
+  const removed = nextRepos.length < existingRepos.length;
+  const updatedCap = updateCapabilityInStore(cap.id, {
+    name: cap.name,
+    slug: cap.slug,
+    repos: nextRepos,
+  });
+  return { success: true, removed, capability: updatedCap };
+}
+
 // ---------------- STICKY NOTES ----------------
 
 export function addStickyNote(item) {
@@ -529,37 +708,747 @@ export function addCustomDomainNode(item) {
   if (!['vision', 'goal', 'task', 'system', 'subsystem'].includes(domainKind)) {
     throw new Error(`Invalid custom domain kind: ${domainKind}`);
   }
-  const id = item.id || `custom-${domainKind}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const scopeKey = assertSafeKey(item.scopeKey || 'root', 'scopeKey');
+  const id = item.id
+    ? assertSafeKey(String(item.id), 'node id')
+    : `custom-${domainKind}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const inputType = normalizePortType(item.inputType, 'string');
+  const outputType = normalizePortType(item.outputType, 'string');
+  const resolvedInputType = inputType === 'any' ? 'string' : inputType;
+  const resolvedOutputType = outputType === 'any' ? 'string' : outputType;
+  const executionActorType =
+    domainKind === 'task'
+      ? item.executionActorType === 'human'
+        ? 'human'
+        : 'agent'
+      : undefined;
+
   const record = {
     id,
-    scopeKey: item.scopeKey || 'root',
+    scopeKey,
     domainKind,
     parentId: item.parentId || null,
-    readableKey: item.readableKey || `${domainKind.toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
+    ...(executionActorType ? { executionActorType } : {}),
+    inputType: resolvedInputType,
+    outputType: resolvedOutputType,
+    inputFields: normalizeFieldSpecs(item.inputFields, 'input', resolvedInputType),
+    outputFields: normalizeFieldSpecs(item.outputFields, 'output', resolvedOutputType),
+    readableKey:
+      item.readableKey ||
+      `${domainKind.toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
     title: item.title || `Custom ${domainKind.charAt(0).toUpperCase() + domainKind.slice(1)}`,
     description: item.description || 'User-created custom flow node.',
-    status: item.status || 'active',
-    subtitle: domainKind === 'system' || domainKind === 'subsystem' ? 'service' : 'flow',
+    status: item.status || (executionActorType === 'human' ? 'queued' : 'active'),
+    subtitle:
+      domainKind === 'system' || domainKind === 'subsystem'
+        ? 'service'
+        : executionActorType === 'human'
+          ? 'human_review'
+          : 'flow',
     x: Math.round(item.x ?? 300),
     y: Math.round(item.y ?? 300),
   };
-  storeState.customDomainNodes = [...storeState.customDomainNodes.filter((n) => n.id !== id), record];
+  storeState.customDomainNodes = [
+    ...storeState.customDomainNodes.filter((n) => n.id !== id),
+    record,
+  ];
   saveStoreToDisk();
   return record;
 }
 
+export function updateCustomDomainNode(id, patch) {
+  const cleanId = assertSafeKey(id, 'node id');
+  const idx = storeState.customDomainNodes.findIndex((n) => n.id === cleanId);
+  if (idx < 0) throw new Error(`Custom domain node not found: ${cleanId}`);
+  const existing = storeState.customDomainNodes[idx];
+  const nextInputType =
+    patch.inputType !== undefined
+      ? normalizePortType(patch.inputType, existing.inputType || 'string')
+      : existing.inputType || 'string';
+  const nextOutputType =
+    patch.outputType !== undefined
+      ? normalizePortType(patch.outputType, existing.outputType || 'string')
+      : existing.outputType || 'string';
+
+  const updated = {
+    ...existing,
+    ...(patch.title !== undefined ? { title: String(patch.title).trim() || existing.title } : {}),
+    ...(patch.description !== undefined ? { description: String(patch.description) } : {}),
+    ...(patch.status !== undefined ? { status: String(patch.status).trim() || existing.status } : {}),
+    ...(patch.readableKey !== undefined ? { readableKey: String(patch.readableKey).trim() || existing.readableKey } : {}),
+    ...(patch.parentId !== undefined ? { parentId: patch.parentId || null } : {}),
+    ...(existing.domainKind === 'task' && patch.executionActorType !== undefined
+      ? { executionActorType: patch.executionActorType === 'human' ? 'human' : 'agent' }
+      : {}),
+    inputType: nextInputType,
+    outputType: nextOutputType,
+    ...(patch.inputFields !== undefined
+      ? { inputFields: normalizeFieldSpecs(patch.inputFields, 'input', nextInputType) }
+      : {}),
+    ...(patch.outputFields !== undefined
+      ? { outputFields: normalizeFieldSpecs(patch.outputFields, 'output', nextOutputType) }
+      : {}),
+    ...(patch.x !== undefined ? { x: Math.round(patch.x) } : {}),
+    ...(patch.y !== undefined ? { y: Math.round(patch.y) } : {}),
+  };
+  storeState.customDomainNodes[idx] = updated;
+  saveStoreToDisk();
+  return updated;
+}
+
 export function deleteCustomDomainNode(id) {
+  const cleanId = assertSafeKey(id, 'node id');
   const beforeNodes = storeState.customDomainNodes.length;
-  storeState.customDomainNodes = storeState.customDomainNodes.filter((n) => n.id !== id);
+  storeState.customDomainNodes = storeState.customDomainNodes.filter((n) => n.id !== cleanId);
   const beforeEdges = storeState.customEdges.length;
   storeState.customEdges = storeState.customEdges.filter(
-    (e) => e.source !== id && e.target !== id
+    (e) => e.source !== cleanId && e.target !== cleanId
+  );
+  if (storeState.nodePortSchemas && storeState.nodePortSchemas[cleanId]) {
+    const nextSchemas = { ...storeState.nodePortSchemas };
+    delete nextSchemas[cleanId];
+    storeState.nodePortSchemas = nextSchemas;
+  }
+  if (storeState.nodeColors?.byNodeId?.[cleanId]) {
+    const nextByNodeId = { ...storeState.nodeColors.byNodeId };
+    delete nextByNodeId[cleanId];
+    storeState.nodeColors = { ...storeState.nodeColors, byNodeId: nextByNodeId };
+  }
+  if (storeState.deadlineOverrides?.[cleanId]) {
+    const nextDeadlines = { ...storeState.deadlineOverrides };
+    delete nextDeadlines[cleanId];
+    storeState.deadlineOverrides = nextDeadlines;
+  }
+  saveStoreToDisk();
+  return {
+    success: true,
+    id: cleanId,
+    deleted: storeState.customDomainNodes.length < beforeNodes,
+    removedEdgesCount: beforeEdges - storeState.customEdges.length,
+  };
+}
+
+// ---------------- NODE PORT SCHEMAS ----------------
+
+export function getNodePortSchema(nodeId) {
+  const cleanId = assertSafeKey(nodeId, 'nodeId');
+  const domainNode = (storeState.customDomainNodes || []).find((n) => n.id === cleanId);
+  const override = storeState.nodePortSchemas?.[cleanId] || {};
+  const inputType = override.inputType || domainNode?.inputType || 'string';
+  const outputType = override.outputType || domainNode?.outputType || 'string';
+  const inputFields = override.inputFields || domainNode?.inputFields || normalizeFieldSpecs(null, 'input', inputType);
+  const outputFields = override.outputFields || domainNode?.outputFields || normalizeFieldSpecs(null, 'output', outputType);
+  return {
+    nodeId: cleanId,
+    inputType,
+    outputType,
+    inputFields,
+    outputFields,
+    hasOverride: Boolean(storeState.nodePortSchemas?.[cleanId]),
+  };
+}
+
+export function setNodePortSchema(nodeId, schema) {
+  const cleanId = assertSafeKey(nodeId, 'nodeId');
+  const existing = storeState.nodePortSchemas?.[cleanId] || {};
+  const inputType = schema.inputType !== undefined
+    ? normalizePortType(schema.inputType, existing.inputType || 'string')
+    : existing.inputType || 'string';
+  const outputType = schema.outputType !== undefined
+    ? normalizePortType(schema.outputType, existing.outputType || 'string')
+    : existing.outputType || 'string';
+  const inputFields = schema.inputFields !== undefined
+    ? normalizeFieldSpecs(schema.inputFields, 'input', inputType)
+    : existing.inputFields || normalizeFieldSpecs(null, 'input', inputType);
+  const outputFields = schema.outputFields !== undefined
+    ? normalizeFieldSpecs(schema.outputFields, 'output', outputType)
+    : existing.outputFields || normalizeFieldSpecs(null, 'output', outputType);
+
+  const nextSchema = { inputType, outputType, inputFields, outputFields };
+  storeState.nodePortSchemas = {
+    ...(storeState.nodePortSchemas || {}),
+    [cleanId]: nextSchema,
+  };
+
+  const domainIdx = (storeState.customDomainNodes || []).findIndex((n) => n.id === cleanId);
+  if (domainIdx >= 0) {
+    storeState.customDomainNodes[domainIdx] = {
+      ...storeState.customDomainNodes[domainIdx],
+      ...nextSchema,
+    };
+  }
+  saveStoreToDisk();
+  return { success: true, nodeId: cleanId, ...nextSchema };
+}
+
+// ---------------- SCOPED OBJECT VARIABLES ----------------
+
+export function listObjectVariables(scopeKey) {
+  const items = Array.isArray(storeState.objectVariables) ? storeState.objectVariables : [];
+  if (!scopeKey) return [...items];
+  const cleanScope = assertSafeKey(scopeKey, 'scopeKey');
+  return items.filter((v) => v.scopeKey === cleanScope);
+}
+
+export function addObjectVariable(item) {
+  const scopeKey = assertSafeKey(item.scopeKey || 'visions:root', 'scopeKey');
+  const ownerScope = ['vision', 'goal', 'task'].includes(item.ownerScope) ? item.ownerScope : 'vision';
+  const ownerId = assertSafeKey(String(item.ownerId || 'root'), 'ownerId');
+  const name = String(item.name || 'variable').trim().slice(0, 120) || 'variable';
+  const id = item.id
+    ? assertSafeKey(String(item.id), 'variable id')
+    : `objvar-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const valueType = normalizePortType(item.valueType, 'string');
+  const operation = ['definition', 'get', 'set', 'both'].includes(item.operation)
+    ? item.operation
+    : 'both';
+  const record = {
+    id,
+    scopeKey,
+    ownerScope,
+    ownerId,
+    variableKey:
+      item.variableKey || `var:${ownerScope}:${ownerId}:${name.toLowerCase()}-${Date.now().toString(36)}`,
+    operation,
+    ...(item.portBinding ? { portBinding: item.portBinding === 'output' ? 'output' : 'input' } : {}),
+    ...(Array.isArray(item.schemaFields)
+      ? { schemaFields: normalizeFieldSpecs(item.schemaFields, 'input', valueType) }
+      : {}),
+    name,
+    valueType,
+    value: typeof item.value === 'string' ? item.value.slice(0, 4000) : '',
+    ...(typeof item.description === 'string' ? { description: item.description.slice(0, 512) } : {}),
+    x: Math.round(item.x ?? 260),
+    y: Math.round(item.y ?? 260),
+  };
+  storeState.objectVariables = [...(storeState.objectVariables || []).filter((v) => v.id !== id), record];
+  saveStoreToDisk();
+  return record;
+}
+
+export function updateObjectVariable(id, patch) {
+  const cleanId = assertSafeKey(id, 'variable id');
+  const idx = (storeState.objectVariables || []).findIndex((v) => v.id === cleanId);
+  if (idx < 0) throw new Error(`Object variable not found: ${cleanId}`);
+  const existing = storeState.objectVariables[idx];
+  const valueType =
+    patch.valueType !== undefined ? normalizePortType(patch.valueType, existing.valueType) : existing.valueType;
+  const updated = {
+    ...existing,
+    ...(patch.name !== undefined ? { name: String(patch.name).trim() || existing.name } : {}),
+    valueType,
+    ...(patch.value !== undefined ? { value: String(patch.value).slice(0, 4000) } : {}),
+    ...(patch.description !== undefined ? { description: String(patch.description).slice(0, 512) } : {}),
+    ...(patch.operation !== undefined && ['definition', 'get', 'set', 'both'].includes(patch.operation)
+      ? { operation: patch.operation }
+      : {}),
+    ...(Array.isArray(patch.schemaFields)
+      ? { schemaFields: normalizeFieldSpecs(patch.schemaFields, 'input', valueType) }
+      : {}),
+    ...(patch.x !== undefined ? { x: Math.round(patch.x) } : {}),
+    ...(patch.y !== undefined ? { y: Math.round(patch.y) } : {}),
+  };
+  storeState.objectVariables[idx] = updated;
+  saveStoreToDisk();
+  return updated;
+}
+
+export function deleteObjectVariable(id) {
+  const cleanId = assertSafeKey(id, 'variable id');
+  const before = (storeState.objectVariables || []).length;
+  storeState.objectVariables = (storeState.objectVariables || []).filter((v) => v.id !== cleanId);
+  const beforeEdges = storeState.customEdges.length;
+  storeState.customEdges = storeState.customEdges.filter((e) => e.source !== cleanId && e.target !== cleanId);
+  saveStoreToDisk();
+  return {
+    success: true,
+    id: cleanId,
+    deleted: storeState.objectVariables.length < before,
+    removedEdgesCount: beforeEdges - storeState.customEdges.length,
+  };
+}
+
+// ---------------- FIELD BREAK NODES ----------------
+
+export function addFieldBreakNode(item) {
+  const scopeKey = assertSafeKey(item.scopeKey || 'visions:root', 'scopeKey');
+  const direction = item.direction === 'break_input' ? 'break_input' : 'break_output';
+  const parentType = normalizePortType(item.parentType, 'json');
+  const id = item.id
+    ? assertSafeKey(String(item.id), 'field break id')
+    : `fbreak-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const record = {
+    id,
+    scopeKey,
+    direction,
+    title:
+      (typeof item.title === 'string' && item.title.trim()) ||
+      (direction === 'break_output' ? 'Break Fields (Get)' : 'Assemble Fields (Set)'),
+    parentType,
+    sourceVariableId: item.sourceVariableId || null,
+    fields: normalizeFieldSpecs(item.fields, direction === 'break_output' ? 'output' : 'input', 'string'),
+    x: Math.round(item.x ?? 320),
+    y: Math.round(item.y ?? 260),
+  };
+  storeState.fieldBreakNodes = [...(storeState.fieldBreakNodes || []).filter((f) => f.id !== id), record];
+  saveStoreToDisk();
+  return record;
+}
+
+export function updateFieldBreakNode(id, patch) {
+  const cleanId = assertSafeKey(id, 'field break id');
+  const idx = (storeState.fieldBreakNodes || []).findIndex((f) => f.id === cleanId);
+  if (idx < 0) throw new Error(`Field break node not found: ${cleanId}`);
+  const existing = storeState.fieldBreakNodes[idx];
+  const updated = {
+    ...existing,
+    ...(patch.title !== undefined ? { title: String(patch.title).trim() || existing.title } : {}),
+    ...(patch.parentType !== undefined
+      ? { parentType: normalizePortType(patch.parentType, existing.parentType) }
+      : {}),
+    ...(Array.isArray(patch.fields)
+      ? {
+          fields: normalizeFieldSpecs(
+            patch.fields,
+            existing.direction === 'break_output' ? 'output' : 'input',
+            'string'
+          ),
+        }
+      : {}),
+    ...(patch.x !== undefined ? { x: Math.round(patch.x) } : {}),
+    ...(patch.y !== undefined ? { y: Math.round(patch.y) } : {}),
+  };
+  storeState.fieldBreakNodes[idx] = updated;
+  saveStoreToDisk();
+  return updated;
+}
+
+export function deleteFieldBreakNode(id) {
+  const cleanId = assertSafeKey(id, 'field break id');
+  const before = (storeState.fieldBreakNodes || []).length;
+  storeState.fieldBreakNodes = (storeState.fieldBreakNodes || []).filter((f) => f.id !== cleanId);
+  const beforeEdges = storeState.customEdges.length;
+  storeState.customEdges = storeState.customEdges.filter((e) => e.source !== cleanId && e.target !== cleanId);
+  saveStoreToDisk();
+  return {
+    success: true,
+    id: cleanId,
+    deleted: storeState.fieldBreakNodes.length < before,
+    removedEdgesCount: beforeEdges - storeState.customEdges.length,
+  };
+}
+
+// ---------------- EVAL GATE NODES ----------------
+
+export function addEvalNode(item) {
+  const scopeKey = assertSafeKey(item.scopeKey || 'visions:root', 'scopeKey');
+  const id = item.id
+    ? assertSafeKey(String(item.id), 'eval node id')
+    : `eval-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const record = {
+    id,
+    scopeKey,
+    title: (typeof item.title === 'string' && item.title.trim()) || 'Eval Gate',
+    sourceType: normalizePortType(item.sourceType, 'string'),
+    expectedValue: typeof item.expectedValue === 'string' ? item.expectedValue.slice(0, 2000) : '',
+    evaluatorScript:
+      (typeof item.evaluatorScript === 'string' && item.evaluatorScript.trim().slice(0, 2000)) || 'equals',
+    lastStatus: ['pending', 'pass', 'fail'].includes(item.lastStatus) ? item.lastStatus : 'pending',
+    lastEvaluatedAt: item.lastEvaluatedAt || null,
+    x: Math.round(item.x ?? 360),
+    y: Math.round(item.y ?? 260),
+  };
+  storeState.evalNodes = [...(storeState.evalNodes || []).filter((n) => n.id !== id), record];
+  saveStoreToDisk();
+  return record;
+}
+
+export function updateEvalNode(id, patch) {
+  const cleanId = assertSafeKey(id, 'eval node id');
+  const idx = (storeState.evalNodes || []).findIndex((n) => n.id === cleanId);
+  if (idx < 0) throw new Error(`Eval node not found: ${cleanId}`);
+  const existing = storeState.evalNodes[idx];
+  const updated = {
+    ...existing,
+    ...(patch.title !== undefined ? { title: String(patch.title).trim() || existing.title } : {}),
+    ...(patch.sourceType !== undefined
+      ? { sourceType: normalizePortType(patch.sourceType, existing.sourceType) }
+      : {}),
+    ...(patch.expectedValue !== undefined
+      ? { expectedValue: String(patch.expectedValue).slice(0, 2000) }
+      : {}),
+    ...(patch.evaluatorScript !== undefined
+      ? { evaluatorScript: String(patch.evaluatorScript).trim().slice(0, 2000) || existing.evaluatorScript }
+      : {}),
+    ...(patch.lastStatus !== undefined && ['pending', 'pass', 'fail'].includes(patch.lastStatus)
+      ? { lastStatus: patch.lastStatus, lastEvaluatedAt: new Date().toISOString() }
+      : {}),
+    ...(patch.x !== undefined ? { x: Math.round(patch.x) } : {}),
+    ...(patch.y !== undefined ? { y: Math.round(patch.y) } : {}),
+  };
+  storeState.evalNodes[idx] = updated;
+  saveStoreToDisk();
+  return updated;
+}
+
+export function deleteEvalNode(id) {
+  const cleanId = assertSafeKey(id, 'eval node id');
+  const before = (storeState.evalNodes || []).length;
+  storeState.evalNodes = (storeState.evalNodes || []).filter((n) => n.id !== cleanId);
+  const beforeEdges = storeState.customEdges.length;
+  storeState.customEdges = storeState.customEdges.filter((e) => e.source !== cleanId && e.target !== cleanId);
+  saveStoreToDisk();
+  return {
+    success: true,
+    id: cleanId,
+    deleted: storeState.evalNodes.length < before,
+    removedEdgesCount: beforeEdges - storeState.customEdges.length,
+  };
+}
+
+// ---------------- ATTACHED CAPABILITIES ----------------
+
+export function addAttachedCapability(item) {
+  const scopeKey = assertSafeKey(item.scopeKey || 'visions:root', 'scopeKey');
+  const kind = item.kind === 'workflow' ? 'workflow' : 'capability';
+  const targetId = assertSafeKey(String(item.targetId || ''), 'targetId');
+  const id = item.id
+    ? assertSafeKey(String(item.id), 'attached capability id')
+    : `attcap-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const record = {
+    id,
+    scopeKey,
+    kind,
+    targetId,
+    ...(item.targetSlug ? { targetSlug: String(item.targetSlug).slice(0, 120) } : {}),
+    title: String(item.title || targetId).trim().slice(0, 160),
+    ...(typeof item.description === 'string' ? { description: item.description.slice(0, 512) } : {}),
+    x: Math.round(item.x ?? 320),
+    y: Math.round(item.y ?? 320),
+  };
+  storeState.attachedCapabilities = [
+    ...(storeState.attachedCapabilities || []).filter((a) => a.id !== id),
+    record,
+  ];
+  saveStoreToDisk();
+  return record;
+}
+
+export function deleteAttachedCapability(id) {
+  const cleanId = assertSafeKey(id, 'attached capability id');
+  const before = (storeState.attachedCapabilities || []).length;
+  storeState.attachedCapabilities = (storeState.attachedCapabilities || []).filter((a) => a.id !== cleanId);
+  const beforeEdges = storeState.customEdges.length;
+  storeState.customEdges = storeState.customEdges.filter((e) => e.source !== cleanId && e.target !== cleanId);
+  saveStoreToDisk();
+  return {
+    success: true,
+    id: cleanId,
+    deleted: storeState.attachedCapabilities.length < before,
+    removedEdgesCount: beforeEdges - storeState.customEdges.length,
+  };
+}
+
+// ---------------- CAPABILITY WORKFLOWS & GRAPH NODES ----------------
+
+export function listWorkflows() {
+  return [...(storeState.workflows || [])];
+}
+
+export function getWorkflowGraph(workflowId) {
+  const cleanId = assertSafeKey(workflowId, 'workflowId');
+  const workflow = (storeState.workflows || []).find((w) => w.id === cleanId);
+  if (!workflow) throw new Error(`Workflow not found: ${cleanId}`);
+  const scopeKey = `workflow:${cleanId}`;
+  return {
+    workflow,
+    scopeKey,
+    capabilityNodes: (storeState.workflowCapabilityNodes || []).filter((n) => n.workflowId === cleanId),
+    aspectNodes: (storeState.workflowAspectNodes || []).filter((n) => n.workflowId === cleanId),
+    subWorkflowNodes: (storeState.workflowSubWorkflowNodes || []).filter((n) => n.workflowId === cleanId),
+    branchingNodes: (storeState.branchingNodes || []).filter((n) => n.scopeKey === scopeKey),
+    stickyNotes: (storeState.stickyNotes || []).filter((n) => n.scopeKey === scopeKey),
+    groupBoxes: (storeState.groupBoxes || []).filter((b) => b.scopeKey === scopeKey),
+    edges: (storeState.customEdges || []).filter((e) => e.scopeKey === scopeKey),
+  };
+}
+
+export function createWorkflow(input) {
+  const name = String(input?.name || '').trim();
+  if (!name) throw new Error('Workflow name is required');
+  const now = new Date().toISOString();
+  const id = input?.id
+    ? assertSafeKey(String(input.id), 'workflowId')
+    : `wf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const status = ['draft', 'active', 'archived'].includes(input?.status) ? input.status : 'draft';
+  const record = {
+    id,
+    name: name.slice(0, 160),
+    description:
+      typeof input?.description === 'string'
+        ? input.description.trim().slice(0, 1000)
+        : 'Chain capabilities across MCP servers, APIs, scripts, repos, and skills.',
+    status,
+    createdAt: now,
+    updatedAt: now,
+  };
+  storeState.workflows = [...(storeState.workflows || []).filter((w) => w.id !== id), record];
+  saveStoreToDisk();
+  return record;
+}
+
+export function updateWorkflow(id, patch) {
+  const cleanId = assertSafeKey(id, 'workflowId');
+  const idx = (storeState.workflows || []).findIndex((w) => w.id === cleanId);
+  if (idx < 0) throw new Error(`Workflow not found: ${cleanId}`);
+  const existing = storeState.workflows[idx];
+  const updated = {
+    ...existing,
+    ...(patch.name !== undefined ? { name: String(patch.name).trim().slice(0, 160) || existing.name } : {}),
+    ...(patch.description !== undefined ? { description: String(patch.description).trim().slice(0, 1000) } : {}),
+    ...(patch.status !== undefined && ['draft', 'active', 'archived'].includes(patch.status)
+      ? { status: patch.status }
+      : {}),
+    updatedAt: new Date().toISOString(),
+  };
+  storeState.workflows[idx] = updated;
+  saveStoreToDisk();
+  return updated;
+}
+
+export function deleteWorkflow(id) {
+  const cleanId = assertSafeKey(id, 'workflowId');
+  const before = (storeState.workflows || []).length;
+  storeState.workflows = (storeState.workflows || []).filter((w) => w.id !== cleanId);
+  const scopeKey = `workflow:${cleanId}`;
+  const removedNodeIds = new Set();
+  for (const n of storeState.workflowCapabilityNodes || []) {
+    if (n.workflowId === cleanId) removedNodeIds.add(n.id);
+  }
+  for (const n of storeState.workflowAspectNodes || []) {
+    if (n.workflowId === cleanId) removedNodeIds.add(n.id);
+  }
+  for (const n of storeState.workflowSubWorkflowNodes || []) {
+    if (n.workflowId === cleanId || n.targetWorkflowId === cleanId) removedNodeIds.add(n.id);
+  }
+  for (const n of storeState.branchingNodes || []) {
+    if (n.scopeKey === scopeKey) removedNodeIds.add(n.id);
+  }
+  storeState.workflowCapabilityNodes = (storeState.workflowCapabilityNodes || []).filter(
+    (n) => n.workflowId !== cleanId
+  );
+  storeState.workflowAspectNodes = (storeState.workflowAspectNodes || []).filter(
+    (n) => n.workflowId !== cleanId
+  );
+  storeState.workflowSubWorkflowNodes = (storeState.workflowSubWorkflowNodes || []).filter(
+    (n) => n.workflowId !== cleanId && n.targetWorkflowId !== cleanId
+  );
+  storeState.branchingNodes = (storeState.branchingNodes || []).filter((n) => n.scopeKey !== scopeKey);
+  storeState.stickyNotes = (storeState.stickyNotes || []).filter((n) => n.scopeKey !== scopeKey);
+  storeState.groupBoxes = (storeState.groupBoxes || []).filter((b) => b.scopeKey !== scopeKey);
+  const beforeEdges = storeState.customEdges.length;
+  storeState.customEdges = storeState.customEdges.filter(
+    (e) => e.scopeKey !== scopeKey && !removedNodeIds.has(e.source) && !removedNodeIds.has(e.target)
   );
   saveStoreToDisk();
   return {
     success: true,
+    id: cleanId,
+    deleted: storeState.workflows.length < before,
+    removedEdgesCount: beforeEdges - storeState.customEdges.length,
+  };
+}
+
+export function addWorkflowCapabilityNode(item) {
+  const workflowId = assertSafeKey(item.workflowId, 'workflowId');
+  if (!(storeState.workflows || []).some((w) => w.id === workflowId)) {
+    throw new Error(`Workflow not found: ${workflowId}`);
+  }
+  const capabilityId = assertSafeKey(String(item.capabilityId || ''), 'capabilityId');
+  const capabilitySlug = String(item.capabilitySlug || capabilityId).trim().slice(0, 120);
+  const id = item.id
+    ? assertSafeKey(String(item.id), 'node id')
+    : `wfcap-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const record = {
     id,
-    deleted: storeState.customDomainNodes.length < beforeNodes,
+    workflowId,
+    capabilityId,
+    capabilitySlug,
+    label: String(item.label || capabilitySlug).trim().slice(0, 160),
+    x: Math.round(item.x ?? 260),
+    y: Math.round(item.y ?? 220),
+  };
+  storeState.workflowCapabilityNodes = [
+    ...(storeState.workflowCapabilityNodes || []).filter((n) => n.id !== id),
+    record,
+  ];
+  saveStoreToDisk();
+  return record;
+}
+
+export function deleteWorkflowCapabilityNode(id) {
+  const cleanId = assertSafeKey(id, 'node id');
+  const before = (storeState.workflowCapabilityNodes || []).length;
+  storeState.workflowCapabilityNodes = (storeState.workflowCapabilityNodes || []).filter(
+    (n) => n.id !== cleanId
+  );
+  const childAspectIds = new Set(
+    (storeState.workflowAspectNodes || [])
+      .filter((a) => a.parentCapabilityNodeId === cleanId)
+      .map((a) => a.id)
+  );
+  storeState.workflowAspectNodes = (storeState.workflowAspectNodes || []).filter(
+    (a) => a.parentCapabilityNodeId !== cleanId
+  );
+  const beforeEdges = storeState.customEdges.length;
+  storeState.customEdges = storeState.customEdges.filter(
+    (e) =>
+      e.source !== cleanId &&
+      e.target !== cleanId &&
+      !childAspectIds.has(e.source) &&
+      !childAspectIds.has(e.target)
+  );
+  saveStoreToDisk();
+  return {
+    success: true,
+    id: cleanId,
+    deleted: storeState.workflowCapabilityNodes.length < before,
+    removedAspectNodesCount: childAspectIds.size,
+    removedEdgesCount: beforeEdges - storeState.customEdges.length,
+  };
+}
+
+export function addWorkflowAspectNode(item) {
+  const workflowId = assertSafeKey(item.workflowId, 'workflowId');
+  if (!(storeState.workflows || []).some((w) => w.id === workflowId)) {
+    throw new Error(`Workflow not found: ${workflowId}`);
+  }
+  const parentCapabilityNodeId = assertSafeKey(item.parentCapabilityNodeId, 'parentCapabilityNodeId');
+  const aspectKind = ['mcp', 'api', 'scripts', 'repo', 'skills'].includes(item.aspectKind)
+    ? item.aspectKind
+    : null;
+  if (!aspectKind) throw new Error(`Invalid aspectKind: ${item.aspectKind}`);
+  const direction = item.direction === 'input' ? 'input' : 'output';
+  const id = item.id
+    ? assertSafeKey(String(item.id), 'aspect node id')
+    : `wfasp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const selectedItems = Array.isArray(item.selectedItems)
+    ? item.selectedItems.map((si, idx) => ({
+        id: String(si?.id || `item-${idx + 1}`),
+        label: String(si?.label || `Item ${idx + 1}`).slice(0, 160),
+        ...(si?.detail ? { detail: String(si.detail).slice(0, 256) } : {}),
+        ...(si?.text ? { text: String(si.text).slice(0, 2000) } : {}),
+        ...(Array.isArray(si?.inputs) ? { inputs: si.inputs.map((x) => String(x)) } : {}),
+        ...(Array.isArray(si?.outputs) ? { outputs: si.outputs.map((x) => String(x)) } : {}),
+      }))
+    : [];
+
+  const record = {
+    id,
+    workflowId,
+    parentCapabilityNodeId,
+    capabilitySlug: String(item.capabilitySlug || '').trim().slice(0, 120),
+    aspectKind,
+    direction,
+    title: String(item.title || `${aspectKind} aspect`).trim().slice(0, 160),
+    subtitle: String(item.subtitle || `${selectedItems.length} selected`).trim().slice(0, 160),
+    selectedItems,
+    inputs: Array.isArray(item.inputs) ? item.inputs.map((i) => String(i)) : [],
+    outputs: Array.isArray(item.outputs) ? item.outputs.map((o) => String(o)) : [],
+    x: Math.round(item.x ?? 420),
+    y: Math.round(item.y ?? 260),
+  };
+  storeState.workflowAspectNodes = [
+    ...(storeState.workflowAspectNodes || []).filter((n) => n.id !== id),
+    record,
+  ];
+  saveStoreToDisk();
+  return record;
+}
+
+export function deleteWorkflowAspectNode(id) {
+  const cleanId = assertSafeKey(id, 'aspect node id');
+  const before = (storeState.workflowAspectNodes || []).length;
+  storeState.workflowAspectNodes = (storeState.workflowAspectNodes || []).filter((n) => n.id !== cleanId);
+  const beforeEdges = storeState.customEdges.length;
+  storeState.customEdges = storeState.customEdges.filter((e) => e.source !== cleanId && e.target !== cleanId);
+  saveStoreToDisk();
+  return {
+    success: true,
+    id: cleanId,
+    deleted: storeState.workflowAspectNodes.length < before,
+    removedEdgesCount: beforeEdges - storeState.customEdges.length,
+  };
+}
+
+export function wouldCreateWorkflowCycle(parentWorkflowId, targetWorkflowId) {
+  if (!parentWorkflowId || !targetWorkflowId) return false;
+  if (parentWorkflowId === targetWorkflowId) return true;
+  const subNodes = storeState.workflowSubWorkflowNodes || [];
+  const adj = new Map();
+  for (const node of subNodes) {
+    if (!adj.has(node.workflowId)) adj.set(node.workflowId, []);
+    adj.get(node.workflowId).push(node.targetWorkflowId);
+  }
+  const visited = new Set();
+  const queue = [targetWorkflowId];
+  while (queue.length > 0) {
+    const curr = queue.shift();
+    if (curr === parentWorkflowId) return true;
+    if (visited.has(curr)) continue;
+    visited.add(curr);
+    for (const next of adj.get(curr) || []) {
+      if (!visited.has(next)) queue.push(next);
+    }
+  }
+  return false;
+}
+
+export function addWorkflowSubWorkflowNode(item) {
+  const workflowId = assertSafeKey(item.workflowId, 'workflowId');
+  const targetWorkflowId = assertSafeKey(item.targetWorkflowId, 'targetWorkflowId');
+  if (!(storeState.workflows || []).some((w) => w.id === workflowId)) {
+    throw new Error(`Parent workflow not found: ${workflowId}`);
+  }
+  const targetWorkflow = (storeState.workflows || []).find((w) => w.id === targetWorkflowId);
+  if (!targetWorkflow) {
+    throw new Error(`Target workflow not found: ${targetWorkflowId}`);
+  }
+  if (wouldCreateWorkflowCycle(workflowId, targetWorkflowId)) {
+    throw new Error(`Cycle rejected: adding workflow ${targetWorkflowId} inside ${workflowId} creates a cycle`);
+  }
+  const id = item.id
+    ? assertSafeKey(String(item.id), 'sub-workflow node id')
+    : `wfsub-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const record = {
+    id,
+    workflowId,
+    targetWorkflowId,
+    label: String(item.label || targetWorkflow.name).trim().slice(0, 160),
+    x: Math.round(item.x ?? 460),
+    y: Math.round(item.y ?? 260),
+  };
+  storeState.workflowSubWorkflowNodes = [
+    ...(storeState.workflowSubWorkflowNodes || []).filter((n) => n.id !== id),
+    record,
+  ];
+  saveStoreToDisk();
+  return record;
+}
+
+export function deleteWorkflowSubWorkflowNode(id) {
+  const cleanId = assertSafeKey(id, 'sub-workflow node id');
+  const before = (storeState.workflowSubWorkflowNodes || []).length;
+  storeState.workflowSubWorkflowNodes = (storeState.workflowSubWorkflowNodes || []).filter(
+    (n) => n.id !== cleanId
+  );
+  const beforeEdges = storeState.customEdges.length;
+  storeState.customEdges = storeState.customEdges.filter((e) => e.source !== cleanId && e.target !== cleanId);
+  saveStoreToDisk();
+  return {
+    success: true,
+    id: cleanId,
+    deleted: storeState.workflowSubWorkflowNodes.length < before,
     removedEdgesCount: beforeEdges - storeState.customEdges.length,
   };
 }
@@ -570,18 +1459,20 @@ export function addCustomEdge(edge) {
   if (!edge || !edge.source || !edge.target) {
     throw new Error('Edge requires source and target node IDs');
   }
-  if (edge.source === edge.target) {
+  const source = assertSafeKey(String(edge.source), 'source');
+  const target = assertSafeKey(String(edge.target), 'target');
+  if (source === target) {
     throw new Error('Self-loop edges are not permitted');
   }
-  const scopeKey = edge.scopeKey || 'root';
+  const scopeKey = assertSafeKey(edge.scopeKey || 'root', 'scopeKey');
   const sourceHandle = edge.sourceHandle ?? null;
   const targetHandle = edge.targetHandle ?? null;
 
   const exists = storeState.customEdges.some(
     (e) =>
       e.scopeKey === scopeKey &&
-      e.source === edge.source &&
-      e.target === edge.target &&
+      e.source === source &&
+      e.target === target &&
       (e.sourceHandle || null) === sourceHandle &&
       (e.targetHandle || null) === targetHandle
   );
@@ -589,23 +1480,25 @@ export function addCustomEdge(edge) {
     return storeState.customEdges.find(
       (e) =>
         e.scopeKey === scopeKey &&
-        e.source === edge.source &&
-        e.target === edge.target &&
+        e.source === source &&
+        e.target === target &&
         (e.sourceHandle || null) === sourceHandle &&
         (e.targetHandle || null) === targetHandle
     );
   }
 
-  const id = edge.id || `cedge-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const id = edge.id
+    ? assertSafeKey(String(edge.id), 'edge id')
+    : `cedge-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const record = {
     id,
     scopeKey,
-    source: edge.source,
-    target: edge.target,
+    source,
+    target,
     sourceHandle,
     targetHandle,
-    ...(edge.sourceType ? { sourceType: edge.sourceType } : {}),
-    ...(edge.targetType ? { targetType: edge.targetType } : {}),
+    ...(edge.sourceType ? { sourceType: normalizePortType(edge.sourceType, 'string') } : {}),
+    ...(edge.targetType ? { targetType: normalizePortType(edge.targetType, 'string') } : {}),
     ...(edge.typed ? { typed: Boolean(edge.typed) } : {}),
     label: edge.label?.trim() || 'flow',
   };
@@ -615,10 +1508,11 @@ export function addCustomEdge(edge) {
 }
 
 export function deleteCustomEdge(id) {
+  const cleanId = assertSafeKey(id, 'edge id');
   const before = storeState.customEdges.length;
-  storeState.customEdges = storeState.customEdges.filter((e) => e.id !== id);
+  storeState.customEdges = storeState.customEdges.filter((e) => e.id !== cleanId);
   saveStoreToDisk();
-  return { success: true, id, deleted: storeState.customEdges.length < before };
+  return { success: true, id: cleanId, deleted: storeState.customEdges.length < before };
 }
 
 export function listCustomEdges(scopeKey) {
@@ -630,28 +1524,32 @@ export function listCustomEdges(scopeKey) {
 
 export function setNodePosition(scopeKey, nodeId, pos) {
   if (!scopeKey || !nodeId || !pos) throw new Error('ScopeKey, nodeId, and {x, y} required');
-  const scopePositions = { ...(storeState.savedPositions[scopeKey] || {}) };
-  scopePositions[nodeId] = { x: Math.round(pos.x), y: Math.round(pos.y) };
+  const cleanScope = assertSafeKey(scopeKey, 'scopeKey');
+  const cleanNode = assertSafeKey(nodeId, 'nodeId');
+  const scopePositions = { ...(storeState.savedPositions[cleanScope] || {}) };
+  scopePositions[cleanNode] = { x: Math.round(pos.x), y: Math.round(pos.y) };
   storeState.savedPositions = {
     ...storeState.savedPositions,
-    [scopeKey]: scopePositions,
+    [cleanScope]: scopePositions,
   };
   saveStoreToDisk();
-  return { success: true, scopeKey, nodeId, position: scopePositions[nodeId] };
+  return { success: true, scopeKey: cleanScope, nodeId: cleanNode, position: scopePositions[cleanNode] };
 }
 
 export function resetNodePosition(scopeKey, nodeId) {
   if (!scopeKey || !nodeId) throw new Error('ScopeKey and nodeId required');
-  if (storeState.savedPositions[scopeKey]) {
-    const scopePositions = { ...storeState.savedPositions[scopeKey] };
-    delete scopePositions[nodeId];
+  const cleanScope = assertSafeKey(scopeKey, 'scopeKey');
+  const cleanNode = assertSafeKey(nodeId, 'nodeId');
+  if (storeState.savedPositions[cleanScope]) {
+    const scopePositions = { ...storeState.savedPositions[cleanScope] };
+    delete scopePositions[cleanNode];
     storeState.savedPositions = {
       ...storeState.savedPositions,
-      [scopeKey]: scopePositions,
+      [cleanScope]: scopePositions,
     };
     saveStoreToDisk();
   }
-  return { success: true, scopeKey, nodeId };
+  return { success: true, scopeKey: cleanScope, nodeId: cleanNode };
 }
 
 // ---------------- NODE COLORS & DEADLINES ----------------
@@ -659,14 +1557,16 @@ export function resetNodePosition(scopeKey, nodeId) {
 export function setNodeColor(color, nodeId, nodeType) {
   if (!color || typeof color !== 'string') throw new Error('Valid color hex required');
   if (nodeId) {
+    const cleanNode = assertSafeKey(nodeId, 'nodeId');
     storeState.nodeColors.byNodeId = {
       ...storeState.nodeColors.byNodeId,
-      [nodeId]: color,
+      [cleanNode]: color,
     };
   } else if (nodeType) {
+    const cleanType = assertSafeKey(nodeType, 'nodeType');
     storeState.nodeColors.byType = {
       ...storeState.nodeColors.byType,
-      [nodeType]: color,
+      [cleanType]: color,
     };
   } else {
     throw new Error('Either nodeId or nodeType must be specified');
@@ -677,16 +1577,17 @@ export function setNodeColor(color, nodeId, nodeType) {
 
 export function setNodeDeadline(nodeId, deadlineAt, startAt) {
   if (!nodeId || !deadlineAt) throw new Error('nodeId and deadlineAt required');
+  const cleanNode = assertSafeKey(nodeId, 'nodeId');
   const record = {
     startAt: startAt || new Date().toISOString(),
     deadlineAt: new Date(deadlineAt).toISOString(),
   };
   storeState.deadlineOverrides = {
     ...storeState.deadlineOverrides,
-    [nodeId]: record,
+    [cleanNode]: record,
   };
   saveStoreToDisk();
-  return { success: true, nodeId, ...record };
+  return { success: true, nodeId: cleanNode, ...record };
 }
 
 export function resetVisualState(target = 'all', scopeKey) {
@@ -712,6 +1613,88 @@ export function resetVisualState(target = 'all', scopeKey) {
       : [];
     storeState.customEdges = storeState.customEdges.filter(
       (e) => !idsToRemove.has(e.source) && !idsToRemove.has(e.target)
+    );
+  } else if (target === 'domain_nodes') {
+    const idsToRemove = new Set(
+      (scopeKey
+        ? storeState.customDomainNodes.filter((n) => n.scopeKey === scopeKey)
+        : storeState.customDomainNodes
+      ).map((n) => n.id)
+    );
+    storeState.customDomainNodes = scopeKey
+      ? storeState.customDomainNodes.filter((n) => n.scopeKey !== scopeKey)
+      : [];
+    storeState.customEdges = storeState.customEdges.filter(
+      (e) => !idsToRemove.has(e.source) && !idsToRemove.has(e.target)
+    );
+  } else if (target === 'variables') {
+    const idsToRemove = new Set(
+      (scopeKey
+        ? storeState.objectVariables.filter((v) => v.scopeKey === scopeKey)
+        : storeState.objectVariables
+      ).map((v) => v.id)
+    );
+    storeState.objectVariables = scopeKey
+      ? storeState.objectVariables.filter((v) => v.scopeKey !== scopeKey)
+      : [];
+    storeState.customEdges = storeState.customEdges.filter(
+      (e) => !idsToRemove.has(e.source) && !idsToRemove.has(e.target)
+    );
+  } else if (target === 'field_breaks') {
+    const idsToRemove = new Set(
+      (scopeKey
+        ? storeState.fieldBreakNodes.filter((f) => f.scopeKey === scopeKey)
+        : storeState.fieldBreakNodes
+      ).map((f) => f.id)
+    );
+    storeState.fieldBreakNodes = scopeKey
+      ? storeState.fieldBreakNodes.filter((f) => f.scopeKey !== scopeKey)
+      : [];
+    storeState.customEdges = storeState.customEdges.filter(
+      (e) => !idsToRemove.has(e.source) && !idsToRemove.has(e.target)
+    );
+  } else if (target === 'eval_nodes') {
+    const idsToRemove = new Set(
+      (scopeKey
+        ? storeState.evalNodes.filter((n) => n.scopeKey === scopeKey)
+        : storeState.evalNodes
+      ).map((n) => n.id)
+    );
+    storeState.evalNodes = scopeKey
+      ? storeState.evalNodes.filter((n) => n.scopeKey !== scopeKey)
+      : [];
+    storeState.customEdges = storeState.customEdges.filter(
+      (e) => !idsToRemove.has(e.source) && !idsToRemove.has(e.target)
+    );
+  } else if (target === 'attached_capabilities') {
+    const idsToRemove = new Set(
+      (scopeKey
+        ? storeState.attachedCapabilities.filter((a) => a.scopeKey === scopeKey)
+        : storeState.attachedCapabilities
+      ).map((a) => a.id)
+    );
+    storeState.attachedCapabilities = scopeKey
+      ? storeState.attachedCapabilities.filter((a) => a.scopeKey !== scopeKey)
+      : [];
+    storeState.customEdges = storeState.customEdges.filter(
+      (e) => !idsToRemove.has(e.source) && !idsToRemove.has(e.target)
+    );
+  } else if (target === 'workflows') {
+    if (scopeKey && scopeKey.startsWith('workflow:')) {
+      deleteWorkflow(scopeKey.slice('workflow:'.length));
+      return { success: true, target, scopeKey };
+    }
+    const wfIds = new Set([
+      ...(storeState.workflowCapabilityNodes || []).map((n) => n.id),
+      ...(storeState.workflowAspectNodes || []).map((n) => n.id),
+      ...(storeState.workflowSubWorkflowNodes || []).map((n) => n.id),
+    ]);
+    storeState.workflows = [];
+    storeState.workflowCapabilityNodes = [];
+    storeState.workflowAspectNodes = [];
+    storeState.workflowSubWorkflowNodes = [];
+    storeState.customEdges = storeState.customEdges.filter(
+      (e) => !e.scopeKey.startsWith('workflow:') && !wfIds.has(e.source) && !wfIds.has(e.target)
     );
   } else if (target === 'custom_edges') {
     storeState.customEdges = scopeKey

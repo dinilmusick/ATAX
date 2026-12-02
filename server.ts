@@ -11,13 +11,25 @@ import {
 } from './server/humanTaskWorkspace.ts';
 import { inspectSupabaseConnection } from './server/supabaseVault.ts';
 import { createHandler as createMcpHandler } from './tools/atax-mcp/worker.mjs';
+import { loadMcpRuntimeConfig } from './tools/atax-mcp/ledger-config.mjs';
 import {
+  addWorkflowAspectNode,
+  addWorkflowCapabilityNode,
+  addWorkflowSubWorkflowNode,
   createCapabilityInStore,
+  createWorkflow,
   deleteCapabilityFromStore,
+  deleteWorkflow,
+  deleteWorkflowAspectNode,
+  deleteWorkflowCapabilityNode,
+  deleteWorkflowSubWorkflowNode,
   getVisualState,
+  getWorkflowGraph,
+  listWorkflows,
   mergeCapabilitiesWithStore,
   setVisualState,
   updateCapabilityInStore,
+  updateWorkflow,
 } from './tools/atax-mcp/visual-store.mjs';
 import { createSkillService } from './server/skills.ts';
 
@@ -319,6 +331,99 @@ app.delete('/api/substrate/capabilities/:id', (req, res) => {
   }
 });
 
+app.get('/api/substrate/workflows', (_req, res) => {
+  const workflows = listWorkflows();
+  res.json({ workflows, count: workflows.length });
+});
+
+app.post('/api/substrate/workflows', (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const workflow = createWorkflow(body);
+    res.status(201).json({ workflow });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create workflow.' });
+  }
+});
+
+app.get('/api/substrate/workflows/:id', (req, res) => {
+  try {
+    const id = decodeURIComponent(req.params.id);
+    res.json(getWorkflowGraph(id));
+  } catch (err) {
+    res.status(404).json({ error: err instanceof Error ? err.message : 'Workflow not found.' });
+  }
+});
+
+app.put('/api/substrate/workflows/:id', (req, res) => {
+  try {
+    const id = decodeURIComponent(req.params.id);
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const workflow = updateWorkflow(id, body);
+    res.json({ workflow });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update workflow.' });
+  }
+});
+
+app.delete('/api/substrate/workflows/:id', (req, res) => {
+  try {
+    const id = decodeURIComponent(req.params.id);
+    res.json(deleteWorkflow(id));
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to delete workflow.' });
+  }
+});
+
+app.post('/api/substrate/workflows/:id/nodes', (req, res) => {
+  try {
+    const workflowId = decodeURIComponent(req.params.id);
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const nodeKind = body.nodeKind || body.kind || 'capability';
+    if (nodeKind === 'capability') {
+      const node = addWorkflowCapabilityNode({ ...body, workflowId });
+      res.status(201).json({ nodeKind, node });
+      return;
+    }
+    if (nodeKind === 'aspect') {
+      const node = addWorkflowAspectNode({ ...body, workflowId });
+      res.status(201).json({ nodeKind, node });
+      return;
+    }
+    if (nodeKind === 'sub_workflow') {
+      const node = addWorkflowSubWorkflowNode({ ...body, workflowId });
+      res.status(201).json({ nodeKind, node });
+      return;
+    }
+    res.status(400).json({ error: `Unsupported workflow nodeKind: ${nodeKind}` });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to add workflow node.' });
+  }
+});
+
+app.delete('/api/substrate/workflows/:id/nodes/:nodeId', (req, res) => {
+  try {
+    const workflowId = decodeURIComponent(req.params.id);
+    const nodeId = decodeURIComponent(req.params.nodeId);
+    const graph = getWorkflowGraph(workflowId);
+    if (graph.capabilityNodes.some((n: { id: string }) => n.id === nodeId)) {
+      res.json(deleteWorkflowCapabilityNode(nodeId));
+      return;
+    }
+    if (graph.aspectNodes.some((n: { id: string }) => n.id === nodeId)) {
+      res.json(deleteWorkflowAspectNode(nodeId));
+      return;
+    }
+    if (graph.subWorkflowNodes.some((n: { id: string }) => n.id === nodeId)) {
+      res.json(deleteWorkflowSubWorkflowNode(nodeId));
+      return;
+    }
+    res.status(404).json({ error: `Workflow node not found: ${nodeId}` });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to delete workflow node.' });
+  }
+});
+
 app.get('/api/substrate/visual-state', (_req, res) => {
   res.json(getVisualState());
 });
@@ -332,7 +437,44 @@ app.post('/api/substrate/visual-state', (req, res) => {
   }
 });
 
-const mcpHandler = createMcpHandler();
+const localVisualOverlayDb = {
+  __isLocalVisualOverlay: true,
+  rpc: async () => ({}),
+  skills: async () => [],
+  skill: async () => ({}),
+  request: async () => [],
+};
+
+const mcpHandler = createMcpHandler(undefined, async (bootstrapEnv: Record<string, string>) => {
+  const conn = inspectSupabaseConnection(bootstrapEnv);
+  if (conn.configured) {
+    try {
+      const remoteConfig = await loadMcpRuntimeConfig(bootstrapEnv);
+      return {
+        ...remoteConfig,
+        ...(!remoteConfig.MCP_SHARED_TOKEN_SHA256 && bootstrapEnv.MCP_SHARED_TOKEN_SHA256
+          ? {
+              MCP_SHARED_TOKEN_SHA256: bootstrapEnv.MCP_SHARED_TOKEN_SHA256,
+              MCP_SHARED_SUBJECT: bootstrapEnv.MCP_SHARED_SUBJECT || 'atax-mcp-operator',
+              MCP_SHARED_SCOPES:
+                bootstrapEnv.MCP_SHARED_SCOPES ||
+                'atax:read atax:write atax:verify atax:cloudflare:read',
+            }
+          : {}),
+      };
+    } catch {
+      // Fallback to local visual overlay MCP config when canonical RPC policy is unreachable
+    }
+  }
+  return {
+    __ledgerDb: localVisualOverlayDb,
+    MCP_SHARED_TOKEN_SHA256: bootstrapEnv.MCP_SHARED_TOKEN_SHA256,
+    MCP_SHARED_SUBJECT: bootstrapEnv.MCP_SHARED_SUBJECT || 'atax-mcp-operator',
+    MCP_SHARED_SCOPES:
+      bootstrapEnv.MCP_SHARED_SCOPES || 'atax:read atax:write atax:verify atax:cloudflare:read',
+    MCP_OWNER_SUBJECT: bootstrapEnv.MCP_SHARED_SUBJECT || 'atax-mcp-operator',
+  };
+});
 
 async function handleMcp(req: express.Request, res: express.Response) {
   const host = req.get('host') || 'localhost:3000';

@@ -109,7 +109,33 @@ test('visual MCP tools are registered in tools/list with proper schemas and scop
     'atax_visual_node_color_set',
     'atax_visual_deadline_set',
     'atax_visual_domain_node_create',
+    'atax_visual_domain_node_update',
     'atax_visual_domain_node_delete',
+    'atax_visual_node_ports_get',
+    'atax_visual_node_ports_set',
+    'atax_visual_variable_list',
+    'atax_visual_variable_create',
+    'atax_visual_variable_update',
+    'atax_visual_variable_delete',
+    'atax_visual_field_break_create',
+    'atax_visual_field_break_update',
+    'atax_visual_field_break_delete',
+    'atax_visual_eval_node_create',
+    'atax_visual_eval_node_update',
+    'atax_visual_eval_node_delete',
+    'atax_visual_attached_capability_create',
+    'atax_visual_attached_capability_delete',
+    'atax_workflow_list',
+    'atax_workflow_get',
+    'atax_workflow_create',
+    'atax_workflow_update',
+    'atax_workflow_delete',
+    'atax_workflow_capability_node_add',
+    'atax_workflow_capability_node_delete',
+    'atax_workflow_aspect_node_add',
+    'atax_workflow_aspect_node_delete',
+    'atax_workflow_subworkflow_node_add',
+    'atax_workflow_subworkflow_node_delete',
     'atax_visual_state_get',
     'atax_visual_state_reset',
   ];
@@ -334,7 +360,7 @@ test('visual MCP resources: atax://visual/state and atax://visual/summary', asyn
   assert.equal(parsedSummary.stickyNotesCount, 1);
 });
 
-test('visual MCP validation: rejects self-loops and invalid kinds', async () => {
+test('visual MCP validation: rejects self-loops, invalid kinds, and prototype-polluting keys', async () => {
   // Self-loop edge creation
   const selfLoop = await callTool('atax_visual_edge_create', {
     scope_key: 'root',
@@ -351,4 +377,179 @@ test('visual MCP validation: rejects self-loops and invalid kinds', async () => 
     y: 0,
   });
   assert.equal(badKind.isError, true);
+
+  // Prototype-polluting node ID rejected
+  const protoNode = await callTool('atax_visual_node_ports_set', {
+    node_id: '__proto__',
+    input_type: 'string',
+  });
+  assert.equal(protoNode.isError, true);
+});
+
+test('visual MCP domain nodes default string ports, port schemas, variables, field breaks, evals, and attached capabilities', async () => {
+  resetVisualState('all');
+
+  const createRes = await callTool('atax_visual_domain_node_create', {
+    scope_key: 'visions:root',
+    domain_kind: 'task',
+    title: 'Pipeline Task',
+    x: 200,
+    y: 200,
+  });
+  assert.equal(createRes.isError, undefined);
+  const node = createRes.structuredContent.result.node;
+  assert.equal(node.inputType, 'string');
+  assert.equal(node.outputType, 'string');
+  assert.equal(node.inputFields[0].valueType, 'string');
+  assert.equal(node.outputFields[0].valueType, 'string');
+
+  const updRes = await callTool('atax_visual_domain_node_update', {
+    id: node.id,
+    title: 'Renamed Pipeline Task',
+    status: 'completed',
+  });
+  assert.equal(updRes.structuredContent.result.node.title, 'Renamed Pipeline Task');
+  assert.equal(updRes.structuredContent.result.node.status, 'completed');
+
+  const portsSet = await callTool('atax_visual_node_ports_set', {
+    node_id: node.id,
+    input_type: 'json',
+    input_fields: [{ id: 'fld_payload', name: 'payload', valueType: 'json' }],
+  });
+  assert.equal(portsSet.structuredContent.result.inputType, 'json');
+  const portsGet = await callTool('atax_visual_node_ports_get', { node_id: node.id });
+  assert.equal(portsGet.structuredContent.result.inputFields[0].name, 'payload');
+
+  const varRes = await callTool('atax_visual_variable_create', {
+    scope_key: 'visions:root',
+    owner_scope: 'vision',
+    owner_id: 'root',
+    name: 'repoContext',
+    value_type: 'json',
+    value: '{"branch":"main"}',
+    x: 120,
+    y: 120,
+  });
+  const varId = varRes.structuredContent.result.variable.id;
+  await callTool('atax_visual_variable_update', { id: varId, value: '{"branch":"release"}' });
+  const varsList = await callTool('atax_visual_variable_list', { scope_key: 'visions:root' });
+  assert.equal(varsList.structuredContent.result.count, 1);
+
+  const fbRes = await callTool('atax_visual_field_break_create', {
+    scope_key: 'visions:root',
+    direction: 'break_output',
+    parent_type: 'json',
+    source_variable_id: varId,
+    fields: [{ id: 'fld_b', name: 'branch', valueType: 'string' }],
+    x: 240,
+    y: 120,
+  });
+  const fbId = fbRes.structuredContent.result.fieldBreakNode.id;
+
+  const evalRes = await callTool('atax_visual_eval_node_create', {
+    scope_key: 'visions:root',
+    title: 'Branch Guard',
+    source_type: 'string',
+    expected_value: 'release',
+    x: 340,
+    y: 120,
+  });
+  const evalId = evalRes.structuredContent.result.evalNode.id;
+  const evalUpd = await callTool('atax_visual_eval_node_update', { id: evalId, last_status: 'pass' });
+  assert.equal(evalUpd.structuredContent.result.evalNode.lastStatus, 'pass');
+
+  const attRes = await callTool('atax_visual_attached_capability_create', {
+    scope_key: 'visions:root',
+    kind: 'capability',
+    target_id: 'cap-git',
+    target_slug: 'git-ops',
+    title: 'Git Ops',
+    x: 220,
+    y: 340,
+  });
+  const attId = attRes.structuredContent.result.attachedCapability.id;
+
+  const inspect = await callTool('atax_visual_graph_inspect', { scope_key: 'visions:root' });
+  assert.equal(inspect.structuredContent.result.counts.objectVariables, 1);
+  assert.equal(inspect.structuredContent.result.counts.fieldBreakNodes, 1);
+  assert.equal(inspect.structuredContent.result.counts.evalNodes, 1);
+  assert.equal(inspect.structuredContent.result.counts.attachedCapabilities, 1);
+
+  await callTool('atax_visual_attached_capability_delete', { id: attId });
+  await callTool('atax_visual_eval_node_delete', { id: evalId });
+  await callTool('atax_visual_field_break_delete', { id: fbId });
+  await callTool('atax_visual_variable_delete', { id: varId });
+  await callTool('atax_visual_domain_node_delete', { id: node.id });
+  resetVisualState('all');
+});
+
+test('visual MCP workflow CRUD, aspect split, sub-workflow cycle guard, and cascade delete', async () => {
+  resetVisualState('all');
+
+  const wfA = (await callTool('atax_workflow_create', { name: 'Parent Flow', status: 'active' }))
+    .structuredContent.result.workflow;
+  const wfB = (await callTool('atax_workflow_create', { name: 'Child Flow', status: 'draft' }))
+    .structuredContent.result.workflow;
+
+  const capNode = (
+    await callTool('atax_workflow_capability_node_add', {
+      workflow_id: wfA.id,
+      capability_id: 'cap-deploy',
+      capability_slug: 'deploy',
+      label: 'Deploy Service',
+      x: 100,
+      y: 120,
+    })
+  ).structuredContent.result.node;
+
+  const aspNode = (
+    await callTool('atax_workflow_aspect_node_add', {
+      workflow_id: wfA.id,
+      parent_capability_node_id: capNode.id,
+      capability_slug: 'deploy',
+      aspect_kind: 'api',
+      direction: 'output',
+      title: 'Deploy APIs',
+      selected_items: [{ id: 'ep-1', label: 'POST /deploy' }],
+      outputs: ['POST /deploy'],
+      x: 280,
+      y: 120,
+    })
+  ).structuredContent.result.node;
+
+  const subNode = (
+    await callTool('atax_workflow_subworkflow_node_add', {
+      workflow_id: wfA.id,
+      target_workflow_id: wfB.id,
+      x: 420,
+      y: 120,
+    })
+  ).structuredContent.result.node;
+
+  // Cycle attempt (wfB calling wfA must reject!)
+  const cycleRes = await callTool('atax_workflow_subworkflow_node_add', {
+    workflow_id: wfB.id,
+    target_workflow_id: wfA.id,
+    x: 100,
+    y: 100,
+  });
+  assert.equal(cycleRes.isError, true);
+
+  const wfGraph = await callTool('atax_workflow_get', { id: wfA.id });
+  assert.equal(wfGraph.structuredContent.result.capabilityNodes.length, 1);
+  assert.equal(wfGraph.structuredContent.result.aspectNodes.length, 1);
+  assert.equal(wfGraph.structuredContent.result.subWorkflowNodes.length, 1);
+
+  const wfListRes = await post('resources/read', { uri: 'atax://workflows/list' });
+  const parsedList = JSON.parse(wfListRes.result.contents[0].text);
+  assert.equal(parsedList.count, 2);
+
+  // Deleting capability node cascades its child aspect node
+  const delCap = await callTool('atax_workflow_capability_node_delete', { id: capNode.id });
+  assert.equal(delCap.structuredContent.result.removedAspectNodesCount, 1);
+  assert.ok(subNode.id && aspNode.id);
+
+  await callTool('atax_workflow_delete', { id: wfA.id });
+  await callTool('atax_workflow_delete', { id: wfB.id });
+  resetVisualState('all');
 });

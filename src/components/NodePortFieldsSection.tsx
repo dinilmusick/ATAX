@@ -3,6 +3,7 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   Braces,
+  Check,
   CheckSquare,
   FileCode,
   Hash,
@@ -311,13 +312,11 @@ export function NodeFieldEditDialog({
                   ? 'Add Input Field'
                   : 'Add Output Field'}
             </span>
-            <div className="text-[10px] text-[#B9AA9D] truncate mt-0.5">
-              {dialog.nodeTitle} · {isInput ? 'Input Handle' : 'Output Handle'}
-            </div>
           </div>
           <button
             type="button"
             aria-label="Cancel field edit"
+            title="Close"
             onClick={onClose}
             className="text-[#B9AA9D] hover:text-white cursor-pointer"
           >
@@ -371,21 +370,25 @@ export function NodeFieldEditDialog({
         <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#382821]">
           <button
             type="button"
+            aria-label="Cancel"
+            title="Cancel"
             onClick={onClose}
-            className="px-3 py-1.5 border border-[#433129] text-[#B9AA9D] hover:text-white rounded-xs cursor-pointer"
+            className="p-2 border border-[#433129] text-[#B9AA9D] hover:text-white rounded-xs cursor-pointer"
           >
-            Cancel
+            <X className="w-4 h-4" />
           </button>
           <button
             type="submit"
+            aria-label="Save Field"
+            title="Save Field"
             data-testid="save-port-field-btn"
-            className={`px-4 py-1.5 font-semibold rounded-xs cursor-pointer ${
+            className={`p-2 rounded-xs cursor-pointer ${
               isInput
                 ? 'bg-[#0F766E] hover:bg-[#14B8A6] text-[#F7F3EC]'
                 : 'bg-[#B45309] hover:bg-[#D97706] text-[#F7F3EC]'
             }`}
           >
-            Save Field
+            <Check className="w-4 h-4" />
           </button>
         </div>
       </form>

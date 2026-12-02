@@ -4,6 +4,16 @@
  * listing/sync, MCP export retrieval, and ledger task hydration.
  */
 import { assertSafePublicHttpsUrl, invokeCapabilityEndpoint, resolveAuthHeader } from './capability-adapter.mjs';
+import {
+  createCapabilityInStore,
+  deleteCapabilityFromStore,
+  mergeCapabilitiesWithStore,
+  registerCapabilityRepoInStore,
+  registerCapabilityScriptInStore,
+  removeCapabilityRepoInStore,
+  removeCapabilityScriptInStore,
+  updateCapabilityInStore,
+} from './visual-store.mjs';
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const tool = (name, description, scope, inputSchema, invoke) => ({ name, description, scope, inputSchema, invoke });
@@ -17,19 +27,62 @@ function assertSlug(slug, label = 'slug') {
 }
 
 async function capabilitiesSearch(a, db) {
+  if (db?.__isLocalVisualOverlay) {
+    const q = String(a.query || '').trim().toLowerCase();
+    const caps = mergeCapabilitiesWithStore([]);
+    return q
+      ? caps.filter(
+          (c) =>
+            c.name?.toLowerCase().includes(q) ||
+            c.slug?.toLowerCase().includes(q) ||
+            c.description?.toLowerCase().includes(q)
+        )
+      : caps;
+  }
   return db.rpc('atax_mcp_capabilities_search_v1', { query_in: a.query ?? null });
 }
 
 async function capabilityGet(a, db) {
+  if (db?.__isLocalVisualOverlay) {
+    const key = String(a.capability ?? '');
+    const found = mergeCapabilitiesWithStore([]).find((c) => c.id === key || c.slug === key);
+    return found || { status: 'not_found', code: 'CAPABILITY_NOT_FOUND' };
+  }
   return db.rpc('atax_mcp_capability_get_v1', { slug_or_id_in: String(a.capability ?? '') });
 }
 
 async function capabilityResolve(a, db) {
+  if (db?.__isLocalVisualOverlay) {
+    const key = String(a.capability ?? '');
+    const found = mergeCapabilitiesWithStore([]).find((c) => c.id === key || c.slug === key);
+    return found || { status: 'not_found', code: 'CAPABILITY_NOT_FOUND' };
+  }
   return db.rpc('atax_mcp_capability_resolve_v1', { slug_or_id_in: String(a.capability ?? '') });
 }
 
 async function capabilityUpsert(a, db) {
   assertSlug(a.slug);
+  if (db?.__isLocalVisualOverlay) {
+    if (a.update === true) {
+      return {
+        status: 'ok',
+        capability: updateCapabilityInStore(a.slug, {
+          ...(a.name !== undefined ? { name: a.name } : {}),
+          ...(a.description !== undefined ? { description: a.description } : {}),
+          ...(a.status !== undefined ? { status: a.status } : {}),
+        }),
+      };
+    }
+    return {
+      status: 'ok',
+      capability: createCapabilityInStore({
+        slug: a.slug,
+        name: a.name,
+        description: a.description ?? '',
+        status: a.status ?? 'active',
+      }),
+    };
+  }
   if (a.update === true) {
     return db.rpc('atax_mcp_capability_update_v1', {
       slug_or_id_in: a.slug,
@@ -53,6 +106,9 @@ async function capabilityUpsert(a, db) {
 }
 
 async function capabilityDelete(a, db) {
+  if (db?.__isLocalVisualOverlay) {
+    return deleteCapabilityFromStore(String(a.capability ?? ''));
+  }
   return db.rpc('atax_mcp_capability_delete_v1', { slug_or_id_in: String(a.capability ?? '') });
 }
 
@@ -194,6 +250,64 @@ async function capabilityTaskHydrate(a, db) {
   return db.rpc('atax_mcp_task_hydrate_v1', {
     task_id_in: String(a.task_id ?? ''),
   });
+}
+
+async function capabilityScriptRegister(a, db) {
+  const res = registerCapabilityScriptInStore(String(a.capability ?? ''), {
+    id: a.id,
+    name: a.name,
+    path: a.path,
+    assetType: a.asset_type,
+    executable: a.executable,
+    runtime: a.runtime,
+    language: a.language,
+    inputs: a.inputs,
+    outputs: a.outputs,
+    description: a.description,
+  });
+  if (db?.rpc && !db.__isLocalVisualOverlay) {
+    try {
+      await db.rpc('atax_mcp_capability_script_upsert_v1', {
+        capability_in: String(a.capability ?? ''),
+        payload: res.script,
+      });
+    } catch {
+      // Visual store overlay keeps script registered cleanly
+    }
+  }
+  return { status: 'ok', ...res };
+}
+
+async function capabilityScriptRemove(a) {
+  return removeCapabilityScriptInStore(String(a.capability ?? ''), String(a.script ?? ''));
+}
+
+async function capabilityRepoRegister(a, db) {
+  const res = registerCapabilityRepoInStore(String(a.capability ?? ''), {
+    id: a.id,
+    slug: a.slug,
+    name: a.name,
+    repository: a.repository,
+    originUrl: a.origin_url,
+    branch: a.branch,
+    path: a.path,
+    role: a.role,
+  });
+  if (db?.rpc && !db.__isLocalVisualOverlay) {
+    try {
+      await db.rpc('atax_mcp_capability_repository_upsert_v1', {
+        capability_in: String(a.capability ?? ''),
+        payload: res.repo,
+      });
+    } catch {
+      // Visual store overlay keeps repository registered cleanly
+    }
+  }
+  return { status: 'ok', ...res };
+}
+
+async function capabilityRepoRemove(a) {
+  return removeCapabilityRepoInStore(String(a.capability ?? ''), String(a.repo ?? ''));
 }
 
 export const capabilityTools = [
@@ -372,5 +486,73 @@ export const capabilityTools = [
     'atax:read',
     schema({ task_id: text('Task UUID', 36) }, ['task_id']),
     capabilityTaskHydrate
+  ),
+  tool(
+    'atax_capability_script_register',
+    'Register or update a script asset on a capability.',
+    'atax:write',
+    schema(
+      {
+        capability: text('Capability slug or ID', 120),
+        id: text('Optional script ID', 120),
+        name: text('Script display name', 120),
+        path: text('Script path or command entrypoint', 512),
+        asset_type: text('Asset type (defaults to script)', 40),
+        executable: { type: 'boolean' },
+        runtime: text('Target runtime (e.g. node, python, bash)', 60),
+        language: text('Language', 60),
+        inputs: { type: 'array', maxItems: 32, items: text('Input name', 80) },
+        outputs: { type: 'array', maxItems: 32, items: text('Output name', 80) },
+        description: text('Description', 1000),
+      },
+      ['capability', 'name', 'path']
+    ),
+    capabilityScriptRegister
+  ),
+  tool(
+    'atax_capability_script_remove',
+    'Remove a script asset from a capability by script ID or path.',
+    'atax:write',
+    schema(
+      {
+        capability: text('Capability slug or ID', 120),
+        script: text('Script ID or path', 512),
+      },
+      ['capability', 'script']
+    ),
+    capabilityScriptRemove
+  ),
+  tool(
+    'atax_capability_repo_register',
+    'Register or update a source repository linked to a capability.',
+    'atax:write',
+    schema(
+      {
+        capability: text('Capability slug or ID', 120),
+        id: text('Optional repository entry ID', 120),
+        slug: text('Optional repository slug', 120),
+        name: text('Display name', 160),
+        repository: text('Repository identifier (e.g. owner/repo)', 240),
+        origin_url: text('HTTPS repository URL', 512),
+        branch: text('Branch name (defaults to main)', 80),
+        path: text('Subdirectory path', 256),
+        role: text('Repository role', 80),
+      },
+      ['capability', 'repository']
+    ),
+    capabilityRepoRegister
+  ),
+  tool(
+    'atax_capability_repo_remove',
+    'Remove a linked repository from a capability by repository ID, slug, or owner/repo.',
+    'atax:write',
+    schema(
+      {
+        capability: text('Capability slug or ID', 120),
+        repo: text('Repository ID, slug, or owner/repo', 240),
+      },
+      ['capability', 'repo']
+    ),
+    capabilityRepoRemove
   ),
 ];

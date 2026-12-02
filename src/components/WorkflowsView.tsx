@@ -23,6 +23,7 @@ import {
   ArrowLeft,
   ArrowUpRight,
   BookOpen,
+  Box,
   Check,
   ChevronRight,
   Cpu,
@@ -40,6 +41,7 @@ import {
   Workflow,
   X,
 } from 'lucide-react';
+import { StatusLed } from './StatusLed';
 import type {
   BranchingNodeItem,
   BranchingNodeKind,
@@ -1326,21 +1328,22 @@ function WorkflowCanvas({
                 ? 'Back to parent workflow'
                 : 'Back to workflows list'
             }
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-xs border border-[#3F2E27] bg-[#241814] hover:bg-[#33221C] hover:border-[#DF6B3B] text-[#D8CFC2] hover:text-[#F7F3EC] transition-colors cursor-pointer mr-1 shrink-0 font-mono text-[11px] font-light"
+            title="Back"
+            className="inline-flex items-center justify-center p-1.5 rounded-xs border border-[#3F2E27] bg-[#241814] hover:bg-[#33221C] hover:border-[#DF6B3B] text-[#D8CFC2] hover:text-[#F7F3EC] transition-colors cursor-pointer mr-1 shrink-0"
           >
-            <ArrowLeft className="w-3 h-3" />
-            <span>Back</span>
+            <ArrowLeft className="w-3.5 h-3.5" />
           </button>
 
           <ol className="flex items-center gap-1.5 font-mono text-[11px] font-light text-[#B9AA9D] list-none p-0 m-0">
             <li className="inline-flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
+                aria-label="All workflows"
+                title="Workflows"
                 onClick={onBackToGrid}
-                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-xs hover:bg-[#2C1E19] hover:text-[#F7F3EC] text-[#D8CFC2] font-light transition-colors cursor-pointer"
+                className="inline-flex items-center justify-center p-1.5 rounded-xs hover:bg-[#2C1E19] hover:text-[#F7F3EC] text-[#D8CFC2] transition-colors cursor-pointer"
               >
-                <Workflow className="w-3 h-3 text-[#DF6B3B] shrink-0" />
-                <span>Workflows</span>
+                <Workflow className="w-3.5 h-3.5 text-[#DF6B3B] shrink-0" />
               </button>
             </li>
             {workflowTrail.map((crumbWf, idx) => {
@@ -1369,56 +1372,43 @@ function WorkflowCanvas({
             })}
           </ol>
 
-          <select
-            aria-label="Workflow status"
-            value={workflow.status}
-            onChange={(e) =>
-              onUpdateWorkflow({
-                ...workflow,
-                status: e.target.value as WorkflowDefinition['status'],
-                updatedAt: new Date().toISOString(),
-              })
-            }
-            className="ml-2 bg-[#140D0B] border border-[#4A362D] text-[10px] font-mono font-light uppercase text-[#DF6B3B] px-1.5 py-0.5 rounded-xs cursor-pointer shrink-0"
-          >
-            <option value="draft">draft</option>
-            <option value="active">active</option>
-            <option value="archived">archived</option>
-          </select>
+          <div className="ml-2 inline-flex items-center gap-1.5 shrink-0">
+            <StatusLed status={workflow.status} size="sm" />
+            <select
+              aria-label="Workflow status"
+              value={workflow.status}
+              onChange={(e) =>
+                onUpdateWorkflow({
+                  ...workflow,
+                  status: e.target.value as WorkflowDefinition['status'],
+                  updatedAt: new Date().toISOString(),
+                })
+              }
+              className="bg-[#140D0B] border border-[#4A362D] text-[10px] font-mono font-light uppercase text-[#DF6B3B] px-1.5 py-0.5 rounded-xs cursor-pointer"
+            >
+              <option value="draft">draft</option>
+              <option value="active">active</option>
+              <option value="archived">archived</option>
+            </select>
+          </div>
         </nav>
 
         <div className="flex items-center gap-1.5 shrink-0">
           <div className="relative">
-            <button
-              type="button"
+            <IconButton
+              label="Add Capability"
+              variant="accent"
               onClick={() => {
                 setPendingCapConnect(null);
                 setAddWorkflowOpen(false);
                 setAddCapOpen((v) => !v);
               }}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-mono bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-xs cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" />
-              Add Capability
-            </button>
+              <Cpu className="w-4 h-4" />
+            </IconButton>
 
             {addCapOpen && (
               <div className="absolute right-0 mt-1.5 w-80 bg-[#1B120F] border border-[#594238] shadow-2xl rounded-sm p-2.5 z-50 space-y-2">
-                {pendingCapConnect && (
-                  <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-xs bg-[#261611] border border-[#DF6B3B]/60 text-[10px] font-mono text-[#F7F3EC]">
-                    <span>Pick capability to connect to dropped wire</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPendingCapConnect(null);
-                        setAddCapOpen(false);
-                      }}
-                      className="text-[#A89688] hover:text-[#F7F3EC] cursor-pointer"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                )}
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-[#8C7263] absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
@@ -1465,43 +1455,26 @@ function WorkflowCanvas({
           </div>
 
           <div className="relative">
-            <button
-              type="button"
+            <IconButton
+              label="Call Workflow"
               onClick={() => {
                 setPendingSubWorkflowConnect(null);
                 setAddCapOpen(false);
                 setAddWorkflowOpen((v) => !v);
               }}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-mono bg-[#2A1F42] hover:bg-[#3A2B5A] border border-[#A78BFA]/50 text-[#EDE9FE] rounded-xs cursor-pointer"
             >
-              <Workflow className="w-3.5 h-3.5 text-[#A78BFA]" />
-              Call Workflow
-            </button>
+              <Workflow className="w-4 h-4 text-[#A78BFA]" />
+            </IconButton>
 
             {addWorkflowOpen && (
               <div className="absolute right-0 mt-1.5 w-80 bg-[#1B120F] border border-[#A78BFA]/60 shadow-2xl rounded-sm p-2.5 z-50 space-y-2">
-                {pendingSubWorkflowConnect && (
-                  <div className="flex items-center justify-between gap-2 px-2 py-1 rounded-xs bg-[#22193A] border border-[#A78BFA]/60 text-[10px] font-mono text-[#EDE9FE]">
-                    <span>Pick workflow to call on dropped wire</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setPendingSubWorkflowConnect(null);
-                        setAddWorkflowOpen(false);
-                      }}
-                      className="text-[#C4B5FD] hover:text-[#F7F3EC] cursor-pointer"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                )}
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-[#8C7263] absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={subWorkflowSearch}
                     onChange={(e) => setSubWorkflowSearch(e.target.value)}
-                    placeholder="Filter callable workflows..."
+                    placeholder="Filter workflows..."
                     className="w-full bg-[#120C0A] border border-[#433129] text-xs text-[#F2EBE1] pl-8 pr-2 py-1.5 rounded-xs focus:outline-none focus:border-[#A78BFA]"
                   />
                 </div>
@@ -1527,9 +1500,7 @@ function WorkflowCanvas({
                         <span className="text-xs font-medium text-[#F7F3EC] truncate">
                           {wfChoice.name}
                         </span>
-                        <span className="font-mono text-[9px] uppercase text-[#A78BFA] shrink-0">
-                          {wfChoice.status}
-                        </span>
+                        <StatusLed status={wfChoice.status} size="sm" />
                       </div>
                       {wfChoice.description && (
                         <div className="text-[10px] text-[#A89688] truncate">
@@ -1732,9 +1703,7 @@ function WorkflowCanvas({
                         <Workflow className="w-3 h-3 text-[#A78BFA] shrink-0" />
                         <span className="truncate">{wfChoice.name}</span>
                       </span>
-                      <span className="font-mono text-[9px] uppercase text-[#A78BFA] shrink-0">
-                        {wfChoice.status}
-                      </span>
+                      <StatusLed status={wfChoice.status} size="sm" />
                     </button>
                   ))}
                   {callableWorkflowOptions.length === 0 && (
@@ -1783,20 +1752,24 @@ function WorkflowCanvas({
                 </div>
               </div>
 
-              <div className="pt-1.5 border-t border-[#382821] flex gap-1">
+              <div className="pt-1.5 border-t border-[#382821] flex gap-1.5">
                 <button
                   type="button"
+                  aria-label="Add Sticky Note"
+                  title="Add Sticky Note"
                   onClick={() => handleAddSticky(paneMenu.flowX, paneMenu.flowY)}
-                  className="flex-1 px-2 py-1 text-xs rounded-xs bg-[#241814] hover:bg-[#33221C] border border-[#433129] cursor-pointer"
+                  className="flex-1 inline-flex items-center justify-center p-1.5 rounded-xs bg-[#241814] hover:bg-[#33221C] border border-[#433129] cursor-pointer"
                 >
-                  + Sticky Note
+                  <StickyNote className="w-3.5 h-3.5 text-[#FEF08A]" />
                 </button>
                 <button
                   type="button"
+                  aria-label="Add Group Box"
+                  title="Add Group Box"
                   onClick={() => handleAddGroupBox(paneMenu.flowX, paneMenu.flowY)}
-                  className="flex-1 px-2 py-1 text-xs rounded-xs bg-[#241814] hover:bg-[#33221C] border border-[#433129] cursor-pointer"
+                  className="flex-1 inline-flex items-center justify-center p-1.5 rounded-xs bg-[#241814] hover:bg-[#33221C] border border-[#433129] cursor-pointer"
                 >
-                  + Group Box
+                  <Box className="w-3.5 h-3.5 text-[#DF6B3B]" />
                 </button>
               </div>
             </div>
@@ -1826,26 +1799,19 @@ function WorkflowCanvas({
             >
               <div className="flex items-center justify-between gap-2 border-b border-[#382821] pb-2">
                 <div className="min-w-0">
-                  <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#DF6B3B]">
-                    Select {splitDialog.aspectKind} ({splitDialog.direction})
-                  </div>
                   <div className="text-xs font-semibold truncate">
                     {splitDialog.capability.name}
                   </div>
                 </div>
                 <button
                   type="button"
+                  aria-label="Close selector"
+                  title="Close"
                   onClick={() => setSplitDialog(null)}
                   className="p-1 text-[#A89688] hover:text-[#F7F3EC] cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
-              </div>
-
-              <div className="text-[11px] text-[#B9AA9D]">
-                {splitDialog.aspectKind === 'skills'
-                  ? 'Select one or more skills to display and reference:'
-                  : 'Select one or more items to spawn a connected sub-node:'}
               </div>
 
               <div className="max-h-52 overflow-y-auto space-y-1">
@@ -1901,18 +1867,22 @@ function WorkflowCanvas({
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#382821]">
                 <button
                   type="button"
+                  aria-label="Cancel"
+                  title="Cancel"
                   onClick={() => setSplitDialog(null)}
-                  className="px-2.5 py-1 text-xs font-mono text-[#B9AA9D] hover:text-[#F7F3EC] cursor-pointer"
+                  className="p-1.5 border border-[#433129] text-[#B9AA9D] hover:text-[#F7F3EC] rounded-xs cursor-pointer"
                 >
-                  Cancel
+                  <X className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
+                  aria-label={`Add ${selectedCandidateIds.length} node(s)`}
+                  title={`Add ${selectedCandidateIds.length} node(s)`}
                   disabled={selectedCandidateIds.length === 0}
                   onClick={() => spawnAspectFromDialog(selectedCandidateIds)}
-                  className="px-3 py-1 text-xs font-mono bg-[#C83214] hover:bg-[#E04819] disabled:opacity-40 text-[#F7F3EC] rounded-xs cursor-pointer"
+                  className="inline-flex items-center justify-center p-1.5 bg-[#C83214] hover:bg-[#E04819] disabled:opacity-40 text-[#F7F3EC] rounded-xs cursor-pointer"
                 >
-                  Add Node ({selectedCandidateIds.length})
+                  <Check className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
@@ -1985,9 +1955,17 @@ function WorkflowCanvas({
             {selectedAspectNode && (
               <>
                 <div className="flex items-center justify-between gap-2 border-b border-[#382821] pb-2">
-                  <div className="font-mono text-xs font-bold uppercase text-[#DF6B3B]">
-                    {selectedAspectNode.aspectKind} · {selectedAspectNode.direction}
-                  </div>
+                  {selectedAspectNode.aspectKind === 'skills' ? (
+                    <BookOpen className="w-4 h-4 text-[#C084FC]" aria-hidden="true" />
+                  ) : selectedAspectNode.aspectKind === 'scripts' ? (
+                    <Terminal className="w-4 h-4 text-[#38BDF8]" aria-hidden="true" />
+                  ) : selectedAspectNode.aspectKind === 'repo' ? (
+                    <FolderGit2 className="w-4 h-4 text-[#F59E0B]" aria-hidden="true" />
+                  ) : selectedAspectNode.aspectKind === 'api' ? (
+                    <Globe className="w-4 h-4 text-[#DF6B3B]" aria-hidden="true" />
+                  ) : (
+                    <Server className="w-4 h-4 text-[#10B981]" aria-hidden="true" />
+                  )}
                   <button
                     type="button"
                     aria-label="Remove aspect node"
@@ -2085,17 +2063,15 @@ function WorkflowCanvas({
                     </button>
                   </div>
                   <div className="space-y-0.5">
-                    <div className="font-display text-sm font-bold text-[#F7F3EC]">
-                      {targetWf?.name || selectedSubWorkflowNode.label}
+                    <div className="flex items-center gap-2">
+                      <StatusLed status={targetWf?.status} size="sm" />
+                      <div className="font-display text-sm font-bold text-[#F7F3EC] truncate">
+                        {targetWf?.name || selectedSubWorkflowNode.label}
+                      </div>
                     </div>
                     {targetWf?.description && (
                       <p className="text-xs text-[#CBBFB2] leading-snug">{targetWf.description}</p>
                     )}
-                  </div>
-                  <div className="flex items-center justify-between font-mono text-[11px] text-[#A89688] pt-2 border-t border-[#382821] tabular-nums">
-                    <span>{summary.capabilityCount} cap</span>
-                    <span>{summary.nestedWorkflowCount} sub</span>
-                    <span>{summary.aspectCount} asp</span>
                   </div>
                   {summary.stepLabels.length > 0 && (
                     <div className="flex flex-wrap gap-1">
@@ -2398,16 +2374,20 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
           <div className="flex items-center justify-end gap-2">
             <button
               type="button"
+              aria-label="Cancel"
+              title="Cancel"
               onClick={() => setCreating(false)}
-              className="px-3 py-1.5 text-xs font-mono text-[#B9AA9D] hover:text-[#F7F3EC] cursor-pointer"
+              className="p-2 border border-[#433129] text-[#B9AA9D] hover:text-[#F7F3EC] rounded-xs cursor-pointer"
             >
-              Cancel
+              <X className="w-4 h-4" />
             </button>
             <button
               type="submit"
-              className="px-3.5 py-1.5 text-xs font-mono bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-xs cursor-pointer"
+              aria-label="Create and open workflow"
+              title="Create & Open"
+              className="p-2 bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-xs cursor-pointer"
             >
-              Create &amp; Open
+              <Check className="w-4 h-4" />
             </button>
           </div>
         </form>

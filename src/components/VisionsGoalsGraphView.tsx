@@ -28,6 +28,8 @@ import {
   Box,
   Briefcase,
   CalendarClock,
+  Check,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
   Compass,
@@ -39,8 +41,10 @@ import {
   Loader2,
   Palette,
   Plus,
+  RefreshCw,
   RotateCcw,
   Split,
+  Square,
   Target,
   Trash2,
   UserCheck,
@@ -76,6 +80,7 @@ import type {
 } from '../types/substrate';
 import { HumanTaskWorkspace } from './HumanTaskWorkspace';
 import { TaskWorkspace } from './TaskWorkspace';
+import { StatusLed } from './StatusLed';
 import {
   EVAL_NODE_SIZE,
   EvalFlowNode,
@@ -236,32 +241,6 @@ type EnrichedTaskNodeData = TaskGraphNodeData & {
   deadlineOverride?: NodeDeadlineOverride;
 };
 
-function leaseBadgeClass(state: TaskOccupancyInfo['leaseState']): string {
-  switch (state) {
-    case 'lease_valid':
-      return 'text-[#6EE7B7] border-[#22C58B]/60 bg-[#0A231A]';
-    case 'lease_expired':
-      return 'text-[#FCA5A5] border-[#EF4444]/60 bg-[#2A1010]';
-    case 'unknown':
-      return 'text-[#FCD34D] border-[#F59E0B]/60 bg-[#261705]';
-    default:
-      return 'text-[#94A3B8] border-[#334155] bg-[#0F172A]';
-  }
-}
-
-function leaseLabel(state: TaskOccupancyInfo['leaseState']): string {
-  switch (state) {
-    case 'lease_valid':
-      return 'Lease Valid';
-    case 'lease_expired':
-      return 'Lease Expired';
-    case 'unknown':
-      return 'Lease Unknown';
-    default:
-      return 'Unclaimed';
-  }
-}
-
 function toDatetimeLocalValue(iso?: string | null): string {
   if (!iso) return '';
   const ms = Date.parse(iso);
@@ -314,33 +293,6 @@ const PORT_DATA_TYPES: PortDataType[] = [
   'artifact',
   'list',
 ];
-
-function shortPortType(t?: PortDataType | string | null): string {
-  const val = (t || 'any').toLowerCase();
-  switch (val) {
-    case 'string':
-      return 'STR';
-    case 'number':
-      return 'NUM';
-    case 'boolean':
-      return 'BOOL';
-    case 'json':
-      return 'JSON';
-    case 'artifact':
-      return 'ART';
-    case 'list':
-      return 'LIST';
-    default:
-      return 'ANY';
-  }
-}
-
-function formatNodeDeadline(deadline?: string | null): string | null {
-  if (!deadline) return null;
-  const d = new Date(deadline);
-  if (Number.isNaN(d.getTime())) return null;
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-}
 
 /**
  * VISION NODE — Crowned Observatory Archway / Stepped Citadel Crest (356 x 162)
@@ -3451,10 +3403,12 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         <p className="font-mono text-xs text-[#B9AA9D] max-w-md mb-4">{error}</p>
         <button
           type="button"
+          aria-label="Retry connection"
+          title="Retry connection"
           onClick={fetchData}
-          className="px-4 py-2 bg-[#DF6B3B] hover:bg-[#C83214] text-[#F7F3EC] font-mono text-xs font-bold rounded-xs transition-colors cursor-pointer"
+          className="p-2.5 bg-[#DF6B3B] hover:bg-[#C83214] text-[#F7F3EC] rounded-xs transition-colors cursor-pointer"
         >
-          Retry Connection
+          <RefreshCw className="w-4 h-4" />
         </button>
       </div>
     );
@@ -3656,14 +3610,16 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               <span className="inline-flex items-center text-[#6B5A4E]" title="Deadline window">
                 <CalendarClock className="w-3.5 h-3.5" aria-label="Deadline window" />
               </span>
-              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold text-[#18120F]">
-                <span
-                  aria-hidden="true"
-                  className="w-2.5 h-2.5 rounded-full border border-black/20"
-                  style={{ backgroundColor: highlight.strokeColor }}
-                />
-                <span>{highlight.statusText}</span>
-              </span>
+              {highlight.level !== 'none' && (
+                <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-semibold text-[#18120F]">
+                  <span
+                    aria-hidden="true"
+                    className="w-2.5 h-2.5 rounded-full border border-black/20"
+                    style={{ backgroundColor: highlight.strokeColor }}
+                  />
+                  <span>{highlight.statusText}</span>
+                </span>
+              )}
             </div>
 
             <div className="grid grid-cols-1 gap-1.5 font-mono text-[11px]">
@@ -3778,10 +3734,9 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               onClick={handleBack}
               aria-label="Go back one nesting level"
               title="Back"
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-xs border border-[#3F2E27] bg-[#1F1512] text-[#D8CFC2] hover:text-[#F7F3EC] hover:border-[#DF6B3B] transition-colors cursor-pointer mr-1 shrink-0 font-mono text-[11px] font-light"
+              className="inline-flex items-center justify-center p-1.5 rounded-xs border border-[#3F2E27] bg-[#1F1512] text-[#D8CFC2] hover:text-[#F7F3EC] hover:border-[#DF6B3B] transition-colors cursor-pointer mr-1 shrink-0"
             >
-              <ChevronLeft className="w-3 h-3" />
-              <span>Back</span>
+              <ChevronLeft className="w-3.5 h-3.5" />
             </button>
           )}
 
@@ -4018,25 +3973,25 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   ? 'No Subtasks Recorded'
                   : 'No Visions Recorded'}
               </div>
-              <p className="text-xs text-[#B9AA9D]">
-                Right-click anywhere on the canvas to add nodes, branching selectors, sticky notes,
-                or grouping boxes.
-              </p>
               {navScope.level !== 'root' && (
                 <div className="flex items-center justify-center gap-2 pt-1">
                   <button
                     type="button"
+                    aria-label="Go Back"
+                    title="Go Back"
                     onClick={handleBack}
-                    className="px-3 py-1.5 bg-[#2A1D18] hover:bg-[#3A2821] border border-[#594238] text-[#F7F3EC] font-mono text-xs rounded-xs cursor-pointer"
+                    className="p-2 bg-[#2A1D18] hover:bg-[#3A2821] border border-[#594238] text-[#F7F3EC] rounded-xs cursor-pointer"
                   >
-                    Go Back
+                    <ChevronLeft className="w-4 h-4" />
                   </button>
                   <button
                     type="button"
+                    aria-label="View Details"
+                    title="View Details"
                     onClick={handleInspectCurrentScope}
-                    className="px-3 py-1.5 bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] font-mono text-xs rounded-xs cursor-pointer"
+                    className="p-2 bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-xs cursor-pointer"
                   >
-                    View Details
+                    <Info className="w-4 h-4" />
                   </button>
                 </div>
               )}
@@ -4050,28 +4005,21 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             aria-label="Vision, Goal, Task or Branching node details"
             className="absolute top-4 right-4 bottom-4 w-full max-w-sm z-30 bg-[#DFE4D8] text-[#18120F] border border-[#8C7263] shadow-2xl flex flex-col overflow-hidden rounded-sm"
           >
-            <div className="px-5 py-4 border-b border-[#C5CBBF] flex items-start justify-between gap-3 bg-[#E5EAE0]">
-              <div className="min-w-0">
-                <div className="font-mono text-[11px] text-[#5D5046] truncate uppercase tracking-wider">
-                  {activeSelectedItem.kind === 'vision'
-                    ? `Vision · ${activeSelectedItem.data.readableKey}`
-                    : activeSelectedItem.kind === 'goal'
-                    ? `Goal · ${activeSelectedItem.data.readableKey}`
-                    : activeSelectedItem.kind === 'task'
-                    ? `Task · ${activeSelectedItem.data.readableKey}`
-                    : activeSelectedItem.kind === 'branching'
-                    ? `Branching · ${activeSelectedItem.data.kind.replace(/_/g, ' ')}`
-                    : activeSelectedItem.kind === 'object_variable'
-                    ? `Scoped Variable · ${activeSelectedItem.data.ownerScope}`
-                    : activeSelectedItem.kind === 'field_break'
-                    ? activeSelectedItem.data.direction === 'break_output'
-                      ? 'Field Break · Break Getter'
-                      : 'Field Break · Assemble Setter'
-                    : activeSelectedItem.kind === 'eval_node'
-                    ? `Eval Gate · ${activeSelectedItem.data.sourceType}`
-                    : 'Flow Connection'}
-                </div>
-                <h2 className="font-display text-lg font-bold tracking-tight text-[#18120F] mt-0.5 truncate">
+            <div className="px-5 py-4 border-b border-[#C5CBBF] flex items-center justify-between gap-3 bg-[#E5EAE0]">
+              <div className="min-w-0 flex items-center gap-2.5">
+                {(activeSelectedItem.kind === 'vision' ||
+                  activeSelectedItem.kind === 'goal' ||
+                  activeSelectedItem.kind === 'task') && (
+                  <StatusLed
+                    status={activeSelectedItem.data.status}
+                    leaseState={
+                      activeSelectedItem.kind === 'task'
+                        ? activeSelectedItem.data.occupancy.leaseState
+                        : undefined
+                    }
+                  />
+                )}
+                <h2 className="font-display text-lg font-bold tracking-tight text-[#18120F] truncate">
                   {activeSelectedItem.kind === 'edge'
                     ? activeSelectedItem.data.label || 'Flow Edge'
                     : activeSelectedItem.kind === 'object_variable'
@@ -4125,7 +4073,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
             {activeSelectedItem.kind === 'branching' && (
               <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
-                <div className="flex items-center gap-2 font-mono text-[11px] text-[#5D5046] border-b border-[#C5CBBF] pb-2">
+                <div className="flex items-center gap-2 border-b border-[#C5CBBF] pb-2">
                   {activeSelectedItem.data.kind === 'multi_in_single_out' ? (
                     <GitMerge className="w-4 h-4 text-[#0E7490]" />
                   ) : activeSelectedItem.data.kind === 'single_in_multi_out' ? (
@@ -4133,9 +4081,6 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   ) : (
                     <Split className="w-4 h-4 text-[#4D7C0F]" />
                   )}
-                  <span className="uppercase font-semibold">
-                    {activeSelectedItem.data.kind.replace(/_/g, ' ')}
-                  </span>
                 </div>
 
                 <label className="flex flex-col gap-1 font-mono">
@@ -4236,14 +4181,6 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
             {activeSelectedItem.kind === 'object_variable' && (
               <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs font-mono">
-                <div className="flex items-center justify-between gap-2 border-b border-[#C5CBBF] pb-2">
-                  <span className="uppercase font-semibold text-[#5D5046]">
-                    {activeSelectedItem.data.ownerScope}
-                  </span>
-                  <span className="px-1.5 py-0.5 rounded-xs bg-[#0F2428] text-[#99F6E4] text-[10px] uppercase">
-                    {activeSelectedItem.data.valueType}
-                  </span>
-                </div>
                 <label className="flex flex-col gap-1">
                   <span className="text-[10px] uppercase text-[#6B5A4E]">Name</span>
                   <input
@@ -4315,16 +4252,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             {activeSelectedItem.kind === 'field_break' && (
               <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs font-mono">
                 <div className="flex items-center justify-between gap-2 border-b border-[#C5CBBF] pb-2">
-                  <div className="flex items-center gap-1.5 font-semibold text-[#18120F]">
-                    {activeSelectedItem.data.direction === 'break_output' ? (
-                      <Split className="w-4 h-4 text-[#0369A1]" />
-                    ) : (
-                      <GitMerge className="w-4 h-4 text-[#B45309]" />
-                    )}
-                    <span className="uppercase">
-                      {activeSelectedItem.data.direction === 'break_output' ? 'Break' : 'Assemble'}
-                    </span>
-                  </div>
+                  {activeSelectedItem.data.direction === 'break_output' ? (
+                    <Split className="w-4 h-4 text-[#0369A1]" aria-label="Break Getter" />
+                  ) : (
+                    <GitMerge className="w-4 h-4 text-[#B45309]" aria-label="Assemble Setter" />
+                  )}
                   <span className="px-1.5 py-0.5 rounded-xs bg-[#0F2428] text-[#99F6E4] text-[10px] uppercase">
                     {activeSelectedItem.data.parentType}
                   </span>
@@ -4541,12 +4473,6 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
             {activeSelectedItem.kind === 'vision' && (
               <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
-                <div className="font-mono text-[11px] text-[#5D5046] border-b border-[#C5CBBF] pb-2 flex items-center justify-between tabular-nums">
-                  <strong className="uppercase text-[#0F5132]">
-                    {activeSelectedItem.data.status.replace('_', ' ')}
-                  </strong>
-                  <span>{activeSelectedItem.data.goalsCount} Goals</span>
-                </div>
                 {activeSelectedItem.isCustom && (
                   <div className="space-y-2 bg-[#D2D8CA] border border-[#B6BEAE] p-2.5 rounded-xs font-mono">
                     <input
@@ -4622,14 +4548,6 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     {activeSelectedItem.data.description}
                   </p>
                 )}
-                <div className="flex items-center justify-between gap-2 bg-[#D2D8CA] border border-[#B6BEAE] px-2.5 py-1.5 rounded-xs font-mono text-[11px] text-[#18120F]">
-                  <strong className="text-[#0F5132] uppercase">
-                    {activeSelectedItem.data.targetType}
-                  </strong>
-                  {activeSelectedItem.data.targetLabel && (
-                    <span className="truncate text-[#4C4039]">{activeSelectedItem.data.targetLabel}</span>
-                  )}
-                </div>
                 {!(
                   navScope.level === 'vision' && navScope.visionId === activeSelectedItem.data.id
                 ) && (
@@ -4667,12 +4585,6 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
             {activeSelectedItem.kind === 'goal' && (
               <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
-                <div className="font-mono text-[11px] text-[#5D5046] border-b border-[#C5CBBF] pb-2 flex items-center justify-between tabular-nums">
-                  <strong className="uppercase text-[#B45309]">
-                    {activeSelectedItem.data.status}
-                  </strong>
-                  <span>{activeSelectedItem.data.progress}%</span>
-                </div>
                 {activeSelectedItem.isCustom && (
                   <div className="space-y-2 bg-[#D2D8CA] border border-[#B6BEAE] p-2.5 rounded-xs font-mono">
                     <input
@@ -4750,21 +4662,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                       {activeSelectedItem.data.description}
                     </p>
                   )}
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between font-mono text-[10px] text-[#5D5046] tabular-nums">
-                    <span>
-                      {activeSelectedItem.data.maxIterations > 0
-                        ? `${activeSelectedItem.data.currentIteration}/${activeSelectedItem.data.maxIterations}`
-                        : `#${activeSelectedItem.data.currentIteration}`}
-                    </span>
-                    <span>{activeSelectedItem.data.tasksCount} Tasks</span>
-                  </div>
-                  <div className="w-full h-1.5 bg-[#C5CBBF] rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-[#B45309]"
-                      style={{ width: `${activeSelectedItem.data.progress}%` }}
-                    />
-                  </div>
+                <div className="w-full h-1.5 bg-[#C5CBBF] rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-[#B45309]"
+                    style={{ width: `${activeSelectedItem.data.progress}%` }}
+                  />
                 </div>
                 <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] bg-[#D2D8CA] border border-[#B6BEAE] p-2 rounded-xs tabular-nums">
                   <div className="truncate">
@@ -4775,11 +4677,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     <span className="text-[#6B5A4E]">N:</span>{' '}
                     <strong>{activeSelectedItem.data.blockerNotoriety}</strong>
                   </div>
-                  <div className="truncate">
-                    <strong>{activeSelectedItem.data.goalType}</strong>
-                  </div>
                   {activeSelectedItem.data.systemKey && (
-                    <div className="truncate">
+                    <div className="truncate col-span-2">
                       <strong>{activeSelectedItem.data.systemKey}</strong>
                     </div>
                   )}
@@ -4819,18 +4718,6 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
             {activeSelectedItem.kind === 'task' && (
               <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
-                <div className="font-mono text-[11px] text-[#5D5046] border-b border-[#C5CBBF] pb-2 flex items-center justify-between gap-2">
-                  <strong className="uppercase text-[#0369A1]">
-                    {activeSelectedItem.data.status}
-                  </strong>
-                  <span
-                    className={`px-2 py-0.5 border rounded-xs font-mono text-[10px] ${leaseBadgeClass(
-                      activeSelectedItem.data.occupancy.leaseState
-                    )}`}
-                  >
-                    {leaseLabel(activeSelectedItem.data.occupancy.leaseState)}
-                  </span>
-                </div>
 
                 {activeSelectedItem.isCustom && (
                   <div className="space-y-2 bg-[#D2D8CA] border border-[#B6BEAE] p-2.5 rounded-xs font-mono">
@@ -4904,12 +4791,13 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   }}
                 />
 
-                <div className="flex items-center justify-between font-mono text-[11px] text-[#5D5046]">
-                  <strong className="text-[#18120F]">{activeSelectedItem.data.taskType}</strong>
-                  <strong className="text-[#18120F]">
-                    {activeSelectedItem.data.verificationStatus}
-                  </strong>
-                </div>
+                {activeSelectedItem.data.taskType &&
+                  activeSelectedItem.data.taskType !== 'flow' && (
+                    <div className="flex items-center justify-between font-mono text-[11px] text-[#5D5046]">
+                      <strong className="text-[#18120F]">{activeSelectedItem.data.taskType}</strong>
+                      <StatusLed status={activeSelectedItem.data.verificationStatus} size="sm" />
+                    </div>
+                  )}
 
                 {activeSelectedItem.data.occupancy.agentDisplayLabel && (
                   <div className="bg-[#D2D8CA] border border-[#B6BEAE] px-2.5 py-1.5 rounded-xs font-mono text-[11px] text-[#18120F] truncate">
@@ -4999,7 +4887,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                       >
                         <div className="flex items-center justify-between text-[10px] text-[#5D5046]">
                           <span>{cp.predicateKey || cp.parameterId}</span>
-                          <span className="uppercase font-semibold">{cp.status}</span>
+                          <StatusLed status={cp.status} size="sm" />
                         </div>
                         <div className="text-[#18120F] mt-0.5">{cp.objective}</div>
                       </div>
@@ -5144,28 +5032,25 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 />
               </label>
 
-              <div className="text-[10px] text-[#B9AA9D] bg-[#120C0A] border border-[#382821] px-2.5 py-2 rounded-xs">
-                Always includes <strong className="text-[#5EEAD4]">Capabilities (multi-in)</strong>,{' '}
-                <strong className="text-[#FCD34D]">Context (multi-in)</strong>,{' '}
-                <strong className="text-[#F7F3EC]">Typed In ({domainCreateDialog.inputType})</strong>, and{' '}
-                <strong className="text-[#F7F3EC]">Typed Out ({domainCreateDialog.outputType})</strong>.
-              </div>
-
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#382821]">
                 <button
                   type="button"
+                  aria-label="Cancel"
+                  title="Cancel"
                   onClick={() => setDomainCreateDialog(null)}
-                  className="px-3 py-1.5 border border-[#433129] text-[#B9AA9D] hover:text-white rounded-xs cursor-pointer"
+                  className="p-2 border border-[#433129] text-[#B9AA9D] hover:text-white rounded-xs cursor-pointer"
                 >
-                  Cancel
+                  <X className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
+                  aria-label="Create Node"
+                  title="Create Node"
                   data-testid="confirm-create-domain-node"
                   onClick={commitDomainCreateDialog}
-                  className="px-4 py-1.5 bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] font-semibold rounded-xs cursor-pointer"
+                  className="p-2 bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-xs cursor-pointer"
                 >
-                  Create Node
+                  <Check className="w-4 h-4" />
                 </button>
               </div>
             </div>
@@ -5247,22 +5132,20 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 />
               </label>
 
-              <div className="text-[10px] text-[#B9AA9D] bg-[#120C0A] border border-[#382821] px-2.5 py-2 rounded-xs">
-                Available as <strong className="text-[#5EEAD4]">Get</strong> /{' '}
-                <strong className="text-[#FCD34D]">Set</strong> nodes inside the graph encompassed by this{' '}
-                {varCreateDialog.ownerScope}.
-              </div>
-
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#382821]">
                 <button
                   type="button"
+                  aria-label="Cancel"
+                  title="Cancel"
                   onClick={() => setVarCreateDialog(null)}
-                  className="px-3 py-1.5 border border-[#433129] text-[#B9AA9D] hover:text-white rounded-xs cursor-pointer"
+                  className="p-2 border border-[#433129] text-[#B9AA9D] hover:text-white rounded-xs cursor-pointer"
                 >
-                  Cancel
+                  <X className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
+                  aria-label="Save Variable"
+                  title="Save Variable"
                   data-testid="confirm-create-scoped-var"
                   onClick={() => {
                     const innerScope = getEncompassedScopeKey(
@@ -5287,9 +5170,9 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     });
                     setVarCreateDialog(null);
                   }}
-                  className="px-4 py-1.5 bg-[#0F766E] hover:bg-[#14B8A6] text-[#F7F3EC] font-semibold rounded-xs cursor-pointer"
+                  className="p-2 bg-[#0F766E] hover:bg-[#14B8A6] text-[#F7F3EC] rounded-xs cursor-pointer"
                 >
-                  Save Variable
+                  <Check className="w-4 h-4" />
                 </button>
               </div>
             </div>
@@ -5357,6 +5240,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"
+                        aria-label="Select All"
+                        title="Select All"
                         onClick={() =>
                           setFieldBreakDialog((prev) =>
                             prev
@@ -5367,20 +5252,22 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                               : null
                           )
                         }
-                        className="px-2 py-0.5 rounded-xs bg-[#120C0A] border border-[#433129] text-[#7DD3FC] hover:border-[#38BDF8] text-[10px] cursor-pointer"
+                        className="p-1 rounded-xs bg-[#120C0A] border border-[#433129] text-[#7DD3FC] hover:border-[#38BDF8] cursor-pointer"
                       >
-                        Select All
+                        <CheckSquare className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
+                        aria-label="Clear selection"
+                        title="Clear selection"
                         onClick={() =>
                           setFieldBreakDialog((prev) =>
                             prev ? { ...prev, selectedFieldIds: [] } : null
                           )
                         }
-                        className="px-2 py-0.5 rounded-xs bg-[#120C0A] border border-[#433129] text-[#B9AA9D] hover:text-white text-[10px] cursor-pointer"
+                        className="p-1 rounded-xs bg-[#120C0A] border border-[#433129] text-[#B9AA9D] hover:text-white cursor-pointer"
                       >
-                        Clear
+                        <Square className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   )}
@@ -5389,15 +5276,13 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 {fieldBreakDialog.availableFields.length === 0 ? (
                   <div
                     data-testid="field-break-empty-schema"
-                    className="bg-[#120C0A] border border-[#433129] p-3 rounded-xs space-y-2.5 text-[11px] text-[#B9AA9D]"
+                    className="bg-[#120C0A] border border-[#433129] p-3 rounded-xs flex items-center justify-center"
                   >
-                    <p>
-                      No fields are defined on this Input/Output handle yet. Define fields in the
-                      node&apos;s Details Pane first so you can break or assemble them here.
-                    </p>
                     {fieldBreakDialog.sourceOwner && (
                       <button
                         type="button"
+                        aria-label={`Define field on ${fieldBreakDialog.sourceOwner.portDirection} handle`}
+                        title={`Define field on ${fieldBreakDialog.sourceOwner.portDirection} handle`}
                         data-testid="define-field-from-break-btn"
                         onClick={() => {
                           const owner = fieldBreakDialog.sourceOwner!;
@@ -5409,16 +5294,9 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                             valueType: 'string',
                           });
                         }}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs bg-[#0F766E] hover:bg-[#14B8A6] text-[#F7F3EC] text-[10px] font-semibold cursor-pointer"
+                        className="p-2 rounded-xs bg-[#0F766E] hover:bg-[#14B8A6] text-[#F7F3EC] cursor-pointer"
                       >
-                        <Plus className="w-3 h-3" />
-                        <span>
-                          Define Field on{' '}
-                          {fieldBreakDialog.sourceOwner.portDirection === 'input'
-                            ? 'Input'
-                            : 'Output'}{' '}
-                          Handle
-                        </span>
+                        <Plus className="w-4 h-4" />
                       </button>
                     )}
                   </div>
@@ -5459,28 +5337,26 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 )}
               </div>
 
-              <div className="text-[10px] text-[#B9AA9D] bg-[#120C0A] border border-[#382821] px-2.5 py-2 rounded-xs">
-                {fieldBreakDialog.direction === 'break_output'
-                  ? 'Extracts selected defined fields from the Getter output so separate child nodes can consume individual pieces.'
-                  : 'Collects selected defined fields from child nodes and assembles them into the Setter input.'}
-              </div>
-
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#382821]">
                 <button
                   type="button"
+                  aria-label="Cancel"
+                  title="Cancel"
                   onClick={() => setFieldBreakDialog(null)}
-                  className="px-3 py-1.5 border border-[#433129] text-[#B9AA9D] hover:text-white rounded-xs cursor-pointer"
+                  className="p-2 border border-[#433129] text-[#B9AA9D] hover:text-white rounded-xs cursor-pointer"
                 >
-                  Cancel
+                  <X className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
+                  aria-label="Spawn Field Break"
+                  title="Spawn Field Break"
                   disabled={fieldBreakDialog.selectedFieldIds.length === 0}
                   data-testid="confirm-create-field-break"
                   onClick={commitFieldBreakDialog}
-                  className="px-4 py-1.5 bg-[#0369A1] hover:bg-[#0284C7] disabled:opacity-40 disabled:cursor-not-allowed text-[#F7F3EC] font-semibold rounded-xs cursor-pointer"
+                  className="p-2 bg-[#0369A1] hover:bg-[#0284C7] disabled:opacity-40 disabled:cursor-not-allowed text-[#F7F3EC] rounded-xs cursor-pointer"
                 >
-                  Spawn Field Break
+                  <Check className="w-4 h-4" />
                 </button>
               </div>
             </div>

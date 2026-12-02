@@ -14,9 +14,11 @@ import {
   ShieldCheck,
   StickyNote,
   Terminal,
+  Unlock,
   Workflow,
   X,
 } from 'lucide-react';
+import { StatusLed } from './StatusLed';
 import type {
   ObjectVariableItem,
   StickyNoteItem,
@@ -215,13 +217,9 @@ export const TaskWorkspace = React.memo(function TaskWorkspace({
     >
       <div className="w-full max-w-4xl max-h-[88vh] flex flex-col bg-[#F2EBE1] border border-[#382821] rounded-md shadow-2xl text-[#18120F]">
         <header className="flex items-center justify-between gap-4 border-b border-[#C5CBBF] px-5 py-3 bg-[#1A110E] rounded-t-md">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 font-mono text-[10px] uppercase tracking-[0.14em] text-[#89776B]">
-              <span>{isHuman ? 'Human Task Workspace' : 'Agent Task Workspace'}</span>
-              <span>·</span>
-              <span>{liveTask.readableKey}</span>
-            </div>
-            <h2 className="font-display text-sm font-bold text-[#F7F3EC] truncate mt-0.5">
+          <div className="min-w-0 flex items-center gap-2">
+            <StatusLed status={liveTask.status} size="sm" />
+            <h2 className="font-display text-sm font-bold text-[#F7F3EC] truncate">
               {liveTask.title}
             </h2>
           </div>
@@ -264,12 +262,12 @@ export const TaskWorkspace = React.memo(function TaskWorkspace({
           {/* Execution State Summary */}
           <section className="flex flex-wrap items-center justify-between gap-3 font-mono text-[11px] bg-[#D2D8CA] border border-[#B6BEAE] px-3 py-2 rounded-xs">
             <div className="flex items-center gap-3 min-w-0">
-              <span className="inline-flex items-center gap-1 font-semibold text-[#18120F]">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[#18120F]">
                 <Terminal className="w-3.5 h-3.5 text-[#0369A1]" />
-                <span className="uppercase">{liveTask.status}</span>
+                <StatusLed status={liveTask.status} size="sm" />
               </span>
               <span className="text-[#5D5046] truncate">
-                {liveTask.occupancy.currentStep || liveTask.description || 'No active step recorded'}
+                {liveTask.occupancy.currentStep || liveTask.description || '—'}
               </span>
             </div>
             <div className="text-[10px] text-[#5D5046] shrink-0">
@@ -444,9 +442,7 @@ export const TaskWorkspace = React.memo(function TaskWorkspace({
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-[#18120F] truncate">{wf.name}</span>
-                      <span className="px-1.5 py-px rounded-xs bg-[#D2D8CA] text-[#5D5046] text-[9px] uppercase">
-                        {wf.status}
-                      </span>
+                      <StatusLed status={wf.status} size="sm" />
                     </div>
                     {wf.description && (
                       <p className="text-[10px] text-[#5D5046] mt-1 line-clamp-2">
@@ -552,7 +548,7 @@ export const TaskWorkspace = React.memo(function TaskWorkspace({
                       className="bg-[#E5EAE0] border border-[#B6BEAE] px-2.5 py-1.5 rounded-xs font-mono text-[10px] flex items-center justify-between gap-2"
                     >
                       <span className="truncate">{cp.objective || cp.predicateKey}</span>
-                      <span className="uppercase font-bold shrink-0">{cp.status}</span>
+                      <StatusLed status={cp.status} size="sm" />
                     </div>
                   ))}
                 </div>
@@ -620,20 +616,19 @@ export const TaskWorkspace = React.memo(function TaskWorkspace({
 
               {!claimToken && (
                 <div className="flex items-center justify-between gap-3 bg-[#EEF1EA] border border-[#9DA594] px-3 py-2 rounded-xs">
-                  <span className="font-mono text-[11px] text-[#5D5046]">
-                    {humanView.claim.claimed && !humanView.claim.mine
-                      ? 'Another human currently owns this task lease.'
-                      : 'Claim this task to open an exclusive workspace lease.'}
+                  <span className="font-mono text-[11px] text-[#5D5046] truncate">
+                    {humanView.claim.claimed && !humanView.claim.mine ? 'Leased' : 'Unclaimed'}
                   </span>
                   {(!humanView.claim.claimed || humanView.claim.mine) && (
                     <button
                       type="button"
+                      aria-label={humanView.claim.mine ? 'Reclaim lease' : 'Claim task'}
+                      title={humanView.claim.mine ? 'Reclaim lease' : 'Claim task'}
                       onClick={handleClaim}
                       disabled={busy}
-                      className="inline-flex items-center gap-2 px-3 py-1.5 bg-[#0369A1] hover:bg-[#075985] disabled:opacity-50 text-[#F0F9FF] font-mono text-[11px] font-semibold rounded-xs cursor-pointer"
+                      className="inline-flex items-center justify-center p-2 bg-[#0369A1] hover:bg-[#075985] disabled:opacity-50 text-[#F0F9FF] rounded-xs cursor-pointer"
                     >
                       <Lock className="w-3.5 h-3.5" />
-                      {humanView.claim.mine ? 'Reclaim lease' : 'Claim task'}
                     </button>
                   )}
                 </div>
@@ -644,7 +639,7 @@ export const TaskWorkspace = React.memo(function TaskWorkspace({
                   {humanView.claim.leaseExpiresAt && (
                     <div className="flex items-center gap-1.5 font-mono text-[10px] text-[#5D5046]">
                       <Clock3 className="w-3 h-3" />
-                      Lease expires {formatWhen(humanView.claim.leaseExpiresAt)}
+                      {formatWhen(humanView.claim.leaseExpiresAt)}
                     </div>
                   )}
                   <label className="flex flex-col gap-1">
@@ -657,7 +652,7 @@ export const TaskWorkspace = React.memo(function TaskWorkspace({
                       onChange={(e) => setResultText(e.target.value)}
                       placeholder={
                         humanView.workspace.resultPlaceholder ||
-                        'Describe what you completed, including anything a reviewer needs to verify the result.'
+                        'Enter final result...'
                       }
                       className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1.5 rounded-xs text-xs text-[#18120F] font-mono resize-y"
                     />
@@ -676,20 +671,23 @@ export const TaskWorkspace = React.memo(function TaskWorkspace({
                   <div className="flex items-center justify-between gap-2">
                     <button
                       type="button"
+                      aria-label="Release claim"
+                      title="Release claim"
                       onClick={handleRelease}
                       disabled={busy}
-                      className="px-3 py-1.5 border border-[#9DA594] hover:bg-[#E2E6DC] disabled:opacity-50 text-[#5D5046] font-mono text-[11px] font-semibold rounded-xs cursor-pointer"
+                      className="p-2 border border-[#9DA594] hover:bg-[#E2E6DC] disabled:opacity-50 text-[#5D5046] rounded-xs cursor-pointer"
                     >
-                      Release claim
+                      <Unlock className="w-3.5 h-3.5" />
                     </button>
                     <button
                       type="button"
+                      aria-label="Submit completion"
+                      title="Submit completion"
                       onClick={handleSubmit}
                       disabled={!canSubmit}
-                      className="inline-flex items-center gap-2 px-4 py-1.5 bg-[#0369A1] hover:bg-[#075985] disabled:opacity-50 text-[#F0F9FF] font-mono text-[11px] font-semibold rounded-xs cursor-pointer"
+                      className="inline-flex items-center justify-center p-2 bg-[#0369A1] hover:bg-[#075985] disabled:opacity-50 text-[#F0F9FF] rounded-xs cursor-pointer"
                     >
                       {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
-                      Submit completion
                     </button>
                   </div>
                 </>
@@ -700,7 +698,7 @@ export const TaskWorkspace = React.memo(function TaskWorkspace({
           {submitted && (
             <div className="flex items-start gap-2 bg-[#0A231A] border border-[#22C58B]/60 text-[#6EE7B7] px-3 py-2 rounded-xs font-mono">
               <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-              <div>Task completed and recorded in the canonical ledger.</div>
+              <div>Completed</div>
             </div>
           )}
 
@@ -711,28 +709,26 @@ export const TaskWorkspace = React.memo(function TaskWorkspace({
           )}
         </div>
 
-        <footer className="flex items-center justify-between gap-3 border-t border-[#C5CBBF] px-5 py-2.5">
-          <span className="font-mono text-[10px] text-[#89776B]">
-            Projected from canonical Supabase task ledger & task_events.
-          </span>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleRefresh}
-              disabled={busy}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 border border-[#9DA594] hover:bg-[#E2E6DC] disabled:opacity-50 text-[#5D5046] font-mono text-[11px] rounded-xs cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-              Refresh
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3 py-1.5 bg-[#18120F] hover:bg-[#2C221D] text-[#F2EBE1] font-mono text-[11px] font-semibold rounded-xs cursor-pointer"
-            >
-              Close
-            </button>
-          </div>
+        <footer className="flex items-center justify-end gap-2 border-t border-[#C5CBBF] px-5 py-2.5">
+          <button
+            type="button"
+            aria-label="Refresh workspace"
+            title="Refresh"
+            onClick={handleRefresh}
+            disabled={busy}
+            className="p-1.5 border border-[#9DA594] hover:bg-[#E2E6DC] disabled:opacity-50 text-[#5D5046] rounded-xs cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+          </button>
+          <button
+            type="button"
+            aria-label="Close"
+            title="Close"
+            onClick={onClose}
+            className="p-1.5 bg-[#18120F] hover:bg-[#2C221D] text-[#F2EBE1] rounded-xs cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </footer>
       </div>
     </div>

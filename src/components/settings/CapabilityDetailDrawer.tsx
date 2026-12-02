@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { CheckCircle2, ExternalLink, Power, RefreshCw, RotateCw, ShieldAlert, Trash2, X } from 'lucide-react';
+import { Check, CheckCircle2, ExternalLink, Power, RefreshCw, RotateCw, ShieldAlert, Trash2, X } from 'lucide-react';
 import {
   CAPABILITY_LABELS,
   type ProviderCatalogEntry,
 } from '../../libraries/providerCatalog';
 import type { ProviderAccountSummary, ProviderTestResult } from '../../types/substrate';
+import { StatusLed } from '../StatusLed';
 
 interface CapabilityDetailDrawerProps {
   providerEntry: ProviderCatalogEntry | null;
@@ -51,14 +52,10 @@ export function CapabilityDetailDrawer({
       >
         <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-[#382821] bg-[#1A110E]">
           <div className="min-w-0">
-            <div className="text-[11px] font-mono uppercase tracking-[0.12em] text-[#A89688]">
-              Account &amp; Provider Details · {m.provider_id}
-            </div>
-            <h2 className="mt-1 font-display text-lg font-bold text-[#F7F3EC] truncate">
+            <h2 className="font-display text-lg font-bold text-[#F7F3EC] truncate">
               {m.label}
               {account ? ` — ${account.alias}` : ''}
             </h2>
-            <p className="text-xs text-[#B9AA9D] mt-1">{m.ui.hint}</p>
           </div>
           <button
             type="button"
@@ -75,73 +72,68 @@ export function CapabilityDetailDrawer({
             <section className="border border-[#3F2E27] bg-[#1A110E] p-3.5 rounded-sm space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="text-[10px] font-mono uppercase tracking-wider text-[#A89688]">
-                    Active Account State
-                  </div>
-                  <div className="text-sm font-semibold text-[#F7F3EC] mt-0.5 font-mono [overflow-wrap:anywhere]">
-                    {account.alias}
-                    {account.verifiedIdentity ? ` · ${account.verifiedIdentity}` : ''}
+                  <div className="flex items-center gap-2">
+                    <StatusLed status={account.enabled ? 'active' : 'blocked'} size="sm" />
+                    <div className="text-sm font-semibold text-[#F7F3EC] font-mono [overflow-wrap:anywhere]">
+                      {account.alias}
+                      {account.verifiedIdentity ? ` · ${account.verifiedIdentity}` : ''}
+                    </div>
                   </div>
                   {account.accountId && (
                     <div className="text-[11px] font-mono text-[#8F7B70] mt-0.5 [overflow-wrap:anywhere]">
-                      ID: {account.accountId}
+                      {account.accountId}
                     </div>
                   )}
                 </div>
-                <span
-                  className={`text-[10px] font-mono px-2 py-0.5 border rounded-sm shrink-0 ${
-                    account.enabled
-                      ? 'border-green-800 text-[#8CD48C]'
-                      : 'border-[#6A4E42] text-[#A89688]'
-                  }`}
-                >
-                  {account.enabled ? 'ENABLED' : 'DISABLED'}
-                </span>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
                 {onTest && (
                   <button
                     type="button"
+                    aria-label="Probe account"
+                    title="Probe"
                     disabled={busy}
                     onClick={() => onTest(account)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] border border-[#4A362D] text-[#D8CFC2] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50"
+                    className="p-2 border border-[#4A362D] text-[#D8CFC2] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50 cursor-pointer"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                    Probe
                   </button>
                 )}
                 {onRefreshUsage && (
                   <button
                     type="button"
+                    aria-label="Refresh Quota"
+                    title="Refresh Quota"
                     disabled={busy}
                     onClick={() => onRefreshUsage(account)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] border border-[#4A362D] text-[#D8CFC2] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50"
+                    className="p-2 border border-[#4A362D] text-[#D8CFC2] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50 cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-                    Refresh Quota
                   </button>
                 )}
                 {onRotate && (
                   <button
                     type="button"
+                    aria-label="Rotate credential"
+                    title="Rotate"
                     disabled={busy}
                     onClick={() => onRotate(account)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] border border-[#4A362D] text-[#D8CFC2] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50"
+                    className="p-2 border border-[#4A362D] text-[#D8CFC2] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50 cursor-pointer"
                   >
                     <RotateCw className="w-3.5 h-3.5" />
-                    Rotate
                   </button>
                 )}
                 {onToggleEnabled && (
                   <button
                     type="button"
+                    aria-label={account.enabled ? 'Disable account' : 'Enable account'}
+                    title={account.enabled ? 'Disable' : 'Enable'}
                     disabled={busy}
                     onClick={() => onToggleEnabled(account)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] border border-[#4A362D] text-[#D8CFC2] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50"
+                    className="p-2 border border-[#4A362D] text-[#D8CFC2] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50 cursor-pointer"
                   >
                     <Power className="w-3.5 h-3.5" />
-                    {account.enabled ? 'Disable' : 'Enable'}
                   </button>
                 )}
                 {onDelete && (
@@ -149,32 +141,37 @@ export function CapabilityDetailDrawer({
                     <>
                       <button
                         type="button"
+                        aria-label="Confirm revoke"
+                        title="Confirm Revoke"
                         disabled={busy}
                         onClick={() => {
                           setConfirmRevoke(false);
                           onDelete(account);
                         }}
-                        className="px-2.5 py-1.5 text-[11px] border border-[#C83214] bg-[#2D1410] text-[#FF9A7B] rounded-sm disabled:opacity-50"
+                        className="p-2 border border-[#C83214] bg-[#2D1410] text-[#FF9A7B] rounded-sm disabled:opacity-50 cursor-pointer"
                       >
-                        Confirm Revoke
+                        <Check className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
+                        aria-label="Cancel revoke"
+                        title="Cancel"
                         onClick={() => setConfirmRevoke(false)}
-                        className="px-2 py-1.5 text-[11px] border border-[#3F2E27] text-[#A89688] rounded-sm"
+                        className="p-2 border border-[#3F2E27] text-[#A89688] rounded-sm cursor-pointer"
                       >
-                        Cancel
+                        <X className="w-3.5 h-3.5" />
                       </button>
                     </>
                   ) : (
                     <button
                       type="button"
+                      aria-label="Revoke account"
+                      title="Revoke"
                       disabled={busy}
                       onClick={() => setConfirmRevoke(true)}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] border border-[#4A362D] text-[#FF9A7B] hover:border-[#C83214] rounded-sm disabled:opacity-50"
+                      className="p-2 border border-[#4A362D] text-[#FF9A7B] hover:border-[#C83214] rounded-sm disabled:opacity-50 cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                      Revoke
                     </button>
                   )
                 )}
@@ -219,9 +216,7 @@ export function CapabilityDetailDrawer({
                         </span>
                       </div>
                       <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
-                        <span className={info.eligible ? 'text-[#8CD48C]' : 'text-[#FF9A7B]'}>
-                          {info.eligible ? 'ELIGIBLE' : 'INELIGIBLE'}
-                        </span>
+                        <StatusLed status={info.eligible ? 'active' : 'blocked'} size="sm" />
                         <span className="text-[#F7F3EC]">w={info.weight}</span>
                       </div>
                     </div>

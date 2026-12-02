@@ -48,10 +48,9 @@ export function GraphAppearancePopover({
             onClick={onResetColors}
             title="Reset default node colors"
             aria-label="Reset default node colors"
-            className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-mono text-[#D8CFC2] hover:text-[#F7F3EC] hover:bg-[#2C1E19] rounded-xs cursor-pointer"
+            className="p-1 text-[#D8CFC2] hover:text-[#F7F3EC] hover:bg-[#2C1E19] rounded-xs cursor-pointer"
           >
-            <RotateCcw className="w-3 h-3" />
-            <span>Reset</span>
+            <RotateCcw className="w-3.5 h-3.5" />
           </button>
           <button
             type="button"

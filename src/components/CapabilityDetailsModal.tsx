@@ -1,16 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
+  Check,
   FolderGit2,
   Globe,
   Loader2,
   Plus,
+  RotateCcw,
   Save,
   Server,
   Terminal,
   Trash2,
   X,
 } from 'lucide-react';
+import { StatusLed } from './StatusLed';
 import type {
   CapabilityEndpointRecord,
   CapabilityMcpServerRecord,
@@ -354,17 +357,16 @@ export function CapabilityDetailsModal({
       >
         {/* Header */}
         <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[#382821] bg-[#140D0B]">
-          <div>
-            <h3 className="font-display text-base font-bold text-[#F7F3EC]">
-              {mode === 'create' ? 'New Capability' : initialCapability?.name || 'Capability Details'}
+          <div className="flex items-center gap-2 min-w-0">
+            <StatusLed status={status} />
+            <h3 className="font-display text-base font-bold text-[#F7F3EC] truncate">
+              {mode === 'create' ? 'New Capability' : initialCapability?.name || 'Capability'}
             </h3>
-            <p className="font-mono text-[11px] text-[#9C8A7C]">
-              Configure metadata and attach or remove skills, scripts, APIs, MCP servers, and repositories.
-            </p>
           </div>
           <button
             type="button"
             aria-label="Close capability editor"
+            title="Close"
             onClick={onClose}
             className="p-1.5 text-[#A89688] hover:text-[#F7F3EC] rounded-xs hover:bg-[#2A1C17] cursor-pointer"
           >
@@ -400,10 +402,12 @@ export function CapabilityDetailsModal({
               </label>
 
               <label className="block space-y-1">
-                <span className="font-mono text-[10px] uppercase tracking-wider text-[#B9AA9D]">
+                <span className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-[#B9AA9D]">
+                  <StatusLed status={status} size="sm" />
                   Status
                 </span>
                 <select
+                  aria-label="Capability status"
                   value={status}
                   onChange={(e) => setStatus(e.target.value)}
                   className="w-full bg-[#120C0A] border border-[#433129] px-3 py-2 text-sm text-[#F7F3EC] rounded-xs focus:outline-none focus:border-[#DF6B3B]"
@@ -508,18 +512,17 @@ export function CapabilityDetailsModal({
                     </label>
                     <button
                       type="button"
+                      aria-label="Add skill"
+                      title="Add skill"
                       disabled={!selectedSkillId}
                       onClick={handleAddSkill}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-mono bg-[#291711] hover:bg-[#3A2018] border border-[#DF6B3B] text-[#F7F3EC] rounded-xs disabled:opacity-40 cursor-pointer"
+                      className="inline-flex items-center justify-center p-2 bg-[#291711] hover:bg-[#3A2018] border border-[#DF6B3B] text-[#F7F3EC] rounded-xs disabled:opacity-40 cursor-pointer"
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      Add Skill
+                      <Plus className="w-4 h-4" />
                     </button>
                   </div>
 
-                  {skills.length === 0 ? (
-                    <p className="font-mono text-[11px] text-[#7C695D]">No skills attached yet.</p>
-                  ) : (
+                  {skills.length > 0 && (
                     <div className="space-y-1.5 max-h-56 overflow-y-auto">
                       {skills.map((s) => (
                         <div
@@ -587,12 +590,13 @@ export function CapabilityDetailsModal({
                     </label>
                     <button
                       type="button"
+                      aria-label="Add script"
+                      title="Add script"
                       disabled={!scriptName.trim()}
                       onClick={handleAddScript}
-                      className="inline-flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-mono bg-[#291711] hover:bg-[#3A2018] border border-[#38BDF8] text-[#F7F3EC] rounded-xs disabled:opacity-40 cursor-pointer"
+                      className="inline-flex items-center justify-center p-2 bg-[#291711] hover:bg-[#3A2018] border border-[#38BDF8] text-[#F7F3EC] rounded-xs disabled:opacity-40 cursor-pointer"
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      Add
+                      <Plus className="w-4 h-4" />
                     </button>
                     <label className="sm:col-span-2 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Inputs (CSV)</span>
@@ -626,9 +630,7 @@ export function CapabilityDetailsModal({
                     </label>
                   </div>
 
-                  {scripts.length === 0 ? (
-                    <p className="font-mono text-[11px] text-[#7C695D]">No scripts added yet.</p>
-                  ) : (
+                  {scripts.length > 0 && (
                     <div className="space-y-1.5 max-h-56 overflow-y-auto">
                       {scripts.map((sc) => (
                         <div
@@ -698,12 +700,13 @@ export function CapabilityDetailsModal({
                     </label>
                     <button
                       type="button"
+                      aria-label="Add API endpoint"
+                      title="Add API endpoint"
                       disabled={!epName.trim() || !epUrl.trim()}
                       onClick={handleAddEndpoint}
-                      className="inline-flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-mono bg-[#291711] hover:bg-[#3A2018] border border-[#DF6B3B] text-[#F7F3EC] rounded-xs disabled:opacity-40 cursor-pointer"
+                      className="inline-flex items-center justify-center p-2 bg-[#291711] hover:bg-[#3A2018] border border-[#DF6B3B] text-[#F7F3EC] rounded-xs disabled:opacity-40 cursor-pointer"
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      Add
+                      <Plus className="w-4 h-4" />
                     </button>
                     <label className="sm:col-span-3 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Auth Reference (optional)</span>
@@ -729,9 +732,7 @@ export function CapabilityDetailsModal({
                     </label>
                   </div>
 
-                  {endpoints.length === 0 ? (
-                    <p className="font-mono text-[11px] text-[#7C695D]">No API endpoints registered.</p>
-                  ) : (
+                  {endpoints.length > 0 && (
                     <div className="space-y-1.5 max-h-56 overflow-y-auto">
                       {endpoints.map((ep) => (
                         <div
@@ -800,12 +801,13 @@ export function CapabilityDetailsModal({
                     </label>
                     <button
                       type="button"
+                      aria-label="Add MCP server"
+                      title="Add MCP server"
                       disabled={!mcpName.trim() || !mcpUri.trim()}
                       onClick={handleAddMcpServer}
-                      className="inline-flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-mono bg-[#291711] hover:bg-[#3A2018] border border-[#10B981] text-[#F7F3EC] rounded-xs disabled:opacity-40 cursor-pointer"
+                      className="inline-flex items-center justify-center p-2 bg-[#291711] hover:bg-[#3A2018] border border-[#10B981] text-[#F7F3EC] rounded-xs disabled:opacity-40 cursor-pointer"
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      Add
+                      <Plus className="w-4 h-4" />
                     </button>
                     <label className="sm:col-span-6 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">
@@ -821,9 +823,7 @@ export function CapabilityDetailsModal({
                     </label>
                   </div>
 
-                  {mcpServers.length === 0 ? (
-                    <p className="font-mono text-[11px] text-[#7C695D]">No MCP servers linked.</p>
-                  ) : (
+                  {mcpServers.length > 0 && (
                     <div className="space-y-1.5 max-h-56 overflow-y-auto">
                       {mcpServers.map((srv) => (
                         <div
@@ -883,12 +883,13 @@ export function CapabilityDetailsModal({
                     </label>
                     <button
                       type="button"
+                      aria-label="Add repository"
+                      title="Add repository"
                       disabled={!repoSlug.trim()}
                       onClick={handleAddRepo}
-                      className="inline-flex items-center justify-center gap-1 px-3 py-1.5 text-xs font-mono bg-[#291711] hover:bg-[#3A2018] border border-[#F59E0B] text-[#F7F3EC] rounded-xs disabled:opacity-40 cursor-pointer"
+                      className="inline-flex items-center justify-center p-2 bg-[#291711] hover:bg-[#3A2018] border border-[#F59E0B] text-[#F7F3EC] rounded-xs disabled:opacity-40 cursor-pointer"
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                      Add
+                      <Plus className="w-4 h-4" />
                     </button>
                     <label className="sm:col-span-6 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">
@@ -904,9 +905,7 @@ export function CapabilityDetailsModal({
                     </label>
                   </div>
 
-                  {repos.length === 0 ? (
-                    <p className="font-mono text-[11px] text-[#7C695D]">No repositories attached.</p>
-                  ) : (
+                  {repos.length > 0 && (
                     <div className="space-y-1.5 max-h-56 overflow-y-auto">
                       {repos.map((r, idx) => (
                         <div
@@ -949,31 +948,39 @@ export function CapabilityDetailsModal({
               {mode === 'edit' && initialCapability && (
                 confirmDelete ? (
                   <div className="flex items-center gap-2">
-                    <span className="font-mono text-[11px] text-[#FCA5A5]">Delete this capability?</span>
                     <button
                       type="button"
+                      aria-label="Confirm delete capability"
+                      title="Confirm Delete"
                       disabled={deleting}
                       onClick={handleDelete}
-                      className="px-2.5 py-1 text-xs font-mono bg-[#991B1B] hover:bg-[#DC2626] text-[#F7F3EC] rounded-xs cursor-pointer"
+                      className="p-2 bg-[#991B1B] hover:bg-[#DC2626] text-[#F7F3EC] rounded-xs cursor-pointer disabled:opacity-50"
                     >
-                      {deleting ? 'Deleting...' : 'Confirm Delete'}
+                      {deleting ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Check className="w-4 h-4" />
+                      )}
                     </button>
                     <button
                       type="button"
+                      aria-label="Keep capability"
+                      title="Keep"
                       onClick={() => setConfirmDelete(false)}
-                      className="px-2 py-1 text-xs font-mono text-[#A89688] hover:text-[#F7F3EC] cursor-pointer"
+                      className="p-2 border border-[#3F2E27] text-[#A89688] hover:text-[#F7F3EC] rounded-xs cursor-pointer"
                     >
-                      Keep
+                      <RotateCcw className="w-4 h-4" />
                     </button>
                   </div>
                 ) : (
                   <button
                     type="button"
+                    aria-label="Delete capability"
+                    title="Delete Capability"
                     onClick={() => setConfirmDelete(true)}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono text-[#FCA5A5] hover:bg-[#2E1315] border border-[#5B2124] rounded-xs cursor-pointer"
+                    className="inline-flex items-center justify-center p-2 text-[#FCA5A5] hover:bg-[#2E1315] border border-[#5B2124] rounded-xs cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Delete Capability
+                    <Trash2 className="w-4 h-4" />
                   </button>
                 )
               )}
@@ -982,22 +989,25 @@ export function CapabilityDetailsModal({
             <div className="flex items-center gap-2 ml-auto">
               <button
                 type="button"
+                aria-label="Cancel"
+                title="Cancel"
                 onClick={onClose}
-                className="px-3.5 py-1.5 text-xs font-mono text-[#B9AA9D] hover:text-[#F7F3EC] border border-[#3F2E27] rounded-xs cursor-pointer"
+                className="p-2 text-[#B9AA9D] hover:text-[#F7F3EC] border border-[#3F2E27] rounded-xs cursor-pointer"
               >
-                Cancel
+                <X className="w-4 h-4" />
               </button>
               <button
                 type="submit"
+                aria-label={mode === 'create' ? 'Create capability' : 'Save changes'}
+                title={mode === 'create' ? 'Create Capability' : 'Save Changes'}
                 disabled={saving}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-mono bg-[#C83214] hover:bg-[#E04819] disabled:opacity-50 text-[#F7F3EC] rounded-xs cursor-pointer"
+                className="inline-flex items-center justify-center p-2 bg-[#C83214] hover:bg-[#E04819] disabled:opacity-50 text-[#F7F3EC] rounded-xs cursor-pointer"
               >
                 {saving ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
-                  <Save className="w-3.5 h-3.5" />
+                  <Save className="w-4 h-4" />
                 )}
-                {mode === 'create' ? 'Create Capability' : 'Save Changes'}
               </button>
             </div>
           </div>

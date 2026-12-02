@@ -11,27 +11,52 @@
  */
 
 import {
+  addAttachedCapability,
   addBranchingNode,
   addCustomDomainNode,
   addCustomEdge,
+  addEvalNode,
+  addFieldBreakNode,
   addGroupingBox,
+  addObjectVariable,
   addStickyNote,
-  DEFAULT_NODE_BODY_COLORS,
+  addWorkflowAspectNode,
+  addWorkflowCapabilityNode,
+  addWorkflowSubWorkflowNode,
+  createWorkflow,
+  deleteAttachedCapability,
   deleteBranchingNode,
   deleteCustomDomainNode,
   deleteCustomEdge,
+  deleteEvalNode,
+  deleteFieldBreakNode,
   deleteGroupingBox,
+  deleteObjectVariable,
   deleteStickyNote,
+  deleteWorkflow,
+  deleteWorkflowAspectNode,
+  deleteWorkflowCapabilityNode,
+  deleteWorkflowSubWorkflowNode,
+  getNodePortSchema,
   getVisualState,
+  getWorkflowGraph,
   listCustomEdges,
+  listObjectVariables,
+  listWorkflows,
   resetNodePosition,
   resetVisualState,
   setNodeColor,
   setNodeDeadline,
+  setNodePortSchema,
   setNodePosition,
   updateBranchingNode,
+  updateCustomDomainNode,
+  updateEvalNode,
+  updateFieldBreakNode,
   updateGroupingBox,
+  updateObjectVariable,
   updateStickyNote,
+  updateWorkflow,
 } from './visual-store.mjs';
 
 const one = (description, properties, required = []) => ({
@@ -41,12 +66,21 @@ const one = (description, properties, required = []) => ({
   additionalProperties: false,
 });
 
+const PORT_TYPES = ['string', 'number', 'boolean', 'json', 'artifact', 'list', 'any'];
+
 const S = {
   text: (description, maxLength = 256) => ({ type: 'string', description, minLength: 1, maxLength }),
   optText: (description, maxLength = 256) => ({ type: 'string', description, maxLength }),
   json: (description) => ({ description }),
   int: (description, min = -100000, max = 100000) => ({ type: 'integer', minimum: min, maximum: max, description }),
   bool: (description) => ({ type: 'boolean', description }),
+  portType: (description) => ({ type: 'string', enum: PORT_TYPES, description }),
+  fieldsArray: (description) => ({
+    type: 'array',
+    maxItems: 32,
+    items: { type: 'object' },
+    description,
+  }),
 };
 
 const tool = (name, description, scope, inputSchema, invoke) => ({
@@ -89,10 +123,10 @@ export const visualTools = [
   // 1. Inspect live visual graph layout, hierarchy, and annotations
   tool(
     'atax_visual_graph_inspect',
-    'Inspect visual canvas elements, layout coordinates, deadline highlights, branching nodes, and custom connections for a given scope (e.g. root, systems, vision:<uuid>, goal:<uuid>)',
+    'Inspect visual canvas elements, layout coordinates, deadline highlights, branching nodes, variables, field breaks, eval gates, attached capabilities, workflows, and custom connections for a given scope (e.g. root, visions:root, systems, vision:<uuid>, goal:<uuid>, workflow:<id>)',
     'atax:read',
     one('inspect scope', {
-      scope_key: S.text('Canvas scope: "root" (Visions), "systems", "vision:<id>", or "goal:<id>"', 120),
+      scope_key: S.text('Canvas scope: "root", "visions:root", "systems", "vision:<id>", "goal:<id>", or "workflow:<id>"', 120),
     }, ['scope_key']),
     async (args, db) => {
       const scopeKey = args.scope_key;
@@ -101,21 +135,44 @@ export const visualTools = [
       const scopeSticky = state.stickyNotes.filter((n) => n.scopeKey === scopeKey);
       const scopeGroups = state.groupBoxes.filter((b) => b.scopeKey === scopeKey);
       const scopeCustomNodes = state.customDomainNodes.filter((n) => n.scopeKey === scopeKey);
+      const scopeVariables = (state.objectVariables || []).filter((v) => v.scopeKey === scopeKey);
+      const scopeFieldBreaks = (state.fieldBreakNodes || []).filter((f) => f.scopeKey === scopeKey);
+      const scopeEvalNodes = (state.evalNodes || []).filter((e) => e.scopeKey === scopeKey);
+      const scopeAttachedCaps = (state.attachedCapabilities || []).filter((a) => a.scopeKey === scopeKey);
       const scopeEdges = state.customEdges.filter((e) => e.scopeKey === scopeKey);
       const scopePositions = state.savedPositions[scopeKey] || {};
 
+      let workflowMeta = null;
+      let workflowCapabilityNodes = [];
+      let workflowAspectNodes = [];
+      let workflowSubWorkflowNodes = [];
+      if (scopeKey.startsWith('workflow:')) {
+        const wfId = scopeKey.slice('workflow:'.length);
+        workflowMeta = (state.workflows || []).find((w) => w.id === wfId) || null;
+        workflowCapabilityNodes = (state.workflowCapabilityNodes || []).filter((n) => n.workflowId === wfId);
+        workflowAspectNodes = (state.workflowAspectNodes || []).filter((n) => n.workflowId === wfId);
+        workflowSubWorkflowNodes = (state.workflowSubWorkflowNodes || []).filter((n) => n.workflowId === wfId);
+      }
+
       let domainNodes = [];
-      let domainEdges = [];
 
       try {
-        if (scopeKey === 'root' || scopeKey === 'visions' || scopeKey.startsWith('vision:') || scopeKey.startsWith('goal:')) {
+        if (
+          scopeKey === 'root' ||
+          scopeKey === 'visions' ||
+          scopeKey === 'visions:root' ||
+          scopeKey.startsWith('vision:') ||
+          scopeKey.startsWith('visions:vision:') ||
+          scopeKey.startsWith('goal:') ||
+          scopeKey.startsWith('visions:goal:')
+        ) {
           if (db?.rpc) {
             const overview = await db.rpc('agent_context_overview', {});
             const visions = overview?.visions || overview?.universe?.visions || [];
             const goals = overview?.goals || [];
             const tasks = overview?.tasks || [];
 
-            if (scopeKey === 'root' || scopeKey === 'visions') {
+            if (scopeKey === 'root' || scopeKey === 'visions' || scopeKey === 'visions:root') {
               domainNodes = visions.map((v) => {
                 const override = state.deadlineOverrides[v.id];
                 const highlight = calculateDeadlineHighlight(
@@ -134,8 +191,10 @@ export const visualTools = [
                   position: scopePositions[v.id] || { x: 260, y: 220 },
                 };
               });
-            } else if (scopeKey.startsWith('vision:')) {
-              const visionId = scopeKey.slice('vision:'.length);
+            } else if (scopeKey.startsWith('vision:') || scopeKey.startsWith('visions:vision:')) {
+              const visionId = scopeKey.startsWith('visions:vision:')
+                ? scopeKey.slice('visions:vision:'.length)
+                : scopeKey.slice('vision:'.length);
               domainNodes = goals
                 .filter((g) => g.vision_id === visionId || g.visionId === visionId)
                 .map((g) => {
@@ -156,8 +215,10 @@ export const visualTools = [
                     position: scopePositions[g.id] || { x: 260, y: 220 },
                   };
                 });
-            } else if (scopeKey.startsWith('goal:')) {
-              const goalId = scopeKey.slice('goal:'.length);
+            } else if (scopeKey.startsWith('goal:') || scopeKey.startsWith('visions:goal:')) {
+              const goalId = scopeKey.startsWith('visions:goal:')
+                ? scopeKey.slice('visions:goal:'.length)
+                : scopeKey.slice('goal:'.length);
               domainNodes = tasks
                 .filter((t) => t.goal_id === goalId || t.goalId === goalId)
                 .map((t) => {
@@ -201,8 +262,16 @@ export const visualTools = [
 
       return {
         scopeKey,
+        ...(workflowMeta ? { workflow: workflowMeta } : {}),
         domainNodes: [...domainNodes, ...scopeCustomNodes],
         branchingNodes: scopeBranching,
+        objectVariables: scopeVariables,
+        fieldBreakNodes: scopeFieldBreaks,
+        evalNodes: scopeEvalNodes,
+        attachedCapabilities: scopeAttachedCaps,
+        workflowCapabilityNodes,
+        workflowAspectNodes,
+        workflowSubWorkflowNodes,
         stickyNotes: scopeSticky,
         groupBoxes: scopeGroups,
         customEdges: scopeEdges,
@@ -211,6 +280,13 @@ export const visualTools = [
         counts: {
           domainNodes: domainNodes.length + scopeCustomNodes.length,
           branchingNodes: scopeBranching.length,
+          objectVariables: scopeVariables.length,
+          fieldBreakNodes: scopeFieldBreaks.length,
+          evalNodes: scopeEvalNodes.length,
+          attachedCapabilities: scopeAttachedCaps.length,
+          workflowCapabilityNodes: workflowCapabilityNodes.length,
+          workflowAspectNodes: workflowAspectNodes.length,
+          workflowSubWorkflowNodes: workflowSubWorkflowNodes.length,
           stickyNotes: scopeSticky.length,
           groupBoxes: scopeGroups.length,
           customEdges: scopeEdges.length,
@@ -442,14 +518,17 @@ export const visualTools = [
   // 11. Custom flow edge create
   tool(
     'atax_visual_edge_create',
-    'Connect a directed visual flow edge between handles of two nodes on the canvas (supports visions, goals, tasks, systems, subsystems, and branching logic nodes)',
+    'Connect a directed visual flow edge between handles of two nodes on the canvas (supports visions, goals, tasks, systems, subsystems, variables, field breaks, eval gates, attached capabilities, branching nodes, and workflow nodes)',
     'atax:write',
     one('create flow edge', {
-      scope_key: S.text('Canvas scope (e.g. "root", "systems", "vision:<id>", "goal:<id>")', 120),
+      scope_key: S.text('Canvas scope (e.g. "root", "visions:root", "systems", "vision:<id>", "goal:<id>", "workflow:<id>")', 120),
       source: S.text('Source node ID', 120),
       target: S.text('Target node ID', 120),
-      source_handle: S.optText('Source handle ID (e.g. "out", "out-0", "out-1", "s-right")', 60),
-      target_handle: S.optText('Target handle ID (e.g. "in", "in-0", "in-1", "t-left")', 60),
+      source_handle: S.optText('Source handle ID (e.g. "out", "out-0", "out:field:fld_1", "s-right")', 120),
+      target_handle: S.optText('Target handle ID (e.g. "in", "in-0", "in:field:fld_1", "in-cap:capabilities", "t-left")', 120),
+      source_type: S.portType('Optional source port data type'),
+      target_type: S.portType('Optional target port data type'),
+      typed: S.bool('Mark edge as typed data flow edge'),
       label: S.optText('Edge label (defaults to "flow")', 60),
     }, ['scope_key', 'source', 'target']),
     async (args) => {
@@ -459,6 +538,9 @@ export const visualTools = [
         target: args.target,
         sourceHandle: args.source_handle,
         targetHandle: args.target_handle,
+        sourceType: args.source_type,
+        targetType: args.target_type,
+        typed: args.typed,
         label: args.label,
       });
       return { success: true, edge: created };
@@ -532,7 +614,25 @@ export const visualTools = [
       node_id: S.optText('Specific node ID override (if omitted, sets type preference)', 120),
       node_type: {
         type: 'string',
-        enum: ['vision', 'goal', 'task', 'system', 'subsystem', 'multi_in_single_out', 'single_in_multi_out', 'fan_out'],
+        enum: [
+          'vision',
+          'goal',
+          'task',
+          'agent_task',
+          'human_task',
+          'system',
+          'subsystem',
+          'capability',
+          'capability_aspect',
+          'sub_workflow',
+          'object_variable',
+          'field_break',
+          'eval_node',
+          'attached_capability',
+          'multi_in_single_out',
+          'single_in_multi_out',
+          'fan_out',
+        ],
         description: 'Target archetype if setting type preference',
       },
     }, ['color']),
@@ -562,7 +662,7 @@ export const visualTools = [
   // 18. Custom domain node create
   tool(
     'atax_visual_domain_node_create',
-    'Create a custom domain node (vision, goal, task, system, or subsystem) on the canvas',
+    'Create a custom domain node (vision, goal, task, system, or subsystem) on the canvas with default or explicit port schemas',
     'atax:write',
     one('create domain node', {
       scope_key: S.text('Canvas scope', 120),
@@ -573,6 +673,12 @@ export const visualTools = [
       },
       title: S.text('Node title', 120),
       description: S.optText('Node description', 512),
+      status: S.optText('Status value (e.g. active, queued, completed)', 40),
+      execution_actor_type: { type: 'string', enum: ['agent', 'human'], description: 'Actor type when domain_kind is task' },
+      input_type: S.portType('Input port data type (defaults to string)'),
+      output_type: S.portType('Output port data type (defaults to string)'),
+      input_fields: S.fieldsArray('Optional explicit input handle fields [{id, name, valueType}]'),
+      output_fields: S.fieldsArray('Optional explicit output handle fields [{id, name, valueType}]'),
       x: S.int('Canvas X coordinate', -100000, 100000),
       y: S.int('Canvas Y coordinate', -100000, 100000),
       parent_id: S.optText('Optional parent ID (e.g. Vision UUID for a Goal)', 120),
@@ -584,6 +690,12 @@ export const visualTools = [
         domainKind: args.domain_kind,
         title: args.title,
         description: args.description,
+        status: args.status,
+        executionActorType: args.execution_actor_type,
+        inputType: args.input_type,
+        outputType: args.output_type,
+        inputFields: args.input_fields,
+        outputFields: args.output_fields,
         x: args.x,
         y: args.y,
         parentId: args.parent_id,
@@ -593,7 +705,44 @@ export const visualTools = [
     }
   ),
 
-  // 19. Custom domain node delete
+  // 19. Custom domain node update
+  tool(
+    'atax_visual_domain_node_update',
+    'Update an existing custom domain node title, description, status, coordinates, or port definitions',
+    'atax:write',
+    one('update domain node', {
+      id: S.text('Custom domain node ID', 120),
+      title: S.optText('Updated title', 120),
+      description: S.optText('Updated description', 512),
+      status: S.optText('Updated status', 40),
+      readable_key: S.optText('Updated readable key', 60),
+      execution_actor_type: { type: 'string', enum: ['agent', 'human'], description: 'Task actor type' },
+      input_type: S.portType('Updated input type'),
+      output_type: S.portType('Updated output type'),
+      input_fields: S.fieldsArray('Updated input fields'),
+      output_fields: S.fieldsArray('Updated output fields'),
+      x: { type: 'integer', minimum: -100000, maximum: 100000, description: 'Updated X coordinate' },
+      y: { type: 'integer', minimum: -100000, maximum: 100000, description: 'Updated Y coordinate' },
+    }, ['id']),
+    async (args) => {
+      const updated = updateCustomDomainNode(args.id, {
+        title: args.title,
+        description: args.description,
+        status: args.status,
+        readableKey: args.readable_key,
+        executionActorType: args.execution_actor_type,
+        inputType: args.input_type,
+        outputType: args.output_type,
+        inputFields: args.input_fields,
+        outputFields: args.output_fields,
+        x: args.x,
+        y: args.y,
+      });
+      return { success: true, node: updated };
+    }
+  ),
+
+  // 20. Custom domain node delete
   tool(
     'atax_visual_domain_node_delete',
     'Delete a custom domain node and any connected custom flow edges',
@@ -606,10 +755,474 @@ export const visualTools = [
     }
   ),
 
-  // 20. Full visual state retrieve
+  // 21. Node port schema get
+  tool(
+    'atax_visual_node_ports_get',
+    'Retrieve input/output data types and field pieces configured for a node ID',
+    'atax:read',
+    one('get node ports', {
+      node_id: S.text('Target node ID', 120),
+    }, ['node_id']),
+    async (args) => {
+      return getNodePortSchema(args.node_id);
+    }
+  ),
+
+  // 22. Node port schema set
+  tool(
+    'atax_visual_node_ports_set',
+    'Set input/output data types and field pieces for any node ID (defaults to string fields when omitted)',
+    'atax:write',
+    one('set node ports', {
+      node_id: S.text('Target node ID', 120),
+      input_type: S.portType('Input handle data type'),
+      output_type: S.portType('Output handle data type'),
+      input_fields: S.fieldsArray('Input handle fields [{id, name, valueType}]'),
+      output_fields: S.fieldsArray('Output handle fields [{id, name, valueType}]'),
+    }, ['node_id']),
+    async (args) => {
+      return setNodePortSchema(args.node_id, {
+        inputType: args.input_type,
+        outputType: args.output_type,
+        inputFields: args.input_fields,
+        outputFields: args.output_fields,
+      });
+    }
+  ),
+
+  // 23. Scoped object variables list/create/update/delete
+  tool(
+    'atax_visual_variable_list',
+    'List scoped object variables, optionally filtered by canvas scopeKey',
+    'atax:read',
+    one('list variables', {
+      scope_key: S.optText('Optional canvas scope key filter', 120),
+    }),
+    async (args) => {
+      const variables = listObjectVariables(args.scope_key);
+      return { variables, count: variables.length };
+    }
+  ),
+  tool(
+    'atax_visual_variable_create',
+    'Create a scoped variable node (definition, get, set, or both) on a visual graph',
+    'atax:write',
+    one('create variable', {
+      scope_key: S.text('Canvas scope key', 120),
+      owner_scope: { type: 'string', enum: ['vision', 'goal', 'task'], description: 'Owning strategic scope' },
+      owner_id: S.text('Owning Vision/Goal/Task ID or "root"', 120),
+      name: S.text('Variable name', 120),
+      value_type: S.portType('Variable value type'),
+      value: { type: 'string', maxLength: 4000, description: 'Variable initial or JSON value' },
+      description: S.optText('Variable description', 512),
+      operation: { type: 'string', enum: ['definition', 'get', 'set', 'both'], description: 'Variable mode' },
+      port_binding: { type: 'string', enum: ['input', 'output'], description: 'Optional port binding' },
+      schema_fields: S.fieldsArray('Optional structured schema fields'),
+      x: S.int('Canvas X coordinate', -100000, 100000),
+      y: S.int('Canvas Y coordinate', -100000, 100000),
+    }, ['scope_key', 'owner_scope', 'owner_id', 'name', 'x', 'y']),
+    async (args) => {
+      const variable = addObjectVariable({
+        scopeKey: args.scope_key,
+        ownerScope: args.owner_scope,
+        ownerId: args.owner_id,
+        name: args.name,
+        valueType: args.value_type,
+        value: args.value,
+        description: args.description,
+        operation: args.operation,
+        portBinding: args.port_binding,
+        schemaFields: args.schema_fields,
+        x: args.x,
+        y: args.y,
+      });
+      return { success: true, variable };
+    }
+  ),
+  tool(
+    'atax_visual_variable_update',
+    'Update an existing scoped object variable node',
+    'atax:write',
+    one('update variable', {
+      id: S.text('Variable node ID', 120),
+      name: S.optText('Updated name', 120),
+      value_type: S.portType('Updated value type'),
+      value: { type: 'string', maxLength: 4000, description: 'Updated value' },
+      description: S.optText('Updated description', 512),
+      operation: { type: 'string', enum: ['definition', 'get', 'set', 'both'] },
+      schema_fields: S.fieldsArray('Updated schema fields'),
+      x: S.int('Updated X coordinate', -100000, 100000),
+      y: S.int('Updated Y coordinate', -100000, 100000),
+    }, ['id']),
+    async (args) => {
+      const variable = updateObjectVariable(args.id, {
+        name: args.name,
+        valueType: args.value_type,
+        value: args.value,
+        description: args.description,
+        operation: args.operation,
+        schemaFields: args.schema_fields,
+        x: args.x,
+        y: args.y,
+      });
+      return { success: true, variable };
+    }
+  ),
+  tool(
+    'atax_visual_variable_delete',
+    'Delete a scoped object variable node and cascade incident custom edges',
+    'atax:write',
+    one('delete variable', {
+      id: S.text('Variable node ID', 120),
+    }, ['id']),
+    async (args) => deleteObjectVariable(args.id)
+  ),
+
+  // 24. Field Break nodes
+  tool(
+    'atax_visual_field_break_create',
+    'Create a Field Break (Get/Split or Set/Assemble) node for dissecting or assembling structured handle fields',
+    'atax:write',
+    one('create field break', {
+      scope_key: S.text('Canvas scope key', 120),
+      direction: { type: 'string', enum: ['break_output', 'break_input'], description: 'Split output vs assemble input' },
+      title: S.optText('Node title', 120),
+      parent_type: S.portType('Structured parent port type'),
+      source_variable_id: S.optText('Optional source variable ID', 120),
+      fields: S.fieldsArray('Fields array [{id, name, valueType}]'),
+      x: S.int('Canvas X coordinate', -100000, 100000),
+      y: S.int('Canvas Y coordinate', -100000, 100000),
+    }, ['scope_key', 'direction', 'x', 'y']),
+    async (args) => {
+      const node = addFieldBreakNode({
+        scopeKey: args.scope_key,
+        direction: args.direction,
+        title: args.title,
+        parentType: args.parent_type,
+        sourceVariableId: args.source_variable_id,
+        fields: args.fields,
+        x: args.x,
+        y: args.y,
+      });
+      return { success: true, fieldBreakNode: node };
+    }
+  ),
+  tool(
+    'atax_visual_field_break_update',
+    'Update an existing Field Break node title, parent type, fields, or coordinates',
+    'atax:write',
+    one('update field break', {
+      id: S.text('Field Break node ID', 120),
+      title: S.optText('Updated title', 120),
+      parent_type: S.portType('Updated parent type'),
+      fields: S.fieldsArray('Updated fields array [{id, name, valueType}]'),
+      x: S.int('Updated X coordinate', -100000, 100000),
+      y: S.int('Updated Y coordinate', -100000, 100000),
+    }, ['id']),
+    async (args) => {
+      const node = updateFieldBreakNode(args.id, {
+        title: args.title,
+        parentType: args.parent_type,
+        fields: args.fields,
+        x: args.x,
+        y: args.y,
+      });
+      return { success: true, fieldBreakNode: node };
+    }
+  ),
+  tool(
+    'atax_visual_field_break_delete',
+    'Delete a Field Break node and cascade incident custom edges',
+    'atax:write',
+    one('delete field break', {
+      id: S.text('Field Break node ID', 120),
+    }, ['id']),
+    async (args) => deleteFieldBreakNode(args.id)
+  ),
+
+  // 25. Eval Gate nodes
+  tool(
+    'atax_visual_eval_node_create',
+    'Create a visual Eval Gate node on the canvas',
+    'atax:write',
+    one('create eval node', {
+      scope_key: S.text('Canvas scope key', 120),
+      title: S.optText('Eval Gate title', 120),
+      source_type: S.portType('Expected source data type'),
+      expected_value: { type: 'string', maxLength: 2000, description: 'Expected assertion value or pattern' },
+      evaluator_script: { type: 'string', maxLength: 2000, description: 'Evaluator rule or script (e.g. equals, contains, json_schema)' },
+      x: S.int('Canvas X coordinate', -100000, 100000),
+      y: S.int('Canvas Y coordinate', -100000, 100000),
+    }, ['scope_key', 'x', 'y']),
+    async (args) => {
+      const node = addEvalNode({
+        scopeKey: args.scope_key,
+        title: args.title,
+        sourceType: args.source_type,
+        expectedValue: args.expected_value,
+        evaluatorScript: args.evaluator_script,
+        x: args.x,
+        y: args.y,
+      });
+      return { success: true, evalNode: node };
+    }
+  ),
+  tool(
+    'atax_visual_eval_node_update',
+    'Update an Eval Gate node configuration or record pass/fail evaluation status',
+    'atax:write',
+    one('update eval node', {
+      id: S.text('Eval Gate node ID', 120),
+      title: S.optText('Updated title', 120),
+      source_type: S.portType('Updated source data type'),
+      expected_value: { type: 'string', maxLength: 2000, description: 'Updated expected value' },
+      evaluator_script: { type: 'string', maxLength: 2000, description: 'Updated evaluator rule/script' },
+      last_status: { type: 'string', enum: ['pending', 'pass', 'fail'], description: 'Evaluation result status' },
+      x: S.int('Updated X coordinate', -100000, 100000),
+      y: S.int('Updated Y coordinate', -100000, 100000),
+    }, ['id']),
+    async (args) => {
+      const node = updateEvalNode(args.id, {
+        title: args.title,
+        sourceType: args.source_type,
+        expectedValue: args.expected_value,
+        evaluatorScript: args.evaluator_script,
+        lastStatus: args.last_status,
+        x: args.x,
+        y: args.y,
+      });
+      return { success: true, evalNode: node };
+    }
+  ),
+  tool(
+    'atax_visual_eval_node_delete',
+    'Delete an Eval Gate node and cascade incident custom edges',
+    'atax:write',
+    one('delete eval node', {
+      id: S.text('Eval Gate node ID', 120),
+    }, ['id']),
+    async (args) => deleteEvalNode(args.id)
+  ),
+
+  // 26. Attached Capability/Workflow nodes (wired from capability handle on Vision/Goal/Task)
+  tool(
+    'atax_visual_attached_capability_create',
+    'Attach a capability or capability workflow node to a Vision/Goal/Task canvas scope',
+    'atax:write',
+    one('create attached capability', {
+      scope_key: S.text('Canvas scope key', 120),
+      kind: { type: 'string', enum: ['capability', 'workflow'], description: 'Attachment kind' },
+      target_id: S.text('Capability ID/slug or Workflow ID', 120),
+      target_slug: S.optText('Capability slug', 120),
+      title: S.text('Node title', 160),
+      description: S.optText('Node description', 512),
+      x: S.int('Canvas X coordinate', -100000, 100000),
+      y: S.int('Canvas Y coordinate', -100000, 100000),
+    }, ['scope_key', 'kind', 'target_id', 'title', 'x', 'y']),
+    async (args) => {
+      const attachedCapability = addAttachedCapability({
+        scopeKey: args.scope_key,
+        kind: args.kind,
+        targetId: args.target_id,
+        targetSlug: args.target_slug,
+        title: args.title,
+        description: args.description,
+        x: args.x,
+        y: args.y,
+      });
+      return { success: true, attachedCapability };
+    }
+  ),
+  tool(
+    'atax_visual_attached_capability_delete',
+    'Remove an attached capability or workflow node and cascade incident custom edges',
+    'atax:write',
+    one('delete attached capability', {
+      id: S.text('Attached capability node ID', 120),
+    }, ['id']),
+    async (args) => deleteAttachedCapability(args.id)
+  ),
+
+  // 27. Capability Workflows CRUD & Graph Nodes
+  tool(
+    'atax_workflow_list',
+    'List all visual capability workflows',
+    'atax:read',
+    one('list workflows', {}),
+    async () => {
+      const workflows = listWorkflows();
+      return { workflows, count: workflows.length };
+    }
+  ),
+  tool(
+    'atax_workflow_get',
+    'Inspect a capability workflow and all of its capability nodes, aspect nodes, sub-workflow nodes, branching nodes, annotations, and edges',
+    'atax:read',
+    one('get workflow graph', {
+      id: S.text('Workflow ID', 120),
+    }, ['id']),
+    async (args) => getWorkflowGraph(args.id)
+  ),
+  tool(
+    'atax_workflow_create',
+    'Create a new capability workflow definition',
+    'atax:write',
+    one('create workflow', {
+      name: S.text('Workflow name', 160),
+      description: S.optText('Workflow description', 1000),
+      status: { type: 'string', enum: ['draft', 'active', 'archived'], description: 'Workflow status' },
+    }, ['name']),
+    async (args) => {
+      const workflow = createWorkflow({
+        name: args.name,
+        description: args.description,
+        status: args.status,
+      });
+      return { success: true, workflow };
+    }
+  ),
+  tool(
+    'atax_workflow_update',
+    'Update an existing capability workflow name, description, or status',
+    'atax:write',
+    one('update workflow', {
+      id: S.text('Workflow ID', 120),
+      name: S.optText('Updated name', 160),
+      description: S.optText('Updated description', 1000),
+      status: { type: 'string', enum: ['draft', 'active', 'archived'] },
+    }, ['id']),
+    async (args) => {
+      const workflow = updateWorkflow(args.id, {
+        name: args.name,
+        description: args.description,
+        status: args.status,
+      });
+      return { success: true, workflow };
+    }
+  ),
+  tool(
+    'atax_workflow_delete',
+    'Delete a capability workflow and cascade all internal nodes, cross-workflow call references, annotations, and edges',
+    'atax:write',
+    one('delete workflow', {
+      id: S.text('Workflow ID', 120),
+    }, ['id']),
+    async (args) => deleteWorkflow(args.id)
+  ),
+  tool(
+    'atax_workflow_capability_node_add',
+    'Add a capability node inside a capability workflow graph',
+    'atax:write',
+    one('add workflow capability node', {
+      workflow_id: S.text('Target workflow ID', 120),
+      capability_id: S.text('Capability ID or slug', 120),
+      capability_slug: S.optText('Capability slug', 120),
+      label: S.optText('Display label', 160),
+      x: S.int('Canvas X coordinate', -100000, 100000),
+      y: S.int('Canvas Y coordinate', -100000, 100000),
+    }, ['workflow_id', 'capability_id', 'x', 'y']),
+    async (args) => {
+      const node = addWorkflowCapabilityNode({
+        workflowId: args.workflow_id,
+        capabilityId: args.capability_id,
+        capabilitySlug: args.capability_slug,
+        label: args.label,
+        x: args.x,
+        y: args.y,
+      });
+      return { success: true, node };
+    }
+  ),
+  tool(
+    'atax_workflow_capability_node_delete',
+    'Delete a capability node from a workflow graph (cascading child aspect nodes and incident edges)',
+    'atax:write',
+    one('delete workflow capability node', {
+      id: S.text('Workflow capability node ID', 120),
+    }, ['id']),
+    async (args) => deleteWorkflowCapabilityNode(args.id)
+  ),
+  tool(
+    'atax_workflow_aspect_node_add',
+    'Add a capability aspect split node (mcp, api, scripts, repo, skills) inside a workflow graph',
+    'atax:write',
+    one('add workflow aspect node', {
+      workflow_id: S.text('Target workflow ID', 120),
+      parent_capability_node_id: S.text('Parent workflow capability node ID', 120),
+      capability_slug: S.optText('Capability slug', 120),
+      aspect_kind: { type: 'string', enum: ['mcp', 'api', 'scripts', 'repo', 'skills'], description: 'Aspect type' },
+      direction: { type: 'string', enum: ['input', 'output'], description: 'Handle direction' },
+      title: S.optText('Aspect node title', 160),
+      subtitle: S.optText('Aspect node subtitle', 160),
+      selected_items: S.fieldsArray('Selected aspect items [{id, label, detail}]'),
+      inputs: { type: 'array', maxItems: 32, items: S.text('Input port name', 80), description: 'Input handle labels' },
+      outputs: { type: 'array', maxItems: 32, items: S.text('Output port name', 80), description: 'Output handle labels' },
+      x: S.int('Canvas X coordinate', -100000, 100000),
+      y: S.int('Canvas Y coordinate', -100000, 100000),
+    }, ['workflow_id', 'parent_capability_node_id', 'aspect_kind', 'direction', 'x', 'y']),
+    async (args) => {
+      const node = addWorkflowAspectNode({
+        workflowId: args.workflow_id,
+        parentCapabilityNodeId: args.parent_capability_node_id,
+        capabilitySlug: args.capability_slug,
+        aspectKind: args.aspect_kind,
+        direction: args.direction,
+        title: args.title,
+        subtitle: args.subtitle,
+        selectedItems: args.selected_items,
+        inputs: args.inputs,
+        outputs: args.outputs,
+        x: args.x,
+        y: args.y,
+      });
+      return { success: true, node };
+    }
+  ),
+  tool(
+    'atax_workflow_aspect_node_delete',
+    'Delete a capability aspect node from a workflow graph and cascade incident edges',
+    'atax:write',
+    one('delete workflow aspect node', {
+      id: S.text('Workflow aspect node ID', 120),
+    }, ['id']),
+    async (args) => deleteWorkflowAspectNode(args.id)
+  ),
+  tool(
+    'atax_workflow_subworkflow_node_add',
+    'Call another capability workflow as a sub-workflow node inside a workflow graph (rejects cycles)',
+    'atax:write',
+    one('add sub-workflow node', {
+      workflow_id: S.text('Parent workflow ID', 120),
+      target_workflow_id: S.text('Target sub-workflow ID to invoke', 120),
+      label: S.optText('Display label', 160),
+      x: S.int('Canvas X coordinate', -100000, 100000),
+      y: S.int('Canvas Y coordinate', -100000, 100000),
+    }, ['workflow_id', 'target_workflow_id', 'x', 'y']),
+    async (args) => {
+      const node = addWorkflowSubWorkflowNode({
+        workflowId: args.workflow_id,
+        targetWorkflowId: args.target_workflow_id,
+        label: args.label,
+        x: args.x,
+        y: args.y,
+      });
+      return { success: true, node };
+    }
+  ),
+  tool(
+    'atax_workflow_subworkflow_node_delete',
+    'Delete a sub-workflow node from a workflow graph and cascade incident edges',
+    'atax:write',
+    one('delete sub-workflow node', {
+      id: S.text('Workflow sub-workflow node ID', 120),
+    }, ['id']),
+    async (args) => deleteWorkflowSubWorkflowNode(args.id)
+  ),
+
+  // 28. Full visual state retrieve
   tool(
     'atax_visual_state_get',
-    'Retrieve the entire visual substrate state including all sticky notes, grouping boxes, branching nodes, custom edges, positions, node colors, and deadline overrides',
+    'Retrieve the entire visual substrate state including all sticky notes, grouping boxes, branching nodes, domain nodes, variables, field breaks, eval gates, attached capabilities, workflows, custom edges, positions, port schemas, node colors, and deadline overrides',
     'atax:read',
     one('get visual state', {}),
     async () => {
@@ -617,15 +1230,28 @@ export const visualTools = [
     }
   ),
 
-  // 21. Reset visual state
+  // 29. Reset visual state
   tool(
     'atax_visual_state_reset',
-    'Reset visual state elements (annotations, branching nodes, custom edges, positions, or colors), optionally scoped',
+    'Reset visual state elements (annotations, branching nodes, domain nodes, variables, field breaks, eval nodes, attached capabilities, workflows, custom edges, positions, or colors), optionally scoped',
     'atax:write',
     one('reset visual state', {
       target: {
         type: 'string',
-        enum: ['all', 'annotations', 'branching_nodes', 'custom_edges', 'positions', 'colors'],
+        enum: [
+          'all',
+          'annotations',
+          'branching_nodes',
+          'domain_nodes',
+          'variables',
+          'field_breaks',
+          'eval_nodes',
+          'attached_capabilities',
+          'workflows',
+          'custom_edges',
+          'positions',
+          'colors',
+        ],
         description: 'What portion of visual state to reset',
       },
       scope_key: S.optText('Optional canvas scope key filter', 120),
@@ -641,12 +1267,18 @@ export const visualResourceDefs = [
     uri: 'atax://visual/state',
     name: 'Visual substrate configuration state',
     mimeType: 'application/json',
-    description: 'Complete visual layout, annotations, branching logic, custom edges, and styling',
+    description: 'Complete visual layout, annotations, branching logic, workflows, variables, custom edges, and styling',
   },
   {
     uri: 'atax://visual/summary',
     name: 'Visual substrate summary overview',
     mimeType: 'application/json',
-    description: 'Counts and summaries of active visual flows, branching decisions, notes, and groups',
+    description: 'Counts and summaries of active visual flows, branching decisions, workflows, notes, and groups',
+  },
+  {
+    uri: 'atax://workflows/list',
+    name: 'Capability workflows registry',
+    mimeType: 'application/json',
+    description: 'List of all visual capability workflow definitions',
   },
 ];

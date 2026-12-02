@@ -6,7 +6,25 @@ import {
 import { createSubstrateService } from './server/supabaseSubstrate.ts';
 import { handleConsentApi, renderConsentPage } from './server/oauthConsent.ts';
 import { createHandler as createMcpHandler } from './tools/atax-mcp/worker.mjs';
-import { getVisualState, setVisualState } from './tools/atax-mcp/visual-store.mjs';
+import {
+  addWorkflowAspectNode,
+  addWorkflowCapabilityNode,
+  addWorkflowSubWorkflowNode,
+  createCapabilityInStore,
+  createWorkflow,
+  deleteCapabilityFromStore,
+  deleteWorkflow,
+  deleteWorkflowAspectNode,
+  deleteWorkflowCapabilityNode,
+  deleteWorkflowSubWorkflowNode,
+  getVisualState,
+  getWorkflowGraph,
+  listWorkflows,
+  mergeCapabilitiesWithStore,
+  setVisualState,
+  updateCapabilityInStore,
+  updateWorkflow,
+} from './tools/atax-mcp/visual-store.mjs';
 
 function json(value: unknown, status = 200, extraHeaders: Record<string, string> = {}) {
   return new Response(JSON.stringify(value), {
@@ -111,6 +129,131 @@ export function createDashboardWorker(
         const result = await dispatchHumanTaskRequest(request, service);
         if (!result) return json({ error: 'Not found' }, 404);
         return json(result.body, result.status);
+      }
+
+      if (url.pathname === '/api/substrate/capabilities' || url.pathname.startsWith('/api/substrate/capabilities/')) {
+        if (url.pathname === '/api/substrate/capabilities' && request.method === 'GET') {
+          try {
+            const service = createSubstrateService(env as Record<string, string | undefined>);
+            const base = await service.getCapabilitiesCatalog();
+            return json({
+              capabilities: mergeCapabilitiesWithStore(base.capabilities || []),
+              fetchedAt: base.fetchedAt || new Date().toISOString(),
+            });
+          } catch {
+            return json({
+              capabilities: mergeCapabilitiesWithStore([]),
+              fetchedAt: new Date().toISOString(),
+            });
+          }
+        }
+        if (url.pathname === '/api/substrate/capabilities' && request.method === 'POST') {
+          try {
+            const body = (await request.json()) as Record<string, unknown>;
+            if (!body.name || typeof body.name !== 'string' || !body.name.trim()) {
+              return json({ error: 'Capability name is required.' }, 400);
+            }
+            return json({ capability: createCapabilityInStore(body) }, 201);
+          } catch (err) {
+            return json({ error: err instanceof Error ? err.message : 'Unable to create capability.' }, 400);
+          }
+        }
+        const capIdMatch = /^\/api\/substrate\/capabilities\/([^/]+)$/.exec(url.pathname);
+        if (capIdMatch && request.method === 'PUT') {
+          try {
+            const id = decodeURIComponent(capIdMatch[1]);
+            const body = (await request.json()) as Record<string, unknown>;
+            return json({ capability: updateCapabilityInStore(id, body) });
+          } catch (err) {
+            return json({ error: err instanceof Error ? err.message : 'Unable to update capability.' }, 400);
+          }
+        }
+        if (capIdMatch && request.method === 'DELETE') {
+          try {
+            const id = decodeURIComponent(capIdMatch[1]);
+            return json(deleteCapabilityFromStore(id));
+          } catch (err) {
+            return json({ error: err instanceof Error ? err.message : 'Unable to delete capability.' }, 400);
+          }
+        }
+      }
+
+      if (url.pathname === '/api/substrate/workflows' || url.pathname.startsWith('/api/substrate/workflows/')) {
+        if (url.pathname === '/api/substrate/workflows' && request.method === 'GET') {
+          const workflows = listWorkflows();
+          return json({ workflows, count: workflows.length });
+        }
+        if (url.pathname === '/api/substrate/workflows' && request.method === 'POST') {
+          try {
+            const body = (await request.json()) as Record<string, unknown>;
+            return json({ workflow: createWorkflow(body) }, 201);
+          } catch (err) {
+            return json({ error: err instanceof Error ? err.message : 'Unable to create workflow.' }, 400);
+          }
+        }
+        const wfNodesMatch = /^\/api\/substrate\/workflows\/([^/]+)\/nodes$/.exec(url.pathname);
+        if (wfNodesMatch && request.method === 'POST') {
+          try {
+            const workflowId = decodeURIComponent(wfNodesMatch[1]);
+            const body = (await request.json()) as Record<string, unknown>;
+            const nodeKind = String(body.nodeKind || body.kind || 'capability');
+            if (nodeKind === 'capability') {
+              return json({ nodeKind, node: addWorkflowCapabilityNode({ ...body, workflowId }) }, 201);
+            }
+            if (nodeKind === 'aspect') {
+              return json({ nodeKind, node: addWorkflowAspectNode({ ...body, workflowId }) }, 201);
+            }
+            if (nodeKind === 'sub_workflow') {
+              return json({ nodeKind, node: addWorkflowSubWorkflowNode({ ...body, workflowId }) }, 201);
+            }
+            return json({ error: `Unsupported workflow nodeKind: ${nodeKind}` }, 400);
+          } catch (err) {
+            return json({ error: err instanceof Error ? err.message : 'Unable to add workflow node.' }, 400);
+          }
+        }
+        const wfNodeDelMatch = /^\/api\/substrate\/workflows\/([^/]+)\/nodes\/([^/]+)$/.exec(url.pathname);
+        if (wfNodeDelMatch && request.method === 'DELETE') {
+          try {
+            const workflowId = decodeURIComponent(wfNodeDelMatch[1]);
+            const nodeId = decodeURIComponent(wfNodeDelMatch[2]);
+            const graph = getWorkflowGraph(workflowId);
+            if (graph.capabilityNodes.some((n: { id: string }) => n.id === nodeId)) {
+              return json(deleteWorkflowCapabilityNode(nodeId));
+            }
+            if (graph.aspectNodes.some((n: { id: string }) => n.id === nodeId)) {
+              return json(deleteWorkflowAspectNode(nodeId));
+            }
+            if (graph.subWorkflowNodes.some((n: { id: string }) => n.id === nodeId)) {
+              return json(deleteWorkflowSubWorkflowNode(nodeId));
+            }
+            return json({ error: `Workflow node not found: ${nodeId}` }, 404);
+          } catch (err) {
+            return json({ error: err instanceof Error ? err.message : 'Unable to delete workflow node.' }, 400);
+          }
+        }
+        const wfIdMatch = /^\/api\/substrate\/workflows\/([^/]+)$/.exec(url.pathname);
+        if (wfIdMatch && request.method === 'GET') {
+          try {
+            return json(getWorkflowGraph(decodeURIComponent(wfIdMatch[1])));
+          } catch (err) {
+            return json({ error: err instanceof Error ? err.message : 'Workflow not found.' }, 404);
+          }
+        }
+        if (wfIdMatch && request.method === 'PUT') {
+          try {
+            const body = (await request.json()) as Record<string, unknown>;
+            return json({ workflow: updateWorkflow(decodeURIComponent(wfIdMatch[1]), body) });
+          } catch (err) {
+            return json({ error: err instanceof Error ? err.message : 'Unable to update workflow.' }, 400);
+          }
+        }
+        if (wfIdMatch && request.method === 'DELETE') {
+          try {
+            return json(deleteWorkflow(decodeURIComponent(wfIdMatch[1])));
+          } catch (err) {
+            return json({ error: err instanceof Error ? err.message : 'Unable to delete workflow.' }, 400);
+          }
+        }
       }
 
       if (url.pathname.startsWith('/api/')) {

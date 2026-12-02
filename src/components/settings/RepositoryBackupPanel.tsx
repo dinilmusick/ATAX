@@ -143,25 +143,20 @@ export function RepositoryBackupPanel({
   return (
     <div className="space-y-4">
       <section className="border border-[#3F2E27] bg-[#1A110E] p-4 rounded-sm">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2 text-sm font-semibold text-[#F7F3EC]">
-              <GitFork className="w-4 h-4 text-[#DF6B3B]" />
-              Independent Repository Backup &amp; Mirroring (1 Source → 0..N Destinations)
-            </div>
-            <p className="text-xs text-[#A89688] mt-1 max-w-3xl">
-              Mirrors are strictly passive safety backups and never serve as canonical execution or CI/CD sources.
-              Only repository-capable hosts (GitHub, GitLab, Bitbucket, Azure Repos) are allowed; CI-only services (CircleCI) and Cloud Shell are rejected.
-            </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-sm font-semibold text-[#F7F3EC]">
+            <GitFork className="w-4 h-4 text-[#DF6B3B]" />
+            Repository Backup &amp; Mirroring
           </div>
           {authenticated && (
             <button
               type="button"
+              aria-label="Refresh backup policies"
+              title="Refresh"
               onClick={() => void onRefresh()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-[#3F2E27] text-[#D8CFC2] rounded-sm"
+              className="p-2 border border-[#3F2E27] text-[#D8CFC2] rounded-sm cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
             </button>
           )}
         </div>
@@ -281,11 +276,12 @@ export function RepositoryBackupPanel({
                 </div>
                 <button
                   type="button"
+                  aria-label="Add destination"
+                  title="Add Destination"
                   onClick={addDestination}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] border border-[#4A362D] text-[#D8CFC2] rounded-sm"
+                  className="p-1.5 border border-[#4A362D] text-[#D8CFC2] rounded-sm cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  Add Destination
                 </button>
               </div>
 
@@ -354,10 +350,12 @@ export function RepositoryBackupPanel({
                   </label>
                   <button
                     type="button"
+                    aria-label="Remove destination"
+                    title="Remove"
                     onClick={() => removeDestination(idx)}
-                    className="px-2.5 py-1.5 text-[11px] border border-[#4A362D] text-[#FF9A7B] rounded-sm"
+                    className="inline-flex items-center justify-center p-2 border border-[#4A362D] text-[#FF9A7B] rounded-sm cursor-pointer"
                   >
-                    Remove
+                    <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
               ))}
@@ -418,21 +416,23 @@ export function RepositoryBackupPanel({
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
+                            aria-label="Sync and verify backup"
+                            title="Sync & Verify"
                             disabled={busyPolicyId === pol.id}
                             onClick={() => void handleSync(pol.id)}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] border border-[#4A362D] text-[#D8CFC2] rounded-sm disabled:opacity-50"
+                            className="p-1.5 border border-[#4A362D] text-[#D8CFC2] rounded-sm disabled:opacity-50 cursor-pointer"
                           >
                             <RefreshCw className={`w-3.5 h-3.5 ${busyPolicyId === pol.id ? 'animate-spin' : ''}`} />
-                            Sync &amp; Verify
                           </button>
                           <button
                             type="button"
+                            aria-label="Delete policy"
+                            title="Delete"
                             disabled={busyPolicyId === pol.id}
                             onClick={() => void onDeletePolicy(pol.id)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] border border-[#4A362D] text-[#FF9A7B] rounded-sm"
+                            className="p-1.5 border border-[#4A362D] text-[#FF9A7B] rounded-sm cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                            Delete
                           </button>
                         </div>
                       </div>

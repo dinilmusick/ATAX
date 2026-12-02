@@ -202,7 +202,7 @@ test('independent verification uses distinct scope and identity, never self-auth
   assert.equal(r.payload.result.structuredContent.result.params.verified_in,true);
 });
 test('resources, notifications, malformed JSON-RPC and batch requests',async()=>{
-  const list=await(await post('resources/list')).json();assert.equal(list.result.resources.length,6);
+  const list=await(await post('resources/list')).json();assert.equal(list.result.resources.length,9);
   const read=await(await post('resources/read',{uri:'atax://context/overview'})).json();
   assert.equal(JSON.parse(read.result.contents[0].text).rpc,'agent_context_overview');
   const n=await post('notifications/initialized',{}, {body:{jsonrpc:'2.0',method:'notifications/initialized'}});

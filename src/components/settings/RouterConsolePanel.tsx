@@ -103,11 +103,12 @@ export function RouterConsolePanel({
           {authenticated && (
             <button
               type="button"
+              aria-label="Refresh execution log"
+              title="Refresh Log"
               onClick={() => void onRefreshExecutions()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs border border-[#3F2E27] text-[#D8CFC2] rounded-sm"
+              className="p-2 border border-[#3F2E27] text-[#D8CFC2] rounded-sm cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingExecutions ? 'animate-spin' : ''}`} />
-              Refresh Log
             </button>
           )}
         </div>

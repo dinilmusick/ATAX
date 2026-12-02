@@ -5,7 +5,6 @@ import {
   KeyRound,
   Lock,
   RefreshCw,
-  Settings,
   Unlock,
   Upload,
 } from 'lucide-react';
@@ -393,16 +392,11 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
 
   return (
     <div className="space-y-5 pb-8">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 border-b border-[#382821] pb-4">
-        <div>
-          <div className="flex items-center gap-2 text-[10px] uppercase tracking-[0.18em] font-mono text-[#DF6B3B]">
-            <Settings className="w-3.5 h-3.5" /> Vault &amp; credentials
-          </div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#F7F3EC] mt-1">
-            Settings &amp; Accounts
-          </h1>
-        </div>
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#382821] pb-4">
+        <h1 className="font-display text-2xl font-bold tracking-tight text-[#F7F3EC]">
+          Settings &amp; Accounts
+        </h1>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {authenticated && (
             <>
               <input
@@ -416,39 +410,43 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
               />
               <button
                 type="button"
+                aria-label="Export JSON"
+                title="Export JSON"
                 disabled={exporting}
                 onClick={() => void handleExportCredentials()}
-                className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium border border-[#4A362D] bg-[#211613] text-[#F2EBE1] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50 cursor-pointer"
+                className="p-2 border border-[#4A362D] bg-[#211613] text-[#F2EBE1] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50 cursor-pointer"
               >
-                <Download className="w-3.5 h-3.5 text-[#DF6B3B]" />
-                {exporting ? 'Exporting…' : 'Export JSON'}
+                <Download className="w-4 h-4 text-[#DF6B3B]" />
               </button>
               <button
                 type="button"
+                aria-label="Import JSON"
+                title="Import JSON"
                 disabled={importing}
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium border border-[#4A362D] bg-[#211613] text-[#F2EBE1] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50 cursor-pointer"
+                className="p-2 border border-[#4A362D] bg-[#211613] text-[#F2EBE1] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50 cursor-pointer"
               >
-                <Upload className="w-3.5 h-3.5 text-[#6EE7A8]" />
-                {importing ? 'Importing…' : 'Import JSON'}
+                <Upload className="w-4 h-4 text-[#6EE7A8]" />
               </button>
               <button
                 type="button"
+                aria-label="Lock Vault"
+                title="Lock Vault"
                 onClick={() => void handleLock()}
-                className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium border border-[#4A362D] bg-[#211613] text-[#F2EBE1] hover:border-[#C83214] rounded-sm cursor-pointer"
+                className="p-2 border border-[#4A362D] bg-[#211613] text-[#F2EBE1] hover:border-[#C83214] rounded-sm cursor-pointer"
               >
-                <Lock className="w-3.5 h-3.5 text-[#E04819]" />
-                Lock Vault
+                <Lock className="w-4 h-4 text-[#E04819]" />
               </button>
             </>
           )}
           <button
             type="button"
+            aria-label="Refresh settings status"
+            title="Refresh"
             onClick={() => void loadStatus()}
-            className="inline-flex items-center gap-2 px-3 py-1.5 text-xs font-medium border border-[#3F2E27] bg-[#1A110E] text-[#D8CFC2] hover:text-[#F7F3EC] rounded-sm cursor-pointer"
+            className="p-2 border border-[#3F2E27] bg-[#1A110E] text-[#D8CFC2] hover:text-[#F7F3EC] rounded-sm cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingStatus ? 'animate-spin' : ''}`} />
-            Refresh
+            <RefreshCw className={`w-4 h-4 ${loadingStatus ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>
@@ -477,11 +475,8 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
               Vault Locked
             </div>
             <h2 className="text-sm font-semibold text-[#F7F3EC]">
-              Unlock to view and add accounts
+              Unlock Vault
             </h2>
-            <p className="text-xs text-[#A89688]">
-              Enter your instance passkey to manage configured accounts.
-            </p>
           </div>
           <div className="space-y-2">
             <form onSubmit={handleUnlock} className="flex flex-wrap items-center gap-2">
@@ -496,11 +491,12 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
               />
               <button
                 type="submit"
+                aria-label="Unlock"
+                title="Unlock"
                 disabled={unlocking || !status?.backend.reachable}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[#C94A1B] text-white rounded-sm disabled:opacity-50"
+                className="p-2 bg-[#C94A1B] text-white rounded-sm disabled:opacity-50 cursor-pointer"
               >
-                {unlocking ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Unlock className="w-3.5 h-3.5" />}
-                Unlock
+                {unlocking ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Unlock className="w-4 h-4" />}
               </button>
             </form>
             {authError && <div className="text-xs text-[#FF9A7B]">{authError}</div>}

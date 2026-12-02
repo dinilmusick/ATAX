@@ -7,6 +7,8 @@ import {
   Globe,
   Loader2,
   Plus,
+  RefreshCw,
+  RotateCcw,
   Search,
   Server,
   Terminal,
@@ -227,15 +229,9 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
   return (
     <div className="space-y-5">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[#382821] pb-4">
-        <div>
-          <h2 className="font-display text-2xl font-bold tracking-tight text-[#F7F3EC]">
-            Capabilities
-          </h2>
-          <p className="text-xs text-[#B9AA9D] mt-1">
-            Double-click any capability tile to inspect details and add or remove skills, scripts,
-            API endpoints, MCP servers, and repositories ({capabilities.length} total).
-          </p>
-        </div>
+        <h2 className="font-display text-2xl font-bold tracking-tight text-[#F7F3EC]">
+          Capabilities
+        </h2>
 
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="relative">
@@ -305,10 +301,12 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
           </div>
           <button
             type="button"
+            aria-label="Retry loading capabilities"
+            title="Retry"
             onClick={() => void fetchCapabilitiesAndSkills()}
-            className="px-2.5 py-1 text-[11px] font-mono bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-xs shrink-0 cursor-pointer"
+            className="p-1.5 bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-xs shrink-0 cursor-pointer"
           >
-            Retry
+            <RefreshCw className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
@@ -319,34 +317,30 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
           <span>Loading capabilities...</span>
         </div>
       ) : filteredCapabilities.length === 0 ? (
-        <div className="border border-[#3B2A23] bg-[#1B120F] p-10 text-center space-y-3 rounded-sm">
-          <p className="text-sm text-[#CBBFB2]">
-            {capabilities.length === 0
-              ? 'No capabilities registered yet.'
-              : 'No capabilities matched your current filter or search query.'}
-          </p>
-          <div className="flex items-center justify-center gap-2">
-            {(query || aspectFilter !== 'all') && (
-              <button
-                type="button"
-                onClick={() => {
-                  setQuery('');
-                  setAspectFilter('all');
-                }}
-                className="px-3 py-1.5 text-xs font-mono bg-[#241814] hover:bg-[#33221C] border border-[#4A362D] text-[#DFE4D8] rounded-xs cursor-pointer"
-              >
-                Reset Filters
-              </button>
-            )}
+        <div className="border border-[#3B2A23] bg-[#1B120F] p-10 flex items-center justify-center gap-2 rounded-sm">
+          {(query || aspectFilter !== 'all') && (
             <button
               type="button"
-              onClick={() => setCreating(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-xs cursor-pointer"
+              aria-label="Reset filters"
+              title="Reset Filters"
+              onClick={() => {
+                setQuery('');
+                setAspectFilter('all');
+              }}
+              className="p-2 bg-[#241814] hover:bg-[#33221C] border border-[#4A362D] text-[#DFE4D8] rounded-xs cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" />
-              Add Capability
+              <RotateCcw className="w-4 h-4" />
             </button>
-          </div>
+          )}
+          <button
+            type="button"
+            aria-label="Add Capability"
+            title="Add Capability"
+            onClick={() => setCreating(true)}
+            className="p-2 bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-xs cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+          </button>
         </div>
       ) : (
         <div

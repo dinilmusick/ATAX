@@ -144,6 +144,7 @@ const resourceDefs = [
   {uri:'atax://goals/overview',name:'Goal and task ledger',mimeType:'application/json',description:'Live canonical goal/task graph'},
   {uri:'atax://skills/catalog',name:'Active skills catalogue',mimeType:'application/json',description:'Canonical Supabase skills registry'},
   {uri:'atax://guides/github-workflows',name:'ATAX GitHub repository and disposable FMRL workflows',mimeType:'application/json',description:'Choose permanent repositories or auto-disposed FMRL control-plane dispatch; security and verification rules'},
+  ...visualResourceDefs,
 ];
 const safeHeaders = {'cache-control':'no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'"};
 function json(value,status=200,extra={}) { return new Response(JSON.stringify(value),{status,headers:{...safeHeaders,'content-type':'application/json; charset=utf-8',...extra}}); }
@@ -378,8 +379,17 @@ async function routeRpc(msg,principal,env,fetcher){
           branchingNodesCount:vState.branchingNodes.length,
           customEdgesCount:vState.customEdges.length,
           customDomainNodesCount:vState.customDomainNodes.length,
+          objectVariablesCount:(vState.objectVariables||[]).length,
+          fieldBreakNodesCount:(vState.fieldBreakNodes||[]).length,
+          evalNodesCount:(vState.evalNodes||[]).length,
+          attachedCapabilitiesCount:(vState.attachedCapabilities||[]).length,
+          workflowsCount:(vState.workflows||[]).length,
           positionedNodesCount:Object.values(vState.savedPositions).reduce((acc,scope)=>acc+Object.keys(scope).length,0),
         };
+      }
+      else if(params.uri==='atax://workflows/list'){
+        const vState=getVisualState();
+        result={workflows:vState.workflows||[],count:(vState.workflows||[]).length};
       }
       else if(/^atax:\/\/skills\/[a-z0-9-]+$/.test(params.uri))result=await db.skill(params.uri.slice('atax://skills/'.length));
       else return err(id,-32002,'Unknown resource URI');

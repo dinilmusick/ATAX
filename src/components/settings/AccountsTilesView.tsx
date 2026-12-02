@@ -217,14 +217,11 @@ export function AccountsTilesView({
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-xs text-[#A89688]">
-          {loadingAccounts
-            ? 'Loading accounts…'
-            : `${accounts.length} ${accounts.length === 1 ? 'account' : 'accounts'} configured · Click an account tile to manage, or drag to reorder`}
-        </p>
-        {loadingAccounts && <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#8F7B70]" />}
-      </div>
+      {loadingAccounts && (
+        <div className="flex items-center justify-end">
+          <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#8F7B70]" />
+        </div>
+      )}
 
       <section className="border border-[#3F2E27] bg-[#1A110E] rounded-sm overflow-hidden">
         <DndTileGrid
@@ -338,9 +335,6 @@ export function AccountsTilesView({
                 <h2 className="font-display text-base font-bold text-[#F7F3EC]">
                   {isRotating ? `Rotate ${activeEntry.label} Credential` : 'Add Account'}
                 </h2>
-                <p className="text-xs text-[#A89688] mt-0.5">
-                  Select an account provider and store its encrypted credential in Vault.
-                </p>
               </div>
               <button
                 type="button"
@@ -497,18 +491,21 @@ export function AccountsTilesView({
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#2E211C]">
                 <button
                   type="button"
+                  aria-label="Cancel"
+                  title="Cancel"
                   onClick={closeDialog}
-                  className="px-3.5 py-2 text-xs border border-[#3F2E27] text-[#CBBFB2] hover:text-[#F7F3EC] rounded-sm"
+                  className="p-2 border border-[#3F2E27] text-[#CBBFB2] hover:text-[#F7F3EC] rounded-sm cursor-pointer"
                 >
-                  Cancel
+                  <X className="w-4 h-4" />
                 </button>
                 <button
                   type="submit"
+                  aria-label={isRotating ? 'Save Credential' : 'Create Account'}
+                  title={isRotating ? 'Save Credential' : 'Create Account'}
                   disabled={saving}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[#C94A1B] hover:bg-[#DF5926] text-white rounded-sm disabled:opacity-50"
+                  className="p-2 bg-[#C94A1B] hover:bg-[#DF5926] text-white rounded-sm disabled:opacity-50 cursor-pointer"
                 >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  {saving ? 'Saving…' : isRotating ? 'Save Credential' : 'Create Account'}
+                  {saving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
                 </button>
               </div>
             </form>

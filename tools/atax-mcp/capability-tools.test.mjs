@@ -7,6 +7,7 @@ import {
   resolveAuthHeader,
 } from './capability-adapter.mjs';
 import { capabilityTools } from './capability-tools.mjs';
+import { resetVisualState } from './visual-store.mjs';
 
 function fakeDb(calls, handler) {
   return {
@@ -37,6 +38,10 @@ test('capabilityTools exposes all required bounded MCP tools with proper scopes'
     'atax_capability_mcp_server_register',
     'atax_capability_mcp_server_sync',
     'atax_capability_mcp_export_upsert',
+    'atax_capability_script_register',
+    'atax_capability_script_remove',
+    'atax_capability_repo_register',
+    'atax_capability_repo_remove',
   ];
   for (const name of expectedRead) {
     assert.equal(byName.get(name)?.scope, 'atax:read', name);
@@ -220,4 +225,34 @@ test('atax_capability_task_hydrate calls canonical hydration RPC', async () => {
   await hydrateTool.invoke({ task_id: taskId }, fakeDb(calls), {}, {});
   assert.equal(calls[0].name, 'atax_mcp_task_hydrate_v1');
   assert.deepEqual(calls[0].params, { task_id_in: taskId });
+});
+
+test('capability script and repository register/remove tools persist cleanly in store', async () => {
+  resetVisualState('all');
+  const scriptReg = capabilityTools.find((t) => t.name === 'atax_capability_script_register');
+  const scriptDel = capabilityTools.find((t) => t.name === 'atax_capability_script_remove');
+  const repoReg = capabilityTools.find((t) => t.name === 'atax_capability_repo_register');
+  const repoDel = capabilityTools.find((t) => t.name === 'atax_capability_repo_remove');
+  const overlayDb = { __isLocalVisualOverlay: true, rpc: async () => ({}) };
+
+  const sr = await scriptReg.invoke(
+    { capability: 'deploy-ops', name: 'build.sh', path: 'scripts/build.sh', runtime: 'bash' },
+    overlayDb
+  );
+  assert.equal(sr.status, 'ok');
+  assert.equal(sr.capability.scripts.length, 1);
+
+  const rr = await repoReg.invoke(
+    { capability: 'deploy-ops', repository: 'acme/deploy-ops', branch: 'main' },
+    overlayDb
+  );
+  assert.equal(rr.status, 'ok');
+  assert.equal(rr.capability.repos.length, 1);
+
+  const sd = await scriptDel.invoke({ capability: 'deploy-ops', script: 'scripts/build.sh' }, overlayDb);
+  assert.equal(sd.removed, true);
+
+  const rd = await repoDel.invoke({ capability: 'deploy-ops', repo: 'acme/deploy-ops' }, overlayDb);
+  assert.equal(rd.removed, true);
+  resetVisualState('all');
 });

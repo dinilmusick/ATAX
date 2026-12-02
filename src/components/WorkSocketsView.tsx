@@ -6,7 +6,6 @@ import {
   ChevronDown,
   Clock3,
   Cpu,
-  Database,
   GitBranch,
   Loader2,
   RefreshCw,
@@ -21,6 +20,7 @@ import type {
   WorkSocketTaskRecord,
 } from '../types/substrate';
 import { getActivityToken } from '../utils/executionProjection';
+import { StatusLed } from './StatusLed';
 
 interface WorkSocketsViewProps {
   refreshTick?: number;
@@ -38,18 +38,6 @@ function formatTokens(value: number): string {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}m`;
   if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
   return String(value);
-}
-
-function statusTone(status: string): string {
-  switch (status) {
-    case 'running': return 'border-[#6CC48E]/40 bg-[#163022] text-[#9BE2B2]';
-    case 'waiting': return 'border-[#E09F3E]/40 bg-[#302313] text-[#F5C979]';
-    case 'completed': return 'border-[#7AA6D9]/40 bg-[#182638] text-[#B6D2F2]';
-    case 'failed':
-    case 'blocked':
-    case 'abandoned': return 'border-[#C83214]/50 bg-[#301611] text-[#F2A28F]';
-    default: return 'border-[#5A4439] bg-[#201613] text-[#CBBFB2]';
-  }
 }
 
 function leaseLabel(task: WorkSocketTaskRecord): string {
@@ -260,16 +248,8 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4 border-b border-[#382821] pb-5">
-        <div>
-          <div className="flex items-center gap-2 text-[10px] uppercase tracking-[0.18em] font-mono text-[#DF6B3B]">
-            <Activity className="w-3.5 h-3.5" /> Runtime & ledger
-          </div>
-          <h2 className="font-display text-2xl font-bold tracking-tight text-[#F7F3EC] mt-1">WorkSocket Operations</h2>
-          <p className="text-sm text-[#B9AA9D] mt-1">
-            Canonical task sockets, leases, decomposition, budget usage, predicate receipts and audit history.
-          </p>
-        </div>
+      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 border-b border-[#382821] pb-4">
+        <h2 className="font-display text-2xl font-bold tracking-tight text-[#F7F3EC]">WorkSocket Operations</h2>
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
             <Search className="w-4 h-4 text-[#8C7263] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -298,10 +278,12 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
           </select>
           <button
             type="button"
+            aria-label="Refresh WorkSockets"
+            title="Refresh"
             onClick={() => void fetchWorkSockets()}
-            className="inline-flex items-center gap-2 border border-[#684331] bg-[#241814] hover:bg-[#332019] text-[#F7F3EC] px-3 py-2 text-xs font-mono rounded-sm"
+            className="p-2 border border-[#684331] bg-[#241814] hover:bg-[#332019] text-[#F7F3EC] rounded-sm cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} /> Refresh
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
         </div>
       </div>
@@ -373,8 +355,8 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                       <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_125px_165px] gap-3 items-center">
                         <div className="min-w-0">
                           <div className="flex items-center flex-wrap gap-2">
+                            <StatusLed status={task.status} leaseState={task.occupancy.leaseState} size="sm" />
                             <span className="font-mono text-[10px] text-[#DF6B3B]">{task.taskKey}</span>
-                            <span className={`text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 border rounded-sm ${statusTone(task.status)}`}>{task.status}</span>
                             <span
                               className="inline-flex items-center gap-1 text-[9px] font-mono px-1.5 py-0.5 border rounded-sm"
                               style={{
@@ -525,19 +507,13 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
         </section>
 
         <aside className="border border-[#3B2A23] bg-[#1B120F] rounded-sm p-4 space-y-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <Shield className="w-4 h-4 text-[#DF6B3B]" />
-              <h3 className="font-display font-semibold text-[#F7F3EC]">Worker / caller profiles</h3>
-            </div>
-            <p className="text-[10px] font-mono text-[#89776B] mt-1">
-              Registry capability metadata and authenticated socket invocation roles.
-            </p>
+          <div className="flex items-center gap-2">
+            <Shield className="w-4 h-4 text-[#DF6B3B]" />
+            <h3 className="font-display font-semibold text-[#F7F3EC]">Worker / caller profiles</h3>
           </div>
           {workers.length === 0 ? (
-            <div className="border border-dashed border-[#594337] px-3 py-5 text-center">
-              <p className="text-xs text-[#CBBFB2]">No registered worker profiles or socket invocations.</p>
-              <p className="text-[10px] text-[#806E62] mt-1">No suitability score is inferred without registered capability/history data.</p>
+            <div className="border border-dashed border-[#594337] px-3 py-5 text-center text-xs text-[#CBBFB2]">
+              No worker profiles
             </div>
           ) : (
             <div className="space-y-3 max-h-[520px] overflow-y-auto pr-1">
@@ -545,9 +521,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                 <div key={`${worker.source}-${worker.label}-${index}`} className="border border-[#382821] bg-[#170F0D] p-3 rounded-sm">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs text-[#F2EBE1] font-semibold truncate">{worker.name}</span>
-                    <span className={`text-[9px] font-mono uppercase ${worker.enabled ? 'text-[#9BE2B2]' : 'text-[#F2A28F]'}`}>
-                      {worker.enabled ? 'enabled' : 'expired / disabled'}
-                    </span>
+                    <StatusLed status={worker.enabled ? 'active' : 'blocked'} size="sm" />
                   </div>
                   <div className="text-[10px] font-mono text-[#DF6B3B] mt-1">{worker.role}</div>
                   <div className="text-[9px] font-mono text-[#806E62] mt-1">{worker.label}</div>
@@ -581,23 +555,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
               ))}
             </div>
           )}
-          <div className="border-t border-[#382821] pt-3 space-y-2">
-            <div className="flex items-center gap-2 text-[10px] uppercase tracking-wider font-mono text-[#DF6B3B]">
-              <Database className="w-3.5 h-3.5" /> Authority model
-            </div>
-            <p className="text-[10px] leading-relaxed text-[#A99688]">
-              This view is a read-only projection. Claims and lifecycle mutations must use the authenticated ATAX MCP operations, which enforce goal scope, current fencing tokens, leases, tool grants and context budgets.
-            </p>
-            <p className="text-[10px] leading-relaxed text-[#A99688]">
-              Actor labels are audit attribution only; orchestrator, author, executor and verifier roles do not require separate identities.
-            </p>
-          </div>
         </aside>
-      </div>
-
-      <div className="flex items-center justify-between text-[9px] font-mono text-[#715F54]">
-        <span>Canonical snapshot · {formatWhen(snapshot?.fetchedAt || null)}</span>
-        <span>{formatTokens(totalBudgetUsed)} aggregate budget tokens consumed</span>
       </div>
     </div>
   );

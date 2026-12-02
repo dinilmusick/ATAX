@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Check,
   CheckCircle2,
   ExternalLink,
   Eye,
@@ -10,6 +11,7 @@ import {
   RefreshCw,
   RotateCw,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   CAPABILITY_LABELS,
@@ -17,6 +19,7 @@ import {
   type ProviderCatalogEntry,
 } from '../../libraries/providerCatalog';
 import type { ProviderAccountSummary, ProviderTestResult } from '../../types/substrate';
+import { StatusLed } from '../StatusLed';
 
 const CAPABILITY_FILTERS = [
   { id: 'all', label: 'All Capabilities' },
@@ -190,16 +193,11 @@ export function ProvidersAccountsView({
 
       <section className="border border-[#3F2E27] bg-[#1A110E] rounded-sm overflow-hidden">
         <div className="px-4 py-3 border-b border-[#3F2E27] flex flex-wrap items-center justify-between gap-2 bg-[#211613]">
-          <div>
-            <h2 className="text-sm font-semibold text-[#F7F3EC]">
-              Canonical Provider &amp; Capability Catalog
-            </h2>
-            <p className="text-[11px] text-[#A89688]">
-              Select any provider to inspect capabilities, native quota units, and constraints—or register an account below.
-            </p>
-          </div>
+          <h2 className="text-sm font-semibold text-[#F7F3EC]">
+            Provider &amp; Capability Catalog
+          </h2>
           <span className="text-[11px] font-mono text-[#A89688] tabular-nums">
-            {filteredCatalog.length} providers shown
+            {filteredCatalog.length}
           </span>
         </div>
 
@@ -254,17 +252,17 @@ export function ProvidersAccountsView({
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#2E211C] pb-3">
               <div>
                 <h2 className="text-sm font-semibold text-[#F7F3EC]">
-                  Register / Rotate {activeEntry.label} Account
+                  {activeEntry.label} Account
                 </h2>
-                <p className="text-xs text-[#A89688] mt-0.5">{activeEntry.hint}</p>
               </div>
               <button
                 type="button"
+                aria-label="Inspect provider specification"
+                title="Inspect Spec"
                 onClick={() => onInspectProvider(activeEntry)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs border border-[#4A362D] text-[#D8CFC2] hover:border-[#DF6B3B] rounded-sm shrink-0"
+                className="p-1.5 border border-[#4A362D] text-[#D8CFC2] hover:border-[#DF6B3B] rounded-sm shrink-0 cursor-pointer"
               >
                 <Info className="w-3.5 h-3.5 text-[#DF6B3B]" />
-                Inspect Spec
               </button>
             </div>
 
@@ -437,15 +435,7 @@ export function ProvidersAccountsView({
                                 {acct.verifiedIdentity}
                               </span>
                             )}
-                            <span
-                              className={`text-[10px] font-mono px-1.5 py-0.5 border rounded-sm ${
-                                acct.enabled
-                                  ? 'border-green-800 text-[#8CD48C]'
-                                  : 'border-[#6A4E42] text-[#A89688]'
-                              }`}
-                            >
-                              {acct.enabled ? 'ENABLED' : 'DISABLED'}
-                            </span>
+                            <StatusLed status={acct.enabled ? 'active' : 'blocked'} size="sm" />
                           </div>
 
                           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#A89688] font-mono">
@@ -474,78 +464,88 @@ export function ProvidersAccountsView({
                           {entry && (
                             <button
                               type="button"
+                              aria-label="Inspect account"
+                              title="Inspect"
                               onClick={() => onInspectProvider(entry, acct)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] border border-[#4A362D] text-[#D8CFC2] rounded-sm"
+                              className="p-1.5 border border-[#4A362D] text-[#D8CFC2] rounded-sm cursor-pointer"
                             >
                               <Info className="w-3.5 h-3.5" />
-                              Inspect
                             </button>
                           )}
                           <button
                             type="button"
+                            aria-label="Probe account"
+                            title="Probe"
                             disabled={busyKey === key}
                             onClick={() => void onTestAccount(acct)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] border border-[#4A362D] text-[#D8CFC2] rounded-sm disabled:opacity-50"
+                            className="p-1.5 border border-[#4A362D] text-[#D8CFC2] rounded-sm disabled:opacity-50 cursor-pointer"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            Probe
                           </button>
                           <button
                             type="button"
+                            aria-label="Refresh usage"
+                            title="Usage"
                             disabled={busyKey === key}
                             onClick={() => void onRefreshUsage(acct)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] border border-[#4A362D] text-[#D8CFC2] rounded-sm disabled:opacity-50"
+                            className="p-1.5 border border-[#4A362D] text-[#D8CFC2] rounded-sm disabled:opacity-50 cursor-pointer"
                           >
                             <RefreshCw className="w-3.5 h-3.5" />
-                            Usage
                           </button>
                           <button
                             type="button"
+                            aria-label="Rotate credential"
+                            title="Rotate"
                             disabled={busyKey === key}
                             onClick={() => startRotate(acct)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] border border-[#4A362D] text-[#D8CFC2] rounded-sm disabled:opacity-50"
+                            className="p-1.5 border border-[#4A362D] text-[#D8CFC2] rounded-sm disabled:opacity-50 cursor-pointer"
                           >
                             <RotateCw className="w-3.5 h-3.5" />
-                            Rotate
                           </button>
                           <button
                             type="button"
+                            aria-label={acct.enabled ? 'Disable account' : 'Enable account'}
+                            title={acct.enabled ? 'Disable' : 'Enable'}
                             disabled={busyKey === key}
                             onClick={() => void onToggleAccount(acct)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] border border-[#4A362D] text-[#D8CFC2] rounded-sm disabled:opacity-50"
+                            className="p-1.5 border border-[#4A362D] text-[#D8CFC2] rounded-sm disabled:opacity-50 cursor-pointer"
                           >
                             <Power className="w-3.5 h-3.5" />
-                            {acct.enabled ? 'Disable' : 'Enable'}
                           </button>
                           {confirmDeleteKey === key ? (
                             <>
                               <button
                                 type="button"
+                                aria-label="Confirm revoke"
+                                title="Confirm"
                                 onClick={() => {
                                   setConfirmDeleteKey(null);
                                   void onDeleteAccount(acct);
                                 }}
-                                className="px-2.5 py-1 text-[11px] border border-[#C83214] text-[#FF9A7B] rounded-sm"
+                                className="p-1.5 border border-[#C83214] text-[#FF9A7B] rounded-sm cursor-pointer"
                               >
-                                Confirm
+                                <Check className="w-3.5 h-3.5" />
                               </button>
                               <button
                                 type="button"
+                                aria-label="Cancel revoke"
+                                title="Cancel"
                                 onClick={() => setConfirmDeleteKey(null)}
-                                className="px-2 py-1 text-[11px] border border-[#3F2E27] text-[#A89688] rounded-sm"
+                                className="p-1.5 border border-[#3F2E27] text-[#A89688] rounded-sm cursor-pointer"
                               >
-                                Cancel
+                                <X className="w-3.5 h-3.5" />
                               </button>
                             </>
                           ) : (
                             <button
                               type="button"
+                              aria-label="Revoke account"
+                              title="Revoke"
                               disabled={busyKey === key}
                               onClick={() => setConfirmDeleteKey(key)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] border border-[#4A362D] text-[#FF9A7B] rounded-sm disabled:opacity-50"
+                              className="p-1.5 border border-[#4A362D] text-[#FF9A7B] rounded-sm disabled:opacity-50 cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
-                              Revoke
                             </button>
                           )}
                         </div>
