@@ -44,6 +44,7 @@ import {
   getNodePortSchema,
   getVisualState,
   getWorkflowGraph,
+  hydrateWorkflowFromRemote,
   listCustomEdges,
   listObjectVariables,
   listWorkflows,
@@ -125,6 +126,69 @@ function calculateDeadlineHighlight(startAt, deadlineAt, status = 'active') {
   return { level: 'green', strokeColor: '#10B981', label: `${Math.round(ratio * 100)}% remaining` };
 }
 
+async function persistWorkflowToSupabase(db, workflowId, deleted = false) {
+  if (!db?.rpc || db.__isLocalVisualOverlay || !workflowId) return;
+  try {
+    if (deleted) {
+      await db.rpc('atax_mcp_workflow_upsert_v1', {
+        payload: {
+          slug: workflowId,
+          name: workflowId,
+          description: '',
+          status: 'archived',
+          steps: [],
+          edges: [],
+          metadata: {
+            kind: 'atax_capability_workflow',
+            workflowId,
+            deleted: true,
+            deletedAt: new Date().toISOString(),
+          },
+        },
+      });
+      return;
+    }
+    const graph = getWorkflowGraph(workflowId);
+    await db.rpc('atax_mcp_workflow_upsert_v1', {
+      payload: {
+        slug: graph.workflow.id,
+        name: graph.workflow.name,
+        description: graph.workflow.description || '',
+        status: graph.workflow.status || 'draft',
+        steps: graph.capabilityNodes,
+        edges: graph.edges,
+        metadata: {
+          kind: 'atax_capability_workflow',
+          version: 1,
+          workflow: graph.workflow,
+          capabilityNodes: graph.capabilityNodes,
+          aspectNodes: graph.aspectNodes,
+          subWorkflowNodes: graph.subWorkflowNodes,
+          branchingNodes: graph.branchingNodes,
+          stickyNotes: graph.stickyNotes,
+          groupBoxes: graph.groupBoxes,
+          edges: graph.edges,
+        },
+      },
+    });
+  } catch {
+    // Visual store keeps workflow state available even if Supabase RPC is unavailable
+  }
+}
+
+async function hydrateWorkflowsFromSupabase(db) {
+  if (!db?.rpc || db.__isLocalVisualOverlay) return;
+  try {
+    const rows = await db.rpc('atax_mcp_workflows_list_v1', {});
+    if (!Array.isArray(rows)) return;
+    for (const row of rows) {
+      hydrateWorkflowFromRemote(row);
+    }
+  } catch {
+    // Ignore hydration failure when workflow table/RPC is unavailable
+  }
+}
+
 export const visualTools = [
   // 1. Inspect live visual graph layout, hierarchy, and annotations
   tool(
@@ -136,6 +200,9 @@ export const visualTools = [
     }, ['scope_key']),
     async (args, db) => {
       const scopeKey = args.scope_key;
+      if (scopeKey.startsWith('workflow:')) {
+        await hydrateWorkflowsFromSupabase(db);
+      }
       const state = getVisualState();
       const scopeBranching = state.branchingNodes.filter((n) => n.scopeKey === scopeKey);
       const scopeSticky = state.stickyNotes.filter((n) => n.scopeKey === scopeKey);
@@ -562,7 +629,7 @@ export const visualTools = [
       typed: S.bool('Mark edge as typed data flow edge'),
       label: S.optText('Edge label (defaults to "flow")', 60),
     }, ['scope_key', 'source', 'target']),
-    async (args) => {
+    async (args, db) => {
       const created = addCustomEdge({
         scopeKey: args.scope_key,
         source: args.source,
@@ -574,6 +641,9 @@ export const visualTools = [
         typed: args.typed,
         label: args.label,
       });
+      if (args.scope_key?.startsWith('workflow:')) {
+        await persistWorkflowToSupabase(db, args.scope_key.slice('workflow:'.length));
+      }
       return { success: true, edge: created };
     }
   ),
@@ -1082,7 +1152,8 @@ export const visualTools = [
     'List all visual capability workflows',
     'atax:read',
     one('list workflows', {}),
-    async () => {
+    async (_args, db) => {
+      await hydrateWorkflowsFromSupabase(db);
       const workflows = listWorkflows();
       return { workflows, count: workflows.length };
     }
@@ -1094,7 +1165,10 @@ export const visualTools = [
     one('get workflow graph', {
       id: S.text('Workflow ID', 120),
     }, ['id']),
-    async (args) => getWorkflowGraph(args.id)
+    async (args, db) => {
+      await hydrateWorkflowsFromSupabase(db);
+      return getWorkflowGraph(args.id);
+    }
   ),
   tool(
     'atax_workflow_create',
@@ -1105,12 +1179,13 @@ export const visualTools = [
       description: S.optText('Workflow description', 1000),
       status: { type: 'string', enum: ['draft', 'active', 'archived'], description: 'Workflow status' },
     }, ['name']),
-    async (args) => {
+    async (args, db) => {
       const workflow = createWorkflow({
         name: args.name,
         description: args.description,
         status: args.status,
       });
+      await persistWorkflowToSupabase(db, workflow.id);
       return { success: true, workflow };
     }
   ),
@@ -1124,12 +1199,14 @@ export const visualTools = [
       description: S.optText('Updated description', 1000),
       status: { type: 'string', enum: ['draft', 'active', 'archived'] },
     }, ['id']),
-    async (args) => {
+    async (args, db) => {
+      await hydrateWorkflowsFromSupabase(db);
       const workflow = updateWorkflow(args.id, {
         name: args.name,
         description: args.description,
         status: args.status,
       });
+      await persistWorkflowToSupabase(db, workflow.id);
       return { success: true, workflow };
     }
   ),
@@ -1140,7 +1217,11 @@ export const visualTools = [
     one('delete workflow', {
       id: S.text('Workflow ID', 120),
     }, ['id']),
-    async (args) => deleteWorkflow(args.id)
+    async (args, db) => {
+      const result = deleteWorkflow(args.id);
+      await persistWorkflowToSupabase(db, args.id, true);
+      return result;
+    }
   ),
   tool(
     'atax_workflow_capability_node_add',
@@ -1154,7 +1235,8 @@ export const visualTools = [
       x: S.int('Canvas X coordinate', -100000, 100000),
       y: S.int('Canvas Y coordinate', -100000, 100000),
     }, ['workflow_id', 'capability_id', 'x', 'y']),
-    async (args) => {
+    async (args, db) => {
+      await hydrateWorkflowsFromSupabase(db);
       const node = addWorkflowCapabilityNode({
         workflowId: args.workflow_id,
         capabilityId: args.capability_id,
@@ -1163,6 +1245,7 @@ export const visualTools = [
         x: args.x,
         y: args.y,
       });
+      await persistWorkflowToSupabase(db, args.workflow_id);
       return { success: true, node };
     }
   ),
@@ -1173,7 +1256,11 @@ export const visualTools = [
     one('delete workflow capability node', {
       id: S.text('Workflow capability node ID', 120),
     }, ['id']),
-    async (args) => deleteWorkflowCapabilityNode(args.id)
+    async (args, db) => {
+      const result = deleteWorkflowCapabilityNode(args.id);
+      if (result.workflowId) await persistWorkflowToSupabase(db, result.workflowId);
+      return result;
+    }
   ),
   tool(
     'atax_workflow_aspect_node_add',
@@ -1193,7 +1280,8 @@ export const visualTools = [
       x: S.int('Canvas X coordinate', -100000, 100000),
       y: S.int('Canvas Y coordinate', -100000, 100000),
     }, ['workflow_id', 'parent_capability_node_id', 'aspect_kind', 'direction', 'x', 'y']),
-    async (args) => {
+    async (args, db) => {
+      await hydrateWorkflowsFromSupabase(db);
       const node = addWorkflowAspectNode({
         workflowId: args.workflow_id,
         parentCapabilityNodeId: args.parent_capability_node_id,
@@ -1208,6 +1296,7 @@ export const visualTools = [
         x: args.x,
         y: args.y,
       });
+      await persistWorkflowToSupabase(db, args.workflow_id);
       return { success: true, node };
     }
   ),
@@ -1218,7 +1307,11 @@ export const visualTools = [
     one('delete workflow aspect node', {
       id: S.text('Workflow aspect node ID', 120),
     }, ['id']),
-    async (args) => deleteWorkflowAspectNode(args.id)
+    async (args, db) => {
+      const result = deleteWorkflowAspectNode(args.id);
+      if (result.workflowId) await persistWorkflowToSupabase(db, result.workflowId);
+      return result;
+    }
   ),
   tool(
     'atax_workflow_subworkflow_node_add',
@@ -1231,7 +1324,8 @@ export const visualTools = [
       x: S.int('Canvas X coordinate', -100000, 100000),
       y: S.int('Canvas Y coordinate', -100000, 100000),
     }, ['workflow_id', 'target_workflow_id', 'x', 'y']),
-    async (args) => {
+    async (args, db) => {
+      await hydrateWorkflowsFromSupabase(db);
       const node = addWorkflowSubWorkflowNode({
         workflowId: args.workflow_id,
         targetWorkflowId: args.target_workflow_id,
@@ -1239,6 +1333,7 @@ export const visualTools = [
         x: args.x,
         y: args.y,
       });
+      await persistWorkflowToSupabase(db, args.workflow_id);
       return { success: true, node };
     }
   ),
@@ -1249,7 +1344,11 @@ export const visualTools = [
     one('delete sub-workflow node', {
       id: S.text('Workflow sub-workflow node ID', 120),
     }, ['id']),
-    async (args) => deleteWorkflowSubWorkflowNode(args.id)
+    async (args, db) => {
+      const result = deleteWorkflowSubWorkflowNode(args.id);
+      if (result.workflowId) await persistWorkflowToSupabase(db, result.workflowId);
+      return result;
+    }
   ),
 
   // 27b. ScriptNodes (inbuilt <=200-line JS sandbox nodes inside task graphs)
