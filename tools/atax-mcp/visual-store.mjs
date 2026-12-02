@@ -456,6 +456,67 @@ export const BUILTIN_NATIVE_CAPABILITIES = Object.freeze([
     mcpServers: [],
     mcpExports: [],
   },
+  {
+    id: 'builtin-tldraw-mcp',
+    slug: 'tldraw',
+    name: 'tldraw',
+    description:
+      'Remote tldraw MCP server (https://mcp.tldraw.com/mcp) for collaborative whiteboards, diagrams, wireframes, and canvas boards across MCP clients via Streamable HTTP and OAuth sign-in.',
+    status: 'active',
+    isBuiltin: true,
+    isSkillBacked: false,
+    skills: [
+      {
+        skillId: 1,
+        slug: 'tldraw',
+        name: 'tldraw',
+        role: 'primary',
+        priority: 100,
+      },
+      {
+        skillId: 37,
+        slug: 'tldraw-agent',
+        name: 'tldraw Agent',
+        role: 'supporting',
+        priority: 90,
+      },
+    ],
+    services: [
+      {
+        id: 'tldraw:mcp',
+        slug: 'tldraw-mcp',
+        name: 'tldraw MCP',
+        serviceType: 'mcp',
+        description: 'Remote tldraw MCP server over Streamable HTTP with OAuth sign-in.',
+        provider: 'tldraw',
+        transport: 'streamable-http',
+        baseUri: 'https://mcp.tldraw.com/mcp',
+        authReference: null,
+        status: 'active',
+        sourceKind: 'inbuilt_native',
+        operationsCount: 0,
+        linkedAccounts: [],
+      },
+    ],
+    scripts: [],
+    repos: [],
+    endpoints: [],
+    mcpServers: [
+      {
+        id: 'builtin-mcp-tldraw',
+        slug: 'tldraw',
+        name: 'tldraw',
+        description:
+          'Remote tldraw MCP server (Streamable HTTP + OAuth sign-in) for Claude Code, Claude Desktop/Web, Codex CLI, ChatGPT Desktop/Web, Cursor, VS Code, Antigravity, Gemini CLI, and compatible MCP clients.',
+        serverUri: 'https://mcp.tldraw.com/mcp',
+        transport: 'streamable-http',
+        authReference: null,
+        status: 'active',
+        tools: [],
+      },
+    ],
+    mcpExports: [],
+  },
 ]);
 
 export function mergeCapabilitiesWithStore(baseCapabilities = []) {
