@@ -129,16 +129,21 @@ function poolName(alias) {
   return 'FMRL-POOL-' + clean + '-' + suffix;
 }
 
-export async function ensureGithubFmrlPool({db,fetcher,selected}) {
+async function deleteRepoAllow404(fetcher, repository, token) {
+  const response = await fetcher(API + '/repos/' + repository, { method: 'DELETE', headers: headers(token) });
+  if (response.status === 204 || response.status === 404) return;
+  let data = null;
+  try { data = await response.json(); } catch {}
+  throw new Error('GitHub API DELETE failed (HTTP ' + response.status + ')' + (data?.message ? ': ' + data.message : ''));
+}
+
+export async function ensureGithubFmrlPool({db,fetcher,selected,secretWriter=putSecret}) {
   const leased=await db.rpc('atax_fmrl_pool_lease_v1',{provider_in:'github',account_alias_in:selected.alias});
   if(leased?.status==='active') return leased;
   if(leased?.status==='expired' && leased.repository_full_name) {
-    try {
-      await gh(fetcher,API + '/repos/' + leased.repository_full_name,selected.token,'DELETE');
-      await verify404(fetcher,leased.repository_full_name);
-    } finally {
-      await db.rpc('atax_fmrl_pool_retire_v1',{pool_id_in:leased.pool_id});
-    }
+    await deleteRepoAllow404(fetcher,leased.repository_full_name,selected.token);
+    await verify404(fetcher,leased.repository_full_name);
+    await db.rpc('atax_fmrl_pool_retire_v1',{pool_id_in:leased.pool_id});
   }
   const identity=await gh(fetcher,API + '/user',selected.token);
   const name=poolName(selected.alias);
@@ -148,15 +153,20 @@ export async function ensureGithubFmrlPool({db,fetcher,selected}) {
     private:false,
     auto_init:true,
   });
-  if(created.full_name!==identity.login + '/' + name) throw new Error('FMRL pool owner verification failed');
-  await putFile(fetcher,created.full_name,WORKFLOW_PATH,POOL_WORKFLOW,selected.token,'chore: install ATAX FMRL pooled CI bridge');
-  await putSecret(fetcher,created.full_name,selected.token,'FMRL_PRIVATE_REPO_TOKEN',selected.token);
-  return db.rpc('atax_fmrl_pool_register_v1',{
-    provider_in:'github',
-    account_alias_in:selected.alias,
-    repository_provider_in:'github',
-    repository_full_name_in:created.full_name,
-  });
+  try {
+    if(created.full_name!==identity.login + '/' + name) throw new Error('FMRL pool owner verification failed');
+    await putFile(fetcher,created.full_name,WORKFLOW_PATH,POOL_WORKFLOW,selected.token,'chore: install ATAX FMRL pooled CI bridge');
+    await secretWriter(fetcher,created.full_name,selected.token,'FMRL_PRIVATE_REPO_TOKEN',selected.token);
+    return await db.rpc('atax_fmrl_pool_register_v1',{
+      provider_in:'github',
+      account_alias_in:selected.alias,
+      repository_provider_in:'github',
+      repository_full_name_in:created.full_name,
+    });
+  } catch (err) {
+    try { await deleteRepoAllow404(fetcher,created.full_name,selected.token); } catch {}
+    throw err;
+  }
 }
 
 export async function configureGithubFmrlRun({db,fetcher,selected,pool,requestId,repository,ref,event,workflow,mode,branch,secretWriter=putSecret}) {
