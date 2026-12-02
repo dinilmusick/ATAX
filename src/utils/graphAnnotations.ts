@@ -17,7 +17,10 @@ import type {
   ObjectVariableOperation,
   PortDataType,
   SavedNodePositionsMap,
+  ScriptNodeItem,
   StickyNoteItem,
+  TaskChecklistStepItem,
+  TaskChecklistStepLink,
   TaskExecutionActorType,
   VariableScopeLevel,
   WorkflowAspectNodeItem,
@@ -49,6 +52,8 @@ export const DEFAULT_NODE_BODY_COLORS: Record<NodeTypeKey, string> = {
   multi_in_single_out: '#0B2A30',
   single_in_multi_out: '#331016',
   fan_out: '#162712',
+  script_node: '#111B18',
+  task_checklist: '#16121E',
 };
 
 export const NODE_COLOR_PRESETS: Array<{ label: string; color: string }> = [
@@ -98,6 +103,8 @@ const STORAGE_KEYS = {
   workflowSubWorkflowNodes: 'atax.workflowSubWorkflowNodes.v1',
   nodePortSchemas: 'atax.nodePortSchemas.v1',
   attachedCapabilities: 'atax.attachedCapabilities.v1',
+  scriptNodes: 'atax.scriptNodes.v1',
+  taskSteps: 'atax.taskSteps.v1',
 };
 
 function canUseStorage(): boolean {
@@ -141,6 +148,8 @@ export function syncVisualStateToServer(): void {
         nodeColors: loadNodeColorPreferences(),
         deadlineOverrides: loadDeadlineOverrides(),
         nodePortSchemas: loadNodePortSchemas(),
+        scriptNodes: loadScriptNodes(),
+        taskSteps: loadTaskSteps(),
       };
       await fetch('/api/substrate/visual-state', {
         method: 'POST',
@@ -203,6 +212,12 @@ export async function pullVisualStateFromServer(): Promise<boolean> {
     }
     if (Array.isArray(data.attachedCapabilities)) {
       writeJsonToStorage(STORAGE_KEYS.attachedCapabilities, data.attachedCapabilities, false);
+    }
+    if (Array.isArray(data.scriptNodes)) {
+      writeJsonToStorage(STORAGE_KEYS.scriptNodes, data.scriptNodes, false);
+    }
+    if (Array.isArray(data.taskSteps)) {
+      writeJsonToStorage(STORAGE_KEYS.taskSteps, data.taskSteps, false);
     }
     if (data.savedPositions && typeof data.savedPositions === 'object') {
       writeJsonToStorage(STORAGE_KEYS.savedPositions, data.savedPositions, false);
@@ -934,3 +949,107 @@ export function isPointInsideRect(
 ): boolean {
   return px >= rect.x && px <= rect.x + rect.width && py >= rect.y && py <= rect.y + rect.height;
 }
+
+export function sanitizeStepExternalUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function loadScriptNodes(): ScriptNodeItem[] {
+  const parsed = readJsonFromStorage<unknown>(STORAGE_KEYS.scriptNodes, []);
+  return Array.isArray(parsed) ? (parsed as ScriptNodeItem[]) : [];
+}
+
+export function saveScriptNodes(items: ScriptNodeItem[]): void {
+  writeJsonToStorage(STORAGE_KEYS.scriptNodes, items);
+}
+
+export function createScriptNode(
+  scopeKey: string,
+  x: number,
+  y: number,
+  title?: string,
+  code?: string
+): ScriptNodeItem {
+  return {
+    id: `script-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    scopeKey,
+    title: title?.trim() || 'Script',
+    code:
+      code !== undefined
+        ? code
+        : "// Runs inside ATAX's sandboxed JS engine\nconst steps = ['parse', 'verify'];\nconsole.log('ready:', steps.join(' -> '));\nsteps.length;",
+    x: Math.round(x),
+    y: Math.round(y),
+    width: 320,
+    height: 256,
+    runCount: 0,
+    lastRunAt: null,
+    lastOutput: null,
+    lastLogs: [],
+    lastError: null,
+    lastDurationMs: null,
+  };
+}
+
+export function loadTaskSteps(): TaskChecklistStepItem[] {
+  const parsed = readJsonFromStorage<unknown>(STORAGE_KEYS.taskSteps, []);
+  return Array.isArray(parsed) ? (parsed as TaskChecklistStepItem[]) : [];
+}
+
+export function saveTaskSteps(items: TaskChecklistStepItem[]): void {
+  writeJsonToStorage(STORAGE_KEYS.taskSteps, items);
+}
+
+export function createTaskStep(
+  scopeKey: string,
+  taskId: string,
+  title: string,
+  order = 0,
+  opts?: {
+    capabilitySlugs?: string[];
+    scriptNodeIds?: string[];
+    links?: TaskChecklistStepLink[];
+  }
+): TaskChecklistStepItem {
+  const cleanLinks: TaskChecklistStepLink[] = (opts?.links || [])
+    .map((l, idx) => {
+      const safe = sanitizeStepExternalUrl(l.url);
+      if (!safe) return null;
+      return {
+        id: l.id || `lnk-${Date.now()}-${idx}`,
+        label: l.label?.trim() || safe,
+        url: safe,
+      };
+    })
+    .filter((item): item is TaskChecklistStepLink => item !== null);
+
+  return {
+    id: `step-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    scopeKey,
+    taskId,
+    title: title.trim() || 'Execution step',
+    completed: false,
+    completedAt: null,
+    completedBy: null,
+    capabilitySlugs: Array.isArray(opts?.capabilitySlugs)
+      ? Array.from(new Set(opts.capabilitySlugs.map((s) => s.trim()).filter(Boolean)))
+      : [],
+    scriptNodeIds: Array.isArray(opts?.scriptNodeIds)
+      ? Array.from(new Set(opts.scriptNodeIds.map((s) => s.trim()).filter(Boolean)))
+      : [],
+    links: cleanLinks,
+    createdAt: new Date().toISOString(),
+    order,
+  };
+}
+

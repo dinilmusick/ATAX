@@ -9,7 +9,9 @@ import {
   createFieldBreakNode,
   createGroupingBox,
   createObjectVariable,
+  createScriptNode,
   createStickyNote,
+  createTaskStep,
   DEFAULT_NODE_BODY_COLORS,
   defaultPortLabelsForBranching,
   ensureUniqueStickyNoteName,
@@ -19,6 +21,7 @@ import {
   normalizeScopedVariables,
   resolveNodeBodyColor,
   resolveScopedContextNotes,
+  sanitizeStepExternalUrl,
 } from './graphAnnotations';
 
 test('DEFAULT_NODE_BODY_COLORS assigns distinct body colors to each node type', () => {
@@ -229,4 +232,32 @@ test('createFieldBreakNode initializes break_output and break_input specs cleanl
   assert.equal(breakIn.fields.length, 1);
   assert.equal(breakIn.fields[0].name, 'field_1');
 });
+
+test('sanitizeStepExternalUrl permits only http/https URLs and createScriptNode/createTaskStep scaffold clean items', () => {
+  assert.equal(sanitizeStepExternalUrl('https://example.com/docs?q=1'), 'https://example.com/docs?q=1');
+  assert.equal(sanitizeStepExternalUrl('http://localhost:3000/test'), 'http://localhost:3000/test');
+  assert.equal(sanitizeStepExternalUrl('javascript:alert(1)'), null);
+  assert.equal(sanitizeStepExternalUrl('data:text/html,hi'), null);
+  assert.equal(sanitizeStepExternalUrl('not a url'), null);
+
+  const script = createScriptNode('visions:task:t1', 120, 220, 'Transform Data', 'return 42;');
+  assert.equal(script.scopeKey, 'visions:task:t1');
+  assert.equal(script.title, 'Transform Data');
+  assert.equal(script.code, 'return 42;');
+  assert.equal(script.runCount, 0);
+
+  const step = createTaskStep('visions:task:t1', 't1', 'Run transformation', 1, {
+    capabilitySlugs: ['atax-tooling', 'atax-tooling'],
+    scriptNodeIds: [script.id],
+    links: [
+      { id: '1', label: 'Good', url: 'https://atax.dev' },
+      { id: '2', label: 'Evil', url: 'javascript:alert(1)' },
+    ],
+  });
+  assert.deepEqual(step.capabilitySlugs, ['atax-tooling']);
+  assert.deepEqual(step.scriptNodeIds, [script.id]);
+  assert.equal(step.links.length, 1);
+  assert.equal(step.links[0].url, 'https://atax.dev/');
+});
+
 

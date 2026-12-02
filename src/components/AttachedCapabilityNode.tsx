@@ -17,6 +17,7 @@ export interface AttachedCapabilityNodeData extends Record<string, unknown> {
   description?: string;
   usageCount?: number;
   isActive?: boolean;
+  hideHandles?: boolean;
   customBodyColor?: string;
   onDelete?: (id: string) => void;
 }
@@ -122,14 +123,16 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
       </div>
 
       {/* Source handle connecting to in-cap:capabilities */}
-      <Handle
-        type="source"
-        position={Position.Right}
-        id="out-cap:capabilities"
-        title="Capability output (connect to node Capabilities input)"
-        style={{ backgroundColor: accentColor }}
-        className="!w-3 !h-3 !border-2 !border-[#0A0D12] !-right-1.5 transition-transform hover:!scale-125 cursor-crosshair"
-      />
+      {!item.hideHandles && (
+        <Handle
+          type="source"
+          position={Position.Right}
+          id="out-cap:capabilities"
+          title="Capability output (connect to node Capabilities input)"
+          style={{ backgroundColor: accentColor }}
+          className="!w-3 !h-3 !border-2 !border-[#0A0D12] !-right-1.5 transition-transform hover:!scale-125 cursor-crosshair"
+        />
+      )}
     </div>
   );
 });

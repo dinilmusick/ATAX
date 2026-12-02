@@ -1,5 +1,4 @@
 import type { Edge } from '@xyflow/react';
-import { MarkerType } from '@xyflow/react';
 import type {
   AttachedCapabilityItem,
   CapabilityRecord,
@@ -7,30 +6,38 @@ import type {
   GroupingBoxItem,
   ObjectVariableItem,
   PortDataType,
+  ScriptNodeItem,
   StickyNoteItem,
+  TaskChecklistStepItem,
   TaskCheckpointSummary,
-  TaskExecutionActorType,
   TaskGraphNodeData,
 } from '../types/substrate';
 import type { HumanTaskWorkspaceView } from './humanTaskWorkspace';
 
-export const TASK_WORKBENCH_NODE_SIZE = { width: 410, height: 356 };
-export const AGENT_WORKBENCH_NODE_SIZE = { width: 404, height: 292 };
+export const TASK_CHECKLIST_NODE_SIZE = { width: 500, height: 430 };
+export const TASK_HEARTBEAT_NODE_SIZE = { width: 320, height: 156 };
 
-export function getTaskWorkbenchNodeSize(
-  actorType: TaskExecutionActorType | string | undefined
-): { width: number; height: number } {
-  return actorType === 'human' ? TASK_WORKBENCH_NODE_SIZE : AGENT_WORKBENCH_NODE_SIZE;
-}
-
-export interface TaskWorkbenchNodeData extends Record<string, unknown> {
+export interface TaskChecklistNodeData extends Record<string, unknown> {
   id: string;
   task: TaskGraphNodeData;
   humanWorkspace: HumanTaskWorkspaceView | null;
+  steps: TaskChecklistStepItem[];
+  availableCapabilities: Array<{ slug: string; name: string }>;
+  availableScripts: ScriptNodeItem[];
   loadingWorkspace?: boolean;
   workspaceError?: string | null;
   onRefreshWorkspace?: () => void;
   onTaskMutated?: () => void;
+  onAddStep?: (input: {
+    title: string;
+    capabilitySlugs?: string[];
+    scriptNodeIds?: string[];
+    links?: Array<{ label: string; url: string }>;
+  }) => void;
+  onUpdateStep?: (stepId: string, patch: Partial<TaskChecklistStepItem>) => void;
+  onToggleStep?: (stepId: string) => void;
+  onDeleteStep?: (stepId: string) => void;
+  onRunScript?: (scriptId: string) => void;
   customBodyColor?: string;
 }
 
@@ -53,7 +60,7 @@ export interface TaskInternalProjectionResult {
   attachedCapabilities: AttachedCapabilityItem[];
   objectVariables: ObjectVariableItem[];
   evalNodes: EvalNodeItem[];
-  workbenchNode: {
+  checklistNode: {
     id: string;
     x: number;
     y: number;
@@ -71,41 +78,12 @@ function mapCheckpointStatus(status: TaskCheckpointSummary['status']): 'pass' | 
   return 'pending';
 }
 
-function makeInternalEdge(
-  id: string,
-  source: string,
-  target: string,
-  sourceHandle: string,
-  targetHandle: string,
-  color: string,
-  label?: string
-): Edge {
-  return {
-    id,
-    source,
-    target,
-    sourceHandle,
-    targetHandle,
-    type: 'smoothstep',
-    label,
-    style: { stroke: color, strokeWidth: 1.75, opacity: 0.78 },
-    labelStyle: label ? { fill: '#D8CFC2', fontSize: 10, fontFamily: 'monospace' } : undefined,
-    labelBgStyle: label ? { fill: '#18100D', fillOpacity: 0.85 } : undefined,
-    markerEnd: {
-      type: MarkerType.ArrowClosed,
-      color,
-      width: 13,
-      height: 13,
-    },
-  };
-}
-
-export function getTaskWorkbenchNodeId(taskId: string): string {
-  return `task-workbench:${taskId}`;
+export function getTaskChecklistNodeId(taskId: string): string {
+  return `task-checklist:${taskId}`;
 }
 
 export function isProjectedTaskInternalNodeId(id: string, taskId: string): boolean {
-  return id === getTaskWorkbenchNodeId(taskId) || id.startsWith(`task-internal:${taskId}:`);
+  return id === getTaskChecklistNodeId(taskId) || id.startsWith(`task-internal:${taskId}:`);
 }
 
 function isActivelyRunningState(task: TaskGraphNodeData): boolean {
@@ -179,7 +157,7 @@ export function resolveCapabilityTelemetry(
     }
   }
 
-  let matchedCapEnv = (exec.capabilities || []).find((c) => {
+  const matchedCapEnv = (exec.capabilities || []).find((c) => {
     const slugLower = c.capabilitySlug.trim().toLowerCase();
     const nameLower = c.capabilityName.trim().toLowerCase();
     return candidates.includes(slugLower) || candidates.includes(nameLower);
@@ -216,11 +194,9 @@ export function buildTaskInternalProjection(
   } = input;
 
   const prefix = `task-internal:${task.id}`;
-  const workbenchId = getTaskWorkbenchNodeId(task.id);
-  const workbenchSize = getTaskWorkbenchNodeSize(task.executionActorType);
-  const workbenchX = 680;
-  const workbenchY = 90;
-  const inputType: PortDataType = task.inputType || 'any';
+  const checklistId = getTaskChecklistNodeId(task.id);
+  const checklistX = 636;
+  const checklistY = 204;
   const outputType: PortDataType = task.outputType || 'any';
   const running = isActivelyRunningState(task);
   const exec = task.execution;
@@ -230,7 +206,6 @@ export function buildTaskInternalProjection(
   const attachedCapabilities: AttachedCapabilityItem[] = [];
   const objectVariables: ObjectVariableItem[] = [];
   const evalNodes: EvalNodeItem[] = [];
-  const edges: Edge[] = [];
 
   // 1. Left Column: Task Instructions, Context, and Resources inside a Context & Brief Frame
   const ctxNotesToBuild: Array<{
@@ -315,22 +290,12 @@ export function buildTaskInternalProjection(
       color: spec.color,
       x: 42,
       y: noteY,
-      width: 268,
+      width: 276,
       height: spec.height,
       readOnly: true,
       taskId: task.id,
       usageCount: tel.usageCount,
     });
-    edges.push(
-      makeInternalEdge(
-        `${prefix}:edge:${spec.id}->wb`,
-        spec.id,
-        workbenchId,
-        'out-ctx:context',
-        'in-ctx:context',
-        '#FBBF24'
-      )
-    );
     noteY += spec.height + 24;
   }
 
@@ -340,20 +305,28 @@ export function buildTaskInternalProjection(
     title: 'Context & Brief',
     color: '#F59E0B',
     x: 20,
-    y: 22,
-    width: 312,
-    height: Math.max(240, noteY - 22 + 12),
+    y: 24,
+    width: 320,
+    height: Math.max(240, noteY - 24 + 12),
   });
 
-  // 2. Heartbeat & Execution Feed notes (unified for both Agent & Human task graphs)
+  // 2. Top-Center Heartbeat Sticky Note (shows live task status & heartbeat for both Agent & Human tasks)
   const hb = exec?.heartbeat;
   const hbAt = hb?.heartbeatAt || task.occupancy.heartbeatAt || null;
-  const hbText =
+  const leaseStatusLabel =
+    task.occupancy.leaseState === 'lease_valid'
+      ? `Leased (${task.occupancy.agentDisplayLabel || 'actor'})`
+      : task.occupancy.leaseState === 'lease_expired'
+        ? 'Lease expired'
+        : 'Open socket';
+  const statusHeader = `Status: ${task.status.toUpperCase()} · Verify: ${task.verificationStatus.toUpperCase()} · ${leaseStatusLabel}`;
+  const hbDetail =
     hb?.text ||
     task.occupancy.currentStep ||
     (task.occupancy.leaseState === 'lease_valid'
-      ? `Active lease held by ${task.occupancy.agentDisplayLabel || 'actor'}`
-      : '');
+      ? `Active execution on ${task.readableKey}`
+      : 'Awaiting step execution');
+  const hbText = `${statusHeader}\n${hbDetail}`;
   const hbNoteId = hb?.noteId || `heartbeat-note:${task.id}`;
   const hbCount = exec?.heartbeatCount ?? (hbAt ? 1 : 0);
 
@@ -363,10 +336,10 @@ export function buildTaskInternalProjection(
     name: task.executionActorType === 'human' ? 'Human Heartbeat' : 'Agent Heartbeat',
     text: hbText,
     color: '#BBF7D0',
-    x: 24,
-    y: -195,
-    width: 260,
-    height: 152,
+    x: checklistX + Math.round((TASK_CHECKLIST_NODE_SIZE.width - TASK_HEARTBEAT_NODE_SIZE.width) / 2),
+    y: 24,
+    width: TASK_HEARTBEAT_NODE_SIZE.width,
+    height: TASK_HEARTBEAT_NODE_SIZE.height,
     isHeartbeat: true,
     readOnly: true,
     heartbeatAt: hbAt,
@@ -374,29 +347,7 @@ export function buildTaskInternalProjection(
     usageCount: hbCount,
   });
 
-  const execLog = exec?.executionLog || [];
-  if (execLog.length > 0) {
-    const logLines = execLog.slice(0, 5).map((entry) => {
-      const tag = entry.category.replace(/_/g, ' ');
-      return `[${tag}] ${entry.message}`;
-    });
-    stickyNotes.push({
-      id: `${prefix}:exec-log`,
-      scopeKey,
-      name: 'Execution Feed',
-      text: logLines.join('\n'),
-      color: '#BBF7D0',
-      x: workbenchX + 290,
-      y: -195,
-      width: 310,
-      height: 158,
-      readOnly: true,
-      taskId: task.id,
-      usageCount: execLog.length,
-    });
-  }
-
-  // 3. Mid-Left Column: Required Capabilities & Input Port Variable
+  // 3. Mid-Left Column: Required Capabilities & Input Port Variable (detached handleless nodes)
   const existingCapSlugsInScope = new Set(
     existingAttachedCaps
       .filter((ac) => ac.scopeKey === scopeKey)
@@ -432,7 +383,7 @@ export function buildTaskInternalProjection(
     rawCapabilitySlugs.push({ slug: toolSlug });
   }
 
-  let midLeftY = 44;
+  let midLeftY = 24;
   rawCapabilitySlugs.forEach((entry, idx) => {
     if (existingCapSlugsInScope.has(entry.slug.toLowerCase())) return;
     const match = capabilitiesCatalog.find(
@@ -449,7 +400,7 @@ export function buildTaskInternalProjection(
       targetSlug: match?.slug || entry.slug,
       title: match?.name || entry.title || entry.slug,
       description: match?.description || entry.description || `Capability ${entry.slug}`,
-      x: 382,
+      x: 376,
       y: midLeftY,
     };
     const tel = resolveCapabilityTelemetry(task, candidateCap);
@@ -458,16 +409,6 @@ export function buildTaskInternalProjection(
       usageCount: Math.max(entry.usageCount ?? 0, tel.usageCount),
       isActive: Boolean(entry.isActive || tel.isActive),
     });
-    edges.push(
-      makeInternalEdge(
-        `${prefix}:edge:${capNodeId}->wb`,
-        capNodeId,
-        workbenchId,
-        'out-cap:capabilities',
-        'in-cap:capabilities',
-        '#2DD4BF'
-      )
-    );
     midLeftY += 132;
   });
 
@@ -486,26 +427,38 @@ export function buildTaskInternalProjection(
       id: varInId,
       scopeKey,
       operation: 'get',
-      x: 368,
-      y: Math.max(midLeftY + 12, 220),
+      x: 376,
+      y: Math.max(midLeftY + 12, 204),
       usageCount: inputCount,
       isActiveUsage: Boolean(running && inputCount > 0),
     });
-    edges.push(
-      makeInternalEdge(
-        `${prefix}:edge:${varInId}->wb`,
-        varInId,
-        workbenchId,
-        `get:${inputPortDef.valueType}`,
-        `in-typed:${inputType}`,
-        '#14B8A6',
-        inputPortDef.valueType
-      )
-    );
   }
 
-  // 4. Right Column: Checkpoints / Eval Gates & Output Port Variable (NO subtasks)
-  let rightY = 40;
+  // 4. Right Column: Execution Feed, Checkpoints / Eval Gates & Output Port Variable (NO subtasks, NO edges)
+  const execLog = exec?.executionLog || [];
+  let rightY = 24;
+  if (execLog.length > 0) {
+    const logLines = execLog.slice(0, 5).map((entry) => {
+      const tag = entry.category.replace(/_/g, ' ');
+      return `[${tag}] ${entry.message}`;
+    });
+    stickyNotes.push({
+      id: `${prefix}:exec-log`,
+      scopeKey,
+      name: 'Execution Feed',
+      text: logLines.join('\n'),
+      color: '#BBF7D0',
+      x: 1180,
+      y: rightY,
+      width: 290,
+      height: 156,
+      readOnly: true,
+      taskId: task.id,
+      usageCount: execLog.length,
+    });
+    rightY += 180;
+  }
+
   const checkpoints = task.checkpoints || [];
   const evalCountsByPred = exec?.evalPredicateCounts || {};
   const totalEvalCount = exec?.evalUsageCount ?? 0;
@@ -525,23 +478,13 @@ export function buildTaskInternalProjection(
         expectedValue: cp.objective || 'verified',
         evaluatorScript: task.evalScript || 'nonempty',
         lastStatus: mapCheckpointStatus(cp.status),
-        x: 1170,
+        x: 1180,
         y: rightY,
         usageCount: Math.max(predCount, totalEvalCount > 0 && idx === 0 ? totalEvalCount : 0),
         isActiveUsage: Boolean(
           running && exec?.executionLog?.[0] && (exec.executionLog[0].category === 'verification' || exec.executionLog[0].category === 'evidence')
         ),
       });
-      edges.push(
-        makeInternalEdge(
-          `${prefix}:edge:wb->${evalId}`,
-          workbenchId,
-          evalId,
-          `out-typed:${outputType}`,
-          `source-in:${outputType}`,
-          '#A78BFA'
-        )
-      );
       rightY += 170;
     });
   } else if (task.evalScript && task.evalScript.trim()) {
@@ -559,23 +502,13 @@ export function buildTaskInternalProjection(
           : task.verificationStatus === 'failed'
             ? 'fail'
             : 'pending',
-      x: 1170,
+      x: 1180,
       y: rightY,
       usageCount: totalEvalCount,
       isActiveUsage: Boolean(
         running && exec?.executionLog?.[0] && (exec.executionLog[0].category === 'verification' || exec.executionLog[0].category === 'evidence')
       ),
     });
-    edges.push(
-      makeInternalEdge(
-        `${prefix}:edge:wb->${evalId}`,
-        workbenchId,
-        evalId,
-        `out-typed:${outputType}`,
-        `source-in:${outputType}`,
-        '#A78BFA'
-      )
-    );
     rightY += 170;
   }
 
@@ -588,22 +521,11 @@ export function buildTaskInternalProjection(
       id: varOutId,
       scopeKey,
       operation: 'set',
-      x: 1182,
-      y: Math.max(rightY + 12, 220),
+      x: 1180,
+      y: Math.max(rightY + 12, 204),
       usageCount: outputCount,
       isActiveUsage: Boolean(running && outputCount > 0),
     });
-    edges.push(
-      makeInternalEdge(
-        `${prefix}:edge:wb->${varOutId}`,
-        workbenchId,
-        varOutId,
-        `out-typed:${outputType}`,
-        `set:${outputPortDef.valueType}`,
-        '#F59E0B',
-        outputPortDef.valueType
-      )
-    );
   }
 
   return {
@@ -612,15 +534,15 @@ export function buildTaskInternalProjection(
     attachedCapabilities,
     objectVariables,
     evalNodes,
-    workbenchNode: {
-      id: workbenchId,
-      x: workbenchX,
-      y: workbenchY,
-      width: workbenchSize.width,
-      height: workbenchSize.height,
+    checklistNode: {
+      id: checklistId,
+      x: checklistX,
+      y: checklistY,
+      width: TASK_CHECKLIST_NODE_SIZE.width,
+      height: TASK_CHECKLIST_NODE_SIZE.height,
       task,
       humanWorkspace,
     },
-    edges,
+    edges: [],
   };
 }

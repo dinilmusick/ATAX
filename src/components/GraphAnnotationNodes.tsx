@@ -16,6 +16,7 @@ export interface StickyNoteNodeData extends Record<string, unknown> {
   activeContext?: boolean;
   usageCount?: number;
   disableFloat?: boolean;
+  hideHandles?: boolean;
   onUpdateName?: (id: string, name: string) => void;
   onUpdateText: (id: string, text: string) => void;
   onUpdateColor: (id: string, color: string) => void;
@@ -183,7 +184,7 @@ export const StickyNoteNode = React.memo(function StickyNoteNode({
         )}
       </div>
 
-      {!note.isHeartbeat && (
+      {!note.isHeartbeat && !note.hideHandles && (
         <Handle
           id="out-ctx:context"
           type="source"

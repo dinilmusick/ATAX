@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { TaskGraphNodeData } from '../types/substrate';
 import {
-  AGENT_WORKBENCH_NODE_SIZE,
-  TASK_WORKBENCH_NODE_SIZE,
+  TASK_CHECKLIST_NODE_SIZE,
+  TASK_HEARTBEAT_NODE_SIZE,
   buildTaskInternalProjection,
-  getTaskWorkbenchNodeId,
+  getTaskChecklistNodeId,
   isProjectedTaskInternalNodeId,
 } from './taskGraphInternals';
 import { buildParentPortVariables } from './graphFields';
@@ -62,7 +62,7 @@ function sampleTask(overrides: Partial<TaskGraphNodeData> = {}): TaskGraphNodeDa
   };
 }
 
-test('buildTaskInternalProjection projects human task context, resources, heartbeat, capabilities, ports, checkpoints, and workbench without overlap', () => {
+test('buildTaskInternalProjection centers Heartbeat & Checklist with zero internal edges and zero overlap', () => {
   const task = sampleTask();
   const scopeKey = 'visions:task:task-abc';
   const parentPortVars = buildParentPortVariables({
@@ -91,27 +91,35 @@ test('buildTaskInternalProjection projects human task context, resources, heartb
     parentPortVars,
   });
 
-  assert.equal(proj.workbenchNode.id, getTaskWorkbenchNodeId('task-abc'));
-  assert.equal(proj.workbenchNode.width, TASK_WORKBENCH_NODE_SIZE.width);
-  assert.equal(proj.workbenchNode.height, TASK_WORKBENCH_NODE_SIZE.height);
-  assert.equal(isProjectedTaskInternalNodeId(proj.workbenchNode.id, 'task-abc'), true);
+  assert.equal(proj.checklistNode.id, getTaskChecklistNodeId('task-abc'));
+  assert.equal(proj.checklistNode.width, TASK_CHECKLIST_NODE_SIZE.width);
+  assert.equal(proj.checklistNode.height, TASK_CHECKLIST_NODE_SIZE.height);
+  assert.equal(isProjectedTaskInternalNodeId(proj.checklistNode.id, 'task-abc'), true);
+  assert.equal(proj.edges.length, 0);
+
+  const hbNote = proj.stickyNotes.find((n) => n.name === 'Human Heartbeat' && n.isHeartbeat);
+  assert.ok(hbNote);
+  assert.equal(hbNote.width, TASK_HEARTBEAT_NODE_SIZE.width);
+  assert.equal(hbNote.height, TASK_HEARTBEAT_NODE_SIZE.height);
+  assert.match(hbNote.text, /Status: WAITING/);
+  assert.ok(hbNote.y + hbNote.height < proj.checklistNode.y);
+
   assert.equal(proj.groupBoxes.length, 1);
   assert.ok(proj.stickyNotes.some((n) => n.name === 'Instructions'));
   assert.ok(proj.stickyNotes.some((n) => n.name === 'Task Context'));
   assert.ok(proj.stickyNotes.some((n) => n.name === 'Security Runbook'));
-  assert.ok(proj.stickyNotes.some((n) => n.name === 'Human Heartbeat' && n.isHeartbeat));
   assert.equal(proj.attachedCapabilities.length, 2);
   assert.equal(proj.attachedCapabilities[0].title, 'GitHub OAuth');
   assert.equal(proj.evalNodes.length, 1);
   assert.equal(proj.evalNodes[0].lastStatus, 'pass');
   assert.equal(proj.objectVariables.length, 2);
-  assert.ok(proj.edges.length >= 6);
 
   for (const cap of proj.attachedCapabilities) {
-    assert.ok(cap.x + 210 < proj.workbenchNode.x);
+    assert.ok(cap.x > proj.groupBoxes[0].x + proj.groupBoxes[0].width);
+    assert.ok(cap.x + 210 < proj.checklistNode.x);
   }
   for (const ev of proj.evalNodes) {
-    assert.ok(ev.x > proj.workbenchNode.x + proj.workbenchNode.width);
+    assert.ok(ev.x > proj.checklistNode.x + proj.checklistNode.width);
   }
 });
 
@@ -119,6 +127,7 @@ test('buildTaskInternalProjection projects agent heartbeat, lifetime usage count
   const task = sampleTask({
     id: 'task-agent-1',
     executionActorType: 'agent',
+    status: 'running',
     humanWorkspace: null,
     checkpoints: [],
     evalScript: 'nonempty',
@@ -194,8 +203,7 @@ test('buildTaskInternalProjection projects agent heartbeat, lifetime usage count
     ],
   });
 
-  assert.equal(proj.workbenchNode.width, AGENT_WORKBENCH_NODE_SIZE.width);
-  assert.equal(proj.workbenchNode.height, AGENT_WORKBENCH_NODE_SIZE.height);
+  assert.equal(proj.edges.length, 0);
   assert.ok(!proj.attachedCapabilities.some((c) => c.targetSlug === 'runner-vm'));
 
   const ghCap = proj.attachedCapabilities.find((c) => c.targetSlug === 'github-oauth');
@@ -210,6 +218,8 @@ test('buildTaskInternalProjection projects agent heartbeat, lifetime usage count
   const hbNote = proj.stickyNotes.find((n) => n.name === 'Agent Heartbeat');
   assert.ok(hbNote);
   assert.equal(hbNote.usageCount, 5);
+  assert.match(hbNote.text, /Status: RUNNING/);
+  assert.match(hbNote.text, /Running unit checks/);
 
   assert.ok(proj.stickyNotes.some((n) => n.name === 'Execution Feed'));
   assert.equal(proj.evalNodes.length, 1);

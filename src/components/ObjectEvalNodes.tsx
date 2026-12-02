@@ -22,6 +22,7 @@ export function getFieldBreakNodeSize(fieldsCount: number): { width: number; hei
 
 export type EnrichedObjectVariableNodeData = ObjectVariableItem & {
   customBodyColor?: string;
+  hideHandles?: boolean;
   upstreamPreviewValue?: string | null;
   onUpdateValue?: (id: string, value: string) => void;
 };
@@ -83,7 +84,7 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
           {usageCount}×
         </span>
       )}
-      {showSet && (
+      {showSet && !variable.hideHandles && (
         <>
           <Handle
             id={`set:${variable.valueType}`}
@@ -115,7 +116,7 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
         </span>
       </div>
 
-      {showGet && (
+      {showGet && !variable.hideHandles && (
         <>
           <span
             className="pointer-events-none absolute right-2 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#5EEAD4]"
@@ -138,6 +139,7 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
 
 export type EnrichedFieldBreakNodeData = FieldBreakNodeItem & {
   customBodyColor?: string;
+  hideHandles?: boolean;
   upstreamWholeValue?: string | null;
   extractedValues?: Record<string, string | undefined>;
   assembledValue?: string | null;
@@ -177,7 +179,7 @@ export const FieldBreakFlowNode = React.memo(function FieldBreakFlowNode({
       }}
     >
       {/* Whole-object single handle: Left input for Break Output, Right output for Break Input */}
-      {isBreakOut ? (
+      {!node.hideHandles && (isBreakOut ? (
         <Handle
           id={`in-whole:${node.parentType}`}
           type="target"
@@ -195,10 +197,10 @@ export const FieldBreakFlowNode = React.memo(function FieldBreakFlowNode({
           style={{ top: '50%', backgroundColor: '#F59E0B', borderColor: fill }}
           className="!w-3.5 !h-3.5 !border-2 !rounded-full"
         />
-      )}
+      ))}
 
       {/* Per-field handles aligned vertically with each field row */}
-      {fields.map((f, idx) => {
+      {!node.hideHandles && fields.map((f, idx) => {
         const handleId = buildFieldHandleId(node.direction, f.id, f.valueType);
         const topPx = 61 + idx * 34;
         return (
@@ -280,6 +282,7 @@ export const FieldBreakFlowNode = React.memo(function FieldBreakFlowNode({
 
 export type EnrichedEvalNodeData = EvalNodeItem & {
   customBodyColor?: string;
+  hideHandles?: boolean;
   upstreamValue?: string | null;
   upstreamExpected?: string | null;
 };
@@ -349,33 +352,37 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
           {usageCount}×
         </span>
       )}
-      <Handle
-        id={`source-in:${evalNode.sourceType}`}
-        type="target"
-        position={Position.Left}
-        style={{ top: '36%', backgroundColor: '#C084FC', borderColor: fill }}
-        className="!w-3.5 !h-3.5 !border-2 !rounded-full"
-      />
-      <span
-        className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#D8B4FE]"
-        style={{ top: '36%' }}
-      >
-        Src
-      </span>
+      {!evalNode.hideHandles && (
+        <>
+          <Handle
+            id={`source-in:${evalNode.sourceType}`}
+            type="target"
+            position={Position.Left}
+            style={{ top: '36%', backgroundColor: '#C084FC', borderColor: fill }}
+            className="!w-3.5 !h-3.5 !border-2 !rounded-full"
+          />
+          <span
+            className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#D8B4FE]"
+            style={{ top: '36%' }}
+          >
+            Src
+          </span>
 
-      <Handle
-        id={`expected-in:${evalNode.sourceType}`}
-        type="target"
-        position={Position.Left}
-        style={{ top: '68%', backgroundColor: '#F59E0B', borderColor: fill }}
-        className="!w-3.5 !h-3.5 !border-2 !rounded-full"
-      />
-      <span
-        className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#FCD34D]"
-        style={{ top: '68%' }}
-      >
-        Exp
-      </span>
+          <Handle
+            id={`expected-in:${evalNode.sourceType}`}
+            type="target"
+            position={Position.Left}
+            style={{ top: '68%', backgroundColor: '#F59E0B', borderColor: fill }}
+            className="!w-3.5 !h-3.5 !border-2 !rounded-full"
+          />
+          <span
+            className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#FCD34D]"
+            style={{ top: '68%' }}
+          >
+            Exp
+          </span>
+        </>
+      )}
 
       <div className="flex-[2] flex items-center justify-center min-h-0 relative">
         {effectiveStatus === 'pass' ? (
@@ -397,23 +404,27 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
         </span>
       </div>
 
-      <span
-        className="pointer-events-none absolute right-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase"
-        style={{ top: '50%', color: stroke }}
-      >
-        Out
-      </span>
-      <Handle
-        id={`gated-out:${evalNode.sourceType}`}
-        type="source"
-        position={Position.Right}
-        style={{
-          top: '50%',
-          backgroundColor: effectiveStatus === 'fail' ? '#64748B' : stroke,
-          borderColor: fill,
-        }}
-        className="!w-3.5 !h-3.5 !border-2 !rounded-full"
-      />
+      {!evalNode.hideHandles && (
+        <>
+          <span
+            className="pointer-events-none absolute right-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase"
+            style={{ top: '50%', color: stroke }}
+          >
+            Out
+          </span>
+          <Handle
+            id={`gated-out:${evalNode.sourceType}`}
+            type="source"
+            position={Position.Right}
+            style={{
+              top: '50%',
+              backgroundColor: effectiveStatus === 'fail' ? '#64748B' : stroke,
+              borderColor: fill,
+            }}
+            className="!w-3.5 !h-3.5 !border-2 !rounded-full"
+          />
+        </>
+      )}
     </div>
   );
 });

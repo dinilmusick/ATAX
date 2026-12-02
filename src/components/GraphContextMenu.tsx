@@ -5,6 +5,7 @@ import {
   Box,
   BoxSelect,
   ChevronRight,
+  Code2,
   Cpu,
   GitBranch,
   GitMerge,
@@ -87,6 +88,7 @@ interface GraphContextMenuProps {
   onAddStickyNote: (flowX: number, flowY: number) => void;
   onAddGroupingBox: (flowX: number, flowY: number) => void;
   onAddEvalNode?: (flowX: number, flowY: number) => void;
+  onAddScriptNode?: (flowX: number, flowY: number) => void;
   onSpawnScopedVariable?: (
     variable: ObjectVariableItem,
     operation: 'get' | 'set',
@@ -169,6 +171,7 @@ export function GraphContextMenu({
   onAddStickyNote,
   onAddGroupingBox,
   onAddEvalNode,
+  onAddScriptNode,
   onSpawnScopedVariable,
   onSelectSpawnOption,
   onInspectNode,
@@ -610,6 +613,27 @@ export function GraphContextMenu({
               >
                 <ShieldCheck className="w-3.5 h-3.5 text-[#A855F7] shrink-0" />
                 <span>Add Eval Gate</span>
+              </button>
+            </>
+          )}
+
+          {onAddScriptNode && (
+            <>
+              <div className="my-1 border-t border-[#382821]" />
+              <div className="px-3 py-1 text-[10px] uppercase tracking-wider text-[#B9AA9D]">
+                Scripting
+              </div>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onAddScriptNode(menu.flowX, menu.flowY);
+                  onClose();
+                }}
+                className="w-full px-3 py-2 flex items-center gap-2.5 text-left hover:bg-[#2C1E19] text-[#F7F3EC] transition-colors cursor-pointer"
+              >
+                <Code2 className="w-3.5 h-3.5 text-[#34D399] shrink-0" />
+                <span>Add Script Node (JS)</span>
               </button>
             </>
           )}

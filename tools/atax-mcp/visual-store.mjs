@@ -30,6 +30,8 @@ export const DEFAULT_NODE_BODY_COLORS = Object.freeze({
   multi_in_single_out: '#0B2A30',
   single_in_multi_out: '#331016',
   fan_out: '#162712',
+  script_node: '#111B18',
+  task_checklist: '#16121E',
 });
 
 const BANNED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -95,6 +97,8 @@ function defaultState() {
     workflowAspectNodes: [],
     workflowSubWorkflowNodes: [],
     attachedCapabilities: [],
+    scriptNodes: [],
+    taskSteps: [],
     savedPositions: {},
     savedViewports: {},
     nodeColors: {
@@ -147,6 +151,8 @@ export function hasMeaningfulVisualState(candidate = storeState) {
     'workflowAspectNodes',
     'workflowSubWorkflowNodes',
     'attachedCapabilities',
+    'scriptNodes',
+    'taskSteps',
     'customCapabilities',
     'deletedCapabilityIds',
   ];
@@ -205,6 +211,8 @@ function normalizeFullState(parsed) {
     attachedCapabilities: Array.isArray(parsed.attachedCapabilities)
       ? parsed.attachedCapabilities
       : base.attachedCapabilities,
+    scriptNodes: Array.isArray(parsed.scriptNodes) ? parsed.scriptNodes : base.scriptNodes,
+    taskSteps: Array.isArray(parsed.taskSteps) ? parsed.taskSteps : base.taskSteps,
     savedPositions:
       parsed.savedPositions && typeof parsed.savedPositions === 'object' && !Array.isArray(parsed.savedPositions)
         ? parsed.savedPositions
@@ -312,6 +320,8 @@ export function setVisualState(incoming) {
     attachedCapabilities: Array.isArray(incoming.attachedCapabilities)
       ? incoming.attachedCapabilities
       : storeState.attachedCapabilities,
+    scriptNodes: Array.isArray(incoming.scriptNodes) ? incoming.scriptNodes : storeState.scriptNodes,
+    taskSteps: Array.isArray(incoming.taskSteps) ? incoming.taskSteps : storeState.taskSteps,
     savedPositions: incoming.savedPositions && typeof incoming.savedPositions === 'object' ? incoming.savedPositions : storeState.savedPositions,
     savedViewports: incoming.savedViewports && typeof incoming.savedViewports === 'object' && !Array.isArray(incoming.savedViewports)
       ? incoming.savedViewports
@@ -1816,6 +1826,14 @@ export function resetVisualState(target = 'all', scopeKey) {
     } else {
       storeState.savedPositions = {};
     }
+  } else if (target === 'script_nodes') {
+    storeState.scriptNodes = scopeKey
+      ? (storeState.scriptNodes || []).filter((s) => s.scopeKey !== scopeKey)
+      : [];
+  } else if (target === 'task_steps') {
+    storeState.taskSteps = scopeKey
+      ? (storeState.taskSteps || []).filter((s) => s.scopeKey !== scopeKey)
+      : [];
   } else if (target === 'colors') {
     storeState.nodeColors = {
       byType: { ...DEFAULT_NODE_BODY_COLORS },

@@ -139,6 +139,8 @@ export const visualTools = [
       const scopeFieldBreaks = (state.fieldBreakNodes || []).filter((f) => f.scopeKey === scopeKey);
       const scopeEvalNodes = (state.evalNodes || []).filter((e) => e.scopeKey === scopeKey);
       const scopeAttachedCaps = (state.attachedCapabilities || []).filter((a) => a.scopeKey === scopeKey);
+      const scopeScriptNodes = (state.scriptNodes || []).filter((s) => s.scopeKey === scopeKey);
+      const scopeTaskSteps = (state.taskSteps || []).filter((t) => t.scopeKey === scopeKey);
       const scopeEdges = state.customEdges.filter((e) => e.scopeKey === scopeKey);
       const scopePositions = state.savedPositions[scopeKey] || {};
 
@@ -269,6 +271,8 @@ export const visualTools = [
         fieldBreakNodes: scopeFieldBreaks,
         evalNodes: scopeEvalNodes,
         attachedCapabilities: scopeAttachedCaps,
+        scriptNodes: scopeScriptNodes,
+        taskSteps: scopeTaskSteps,
         workflowCapabilityNodes,
         workflowAspectNodes,
         workflowSubWorkflowNodes,
@@ -284,6 +288,8 @@ export const visualTools = [
           fieldBreakNodes: scopeFieldBreaks.length,
           evalNodes: scopeEvalNodes.length,
           attachedCapabilities: scopeAttachedCaps.length,
+          scriptNodes: scopeScriptNodes.length,
+          taskSteps: scopeTaskSteps.length,
           workflowCapabilityNodes: workflowCapabilityNodes.length,
           workflowAspectNodes: workflowAspectNodes.length,
           workflowSubWorkflowNodes: workflowSubWorkflowNodes.length,
@@ -629,6 +635,8 @@ export const visualTools = [
           'field_break',
           'eval_node',
           'attached_capability',
+          'script_node',
+          'task_checklist',
           'multi_in_single_out',
           'single_in_multi_out',
           'fan_out',
@@ -1247,6 +1255,8 @@ export const visualTools = [
           'field_breaks',
           'eval_nodes',
           'attached_capabilities',
+          'script_nodes',
+          'task_steps',
           'workflows',
           'custom_edges',
           'positions',

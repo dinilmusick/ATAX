@@ -31,6 +31,7 @@ import {
   CheckSquare,
   ChevronLeft,
   ChevronRight,
+  Code2,
   Compass,
   Cpu,
   Flag,
@@ -74,7 +75,9 @@ import type {
   ObjectVariableItem,
   PortDataType,
   SavedNodePositionsMap,
+  ScriptNodeItem,
   StickyNoteItem,
+  TaskChecklistStepItem,
   TaskExecutionActorType,
   TaskGraphNodeData,
   TaskOccupancyInfo,
@@ -89,12 +92,14 @@ import {
 } from '../utils/humanTaskWorkspace';
 import {
   buildTaskInternalProjection,
-  getTaskWorkbenchNodeId,
+  getTaskChecklistNodeId,
   isProjectedTaskInternalNodeId,
   resolveCapabilityTelemetry,
   resolveContextNoteTelemetry,
 } from '../utils/taskGraphInternals';
-import { TaskWorkbenchNode } from './TaskWorkbenchNode';
+import { TaskChecklistNode } from './TaskChecklistNode';
+import { SCRIPT_NODE_SIZE, ScriptNode } from './ScriptNode';
+import { executeSandboxedScript } from '../utils/scriptEngine';
 import { StatusLed } from './StatusLed';
 import {
   EVAL_NODE_SIZE,
@@ -134,7 +139,9 @@ import {
   createFieldBreakNode,
   createGroupingBox,
   createObjectVariable,
+  createScriptNode,
   createStickyNote,
+  createTaskStep,
   DEFAULT_NODE_BODY_COLORS,
   defaultPortLabelsForBranching,
   ensureUniqueStickyNoteName,
@@ -152,7 +159,9 @@ import {
   loadNodePortSchemas,
   loadObjectVariables,
   loadSavedNodePositions,
+  loadScriptNodes,
   loadStickyNotes,
+  loadTaskSteps,
   loadWorkflows,
   NODE_COLOR_PRESETS,
   type NodePortSchemasMap,
@@ -171,7 +180,9 @@ import {
   saveNodePortSchemas,
   saveObjectVariables,
   saveSavedNodePositions,
+  saveScriptNodes,
   saveStickyNotes,
+  saveTaskSteps,
   syncVisualStateToServer,
 } from '../utils/graphAnnotations';
 import {
@@ -743,7 +754,8 @@ const nodeTypes = {
   visionNode: VisionNode,
   goalNode: GoalNode,
   taskNode: TaskNode,
-  taskWorkbenchNode: TaskWorkbenchNode,
+  taskChecklistNode: TaskChecklistNode,
+  scriptNode: ScriptNode,
   attachedCapabilityNode: AttachedCapabilityNode,
   multiInSingleOutNode: MultiInSingleOutNode,
   singleInMultiOutNode: SingleInMultiOutNode,
@@ -804,6 +816,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     loadFieldBreakNodes()
   );
   const [evalNodes, setEvalNodes] = useState<EvalNodeItem[]>(() => loadEvalNodes());
+  const [scriptNodes, setScriptNodes] = useState<ScriptNodeItem[]>(() => loadScriptNodes());
+  const scriptNodesRef = useRef<ScriptNodeItem[]>(scriptNodes);
+  scriptNodesRef.current = scriptNodes;
+  const [taskSteps, setTaskSteps] = useState<TaskChecklistStepItem[]>(() => loadTaskSteps());
   const [customEdges, setCustomEdges] = useState<CustomEdgeItem[]>(() => loadCustomEdges());
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>(() => loadWorkflows());
   const [capabilities, setCapabilities] = useState<CapabilityRecord[]>([]);
@@ -881,6 +897,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       setObjectVariables(loadObjectVariables());
       setFieldBreakNodes(loadFieldBreakNodes());
       setEvalNodes(loadEvalNodes());
+      setScriptNodes(loadScriptNodes());
+      setTaskSteps(loadTaskSteps());
       setCustomEdges(loadCustomEdges());
       setWorkflows(loadWorkflows());
       setAttachedCapabilities(loadAttachedCapabilities());
@@ -1284,6 +1302,145 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     });
   }, []);
 
+  const handleAddScriptNodeAt = useCallback(
+    (flowX: number, flowY: number): string => {
+      const count = scriptNodesRef.current.filter((sn) => sn.scopeKey === scopeKey).length + 1;
+      const item = createScriptNode(
+        scopeKey,
+        flowX - SCRIPT_NODE_SIZE.width * 0.5,
+        flowY - SCRIPT_NODE_SIZE.height * 0.5,
+        `Script ${count}`
+      );
+      setScriptNodes((prev) => {
+        const next = [...prev, item];
+        saveScriptNodes(next);
+        return next;
+      });
+      return item.id;
+    },
+    [scopeKey]
+  );
+
+  const handleUpdateScriptTitle = useCallback((id: string, title: string) => {
+    setScriptNodes((prev) => {
+      const next = prev.map((sn) => (sn.id === id ? { ...sn, title } : sn));
+      saveScriptNodes(next);
+      return next;
+    });
+  }, []);
+
+  const handleUpdateScriptCode = useCallback((id: string, code: string) => {
+    setScriptNodes((prev) => {
+      const next = prev.map((sn) => (sn.id === id ? { ...sn, code } : sn));
+      saveScriptNodes(next);
+      return next;
+    });
+  }, []);
+
+  const handleRunScriptNode = useCallback(
+    (scriptId: string) => {
+      const target = scriptNodesRef.current.find((sn) => sn.id === scriptId);
+      if (!target) return;
+      const result = executeSandboxedScript(target.code, {
+        context: {
+          task: focusedTaskForInternals
+            ? {
+                id: focusedTaskForInternals.id,
+                readableKey: focusedTaskForInternals.readableKey,
+                title: focusedTaskForInternals.title,
+                status: focusedTaskForInternals.status,
+              }
+            : undefined,
+        },
+      });
+      const nowIso = new Date().toISOString();
+      setScriptNodes((prev) => {
+        const next = prev.map((sn) =>
+          sn.id === scriptId
+            ? {
+                ...sn,
+                runCount: (sn.runCount || 0) + 1,
+                lastRunAt: nowIso,
+                lastOutput: result.output,
+                lastLogs: result.logs,
+                lastError: result.error,
+                lastDurationMs: result.durationMs,
+              }
+            : sn
+        );
+        saveScriptNodes(next);
+        return next;
+      });
+    },
+    [focusedTaskForInternals]
+  );
+
+  const handleAddChecklistStep = useCallback(
+    (input: {
+      title: string;
+      capabilitySlugs?: string[];
+      scriptNodeIds?: string[];
+      links?: Array<{ label: string; url: string }>;
+    }) => {
+      if (navScope.level !== 'task') return;
+      const taskId = navScope.taskId;
+      const taskScope = `visions:task:${taskId}`;
+      setTaskSteps((prev) => {
+        const existingInTask = prev.filter((s) => s.scopeKey === taskScope && s.taskId === taskId);
+        const step = createTaskStep(taskScope, taskId, input.title, existingInTask.length, {
+          capabilitySlugs: input.capabilitySlugs,
+          scriptNodeIds: input.scriptNodeIds,
+        });
+        const next = [...prev, step];
+        saveTaskSteps(next);
+        return next;
+      });
+    },
+    [navScope]
+  );
+
+  const handleUpdateChecklistStep = useCallback(
+    (stepId: string, patch: Partial<TaskChecklistStepItem>) => {
+      setTaskSteps((prev) => {
+        const next = prev.map((s) => (s.id === stepId ? { ...s, ...patch } : s));
+        saveTaskSteps(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const handleToggleChecklistStep = useCallback(
+    (stepId: string) => {
+      const actor =
+        focusedTaskForInternals?.occupancy?.agentDisplayLabel ||
+        (focusedTaskForInternals?.executionActorType === 'human' ? 'human' : 'user');
+      setTaskSteps((prev) => {
+        const next = prev.map((s) => {
+          if (s.id !== stepId) return s;
+          const nextCompleted = !s.completed;
+          return {
+            ...s,
+            completed: nextCompleted,
+            completedAt: nextCompleted ? new Date().toISOString() : null,
+            completedBy: nextCompleted ? actor : null,
+          };
+        });
+        saveTaskSteps(next);
+        return next;
+      });
+    },
+    [focusedTaskForInternals]
+  );
+
+  const handleDeleteChecklistStep = useCallback((stepId: string) => {
+    setTaskSteps((prev) => {
+      const next = prev.filter((s) => s.id !== stepId);
+      saveTaskSteps(next);
+      return next;
+    });
+  }, []);
+
   const decorateNodeData = useCallback(
     (nodeType: NodeTypeKey, nodeId: string, baseData: Record<string, unknown>) => ({
       ...baseData,
@@ -1326,6 +1483,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       setEvalNodes((prev) => {
         const next = prev.filter((e) => e.id !== nodeId);
         if (next.length !== prev.length) saveEvalNodes(next);
+        return next;
+      });
+      setScriptNodes((prev) => {
+        const next = prev.filter((sn) => sn.id !== nodeId);
+        if (next.length !== prev.length) saveScriptNodes(next);
         return next;
       });
       setFieldBreakNodes((prev) => {
@@ -1595,6 +1757,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 },
                 data: decorateNodeData('attached_capability', ac.id, {
                   ...ac,
+                  hideHandles: isTaskInternalScope,
                 }),
               };
             })
@@ -1623,6 +1786,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               },
               data: decorateNodeData('attached_capability', ac.id, {
                 ...ac,
+                hideHandles: isTaskInternalScope,
                 usageCount: Math.max(ac.usageCount ?? 0, tel?.usageCount ?? 0),
                 isActive: Boolean(ac.isActive || tel?.isActive),
                 onDelete: handleDeleteNode,
@@ -1643,7 +1807,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             width: BRANCHING_NODE_SIZE.width,
             height: BRANCHING_NODE_SIZE.height,
             style: { width: BRANCHING_NODE_SIZE.width, height: BRANCHING_NODE_SIZE.height },
-            data: decorateNodeData(bn.kind, bn.id, bn as unknown as Record<string, unknown>),
+            data: decorateNodeData(bn.kind, bn.id, {
+              ...(bn as unknown as Record<string, unknown>),
+              hideHandles: isTaskInternalScope,
+            }),
           };
         });
 
@@ -1706,6 +1873,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               heartbeatAt: n.heartbeatAt,
               activeContext: isActive,
               usageCount,
+              hideHandles: isTaskInternalScope,
               disableFloat: true,
               onUpdateName: handleUpdateNoteName,
               onUpdateText: handleUpdateNoteText,
@@ -1866,6 +2034,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               valueType: liveType,
               schemaFields: resolveLiveVariableSchema(ov),
               upstreamPreviewValue,
+              hideHandles: isTaskInternalScope,
               onUpdateValue: handleUpdateObjectValue,
             }),
           };
@@ -1903,6 +2072,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 ...fb,
                 upstreamWholeValue,
                 extractedValues,
+                hideHandles: isTaskInternalScope,
               }),
             };
           }
@@ -1930,6 +2100,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               ...fb,
               fieldValues,
               assembledValue,
+              hideHandles: isTaskInternalScope,
             }),
           };
         });
@@ -1968,6 +2139,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             data: decorateNodeData('eval_node', en.id, {
               ...en,
               upstreamValue,
+              hideHandles: isTaskInternalScope,
               ...(upstreamExpected !== undefined ? { upstreamExpected } : {}),
             }),
           };
@@ -2006,6 +2178,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   valueType: liveType,
                   schemaFields: resolveLiveVariableSchema(ov),
                   upstreamPreviewValue,
+                  hideHandles: isTaskInternalScope,
                   onUpdateValue: () => {},
                 }),
               };
@@ -2045,42 +2218,92 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 data: decorateNodeData('eval_node', en.id, {
                   ...en,
                   upstreamValue,
+                  hideHandles: isTaskInternalScope,
                   ...(upstreamExpected !== undefined ? { upstreamExpected } : {}),
                 }),
               };
             })
           : [];
 
-      const workbenchNodes: Node[] =
+      const scopedScriptItems = scriptNodes.filter((sn) => sn.scopeKey === targetScopeKey);
+      const scopedScriptFlowNodes: Node[] = scopedScriptItems.map((sn) => {
+        const saved = scopedSavedPos[sn.id];
+        const pos = saved ? { x: saved.x, y: saved.y } : { x: sn.x, y: sn.y };
+        const w = sn.width || SCRIPT_NODE_SIZE.width;
+        const h = sn.height || SCRIPT_NODE_SIZE.height;
+        return {
+          id: sn.id,
+          type: 'scriptNode',
+          position: pos,
+          width: w,
+          height: h,
+          style: { width: w, height: h },
+          data: decorateNodeData('script_node', sn.id, {
+            ...sn,
+            hideHandles: isTaskInternalScope,
+            onUpdateTitle: handleUpdateScriptTitle,
+            onUpdateCode: handleUpdateScriptCode,
+            onRunScript: handleRunScriptNode,
+            onDelete: handleDeleteNode,
+          }),
+        };
+      });
+
+      const checklistNodes: Node[] =
         isTaskInternalScope && taskInternalProjection
           ? (() => {
-              const wb = taskInternalProjection.workbenchNode;
-              const saved = scopedSavedPos[wb.id];
-              const pos = saved ? { x: saved.x, y: saved.y } : { x: wb.x, y: wb.y };
-              const wbTypeKey: NodeTypeKey =
-                wb.task.executionActorType === 'human' ? 'human_task' : 'agent_task';
+              const cl = taskInternalProjection.checklistNode;
+              const saved = scopedSavedPos[cl.id];
+              const pos = saved ? { x: saved.x, y: saved.y } : { x: cl.x, y: cl.y };
+              const stepsForTask = taskSteps
+                .filter((s) => s.scopeKey === targetScopeKey && s.taskId === cl.task.id)
+                .sort((a, b) => a.order - b.order);
+              const capMap = new Map<string, { slug: string; name: string }>();
+              for (const ac of [
+                ...taskInternalProjection.attachedCapabilities,
+                ...attachedCapabilities.filter((x) => x.scopeKey === targetScopeKey),
+              ]) {
+                const slug = ac.targetSlug || ac.targetId || ac.title;
+                if (!capMap.has(slug)) {
+                  capMap.set(slug, { slug, name: ac.title });
+                }
+              }
+              for (const cap of capabilities) {
+                const slug = cap.slug || cap.id || cap.name;
+                if (!capMap.has(slug)) {
+                  capMap.set(slug, { slug, name: cap.name });
+                }
+              }
               return [
                 {
-                  id: wb.id,
-                  type: 'taskWorkbenchNode',
+                  id: cl.id,
+                  type: 'taskChecklistNode',
                   position: pos,
-                  width: wb.width,
-                  height: wb.height,
-                  style: { width: wb.width, height: wb.height },
-                  data: decorateNodeData(wbTypeKey, wb.id, {
-                    id: wb.id,
-                    task: wb.task,
-                    humanWorkspace: wb.humanWorkspace,
+                  width: cl.width,
+                  height: cl.height,
+                  style: { width: cl.width, height: cl.height },
+                  data: decorateNodeData('task_checklist', cl.id, {
+                    id: cl.id,
+                    task: cl.task,
+                    humanWorkspace: cl.humanWorkspace,
+                    steps: stepsForTask,
+                    availableCapabilities: Array.from(capMap.values()),
+                    availableScripts: scopedScriptItems,
                     loadingWorkspace: loadingTaskWorkspace,
                     workspaceError: taskWorkspaceError,
                     onRefreshWorkspace: () => {
-                      void loadTaskInternalsWorkspace(wb.task.id, wb.task.executionActorType);
+                      void loadTaskInternalsWorkspace(cl.task.id, cl.task.executionActorType);
                       void fetchData();
                     },
                     onTaskMutated: () => {
-                      void loadTaskInternalsWorkspace(wb.task.id, wb.task.executionActorType);
+                      void loadTaskInternalsWorkspace(cl.task.id, cl.task.executionActorType);
                       void fetchData();
                     },
+                    onAddStep: handleAddChecklistStep,
+                    onUpdateStep: handleUpdateChecklistStep,
+                    onToggleStep: handleToggleChecklistStep,
+                    onDeleteStep: handleDeleteChecklistStep,
+                    onRunScript: handleRunScriptNode,
                   }),
                 },
               ];
@@ -2090,7 +2313,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       return [
         ...scopedGroups,
         ...substrateNodes,
-        ...workbenchNodes,
+        ...checklistNodes,
         ...scopedCustomDomain,
         ...scopedAttachedCaps,
         ...scopedBranching,
@@ -2099,6 +2322,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         ...scopedFieldBreaks,
         ...projectedEvals,
         ...scopedEvalNodes,
+        ...scopedScriptFlowNodes,
         ...scopedNotes,
       ];
     },
@@ -2109,10 +2333,13 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       nodePortSchemas,
       customDomainNodes,
       attachedCapabilities,
+      capabilities,
       branchingNodes,
       objectVariables,
       fieldBreakNodes,
       evalNodes,
+      scriptNodes,
+      taskSteps,
       customEdges,
       navScope,
       substrateData,
@@ -2135,6 +2362,13 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       handleDeleteNote,
       handleResizeNote,
       handleUpdateObjectValue,
+      handleUpdateScriptTitle,
+      handleUpdateScriptCode,
+      handleRunScriptNode,
+      handleAddChecklistStep,
+      handleUpdateChecklistStep,
+      handleToggleChecklistStep,
+      handleDeleteChecklistStep,
     ]
   );
 
@@ -2142,19 +2376,15 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     (targetScopeKey: string): Edge[] => {
       const isTaskInternalScope =
         navScope.level === 'task' && targetScopeKey === `visions:task:${navScope.taskId}`;
-      const baseEdges = isTaskInternalScope
-        ? baseSubstrateGraph.edges.filter(
-            (e) => e.source !== navScope.taskId && e.target !== navScope.taskId
-          )
-        : baseSubstrateGraph.edges;
-      const projectedEdges =
-        isTaskInternalScope && taskInternalProjection ? taskInternalProjection.edges : [];
+      if (isTaskInternalScope) {
+        return [];
+      }
       const scopedCustom = customEdges
         .filter((ce) => ce.scopeKey === targetScopeKey)
         .map(toCustomFlowEdge);
-      return [...baseEdges, ...projectedEdges, ...scopedCustom];
+      return [...baseSubstrateGraph.edges, ...scopedCustom];
     },
-    [baseSubstrateGraph.edges, customEdges, navScope, taskInternalProjection]
+    [baseSubstrateGraph.edges, customEdges, navScope]
   );
 
   const handleAttachCapabilityAt = useCallback(
@@ -2174,28 +2404,9 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         saveAttachedCapabilities(next);
         return next;
       });
-      if (navScope.level === 'task') {
-        const wbEdge = createCustomEdge(
-          scopeKey,
-          created.id,
-          getTaskWorkbenchNodeId(navScope.taskId),
-          'out-cap:capabilities',
-          'in-cap:capabilities',
-          'capabilities',
-          'any',
-          'any'
-        );
-        if (wbEdge) {
-          setCustomEdges((prev) => {
-            const next = appendUniqueCustomEdge(prev, wbEdge);
-            saveCustomEdges(next);
-            return next;
-          });
-        }
-      }
       setDockCapabilityMenuOpen(false);
     },
-    [navScope, scopeKey]
+    [scopeKey]
   );
 
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
@@ -2216,23 +2427,30 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           })();
 
       if (navScope.level === 'task' && taskInternalProjection) {
-        const wb = taskInternalProjection.workbenchNode;
-        const wbSaved = savedPositions[scopeKey]?.[wb.id];
-        const wbX = wbSaved ? wbSaved.x : wb.x;
-        const wbY = wbSaved ? wbSaved.y : wb.y;
+        const cl = taskInternalProjection.checklistNode;
+        const clSaved = savedPositions[scopeKey]?.[cl.id];
+        const clX = clSaved ? clSaved.x : cl.x;
+        const clY = clSaved ? clSaved.y : cl.y;
         const pad = 28;
         const halfW = nodeSize.width * 0.5;
         const halfH = nodeSize.height * 0.5;
-        const overlapsWorkbench =
-          base.x + halfW > wbX - pad &&
-          base.x - halfW < wbX + wb.width + pad &&
-          base.y + halfH > wbY - pad &&
-          base.y - halfH < wbY + wb.height + pad;
-        if (overlapsWorkbench) {
+        const overlapsChecklist =
+          base.x + halfW > clX - pad &&
+          base.x - halfW < clX + cl.width + pad &&
+          base.y + halfH > clY - pad &&
+          base.y - halfH < clY + cl.height + pad;
+        const hbX = cl.x + 90;
+        const hbY = 24;
+        const overlapsHeartbeat =
+          base.x + halfW > hbX - pad &&
+          base.x - halfW < hbX + 320 + pad &&
+          base.y + halfH > hbY - pad &&
+          base.y - halfH < hbY + 156 + pad;
+        if (overlapsChecklist || overlapsHeartbeat) {
           const slot = nodes.length % 4;
           return {
-            x: Math.round(wbX + 110 + (slot % 2) * (nodeSize.width * 0.6 + 150)),
-            y: Math.round(wbY + wb.height + halfH + 44 + Math.floor(slot / 2) * 185),
+            x: Math.round(clX + 110 + (slot % 2) * (nodeSize.width * 0.6 + 150)),
+            y: Math.round(clY + cl.height + halfH + 44 + Math.floor(slot / 2) * 185),
           };
         }
       }
@@ -2351,6 +2569,18 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         if (changed) saveAttachedCapabilities(next);
         return changed ? next : prev;
       });
+
+      setScriptNodes((prev) => {
+        let changed = false;
+        const next = prev.map((n) => {
+          const u = updateMap.get(n.id);
+          if (!u) return n;
+          changed = true;
+          return { ...n, x: u.x, y: u.y };
+        });
+        if (changed) saveScriptNodes(next);
+        return changed ? next : prev;
+      });
     },
     [scopeKey]
   );
@@ -2437,6 +2667,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   // Connect nodes by dragging from any handle to any handle, enforcing structured port rules
   const handleConnect = useCallback(
     (connection: Connection) => {
+      if (navScope.level === 'task') return;
       const scopedExistingEdges = customEdges.filter((ce) => ce.scopeKey === scopeKey);
       const validation = validateVisionsGraphConnection(connection, scopedExistingEdges);
       if (!validation.valid) {
@@ -2461,7 +2692,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         return next;
       });
     },
-    [customEdges, scopeKey]
+    [customEdges, navScope.level, scopeKey]
   );
 
   const handleDeleteCustomEdge = useCallback((edgeId: string) => {
@@ -3147,12 +3378,12 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
   const selectNodeById = useCallback(
     (nodeId: string, nodeType?: string) => {
-      if (nodeType === 'stickyNoteNode' || nodeType === 'groupBoxNode') {
+      if (nodeType === 'stickyNoteNode' || nodeType === 'groupBoxNode' || nodeType === 'scriptNode') {
         return;
       }
       if (
-        nodeType === 'taskWorkbenchNode' ||
-        (navScope.level === 'task' && nodeId === getTaskWorkbenchNodeId(navScope.taskId))
+        nodeType === 'taskChecklistNode' ||
+        (navScope.level === 'task' && nodeId === getTaskChecklistNodeId(navScope.taskId))
       ) {
         const target =
           focusedTaskForInternals ||
@@ -3243,7 +3474,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       if (
         node.type === 'stickyNoteNode' ||
         node.type === 'groupBoxNode' ||
-        node.type === 'taskWorkbenchNode'
+        node.type === 'taskChecklistNode' ||
+        node.type === 'scriptNode'
       ) {
         return;
       }
@@ -3394,7 +3626,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
   const handleConnectStart: OnConnectStart = useCallback(
     (_, params) => {
-      if (!params.nodeId) {
+      if (navScope.level === 'task' || !params.nodeId) {
         connectOriginRef.current = null;
         return;
       }
@@ -3407,14 +3639,14 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         handleType: params.handleType === 'target' ? 'target' : 'source',
       };
     },
-    [nodes]
+    [navScope.level, nodes]
   );
 
   const handleConnectEnd: OnConnectEnd = useCallback(
     (event) => {
       const origin = connectOriginRef.current;
       connectOriginRef.current = null;
-      if (!origin) return;
+      if (navScope.level === 'task' || !origin) return;
 
       const targetEl = event.target as HTMLElement | null;
       if (targetEl && targetEl.closest('.react-flow__handle')) {
@@ -4255,7 +4487,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             onlyRenderVisibleElements
             connectionMode={ConnectionMode.Loose}
             nodesDraggable
-            nodesConnectable
+            nodesConnectable={navScope.level !== 'task'}
             edgesFocusable
             selectionOnDrag={interactionTool === 'select'}
             panOnDrag={interactionTool === 'pan' ? true : [1, 2]}
@@ -4312,6 +4544,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   node.type === 'objectVariableNode' ||
                   node.type === 'fieldBreakNode' ||
                   node.type === 'evalFlowNode' ||
+                  node.type === 'scriptNode' ||
                   node.type === 'attachedCapabilityNode' ||
                   customDomainIds.has(node.id));
               const label =
@@ -4355,10 +4588,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 if (n.type === 'stickyNoteNode') return String(n.data?.color || '#FEF08A');
                 if (n.type === 'groupBoxNode') return 'rgba(224, 72, 25, 0.35)';
                 if (n.data?.customBodyColor) return String(n.data.customBodyColor);
-                if (n.type === 'taskWorkbenchNode') {
+                if (n.type === 'taskChecklistNode') {
                   const taskObj = n.data?.task as TaskGraphNodeData | undefined;
                   return taskObj?.executionActorType === 'human' ? '#F59E0B' : '#38BDF8';
                 }
+                if (n.type === 'scriptNode') return '#34D399';
                 if (n.type === 'evalFlowNode') return '#A78BFA';
                 if (n.type === 'objectVariableNode') return '#14B8A6';
                 if (n.type === 'attachedCapabilityNode') return '#A78BFA';
@@ -4485,6 +4719,20 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             </button>
             <button
               type="button"
+              aria-label="Add script node"
+              title="JavaScript Script Node"
+              data-testid="dock-add-script"
+              onClick={() => {
+                const p = getViewportCenterFlowPosition(SCRIPT_NODE_SIZE);
+                handleAddScriptNodeAt(p.x, p.y);
+              }}
+              className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-xs font-mono text-[11px] text-[#6EE7B7] hover:bg-[#2C1E19] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              <Code2 className="w-3.5 h-3.5" />
+              <span>Script</span>
+            </button>
+            <button
+              type="button"
               aria-label="Add branch router"
               title="Branch Node"
               data-testid="dock-add-branch"
@@ -4576,6 +4824,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           onAddStickyNote={handleAddStickyNoteAt}
           onAddGroupingBox={handleAddGroupingBoxAt}
           onAddEvalNode={handleAddEvalNodeAt}
+          onAddScriptNode={navScope.level === 'task' ? handleAddScriptNodeAt : undefined}
           onSpawnScopedVariable={handleSpawnScopedVariableAt}
           onSelectSpawnOption={handleSelectSpawnOption}
           onInspectNode={(nodeId) => selectNodeById(nodeId)}

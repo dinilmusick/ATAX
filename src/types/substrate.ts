@@ -17,6 +17,8 @@ export type NodeTypeKey =
   | 'field_break'
   | 'eval_node'
   | 'attached_capability'
+  | 'script_node'
+  | 'task_checklist'
   | BranchingNodeKind;
 
 export type ActivityState =
@@ -985,3 +987,42 @@ export interface WorkflowSubWorkflowNodeItem {
   x: number;
   y: number;
 }
+
+export interface TaskChecklistStepLink {
+  id: string;
+  label: string;
+  url: string;
+}
+
+export interface TaskChecklistStepItem {
+  id: string;
+  scopeKey: string;
+  taskId: string;
+  title: string;
+  completed: boolean;
+  completedAt?: string | null;
+  completedBy?: string | null;
+  capabilitySlugs: string[];
+  scriptNodeIds: string[];
+  links: TaskChecklistStepLink[];
+  createdAt: string;
+  order: number;
+}
+
+export interface ScriptNodeItem {
+  id: string;
+  scopeKey: string;
+  title: string;
+  code: string;
+  x: number;
+  y: number;
+  width?: number;
+  height?: number;
+  runCount?: number;
+  lastRunAt?: string | null;
+  lastOutput?: string | null;
+  lastLogs?: string[];
+  lastError?: string | null;
+  lastDurationMs?: number | null;
+}
+

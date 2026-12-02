@@ -10,6 +10,7 @@ export const BRANCHING_NODE_SIZE = { width: 256, height: 144 };
 
 export type EnrichedBranchingNodeData = BranchingNodeItem & {
   customBodyColor?: string;
+  hideHandles?: boolean;
 };
 
 function getPortTopPercent(index: number, total: number): number {
@@ -61,7 +62,7 @@ export const MultiInSingleOutNode = React.memo(function MultiInSingleOutNode({
         />
       </svg>
 
-      {labels.map((label, idx) => {
+      {!node.hideHandles && labels.map((label, idx) => {
         const top = getPortTopPercent(idx, count);
         return (
           <React.Fragment key={`in-${idx}`}>
@@ -111,13 +112,15 @@ export const MultiInSingleOutNode = React.memo(function MultiInSingleOutNode({
         );
       })()}
 
-      <Handle
-        id="out-0"
-        type="source"
-        position={Position.Right}
-        style={{ backgroundColor: stroke, borderColor: fill }}
-        className="!w-3.5 !h-3.5 !border-2 !rounded-full"
-      />
+      {!node.hideHandles && (
+        <Handle
+          id="out-0"
+          type="source"
+          position={Position.Right}
+          style={{ backgroundColor: stroke, borderColor: fill }}
+          className="!w-3.5 !h-3.5 !border-2 !rounded-full"
+        />
+      )}
     </div>
   );
 });
@@ -167,13 +170,15 @@ export const SingleInMultiOutNode = React.memo(function SingleInMultiOutNode({
         />
       </svg>
 
-      <Handle
-        id="in-0"
-        type="target"
-        position={Position.Left}
-        style={{ backgroundColor: stroke, borderColor: fill }}
-        className="!w-3.5 !h-3.5 !border-2 !rounded-full"
-      />
+      {!node.hideHandles && (
+        <Handle
+          id="in-0"
+          type="target"
+          position={Position.Left}
+          style={{ backgroundColor: stroke, borderColor: fill }}
+          className="!w-3.5 !h-3.5 !border-2 !rounded-full"
+        />
+      )}
 
       {(() => {
         const titleLayout = computeNodeTitleLayout({
@@ -200,7 +205,7 @@ export const SingleInMultiOutNode = React.memo(function SingleInMultiOutNode({
         );
       })()}
 
-      {labels.map((label, idx) => {
+      {!node.hideHandles && labels.map((label, idx) => {
         const top = getPortTopPercent(idx, count);
         return (
           <React.Fragment key={`out-${idx}`}>
@@ -272,13 +277,15 @@ export const FanOutNode = React.memo(function FanOutNode({ data, selected }: Nod
         />
       </svg>
 
-      <Handle
-        id="in-0"
-        type="target"
-        position={Position.Left}
-        style={{ backgroundColor: stroke, borderColor: fill }}
-        className="!w-3.5 !h-3.5 !border-2 !rounded-full"
-      />
+      {!node.hideHandles && (
+        <Handle
+          id="in-0"
+          type="target"
+          position={Position.Left}
+          style={{ backgroundColor: stroke, borderColor: fill }}
+          className="!w-3.5 !h-3.5 !border-2 !rounded-full"
+        />
+      )}
 
       {(() => {
         const titleLayout = computeNodeTitleLayout({
@@ -305,7 +312,7 @@ export const FanOutNode = React.memo(function FanOutNode({ data, selected }: Nod
         );
       })()}
 
-      {labels.map((label, idx) => {
+      {!node.hideHandles && labels.map((label, idx) => {
         const top = getPortTopPercent(idx, count);
         return (
           <React.Fragment key={`fan-${idx}`}>
