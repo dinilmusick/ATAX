@@ -41,7 +41,15 @@ function testLedger() {
               deadline_at: new Date(Date.now() + 3600000).toISOString(), // ~1 hr -> orange/red
             },
           ],
-          tasks: [],
+          tasks: [
+            {
+              id: 'task-1',
+              goal_id: 'goal-1',
+              title: 'Task Alpha One',
+              readable_key: 'TSK-1',
+              status: 'running',
+            },
+          ],
           systems: [
             {
               id: 'sys-1',
@@ -136,6 +144,12 @@ test('visual MCP tools are registered in tools/list with proper schemas and scop
     'atax_workflow_aspect_node_delete',
     'atax_workflow_subworkflow_node_add',
     'atax_workflow_subworkflow_node_delete',
+    'atax_visual_script_node_create',
+    'atax_visual_script_node_update',
+    'atax_visual_script_node_delete',
+    'atax_visual_task_step_create',
+    'atax_visual_task_step_update',
+    'atax_visual_task_step_delete',
     'atax_visual_state_get',
     'atax_visual_state_reset',
   ];
@@ -553,3 +567,75 @@ test('visual MCP workflow CRUD, aspect split, sub-workflow cycle guard, and casc
   await callTool('atax_workflow_delete', { id: wfB.id });
   resetVisualState('all');
 });
+
+test('visual MCP ScriptNode (<=200L, no imports), TaskStep checklist CRUD, and task workspace inspect', async () => {
+  resetVisualState('all');
+  const scopeKey = 'visions:task:task-1';
+
+  // Reject >200 lines
+  const tooLong = Array.from({ length: 201 }, (_, i) => `const line${i} = ${i};`).join('\n');
+  const longRes = await callTool('atax_visual_script_node_create', {
+    scope_key: scopeKey,
+    title: 'Too Long',
+    code: tooLong,
+    x: 200,
+    y: 400,
+  });
+  assert.equal(longRes.isError, true);
+
+  // Reject imports
+  const importRes = await callTool('atax_visual_script_node_create', {
+    scope_key: scopeKey,
+    title: 'Import Script',
+    code: `import path from 'node:path';\nreturn path.sep;`,
+    x: 200,
+    y: 400,
+  });
+  assert.equal(importRes.isError, true);
+
+  // Valid standalone script <= 200 lines
+  const snCreate = await callTool('atax_visual_script_node_create', {
+    scope_key: scopeKey,
+    title: 'Filter Open Items',
+    code: `const items = [1, 2, 3];\nreturn items.length;`,
+    x: 420,
+    y: 540,
+  });
+  assert.equal(snCreate.structuredContent.result.success, true);
+  const scriptId = snCreate.structuredContent.result.scriptNode.id;
+
+  const stepCreate = await callTool('atax_visual_task_step_create', {
+    task_id: 'task-1',
+    title: 'Run quick JS verification step',
+    capability_slugs: ['atax-js-sandbox'],
+    script_node_ids: [scriptId],
+    links: [{ label: 'ATAX Docs', url: 'https://example.com/docs' }],
+  });
+  assert.equal(stepCreate.structuredContent.result.success, true);
+  const stepId = stepCreate.structuredContent.result.taskStep.id;
+
+  const stepDone = await callTool('atax_visual_task_step_update', {
+    id: stepId,
+    completed: true,
+    completed_by: 'agent-1',
+  });
+  assert.equal(stepDone.structuredContent.result.taskStep.completed, true);
+  assert.equal(stepDone.structuredContent.result.taskStep.completedBy, 'agent-1');
+  assert.ok(stepDone.structuredContent.result.taskStep.completedAt);
+
+  const inspect = await callTool('atax_visual_graph_inspect', { scope_key: scopeKey });
+  const result = inspect.structuredContent.result;
+  assert.equal(result.parentTask.id, 'task-1');
+  // Task internal graph never injects an inner task domain node
+  assert.equal(result.domainNodes.length, 0);
+  assert.equal(result.scriptNodes.length, 1);
+  assert.equal(result.taskSteps.length, 1);
+
+  await callTool('atax_visual_script_node_delete', { id: scriptId });
+  const inspectAfterScriptDel = await callTool('atax_visual_graph_inspect', { scope_key: scopeKey });
+  assert.deepEqual(inspectAfterScriptDel.structuredContent.result.taskSteps[0].scriptNodeIds, []);
+
+  await callTool('atax_visual_task_step_delete', { id: stepId });
+  resetVisualState('all');
+});
+

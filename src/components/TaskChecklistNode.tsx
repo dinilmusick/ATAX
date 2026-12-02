@@ -471,6 +471,19 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                         </select>
                       )}
 
+                      {item.onCreateScriptForStep && (
+                        <button
+                          type="button"
+                          data-testid={`checklist-create-script-${step.id}`}
+                          aria-label={`Create script node for step ${step.title}`}
+                          onClick={() => item.onCreateScriptForStep?.(step.id, step.title)}
+                          className="px-1.5 py-0.5 rounded-xs border border-[#34D399]/35 bg-[#06281F]/70 hover:border-[#34D399] font-mono text-[9px] text-[#6EE7B7] cursor-pointer"
+                          title="Create a ScriptNode in this task workspace and link it to this step"
+                        >
+                          + New Script
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => {

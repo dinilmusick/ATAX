@@ -199,6 +199,24 @@ export function buildCanonicalEnvironmentCatalog(manifests = ALL_PROVIDER_MANIFE
       serviceIds: ['local_runtime:execution'],
       requirements: ['local_runtime_authorized'],
     },
+    {
+      id: 'atax_sandbox:js_lite',
+      slug: 'atax_js_sandbox',
+      name: 'ATAX Native JS Sandbox (<=200 lines, no imports)',
+      providerId: 'atax_sandbox',
+      environmentKind: 'inbuilt_sandbox',
+      runtime: 'javascript',
+      supportedRuntimes: ['javascript'],
+      operatingSystem: 'sandbox',
+      architecture: 'wasm-free',
+      persistenceSupported: false,
+      diskMb: 0,
+      timeoutSeconds: 1,
+      maxLines: 200,
+      importsAllowed: false,
+      serviceIds: ['atax_sandbox:execution'],
+      requirements: [],
+    },
   ];
   const services = [
     {
@@ -213,6 +231,19 @@ export function buildCanonicalEnvironmentCatalog(manifests = ALL_PROVIDER_MANIFE
       quotaUnit: 'local',
       contract: { supported: true },
       metadata: {},
+    },
+    {
+      id: 'atax_sandbox:execution',
+      slug: 'atax-js-sandbox-execution',
+      name: 'ATAX Inbuilt JS Sandbox Service',
+      type: 'api',
+      providerId: 'atax_sandbox',
+      serviceFeature: 'inbuilt_script_eval',
+      operations: [{ id: 'atax_sandbox:eval_script', name: 'eval_script_node' }],
+      environmentIds: ['atax_sandbox:js_lite'],
+      quotaUnit: 'inbuilt',
+      contract: { supported: true, max_lines: 200, imports_allowed: false },
+      metadata: { inbuilt: true },
     },
   ];
 

@@ -14,7 +14,7 @@ import type {
 } from '../types/substrate';
 import type { HumanTaskWorkspaceView } from './humanTaskWorkspace';
 
-export const TASK_CHECKLIST_NODE_SIZE = { width: 500, height: 430 };
+export const TASK_CHECKLIST_NODE_SIZE = { width: 500, height: 390 };
 export const TASK_HEARTBEAT_NODE_SIZE = { width: 320, height: 156 };
 
 export interface TaskChecklistNodeData extends Record<string, unknown> {
@@ -38,6 +38,7 @@ export interface TaskChecklistNodeData extends Record<string, unknown> {
   onToggleStep?: (stepId: string) => void;
   onDeleteStep?: (stepId: string) => void;
   onRunScript?: (scriptId: string) => void;
+  onCreateScriptForStep?: (stepId: string, stepTitle: string) => void;
   customBodyColor?: string;
 }
 

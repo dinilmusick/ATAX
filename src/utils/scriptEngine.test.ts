@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { executeSandboxedScript } from './scriptEngine';
+import {
+  MAX_SCRIPT_LINES,
+  executeSandboxedScript,
+  validateScriptConstraints,
+} from './scriptEngine';
 
 test('executeSandboxedScript runs expressions, closures, array transforms, and captures console logs', () => {
   const res = executeSandboxedScript(`
@@ -64,3 +68,56 @@ test('executeSandboxedScript reports clean syntax errors without crashing', () =
   assert.equal(res.ok, false);
   assert.match(res.error || '', /SyntaxError/i);
 });
+
+test('executeSandboxedScript enforces 200-line script limit', () => {
+  assert.equal(MAX_SCRIPT_LINES, 200);
+
+  const exactLines = Array.from({ length: 199 }, (_, i) => `// line ${i + 1}`).join('\n') + '\nreturn 200;';
+  const okCheck = validateScriptConstraints(exactLines);
+  assert.equal(okCheck.valid, true);
+  assert.equal(okCheck.lineCount, 200);
+  const okRes = executeSandboxedScript(exactLines);
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.value, 200);
+
+  const tooLong = Array.from({ length: 201 }, (_, i) => `const v${i} = ${i};`).join('\n');
+  const failCheck = validateScriptConstraints(tooLong);
+  assert.equal(failCheck.valid, false);
+  assert.equal(failCheck.lineCount, 201);
+  assert.match(failCheck.error || '', /200-line limit/i);
+
+  const failRes = executeSandboxedScript(tooLong);
+  assert.equal(failRes.ok, false);
+  assert.match(failRes.error || '', /200-line limit/i);
+});
+
+test('executeSandboxedScript rejects imports, exports, and require calls while allowing words in strings/comments', () => {
+  const staticImport = executeSandboxedScript(`import fs from 'node:fs';`);
+  assert.equal(staticImport.ok, false);
+  assert.match(staticImport.error || '', /imports are not allowed/i);
+
+  const dynImport = executeSandboxedScript(`const m = import('./helper.js');`);
+  assert.equal(dynImport.ok, false);
+  assert.match(dynImport.error || '', /imports are not allowed/i);
+
+  const exportStmt = executeSandboxedScript(`export const answer = 42;`);
+  assert.equal(exportStmt.ok, false);
+  assert.match(exportStmt.error || '', /exports are not supported/i);
+
+  const reqCall = executeSandboxedScript(`const lodash = require('lodash');`);
+  assert.equal(reqCall.ok, false);
+  assert.match(reqCall.error || '', /require\(\) calls are not allowed/i);
+
+  const commentAndString = executeSandboxedScript(`
+    // Do not import external modules or require packages here
+    const msg = "import fs from 'node:fs'; require('x')";
+    msg.includes('import') && msg.includes('require');
+  `);
+  assert.equal(commentAndString.ok, true);
+  assert.equal(commentAndString.value, true);
+
+  const partialImport = validateScriptConstraints(`import fs from 'fs';\\`);
+  assert.equal(partialImport.valid, false);
+  assert.match(partialImport.error || '', /not allowed in the inbuilt JS sandbox/i);
+});
+

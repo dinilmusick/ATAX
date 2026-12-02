@@ -359,6 +359,7 @@ function normalizeCapPayload(input, fallbackId) {
     name,
     description: typeof input?.description === 'string' ? input.description : '',
     status: typeof input?.status === 'string' && input.status.trim() ? input.status.trim() : 'active',
+    isBuiltin: Boolean(input?.isBuiltin),
     isSkillBacked: Boolean(input?.isSkillBacked),
     skills: Array.isArray(input?.skills) ? input.skills : [],
     services: Array.isArray(input?.services) ? input.services : [],
@@ -383,6 +384,60 @@ export function getCapabilityOverlayState() {
   };
 }
 
+export const BUILTIN_NATIVE_CAPABILITIES = Object.freeze([
+  {
+    id: 'builtin-atax-js-sandbox',
+    slug: 'atax-js-sandbox',
+    name: 'ATAX Native JS Sandbox',
+    description:
+      'Inbuilt lightweight AST JavaScript sandbox for quick ScriptNode execution inside Task graphs (200-line limit, zero library/script imports, Worker-safe). Heavy library execution belongs in external accounts like Cloud Shell, Railway, or GitHub Actions.',
+    status: 'active',
+    isBuiltin: true,
+    isSkillBacked: false,
+    skills: [],
+    services: [
+      {
+        id: 'atax_sandbox:execution',
+        slug: 'atax-js-sandbox-execution',
+        name: 'Inbuilt JS Sandbox Runtime',
+        serviceType: 'api',
+        description: 'Zero-dependency lightweight JS execution inside task ScriptNodes (max 200 lines, no imports).',
+        provider: 'atax_sandbox',
+        transport: 'inbuilt',
+        baseUri: null,
+        authReference: null,
+        status: 'active',
+        sourceKind: 'inbuilt_native',
+        operationsCount: 1,
+        linkedAccounts: [],
+      },
+    ],
+    scripts: [
+      {
+        id: 'builtin-script-atax-js-sandbox',
+        name: 'ScriptNode Quick Runner',
+        path: 'inbuilt://atax-js-sandbox',
+        assetType: 'script',
+        executable: true,
+        language: 'javascript',
+        runtime: 'javascript-sandbox-lite',
+        dependencies: [],
+        targetEnvironments: ['atax_sandbox:js_lite'],
+        selectedEnvironment: 'atax_sandbox:js_lite',
+        compatibilityStatus: 'compatible',
+        inputs: ['code (<= 200 lines, standalone JS)'],
+        outputs: ['value', 'logs', 'durationMs'],
+        description:
+          'Executes short JavaScript snippets (<=200 lines, no imports/require) directly inside ATAX without consuming external CI/worker runners.',
+      },
+    ],
+    repos: [],
+    endpoints: [],
+    mcpServers: [],
+    mcpExports: [],
+  },
+]);
+
 export function mergeCapabilitiesWithStore(baseCapabilities = []) {
   const overlay = getCapabilityOverlayState();
   const deleted = new Set(overlay.deletedCapabilityIds);
@@ -406,6 +461,13 @@ export function mergeCapabilitiesWithStore(baseCapabilities = []) {
       ...(override.mcpExports !== undefined ? { mcpExports: override.mcpExports } : {}),
     };
   };
+
+  for (const builtin of BUILTIN_NATIVE_CAPABILITIES) {
+    if (!builtin || deleted.has(builtin.id) || deleted.has(builtin.slug)) continue;
+    const override = overrides[builtin.id] || overrides[builtin.slug];
+    const merged = applyOverride(builtin, override);
+    resultMap.set(merged.id, merged);
+  }
 
   for (const base of baseCapabilities) {
     if (!base || deleted.has(base.id) || deleted.has(base.slug)) continue;
@@ -1570,6 +1632,280 @@ export function deleteWorkflowSubWorkflowNode(id) {
     id: cleanId,
     deleted: storeState.workflowSubWorkflowNodes.length < before,
     removedEdgesCount: beforeEdges - storeState.customEdges.length,
+  };
+}
+
+// ---------------- SCRIPT NODES (<= 200 LINES, NO IMPORTS) ----------------
+
+export const MAX_SCRIPT_LINES = 200;
+
+function stripJsCommentsAndStrings(code) {
+  let out = '';
+  let i = 0;
+  const n = code.length;
+  while (i < n) {
+    const ch = code[i];
+    const next = code[i + 1];
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < n && code[i] !== '\n') i += 1;
+      out += ' ';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < n && !(code[i] === '*' && code[i + 1] === '/')) {
+        if (code[i] === '\n') out += '\n';
+        i += 1;
+      }
+      i += 2;
+      out += ' ';
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      const quote = ch;
+      i += 1;
+      while (i < n) {
+        if (code[i] === '\\') {
+          i += 2;
+          continue;
+        }
+        if (code[i] === quote) {
+          i += 1;
+          break;
+        }
+        if (code[i] === '\n') out += '\n';
+        i += 1;
+      }
+      out += '""';
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return out;
+}
+
+export function validateScriptNodeCode(code) {
+  const source = typeof code === 'string' ? code : '';
+  const lineCount = source ? source.split(/\r\n|\r|\n/).length : 0;
+  if (lineCount > MAX_SCRIPT_LINES) {
+    throw new Error(
+      `Script exceeds ${MAX_SCRIPT_LINES}-line limit (${lineCount}/${MAX_SCRIPT_LINES} lines). Use external execution capabilities for heavy scripts.`
+    );
+  }
+  const stripped = stripJsCommentsAndStrings(source);
+  if (/(?:^|[;\n\r{}])\s*import\b/.test(stripped) || /\bimport\s*\(/.test(stripped)) {
+    throw new Error(
+      'External imports are not allowed in inbuilt JS sandbox scripts (standalone scripts <= 200 lines only).'
+    );
+  }
+  if (/(?:^|[;\n\r{}])\s*export\b/.test(stripped)) {
+    throw new Error('Module exports are not supported in standalone inbuilt JS sandbox scripts.');
+  }
+  if (/\brequire\s*\(/.test(stripped)) {
+    throw new Error(
+      'External library require() calls are not allowed in inbuilt JS sandbox scripts.'
+    );
+  }
+  return source;
+}
+
+export function addScriptNode(item) {
+  const scopeKey = assertSafeKey(item.scopeKey || 'visions:root', 'scopeKey');
+  const code = validateScriptNodeCode(
+    typeof item.code === 'string'
+      ? item.code
+      : "// Runs inside ATAX's sandboxed JS engine (<= 200 lines, no imports)\nreturn 'ready';"
+  );
+  const id = item.id
+    ? assertSafeKey(String(item.id), 'script node id')
+    : `script-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const record = {
+    id,
+    scopeKey,
+    title: String(item.title || 'Script').trim().slice(0, 120) || 'Script',
+    code,
+    x: Math.round(item.x ?? 420),
+    y: Math.round(item.y ?? 520),
+    width: Math.max(240, Math.min(720, Math.round(item.width ?? 320))),
+    height: Math.max(180, Math.min(640, Math.round(item.height ?? 256))),
+    runCount: typeof item.runCount === 'number' ? item.runCount : 0,
+    lastRunAt: item.lastRunAt ?? null,
+    lastOutput: item.lastOutput ?? null,
+    lastLogs: Array.isArray(item.lastLogs) ? item.lastLogs : [],
+    lastError: item.lastError ?? null,
+    lastDurationMs: typeof item.lastDurationMs === 'number' ? item.lastDurationMs : null,
+  };
+  storeState.scriptNodes = [...(storeState.scriptNodes || []).filter((n) => n.id !== id), record];
+  saveStoreToDisk();
+  return record;
+}
+
+export function updateScriptNode(id, patch) {
+  const cleanId = assertSafeKey(id, 'script node id');
+  const idx = (storeState.scriptNodes || []).findIndex((n) => n.id === cleanId);
+  if (idx < 0) throw new Error(`Script node not found: ${cleanId}`);
+  const existing = storeState.scriptNodes[idx];
+  const nextCode =
+    patch.code !== undefined ? validateScriptNodeCode(String(patch.code)) : existing.code;
+  const updated = {
+    ...existing,
+    ...(patch.title !== undefined ? { title: String(patch.title).trim().slice(0, 120) || existing.title } : {}),
+    code: nextCode,
+    ...(patch.x !== undefined ? { x: Math.round(patch.x) } : {}),
+    ...(patch.y !== undefined ? { y: Math.round(patch.y) } : {}),
+    ...(patch.width !== undefined ? { width: Math.max(240, Math.min(720, Math.round(patch.width))) } : {}),
+    ...(patch.height !== undefined ? { height: Math.max(180, Math.min(640, Math.round(patch.height))) } : {}),
+    ...(patch.runCount !== undefined ? { runCount: Number(patch.runCount) || 0 } : {}),
+    ...(patch.lastRunAt !== undefined ? { lastRunAt: patch.lastRunAt } : {}),
+    ...(patch.lastOutput !== undefined ? { lastOutput: patch.lastOutput } : {}),
+    ...(Array.isArray(patch.lastLogs) ? { lastLogs: patch.lastLogs } : {}),
+    ...(patch.lastError !== undefined ? { lastError: patch.lastError } : {}),
+    ...(patch.lastDurationMs !== undefined ? { lastDurationMs: patch.lastDurationMs } : {}),
+  };
+  storeState.scriptNodes[idx] = updated;
+  saveStoreToDisk();
+  return updated;
+}
+
+export function deleteScriptNode(id) {
+  const cleanId = assertSafeKey(id, 'script node id');
+  const before = (storeState.scriptNodes || []).length;
+  storeState.scriptNodes = (storeState.scriptNodes || []).filter((n) => n.id !== cleanId);
+  const beforeEdges = storeState.customEdges.length;
+  storeState.customEdges = storeState.customEdges.filter((e) => e.source !== cleanId && e.target !== cleanId);
+  storeState.taskSteps = (storeState.taskSteps || []).map((step) =>
+    Array.isArray(step.scriptNodeIds) && step.scriptNodeIds.includes(cleanId)
+      ? { ...step, scriptNodeIds: step.scriptNodeIds.filter((sid) => sid !== cleanId) }
+      : step
+  );
+  saveStoreToDisk();
+  return {
+    success: true,
+    id: cleanId,
+    deleted: storeState.scriptNodes.length < before,
+    removedEdgesCount: beforeEdges - storeState.customEdges.length,
+  };
+}
+
+// ---------------- TASK EXECUTION CHECKLIST STEPS ----------------
+
+function normalizeStepLinks(links) {
+  if (!Array.isArray(links)) return [];
+  const clean = [];
+  for (let i = 0; i < links.length && clean.length < 24; i += 1) {
+    const raw = links[i];
+    if (!raw || typeof raw.url !== 'string') continue;
+    try {
+      const parsed = new URL(raw.url.trim());
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+      clean.push({
+        id:
+          typeof raw.id === 'string' && raw.id.trim()
+            ? assertSafeKey(raw.id, 'step link id')
+            : `lnk-${Date.now()}-${i}`,
+        label: String(raw.label || parsed.hostname || parsed.toString()).trim().slice(0, 120),
+        url: parsed.toString(),
+      });
+    } catch {
+      // ignore invalid URLs
+    }
+  }
+  return clean;
+}
+
+export function addTaskStep(item) {
+  const taskId = assertSafeKey(String(item.taskId || ''), 'taskId');
+  const scopeKey = item.scopeKey ? assertSafeKey(item.scopeKey, 'scopeKey') : `visions:task:${taskId}`;
+  const existingCount = (storeState.taskSteps || []).filter(
+    (s) => s.scopeKey === scopeKey && s.taskId === taskId
+  ).length;
+  const id = item.id
+    ? assertSafeKey(String(item.id), 'task step id')
+    : `step-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const completed = Boolean(item.completed);
+  const nowIso = new Date().toISOString();
+  const record = {
+    id,
+    scopeKey,
+    taskId,
+    title: String(item.title || 'Execution step').trim().slice(0, 500) || 'Execution step',
+    completed,
+    completedAt: completed ? item.completedAt || nowIso : null,
+    completedBy: completed ? String(item.completedBy || 'agent').slice(0, 120) : null,
+    capabilitySlugs: Array.isArray(item.capabilitySlugs)
+      ? Array.from(new Set(item.capabilitySlugs.map((s) => String(s).trim()).filter(Boolean)))
+      : [],
+    scriptNodeIds: Array.isArray(item.scriptNodeIds)
+      ? Array.from(new Set(item.scriptNodeIds.map((s) => String(s).trim()).filter(Boolean)))
+      : [],
+    links: normalizeStepLinks(item.links),
+    createdAt: item.createdAt || nowIso,
+    order: typeof item.order === 'number' ? item.order : existingCount,
+  };
+  storeState.taskSteps = [...(storeState.taskSteps || []).filter((s) => s.id !== id), record];
+  saveStoreToDisk();
+  return record;
+}
+
+export function updateTaskStep(id, patch) {
+  const cleanId = assertSafeKey(id, 'task step id');
+  const idx = (storeState.taskSteps || []).findIndex((s) => s.id === cleanId);
+  if (idx < 0) throw new Error(`Task step not found: ${cleanId}`);
+  const existing = storeState.taskSteps[idx];
+  const nextCompleted =
+    patch.completed !== undefined ? Boolean(patch.completed) : existing.completed;
+  const nowIso = new Date().toISOString();
+  const updated = {
+    ...existing,
+    ...(patch.title !== undefined
+      ? { title: String(patch.title).trim().slice(0, 500) || existing.title }
+      : {}),
+    completed: nextCompleted,
+    completedAt:
+      patch.completed !== undefined
+        ? nextCompleted
+          ? patch.completedAt || existing.completedAt || nowIso
+          : null
+        : existing.completedAt,
+    completedBy:
+      patch.completed !== undefined
+        ? nextCompleted
+          ? String(patch.completedBy || existing.completedBy || 'agent').slice(0, 120)
+          : null
+        : existing.completedBy,
+    ...(Array.isArray(patch.capabilitySlugs)
+      ? {
+          capabilitySlugs: Array.from(
+            new Set(patch.capabilitySlugs.map((s) => String(s).trim()).filter(Boolean))
+          ),
+        }
+      : {}),
+    ...(Array.isArray(patch.scriptNodeIds)
+      ? {
+          scriptNodeIds: Array.from(
+            new Set(patch.scriptNodeIds.map((s) => String(s).trim()).filter(Boolean))
+          ),
+        }
+      : {}),
+    ...(Array.isArray(patch.links) ? { links: normalizeStepLinks(patch.links) } : {}),
+    ...(patch.order !== undefined ? { order: Number(patch.order) || 0 } : {}),
+  };
+  storeState.taskSteps[idx] = updated;
+  saveStoreToDisk();
+  return updated;
+}
+
+export function deleteTaskStep(id) {
+  const cleanId = assertSafeKey(id, 'task step id');
+  const before = (storeState.taskSteps || []).length;
+  storeState.taskSteps = (storeState.taskSteps || []).filter((s) => s.id !== cleanId);
+  saveStoreToDisk();
+  return {
+    success: true,
+    id: cleanId,
+    deleted: storeState.taskSteps.length < before,
   };
 }
 

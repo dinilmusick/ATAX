@@ -71,7 +71,7 @@ function TaskSocketGlyph({ task }: { task: WorkSocketTaskRecord }) {
 
 function WorkerProfileGlyph({ worker }: { worker: WorkSocketWorkerRecord }) {
   const roleLower = (worker.role || '').toLowerCase();
-  const cls = `w-7 h-7 shrink-0 ${worker.enabled ? 'text-[#DF6B3B]' : 'text-[#806E62]'}`;
+  const cls = `w-8 h-8 shrink-0 transition-transform group-hover:scale-105 ${worker.enabled ? 'text-[#DF6B3B]' : 'text-[#806E62]'}`;
   if (roleLower.includes('human')) {
     return <UserCheck className={cls} aria-hidden="true" />;
   }
@@ -395,7 +395,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
             <div
               role="grid"
               aria-label="Task socket tiles"
-              className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5 p-3 max-h-[380px] overflow-y-auto"
+              className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 xl:grid-cols-9 gap-2 p-3 max-h-[380px] overflow-y-auto"
             >
               {filteredTasks.map((task) => {
                 const isSelected = selectedTaskId === task.id;
@@ -408,30 +408,24 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                     aria-pressed={isSelected}
                     title={`${task.name} (${task.taskKey}) — ${leaseLabel(task)}`}
                     onClick={() => setSelectedTaskId(isSelected ? null : task.id)}
-                    className={`group relative h-[112px] px-2.5 py-2 rounded-sm border flex flex-col items-center justify-between text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DF6B3B] cursor-pointer select-none overflow-hidden ${
+                    className={`group relative h-[84px] px-2 py-2 rounded-sm border flex flex-col items-center justify-between text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DF6B3B] cursor-pointer select-none overflow-hidden ${
                       isSelected
                         ? 'bg-[#291B17] border-[#DF6B3B] shadow-[0_0_0_1px_rgba(223,107,59,0.4)]'
                         : 'bg-[#211613] border-[#433129] hover:border-[#DF6B3B] hover:bg-[#291B17]'
                     }`}
                   >
-                    <div className="w-full flex items-center justify-between gap-1 shrink-0">
-                      <span className="font-mono text-[9px] text-[#DF6B3B] truncate">
-                        {task.taskKey}
-                      </span>
+                    <span className="absolute top-1.5 right-1.5">
                       <StatusLed status={task.status} leaseState={task.occupancy.leaseState} size="sm" />
-                    </div>
+                    </span>
 
-                    <div className="flex-1 flex items-center justify-center min-h-0 py-0.5">
+                    <div className="flex-[2] flex items-center justify-center min-h-0 pt-0.5">
                       <TaskSocketGlyph task={task} />
                     </div>
 
-                    <div className="w-full min-w-0 shrink-0 space-y-0.5">
-                      <div className="font-display text-[11px] font-semibold text-[#F7F3EC] leading-tight truncate">
+                    <div className="flex-1 w-full flex items-center justify-center min-w-0">
+                      <span className="font-display text-[10px] font-medium text-[#F7F3EC] leading-tight line-clamp-2 w-full">
                         {task.name}
-                      </div>
-                      <div className="font-mono text-[9px] text-[#89776B] truncate">
-                        {leaseLabel(task)}
-                      </div>
+                      </span>
                     </div>
                   </button>
                 );
@@ -612,7 +606,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
               <div
                 role="grid"
                 aria-label="Worker profile tiles"
-                className="grid grid-cols-2 gap-2 max-h-[380px] overflow-y-auto pr-0.5"
+                className="grid grid-cols-3 sm:grid-cols-4 xl:grid-cols-3 gap-2 max-h-[380px] overflow-y-auto pr-0.5"
               >
                 {workers.map((worker, index) => {
                   const key = `${worker.source}-${worker.label}-${index}`;
@@ -625,25 +619,22 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                       aria-pressed={isSelected}
                       title={`${worker.name} — ${worker.role}`}
                       onClick={() => setSelectedWorkerKey(isSelected ? null : key)}
-                      className={`group relative h-[96px] px-2 py-2 rounded-sm border flex flex-col items-center justify-between text-center transition-colors cursor-pointer select-none overflow-hidden ${
+                      className={`group relative h-[78px] px-1.5 py-1.5 rounded-sm border flex flex-col items-center justify-between text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DF6B3B] cursor-pointer select-none overflow-hidden ${
                         isSelected
-                          ? 'bg-[#291B17] border-[#DF6B3B]'
+                          ? 'bg-[#291B17] border-[#DF6B3B] shadow-[0_0_0_1px_rgba(223,107,59,0.4)]'
                           : 'bg-[#211613] border-[#433129] hover:border-[#DF6B3B] hover:bg-[#291B17]'
                       }`}
                     >
-                      <div className="w-full flex items-center justify-end">
+                      <span className="absolute top-1.5 right-1.5">
                         <StatusLed status={worker.enabled ? 'active' : 'blocked'} size="sm" />
-                      </div>
-                      <div className="flex-1 flex items-center justify-center min-h-0">
+                      </span>
+                      <div className="flex-[2] flex items-center justify-center min-h-0 pt-0.5">
                         <WorkerProfileGlyph worker={worker} />
                       </div>
-                      <div className="w-full min-w-0 space-y-0.5">
-                        <div className="font-display text-[11px] font-semibold text-[#F2EBE1] truncate">
+                      <div className="flex-1 w-full flex items-center justify-center min-w-0">
+                        <span className="font-display text-[10px] font-medium text-[#F2EBE1] leading-tight line-clamp-2 w-full">
                           {worker.name}
-                        </div>
-                        <div className="font-mono text-[9px] text-[#DF6B3B] truncate">
-                          {worker.role}
-                        </div>
+                        </span>
                       </div>
                     </button>
                   );

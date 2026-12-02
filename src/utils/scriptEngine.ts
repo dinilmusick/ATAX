@@ -1,5 +1,14 @@
 import * as acorn from 'acorn';
 
+export const MAX_SCRIPT_LINES = 200;
+
+export interface ScriptConstraintCheck {
+  valid: boolean;
+  lineCount: number;
+  maxLines: number;
+  error: string | null;
+}
+
 export interface ScriptExecutionOptions {
   timeoutMs?: number;
   maxSteps?: number;
@@ -22,6 +31,127 @@ interface AstNode {
 }
 
 const BANNED_PROPERTIES = new Set(['__proto__', 'constructor', 'prototype']);
+
+export function countScriptLines(code: string): number {
+  if (!code) return 0;
+  return code.split(/\r\n|\r|\n/).length;
+}
+
+function findDisallowedImportInAst(root: AstNode): string | null {
+  const visited = new Set<unknown>();
+
+  function visit(node: unknown): string | null {
+    if (!node || typeof node !== 'object') return null;
+    if (visited.has(node)) return null;
+    visited.add(node);
+
+    if (Array.isArray(node)) {
+      for (const item of node) {
+        const hit = visit(item);
+        if (hit) return hit;
+      }
+      return null;
+    }
+
+    const ast = node as AstNode;
+    switch (ast.type) {
+      case 'ImportDeclaration':
+      case 'ImportExpression':
+        return 'External imports are not allowed in the inbuilt JS sandbox (max 200 lines, standalone scripts only). Use GitHub Actions, Cloud Shell, or Railway capabilities for library execution.';
+      case 'ExportNamedDeclaration':
+      case 'ExportDefaultDeclaration':
+      case 'ExportAllDeclaration':
+        return 'Module exports are not supported in standalone inbuilt JS sandbox scripts.';
+      case 'CallExpression': {
+        const callee = ast.callee as AstNode | undefined;
+        if (callee?.type === 'Identifier' && callee.name === 'require') {
+          return 'External library require() calls are not allowed in the inbuilt JS sandbox. Use external execution capabilities for library-dependent scripts.';
+        }
+        if (
+          callee?.type === 'MemberExpression' &&
+          !callee.computed &&
+          (callee.property as AstNode | undefined)?.type === 'Identifier' &&
+          (callee.property as AstNode).name === 'require'
+        ) {
+          return 'External library require() calls are not allowed in the inbuilt JS sandbox. Use external execution capabilities for library-dependent scripts.';
+        }
+        break;
+      }
+      default:
+        break;
+    }
+
+    for (const [k, v] of Object.entries(ast)) {
+      if (k === 'loc' || k === 'start' || k === 'end' || k === 'type') continue;
+      if (v && typeof v === 'object') {
+        const hit = visit(v);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  }
+
+  return visit(root);
+}
+
+export function validateScriptConstraints(code: string): ScriptConstraintCheck {
+  const source = typeof code === 'string' ? code : '';
+  const lineCount = countScriptLines(source);
+  if (lineCount > MAX_SCRIPT_LINES) {
+    return {
+      valid: false,
+      lineCount,
+      maxLines: MAX_SCRIPT_LINES,
+      error: `Script exceeds ${MAX_SCRIPT_LINES}-line limit (${lineCount}/${MAX_SCRIPT_LINES} lines). Heavy scripts belong in external execution capabilities (Cloud Shell, Railway, GitHub Actions).`,
+    };
+  }
+
+  if (!source.trim()) {
+    return { valid: true, lineCount, maxLines: MAX_SCRIPT_LINES, error: null };
+  }
+
+  try {
+    const ast = acorn.parse(source, {
+      ecmaVersion: 2022,
+      sourceType: 'script',
+      allowReturnOutsideFunction: true,
+    }) as unknown as AstNode;
+    const importError = findDisallowedImportInAst(ast);
+    if (importError) {
+      return { valid: false, lineCount, maxLines: MAX_SCRIPT_LINES, error: importError };
+    }
+    return { valid: true, lineCount, maxLines: MAX_SCRIPT_LINES, error: null };
+  } catch (err) {
+    try {
+      const moduleAst = acorn.parse(source, {
+        ecmaVersion: 2022,
+        sourceType: 'module',
+      }) as unknown as AstNode;
+      const importError = findDisallowedImportInAst(moduleAst);
+      if (importError) {
+        return { valid: false, lineCount, maxLines: MAX_SCRIPT_LINES, error: importError };
+      }
+    } catch {
+      // Fall through to report standard syntax error below
+    }
+    const message = err instanceof Error ? err.message : String(err);
+    if (message.includes('sourceType: module')) {
+      return {
+        valid: false,
+        lineCount,
+        maxLines: MAX_SCRIPT_LINES,
+        error:
+          'External imports and module exports are not allowed in the inbuilt JS sandbox (max 200 lines, standalone scripts only).',
+      };
+    }
+    return {
+      valid: false,
+      lineCount,
+      maxLines: MAX_SCRIPT_LINES,
+      error: `SyntaxError: ${message}`,
+    };
+  }
+}
 
 class ReturnSignal {
   readonly value: unknown;
@@ -157,6 +287,17 @@ export function executeSandboxedScript(
   const maxSteps = options.maxSteps ?? 20_000;
   const maxCallDepth = options.maxCallDepth ?? 64;
   const logs: string[] = [];
+
+  const constraint = validateScriptConstraints(code);
+  if (!constraint.valid) {
+    return {
+      ok: false,
+      output: null,
+      logs: [],
+      error: constraint.error,
+      durationMs: Date.now() - start,
+    };
+  }
 
   if (!code || !code.trim()) {
     return {

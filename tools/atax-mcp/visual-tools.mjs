@@ -19,7 +19,9 @@ import {
   addFieldBreakNode,
   addGroupingBox,
   addObjectVariable,
+  addScriptNode,
   addStickyNote,
+  addTaskStep,
   addWorkflowAspectNode,
   addWorkflowCapabilityNode,
   addWorkflowSubWorkflowNode,
@@ -32,7 +34,9 @@ import {
   deleteFieldBreakNode,
   deleteGroupingBox,
   deleteObjectVariable,
+  deleteScriptNode,
   deleteStickyNote,
+  deleteTaskStep,
   deleteWorkflow,
   deleteWorkflowAspectNode,
   deleteWorkflowCapabilityNode,
@@ -55,7 +59,9 @@ import {
   updateFieldBreakNode,
   updateGroupingBox,
   updateObjectVariable,
+  updateScriptNode,
   updateStickyNote,
+  updateTaskStep,
   updateWorkflow,
 } from './visual-store.mjs';
 
@@ -157,6 +163,7 @@ export const visualTools = [
       }
 
       let domainNodes = [];
+      let parentTask = null;
 
       try {
         if (
@@ -166,7 +173,9 @@ export const visualTools = [
           scopeKey.startsWith('vision:') ||
           scopeKey.startsWith('visions:vision:') ||
           scopeKey.startsWith('goal:') ||
-          scopeKey.startsWith('visions:goal:')
+          scopeKey.startsWith('visions:goal:') ||
+          scopeKey.startsWith('task:') ||
+          scopeKey.startsWith('visions:task:')
         ) {
           if (db?.rpc) {
             const overview = await db.rpc('agent_context_overview', {});
@@ -241,6 +250,21 @@ export const visualTools = [
                     position: scopePositions[t.id] || { x: 260, y: 220 },
                   };
                 });
+            } else if (scopeKey.startsWith('task:') || scopeKey.startsWith('visions:task:')) {
+              const taskId = scopeKey.startsWith('visions:task:')
+                ? scopeKey.slice('visions:task:'.length)
+                : scopeKey.slice('task:'.length);
+              const matched = tasks.find((t) => t.id === taskId);
+              if (matched) {
+                parentTask = {
+                  id: matched.id,
+                  title: matched.title,
+                  key: matched.readable_key || matched.key,
+                  status: matched.status,
+                };
+              }
+              // Inside a task workspace, nodes remain detached (no inner taskNode)
+              domainNodes = [];
             }
           }
         } else if (scopeKey === 'systems' || scopeKey.startsWith('system:')) {
@@ -264,6 +288,7 @@ export const visualTools = [
 
       return {
         scopeKey,
+        ...(parentTask ? { parentTask } : {}),
         ...(workflowMeta ? { workflow: workflowMeta } : {}),
         domainNodes: [...domainNodes, ...scopeCustomNodes],
         branchingNodes: scopeBranching,
@@ -1225,6 +1250,132 @@ export const visualTools = [
       id: S.text('Workflow sub-workflow node ID', 120),
     }, ['id']),
     async (args) => deleteWorkflowSubWorkflowNode(args.id)
+  ),
+
+  // 27b. ScriptNodes (inbuilt <=200-line JS sandbox nodes inside task graphs)
+  tool(
+    'atax_visual_script_node_create',
+    'Create a visual ScriptNode for ATAX inbuilt sandboxed JavaScript execution (max 200 lines, no imports)',
+    'atax:write',
+    one('create script node', {
+      scope_key: S.text('Canvas scope key (e.g. visions:task:<taskId>)', 120),
+      title: S.optText('Script node title', 120),
+      code: { type: 'string', maxLength: 24000, description: 'Standalone JavaScript code (max 200 lines, no import/export/require)' },
+      x: S.int('Canvas X coordinate', -100000, 100000),
+      y: S.int('Canvas Y coordinate', -100000, 100000),
+      width: S.int('Node width px', 240, 720),
+      height: S.int('Node height px', 180, 640),
+    }, ['scope_key', 'x', 'y']),
+    async (args) => {
+      const scriptNode = addScriptNode({
+        scopeKey: args.scope_key,
+        title: args.title,
+        code: args.code,
+        x: args.x,
+        y: args.y,
+        width: args.width,
+        height: args.height,
+      });
+      return { success: true, scriptNode };
+    }
+  ),
+  tool(
+    'atax_visual_script_node_update',
+    'Update a ScriptNode title, code (enforcing <= 200 lines and no imports), or canvas coordinates',
+    'atax:write',
+    one('update script node', {
+      id: S.text('ScriptNode ID', 120),
+      title: S.optText('Updated title', 120),
+      code: { type: 'string', maxLength: 24000, description: 'Updated standalone JavaScript code (max 200 lines, no imports)' },
+      x: S.int('Updated X coordinate', -100000, 100000),
+      y: S.int('Updated Y coordinate', -100000, 100000),
+    }, ['id']),
+    async (args) => {
+      const scriptNode = updateScriptNode(args.id, {
+        title: args.title,
+        code: args.code,
+        x: args.x,
+        y: args.y,
+      });
+      return { success: true, scriptNode };
+    }
+  ),
+  tool(
+    'atax_visual_script_node_delete',
+    'Delete a ScriptNode and remove references from task checklist steps and custom edges',
+    'atax:write',
+    one('delete script node', {
+      id: S.text('ScriptNode ID', 120),
+    }, ['id']),
+    async (args) => deleteScriptNode(args.id)
+  ),
+
+  // 27c. Task Execution Checklist Steps (line-by-line atomic task steps + history)
+  tool(
+    'atax_visual_task_step_create',
+    'Create an atomic execution checklist step inside a task graph (attach capabilities, ScriptNodes, and external links)',
+    'atax:write',
+    one('create task checklist step', {
+      task_id: S.text('Target Task ID', 120),
+      scope_key: S.optText('Canvas scope key (defaults to visions:task:<task_id>)', 120),
+      title: S.text('Line-by-line step description', 500),
+      capability_slugs: { type: 'array', maxItems: 24, items: S.text('Capability slug', 120), description: 'Capabilities used in this step' },
+      script_node_ids: { type: 'array', maxItems: 24, items: S.text('ScriptNode ID', 120), description: 'Linked ScriptNode IDs for this step' },
+      links: S.fieldsArray('External reference links [{label, url}]'),
+      completed: S.bool('Initial completion state'),
+      completed_by: S.optText('Actor label when marking complete', 120),
+      order: S.int('Sort order index', 0, 10000),
+    }, ['task_id', 'title']),
+    async (args) => {
+      const taskStep = addTaskStep({
+        taskId: args.task_id,
+        scopeKey: args.scope_key,
+        title: args.title,
+        capabilitySlugs: args.capability_slugs,
+        scriptNodeIds: args.script_node_ids,
+        links: args.links,
+        completed: args.completed,
+        completedBy: args.completed_by,
+        order: args.order,
+      });
+      return { success: true, taskStep };
+    }
+  ),
+  tool(
+    'atax_visual_task_step_update',
+    'Update or check off a task checklist step, attach capabilities/ScriptNodes/links, or record completion actor',
+    'atax:write',
+    one('update task checklist step', {
+      id: S.text('Task checklist step ID', 120),
+      title: S.optText('Updated step description', 500),
+      completed: S.bool('Check off or reopen step'),
+      completed_by: S.optText('Actor label (agent or human)', 120),
+      capability_slugs: { type: 'array', maxItems: 24, items: S.text('Capability slug', 120), description: 'Updated capability slugs' },
+      script_node_ids: { type: 'array', maxItems: 24, items: S.text('ScriptNode ID', 120), description: 'Updated linked ScriptNode IDs' },
+      links: S.fieldsArray('Updated external links [{label, url}]'),
+      order: S.int('Updated sort order index', 0, 10000),
+    }, ['id']),
+    async (args) => {
+      const taskStep = updateTaskStep(args.id, {
+        title: args.title,
+        completed: args.completed,
+        completedBy: args.completed_by,
+        capabilitySlugs: args.capability_slugs,
+        scriptNodeIds: args.script_node_ids,
+        links: args.links,
+        order: args.order,
+      });
+      return { success: true, taskStep };
+    }
+  ),
+  tool(
+    'atax_visual_task_step_delete',
+    'Delete an atomic step from a task execution checklist',
+    'atax:write',
+    one('delete task checklist step', {
+      id: S.text('Task checklist step ID', 120),
+    }, ['id']),
+    async (args) => deleteTaskStep(args.id)
   ),
 
   // 28. Full visual state retrieve

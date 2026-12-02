@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-02T08:19:30.447Z",
+  "updatedAt": "2026-12-02T09:46:13.615Z",
   "stickyNotes": [
     {
       "x": 630,
@@ -21,8 +21,8 @@
   "branchingNodes": [],
   "customDomainNodes": [
     {
-      "x": -317,
-      "y": 168,
+      "x": -539,
+      "y": 363,
       "id": "custom-vision-1796118979867-4jyjm",
       "title": "Port & Break Vision",
       "status": "active",
@@ -172,8 +172,8 @@
   ],
   "fieldBreakNodes": [
     {
-      "x": 286,
-      "y": 376,
+      "x": 145,
+      "y": 247,
       "id": "fbreak-1796118981209-6tyv9",
       "title": "Break Vision Input",
       "fields": [
@@ -194,8 +194,8 @@
       "sourceVariableId": "objvar-1796118980661-j39tv"
     },
     {
-      "x": 125,
-      "y": 454,
+      "x": 28,
+      "y": 586,
       "id": "fbreak-1796118982930-acr4g",
       "title": "Assemble Vision Output",
       "fields": [
@@ -293,6 +293,25 @@
       "description": "Build reliable tool-using agents with explicit contracts, bounded orchestration, state management, and measurable evaluations."
     }
   ],
+  "scriptNodes": [
+    {
+      "x": 586,
+      "y": 863,
+      "id": "script-1796202164096-pol6l",
+      "code": "// Runs inside ATAX's sandboxed JS engine\nconst steps = ['parse', 'verify'];\nconsole.log('ready:', steps.join(' -> '));\nsteps.length;",
+      "title": "Script 1",
+      "width": 320,
+      "height": 256,
+      "lastLogs": [],
+      "runCount": 0,
+      "scopeKey": "visions:task:d0c26412-a4b3-4b4b-b921-ef4e2ff15e94",
+      "lastError": null,
+      "lastRunAt": null,
+      "lastOutput": null,
+      "lastDurationMs": null
+    }
+  ],
+  "taskSteps": [],
   "savedPositions": {
     "visions:root": {
       "attcap-1796191189907-c4gtf": {
@@ -300,14 +319,20 @@
         "y": 84
       },
       "custom-vision-1796118979867-4jyjm": {
-        "x": -317,
-        "y": 168
+        "x": -539,
+        "y": 363
       }
     },
     "visions:vision:vision-domain:embr": {
       "bb7547de-025f-4b31-adfd-c35902a43c2d": {
         "x": 129,
         "y": -103
+      }
+    },
+    "visions:task:custom-task-1796198347725-qcv8x": {
+      "task-internal:custom-task-1796198347725-qcv8x:var-in": {
+        "x": 357,
+        "y": 560
       }
     },
     "visions:task:custom-task-1796198709297-gd3va": {
@@ -318,6 +343,16 @@
       "task-internal:custom-task-1796198709297-gd3va:var-out": {
         "x": 1358,
         "y": -28
+      }
+    },
+    "visions:vision:custom-vision-1796118979867-4jyjm": {
+      "fbreak-1796118981209-6tyv9": {
+        "x": 145,
+        "y": 247
+      },
+      "fbreak-1796118982930-acr4g": {
+        "x": 28,
+        "y": 586
       }
     },
     "visions:goal:bb7547de-025f-4b31-adfd-c35902a43c2d": {
@@ -356,18 +391,32 @@
         "y": 80
       }
     },
+    "visions:task:ec4baf23-10dd-435d-959e-a42159b0ee71": {
+      "task-internal:ec4baf23-10dd-435d-959e-a42159b0ee71:cap:2:github": {
+        "x": 130,
+        "y": 305
+      },
+      "task-internal:ec4baf23-10dd-435d-959e-a42159b0ee71:cap:1:container": {
+        "x": -139,
+        "y": 408
+      },
+      "task-internal:ec4baf23-10dd-435d-959e-a42159b0ee71:cap:0:repository": {
+        "x": 427,
+        "y": -172
+      }
+    },
     "visions:vision:c464aa50-7364-46d6-b2ec-1ea11669c331": {}
   },
   "savedViewports": {
     "systems:root": {
-      "x": 0,
-      "y": 0,
-      "zoom": 1
+      "x": -6.5,
+      "y": 150.5,
+      "zoom": 1.15
     },
     "visions:root": {
-      "x": 76,
-      "y": -24,
-      "zoom": 0.7173
+      "x": 316.08,
+      "y": 163.09,
+      "zoom": 0.5714
     },
     "workflow:wf-1796136349080-w1xtj": {
       "x": 0,
@@ -375,14 +424,19 @@
       "zoom": 1.4142
     },
     "visions:vision:vision-domain:embr": {
-      "x": 26.45,
-      "y": 357.55,
+      "x": 391.2,
+      "y": 277,
+      "zoom": 1.15
+    },
+    "visions:vision:vision-domain:srkl": {
+      "x": 485.7,
+      "y": 265.5,
       "zoom": 1.15
     },
     "visions:task:custom-task-1796198347725-qcv8x": {
-      "x": -119.78,
-      "y": 372.74,
-      "zoom": 0.5868
+      "x": 214.6,
+      "y": 62.44,
+      "zoom": 0.6405
     },
     "visions:task:custom-task-1796198617101-ktm2e": {
       "x": -18.77,
@@ -395,9 +449,14 @@
       "zoom": 0.5071
     },
     "visions:vision:custom-vision-1796118979867-4jyjm": {
-      "x": 100.45,
-      "y": -174.95,
+      "x": -476.55,
+      "y": -267.95,
       "zoom": 1.15
+    },
+    "visions:goal:7babd19f-3d9c-46b4-b187-cb8ccfc57170": {
+      "x": 277.09,
+      "y": 221.69,
+      "zoom": 0.9009
     },
     "visions:goal:93d166fb-13ad-4c8a-8e02-f6813faea232": {
       "x": -25.31,
@@ -410,14 +469,24 @@
       "zoom": 0.968
     },
     "visions:goal:bb7547de-025f-4b31-adfd-c35902a43c2d": {
-      "x": 191.22,
-      "y": 238.74,
-      "zoom": 0.5868
+      "x": -27.3,
+      "y": 182.61,
+      "zoom": 1.1373
     },
     "visions:goal:e0e0b506-2206-4bbf-8edb-2a0f44ae4381": {
       "x": 130.69,
       "y": 350.48,
       "zoom": 1.0547
+    },
+    "visions:goal:e4ed9f86-b4e0-470f-ba8c-948b02edde07": {
+      "x": 278.7,
+      "y": 168.9,
+      "zoom": 1.15
+    },
+    "visions:task:2f3cf62e-8dd0-4c4e-b47e-217ea172e444": {
+      "x": 91.78,
+      "y": -19.72,
+      "zoom": 0.8218
     },
     "visions:task:5d205737-d45b-47bc-ba4f-593664523968": {
       "x": 126.94,
@@ -439,15 +508,30 @@
       "y": 272.91,
       "zoom": 0.6697
     },
+    "visions:task:d0c26412-a4b3-4b4b-b921-ef4e2ff15e94": {
+      "x": -19.47,
+      "y": 48.75,
+      "zoom": 0.9734
+    },
     "visions:task:e72c26f1-112c-4b8a-9f22-c4998dc6243c": {
       "x": -18.61,
       "y": 206.77,
       "zoom": 0.9803
     },
+    "visions:task:ec4baf23-10dd-435d-959e-a42159b0ee71": {
+      "x": 370.07,
+      "y": 211.7,
+      "zoom": 0.6678
+    },
     "visions:vision:0f40d235-0881-44ea-819c-1fb58f421b35": {
       "x": -15.22,
       "y": 195.74,
       "zoom": 0.6343
+    },
+    "visions:vision:vision-domain:mdt-compression-is-intelligence": {
+      "x": 253.4,
+      "y": 277,
+      "zoom": 1.15
     }
   },
   "nodeColors": {
@@ -467,6 +551,8 @@
       "multi_in_single_out": "#0B2A30",
       "single_in_multi_out": "#331016",
       "fan_out": "#162712",
+      "script_node": "#111B18",
+      "task_checklist": "#16121E",
       "agent_task": "#0B1D3A",
       "human_task": "#2B190B"
     },

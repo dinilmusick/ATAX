@@ -918,6 +918,7 @@ export interface CapabilityRecord {
   name: string;
   description: string;
   status: string;
+  isBuiltin?: boolean;
   isSkillBacked?: boolean;
   skills: CapabilitySkillAttachment[];
   services?: CapabilityServiceRecord[];

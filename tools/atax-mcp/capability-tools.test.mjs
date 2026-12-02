@@ -256,3 +256,21 @@ test('capability script and repository register/remove tools persist cleanly in 
   assert.equal(rd.removed, true);
   resetVisualState('all');
 });
+
+test('inbuilt ATAX Native JS Sandbox capability is discoverable without DB seed', async () => {
+  resetVisualState('all');
+  const searchTool = capabilityTools.find((t) => t.name === 'atax_capabilities_search');
+  const getTool = capabilityTools.find((t) => t.name === 'atax_capability_get');
+  const overlayDb = { __isLocalVisualOverlay: true, rpc: async () => ({}) };
+
+  const searchRes = await searchTool.invoke({ query: 'atax-js-sandbox' }, overlayDb);
+  assert.ok(Array.isArray(searchRes));
+  assert.ok(searchRes.some((c) => c.slug === 'atax-js-sandbox'));
+
+  const detail = await getTool.invoke({ capability: 'atax-js-sandbox' }, overlayDb);
+  assert.equal(detail.slug, 'atax-js-sandbox');
+  assert.equal(detail.isBuiltin, true);
+  assert.ok(detail.scripts.length >= 1);
+  resetVisualState('all');
+});
+
