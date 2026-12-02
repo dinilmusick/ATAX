@@ -1423,6 +1423,109 @@ export function listWorkflows() {
   return [...(storeState.workflows || [])];
 }
 
+export function hydrateWorkflowFromRemote(row) {
+  if (!row || typeof row !== 'object') return null;
+  const rawSlug = typeof row.slug === 'string' ? row.slug.trim() : '';
+  if (!rawSlug || rawSlug === '__atax_visual_substrate_state__') return null;
+  const meta = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
+  const wfMeta = meta.workflow && typeof meta.workflow === 'object' ? meta.workflow : {};
+  const wfId = assertSafeKey(String(wfMeta.id || rawSlug), 'workflowId');
+
+  if (meta.deleted === true) {
+    if ((storeState.workflows || []).some((w) => w.id === wfId)) {
+      deleteWorkflow(wfId);
+    }
+    return null;
+  }
+
+  const remoteUpdatedAt =
+    (typeof wfMeta.updatedAt === 'string' && wfMeta.updatedAt) ||
+    (typeof row.updated_at === 'string' && row.updated_at) ||
+    new Date().toISOString();
+  const existing = (storeState.workflows || []).find((w) => w.id === wfId);
+  const remoteTs = Date.parse(remoteUpdatedAt) || 0;
+  const localTs = Date.parse(existing?.updatedAt || '') || 0;
+  if (existing && localTs >= remoteTs) {
+    return existing;
+  }
+
+  const record = {
+    id: wfId,
+    name: String(row.name || wfMeta.name || wfId).trim().slice(0, 160),
+    description: String(row.description ?? wfMeta.description ?? '').trim().slice(0, 1000),
+    status: ['draft', 'active', 'archived'].includes(row.status)
+      ? row.status
+      : ['draft', 'active', 'archived'].includes(wfMeta.status)
+        ? wfMeta.status
+        : 'draft',
+    createdAt:
+      (typeof wfMeta.createdAt === 'string' && wfMeta.createdAt) ||
+      (typeof row.created_at === 'string' && row.created_at) ||
+      remoteUpdatedAt,
+    updatedAt: remoteUpdatedAt,
+  };
+
+  storeState.workflows = [...(storeState.workflows || []).filter((w) => w.id !== wfId), record];
+
+  const capNodes = Array.isArray(meta.capabilityNodes)
+    ? meta.capabilityNodes
+    : Array.isArray(row.steps)
+      ? row.steps
+      : null;
+  if (capNodes) {
+    storeState.workflowCapabilityNodes = [
+      ...(storeState.workflowCapabilityNodes || []).filter((n) => n.workflowId !== wfId),
+      ...capNodes.map((n) => ({ ...n, workflowId: wfId })),
+    ];
+  }
+  if (Array.isArray(meta.aspectNodes)) {
+    storeState.workflowAspectNodes = [
+      ...(storeState.workflowAspectNodes || []).filter((n) => n.workflowId !== wfId),
+      ...meta.aspectNodes.map((n) => ({ ...n, workflowId: wfId })),
+    ];
+  }
+  if (Array.isArray(meta.subWorkflowNodes)) {
+    storeState.workflowSubWorkflowNodes = [
+      ...(storeState.workflowSubWorkflowNodes || []).filter((n) => n.workflowId !== wfId),
+      ...meta.subWorkflowNodes.map((n) => ({ ...n, workflowId: wfId })),
+    ];
+  }
+
+  const scopeKey = `workflow:${wfId}`;
+  if (Array.isArray(meta.branchingNodes)) {
+    storeState.branchingNodes = [
+      ...(storeState.branchingNodes || []).filter((n) => n.scopeKey !== scopeKey),
+      ...meta.branchingNodes.map((n) => ({ ...n, scopeKey })),
+    ];
+  }
+  if (Array.isArray(meta.stickyNotes)) {
+    storeState.stickyNotes = [
+      ...(storeState.stickyNotes || []).filter((n) => n.scopeKey !== scopeKey),
+      ...meta.stickyNotes.map((n) => ({ ...n, scopeKey })),
+    ];
+  }
+  if (Array.isArray(meta.groupBoxes)) {
+    storeState.groupBoxes = [
+      ...(storeState.groupBoxes || []).filter((b) => b.scopeKey !== scopeKey),
+      ...meta.groupBoxes.map((b) => ({ ...b, scopeKey })),
+    ];
+  }
+  const wfEdges = Array.isArray(meta.edges)
+    ? meta.edges
+    : Array.isArray(row.edges)
+      ? row.edges
+      : null;
+  if (wfEdges) {
+    storeState.customEdges = [
+      ...(storeState.customEdges || []).filter((e) => e.scopeKey !== scopeKey),
+      ...wfEdges.map((e) => ({ ...e, scopeKey })),
+    ];
+  }
+
+  writeSnapshotToDisk();
+  return record;
+}
+
 export function getWorkflowGraph(workflowId) {
   const cleanId = assertSafeKey(workflowId, 'workflowId');
   const workflow = (storeState.workflows || []).find((w) => w.id === cleanId);
@@ -1556,6 +1659,7 @@ export function addWorkflowCapabilityNode(item) {
 
 export function deleteWorkflowCapabilityNode(id) {
   const cleanId = assertSafeKey(id, 'node id');
+  const existingNode = (storeState.workflowCapabilityNodes || []).find((n) => n.id === cleanId);
   const before = (storeState.workflowCapabilityNodes || []).length;
   storeState.workflowCapabilityNodes = (storeState.workflowCapabilityNodes || []).filter(
     (n) => n.id !== cleanId
@@ -1580,6 +1684,7 @@ export function deleteWorkflowCapabilityNode(id) {
   return {
     success: true,
     id: cleanId,
+    workflowId: existingNode?.workflowId || null,
     deleted: storeState.workflowCapabilityNodes.length < before,
     removedAspectNodesCount: childAspectIds.size,
     removedEdgesCount: beforeEdges - storeState.customEdges.length,
@@ -1636,6 +1741,7 @@ export function addWorkflowAspectNode(item) {
 
 export function deleteWorkflowAspectNode(id) {
   const cleanId = assertSafeKey(id, 'aspect node id');
+  const existingNode = (storeState.workflowAspectNodes || []).find((n) => n.id === cleanId);
   const before = (storeState.workflowAspectNodes || []).length;
   storeState.workflowAspectNodes = (storeState.workflowAspectNodes || []).filter((n) => n.id !== cleanId);
   const beforeEdges = storeState.customEdges.length;
@@ -1644,6 +1750,7 @@ export function deleteWorkflowAspectNode(id) {
   return {
     success: true,
     id: cleanId,
+    workflowId: existingNode?.workflowId || null,
     deleted: storeState.workflowAspectNodes.length < before,
     removedEdgesCount: beforeEdges - storeState.customEdges.length,
   };
@@ -1706,6 +1813,7 @@ export function addWorkflowSubWorkflowNode(item) {
 
 export function deleteWorkflowSubWorkflowNode(id) {
   const cleanId = assertSafeKey(id, 'sub-workflow node id');
+  const existingNode = (storeState.workflowSubWorkflowNodes || []).find((n) => n.id === cleanId);
   const before = (storeState.workflowSubWorkflowNodes || []).length;
   storeState.workflowSubWorkflowNodes = (storeState.workflowSubWorkflowNodes || []).filter(
     (n) => n.id !== cleanId
@@ -1716,6 +1824,7 @@ export function deleteWorkflowSubWorkflowNode(id) {
   return {
     success: true,
     id: cleanId,
+    workflowId: existingNode?.workflowId || null,
     deleted: storeState.workflowSubWorkflowNodes.length < before,
     removedEdgesCount: beforeEdges - storeState.customEdges.length,
   };
