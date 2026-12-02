@@ -36,7 +36,8 @@ import {
 
 function json(value: unknown, status = 200, extraHeaders: Record<string, string> = {}) {
   return new Response(JSON.stringify(value), {
-    status,\n    headers: { ...jsonHeaders(), ...extraHeaders },
+    status,
+    headers: { ...jsonHeaders(), ...extraHeaders },
   });
 }
 
