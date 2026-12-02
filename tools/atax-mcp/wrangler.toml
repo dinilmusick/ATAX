@@ -7,5 +7,3 @@ workers_dev = true
 # Runtime secrets (ATAX_SUPABASE_URL and ATAX_SUPABASE_SECRET_KEY) are set via `wrangler secret put`. Never in [vars].
 # Owner policy, provider Vault credentials and Socket settings come from ledger via Supabase Data API.
 
-[alias]
-libsodium-wrappers = "../../node_modules/libsodium-wrappers"
