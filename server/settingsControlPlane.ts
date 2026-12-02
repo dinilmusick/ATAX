@@ -13,7 +13,7 @@ export const SETTINGS_SESSION_COOKIE = 'atax_settings_session';
 export const SETTINGS_SESSION_TTL_SECONDS = 30 * 60;
 
 export interface SettingsStatus {
-  backend: { configured: boolean; reachable: boolean };
+  backend: { configured: boolean; reachable: boolean; hostLabel?: string | null };
   authentication: { required: true; authenticated: boolean };
   providers: { github: boolean; cloudflare: boolean; neon: boolean; vercel: boolean; supabase: boolean };
 }
@@ -27,7 +27,14 @@ export function sameOriginRequest(request: Request): boolean {
   const origin = request.headers.get('origin');
   if (!origin) return true;
   try {
-    return new URL(origin).host === new URL(request.url).host;
+    const originHost = new URL(origin).host.toLowerCase();
+    const candidates = new Set<string>();
+    candidates.add(new URL(request.url).host.toLowerCase());
+    const forwardedHost = request.headers.get('x-forwarded-host')?.split(',')[0]?.trim();
+    if (forwardedHost) candidates.add(forwardedHost.toLowerCase());
+    const hostHeader = request.headers.get('host')?.split(',')[0]?.trim();
+    if (hostHeader) candidates.add(hostHeader.toLowerCase());
+    return candidates.has(originHost);
   } catch {
     return false;
   }
@@ -57,27 +64,40 @@ async function sha256Hex(value: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function cookieHeader(token: string, maxAge: number, requestUrl: string): string {
-  const isHttps = (() => {
-    try {
-      return new URL(requestUrl).protocol === 'https:';
-    } catch {
-      return true;
-    }
-  })();
+function isHttpsRequest(requestOrUrl: Request | string): boolean {
+  if (typeof requestOrUrl !== 'string') {
+    const forwardedProto = requestOrUrl.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+    if (forwardedProto === 'https') return true;
+    const cfVisitor = requestOrUrl.headers.get('cf-visitor');
+    if (cfVisitor && cfVisitor.toLowerCase().includes('"scheme":"https"')) return true;
+  }
+  const rawUrl = typeof requestOrUrl === 'string' ? requestOrUrl : requestOrUrl.url;
+  try {
+    return new URL(rawUrl).protocol === 'https:';
+  } catch {
+    return true;
+  }
+}
+
+function cookieHeader(token: string, maxAge: number, requestOrUrl: Request | string): string {
+  const isHttps = isHttpsRequest(requestOrUrl);
   return [
     `${SETTINGS_SESSION_COOKIE}=${encodeURIComponent(token)}`,
     'Path=/',
     `Max-Age=${maxAge}`,
     'HttpOnly',
-    ...(isHttps ? ['Secure'] : []),
-    'SameSite=Strict',
+    ...(isHttps ? ['Secure', 'SameSite=None', 'Partitioned'] : ['SameSite=Lax']),
   ].join('; ');
 }
 
-function baseStatus(configured: boolean, reachable: boolean, authenticated: boolean): SettingsStatus {
+function baseStatus(
+  configured: boolean,
+  reachable: boolean,
+  authenticated: boolean,
+  hostLabel: string | null = null
+): SettingsStatus {
   return {
-    backend: { configured, reachable },
+    backend: { configured, reachable, hostLabel },
     authentication: { required: true, authenticated },
     providers: { github: true, cloudflare: true, neon: true, vercel: true, supabase: true },
   };
@@ -132,7 +152,7 @@ export function createSettingsControlPlane(
   async function status(request: Request): Promise<{ status: SettingsStatus; httpStatus: number }> {
     const inspection = inspectSupabaseConnection(env);
     if (!inspection.configured) {
-      return { status: baseStatus(false, false, false), httpStatus: 503 };
+      return { status: baseStatus(false, false, false, inspection.hostLabel), httpStatus: 503 };
     }
     try {
       const connection = await db();
@@ -144,11 +164,16 @@ export function createSettingsControlPlane(
         ? Boolean(await connection.rpc('atax_mcp_validate_instance_session_v1', { session_hash_in: hash }))
         : false;
       return {
-        status: baseStatus(true, authStatus !== null && typeof authStatus === 'object', isAuthenticated),
+        status: baseStatus(
+          true,
+          authStatus !== null && typeof authStatus === 'object',
+          isAuthenticated,
+          inspection.hostLabel
+        ),
         httpStatus: 200,
       };
     } catch {
-      return { status: baseStatus(true, false, false), httpStatus: 503 };
+      return { status: baseStatus(true, false, false, inspection.hostLabel), httpStatus: 503 };
     }
   }
 
@@ -199,7 +224,7 @@ export function createSettingsControlPlane(
         expires_at_in: expiresAt,
       });
       const headers = new Headers();
-      headers.set('Set-Cookie', cookieHeader(rawToken, SETTINGS_SESSION_TTL_SECONDS, request.url));
+      headers.set('Set-Cookie', cookieHeader(rawToken, SETTINGS_SESSION_TTL_SECONDS, request));
       return { body: { ok: true, authenticated: true, expiresAt }, headers, status: 200 };
     } catch (err) {
       if (err instanceof VaultError) {
@@ -223,7 +248,7 @@ export function createSettingsControlPlane(
       }
     }
     const headers = new Headers();
-    headers.set('Set-Cookie', cookieHeader('', 0, request.url));
+    headers.set('Set-Cookie', cookieHeader('', 0, request));
     return { body: { ok: true }, headers, status: 200 };
   }
 

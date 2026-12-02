@@ -1,47 +1,68 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-02T07:13:21.715Z",
-  "stickyNotes": [],
+  "updatedAt": "2026-12-02T08:19:30.447Z",
+  "stickyNotes": [
+    {
+      "x": 630,
+      "y": 170,
+      "id": "sticky-1796198618348-6ks3g",
+      "name": "Context 1",
+      "text": "",
+      "color": "#FEF08A",
+      "width": 220,
+      "height": 164,
+      "isProxy": false,
+      "readOnly": false,
+      "scopeKey": "visions:task:custom-task-1796198617101-ktm2e",
+      "sourceNoteId": null
+    }
+  ],
   "groupBoxes": [],
   "branchingNodes": [],
   "customDomainNodes": [
     {
-      "id": "custom-vision-1796118979867-4jyjm",
-      "scopeKey": "visions:root",
-      "domainKind": "vision",
-      "parentId": null,
-      "inputType": "json",
-      "outputType": "artifact",
-      "readableKey": "VIS-NEW-1",
-      "title": "Port & Break Vision",
-      "description": "User-created flow node. Click to edit details or connect edges.",
-      "status": "active",
-      "subtitle": "flow",
       "x": -317,
-      "y": 168
-    },
-    {
-      "id": "custom-goal-1796118981880-9h484",
-      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
-      "domainKind": "goal",
-      "parentId": "custom-vision-1796118979867-4jyjm",
-      "inputType": "string",
-      "outputType": "any",
-      "readableKey": "GOAL-NEW-1",
-      "title": "Repo Goal",
-      "description": "User-created flow node. Click to edit details or connect edges.",
+      "y": 168,
+      "id": "custom-vision-1796118979867-4jyjm",
+      "title": "Port & Break Vision",
       "status": "active",
+      "parentId": null,
+      "scopeKey": "visions:root",
       "subtitle": "flow",
-      "x": 690,
-      "y": 340
+      "inputType": "json",
+      "domainKind": "vision",
+      "outputType": "artifact",
+      "description": "User-created flow node. Click to edit details or connect edges.",
+      "readableKey": "VIS-NEW-1"
     },
     {
-      "id": "custom-vision-1796191055795-zdwso",
-      "scopeKey": "visions:root",
-      "domainKind": "vision",
-      "parentId": null,
+      "x": 690,
+      "y": 340,
+      "id": "custom-goal-1796118981880-9h484",
+      "title": "Repo Goal",
+      "status": "active",
+      "parentId": "custom-vision-1796118979867-4jyjm",
+      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
+      "subtitle": "flow",
       "inputType": "string",
+      "domainKind": "goal",
+      "outputType": "any",
+      "description": "User-created flow node. Click to edit details or connect edges.",
+      "readableKey": "GOAL-NEW-1"
+    },
+    {
+      "x": -290,
+      "y": -95,
+      "id": "custom-vision-1796191055795-zdwso",
+      "title": "Dynamic Long Wrapping Vision Node For Telemetry Verification",
+      "status": "active",
+      "parentId": null,
+      "scopeKey": "visions:root",
+      "subtitle": "flow",
+      "inputType": "string",
+      "domainKind": "vision",
       "outputType": "string",
+      "description": "User-created flow node. Click to edit details or connect edges.",
       "inputFields": [
         {
           "id": "fld_in_1",
@@ -49,6 +70,36 @@
           "valueType": "string"
         }
       ],
+      "readableKey": "VIS-NEW-2",
+      "outputFields": [
+        {
+          "id": "fld_out_1",
+          "name": "output",
+          "valueType": "string"
+        }
+      ]
+    },
+    {
+      "x": -26,
+      "y": -297,
+      "id": "custom-task-1796198347725-qcv8x",
+      "title": "Human Task 1",
+      "status": "queued",
+      "parentId": "bb7547de-025f-4b31-adfd-c35902a43c2d",
+      "scopeKey": "visions:goal:bb7547de-025f-4b31-adfd-c35902a43c2d",
+      "subtitle": "human_review",
+      "inputType": "string",
+      "domainKind": "task",
+      "outputType": "string",
+      "description": "Human-executed workbench task. Double-click to open the Human Task Workspace.",
+      "inputFields": [
+        {
+          "id": "fld_in_1",
+          "name": "input",
+          "valueType": "string"
+        }
+      ],
+      "readableKey": "HUMAN-NEW-1",
       "outputFields": [
         {
           "id": "fld_out_1",
@@ -56,53 +107,75 @@
           "valueType": "string"
         }
       ],
-      "readableKey": "VIS-NEW-2",
-      "title": "Dynamic Long Wrapping Vision Node For Telemetry Verification",
-      "description": "User-created flow node. Click to edit details or connect edges.",
-      "status": "active",
-      "subtitle": "flow",
-      "x": -290,
-      "y": -95
+      "executionActorType": "human"
+    },
+    {
+      "x": -96,
+      "y": -283,
+      "id": "custom-task-1796198709297-gd3va",
+      "title": "Human Task 1",
+      "status": "queued",
+      "parentId": "e0e0b506-2206-4bbf-8edb-2a0f44ae4381",
+      "scopeKey": "visions:goal:e0e0b506-2206-4bbf-8edb-2a0f44ae4381",
+      "subtitle": "human_review",
+      "inputType": "string",
+      "domainKind": "task",
+      "outputType": "string",
+      "description": "Human-executed workbench task. Double-click to open the Human Task Workspace.",
+      "inputFields": [
+        {
+          "id": "fld_in_1",
+          "name": "input",
+          "valueType": "string"
+        }
+      ],
+      "readableKey": "HUMAN-NEW-1",
+      "outputFields": [
+        {
+          "id": "fld_out_1",
+          "name": "output",
+          "valueType": "string"
+        }
+      ],
+      "executionActorType": "human"
     }
   ],
   "objectVariables": [
     {
-      "id": "objvar-1796118980661-j39tv",
-      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
-      "ownerScope": "vision",
-      "ownerId": "custom-vision-1796118979867-4jyjm",
-      "variableKey": "port:vision:custom-vision-1796118979867-4jyjm:input",
-      "operation": "get",
-      "portBinding": "input",
-      "name": "Vision Input",
-      "valueType": "json",
-      "value": "{\"repo\":\"atax\",\"count\":3}",
       "x": 28,
-      "y": 383
+      "y": 383,
+      "id": "objvar-1796118980661-j39tv",
+      "name": "Vision Input",
+      "value": "{\"repo\":\"atax\",\"count\":3}",
+      "ownerId": "custom-vision-1796118979867-4jyjm",
+      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
+      "operation": "get",
+      "valueType": "json",
+      "ownerScope": "vision",
+      "portBinding": "input",
+      "variableKey": "port:vision:custom-vision-1796118979867-4jyjm:input"
     },
     {
-      "id": "objvar-1796118982110-a70zg",
-      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
-      "ownerScope": "vision",
-      "ownerId": "custom-vision-1796118979867-4jyjm",
-      "variableKey": "port:vision:custom-vision-1796118979867-4jyjm:output",
-      "operation": "set",
-      "portBinding": "output",
-      "name": "Vision Output",
-      "valueType": "artifact",
-      "value": "",
       "x": 422,
-      "y": 480
+      "y": 480,
+      "id": "objvar-1796118982110-a70zg",
+      "name": "Vision Output",
+      "value": "",
+      "ownerId": "custom-vision-1796118979867-4jyjm",
+      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
+      "operation": "set",
+      "valueType": "artifact",
+      "ownerScope": "vision",
+      "portBinding": "output",
+      "variableKey": "port:vision:custom-vision-1796118979867-4jyjm:output"
     }
   ],
   "fieldBreakNodes": [
     {
+      "x": 286,
+      "y": 376,
       "id": "fbreak-1796118981209-6tyv9",
-      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
-      "direction": "break_output",
       "title": "Break Vision Input",
-      "parentType": "json",
-      "sourceVariableId": "objvar-1796118980661-j39tv",
       "fields": [
         {
           "id": "fld_1",
@@ -115,16 +188,16 @@
           "valueType": "number"
         }
       ],
-      "x": 286,
-      "y": 376
+      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
+      "direction": "break_output",
+      "parentType": "json",
+      "sourceVariableId": "objvar-1796118980661-j39tv"
     },
     {
+      "x": 125,
+      "y": 454,
       "id": "fbreak-1796118982930-acr4g",
-      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
-      "direction": "break_input",
       "title": "Assemble Vision Output",
-      "parentType": "artifact",
-      "sourceVariableId": "objvar-1796118982110-a70zg",
       "fields": [
         {
           "id": "fld_1",
@@ -137,69 +210,71 @@
           "valueType": "boolean"
         }
       ],
-      "x": 125,
-      "y": 454
+      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
+      "direction": "break_input",
+      "parentType": "artifact",
+      "sourceVariableId": "objvar-1796118982110-a70zg"
     }
   ],
   "evalNodes": [],
   "customEdges": [
     {
       "id": "cedge-1796118981210-v9c20",
-      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
+      "label": "json",
+      "typed": true,
       "source": "objvar-1796118980661-j39tv",
       "target": "fbreak-1796118981209-6tyv9",
-      "sourceHandle": "get:json",
-      "targetHandle": "in-whole:json",
+      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
       "sourceType": "json",
       "targetType": "json",
-      "typed": true,
-      "label": "json"
+      "sourceHandle": "get:json",
+      "targetHandle": "in-whole:json"
     },
     {
       "id": "cedge-1796118981881-1q5rj",
-      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
+      "label": "string",
+      "typed": true,
       "source": "fbreak-1796118981209-6tyv9",
       "target": "custom-goal-1796118981880-9h484",
-      "sourceHandle": "field-out.fld_1:string",
-      "targetHandle": "in-typed:string",
+      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
       "sourceType": "string",
       "targetType": "string",
-      "typed": true,
-      "label": "string"
+      "sourceHandle": "field-out.fld_1:string",
+      "targetHandle": "in-typed:string"
     },
     {
       "id": "cedge-1796118982930-3bbue",
-      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
+      "label": "artifact",
+      "typed": true,
       "source": "fbreak-1796118982930-acr4g",
       "target": "objvar-1796118982110-a70zg",
-      "sourceHandle": "out-whole:artifact",
-      "targetHandle": "set:artifact",
+      "scopeKey": "visions:vision:custom-vision-1796118979867-4jyjm",
       "sourceType": "artifact",
       "targetType": "artifact",
-      "typed": true,
-      "label": "artifact"
+      "sourceHandle": "out-whole:artifact",
+      "targetHandle": "set:artifact"
     },
     {
       "id": "cedge-1796191189907-vdc3o",
-      "scopeKey": "visions:root",
+      "label": "capability",
+      "typed": true,
       "source": "attcap-1796191189907-c4gtf",
       "target": "c464aa50-7364-46d6-b2ec-1ea11669c331",
-      "sourceHandle": "out-cap:capabilities",
-      "targetHandle": "in-cap:capabilities",
+      "scopeKey": "visions:root",
       "sourceType": "any",
       "targetType": "any",
-      "typed": true,
-      "label": "capability"
+      "sourceHandle": "out-cap:capabilities",
+      "targetHandle": "in-cap:capabilities"
     }
   ],
   "workflows": [
     {
       "id": "wf-1796191174507-sil6n",
       "name": "E2E Deploy Pipeline",
-      "description": "Chain capabilities across MCP servers, APIs, scripts, repos, and skills.",
       "status": "draft",
       "createdAt": "2026-12-02T05:59:34.507Z",
-      "updatedAt": "2026-12-02T05:59:34.507Z"
+      "updatedAt": "2026-12-02T05:59:34.507Z",
+      "description": "Chain capabilities across MCP servers, APIs, scripts, repos, and skills."
     }
   ],
   "workflowCapabilityNodes": [],
@@ -207,19 +282,23 @@
   "workflowSubWorkflowNodes": [],
   "attachedCapabilities": [
     {
+      "x": -491,
+      "y": 84,
       "id": "attcap-1796191189907-c4gtf",
-      "scopeKey": "visions:root",
       "kind": "capability",
+      "title": "AI Agent and Tooling Engineering",
+      "scopeKey": "visions:root",
       "targetId": "skill-cap:23",
       "targetSlug": "agent-systems-engineering",
-      "title": "AI Agent and Tooling Engineering",
-      "description": "Build reliable tool-using agents with explicit contracts, bounded orchestration, state management, and measurable evaluations.",
-      "x": -251,
-      "y": 140
+      "description": "Build reliable tool-using agents with explicit contracts, bounded orchestration, state management, and measurable evaluations."
     }
   ],
   "savedPositions": {
     "visions:root": {
+      "attcap-1796191189907-c4gtf": {
+        "x": -491,
+        "y": 84
+      },
       "custom-vision-1796118979867-4jyjm": {
         "x": -317,
         "y": 168
@@ -231,15 +310,17 @@
         "y": -103
       }
     },
+    "visions:task:custom-task-1796198709297-gd3va": {
+      "task-workbench:custom-task-1796198709297-gd3va": {
+        "x": 749,
+        "y": -178
+      },
+      "task-internal:custom-task-1796198709297-gd3va:var-out": {
+        "x": 1358,
+        "y": -28
+      }
+    },
     "visions:goal:bb7547de-025f-4b31-adfd-c35902a43c2d": {
-      "cbc3e170-b9c9-466e-abc9-9842eb18429c": {
-        "x": -75,
-        "y": -8
-      },
-      "cfa4904c-03f1-417e-8e6e-277b8eb6f1bc": {
-        "x": -135,
-        "y": 205
-      },
       "1cd10b6c-537a-4962-ad93-c670ecc2bd16": {
         "x": 334,
         "y": 189
@@ -247,30 +328,126 @@
       "2f3cf62e-8dd0-4c4e-b47e-217ea172e444": {
         "x": 354,
         "y": -35
+      },
+      "cbc3e170-b9c9-466e-abc9-9842eb18429c": {
+        "x": -75,
+        "y": -8
+      },
+      "cfa4904c-03f1-417e-8e6e-277b8eb6f1bc": {
+        "x": -135,
+        "y": 205
+      }
+    },
+    "visions:task:ab318377-ba87-4cb9-9515-e9bfa45b5a6a": {
+      "task-workbench:ab318377-ba87-4cb9-9515-e9bfa45b5a6a": {
+        "x": 787,
+        "y": -101
+      },
+      "task-internal:ab318377-ba87-4cb9-9515-e9bfa45b5a6a:eval:script": {
+        "x": 1283,
+        "y": 189
+      },
+      "task-internal:ab318377-ba87-4cb9-9515-e9bfa45b5a6a:cap:1:container": {
+        "x": 223,
+        "y": 202
+      },
+      "task-internal:ab318377-ba87-4cb9-9515-e9bfa45b5a6a:cap:0:repository": {
+        "x": 32,
+        "y": 80
       }
     },
     "visions:vision:c464aa50-7364-46d6-b2ec-1ea11669c331": {}
   },
   "savedViewports": {
-    "visions:root": {
-      "x": 166,
-      "y": 90,
-      "zoom": 0.7173
-    },
     "systems:root": {
       "x": 0,
       "y": 0,
       "zoom": 1
+    },
+    "visions:root": {
+      "x": 76,
+      "y": -24,
+      "zoom": 0.7173
     },
     "workflow:wf-1796136349080-w1xtj": {
       "x": 0,
       "y": 0,
       "zoom": 1.4142
     },
+    "visions:vision:vision-domain:embr": {
+      "x": 26.45,
+      "y": 357.55,
+      "zoom": 1.15
+    },
+    "visions:task:custom-task-1796198347725-qcv8x": {
+      "x": -119.78,
+      "y": 372.74,
+      "zoom": 0.5868
+    },
+    "visions:task:custom-task-1796198617101-ktm2e": {
+      "x": -18.77,
+      "y": 137.66,
+      "zoom": 0.9886
+    },
+    "visions:task:custom-task-1796198709297-gd3va": {
+      "x": 54.86,
+      "y": 184.34,
+      "zoom": 0.5071
+    },
     "visions:vision:custom-vision-1796118979867-4jyjm": {
       "x": 100.45,
       "y": -174.95,
       "zoom": 1.15
+    },
+    "visions:goal:93d166fb-13ad-4c8a-8e02-f6813faea232": {
+      "x": -25.31,
+      "y": 131.48,
+      "zoom": 1.0547
+    },
+    "visions:goal:b4d52c1c-058f-47de-a342-d47e583c8cca": {
+      "x": -23.23,
+      "y": 285.75,
+      "zoom": 0.968
+    },
+    "visions:goal:bb7547de-025f-4b31-adfd-c35902a43c2d": {
+      "x": 191.22,
+      "y": 238.74,
+      "zoom": 0.5868
+    },
+    "visions:goal:e0e0b506-2206-4bbf-8edb-2a0f44ae4381": {
+      "x": 130.69,
+      "y": 350.48,
+      "zoom": 1.0547
+    },
+    "visions:task:5d205737-d45b-47bc-ba4f-593664523968": {
+      "x": 126.94,
+      "y": 163.07,
+      "zoom": 0.5028
+    },
+    "visions:task:7336b6b5-2da8-4a14-95b3-1f0c9692d725": {
+      "x": 80.14,
+      "y": 164.47,
+      "zoom": 0.8434
+    },
+    "visions:task:ab318377-ba87-4cb9-9515-e9bfa45b5a6a": {
+      "x": 216.94,
+      "y": 216.07,
+      "zoom": 0.5028
+    },
+    "visions:task:cbc3e170-b9c9-466e-abc9-9842eb18429c": {
+      "x": 275.77,
+      "y": 272.91,
+      "zoom": 0.6697
+    },
+    "visions:task:e72c26f1-112c-4b8a-9f22-c4998dc6243c": {
+      "x": -18.61,
+      "y": 206.77,
+      "zoom": 0.9803
+    },
+    "visions:vision:0f40d235-0881-44ea-819c-1fb58f421b35": {
+      "x": -15.22,
+      "y": 195.74,
+      "zoom": 0.6343
     }
   },
   "nodeColors": {
@@ -298,10 +475,10 @@
   "deadlineOverrides": {},
   "nodePortSchemas": {
     "c464aa50-7364-46d6-b2ec-1ea11669c331": {
-      "inputFields": [],
       "inputType": "json",
-      "outputFields": [],
-      "outputType": "json"
+      "outputType": "json",
+      "inputFields": [],
+      "outputFields": []
     }
   },
   "customCapabilities": [],

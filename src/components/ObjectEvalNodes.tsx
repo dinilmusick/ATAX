@@ -36,8 +36,10 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
   const showGet = op === 'get' || op === 'both';
   const fill = variable.customBodyColor || DEFAULT_NODE_BODY_COLORS.object_variable;
   const palette = getContrastTextPalette(fill);
-  const baseStroke = op === 'set' ? '#F59E0B' : '#14B8A6';
+  const baseStroke = variable.isActiveUsage ? '#2DD4BF' : op === 'set' ? '#F59E0B' : '#14B8A6';
   const stroke = selected ? (op === 'set' ? '#FDE68A' : '#5EEAD4') : baseStroke;
+  const hasUsage = typeof variable.usageCount === 'number';
+  const usageCount = variable.usageCount ?? 0;
   const titleLayout = computeNodeTitleLayout({
     title: variable.name,
     widthPx: OBJECT_VARIABLE_NODE_SIZE.width - 56,
@@ -51,15 +53,36 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
       data-node-shape="object-variable"
       data-var-operation={op}
       data-port-binding={variable.portBinding || undefined}
-      className="relative w-full h-full rounded-sm flex flex-col justify-between px-7 py-2.5 select-none cursor-grab active:cursor-grabbing"
+      data-active-usage={variable.isActiveUsage ? 'true' : 'false'}
+      data-usage-count={hasUsage ? usageCount : undefined}
+      className={`relative w-full h-full rounded-sm flex flex-col justify-between px-7 py-2.5 select-none cursor-grab active:cursor-grabbing ${
+        variable.isActiveUsage ? 'atax-usage-glow' : ''
+      }`}
       style={{
         backgroundColor: fill,
-        border: `${selected ? 2 : 1.5}px solid ${stroke}`,
-        boxShadow: selected
-          ? `0 0 0 3px ${op === 'set' ? 'rgba(245, 158, 11, 0.25)' : 'rgba(20, 184, 166, 0.25)'}`
-          : undefined,
+        border: `${selected || variable.isActiveUsage ? 2 : 1.5}px solid ${stroke}`,
+        boxShadow: variable.isActiveUsage
+          ? undefined
+          : selected
+            ? `0 0 0 3px ${op === 'set' ? 'rgba(245, 158, 11, 0.25)' : 'rgba(20, 184, 166, 0.25)'}`
+            : undefined,
       }}
     >
+      {hasUsage && (
+        <span
+          data-testid="variable-usage-count"
+          title={`Used ${usageCount} ${usageCount === 1 ? 'time' : 'times'} in task lifetime`}
+          className={`absolute top-1.5 right-2 z-10 px-1.5 py-0.5 rounded-xs font-mono text-[9px] font-bold tabular-nums border ${
+            variable.isActiveUsage
+              ? 'bg-[#042F2E]/90 border-[#2DD4BF] text-[#99F6E4]'
+              : usageCount > 0
+                ? 'bg-black/50 border-white/25 text-[#FDE68A]'
+                : 'bg-black/30 border-white/10 text-white/55'
+          }`}
+        >
+          {usageCount}×
+        </span>
+      )}
       {showSet && (
         <>
           <Handle
@@ -277,13 +300,17 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
     evalNode.upstreamValue !== undefined ? evaluation.status : evalNode.lastStatus || 'pending';
 
   const stroke =
-    effectiveStatus === 'pass'
-      ? '#4ADE80'
-      : effectiveStatus === 'fail'
-      ? '#F87171'
-      : selected
-      ? '#E9D5FF'
-      : '#A855F7';
+    evalNode.isActiveUsage
+      ? '#2DD4BF'
+      : effectiveStatus === 'pass'
+        ? '#4ADE80'
+        : effectiveStatus === 'fail'
+          ? '#F87171'
+          : selected
+            ? '#E9D5FF'
+            : '#A855F7';
+  const hasUsage = typeof evalNode.usageCount === 'number';
+  const usageCount = evalNode.usageCount ?? 0;
 
   const titleLayout = computeNodeTitleLayout({
     title: evalNode.title,
@@ -297,12 +324,31 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
       data-node-id={evalNode.id}
       data-node-shape="eval-gate"
       data-eval-status={effectiveStatus}
-      className="relative w-full h-full rounded-sm flex flex-col justify-between px-9 py-3 select-none cursor-grab active:cursor-grabbing"
+      data-active-usage={evalNode.isActiveUsage ? 'true' : 'false'}
+      data-usage-count={hasUsage ? usageCount : undefined}
+      className={`relative w-full h-full rounded-sm flex flex-col justify-between px-9 py-3 select-none cursor-grab active:cursor-grabbing ${
+        evalNode.isActiveUsage ? 'atax-usage-glow' : ''
+      }`}
       style={{
         backgroundColor: fill,
-        border: `${selected ? 2 : 1.75}px solid ${stroke}`,
+        border: `${selected || evalNode.isActiveUsage ? 2 : 1.75}px solid ${stroke}`,
       }}
     >
+      {hasUsage && (
+        <span
+          data-testid="eval-usage-count"
+          title={`Evaluated ${usageCount} ${usageCount === 1 ? 'time' : 'times'} in task lifetime`}
+          className={`absolute top-1.5 right-2 z-10 px-1.5 py-0.5 rounded-xs font-mono text-[9px] font-bold tabular-nums border ${
+            evalNode.isActiveUsage
+              ? 'bg-[#042F2E]/90 border-[#2DD4BF] text-[#99F6E4]'
+              : usageCount > 0
+                ? 'bg-black/50 border-white/25 text-[#FDE68A]'
+                : 'bg-black/30 border-white/10 text-white/55'
+          }`}
+        >
+          {usageCount}×
+        </span>
+      )}
       <Handle
         id={`source-in:${evalNode.sourceType}`}
         type="target"

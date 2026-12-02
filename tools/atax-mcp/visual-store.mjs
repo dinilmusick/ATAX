@@ -81,7 +81,7 @@ function normalizeFieldSpecs(fields, direction = 'input', defaultType = 'string'
 function defaultState() {
   return {
     version: 1,
-    updatedAt: new Date().toISOString(),
+    updatedAt: '1970-01-01T00:00:00.000Z',
     stickyNotes: [],
     groupBoxes: [],
     branchingNodes: [],
@@ -131,6 +131,127 @@ function resolveStorePath() {
   }
 }
 
+export function hasMeaningfulVisualState(candidate = storeState) {
+  if (!candidate || typeof candidate !== 'object') return false;
+  const arrayFields = [
+    'stickyNotes',
+    'groupBoxes',
+    'branchingNodes',
+    'customDomainNodes',
+    'objectVariables',
+    'fieldBreakNodes',
+    'evalNodes',
+    'customEdges',
+    'workflows',
+    'workflowCapabilityNodes',
+    'workflowAspectNodes',
+    'workflowSubWorkflowNodes',
+    'attachedCapabilities',
+    'customCapabilities',
+    'deletedCapabilityIds',
+  ];
+  for (const key of arrayFields) {
+    if (Array.isArray(candidate[key]) && candidate[key].length > 0) return true;
+  }
+  const mapFields = [
+    'savedPositions',
+    'savedViewports',
+    'deadlineOverrides',
+    'nodePortSchemas',
+    'capabilityOverrides',
+  ];
+  for (const key of mapFields) {
+    if (candidate[key] && typeof candidate[key] === 'object' && Object.keys(candidate[key]).length > 0) {
+      return true;
+    }
+  }
+  if (
+    candidate.nodeColors &&
+    typeof candidate.nodeColors === 'object' &&
+    candidate.nodeColors.byNodeId &&
+    Object.keys(candidate.nodeColors.byNodeId).length > 0
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function normalizeFullState(parsed) {
+  const base = defaultState();
+  if (!parsed || typeof parsed !== 'object') return base;
+  return {
+    ...base,
+    ...parsed,
+    version: typeof parsed.version === 'number' ? parsed.version : base.version,
+    updatedAt: typeof parsed.updatedAt === 'string' && parsed.updatedAt.trim() ? parsed.updatedAt : base.updatedAt,
+    stickyNotes: Array.isArray(parsed.stickyNotes) ? parsed.stickyNotes : base.stickyNotes,
+    groupBoxes: Array.isArray(parsed.groupBoxes) ? parsed.groupBoxes : base.groupBoxes,
+    branchingNodes: Array.isArray(parsed.branchingNodes) ? parsed.branchingNodes : base.branchingNodes,
+    customDomainNodes: Array.isArray(parsed.customDomainNodes) ? parsed.customDomainNodes : base.customDomainNodes,
+    objectVariables: Array.isArray(parsed.objectVariables) ? parsed.objectVariables : base.objectVariables,
+    fieldBreakNodes: Array.isArray(parsed.fieldBreakNodes) ? parsed.fieldBreakNodes : base.fieldBreakNodes,
+    evalNodes: Array.isArray(parsed.evalNodes) ? parsed.evalNodes : base.evalNodes,
+    customEdges: Array.isArray(parsed.customEdges) ? parsed.customEdges : base.customEdges,
+    workflows: Array.isArray(parsed.workflows) ? parsed.workflows : base.workflows,
+    workflowCapabilityNodes: Array.isArray(parsed.workflowCapabilityNodes)
+      ? parsed.workflowCapabilityNodes
+      : base.workflowCapabilityNodes,
+    workflowAspectNodes: Array.isArray(parsed.workflowAspectNodes)
+      ? parsed.workflowAspectNodes
+      : base.workflowAspectNodes,
+    workflowSubWorkflowNodes: Array.isArray(parsed.workflowSubWorkflowNodes)
+      ? parsed.workflowSubWorkflowNodes
+      : base.workflowSubWorkflowNodes,
+    attachedCapabilities: Array.isArray(parsed.attachedCapabilities)
+      ? parsed.attachedCapabilities
+      : base.attachedCapabilities,
+    savedPositions:
+      parsed.savedPositions && typeof parsed.savedPositions === 'object' && !Array.isArray(parsed.savedPositions)
+        ? parsed.savedPositions
+        : base.savedPositions,
+    savedViewports:
+      parsed.savedViewports && typeof parsed.savedViewports === 'object' && !Array.isArray(parsed.savedViewports)
+        ? parsed.savedViewports
+        : base.savedViewports,
+    nodeColors: {
+      byType: { ...DEFAULT_NODE_BODY_COLORS, ...(parsed.nodeColors?.byType || {}) },
+      byNodeId: { ...(parsed.nodeColors?.byNodeId || {}) },
+    },
+    deadlineOverrides:
+      parsed.deadlineOverrides && typeof parsed.deadlineOverrides === 'object' && !Array.isArray(parsed.deadlineOverrides)
+        ? parsed.deadlineOverrides
+        : base.deadlineOverrides,
+    nodePortSchemas:
+      parsed.nodePortSchemas && typeof parsed.nodePortSchemas === 'object' && !Array.isArray(parsed.nodePortSchemas)
+        ? parsed.nodePortSchemas
+        : base.nodePortSchemas,
+    customCapabilities: Array.isArray(parsed.customCapabilities) ? parsed.customCapabilities : base.customCapabilities,
+    capabilityOverrides:
+      parsed.capabilityOverrides &&
+      typeof parsed.capabilityOverrides === 'object' &&
+      !Array.isArray(parsed.capabilityOverrides)
+        ? parsed.capabilityOverrides
+        : base.capabilityOverrides,
+    deletedCapabilityIds: Array.isArray(parsed.deletedCapabilityIds)
+      ? parsed.deletedCapabilityIds
+      : base.deletedCapabilityIds,
+  };
+}
+
+function writeSnapshotToDisk() {
+  const file = resolveStorePath();
+  if (!file) return;
+  try {
+    const dir = dirname(file);
+    if (!existsSync(dir)) {
+      mkdirSync(dir, { recursive: true });
+    }
+    writeFileSync(file, JSON.stringify(storeState, null, 2), 'utf8');
+  } catch {
+    // In environments with read-only filesystem (e.g. Cloudflare Worker), ignore disk write
+  }
+}
+
 export function loadStoreFromDisk() {
   const file = resolveStorePath();
   if (!file) return storeState;
@@ -139,14 +260,7 @@ export function loadStoreFromDisk() {
       const raw = readFileSync(file, 'utf8');
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
-        storeState = {
-          ...defaultState(),
-          ...parsed,
-          nodeColors: {
-            byType: { ...DEFAULT_NODE_BODY_COLORS, ...(parsed.nodeColors?.byType || {}) },
-            byNodeId: { ...(parsed.nodeColors?.byNodeId || {}) },
-          },
-        };
+        storeState = normalizeFullState(parsed);
       }
     }
   } catch (err) {
@@ -155,19 +269,15 @@ export function loadStoreFromDisk() {
   return storeState;
 }
 
+export function replaceVisualStateFromRemote(remoteState) {
+  storeState = normalizeFullState(remoteState);
+  writeSnapshotToDisk();
+  return getVisualState();
+}
+
 export function saveStoreToDisk() {
-  const file = resolveStorePath();
-  if (!file) return;
-  try {
-    const dir = dirname(file);
-    if (!existsSync(dir)) {
-      mkdirSync(dir, { recursive: true });
-    }
-    storeState.updatedAt = new Date().toISOString();
-    writeFileSync(file, JSON.stringify(storeState, null, 2), 'utf8');
-  } catch (err) {
-    // In environments with read-only filesystem (e.g. Cloudflare Worker), ignore disk write
-  }
+  storeState.updatedAt = new Date().toISOString();
+  writeSnapshotToDisk();
 }
 
 // Initialize on module load

@@ -74,7 +74,7 @@ export type ContextMenuState =
 interface GraphContextMenuProps {
   menu: ContextMenuState;
   domainAddLabel: string;
-  domainAddMode?: 'single' | 'task_split';
+  domainAddMode?: 'single' | 'task_split' | 'none';
   parentPortVariables?: ObjectVariableItem[];
   scopedVariablesInScope?: ObjectVariableItem[];
   capabilities?: CapabilityRecord[];
@@ -243,6 +243,9 @@ export function GraphContextMenu({
       : menu.clientY;
 
   const renderDomainAddEntries = (flowX: number, flowY: number, compact = false) => {
+    if (domainAddMode === 'none') {
+      return null;
+    }
     if (domainAddMode === 'task_split' && onAddAgentTask && onAddHumanTask) {
       return (
         <>
@@ -541,12 +544,15 @@ export function GraphContextMenu({
 
       {menu.kind === 'pane' && (
         <>
-          <div className="px-3 py-1 text-[10px] uppercase tracking-wider text-[#B9AA9D]">
-            Add Node
-          </div>
-          {renderDomainAddEntries(menu.flowX, menu.flowY)}
-
-          <div className="my-1 border-t border-[#382821]" />
+          {domainAddMode !== 'none' && (
+            <>
+              <div className="px-3 py-1 text-[10px] uppercase tracking-wider text-[#B9AA9D]">
+                Add Node
+              </div>
+              {renderDomainAddEntries(menu.flowX, menu.flowY)}
+              <div className="my-1 border-t border-[#382821]" />
+            </>
+          )}
           <div className="px-3 py-1 text-[10px] uppercase tracking-wider text-[#B9AA9D]">
             Branching Logic
           </div>

@@ -10,6 +10,11 @@ import {
   dispatchHumanTaskRequest,
 } from './server/humanTaskWorkspace.ts';
 import { inspectSupabaseConnection } from './server/supabaseVault.ts';
+import { handleConsentApi, renderConsentPage } from './server/oauthConsent.ts';
+import {
+  hydrateVisualStateFromSupabase,
+  persistVisualStateToSupabase,
+} from './server/visualStateSync.ts';
 import { createHandler as createMcpHandler } from './tools/atax-mcp/worker.mjs';
 import { loadMcpRuntimeConfig } from './tools/atax-mcp/ledger-config.mjs';
 import {
@@ -88,29 +93,55 @@ if (!process.env.MCP_SHARED_TOKEN_SHA256) {
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '256kb' }));
+app.set('trust proxy', true);
+app.use(express.json({ limit: '512kb' }));
 app.use('/api', (_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   next();
 });
 
-async function handleSettings(req: express.Request, res: express.Response) {
-  const host = req.get('host') || 'localhost:3000';
-  const protocol = req.protocol === 'https' ? 'https' : 'http';
-  const url = `${protocol}://${host}${req.originalUrl}`;
+function toWebRequest(
+  req: express.Request,
+  opts: { pathOverride?: string; forceJsonBody?: boolean } = {}
+): Request {
+  const forwardedProto = req.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+  const protocol =
+    forwardedProto === 'https' || forwardedProto === 'http'
+      ? forwardedProto
+      : req.protocol === 'https'
+        ? 'https'
+        : 'http';
+  const host =
+    req.get('x-forwarded-host')?.split(',')[0]?.trim() ||
+    req.get('host') ||
+    'localhost:3000';
+  const path = opts.pathOverride ?? (req.originalUrl || req.url);
+  const url = `${protocol}://${host}${path}`;
   const headers = new Headers();
   for (const [key, value] of Object.entries(req.headers)) {
+    const lower = key.toLowerCase();
+    if (lower === 'content-length' || lower === 'transfer-encoding') continue;
     if (Array.isArray(value)) headers.set(key, value.join(', '));
     else if (typeof value === 'string') headers.set(key, value);
   }
-  const hasBody = req.method !== 'GET' && req.method !== 'HEAD' && req.body && Object.keys(req.body).length > 0;
-  const request = new Request(url, {
-    method: req.method,
-    headers,
-    body: hasBody ? JSON.stringify(req.body) : undefined,
-  });
+  const method = req.method.toUpperCase();
+  let body: string | undefined;
+  if (method !== 'GET' && method !== 'HEAD') {
+    if (opts.forceJsonBody) {
+      body = JSON.stringify(req.body ?? {});
+    } else if (
+      req.body !== undefined &&
+      (typeof req.body === 'string' || (typeof req.body === 'object' && req.body !== null && Object.keys(req.body).length > 0))
+    ) {
+      body = typeof req.body === 'string' ? req.body : JSON.stringify(req.body);
+    }
+  }
+  return new Request(url, { method, headers, body });
+}
 
+async function handleSettings(req: express.Request, res: express.Response) {
+  const request = toWebRequest(req);
   const controller = createSettingsControlPlane(process.env);
   try {
     const result = await dispatchSettingsRequest(request, controller);
@@ -130,24 +161,33 @@ app.use('/api/settings', (req, res) => {
   void handleSettings(req, res);
 });
 
+app.get('/oauth/consent', (_req, res) => {
+  void (async () => {
+    const response = await renderConsentPage(process.env);
+    res.status(response.status);
+    response.headers.forEach((v, k) => res.setHeader(k, v));
+    res.send(await response.text());
+  })();
+});
+
+app.all('/api/oauth/consent', (req, res) => {
+  void (async () => {
+    try {
+      const request = toWebRequest(req, { forceJsonBody: req.method !== 'GET' && req.method !== 'HEAD' });
+      const result = await handleConsentApi(request, process.env);
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'OAuth consent failed.' });
+    }
+  })();
+});
+
 const substrateService = createSubstrateService(process.env);
 const skillService = createSkillService(process.env);
 const humanTaskService = createHumanTaskWorkspaceService(process.env);
 
 async function handleHumanTask(req: express.Request, res: express.Response) {
-  const host = req.get('host') || 'localhost:3000';
-  const protocol = req.protocol === 'https' ? 'https' : 'http';
-  const url = `${protocol}://${host}${req.originalUrl}`;
-  const headers = new Headers();
-  for (const [key, value] of Object.entries(req.headers)) {
-    if (Array.isArray(value)) headers.set(key, value.join(', '));
-    else if (typeof value === 'string') headers.set(key, value);
-  }
-  const request = new Request(url, {
-    method: req.method,
-    headers,
-    body: req.method === 'GET' || req.method === 'HEAD' ? undefined : JSON.stringify(req.body ?? {}),
-  });
+  const request = toWebRequest(req, { forceJsonBody: true });
 
   try {
     const result = await dispatchHumanTaskRequest(request, humanTaskService);
@@ -199,6 +239,27 @@ app.get('/api/substrate/tasks/:taskId/workspace', (req, res) => {
     res,
     () => substrateService.getTaskWorkspace(req.params.taskId),
     'Unable to query task workspace from Supabase.'
+  );
+});
+
+app.get('/api/substrate/worksockets', (_req, res) => {
+  void handleSubstrate(
+    res,
+    () => substrateService.getWorkSockets(),
+    'Unable to query WorkSockets from Supabase.'
+  );
+});
+
+app.get('/api/substrate/worksockets/:taskId/suitability', (req, res) => {
+  const taskId = String(req.params.taskId || '').trim();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(taskId)) {
+    res.status(400).json({ error: 'Valid task UUID is required.' });
+    return;
+  }
+  void handleSubstrate(
+    res,
+    () => substrateService.getWorkSocketSuitability(taskId),
+    'Unable to evaluate WorkSocket suitability.'
   );
 });
 
@@ -267,6 +328,7 @@ app.get('/api/substrate/skills', (_req, res) => {
 });
 
 app.get('/api/substrate/capabilities', async (_req, res) => {
+  await hydrateVisualStateFromSupabase(process.env as Record<string, string | undefined>);
   const conn = inspectSupabaseConnection(process.env);
   if (!conn.configured) {
     res.json({
@@ -296,58 +358,68 @@ app.get('/api/substrate/capabilities', async (_req, res) => {
   }
 });
 
-app.post('/api/substrate/capabilities', (req, res) => {
+app.post('/api/substrate/capabilities', async (req, res) => {
   try {
+    await hydrateVisualStateFromSupabase(process.env as Record<string, string | undefined>);
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     if (!body.name || typeof body.name !== 'string' || !body.name.trim()) {
       res.status(400).json({ error: 'Capability name is required.' });
       return;
     }
     const created = createCapabilityInStore(body);
+    await persistVisualStateToSupabase(process.env as Record<string, string | undefined>);
     res.status(201).json({ capability: created });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create capability.' });
   }
 });
 
-app.put('/api/substrate/capabilities/:id', (req, res) => {
+app.put('/api/substrate/capabilities/:id', async (req, res) => {
   try {
+    await hydrateVisualStateFromSupabase(process.env as Record<string, string | undefined>);
     const id = decodeURIComponent(req.params.id);
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const updated = updateCapabilityInStore(id, body);
+    await persistVisualStateToSupabase(process.env as Record<string, string | undefined>);
     res.json({ capability: updated });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update capability.' });
   }
 });
 
-app.delete('/api/substrate/capabilities/:id', (req, res) => {
+app.delete('/api/substrate/capabilities/:id', async (req, res) => {
   try {
+    await hydrateVisualStateFromSupabase(process.env as Record<string, string | undefined>);
     const id = decodeURIComponent(req.params.id);
     const result = deleteCapabilityFromStore(id);
+    await persistVisualStateToSupabase(process.env as Record<string, string | undefined>);
     res.json(result);
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to delete capability.' });
   }
 });
 
-app.get('/api/substrate/workflows', (_req, res) => {
+app.get('/api/substrate/workflows', async (_req, res) => {
+  await hydrateVisualStateFromSupabase(process.env as Record<string, string | undefined>);
   const workflows = listWorkflows();
   res.json({ workflows, count: workflows.length });
 });
 
-app.post('/api/substrate/workflows', (req, res) => {
+app.post('/api/substrate/workflows', async (req, res) => {
   try {
+    await hydrateVisualStateFromSupabase(process.env as Record<string, string | undefined>);
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const workflow = createWorkflow(body);
+    await persistVisualStateToSupabase(process.env as Record<string, string | undefined>);
     res.status(201).json({ workflow });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create workflow.' });
   }
 });
 
-app.get('/api/substrate/workflows/:id', (req, res) => {
+app.get('/api/substrate/workflows/:id', async (req, res) => {
   try {
+    await hydrateVisualStateFromSupabase(process.env as Record<string, string | undefined>);
     const id = decodeURIComponent(req.params.id);
     res.json(getWorkflowGraph(id));
   } catch (err) {
@@ -355,43 +427,52 @@ app.get('/api/substrate/workflows/:id', (req, res) => {
   }
 });
 
-app.put('/api/substrate/workflows/:id', (req, res) => {
+app.put('/api/substrate/workflows/:id', async (req, res) => {
   try {
+    await hydrateVisualStateFromSupabase(process.env as Record<string, string | undefined>);
     const id = decodeURIComponent(req.params.id);
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const workflow = updateWorkflow(id, body);
+    await persistVisualStateToSupabase(process.env as Record<string, string | undefined>);
     res.json({ workflow });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update workflow.' });
   }
 });
 
-app.delete('/api/substrate/workflows/:id', (req, res) => {
+app.delete('/api/substrate/workflows/:id', async (req, res) => {
   try {
+    await hydrateVisualStateFromSupabase(process.env as Record<string, string | undefined>);
     const id = decodeURIComponent(req.params.id);
-    res.json(deleteWorkflow(id));
+    const result = deleteWorkflow(id);
+    await persistVisualStateToSupabase(process.env as Record<string, string | undefined>);
+    res.json(result);
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to delete workflow.' });
   }
 });
 
-app.post('/api/substrate/workflows/:id/nodes', (req, res) => {
+app.post('/api/substrate/workflows/:id/nodes', async (req, res) => {
   try {
+    await hydrateVisualStateFromSupabase(process.env as Record<string, string | undefined>);
     const workflowId = decodeURIComponent(req.params.id);
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const nodeKind = body.nodeKind || body.kind || 'capability';
     if (nodeKind === 'capability') {
       const node = addWorkflowCapabilityNode({ ...body, workflowId });
+      await persistVisualStateToSupabase(process.env as Record<string, string | undefined>);
       res.status(201).json({ nodeKind, node });
       return;
     }
     if (nodeKind === 'aspect') {
       const node = addWorkflowAspectNode({ ...body, workflowId });
+      await persistVisualStateToSupabase(process.env as Record<string, string | undefined>);
       res.status(201).json({ nodeKind, node });
       return;
     }
     if (nodeKind === 'sub_workflow') {
       const node = addWorkflowSubWorkflowNode({ ...body, workflowId });
+      await persistVisualStateToSupabase(process.env as Record<string, string | undefined>);
       res.status(201).json({ nodeKind, node });
       return;
     }
@@ -401,21 +482,28 @@ app.post('/api/substrate/workflows/:id/nodes', (req, res) => {
   }
 });
 
-app.delete('/api/substrate/workflows/:id/nodes/:nodeId', (req, res) => {
+app.delete('/api/substrate/workflows/:id/nodes/:nodeId', async (req, res) => {
   try {
+    await hydrateVisualStateFromSupabase(process.env as Record<string, string | undefined>);
     const workflowId = decodeURIComponent(req.params.id);
     const nodeId = decodeURIComponent(req.params.nodeId);
     const graph = getWorkflowGraph(workflowId);
     if (graph.capabilityNodes.some((n: { id: string }) => n.id === nodeId)) {
-      res.json(deleteWorkflowCapabilityNode(nodeId));
+      const result = deleteWorkflowCapabilityNode(nodeId);
+      await persistVisualStateToSupabase(process.env as Record<string, string | undefined>);
+      res.json(result);
       return;
     }
     if (graph.aspectNodes.some((n: { id: string }) => n.id === nodeId)) {
-      res.json(deleteWorkflowAspectNode(nodeId));
+      const result = deleteWorkflowAspectNode(nodeId);
+      await persistVisualStateToSupabase(process.env as Record<string, string | undefined>);
+      res.json(result);
       return;
     }
     if (graph.subWorkflowNodes.some((n: { id: string }) => n.id === nodeId)) {
-      res.json(deleteWorkflowSubWorkflowNode(nodeId));
+      const result = deleteWorkflowSubWorkflowNode(nodeId);
+      await persistVisualStateToSupabase(process.env as Record<string, string | undefined>);
+      res.json(result);
       return;
     }
     res.status(404).json({ error: `Workflow node not found: ${nodeId}` });
@@ -424,13 +512,16 @@ app.delete('/api/substrate/workflows/:id/nodes/:nodeId', (req, res) => {
   }
 });
 
-app.get('/api/substrate/visual-state', (_req, res) => {
+app.get('/api/substrate/visual-state', async (_req, res) => {
+  await hydrateVisualStateFromSupabase(process.env as Record<string, string | undefined>);
   res.json(getVisualState());
 });
 
-app.post('/api/substrate/visual-state', (req, res) => {
+app.post('/api/substrate/visual-state', async (req, res) => {
   try {
+    await hydrateVisualStateFromSupabase(process.env as Record<string, string | undefined>);
     const updated = setVisualState(req.body);
+    await persistVisualStateToSupabase(process.env as Record<string, string | undefined>);
     res.json(updated);
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid visual state update' });
@@ -477,29 +568,20 @@ const mcpHandler = createMcpHandler(undefined, async (bootstrapEnv: Record<strin
 });
 
 async function handleMcp(req: express.Request, res: express.Response) {
-  const host = req.get('host') || 'localhost:3000';
-  const protocol = req.protocol === 'https' ? 'https' : 'http';
   let path = req.originalUrl || req.url;
   if (path.startsWith('/api/mcp')) {
     path = '/mcp' + path.slice('/api/mcp'.length);
   }
-  const url = `${protocol}://${host}${path}`;
-
-  const headers = new Headers();
-  for (const [key, value] of Object.entries(req.headers)) {
-    if (Array.isArray(value)) headers.set(key, value.join(', '));
-    else if (typeof value === 'string') headers.set(key, value);
-  }
-
-  const hasBody = req.method !== 'GET' && req.method !== 'HEAD' && req.body !== undefined;
-  const webRequest = new Request(url, {
-    method: req.method,
-    headers,
-    body: hasBody ? (typeof req.body === 'string' ? req.body : JSON.stringify(req.body)) : undefined,
-  });
+  const webRequest = toWebRequest(req, { pathOverride: path });
 
   try {
+    await hydrateVisualStateFromSupabase(process.env as Record<string, string | undefined>);
+    const beforeUpdatedAt = getVisualState().updatedAt;
     const response = await mcpHandler(webRequest, process.env as Record<string, string>);
+    const afterUpdatedAt = getVisualState().updatedAt;
+    if (afterUpdatedAt !== beforeUpdatedAt) {
+      await persistVisualStateToSupabase(process.env as Record<string, string | undefined>);
+    }
     res.status(response.status);
     response.headers.forEach((v: string, k: string) => res.setHeader(k, v));
     const text = await response.text();
@@ -509,12 +591,29 @@ async function handleMcp(req: express.Request, res: express.Response) {
   }
 }
 
-app.all(['/mcp', '/api/mcp', '/socket', '/health'], (req, res) => {
+app.get('/health', (_req, res) => {
+  const conn = inspectSupabaseConnection(process.env);
+  res.json({
+    service: 'atax',
+    status: 'ok',
+    protocol: '2025-06-18',
+    transports: ['dashboard', 'mcp', 'socket'],
+    databaseTransport: conn.configured ? 'supabase-data-api' : 'unconfigured',
+    supabaseHost: conn.hostLabel,
+    settings: { routes: true, authentication: 'instance-passkey' },
+  });
+});
+
+app.all(['/mcp', '/api/mcp', '/socket'], (req, res) => {
   void handleMcp(req, res);
 });
 
 app.use('/.well-known', (req, res) => {
   void handleMcp(req, res);
+});
+
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'API route not found.' });
 });
 
 const PORT = 3000;
@@ -537,6 +636,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`ATAX Substrate server listening on http://0.0.0.0:${PORT}`);
+    void hydrateVisualStateFromSupabase(process.env as Record<string, string | undefined>, { force: true });
   });
 }
 

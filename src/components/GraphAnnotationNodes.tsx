@@ -14,6 +14,7 @@ export interface StickyNoteNodeData extends Record<string, unknown> {
   isHeartbeat?: boolean;
   heartbeatAt?: string | null;
   activeContext?: boolean;
+  usageCount?: number;
   disableFloat?: boolean;
   onUpdateName?: (id: string, name: string) => void;
   onUpdateText: (id: string, text: string) => void;
@@ -37,6 +38,7 @@ export const StickyNoteNode = React.memo(function StickyNoteNode({
       data-active-context={note.activeContext ? 'true' : 'false'}
       data-heartbeat-note={note.isHeartbeat ? 'true' : 'false'}
       data-proxy-note={note.isProxy ? 'true' : 'false'}
+      data-usage-count={typeof note.usageCount === 'number' ? note.usageCount : undefined}
       className="relative w-full h-full"
     >
       <NodeResizer
@@ -153,9 +155,30 @@ export const StickyNoteNode = React.memo(function StickyNoteNode({
           className="nodrag nowheel flex-1 w-full resize-none bg-transparent px-2.5 py-2 font-sans text-xs font-medium leading-relaxed text-[#18120F] placeholder:text-[#4A3E36]/70 focus:outline-none"
         />
 
-        {note.isHeartbeat && note.heartbeatAt && (
-          <div className="px-2.5 py-1 border-t border-[#18120F]/15 font-mono text-[9px] text-[#3B2A23] truncate">
-            Heartbeat: {new Date(note.heartbeatAt).toLocaleString()}
+        {( (note.isHeartbeat && note.heartbeatAt) || typeof note.usageCount === 'number' ) && (
+          <div className="px-2.5 py-1 border-t border-[#18120F]/15 flex items-center justify-between gap-2 font-mono text-[9px] text-[#3B2A23]">
+            <span className="truncate">
+              {note.isHeartbeat && note.heartbeatAt
+                ? `Heartbeat: ${new Date(note.heartbeatAt).toLocaleString()}`
+                : note.activeContext
+                  ? 'Active Context'
+                  : 'Task Context'}
+            </span>
+            {typeof note.usageCount === 'number' && (
+              <span
+                data-testid="sticky-usage-count"
+                title={`Used ${note.usageCount} ${note.usageCount === 1 ? 'time' : 'times'} in task lifetime`}
+                className={`shrink-0 px-1 py-px rounded-xs font-bold tabular-nums border ${
+                  note.activeContext
+                    ? 'bg-[#14532D] border-[#166534] text-[#DCFCE7]'
+                    : note.usageCount > 0
+                      ? 'bg-[#18120F]/15 border-[#18120F]/35 text-[#18120F]'
+                      : 'bg-[#18120F]/5 border-[#18120F]/15 text-[#3B2A23]/75'
+                }`}
+              >
+                {note.usageCount}×
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -178,6 +201,7 @@ export interface GroupBoxNodeData extends Record<string, unknown> {
   id: string;
   title: string;
   color: string;
+  readOnly?: boolean;
   disableFloat?: boolean;
   onUpdateTitle: (id: string, title: string) => void;
   onUpdateColor: (id: string, color: string) => void;
@@ -197,6 +221,7 @@ function hexToRgba(hex: string, alpha: number): string {
 export const GroupBoxNode = React.memo(function GroupBoxNode({ data, selected }: NodeProps) {
   const box = data as unknown as GroupBoxNodeData;
   const accent = box.color || GROUP_BOX_COLORS[0].hex;
+  const isReadOnly = Boolean(box.readOnly);
 
   return (
     <div
@@ -210,7 +235,7 @@ export const GroupBoxNode = React.memo(function GroupBoxNode({ data, selected }:
       }}
     >
       <NodeResizer
-        isVisible={selected}
+        isVisible={selected && !isReadOnly}
         minWidth={260}
         minHeight={180}
         lineStyle={{ borderColor: accent, borderWidth: 1.5 }}
@@ -235,41 +260,49 @@ export const GroupBoxNode = React.memo(function GroupBoxNode({ data, selected }:
       >
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
           <GripHorizontal className="w-3.5 h-3.5 shrink-0" style={{ color: accent }} />
-          <input
-            type="text"
-            aria-label="Grouping box title"
-            value={box.title}
-            onChange={(e) => box.onUpdateTitle(box.id, e.target.value)}
-            className="nodrag nowheel w-full bg-transparent font-mono text-xs font-bold uppercase tracking-wider text-[#F7F3EC] focus:outline-none focus:underline"
-          />
+          {isReadOnly ? (
+            <span className="font-mono text-xs font-bold uppercase tracking-wider text-[#F7F3EC] truncate">
+              {box.title}
+            </span>
+          ) : (
+            <input
+              type="text"
+              aria-label="Grouping box title"
+              value={box.title}
+              onChange={(e) => box.onUpdateTitle(box.id, e.target.value)}
+              className="nodrag nowheel w-full bg-transparent font-mono text-xs font-bold uppercase tracking-wider text-[#F7F3EC] focus:outline-none focus:underline"
+            />
+          )}
         </div>
 
-        <div className="nodrag flex items-center gap-1 shrink-0">
-          {GROUP_BOX_COLORS.map((swatch) => (
+        {!isReadOnly && (
+          <div className="nodrag flex items-center gap-1 shrink-0">
+            {GROUP_BOX_COLORS.map((swatch) => (
+              <button
+                key={swatch.hex}
+                type="button"
+                aria-label={`Set group box color ${swatch.label}`}
+                title={swatch.label}
+                onClick={() => box.onUpdateColor(box.id, swatch.hex)}
+                className={`w-3 h-3 rounded-full border transition-transform cursor-pointer ${
+                  accent.toLowerCase() === swatch.hex.toLowerCase()
+                    ? 'border-[#F7F3EC] scale-125'
+                    : 'border-white/30 hover:scale-110'
+                }`}
+                style={{ backgroundColor: swatch.hex }}
+              />
+            ))}
             <button
-              key={swatch.hex}
               type="button"
-              aria-label={`Set group box color ${swatch.label}`}
-              title={swatch.label}
-              onClick={() => box.onUpdateColor(box.id, swatch.hex)}
-              className={`w-3 h-3 rounded-full border transition-transform cursor-pointer ${
-                accent.toLowerCase() === swatch.hex.toLowerCase()
-                  ? 'border-[#F7F3EC] scale-125'
-                  : 'border-white/30 hover:scale-110'
-              }`}
-              style={{ backgroundColor: swatch.hex }}
-            />
-          ))}
-          <button
-            type="button"
-            aria-label={`Delete grouping box ${box.id}`}
-            title="Delete grouping box"
-            onClick={() => box.onDelete(box.id)}
-            className="ml-1 p-0.5 text-[#D8CFC2] hover:text-[#F87171] transition-colors cursor-pointer"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
-        </div>
+              aria-label={`Delete grouping box ${box.id}`}
+              title="Delete grouping box"
+              onClick={() => box.onDelete(box.id)}
+              className="ml-1 p-0.5 text-[#D8CFC2] hover:text-[#F87171] transition-colors cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

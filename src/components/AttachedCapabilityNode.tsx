@@ -15,6 +15,8 @@ export interface AttachedCapabilityNodeData extends Record<string, unknown> {
   targetSlug?: string;
   title: string;
   description?: string;
+  usageCount?: number;
+  isActive?: boolean;
   customBodyColor?: string;
   onDelete?: (id: string) => void;
 }
@@ -25,7 +27,10 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
 }: NodeProps) {
   const item = data as unknown as AttachedCapabilityNodeData;
   const isWorkflow = item.kind === 'workflow';
-  const accentColor = isWorkflow ? '#A78BFA' : '#DF6B3B';
+  const isActive = Boolean(item.isActive);
+  const hasUsage = typeof item.usageCount === 'number';
+  const usageCount = item.usageCount ?? 0;
+  const accentColor = isActive ? '#2DD4BF' : isWorkflow ? '#A78BFA' : '#DF6B3B';
   const bgColor = item.customBodyColor || DEFAULT_NODE_BODY_COLORS.attached_capability || '#20132C';
   const palette = getContrastTextPalette(bgColor);
   const titleLayout = computeNodeTitleLayout({
@@ -39,15 +44,50 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
     <div
       data-node-id={item.id}
       data-testid={`attached-capability-${item.id}`}
+      data-active-usage={isActive ? 'true' : 'false'}
+      data-usage-count={hasUsage ? usageCount : undefined}
       style={{
         backgroundColor: bgColor,
-        borderColor: selected ? accentColor : 'rgba(255, 255, 255, 0.14)',
-        boxShadow: selected
-          ? `0 0 0 2px ${accentColor}44, 0 8px 24px rgba(0,0,0,0.5)`
-          : '0 4px 12px rgba(0,0,0,0.35)',
+        borderColor: isActive
+          ? '#2DD4BF'
+          : selected
+            ? accentColor
+            : 'rgba(255, 255, 255, 0.14)',
+        boxShadow: isActive
+          ? undefined
+          : selected
+            ? `0 0 0 2px ${accentColor}44, 0 8px 24px rgba(0,0,0,0.5)`
+            : '0 4px 12px rgba(0,0,0,0.35)',
       }}
-      className="group relative flex flex-col w-[210px] h-[108px] px-3 py-2 rounded-lg border transition-all select-none cursor-grab active:cursor-grabbing"
+      className={`group relative flex flex-col w-[210px] h-[108px] px-3 py-2 rounded-lg border transition-all select-none cursor-grab active:cursor-grabbing ${
+        isActive ? 'atax-usage-glow' : ''
+      }`}
     >
+      {hasUsage && (
+        <span
+          data-testid="capability-usage-count"
+          title={`Used ${usageCount} ${usageCount === 1 ? 'time' : 'times'} in task lifetime`}
+          className={`absolute top-1.5 left-2 z-10 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs font-mono text-[9px] font-bold tabular-nums border ${
+            isActive
+              ? 'bg-[#042F2E]/90 border-[#2DD4BF] text-[#99F6E4]'
+              : usageCount > 0
+                ? 'bg-[#18120F]/85 border-[#594238] text-[#FDE68A]'
+                : 'bg-black/35 border-white/10 text-white/55'
+          }`}
+        >
+          {isActive && (
+            <span className="w-1.5 h-1.5 rounded-full bg-[#2DD4BF] atax-activity-pulse" />
+          )}
+          <span>{usageCount}×</span>
+        </span>
+      )}
+
+      {isActive && (
+        <span className="absolute top-1.5 right-2 z-10 px-1 py-px rounded-xs bg-[#042F2E]/90 border border-[#2DD4BF]/70 font-mono text-[8px] font-bold uppercase tracking-wider text-[#5EEAD4]">
+          Live
+        </span>
+      )}
+
       {item.onDelete && (
         <button
           type="button"
@@ -55,7 +95,7 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
             e.stopPropagation();
             item.onDelete?.(item.id);
           }}
-          className="absolute top-1.5 right-1.5 z-20 opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-red-500/20 text-white/50 hover:text-red-400 transition-opacity cursor-pointer"
+          className={`absolute top-1.5 ${isActive ? 'right-11' : 'right-1.5'} z-20 opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-red-500/20 text-white/50 hover:text-red-400 transition-opacity cursor-pointer`}
           aria-label={`Remove ${item.title}`}
           title="Remove"
         >

@@ -139,6 +139,9 @@ function addDomainSpawnOptions(
       },
     ];
   }
+  if (navLevel === 'task') {
+    return [];
+  }
   return [
     {
       id: `domain-agent-task-${direction}`,

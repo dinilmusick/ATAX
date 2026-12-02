@@ -732,7 +732,9 @@ export function createSubstrateService(
           'task_events?select=id,task_id,event_type,agent_id,message,payload,occurred_at&order=occurred_at.desc&limit=2000'
         ),
       ]);
-      taskEventsRes = rawTaskEvents;
+      taskEventsRes = rawTaskEvents.ok
+        ? rawTaskEvents
+        : await api.selectAll('task_events?select=*&order=occurred_at.desc&limit=2000');
       goalDepsRes = rawGoalDeps.ok
         ? {
             ok: true,
@@ -2215,6 +2217,43 @@ export function createSubstrateService(
     if (!found) {
       throw new Error(`Task not found: ${normalizedId}`);
     }
+
+    const api = resolveApi();
+    let perTaskEvents = await api.selectAll(
+      `task_events?task_id=eq.${encodeURIComponent(found.id)}&select=*&order=occurred_at.desc&limit=5000`
+    );
+    if (!perTaskEvents.ok) {
+      perTaskEvents = await api.selectAll(
+        `task_events?task_id=eq.${encodeURIComponent(found.id)}&select=*&limit=5000`
+      );
+    }
+    if (perTaskEvents.ok && perTaskEvents.rows.length > 0) {
+      const taskRowRes = await api.selectAll(
+        `tasks?id=eq.${encodeURIComponent(found.id)}&select=id,claimed_by_agent_id,claimed_by_human_subject,heartbeat_context&limit=1`
+      );
+      const taskRow = taskRowRes.ok ? taskRowRes.rows[0] : undefined;
+      found.execution = projectTaskExecution({
+        taskId: found.id,
+        status: found.status,
+        executionActorType: found.executionActorType,
+        leaseState: found.occupancy.leaseState,
+        claimedByAgentId:
+          typeof taskRow?.claimed_by_agent_id === 'string'
+            ? taskRow.claimed_by_agent_id
+            : found.occupancy.agentDisplayLabel,
+        claimedByHumanSubject:
+          typeof taskRow?.claimed_by_human_subject === 'string'
+            ? taskRow.claimed_by_human_subject
+            : null,
+        blocker: found.occupancy.blocker,
+        heartbeatAt: found.occupancy.heartbeatAt,
+        currentStep: found.occupancy.currentStep,
+        heartbeatContext: taskRow ? asRecord(taskRow.heartbeat_context) : null,
+        toolsAvailable: found.toolsAvailable,
+        events: perTaskEvents.rows,
+      });
+    }
+
     return found;
   }
 

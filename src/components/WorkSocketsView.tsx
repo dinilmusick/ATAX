@@ -174,13 +174,23 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
   const [suitabilityLoading, setSuitabilityLoading] = useState(false);
   const [suitabilityError, setSuitabilityError] = useState<string | null>(null);
 
+  const parseJsonSafely = async <T,>(response: Response): Promise<T & { error?: string }> => {
+    const raw = await response.text();
+    if (!raw.trim()) return {} as T & { error?: string };
+    try {
+      return JSON.parse(raw) as T & { error?: string };
+    } catch {
+      throw new Error(`WorkSocket API returned non-JSON response (HTTP ${response.status}).`);
+    }
+  };
+
   const fetchWorkSockets = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     onLoadingChange?.(true);
     setError(null);
     try {
-      const response = await fetch('/api/substrate/worksockets', { signal });
-      const payload = await response.json() as WorkSocketSubstrateResponse & { error?: string };
+      const response = await fetch('/api/substrate/worksockets', { signal, cache: 'no-store' });
+      const payload = await parseJsonSafely<WorkSocketSubstrateResponse>(response);
       if (!response.ok) throw new Error(payload.error || `WorkSocket query failed (HTTP ${response.status})`);
       setSnapshot({
         tasks: Array.isArray(payload.tasks) ? payload.tasks : [],
@@ -210,8 +220,10 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
     setSuitabilityError(null);
     setSuitabilityLoading(true);
     try {
-      const response = await fetch(`/api/substrate/worksockets/${encodeURIComponent(taskId)}/suitability`);
-      const payload = await response.json() as WorkSocketSuitabilityResponse & { error?: string };
+      const response = await fetch(`/api/substrate/worksockets/${encodeURIComponent(taskId)}/suitability`, {
+        cache: 'no-store',
+      });
+      const payload = await parseJsonSafely<WorkSocketSuitabilityResponse>(response);
       if (!response.ok) {
         throw new Error(payload.error || `Suitability evaluation failed (HTTP ${response.status})`);
       }

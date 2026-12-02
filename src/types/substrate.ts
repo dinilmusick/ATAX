@@ -55,6 +55,7 @@ export interface StickyNoteItem {
   isHeartbeat?: boolean;
   heartbeatAt?: string | null;
   taskId?: string | null;
+  usageCount?: number;
 }
 
 export type ObjectVariableOperation = 'definition' | 'get' | 'set' | 'both';
@@ -74,6 +75,8 @@ export interface ObjectVariableItem {
   schemaFields?: FieldPieceSpec[];
   x: number;
   y: number;
+  usageCount?: number;
+  isActiveUsage?: boolean;
 }
 
 export type FieldBreakDirection = 'break_output' | 'break_input';
@@ -109,6 +112,8 @@ export interface EvalNodeItem {
   lastEvaluatedAt?: string | null;
   x: number;
   y: number;
+  usageCount?: number;
+  isActiveUsage?: boolean;
 }
 
 export interface GroupingBoxItem {
@@ -145,6 +150,8 @@ export interface AttachedCapabilityItem {
   description?: string;
   x: number;
   y: number;
+  usageCount?: number;
+  isActive?: boolean;
 }
 
 export interface CustomDomainNodeItem {
@@ -254,6 +261,7 @@ export interface SettingsStatusResponse {
   backend: {
     configured: boolean;
     reachable: boolean;
+    hostLabel?: string | null;
   };
   authentication: {
     required: true;
@@ -560,6 +568,7 @@ export interface CapabilityEnvironmentProjection {
   lastActionAt: string | null;
   lastActionMessage: string | null;
   isolationBoundary: string;
+  usageCount?: number;
 }
 
 export interface TaskExecutionProjection {
@@ -578,6 +587,15 @@ export interface TaskExecutionProjection {
   };
   capabilities: CapabilityEnvironmentProjection[];
   executionLog: ExecutionLogEntry[];
+  capabilityUsageCounts?: Record<string, number>;
+  contextUsageCounts?: Record<string, number>;
+  heartbeatCount?: number;
+  evalUsageCount?: number;
+  evalPredicateCounts?: Record<string, number>;
+  variableUsageCounts?: {
+    input: number;
+    output: number;
+  };
 }
 
 export interface TaskGraphNodeData {

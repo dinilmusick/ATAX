@@ -317,7 +317,17 @@ export function projectTaskExecution(input: {
     return tb - ta;
   });
 
-  const executionLog: ExecutionLogEntry[] = sortedEvents.slice(0, 50).map((ev, idx) => {
+  const mapEventRowToEntry = (
+    ev: {
+      id?: string | number;
+      event_type?: string;
+      agent_id?: string | null;
+      message?: string | null;
+      payload?: unknown;
+      occurred_at?: string | null;
+    },
+    idx: number
+  ): ExecutionLogEntry => {
     const payload = asRecord(ev.payload);
     const eventType = String(ev.event_type || 'event');
     const actorType: TaskExecutionActorType =
@@ -359,7 +369,10 @@ export function projectTaskExecution(input: {
       environmentSessionId,
       payload: Object.keys(payload).length > 0 ? payload : undefined,
     };
-  });
+  };
+
+  const allMappedEvents: ExecutionLogEntry[] = sortedEvents.map(mapEventRowToEntry);
+  const executionLog: ExecutionLogEntry[] = allMappedEvents.slice(0, 50);
 
   // Active context & capability are strictly projected from persisted events when active
   const isActivelyRunning =
@@ -374,7 +387,7 @@ export function projectTaskExecution(input: {
   let activeEnvironmentSessionId: string | null = null;
 
   if (isActivelyRunning) {
-    const latestContextEvent = executionLog.find(
+    const latestContextEvent = allMappedEvents.find(
       (e) => e.category === 'context_read' || Boolean(e.contextNodeId)
     );
     if (latestContextEvent) {
@@ -382,7 +395,7 @@ export function projectTaskExecution(input: {
       activeContextName = latestContextEvent.contextNodeName ?? null;
     }
 
-    const latestCapEvent = executionLog.find(
+    const latestCapEvent = allMappedEvents.find(
       (e) =>
         e.category === 'capability_invocation' ||
         e.category === 'environment_action' ||
@@ -401,7 +414,10 @@ export function projectTaskExecution(input: {
     input.executionActorType === 'human' ? 'human_task' : 'agent_task';
 
   const ensureCapability = (slug: string, name?: string) => {
-    if (capMap.has(slug)) return capMap.get(slug)!;
+    const existingKey = Array.from(capMap.keys()).find(
+      (k) => k.toLowerCase() === slug.toLowerCase()
+    );
+    if (existingKey) return capMap.get(existingKey)!;
     const envKind = inferEnvironmentKind(slug);
     const isBrowser = envKind === 'browser';
     const proj: CapabilityEnvironmentProjection = {
@@ -418,6 +434,7 @@ export function projectTaskExecution(input: {
         sessionScope === 'human_task'
           ? 'Human-scoped interactive environment (isolated cookies, storage, and session identity)'
           : 'Agent-scoped isolated automation environment (Playwright / Cloudflare Browser Run)',
+      usageCount: 0,
     };
     capMap.set(slug, proj);
     return proj;
@@ -440,33 +457,143 @@ export function projectTaskExecution(input: {
     ensureCapability(defaultBrowserSlug, defaultBrowserName);
   }
 
-  for (const ev of executionLog) {
-    if (!ev.capabilitySlug) continue;
-    const proj = ensureCapability(ev.capabilitySlug);
-    if (!proj.lastActionAt) {
-      proj.lastActionAt = ev.occurredAt;
-      proj.lastActionMessage = ev.message;
-      if (ev.environmentSessionId) {
-        proj.sessionId =
-          proj.environmentKind === 'browser' &&
-          !ev.environmentSessionId.startsWith(`${sessionScope}:`)
-            ? `${sessionScope}:${input.taskId}:${ev.environmentSessionId}`
-            : ev.environmentSessionId;
+  const capabilityUsageCounts: Record<string, number> = {};
+  const contextUsageCounts: Record<string, number> = {};
+  const evalPredicateCounts: Record<string, number> = {};
+  let heartbeatCount = 0;
+  let evalUsageCount = 0;
+  const variableUsageCounts = { input: 0, output: 0 };
+
+  for (const ev of allMappedEvents) {
+    const payload = ev.payload || {};
+    const lowerType = ev.eventType.trim().toLowerCase();
+
+    // Lifetime Capability counts
+    const slugsForEvent = new Set<string>();
+    if (ev.capabilitySlug) slugsForEvent.add(ev.capabilitySlug.trim());
+    const addToolsCollection = (col: unknown) => {
+      if (Array.isArray(col)) {
+        for (const item of col) {
+          if (typeof item === 'string' && item.trim()) slugsForEvent.add(item.trim());
+        }
+      } else if (col && typeof col === 'object') {
+        for (const key of Object.keys(col as Record<string, unknown>)) {
+          if (key.trim()) slugsForEvent.add(key.trim());
+        }
+      }
+    };
+    addToolsCollection(payload.tools_used);
+    addToolsCollection(payload.capabilities_used);
+    if (
+      slugsForEvent.size === 0 &&
+      (ev.category === 'environment_action' || lowerType === 'browser_action')
+    ) {
+      slugsForEvent.add(defaultBrowserSlug);
+    }
+
+    for (const rawSlug of slugsForEvent) {
+      const proj = ensureCapability(rawSlug);
+      const lowerSlug = proj.capabilitySlug.toLowerCase();
+      capabilityUsageCounts[lowerSlug] = (capabilityUsageCounts[lowerSlug] || 0) + 1;
+      proj.usageCount = (proj.usageCount || 0) + 1;
+      if (!proj.lastActionAt) {
+        proj.lastActionAt = ev.occurredAt;
+        proj.lastActionMessage = ev.message;
+        if (ev.environmentSessionId) {
+          proj.sessionId =
+            proj.environmentKind === 'browser' &&
+            !ev.environmentSessionId.startsWith(`${sessionScope}:`)
+              ? `${sessionScope}:${input.taskId}:${ev.environmentSessionId}`
+              : ev.environmentSessionId;
+        }
+      }
+    }
+
+    // Lifetime Context counts
+    const contextKind = asString(payload.context_kind);
+    if (
+      ev.category === 'context_read' ||
+      ev.contextNodeId ||
+      ev.contextNodeName ||
+      contextKind
+    ) {
+      if (ev.contextNodeId) {
+        contextUsageCounts[ev.contextNodeId] = (contextUsageCounts[ev.contextNodeId] || 0) + 1;
+      }
+      if (ev.contextNodeName) {
+        const nameKey = `name:${ev.contextNodeName.trim().toLowerCase()}`;
+        contextUsageCounts[nameKey] = (contextUsageCounts[nameKey] || 0) + 1;
+      }
+      if (contextKind) {
+        const kindKey = `kind:${contextKind.toLowerCase()}`;
+        contextUsageCounts[kindKey] = (contextUsageCounts[kindKey] || 0) + 1;
+      }
+      if (!ev.contextNodeId && !ev.contextNodeName && !contextKind) {
+        contextUsageCounts.__default_context__ =
+          (contextUsageCounts.__default_context__ || 0) + 1;
+      }
+    }
+
+    // Lifetime Heartbeat count
+    if (ev.category === 'heartbeat') {
+      heartbeatCount += 1;
+    }
+
+    // Lifetime Verification / Eval gate counts
+    const hasEvidenceItems = Array.isArray(payload.evidence) && payload.evidence.length > 0;
+    if (ev.category === 'verification' || ev.category === 'evidence' || hasEvidenceItems) {
+      evalUsageCount += hasEvidenceItems ? (payload.evidence as unknown[]).length : 1;
+      const predKey =
+        asString(payload.predicate_key) || asString(payload.parameter_id);
+      if (predKey) {
+        const normPred = predKey.toLowerCase();
+        evalPredicateCounts[normPred] = (evalPredicateCounts[normPred] || 0) + 1;
+      }
+    }
+
+    // Lifetime Variable I/O usage counts
+    const varBinding = asString(payload.variable_binding);
+    if (
+      varBinding === 'input' ||
+      lowerType === 'claimed' ||
+      lowerType === 'context_read' ||
+      lowerType === 'input_read'
+    ) {
+      variableUsageCounts.input += 1;
+    }
+    if (
+      varBinding === 'output' ||
+      lowerType === 'output_submitted' ||
+      lowerType === 'result_submitted' ||
+      lowerType === 'completed' ||
+      lowerType === 'evidence_produced' ||
+      lowerType === 'verification_submitted'
+    ) {
+      variableUsageCounts.output += 1;
+    }
+  }
+
+  if (isActivelyRunning) {
+    const activeSlugLower = activeCapabilitySlug?.toLowerCase() || null;
+    for (const proj of capMap.values()) {
+      const matchedSlug =
+        activeSlugLower !== null && proj.capabilitySlug.toLowerCase() === activeSlugLower;
+      const matchedEnv =
+        !activeSlugLower &&
+        activeEnvironmentKind !== null &&
+        proj.environmentKind === activeEnvironmentKind;
+      if (matchedSlug || matchedEnv) {
+        proj.active = true;
+        proj.status = 'active';
+        if (!activeEnvironmentSessionId && proj.sessionId) {
+          activeEnvironmentSessionId = proj.sessionId;
+        }
       }
     }
   }
 
-  if (isActivelyRunning && activeCapabilitySlug && capMap.has(activeCapabilitySlug)) {
-    const activeProj = capMap.get(activeCapabilitySlug)!;
-    activeProj.active = true;
-    activeProj.status = 'active';
-    if (!activeEnvironmentSessionId && activeProj.sessionId) {
-      activeEnvironmentSessionId = activeProj.sessionId;
-    }
-  }
-
   // Heartbeat Sticky Note projection (strictly from persisted state, never synthesized)
-  const latestHeartbeatEvent = executionLog.find((e) => e.category === 'heartbeat');
+  const latestHeartbeatEvent = allMappedEvents.find((e) => e.category === 'heartbeat');
   const hbCtx = asRecord(input.heartbeatContext);
   const hbProgress = asString(hbCtx.progress) || asString(hbCtx.next_action);
   const persistedText =
@@ -483,6 +610,9 @@ export function projectTaskExecution(input: {
     Boolean(heartbeatAt) &&
     !Number.isNaN(heartbeatMs) &&
     nowMs - heartbeatMs > 5 * 60 * 1000;
+  if (heartbeatCount === 0 && heartbeatAt) {
+    heartbeatCount = 1;
+  }
 
   return {
     activityState,
@@ -500,6 +630,12 @@ export function projectTaskExecution(input: {
     },
     capabilities: Array.from(capMap.values()),
     executionLog,
+    capabilityUsageCounts,
+    contextUsageCounts,
+    heartbeatCount,
+    evalUsageCount,
+    evalPredicateCounts,
+    variableUsageCounts,
   };
 }
 

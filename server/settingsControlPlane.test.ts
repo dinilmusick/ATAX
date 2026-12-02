@@ -105,7 +105,7 @@ test('status is structured, backend-owned, and never exposes legacy env requirem
   const {controller} = makeFixture();
   const result = await controller.status(req('https://atax.example/api/settings/status'));
   assert.equal(result.httpStatus,200);
-  assert.deepEqual(result.status.backend,{configured:true,reachable:true});
+  assert.deepEqual(result.status.backend,{configured:true,reachable:true,hostLabel:'vcaerawuwffziufvpbvw.supabase.co'});
   assert.deepEqual(result.status.authentication,{required:true,authenticated:false});
   assert.deepEqual(result.status.providers,{github:true,cloudflare:true,neon:true,vercel:true,supabase:true});
   assert.equal(JSON.stringify(result).includes('ATAX_SUPABASE_SECRET_KEY'),false);
@@ -129,7 +129,29 @@ test('valid passkey creates durable opaque cookie session; plaintext passkey nev
   assert.notEqual(state.createdSessionHash,parsed.atax_settings_session);
   assert.match(cookie!,/HttpOnly/);
   assert.match(cookie!,/Secure/);
-  assert.match(cookie!,/SameSite=Strict/);
+  assert.match(cookie!,/SameSite=None/);
+  assert.match(cookie!,/Partitioned/);
+});
+
+test('proxy x-forwarded-host and x-forwarded-proto allow same-origin unlock and emit partitioned iframe cookie', async () => {
+  const {controller} = makeFixture();
+  const result = await controller.unlock(
+    req('http://127.0.0.1:3000/api/settings/auth/unlock', {
+      method: 'POST',
+      headers: {
+        origin: 'https://preview-123.aistudio.usercontent.goog',
+        'x-forwarded-host': 'preview-123.aistudio.usercontent.goog',
+        'x-forwarded-proto': 'https',
+      },
+    }),
+    'right-passphrase'
+  );
+  assert.equal(result.status, 200);
+  const cookie = result.headers.get('set-cookie');
+  assert.ok(cookie);
+  assert.match(cookie!, /Secure/);
+  assert.match(cookie!, /SameSite=None/);
+  assert.match(cookie!, /Partitioned/);
 });
 
 test('wrong passkey is rejected and never issues a session', async () => {
@@ -203,7 +225,7 @@ test('backend availability is reported as 503 rather than authentication require
   );
   const status = await controller.status(req('https://atax.example/api/settings/status'));
   assert.equal(status.httpStatus,503);
-  assert.deepEqual(status.status.backend,{configured:true,reachable:false});
+  assert.deepEqual(status.status.backend,{configured:true,reachable:false,hostLabel:'vcaerawuwffziufvpbvw.supabase.co'});
   const providers = await controller.listProviders(req('https://atax.example/api/settings/providers'));
   assert.equal(providers.status,503);
   assert.equal((providers.body as {error?:string}).error,'Supabase backend unavailable.');

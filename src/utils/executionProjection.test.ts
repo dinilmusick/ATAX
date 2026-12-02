@@ -189,6 +189,38 @@ test('projectTaskExecution projects active context, browser capability isolation
   assert.equal(proj.heartbeat.stale, false);
   assert.equal(proj.executionLog.length, 3);
   assert.equal(proj.capabilities[0].sessionScope, 'agent_task');
+  assert.equal(proj.capabilities[0].usageCount, 1);
+  assert.equal(proj.capabilities[0].active, true);
+  assert.equal(proj.capabilityUsageCounts?.['browser-automation'], 1);
+  assert.equal(proj.contextUsageCounts?.['sticky-1'], 1);
+  assert.equal(proj.heartbeatCount, 1);
+  assert.equal(proj.variableUsageCounts?.input, 1);
+
+  // Supports object-map tools_used and result_submitted evidence arrays from persisted task_events
+  const resultEventProj = projectTaskExecution({
+    taskId: 'task-tools-map',
+    status: 'completed',
+    executionActorType: 'agent',
+    leaseState: 'lease_expired',
+    toolsAvailable: ['github', 'supabase'],
+    events: [
+      {
+        id: 587,
+        event_type: 'result_submitted',
+        message: 'PR verified',
+        payload: {
+          tools_used: { github: 'PR #36', supabase: 'persisted' },
+          evidence: [{ type: 'ci' }, { type: 'verification' }],
+        },
+        occurred_at: '2026-11-30T11:59:30Z',
+      },
+    ],
+    nowMs: now,
+  });
+  assert.equal(resultEventProj.capabilityUsageCounts?.github, 1);
+  assert.equal(resultEventProj.capabilityUsageCounts?.supabase, 1);
+  assert.equal(resultEventProj.evalUsageCount, 2);
+  assert.equal(resultEventProj.variableUsageCounts?.output, 1);
 
   // When no heartbeat exists, never synthesize heartbeat text
   const emptyProj = projectTaskExecution({

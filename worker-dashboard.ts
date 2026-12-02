@@ -4,7 +4,12 @@ import {
   dispatchHumanTaskRequest,
 } from './server/humanTaskWorkspace.ts';
 import { createSubstrateService } from './server/supabaseSubstrate.ts';
+import { inspectSupabaseConnection } from './server/supabaseVault.ts';
 import { handleConsentApi, renderConsentPage } from './server/oauthConsent.ts';
+import {
+  hydrateVisualStateFromSupabase,
+  persistVisualStateToSupabase,
+} from './server/visualStateSync.ts';
 import { createHandler as createMcpHandler } from './tools/atax-mcp/worker.mjs';
 import {
   addWorkflowAspectNode,
@@ -78,19 +83,27 @@ export function createDashboardWorker(
         url.pathname === '/.well-known/oauth-authorization-server/mcp' ||
         url.pathname === '/.well-known/openid-configuration'
       ) {
-        return mcpHandler(request, env, ctx);
+        const typedEnv = env as Record<string, string | undefined>;
+        if (url.pathname === '/mcp') {
+          await hydrateVisualStateFromSupabase(typedEnv);
+        }
+        const beforeUpdatedAt = getVisualState().updatedAt;
+        const response = await mcpHandler(request, env, ctx);
+        if (url.pathname === '/mcp' && getVisualState().updatedAt !== beforeUpdatedAt) {
+          await persistVisualStateToSupabase(typedEnv);
+        }
+        return response;
       }
 
       if (url.pathname === '/health') {
-        const hasDataApiConfig =
-          Boolean(env.ATAX_SUPABASE_URL || env.SUPABASE_URL) &&
-          Boolean(env.ATAX_SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || env.SUPABASE_SECRET_KEY);
+        const conn = inspectSupabaseConnection(env as Record<string, string | undefined>);
         return json({
           service: 'atax',
           version: '1.1.0',
           status: 'ok',
           transports: ['dashboard', 'mcp', 'socket'],
-          databaseTransport: hasDataApiConfig ? 'supabase-data-api' : 'unconfigured',
+          databaseTransport: conn.configured ? 'supabase-data-api' : 'unconfigured',
+          supabaseHost: conn.hostLabel,
           settings: { routes: true, authentication: 'instance-passkey' },
         });
       }
@@ -113,10 +126,14 @@ export function createDashboardWorker(
       }
 
       if (url.pathname === '/api/substrate/visual-state') {
+        const typedEnv = env as Record<string, string | undefined>;
+        await hydrateVisualStateFromSupabase(typedEnv);
         if (request.method === 'POST') {
           try {
             const body = await request.json();
-            return json(setVisualState(body));
+            const updated = setVisualState(body);
+            await persistVisualStateToSupabase(typedEnv);
+            return json(updated);
           } catch {
             return json({ error: 'Invalid visual state' }, 400);
           }
@@ -132,9 +149,11 @@ export function createDashboardWorker(
       }
 
       if (url.pathname === '/api/substrate/capabilities' || url.pathname.startsWith('/api/substrate/capabilities/')) {
+        const typedEnv = env as Record<string, string | undefined>;
+        await hydrateVisualStateFromSupabase(typedEnv);
         if (url.pathname === '/api/substrate/capabilities' && request.method === 'GET') {
           try {
-            const service = createSubstrateService(env as Record<string, string | undefined>);
+            const service = createSubstrateService(typedEnv);
             const base = await service.getCapabilitiesCatalog();
             return json({
               capabilities: mergeCapabilitiesWithStore(base.capabilities || []),
@@ -153,7 +172,9 @@ export function createDashboardWorker(
             if (!body.name || typeof body.name !== 'string' || !body.name.trim()) {
               return json({ error: 'Capability name is required.' }, 400);
             }
-            return json({ capability: createCapabilityInStore(body) }, 201);
+            const capability = createCapabilityInStore(body);
+            await persistVisualStateToSupabase(typedEnv);
+            return json({ capability }, 201);
           } catch (err) {
             return json({ error: err instanceof Error ? err.message : 'Unable to create capability.' }, 400);
           }
@@ -163,7 +184,9 @@ export function createDashboardWorker(
           try {
             const id = decodeURIComponent(capIdMatch[1]);
             const body = (await request.json()) as Record<string, unknown>;
-            return json({ capability: updateCapabilityInStore(id, body) });
+            const capability = updateCapabilityInStore(id, body);
+            await persistVisualStateToSupabase(typedEnv);
+            return json({ capability });
           } catch (err) {
             return json({ error: err instanceof Error ? err.message : 'Unable to update capability.' }, 400);
           }
@@ -171,7 +194,9 @@ export function createDashboardWorker(
         if (capIdMatch && request.method === 'DELETE') {
           try {
             const id = decodeURIComponent(capIdMatch[1]);
-            return json(deleteCapabilityFromStore(id));
+            const result = deleteCapabilityFromStore(id);
+            await persistVisualStateToSupabase(typedEnv);
+            return json(result);
           } catch (err) {
             return json({ error: err instanceof Error ? err.message : 'Unable to delete capability.' }, 400);
           }
@@ -179,6 +204,8 @@ export function createDashboardWorker(
       }
 
       if (url.pathname === '/api/substrate/workflows' || url.pathname.startsWith('/api/substrate/workflows/')) {
+        const typedEnv = env as Record<string, string | undefined>;
+        await hydrateVisualStateFromSupabase(typedEnv);
         if (url.pathname === '/api/substrate/workflows' && request.method === 'GET') {
           const workflows = listWorkflows();
           return json({ workflows, count: workflows.length });
@@ -186,7 +213,9 @@ export function createDashboardWorker(
         if (url.pathname === '/api/substrate/workflows' && request.method === 'POST') {
           try {
             const body = (await request.json()) as Record<string, unknown>;
-            return json({ workflow: createWorkflow(body) }, 201);
+            const workflow = createWorkflow(body);
+            await persistVisualStateToSupabase(typedEnv);
+            return json({ workflow }, 201);
           } catch (err) {
             return json({ error: err instanceof Error ? err.message : 'Unable to create workflow.' }, 400);
           }
@@ -198,13 +227,19 @@ export function createDashboardWorker(
             const body = (await request.json()) as Record<string, unknown>;
             const nodeKind = String(body.nodeKind || body.kind || 'capability');
             if (nodeKind === 'capability') {
-              return json({ nodeKind, node: addWorkflowCapabilityNode({ ...body, workflowId }) }, 201);
+              const node = addWorkflowCapabilityNode({ ...body, workflowId });
+              await persistVisualStateToSupabase(typedEnv);
+              return json({ nodeKind, node }, 201);
             }
             if (nodeKind === 'aspect') {
-              return json({ nodeKind, node: addWorkflowAspectNode({ ...body, workflowId }) }, 201);
+              const node = addWorkflowAspectNode({ ...body, workflowId });
+              await persistVisualStateToSupabase(typedEnv);
+              return json({ nodeKind, node }, 201);
             }
             if (nodeKind === 'sub_workflow') {
-              return json({ nodeKind, node: addWorkflowSubWorkflowNode({ ...body, workflowId }) }, 201);
+              const node = addWorkflowSubWorkflowNode({ ...body, workflowId });
+              await persistVisualStateToSupabase(typedEnv);
+              return json({ nodeKind, node }, 201);
             }
             return json({ error: `Unsupported workflow nodeKind: ${nodeKind}` }, 400);
           } catch (err) {
@@ -218,13 +253,19 @@ export function createDashboardWorker(
             const nodeId = decodeURIComponent(wfNodeDelMatch[2]);
             const graph = getWorkflowGraph(workflowId);
             if (graph.capabilityNodes.some((n: { id: string }) => n.id === nodeId)) {
-              return json(deleteWorkflowCapabilityNode(nodeId));
+              const result = deleteWorkflowCapabilityNode(nodeId);
+              await persistVisualStateToSupabase(typedEnv);
+              return json(result);
             }
             if (graph.aspectNodes.some((n: { id: string }) => n.id === nodeId)) {
-              return json(deleteWorkflowAspectNode(nodeId));
+              const result = deleteWorkflowAspectNode(nodeId);
+              await persistVisualStateToSupabase(typedEnv);
+              return json(result);
             }
             if (graph.subWorkflowNodes.some((n: { id: string }) => n.id === nodeId)) {
-              return json(deleteWorkflowSubWorkflowNode(nodeId));
+              const result = deleteWorkflowSubWorkflowNode(nodeId);
+              await persistVisualStateToSupabase(typedEnv);
+              return json(result);
             }
             return json({ error: `Workflow node not found: ${nodeId}` }, 404);
           } catch (err) {
@@ -242,14 +283,18 @@ export function createDashboardWorker(
         if (wfIdMatch && request.method === 'PUT') {
           try {
             const body = (await request.json()) as Record<string, unknown>;
-            return json({ workflow: updateWorkflow(decodeURIComponent(wfIdMatch[1]), body) });
+            const workflow = updateWorkflow(decodeURIComponent(wfIdMatch[1]), body);
+            await persistVisualStateToSupabase(typedEnv);
+            return json({ workflow });
           } catch (err) {
             return json({ error: err instanceof Error ? err.message : 'Unable to update workflow.' }, 400);
           }
         }
         if (wfIdMatch && request.method === 'DELETE') {
           try {
-            return json(deleteWorkflow(decodeURIComponent(wfIdMatch[1])));
+            const result = deleteWorkflow(decodeURIComponent(wfIdMatch[1]));
+            await persistVisualStateToSupabase(typedEnv);
+            return json(result);
           } catch (err) {
             return json({ error: err instanceof Error ? err.message : 'Unable to delete workflow.' }, 400);
           }

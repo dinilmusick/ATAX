@@ -57,7 +57,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
   const [transferNotice, setTransferNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const loadStatus = useCallback(async () => {
+  const loadStatus = useCallback(async (): Promise<SettingsStatusResponse | null> => {
     setLoadingStatus(true);
     onLoadingChange?.(true);
     setStatusError(null);
@@ -71,8 +71,10 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
       if (res.status >= 500 && !data.backend?.reachable) {
         setStatusError('Settings backend is currently unavailable.');
       }
+      return data;
     } catch (err) {
       setStatusError(err instanceof Error ? err.message : 'Unable to reach settings backend.');
+      return null;
     } finally {
       setLoadingStatus(false);
       onLoadingChange?.(false);
@@ -129,9 +131,14 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
         body: JSON.stringify({ passkey }),
       });
       const data = await jsonResponse<{ error?: string }>(res);
-      if (!res.ok) throw new Error(data.error || 'Authentication failed.');
+      if (!res.ok) {
+        throw new Error(data.error || `Authentication failed (HTTP ${res.status}).`);
+      }
       setPasskey('');
-      await loadStatus();
+      const refreshed = await loadStatus();
+      if (refreshed && !refreshed.authentication?.authenticated) {
+        setAuthError('Passkey verified, but browser blocked the session cookie.');
+      }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Unable to unlock Settings & Accounts.');
     } finally {
@@ -393,9 +400,16 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
   return (
     <div className="space-y-5 pb-8">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#382821] pb-4">
-        <h1 className="font-display text-2xl font-bold tracking-tight text-[#F7F3EC]">
-          Settings &amp; Accounts
-        </h1>
+        <div className="space-y-1">
+          <h1 className="font-display text-2xl font-bold tracking-tight text-[#F7F3EC]">
+            Settings &amp; Accounts
+          </h1>
+          {status?.backend.hostLabel && (
+            <p className="text-[11px] font-mono text-[#9E8B7E]">
+              Substrate: {status.backend.hostLabel}
+            </p>
+          )}
+        </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           {authenticated && (
             <>

@@ -63,8 +63,9 @@ test('real Worker entrypoint returns semantic backend errors instead of generic 
 test('production Worker /health reports supabase-data-api when configured and unconfigured otherwise', async()=>{
   const unconfigured = await worker.fetch(new Request('https://atax.example/health'),{});
   assert.equal(unconfigured.status,200);
-  const uBody = await unconfigured.json() as {databaseTransport?:string;settings?:{routes?:boolean;authentication?:string}};
+  const uBody = await unconfigured.json() as {databaseTransport?:string;supabaseHost?:string|null;settings?:{routes?:boolean;authentication?:string}};
   assert.equal(uBody.databaseTransport,'unconfigured');
+  assert.equal(uBody.supabaseHost,null);
   assert.equal(uBody.settings?.routes,true);
   assert.equal(uBody.settings?.authentication,'instance-passkey');
 
@@ -73,8 +74,9 @@ test('production Worker /health reports supabase-data-api when configured and un
     ATAX_SUPABASE_SECRET_KEY:'sb_secret_test_key_0123456789abcdef',
   });
   assert.equal(configured.status,200);
-  const cBody = await configured.json() as {databaseTransport?:string};
+  const cBody = await configured.json() as {databaseTransport?:string;supabaseHost?:string|null};
   assert.equal(cBody.databaseTransport,'supabase-data-api');
+  assert.equal(cBody.supabaseHost,'vcaerawuwffziufvpbvw.supabase.co');
 });
 
 test('production Worker forwards OAuth discovery well-known paths to MCP handler instead of ASSETS', async()=>{

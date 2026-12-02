@@ -486,33 +486,26 @@ export function buildVisionsGoalsGraph(
     return { nodes, edges: buildStyledEdges(rawEdges, visibleIds) };
   }
 
-  // Level 4: Inside a Task -> show subtasks if present, or focused task node
+  // Level 4: Inside a Task -> focused task only (no subtasks inside task nodes)
   if (scope.level === 'task') {
-    const subtasks = tasks.filter((t) => t.parentTaskId === scope.taskId);
     const focused = tasks.find((t) => t.id === scope.taskId);
-    const displayTasks = subtasks.length > 0 ? subtasks : focused ? [focused] : [];
-    if (displayTasks.length === 0) {
+    if (!focused) {
       return { nodes: [], edges: [] };
     }
-    const positions = layoutLayeredOrGrid(
-      displayTasks,
-      rawEdges,
-      TASK_NODE_SIZE,
-      84,
-      52,
-      3
-    );
-    const nodes: Node[] = displayTasks.map((task) => ({
-      id: task.id,
-      type: 'taskNode',
-      position: positions.get(task.id) ?? { x: 24, y: 24 },
-      width: TASK_NODE_SIZE.width,
-      height: TASK_NODE_SIZE.height,
-      style: { width: TASK_NODE_SIZE.width, height: TASK_NODE_SIZE.height },
-      data: { ...task },
-    }));
-    const visibleIds = new Set(nodes.map((n) => n.id));
-    return { nodes, edges: buildStyledEdges(rawEdges, visibleIds) };
+    return {
+      nodes: [
+        {
+          id: focused.id,
+          type: 'taskNode',
+          position: { x: 24, y: 24 },
+          width: TASK_NODE_SIZE.width,
+          height: TASK_NODE_SIZE.height,
+          style: { width: TASK_NODE_SIZE.width, height: TASK_NODE_SIZE.height },
+          data: { ...focused },
+        },
+      ],
+      edges: [],
+    };
   }
 
   // Level 1 (Root): ONLY show Vision nodes! Goals are always contained inside Visions.

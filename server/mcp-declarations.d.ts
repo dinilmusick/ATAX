@@ -6,6 +6,9 @@ declare module '*.mjs' {
   export const byName: any;
   export const getVisualState: () => any;
   export const setVisualState: (incoming: any) => any;
+  export const resetVisualState: (target?: string, scopeKey?: string) => any;
+  export const hasMeaningfulVisualState: (candidate?: any) => boolean;
+  export const replaceVisualStateFromRemote: (remoteState: any) => any;
   export const getCapabilityOverlayState: () => any;
   export const mergeCapabilitiesWithStore: (baseCapabilities: any[]) => any[];
   export const createCapabilityInStore: (payload: any, baseCapabilities?: any[]) => any;
