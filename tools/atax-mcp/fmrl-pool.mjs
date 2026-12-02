@@ -116,7 +116,7 @@ async function putFile(fetcher, repository, path, content, token, message) {
 async function putSecret(fetcher, repository, token, name, value) {
   const key=await gh(fetcher,API + '/repos/' + repository + '/actions/secrets/public-key',token);
   const publicKey=Uint8Array.from(atob(key.key),c=>c.charCodeAt(0));
-  const encrypted=nacl.sealedbox(Buffer.from(String(value),'utf8'),nacl.randomBytes(24),publicKey);
+  const encrypted=nacl.seal(new TextEncoder().encode(String(value)),publicKey);
   await gh(fetcher,API + '/repos/' + repository + '/actions/secrets/' + encodeURIComponent(name),token,'PUT',{
     encrypted_value:btoa(String.fromCharCode(...encrypted)),
     key_id:key.key_id,
