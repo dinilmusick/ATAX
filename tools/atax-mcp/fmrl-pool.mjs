@@ -58,7 +58,7 @@ const POOL_WORKFLOW = [
   '          test -f package.json',
   '          if [[ -f pnpm-lock.yaml ]]; then corepack enable; pnpm install --frozen-lockfile; PM=pnpm; elif [[ -f package-lock.json ]]; then npm ci --include=optional --no-audit --no-fund; PM=npm; else exit 2; fi',
   '          for gate in lint typecheck build test; do',
-  '            if node -e "const s=require('./package.json').scripts||{}; process.exit(s[process.argv[1]]?0:1)" "$gate"; then',
+  "            if node -e \"const s=require('./package.json').scripts||{}; process.exit(s[process.argv[1]]?0:1)\" \"$gate\"; then",
   '              "$PM" run "$gate"',
   '            fi',
   '          done',
