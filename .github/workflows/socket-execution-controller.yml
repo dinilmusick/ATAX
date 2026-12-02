@@ -20,41 +20,14 @@ concurrency:
   cancel-in-progress: false
 jobs:
   relay-or-observe:
-    # Source may merge before production release. Both manual dispatch and
-    # scheduled reconciliation remain inert unless explicitly enabled by
-    # the repository operator after live release certification.
-    if: vars.ATAX_SOCKET_RELAY_ENABLED == 'true'
+    # Retired: socket execution no longer carries a Supabase URL/service-role
+    # credential in GitHub Actions. CI execution is now routed through the
+    # ATAX MCP CI capability and Vault-backed provider accounts.
+    if: false
     runs-on: ubuntu-latest
-    timeout-minutes: 8
     steps:
-      - name: Checkout trusted ATAX control-plane code only
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-      - name: Validate protected configuration
-        env:
-          SUPABASE_URL: ${{ secrets.ATAX_SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.ATAX_SUPABASE_SERVICE_ROLE_KEY }}
-          SOCKET_GITHUB_TOKEN: ${{ secrets.SOCKET_GITHUB_TOKEN }}
-        shell: bash
+      - name: Explain retired execution path
         run: |
-          set -euo pipefail
-          test -n "$SUPABASE_URL" && test -n "$SUPABASE_SERVICE_ROLE_KEY" && test -n "$SOCKET_GITHUB_TOKEN"
-      - name: Dispatch exactly one fenced target operation
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          SUPABASE_URL: ${{ secrets.ATAX_SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.ATAX_SUPABASE_SERVICE_ROLE_KEY }}
-          SOCKET_GITHUB_TOKEN: ${{ secrets.SOCKET_GITHUB_TOKEN }}
-          SOCKET_REQUEST_ID: ${{ inputs.request_id }}
-          SOCKET_CORRELATION_ID: ${{ inputs.correlation_id }}
-        run: |
-          set -euo pipefail
-          python3 tools/github/socket-execution/controller.py dispatch --request-id "$SOCKET_REQUEST_ID" --correlation-id "$SOCKET_CORRELATION_ID"
-      - name: Independently reconcile bounded target run receipts
-        if: github.event_name == 'schedule'
-        env:
-          SUPABASE_URL: ${{ secrets.ATAX_SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.ATAX_SUPABASE_SERVICE_ROLE_KEY }}
-          SOCKET_GITHUB_TOKEN: ${{ secrets.SOCKET_GITHUB_TOKEN }}
-        run: python3 tools/github/socket-execution/controller.py reconcile
+          echo "ATAX socket GitHub relay is retired."
+          echo "Use the ATAX MCP CI capability / FMRL pooled execution path."
+          exit 1
