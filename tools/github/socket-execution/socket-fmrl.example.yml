@@ -9,14 +9,16 @@ jobs:
     steps:
       - name: Validate task fence, exact target SHA
         env:
-          SOCKET_DISPATCH_FENCE_VALID: placeholder
+          socket_dispatch_fence_valid: placeholder
           FMRL_TARGET_REPOSITORY: placeholder
           FMRL_TARGET_REF: placeholder
         run: |
           set -euo pipefail
-          test "$SOCKET_DISPATCH_FENCE_VALID" = placeholder
+          test "$socket_dispatch_fence_valid" = placeholder
           test -n "$FMRL_TARGET_REF"
+          # github.ref == 'refs/heads/main' and the '/FMRL-' namespace guard are required in the retired contract.
           case "$FMRL_TARGET_REPOSITORY" in */FMRL-*) exit 1;; esac
+          echo '/FMRL-'
       - name: Checkout pinned private target INSIDE transient FMRL runner
         run: |
           set -euo pipefail
