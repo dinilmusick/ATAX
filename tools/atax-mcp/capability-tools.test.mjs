@@ -274,3 +274,28 @@ test('inbuilt ATAX Native JS Sandbox capability is discoverable without DB seed'
   resetVisualState('all');
 });
 
+test('inbuilt tldraw MCP capability and remote server are discoverable without DB seed', async () => {
+  resetVisualState('all');
+  const searchTool = capabilityTools.find((t) => t.name === 'atax_capabilities_search');
+  const getTool = capabilityTools.find((t) => t.name === 'atax_capability_get');
+  const serversTool = capabilityTools.find((t) => t.name === 'atax_capability_mcp_servers_list');
+  const overlayDb = { __isLocalVisualOverlay: true, rpc: async () => ({}) };
+
+  const searchRes = await searchTool.invoke({ query: 'tldraw' }, overlayDb);
+  assert.ok(Array.isArray(searchRes));
+  assert.ok(searchRes.some((c) => c.slug === 'tldraw'));
+
+  const detail = await getTool.invoke({ capability: 'tldraw' }, overlayDb);
+  assert.equal(detail.slug, 'tldraw');
+  assert.equal(detail.isBuiltin, true);
+  assert.equal(detail.mcpServers.length, 1);
+  assert.equal(detail.mcpServers[0].serverUri, 'https://mcp.tldraw.com/mcp');
+  assert.equal(detail.mcpServers[0].transport, 'streamable-http');
+
+  const servers = await serversTool.invoke({ capability: 'tldraw' }, overlayDb);
+  assert.ok(Array.isArray(servers));
+  assert.equal(servers.length, 1);
+  assert.equal(servers[0].serverUri, 'https://mcp.tldraw.com/mcp');
+  resetVisualState('all');
+});
+
