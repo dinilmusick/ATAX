@@ -1,7 +1,9 @@
 import { openControlPlaneLedger, sanitizeErrorMessage, type LedgerDb } from '../tools/atax-mcp/data-api-ledger.mjs';
 import {
   getVisualState,
+  getWorkflowGraph,
   hasMeaningfulVisualState,
+  hydrateWorkflowFromRemote,
   replaceVisualStateFromRemote,
 } from '../tools/atax-mcp/visual-store.mjs';
 import { inspectSupabaseConnection } from './supabaseVault.ts';
@@ -74,6 +76,98 @@ export async function persistVisualStateToSupabase(
     const message = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
     console.warn('[visual-state-sync] Failed to persist visual state to Supabase:', message);
     return { persisted: false, error: message };
+  }
+}
+
+export async function persistWorkflowRecordToSupabase(
+  env: Record<string, string | undefined>,
+  workflowId: string,
+  deleted = false,
+  opts: { fetcher?: typeof fetch; ledgerFactory?: VisualSyncLedgerFactory } = {}
+): Promise<{ persisted: boolean; error?: string }> {
+  const conn = inspectSupabaseConnection(env);
+  if (!conn.configured || !workflowId) {
+    return { persisted: false };
+  }
+
+  try {
+    const ledger = await (opts.ledgerFactory ?? openControlPlaneLedger)(env, opts.fetcher);
+    if (deleted) {
+      await ledger.rpc('atax_mcp_workflow_upsert_v1', {
+        payload: {
+          slug: workflowId,
+          name: workflowId,
+          description: '',
+          status: 'archived',
+          steps: [],
+          edges: [],
+          metadata: {
+            kind: 'atax_capability_workflow',
+            workflowId,
+            deleted: true,
+            deletedAt: new Date().toISOString(),
+          },
+        },
+      });
+      return { persisted: true };
+    }
+
+    const graph = getWorkflowGraph(workflowId);
+    await ledger.rpc('atax_mcp_workflow_upsert_v1', {
+      payload: {
+        slug: graph.workflow.id,
+        name: graph.workflow.name,
+        description: graph.workflow.description || '',
+        status: graph.workflow.status || 'draft',
+        steps: graph.capabilityNodes,
+        edges: graph.edges,
+        metadata: {
+          kind: 'atax_capability_workflow',
+          version: 1,
+          workflow: graph.workflow,
+          capabilityNodes: graph.capabilityNodes,
+          aspectNodes: graph.aspectNodes,
+          subWorkflowNodes: graph.subWorkflowNodes,
+          branchingNodes: graph.branchingNodes,
+          stickyNotes: graph.stickyNotes,
+          groupBoxes: graph.groupBoxes,
+          edges: graph.edges,
+        },
+      },
+    });
+    return { persisted: true };
+  } catch (err) {
+    const message = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
+    console.warn('[visual-state-sync] Failed to persist workflow record to Supabase:', message);
+    return { persisted: false, error: message };
+  }
+}
+
+export async function hydrateWorkflowRecordsFromSupabase(
+  env: Record<string, string | undefined>,
+  opts: { fetcher?: typeof fetch; ledgerFactory?: VisualSyncLedgerFactory } = {}
+): Promise<{ hydrated: boolean; count: number; error?: string }> {
+  const conn = inspectSupabaseConnection(env);
+  if (!conn.configured) {
+    return { hydrated: false, count: 0 };
+  }
+
+  try {
+    const ledger = await (opts.ledgerFactory ?? openControlPlaneLedger)(env, opts.fetcher);
+    const rows = await ledger.rpc('atax_mcp_workflows_list_v1', {});
+    if (!Array.isArray(rows)) {
+      return { hydrated: true, count: 0 };
+    }
+    let count = 0;
+    for (const row of rows) {
+      if (hydrateWorkflowFromRemote(row)) {
+        count += 1;
+      }
+    }
+    return { hydrated: true, count };
+  } catch (err) {
+    const message = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
+    return { hydrated: false, count: 0, error: message };
   }
 }
 
