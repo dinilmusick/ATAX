@@ -217,7 +217,7 @@ async function dispatchFmrl(a,db,principal,ctx){
   if(branch&&!BRANCH_NAME.test(branch)) throw new Error('Invalid FMRL target branch');
   const pool=await ensureGithubFmrlPool({db,fetcher:ctx.fetcher,selected});
   await configureGithubFmrlRun({db,fetcher:ctx.fetcher,selected,pool,requestId,repository,ref:a.ref,event:a.event||'push',workflow:a.workflow||'',mode,branch,secretWriter:ctx.env.__testFmrlSecretWriter});
-  const res=await githubRequest(ctx.fetcher,`${API}/repos/${pool.repository_full_name}/actions/workflows/fmrl-pool.yml/dispatches`,selected.token,{method:'POST',body:{ref:'main',inputs:{request_id:requestId,repository,ref:a.ref,event:a.event||'push',workflow:a.workflow||'',mode,branch}}});
+  const res=await githubRequest(ctx.fetcher,`${API}/repos/${pool.repository_full_name}/actions/workflows/fmrl-pool.yml/dispatches`,selected.token,{method:'POST',body:{ref:'main',inputs:{request_id:requestId,mode}}});
   requireOk(res,'FMRL pooled workflow dispatch');
   return {request_id:requestId,account:selected.alias,dispatched_account:selected.alias,pool_repository:pool.repository_full_name,pool_expires_at:pool.expires_at,state:'dispatch_accepted_not_executed',execution:'fmrl_pooled_48h',next_tool:'atax_fmrl_get_status',important:'Poll until terminal. The pool is reusable for 48 hours from creation and is rotated only at expiry.'};
 }
