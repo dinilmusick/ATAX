@@ -380,7 +380,7 @@ const intelligenceTools = [
     agentId:{type:'string',minLength:36,maxLength:36},providerId:{type:'string',minLength:1,maxLength:64},modelId:{type:'string',minLength:1,maxLength:128},accountAlias:{type:'string',minLength:1,maxLength:48},
     intelligenceProfile:{type:'object'},hydratedContext:{type:'object'},expiresAt:{type:'string',minLength:1,maxLength:80}
   },['agentId','providerId','modelId','intelligenceProfile','hydratedContext']),(a,db)=>db.rpc('atax_agent_hydrate_v1',{
-    agent_id_in:a.agentId,provider_id_in:a.providerId,model_id_in:a.modelId,account_alias_in:a.accountAlias??null,intelligence_profile_in:a.intelligenceProfile??{},hydrated_context_in:a.hydratedContext??{},expires_at_in:a.expiresAt??null
+    agent_id_in:a.agentId,provider_id_in:a.providerId,model_id_in:a.modelId,account_alias_in:a.accountAlias??null,intelligence_profile_in:a.intelligenceProfile??{},hydrated_context_in:a.hydratedContext??{},expires_at_in:a.expiresAt??new Date(Date.now()+30*60*1000).toISOString()
   })),
   tool('atax_agent_attach_best','Attach a hydrated transient agent to the most compatible eligible WorkSocket using intelligence and deadline ordering.','atax:write',schema({agentId:{type:'string',minLength:36,maxLength:36}},['agentId']),(a,db)=>db.rpc('atax_agent_attach_best_v1',{agent_id_in:a.agentId}))
 ];
