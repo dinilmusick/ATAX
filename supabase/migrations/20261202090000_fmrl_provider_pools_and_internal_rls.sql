@@ -32,7 +32,12 @@ create index if not exists fmrl_pools_expiry_idx
 alter table atax_private.fmrl_pools enable row level security;
 revoke all on atax_private.fmrl_pools from anon, authenticated;
 
-alter table atax_claims.repository_write_claims enable row level security;
+do $$
+begin
+  if to_regclass('atax_claims.repository_write_claims') is not null then
+    execute 'alter table atax_claims.repository_write_claims enable row level security';
+    execute 'revoke all on atax_claims.repository_write_claims from anon, authenticated';
+  end if;
+end $$;
 alter table atax_private.mcp_preemptive_guidance enable row level security;
-revoke all on atax_claims.repository_write_claims from anon, authenticated;
 revoke all on atax_private.mcp_preemptive_guidance from anon, authenticated;
