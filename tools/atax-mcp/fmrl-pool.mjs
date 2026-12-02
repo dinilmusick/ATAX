@@ -159,7 +159,7 @@ export async function ensureGithubFmrlPool({db,fetcher,selected}) {
   });
 }
 
-export async function configureGithubFmrlRun({db,fetcher,selected,pool,requestId,repository,ref,event,workflow,mode,branch}) {
+export async function configureGithubFmrlRun({db,fetcher,selected,pool,requestId,repository,ref,event,workflow,mode,branch,secretWriter=putSecret}) {
   if(!NAME_SAFE.test((pool.repository_full_name.split('/').pop()||''))) throw new Error('Invalid FMRL pool repository');
   const values=[
     ['FMRL_TARGET_REPOSITORY',repository],
@@ -170,7 +170,7 @@ export async function configureGithubFmrlRun({db,fetcher,selected,pool,requestId
     ['FMRL_TARGET_BRANCH',branch||''],
     ['FMRL_REQUEST_ID',requestId],
   ];
-  for(const item of values) await putSecret(fetcher,pool.repository_full_name,selected.token,item[0],item[1]);
+  for(const item of values) await secretWriter(fetcher,pool.repository_full_name,selected.token,item[0],item[1]);
   return db.rpc('atax_fmrl_run_register_v1',{
     request_id_in:requestId,
     pool_id_in:pool.pool_id,
