@@ -31,22 +31,22 @@ cross join (values
   ('github-ci','GitHub Actions','GitHub repository and Actions execution service.','github',
     jsonb_build_array('build','lint','test','workflow_dispatch','checks','repository_backing','fmrl_pool'),
     jsonb_build_array('build','lint','test','workflow','checks','pool_create','pool_reuse','pool_rotate','pool_delete'),
-    jsonb_build_object('repository_pool',true,'pool_lifetime_hours',48,'account_scoped',true)),
+    jsonb_build_object('repository_pool',true,'pool_lifetime_hours',48,'account_scoped',true,'adapter_implemented',true)),
   ('gitlab-ci','GitLab CI','GitLab repository and CI execution service.','gitlab',
     jsonb_build_array('build','lint','test','pipeline','checks','repository_backing','fmrl_pool'),
     jsonb_build_array('build','lint','test','pipeline','checks','pool_create','pool_reuse','pool_rotate','pool_delete'),
-    jsonb_build_object('repository_pool',true,'pool_lifetime_hours',48,'account_scoped',true)),
+    jsonb_build_object('repository_pool',true,'pool_lifetime_hours',48,'account_scoped',true,'adapter_implemented',false)),
   ('bitbucket-ci','Bitbucket Pipelines','Bitbucket repository and Pipelines execution service.','bitbucket',
     jsonb_build_array('build','lint','test','pipeline','checks','repository_backing','fmrl_pool'),
     jsonb_build_array('build','lint','test','pipeline','checks','pool_create','pool_reuse','pool_rotate','pool_delete'),
-    jsonb_build_object('repository_pool',true,'pool_lifetime_hours',48,'account_scoped',true)),
+    jsonb_build_object('repository_pool',true,'pool_lifetime_hours',48,'account_scoped',true,'adapter_implemented',false)),
   ('circleci','CircleCI','CircleCI compute and workflow execution service.','circleci',
     jsonb_build_array('build','lint','test','workflow','compute'),
     jsonb_build_array('build','lint','test','workflow','compute'),
-    jsonb_build_object('repository_pool',false,'compute_provider',true,'account_scoped',true)),
+    jsonb_build_object('repository_pool',false,'compute_provider',true,'account_scoped',true,'adapter_implemented',false)),
   ('azure-devops-ci','Azure DevOps Pipelines','Azure DevOps repository/pipeline and hosted CI execution service.','azure_devops',
     jsonb_build_array('build','lint','test','pipeline','checks','compute','repository_backing','fmrl_pool'),
     jsonb_build_array('build','lint','test','pipeline','checks','compute','pool_create','pool_reuse','pool_rotate','pool_delete'),
-    jsonb_build_object('repository_pool',true,'pool_lifetime_hours',48,'account_scoped',true))
+    jsonb_build_object('repository_pool',true,'pool_lifetime_hours',48,'account_scoped',true,'adapter_implemented',false))
 ) as v(slug,name,description,provider_id,supported_features,operations,metadata)
 on conflict do nothing;
