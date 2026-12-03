@@ -38,7 +38,7 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
     isActive,
     status: isActive ? 'active' : 'idle',
   });
-  const accentColor = isActive ? '#2DD4BF' : isWorkflow ? '#A78BFA' : '#DF6B3B';
+  const accentColor = isActive ? '#2DD4BF' : isWorkflow ? '#A78BFA' : 'var(--atax-theme-accent)';
   const bgColor = item.customBodyColor || DEFAULT_NODE_BODY_COLORS.attached_capability || '#20132C';
   const palette = getContrastTextPalette(bgColor);
   const titleLayout = computeNodeTitleLayout({
@@ -79,7 +79,7 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
             isActive
               ? 'bg-[#042F2E]/90 border-[#2DD4BF] text-[#99F6E4]'
               : usageCount > 0
-                ? 'bg-[#18120F]/85 border-[#594238] text-[#FDE68A]'
+                ? 'bg-[var(--atax-theme-canvas)]/85 border-[var(--atax-theme-node-border)] text-[#FDE68A]'
                 : 'bg-black/35 border-white/10 text-white/55'
           }`}
         >
