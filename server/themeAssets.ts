@@ -71,7 +71,7 @@ async function storageRequest(
   if (!inspection.configured || !inspection.baseUrl || !inspection.apiKey) {
     throw new VaultError('Supabase backend is not configured.', 503);
   }
-  const url = `${inspection.baseUrl.replace(/\\/$/, '')}/storage/v1${path}`;
+  const url = `${inspection.baseUrl.replace(/\/$/, '')}/storage/v1${path}`;
   const headers = new Headers(init.headers);
   headers.set('apikey', inspection.apiKey);
   headers.set('authorization', `Bearer ${inspection.apiKey}`);
@@ -168,7 +168,7 @@ export async function discoverThemePacks(
     const packId = relative.split('/')[1];
     const pack = packs.get(packId) || {
       id: packId,
-      label: packId.replace(/[-_]+/g, ' ').replace(/\\b\\w/g, (c) => c.toUpperCase()),
+      label: packId.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
       modes: [],
       assets: [],
     };
@@ -186,7 +186,7 @@ export async function discoverThemePacks(
 }
 
 export function validateThemeAssetPath(rawPath: string): string {
-  const path = decodeURIComponent(rawPath).replace(/^\\/+|\\/+$/g, '');
+  const path = decodeURIComponent(rawPath).replace(/^\/+|\/+$/g, '');
   const parsed = parseAssetPath(path);
   if (!parsed || !path.startsWith(`${THEME_PACK_ROOT}/`)) {
     throw new VaultError('Invalid theme asset path.', 400);
