@@ -65,7 +65,7 @@ test('theme discovery maps canonical filenames without a mapping manifest', asyn
   };
 
   const themes = await discoverThemePacks(
-    { ATAX_SUPABASE_URL: 'https://example.supabase.co', ATAX_SUPABASE_SECRET_KEY: 'fixture' },
+    { ATAX_SUPABASE_URL: 'https://example.supabase.co', ATAX_SUPABASE_SECRET_KEY: 'fixture_key_0123456789' },
     fetcher
   );
 
