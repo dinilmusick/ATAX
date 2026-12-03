@@ -697,6 +697,125 @@ async function themePackDelete(a, db, _p, ctx) {
   };
 }
 
+function encodeBase64Bytes(bytes) {
+  let binary = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+async function themePackAssetGet(a, db, _p, ctx) {
+  const themeId = assertSafeSegment(a.theme_id, 'theme_id');
+  const { path, ext, role } = buildCanonicalAssetPath({
+    themeId,
+    mode: a.mode,
+    kind: a.kind,
+    role: a.role,
+    extension: a.extension,
+    allowCustomRole: true,
+  });
+  const storageCall = resolveStorageCaller(db, ctx);
+  await ensureThemePackBucket(storageCall);
+  const res = await storageCall(`/object/${THEME_PACK_BUCKET}/${path}`, { method: 'GET' });
+  if (res.status === 404) {
+    return {
+      operation: 'atax_theme_pack_asset_get',
+      found: false,
+      theme_id: themeId,
+      path,
+    };
+  }
+  if (!res.ok) {
+    throw new Error(`Failed to read theme asset ${path} (HTTP ${res.status})`);
+  }
+  const contentType = normalizeMimeType(res.headers.get('content-type')) || EXT_TO_MIME[ext];
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const encodedPath = path.split('/').map(encodeURIComponent).join('/');
+  const maxInlineBytes = 512 * 1024;
+  let contentUtf8 = null;
+  let contentBase64 = null;
+  let truncated = false;
+
+  if (ext === 'svg' || contentType === 'image/svg+xml') {
+    if (bytes.byteLength <= maxInlineBytes) {
+      contentUtf8 = new TextDecoder().decode(bytes);
+    } else {
+      truncated = true;
+    }
+  } else if (bytes.byteLength <= maxInlineBytes) {
+    contentBase64 = encodeBase64Bytes(bytes);
+  } else {
+    truncated = true;
+  }
+
+  return {
+    operation: 'atax_theme_pack_asset_get',
+    found: true,
+    bucket: THEME_PACK_BUCKET,
+    theme_id: themeId,
+    mode: a.mode,
+    kind: a.kind,
+    role,
+    extension: ext,
+    path,
+    url: `/api/theme-assets/${encodedPath}`,
+    content_type: contentType,
+    size: bytes.byteLength,
+    truncated,
+    ...(contentUtf8 !== null ? { content_utf8: contentUtf8 } : {}),
+    ...(contentBase64 !== null ? { content_base64: contentBase64 } : {}),
+  };
+}
+
+async function themePackClone(a, db, _p, ctx) {
+  const sourceThemeId = assertSafeSegment(a.source_theme_id, 'source_theme_id');
+  const targetThemeId = assertSafeSegment(a.target_theme_id, 'target_theme_id');
+  if (sourceThemeId === targetThemeId) {
+    throw new Error('target_theme_id must differ from source_theme_id');
+  }
+  const storageCall = resolveStorageCaller(db, ctx);
+  await ensureThemePackBucket(storageCall);
+  const prefix = a.mode
+    ? `${THEME_PACK_ROOT}/${sourceThemeId}/${a.mode}/`
+    : `${THEME_PACK_ROOT}/${sourceThemeId}/`;
+  const objects = await walkThemeObjects(storageCall, prefix);
+  const sourcePaths = objects.map((o) => String(o.name || '')).filter((p) => Boolean(parseAssetPath(p)));
+  if (sourcePaths.length === 0) {
+    throw new Error(`No assets found in theme pack "${sourceThemeId}"`);
+  }
+
+  const copiedPaths = [];
+  for (const srcPath of sourcePaths) {
+    const dstPath = `${THEME_PACK_ROOT}/${targetThemeId}/${srcPath.slice(`${THEME_PACK_ROOT}/${sourceThemeId}/`.length)}`;
+    const res = await storageCall('/object/copy', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        bucketId: THEME_PACK_BUCKET,
+        sourceKey: srcPath,
+        destinationKey: dstPath,
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to clone asset ${srcPath} (HTTP ${res.status})`);
+    }
+    copiedPaths.push(dstPath);
+  }
+
+  const packs = await discoverThemePacks(storageCall, targetThemeId);
+  return {
+    operation: 'atax_theme_pack_clone',
+    bucket: THEME_PACK_BUCKET,
+    source_theme_id: sourceThemeId,
+    target_theme_id: targetThemeId,
+    copied_count: copiedPaths.length,
+    copied_paths: copiedPaths,
+    completeness: packs[0]?.completeness || null,
+  };
+}
+
 export const themeTools = [
   tool(
     'atax_theme_pack_guide',
@@ -826,5 +945,35 @@ export const themeTools = [
       ['theme_id']
     ),
     themePackDelete
+  ),
+  tool(
+    'atax_theme_pack_asset_get',
+    'Read an existing asset from the canonical Supabase Storage bucket (atax-theme-packs) so an agent can inspect or edit SVG/binary assets and re-submit updates.',
+    'atax:read',
+    schema(
+      {
+        theme_id: { type: 'string', minLength: 1, maxLength: 64, description: 'Theme pack identifier' },
+        mode: { type: 'string', enum: ['light', 'dark'], description: 'Color mode' },
+        kind: { type: 'string', enum: ['node-body', 'icon', 'ui', 'font'], description: 'Asset category' },
+        role: { type: 'string', minLength: 1, maxLength: 64, description: 'Canonical role name' },
+        extension: { type: 'string', minLength: 2, maxLength: 8, description: 'File extension' },
+      },
+      ['theme_id', 'mode', 'kind', 'role', 'extension']
+    ),
+    themePackAssetGet
+  ),
+  tool(
+    'atax_theme_pack_clone',
+    'Clone an existing theme pack (or a single mode) in Supabase Storage to a new target_theme_id so an agent can fork and customize an existing theme pack.',
+    'atax:write',
+    schema(
+      {
+        source_theme_id: { type: 'string', minLength: 1, maxLength: 64, description: 'Source theme pack ID' },
+        target_theme_id: { type: 'string', minLength: 1, maxLength: 64, description: 'New target theme pack ID' },
+        mode: { type: 'string', enum: ['light', 'dark'], description: 'Optional single mode to clone' },
+      },
+      ['source_theme_id', 'target_theme_id']
+    ),
+    themePackClone
   ),
 ];
