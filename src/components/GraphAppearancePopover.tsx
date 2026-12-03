@@ -46,11 +46,12 @@ export function GraphAppearancePopover({
   return (
     <div
       role="dialog"
+      data-theme-surface="panel"
       aria-label="Node colors, sprite icons, and deadline highlights"
       className="absolute top-16 right-4 z-40 w-80 max-h-[calc(100vh-140px)] overflow-y-auto bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] shadow-2xl rounded-sm text-[var(--atax-theme-node-text)] p-4 space-y-4"
     >
       <div className="flex items-center justify-between gap-2 border-b border-[var(--atax-theme-node-border)] pb-2.5">
-        <div className="inline-flex items-center gap-2 font-mono text-xs font-bold uppercase tracking-wider text-[#DFE4D8]">
+        <div className="inline-flex items-center gap-2 atax-text-label font-bold text-[#DFE4D8]">
           <Palette className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
           <span>Node Appearance</span>
         </div>
@@ -80,7 +81,7 @@ export function GraphAppearancePopover({
 
       {/* Per Node-Type Custom Body Colors & Starter Sprite Icons */}
       <div className="space-y-3">
-        <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
+        <div className="atax-text-label text-[var(--atax-theme-text-muted)]">
           Body Color &amp; Sprite Icon by Type
         </div>
         {nodeTypes.map(({ key, label }) => {
@@ -136,7 +137,7 @@ export function GraphAppearancePopover({
       {/* Deadline Highlight Color Legend */}
       {showDeadlineLegend && (
         <div className="pt-3 border-t border-[var(--atax-theme-node-border)] space-y-2">
-          <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
+          <div className="atax-text-label text-[var(--atax-theme-text-muted)]">
             Deadline Highlight Border
           </div>
           <div className="space-y-1.5">
