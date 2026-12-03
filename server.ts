@@ -15,6 +15,7 @@ import {
   hydrateVisualStateFromSupabase,
   persistVisualStateToSupabase,
 } from './server/visualStateSync.ts';
+import { openControlPlaneLedger } from './tools/atax-mcp/data-api-ledger.mjs';
 import { createHandler as createMcpHandler } from './tools/atax-mcp/worker.mjs';
 import { loadMcpRuntimeConfig } from './tools/atax-mcp/ledger-config.mjs';
 import {
@@ -233,6 +234,73 @@ app.get('/api/substrate/visions-goals', (_req, res) => {
     () => substrateService.getVisionsGoalsGraph(),
     'Unable to query visions and goals from Supabase.'
   );
+});
+
+app.get('/api/substrate/visions', (req, res) => {
+  void handleSubstrate(
+    res,
+    async () => {
+      const ledger = await openControlPlaneLedger(process.env as Record<string, string | undefined>);
+      const status = typeof req.query.status === 'string' && req.query.status.trim() ? req.query.status.trim() : null;
+      const rawLimit = Number(req.query.limit);
+      const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 500) : 100;
+      return ledger.rpc('vision_ledger_list', { status_in: status, limit_in: limit });
+    },
+    'Unable to list visions from Supabase.'
+  );
+});
+
+app.delete('/api/substrate/visions/:id', async (req, res) => {
+  const conn = inspectSupabaseConnection(process.env);
+  if (!conn.configured) {
+    res.status(503).json({ error: conn.error || 'Supabase backend is not connected.' });
+    return;
+  }
+  try {
+    const rawId = decodeURIComponent(req.params.id || '').trim();
+    if (!rawId) {
+      res.status(400).json({ error: 'Vision ID or key is required.' });
+      return;
+    }
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId);
+    const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : {};
+    const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : 'dashboard_delete';
+    const ledger = await openControlPlaneLedger(process.env as Record<string, string | undefined>);
+    const result = await ledger.rpc('vision_ledger_delete', {
+      vision_id_in: isUuid ? rawId : null,
+      vision_key_in: isUuid ? null : rawId,
+      actor_id_in: 'dashboard-operator',
+      reason_in: reason,
+      confirm_in: true,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to delete vision.' });
+  }
+});
+
+app.delete('/api/substrate/visions', async (req, res) => {
+  const conn = inspectSupabaseConnection(process.env);
+  if (!conn.configured) {
+    res.status(503).json({ error: conn.error || 'Supabase backend is not connected.' });
+    return;
+  }
+  const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : {};
+  if (body.confirm !== true || typeof body.reason !== 'string' || !body.reason.trim()) {
+    res.status(400).json({ error: 'Explicit confirm: true and non-empty reason are required to clear all visions.' });
+    return;
+  }
+  try {
+    const ledger = await openControlPlaneLedger(process.env as Record<string, string | undefined>);
+    const result = await ledger.rpc('vision_ledger_clear_all', {
+      actor_id_in: 'dashboard-operator',
+      reason_in: body.reason.trim(),
+      confirm_in: true,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to clear visions.' });
+  }
 });
 
 app.get('/api/substrate/tasks/:taskId/workspace', (req, res) => {
