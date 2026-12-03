@@ -247,6 +247,7 @@ import {
   NodePortFieldsSection,
   type NodeFieldDialogState,
 } from './NodePortFieldsSection';
+import { resolveThemedNodeColor, useATAXTheme } from '../theme/ATAXTheme';
 
 interface VisionsGoalsGraphViewProps {
   refreshTick?: number;
@@ -303,21 +304,21 @@ function toCustomFlowEdge(ce: CustomEdgeItem): Edge {
     zIndex: 30,
     markerEnd: {
       type: MarkerType.ArrowClosed,
-      color: '#DF6B3B',
+      color: 'var(--atax-theme-edge)',
       width: 15,
       height: 15,
     },
     style: {
-      stroke: '#DF6B3B',
+      stroke: 'var(--atax-theme-edge)',
       strokeWidth: 2,
     },
     labelStyle: {
-      fill: '#F7F3EC',
+      fill: 'var(--atax-theme-node-text)',
       fontSize: 10,
       fontFamily: 'JetBrains Mono, ui-monospace, monospace',
     },
     labelBgStyle: {
-      fill: '#241814',
+      fill: 'var(--atax-theme-canvas-panel-strong)',
       fillOpacity: 0.94,
     },
     labelBgPadding: [6, 3] as [number, number],
@@ -339,8 +340,13 @@ const PORT_DATA_TYPES: PortDataType[] = [
  * Structured 3-In (Capabilities, Context, Typed Input) + 1-Out (Typed Output).
  */
 const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps) {
+  const { theme } = useATAXTheme();
   const vision = data as unknown as EnrichedVisionNodeData;
-  const fill = vision.customBodyColor || DEFAULT_NODE_BODY_COLORS.vision;
+  const fill = resolveThemedNodeColor(
+    vision.customBodyColor,
+    DEFAULT_NODE_BODY_COLORS.vision,
+    theme.tokens.nodeSystem
+  );
   const palette = getContrastTextPalette(fill);
   const highlight = computeDeadlineHighlight({
     startAt: vision.deadlineOverride?.startAt || vision.createdAt,
@@ -478,8 +484,13 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
  * Structured 3-In (Capabilities, Context, Typed Input) + 1-Out (Typed Output).
  */
 const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
+  const { theme } = useATAXTheme();
   const goal = data as unknown as EnrichedGoalNodeData;
-  const fill = goal.customBodyColor || DEFAULT_NODE_BODY_COLORS.goal;
+  const fill = resolveThemedNodeColor(
+    goal.customBodyColor,
+    DEFAULT_NODE_BODY_COLORS.goal,
+    theme.tokens.nodeSubsystem
+  );
   const palette = getContrastTextPalette(fill);
   const highlight = computeDeadlineHighlight({
     startAt: goal.deadlineOverride?.startAt || goal.createdAt,
@@ -616,11 +627,14 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
  * Structured 3-In (Capabilities, Context, Typed Input) + 1-Out (Typed Output).
  */
 const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
+  const { theme } = useATAXTheme();
   const task = data as unknown as EnrichedTaskNodeData;
   const isHuman = task.executionActorType === 'human';
-  const fill =
-    task.customBodyColor ||
-    DEFAULT_NODE_BODY_COLORS[isHuman ? 'human_task' : 'agent_task'];
+  const fill = resolveThemedNodeColor(
+    task.customBodyColor,
+    DEFAULT_NODE_BODY_COLORS[isHuman ? 'human_task' : 'agent_task'],
+    isHuman ? theme.tokens.nodeAnnotation : theme.tokens.nodeCapability
+  );
   const palette = getContrastTextPalette(fill);
   const highlight = computeDeadlineHighlight({
     startAt: task.deadlineOverride?.startAt || task.startedAt,
@@ -4796,7 +4810,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   ? '#F59E0B'
                   : '#38BDF8';
               }}
-              maskColor="rgba(20, 13, 11, 0.72)"
+              maskColor="var(--atax-theme-minimap-mask)"
             />
           </ReactFlow>
         </div>
