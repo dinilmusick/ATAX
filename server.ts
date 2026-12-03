@@ -126,7 +126,8 @@ function toWebRequest(
     else if (typeof value === 'string') headers.set(key, value);
   }
   const method = req.method.toUpperCase();
-  let body: string | undefined;
+  let body: string | undefined
+import { downloadThemeAsset } from './themeAssets.ts';;
   if (method !== 'GET' && method !== 'HEAD') {
     if (opts.forceJsonBody) {
       body = JSON.stringify(req.body ?? {});
@@ -590,6 +591,24 @@ async function handleMcp(req: express.Request, res: express.Response) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'MCP processing error' });
   }
 }
+
+app.get('/api/theme-assets/*path', async (req, res) => {
+  try {
+    const rawPath = Array.isArray(req.params.path) ? req.params.path.join('/') : String(req.params.path || '');
+    const response = await downloadThemeAsset(process.env as Record<string, string | undefined>, fetch, rawPath);
+    res.status(response.status);
+    response.headers.forEach((value, key) => res.setHeader(key, value));
+    if (response.body) {
+      const buffer = Buffer.from(await response.arrayBuffer());
+      res.send(buffer);
+    } else {
+      res.end();
+    }
+  } catch (err) {
+    const status = err instanceof Error && 'statusCode' in err ? Number((err as Error & { statusCode?: number }).statusCode) : 502;
+    res.status(status).send(err instanceof Error ? err.message : 'Theme asset unavailable.');
+  }
+});
 
 app.get('/health', (_req, res) => {
   const conn = inspectSupabaseConnection(process.env);
