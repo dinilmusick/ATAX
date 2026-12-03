@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash, webcrypto} from 'node:crypto';
 import {createHandler as createRuntimeHandler} from './worker.mjs';
+import {CANONICAL_RPC_ALLOWLIST} from './data-api-ledger.mjs';
 
 const token='test-operator-token-1234567890';
 const tokenSha=createHash('sha256').update(token).digest('hex');
@@ -88,13 +89,13 @@ test('MCP initialize, protocol negotiation, ping and stateless GET contract',asy
 test('tools: list includes access-controlled read and lifecycle tools',async()=>{
   const res=await post('tools/list'); const payload=await res.json();
   const names=payload.result.tools.map(t=>t.name);
-  for(const name of ['atax_context','atax_skill_get','atax_task_claim_next','atax_task_heartbeat','atax_task_record_checkpoint_predicate','atax_task_suitability','atax_task_submit','atax_task_clear_all','atax_vision_list','atax_vision_delete','atax_vision_clear_all','atax_verification_claim','atax_verification_submit'])assert.ok(names.includes(name),name);
+  for(const name of ['atax_context','atax_skill_get','atax_task_claim_next','atax_task_heartbeat','atax_task_record_checkpoint_predicate','atax_task_suitability','atax_task_submit','atax_task_delete','atax_task_clear_all','atax_goal_delete','atax_goal_clear_all','atax_vision_list','atax_vision_delete','atax_vision_clear_all','atax_visual_state_reset','atax_verification_claim','atax_verification_submit'])assert.ok(names.includes(name),name);
   const reduced={...env,MCP_SHARED_SCOPES:'atax:read'};
   const filtered=await(await post('tools/list',{}, {env:reduced})).json();
   const reducedNames=filtered.result.tools.map(t=>t.name);
   assert.ok(reducedNames.includes('atax_task_suitability'),'read-only suitability remains available');
   assert.ok(reducedNames.includes('atax_vision_list'),'read-only vision list remains available');
-  for(const mutation of ['atax_task_claim_next','atax_task_heartbeat','atax_task_record_loop','atax_task_record_checkpoint_predicate','atax_task_submit','atax_task_release','atax_vision_delete','atax_vision_clear_all','atax_verification_claim','atax_verification_submit']) assert.ok(!reducedNames.includes(mutation),`write/verify tool leaked to read-only principal: ${mutation}`);
+  for(const mutation of ['atax_task_claim_next','atax_task_heartbeat','atax_task_record_loop','atax_task_record_checkpoint_predicate','atax_task_submit','atax_task_release','atax_task_delete','atax_task_clear_all','atax_goal_delete','atax_goal_clear_all','atax_vision_delete','atax_vision_clear_all','atax_visual_state_reset','atax_verification_claim','atax_verification_submit']) assert.ok(!reducedNames.includes(mutation),`write/verify tool leaked to read-only principal: ${mutation}`);
   assert.equal((await call('atax_task_claim_next',{}, {env:reduced})).payload.result.isError,true);
   const advisory=await call('atax_task_suitability',{task_id:'f5c29f36-27ba-4d6e-a6b2-a3c6757668c9'}, {env:reduced});
   assert.notEqual(advisory.payload.result.isError,true);
@@ -292,6 +293,20 @@ test('governed creation, dependencies and loop contract use canonical RPCs with 
   const visionClear=await call('atax_vision_clear_all',{confirm:true,reason:'reset test visions'});
   assert.equal(visionClear.payload.result.structuredContent.result.rpc,'vision_ledger_clear_all');
   assert.equal(visionClear.payload.result.structuredContent.result.params.actor_id_in,'test-external-agent');
+  const goalDel=await call('atax_goal_delete',{goal_key:'test-goal',confirm:true,reason:'cleanup goal'});
+  assert.equal(goalDel.payload.result.structuredContent.result.rpc,'goal_ledger_delete');
+  assert.equal(goalDel.payload.result.structuredContent.result.params.actor_id_in,'test-external-agent');
+  assert.equal(goalDel.payload.result.structuredContent.result.params.confirm_in,true);
+  const goalClear=await call('atax_goal_clear_all',{confirm:true,reason:'reset test goals'});
+  assert.equal(goalClear.payload.result.structuredContent.result.rpc,'goal_ledger_clear_all');
+  assert.equal(goalClear.payload.result.structuredContent.result.params.actor_id_in,'test-external-agent');
+  const taskDel=await call('atax_task_delete',{task_key:'test-task',confirm:true,reason:'cleanup task'});
+  assert.equal(taskDel.payload.result.structuredContent.result.rpc,'task_ledger_delete');
+  assert.equal(taskDel.payload.result.structuredContent.result.params.actor_id_in,'test-external-agent');
+  assert.equal(taskDel.payload.result.structuredContent.result.params.confirm_in,true);
+  for(const rpcName of ['vision_ledger_list','vision_ledger_delete','vision_ledger_clear_all','goal_ledger_delete','goal_ledger_clear_all','task_ledger_delete','task_ledger_clear_all','atax_mcp_preemptive_guidance_get_v1','atax_mcp_preemptive_guidance_update_v1']){
+    assert.ok(CANONICAL_RPC_ALLOWLIST.has(rpcName),`CANONICAL_RPC_ALLOWLIST missing ${rpcName}`);
+  }
   const omni=await call('atax_goal_create_omni',{...base,goal_type:'implementation',target:{type:'system',id:'test'},behavior_inputs:{},expected_outputs:{},metadata:{vision_id:'v',vision_target_id:'vt'}});
   assert.equal(omni.payload.result.structuredContent.result.rpc,'atax_goal_create_system_omni');
   assert.equal(omni.payload.result.structuredContent.result.params.created_by_agent_id_in,'test-external-agent');
