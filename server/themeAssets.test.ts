@@ -163,8 +163,9 @@ test('theme discovery maps canonical filenames without a mapping manifest, inclu
   assert.equal(themes[1].label, 'Obsidian Forge');
   assert.deepEqual(themes[1].modes, ['light', 'dark']);
   assert.equal(themes[1].assets[0].kind, 'ui');
-  assert.equal(themes[1].assets[0].role, 'tile');
+  assert.equal(themes[1].assets[0].role, 'toolbar');
   assert.equal(themes[1].assets[1].kind, 'ui');
+  assert.equal(themes[1].assets[1].role, 'tile');
   assert.equal(themes[1].assets[2].kind, 'font');
   assert.equal(themes[1].assets[2].role, 'display');
   assert.equal(themes[1].assets[3].kind, 'node-body');
