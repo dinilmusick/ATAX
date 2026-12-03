@@ -5,6 +5,8 @@ export type ATAXThemeId = string;
 export type ATAXThemeMode = 'light' | 'dark';
 
 export interface ATAXThemeDefinition {
+  mode: ATAXThemeMode;
+  assetUrls?: Record<string, string>;
   id: ATAXThemeId;
   label: string;
   description: string;
