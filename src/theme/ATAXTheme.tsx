@@ -144,99 +144,120 @@ function buildBundledBodyAssets(
   const isHex = themeId === 'hexcraft';
   const stroke = tokens.nodeBorder;
   const accent = tokens.accent;
-  const innerAlpha = mode === 'light' ? '0.18' : '0.22';
-  const cornerAlpha = mode === 'light' ? '0.55' : '0.68';
+  const panel = tokens.canvasPanel;
+  const panelStrong = tokens.canvasPanelStrong;
+  const innerAlpha = mode === 'light' ? '0.28' : '0.32';
+  const cornerAlpha = mode === 'light' ? '0.75' : '0.85';
 
-  const nodeFrame = isHex
-    ? svgDataUri(
-        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120" preserveAspectRatio="none">
-          <rect x="3" y="3" width="234" height="114" fill="none" stroke="${stroke}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
-          <path d="M2 14V2h12M226 2h12v12M2 106v12h12M226 118h12v-12" fill="none" stroke="${accent}" stroke-opacity="${cornerAlpha}" stroke-width="2"/>
-          <rect x="10" y="10" width="4" height="4" fill="${accent}" fill-opacity="0.45"/>
-          <rect x="226" y="10" width="4" height="4" fill="${accent}" fill-opacity="0.45"/>
-          <rect x="10" y="106" width="4" height="4" fill="${accent}" fill-opacity="0.45"/>
-          <rect x="226" y="106" width="4" height="4" fill="${accent}" fill-opacity="0.45"/>
-        </svg>`
-      )
-    : svgDataUri(
-        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120" preserveAspectRatio="none">
-          <rect x="4" y="4" width="232" height="112" rx="2" fill="none" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
-          <path d="M2 12L12 2M228 2L238 12M2 108L12 118M228 118L238 108" stroke="${accent}" stroke-opacity="${cornerAlpha}" stroke-width="1.5"/>
-          <circle cx="10" cy="10" r="1.6" fill="${accent}" fill-opacity="0.55"/>
-          <circle cx="230" cy="10" r="1.6" fill="${accent}" fill-opacity="0.55"/>
-          <circle cx="10" cy="110" r="1.6" fill="${accent}" fill-opacity="0.55"/>
-          <circle cx="230" cy="110" r="1.6" fill="${accent}" fill-opacity="0.55"/>
-        </svg>`
-      );
+  const makeNodeBody = (fillColor: string, accentOverride?: string) => {
+    const edgeAccent = accentOverride || accent;
+    return isHex
+      ? svgDataUri(
+          `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 140" preserveAspectRatio="none">
+            <polygon points="14,2 266,2 278,14 278,126 266,138 14,138 2,126 2,14" fill="${fillColor}" stroke="${stroke}" stroke-width="2"/>
+            <polygon points="18,7 262,7 273,18 273,122 262,133 18,133 7,122 7,18" fill="none" stroke="${edgeAccent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
+            <path d="M2 22V14L14 2h12M254 2h12l12 12v8M2 118v8l12 12h12M254 138h12l12-12v-8" fill="none" stroke="${edgeAccent}" stroke-opacity="${cornerAlpha}" stroke-width="2.2"/>
+            <rect x="11" y="11" width="4" height="4" fill="${edgeAccent}" fill-opacity="0.7"/>
+            <rect x="265" y="11" width="4" height="4" fill="${edgeAccent}" fill-opacity="0.7"/>
+            <rect x="11" y="125" width="4" height="4" fill="${edgeAccent}" fill-opacity="0.7"/>
+            <rect x="265" y="125" width="4" height="4" fill="${edgeAccent}" fill-opacity="0.7"/>
+          </svg>`
+        )
+      : svgDataUri(
+          `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 140" preserveAspectRatio="none">
+            <rect x="2" y="2" width="276" height="136" rx="5" fill="${fillColor}" stroke="${stroke}" stroke-width="2"/>
+            <rect x="7" y="7" width="266" height="126" rx="3" fill="none" stroke="${edgeAccent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
+            <path d="M2 16L16 2M264 2L278 16M2 124L16 138M264 138L278 124" stroke="${edgeAccent}" stroke-opacity="${cornerAlpha}" stroke-width="1.75"/>
+            <circle cx="13" cy="13" r="2" fill="${edgeAccent}" fill-opacity="0.75"/>
+            <circle cx="267" cy="13" r="2" fill="${edgeAccent}" fill-opacity="0.75"/>
+            <circle cx="13" cy="127" r="2" fill="${edgeAccent}" fill-opacity="0.75"/>
+            <circle cx="267" cy="127" r="2" fill="${edgeAccent}" fill-opacity="0.75"/>
+          </svg>`
+        );
+  };
 
   const tileFrame = isHex
     ? svgDataUri(
         `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 112" preserveAspectRatio="none">
-          <rect x="2" y="2" width="176" height="108" fill="none" stroke="${stroke}" stroke-opacity="0.32" stroke-width="1"/>
-          <path d="M1 10V1h9M170 1h9v9M1 102v9h9M170 111h9v-9" fill="none" stroke="${accent}" stroke-opacity="0.65" stroke-width="2"/>
-          <line x1="16" y1="6" x2="164" y2="6" stroke="${accent}" stroke-opacity="0.16" stroke-width="1"/>
+          <polygon points="8,1.5 172,1.5 178.5,8 178.5,104 172,110.5 8,110.5 1.5,104 1.5,8" fill="${panelStrong}" stroke="${stroke}" stroke-width="1.5"/>
+          <path d="M1.5 12V8L8 1.5h6M166 1.5h6l6.5 6.5v4M1.5 100v4l6.5 6.5h6M166 110.5h6l6.5-6.5v-4" fill="none" stroke="${accent}" stroke-opacity="0.72" stroke-width="2"/>
+          <line x1="18" y1="6" x2="162" y2="6" stroke="${accent}" stroke-opacity="0.24" stroke-width="1"/>
         </svg>`
       )
     : svgDataUri(
         `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 112" preserveAspectRatio="none">
-          <rect x="3" y="3" width="174" height="106" rx="2" fill="none" stroke="${accent}" stroke-opacity="0.22" stroke-width="1"/>
-          <path d="M1 9L9 1M171 1L179 9M1 103L9 111M171 111L179 103" stroke="${accent}" stroke-opacity="0.55" stroke-width="1.5"/>
-          <line x1="18" y1="7" x2="162" y2="7" stroke="${accent}" stroke-opacity="0.2" stroke-width="1"/>
+          <rect x="1.5" y="1.5" width="177" height="109" rx="4" fill="${panelStrong}" stroke="${stroke}" stroke-width="1.5"/>
+          <rect x="4.5" y="4.5" width="171" height="103" rx="2.5" fill="none" stroke="${accent}" stroke-opacity="0.24" stroke-width="1"/>
+          <path d="M1.5 10L10 1.5M170 1.5L178.5 10M1.5 102L10 110.5M170 110.5L178.5 102" stroke="${accent}" stroke-opacity="0.6" stroke-width="1.5"/>
+          <line x1="18" y1="7" x2="162" y2="7" stroke="${accent}" stroke-opacity="0.22" stroke-width="1"/>
         </svg>`
       );
 
-  const buttonFrame = svgDataUri(
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40" preserveAspectRatio="none">
-      <rect x="1.5" y="1.5" width="117" height="37" rx="2" fill="none" stroke="${accent}" stroke-opacity="0.28" stroke-width="1"/>
-      <line x1="6" y1="3" x2="114" y2="3" stroke="${accent}" stroke-opacity="0.22" stroke-width="1"/>
-    </svg>`
-  );
+  const buttonFrame = isHex
+    ? svgDataUri(
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40" preserveAspectRatio="none">
+          <polygon points="5,1.5 115,1.5 118.5,5 118.5,35 115,38.5 5,38.5 1.5,35 1.5,5" fill="${panelStrong}" stroke="${stroke}" stroke-width="1.5"/>
+          <line x1="8" y1="3.5" x2="112" y2="3.5" stroke="${accent}" stroke-opacity="0.32" stroke-width="1"/>
+        </svg>`
+      )
+    : svgDataUri(
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40" preserveAspectRatio="none">
+          <rect x="1.5" y="1.5" width="117" height="37" rx="3" fill="${panelStrong}" stroke="${stroke}" stroke-width="1.5"/>
+          <line x1="6" y1="3.5" x2="114" y2="3.5" stroke="${accent}" stroke-opacity="0.3" stroke-width="1"/>
+        </svg>`
+      );
 
   const panelFrame = svgDataUri(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200" preserveAspectRatio="none">
-      <rect x="2" y="2" width="316" height="196" fill="none" stroke="${accent}" stroke-opacity="0.14" stroke-width="1"/>
-      <path d="M2 16V2h14M304 2h14v14" fill="none" stroke="${accent}" stroke-opacity="0.45" stroke-width="1.5"/>
+      <rect x="1.5" y="1.5" width="317" height="197" rx="4" fill="${panel}" stroke="${stroke}" stroke-width="1.5"/>
+      <rect x="4" y="4" width="312" height="192" rx="2.5" fill="none" stroke="${accent}" stroke-opacity="0.18" stroke-width="1"/>
+      <path d="M2 16V2h14M304 2h14v14" fill="none" stroke="${accent}" stroke-opacity="0.5" stroke-width="1.5"/>
     </svg>`
   );
 
   const sectionFrame = svgDataUri(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 160" preserveAspectRatio="none">
-      <line x1="0" y1="2" x2="400" y2="2" stroke="${accent}" stroke-opacity="0.30" stroke-width="1.5"/>
-      <rect x="3" y="5" width="394" height="152" fill="none" stroke="${stroke}" stroke-opacity="0.16" stroke-width="1"/>
+      <rect x="1.5" y="1.5" width="397" height="157" rx="4" fill="${panel}" stroke="${stroke}" stroke-width="1.5"/>
+      <line x1="8" y1="3.5" x2="392" y2="3.5" stroke="${accent}" stroke-opacity="0.38" stroke-width="1.5"/>
     </svg>`
   );
 
   const topbarFrame = svgDataUri(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 64" preserveAspectRatio="none">
-      <line x1="0" y1="62" x2="1200" y2="62" stroke="${accent}" stroke-opacity="0.45" stroke-width="1.5"/>
-      <line x1="0" y1="2" x2="1200" y2="2" stroke="${accent}" stroke-opacity="0.18" stroke-width="1"/>
+      <rect x="0" y="0" width="1200" height="64" fill="${panel}"/>
+      <line x1="0" y1="62.5" x2="1200" y2="62.5" stroke="${accent}" stroke-opacity="0.55" stroke-width="1.5"/>
+      <line x1="0" y1="1.5" x2="1200" y2="1.5" stroke="${accent}" stroke-opacity="0.2" stroke-width="1"/>
     </svg>`
   );
 
   const toolbarFrame = svgDataUri(
     `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 48" preserveAspectRatio="none">
-      <rect x="2" y="2" width="476" height="44" rx="2" fill="none" stroke="${accent}" stroke-opacity="0.26" stroke-width="1"/>
+      <rect x="1.5" y="1.5" width="477" height="45" rx="3" fill="${panelStrong}" stroke="${stroke}" stroke-width="1.5"/>
+      <line x1="12" y1="3.5" x2="468" y2="3.5" stroke="${accent}" stroke-opacity="0.32" stroke-width="1"/>
     </svg>`
   );
 
   return {
-    'node-body:default': nodeFrame,
-    'node-body:vision': nodeFrame,
-    'node-body:goal': nodeFrame,
-    'node-body:agent_task': nodeFrame,
-    'node-body:human_task': nodeFrame,
-    'node-body:system': nodeFrame,
-    'node-body:subsystem': nodeFrame,
-    'node-body:capability': nodeFrame,
-    'node-body:capability_aspect': nodeFrame,
-    'node-body:sub_workflow': nodeFrame,
-    'node-body:branching': nodeFrame,
-    'node-body:object_variable': nodeFrame,
-    'node-body:field_break': nodeFrame,
-    'node-body:eval_node': nodeFrame,
-    'node-body:attached_capability': nodeFrame,
-    'node-body:script_node': nodeFrame,
-    'node-body:task_checklist': nodeFrame,
+    'node-body:default': makeNodeBody(tokens.nodeSystem),
+    'node-body:vision': makeNodeBody(tokens.nodeSystem),
+    'node-body:goal': makeNodeBody(tokens.nodeSubsystem),
+    'node-body:agent_task': makeNodeBody(tokens.nodeCapability),
+    'node-body:human_task': makeNodeBody(tokens.nodeAnnotation),
+    'node-body:system': makeNodeBody(tokens.nodeSystem),
+    'node-body:subsystem': makeNodeBody(tokens.nodeSubsystem),
+    'node-body:capability': makeNodeBody(tokens.nodeCapability),
+    'node-body:capability_aspect': makeNodeBody(tokens.nodeCapability),
+    'node-body:sub_workflow': makeNodeBody(tokens.nodeCapability),
+    'node-body:branching': makeNodeBody(tokens.nodeBranching),
+    'node-body:multi_in_single_out': makeNodeBody(tokens.nodeBranching),
+    'node-body:single_in_multi_out': makeNodeBody(tokens.nodeBranching),
+    'node-body:fan_out': makeNodeBody(tokens.nodeBranching),
+    'node-body:object_variable': makeNodeBody(tokens.nodeObject),
+    'node-body:field_break': makeNodeBody(tokens.nodeObject),
+    'node-body:eval_node': makeNodeBody(tokens.nodeEval),
+    'node-body:attached_capability': makeNodeBody(tokens.nodeCapability),
+    'node-body:script_node': makeNodeBody(tokens.nodeScript),
+    'node-body:task_checklist': makeNodeBody(tokens.nodeCapability),
     'ui:tile': tileFrame,
     'ui:button': buttonFrame,
     'ui:panel': panelFrame,
