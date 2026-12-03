@@ -285,3 +285,364 @@ export function findThemeAsset(
     (asset) => asset.mode === mode && asset.kind === kind && asset.role === normalizedRole
   ) || null;
 }
+
+const EXT_TO_MIME: Record<string, string> = {
+  png: 'image/png',
+  webp: 'image/webp',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  svg: 'image/svg+xml',
+  woff2: 'font/woff2',
+  woff: 'font/woff',
+  ttf: 'font/ttf',
+  otf: 'font/otf',
+};
+
+const FORBIDDEN_FETCH_HOSTS = [
+  /^localhost$/i,
+  /^127\./,
+  /^10\./,
+  /^192\.168\./,
+  /^169\.254\./,
+  /^172\.(1[6-9]|2\d|3[0-1])\./,
+  /^0\.0\.0\.0$/,
+  /^\[?::1\]?$/,
+  /\.local$/i,
+  /\.internal$/i,
+];
+
+export const THEME_PACK_SPEC = {
+  bucket: THEME_PACK_BUCKET,
+  root: THEME_PACK_ROOT,
+  maxBytes: THEME_ASSET_MAX_BYTES,
+  allowedMimeTypes: THEME_ALLOWED_MIME_TYPES,
+  modes: ['light', 'dark'] as const,
+  roles: {
+    'node-body': [
+      'default', 'vision', 'goal', 'agent_task', 'human_task', 'system', 'subsystem',
+      'capability', 'capability_aspect', 'sub_workflow', 'branching', 'multi_in_single_out',
+      'single_in_multi_out', 'fan_out', 'object_variable', 'field_break', 'eval_node',
+      'attached_capability', 'script_node', 'task_checklist',
+    ],
+    icon: [
+      'vision', 'goal', 'task', 'agent_task', 'human_task', 'system', 'subsystem',
+      'capability', 'capability_aspect', 'sub_workflow', 'object_variable', 'field_break',
+      'eval_node', 'attached_capability', 'script_node', 'task_checklist',
+      'multi_in_single_out', 'single_in_multi_out', 'fan_out',
+      'worksocket_task', 'worksocket_agent_task', 'worksocket_human_task',
+      'worksocket_coord_task', 'worksocket_worker', 'capability_tile',
+    ],
+    ui: ['tile', 'button', 'panel', 'section', 'topbar', 'toolbar', 'canvas'],
+    font: ['display', 'body', 'mono'],
+  },
+};
+
+function assertSafeId(raw: unknown, label: string): string {
+  const val = String(raw || '').trim().toLowerCase();
+  if (!SAFE_SEGMENT.test(val)) {
+    throw new VaultError(`Invalid ${label}.`, 400);
+  }
+  return val;
+}
+
+export function buildCanonicalThemeAssetPath(input: {
+  themeId: string;
+  mode: unknown;
+  kind: unknown;
+  role: unknown;
+  extension: unknown;
+}): { path: string; mode: ThemeMode; kind: ThemeAssetRecord['kind']; role: string; ext: string } {
+  const id = assertSafeId(input.themeId, 'themeId');
+  const mode = input.mode === 'light' || input.mode === 'dark' ? input.mode : null;
+  if (!mode) throw new VaultError('mode must be "light" or "dark".', 400);
+
+  const kind =
+    input.kind === 'node-body' || input.kind === 'icon' || input.kind === 'ui' || input.kind === 'font'
+      ? input.kind
+      : null;
+  if (!kind) throw new VaultError('kind must be "node-body", "icon", "ui", or "font".', 400);
+
+  const role = assertSafeId(input.role, 'role');
+  const ext = String(input.extension || '').trim().toLowerCase().replace(/^\./, '');
+
+  if (kind === 'font') {
+    if (!FONT_EXTENSIONS.has(ext)) {
+      throw new VaultError(`Unsupported font extension ".${ext}".`, 400);
+    }
+    return { path: `${THEME_PACK_ROOT}/${id}/${mode}/fonts/${role}.${ext}`, mode, kind, role, ext };
+  }
+
+  if (!IMAGE_EXTENSIONS.has(ext)) {
+    throw new VaultError(`Unsupported image extension ".${ext}".`, 400);
+  }
+  if (kind === 'node-body') {
+    return { path: `${THEME_PACK_ROOT}/${id}/${mode}/nodes/${role}.body.${ext}`, mode, kind, role, ext };
+  }
+  if (kind === 'icon') {
+    return { path: `${THEME_PACK_ROOT}/${id}/${mode}/icons/${role}.sprite.${ext}`, mode, kind, role, ext };
+  }
+  return { path: `${THEME_PACK_ROOT}/${id}/${mode}/ui/${role}.body.${ext}`, mode, kind, role, ext };
+}
+
+function decodeBase64Payload(raw: string): Uint8Array {
+  const cleaned = raw.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+  if (!cleaned || !/^[A-Za-z0-9+/=]+$/.test(cleaned)) {
+    throw new VaultError('Invalid base64 asset payload.', 400);
+  }
+  const binary = atob(cleaned);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+export interface UpsertThemeAssetInput {
+  mode: ThemeMode;
+  kind: ThemeAssetRecord['kind'];
+  role: string;
+  extension: string;
+  content_utf8?: string;
+  content_base64?: string;
+  source_url?: string;
+  content_type?: string;
+  upsert?: boolean;
+}
+
+async function resolveUploadBytes(
+  item: UpsertThemeAssetInput,
+  ext: string,
+  fetcher: typeof fetch
+): Promise<{ bytes: Uint8Array; contentType: string }> {
+  const hasUtf8 = typeof item.content_utf8 === 'string' && item.content_utf8.length > 0;
+  const hasB64 = typeof item.content_base64 === 'string' && item.content_base64.length > 0;
+  const hasUrl = typeof item.source_url === 'string' && item.source_url.trim().length > 0;
+  if (Number(hasUtf8) + Number(hasB64) + Number(hasUrl) !== 1) {
+    throw new VaultError('Provide exactly one of content_utf8, content_base64, or source_url.', 400);
+  }
+
+  let bytes: Uint8Array;
+  let detectedMime: string | null = null;
+
+  if (hasUtf8) {
+    if (ext !== 'svg') {
+      throw new VaultError('content_utf8 is only supported for SVG assets.', 400);
+    }
+    const text = item.content_utf8!.trim();
+    if (!/<svg[\s>]/i.test(text) || /<script[\s>]/i.test(text)) {
+      throw new VaultError('SVG content_utf8 must contain a valid <svg> root without <script> tags.', 400);
+    }
+    bytes = new TextEncoder().encode(text);
+    detectedMime = 'image/svg+xml';
+  } else if (hasB64) {
+    bytes = decodeBase64Payload(item.content_base64!);
+  } else {
+    let parsed: URL;
+    try {
+      parsed = new URL(item.source_url!.trim());
+    } catch {
+      throw new VaultError('Invalid source_url.', 400);
+    }
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || FORBIDDEN_FETCH_HOSTS.some((re) => re.test(parsed.hostname))) {
+      throw new VaultError('source_url must be a public HTTPS URL.', 400);
+    }
+    const res = await fetcher(parsed.toString(), { method: 'GET', redirect: 'manual' });
+    if (!res.ok) {
+      throw new VaultError(`Failed to download source_url (HTTP ${res.status}).`, 400);
+    }
+    const len = Number(res.headers.get('content-length') || 0);
+    if (Number.isFinite(len) && len > THEME_ASSET_MAX_BYTES) {
+      throw new VaultError('Remote asset exceeds maximum allowed size.', 413);
+    }
+    detectedMime = normalizeMimeType(res.headers.get('content-type'));
+    bytes = new Uint8Array(await res.arrayBuffer());
+  }
+
+  if (bytes.byteLength === 0) throw new VaultError('Asset payload must not be empty.', 400);
+  if (bytes.byteLength > THEME_ASSET_MAX_BYTES) {
+    throw new VaultError('Asset payload exceeds maximum allowed size.', 413);
+  }
+
+  const contentType = normalizeMimeType(item.content_type) || detectedMime || EXT_TO_MIME[ext];
+  if (!contentType || !ALLOWED_MIME_SET.has(contentType)) {
+    throw new VaultError('Unsupported theme asset media type.', 415);
+  }
+  return { bytes, contentType };
+}
+
+export async function upsertThemePackAssets(
+  env: Record<string, string | undefined>,
+  fetcher: typeof fetch = fetch,
+  rawThemeId: string,
+  items: UpsertThemeAssetInput[]
+): Promise<{ themeId: string; uploaded: ThemeAssetRecord[] }> {
+  const themeId = assertSafeId(rawThemeId, 'themeId');
+  if (!Array.isArray(items) || items.length === 0 || items.length > 50) {
+    throw new VaultError('assets must be a non-empty array (max 50 items).', 400);
+  }
+  await ensureThemePackBucket(env, fetcher);
+
+  const uploaded: ThemeAssetRecord[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new VaultError('Each asset entry must be an object.', 400);
+    }
+    const { path, mode, kind, role, ext } = buildCanonicalThemeAssetPath({
+      themeId,
+      mode: item.mode,
+      kind: item.kind,
+      role: item.role,
+      extension: item.extension,
+    });
+    const { bytes, contentType } = await resolveUploadBytes(item, ext, fetcher);
+    const res = await storageRequest(env, fetcher, `/object/${THEME_PACK_BUCKET}/${path}`, {
+      method: 'POST',
+      headers: {
+        'content-type': contentType,
+        'x-upsert': item.upsert === false ? 'false' : 'true',
+      },
+      body: bytes as unknown as BodyInit,
+    });
+    if (!res.ok) {
+      throw new VaultError(`Failed to store theme asset ${path} (HTTP ${res.status}).`, 502);
+    }
+    const encodedPath = path.split('/').map(encodeURIComponent).join('/');
+    uploaded.push({
+      path,
+      mode,
+      kind,
+      role,
+      url: `/api/theme-assets/${encodedPath}`,
+      contentType,
+      size: bytes.byteLength,
+    });
+  }
+
+  return { themeId, uploaded };
+}
+
+export async function moveOrCopyThemeAsset(
+  env: Record<string, string | undefined>,
+  fetcher: typeof fetch = fetch,
+  rawThemeId: string,
+  input: {
+    from: { mode: ThemeMode; kind: ThemeAssetRecord['kind']; role: string; extension: string };
+    to: { mode: ThemeMode; kind: ThemeAssetRecord['kind']; role: string; extension: string };
+    copy?: boolean;
+  }
+): Promise<{ themeId: string; fromPath: string; toPath: string; copied: boolean; url: string }> {
+  const themeId = assertSafeId(rawThemeId, 'themeId');
+  const fromSpec = buildCanonicalThemeAssetPath({ themeId, ...input.from });
+  const toSpec = buildCanonicalThemeAssetPath({ themeId, ...input.to });
+  await ensureThemePackBucket(env, fetcher);
+
+  const endpoint = input.copy ? '/object/copy' : '/object/move';
+  const res = await storageRequest(env, fetcher, endpoint, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      bucketId: THEME_PACK_BUCKET,
+      sourceKey: fromSpec.path,
+      destinationKey: toSpec.path,
+    }),
+  });
+  if (!res.ok) {
+    const status = res.status === 404 ? 404 : 502;
+    throw new VaultError(`Unable to ${input.copy ? 'copy' : 'move'} theme asset (HTTP ${res.status}).`, status);
+  }
+  const encoded = toSpec.path.split('/').map(encodeURIComponent).join('/');
+  return {
+    themeId,
+    fromPath: fromSpec.path,
+    toPath: toSpec.path,
+    copied: Boolean(input.copy),
+    url: `/api/theme-assets/${encoded}`,
+  };
+}
+
+export async function deleteThemePackAsset(
+  env: Record<string, string | undefined>,
+  fetcher: typeof fetch = fetch,
+  rawThemeId: string,
+  input: { mode: ThemeMode; kind: ThemeAssetRecord['kind']; role: string; extension: string }
+): Promise<{ themeId: string; deletedPath: string }> {
+  const themeId = assertSafeId(rawThemeId, 'themeId');
+  const spec = buildCanonicalThemeAssetPath({ themeId, ...input });
+  await ensureThemePackBucket(env, fetcher);
+  const res = await storageRequest(env, fetcher, `/object/${THEME_PACK_BUCKET}`, {
+    method: 'DELETE',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ prefixes: [spec.path] }),
+  });
+  if (!res.ok) {
+    throw new VaultError(`Unable to delete theme asset (HTTP ${res.status}).`, 502);
+  }
+  return { themeId, deletedPath: spec.path };
+}
+
+export async function deleteThemePack(
+  env: Record<string, string | undefined>,
+  fetcher: typeof fetch = fetch,
+  rawThemeId: string
+): Promise<{ themeId: string; deletedCount: number; deletedPaths: string[] }> {
+  const themeId = assertSafeId(rawThemeId, 'themeId');
+  await ensureThemePackBucket(env, fetcher);
+  const objects = await walkThemeObjects(env, fetcher, `${THEME_PACK_ROOT}/${themeId}/`);
+  const prefixes = objects.map((o) => String(o.name || '')).filter(Boolean);
+  if (prefixes.length === 0) {
+    return { themeId, deletedCount: 0, deletedPaths: [] };
+  }
+  const res = await storageRequest(env, fetcher, `/object/${THEME_PACK_BUCKET}`, {
+    method: 'DELETE',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ prefixes }),
+  });
+  if (!res.ok) {
+    throw new VaultError(`Unable to delete theme pack (HTTP ${res.status}).`, 502);
+  }
+  return { themeId, deletedCount: prefixes.length, deletedPaths: prefixes };
+}
+
+export async function cloneThemePack(
+  env: Record<string, string | undefined>,
+  fetcher: typeof fetch = fetch,
+  rawSourceId: string,
+  rawTargetId: string,
+  options: { mode?: ThemeMode } = {}
+): Promise<{ sourceThemeId: string; targetThemeId: string; copiedCount: number; copiedPaths: string[] }> {
+  const sourceThemeId = assertSafeId(rawSourceId, 'sourceThemeId');
+  const targetThemeId = assertSafeId(rawTargetId, 'targetThemeId');
+  if (sourceThemeId === targetThemeId) {
+    throw new VaultError('targetThemeId must differ from sourceThemeId.', 400);
+  }
+  await ensureThemePackBucket(env, fetcher);
+  const prefix = options.mode
+    ? `${THEME_PACK_ROOT}/${sourceThemeId}/${options.mode}/`
+    : `${THEME_PACK_ROOT}/${sourceThemeId}/`;
+  const objects = await walkThemeObjects(env, fetcher, prefix);
+  const sourcePaths = objects
+    .map((o) => String(o.name || ''))
+    .filter((p) => Boolean(parseAssetPath(p)));
+
+  if (sourcePaths.length === 0) {
+    throw new VaultError(`No assets found in theme pack "${sourceThemeId}".`, 404);
+  }
+
+  const copiedPaths: string[] = [];
+  for (const srcPath of sourcePaths) {
+    const dstPath = `${THEME_PACK_ROOT}/${targetThemeId}/${srcPath.slice(`${THEME_PACK_ROOT}/${sourceThemeId}/`.length)}`;
+    const res = await storageRequest(env, fetcher, '/object/copy', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        bucketId: THEME_PACK_BUCKET,
+        sourceKey: srcPath,
+        destinationKey: dstPath,
+      }),
+    });
+    if (!res.ok) {
+      throw new VaultError(`Failed to clone asset ${srcPath} (HTTP ${res.status}).`, 502);
+    }
+    copiedPaths.push(dstPath);
+  }
+  return { sourceThemeId, targetThemeId, copiedCount: copiedPaths.length, copiedPaths };
+}
