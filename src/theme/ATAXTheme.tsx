@@ -44,7 +44,8 @@ export interface ATAXThemeDefinition {
 
 export const ATAX_THEMES: Record<ATAXThemeId, ATAXThemeDefinition> = {
   aurelkeep: {
-    id: 'aurelkeep',\n    mode: 'dark',
+    id: 'aurelkeep',
+    mode: 'dark',
     label: 'AURELKEEP',
     description: 'Dark fortress stone, parchment, iron and restrained ember-gold',
     spriteIcons: {
@@ -90,7 +91,8 @@ export const ATAX_THEMES: Record<ATAXThemeId, ATAXThemeDefinition> = {
     },
   },
   hexcraft: {
-    id: 'hexcraft',\n    mode: 'dark',
+    id: 'hexcraft',
+    mode: 'dark',
     label: 'HEXCRAFT',
     description: 'Bone, ember and elemental charcoal inspired by the Hexcraft icon set',
     spriteIcons: {
