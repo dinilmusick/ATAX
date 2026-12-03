@@ -37,6 +37,7 @@ import {
   updateWorkflow,
 } from './tools/atax-mcp/visual-store.mjs';
 import { createSkillService } from './server/skills.ts';
+import { downloadThemeAsset } from './server/themeAssets.ts';
 
 const rootDir = dirname(fileURLToPath(import.meta.url));
 
@@ -127,7 +128,6 @@ function toWebRequest(
   }
   const method = req.method.toUpperCase();
   let body: string | undefined
-import { downloadThemeAsset } from './themeAssets.ts';;
   if (method !== 'GET' && method !== 'HEAD') {
     if (opts.forceJsonBody) {
       body = JSON.stringify(req.body ?? {});
