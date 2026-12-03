@@ -47,29 +47,9 @@ export const MultiInSingleOutNode = React.memo(function MultiInSingleOutNode({
     <div
       data-node-id={node.id}
       data-node-shape="branch-miso-funnel"
+      style={selected ? { boxShadow: `0 0 0 2.5px ${stroke}, 0 0 16px ${stroke}44` } : undefined}
       className="group relative w-full h-full cursor-grab active:cursor-grabbing select-none"
     >
-      <svg
-        viewBox="0 0 256 144"
-        className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
-        preserveAspectRatio="none"
-        aria-hidden="true"
-      >
-        <path
-          d="M 6 6 L 204 14 L 250 52 L 250 92 L 204 130 L 6 138 Z"
-          fill={fill}
-          stroke={stroke}
-          strokeWidth={selected ? 2.75 : 2}
-          strokeLinejoin="miter"
-        />
-        <path
-          d="M 12 12 L 201 19 L 244 55 L 244 89 L 201 125 L 12 132 Z"
-          fill="none"
-          stroke={stroke}
-          strokeOpacity={0.28}
-          strokeWidth={1}
-        />
-      </svg>
 
       {!node.hideHandles && labels.map((label, idx) => {
         const top = getPortTopPercent(idx, count);
@@ -165,29 +145,9 @@ export const SingleInMultiOutNode = React.memo(function SingleInMultiOutNode({
     <div
       data-node-id={node.id}
       data-node-shape="branch-simo-prism"
+      style={selected ? { boxShadow: `0 0 0 2.5px ${stroke}, 0 0 16px ${stroke}44` } : undefined}
       className="group relative w-full h-full cursor-grab active:cursor-grabbing select-none"
     >
-      <svg
-        viewBox="0 0 256 144"
-        className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
-        preserveAspectRatio="none"
-        aria-hidden="true"
-      >
-        <path
-          d="M 6 52 L 52 14 L 250 6 L 250 138 L 52 130 L 6 92 Z"
-          fill={fill}
-          stroke={stroke}
-          strokeWidth={selected ? 2.75 : 2}
-          strokeLinejoin="miter"
-        />
-        <path
-          d="M 12 55 L 55 19 L 244 12 L 244 132 L 55 125 L 12 89 Z"
-          fill="none"
-          stroke={stroke}
-          strokeOpacity={0.28}
-          strokeWidth={1}
-        />
-      </svg>
 
       {!node.hideHandles && (
         <Handle
@@ -280,31 +240,9 @@ export const FanOutNode = React.memo(function FanOutNode({ data, selected }: Nod
     <div
       data-node-id={node.id}
       data-node-shape="branch-fan-out"
+      style={selected ? { boxShadow: `0 0 0 2.5px ${stroke}, 0 0 16px ${stroke}44` } : undefined}
       className="group relative w-full h-full cursor-grab active:cursor-grabbing select-none"
     >
-      <svg
-        viewBox="0 0 256 144"
-        className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
-        preserveAspectRatio="none"
-        aria-hidden="true"
-      >
-        <path
-          d="M 6 48 L 42 48 L 68 8 L 250 8 L 250 136 L 68 136 L 42 96 L 6 96 Z"
-          fill={fill}
-          stroke={stroke}
-          strokeWidth={selected ? 2.75 : 2}
-          strokeLinejoin="miter"
-        />
-        <line
-          x1="64"
-          y1="20"
-          x2="64"
-          y2="124"
-          stroke={stroke}
-          strokeOpacity={0.35}
-          strokeWidth={2}
-        />
-      </svg>
 
       {!node.hideHandles && (
         <Handle
