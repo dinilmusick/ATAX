@@ -472,7 +472,7 @@ export function createDashboardWorker(
             const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 500) : 100;
             return json(await ledger.rpc('vision_ledger_list', { status_in: status, limit_in: limit }));
           }
-          const visionIdMatch = /^\\/api\\/substrate\\/visions\\/([^/]+)$/.exec(url.pathname);
+          const visionIdMatch = /^\/api\/substrate\/visions\/([^/]+)$/.exec(url.pathname);
           if (visionIdMatch && request.method === 'DELETE') {
             const rawId = decodeURIComponent(visionIdMatch[1]).trim();
             const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId);
