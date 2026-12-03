@@ -240,3 +240,23 @@ test('production Worker /api/substrate/tasks/:taskId/workspace routes through su
   const body = await unconfigured.json() as { error?: string };
   assert.match(String(body.error), /ATAX_SUPABASE_URL|Supabase/i);
 });
+
+test('production Worker theme routes reject traversal and never leak Supabase secret', async () => {
+  const realWorker = createDashboardWorker();
+  const traversal = await realWorker.fetch(
+    new Request('https://atax.example/api/theme-assets/..%2Fsecret.png'),
+    {
+      ATAX_SUPABASE_URL: 'https://vcaerawuwffziufvpbvw.supabase.co',
+      ATAX_SUPABASE_SECRET_KEY: 'sb_secret_test_key_0123456789abcdef',
+    }
+  );
+  assert.equal(traversal.status, 400);
+  const text = await traversal.text();
+  assert.equal(text.includes('sb_secret_test_key_0123456789abcdef'), false);
+
+  const themesUnconfigured = await realWorker.fetch(
+    new Request('https://atax.example/api/settings/themes'),
+    {}
+  );
+  assert.equal(themesUnconfigured.status, 503);
+});
