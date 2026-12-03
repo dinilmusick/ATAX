@@ -8,7 +8,17 @@ import {
 import type { BackupPolicyInput } from '../tools/atax-mcp/backup-service.mjs';
 import type { ComputeRequestContract } from '../tools/atax-mcp/gravity-router.mjs';
 import { createVaultService, inspectSupabaseConnection, VaultError } from './supabaseVault.ts';
-import { discoverThemePacks } from './themeAssets.ts';
+import {
+  THEME_PACK_SPEC,
+  cloneThemePack,
+  deleteThemePack,
+  deleteThemePackAsset,
+  discoverThemePacks,
+  moveOrCopyThemeAsset,
+  upsertThemePackAssets,
+  type ThemeMode,
+  type UpsertThemeAssetInput,
+} from './themeAssets.ts';
 
 export const SETTINGS_SESSION_COOKIE = 'atax_settings_session';
 export const SETTINGS_SESSION_TTL_SECONDS = 30 * 60;
@@ -305,6 +315,119 @@ export function createSettingsControlPlane(
     } catch (err) {
       return {
         body: { error: err instanceof Error ? err.message : 'Theme registry unavailable.' },
+        status: err instanceof VaultError ? err.statusCode : 502,
+      };
+    }
+  }
+
+  function themeSpec() {
+    return { status: 200, body: THEME_PACK_SPEC };
+  }
+
+  async function upsertThemeAssets(request: Request, themeId: string, body: Record<string, unknown>) {
+    if (!sameOriginRequest(request)) {
+      return { body: { error: 'Cross-origin mutation rejected.' }, status: 403 };
+    }
+    const auth = await requireOwnerSession(request);
+    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+    const assets = Array.isArray(body.assets) ? (body.assets as UpsertThemeAssetInput[]) : null;
+    if (!assets) {
+      return { body: { error: 'assets array is required.' }, status: 400 };
+    }
+    try {
+      const result = await upsertThemePackAssets(env, fetcher, themeId, assets);
+      return { body: result, status: 200 };
+    } catch (err) {
+      return {
+        body: { error: err instanceof Error ? err.message : 'Unable to update theme assets.' },
+        status: err instanceof VaultError ? err.statusCode : 502,
+      };
+    }
+  }
+
+  async function moveThemeAsset(request: Request, themeId: string, body: Record<string, unknown>) {
+    if (!sameOriginRequest(request)) {
+      return { body: { error: 'Cross-origin mutation rejected.' }, status: 403 };
+    }
+    const auth = await requireOwnerSession(request);
+    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+    if (!body.from || typeof body.from !== 'object' || !body.to || typeof body.to !== 'object') {
+      return { body: { error: 'from and to asset descriptors are required.' }, status: 400 };
+    }
+    try {
+      const result = await moveOrCopyThemeAsset(env, fetcher, themeId, {
+        from: body.from as Parameters<typeof moveOrCopyThemeAsset>[3]['from'],
+        to: body.to as Parameters<typeof moveOrCopyThemeAsset>[3]['to'],
+        copy: body.copy === true,
+      });
+      return { body: result, status: 200 };
+    } catch (err) {
+      return {
+        body: { error: err instanceof Error ? err.message : 'Unable to move theme asset.' },
+        status: err instanceof VaultError ? err.statusCode : 502,
+      };
+    }
+  }
+
+  async function removeThemeAsset(request: Request, themeId: string, body: Record<string, unknown>) {
+    if (!sameOriginRequest(request)) {
+      return { body: { error: 'Cross-origin mutation rejected.' }, status: 403 };
+    }
+    const auth = await requireOwnerSession(request);
+    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+    try {
+      const result = await deleteThemePackAsset(env, fetcher, themeId, {
+        mode: body.mode as ThemeMode,
+        kind: body.kind as 'node-body' | 'icon' | 'ui' | 'font',
+        role: String(body.role || ''),
+        extension: String(body.extension || ''),
+      });
+      return { body: result, status: 200 };
+    } catch (err) {
+      return {
+        body: { error: err instanceof Error ? err.message : 'Unable to delete theme asset.' },
+        status: err instanceof VaultError ? err.statusCode : 502,
+      };
+    }
+  }
+
+  async function cloneTheme(request: Request, themeId: string, body: Record<string, unknown>) {
+    if (!sameOriginRequest(request)) {
+      return { body: { error: 'Cross-origin mutation rejected.' }, status: 403 };
+    }
+    const auth = await requireOwnerSession(request);
+    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+    const targetThemeId = typeof body.targetThemeId === 'string' ? body.targetThemeId : '';
+    if (!targetThemeId) {
+      return { body: { error: 'targetThemeId is required.' }, status: 400 };
+    }
+    try {
+      const mode = body.mode === 'light' || body.mode === 'dark' ? body.mode : undefined;
+      const result = await cloneThemePack(env, fetcher, themeId, targetThemeId, { mode });
+      return { body: result, status: 201 };
+    } catch (err) {
+      return {
+        body: { error: err instanceof Error ? err.message : 'Unable to clone theme pack.' },
+        status: err instanceof VaultError ? err.statusCode : 502,
+      };
+    }
+  }
+
+  async function removeThemePack(request: Request, themeId: string, body: Record<string, unknown>) {
+    if (!sameOriginRequest(request)) {
+      return { body: { error: 'Cross-origin mutation rejected.' }, status: 403 };
+    }
+    const auth = await requireOwnerSession(request);
+    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+    if (body.confirm !== true) {
+      return { body: { error: 'Explicit confirm: true is required to delete a theme pack.' }, status: 400 };
+    }
+    try {
+      const result = await deleteThemePack(env, fetcher, themeId);
+      return { body: result, status: 200 };
+    } catch (err) {
+      return {
+        body: { error: err instanceof Error ? err.message : 'Unable to delete theme pack.' },
         status: err instanceof VaultError ? err.statusCode : 502,
       };
     }
@@ -643,6 +766,12 @@ export function createSettingsControlPlane(
     logout,
     listProviders,
     listThemes,
+    themeSpec,
+    upsertThemeAssets,
+    moveThemeAsset,
+    removeThemeAsset,
+    cloneTheme,
+    removeThemePack,
     exportCredentials,
     importCredentials,
     capabilityOverview,
@@ -712,6 +841,64 @@ export async function dispatchSettingsRequest(
   if (request.method === 'GET' && path === '/api/settings/themes') {
     const result = await controller.listThemes(request);
     return { status: result.status, body: result.body };
+  }
+
+  if (request.method === 'GET' && path === '/api/settings/themes/spec') {
+    return controller.themeSpec();
+  }
+
+  const themeAssetsMatch = path.match(/^\/api\/settings\/themes\/([^/]+)\/assets$/);
+  if (themeAssetsMatch) {
+    const themeId = decodeURIComponent(themeAssetsMatch[1]);
+    if (request.method === 'POST' || request.method === 'PUT') {
+      try {
+        const body = await readJson();
+        const result = await controller.upsertThemeAssets(request, themeId, body);
+        return { status: result.status, body: result.body };
+      } catch (err) {
+        return { status: 400, body: { error: err instanceof Error ? err.message : 'Invalid request.' } };
+      }
+    }
+    if (request.method === 'PATCH') {
+      try {
+        const body = await readJson();
+        const result = await controller.moveThemeAsset(request, themeId, body);
+        return { status: result.status, body: result.body };
+      } catch (err) {
+        return { status: 400, body: { error: err instanceof Error ? err.message : 'Invalid request.' } };
+      }
+    }
+    if (request.method === 'DELETE') {
+      try {
+        const body = await readJson();
+        const result = await controller.removeThemeAsset(request, themeId, body);
+        return { status: result.status, body: result.body };
+      } catch (err) {
+        return { status: 400, body: { error: err instanceof Error ? err.message : 'Invalid request.' } };
+      }
+    }
+  }
+
+  const themeCloneMatch = path.match(/^\/api\/settings\/themes\/([^/]+)\/clone$/);
+  if (themeCloneMatch && request.method === 'POST') {
+    try {
+      const body = await readJson();
+      const result = await controller.cloneTheme(request, decodeURIComponent(themeCloneMatch[1]), body);
+      return { status: result.status, body: result.body };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Invalid request.' } };
+    }
+  }
+
+  const themeDeleteMatch = path.match(/^\/api\/settings\/themes\/([^/]+)$/);
+  if (themeDeleteMatch && request.method === 'DELETE') {
+    try {
+      const body = await readJson();
+      const result = await controller.removeThemePack(request, decodeURIComponent(themeDeleteMatch[1]), body);
+      return { status: result.status, body: result.body };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Invalid request.' } };
+    }
   }
 
   if (request.method === 'GET' && path === '/api/settings/providers') {

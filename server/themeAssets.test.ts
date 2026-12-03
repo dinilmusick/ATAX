@@ -2,9 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   THEME_ASSET_MAX_BYTES,
+  cloneThemePack,
+  deleteThemePack,
+  deleteThemePackAsset,
   discoverThemePacks,
   downloadThemeAsset,
   ensureThemePackBucket,
+  moveOrCopyThemeAsset,
+  upsertThemePackAssets,
   validateThemeAssetPath,
 } from './themeAssets.ts';
 
@@ -212,4 +217,99 @@ test('downloadThemeAsset proxies private storage objects with server auth and en
 
   const missingRes = await downloadThemeAsset(TEST_ENV, fetcher, 'theme-packs/aurelkeep/dark/nodes/missing.body.png');
   assert.equal(missingRes.status, 404);
+});
+
+test('upsertThemePackAssets, moveOrCopyThemeAsset, cloneThemePack, and deleteThemePack edit existing packs in Storage', async () => {
+  const objects = new Map<string, { mimetype: string; size: number }>();
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = String(input);
+    if (url.endsWith('/storage/v1/bucket/atax-theme-packs') && init?.method === 'GET') {
+      return new Response(JSON.stringify({ id: 'atax-theme-packs' }), { status: 200 });
+    }
+    if (url.includes('/storage/v1/object/atax-theme-packs/theme-packs/') && init?.method === 'POST') {
+      const path = url.split('/storage/v1/object/atax-theme-packs/')[1];
+      const headers = new Headers(init.headers);
+      const size = init.body instanceof Uint8Array ? init.body.byteLength : 10;
+      objects.set(path, { mimetype: headers.get('content-type') || 'application/octet-stream', size });
+      return new Response(JSON.stringify({ Key: `atax-theme-packs/${path}` }), { status: 200 });
+    }
+    if (url.endsWith('/storage/v1/object/move') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body || '{}')) as { sourceKey: string; destinationKey: string };
+      const existing = objects.get(body.sourceKey);
+      if (!existing) return new Response('Not found', { status: 404 });
+      objects.delete(body.sourceKey);
+      objects.set(body.destinationKey, existing);
+      return new Response(JSON.stringify({ message: 'Moved' }), { status: 200 });
+    }
+    if (url.endsWith('/storage/v1/object/copy') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body || '{}')) as { sourceKey: string; destinationKey: string };
+      const existing = objects.get(body.sourceKey);
+      if (!existing) return new Response('Not found', { status: 404 });
+      objects.set(body.destinationKey, existing);
+      return new Response(JSON.stringify({ Key: body.destinationKey }), { status: 200 });
+    }
+    if (url.endsWith('/storage/v1/object/list/atax-theme-packs') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body || '{}')) as { prefix?: string };
+      const prefix = body.prefix || '';
+      const entries: Array<{ name: string; id: string | null; metadata?: { mimetype: string; size: number } }> = [];
+      const seen = new Set<string>();
+      for (const [fullPath, meta] of objects.entries()) {
+        if (!fullPath.startsWith(prefix)) continue;
+        const rest = fullPath.slice(prefix.length);
+        const slash = rest.indexOf('/');
+        if (slash === -1) {
+          entries.push({ name: rest, id: `id-${rest}`, metadata: meta });
+        } else {
+          const dir = rest.slice(0, slash);
+          if (!seen.has(dir)) {
+            seen.add(dir);
+            entries.push({ name: dir, id: null });
+          }
+        }
+      }
+      return new Response(JSON.stringify(entries), { status: 200 });
+    }
+    if (url.endsWith('/storage/v1/object/atax-theme-packs') && init?.method === 'DELETE') {
+      const body = JSON.parse(String(init.body || '{}')) as { prefixes?: string[] };
+      for (const p of body.prefixes || []) objects.delete(p);
+      return new Response(JSON.stringify({ deleted: body.prefixes || [] }), { status: 200 });
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  };
+
+  const up = await upsertThemePackAssets(TEST_ENV, fetcher, 'aurelkeep', [
+    {
+      mode: 'dark',
+      kind: 'node-body',
+      role: 'vision',
+      extension: 'svg',
+      content_utf8: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect width="100" height="50"/></svg>',
+    },
+  ]);
+  assert.equal(up.themeId, 'aurelkeep');
+  assert.equal(up.uploaded[0].path, 'theme-packs/aurelkeep/dark/nodes/vision.body.svg');
+
+  const moved = await moveOrCopyThemeAsset(TEST_ENV, fetcher, 'aurelkeep', {
+    from: { mode: 'dark', kind: 'node-body', role: 'vision', extension: 'svg' },
+    to: { mode: 'dark', kind: 'node-body', role: 'goal', extension: 'svg' },
+  });
+  assert.equal(moved.toPath, 'theme-packs/aurelkeep/dark/nodes/goal.body.svg');
+  assert.equal(objects.has('theme-packs/aurelkeep/dark/nodes/vision.body.svg'), false);
+  assert.equal(objects.has('theme-packs/aurelkeep/dark/nodes/goal.body.svg'), true);
+
+  const cloned = await cloneThemePack(TEST_ENV, fetcher, 'aurelkeep', 'aurelkeep-v2');
+  assert.equal(cloned.copiedCount, 1);
+  assert.equal(objects.has('theme-packs/aurelkeep-v2/dark/nodes/goal.body.svg'), true);
+
+  await deleteThemePackAsset(TEST_ENV, fetcher, 'aurelkeep', {
+    mode: 'dark',
+    kind: 'node-body',
+    role: 'goal',
+    extension: 'svg',
+  });
+  assert.equal(objects.has('theme-packs/aurelkeep/dark/nodes/goal.body.svg'), false);
+
+  const del = await deleteThemePack(TEST_ENV, fetcher, 'aurelkeep-v2');
+  assert.equal(del.deletedCount, 1);
+  assert.equal(objects.size, 0);
 });
