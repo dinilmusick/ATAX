@@ -4,6 +4,7 @@ import {
   BookOpen,
   Cpu,
   GitBranch,
+  Palette,
   RefreshCw,
   Settings,
   Workflow,
@@ -37,14 +38,6 @@ function HayateCrest() {
   );
 }
 
-export default function App() {
-  return (
-    <ATAXThemeProvider>
-      <AppContent />
-    </ATAXThemeProvider>
-  );
-}
-
 function ThemePicker() {
   const { themeId, setThemeId } = useATAXTheme();
   const options = Object.values(ATAX_THEMES);
@@ -59,9 +52,7 @@ function ThemePicker() {
         className="h-8 max-w-[130px] rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] px-2 font-mono text-[10px] font-semibold tracking-wide text-[var(--atax-theme-text)] outline-none focus:border-[var(--atax-theme-accent)]"
       >
         {options.map((theme) => (
-          <option key={theme.id} value={theme.id}>
-            {theme.label}
-          </option>
+          <option key={theme.id} value={theme.id}>{theme.label}</option>
         ))}
       </select>
     </label>
@@ -69,19 +60,6 @@ function ThemePicker() {
 }
 
 function AppContent() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('visions');
-  const [refreshTick, setRefreshTick] = useState(0);
-  const [isRefreshing, setIsRefreshing] = useState(false);
-  const handleRefresh = useCallback(() => {
-    setIsRefreshing(true);
-    setRefreshTick((t) => t + 1);
-  }, []);
-
-  const handleLoadingChange = useCallback((loading: boolean) => {
-    setIsRefreshing(loading);
-  }, []);
-
-  return (
   const [activeTab, setActiveTab] = useState<ActiveTab>('visions');
   const [refreshTick, setRefreshTick] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -200,5 +178,14 @@ function AppContent() {
         )}
       </main>
     </div>
+  );
+}
+
+
+export default function App() {
+  return (
+    <ATAXThemeProvider>
+      <AppContent />
+    </ATAXThemeProvider>
   );
 }
