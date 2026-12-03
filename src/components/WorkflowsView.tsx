@@ -1477,7 +1477,7 @@ function WorkflowCanvas({
             </IconButton>
 
             {addCapOpen && (
-              <div className="absolute right-0 mt-1.5 w-80 bg-[#1B120F] border border-[#594238] shadow-2xl rounded-sm p-2.5 z-50 space-y-2">
+              <div data-theme-surface="panel" className="absolute right-0 mt-1.5 w-80 bg-[#1B120F] border border-[#594238] shadow-2xl rounded-sm p-2.5 z-50 space-y-2">
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-[#8C7263] absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
@@ -1536,7 +1536,7 @@ function WorkflowCanvas({
             </IconButton>
 
             {addWorkflowOpen && (
-              <div className="absolute right-0 mt-1.5 w-80 bg-[#1B120F] border border-[#A78BFA]/60 shadow-2xl rounded-sm p-2.5 z-50 space-y-2">
+              <div data-theme-surface="panel" className="absolute right-0 mt-1.5 w-80 bg-[#1B120F] border border-[#A78BFA]/60 shadow-2xl rounded-sm p-2.5 z-50 space-y-2">
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-[#8C7263] absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
@@ -1705,6 +1705,7 @@ function WorkflowCanvas({
           {paneMenu && (
             <div
               role="menu"
+              data-theme-surface="panel"
               style={{
                 left: Math.min(paneMenu.screenX, window.innerWidth - 310),
                 top: Math.min(paneMenu.screenY, window.innerHeight - 380),
@@ -1859,6 +1860,7 @@ function WorkflowCanvas({
           {splitDialog && (
             <div
               role="dialog"
+              data-theme-surface="panel"
               aria-label={`Select ${splitDialog.aspectKind} items`}
               style={{
                 left: Math.min(splitDialog.screenX, window.innerWidth - 350),
@@ -1964,7 +1966,7 @@ function WorkflowCanvas({
           selectedSubWorkflowNode ||
           selectedBranchNode ||
           selectedEdge) && (
-          <aside className="w-80 border-l border-[var(--atax-theme-grid)] bg-[#1A110E] p-4 overflow-y-auto space-y-3">
+          <aside data-theme-surface="panel" className="w-80 border-l border-[var(--atax-theme-grid)] bg-[#1A110E] p-4 overflow-y-auto space-y-3">
             {selectedCapNode && (
               <>
                 <div className="flex items-center justify-between gap-2 border-b border-[var(--atax-theme-grid)] pb-2">
@@ -2418,12 +2420,13 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between gap-4 border-b border-[var(--atax-theme-grid)] pb-4">
-        <h2 className="font-display text-2xl font-bold tracking-tight text-[#F7F3EC]">
+        <h2 className="atax-text-h1 tracking-tight text-[#F7F3EC]">
           Capability Workflows
         </h2>
 
         <button
           type="button"
+          data-theme-surface="button"
           aria-label="Create workflow"
           title="Create workflow"
           onClick={() => setCreating((v) => !v)}
@@ -2436,9 +2439,10 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
       {creating && (
         <form
           onSubmit={handleCreateWorkflow}
+          data-theme-surface="panel"
           className="bg-[#1B120F] border border-[#DF6B3B] p-4 rounded-sm space-y-3 max-w-xl"
         >
-          <div className="font-mono text-xs font-bold uppercase tracking-wider text-[#DF6B3B]">
+          <div className="atax-text-label font-bold text-[#DF6B3B]">
             Create Workflow
           </div>
           <input
@@ -2495,7 +2499,7 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
           </button>
         </div>
       ) : (
-        <div className="border border-[var(--atax-theme-grid)] bg-[#160F0D] rounded-sm">
+        <div data-theme-surface="section" className="border border-[var(--atax-theme-grid)] bg-[#160F0D] rounded-sm">
           <DndTileGrid
             items={workflows}
             ariaLabel="Workflow tiles"
@@ -2510,6 +2514,7 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
             trailingSlot={
               <button
                 type="button"
+                data-theme-surface="tile"
                 aria-label="New workflow"
                 title="New workflow"
                 onClick={() => setCreating(true)}
@@ -2554,7 +2559,7 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
                       </div>
                       <div className="flex-1 w-full flex items-center justify-center px-1 min-h-0 overflow-hidden">
                         <div
-                          className="font-display font-semibold text-[#F7F3EC] text-center w-full"
+                          className="atax-text-node-title font-semibold text-[#F7F3EC] text-center w-full"
                           style={getNodeTitleWrapStyle('#F7F3EC', layout)}
                         >
                           {wf.name}
