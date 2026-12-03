@@ -4,7 +4,6 @@ import {
   BookOpen,
   Cpu,
   GitBranch,
-  Palette,
   RefreshCw,
   Settings,
   Workflow,
@@ -120,7 +119,6 @@ function AppContent() {
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">
-            <ThemePicker />
             <IconButton
               label="Refresh Substrate"
               tooltipSide="left"
