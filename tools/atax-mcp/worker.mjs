@@ -15,6 +15,7 @@ import {skillTools} from './skill-tools.mjs';
 import {unifiedTools} from './unified-tools.mjs';
 import {capabilityTools} from './capability-tools.mjs';
 import {codeExecutionTools} from './code-execution-tools.mjs';
+import {themeTools, THEME_PACK_GUIDE} from './theme-tools.mjs';
 import {getVisualState} from './visual-store.mjs';
 /** ATAX MCP adapter: stateless JSON-RPC 2.0 / Streamable HTTP, no resident agents. */
 const PROTOCOL = '2025-06-18';
@@ -139,7 +140,7 @@ const TOOLS = [...computeTools, ...inferenceTools, ...unifiedTools,
   tool('atax_socket_workflow_request', 'Submit a preauthorised workflow intent to the canonical transaction outbox', 'atax:write', one('workflow request',{task_id:S.text('Canonical task UUID',36),claim_token:S.text('Current fenced claim UUID',36),workflow_key:S.text('Workflow key',64),inputs:{type:'object'}},['task_id','claim_token','workflow_key','inputs']), (a,db,p)=>db.rpc('atax_socket_execute_v1',{command_in:mcpSocketCommand(a,p.id,'workflow_request','socket:workflow:request',{workflow_key:a.workflow_key,inputs:a.inputs})})),
   tool('atax_socket_task_status', 'Retrieve minimal task state and remaining quota', 'atax:write', one('task status',{task_id:S.text('Canonical task UUID',36),claim_token:S.text('Current fenced claim UUID',36)},['task_id','claim_token']), (a,db,p)=>db.rpc('atax_socket_execute_v1',{command_in:mcpSocketCommand(a,p.id,'task_status','socket:task:status',{})})),
 ];
-TOOLS.push(...githubTools,...providerTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...verificationTools,...visualTools,...skillTools,...capabilityTools,...codeExecutionTools);
+TOOLS.push(...githubTools,...providerTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...verificationTools,...visualTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools);
 const byName = new Map(TOOLS.map(t=>[t.name,t]));
 const resourceDefs = [
   {uri:'atax://documentation/intro',name:'ATAX agent introduction',mimeType:'application/json',description:'Concise strategy-first operating manual for agents'},
@@ -148,6 +149,7 @@ const resourceDefs = [
   {uri:'atax://goals/overview',name:'Goal and task ledger',mimeType:'application/json',description:'Live canonical goal/task graph'},
   {uri:'atax://skills/catalog',name:'Active skills catalogue',mimeType:'application/json',description:'Canonical Supabase skills registry'},
   {uri:'atax://guides/github-workflows',name:'ATAX GitHub repository and disposable FMRL workflows',mimeType:'application/json',description:'Choose permanent repositories or auto-disposed FMRL control-plane dispatch; security and verification rules'},
+  {uri:'atax://guides/theme-packs',name:'ATAX theme-pack creation guide',mimeType:'application/json',description:'Deterministic theme-pack folder structure, required roles, sprite/SVG/font formats, and MCP upload workflow'},
   ...visualResourceDefs,
 ];
 const safeHeaders = {'cache-control':'no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'"};
@@ -372,6 +374,7 @@ async function routeRpc(msg,principal,env,fetcher){
       else if(params.uri==='atax://documentation/intro')result=ATAX_INTRO_DOCUMENTATION;
       else if(params.uri==='atax://guidance/preemptive')result=await db.rpc('atax_mcp_preemptive_guidance_get_v1',{owner_subject_in:principal.id});
       else if(params.uri==='atax://guides/github-workflows')result=githubGuide;
+      else if(params.uri==='atax://guides/theme-packs')result=THEME_PACK_GUIDE;
       else if(params.uri==='atax://skills/catalog')result=await db.request('skills?select=id,slug,name,description,status,current_version_id&status=eq.active&limit=200');
       else if(params.uri==='atax://visual/state')result=getVisualState();
       else if(params.uri==='atax://visual/summary'){
@@ -402,11 +405,13 @@ async function routeRpc(msg,principal,env,fetcher){
   }
   if(msg.method==='prompts/list')return ok(id,{prompts:canonicalOwner(principal,env)?[
     {name:'atax-introduction',description:'Orient an agent to ATAX strategic planning, graph navigation and on-demand preemptive guidance',arguments:[]},
-    {name:'atax-github-workflow',description:'Guide for permanent GitHub repository creation and disposable FMRL private CI',arguments:[]}
+    {name:'atax-github-workflow',description:'Guide for permanent GitHub repository creation and disposable FMRL private CI',arguments:[]},
+    {name:'atax-theme-pack',description:'Guide an AI agent through creating and storing a complete ATAX theme pack in Supabase Storage',arguments:[]}
   ]:[]});
   if(msg.method==='prompts/get'){
     if(!canonicalOwner(principal,env))return err(id,-32003,'Canonical ATAX owner required');
     if(params.name==='atax-introduction')return ok(id,{description:ATAX_INTRO_DOCUMENTATION.title,messages:[{role:'user',content:{type:'text',text:JSON.stringify(ATAX_INTRO_DOCUMENTATION)}}]});
+    if(params.name==='atax-theme-pack')return ok(id,{description:THEME_PACK_GUIDE.title,messages:[{role:'user',content:{type:'text',text:JSON.stringify(THEME_PACK_GUIDE)}}]});
     if(params.name!=='atax-github-workflow')return err(id,-32602,'Unknown prompt');
     return ok(id,{description:githubGuide.title,messages:[{role:'user',content:{type:'text',text:JSON.stringify(githubGuide)}}]});
   }

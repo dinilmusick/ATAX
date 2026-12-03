@@ -612,7 +612,36 @@ export function createLedgerDb(config, fetcher = fetch, allowlist = CANONICAL_RP
     return true;
   }
 
-  return { rpc, skills, skill, request, ping };
+  /**
+   * Direct authenticated request to Supabase Storage (/storage/v1) endpoint.
+   * Keeps baseUrl and apiKey encapsulated inside the ledger closure.
+   * @param {string} path Subpath starting with / under /storage/v1
+   * @param {RequestInit} [options={}]
+   */
+  async function storage(path, options = {}) {
+    if (typeof path !== 'string' || !path.startsWith('/') || path.length > 2048 || path.includes('..') || path.includes('\0')) {
+      throw new LedgerError('Invalid canonical storage path', 'INVALID_ARGUMENTS', 400);
+    }
+    const endpoint = `${baseUrl}/storage/v1${path}`;
+    const headers = new Headers(options?.headers || {});
+    headers.set('apikey', apiKey);
+    headers.set('Authorization', `Bearer ${apiKey}`);
+
+    try {
+      return await fetcher(endpoint, {
+        ...options,
+        headers,
+        signal: options?.signal || AbortSignal.timeout(20000),
+      });
+    } catch (err) {
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+        throw new LedgerError('Canonical storage request timed out', 'TIMEOUT', 504);
+      }
+      throw new LedgerError('Canonical storage network transport error', 'NETWORK_ERROR', 503);
+    }
+  }
+
+  return { rpc, skills, skill, request, ping, storage };
 }
 
 /**
