@@ -300,10 +300,11 @@ export function GraphContextMenu({
     <div
       ref={menuRef}
       role="menu"
+      data-theme-surface="panel"
       aria-label="Graph canvas actions"
       data-testid="graph-context-menu"
       onContextMenu={(e) => e.preventDefault()}
-      className="fixed z-50 bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] shadow-2xl rounded-sm py-1.5 text-[var(--atax-theme-node-text)] font-mono text-xs max-h-[78vh] overflow-y-auto"
+      className="fixed z-50 bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] shadow-2xl rounded-sm py-1.5 text-[var(--atax-theme-node-text)] atax-text-mono max-h-[78vh] overflow-y-auto"
       style={{ left, top, width: menuWidth }}
     >
       {menu.kind === 'handle_spawn' && isCapHandleSpawn && (
