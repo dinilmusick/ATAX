@@ -458,6 +458,51 @@ export function createDashboardWorker(
         }
       }
 
+      if (url.pathname === '/api/substrate/visions' || url.pathname.startsWith('/api/substrate/visions/')) {
+        const typedEnv = env as Record<string, string | undefined>;
+        const conn = inspectSupabaseConnection(typedEnv);
+        if (!conn.configured) {
+          return json({ error: conn.error || 'Supabase backend unavailable.' }, 503);
+        }
+        try {
+          const ledger = await openControlPlaneLedger(typedEnv);
+          if (url.pathname === '/api/substrate/visions' && request.method === 'GET') {
+            const status = url.searchParams.get('status')?.trim() || null;
+            const rawLimit = Number(url.searchParams.get('limit'));
+            const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 500) : 100;
+            return json(await ledger.rpc('vision_ledger_list', { status_in: status, limit_in: limit }));
+          }
+          const visionIdMatch = /^\\/api\\/substrate\\/visions\\/([^/]+)$/.exec(url.pathname);
+          if (visionIdMatch && request.method === 'DELETE') {
+            const rawId = decodeURIComponent(visionIdMatch[1]).trim();
+            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawId);
+            const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+            const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : 'dashboard_delete';
+            return json(await ledger.rpc('vision_ledger_delete', {
+              vision_id_in: isUuid ? rawId : null,
+              vision_key_in: isUuid ? null : rawId,
+              actor_id_in: 'dashboard-operator',
+              reason_in: reason,
+              confirm_in: true,
+            }));
+          }
+          if (url.pathname === '/api/substrate/visions' && request.method === 'DELETE') {
+            const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+            if (body.confirm !== true || typeof body.reason !== 'string' || !body.reason.trim()) {
+              return json({ error: 'Explicit confirm: true and non-empty reason are required to clear all visions.' }, 400);
+            }
+            return json(await ledger.rpc('vision_ledger_clear_all', {
+              actor_id_in: 'dashboard-operator',
+              reason_in: body.reason.trim(),
+              confirm_in: true,
+            }));
+          }
+          return json({ error: 'Method not allowed' }, 405);
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : 'Unable to process vision request.' }, 400);
+        }
+      }
+
       if (url.pathname.startsWith('/api/')) {
         if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
         return substrateResponse(url.pathname, env);
