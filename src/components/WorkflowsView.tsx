@@ -828,13 +828,13 @@ function WorkflowCanvas({
       label: ce.label || undefined,
       type: 'smoothstep',
       animated: true,
-      markerEnd: { type: MarkerType.ArrowClosed, color: '#DF6B3B' },
+      markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--atax-theme-edge)' },
       style: {
-        stroke: selectedEdgeId === ce.id ? '#F7F3EC' : '#DF6B3B',
+        stroke: selectedEdgeId === ce.id ? 'var(--atax-theme-edge-selected)' : 'var(--atax-theme-edge)',
         strokeWidth: selectedEdgeId === ce.id ? 2.5 : 1.75,
       },
-      labelStyle: { fill: '#DFE4D8', fontSize: 10, fontFamily: 'monospace' },
-      labelBgStyle: { fill: '#1A110E', fillOpacity: 0.9 },
+      labelStyle: { fill: 'var(--atax-theme-node-text)', fontSize: 10, fontFamily: 'monospace' },
+      labelBgStyle: { fill: 'var(--atax-theme-canvas-panel-strong)', fillOpacity: 0.9 },
     }));
   }, [customEdges, selectedEdgeId]);
 
@@ -1695,9 +1695,9 @@ function WorkflowCanvas({
               color="var(--atax-theme-grid)"
             />
             <MiniMap
-              className="!bg-[#1B120F] !border-[#4A362D]"
-              nodeColor="#DF6B3B"
-              maskColor="rgba(18, 12, 10, 0.72)"
+              className="!bg-[var(--atax-theme-canvas-panel)] !border-[var(--atax-theme-node-border)]"
+              nodeColor="var(--atax-theme-accent)"
+              maskColor="var(--atax-theme-minimap-mask)"
             />
           </ReactFlow>
 
