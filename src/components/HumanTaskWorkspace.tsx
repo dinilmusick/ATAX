@@ -284,13 +284,13 @@ export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
       aria-label={`Human task workspace: ${taskTitle}`}
       data-testid="human-task-workspace"
     >
-      <div className="w-full max-w-3xl max-h-[85vh] flex flex-col bg-[#F2EBE1] border border-[#382821] rounded-md shadow-2xl">
-        <header className="flex items-center justify-between gap-4 border-b border-[#C5CBBF] px-5 py-3 bg-[#1A110E] rounded-t-md">
+      <div className="w-full max-w-3xl max-h-[85vh] flex flex-col bg-[var(--atax-theme-text)] border border-[var(--atax-theme-node-border)] rounded-md shadow-2xl">
+        <header className="flex items-center justify-between gap-4 border-b border-[#C5CBBF] px-5 py-3 bg-[var(--atax-theme-canvas-panel)] rounded-t-md">
           <div className="min-w-0">
             <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#F59E0B]">
               Human Task Workspace {isLocalDraft ? '· Canvas Draft' : ''}
             </div>
-            <h2 className="font-display text-sm font-bold text-[#F7F3EC] truncate">
+            <h2 className="font-display text-sm font-bold text-[var(--atax-theme-node-text)] truncate">
               {taskTitle}
             </h2>
           </div>
@@ -298,7 +298,7 @@ export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
             type="button"
             onClick={onClose}
             aria-label="Close workspace"
-            className="p-1.5 rounded-xs text-[#DFE4D8] hover:bg-[#382821] cursor-pointer"
+            className="p-1.5 rounded-xs text-[#DFE4D8] hover:bg-[var(--atax-theme-node-border)] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -322,7 +322,7 @@ export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
             <>
               <div className="flex items-center justify-between gap-3 font-mono text-[11px] bg-[#D2D8CA] border border-[#B6BEAE] px-3 py-2 rounded-xs">
                 <span className="truncate">
-                  Task <strong className="text-[#18120F]">{view.task.taskKey}</strong> · status{' '}
+                  Task <strong className="text-[var(--atax-theme-canvas)]">{view.task.taskKey}</strong> · status{' '}
                   <strong className="uppercase text-[#0369A1]">{view.task.status}</strong>
                 </span>
                 <span className={`font-semibold shrink-0 ${leaseTone(view.claim)}`}>
@@ -383,7 +383,7 @@ export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
                     {contextNotes.map((note) => (
                       <div
                         key={note.id}
-                        className="p-2.5 rounded-xs border border-[#B6BEAE] text-[#18120F]"
+                        className="p-2.5 rounded-xs border border-[#B6BEAE] text-[var(--atax-theme-canvas)]"
                         style={{ backgroundColor: note.color || '#FEF08A' }}
                       >
                         <div className="font-mono text-[10px] font-bold uppercase mb-1 truncate">
@@ -407,7 +407,7 @@ export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
                     {scopedVariables.map((v) => (
                       <div
                         key={v.variableKey || v.id}
-                        className="bg-[#D2D8CA] border border-[#B6BEAE] px-2.5 py-1.5 rounded-xs font-mono text-[11px] flex items-center justify-between gap-2 text-[#18120F]"
+                        className="bg-[#D2D8CA] border border-[#B6BEAE] px-2.5 py-1.5 rounded-xs font-mono text-[11px] flex items-center justify-between gap-2 text-[var(--atax-theme-canvas)]"
                       >
                         <span className="font-semibold truncate">
                           {v.ownerScope}.{v.name}
@@ -456,7 +456,7 @@ export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
                     {view.task.inputs.length === 0 ? (
                       <span className="text-[#6B5A4E]">None</span>
                     ) : (
-                      <ul className="space-y-0.5 text-[#18120F]">
+                      <ul className="space-y-0.5 text-[var(--atax-theme-canvas)]">
                         {view.task.inputs.map((i) => (
                           <li key={i} className="truncate">
                             {i}
@@ -472,7 +472,7 @@ export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
                     {view.task.outputs.length === 0 ? (
                       <span className="text-[#6B5A4E]">None</span>
                     ) : (
-                      <ul className="space-y-0.5 text-[#18120F]">
+                      <ul className="space-y-0.5 text-[var(--atax-theme-canvas)]">
                         {view.task.outputs.map((o) => (
                           <li key={o} className="truncate">
                             {o}
@@ -499,7 +499,7 @@ export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
                           <span>{cp.predicateKey || cp.parameterId}</span>
                           <span className="uppercase font-semibold">{cp.status}</span>
                         </div>
-                        <div className="text-[#18120F] mt-0.5">{cp.objective}</div>
+                        <div className="text-[var(--atax-theme-canvas)] mt-0.5">{cp.objective}</div>
                       </div>
                     ))}
                   </div>
@@ -553,7 +553,7 @@ export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
                             view.workspace.resultPlaceholder ||
                             'Describe what you completed, including anything a reviewer needs to verify the result.'
                           }
-                          className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1.5 rounded-xs text-xs text-[#18120F] font-mono resize-y"
+                          className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1.5 rounded-xs text-xs text-[var(--atax-theme-canvas)] font-mono resize-y"
                         />
                       </label>
                       <label className="flex flex-col gap-1">
@@ -564,7 +564,7 @@ export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
                           type="text"
                           value={summaryText}
                           onChange={(e) => setSummaryText(e.target.value)}
-                          className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
+                          className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[var(--atax-theme-canvas)]"
                         />
                       </label>
                       <div className="flex items-center justify-between gap-2">
@@ -621,7 +621,7 @@ export const HumanTaskWorkspace = React.memo(function HumanTaskWorkspace({
             <button
               type="button"
               onClick={onClose}
-              className="px-3 py-1.5 bg-[#18120F] hover:bg-[#2C221D] text-[#F2EBE1] font-mono text-[11px] font-semibold rounded-xs cursor-pointer"
+              className="px-3 py-1.5 bg-[var(--atax-theme-canvas)] hover:bg-[#2C221D] text-[var(--atax-theme-text)] font-mono text-[11px] font-semibold rounded-xs cursor-pointer"
             >
               Close
             </button>

@@ -28,16 +28,22 @@ import {
   validateFinalResult,
 } from '../utils/humanTaskWorkspace';
 import type { TaskChecklistNodeData } from '../utils/taskGraphInternals';
+import { resolveThemedNodeColor, useATAXTheme } from '../theme/ATAXTheme';
 
 export const TaskChecklistNode = React.memo(function TaskChecklistNode({
   data,
   selected,
 }: NodeProps) {
+  const { theme } = useATAXTheme();
   const item = data as unknown as TaskChecklistNodeData;
   const task = item.task;
   const isHuman = task.executionActorType === 'human';
   const accent = isHuman ? '#F59E0B' : '#38BDF8';
-  const fill = item.customBodyColor || DEFAULT_NODE_BODY_COLORS.task_checklist || '#16121E';
+  const fill = resolveThemedNodeColor(
+    item.customBodyColor,
+    DEFAULT_NODE_BODY_COLORS.task_checklist,
+    theme.tokens.nodeScript
+  );
 
   const [newStepTitle, setNewStepTitle] = useState('');
   const [editingLinkStepId, setEditingLinkStepId] = useState<string | null>(null);
@@ -182,6 +188,7 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
   return (
     <div
       data-node-id={item.id}
+      data-node-shape="task-checklist"
       data-testid={`task-checklist-node-${task.id}`}
       data-actor-type={task.executionActorType}
       style={{

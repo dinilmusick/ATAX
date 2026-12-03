@@ -72,6 +72,13 @@ id = "generic-api-key"
   regexes = ['''(?:sb_secret_test_key_0123456789abcdef|sb_secret_leaky_key_0123456789abcdef|sb_secret_probe_test_key_0123456789|sb_secret_failure_test_key_0123456789|sb_secret_unified_test_key_0123456789)''']
 
   [[rules.allowlists]]
+  description = "Theme asset discovery tests use deterministic non-secret Supabase fixtures"
+  condition = "AND"
+  regexTarget = "match"
+  paths = ['''server/themeAssets\.test\.ts$''']
+  regexes = ['''(?:test-secret-key-1234567890|fixture_key_0123456789)''']
+
+  [[rules.allowlists]]
   description = "Inference tools test uses deterministic non-secret fixture tokens"
   condition = "AND"
   regexTarget = "match"

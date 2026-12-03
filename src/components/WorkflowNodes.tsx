@@ -14,6 +14,7 @@ import type { SubWorkflowPortSpec } from '../utils/workflowComposition';
 import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
 import { resolveNodeSpriteState, type SpriteRoleKey } from '../utils/spriteIcons';
 import { SpriteIcon } from './SpriteIcon';
+import { resolveThemedNodeColor, useATAXTheme } from '../theme/ATAXTheme';
 
 export const CAPABILITY_WORKFLOW_NODE_SIZE = { width: 320, height: 196 };
 export const CAPABILITY_ASPECT_NODE_SIZE = { width: 292, height: 176 };
@@ -72,11 +73,16 @@ export const CapabilityWorkflowNode = React.memo(function CapabilityWorkflowNode
   data,
   selected,
 }: NodeProps) {
+  const { theme } = useATAXTheme();
   const node = data as unknown as EnrichedCapabilityWorkflowNodeData;
   const cap = node.capability;
-  const fill = node.customBodyColor || DEFAULT_NODE_BODY_COLORS.capability;
+  const fill = resolveThemedNodeColor(
+    node.customBodyColor,
+    DEFAULT_NODE_BODY_COLORS.capability,
+    theme.tokens.nodeCapability
+  );
   const palette = getContrastTextPalette(fill);
-  const stroke = selected ? '#DF6B3B' : '#7C5A4C';
+  const stroke = selected ? 'var(--atax-theme-node-border-selected)' : 'var(--atax-theme-node-border)';
 
   const hasMcp = Boolean(cap && cap.mcpServers.length > 0);
   const hasApi = Boolean(cap && cap.endpoints.length > 0);
@@ -99,6 +105,7 @@ export const CapabilityWorkflowNode = React.memo(function CapabilityWorkflowNode
   return (
     <div
       data-node-id={node.id}
+      data-node-shape="workflow-capability"
       data-capability-slug={node.capabilitySlug}
       className="relative w-full h-full rounded-sm cursor-grab active:cursor-grabbing select-none"
       style={{
@@ -143,7 +150,7 @@ export const CapabilityWorkflowNode = React.memo(function CapabilityWorkflowNode
           heightPx: CAPABILITY_WORKFLOW_NODE_SIZE.height,
         });
         return (
-          <div className="w-full h-full flex flex-col items-center justify-between px-14 py-3 text-center">
+          <div className="relative z-10 w-full h-full flex flex-col items-center justify-between px-14 py-3 text-center">
             <div className="flex-[2] flex items-center justify-center min-h-0">
               <SpriteIcon
                 packId={node.customIconId}
@@ -216,8 +223,13 @@ export const CapabilityAspectNode = React.memo(function CapabilityAspectNode({
   data,
   selected,
 }: NodeProps) {
+  const { theme } = useATAXTheme();
   const node = data as unknown as EnrichedCapabilityAspectNodeData;
-  const fill = node.customBodyColor || DEFAULT_NODE_BODY_COLORS.capability_aspect;
+  const fill = resolveThemedNodeColor(
+    node.customBodyColor,
+    DEFAULT_NODE_BODY_COLORS.capability_aspect,
+    theme.tokens.nodeCapability
+  );
   const palette = getContrastTextPalette(fill);
   const meta = ASPECT_META[node.aspectKind];
   const stroke = selected ? '#F7F3EC' : meta.color;
@@ -240,6 +252,7 @@ export const CapabilityAspectNode = React.memo(function CapabilityAspectNode({
   return (
     <div
       data-node-id={node.id}
+      data-node-shape="workflow-aspect"
       data-aspect-kind={node.aspectKind}
       className="relative w-full h-full rounded-sm cursor-grab active:cursor-grabbing select-none"
       style={{
@@ -285,7 +298,7 @@ export const CapabilityAspectNode = React.memo(function CapabilityAspectNode({
           compact: true,
         });
         return (
-          <div className="w-full h-full flex flex-col items-center justify-between px-13 py-3 text-center">
+          <div className="relative z-10 w-full h-full flex flex-col items-center justify-between px-13 py-3 text-center">
             <div className="flex-[2] flex items-center justify-center min-h-0">
               <SpriteIcon
                 packId={node.customIconId || aspectDefaultPackId(node.aspectKind)}
@@ -350,8 +363,13 @@ export const SubWorkflowCallNode = React.memo(function SubWorkflowCallNode({
   data,
   selected,
 }: NodeProps) {
+  const { theme } = useATAXTheme();
   const node = data as unknown as EnrichedSubWorkflowNodeData;
-  const fill = node.customBodyColor || DEFAULT_NODE_BODY_COLORS.sub_workflow;
+  const fill = resolveThemedNodeColor(
+    node.customBodyColor,
+    DEFAULT_NODE_BODY_COLORS.sub_workflow,
+    theme.tokens.nodeCapability
+  );
   const palette = getContrastTextPalette(fill);
   const accent = '#A78BFA';
   const stroke = selected ? '#F7F3EC' : accent;
@@ -368,6 +386,7 @@ export const SubWorkflowCallNode = React.memo(function SubWorkflowCallNode({
   return (
     <div
       data-node-id={node.id}
+      data-node-shape="sub-workflow"
       data-target-workflow-id={node.targetWorkflowId}
       className="relative w-full h-full rounded-sm cursor-grab active:cursor-grabbing select-none"
       style={{
@@ -412,7 +431,7 @@ export const SubWorkflowCallNode = React.memo(function SubWorkflowCallNode({
           heightPx: SUB_WORKFLOW_NODE_SIZE.height,
         });
         return (
-          <div className="w-full h-full flex flex-col items-center justify-between px-14 py-3 text-center">
+          <div className="relative z-10 w-full h-full flex flex-col items-center justify-between px-14 py-3 text-center">
             <div className="flex-[2] flex items-center justify-center min-h-0">
               <SpriteIcon
                 packId={node.customIconId}

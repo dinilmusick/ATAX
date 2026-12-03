@@ -9,6 +9,7 @@ import { getContrastTextPalette } from '../utils/deadlineHighlight';
 import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
 import { resolveNodeSpriteState } from '../utils/spriteIcons';
 import { SpriteIcon } from './SpriteIcon';
+import { resolveThemedNodeColor, useATAXTheme } from '../theme/ATAXTheme';
 
 export const OBJECT_VARIABLE_NODE_SIZE = { width: 244, height: 126 };
 export const EVAL_NODE_SIZE = { width: 268, height: 146 };
@@ -34,11 +35,16 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
   data,
   selected,
 }: NodeProps) {
+  const { theme } = useATAXTheme();
   const variable = data as unknown as EnrichedObjectVariableNodeData;
   const op = variable.operation || 'both';
   const showSet = op === 'set' || op === 'both';
   const showGet = op === 'get' || op === 'both';
-  const fill = variable.customBodyColor || DEFAULT_NODE_BODY_COLORS.object_variable;
+  const fill = resolveThemedNodeColor(
+    variable.customBodyColor,
+    DEFAULT_NODE_BODY_COLORS.object_variable,
+    theme.tokens.nodeObject
+  );
   const palette = getContrastTextPalette(fill);
   const baseStroke = variable.isActiveUsage ? '#2DD4BF' : op === 'set' ? '#F59E0B' : '#14B8A6';
   const stroke = selected ? (op === 'set' ? '#FDE68A' : '#5EEAD4') : baseStroke;
@@ -105,7 +111,7 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
         </>
       )}
 
-      <div className="flex-[2] flex items-center justify-center min-h-0">
+      <div className="relative z-10 flex-[2] flex items-center justify-center min-h-0">
         <SpriteIcon
           packId={variable.customIconId}
           fallbackRole="object_variable"
@@ -117,7 +123,7 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
         />
       </div>
 
-      <div className="flex-1 flex items-center justify-center text-center min-h-0">
+      <div className="relative z-10 flex-1 flex items-center justify-center text-center min-h-0">
         <span
           title={variable.name}
           className="font-display w-full text-center"
@@ -161,8 +167,14 @@ export const FieldBreakFlowNode = React.memo(function FieldBreakFlowNode({
   data,
   selected,
 }: NodeProps) {
+  const { theme } = useATAXTheme();
   const node = data as unknown as EnrichedFieldBreakNodeData;
-  const fill = node.customBodyColor || DEFAULT_NODE_BODY_COLORS.field_break;
+  const fill = resolveThemedNodeColor(
+    node.customBodyColor,
+    DEFAULT_NODE_BODY_COLORS.field_break,
+    theme.tokens.nodeObject
+  );
+  const palette = getContrastTextPalette(fill);
   const isBreakOut = node.direction === 'break_output';
   const stroke = selected
     ? isBreakOut
@@ -232,7 +244,7 @@ export const FieldBreakFlowNode = React.memo(function FieldBreakFlowNode({
       })}
 
       {/* Header bar: height 38px */}
-      <div className="h-[38px] px-3 flex items-center justify-between gap-2 border-b border-white/10 font-mono text-[10px]">
+      <div className="relative z-10 h-[38px] px-3 flex items-center justify-between gap-2 border-b border-white/10 font-mono text-[10px]">
         <span
           className={`inline-flex items-center gap-1.5 font-semibold uppercase tracking-wider truncate ${
             isBreakOut ? 'text-[#7DD3FC]' : 'text-[#FCD34D]'
@@ -243,7 +255,7 @@ export const FieldBreakFlowNode = React.memo(function FieldBreakFlowNode({
           ) : (
             <GitMerge className="w-3.5 h-3.5 shrink-0" />
           )}
-          <span className="truncate">{node.title}</span>
+          <span className="truncate" style={{ color: palette.titleColor }}>{node.title}</span>
         </span>
         <span className="px-1.5 py-px rounded-xs bg-black/30 border border-white/15 text-[#E2E8F0] text-[9px] uppercase shrink-0">
           {fields.length} {fields.length === 1 ? 'field' : 'fields'}
@@ -251,7 +263,7 @@ export const FieldBreakFlowNode = React.memo(function FieldBreakFlowNode({
       </div>
 
       {/* Field rows container: 8px top padding + 30px per row + 4px gap */}
-      <div className="px-3 pt-[8px] pb-[4px] flex-1 flex flex-col gap-[4px]">
+      <div className="relative z-10 px-3 pt-[8px] pb-[4px] flex-1 flex flex-col gap-[4px]">
         {fields.map((f) => {
           const previewVal = isBreakOut
             ? node.extractedValues?.[f.id]
@@ -277,7 +289,7 @@ export const FieldBreakFlowNode = React.memo(function FieldBreakFlowNode({
       </div>
 
       {/* Footer bar: height 30px */}
-      <div className="h-[30px] px-3 flex items-center justify-between gap-2 text-[9px] font-mono text-[#CBD5E1] border-t border-white/10">
+      <div className="relative z-10 h-[30px] px-3 flex items-center justify-between gap-2 text-[9px] font-mono text-[#CBD5E1] border-t border-white/10">
         <span className="uppercase tracking-wider text-[#94A3B8] shrink-0">
           {isBreakOut ? `In: ${node.parentType}` : `Out: ${node.parentType}`}
         </span>
@@ -303,8 +315,13 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
   data,
   selected,
 }: NodeProps) {
+  const { theme } = useATAXTheme();
   const evalNode = data as unknown as EnrichedEvalNodeData;
-  const fill = evalNode.customBodyColor || DEFAULT_NODE_BODY_COLORS.eval_node;
+  const fill = resolveThemedNodeColor(
+    evalNode.customBodyColor,
+    DEFAULT_NODE_BODY_COLORS.eval_node,
+    theme.tokens.nodeEval
+  );
   const palette = getContrastTextPalette(fill);
   const evaluation = evaluateEvalNode({
     sourceValue: evalNode.upstreamValue ?? null,
@@ -396,7 +413,7 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
         </>
       )}
 
-      <div className="flex-[2] flex items-center justify-center min-h-0 relative">
+      <div className="relative z-10 flex-[2] flex items-center justify-center min-h-0">
         <SpriteIcon
           packId={evalNode.customIconId}
           fallbackRole="eval_node"
@@ -408,7 +425,7 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
         />
       </div>
 
-      <div className="flex-1 flex items-center justify-center text-center min-h-0">
+      <div className="relative z-10 flex-1 flex items-center justify-center text-center min-h-0">
         <span
           title={evalNode.title}
           className="font-display w-full text-center"

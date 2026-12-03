@@ -130,6 +130,7 @@ import {
   type HandleDragOrigin,
 } from '../utils/graphSpawn';
 import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
+import { resolveThemedNodeColor, useATAXTheme } from '../theme/ATAXTheme';
 
 interface SystemsGraphViewProps {
   refreshTick?: number;
@@ -230,8 +231,13 @@ function formatNodeDeadline(deadline?: string | null): string | null {
  * SYSTEM NODE — Chamfered Octagonal Hardware Chassis (300 x 124)
  */
 const SystemNode = React.memo(function SystemNode({ data, selected }: NodeProps) {
+  const { theme } = useATAXTheme();
   const sys = data as unknown as EnrichedSystemNodeData;
-  const fill = sys.customBodyColor || DEFAULT_NODE_BODY_COLORS.system;
+  const fill = resolveThemedNodeColor(
+    sys.customBodyColor,
+    DEFAULT_NODE_BODY_COLORS.system,
+    theme.tokens.nodeSystem
+  );
   const palette = getContrastTextPalette(fill);
   const stroke = selected ? '#FF9E80' : '#E04819';
   const titleLayout = computeNodeTitleLayout({
@@ -308,8 +314,13 @@ const SystemNode = React.memo(function SystemNode({ data, selected }: NodeProps)
  * SUBSYSTEM NODE — D-Shaped Pill-Left Blade (268 x 90)
  */
 const SubsystemNode = React.memo(function SubsystemNode({ data, selected }: NodeProps) {
+  const { theme } = useATAXTheme();
   const sub = data as unknown as SubsystemNodeData;
-  const fill = sub.customBodyColor || DEFAULT_NODE_BODY_COLORS.subsystem;
+  const fill = resolveThemedNodeColor(
+    sub.customBodyColor,
+    DEFAULT_NODE_BODY_COLORS.subsystem,
+    theme.tokens.nodeSubsystem
+  );
   const palette = getContrastTextPalette(fill);
   const stroke = selected ? '#DDD6FE' : '#A78BFA';
   const titleLayout = computeNodeTitleLayout({
@@ -409,21 +420,21 @@ function toCustomFlowEdge(ce: CustomEdgeItem): Edge {
     zIndex: 30,
     markerEnd: {
       type: MarkerType.ArrowClosed,
-      color: '#E04819',
+      color: 'var(--atax-theme-edge)',
       width: 15,
       height: 15,
     },
     style: {
-      stroke: '#E04819',
+      stroke: 'var(--atax-theme-edge)',
       strokeWidth: 2,
     },
     labelStyle: {
-      fill: '#F7F3EC',
+      fill: 'var(--atax-theme-node-text)',
       fontSize: 10,
       fontFamily: 'JetBrains Mono, ui-monospace, monospace',
     },
     labelBgStyle: {
-      fill: '#241814',
+      fill: 'var(--atax-theme-canvas-panel-strong)',
       fillOpacity: 0.94,
     },
     labelBgPadding: [6, 3] as [number, number],
@@ -1821,7 +1832,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
               variant={BackgroundVariant.Dots}
               gap={24}
               size={1.2}
-              color="#3D2B24"
+              color="var(--atax-theme-grid)"
             />
             <MiniMap
               style={{ width: 136, height: 84 }}
@@ -1834,7 +1845,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                 if (n.type === 'fanOutNode') return '#84CC16';
                 return n.type === 'subsystemNode' ? '#A78BFA' : '#E04819';
               }}
-              maskColor="rgba(20, 13, 11, 0.72)"
+              maskColor="var(--atax-theme-minimap-mask)"
             />
           </ReactFlow>
         </div>

@@ -47,11 +47,11 @@ export function GraphAppearancePopover({
     <div
       role="dialog"
       aria-label="Node colors, sprite icons, and deadline highlights"
-      className="absolute top-16 right-4 z-40 w-80 max-h-[calc(100vh-140px)] overflow-y-auto bg-[#1B120F] border border-[#594238] shadow-2xl rounded-sm text-[#F7F3EC] p-4 space-y-4"
+      className="absolute top-16 right-4 z-40 w-80 max-h-[calc(100vh-140px)] overflow-y-auto bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] shadow-2xl rounded-sm text-[var(--atax-theme-node-text)] p-4 space-y-4"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-[#382821] pb-2.5">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--atax-theme-node-border)] pb-2.5">
         <div className="inline-flex items-center gap-2 font-mono text-xs font-bold uppercase tracking-wider text-[#DFE4D8]">
-          <Palette className="w-3.5 h-3.5 text-[#DF6B3B]" />
+          <Palette className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
           <span>Node Appearance</span>
         </div>
         <div className="flex items-center gap-1">
@@ -63,7 +63,7 @@ export function GraphAppearancePopover({
             }}
             title="Reset default node colors & icons"
             aria-label="Reset default node colors and icons"
-            className="p-1 text-[#D8CFC2] hover:text-[#F7F3EC] hover:bg-[#2C1E19] rounded-xs cursor-pointer"
+            className="p-1 text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)] hover:bg-[var(--atax-theme-canvas-panel-strong)] rounded-xs cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
@@ -71,7 +71,7 @@ export function GraphAppearancePopover({
             type="button"
             onClick={onClose}
             aria-label="Close appearance panel"
-            className="p-1 text-[#B9AA9D] hover:text-[#F7F3EC] hover:bg-[#2C1E19] rounded-xs cursor-pointer"
+            className="p-1 text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)] hover:bg-[var(--atax-theme-canvas-panel-strong)] rounded-xs cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -80,7 +80,7 @@ export function GraphAppearancePopover({
 
       {/* Per Node-Type Custom Body Colors & Starter Sprite Icons */}
       <div className="space-y-3">
-        <div className="font-mono text-[10px] uppercase tracking-wider text-[#B9AA9D]">
+        <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
           Body Color &amp; Sprite Icon by Type
         </div>
         {nodeTypes.map(({ key, label }) => {
@@ -89,15 +89,15 @@ export function GraphAppearancePopover({
           return (
             <div key={key} className="space-y-2 pb-2 border-b border-[#2E201B] last:border-b-0">
               <div className="flex items-center justify-between gap-2">
-                <span className="font-mono text-xs font-semibold text-[#F2EBE1]">{label}</span>
+                <span className="font-mono text-xs font-semibold text-[var(--atax-theme-text)]">{label}</span>
                 <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <span className="font-mono text-[10px] text-[#B9AA9D] uppercase">{current}</span>
+                  <span className="font-mono text-[10px] text-[var(--atax-theme-text-muted)] uppercase">{current}</span>
                   <input
                     type="color"
                     aria-label={`${label} body color`}
                     value={current}
                     onChange={(e) => onChangeTypeColor(key, e.target.value)}
-                    className="w-6 h-5 bg-transparent border border-[#594238] rounded-xs cursor-pointer p-0"
+                    className="w-6 h-5 bg-transparent border border-[var(--atax-theme-node-border)] rounded-xs cursor-pointer p-0"
                   />
                 </label>
               </div>
@@ -111,7 +111,7 @@ export function GraphAppearancePopover({
                     onClick={() => onChangeTypeColor(key, preset.color)}
                     className={`w-4 h-4 rounded-xs border transition-transform cursor-pointer ${
                       current.toLowerCase() === preset.color.toLowerCase()
-                        ? 'border-[#F7F3EC] scale-110 ring-1 ring-[#F7F3EC]'
+                        ? 'border-[var(--atax-theme-node-text)] scale-110 ring-1 ring-[var(--atax-theme-node-text)]'
                         : 'border-white/25 hover:scale-105'
                     }`}
                     style={{ backgroundColor: preset.color }}
@@ -135,8 +135,8 @@ export function GraphAppearancePopover({
 
       {/* Deadline Highlight Color Legend */}
       {showDeadlineLegend && (
-        <div className="pt-3 border-t border-[#382821] space-y-2">
-          <div className="font-mono text-[10px] uppercase tracking-wider text-[#B9AA9D]">
+        <div className="pt-3 border-t border-[var(--atax-theme-node-border)] space-y-2">
+          <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
             Deadline Highlight Border
           </div>
           <div className="space-y-1.5">
@@ -145,7 +145,7 @@ export function GraphAppearancePopover({
                 key={item.label}
                 className="flex items-center justify-between gap-2 font-mono text-[11px]"
               >
-                <span className="inline-flex items-center gap-2 text-[#F2EBE1]">
+                <span className="inline-flex items-center gap-2 text-[var(--atax-theme-text)]">
                   <span
                     aria-hidden="true"
                     className="w-3 h-3 rounded-xs border border-white/30 shrink-0"
@@ -153,7 +153,7 @@ export function GraphAppearancePopover({
                   />
                   <span className="font-semibold">{item.label}</span>
                 </span>
-                <span className="text-[#B9AA9D] text-[10px]">{item.rule}</span>
+                <span className="text-[var(--atax-theme-text-muted)] text-[10px]">{item.rule}</span>
               </div>
             ))}
           </div>

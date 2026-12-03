@@ -3,6 +3,9 @@ import {
   CheckCircle2,
   Download,
   KeyRound,
+  Moon,
+  Palette,
+  Sun,
   Lock,
   RefreshCw,
   Unlock,
@@ -18,6 +21,7 @@ import type {
 } from '../types/substrate';
 import { AccountsTilesView } from './settings/AccountsTilesView';
 import { CapabilityDetailDrawer } from './settings/CapabilityDetailDrawer';
+import { useATAXTheme } from '../theme/ATAXTheme';
 
 interface SettingsViewProps {
   refreshTick?: number;
@@ -35,6 +39,7 @@ async function jsonResponse<T>(response: Response): Promise<T> {
 }
 
 export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewProps) {
+  const { themeId, mode, availableThemes, setThemeId, setMode, refreshThemes } = useATAXTheme();
   const [status, setStatus] = useState<SettingsStatusResponse | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -480,6 +485,79 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
           <span>{transferNotice}</span>
         </div>
       )}
+
+      <section className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2 text-[11px] font-mono uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
+              <Palette className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
+              Appearance
+            </div>
+            <h2 className="mt-1 text-sm font-semibold text-[var(--atax-theme-node-text)]">Themes</h2>
+            <p className="mt-1 text-xs text-[var(--atax-theme-text-muted)]">
+              Theme packs are discovered from Supabase Storage using canonical filenames. No mapping file is required.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void refreshThemes()}
+            className="inline-flex items-center gap-2 px-3 py-2 text-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-text)] rounded-sm hover:border-[var(--atax-theme-accent)]"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            Refresh packs
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label className="space-y-1.5">
+            <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--atax-theme-text-muted)]">Theme pack</span>
+            <select
+              aria-label="Theme pack"
+              value={themeId}
+              onChange={(event) => setThemeId(event.target.value)}
+              className="w-full h-9 rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] px-3 text-xs text-[var(--atax-theme-text)] outline-none focus:border-[var(--atax-theme-accent)]"
+            >
+              {availableThemes.map((themeOption) => (
+                <option key={themeOption.id} value={themeOption.id}>{themeOption.label}</option>
+              ))}
+            </select>
+          </label>
+
+          <div className="space-y-1.5">
+            <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--atax-theme-text-muted)]">Appearance mode</span>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                aria-pressed={mode === 'light'}
+                onClick={() => setMode('light')}
+                className={`inline-flex items-center justify-center gap-2 h-9 rounded-sm border text-xs transition-colors ${
+                  mode === 'light'
+                    ? 'border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)]'
+                    : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text-muted)]'
+                }`}
+              >
+                <Sun className="w-3.5 h-3.5" /> Light
+              </button>
+              <button
+                type="button"
+                aria-pressed={mode === 'dark'}
+                onClick={() => setMode('dark')}
+                className={`inline-flex items-center justify-center gap-2 h-9 rounded-sm border text-xs transition-colors ${
+                  mode === 'dark'
+                    ? 'border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)]'
+                    : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text-muted)]'
+                }`}
+              >
+                <Moon className="w-3.5 h-3.5" /> Dark
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div className="text-[10px] font-mono text-[var(--atax-theme-text-muted)]">
+          {availableThemes.length} theme pack(s) available · mode: {mode}
+        </div>
+      </section>
 
       {!authenticated ? (
         <section className="border border-[#4A362D] bg-[#1A110E] px-5 py-6 rounded-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">

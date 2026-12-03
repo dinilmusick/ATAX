@@ -1,4 +1,5 @@
 import React from 'react';
+import { useATAXTheme } from '../theme/ATAXTheme';
 import {
   getSpriteIconPack,
   getSpriteRenderSpec,
@@ -23,7 +24,12 @@ export const SpriteIcon = React.memo(function SpriteIcon({
   className = '',
   label,
 }: SpriteIconProps) {
-  const pack = getSpriteIconPack(packId, fallbackRole);
+  const { theme } = useATAXTheme();
+  const themePackId = theme.spriteIcons[fallbackRole];
+  const defaultPackId = getSpriteIconPack(undefined, fallbackRole).id;
+  const effectivePackId = packId && packId !== defaultPackId ? packId : themePackId || packId;
+  const pack = getSpriteIconPack(effectivePackId, fallbackRole);
+  const themedSheetUrl = theme.assetUrls?.[`icon:${fallbackRole}`] || theme.assetUrls?.[`icon:${pack.id}`] || pack.sheetUrl;
   const spec = getSpriteRenderSpec(pack, state, size);
   const rowOffsetPx = spec.row === 0 ? '0px' : `-${spec.row * spec.sizePx}px`;
 
@@ -33,7 +39,7 @@ export const SpriteIcon = React.memo(function SpriteIcon({
     '--sprite-rows': String(spec.rows),
     '--sprite-y': rowOffsetPx,
     '--sprite-duration': `${spec.durationMs}ms`,
-    backgroundImage: `url(${pack.sheetUrl})`,
+    backgroundImage: `url(${themedSheetUrl})`,
   } as React.CSSProperties;
 
   return (

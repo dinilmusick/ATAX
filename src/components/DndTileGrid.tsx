@@ -66,7 +66,7 @@ export function SortableTile({
       {...dataAttributes}
       {...attributes}
       {...listeners}
-      className={`group relative w-full min-w-0 h-[112px] p-2.5 overflow-hidden box-border rounded-sm border text-left flex flex-col justify-between gap-1 select-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DF6B3B] ${
+      className={`group relative w-full min-w-0 h-[112px] p-2.5 overflow-hidden box-border rounded-sm border text-left flex flex-col justify-between gap-1 select-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--atax-theme-accent)] ${
         isDragging ? 'z-30 opacity-85 shadow-xl cursor-grabbing' : 'cursor-pointer'
       } ${className}`}
     >
