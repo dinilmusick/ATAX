@@ -17,7 +17,8 @@ import type {
   SettingsStatusResponse,
 } from '../types/substrate';
 import { AccountsTilesView } from './settings/AccountsTilesView';
-import { CapabilityDetailDrawer } from './settings/CapabilityDetailDrawer';\nimport { useATAXTheme } from '../theme/ATAXTheme';
+import { CapabilityDetailDrawer } from './settings/CapabilityDetailDrawer';
+import { useATAXTheme } from '../theme/ATAXTheme';
 
 interface SettingsViewProps {
   refreshTick?: number;
@@ -35,7 +36,8 @@ async function jsonResponse<T>(response: Response): Promise<T> {
 }
 
 export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewProps) {
-  const { themeId, mode, availableThemes, setThemeId, setMode, refreshThemes } = useATAXTheme();\n  const [status, setStatus] = useState<SettingsStatusResponse | null>(null);
+  const { themeId, mode, availableThemes, setThemeId, setMode, refreshThemes } = useATAXTheme();
+  const [status, setStatus] = useState<SettingsStatusResponse | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [passkey, setPasskey] = useState('');
