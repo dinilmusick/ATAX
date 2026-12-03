@@ -53,6 +53,7 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   'record_checkpoint_predicate_result',
   'task_ledger_submit_result',
   'task_ledger_release_claim',
+  'task_ledger_clear_all',
   'task_ledger_add_dependency',
   'task_ledger_finalize_loop_script',
 
