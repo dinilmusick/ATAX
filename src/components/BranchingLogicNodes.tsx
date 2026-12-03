@@ -6,6 +6,7 @@ import { getContrastTextPalette } from '../utils/deadlineHighlight';
 import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
 import type { IconSemanticState } from '../utils/spriteIcons';
 import { SpriteIcon } from './SpriteIcon';
+import { resolveThemedNodeColor, useATAXTheme } from '../theme/ATAXTheme';
 
 export const BRANCHING_NODE_SIZE = { width: 256, height: 144 };
 
@@ -27,8 +28,13 @@ export const MultiInSingleOutNode = React.memo(function MultiInSingleOutNode({
   data,
   selected,
 }: NodeProps) {
+  const { theme } = useATAXTheme();
   const node = data as unknown as EnrichedBranchingNodeData;
-  const fill = node.customBodyColor || DEFAULT_NODE_BODY_COLORS.multi_in_single_out;
+  const fill = resolveThemedNodeColor(
+    node.customBodyColor,
+    DEFAULT_NODE_BODY_COLORS.multi_in_single_out,
+    theme.tokens.nodeBranching
+  );
   const palette = getContrastTextPalette(fill);
   const stroke = selected ? '#67E8F9' : '#06B6D4';
   const count = Math.min(4, Math.max(2, node.portCount || 3));
@@ -140,8 +146,13 @@ export const SingleInMultiOutNode = React.memo(function SingleInMultiOutNode({
   data,
   selected,
 }: NodeProps) {
+  const { theme } = useATAXTheme();
   const node = data as unknown as EnrichedBranchingNodeData;
-  const fill = node.customBodyColor || DEFAULT_NODE_BODY_COLORS.single_in_multi_out;
+  const fill = resolveThemedNodeColor(
+    node.customBodyColor,
+    DEFAULT_NODE_BODY_COLORS.single_in_multi_out,
+    theme.tokens.nodeBranching
+  );
   const palette = getContrastTextPalette(fill);
   const stroke = selected ? '#FDA4AF' : '#F43F5E';
   const count = Math.min(4, Math.max(2, node.portCount || 3));
@@ -250,8 +261,13 @@ export const SingleInMultiOutNode = React.memo(function SingleInMultiOutNode({
  * FAN-OUT NODE — Parallel Broadcast Manifold (256 x 144)
  */
 export const FanOutNode = React.memo(function FanOutNode({ data, selected }: NodeProps) {
+  const { theme } = useATAXTheme();
   const node = data as unknown as EnrichedBranchingNodeData;
-  const fill = node.customBodyColor || DEFAULT_NODE_BODY_COLORS.fan_out;
+  const fill = resolveThemedNodeColor(
+    node.customBodyColor,
+    DEFAULT_NODE_BODY_COLORS.fan_out,
+    theme.tokens.nodeBranching
+  );
   const palette = getContrastTextPalette(fill);
   const stroke = selected ? '#BEF264' : '#84CC16';
   const count = Math.min(4, Math.max(2, node.portCount || 3));
