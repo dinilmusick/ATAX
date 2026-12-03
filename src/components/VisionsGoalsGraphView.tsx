@@ -369,39 +369,15 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
       data-node-id={vision.id}
       data-node-shape="vision-arch"
       data-deadline-level={highlight.level}
+      style={{
+        boxShadow: selected
+          ? `0 0 0 2.5px ${stroke}, 0 0 18px ${stroke}55`
+          : highlight.level !== 'none'
+            ? `0 0 0 2px ${stroke}`
+            : undefined,
+      }}
       className="group relative w-full h-full cursor-grab active:cursor-grabbing select-none"
     >
-      <svg
-        viewBox="0 0 356 162"
-        className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
-        preserveAspectRatio="none"
-        aria-hidden="true"
-      >
-        {selected && (
-          <path
-            d="M 18 160 L 4 146 L 4 64 C 4 22 76 6 178 4 C 280 6 352 22 352 64 L 352 146 L 338 160 Z"
-            fill="none"
-            stroke={stroke}
-            strokeOpacity={0.32}
-            strokeWidth={7}
-          />
-        )}
-        <path
-          d="M 18 160 L 4 146 L 4 64 C 4 22 76 6 178 4 C 280 6 352 22 352 64 L 352 146 L 338 160 Z"
-          fill={fill}
-          stroke={stroke}
-          strokeWidth={selected ? 2.75 : 2}
-          strokeLinejoin="miter"
-        />
-        <path
-          d="M 22 153 L 11 142 L 11 66 C 11 30 78 13 178 11 C 278 13 345 30 345 66 L 345 142 L 334 153 Z"
-          fill="none"
-          stroke={stroke}
-          strokeOpacity={0.25}
-          strokeWidth={1}
-        />
-        <polygon points="178,0 185,7 178,14 171,7" fill={stroke} />
-      </svg>
 
       {/* Structured Left Inputs: Capabilities (multi), Context (multi), Typed Input (single) */}
       <Handle
@@ -513,38 +489,15 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
       data-node-id={goal.id}
       data-node-shape="goal-hexagon"
       data-deadline-level={highlight.level}
+      style={{
+        boxShadow: selected
+          ? `0 0 0 2.5px ${stroke}, 0 0 18px ${stroke}55`
+          : highlight.level !== 'none'
+            ? `0 0 0 2px ${stroke}`
+            : undefined,
+      }}
       className="group relative w-full h-full cursor-grab active:cursor-grabbing select-none"
     >
-      <svg
-        viewBox="0 0 316 132"
-        className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
-        preserveAspectRatio="none"
-        aria-hidden="true"
-      >
-        {selected && (
-          <polygon
-            points="24,2 292,2 314,66 292,130 24,130 2,66"
-            fill="none"
-            stroke={stroke}
-            strokeOpacity={0.32}
-            strokeWidth={7}
-          />
-        )}
-        <polygon
-          points="24,2 292,2 314,66 292,130 24,130 2,66"
-          fill={fill}
-          stroke={stroke}
-          strokeWidth={selected ? 2.75 : 2}
-          strokeLinejoin="miter"
-        />
-        <polygon
-          points="27,7 289,7 308,66 289,125 27,125 8,66"
-          fill="none"
-          stroke={stroke}
-          strokeOpacity={0.24}
-          strokeWidth={1}
-        />
-      </svg>
 
       <Handle
         id="in-cap:capabilities"
@@ -658,69 +611,15 @@ const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
       data-actor-type={isHuman ? 'human' : 'agent'}
       data-node-shape={isHuman ? 'human-task-workbench' : 'agent-task-chassis'}
       data-deadline-level={highlight.level}
+      style={{
+        boxShadow: selected
+          ? `0 0 0 2.5px ${stroke}, 0 0 18px ${stroke}55`
+          : highlight.level !== 'none'
+            ? `0 0 0 2px ${stroke}`
+            : undefined,
+      }}
       className="group relative w-full h-full cursor-grab active:cursor-grabbing select-none"
     >
-      <svg
-        viewBox="0 0 296 124"
-        className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
-        preserveAspectRatio="none"
-        aria-hidden="true"
-      >
-        {isHuman ? (
-          <>
-            {selected && (
-              <polygon
-                points="12,2 284,2 294,12 294,112 284,122 12,122 2,112 2,12"
-                fill="none"
-                stroke={stroke}
-                strokeOpacity={0.32}
-                strokeWidth={6}
-              />
-            )}
-            <polygon
-              points="12,2 284,2 294,12 294,112 284,122 12,122 2,112 2,12"
-              fill={fill}
-              stroke={stroke}
-              strokeWidth={selected ? 2.5 : 1.75}
-              strokeLinejoin="miter"
-            />
-            <polygon
-              points="16,7 280,7 289,16 289,108 280,117 16,117 7,108 7,16"
-              fill="none"
-              stroke={stroke}
-              strokeOpacity={0.25}
-              strokeWidth={1}
-            />
-            <rect x="2" y="18" width="5" height="88" fill={stroke} fillOpacity={0.65} />
-          </>
-        ) : (
-          <>
-            {selected && (
-              <polygon
-                points="2,2 272,2 294,24 294,122 2,122"
-                fill="none"
-                stroke={stroke}
-                strokeOpacity={0.32}
-                strokeWidth={6}
-              />
-            )}
-            <polygon
-              points="2,2 272,2 294,24 294,122 2,122"
-              fill={fill}
-              stroke={stroke}
-              strokeWidth={selected ? 2.5 : 1.75}
-              strokeLinejoin="miter"
-            />
-            <polygon
-              points="272,2 272,24 294,24"
-              fill={palette.isLight ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.12)'}
-              stroke={stroke}
-              strokeWidth={1.25}
-              strokeLinejoin="miter"
-            />
-          </>
-        )}
-      </svg>
 
       {/* Structured Left Inputs: Capabilities (multi), Context (multi), Typed Input (single) */}
       <Handle
