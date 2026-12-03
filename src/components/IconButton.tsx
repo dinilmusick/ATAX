@@ -29,15 +29,15 @@ export function IconButton({
   const variantClasses =
     variant === 'accent'
       ? active
-        ? 'bg-[#C83214] text-[#F7F3EC] border-[#E04819]'
-        : 'bg-[#261B17] text-[#E6DDD1] border-[#4A362D] hover:border-[#C83214] hover:text-[#F7F3EC]'
+        ? 'bg-[var(--atax-theme-accent)] text-[var(--atax-theme-node-text)] border-[var(--atax-theme-accent)]'
+        : 'bg-[var(--atax-theme-canvas-panel-strong)] text-[#E6DDD1] border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)] hover:text-[var(--atax-theme-node-text)]'
       : variant === 'ivory'
       ? active
-        ? 'bg-[#DFE4D8] text-[#18120F] border-[#DFE4D8]'
-        : 'bg-[#231814] text-[#D8CFC2] border-[#433129] hover:bg-[#2F211B] hover:text-[#F2EBE1]'
+        ? 'bg-[#DFE4D8] text-[var(--atax-theme-canvas)] border-[#DFE4D8]'
+        : 'bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-text-muted)] border-[#433129] hover:bg-[var(--atax-theme-canvas-panel-strong)] hover:text-[var(--atax-theme-text)]'
       : active
-      ? 'bg-[#C83214] text-[#F7F3EC] border-[#E04819]'
-      : 'bg-[#1F1512] text-[#CBBFB2] border-[#3F2E27] hover:bg-[#2B1D19] hover:text-[#F2EBE1] hover:border-[#6A4E42]';
+      ? 'bg-[var(--atax-theme-accent)] text-[var(--atax-theme-node-text)] border-[var(--atax-theme-accent)]'
+      : 'bg-[#1F1512] text-[#CBBFB2] border-[var(--atax-theme-node-border)] hover:bg-[#2B1D19] hover:text-[var(--atax-theme-text)] hover:border-[#6A4E42]';
 
   return (
     <div className="relative inline-flex items-center justify-center">
@@ -45,14 +45,14 @@ export function IconButton({
         type="button"
         aria-label={label}
         aria-pressed={active || undefined}
-        className={`peer relative inline-flex items-center justify-center w-10 h-10 border rounded-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E04819] cursor-pointer ${variantClasses} ${className}`}
+        className={`peer relative inline-flex items-center justify-center w-10 h-10 border rounded-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--atax-theme-accent)] cursor-pointer ${variantClasses} ${className}`}
         {...props}
       >
         {children}
       </button>
       <span
         role="tooltip"
-        className={`pointer-events-none absolute ${tooltipPos} z-50 whitespace-nowrap bg-[#DFE4D8] text-[#18120F] border border-[#8C7263] px-2.5 py-1 text-[11px] font-medium tracking-wide rounded-xs opacity-0 peer-hover:opacity-100 peer-focus-visible:opacity-100 transition-opacity duration-150`}
+        className={`pointer-events-none absolute ${tooltipPos} z-50 whitespace-nowrap bg-[#DFE4D8] text-[var(--atax-theme-canvas)] border border-[#8C7263] px-2.5 py-1 text-[11px] font-medium tracking-wide rounded-xs opacity-0 peer-hover:opacity-100 peer-focus-visible:opacity-100 transition-opacity duration-150`}
       >
         {label}
       </span>
