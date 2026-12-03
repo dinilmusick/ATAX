@@ -26,6 +26,14 @@ test('theme asset paths use canonical theme/mode/element naming and reject trave
     validateThemeAssetPath('theme-packs/obsidian-forge/dark/ui/toolbar.svg'),
     'theme-packs/obsidian-forge/dark/ui/toolbar.svg'
   );
+  assert.equal(
+    validateThemeAssetPath('theme-packs/obsidian-forge/dark/ui/tile.body.png'),
+    'theme-packs/obsidian-forge/dark/ui/tile.body.png'
+  );
+  assert.equal(
+    validateThemeAssetPath('theme-packs/obsidian-forge/dark/fonts/display.woff2'),
+    'theme-packs/obsidian-forge/dark/fonts/display.woff2'
+  );
   assert.throws(
     () => validateThemeAssetPath('theme-packs/aurelkeep/dark/nodes/vision.json'),
     /Invalid theme asset path/
@@ -113,11 +121,18 @@ test('theme discovery maps canonical filenames without a mapping manifest, inclu
       if (prefix === 'theme-packs/obsidian-forge/light/') {
         return new Response(JSON.stringify([
           { name: 'ui', id: null },
+          { name: 'fonts', id: null },
         ]), { status: 200 });
       }
       if (prefix === 'theme-packs/obsidian-forge/light/ui/') {
         return new Response(JSON.stringify([
           { name: 'toolbar.webp', id: 'file-3', metadata: { mimetype: 'image/webp', size: 512 } },
+          { name: 'tile.body.png', id: 'file-3b', metadata: { mimetype: 'image/png', size: 512 } },
+        ]), { status: 200 });
+      }
+      if (prefix === 'theme-packs/obsidian-forge/light/fonts/') {
+        return new Response(JSON.stringify([
+          { name: 'display.woff2', id: 'file-3f', metadata: { mimetype: 'font/woff2', size: 1024 } },
         ]), { status: 200 });
       }
       if (prefix === 'theme-packs/obsidian-forge/dark/') {
@@ -148,7 +163,11 @@ test('theme discovery maps canonical filenames without a mapping manifest, inclu
   assert.equal(themes[1].label, 'Obsidian Forge');
   assert.deepEqual(themes[1].modes, ['light', 'dark']);
   assert.equal(themes[1].assets[0].kind, 'ui');
-  assert.equal(themes[1].assets[1].kind, 'node-body');
+  assert.equal(themes[1].assets[0].role, 'tile');
+  assert.equal(themes[1].assets[1].kind, 'ui');
+  assert.equal(themes[1].assets[2].kind, 'font');
+  assert.equal(themes[1].assets[2].role, 'display');
+  assert.equal(themes[1].assets[3].kind, 'node-body');
   assert.ok(requests.some((url) => url.includes('/object/list/atax-theme-packs')));
 });
 
