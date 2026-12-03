@@ -10,8 +10,8 @@
 
   body {
     font-family: var(--font-sans);
-    background-color: #140D0B;
-    color: #F2EBE1;
+    background-color: var(--atax-theme-canvas);
+    color: var(--atax-theme-text);
   }
 
   h1, h2, h3, .font-display {
@@ -24,17 +24,20 @@
   }
 }
 
-/* Subtle HAYATE-inspired atmospheric background for flow canvases */
+/* Theme-aware atmospheric background for flow canvases */
 .hayate-contour-bg {
-  background-color: #140D0B;
+  background-color: var(--atax-theme-canvas);
   background-image:
-    radial-gradient(ellipse 75% 55% at 12% 88%, rgba(200, 50, 20, 0.14), transparent 60%),
-    radial-gradient(ellipse 60% 45% at 88% 12%, rgba(128, 72, 46, 0.14), transparent 62%);
+    var(--atax-theme-asset-ui-canvas, none),
+    radial-gradient(ellipse 75% 55% at 12% 88%, var(--atax-theme-accent-soft), transparent 60%),
+    radial-gradient(ellipse 60% 45% at 88% 12%, var(--atax-theme-accent-soft), transparent 62%);
+  background-size: cover, auto, auto;
+  background-position: center, center, center;
 }
 
-/* React Flow theme overrides aligned to HAYATE espresso + vermilion + sage-ivory */
+/* React Flow theme overrides */
 .react-flow__node {
-  font-family: var(--font-sans);
+  font-family: var(--atax-theme-font-body);
 }
 
 .react-flow__handle {
@@ -51,7 +54,7 @@
 }
 
 .react-flow__handle:hover {
-  box-shadow: 0 0 0 4px rgba(223, 107, 59, 0.55);
+  box-shadow: 0 0 0 4px var(--atax-theme-accent-soft);
 }
 
 .react-flow__edge-path {
@@ -63,24 +66,9 @@
 }
 
 .react-flow__minimap {
-  background-color: #1B120F !important;
-  border: 1px solid #3D2B24 !important;
-  border-radius: 2px !important;
-}
-
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
-  background: #140D0B;
-}
-::-webkit-scrollbar-thumb {
-  background: #3D2B24;
-  border-radius: 2px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: #C83214;
+  background-color: var(--atax-theme-canvas-panel) !important;
+  border: 1px solid var(--atax-theme-node-border) !important;
+  border-radius: var(--atax-theme-radius) !important;
 }
 
 /* Canonical durable execution activity pulse & active context glow */
@@ -157,23 +145,24 @@
 
 
 /* Extensible ATAX visual theme tokens. Semantic graph meaning is unchanged by themes. */
-:root{--atax-theme-canvas:#140D0B;--atax-theme-canvas-panel:#1A110E;--atax-theme-canvas-panel-strong:#241814;--atax-theme-grid:rgba(255,255,255,.08);--atax-theme-text:#F2EBE1;--atax-theme-text-muted:#A99C8A;--atax-theme-node-text:#F7F3EC;--atax-theme-node-muted:#CBD5E1;--atax-theme-node-border:#594238;--atax-theme-node-border-selected:#E4C27A;--atax-theme-edge:#A47B3B;--atax-theme-edge-selected:#E4C27A;--atax-theme-handle:#C79A4B;--atax-theme-handle-border:#2A211A;--atax-theme-accent:#C79A4B;--atax-theme-accent-soft:rgba(199,154,75,.2);--atax-theme-node-system:#30261D;--atax-theme-node-subsystem:#29221D;--atax-theme-node-branching:#33291F;--atax-theme-node-object:#27221C;--atax-theme-node-eval:#2C2431;--atax-theme-node-capability:#2B241D;--atax-theme-node-script:#211E19;--atax-theme-node-annotation:#332A20;--atax-theme-shadow:0 8px 24px rgba(0,0,0,.48);--atax-theme-radius:3px;--atax-theme-font-display:'Avenir Next','Segoe UI',system-ui,sans-serif;--atax-theme-font-body:'Segoe UI',system-ui,sans-serif;--atax-theme-font-mono:'JetBrains Mono',ui-monospace,monospace}
+:root{--atax-theme-canvas:#140D0B;--atax-theme-canvas-panel:#1A110E;--atax-theme-canvas-panel-strong:#241814;--atax-theme-grid:rgba(255,255,255,.08);--atax-theme-text:#F2EBE1;--atax-theme-text-muted:#A99C8A;--atax-theme-node-text:#F7F3EC;--atax-theme-node-muted:#CBD5E1;--atax-theme-node-border:#594238;--atax-theme-node-border-selected:#E4C27A;--atax-theme-edge:#A47B3B;--atax-theme-edge-selected:#E4C27A;--atax-theme-handle:#C79A4B;--atax-theme-handle-border:#2A211A;--atax-theme-accent:#C79A4B;--atax-theme-accent-soft:rgba(199,154,75,.2);--atax-theme-node-system:#30261D;--atax-theme-node-subsystem:#29221D;--atax-theme-node-branching:#33291F;--atax-theme-node-object:#27221C;--atax-theme-node-eval:#2C2431;--atax-theme-node-capability:#2B241D;--atax-theme-node-script:#211E19;--atax-theme-node-annotation:#332A20;--atax-theme-shadow:0 8px 24px rgba(0,0,0,.48);--atax-theme-radius:3px;--atax-theme-font-display:'Avenir Next','Segoe UI',system-ui,sans-serif;--atax-theme-font-body:'Segoe UI',system-ui,sans-serif;--atax-theme-font-mono:'JetBrains Mono',ui-monospace,monospace;--atax-theme-minimap-mask:rgba(18,12,10,.72)}
 html,body,#root{background-color:var(--atax-theme-canvas);color:var(--atax-theme-text)}body{font-family:var(--atax-theme-font-body)}.font-display{font-family:var(--atax-theme-font-display)}.font-mono,code,pre{font-family:var(--atax-theme-font-mono)}
 .react-flow__edge-path{stroke:var(--atax-theme-edge)!important}.react-flow__edge.selected .react-flow__edge-path{stroke:var(--atax-theme-edge-selected)!important}.react-flow__handle{background:var(--atax-theme-handle)!important;border-color:var(--atax-theme-handle-border)!important}.react-flow__minimap{background-color:var(--atax-theme-canvas-panel)!important;border-color:var(--atax-theme-node-border)!important}
 .atax-theme-grid{--xy-background-color:var(--atax-theme-canvas);--xy-background-pattern-color:var(--atax-theme-grid)}
 
 /* Theme bridge: legacy component utility classes remain semantically mapped to the active theme. */
-[class*="bg-[#140D0B]"]{background-color:var(--atax-theme-canvas)!important}
-[class*="bg-[#1A110E]"],[class*="bg-[#1B120F]"],[class*="bg-[#211613]"],[class*="bg-[#1D1411]"]{background-color:var(--atax-theme-canvas-panel)!important}
-[class*="bg-[#241814]"],[class*="bg-[#261B17]"],[class*="bg-[#2F211B]"],[class*="bg-[#2C1E19]"]{background-color:var(--atax-theme-canvas-panel-strong)!important}
+[class*="bg-[#140D0B]"],[class*="bg-[#120C0A]"],[class*="bg-[#160F0D]"],[class*="bg-[#16121E]"],[class*="bg-[#0D0A12]"],[class*="bg-[#0B0D14]"]{background-color:var(--atax-theme-canvas)!important}
+[class*="bg-[#1A110E]"],[class*="bg-[#1B120F]"],[class*="bg-[#211613]"],[class*="bg-[#1D1411]"],[class*="bg-[#170F0D]"],[class*="bg-[#18100D]"],[class*="bg-[#1F1512]"]{background-color:var(--atax-theme-canvas-panel)!important}
+[class*="bg-[#241814]"],[class*="bg-[#261B17]"],[class*="bg-[#2F211B]"],[class*="bg-[#2C1E19]"],[class*="bg-[#2A1C17]"],[class*="bg-[#2A1D18]"],[class*="bg-[#291B17]"],[class*="bg-[#332019]"],[class*="bg-[#33221C]"],[class*="bg-[#2B1D19]"],[class*="bg-[#2E1B15]"]{background-color:var(--atax-theme-canvas-panel-strong)!important}
 [class*="bg-[#F7F3EC]"],[class*="bg-[#F2EBE1]"]{background-color:var(--atax-theme-node-text)!important}
-[class*="text-[#F7F3EC]"],[class*="text-[#F2EBE1]"],[class*="text-[#E6DDD1]"]{color:var(--atax-theme-text)!important}
-[class*="text-[#D8CFC2]"],[class*="text-[#B9AA9D]"],[class*="text-[#A89688]"]{color:var(--atax-theme-text-muted)!important}
-[class*="border-[#382821]"],[class*="border-[#594238]"],[class*="border-[#3F2E27]"],[class*="border-[#4A362D]"],[class*="border-[#433129]"]{border-color:var(--atax-theme-node-border)!important}
+[class*="text-[#F7F3EC]"],[class*="text-[#F2EBE1]"],[class*="text-[#E6DDD1]"],[class*="text-[#DFE4D8]"],[class*="text-[#CBBFB2]"],[class*="text-[#E8CDB7]"]{color:var(--atax-theme-text)!important}
+[class*="text-[#D8CFC2]"],[class*="text-[#B9AA9D]"],[class*="text-[#A89688]"],[class*="text-[#A99688]"],[class*="text-[#9C8A7C]"],[class*="text-[#9E8B7E]"],[class*="text-[#89776B]"],[class*="text-[#806E62]"],[class*="text-[#8C7263]"],[class*="text-[#7C695D]"],[class*="text-[#7D6659]"],[class*="text-[#6E584B]"]{color:var(--atax-theme-text-muted)!important}
+[class*="placeholder-[#7C695D]"]::placeholder,[class*="placeholder-[#7D6659]"]::placeholder{color:var(--atax-theme-text-muted)!important}
+[class*="border-[#382821]"],[class*="border-[#594238]"],[class*="border-[#3F2E27]"],[class*="border-[#4A362D]"],[class*="border-[#433129]"],[class*="border-[#3B2A23]"],[class*="border-[#684331]"],[class*="border-[#2E201B]"],[class*="border-[#6A4E42]"]{border-color:var(--atax-theme-node-border)!important}
 [class*="bg-[#C83214]"],[class*="bg-[#C94A1B]"],[class*="bg-[#DF5926]"],[class*="bg-[#291711]"],[class*="bg-[#E04819]"]{background-color:var(--atax-theme-accent)!important}
 [class*="text-[#C83214]"],[class*="text-[#DF6B3B]"],[class*="text-[#E04819]"]{color:var(--atax-theme-accent)!important}
 [class*="border-[#C83214]"],[class*="border-[#DF6B3B]"],[class*="border-[#E04819]"]{border-color:var(--atax-theme-accent)!important}
-[class*="hover:bg-[#2F211B]"]:hover,[class*="hover:bg-[#2C1E19]"]:hover{background-color:var(--atax-theme-canvas-panel-strong)!important}
+[class*="hover:bg-[#2F211B]"]:hover,[class*="hover:bg-[#2C1E19]"]:hover,[class*="hover:bg-[#2A1C17]"]:hover,[class*="hover:bg-[#2A1D18]"]:hover,[class*="hover:bg-[#291B17]"]:hover,[class*="hover:bg-[#332019]"]:hover,[class*="hover:bg-[#33221C]"]:hover,[class*="hover:bg-[#2B1D19]"]:hover{background-color:var(--atax-theme-canvas-panel-strong)!important}
 [class*="hover:border-[#C83214]"]:hover,[class*="hover:border-[#DF6B3B]"]:hover{border-color:var(--atax-theme-accent)!important}
 [class*="hover:text-[#F7F3EC]"]:hover,[class*="hover:text-[#F2EBE1]"]:hover{color:var(--atax-theme-text)!important}
 *{scrollbar-color:var(--atax-theme-node-border) var(--atax-theme-canvas)}
@@ -182,26 +171,33 @@ html,body,#root{background-color:var(--atax-theme-canvas);color:var(--atax-theme
 *::-webkit-scrollbar-thumb{background:var(--atax-theme-node-border);border:2px solid var(--atax-theme-canvas)}
 *::-webkit-scrollbar-thumb:hover{background:var(--atax-theme-accent)}
 
+/* Theme-owned UI surface artwork (optional via theme-packs/<id>/<mode>/ui/*) */
+header { background-image: var(--atax-theme-asset-ui-topbar, none); background-size: cover; background-position: center; }
+[role="toolbar"] { background-image: var(--atax-theme-asset-ui-toolbar, none); background-size: cover; background-position: center; }
+
 /* Theme-owned node body artwork. Missing assets fall back to the existing semantic SVG/CSS body. */
-[data-node-shape="vision-arch"],
-[data-node-shape="goal-hexagon"],
-[data-node-shape="system-octagon"],
-[data-node-shape="subsystem-d-blade"],
-[data-node-shape="branch-miso-funnel"],
-[data-node-shape="branch-simo-prism"],
-[data-node-shape="object-variable"],
-[data-node-shape="field-break"] {
+[data-node-shape] {
   position: relative;
   isolation: isolate;
 }
 [data-node-shape="vision-arch"]::after { background-image: var(--atax-theme-asset-node-body-vision); }
 [data-node-shape="goal-hexagon"]::after { background-image: var(--atax-theme-asset-node-body-goal); }
+[data-node-shape="agent-task-chassis"]::after { background-image: var(--atax-theme-asset-node-body-agent_task, var(--atax-theme-asset-node-body-task)); }
+[data-node-shape="human-task-workbench"]::after { background-image: var(--atax-theme-asset-node-body-human_task, var(--atax-theme-asset-node-body-task)); }
 [data-node-shape="system-octagon"]::after { background-image: var(--atax-theme-asset-node-body-system); }
 [data-node-shape="subsystem-d-blade"]::after { background-image: var(--atax-theme-asset-node-body-subsystem); }
-[data-node-shape="branch-miso-funnel"]::after,
-[data-node-shape="branch-simo-prism"]::after { background-image: var(--atax-theme-asset-node-body-branching); }
+[data-node-shape="branch-miso-funnel"]::after { background-image: var(--atax-theme-asset-node-body-multi_in_single_out, var(--atax-theme-asset-node-body-branching)); }
+[data-node-shape="branch-simo-prism"]::after { background-image: var(--atax-theme-asset-node-body-single_in_multi_out, var(--atax-theme-asset-node-body-branching)); }
+[data-node-shape="branch-fan-out"]::after { background-image: var(--atax-theme-asset-node-body-fan_out, var(--atax-theme-asset-node-body-branching)); }
 [data-node-shape="object-variable"]::after { background-image: var(--atax-theme-asset-node-body-object_variable); }
 [data-node-shape="field-break"]::after { background-image: var(--atax-theme-asset-node-body-field_break); }
+[data-node-shape="eval-gate"]::after { background-image: var(--atax-theme-asset-node-body-eval_node); }
+[data-node-shape="attached-capability"]::after { background-image: var(--atax-theme-asset-node-body-attached_capability); }
+[data-node-shape="script-node"]::after { background-image: var(--atax-theme-asset-node-body-script_node); }
+[data-node-shape="task-checklist"]::after { background-image: var(--atax-theme-asset-node-body-task_checklist); }
+[data-node-shape="workflow-capability"]::after { background-image: var(--atax-theme-asset-node-body-capability); }
+[data-node-shape="workflow-aspect"]::after { background-image: var(--atax-theme-asset-node-body-capability_aspect); }
+[data-node-shape="sub-workflow"]::after { background-image: var(--atax-theme-asset-node-body-sub_workflow); }
 [data-node-shape]::after {
   content: '';
   position: absolute;
