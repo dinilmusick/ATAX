@@ -1,7 +1,8 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import type { SpriteIconPackId, SpriteRoleKey } from '../utils/spriteIcons';
 
-export type ATAXThemeId = 'aurelkeep' | 'hexcraft';
+export type ATAXThemeId = string;
+export type ATAXThemeMode = 'light' | 'dark';
 
 export interface ATAXThemeDefinition {
   id: ATAXThemeId;
@@ -43,7 +44,7 @@ export interface ATAXThemeDefinition {
 
 export const ATAX_THEMES: Record<ATAXThemeId, ATAXThemeDefinition> = {
   aurelkeep: {
-    id: 'aurelkeep',
+    id: 'aurelkeep',\n    mode: 'dark',
     label: 'AURELKEEP',
     description: 'Dark fortress stone, parchment, iron and restrained ember-gold',
     spriteIcons: {
@@ -89,7 +90,7 @@ export const ATAX_THEMES: Record<ATAXThemeId, ATAXThemeDefinition> = {
     },
   },
   hexcraft: {
-    id: 'hexcraft',
+    id: 'hexcraft',\n    mode: 'dark',
     label: 'HEXCRAFT',
     description: 'Bone, ember and elemental charcoal inspired by the Hexcraft icon set',
     spriteIcons: {
@@ -138,32 +139,141 @@ export const ATAX_THEMES: Record<ATAXThemeId, ATAXThemeDefinition> = {
 
 interface ATAXThemeContextValue {
   themeId: ATAXThemeId;
+  mode: ATAXThemeMode;
   theme: ATAXThemeDefinition;
+  availableThemes: ATAXThemeDefinition[];
   setThemeId: (themeId: ATAXThemeId) => void;
+  setMode: (mode: ATAXThemeMode) => void;
+  refreshThemes: () => Promise<void>;
 }
 
 const ATAXThemeContext = createContext<ATAXThemeContextValue | null>(null);
 
 const STORAGE_KEY = 'atax.ui.theme';
+const MODE_STORAGE_KEY = 'atax.ui.mode';
 
 function readStoredTheme(): ATAXThemeId {
   if (typeof window === 'undefined') return 'aurelkeep';
   const value = window.localStorage.getItem(STORAGE_KEY);
-  return value === 'hexcraft' || value === 'aurelkeep' ? value : 'aurelkeep';
+  return value?.trim() || 'aurelkeep';
+}
+
+function readStoredMode(): ATAXThemeMode {
+  if (typeof window === 'undefined') return 'dark';
+  return window.localStorage.getItem(MODE_STORAGE_KEY) === 'light' ? 'light' : 'dark';
+}
+
+function remoteThemeDefinition(pack: {
+  id: string;
+  label: string;
+  modes: ATAXThemeMode[];
+  assets: Array<{ mode: ATAXThemeMode; kind: 'node-body' | 'icon' | 'ui'; role: string; url: string }>;
+}): ATAXThemeDefinition {
+  const base = ATAX_THEMES[pack.id] || ATAX_THEMES.hexcraft;
+  const assetUrls: Record<string, string> = {};
+  for (const asset of pack.assets) {
+    assetUrls[`${asset.kind}:${asset.role}`] = asset.url;
+  }
+  return {
+    ...base,
+    id: pack.id,
+    label: pack.label,
+    description: `Supabase theme pack: ${pack.label}`,
+    mode: pack.modes.includes('dark') ? 'dark' : 'light',
+    assetUrls,
+  };
+}
+
+function applyMode(theme: ATAXThemeDefinition, mode: ATAXThemeMode): ATAXThemeDefinition {
+  if (mode === 'dark') return { ...theme, mode: 'dark' };
+  return {
+    ...theme,
+    mode: 'light',
+    tokens: {
+      ...theme.tokens,
+      canvas: '#F4F0E8',
+      canvasPanel: '#FBF8F1',
+      canvasPanelStrong: '#E9E1D4',
+      grid: 'rgba(76, 62, 47, 0.10)',
+      text: '#2C2822',
+      textMuted: '#756B5D',
+      nodeText: '#28231D',
+      nodeMuted: '#71675A',
+      nodeBorder: '#B9AA96',
+      nodeBorderSelected: '#8B6431',
+      edge: '#9A6A32',
+      edgeSelected: '#B57A36',
+      handle: '#A56F2D',
+      handleBorder: '#F4F0E8',
+      accent: '#A56F2D',
+      accentSoft: 'rgba(165, 111, 45, 0.16)',
+      nodeSystem: '#E8E0D4',
+      nodeSubsystem: '#E5DDD1',
+      nodeBranching: '#EAE0D2',
+      nodeObject: '#E6DED2',
+      nodeEval: '#E4DCE8',
+      nodeCapability: '#E8E0D4',
+      nodeScript: '#DED9D0',
+      nodeAnnotation: '#E9DFD2',
+      shadow: '0 5px 18px rgba(45, 35, 25, 0.18)',
+    },
+  };
 }
 
 export function ATAXThemeProvider({ children }: { children: React.ReactNode }) {
   const [themeId, setThemeIdState] = useState<ATAXThemeId>(readStoredTheme);
-  const theme = ATAX_THEMES[themeId];
+  const [mode, setModeState] = useState<ATAXThemeMode>(readStoredMode);
+  const [remoteThemes, setRemoteThemes] = useState<ATAXThemeDefinition[]>([]);
+
+  const refreshThemes = async () => {
+    try {
+      const response = await fetch('/api/settings/themes', { cache: 'no-store' });
+      if (!response.ok) return;
+      const payload = (await response.json()) as {
+        themes?: Array<{
+          id: string;
+          label: string;
+          modes: ATAXThemeMode[];
+          assets: Array<{ mode: ATAXThemeMode; kind: 'node-body' | 'icon' | 'ui'; role: string; url: string }>;
+        }>;
+      };
+      setRemoteThemes(
+        Array.isArray(payload.themes) ? payload.themes.map(remoteThemeDefinition) : []
+      );
+    } catch {
+      // Bundled themes remain the deterministic fallback when Storage is unavailable.
+    }
+  };
+
+  useEffect(() => {
+    void refreshThemes();
+  }, []);
+
+  const availableThemes = useMemo(() => {
+    const merged = new Map<string, ATAXThemeDefinition>();
+    for (const theme of Object.values(ATAX_THEMES)) merged.set(theme.id, theme);
+    for (const theme of remoteThemes) merged.set(theme.id, theme);
+    return [...merged.values()];
+  }, [remoteThemes]);
+
+  const selectedBase = availableThemes.find((candidate) => candidate.id === themeId)
+    || ATAX_THEMES.aurelkeep;
+  const theme = useMemo(() => applyMode(selectedBase, mode), [selectedBase, mode]);
 
   const setThemeId = (next: ATAXThemeId) => {
     setThemeIdState(next);
     window.localStorage.setItem(STORAGE_KEY, next);
   };
 
+  const setMode = (next: ATAXThemeMode) => {
+    setModeState(next);
+    window.localStorage.setItem(MODE_STORAGE_KEY, next);
+  };
+
   useEffect(() => {
     const root = document.documentElement;
-    root.dataset.ataxTheme = themeId;
+    root.dataset.ataxTheme = theme.id;
+    root.dataset.ataxMode = mode;
 
     const entries: Record<string, string> = {
       '--atax-theme-canvas': theme.tokens.canvas,
@@ -197,12 +307,18 @@ export function ATAXThemeProvider({ children }: { children: React.ReactNode }) {
       '--atax-theme-font-mono': theme.tokens.fontMono,
     };
 
-    for (const [name, value] of Object.entries(entries)) {
-      root.style.setProperty(name, value);
-    }
-  }, [theme, themeId]);
+    for (const [key, value] of Object.entries(entries)) root.style.setProperty(key, value);
 
-  const value = useMemo(() => ({ themeId, theme, setThemeId }), [theme, themeId]);
+    for (const [key, url] of Object.entries(theme.assetUrls || {})) {
+      const cssKey = key.replace(/[^a-z0-9_-]/gi, '-');
+      root.style.setProperty(`--atax-theme-asset-${cssKey}`, `url("${url}")`);
+    }
+  }, [theme, mode]);
+
+  const value = useMemo(
+    () => ({ themeId, mode, theme, availableThemes, setThemeId, setMode, refreshThemes }),
+    [themeId, mode, theme, availableThemes]
+  );
 
   return <ATAXThemeContext.Provider value={value}>{children}</ATAXThemeContext.Provider>;
 }
