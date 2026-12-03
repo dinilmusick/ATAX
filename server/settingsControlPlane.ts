@@ -8,6 +8,7 @@ import {
 import type { BackupPolicyInput } from '../tools/atax-mcp/backup-service.mjs';
 import type { ComputeRequestContract } from '../tools/atax-mcp/gravity-router.mjs';
 import { createVaultService, inspectSupabaseConnection, VaultError } from './supabaseVault.ts';
+import { discoverThemePacks } from './themeAssets.ts';
 
 export const SETTINGS_SESSION_COOKIE = 'atax_settings_session';
 export const SETTINGS_SESSION_TTL_SECONDS = 30 * 60;
@@ -296,6 +297,19 @@ export function createSettingsControlPlane(
       return { ok: false, status: 503, error: 'Instance owner not configured or session invalid.' };
     }
     return { ok: true, ownerSubject };
+  }
+
+  async function listThemes(request: Request) {
+    const auth = await requireSession(request);
+    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+    try {
+      return { body: { themes: await discoverThemePacks(env, fetcher) }, status: 200 };
+    } catch (err) {
+      return {
+        body: { error: err instanceof Error ? err.message : 'Theme registry unavailable.' },
+        status: err instanceof VaultError ? err.statusCode : 502,
+      };
+    }
   }
 
   async function listProviders(request: Request) {
@@ -630,6 +644,7 @@ export function createSettingsControlPlane(
     unlock,
     logout,
     listProviders,
+    listThemes,
     exportCredentials,
     importCredentials,
     capabilityOverview,
@@ -694,6 +709,11 @@ export async function dispatchSettingsRequest(
   if (request.method === 'POST' && path === '/api/settings/auth/logout') {
     const result = await controller.logout(request);
     return { status: result.status, body: result.body, headers: result.headers };
+  }
+
+  if (request.method === 'GET' && path === '/api/settings/themes') {
+    const result = await controller.listThemes(request);
+    return { status: result.status, body: result.body };
   }
 
   if (request.method === 'GET' && path === '/api/settings/providers') {
