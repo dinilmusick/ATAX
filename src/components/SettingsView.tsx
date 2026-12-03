@@ -39,7 +39,7 @@ async function jsonResponse<T>(response: Response): Promise<T> {
 }
 
 export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewProps) {
-  const { themeId, mode, availableThemes, setThemeId, setMode, refreshThemes } = useATAXTheme();
+  const { themeId, mode, theme, availableThemes, setThemeId, setMode, refreshThemes } = useATAXTheme();
   const [status, setStatus] = useState<SettingsStatusResponse | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(true);
   const [statusError, setStatusError] = useState<string | null>(null);
@@ -406,11 +406,11 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
     <div className="space-y-5 pb-8">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#382821] pb-4">
         <div className="space-y-1">
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#F7F3EC]">
+          <h1 className="atax-text-h1 tracking-tight text-[#F7F3EC]">
             Settings &amp; Accounts
           </h1>
           {status?.backend.hostLabel && (
-            <p className="text-[11px] font-mono text-[#9E8B7E]">
+            <p className="atax-text-small font-mono text-[#9E8B7E]">
               Substrate: {status.backend.hostLabel}
             </p>
           )}
@@ -429,6 +429,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
               />
               <button
                 type="button"
+                data-theme-surface="button"
                 aria-label="Export JSON"
                 title="Export JSON"
                 disabled={exporting}
@@ -439,6 +440,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
               </button>
               <button
                 type="button"
+                data-theme-surface="button"
                 aria-label="Import JSON"
                 title="Import JSON"
                 disabled={importing}
@@ -449,6 +451,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
               </button>
               <button
                 type="button"
+                data-theme-surface="button"
                 aria-label="Lock Vault"
                 title="Lock Vault"
                 onClick={() => void handleLock()}
@@ -460,6 +463,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
           )}
           <button
             type="button"
+            data-theme-surface="button"
             aria-label="Refresh settings status"
             title="Refresh"
             onClick={() => void loadStatus()}
@@ -486,22 +490,23 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
         </div>
       )}
 
-      <section className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4 space-y-4">
+      <section data-theme-surface="section" className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2 text-[11px] font-mono uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
+            <div className="flex items-center gap-2 atax-text-label text-[var(--atax-theme-text-muted)]">
               <Palette className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
               Appearance
             </div>
-            <h2 className="mt-1 text-sm font-semibold text-[var(--atax-theme-node-text)]">Themes</h2>
-            <p className="mt-1 text-xs text-[var(--atax-theme-text-muted)]">
+            <h2 className="mt-1 atax-text-h2 text-[var(--atax-theme-node-text)]">Themes</h2>
+            <p className="mt-1 atax-text-body text-[var(--atax-theme-text-muted)]">
               Theme packs are discovered from Supabase Storage using canonical filenames. No mapping file is required.
             </p>
           </div>
           <button
             type="button"
+            data-theme-surface="button"
             onClick={() => void refreshThemes()}
-            className="inline-flex items-center gap-2 px-3 py-2 text-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-text)] rounded-sm hover:border-[var(--atax-theme-accent)]"
+            className="inline-flex items-center gap-2 px-3 py-2 atax-text-small border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-text)] rounded-sm hover:border-[var(--atax-theme-accent)] cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             Refresh packs
@@ -510,12 +515,12 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label className="space-y-1.5">
-            <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--atax-theme-text-muted)]">Theme pack</span>
+            <span className="atax-text-label text-[var(--atax-theme-text-muted)]">Theme pack</span>
             <select
               aria-label="Theme pack"
               value={themeId}
               onChange={(event) => setThemeId(event.target.value)}
-              className="w-full h-9 rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] px-3 text-xs text-[var(--atax-theme-text)] outline-none focus:border-[var(--atax-theme-accent)]"
+              className="w-full h-9 rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] px-3 atax-text-body text-[var(--atax-theme-text)] outline-none focus:border-[var(--atax-theme-accent)]"
             >
               {availableThemes.map((themeOption) => (
                 <option key={themeOption.id} value={themeOption.id}>{themeOption.label}</option>
@@ -524,13 +529,14 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
           </label>
 
           <div className="space-y-1.5">
-            <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--atax-theme-text-muted)]">Appearance mode</span>
+            <span className="atax-text-label text-[var(--atax-theme-text-muted)]">Appearance mode</span>
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
+                data-theme-surface="button"
                 aria-pressed={mode === 'light'}
                 onClick={() => setMode('light')}
-                className={`inline-flex items-center justify-center gap-2 h-9 rounded-sm border text-xs transition-colors ${
+                className={`inline-flex items-center justify-center gap-2 h-9 rounded-sm border atax-text-small transition-colors cursor-pointer ${
                   mode === 'light'
                     ? 'border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)]'
                     : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text-muted)]'
@@ -540,9 +546,10 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
               </button>
               <button
                 type="button"
+                data-theme-surface="button"
                 aria-pressed={mode === 'dark'}
                 onClick={() => setMode('dark')}
-                className={`inline-flex items-center justify-center gap-2 h-9 rounded-sm border text-xs transition-colors ${
+                className={`inline-flex items-center justify-center gap-2 h-9 rounded-sm border atax-text-small transition-colors cursor-pointer ${
                   mode === 'dark'
                     ? 'border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)]'
                     : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text-muted)]'
@@ -554,19 +561,19 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
           </div>
         </div>
 
-        <div className="text-[10px] font-mono text-[var(--atax-theme-text-muted)]">
-          {availableThemes.length} theme pack(s) available · mode: {mode}
+        <div className="atax-text-mono text-[var(--atax-theme-text-muted)]">
+          {availableThemes.length} theme pack(s) available · mode: {mode} · fonts: {theme.fontPack.label}
         </div>
       </section>
 
       {!authenticated ? (
-        <section className="border border-[#4A362D] bg-[#1A110E] px-5 py-6 rounded-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <section data-theme-surface="section" className="border border-[#4A362D] bg-[#1A110E] px-5 py-6 rounded-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
-            <div className="flex items-center gap-2 text-[11px] font-mono uppercase tracking-wider text-[#A89688]">
+            <div className="flex items-center gap-2 atax-text-label text-[#A89688]">
               <KeyRound className="w-3.5 h-3.5 text-[#DF6B3B]" />
               Vault Locked
             </div>
-            <h2 className="text-sm font-semibold text-[#F7F3EC]">
+            <h2 className="atax-text-h2 text-[#F7F3EC]">
               Unlock Vault
             </h2>
           </div>
@@ -579,10 +586,11 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
                 value={passkey}
                 onChange={(e) => setPasskey(e.target.value)}
                 placeholder="Enter instance passkey"
-                className="w-64 px-3 py-2 text-xs border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm outline-none focus:border-[#DF6B3B]"
+                className="w-64 px-3 py-2 atax-text-small border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm outline-none focus:border-[#DF6B3B]"
               />
               <button
                 type="submit"
+                data-theme-surface="button"
                 aria-label="Unlock"
                 title="Unlock"
                 disabled={unlocking || !status?.backend.reachable}
