@@ -33,7 +33,7 @@ function HayateCrest() {
         strokeWidth="1.75"
         strokeLinejoin="miter"
       />
-      <circle cx="21" cy="8" r="2.2" fill="#C83214" />
+      <circle cx="21" cy="8" r="2.2" fill="var(--atax-theme-accent)" />
     </svg>
   );
 }
@@ -73,13 +73,13 @@ function AppContent() {
   }, []);
 
   return (
-    <div className="min-h-screen bg-[#140D0B] text-[#F2EBE1] flex flex-col">
+    <div className="min-h-screen bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] flex flex-col">
       {/* Top Bar: Wordmark — Icon-Only Tab Navigation — Icon-Only Primary Action */}
-      <header className="border-b border-[#382821] bg-[#1A110E] sticky top-0 z-40">
+      <header className="border-b border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] sticky top-0 z-40">
         <div className="max-w-[1440px] mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-8">
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <HayateCrest />
-            <span className="font-display text-base sm:text-lg font-bold tracking-[0.14em] uppercase text-[#F7F3EC] whitespace-nowrap hidden sm:inline">
+            <span className="font-display text-base sm:text-lg font-bold tracking-[0.14em] uppercase text-[var(--atax-theme-node-text)] whitespace-nowrap hidden sm:inline">
               ATAX
             </span>
           </div>
@@ -147,7 +147,7 @@ function AppContent() {
               tooltipSide="left"
               onClick={handleRefresh}
             >
-              <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-[#E04819]' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-[var(--atax-theme-accent)]' : ''}`} />
             </IconButton>
           </div>
         </div>
