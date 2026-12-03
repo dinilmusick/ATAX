@@ -1,46 +1,145 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import type { SpriteIconPackId, SpriteRoleKey } from '../utils/spriteIcons';
+import { DEFAULT_NODE_SPRITE_ICONS, type SpriteIconPackId, type SpriteRoleKey } from '../utils/spriteIcons';
 
 export type ATAXThemeId = string;
 export type ATAXThemeMode = 'light' | 'dark';
 
+export interface ATAXThemeTokens {
+  canvas: string;
+  canvasPanel: string;
+  canvasPanelStrong: string;
+  grid: string;
+  text: string;
+  textMuted: string;
+  nodeText: string;
+  nodeMuted: string;
+  nodeBorder: string;
+  nodeBorderSelected: string;
+  edge: string;
+  edgeSelected: string;
+  handle: string;
+  handleBorder: string;
+  accent: string;
+  accentSoft: string;
+  nodeSystem: string;
+  nodeSubsystem: string;
+  nodeBranching: string;
+  nodeObject: string;
+  nodeEval: string;
+  nodeCapability: string;
+  nodeScript: string;
+  nodeAnnotation: string;
+  shadow: string;
+  radius: string;
+  fontDisplay: string;
+  fontBody: string;
+  fontMono: string;
+}
+
 export interface ATAXThemeDefinition {
   mode: ATAXThemeMode;
   assetUrls?: Record<string, string>;
+  modeAssets?: Record<ATAXThemeMode, Record<string, string>>;
+  isDerived?: boolean;
   id: ATAXThemeId;
   label: string;
   description: string;
   spriteIcons: Partial<Record<SpriteRoleKey, SpriteIconPackId>>;
-  tokens: {
-    canvas: string;
-    canvasPanel: string;
-    canvasPanelStrong: string;
-    grid: string;
-    text: string;
-    textMuted: string;
-    nodeText: string;
-    nodeMuted: string;
-    nodeBorder: string;
-    nodeBorderSelected: string;
-    edge: string;
-    edgeSelected: string;
-    handle: string;
-    handleBorder: string;
-    accent: string;
-    accentSoft: string;
-    nodeSystem: string;
-    nodeSubsystem: string;
-    nodeBranching: string;
-    nodeObject: string;
-    nodeEval: string;
-    nodeCapability: string;
-    nodeScript: string;
-    nodeAnnotation: string;
-    shadow: string;
-    radius: string;
-    fontDisplay: string;
-    fontBody: string;
-    fontMono: string;
+  tokens: ATAXThemeTokens;
+}
+
+function hashThemeId(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i += 1) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+function hslToHex(h: number, s: number, l: number): string {
+  const hue = ((h % 360) + 360) % 360;
+  const sat = Math.max(0, Math.min(100, s)) / 100;
+  const lig = Math.max(0, Math.min(100, l)) / 100;
+  const a = sat * Math.min(lig, 1 - lig);
+  const f = (n: number) => {
+    const k = (n + hue / 30) % 12;
+    const color = lig - a * Math.max(Math.min(k - 3, 9 - k, 1), -1);
+    return Math.round(255 * color).toString(16).padStart(2, '0');
+  };
+  return `#${f(0)}${f(8)}${f(4)}`.toUpperCase();
+}
+
+export function deriveThemeTokensFromId(id: string, mode: ATAXThemeMode): ATAXThemeTokens {
+  const seed = hashThemeId(id);
+  const hue = seed % 360;
+  const hue2 = (hue + 38) % 360;
+  const hue3 = (hue + 210) % 360;
+
+  if (mode === 'light') {
+    return {
+      canvas: hslToHex(hue, 20, 94),
+      canvasPanel: hslToHex(hue, 22, 97),
+      canvasPanelStrong: hslToHex(hue, 18, 89),
+      grid: `hsla(${hue}, 24%, 25%, 0.11)`,
+      text: hslToHex(hue, 24, 15),
+      textMuted: hslToHex(hue, 14, 41),
+      nodeText: hslToHex(hue, 26, 14),
+      nodeMuted: hslToHex(hue, 14, 39),
+      nodeBorder: hslToHex(hue, 18, 66),
+      nodeBorderSelected: hslToHex(hue, 65, 38),
+      edge: hslToHex(hue, 58, 40),
+      edgeSelected: hslToHex(hue, 72, 46),
+      handle: hslToHex(hue, 62, 42),
+      handleBorder: hslToHex(hue, 20, 94),
+      accent: hslToHex(hue, 68, 42),
+      accentSoft: `hsla(${hue}, 68%, 42%, 0.16)`,
+      nodeSystem: hslToHex(hue, 22, 87),
+      nodeSubsystem: hslToHex(hue2, 20, 86),
+      nodeBranching: hslToHex(hue3, 20, 87),
+      nodeObject: hslToHex((hue + 145) % 360, 20, 86),
+      nodeEval: hslToHex((hue + 275) % 360, 20, 87),
+      nodeCapability: hslToHex(hue, 24, 88),
+      nodeScript: hslToHex((hue + 160) % 360, 18, 85),
+      nodeAnnotation: hslToHex(hue2, 22, 88),
+      shadow: '0 6px 20px rgba(24, 24, 28, 0.16)',
+      radius: '3px',
+      fontDisplay: "'Avenir Next', 'Segoe UI', system-ui, sans-serif",
+      fontBody: "'Segoe UI', system-ui, sans-serif",
+      fontMono: "'JetBrains Mono', ui-monospace, monospace",
+    };
+  }
+
+  return {
+    canvas: hslToHex(hue, 22, 7),
+    canvasPanel: hslToHex(hue, 20, 10),
+    canvasPanelStrong: hslToHex(hue, 18, 14),
+    grid: `hsla(${hue}, 40%, 70%, 0.10)`,
+    text: hslToHex(hue, 18, 90),
+    textMuted: hslToHex(hue, 12, 62),
+    nodeText: hslToHex(hue, 20, 93),
+    nodeMuted: hslToHex(hue, 14, 68),
+    nodeBorder: hslToHex(hue, 22, 34),
+    nodeBorderSelected: hslToHex(hue, 72, 62),
+    edge: hslToHex(hue, 56, 48),
+    edgeSelected: hslToHex(hue, 76, 65),
+    handle: hslToHex(hue, 66, 54),
+    handleBorder: hslToHex(hue, 22, 12),
+    accent: hslToHex(hue, 68, 54),
+    accentSoft: `hsla(${hue}, 68%, 54%, 0.20)`,
+    nodeSystem: hslToHex(hue, 26, 15),
+    nodeSubsystem: hslToHex(hue2, 24, 15),
+    nodeBranching: hslToHex(hue3, 24, 16),
+    nodeObject: hslToHex((hue + 145) % 360, 24, 15),
+    nodeEval: hslToHex((hue + 275) % 360, 24, 16),
+    nodeCapability: hslToHex(hue, 24, 16),
+    nodeScript: hslToHex((hue + 160) % 360, 22, 13),
+    nodeAnnotation: hslToHex(hue2, 22, 16),
+    shadow: '0 8px 24px rgba(0, 0, 0, 0.48)',
+    radius: '3px',
+    fontDisplay: "'Avenir Next', 'Segoe UI', system-ui, sans-serif",
+    fontBody: "'Segoe UI', system-ui, sans-serif",
+    fontMono: "'JetBrains Mono', ui-monospace, monospace",
   };
 }
 
@@ -173,26 +272,71 @@ function remoteThemeDefinition(pack: {
   modes: ATAXThemeMode[];
   assets: Array<{ mode: ATAXThemeMode; kind: 'node-body' | 'icon' | 'ui'; role: string; url: string }>;
 }): ATAXThemeDefinition {
-  const base = ATAX_THEMES[pack.id] || ATAX_THEMES.hexcraft;
-  const assetUrls: Record<string, string> = {};
+  const bundled = ATAX_THEMES[pack.id];
+  const modeAssets: Record<ATAXThemeMode, Record<string, string>> = {
+    light: {},
+    dark: {},
+  };
   for (const asset of pack.assets) {
-    assetUrls[`${asset.kind}:${asset.role}`] = asset.url;
+    modeAssets[asset.mode][`${asset.kind}:${asset.role}`] = asset.url;
   }
+  const preferredMode: ATAXThemeMode = pack.modes.includes('dark') ? 'dark' : 'light';
+  const activeAssets =
+    Object.keys(modeAssets[preferredMode]).length > 0
+      ? modeAssets[preferredMode]
+      : modeAssets[preferredMode === 'dark' ? 'light' : 'dark'];
+
+  if (bundled) {
+    return {
+      ...bundled,
+      id: pack.id,
+      label: pack.label,
+      mode: preferredMode,
+      modeAssets,
+      assetUrls: activeAssets,
+    };
+  }
+
   return {
-    ...base,
     id: pack.id,
     label: pack.label,
     description: `Supabase theme pack: ${pack.label}`,
-    mode: pack.modes.includes('dark') ? 'dark' : 'light',
-    assetUrls,
+    mode: preferredMode,
+    isDerived: true,
+    spriteIcons: DEFAULT_NODE_SPRITE_ICONS,
+    tokens: deriveThemeTokensFromId(pack.id, preferredMode),
+    modeAssets,
+    assetUrls: activeAssets,
   };
 }
 
 function applyMode(theme: ATAXThemeDefinition, mode: ATAXThemeMode): ATAXThemeDefinition {
-  if (mode === 'dark') return { ...theme, mode: 'dark' };
+  const modeSpecificAssets = theme.modeAssets?.[mode];
+  const fallbackAssets = theme.modeAssets?.[mode === 'dark' ? 'light' : 'dark'];
+  const assetUrls =
+    modeSpecificAssets && Object.keys(modeSpecificAssets).length > 0
+      ? modeSpecificAssets
+      : fallbackAssets && Object.keys(fallbackAssets).length > 0
+        ? fallbackAssets
+        : theme.assetUrls;
+
+  if (theme.isDerived) {
+    return {
+      ...theme,
+      mode,
+      assetUrls,
+      tokens: deriveThemeTokensFromId(theme.id, mode),
+    };
+  }
+
+  if (mode === 'dark') {
+    return { ...theme, mode: 'dark', assetUrls };
+  }
+
   return {
     ...theme,
     mode: 'light',
+    assetUrls,
     tokens: {
       ...theme.tokens,
       canvas: '#F4F0E8',
@@ -222,6 +366,17 @@ function applyMode(theme: ATAXThemeDefinition, mode: ATAXThemeMode): ATAXThemeDe
       shadow: '0 5px 18px rgba(45, 35, 25, 0.18)',
     },
   };
+}
+
+export function resolveThemedNodeColor(
+  customBodyColor: string | undefined,
+  legacyDefault: string,
+  themeTokenColor: string
+): string {
+  if (customBodyColor && customBodyColor.toLowerCase() !== legacyDefault.toLowerCase()) {
+    return customBodyColor;
+  }
+  return themeTokenColor;
 }
 
 export function ATAXThemeProvider({ children }: { children: React.ReactNode }) {
@@ -309,9 +464,16 @@ export function ATAXThemeProvider({ children }: { children: React.ReactNode }) {
       '--atax-theme-font-display': theme.tokens.fontDisplay,
       '--atax-theme-font-body': theme.tokens.fontBody,
       '--atax-theme-font-mono': theme.tokens.fontMono,
+      '--atax-theme-minimap-mask': mode === 'light' ? 'rgba(244, 240, 232, 0.72)' : 'rgba(18, 12, 10, 0.72)',
     };
 
     for (const [key, value] of Object.entries(entries)) root.style.setProperty(key, value);
+
+    for (const prop of Array.from(root.style)) {
+      if (prop.startsWith('--atax-theme-asset-')) {
+        root.style.removeProperty(prop);
+      }
+    }
 
     for (const [key, url] of Object.entries(theme.assetUrls || {})) {
       const cssKey = key.replace(/[^a-z0-9_-]/gi, '-');
