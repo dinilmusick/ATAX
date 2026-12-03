@@ -4770,7 +4770,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               variant={BackgroundVariant.Dots}
               gap={24}
               size={1.2}
-              color="#3D2B24"
+              color="var(--atax-theme-grid)"
             />
             <MiniMap
               style={{ width: 136, height: 84 }}
