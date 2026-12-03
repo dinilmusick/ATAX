@@ -43,6 +43,7 @@ export function IconButton({
     <div className="relative inline-flex items-center justify-center">
       <button
         type="button"
+        data-theme-surface="button"
         aria-label={label}
         aria-pressed={active || undefined}
         className={`peer relative inline-flex items-center justify-center w-10 h-10 border rounded-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--atax-theme-accent)] cursor-pointer ${variantClasses} ${className}`}
@@ -52,7 +53,7 @@ export function IconButton({
       </button>
       <span
         role="tooltip"
-        className={`pointer-events-none absolute ${tooltipPos} z-50 whitespace-nowrap bg-[#DFE4D8] text-[var(--atax-theme-canvas)] border border-[#8C7263] px-2.5 py-1 text-[11px] font-medium tracking-wide rounded-xs opacity-0 peer-hover:opacity-100 peer-focus-visible:opacity-100 transition-opacity duration-150`}
+        className={`pointer-events-none absolute ${tooltipPos} z-50 whitespace-nowrap bg-[#DFE4D8] text-[var(--atax-theme-canvas)] border border-[#8C7263] px-2.5 py-1 atax-text-small font-medium tracking-wide rounded-xs opacity-0 peer-hover:opacity-100 peer-focus-visible:opacity-100 transition-opacity duration-150`}
       >
         {label}
       </span>

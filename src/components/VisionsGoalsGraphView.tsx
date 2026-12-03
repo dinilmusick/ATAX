@@ -452,7 +452,7 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
         </div>
         <div className="flex-1 flex items-center justify-center min-h-0 w-full">
           <h3
-            className="font-display w-full text-center"
+            className="atax-text-node-title w-full text-center"
             style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
             title={vision.title}
           >
@@ -594,7 +594,7 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
         </div>
         <div className="flex-1 flex items-center justify-center min-h-0 w-full">
           <h3
-            className="font-display w-full text-center"
+            className="atax-text-node-title w-full text-center"
             style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
             title={goal.title}
           >
@@ -773,7 +773,7 @@ const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
         </div>
         <div className="flex-1 flex items-center justify-center min-h-0 w-full">
           <h3
-            className="font-display w-full text-center"
+            className="atax-text-node-title w-full text-center"
             style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
             title={task.title}
           >
@@ -5097,6 +5097,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         {/* Sidebar Detail & Editor Panel */}
         {activeSelectedItem && (
           <aside
+            data-theme-surface="panel"
             aria-label="Vision, Goal, Task or Branching node details"
             className="absolute top-4 right-4 bottom-4 w-full max-w-sm z-30 bg-[#DFE4D8] text-[#18120F] border border-[#8C7263] shadow-2xl flex flex-col overflow-hidden rounded-sm"
           >
@@ -5114,7 +5115,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     }
                   />
                 )}
-                <h2 className="font-display text-lg font-bold tracking-tight text-[#18120F] truncate">
+                <h2 className="atax-text-h2 text-lg tracking-tight text-[#18120F] truncate">
                   {activeSelectedItem.kind === 'edge'
                     ? activeSelectedItem.data.label || 'Flow Edge'
                     : activeSelectedItem.kind === 'object_variable'

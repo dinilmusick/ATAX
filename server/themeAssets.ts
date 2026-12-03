@@ -9,6 +9,12 @@ export const THEME_ALLOWED_MIME_TYPES = [
   'image/jpeg',
   'image/gif',
   'image/svg+xml',
+  'font/woff2',
+  'font/woff',
+  'font/ttf',
+  'font/otf',
+  'application/font-woff',
+  'application/font-woff2',
 ];
 
 export type ThemeMode = 'light' | 'dark';
@@ -16,7 +22,7 @@ export type ThemeMode = 'light' | 'dark';
 export interface ThemeAssetRecord {
   path: string;
   mode: ThemeMode;
-  kind: 'node-body' | 'icon' | 'ui';
+  kind: 'node-body' | 'icon' | 'ui' | 'font';
   role: string;
   url: string;
   contentType: string | null;
@@ -37,7 +43,8 @@ type StorageObject = {
 };
 
 const SAFE_SEGMENT = /^[a-z0-9][a-z0-9_-]{0,63}$/;
-const EXTENSIONS = new Set(['png', 'webp', 'jpg', 'jpeg', 'gif', 'svg']);
+const IMAGE_EXTENSIONS = new Set(['png', 'webp', 'jpg', 'jpeg', 'gif', 'svg']);
+const FONT_EXTENSIONS = new Set(['woff2', 'woff', 'ttf', 'otf']);
 const ALLOWED_MIME_SET = new Set(THEME_ALLOWED_MIME_TYPES);
 
 function normalizeMimeType(raw: string | null | undefined): string | null {
@@ -47,14 +54,26 @@ function normalizeMimeType(raw: string | null | undefined): string | null {
 }
 
 function parseAssetPath(path: string): Omit<ThemeAssetRecord, 'url' | 'contentType' | 'size'> | null {
-  const match = path.match(/^theme-packs\/([^/]+)\/(light|dark)\/(nodes|icons|ui)\/([^/]+)\.([a-z0-9]+)$/i);
+  const match = path.match(/^theme-packs\/([^/]+)\/(light|dark)\/(nodes|icons|ui|fonts)\/([^/]+)\.([a-z0-9]+)$/i);
   if (!match) return null;
   const [, id, mode, folder, filename, ext] = match;
-  if (!SAFE_SEGMENT.test(id) || !EXTENSIONS.has(ext.toLowerCase())) return null;
+  const lowerExt = ext.toLowerCase();
+  if (!SAFE_SEGMENT.test(id)) return null;
 
+  if (folder === 'fonts') {
+    if (!FONT_EXTENSIONS.has(lowerExt) || !/^([a-z0-9_-]+)$/i.test(filename)) return null;
+    return {
+      path,
+      mode: mode.toLowerCase() as ThemeMode,
+      kind: 'font',
+      role: filename.toLowerCase(),
+    };
+  }
+
+  if (!IMAGE_EXTENSIONS.has(lowerExt)) return null;
   if (folder === 'nodes' && !/^([a-z0-9_-]+)\.body$/i.test(filename)) return null;
   if (folder === 'icons' && !/^([a-z0-9_-]+)\.sprite$/i.test(filename)) return null;
-  if (folder === 'ui' && !/^([a-z0-9_-]+)$/i.test(filename)) return null;
+  if (folder === 'ui' && !/^([a-z0-9_-]+)(?:\.body)?$/i.test(filename)) return null;
 
   return {
     path,
@@ -64,7 +83,7 @@ function parseAssetPath(path: string): Omit<ThemeAssetRecord, 'url' | 'contentTy
       ? filename.replace(/\.body$/i, '')
       : folder === 'icons'
         ? filename.replace(/\.sprite$/i, '')
-        : filename
+        : filename.replace(/\.body$/i, '')
     ).toLowerCase(),
   };
 }

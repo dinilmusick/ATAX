@@ -223,7 +223,7 @@ export function AccountsTilesView({
         </div>
       )}
 
-      <section className="border border-[#3F2E27] bg-[#1A110E] rounded-sm overflow-hidden">
+      <section data-theme-surface="section" className="border border-[#3F2E27] bg-[#1A110E] rounded-sm overflow-hidden">
         <DndTileGrid
           items={orderedAccounts}
           onReorder={setTileOrder}
@@ -307,6 +307,7 @@ export function AccountsTilesView({
           trailingSlot={
             <button
               type="button"
+              data-theme-surface="tile"
               data-add-account-tile="true"
               onClick={openCreateDialog}
               aria-label="Add Account"
@@ -326,13 +327,14 @@ export function AccountsTilesView({
         >
           <div
             role="dialog"
+            data-theme-surface="panel"
             aria-label={isRotating ? `Rotate ${activeEntry.label} Account` : 'Create Account'}
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-lg bg-[#160E0C] border border-[#4A362D] rounded-sm shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
           >
             <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-[#382821] bg-[#1A110E]">
               <div className="min-w-0">
-                <h2 className="font-display text-base font-bold text-[#F7F3EC]">
+                <h2 className="atax-text-h2 text-[#F7F3EC]">
                   {isRotating ? `Rotate ${activeEntry.label} Credential` : 'Add Account'}
                 </h2>
               </div>

@@ -4,6 +4,15 @@ import { DEFAULT_NODE_SPRITE_ICONS, type SpriteIconPackId, type SpriteRoleKey } 
 export type ATAXThemeId = string;
 export type ATAXThemeMode = 'light' | 'dark';
 
+export interface ATAXFontPack {
+  id: string;
+  label: string;
+  display: string;
+  body: string;
+  mono: string;
+  googleFontsUrl: string;
+}
+
 export interface ATAXThemeTokens {
   canvas: string;
   canvasPanel: string;
@@ -38,6 +47,7 @@ export interface ATAXThemeTokens {
 
 export interface ATAXThemeDefinition {
   mode: ATAXThemeMode;
+  fontPack: ATAXFontPack;
   assetUrls?: Record<string, string>;
   modeAssets?: Record<ATAXThemeMode, Record<string, string>>;
   isDerived?: boolean;
@@ -48,6 +58,65 @@ export interface ATAXThemeDefinition {
   tokens: ATAXThemeTokens;
 }
 
+export const ATAX_FONT_PACKS: Record<string, ATAXFontPack> = {
+  aurelkeep: {
+    id: 'aurelkeep',
+    label: 'Fortress Serif & Sans',
+    display: "'Cinzel', Georgia, serif",
+    body: "'Plus Jakarta Sans', 'Segoe UI', system-ui, sans-serif",
+    mono: "'JetBrains Mono', ui-monospace, monospace",
+    googleFontsUrl:
+      'https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap',
+  },
+  hexcraft: {
+    id: 'hexcraft',
+    label: 'Elemental Geometric & Plex',
+    display: "'Space Grotesk', system-ui, sans-serif",
+    body: "'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif",
+    mono: "'IBM Plex Mono', ui-monospace, monospace",
+    googleFontsUrl:
+      'https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@600;700&family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600;700&display=swap',
+  },
+  obsidian: {
+    id: 'obsidian',
+    label: 'Arcane Editorial',
+    display: "'Cormorant Garamond', Georgia, serif",
+    body: "'Inter', system-ui, sans-serif",
+    mono: "'Fira Code', ui-monospace, monospace",
+    googleFontsUrl:
+      'https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Inter:wght@400;500;600;700&family=Fira+Code:wght@400;500;600;700&display=swap',
+  },
+  cyber: {
+    id: 'cyber',
+    label: 'Cybernetic Tech',
+    display: "'Chakra Petch', system-ui, sans-serif",
+    body: "'Manrope', system-ui, sans-serif",
+    mono: "'Share Tech Mono', ui-monospace, monospace",
+    googleFontsUrl:
+      'https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=Manrope:wght@400;500;600;700&family=Share+Tech+Mono&display=swap',
+  },
+  foundry: {
+    id: 'foundry',
+    label: 'Foundry Brutalist',
+    display: "'Syne', system-ui, sans-serif",
+    body: "'DM Sans', system-ui, sans-serif",
+    mono: "'Space Mono', ui-monospace, monospace",
+    googleFontsUrl:
+      'https://fonts.googleapis.com/css2?family=Syne:wght@600;700&family=DM+Sans:wght@400;500;700&family=Space+Mono:wght@400;700&display=swap',
+  },
+  citadel: {
+    id: 'citadel',
+    label: 'Citadel Kinetic',
+    display: "'Oxanium', system-ui, sans-serif",
+    body: "'Source Sans 3', system-ui, sans-serif",
+    mono: "'JetBrains Mono', ui-monospace, monospace",
+    googleFontsUrl:
+      'https://fonts.googleapis.com/css2?family=Oxanium:wght@600;700&family=Source+Sans+3:wght@400;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap',
+  },
+};
+
+const DERIVED_FONT_PACK_KEYS = ['obsidian', 'cyber', 'foundry', 'citadel'] as const;
+
 function hashThemeId(id: string): number {
   let h = 2166136261;
   for (let i = 0; i < id.length; i += 1) {
@@ -55,6 +124,126 @@ function hashThemeId(id: string): number {
     h = Math.imul(h, 16777619);
   }
   return h >>> 0;
+}
+
+function selectFontPackForTheme(id: string): ATAXFontPack {
+  if (ATAX_FONT_PACKS[id]) return ATAX_FONT_PACKS[id];
+  const key = DERIVED_FONT_PACK_KEYS[hashThemeId(id) % DERIVED_FONT_PACK_KEYS.length];
+  return ATAX_FONT_PACKS[key];
+}
+
+function svgDataUri(svg: string): string {
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg.replace(/\s+/g, ' ').trim())}`;
+}
+
+function buildBundledBodyAssets(
+  themeId: string,
+  tokens: ATAXThemeTokens,
+  mode: ATAXThemeMode
+): Record<string, string> {
+  const isHex = themeId === 'hexcraft';
+  const stroke = tokens.nodeBorder;
+  const accent = tokens.accent;
+  const innerAlpha = mode === 'light' ? '0.18' : '0.22';
+  const cornerAlpha = mode === 'light' ? '0.55' : '0.68';
+
+  const nodeFrame = isHex
+    ? svgDataUri(
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120" preserveAspectRatio="none">
+          <rect x="3" y="3" width="234" height="114" fill="none" stroke="${stroke}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
+          <path d="M2 14V2h12M226 2h12v12M2 106v12h12M226 118h12v-12" fill="none" stroke="${accent}" stroke-opacity="${cornerAlpha}" stroke-width="2"/>
+          <rect x="10" y="10" width="4" height="4" fill="${accent}" fill-opacity="0.45"/>
+          <rect x="226" y="10" width="4" height="4" fill="${accent}" fill-opacity="0.45"/>
+          <rect x="10" y="106" width="4" height="4" fill="${accent}" fill-opacity="0.45"/>
+          <rect x="226" y="106" width="4" height="4" fill="${accent}" fill-opacity="0.45"/>
+        </svg>`
+      )
+    : svgDataUri(
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120" preserveAspectRatio="none">
+          <rect x="4" y="4" width="232" height="112" rx="2" fill="none" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
+          <path d="M2 12L12 2M228 2L238 12M2 108L12 118M228 118L238 108" stroke="${accent}" stroke-opacity="${cornerAlpha}" stroke-width="1.5"/>
+          <circle cx="10" cy="10" r="1.6" fill="${accent}" fill-opacity="0.55"/>
+          <circle cx="230" cy="10" r="1.6" fill="${accent}" fill-opacity="0.55"/>
+          <circle cx="10" cy="110" r="1.6" fill="${accent}" fill-opacity="0.55"/>
+          <circle cx="230" cy="110" r="1.6" fill="${accent}" fill-opacity="0.55"/>
+        </svg>`
+      );
+
+  const tileFrame = isHex
+    ? svgDataUri(
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 112" preserveAspectRatio="none">
+          <rect x="2" y="2" width="176" height="108" fill="none" stroke="${stroke}" stroke-opacity="0.32" stroke-width="1"/>
+          <path d="M1 10V1h9M170 1h9v9M1 102v9h9M170 111h9v-9" fill="none" stroke="${accent}" stroke-opacity="0.65" stroke-width="2"/>
+          <line x1="16" y1="6" x2="164" y2="6" stroke="${accent}" stroke-opacity="0.16" stroke-width="1"/>
+        </svg>`
+      )
+    : svgDataUri(
+        `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 112" preserveAspectRatio="none">
+          <rect x="3" y="3" width="174" height="106" rx="2" fill="none" stroke="${accent}" stroke-opacity="0.22" stroke-width="1"/>
+          <path d="M1 9L9 1M171 1L179 9M1 103L9 111M171 111L179 103" stroke="${accent}" stroke-opacity="0.55" stroke-width="1.5"/>
+          <line x1="18" y1="7" x2="162" y2="7" stroke="${accent}" stroke-opacity="0.2" stroke-width="1"/>
+        </svg>`
+      );
+
+  const buttonFrame = svgDataUri(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40" preserveAspectRatio="none">
+      <rect x="1.5" y="1.5" width="117" height="37" rx="2" fill="none" stroke="${accent}" stroke-opacity="0.28" stroke-width="1"/>
+      <line x1="6" y1="3" x2="114" y2="3" stroke="${accent}" stroke-opacity="0.22" stroke-width="1"/>
+    </svg>`
+  );
+
+  const panelFrame = svgDataUri(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200" preserveAspectRatio="none">
+      <rect x="2" y="2" width="316" height="196" fill="none" stroke="${accent}" stroke-opacity="0.14" stroke-width="1"/>
+      <path d="M2 16V2h14M304 2h14v14" fill="none" stroke="${accent}" stroke-opacity="0.45" stroke-width="1.5"/>
+    </svg>`
+  );
+
+  const sectionFrame = svgDataUri(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 160" preserveAspectRatio="none">
+      <line x1="0" y1="2" x2="400" y2="2" stroke="${accent}" stroke-opacity="0.30" stroke-width="1.5"/>
+      <rect x="3" y="5" width="394" height="152" fill="none" stroke="${stroke}" stroke-opacity="0.16" stroke-width="1"/>
+    </svg>`
+  );
+
+  const topbarFrame = svgDataUri(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 64" preserveAspectRatio="none">
+      <line x1="0" y1="62" x2="1200" y2="62" stroke="${accent}" stroke-opacity="0.45" stroke-width="1.5"/>
+      <line x1="0" y1="2" x2="1200" y2="2" stroke="${accent}" stroke-opacity="0.18" stroke-width="1"/>
+    </svg>`
+  );
+
+  const toolbarFrame = svgDataUri(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 48" preserveAspectRatio="none">
+      <rect x="2" y="2" width="476" height="44" rx="2" fill="none" stroke="${accent}" stroke-opacity="0.26" stroke-width="1"/>
+    </svg>`
+  );
+
+  return {
+    'node-body:default': nodeFrame,
+    'node-body:vision': nodeFrame,
+    'node-body:goal': nodeFrame,
+    'node-body:agent_task': nodeFrame,
+    'node-body:human_task': nodeFrame,
+    'node-body:system': nodeFrame,
+    'node-body:subsystem': nodeFrame,
+    'node-body:capability': nodeFrame,
+    'node-body:capability_aspect': nodeFrame,
+    'node-body:sub_workflow': nodeFrame,
+    'node-body:branching': nodeFrame,
+    'node-body:object_variable': nodeFrame,
+    'node-body:field_break': nodeFrame,
+    'node-body:eval_node': nodeFrame,
+    'node-body:attached_capability': nodeFrame,
+    'node-body:script_node': nodeFrame,
+    'node-body:task_checklist': nodeFrame,
+    'ui:tile': tileFrame,
+    'ui:button': buttonFrame,
+    'ui:panel': panelFrame,
+    'ui:section': sectionFrame,
+    'ui:topbar': topbarFrame,
+    'ui:toolbar': toolbarFrame,
+  };
 }
 
 function hslToHex(h: number, s: number, l: number): string {
@@ -75,6 +264,7 @@ export function deriveThemeTokensFromId(id: string, mode: ATAXThemeMode): ATAXTh
   const hue = seed % 360;
   const hue2 = (hue + 38) % 360;
   const hue3 = (hue + 210) % 360;
+  const fontPack = selectFontPackForTheme(id);
 
   if (mode === 'light') {
     return {
@@ -104,9 +294,9 @@ export function deriveThemeTokensFromId(id: string, mode: ATAXThemeMode): ATAXTh
       nodeAnnotation: hslToHex(hue2, 22, 88),
       shadow: '0 6px 20px rgba(24, 24, 28, 0.16)',
       radius: '3px',
-      fontDisplay: "'Avenir Next', 'Segoe UI', system-ui, sans-serif",
-      fontBody: "'Segoe UI', system-ui, sans-serif",
-      fontMono: "'JetBrains Mono', ui-monospace, monospace",
+      fontDisplay: fontPack.display,
+      fontBody: fontPack.body,
+      fontMono: fontPack.mono,
     };
   }
 
@@ -137,9 +327,9 @@ export function deriveThemeTokensFromId(id: string, mode: ATAXThemeMode): ATAXTh
     nodeAnnotation: hslToHex(hue2, 22, 16),
     shadow: '0 8px 24px rgba(0, 0, 0, 0.48)',
     radius: '3px',
-    fontDisplay: "'Avenir Next', 'Segoe UI', system-ui, sans-serif",
-    fontBody: "'Segoe UI', system-ui, sans-serif",
-    fontMono: "'JetBrains Mono', ui-monospace, monospace",
+    fontDisplay: fontPack.display,
+    fontBody: fontPack.body,
+    fontMono: fontPack.mono,
   };
 }
 
@@ -147,6 +337,7 @@ export const ATAX_THEMES: Record<ATAXThemeId, ATAXThemeDefinition> = {
   aurelkeep: {
     id: 'aurelkeep',
     mode: 'dark',
+    fontPack: ATAX_FONT_PACKS.aurelkeep,
     label: 'AURELKEEP',
     description: 'Dark fortress stone, parchment, iron and restrained ember-gold',
     spriteIcons: {
@@ -186,14 +377,15 @@ export const ATAX_THEMES: Record<ATAXThemeId, ATAXThemeDefinition> = {
       nodeAnnotation: '#332A20',
       shadow: '0 8px 24px rgba(0, 0, 0, 0.48)',
       radius: '3px',
-      fontDisplay: "'Avenir Next', 'Cinzel', Georgia, serif",
-      fontBody: "'Segoe UI', system-ui, sans-serif",
-      fontMono: "'JetBrains Mono', ui-monospace, monospace",
+      fontDisplay: ATAX_FONT_PACKS.aurelkeep.display,
+      fontBody: ATAX_FONT_PACKS.aurelkeep.body,
+      fontMono: ATAX_FONT_PACKS.aurelkeep.mono,
     },
   },
   hexcraft: {
     id: 'hexcraft',
     mode: 'dark',
+    fontPack: ATAX_FONT_PACKS.hexcraft,
     label: 'HEXCRAFT',
     description: 'Bone, ember and elemental charcoal inspired by the Hexcraft icon set',
     spriteIcons: {
@@ -233,9 +425,9 @@ export const ATAX_THEMES: Record<ATAXThemeId, ATAXThemeDefinition> = {
       nodeAnnotation: '#30281F',
       shadow: '0 7px 22px rgba(0, 0, 0, 0.46)',
       radius: '2px',
-      fontDisplay: "'Avenir Next', Georgia, serif",
-      fontBody: "'Segoe UI', system-ui, sans-serif",
-      fontMono: "'JetBrains Mono', ui-monospace, monospace",
+      fontDisplay: ATAX_FONT_PACKS.hexcraft.display,
+      fontBody: ATAX_FONT_PACKS.hexcraft.body,
+      fontMono: ATAX_FONT_PACKS.hexcraft.mono,
     },
   },
 };
@@ -270,7 +462,7 @@ function remoteThemeDefinition(pack: {
   id: string;
   label: string;
   modes: ATAXThemeMode[];
-  assets: Array<{ mode: ATAXThemeMode; kind: 'node-body' | 'icon' | 'ui'; role: string; url: string }>;
+  assets: Array<{ mode: ATAXThemeMode; kind: 'node-body' | 'icon' | 'ui' | 'font'; role: string; url: string }>;
 }): ATAXThemeDefinition {
   const bundled = ATAX_THEMES[pack.id];
   const modeAssets: Record<ATAXThemeMode, Record<string, string>> = {
@@ -302,6 +494,7 @@ function remoteThemeDefinition(pack: {
     label: pack.label,
     description: `Supabase theme pack: ${pack.label}`,
     mode: preferredMode,
+    fontPack: selectFontPackForTheme(pack.id),
     isDerived: true,
     spriteIcons: DEFAULT_NODE_SPRITE_ICONS,
     tokens: deriveThemeTokensFromId(pack.id, preferredMode),
@@ -313,57 +506,54 @@ function remoteThemeDefinition(pack: {
 function applyMode(theme: ATAXThemeDefinition, mode: ATAXThemeMode): ATAXThemeDefinition {
   const modeSpecificAssets = theme.modeAssets?.[mode];
   const fallbackAssets = theme.modeAssets?.[mode === 'dark' ? 'light' : 'dark'];
-  const assetUrls =
+  const remoteAssets =
     modeSpecificAssets && Object.keys(modeSpecificAssets).length > 0
       ? modeSpecificAssets
       : fallbackAssets && Object.keys(fallbackAssets).length > 0
         ? fallbackAssets
-        : theme.assetUrls;
+        : theme.assetUrls || {};
 
-  if (theme.isDerived) {
-    return {
-      ...theme,
-      mode,
-      assetUrls,
-      tokens: deriveThemeTokensFromId(theme.id, mode),
-    };
-  }
+  const nextTokens: ATAXThemeTokens = theme.isDerived
+    ? deriveThemeTokensFromId(theme.id, mode)
+    : mode === 'dark'
+      ? theme.tokens
+      : {
+          ...theme.tokens,
+          canvas: '#F4F0E8',
+          canvasPanel: '#FBF8F1',
+          canvasPanelStrong: '#E9E1D4',
+          grid: 'rgba(76, 62, 47, 0.10)',
+          text: '#2C2822',
+          textMuted: '#756B5D',
+          nodeText: '#28231D',
+          nodeMuted: '#71675A',
+          nodeBorder: '#B9AA96',
+          nodeBorderSelected: '#8B6431',
+          edge: '#9A6A32',
+          edgeSelected: '#B57A36',
+          handle: '#A56F2D',
+          handleBorder: '#F4F0E8',
+          accent: '#A56F2D',
+          accentSoft: 'rgba(165, 111, 45, 0.16)',
+          nodeSystem: '#E8E0D4',
+          nodeSubsystem: '#E5DDD1',
+          nodeBranching: '#EAE0D2',
+          nodeObject: '#E6DED2',
+          nodeEval: '#E4DCE8',
+          nodeCapability: '#E8E0D4',
+          nodeScript: '#DED9D0',
+          nodeAnnotation: '#E9DFD2',
+          shadow: '0 5px 18px rgba(45, 35, 25, 0.18)',
+        };
 
-  if (mode === 'dark') {
-    return { ...theme, mode: 'dark', assetUrls };
-  }
-
+  const bundledAssets = buildBundledBodyAssets(theme.id, nextTokens, mode);
   return {
     ...theme,
-    mode: 'light',
-    assetUrls,
-    tokens: {
-      ...theme.tokens,
-      canvas: '#F4F0E8',
-      canvasPanel: '#FBF8F1',
-      canvasPanelStrong: '#E9E1D4',
-      grid: 'rgba(76, 62, 47, 0.10)',
-      text: '#2C2822',
-      textMuted: '#756B5D',
-      nodeText: '#28231D',
-      nodeMuted: '#71675A',
-      nodeBorder: '#B9AA96',
-      nodeBorderSelected: '#8B6431',
-      edge: '#9A6A32',
-      edgeSelected: '#B57A36',
-      handle: '#A56F2D',
-      handleBorder: '#F4F0E8',
-      accent: '#A56F2D',
-      accentSoft: 'rgba(165, 111, 45, 0.16)',
-      nodeSystem: '#E8E0D4',
-      nodeSubsystem: '#E5DDD1',
-      nodeBranching: '#EAE0D2',
-      nodeObject: '#E6DED2',
-      nodeEval: '#E4DCE8',
-      nodeCapability: '#E8E0D4',
-      nodeScript: '#DED9D0',
-      nodeAnnotation: '#E9DFD2',
-      shadow: '0 5px 18px rgba(45, 35, 25, 0.18)',
+    mode,
+    tokens: nextTokens,
+    assetUrls: {
+      ...bundledAssets,
+      ...remoteAssets,
     },
   };
 }
@@ -393,7 +583,7 @@ export function ATAXThemeProvider({ children }: { children: React.ReactNode }) {
           id: string;
           label: string;
           modes: ATAXThemeMode[];
-          assets: Array<{ mode: ATAXThemeMode; kind: 'node-body' | 'icon' | 'ui'; role: string; url: string }>;
+          assets: Array<{ mode: ATAXThemeMode; kind: 'node-body' | 'icon' | 'ui' | 'font'; role: string; url: string }>;
         }>;
       };
       setRemoteThemes(
@@ -434,6 +624,50 @@ export function ATAXThemeProvider({ children }: { children: React.ReactNode }) {
     root.dataset.ataxTheme = theme.id;
     root.dataset.ataxMode = mode;
 
+    const head = document.head;
+    if (head && theme.fontPack?.googleFontsUrl) {
+      let fontLink = head.querySelector<HTMLLinkElement>('link#atax-theme-fonts');
+      if (!fontLink) {
+        fontLink = document.createElement('link');
+        fontLink.id = 'atax-theme-fonts';
+        fontLink.rel = 'stylesheet';
+        head.appendChild(fontLink);
+      }
+      if (fontLink.href !== theme.fontPack.googleFontsUrl) {
+        fontLink.href = theme.fontPack.googleFontsUrl;
+      }
+    }
+
+    const remoteFontCss: string[] = [];
+    const fontOverrides: Partial<Record<'display' | 'body' | 'mono', string>> = {};
+    for (const role of ['display', 'body', 'mono'] as const) {
+      const fontUrl = theme.assetUrls?.[`font:${role}`];
+      if (fontUrl) {
+        const family = `ATAXThemeFont-${theme.id}-${mode}-${role}`;
+        remoteFontCss.push(
+          `@font-face { font-family: '${family}'; src: url('${fontUrl}'); font-display: swap; }`
+        );
+        fontOverrides[role] = `'${family}', `;
+      }
+    }
+    if (head) {
+      let fontStyle = head.querySelector<HTMLStyleElement>('style#atax-theme-font-faces');
+      if (remoteFontCss.length > 0) {
+        if (!fontStyle) {
+          fontStyle = document.createElement('style');
+          fontStyle.id = 'atax-theme-font-faces';
+          head.appendChild(fontStyle);
+        }
+        fontStyle.textContent = remoteFontCss.join('\n');
+      } else if (fontStyle) {
+        fontStyle.textContent = '';
+      }
+    }
+
+    const displayFont = `${fontOverrides.display || ''}${theme.tokens.fontDisplay}`;
+    const bodyFont = `${fontOverrides.body || ''}${theme.tokens.fontBody}`;
+    const monoFont = `${fontOverrides.mono || ''}${theme.tokens.fontMono}`;
+
     const entries: Record<string, string> = {
       '--atax-theme-canvas': theme.tokens.canvas,
       '--atax-theme-canvas-panel': theme.tokens.canvasPanel,
@@ -461,9 +695,12 @@ export function ATAXThemeProvider({ children }: { children: React.ReactNode }) {
       '--atax-theme-node-annotation': theme.tokens.nodeAnnotation,
       '--atax-theme-shadow': theme.tokens.shadow,
       '--atax-theme-radius': theme.tokens.radius,
-      '--atax-theme-font-display': theme.tokens.fontDisplay,
-      '--atax-theme-font-body': theme.tokens.fontBody,
-      '--atax-theme-font-mono': theme.tokens.fontMono,
+      '--atax-theme-font-display': displayFont,
+      '--atax-theme-font-body': bodyFont,
+      '--atax-theme-font-mono': monoFont,
+      '--font-display': displayFont,
+      '--font-sans': bodyFont,
+      '--font-mono': monoFont,
       '--atax-theme-minimap-mask': mode === 'light' ? 'rgba(244, 240, 232, 0.72)' : 'rgba(18, 12, 10, 0.72)',
     };
 

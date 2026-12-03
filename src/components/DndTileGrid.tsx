@@ -59,6 +59,7 @@ export function SortableTile({
       ref={setNodeRef}
       style={style}
       type="button"
+      data-theme-surface="tile"
       title={title}
       aria-label={ariaLabel}
       onClick={onClick}

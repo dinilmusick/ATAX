@@ -298,7 +298,7 @@ const SystemNode = React.memo(function SystemNode({ data, selected }: NodeProps)
         </div>
         <div className="flex-1 flex items-center justify-center min-h-0 w-full">
           <h3
-            className="font-display w-full text-center"
+            className="atax-text-node-title w-full text-center"
             style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
             title={sys.name}
           >
@@ -374,7 +374,7 @@ const SubsystemNode = React.memo(function SubsystemNode({ data, selected }: Node
         </div>
         <div className="flex-1 flex items-center justify-center min-h-0 w-full">
           <h3
-            className="font-display w-full text-center"
+            className="atax-text-node-title w-full text-center"
             style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
             title={sub.name}
           >
@@ -1940,6 +1940,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
         {/* Slide-over Detail Drawer */}
         {activeSelectedItem && (
           <aside
+            data-theme-surface="panel"
             aria-label="System details"
             className="absolute top-4 right-4 bottom-4 w-full max-w-sm z-30 bg-[#DFE4D8] text-[#18120F] border border-[#8C7263] shadow-2xl flex flex-col overflow-hidden rounded-sm"
           >
@@ -1948,7 +1949,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                 {(activeSelectedItem.kind === 'system' || activeSelectedItem.kind === 'subsystem') && (
                   <StatusLed status={activeSelectedItem.data.status} />
                 )}
-                <h2 className="font-display text-lg font-bold tracking-tight text-[#18120F] truncate">
+                <h2 className="atax-text-h2 text-lg tracking-tight text-[#18120F] truncate">
                   {activeSelectedItem.kind === 'edge'
                     ? activeSelectedItem.data.label || 'Flow Edge'
                     : activeSelectedItem.kind === 'branching'

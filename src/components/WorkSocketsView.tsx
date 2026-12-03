@@ -345,7 +345,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
   return (
     <div className="space-y-6">
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 border-b border-[#382821] pb-4">
-        <h2 className="font-display text-2xl font-bold tracking-tight text-[#F7F3EC]">WorkSocket Operations</h2>
+        <h2 className="atax-text-h1 tracking-tight text-[#F7F3EC]">WorkSocket Operations</h2>
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
             <Search className="w-4 h-4 text-[#8C7263] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -355,14 +355,14 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Search task, goal, actor..."
-              className="w-64 bg-[#1D1411] border border-[#4A362D] text-sm text-[#F2EBE1] placeholder-[#7C695D] pl-9 pr-3 py-2 rounded-sm focus:outline-none focus:border-[#C83214]"
+              className="w-64 bg-[#1D1411] border border-[#4A362D] atax-text-body text-[#F2EBE1] placeholder-[#7C695D] pl-9 pr-3 py-2 rounded-sm focus:outline-none focus:border-[#C83214]"
             />
           </div>
           <select
             aria-label="Filter WorkSockets by status"
             value={statusFilter}
             onChange={(event) => setStatusFilter(event.target.value)}
-            className="bg-[#1D1411] border border-[#4A362D] text-sm text-[#F2EBE1] px-3 py-2 rounded-sm focus:outline-none focus:border-[#C83214]"
+            className="bg-[#1D1411] border border-[#4A362D] atax-text-body text-[#F2EBE1] px-3 py-2 rounded-sm focus:outline-none focus:border-[#C83214]"
           >
             <option value="all">All states</option>
             <option value="running">Running</option>
@@ -374,6 +374,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
           </select>
           <button
             type="button"
+            data-theme-surface="button"
             aria-label="Refresh WorkSockets"
             title="Refresh"
             onClick={() => void fetchWorkSockets()}
@@ -399,22 +400,22 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
           { label: 'Awaiting atomization', value: waitingCount, icon: GitBranch },
           { label: 'Evidence verification', value: pendingVerification, icon: Shield },
         ].map((metric) => (
-          <div key={metric.label} className="border border-[#3B2A23] bg-[#1B120F] px-4 py-3 rounded-sm">
-            <div className="flex items-center justify-between gap-2 text-[10px] font-mono uppercase tracking-wider text-[#A89688]">
+          <div key={metric.label} data-theme-surface="tile" className="border border-[#3B2A23] bg-[#1B120F] px-4 py-3 rounded-sm">
+            <div className="flex items-center justify-between gap-2 atax-text-label text-[#A89688]">
               <span>{metric.label}</span>
               <metric.icon className="w-3.5 h-3.5 text-[#DF6B3B]" />
             </div>
-            <div className="font-display text-2xl font-bold text-[#F7F3EC] mt-1 tabular-nums">{metric.value}</div>
+            <div className="atax-text-h1 text-[#F7F3EC] mt-1 tabular-nums">{metric.value}</div>
           </div>
         ))}
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px] gap-4 items-start">
-        <section className="border border-[#3B2A23] bg-[#1B120F] rounded-sm overflow-hidden">
+        <section data-theme-surface="section" className="border border-[#3B2A23] bg-[#1B120F] rounded-sm overflow-hidden">
           <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[#382821]">
             <div>
-              <h3 className="font-display font-semibold text-[#F7F3EC]">Task sockets</h3>
-              <p className="text-[10px] text-[#89776B] font-mono mt-0.5">
+              <h3 className="atax-text-h3 text-[#F7F3EC]">Task sockets</h3>
+              <p className="atax-text-small font-mono text-[#89776B] mt-0.5">
                 {filteredTasks.length} tiles · {formatTokens(totalBudgetUsed)} tokens used · Click tile to inspect
               </p>
             </div>
@@ -442,6 +443,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                   <button
                     key={task.id}
                     type="button"
+                    data-theme-surface="tile"
                     data-socket-tile={task.id}
                     data-tile-state={tileState}
                     data-testid={`work-socket-tile-${task.id}`}
@@ -463,7 +465,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                     </div>
 
                     <div className="flex-1 w-full flex items-center justify-center min-w-0">
-                      <span className="font-display text-[10px] font-medium text-[#F7F3EC] leading-tight line-clamp-2 w-full">
+                      <span className="atax-text-node-title text-[10px] font-medium text-[#F7F3EC] leading-tight line-clamp-2 w-full">
                         {task.name}
                       </span>
                     </div>
@@ -651,13 +653,13 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
           )}
         </section>
 
-        <aside className="border border-[#3B2A23] bg-[#1B120F] rounded-sm p-4 space-y-3">
+        <aside data-theme-surface="section" className="border border-[#3B2A23] bg-[#1B120F] rounded-sm p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Shield className="w-4 h-4 text-[#DF6B3B]" />
-              <h3 className="font-display font-semibold text-[#F7F3EC]">Worker / caller profiles</h3>
+              <h3 className="atax-text-h3 text-[#F7F3EC]">Worker / caller profiles</h3>
             </div>
-            <span className="font-mono text-[10px] text-[#89776B]">{workers.length}</span>
+            <span className="atax-text-small font-mono text-[#89776B]">{workers.length}</span>
           </div>
           {workers.length === 0 ? (
             <div className="border border-dashed border-[#594337] px-3 py-5 text-center text-xs text-[#CBBFB2]">
@@ -678,6 +680,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                     <button
                       key={key}
                       type="button"
+                      data-theme-surface="tile"
                       data-worker-tile={key}
                       data-tile-state={tileState}
                       aria-pressed={isSelected}
@@ -696,7 +699,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                         <WorkerProfileGlyph worker={worker} workerKey={key} iconPrefs={iconPrefs} />
                       </div>
                       <div className="flex-1 w-full flex items-center justify-center min-w-0">
-                        <span className="font-display text-[10px] font-medium text-[#F2EBE1] leading-tight line-clamp-2 w-full">
+                        <span className="atax-text-node-title text-[10px] font-medium text-[#F2EBE1] leading-tight line-clamp-2 w-full">
                           {worker.name}
                         </span>
                       </div>

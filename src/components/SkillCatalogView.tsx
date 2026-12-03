@@ -258,7 +258,7 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
   return (
     <div className="space-y-5">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-[#382821] pb-4">
-        <h2 className="font-display text-2xl font-bold tracking-tight text-[#F7F3EC]">
+        <h2 className="atax-text-h1 tracking-tight text-[#F7F3EC]">
           Capabilities
         </h2>
 
@@ -271,7 +271,7 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search capabilities..."
               aria-label="Search capabilities"
-              className="w-64 sm:w-72 bg-[#1D1411] border border-[#4A362D] text-sm text-[#F2EBE1] placeholder-[#7C695D] pl-9 pr-8 py-2 rounded-sm focus:outline-none focus:border-[#C83214]"
+              className="w-64 sm:w-72 bg-[#1D1411] border border-[#4A362D] atax-text-body text-[#F2EBE1] placeholder-[#7C695D] pl-9 pr-8 py-2 rounded-sm focus:outline-none focus:border-[#C83214]"
             />
             {query && (
               <div className="absolute right-1 top-1/2 -translate-y-1/2">
@@ -288,6 +288,7 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
 
           <button
             type="button"
+            data-theme-surface="button"
             aria-label="Add Capability"
             title="Add Capability"
             onClick={() => setCreating(true)}
@@ -304,10 +305,11 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
           <button
             key={chip.key}
             type="button"
+            data-theme-surface="button"
             role="tab"
             aria-selected={aspectFilter === chip.key}
             onClick={() => setAspectFilter(chip.key)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-mono rounded-sm border transition-colors cursor-pointer ${
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 atax-text-mono rounded-sm border transition-colors cursor-pointer ${
               aspectFilter === chip.key
                 ? 'border-[#DF6B3B] bg-[#291711] text-[#F7F3EC]'
                 : 'border-[#3F2E27] bg-[#1A110E] text-[#A89688] hover:text-[#F7F3EC]'
@@ -388,6 +390,7 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
               <button
                 key={cap.id}
                 type="button"
+                data-theme-surface="tile"
                 data-capability-tile={cap.slug}
                 title={`${cap.name} — Double-click to inspect & edit`}
                 onDoubleClick={() => setEditingCapability(cap)}
@@ -398,7 +401,7 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
                 </div>
                 <div className="flex-1 w-full flex items-center justify-center min-h-0">
                   <span
-                    className="font-display w-full text-center"
+                    className="atax-text-node-title w-full text-center"
                     style={getNodeTitleWrapStyle('#F7F3EC', titleLayout)}
                   >
                     {cap.name}
@@ -410,6 +413,7 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
 
           <button
             type="button"
+            data-theme-surface="tile"
             onClick={() => setCreating(true)}
             aria-label="New Capability"
             title="New Capability"
