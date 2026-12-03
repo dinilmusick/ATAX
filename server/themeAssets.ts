@@ -38,6 +38,13 @@ type StorageObject = {
 
 const SAFE_SEGMENT = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const EXTENSIONS = new Set(['png', 'webp', 'jpg', 'jpeg', 'gif', 'svg']);
+const ALLOWED_MIME_SET = new Set(THEME_ALLOWED_MIME_TYPES);
+
+function normalizeMimeType(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const base = raw.split(';')[0]?.trim().toLowerCase();
+  return base || null;
+}
 
 function parseAssetPath(path: string): Omit<ThemeAssetRecord, 'url' | 'contentType' | 'size'> | null {
   const match = path.match(/^theme-packs\/([^/]+)\/(light|dark)\/(nodes|icons|ui)\/([^/]+)\.([a-z0-9]+)$/i);
@@ -51,13 +58,14 @@ function parseAssetPath(path: string): Omit<ThemeAssetRecord, 'url' | 'contentTy
 
   return {
     path,
-    mode: mode as ThemeMode,
+    mode: mode.toLowerCase() as ThemeMode,
     kind: folder === 'nodes' ? 'node-body' : folder === 'icons' ? 'icon' : 'ui',
-    role: folder === 'nodes'
+    role: (folder === 'nodes'
       ? filename.replace(/\.body$/i, '')
       : folder === 'icons'
         ? filename.replace(/\.sprite$/i, '')
-        : filename,
+        : filename
+    ).toLowerCase(),
   };
 }
 
@@ -82,7 +90,7 @@ export async function ensureThemePackBucket(
   env: Record<string, string | undefined>,
   fetcher: typeof fetch = fetch
 ): Promise<void> {
-  const response = await storageRequest(env, fetcher, '/bucket/atax-theme-packs', { method: 'GET' });
+  const response = await storageRequest(env, fetcher, `/bucket/${THEME_PACK_BUCKET}`, { method: 'GET' });
   if (response.ok) return;
   if (response.status !== 404) {
     throw new VaultError(`Unable to inspect theme asset bucket (HTTP ${response.status}).`, 502);
@@ -165,6 +173,11 @@ export async function discoverThemePacks(
     const relative = String(object.name || '');
     const parsed = parseAssetPath(relative);
     if (!parsed) continue;
+    const size = object.metadata?.size == null ? null : Number(object.metadata.size);
+    if (size !== null && (!Number.isFinite(size) || size > THEME_ASSET_MAX_BYTES)) continue;
+    const mime = normalizeMimeType(typeof object.metadata?.mimetype === 'string' ? object.metadata.mimetype : null);
+    if (mime && !ALLOWED_MIME_SET.has(mime)) continue;
+
     const packId = relative.split('/')[1];
     const pack = packs.get(packId) || {
       id: packId,
@@ -172,11 +185,12 @@ export async function discoverThemePacks(
       modes: [],
       assets: [],
     };
+    const encodedPath = relative.split('/').map(encodeURIComponent).join('/');
     const asset: ThemeAssetRecord = {
       ...parsed,
-      url: `/api/theme-assets/${encodeURIComponent(relative)}`,
-      contentType: typeof object.metadata?.mimetype === 'string' ? object.metadata.mimetype : null,
-      size: object.metadata?.size == null ? null : Number(object.metadata.size),
+      url: `/api/theme-assets/${encodedPath}`,
+      contentType: mime,
+      size,
     };
     if (!pack.modes.includes(asset.mode)) pack.modes.push(asset.mode);
     pack.assets.push(asset);
@@ -186,7 +200,16 @@ export async function discoverThemePacks(
 }
 
 export function validateThemeAssetPath(rawPath: string): string {
-  const path = decodeURIComponent(rawPath).replace(/^\/+|\/+$/g, '');
+  let decoded = rawPath;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    throw new VaultError('Invalid theme asset path.', 400);
+  }
+  const path = decoded.replace(/^\/+|\/+$/g, '');
+  if (path.includes('..') || path.includes('\\') || path.includes('\0')) {
+    throw new VaultError('Invalid theme asset path.', 400);
+  }
   const parsed = parseAssetPath(path);
   if (!parsed || !path.startsWith(`${THEME_PACK_ROOT}/`)) {
     throw new VaultError('Invalid theme asset path.', 400);
@@ -212,8 +235,21 @@ export async function downloadThemeAsset(
     return new Response('Theme asset unavailable', { status: 502 });
   }
 
+  const contentLengthHeader = response.headers.get('content-length');
+  if (contentLengthHeader) {
+    const contentLength = Number(contentLengthHeader);
+    if (Number.isFinite(contentLength) && contentLength > THEME_ASSET_MAX_BYTES) {
+      return new Response('Theme asset exceeds maximum allowed size.', { status: 413 });
+    }
+  }
+
+  const contentType = normalizeMimeType(response.headers.get('content-type'));
+  if (contentType && !ALLOWED_MIME_SET.has(contentType)) {
+    return new Response('Unsupported theme asset media type.', { status: 415 });
+  }
+
   const headers = new Headers();
-  headers.set('cache-control', 'public, max-age=3600, stale-while-revalidate=86400');
+  headers.set('cache-control', 'private, max-age=3600, stale-while-revalidate=86400');
   headers.set('content-type', response.headers.get('content-type') || 'application/octet-stream');
   headers.set('x-content-type-options', 'nosniff');
   return new Response(response.body, { status: 200, headers });
