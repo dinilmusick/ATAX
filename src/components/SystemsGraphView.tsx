@@ -251,38 +251,9 @@ const SystemNode = React.memo(function SystemNode({ data, selected }: NodeProps)
     <div
       data-node-id={sys.id}
       data-node-shape="system-octagon"
+      style={selected ? { boxShadow: `0 0 0 2.5px ${stroke}, 0 0 18px ${stroke}44` } : undefined}
       className="group relative w-full h-full cursor-grab active:cursor-grabbing select-none"
     >
-      <svg
-        viewBox="0 0 300 124"
-        className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
-        preserveAspectRatio="none"
-        aria-hidden="true"
-      >
-        {selected && (
-          <polygon
-            points="16,2 284,2 298,16 298,108 284,122 16,122 2,108 2,16"
-            fill="none"
-            stroke={stroke}
-            strokeOpacity={0.32}
-            strokeWidth={6}
-          />
-        )}
-        <polygon
-          points="16,2 284,2 298,16 298,108 284,122 16,122 2,108 2,16"
-          fill={fill}
-          stroke={stroke}
-          strokeWidth={selected ? 2.5 : 1.75}
-          strokeLinejoin="miter"
-        />
-        <polygon
-          points="20,7 280,7 293,20 293,104 280,117 20,117 7,104 7,20"
-          fill="none"
-          stroke={stroke}
-          strokeOpacity={0.25}
-          strokeWidth={1}
-        />
-      </svg>
 
       <BidirectionalHandles accentColor={stroke} />
 
@@ -334,31 +305,9 @@ const SubsystemNode = React.memo(function SubsystemNode({ data, selected }: Node
     <div
       data-node-id={sub.id}
       data-node-shape="subsystem-d-blade"
+      style={selected ? { boxShadow: `0 0 0 2.5px ${stroke}, 0 0 18px ${stroke}44` } : undefined}
       className="group relative w-full h-full cursor-grab active:cursor-grabbing select-none"
     >
-      <svg
-        viewBox="0 0 268 90"
-        className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
-        preserveAspectRatio="none"
-        aria-hidden="true"
-      >
-        {selected && (
-          <path
-            d="M 45 2 L 266 2 L 266 88 L 45 88 A 43 43 0 0 1 45 2 Z"
-            fill="none"
-            stroke={stroke}
-            strokeOpacity={0.32}
-            strokeWidth={6}
-          />
-        )}
-        <path
-          d="M 45 2 L 266 2 L 266 88 L 45 88 A 43 43 0 0 1 45 2 Z"
-          fill={fill}
-          stroke={stroke}
-          strokeWidth={selected ? 2.5 : 1.75}
-          strokeLinejoin="miter"
-        />
-      </svg>
 
       <BidirectionalHandles accentColor={stroke} />
 
