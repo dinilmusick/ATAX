@@ -46,13 +46,14 @@ export function CapabilityDetailDrawer({
     >
       <div
         role="dialog"
+        data-theme-surface="panel"
         aria-label={`${m.label} capability specification`}
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-xl h-full bg-[#160E0C] border-l border-[#4A362D] shadow-2xl flex flex-col"
       >
         <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-[#382821] bg-[#1A110E]">
           <div className="min-w-0">
-            <h2 className="font-display text-lg font-bold text-[#F7F3EC] truncate">
+            <h2 className="atax-text-h2 text-lg text-[#F7F3EC] truncate">
               {m.label}
               {account ? ` — ${account.alias}` : ''}
             </h2>
@@ -69,7 +70,7 @@ export function CapabilityDetailDrawer({
 
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5 text-xs">
           {account && authenticated && (
-            <section className="border border-[#3F2E27] bg-[#1A110E] p-3.5 rounded-sm space-y-3">
+            <section data-theme-surface="section" className="border border-[#3F2E27] bg-[#1A110E] p-3.5 rounded-sm space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
