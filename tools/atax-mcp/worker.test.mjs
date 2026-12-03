@@ -661,8 +661,21 @@ test('MCP theme-pack capability guides agents, stores assets in Supabase Storage
     if(u.includes('/storage/v1/object/atax-theme-packs/theme-packs/')&&opts.method==='POST'){
       const path=u.split('/storage/v1/object/atax-theme-packs/')[1];
       const headers=new Headers(opts.headers);
-      stored.set(path,{mimetype:headers.get('content-type'),size:opts.body?.byteLength||0});
+      stored.set(path,{mimetype:headers.get('content-type'),size:opts.body?.byteLength||0,bytes:opts.body});
       return Response.json({Key:`atax-theme-packs/${path}`});
+    }
+    if(u.includes('/storage/v1/object/atax-theme-packs/theme-packs/')&&(!opts.method||opts.method==='GET')){
+      const path=u.split('/storage/v1/object/atax-theme-packs/')[1];
+      const item=stored.get(path);
+      if(!item)return new Response('Not found',{status:404});
+      return new Response(item.bytes,{status:200,headers:{'content-type':item.mimetype}});
+    }
+    if(u.endsWith('/storage/v1/object/copy')&&opts.method==='POST'){
+      const body=JSON.parse(String(opts.body||'{}'));
+      const item=stored.get(body.sourceKey);
+      if(!item)return new Response('Not found',{status:404});
+      stored.set(body.destinationKey,item);
+      return Response.json({Key:body.destinationKey});
     }
     if(u.endsWith('/storage/v1/object/list/atax-theme-packs')&&opts.method==='POST'){
       const body=JSON.parse(String(opts.body||'{}'));
@@ -726,6 +739,21 @@ test('MCP theme-pack capability guides agents, stores assets in Supabase Storage
   assert.equal(listRes.isError,undefined);
   assert.equal(listRes.structuredContent.result.count,1);
   assert.equal(listRes.structuredContent.result.themes[0].id,'crimson-citadel');
+
+  const readAssetRes=await makeGitCall('atax_theme_pack_asset_get',{
+    theme_id:'crimson-citadel',mode:'dark',kind:'node-body',role:'vision',extension:'svg',
+  },{env,fetcher:storageFetcher});
+  assert.equal(readAssetRes.isError,undefined);
+  assert.equal(readAssetRes.structuredContent.result.found,true);
+  assert.match(readAssetRes.structuredContent.result.content_utf8,/<svg/);
+
+  const cloneRes=await makeGitCall('atax_theme_pack_clone',{
+    source_theme_id:'crimson-citadel',target_theme_id:'crimson-citadel-v2',mode:'dark',
+  },{env,fetcher:storageFetcher});
+  assert.equal(cloneRes.isError,undefined);
+  assert.equal(cloneRes.structuredContent.result.copied_count,4);
+  assert.ok(stored.has('theme-packs/crimson-citadel-v2/dark/nodes/vision.body.svg'));
+  await makeGitCall('atax_theme_pack_delete',{theme_id:'crimson-citadel-v2',confirm:true},{env,fetcher:storageFetcher});
 
   const unconfirmedDel=await makeGitCall('atax_theme_pack_delete',{theme_id:'crimson-citadel'},{env,fetcher:storageFetcher});
   assert.equal(unconfirmedDel.isError,true);
