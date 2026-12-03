@@ -6,6 +6,7 @@ import { DEFAULT_NODE_BODY_COLORS } from '../utils/graphAnnotations';
 import { MAX_SCRIPT_LINES, validateScriptConstraints } from '../utils/scriptEngine';
 import { resolveNodeSpriteState } from '../utils/spriteIcons';
 import { SpriteIcon } from './SpriteIcon';
+import { resolveThemedNodeColor, useATAXTheme } from '../theme/ATAXTheme';
 
 export const SCRIPT_NODE_SIZE = { width: 320, height: 256 };
 
@@ -24,8 +25,13 @@ export const ScriptNode = React.memo(function ScriptNode({
   data,
   selected,
 }: NodeProps) {
+  const { theme } = useATAXTheme();
   const item = data as unknown as EnrichedScriptNodeData;
-  const fill = item.customBodyColor || DEFAULT_NODE_BODY_COLORS.script_node || '#111B18';
+  const fill = resolveThemedNodeColor(
+    item.customBodyColor,
+    DEFAULT_NODE_BODY_COLORS.script_node,
+    theme.tokens.nodeScript
+  );
   const constraint = useMemo(() => validateScriptConstraints(item.code || ''), [item.code]);
   const liveConstraintError = !constraint.valid ? constraint.error : null;
   const displayError = liveConstraintError || item.lastError;
@@ -42,6 +48,7 @@ export const ScriptNode = React.memo(function ScriptNode({
   return (
     <div
       data-node-id={item.id}
+      data-node-shape="script-node"
       data-testid={`script-node-${item.id}`}
       data-run-count={runCount}
       data-line-count={constraint.lineCount}
