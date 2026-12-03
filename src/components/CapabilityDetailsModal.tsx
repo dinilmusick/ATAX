@@ -336,7 +336,7 @@ export function CapabilityDetailsModal({
   }> = [
     { key: 'skills', label: 'Skills', count: skills.length, icon: <BookOpen className="w-3.5 h-3.5 text-[#C084FC]" /> },
     { key: 'scripts', label: 'Scripts', count: scripts.length, icon: <Terminal className="w-3.5 h-3.5 text-[#38BDF8]" /> },
-    { key: 'endpoints', label: 'API Endpoints', count: endpoints.length, icon: <Globe className="w-3.5 h-3.5 text-[#DF6B3B]" /> },
+    { key: 'endpoints', label: 'API Endpoints', count: endpoints.length, icon: <Globe className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" /> },
     { key: 'mcpServers', label: 'MCP Servers', count: mcpServers.length, icon: <Server className="w-3.5 h-3.5 text-[#10B981]" /> },
     { key: 'repos', label: 'Repositories', count: repos.length, icon: <FolderGit2 className="w-3.5 h-3.5 text-[#F59E0B]" /> },
   ];
@@ -353,13 +353,13 @@ export function CapabilityDetailsModal({
         role="dialog"
         aria-modal="true"
         aria-label={mode === 'create' ? 'Create Capability' : `Edit Capability ${name}`}
-        className="w-full max-w-3xl max-h-[90vh] flex flex-col bg-[#1A110E] border border-[#594238] rounded-sm shadow-2xl overflow-hidden text-[#F7F3EC]"
+        className="w-full max-w-3xl max-h-[90vh] flex flex-col bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] rounded-sm shadow-2xl overflow-hidden text-[var(--atax-theme-node-text)]"
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[#382821] bg-[#140D0B]">
+        <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)]">
           <div className="flex items-center gap-2 min-w-0">
             <StatusLed status={status} />
-            <h3 className="font-display text-base font-bold text-[#F7F3EC] truncate">
+            <h3 className="font-display text-base font-bold text-[var(--atax-theme-node-text)] truncate">
               {mode === 'create' ? 'New Capability' : initialCapability?.name || 'Capability'}
             </h3>
           </div>
@@ -368,7 +368,7 @@ export function CapabilityDetailsModal({
             aria-label="Close capability editor"
             title="Close"
             onClick={onClose}
-            className="p-1.5 text-[#A89688] hover:text-[#F7F3EC] rounded-xs hover:bg-[#2A1C17] cursor-pointer"
+            className="p-1.5 text-[#A89688] hover:text-[var(--atax-theme-node-text)] rounded-xs hover:bg-[#2A1C17] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -379,7 +379,7 @@ export function CapabilityDetailsModal({
             {error && (
               <div
                 role="alert"
-                className="px-3 py-2 bg-[#2A1210] border border-[#C83214] text-xs font-mono text-[#FCA5A5] rounded-xs"
+                className="px-3 py-2 bg-[#2A1210] border border-[var(--atax-theme-accent)] text-xs font-mono text-[#FCA5A5] rounded-xs"
               >
                 {error}
               </div>
@@ -388,7 +388,7 @@ export function CapabilityDetailsModal({
             {/* Metadata Fields */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <label className="sm:col-span-2 block space-y-1">
-                <span className="font-mono text-[10px] uppercase tracking-wider text-[#B9AA9D]">
+                <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
                   Capability Title
                 </span>
                 <input
@@ -397,12 +397,12 @@ export function CapabilityDetailsModal({
                   value={name}
                   onChange={(e) => handleNameChange(e.target.value)}
                   placeholder="e.g. Deploy Cloudflare Worker"
-                  className="w-full bg-[#120C0A] border border-[#433129] px-3 py-2 text-sm text-[#F7F3EC] rounded-xs focus:outline-none focus:border-[#DF6B3B]"
+                  className="w-full bg-[#120C0A] border border-[#433129] px-3 py-2 text-sm text-[var(--atax-theme-node-text)] rounded-xs focus:outline-none focus:border-[var(--atax-theme-accent)]"
                 />
               </label>
 
               <label className="block space-y-1">
-                <span className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-[#B9AA9D]">
+                <span className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
                   <StatusLed status={status} size="sm" />
                   Status
                 </span>
@@ -410,7 +410,7 @@ export function CapabilityDetailsModal({
                   aria-label="Capability status"
                   value={status}
                   onChange={(e) => setStatus(e.target.value)}
-                  className="w-full bg-[#120C0A] border border-[#433129] px-3 py-2 text-sm text-[#F7F3EC] rounded-xs focus:outline-none focus:border-[#DF6B3B]"
+                  className="w-full bg-[#120C0A] border border-[#433129] px-3 py-2 text-sm text-[var(--atax-theme-node-text)] rounded-xs focus:outline-none focus:border-[var(--atax-theme-accent)]"
                 >
                   <option value="active">active</option>
                   <option value="draft">draft</option>
@@ -421,7 +421,7 @@ export function CapabilityDetailsModal({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="block space-y-1">
-                <span className="font-mono text-[10px] uppercase tracking-wider text-[#B9AA9D]">
+                <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
                   Slug
                 </span>
                 <input
@@ -432,12 +432,12 @@ export function CapabilityDetailsModal({
                     setSlug(e.target.value);
                   }}
                   placeholder="deploy-cloudflare-worker"
-                  className="w-full bg-[#120C0A] border border-[#433129] px-3 py-1.5 font-mono text-xs text-[#DF6B3B] rounded-xs focus:outline-none focus:border-[#DF6B3B]"
+                  className="w-full bg-[#120C0A] border border-[#433129] px-3 py-1.5 font-mono text-xs text-[var(--atax-theme-accent)] rounded-xs focus:outline-none focus:border-[var(--atax-theme-accent)]"
                 />
               </label>
 
               <label className="block space-y-1">
-                <span className="font-mono text-[10px] uppercase tracking-wider text-[#B9AA9D]">
+                <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
                   Description
                 </span>
                 <input
@@ -445,13 +445,13 @@ export function CapabilityDetailsModal({
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="What this capability executes or orchestrates..."
-                  className="w-full bg-[#120C0A] border border-[#433129] px-3 py-1.5 text-xs text-[#F7F3EC] rounded-xs focus:outline-none focus:border-[#DF6B3B]"
+                  className="w-full bg-[#120C0A] border border-[#433129] px-3 py-1.5 text-xs text-[var(--atax-theme-node-text)] rounded-xs focus:outline-none focus:border-[var(--atax-theme-accent)]"
                 />
               </label>
             </div>
 
             {/* Component Tabs */}
-            <div className="space-y-3 pt-2 border-t border-[#382821]">
+            <div className="space-y-3 pt-2 border-t border-[var(--atax-theme-node-border)]">
               <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Capability components">
                 {tabs.map((tab) => (
                   <button
@@ -462,8 +462,8 @@ export function CapabilityDetailsModal({
                     onClick={() => setActiveTab(tab.key)}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono rounded-xs border transition-colors cursor-pointer ${
                       activeTab === tab.key
-                        ? 'bg-[#291711] border-[#DF6B3B] text-[#F7F3EC]'
-                        : 'bg-[#140D0B] border-[#3F2E27] text-[#A89688] hover:text-[#F7F3EC]'
+                        ? 'bg-[#291711] border-[var(--atax-theme-accent)] text-[var(--atax-theme-node-text)]'
+                        : 'bg-[var(--atax-theme-canvas)] border-[var(--atax-theme-node-border)] text-[#A89688] hover:text-[var(--atax-theme-node-text)]'
                     }`}
                   >
                     {tab.icon}
@@ -475,7 +475,7 @@ export function CapabilityDetailsModal({
 
               {/* Skills Tab */}
               {activeTab === 'skills' && (
-                <div className="space-y-3 bg-[#140D0B] border border-[#382821] p-3.5 rounded-xs">
+                <div className="space-y-3 bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] p-3.5 rounded-xs">
                   <div className="flex flex-wrap items-end gap-2">
                     <label className="flex-1 min-w-[200px] space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">
@@ -485,7 +485,7 @@ export function CapabilityDetailsModal({
                         aria-label="Select skill to attach"
                         value={selectedSkillId}
                         onChange={(e) => setSelectedSkillId(e.target.value)}
-                        className="w-full bg-[#1D1411] border border-[#433129] px-2.5 py-1.5 text-xs text-[#F7F3EC] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1.5 text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       >
                         {unattachedSkills.length === 0 ? (
                           <option value="">All catalog skills attached</option>
@@ -504,7 +504,7 @@ export function CapabilityDetailsModal({
                         aria-label="Skill role"
                         value={skillRole}
                         onChange={(e) => setSkillRole(e.target.value)}
-                        className="w-full bg-[#1D1411] border border-[#433129] px-2 py-1.5 text-xs text-[#F7F3EC] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2 py-1.5 text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       >
                         <option value="primary">primary</option>
                         <option value="supporting">supporting</option>
@@ -516,7 +516,7 @@ export function CapabilityDetailsModal({
                       title="Add skill"
                       disabled={!selectedSkillId}
                       onClick={handleAddSkill}
-                      className="inline-flex items-center justify-center p-2 bg-[#291711] hover:bg-[#3A2018] border border-[#DF6B3B] text-[#F7F3EC] rounded-xs disabled:opacity-40 cursor-pointer"
+                      className="inline-flex items-center justify-center p-2 bg-[#291711] hover:bg-[#3A2018] border border-[var(--atax-theme-accent)] text-[var(--atax-theme-node-text)] rounded-xs disabled:opacity-40 cursor-pointer"
                     >
                       <Plus className="w-4 h-4" />
                     </button>
@@ -527,10 +527,10 @@ export function CapabilityDetailsModal({
                       {skills.map((s) => (
                         <div
                           key={`${s.skillId}-${s.slug}`}
-                          className="flex items-center justify-between gap-2 bg-[#1D1411] border border-[#3F2E27] px-2.5 py-1.5 rounded-xs text-xs"
+                          className="flex items-center justify-between gap-2 bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-xs"
                         >
                           <div className="min-w-0">
-                            <span className="font-medium text-[#F7F3EC]">{s.name || s.slug}</span>
+                            <span className="font-medium text-[var(--atax-theme-node-text)]">{s.name || s.slug}</span>
                             <span className="ml-2 font-mono text-[10px] text-[#A89688]">
                               {s.slug} · {s.role}
                             </span>
@@ -556,7 +556,7 @@ export function CapabilityDetailsModal({
 
               {/* Scripts Tab */}
               {activeTab === 'scripts' && (
-                <div className="space-y-3 bg-[#140D0B] border border-[#382821] p-3.5 rounded-xs">
+                <div className="space-y-3 bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] p-3.5 rounded-xs">
                   <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-end">
                     <label className="sm:col-span-2 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Script Name</span>
@@ -565,7 +565,7 @@ export function CapabilityDetailsModal({
                         value={scriptName}
                         onChange={(e) => setScriptName(e.target.value)}
                         placeholder="deploy.sh"
-                        className="w-full bg-[#1D1411] border border-[#433129] px-2.5 py-1.5 text-xs text-[#F7F3EC] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1.5 text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <label className="sm:col-span-2 space-y-1">
@@ -575,7 +575,7 @@ export function CapabilityDetailsModal({
                         value={scriptPath}
                         onChange={(e) => setScriptPath(e.target.value)}
                         placeholder="scripts/deploy.sh"
-                        className="w-full bg-[#1D1411] border border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[#F7F3EC] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <label className="space-y-1">
@@ -585,7 +585,7 @@ export function CapabilityDetailsModal({
                         value={scriptRuntime}
                         onChange={(e) => setScriptRuntime(e.target.value)}
                         placeholder="node"
-                        className="w-full bg-[#1D1411] border border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[#F7F3EC] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <button
@@ -594,7 +594,7 @@ export function CapabilityDetailsModal({
                       title="Add script"
                       disabled={!scriptName.trim()}
                       onClick={handleAddScript}
-                      className="inline-flex items-center justify-center p-2 bg-[#291711] hover:bg-[#3A2018] border border-[#38BDF8] text-[#F7F3EC] rounded-xs disabled:opacity-40 cursor-pointer"
+                      className="inline-flex items-center justify-center p-2 bg-[#291711] hover:bg-[#3A2018] border border-[#38BDF8] text-[var(--atax-theme-node-text)] rounded-xs disabled:opacity-40 cursor-pointer"
                     >
                       <Plus className="w-4 h-4" />
                     </button>
@@ -605,7 +605,7 @@ export function CapabilityDetailsModal({
                         value={scriptInputs}
                         onChange={(e) => setScriptInputs(e.target.value)}
                         placeholder="branch, env"
-                        className="w-full bg-[#1D1411] border border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[#F7F3EC] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <label className="sm:col-span-2 space-y-1">
@@ -615,7 +615,7 @@ export function CapabilityDetailsModal({
                         value={scriptOutputs}
                         onChange={(e) => setScriptOutputs(e.target.value)}
                         placeholder="url, exitCode"
-                        className="w-full bg-[#1D1411] border border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[#F7F3EC] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <label className="sm:col-span-2 space-y-1">
@@ -625,7 +625,7 @@ export function CapabilityDetailsModal({
                         value={scriptEnvs}
                         onChange={(e) => setScriptEnvs(e.target.value)}
                         placeholder="node, cloud-shell"
-                        className="w-full bg-[#1D1411] border border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[#F7F3EC] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                   </div>
@@ -635,10 +635,10 @@ export function CapabilityDetailsModal({
                       {scripts.map((sc) => (
                         <div
                           key={sc.id}
-                          className="flex items-center justify-between gap-2 bg-[#1D1411] border border-[#3F2E27] px-2.5 py-1.5 rounded-xs text-xs"
+                          className="flex items-center justify-between gap-2 bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-xs"
                         >
                           <div className="min-w-0">
-                            <div className="font-mono text-[#F7F3EC] truncate">
+                            <div className="font-mono text-[var(--atax-theme-node-text)] truncate">
                               {sc.name} <span className="text-[#7DD3FC]">({sc.runtime || sc.language || 'script'})</span>
                             </div>
                             <div className="font-mono text-[10px] text-[#A89688] truncate">
@@ -662,14 +662,14 @@ export function CapabilityDetailsModal({
 
               {/* API Endpoints Tab */}
               {activeTab === 'endpoints' && (
-                <div className="space-y-3 bg-[#140D0B] border border-[#382821] p-3.5 rounded-xs">
+                <div className="space-y-3 bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] p-3.5 rounded-xs">
                   <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-end">
                     <label className="space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Method</span>
                       <select
                         value={epMethod}
                         onChange={(e) => setEpMethod(e.target.value)}
-                        className="w-full bg-[#1D1411] border border-[#433129] px-2 py-1.5 font-mono text-xs text-[#F7F3EC] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       >
                         <option value="GET">GET</option>
                         <option value="POST">POST</option>
@@ -685,7 +685,7 @@ export function CapabilityDetailsModal({
                         value={epName}
                         onChange={(e) => setEpName(e.target.value)}
                         placeholder="Trigger Build"
-                        className="w-full bg-[#1D1411] border border-[#433129] px-2.5 py-1.5 text-xs text-[#F7F3EC] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1.5 text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <label className="sm:col-span-2 space-y-1">
@@ -695,7 +695,7 @@ export function CapabilityDetailsModal({
                         value={epUrl}
                         onChange={(e) => setEpUrl(e.target.value)}
                         placeholder="https://api.example.com/v1/builds"
-                        className="w-full bg-[#1D1411] border border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[#F7F3EC] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <button
@@ -704,7 +704,7 @@ export function CapabilityDetailsModal({
                       title="Add API endpoint"
                       disabled={!epName.trim() || !epUrl.trim()}
                       onClick={handleAddEndpoint}
-                      className="inline-flex items-center justify-center p-2 bg-[#291711] hover:bg-[#3A2018] border border-[#DF6B3B] text-[#F7F3EC] rounded-xs disabled:opacity-40 cursor-pointer"
+                      className="inline-flex items-center justify-center p-2 bg-[#291711] hover:bg-[#3A2018] border border-[var(--atax-theme-accent)] text-[var(--atax-theme-node-text)] rounded-xs disabled:opacity-40 cursor-pointer"
                     >
                       <Plus className="w-4 h-4" />
                     </button>
@@ -715,7 +715,7 @@ export function CapabilityDetailsModal({
                         value={epAuthRef}
                         onChange={(e) => setEpAuthRef(e.target.value)}
                         placeholder="CLOUDFLARE_API_TOKEN"
-                        className="w-full bg-[#1D1411] border border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[#F7F3EC] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <label className="sm:col-span-3 space-y-1">
@@ -723,7 +723,7 @@ export function CapabilityDetailsModal({
                       <select
                         value={epSideEffect}
                         onChange={(e) => setEpSideEffect(e.target.value)}
-                        className="w-full bg-[#1D1411] border border-[#433129] px-2 py-1 font-mono text-[11px] text-[#F7F3EC] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
                       >
                         <option value="read">read</option>
                         <option value="write">write</option>
@@ -737,12 +737,12 @@ export function CapabilityDetailsModal({
                       {endpoints.map((ep) => (
                         <div
                           key={ep.id}
-                          className="flex items-center justify-between gap-2 bg-[#1D1411] border border-[#3F2E27] px-2.5 py-1.5 rounded-xs text-xs"
+                          className="flex items-center justify-between gap-2 bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-xs"
                         >
                           <div className="min-w-0">
                             <div className="flex items-center gap-2">
-                              <span className="font-mono font-semibold text-[#DF6B3B]">{ep.method}</span>
-                              <span className="font-medium text-[#F7F3EC] truncate">{ep.name}</span>
+                              <span className="font-mono font-semibold text-[var(--atax-theme-accent)]">{ep.method}</span>
+                              <span className="font-medium text-[var(--atax-theme-node-text)] truncate">{ep.name}</span>
                             </div>
                             <div className="font-mono text-[10px] text-[#A89688] truncate">
                               {ep.urlTemplate}
@@ -765,7 +765,7 @@ export function CapabilityDetailsModal({
 
               {/* MCP Servers Tab */}
               {activeTab === 'mcpServers' && (
-                <div className="space-y-3 bg-[#140D0B] border border-[#382821] p-3.5 rounded-xs">
+                <div className="space-y-3 bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] p-3.5 rounded-xs">
                   <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-end">
                     <label className="sm:col-span-2 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Server Name</span>
@@ -774,7 +774,7 @@ export function CapabilityDetailsModal({
                         value={mcpName}
                         onChange={(e) => setMcpName(e.target.value)}
                         placeholder="ATAX MCP"
-                        className="w-full bg-[#1D1411] border border-[#433129] px-2.5 py-1.5 text-xs text-[#F7F3EC] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1.5 text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <label className="sm:col-span-2 space-y-1">
@@ -784,7 +784,7 @@ export function CapabilityDetailsModal({
                         value={mcpUri}
                         onChange={(e) => setMcpUri(e.target.value)}
                         placeholder="https://mcp.example.com/mcp"
-                        className="w-full bg-[#1D1411] border border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[#F7F3EC] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <label className="space-y-1">
@@ -792,7 +792,7 @@ export function CapabilityDetailsModal({
                       <select
                         value={mcpTransport}
                         onChange={(e) => setMcpTransport(e.target.value)}
-                        className="w-full bg-[#1D1411] border border-[#433129] px-2 py-1.5 font-mono text-xs text-[#F7F3EC] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       >
                         <option value="streamable-http">streamable-http</option>
                         <option value="sse">sse</option>
@@ -805,7 +805,7 @@ export function CapabilityDetailsModal({
                       title="Add MCP server"
                       disabled={!mcpName.trim() || !mcpUri.trim()}
                       onClick={handleAddMcpServer}
-                      className="inline-flex items-center justify-center p-2 bg-[#291711] hover:bg-[#3A2018] border border-[#10B981] text-[#F7F3EC] rounded-xs disabled:opacity-40 cursor-pointer"
+                      className="inline-flex items-center justify-center p-2 bg-[#291711] hover:bg-[#3A2018] border border-[#10B981] text-[var(--atax-theme-node-text)] rounded-xs disabled:opacity-40 cursor-pointer"
                     >
                       <Plus className="w-4 h-4" />
                     </button>
@@ -818,7 +818,7 @@ export function CapabilityDetailsModal({
                         value={mcpTools}
                         onChange={(e) => setMcpTools(e.target.value)}
                         placeholder="run_query, list_deployments"
-                        className="w-full bg-[#1D1411] border border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[#F7F3EC] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                   </div>
@@ -828,10 +828,10 @@ export function CapabilityDetailsModal({
                       {mcpServers.map((srv) => (
                         <div
                           key={srv.id}
-                          className="flex items-center justify-between gap-2 bg-[#1D1411] border border-[#3F2E27] px-2.5 py-1.5 rounded-xs text-xs"
+                          className="flex items-center justify-between gap-2 bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-xs"
                         >
                           <div className="min-w-0">
-                            <div className="font-medium text-[#F7F3EC] truncate">
+                            <div className="font-medium text-[var(--atax-theme-node-text)] truncate">
                               {srv.name}{' '}
                               <span className="font-mono text-[10px] text-[#6EE7A8]">({srv.transport})</span>
                             </div>
@@ -857,7 +857,7 @@ export function CapabilityDetailsModal({
 
               {/* Repositories Tab */}
               {activeTab === 'repos' && (
-                <div className="space-y-3 bg-[#140D0B] border border-[#382821] p-3.5 rounded-xs">
+                <div className="space-y-3 bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] p-3.5 rounded-xs">
                   <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-end">
                     <label className="sm:col-span-3 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">
@@ -868,7 +868,7 @@ export function CapabilityDetailsModal({
                         value={repoSlug}
                         onChange={(e) => setRepoSlug(e.target.value)}
                         placeholder="dinilmusick/ATAX"
-                        className="w-full bg-[#1D1411] border border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[#F7F3EC] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <label className="sm:col-span-2 space-y-1">
@@ -878,7 +878,7 @@ export function CapabilityDetailsModal({
                         value={repoBranch}
                         onChange={(e) => setRepoBranch(e.target.value)}
                         placeholder="main"
-                        className="w-full bg-[#1D1411] border border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[#F7F3EC] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <button
@@ -887,7 +887,7 @@ export function CapabilityDetailsModal({
                       title="Add repository"
                       disabled={!repoSlug.trim()}
                       onClick={handleAddRepo}
-                      className="inline-flex items-center justify-center p-2 bg-[#291711] hover:bg-[#3A2018] border border-[#F59E0B] text-[#F7F3EC] rounded-xs disabled:opacity-40 cursor-pointer"
+                      className="inline-flex items-center justify-center p-2 bg-[#291711] hover:bg-[#3A2018] border border-[#F59E0B] text-[var(--atax-theme-node-text)] rounded-xs disabled:opacity-40 cursor-pointer"
                     >
                       <Plus className="w-4 h-4" />
                     </button>
@@ -900,7 +900,7 @@ export function CapabilityDetailsModal({
                         value={repoOps}
                         onChange={(e) => setRepoOps(e.target.value)}
                         placeholder="build, test, lint"
-                        className="w-full bg-[#1D1411] border border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[#F7F3EC] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                   </div>
@@ -910,7 +910,7 @@ export function CapabilityDetailsModal({
                       {repos.map((r, idx) => (
                         <div
                           key={`${r.id || r.repository}-${idx}`}
-                          className="flex items-center justify-between gap-2 bg-[#1D1411] border border-[#3F2E27] px-2.5 py-1.5 rounded-xs text-xs"
+                          className="flex items-center justify-between gap-2 bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-xs"
                         >
                           <div className="min-w-0">
                             <div className="font-mono text-[#FDE68A] truncate">
@@ -943,7 +943,7 @@ export function CapabilityDetailsModal({
           </div>
 
           {/* Footer */}
-          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-t border-[#382821] bg-[#140D0B]">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-t border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)]">
             <div>
               {mode === 'edit' && initialCapability && (
                 confirmDelete ? (
@@ -954,7 +954,7 @@ export function CapabilityDetailsModal({
                       title="Confirm Delete"
                       disabled={deleting}
                       onClick={handleDelete}
-                      className="p-2 bg-[#991B1B] hover:bg-[#DC2626] text-[#F7F3EC] rounded-xs cursor-pointer disabled:opacity-50"
+                      className="p-2 bg-[#991B1B] hover:bg-[#DC2626] text-[var(--atax-theme-node-text)] rounded-xs cursor-pointer disabled:opacity-50"
                     >
                       {deleting ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
@@ -967,7 +967,7 @@ export function CapabilityDetailsModal({
                       aria-label="Keep capability"
                       title="Keep"
                       onClick={() => setConfirmDelete(false)}
-                      className="p-2 border border-[#3F2E27] text-[#A89688] hover:text-[#F7F3EC] rounded-xs cursor-pointer"
+                      className="p-2 border border-[var(--atax-theme-node-border)] text-[#A89688] hover:text-[var(--atax-theme-node-text)] rounded-xs cursor-pointer"
                     >
                       <RotateCcw className="w-4 h-4" />
                     </button>
@@ -992,7 +992,7 @@ export function CapabilityDetailsModal({
                 aria-label="Cancel"
                 title="Cancel"
                 onClick={onClose}
-                className="p-2 text-[#B9AA9D] hover:text-[#F7F3EC] border border-[#3F2E27] rounded-xs cursor-pointer"
+                className="p-2 text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)] border border-[var(--atax-theme-node-border)] rounded-xs cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1001,7 +1001,7 @@ export function CapabilityDetailsModal({
                 aria-label={mode === 'create' ? 'Create capability' : 'Save changes'}
                 title={mode === 'create' ? 'Create Capability' : 'Save Changes'}
                 disabled={saving}
-                className="inline-flex items-center justify-center p-2 bg-[#C83214] hover:bg-[#E04819] disabled:opacity-50 text-[#F7F3EC] rounded-xs cursor-pointer"
+                className="inline-flex items-center justify-center p-2 bg-[var(--atax-theme-accent)] hover:bg-[var(--atax-theme-accent)] disabled:opacity-50 text-[var(--atax-theme-node-text)] rounded-xs cursor-pointer"
               >
                 {saving ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
