@@ -299,9 +299,7 @@ export function createSettingsControlPlane(
     return { ok: true, ownerSubject };
   }
 
-  async function listThemes(request: Request) {
-    const auth = await requireSession(request);
-    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+  async function listThemes(_request: Request) {
     try {
       return { body: { themes: await discoverThemePacks(env, fetcher) }, status: 200 };
     } catch (err) {
