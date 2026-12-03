@@ -39,24 +39,14 @@ type StorageObject = {
 const SAFE_SEGMENT = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const EXTENSIONS = new Set(['png', 'webp', 'jpg', 'jpeg', 'gif', 'svg']);
 
-function assertThemeSegment(value: string, label: string): string {
-  const normalized = value.trim().toLowerCase();
-  if (!SAFE_SEGMENT.test(normalized)) throw new VaultError(`Invalid ${label}.`, 400);
-  return normalized;
-}
-
-function extension(path: string): string {
-  return path.split('.').pop()?.toLowerCase() || '';
-}
-
 function parseAssetPath(path: string): Omit<ThemeAssetRecord, 'url' | 'contentType' | 'size'> | null {
   const match = path.match(/^theme-packs\/([^/]+)\/(light|dark)\/(nodes|icons|ui)\/([^/]+)\.([a-z0-9]+)$/i);
   if (!match) return null;
   const [, id, mode, folder, filename, ext] = match;
   if (!SAFE_SEGMENT.test(id) || !EXTENSIONS.has(ext.toLowerCase())) return null;
 
-  if (folder === 'nodes' && !/^([a-z0-9_-]+)\\.body$/i.test(filename)) return null;
-  if (folder === 'icons' && !/^([a-z0-9_-]+)\\.sprite$/i.test(filename)) return null;
+  if (folder === 'nodes' && !/^([a-z0-9_-]+)\.body$/i.test(filename)) return null;
+  if (folder === 'icons' && !/^([a-z0-9_-]+)\.sprite$/i.test(filename)) return null;
   if (folder === 'ui' && !/^([a-z0-9_-]+)$/i.test(filename)) return null;
 
   return {
@@ -64,20 +54,11 @@ function parseAssetPath(path: string): Omit<ThemeAssetRecord, 'url' | 'contentTy
     mode: mode as ThemeMode,
     kind: folder === 'nodes' ? 'node-body' : folder === 'icons' ? 'icon' : 'ui',
     role: folder === 'nodes'
-      ? filename.replace(/\\.body$/i, '')
+      ? filename.replace(/\.body$/i, '')
       : folder === 'icons'
-        ? filename.replace(/\\.sprite$/i, '')
+        ? filename.replace(/\.sprite$/i, '')
         : filename,
   };
-}
-
-function storageHeaders(apiKey: string, contentType?: string): Headers {
-  const headers = new Headers({
-    apikey: apiKey,
-    Authorization: `Bearer ${apiKey}`,
-  });
-  if (contentType) headers.set('content-type', contentType);
-  return headers;
 }
 
 async function storageRequest(
@@ -131,7 +112,6 @@ async function listFolder(
 ): Promise<StorageObject[]> {
   const all: StorageObject[] = [];
   let offset = 0;
-
   while (true) {
     const response = await storageRequest(env, fetcher, `/object/list/${THEME_PACK_BUCKET}`, {
       method: 'POST',
@@ -143,19 +123,34 @@ async function listFolder(
         sortBy: { column: 'name', order: 'asc' },
       }),
     });
-
-    if (!response.ok) {
-      throw new VaultError(`Unable to list theme assets (HTTP ${response.status}).`, 502);
-    }
-
+    if (!response.ok) throw new VaultError(`Unable to list theme assets (HTTP ${response.status}).`, 502);
     const rows = (await response.json()) as StorageObject[];
     if (!Array.isArray(rows) || rows.length === 0) break;
     all.push(...rows);
     if (rows.length < 1000) break;
     offset += rows.length;
   }
-
   return all;
+}
+
+async function walkThemeObjects(
+  env: Record<string, string | undefined>,
+  fetcher: typeof fetch,
+  prefix: string
+): Promise<StorageObject[]> {
+  const direct = await listFolder(env, fetcher, prefix);
+  const files: StorageObject[] = [];
+  for (const entry of direct) {
+    const name = String(entry.name || '').replace(/^\/+/, '');
+    if (!name) continue;
+    const fullPath = `${prefix}${name}`;
+    if (entry.id == null) {
+      files.push(...await walkThemeObjects(env, fetcher, fullPath.endsWith('/') ? fullPath : `${fullPath}/`));
+    } else {
+      files.push({ ...entry, name: fullPath });
+    }
+  }
+  return files;
 }
 
 export async function discoverThemePacks(
@@ -163,46 +158,30 @@ export async function discoverThemePacks(
   fetcher: typeof fetch = fetch
 ): Promise<DiscoveredThemePack[]> {
   await ensureThemePackBucket(env, fetcher);
-  const root = await listFolder(env, fetcher, `${THEME_PACK_ROOT}/`);
-
-  // The Storage API returns folder entries at the requested prefix. If a deployment
-  // returns only files, parse their complete paths instead; both forms converge here.
-  const themeIds = new Set<string>();
-  for (const entry of root) {
-    const name = String(entry.name || '');
-    const match = name.match(/^([^/]+)\//);
-    if (match && SAFE_SEGMENT.test(match[1])) themeIds.add(match[1]);
-  }
-
-  // Also inspect the canonical root one level deeper when the provider returns
-  // flattened object names instead of folder entries.
+  const objects = await walkThemeObjects(env, fetcher, `${THEME_PACK_ROOT}/`);
   const packs = new Map<string, DiscoveredThemePack>();
-  for (const themeId of themeIds) {
-    const objects = await listFolder(env, fetcher, `${THEME_PACK_ROOT}/${themeId}/`);
-    const pack: DiscoveredThemePack = {
-      id: themeId,
-      label: themeId.replace(/[-_]+/g, ' ').replace(/\\b\\w/g, (c) => c.toUpperCase()),
+
+  for (const object of objects) {
+    const relative = String(object.name || '');
+    const parsed = parseAssetPath(relative);
+    if (!parsed) continue;
+    const packId = relative.split('/')[1];
+    const pack = packs.get(packId) || {
+      id: packId,
+      label: packId.replace(/[-_]+/g, ' ').replace(/\\b\\w/g, (c) => c.toUpperCase()),
       modes: [],
       assets: [],
     };
-
-    for (const object of objects) {
-      const relative = String(object.name || '');
-      const parsed = parseAssetPath(relative);
-      if (!parsed) continue;
-      const asset: ThemeAssetRecord = {
-        ...parsed,
-        url: `/api/theme-assets/${encodeURIComponent(relative)}`,
-        contentType: typeof object.metadata?.mimetype === 'string' ? object.metadata.mimetype : null,
-        size: object.metadata?.size == null ? null : Number(object.metadata.size),
-      };
-      if (!pack.modes.includes(asset.mode)) pack.modes.push(asset.mode);
-      pack.assets.push(asset);
-    }
-
-    if (pack.assets.length > 0) packs.set(themeId, pack);
+    const asset: ThemeAssetRecord = {
+      ...parsed,
+      url: `/api/theme-assets/${encodeURIComponent(relative)}`,
+      contentType: typeof object.metadata?.mimetype === 'string' ? object.metadata.mimetype : null,
+      size: object.metadata?.size == null ? null : Number(object.metadata.size),
+    };
+    if (!pack.modes.includes(asset.mode)) pack.modes.push(asset.mode);
+    pack.assets.push(asset);
+    packs.set(packId, pack);
   }
-
   return [...packs.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
 
