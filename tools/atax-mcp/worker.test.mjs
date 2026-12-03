@@ -90,7 +90,11 @@ test('tools: list includes access-controlled read and lifecycle tools',async()=>
   const names=payload.result.tools.map(t=>t.name);
   for(const name of ['atax_context','atax_skill_get','atax_task_claim_next','atax_task_heartbeat','atax_task_record_checkpoint_predicate','atax_task_suitability','atax_task_submit','atax_task_clear_all','atax_vision_list','atax_vision_delete','atax_vision_clear_all','atax_verification_claim','atax_verification_submit'])assert.ok(names.includes(name),name);
   const reduced={...env,MCP_SHARED_SCOPES:'atax:read'};
-  const filtered=await(await post('tools/list',{}, {env:reduced})).json();\n  const reducedNames=filtered.result.tools.map(t=>t.name);\n  assert.ok(reducedNames.includes('atax_task_suitability'),'read-only suitability remains available');\n  assert.ok(reducedNames.includes('atax_vision_list'),'read-only vision list remains available');\n  for(const mutation of ['atax_task_claim_next','atax_task_heartbeat','atax_task_record_loop','atax_task_record_checkpoint_predicate','atax_task_submit','atax_task_release','atax_vision_delete','atax_vision_clear_all','atax_verification_claim','atax_verification_submit']) assert.ok(!reducedNames.includes(mutation),`write/verify tool leaked to read-only principal: ${mutation}`);
+  const filtered=await(await post('tools/list',{}, {env:reduced})).json();
+  const reducedNames=filtered.result.tools.map(t=>t.name);
+  assert.ok(reducedNames.includes('atax_task_suitability'),'read-only suitability remains available');
+  assert.ok(reducedNames.includes('atax_vision_list'),'read-only vision list remains available');
+  for(const mutation of ['atax_task_claim_next','atax_task_heartbeat','atax_task_record_loop','atax_task_record_checkpoint_predicate','atax_task_submit','atax_task_release','atax_vision_delete','atax_vision_clear_all','atax_verification_claim','atax_verification_submit']) assert.ok(!reducedNames.includes(mutation),`write/verify tool leaked to read-only principal: ${mutation}`);
   assert.equal((await call('atax_task_claim_next',{}, {env:reduced})).payload.result.isError,true);
   const advisory=await call('atax_task_suitability',{task_id:'f5c29f36-27ba-4d6e-a6b2-a3c6757668c9'}, {env:reduced});
   assert.notEqual(advisory.payload.result.isError,true);
