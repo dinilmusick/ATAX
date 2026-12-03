@@ -29,7 +29,7 @@ Legacy aliases `SUPABASE_URL` and `SUPABASE_SECRET_KEY` / `SUPABASE_SERVICE_ROLE
 
 ## Separate deployment and CLI settings
 
-- GitHub Actions `.github/workflows/atax-mcp-deploy.yml` needs repository **secret** `ATAX_MCP_CLOUDFLARE_API_TOKEN` and a manually supplied workflow input `cloudflare_account_id` for target-account selection. Neither is a browser variable.
+- The remote ATAX MCP runtime does **not** consume Cloudflare provider credentials from GitHub repository secrets. Provider credentials are resolved from the authenticated ATAX runtime's Supabase Vault configuration.
 - Local Supabase CLI/integration setup uses `SUPABASE_PROJECT_ID`, `SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY` in `supabase/.env.example`; use only in appropriate trusted runtimes.
 - The GitHub-only private controller separately requires trusted **GitHub Actions** secrets `SUPABASE_URL`, `SUPABASE_SECRET_KEY` plus variables `ATAX_BRIDGE_REF`, `ATAX_BRIDGE_ALLOWED_ACTORS`; never put these in the public ATAX repository or public PR workflow.
 - A future AI Studio read-only React backend needs its **own authentication implementation** and securely bound credentials. No public or documented environment variable makes that currently nonexistent backend operational automatically.
