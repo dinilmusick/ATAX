@@ -75,11 +75,8 @@ id = "generic-api-key"
   description = "Theme asset discovery tests use deterministic non-secret Supabase fixtures"
   condition = "AND"
   regexTarget = "match"
-  paths = ['''server/themeAssets\.test\.ts
-  condition = "AND"
-  regexTarget = "match"
-  paths = ['''tools/atax-mcp/inference-tools\.test\.mjs$''']
-  regexes = ['''(?:groq-group-a-secret-token|groq-group-b-secret-token|google-group-a-secret-token|openrouter-group-c-secret-token)''']
+  paths = ['server/themeAssets\.test\.ts$']
+  regexes = ['(?:test-secret-key-1234567890|fixture_key_0123456789)']
 
   [[rules.allowlists]]
   description = "Ledger config test uses deterministic non-secret fixture tokens"
