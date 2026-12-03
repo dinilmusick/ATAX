@@ -351,6 +351,7 @@ export function CapabilityDetailsModal({
     >
       <div
         role="dialog"
+        data-theme-surface="panel"
         aria-modal="true"
         aria-label={mode === 'create' ? 'Create Capability' : `Edit Capability ${name}`}
         className="w-full max-w-3xl max-h-[90vh] flex flex-col bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] rounded-sm shadow-2xl overflow-hidden text-[var(--atax-theme-node-text)]"
@@ -359,7 +360,7 @@ export function CapabilityDetailsModal({
         <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)]">
           <div className="flex items-center gap-2 min-w-0">
             <StatusLed status={status} />
-            <h3 className="font-display text-base font-bold text-[var(--atax-theme-node-text)] truncate">
+            <h3 className="atax-text-h2 text-[var(--atax-theme-node-text)] truncate">
               {mode === 'create' ? 'New Capability' : initialCapability?.name || 'Capability'}
             </h3>
           </div>
