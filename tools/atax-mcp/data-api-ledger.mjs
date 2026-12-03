@@ -18,16 +18,18 @@ const MAX_RECURSION_DEPTH = 16;
  * Rejects arbitrary function dispatch prior to network transmission.
  */
 export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
-  // Context & Snapshot (7)
+  // Context & Snapshot (9)
   'agent_context_overview',
   'atax_worker_suitability_v1',
   'atax_worker_intelligence_profile_upsert_v1',
   'atax_mcp_task_claim_next_v1',
   'atax_mcp_goal_claim_task_v1',
+  'atax_mcp_preemptive_guidance_get_v1',
+  'atax_mcp_preemptive_guidance_update_v1',
   'atax_context_snapshot',
   'system_improvement_context',
 
-  // Goals & Dependencies (8)
+  // Goals & Dependencies (10)
   'goal_ledger_overview',
   'goal_ledger_get_by_key',
   'goal_ledger_resume_by_key',
@@ -35,15 +37,20 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   'goal_ledger_set_priority',
   'goal_ledger_add_dependency',
   'goal_ledger_finalize_by_key',
+  'goal_ledger_delete',
+  'goal_ledger_clear_all',
   'atax_goal_create_system_bounded',
 
-  // Omni Goals & Vision Substrate (4)
+  // Omni Goals & Vision Substrate (7)
   'vision_ledger_create',
+  'vision_ledger_list',
+  'vision_ledger_delete',
+  'vision_ledger_clear_all',
   'vision_ledger_add_target',
   'vision_ledger_attach_tldraw',
   'atax_goal_create_system_omni',
 
-  // Tasks, Claims, Leases & Loops (11)
+  // Tasks, Claims, Leases & Loops (13)
   'task_ledger_claim_next',
   'atax_goal_claim_safe',
   'task_ledger_check_claim',
@@ -53,6 +60,7 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   'record_checkpoint_predicate_result',
   'task_ledger_submit_result',
   'task_ledger_release_claim',
+  'task_ledger_delete',
   'task_ledger_clear_all',
   'task_ledger_add_dependency',
   'task_ledger_finalize_loop_script',

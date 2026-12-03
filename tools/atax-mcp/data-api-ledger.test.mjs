@@ -234,8 +234,8 @@ test('Config 1.11: Zero secret leakage in thrown config error messages', () => {
 // 2. ALLOWLIST ENFORCEMENT (assertAllowedRpc & CANONICAL_RPC_ALLOWLIST)
 // ============================================================================
 
-test('Allowlist 2.1: Allowlist contains exactly 84 canonical functions and is frozen', () => {
-  assert.equal(CANONICAL_RPC_ALLOWLIST.size, 84);
+test('Allowlist 2.1: Allowlist contains exactly 92 canonical functions and is frozen', () => {
+  assert.equal(CANONICAL_RPC_ALLOWLIST.size, 92);
   assert.ok(Object.isFrozen(CANONICAL_RPC_ALLOWLIST));
   assert.equal(ALLOWED_RPCS, CANONICAL_RPC_ALLOWLIST);
 });
@@ -251,6 +251,10 @@ test('Allowlist 2.2: All 83 canonical ATAX functions are allowed without excepti
     'task_ledger_claim_next', 'atax_goal_claim_safe', 'task_ledger_check_claim',
     'task_ledger_record_handoff', 'task_ledger_heartbeat_claim', 'task_ledger_record_loop_iteration',
     'atax_worker_suitability_v1', 'atax_worker_intelligence_profile_upsert_v1', 'atax_mcp_task_claim_next_v1', 'atax_mcp_goal_claim_task_v1',
+    'atax_mcp_preemptive_guidance_get_v1', 'atax_mcp_preemptive_guidance_update_v1',
+    'goal_ledger_delete', 'goal_ledger_clear_all',
+    'vision_ledger_list', 'vision_ledger_delete', 'vision_ledger_clear_all',
+    'task_ledger_delete', 'task_ledger_clear_all',
     'record_checkpoint_predicate_result', 'task_ledger_submit_result', 'task_ledger_release_claim', 'task_ledger_add_dependency',
     'task_ledger_finalize_loop_script',
     'task_ledger_pending_verification', 'task_ledger_claim_verification',
