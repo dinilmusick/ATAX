@@ -6,6 +6,7 @@ import { getContrastTextPalette } from '../utils/deadlineHighlight';
 import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
 import { resolveNodeSpriteState } from '../utils/spriteIcons';
 import { SpriteIcon } from './SpriteIcon';
+import { resolveThemedNodeColor, useATAXTheme } from '../theme/ATAXTheme';
 
 export const ATTACHED_CAPABILITY_NODE_SIZE = { width: 210, height: 108 };
 
@@ -29,6 +30,7 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
   data,
   selected,
 }: NodeProps) {
+  const { theme } = useATAXTheme();
   const item = data as unknown as AttachedCapabilityNodeData;
   const isWorkflow = item.kind === 'workflow';
   const isActive = Boolean(item.isActive);
@@ -39,7 +41,11 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
     status: isActive ? 'active' : 'idle',
   });
   const accentColor = isActive ? '#2DD4BF' : isWorkflow ? '#A78BFA' : 'var(--atax-theme-accent)';
-  const bgColor = item.customBodyColor || DEFAULT_NODE_BODY_COLORS.attached_capability || '#20132C';
+  const bgColor = resolveThemedNodeColor(
+    item.customBodyColor,
+    DEFAULT_NODE_BODY_COLORS.attached_capability,
+    theme.tokens.nodeCapability
+  );
   const palette = getContrastTextPalette(bgColor);
   const titleLayout = computeNodeTitleLayout({
     title: item.title,
@@ -51,6 +57,7 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
   return (
     <div
       data-node-id={item.id}
+      data-node-shape="attached-capability"
       data-testid={`attached-capability-${item.id}`}
       data-active-usage={isActive ? 'true' : 'false'}
       data-usage-count={hasUsage ? usageCount : undefined}
@@ -111,7 +118,7 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
         </button>
       )}
 
-      <div className="flex-[2] flex items-center justify-center min-h-0">
+      <div className="relative z-10 flex-[2] flex items-center justify-center min-h-0">
         <SpriteIcon
           packId={item.customIconId}
           fallbackRole={isWorkflow ? 'sub_workflow' : 'attached_capability'}
@@ -120,7 +127,7 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
         />
       </div>
 
-      <div className="flex-1 flex items-center justify-center text-center min-h-0 px-1">
+      <div className="relative z-10 flex-1 flex items-center justify-center text-center min-h-0 px-1">
         <span
           title={item.title}
           className="font-display w-full text-center"
