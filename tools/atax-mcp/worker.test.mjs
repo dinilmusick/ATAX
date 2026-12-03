@@ -203,7 +203,7 @@ test('independent verification uses distinct scope and identity, never self-auth
   assert.equal(r.payload.result.structuredContent.result.params.verified_in,true);
 });
 test('resources, notifications, malformed JSON-RPC and batch requests',async()=>{
-  const list=await(await post('resources/list')).json();assert.equal(list.result.resources.length,9);
+  const list=await(await post('resources/list')).json();assert.equal(list.result.resources.length,10);
   const read=await(await post('resources/read',{uri:'atax://context/overview'})).json();
   assert.equal(JSON.parse(read.result.contents[0].text).rpc,'agent_context_overview');
   const n=await post('notifications/initialized',{}, {body:{jsonrpc:'2.0',method:'notifications/initialized'}});
@@ -618,4 +618,120 @@ test('GitHub job step logs and browser rendering/testing tools work and strip AN
   assert.equal(dispatched.isError,undefined);
   assert.equal(dispatched.structuredContent.result.workflow,'browser-probe.yml');
   assert.equal(dispatched.structuredContent.result.status,'dispatched');
+});
+
+test('MCP theme-pack capability guides agents, stores assets in Supabase Storage, and tracks completeness',async()=>{
+  const readOnly={...env,MCP_SHARED_SCOPES:'atax:read'};
+  const listed=(await(await post('tools/list',{},{env:readOnly})).json()).result.tools.map(t=>t.name);
+  assert.ok(listed.includes('atax_theme_pack_guide'));
+  assert.ok(listed.includes('atax_theme_packs_list'));
+  assert.ok(!listed.includes('atax_theme_pack_upsert'));
+  assert.ok(!listed.includes('atax_theme_pack_delete'));
+
+  const guideOnly=await makeGitCall('atax_theme_pack_guide',{},{env});
+  assert.equal(guideOnly.isError,undefined);
+  const guideData=guideOnly.structuredContent.result.guide;
+  assert.equal(guideData.bucket,'atax-theme-packs');
+  assert.ok(guideData.categories['node-body'].required_roles.includes('vision'));
+  assert.ok(guideData.categories.ui.required_roles.includes('tile'));
+  assert.ok(guideData.categories.font.required_roles.includes('display'));
+
+  const guideRes=await(await post('resources/read',{uri:'atax://guides/theme-packs'})).json();
+  assert.match(guideRes.result.contents[0].text,/atax-theme-packs/);
+  const promptRes=await(await post('prompts/get',{name:'atax-theme-pack'})).json();
+  assert.match(promptRes.result.messages[0].content.text,/theme-packs/);
+
+  let bucketExists=false;
+  let bucketCreatedBody=null;
+  const stored=new Map();
+
+  const storageFetcher=async(url,opts={})=>{
+    const u=String(url);
+    if(u==='https://assets.example/sprites/vision.png'){
+      return new Response(new Uint8Array([137,80,78,71]),{status:200,headers:{'content-type':'image/png','content-length':'4'}});
+    }
+    if(u.endsWith('/storage/v1/bucket/atax-theme-packs')&&opts.method==='GET'){
+      return bucketExists?Response.json({id:'atax-theme-packs'}):new Response('Not found',{status:404});
+    }
+    if(u.endsWith('/storage/v1/bucket')&&opts.method==='POST'){
+      bucketCreatedBody=JSON.parse(String(opts.body||'{}'));
+      bucketExists=true;
+      return Response.json({name:'atax-theme-packs'});
+    }
+    if(u.includes('/storage/v1/object/atax-theme-packs/theme-packs/')&&opts.method==='POST'){
+      const path=u.split('/storage/v1/object/atax-theme-packs/')[1];
+      const headers=new Headers(opts.headers);
+      stored.set(path,{mimetype:headers.get('content-type'),size:opts.body?.byteLength||0});
+      return Response.json({Key:`atax-theme-packs/${path}`});
+    }
+    if(u.endsWith('/storage/v1/object/list/atax-theme-packs')&&opts.method==='POST'){
+      const body=JSON.parse(String(opts.body||'{}'));
+      const prefix=String(body.prefix||'');
+      const seenFolders=new Set();
+      const entries=[];
+      for(const [fullPath,meta] of stored.entries()){
+        if(!fullPath.startsWith(prefix))continue;
+        const rest=fullPath.slice(prefix.length);
+        const slash=rest.indexOf('/');
+        if(slash===-1){
+          entries.push({name:rest,id:`id-${rest}`,metadata:meta});
+        }else{
+          const dir=rest.slice(0,slash);
+          if(!seenFolders.has(dir)){
+            seenFolders.add(dir);
+            entries.push({name:dir,id:null});
+          }
+        }
+      }
+      return Response.json(entries);
+    }
+    if(u.endsWith('/storage/v1/object/atax-theme-packs')&&opts.method==='DELETE'){
+      const body=JSON.parse(String(opts.body||'{}'));
+      for(const p of body.prefixes||[])stored.delete(p);
+      return Response.json({deleted:body.prefixes||[]});
+    }
+    return upstream(url,opts);
+  };
+
+  const upsertRes=await makeGitCall('atax_theme_pack_upsert',{
+    theme_id:'crimson-citadel',
+    assets:[
+      {mode:'dark',kind:'node-body',role:'vision',extension:'svg',content_utf8:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect width="100" height="50"/></svg>'},
+      {mode:'dark',kind:'icon',role:'vision',extension:'png',source_url:'https://assets.example/sprites/vision.png'},
+      {mode:'dark',kind:'ui',role:'tile',extension:'png',content_base64:'iVBORw0KGgo='},
+      {mode:'dark',kind:'font',role:'display',extension:'woff2',content_base64:'d09GMgABAAAAAA=='},
+    ],
+  },{env,fetcher:storageFetcher});
+
+  assert.equal(upsertRes.isError,undefined);
+  const up=upsertRes.structuredContent.result;
+  assert.equal(bucketCreatedBody.id,'atax-theme-packs');
+  assert.equal(bucketCreatedBody.public,false);
+  assert.equal(up.uploaded_count,4);
+  assert.ok(stored.has('theme-packs/crimson-citadel/dark/nodes/vision.body.svg'));
+  assert.ok(stored.has('theme-packs/crimson-citadel/dark/icons/vision.sprite.png'));
+  assert.ok(stored.has('theme-packs/crimson-citadel/dark/ui/tile.body.png'));
+  assert.ok(stored.has('theme-packs/crimson-citadel/dark/fonts/display.woff2'));
+  assert.equal(up.completeness.dark.required_complete,false);
+  assert.ok(up.completeness.dark.categories['node-body'].missing_required_roles.includes('goal'));
+  assert.match(up.next_step,/missing required roles/i);
+
+  const ssrfRes=await makeGitCall('atax_theme_pack_upsert',{
+    theme_id:'crimson-citadel',
+    assets:[{mode:'dark',kind:'ui',role:'button',extension:'png',source_url:'http://127.0.0.1/evil.png'}],
+  },{env,fetcher:storageFetcher});
+  assert.equal(ssrfRes.isError,true);
+
+  const listRes=await makeGitCall('atax_theme_packs_list',{theme_id:'crimson-citadel'},{env,fetcher:storageFetcher});
+  assert.equal(listRes.isError,undefined);
+  assert.equal(listRes.structuredContent.result.count,1);
+  assert.equal(listRes.structuredContent.result.themes[0].id,'crimson-citadel');
+
+  const unconfirmedDel=await makeGitCall('atax_theme_pack_delete',{theme_id:'crimson-citadel'},{env,fetcher:storageFetcher});
+  assert.equal(unconfirmedDel.isError,true);
+
+  const delRes=await makeGitCall('atax_theme_pack_delete',{theme_id:'crimson-citadel',confirm:true},{env,fetcher:storageFetcher});
+  assert.equal(delRes.isError,undefined);
+  assert.equal(delRes.structuredContent.result.deleted_count,4);
+  assert.equal(stored.size,0);
 });
