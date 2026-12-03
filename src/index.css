@@ -181,3 +181,36 @@ html,body,#root{background-color:var(--atax-theme-canvas);color:var(--atax-theme
 *::-webkit-scrollbar-track{background:var(--atax-theme-canvas)}
 *::-webkit-scrollbar-thumb{background:var(--atax-theme-node-border);border:2px solid var(--atax-theme-canvas)}
 *::-webkit-scrollbar-thumb:hover{background:var(--atax-theme-accent)}
+
+/* Theme-owned node body artwork. Missing assets fall back to the existing semantic SVG/CSS body. */
+[data-node-shape="vision-arch"],
+[data-node-shape="goal-hexagon"],
+[data-node-shape="system-octagon"],
+[data-node-shape="subsystem-d-blade"],
+[data-node-shape="branch-miso-funnel"],
+[data-node-shape="branch-simo-prism"],
+[data-node-shape="object-variable"],
+[data-node-shape="field-break"] {
+  position: relative;
+  isolation: isolate;
+}
+[data-node-shape="vision-arch"]::after { background-image: var(--atax-theme-asset-node-body-vision); }
+[data-node-shape="goal-hexagon"]::after { background-image: var(--atax-theme-asset-node-body-goal); }
+[data-node-shape="system-octagon"]::after { background-image: var(--atax-theme-asset-node-body-system); }
+[data-node-shape="subsystem-d-blade"]::after { background-image: var(--atax-theme-asset-node-body-subsystem); }
+[data-node-shape="branch-miso-funnel"]::after,
+[data-node-shape="branch-simo-prism"]::after { background-image: var(--atax-theme-asset-node-body-branching); }
+[data-node-shape="object-variable"]::after { background-image: var(--atax-theme-asset-node-body-object_variable); }
+[data-node-shape="field-break"]::after { background-image: var(--atax-theme-asset-node-body-field_break); }
+[data-node-shape]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  border-radius: inherit;
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 100% 100%;
+  opacity: .96;
+}
