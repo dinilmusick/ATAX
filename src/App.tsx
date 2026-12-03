@@ -17,7 +17,7 @@ import { SkillCatalogView } from './components/SkillCatalogView';
 import { WorkflowsView } from './components/WorkflowsView';
 import { WorkSocketsView } from './components/WorkSocketsView';
 import { SettingsView } from './components/SettingsView';
-import { ATAXThemeProvider, useATAXTheme, ATAX_THEMES, type ATAXThemeId } from './theme/ATAXTheme';
+import { ATAXThemeProvider } from './theme/ATAXTheme';
 
 function HayateCrest() {
   return (
@@ -35,27 +35,6 @@ function HayateCrest() {
       />
       <circle cx="21" cy="8" r="2.2" fill="var(--atax-theme-accent)" />
     </svg>
-  );
-}
-
-function ThemePicker() {
-  const { themeId, setThemeId } = useATAXTheme();
-  const options = Object.values(ATAX_THEMES);
-
-  return (
-    <label className="flex items-center gap-1.5 shrink-0" title="Visual theme">
-      <Palette className="w-3.5 h-3.5 text-[var(--atax-theme-text-muted)]" aria-hidden="true" />
-      <select
-        aria-label="ATAX visual theme"
-        value={themeId}
-        onChange={(e) => setThemeId(e.target.value as ATAXThemeId)}
-        className="h-8 max-w-[130px] rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] px-2 font-mono text-[10px] font-semibold tracking-wide text-[var(--atax-theme-text)] outline-none focus:border-[var(--atax-theme-accent)]"
-      >
-        {options.map((theme) => (
-          <option key={theme.id} value={theme.id}>{theme.label}</option>
-        ))}
-      </select>
-    </label>
   );
 }
 
