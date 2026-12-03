@@ -231,8 +231,10 @@ header { background-image: var(--atax-theme-asset-ui-topbar, none); background-s
 [data-theme-surface] {
   position: relative;
   isolation: isolate;
+  background-color: transparent !important;
+  border-color: transparent !important;
 }
-[data-theme-surface]::after {
+[data-theme-surface]::before {
   content: '';
   position: absolute;
   inset: 0;
@@ -247,43 +249,58 @@ header { background-image: var(--atax-theme-asset-ui-topbar, none); background-s
   position: relative;
   z-index: 1;
 }
-[data-theme-surface="tile"]::after { background-image: var(--atax-theme-asset-ui-tile, none); }
-[data-theme-surface="button"]::after { background-image: var(--atax-theme-asset-ui-button, none); }
-[data-theme-surface="panel"]::after { background-image: var(--atax-theme-asset-ui-panel, none); }
-[data-theme-surface="section"]::after { background-image: var(--atax-theme-asset-ui-section, none); }
+[data-theme-surface="tile"]::before { background-image: var(--atax-theme-asset-ui-tile, none); }
+[data-theme-surface="button"]::before { background-image: var(--atax-theme-asset-ui-button, none); }
+[data-theme-surface="panel"]::before { background-image: var(--atax-theme-asset-ui-panel, none); }
+[data-theme-surface="section"]::before { background-image: var(--atax-theme-asset-ui-section, none); }
+[data-theme-surface="tile"]:hover::before,
+[data-theme-surface="button"]:hover::before {
+  filter: brightness(1.12);
+}
+[data-theme-surface="tile"][aria-pressed="true"],
+[data-theme-surface="button"][aria-pressed="true"],
+[data-theme-surface="button"][aria-selected="true"] {
+  box-shadow: 0 0 0 1.5px var(--atax-theme-accent);
+}
 
-/* Theme-owned node body artwork. Falls back to node-body:default and semantic SVG/CSS body. */
+/* Theme-owned node body artwork (no hardcoded SVG shapes). */
 [data-node-shape] {
   position: relative;
   isolation: isolate;
+  background-color: transparent !important;
+  border-color: transparent !important;
 }
-[data-node-shape="vision-arch"]::after { background-image: var(--atax-theme-asset-node-body-vision, var(--atax-theme-asset-node-body-default)); }
-[data-node-shape="goal-hexagon"]::after { background-image: var(--atax-theme-asset-node-body-goal, var(--atax-theme-asset-node-body-default)); }
-[data-node-shape="agent-task-chassis"]::after { background-image: var(--atax-theme-asset-node-body-agent_task, var(--atax-theme-asset-node-body-task, var(--atax-theme-asset-node-body-default))); }
-[data-node-shape="human-task-workbench"]::after { background-image: var(--atax-theme-asset-node-body-human_task, var(--atax-theme-asset-node-body-task, var(--atax-theme-asset-node-body-default))); }
-[data-node-shape="system-octagon"]::after { background-image: var(--atax-theme-asset-node-body-system, var(--atax-theme-asset-node-body-default)); }
-[data-node-shape="subsystem-d-blade"]::after { background-image: var(--atax-theme-asset-node-body-subsystem, var(--atax-theme-asset-node-body-default)); }
-[data-node-shape="branch-miso-funnel"]::after { background-image: var(--atax-theme-asset-node-body-multi_in_single_out, var(--atax-theme-asset-node-body-branching, var(--atax-theme-asset-node-body-default))); }
-[data-node-shape="branch-simo-prism"]::after { background-image: var(--atax-theme-asset-node-body-single_in_multi_out, var(--atax-theme-asset-node-body-branching, var(--atax-theme-asset-node-body-default))); }
-[data-node-shape="branch-fan-out"]::after { background-image: var(--atax-theme-asset-node-body-fan_out, var(--atax-theme-asset-node-body-branching, var(--atax-theme-asset-node-body-default))); }
-[data-node-shape="object-variable"]::after { background-image: var(--atax-theme-asset-node-body-object_variable, var(--atax-theme-asset-node-body-default)); }
-[data-node-shape="field-break"]::after { background-image: var(--atax-theme-asset-node-body-field_break, var(--atax-theme-asset-node-body-default)); }
-[data-node-shape="eval-gate"]::after { background-image: var(--atax-theme-asset-node-body-eval_node, var(--atax-theme-asset-node-body-default)); }
-[data-node-shape="attached-capability"]::after { background-image: var(--atax-theme-asset-node-body-attached_capability, var(--atax-theme-asset-node-body-default)); }
-[data-node-shape="script-node"]::after { background-image: var(--atax-theme-asset-node-body-script_node, var(--atax-theme-asset-node-body-default)); }
-[data-node-shape="task-checklist"]::after { background-image: var(--atax-theme-asset-node-body-task_checklist, var(--atax-theme-asset-node-body-default)); }
-[data-node-shape="workflow-capability"]::after { background-image: var(--atax-theme-asset-node-body-capability, var(--atax-theme-asset-node-body-default)); }
-[data-node-shape="workflow-aspect"]::after { background-image: var(--atax-theme-asset-node-body-capability_aspect, var(--atax-theme-asset-node-body-default)); }
-[data-node-shape="sub-workflow"]::after { background-image: var(--atax-theme-asset-node-body-sub_workflow, var(--atax-theme-asset-node-body-default)); }
-[data-node-shape]::after {
+[data-node-shape] > * {
+  position: relative;
+  z-index: 1;
+}
+[data-node-shape]::before {
   content: '';
   position: absolute;
   inset: 0;
-  z-index: 1;
+  z-index: 0;
   pointer-events: none;
   border-radius: inherit;
   background-repeat: no-repeat;
   background-position: center;
   background-size: 100% 100%;
-  opacity: .96;
+  opacity: 1;
 }
+[data-node-shape="vision-arch"]::before { background-image: var(--atax-theme-asset-node-body-vision, var(--atax-theme-asset-node-body-default)); }
+[data-node-shape="goal-hexagon"]::before { background-image: var(--atax-theme-asset-node-body-goal, var(--atax-theme-asset-node-body-default)); }
+[data-node-shape="agent-task-chassis"]::before { background-image: var(--atax-theme-asset-node-body-agent_task, var(--atax-theme-asset-node-body-task, var(--atax-theme-asset-node-body-default))); }
+[data-node-shape="human-task-workbench"]::before { background-image: var(--atax-theme-asset-node-body-human_task, var(--atax-theme-asset-node-body-task, var(--atax-theme-asset-node-body-default))); }
+[data-node-shape="system-octagon"]::before { background-image: var(--atax-theme-asset-node-body-system, var(--atax-theme-asset-node-body-default)); }
+[data-node-shape="subsystem-d-blade"]::before { background-image: var(--atax-theme-asset-node-body-subsystem, var(--atax-theme-asset-node-body-default)); }
+[data-node-shape="branch-miso-funnel"]::before { background-image: var(--atax-theme-asset-node-body-multi_in_single_out, var(--atax-theme-asset-node-body-branching, var(--atax-theme-asset-node-body-default))); }
+[data-node-shape="branch-simo-prism"]::before { background-image: var(--atax-theme-asset-node-body-single_in_multi_out, var(--atax-theme-asset-node-body-branching, var(--atax-theme-asset-node-body-default))); }
+[data-node-shape="branch-fan-out"]::before { background-image: var(--atax-theme-asset-node-body-fan_out, var(--atax-theme-asset-node-body-branching, var(--atax-theme-asset-node-body-default))); }
+[data-node-shape="object-variable"]::before { background-image: var(--atax-theme-asset-node-body-object_variable, var(--atax-theme-asset-node-body-default)); }
+[data-node-shape="field-break"]::before { background-image: var(--atax-theme-asset-node-body-field_break, var(--atax-theme-asset-node-body-default)); }
+[data-node-shape="eval-gate"]::before { background-image: var(--atax-theme-asset-node-body-eval_node, var(--atax-theme-asset-node-body-default)); }
+[data-node-shape="attached-capability"]::before { background-image: var(--atax-theme-asset-node-body-attached_capability, var(--atax-theme-asset-node-body-default)); }
+[data-node-shape="script-node"]::before { background-image: var(--atax-theme-asset-node-body-script_node, var(--atax-theme-asset-node-body-default)); }
+[data-node-shape="task-checklist"]::before { background-image: var(--atax-theme-asset-node-body-task_checklist, var(--atax-theme-asset-node-body-default)); }
+[data-node-shape="workflow-capability"]::before { background-image: var(--atax-theme-asset-node-body-capability, var(--atax-theme-asset-node-body-default)); }
+[data-node-shape="workflow-aspect"]::before { background-image: var(--atax-theme-asset-node-body-capability_aspect, var(--atax-theme-asset-node-body-default)); }
+[data-node-shape="sub-workflow"]::before { background-image: var(--atax-theme-asset-node-body-sub_workflow, var(--atax-theme-asset-node-body-default)); }
