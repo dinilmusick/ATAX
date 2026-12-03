@@ -109,9 +109,7 @@ export const CapabilityWorkflowNode = React.memo(function CapabilityWorkflowNode
       data-capability-slug={node.capabilitySlug}
       className="relative w-full h-full rounded-sm cursor-grab active:cursor-grabbing select-none"
       style={{
-        backgroundColor: fill,
-        border: `${selected ? '2px' : '1.5px'} solid ${stroke}`,
-        boxShadow: selected ? '0 0 0 2px rgba(223, 107, 59, 0.3)' : '0 8px 20px rgba(0,0,0,0.4)',
+        boxShadow: selected ? '0 0 0 2px rgba(223, 107, 59, 0.45)' : '0 8px 20px rgba(0,0,0,0.4)',
       }}
     >
       {/* Left Aspect Input Handles */}
@@ -256,9 +254,7 @@ export const CapabilityAspectNode = React.memo(function CapabilityAspectNode({
       data-aspect-kind={node.aspectKind}
       className="relative w-full h-full rounded-sm cursor-grab active:cursor-grabbing select-none"
       style={{
-        backgroundColor: fill,
-        border: `${selected ? '2px' : '1.5px'} solid ${stroke}`,
-        boxShadow: selected ? `0 0 0 2px ${meta.color}44` : '0 6px 16px rgba(0,0,0,0.35)',
+        boxShadow: selected ? `0 0 0 2px ${meta.color}66` : '0 6px 16px rgba(0,0,0,0.35)',
       }}
     >
       {/* Left Handles (inputs / parent connection) */}
@@ -390,9 +386,7 @@ export const SubWorkflowCallNode = React.memo(function SubWorkflowCallNode({
       data-target-workflow-id={node.targetWorkflowId}
       className="relative w-full h-full rounded-sm cursor-grab active:cursor-grabbing select-none"
       style={{
-        backgroundColor: fill,
-        border: `${selected ? '2px' : '1.5px'} solid ${stroke}`,
-        boxShadow: selected ? '0 0 0 2px rgba(167, 139, 250, 0.35)' : '0 8px 20px rgba(0,0,0,0.4)',
+        boxShadow: selected ? '0 0 0 2px rgba(167, 139, 250, 0.5)' : '0 8px 20px rgba(0,0,0,0.4)',
       }}
     >
       {inputPorts.map((port, idx) => {

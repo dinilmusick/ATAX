@@ -69,12 +69,10 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
         variable.isActiveUsage ? 'atax-usage-glow' : ''
       }`}
       style={{
-        backgroundColor: fill,
-        border: `${selected || variable.isActiveUsage ? 2 : 1.5}px solid ${stroke}`,
         boxShadow: variable.isActiveUsage
           ? undefined
           : selected
-            ? `0 0 0 3px ${op === 'set' ? 'rgba(245, 158, 11, 0.25)' : 'rgba(20, 184, 166, 0.25)'}`
+            ? `0 0 0 3px ${op === 'set' ? 'rgba(245, 158, 11, 0.35)' : 'rgba(20, 184, 166, 0.35)'}`
             : undefined,
       }}
     >
@@ -194,10 +192,8 @@ export const FieldBreakFlowNode = React.memo(function FieldBreakFlowNode({
       data-break-direction={node.direction}
       className="relative w-full h-full rounded-sm flex flex-col justify-between select-none cursor-grab active:cursor-grabbing overflow-visible"
       style={{
-        backgroundColor: fill,
-        border: `${selected ? 2 : 1.5}px solid ${stroke}`,
         boxShadow: selected
-          ? `0 0 0 3px ${isBreakOut ? 'rgba(56, 189, 248, 0.25)' : 'rgba(245, 158, 11, 0.25)'}`
+          ? `0 0 0 3px ${isBreakOut ? 'rgba(56, 189, 248, 0.35)' : 'rgba(245, 158, 11, 0.35)'}`
           : undefined,
       }}
     >
@@ -362,8 +358,7 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
         evalNode.isActiveUsage ? 'atax-usage-glow' : ''
       }`}
       style={{
-        backgroundColor: fill,
-        border: `${selected || evalNode.isActiveUsage ? 2 : 1.75}px solid ${stroke}`,
+        boxShadow: selected && !evalNode.isActiveUsage ? `0 0 0 2.5px ${stroke}` : undefined,
       }}
     >
       {hasUsage && (

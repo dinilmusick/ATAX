@@ -62,16 +62,10 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
       data-active-usage={isActive ? 'true' : 'false'}
       data-usage-count={hasUsage ? usageCount : undefined}
       style={{
-        backgroundColor: bgColor,
-        borderColor: isActive
-          ? '#2DD4BF'
-          : selected
-            ? accentColor
-            : 'rgba(255, 255, 255, 0.14)',
         boxShadow: isActive
           ? undefined
           : selected
-            ? `0 0 0 2px ${accentColor}44, 0 8px 24px rgba(0,0,0,0.5)`
+            ? `0 0 0 2px ${accentColor}66, 0 8px 24px rgba(0,0,0,0.5)`
             : '0 4px 12px rgba(0,0,0,0.35)',
       }}
       className={`group relative flex flex-col w-[210px] h-[108px] px-3 py-2 rounded-lg border transition-all select-none cursor-grab active:cursor-grabbing ${
