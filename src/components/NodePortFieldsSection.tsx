@@ -295,7 +295,8 @@ export function NodeFieldEditDialog({
     >
       <form
         onSubmit={handleSubmit}
-        className="w-full max-w-md bg-[#1B120F] border border-[#14B8A6] rounded-sm shadow-2xl p-5 space-y-4 text-[#F7F3EC] font-mono text-xs"
+        data-theme-surface="panel"
+        className="w-full max-w-md bg-[#1B120F] border border-[#14B8A6] rounded-sm shadow-2xl p-5 space-y-4 text-[#F7F3EC] atax-text-mono"
       >
         <div className="flex items-center justify-between border-b border-[#382821] pb-2">
           <div className="min-w-0">
