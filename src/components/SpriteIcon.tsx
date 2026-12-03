@@ -28,7 +28,7 @@ export const SpriteIcon = React.memo(function SpriteIcon({
   const themePackId = theme.spriteIcons[fallbackRole];
   const defaultPackId = getSpriteIconPack(undefined, fallbackRole).id;
   const effectivePackId = packId && packId !== defaultPackId ? packId : themePackId || packId;
-  const pack = getSpriteIconPack(effectivePackId, fallbackRole);
+  const pack = getSpriteIconPack(effectivePackId, fallbackRole);\n  const themedSheetUrl = theme.assetUrls?.[\`icon:${fallbackRole}\`] || theme.assetUrls?.[\`icon:${pack.id}\`] || pack.sheetUrl;
   const spec = getSpriteRenderSpec(pack, state, size);
   const rowOffsetPx = spec.row === 0 ? '0px' : `-${spec.row * spec.sizePx}px`;
 
