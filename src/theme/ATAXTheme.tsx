@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import type { SpriteIconPackId, SpriteRoleKey } from '../utils/spriteIcons';
 
 export type ATAXThemeId = 'aurelkeep' | 'hexcraft';
 
@@ -6,6 +7,7 @@ export interface ATAXThemeDefinition {
   id: ATAXThemeId;
   label: string;
   description: string;
+  spriteIcons: Partial<Record<SpriteRoleKey, SpriteIconPackId>>;
   tokens: {
     canvas: string;
     canvasPanel: string;
@@ -44,6 +46,16 @@ export const ATAX_THEMES: Record<ATAXThemeId, ATAXThemeDefinition> = {
     id: 'aurelkeep',
     label: 'AURELKEEP',
     description: 'Dark fortress stone, parchment, iron and restrained ember-gold',
+    spriteIcons: {
+      vision: 'vision-beacon', goal: 'goal-flag', task: 'agent-bot', agent_task: 'agent-bot',
+      human_task: 'human-engineer', system: 'system-core', subsystem: 'gear-engine', capability: 'magic-orb',
+      capability_aspect: 'gear-engine', sub_workflow: 'starship-craft', object_variable: 'star-coin',
+      field_break: 'gear-engine', eval_node: 'eval-shield', attached_capability: 'magic-orb', script_node: 'flame-forge',
+      task_checklist: 'goal-flag', multi_in_single_out: 'cyber-crawler', single_in_multi_out: 'wing-drone',
+      fan_out: 'starship-craft', worksocket_task: 'explorer-bot', worksocket_agent_task: 'agent-bot',
+      worksocket_human_task: 'human-engineer', worksocket_coord_task: 'wing-drone', worksocket_worker: 'cyber-crawler',
+      capability_tile: 'magic-orb',
+    },
     tokens: {
       canvas: '#120F0D',
       canvasPanel: '#1A1511',
@@ -80,6 +92,16 @@ export const ATAX_THEMES: Record<ATAXThemeId, ATAXThemeDefinition> = {
     id: 'hexcraft',
     label: 'HEXCRAFT',
     description: 'Bone, ember and elemental charcoal inspired by the Hexcraft icon set',
+    spriteIcons: {
+      vision: 'magic-orb', goal: 'star-coin', task: 'cyber-crawler', agent_task: 'cyber-crawler',
+      human_task: 'human-engineer', system: 'gear-engine', subsystem: 'flame-forge', capability: 'magic-orb',
+      capability_aspect: 'eval-shield', sub_workflow: 'starship-craft', object_variable: 'star-coin',
+      field_break: 'flame-forge', eval_node: 'eval-shield', attached_capability: 'magic-orb', script_node: 'flame-forge',
+      task_checklist: 'goal-flag', multi_in_single_out: 'wing-drone', single_in_multi_out: 'cyber-crawler',
+      fan_out: 'starship-craft', worksocket_task: 'explorer-bot', worksocket_agent_task: 'cyber-crawler',
+      worksocket_human_task: 'human-engineer', worksocket_coord_task: 'wing-drone', worksocket_worker: 'gear-engine',
+      capability_tile: 'magic-orb',
+    },
     tokens: {
       canvas: '#11100E',
       canvasPanel: '#191714',
