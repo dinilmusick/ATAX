@@ -1,4 +1,5 @@
 import { createSettingsControlPlane, dispatchSettingsRequest, jsonHeaders } from './server/settingsControlPlane.ts';
+import { downloadThemeAsset } from './server/themeAssets.ts';
 import {
   createHumanTaskWorkspaceService,
   dispatchHumanTaskRequest,
@@ -236,6 +237,22 @@ export function createDashboardWorker(
       if (url.pathname === '/api/oauth/consent') {
         const result = await handleConsentApi(request, env);
         return json(result.body, result.status);
+      }
+
+      if (url.pathname.startsWith('/api/theme-assets/')) {
+        try {
+          const rawPath = decodeURIComponent(url.pathname.slice('/api/theme-assets/'.length));
+          return await downloadThemeAsset(
+            env as Record<string, string | undefined>,
+            fetch,
+            rawPath
+          );
+        } catch (err) {
+          const status = err instanceof Error && 'statusCode' in err
+            ? Number((err as Error & { statusCode?: number }).statusCode)
+            : 502;
+          return new Response(err instanceof Error ? err.message : 'Theme asset unavailable.', { status });
+        }
       }
 
       if (url.pathname.startsWith('/api/settings/')) {
