@@ -23,7 +23,7 @@ export const AI_PROVIDER_ENDPOINTS = Object.freeze({
   },
   groq: {
     name: 'Groq',
-    defaultModel: 'llama-3.3-70b-versatile',
+    defaultModel: 'openai/gpt-oss-120b',
     url: 'https://api.groq.com/openai/v1/chat/completions',
     apiKeyUrl: 'https://console.groq.com/keys',
     format: 'openai',
@@ -31,7 +31,7 @@ export const AI_PROVIDER_ENDPOINTS = Object.freeze({
   },
   cerebras: {
     name: 'Cerebras',
-    defaultModel: 'llama-3.3-70b',
+    defaultModel: 'gpt-oss-120b',
     url: 'https://api.cerebras.ai/v1/chat/completions',
     apiKeyUrl: 'https://cloud.cerebras.ai/',
     format: 'openai',
