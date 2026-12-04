@@ -32,7 +32,7 @@ const ownerPrincipal = (env: Record<string, unknown>) => ({
 });
 
 function capacityEntries(env: Record<string, unknown>, catalog: Array<Record<string, unknown>>) {
-  const principal = ownerPrincipal(resolvedEnv);
+  const principal = ownerPrincipal(env);
   if (!isOwnerPrincipal(env, principal)) return [];
   const entries: Array<Record<string, unknown>> = [];
 
@@ -68,7 +68,7 @@ function capacityEntries(env: Record<string, unknown>, catalog: Array<Record<str
 }
 
 export async function syncInferenceCapacity(env: Record<string, unknown>) {
-  const resolvedEnv = await loadMcpRuntimeConfig(env);
+  const resolvedEnv = await loadMcpRuntimeConfig(env as Record<string, string | undefined>);
   const db = await openControlPlaneLedger(env);
   const catalog = await db.rpc('atax_intelligence_model_catalog_v1', {});
   return db.rpc('atax_inference_capacity_sync_v1', { entries_in: capacityEntries(resolvedEnv, Array.isArray(catalog) ? catalog : []) });
@@ -99,7 +99,7 @@ export async function executeAtaxWorkTrigger(
     ? payload.prompt
     : `Execute the canonical ATAX WorkSocket ${socketType}:${socketId}. Retrieve its persisted context and perform the bounded work represented by the socket. Return the result and concise evidence for verification.`;
   const system = typeof payload.system === 'string' ? payload.system : undefined;
-  const principal = ownerPrincipal(env);
+  const principal = ownerPrincipal(resolvedEnv);
 
   const catalog = await db.rpc('atax_intelligence_model_catalog_v1', {});
   const model = Array.isArray(catalog) ? catalog.find((item: Record<string, unknown>) => item.model_id === modelId) : null;
