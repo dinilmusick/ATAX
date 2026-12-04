@@ -32,7 +32,7 @@ const ownerPrincipal = (env: Record<string, unknown>) => ({
 });
 
 function capacityEntries(env: Record<string, unknown>, catalog: Array<Record<string, unknown>>) {
-  const principal = ownerPrincipal(env);
+  const principal = ownerPrincipal(resolvedEnv);
   if (!isOwnerPrincipal(env, principal)) return [];
   const entries: Array<Record<string, unknown>> = [];
 
@@ -80,6 +80,7 @@ export async function executeAtaxWorkTrigger(
   workerId: string,
   fetcher: typeof fetch = fetch,
 ): Promise<AtaxTriggerExecutionResult> {
+  const resolvedEnv = await loadMcpRuntimeConfig(env);
   const db = await openControlPlaneLedger(env);
   const payload = trigger.payload && typeof trigger.payload === 'object'
     ? trigger.payload as Record<string, unknown> : {};
@@ -104,7 +105,7 @@ export async function executeAtaxWorkTrigger(
     const result = await executeWeightedInference({
       prompt, system, providerId, alias: accountAlias, model: modelId,
       maxTokens: 4096, includePaid: true,
-    }, principal, env, fetcher, db, triggerId, workerId);
+    }, principal, resolvedEnv, fetcher, db, triggerId, workerId);
 
     await db.rpc('atax_work_trigger_finish_v1', {
       trigger_id_in: triggerId, worker_id_in: workerId, success_in: true,
