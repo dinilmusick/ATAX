@@ -77,7 +77,7 @@ export function createDashboardWorker(
   settingsFactory: SettingsFactory = (env) => createSettingsControlPlane(env)
 ) {
   const mcpHandler = createMcpHandler();
-  let workerState: { workerId: string; db: any; lastCapacitySync: number } | null = null;
+  let workerState: { workerId: string; db: any; lastCapacitySync: number; lastHeartbeatAt: number } | null = null;
   let workerRegistration: Promise<void> | null = null;
 
   const ensureWorkerRegistered = async (env: Record<string, unknown>) => {
@@ -86,12 +86,13 @@ export function createDashboardWorker(
     const parsed = new URL(appUrl);
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.hash) throw new Error('APP_URL must be a canonical HTTPS worker URL');
     if (workerRegistration) return workerRegistration;
+    if (workerState && Date.now() - workerState.lastHeartbeatAt < 30_000) return;
     workerRegistration = (async () => {
       const db = await openControlPlaneLedger(env);
       const registry = createAtaxWorkerRegistry(db);
       const existing = workerState?.workerId ? await registry.heartbeat(workerState.workerId) : null;
       const worker = existing || await registry.register(appUrl, { runtime: 'cloudflare-worker', appUrl });
-      workerState = { workerId: worker.worker_id, db, lastCapacitySync: workerState?.lastCapacitySync ?? 0 };
+      workerState = { workerId: worker.worker_id, db, lastCapacitySync: workerState?.lastCapacitySync ?? 0, lastHeartbeatAt: Date.now() };
       if (Date.now() - workerState.lastCapacitySync > 10 * 60 * 1000) {
         await syncInferenceCapacity(env).catch(() => undefined);
         workerState.lastCapacitySync = Date.now();
