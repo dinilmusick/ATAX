@@ -69,7 +69,7 @@ function capacityEntries(env: Record<string, unknown>, catalog: Array<Record<str
 
 export async function syncInferenceCapacity(env: Record<string, unknown>) {
   const resolvedEnv = await loadMcpRuntimeConfig(env as Record<string, string | undefined>);
-  const db = await openControlPlaneLedger(env);
+  const db = await openControlPlaneLedger(env as Record<string, string | undefined>);
   const catalog = await db.rpc('atax_intelligence_model_catalog_v1', {});
   return db.rpc('atax_inference_capacity_sync_v1', { entries_in: capacityEntries(resolvedEnv, Array.isArray(catalog) ? catalog : []) });
 }
