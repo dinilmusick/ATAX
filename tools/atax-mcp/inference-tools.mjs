@@ -134,6 +134,16 @@ export function configuredInferenceAccounts(env, providerId) {
       token: item.token,
       weight: typeof item.weight === 'number' && Number.isFinite(item.weight) && item.weight > 0 ? item.weight : 1,
       remainingFraction: typeof item.remainingFraction === 'number' ? item.remainingFraction : null,
+      quotaTotal: typeof item.quotaTotal === 'number' ? item.quotaTotal : undefined,
+      expectedCallsPerDay: typeof item.expectedCallsPerDay === 'number' ? item.expectedCallsPerDay : undefined,
+      safetyFraction: typeof item.safetyFraction === 'number' ? item.safetyFraction : undefined,
+      estimatedCostPerCall: typeof item.estimatedCostPerCall === 'number' ? item.estimatedCostPerCall : undefined,
+      enabled: typeof item.enabled === 'boolean' ? item.enabled : undefined,
+      allowPaid: typeof item.allowPaid === 'boolean' ? item.allowPaid : undefined,
+      source: typeof item.source === 'string' ? item.source : undefined,
+      sourceUrl: typeof item.sourceUrl === 'string' ? item.sourceUrl : undefined,
+      confidence: typeof item.confidence === 'number' ? item.confidence : undefined,
+      modelIds: Array.isArray(item.modelIds) ? item.modelIds.filter(x => typeof x === 'string') : undefined,
     });
   }
   for (const key of Object.keys(env || {})) {
@@ -184,6 +194,33 @@ export function listInferenceProviders(env, principal) {
       }),
     };
   });
+}
+
+function parseResetDuration(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  let seconds = 0;
+  const match = value.match(/(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m)?(?:(\d+(?:\.\d+)?)s)?/i);
+  if (!match || !match[0]) return null;
+  if (match[1]) seconds += Number(match[1]) * 3600;
+  if (match[2]) seconds += Number(match[2]) * 60;
+  if (match[3]) seconds += Number(match[3]);
+  return Number.isFinite(seconds) && seconds > 0 ? new Date(Date.now() + seconds * 1000).toISOString() : null;
+}
+
+async function recordInferenceCapacity(db, result, triggerId = null, workerId = null) {
+  if (!db || !result?.providerId || !result?.alias || !result?.model) return;
+  try {
+    await db.rpc('atax_inference_capacity_observe_v1', {
+      provider_id_in: result.providerId, account_alias_in: result.alias, model_id_in: result.model,
+      success_in: Boolean(result.ok), http_status_in: result.httpStatus ?? null,
+      rate_limited_in: Boolean(result.rateLimited), input_tokens_in: null, output_tokens_in: null,
+      remaining_requests_in: result.remainingRequests ?? null, remaining_tokens_in: result.remainingTokens ?? null,
+      reset_at_in: result.resetAt ?? null, trigger_id_in: triggerId, worker_id_in: workerId,
+      metadata_in: { source: 'atax-inference-execute' },
+    });
+  } catch (error) {
+    console.warn('[mcp:inference:capacity-observe]', error instanceof Error ? error.message : String(error));
+  }
 }
 
 async function callInferenceProvider(candidate, { prompt, system, model, temperature, maxTokens }, fetcher) {
@@ -270,10 +307,16 @@ async function callInferenceProvider(candidate, { prompt, system, model, tempera
     alias: candidate.alias,
     model: targetModel,
     text: text.slice(0, 65536),
+    ok: true,
+    httpStatus: res.status,
+    rateLimited: false,
+    remainingRequests: Number(res.headers.get('x-ratelimit-remaining-requests') || '') || null,
+    remainingTokens: Number(res.headers.get('x-ratelimit-remaining-tokens') || '') || null,
+    resetAt: parseResetDuration(res.headers.get('x-ratelimit-reset-requests') || res.headers.get('x-ratelimit-reset-tokens')),
   };
 }
 
-export async function executeWeightedInference(args, principal, env, fetcher) {
+export async function executeWeightedInference(args, principal, env, fetcher, db = null, triggerId = null, workerId = null) {
   if (!isOwnerPrincipal(env, principal)) {
     throw new Error('Inference account unavailable or not authorized');
   }
@@ -318,6 +361,7 @@ export async function executeWeightedInference(args, principal, env, fetcher) {
     try {
       const result = await callInferenceProvider(candidate, args, fetcher);
       recordAccountUsage(candidate.providerId, candidate.alias, { ok: true });
+      await recordInferenceCapacity(db, result, triggerId, workerId);
       return {
         ...result,
         failoverChain: [...failoverChain, `${candidate.providerId}:${candidate.alias}`],
@@ -325,6 +369,7 @@ export async function executeWeightedInference(args, principal, env, fetcher) {
     } catch (err) {
       const rateLimited = Boolean(err?.rateLimited || err?.status === 429);
       recordAccountUsage(candidate.providerId, candidate.alias, { ok: false, rateLimited });
+      await recordInferenceCapacity(db, { providerId: candidate.providerId, alias: candidate.alias, model: args.model || AI_PROVIDER_ENDPOINTS[candidate.providerId]?.defaultModel, ok: false, httpStatus: err?.status ?? null, rateLimited }, triggerId, workerId);
       failoverChain.push(`${candidate.providerId}:${candidate.alias}:failed`);
       lastError = err;
     }
@@ -411,6 +456,6 @@ export const inferenceTools = [...intelligenceTools,
       },
       ['prompt']
     ),
-    async (a, _db, p, ctx) => executeWeightedInference(a, p, ctx.env, ctx.fetcher)
+    async (a, db, p, ctx) => executeWeightedInference(a, p, ctx.env, ctx.fetcher, db)
   ),
 ];
