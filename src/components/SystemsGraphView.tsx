@@ -395,6 +395,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
   const [rawSystems, setRawSystems] = useState<SubstrateSystem[]>([]);
   const [rawEdges, setRawEdges] = useState<SubstrateSystemEdge[]>([]);
   const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [showWormholes] = useState(true);
@@ -451,6 +452,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
         setUniverses(Array.isArray(payload.universes) ? payload.universes : []);
         setRawSystems(Array.isArray(payload.systems) ? payload.systems : []);
         setRawEdges(Array.isArray(payload.edges) ? payload.edges : []);
+        setHasLoaded(true);
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError') return;
         setError(err instanceof Error ? err.message : 'Unable to load systems from Supabase.');
@@ -881,6 +883,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
   });
 
   const persistCurrentViewport = useCallback(() => {
+    if (!hasLoaded) return;
     try {
       const vp = getViewport();
       if (vp && isValidViewport(vp)) {
@@ -889,7 +892,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
     } catch {
       // ignore
     }
-  }, [getViewport, scopeKey]);
+  }, [getViewport, hasLoaded, scopeKey]);
 
   useEffect(() => {
     return () => {
@@ -904,13 +907,14 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
     setNodes(freshNodes);
     setEdges(freshEdges);
 
-    if (appliedScopeRef.current === scopeKey) return;
+    const fitKey = `${scopeKey}:${hasLoaded ? 'loaded' : 'empty'}`;
+    if (!hasLoaded || appliedScopeRef.current === fitKey) return;
 
     let canceled = false;
     const stored = getStoredViewport(scopeKey);
     requestAnimationFrame(() => {
       if (canceled) return;
-      appliedScopeRef.current = scopeKey;
+      appliedScopeRef.current = fitKey;
       if (stored && isValidViewport(stored)) {
         setViewport(stored, { duration: 0 });
       } else {
@@ -921,7 +925,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
     return () => {
       canceled = true;
     };
-  }, [baseSubstrateGraph, scopeKey, rawSystems.length, fitView, setViewport]);
+  }, [baseSubstrateGraph, scopeKey, hasLoaded, rawSystems.length, fitView, setViewport]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -1465,6 +1469,13 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
     if (!focusedSystemId) return null;
     return systems.find((s) => s.id === focusedSystemId) || null;
   }, [focusedSystemId, systems]);
+
+  useEffect(() => {
+    if (hasLoaded && !loading && !error && focusedSystemId && !focusedSystem) {
+      setFocusedSystemId(null);
+      setSelectedItem(null);
+    }
+  }, [hasLoaded, loading, error, focusedSystemId, focusedSystem]);
 
   const breadcrumbs = useMemo(() => {
     const crumbs: Array<{
