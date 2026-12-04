@@ -80,7 +80,7 @@ export async function executeAtaxWorkTrigger(
   workerId: string,
   fetcher: typeof fetch = fetch,
 ): Promise<AtaxTriggerExecutionResult> {
-  const resolvedEnv = await loadMcpRuntimeConfig(env);
+  const resolvedEnv = await loadMcpRuntimeConfig(env as Record<string, string | undefined>);
   const db = await openControlPlaneLedger(env);
   const payload = trigger.payload && typeof trigger.payload === 'object'
     ? trigger.payload as Record<string, unknown> : {};
