@@ -57,6 +57,13 @@ function testLedger() {
               system_key: 'core-system',
               status: 'active',
             },
+            {
+              id: 'sub-1',
+              parent_system_id: 'sys-1',
+              name: 'Core Subsystem',
+              system_key: 'core-subsystem',
+              status: 'active',
+            },
           ],
         };
       }
@@ -719,6 +726,24 @@ test('visual MCP workflows persist to and hydrate from Supabase RPCs across cold
 
   await callCold('atax_workflow_delete', { id: wfId });
   assert.equal(persistedRows.get(wfId).metadata.deleted, true);
+  resetVisualState('all');
+});
+
+test('visual MCP inspect supports systems:root and systems:system:<id> with exact hierarchy parity', async () => {
+  resetVisualState('all');
+  const rootRes = await callTool('atax_visual_graph_inspect', { scope_key: 'systems:root' });
+  assert.equal(rootRes.isError, undefined);
+  const rootGraph = rootRes.structuredContent.result;
+  assert.equal(rootGraph.domainNodes.length, 1);
+  assert.equal(rootGraph.domainNodes[0].id, 'sys-1');
+  assert.equal(rootGraph.domainNodes[0].kind, 'system');
+
+  const subRes = await callTool('atax_visual_graph_inspect', { scope_key: 'systems:system:sys-1' });
+  assert.equal(subRes.isError, undefined);
+  const subGraph = subRes.structuredContent.result;
+  assert.equal(subGraph.domainNodes.length, 1);
+  assert.equal(subGraph.domainNodes[0].id, 'sub-1');
+  assert.equal(subGraph.domainNodes[0].kind, 'subsystem');
   resetVisualState('all');
 });
 
