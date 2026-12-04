@@ -102,3 +102,40 @@ test('atax_inference_execute supports Google AI Studio format',async()=>{
   assert.equal(out.text,'Gemini ok');
   resetAccountUsage();
 });
+
+test('atax_inference_execute preserves zero remainingRequests, token usage, and retry-after metadata',async()=>{
+  resetAccountUsage();
+  const observed=[];
+  const fakeDb={
+    async rpc(name,args){
+      if(name==='atax_inference_capacity_observe_v1') observed.push(args);
+      return {};
+    },
+  };
+  const fetcher=async()=>new Response(JSON.stringify({
+    choices:[{message:{content:'Quota boundary ok'}}],
+    usage:{prompt_tokens:12,completion_tokens:34},
+  }),{
+    status:200,
+    headers:{
+      'content-type':'application/json',
+      'x-ratelimit-remaining-requests':'0',
+      'x-ratelimit-remaining-tokens':'500',
+      'retry-after':'30',
+    },
+  });
+  const out=await findTool('atax_inference_execute').invoke({
+    providerId:'groq',
+    alias:'GROUP_A',
+    prompt:'Check headers',
+  },fakeDb,owner,{env:baseEnv,fetcher});
+  assert.equal(out.remainingRequests,0);
+  assert.equal(out.remainingTokens,500);
+  assert.equal(out.inputTokens,12);
+  assert.equal(out.outputTokens,34);
+  assert.equal(observed.length,1);
+  assert.equal(observed[0].remaining_requests_in,0);
+  assert.equal(observed[0].input_tokens_in,12);
+  assert.equal(observed[0].output_tokens_in,34);
+  resetAccountUsage();
+});
