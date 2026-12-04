@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Activity, AlertTriangle, CheckCircle2, Clock, PauseCircle, Server } from 'lucide-react';
+import { Activity, AlertTriangle, CheckCircle2, Clock, ExternalLink, PauseCircle, Server } from 'lucide-react';
 import type { ActiveWorkerFleetRecord, ActiveWorkersSubstrateResponse } from '../types/substrate';
 
 interface ActiveWorkersViewProps {
@@ -183,7 +183,7 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
         <table className="w-full text-left border-collapse text-xs">
           <thead>
             <tr className="border-b border-[var(--atax-theme-node-border)] text-[11px] uppercase tracking-wider text-[var(--atax-theme-text)]/60">
-              <th className="py-2.5 px-3">APP_URL</th>
+              <th className="py-2.5 px-3">URL</th>
               <th className="py-2.5 px-3">Status</th>
               <th className="py-2.5 px-3">Heartbeat</th>
               <th className="py-2.5 px-3 text-right">Active</th>
@@ -206,7 +206,19 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
                   className="border-b border-[var(--atax-theme-node-border)]/50 hover:bg-[var(--atax-theme-canvas-panel-strong)]/40"
                 >
                   <td className="py-2.5 px-3 font-mono text-[var(--atax-theme-node-text)]">
-                    <div>{w.appUrl}</div>
+                    {w.appUrl.startsWith('https://') ? (
+                      <a
+                        href={w.appUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 text-[var(--atax-theme-node-text)] hover:text-[var(--atax-theme-accent)] hover:underline"
+                      >
+                        <span>{w.appUrl}</span>
+                        <ExternalLink className="w-3 h-3 shrink-0 opacity-70" />
+                      </a>
+                    ) : (
+                      <div>{w.appUrl}</div>
+                    )}
                     <div className="text-[10px] text-[var(--atax-theme-text)]/50">{w.workerId}</div>
                   </td>
                   <td className="py-2.5 px-3">
