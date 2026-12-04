@@ -726,6 +726,20 @@ test('visual MCP workflows persist to and hydrate from Supabase RPCs across cold
 
   await callCold('atax_workflow_delete', { id: wfId });
   assert.equal(persistedRows.get(wfId).metadata.deleted, true);
+
+  // Verify atax_visual_state_reset(target='workflows') also marks workflow rows deleted so they do not resurrect
+  const created2 = await callCold('atax_workflow_create', {
+    name: 'Resettable Flow',
+    status: 'draft',
+  });
+  const wfId2 = created2.structuredContent.result.workflow.id;
+  assert.equal(persistedRows.get(wfId2).metadata.deleted, undefined);
+
+  await callCold('atax_visual_state_reset', { target: 'workflows' });
+  assert.equal(persistedRows.get(wfId2).metadata.deleted, true);
+
+  const listedAfterReset = await callCold('atax_workflow_list', {});
+  assert.equal(listedAfterReset.structuredContent.result.count, 0);
   resetVisualState('all');
 });
 
