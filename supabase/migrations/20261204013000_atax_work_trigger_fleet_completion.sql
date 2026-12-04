@@ -891,13 +891,13 @@ begin
   perform cron.schedule(
     'atax-work-trigger-trickle',
     '* * * * *',
-    $$select public.atax_work_trigger_trickle_v1(null);$$
+    $cron$select public.atax_work_trigger_trickle_v1(null);$cron$
   );
   if not exists (select 1 from cron.job where jobname = 'atax-work-trigger-maintenance') then
     perform cron.schedule(
       'atax-work-trigger-maintenance',
       '17 */6 * * *',
-      $$select public.atax_work_trigger_schedule_maintenance_v1();$$
+      $cron$select public.atax_work_trigger_schedule_maintenance_v1();$cron$
     );
   end if;
 exception when undefined_table or invalid_schema_name then
