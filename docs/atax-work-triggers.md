@@ -1,55 +1,24 @@
 # ATAX Worker Registry + Work Triggers
 
-This document defines the groundwork for backend-driven work distribution across multiple Cloudflare deployments.
+This document defines the completed backend-driven Work Trigger and AI inference trickling fleet across multiple Cloudflare deployments.
 
 ## Canonical separation
-- **Worker Registry** answers which deployments are alive and how utilized they are.
-- **ATAX Work Trigger** is a durable backend event representing one unit of work opportunity.
-- **Dispatcher** selects exactly one eligible worker for a trigger.
-- **WorkSocket** remains the canonical work/intelligence contract.
-- **Inference capacity** selects provider account/model capacity after dispatch.
-- **Transient Agent** is instantiated for bounded execution; ATAX does not become a resident agent scheduler.
+- **Worker Registry** (`atax_workers`) answers which deployments are alive and how utilized they are, keyed by canonicalized HTTPS `APP_URL` (`atax_canonicalize_app_url_v1`).
+- **ATAX Work Trigger** (`atax_work_triggers`) is a durable backend event representing one unit of work opportunity (`queued -> claimed -> running -> completed/failed/expired`).
+- **Dispatcher** (`atax_work_trigger_dispatch_one_v1`) selects **exactly one** eligible active worker via `FOR UPDATE SKIP LOCKED`, assigns a time-bounded `dispatch_token`, and delivers `POST <APP_URL>/internal/atax/work-trigger`.
+- **WorkSocket** (`atax_work_sockets`) remains the canonical work/intelligence contract.
+- **Inference capacity ledger** (`atax_inference_capacity`) tracks per-`(provider_id, account_alias, model_id)` quota, reservations, safety margin (`safety_fraction`, default `0.70`), and runtime rate-limit/token observations (`atax_inference_capacity_observe_v1`).
+- **Transient Agent** (`atax_agent_instances`) is hydrated for bounded execution and attached to the exact WorkSocket (`atax_agent_attach_socket_v1`); ATAX never becomes a resident agent scheduler.
 
-## Worker identity
-Every deployment supplies `APP_URL`. Registration is idempotent by `app_url`.
+## Worker identity & liveness
+Every deployment supplies `APP_URL`. `atax_canonicalize_app_url_v1` normalizes scheme/host to lowercase, strips trailing slashes, and rejects non-HTTPS, query/fragment, credentialed, or private/loopback URLs.
 
 Lifecycle:
-`APP_URL -> register -> heartbeat -> eligible -> dispatch -> utilization update -> heartbeat`
+`APP_URL -> register (idempotent) -> heartbeat (*/2 * * * *) -> eligible -> dispatch -> claim -> start (running) -> finish -> reconcile`
 
-Liveness is based on `last_heartbeat_at`; utilization is represented separately by `active_invocations`, `invocation_count`, and `last_used_at`.
+Workers exceeding the 90-second heartbeat window transition to `stale` and are excluded from dispatch until a subsequent heartbeat or registration reactivates them (`disabled` and `draining` workers remain excluded).
 
-## Work Trigger invariant
-**One queued trigger must be claimed by at most one worker.**
-
-The database claim RPC is the concurrency boundary. A dispatcher must never broadcast a trigger to every deployment.
-
-## Required completion work
-1. Wire `APP_URL` registration into the Cloudflare Worker lifecycle.
-2. Add the continuous/scheduled heartbeat mechanism appropriate to the deployment runtime.
-3. Add stale-worker reconciliation and draining/disable semantics.
-4. Implement durable dispatcher selection and atomic trigger delivery/retry.
-5. Add worker utilization accounting around real invocation start/finish.
-6. Add trigger event delivery/polling so workers receive only triggers assigned to them.
-7. Bridge a claimed trigger to its WorkSocket.
-8. Add provider-account quota/capacity ledger with per-account remaining capacity and reset windows.
-9. Implement tolerance-based intelligence matching: `abs(model_score - socket_score) <= tolerance`, plus capability, deadline, availability, and cost constraints.
-10. Convert capacity opportunities into transient-agent hydration and WorkSocket attachment.
-11. Record execution/evidence and feed observed model/worker performance back into routing calibration.
-12. Add integration tests for concurrent workers, duplicate delivery prevention, stale workers, retries, quota exhaustion, and intelligence tolerance.
-
-## Existing assets to reuse
-- `atax_work_sockets`
-- `atax_intelligence_models`
-- `atax_agent_instances`
-- `atax_agent_daily_quota`
-- `atax_agent_hydrate_v1`
-- `atax_agent_attach_best_v1`
-- `atax_agent_quota_tick_v1`
-- `atax_inference_execute`
-- existing provider account aliases, weighted account rotation and failover
-- existing worker suitability scoring
-
-The completing implementation must reconcile these existing mechanisms rather than create parallel registries.
-
-## Explicit non-goals of this groundwork
-This PR does not implement a resident scheduler, worker gossip, broadcast dispatch, provider quota scraping, or the complete inference trickle loop.
+## Dynamic multi-account trickle & reconciliation
+- `atax_work_trigger_trickle_v1` dynamically scales its batch limit with active `(provider_id, account_alias)` capacity rows and active workers, enforces `safety_fraction` (~0.70) and `observed_remaining_calls`, matches `model_score >= minimum` within `tolerance`, and atomically reserves capacity (`capacity_reserved = true`) before creating a trigger.
+- `atax_work_trigger_reconcile_v1` marks stale workers, clears expired dispatch tokens (>60s), expires past-deadline queued triggers, fails timed-out `claimed`/`running` triggers (>15m), decrements `active_invocations`, and idempotently releases orphaned capacity reservations (`capacity_released = true`).
+- `atax_work_trigger_schedule_maintenance_v1` schedules periodic `inference.catalog_refresh` checks using free-tier capacity.
