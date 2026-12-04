@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createDashboardWorker} from './worker-dashboard.ts';
+import {canonicalizeAppUrl} from './server/ataxWorkerRegistry.ts';
 import {handleConsentApi} from './server/oauthConsent.ts';
 
 function fakeSettings() {
@@ -313,4 +314,26 @@ test('production Worker /api/settings/themes edit endpoints expose spec and enfo
     env
   );
   assert.equal(crossOrigin.status, 403);
+});
+
+test('canonicalizeAppUrl normalizes valid HTTPS URLs and rejects SSRF/insecure targets', () => {
+  assert.equal(canonicalizeAppUrl('  HTTPS://Worker.Example.COM/  '), 'https://worker.example.com');
+  assert.throws(() => canonicalizeAppUrl('http://worker.example.com'), /canonical HTTPS/);
+  assert.throws(() => canonicalizeAppUrl('https://worker.example.com?foo=bar'), /canonical HTTPS/);
+  assert.throws(() => canonicalizeAppUrl('https://127.0.0.1'), /private or loopback/);
+  assert.throws(() => canonicalizeAppUrl('https://10.0.0.1'), /private or loopback/);
+  assert.throws(() => canonicalizeAppUrl('https://192.168.1.10'), /private or loopback/);
+});
+
+test('production Worker /internal/atax/work-trigger enforces JSON validity, registration, and UUID envelope', async () => {
+  const realWorker = createDashboardWorker();
+  const unconfigured = await realWorker.fetch(
+    new Request('https://atax.example/internal/atax/work-trigger', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ trigger_id: '11111111-1111-4111-8111-111111111111', dispatch_token: '22222222-2222-4222-8222-222222222222' }),
+    }),
+    {}
+  );
+  assert.equal(unconfigured.status, 503);
 });

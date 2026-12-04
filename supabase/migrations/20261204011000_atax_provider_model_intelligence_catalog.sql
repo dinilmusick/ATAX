@@ -1,0 +1,14 @@
+-- Expand the intelligence registry to cover the current inference-provider defaults used by the trickle controller.
+insert into public.atax_intelligence_models
+(model_id,provider_id,display_name,dimensions,intelligence_score,capabilities,confidence,score_version,evidence)
+values
+('openai/gpt-oss-120b','groq','GPT-OSS 120B on Groq','{"reasoning":86,"planning":82,"domain":82,"tool_use":88,"context":88,"execution":86}',85,'{general,tool-use,coding,planning}',.45,'v2-provider-calibration','{"source":"Groq current model catalog; initial ATAX heuristic; refresh with benchmark evidence"}'),
+('gpt-oss-120b','cerebras','GPT-OSS 120B on Cerebras','{"reasoning":84,"planning":81,"domain":80,"tool_use":84,"context":86,"execution":88}',84,'{general,tool-use,coding,planning}',.45,'v2-provider-calibration','{"source":"Cerebras current model catalog; initial ATAX heuristic; refresh with benchmark evidence"}'),
+('gemini-2.5-flash','google','Gemini 2.5 Flash','{"reasoning":78,"planning":76,"domain":76,"tool_use":84,"context":94,"execution":80}',81,'{general,tool-use,coding,long-context}',.45,'v2-provider-calibration','{"source":"Google AI Studio model profile; initial ATAX heuristic; refresh with benchmark evidence"}'),
+('meta-llama/Llama-3.3-70B-Instruct-Turbo-Free','together','Llama 3.3 70B Instruct Turbo Free','{"reasoning":78,"planning":74,"domain":76,"tool_use":80,"context":84,"execution":78}',78,'{general,tool-use,coding}',.35,'v2-provider-calibration','{"source":"Together provider default; initial ATAX heuristic"}'),
+('meta/llama-3.1-8b-instruct','nvidia','Llama 3.1 8B Instruct','{"reasoning":66,"planning":62,"domain":64,"tool_use":72,"context":78,"execution":68}',67,'{general,tool-use,coding}',.35,'v2-provider-calibration','{"source":"NVIDIA NIM provider default; initial ATAX heuristic"}'),
+('meta-llama/llama-3.3-70b-instruct:free','openrouter','Llama 3.3 70B Instruct Free','{"reasoning":78,"planning":74,"domain":76,"tool_use":80,"context":84,"execution":78}',78,'{general,tool-use,coding}',.35,'v2-provider-calibration','{"source":"OpenRouter provider default; initial ATAX heuristic"}'),
+('Qwen/Qwen2.5-72B-Instruct','huggingface','Qwen 2.5 72B Instruct','{"reasoning":78,"planning":74,"domain":80,"tool_use":76,"context":84,"execution":78}',78,'{general,tool-use,coding,long-context}',.35,'v2-provider-calibration','{"source":"Hugging Face provider default; initial ATAX heuristic"}')
+on conflict(model_id) do update set provider_id=excluded.provider_id,display_name=excluded.display_name,dimensions=excluded.dimensions,
+  intelligence_score=excluded.intelligence_score,capabilities=excluded.capabilities,confidence=excluded.confidence,
+  score_version=excluded.score_version,evidence=excluded.evidence,enabled=true,updated_at=now();
