@@ -9,7 +9,7 @@ import {
 import { inspectSupabaseConnection } from './supabaseVault.ts';
 
 export const VISUAL_STATE_ROW_SLUG = '__atax_visual_substrate_state__';
-const SYNC_TTL_MS = 2000;
+const SYNC_TTL_MS = 0;
 
 export type VisualSyncLedger = Pick<LedgerDb, 'request' | 'rpc'>;
 export type VisualSyncLedgerFactory = (
@@ -143,6 +143,58 @@ export async function persistWorkflowRecordToSupabase(
   }
 }
 
+export async function syncWorkflowRecordsDiffToSupabase(
+  env: Record<string, string | undefined>,
+  beforeState: Record<string, unknown>,
+  afterState: Record<string, unknown>,
+  opts: { fetcher?: typeof fetch; ledgerFactory?: VisualSyncLedgerFactory } = {}
+): Promise<void> {
+  const conn = inspectSupabaseConnection(env);
+  if (!conn.configured) return;
+
+  const beforeWfs = Array.isArray(beforeState?.workflows)
+    ? (beforeState.workflows as Array<{ id?: string }>)
+    : [];
+  const afterWfs = Array.isArray(afterState?.workflows)
+    ? (afterState.workflows as Array<{ id?: string }>)
+    : [];
+
+  const beforeIds = new Set(beforeWfs.map((w) => w?.id).filter((id): id is string => Boolean(id)));
+  const afterIds = new Set(afterWfs.map((w) => w?.id).filter((id): id is string => Boolean(id)));
+
+  for (const oldId of beforeIds) {
+    if (!afterIds.has(oldId)) {
+      await persistWorkflowRecordToSupabase(env, oldId, true, opts);
+    }
+  }
+
+  const wfSlice = (state: Record<string, unknown>, wfId: string) => {
+    const scopeKey = `workflow:${wfId}`;
+    const byWf = (arr: unknown) =>
+      Array.isArray(arr) ? arr.filter((item: { workflowId?: string }) => item?.workflowId === wfId) : [];
+    const byScope = (arr: unknown) =>
+      Array.isArray(arr) ? arr.filter((item: { scopeKey?: string }) => item?.scopeKey === scopeKey) : [];
+    return JSON.stringify({
+      workflow: (Array.isArray(state.workflows) ? state.workflows : []).find(
+        (w: { id?: string }) => w?.id === wfId
+      ),
+      capabilityNodes: byWf(state.workflowCapabilityNodes),
+      aspectNodes: byWf(state.workflowAspectNodes),
+      subWorkflowNodes: byWf(state.workflowSubWorkflowNodes),
+      branchingNodes: byScope(state.branchingNodes),
+      stickyNotes: byScope(state.stickyNotes),
+      groupBoxes: byScope(state.groupBoxes),
+      edges: byScope(state.customEdges),
+    });
+  };
+
+  for (const wfId of afterIds) {
+    if (!beforeIds.has(wfId) || wfSlice(beforeState, wfId) !== wfSlice(afterState, wfId)) {
+      await persistWorkflowRecordToSupabase(env, wfId, false, opts);
+    }
+  }
+}
+
 export async function hydrateWorkflowRecordsFromSupabase(
   env: Record<string, string | undefined>,
   opts: { fetcher?: typeof fetch; ledgerFactory?: VisualSyncLedgerFactory } = {}
@@ -206,7 +258,6 @@ export async function hydrateVisualStateFromSupabase(
 
       const localState = getVisualState();
       const localMeaningful = hasMeaningfulVisualState(localState);
-      const remoteMeaningful = Boolean(remoteState && hasMeaningfulVisualState(remoteState));
       const remoteTs = Math.max(
         parseTimestamp(remoteState?.updatedAt),
         parseTimestamp(metadata?.updatedAt),
@@ -218,7 +269,7 @@ export async function hydrateVisualStateFromSupabase(
       lastCheckedAt = Date.now();
 
       if (remoteState) {
-        if (!localMeaningful || (remoteMeaningful && remoteTs > localTs)) {
+        if (!localMeaningful || remoteTs > localTs) {
           replaceVisualStateFromRemote({
             ...remoteState,
             updatedAt:
