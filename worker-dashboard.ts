@@ -110,11 +110,6 @@ export function createDashboardWorker(
       const url = new URL(request.url);
 
       if (url.pathname === '/internal/atax/work-trigger' && request.method === 'POST') {
-        const expectedSecret = String(env.ATAX_INTERNAL_DISPATCH_SECRET || '').trim();
-        if (expectedSecret) {
-          const provided = request.headers.get('x-atax-dispatch-secret') || '';
-          if (provided !== expectedSecret) return json({ error: 'Forbidden' }, 403);
-        }
         if (String(env.APP_URL || '').trim()) {
           await ensureWorkerRegistered(env);
         }
