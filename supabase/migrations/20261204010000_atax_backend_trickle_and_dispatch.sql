@@ -208,12 +208,21 @@ begin
   return jsonb_build_object('created',n);
 end $$;
 
-select cron.schedule('atax-work-trigger-trickle','* * * * *',$$select public.atax_work_trigger_trickle_v1(4);$$)
-where not exists(select 1 from cron.job where jobname='atax-work-trigger-trickle');
-select cron.schedule('atax-work-trigger-dispatch','*/10 * * * * *',$$select public.atax_work_trigger_dispatch_one_v1();$$)
-where not exists(select 1 from cron.job where jobname='atax-work-trigger-dispatch');
-select cron.schedule('atax-work-trigger-reconcile','*/30 * * * * *',$$select public.atax_work_trigger_reconcile_v1();$$)
-where not exists(select 1 from cron.job where jobname='atax-work-trigger-reconcile');
+do $$
+begin
+  if exists (select 1 from cron.job where jobname = 'atax-work-trigger-trickle') then
+    perform cron.unschedule('atax-work-trigger-trickle');
+  end if;
+  perform cron.schedule('atax-work-trigger-trickle','* * * * *',$$select public.atax_work_trigger_trickle_v1(4);$$);
+  if not exists (select 1 from cron.job where jobname = 'atax-work-trigger-dispatch') then
+    perform cron.schedule('atax-work-trigger-dispatch','*/10 * * * * *',$$select public.atax_work_trigger_dispatch_one_v1();$$);
+  end if;
+  if not exists (select 1 from cron.job where jobname = 'atax-work-trigger-reconcile') then
+    perform cron.schedule('atax-work-trigger-reconcile','*/30 * * * * *',$$select public.atax_work_trigger_reconcile_v1();$$);
+  end if;
+exception when undefined_table or invalid_schema_name then
+  null;
+end $$;
 
 revoke all on table public.atax_inference_capacity from public,anon,authenticated;
 revoke all on table public.atax_inference_usage_events from public,anon,authenticated;
