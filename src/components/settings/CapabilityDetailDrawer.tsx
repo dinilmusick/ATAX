@@ -6,6 +6,7 @@ import {
 } from '../../libraries/providerCatalog';
 import type { ProviderAccountSummary, ProviderTestResult } from '../../types/substrate';
 import { StatusLed } from '../StatusLed';
+import { ServiceBrandIcon } from '../ServiceBrandIcon';
 
 interface CapabilityDetailDrawerProps {
   providerEntry: ProviderCatalogEntry | null;
@@ -51,8 +52,9 @@ export function CapabilityDetailDrawer({
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-xl h-full bg-[#160E0C] border-l border-[#4A362D] shadow-2xl flex flex-col"
       >
-        <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-[#382821] bg-[#1A110E]">
-          <div className="min-w-0">
+        <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <ServiceBrandIcon providerId={m.provider_id} className="w-6 h-6 text-[var(--atax-theme-text)] shrink-0" />
             <h2 className="atax-text-h2 text-lg text-[#F7F3EC] truncate">
               {m.label}
               {account ? ` — ${account.alias}` : ''}

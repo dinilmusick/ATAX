@@ -8,13 +8,12 @@ import type {
   WorkflowDefinition,
   WorkflowSubWorkflowNodeItem,
 } from '../types/substrate';
-import { DEFAULT_NODE_BODY_COLORS } from '../utils/graphAnnotations';
-import { getContrastTextPalette } from '../utils/deadlineHighlight';
 import type { SubWorkflowPortSpec } from '../utils/workflowComposition';
 import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
 import { resolveNodeSpriteState, type SpriteRoleKey } from '../utils/spriteIcons';
 import { SpriteIcon } from './SpriteIcon';
-import { resolveThemedNodeColor, useATAXTheme } from '../theme/ATAXTheme';
+import { useATAXTheme } from '../theme/ATAXTheme';
+import { WORKFLOW_ASPECT_COLORS } from '../utils/handleColors';
 
 export const CAPABILITY_WORKFLOW_NODE_SIZE = { width: 320, height: 196 };
 export const CAPABILITY_ASPECT_NODE_SIZE = { width: 292, height: 176 };
@@ -52,11 +51,11 @@ const ASPECT_META: Record<
   WorkflowAspectKind,
   { label: string; color: string }
 > = {
-  mcp: { label: 'MCP', color: '#10B981' },
-  api: { label: 'API', color: '#E04819' },
-  scripts: { label: 'Scripts', color: '#38BDF8' },
-  repo: { label: 'Repo', color: '#F59E0B' },
-  skills: { label: 'Skills', color: '#C084FC' },
+  mcp: { label: 'MCP', color: WORKFLOW_ASPECT_COLORS.mcp },
+  api: { label: 'API', color: WORKFLOW_ASPECT_COLORS.api },
+  scripts: { label: 'Scripts', color: WORKFLOW_ASPECT_COLORS.scripts },
+  repo: { label: 'Repo', color: WORKFLOW_ASPECT_COLORS.repo },
+  skills: { label: 'Skills', color: WORKFLOW_ASPECT_COLORS.skills },
 };
 
 function getPortTopPercent(index: number, total: number): number {
@@ -76,13 +75,7 @@ export const CapabilityWorkflowNode = React.memo(function CapabilityWorkflowNode
   const { theme } = useATAXTheme();
   const node = data as unknown as EnrichedCapabilityWorkflowNodeData;
   const cap = node.capability;
-  const fill = resolveThemedNodeColor(
-    node.customBodyColor,
-    DEFAULT_NODE_BODY_COLORS.capability,
-    theme.tokens.nodeCapability
-  );
-  const palette = getContrastTextPalette(fill);
-  const stroke = selected ? 'var(--atax-theme-node-border-selected)' : 'var(--atax-theme-node-border)';
+  const titleColor = theme.tokens.nodeText;
 
   const hasMcp = Boolean(cap && cap.mcpServers.length > 0);
   const hasApi = Boolean(cap && cap.endpoints.length > 0);
@@ -109,7 +102,9 @@ export const CapabilityWorkflowNode = React.memo(function CapabilityWorkflowNode
       data-capability-slug={node.capabilitySlug}
       className="relative w-full h-full rounded-sm cursor-grab active:cursor-grabbing select-none"
       style={{
-        boxShadow: selected ? '0 0 0 2px rgba(223, 107, 59, 0.45)' : '0 8px 20px rgba(0,0,0,0.4)',
+        boxShadow: selected
+          ? '0 0 0 2px var(--atax-theme-node-border-selected)'
+          : '0 8px 20px rgba(0,0,0,0.28)',
       }}
     >
       {/* Left Aspect Input Handles */}
@@ -125,7 +120,7 @@ export const CapabilityWorkflowNode = React.memo(function CapabilityWorkflowNode
               style={{
                 top: `${top}%`,
                 backgroundColor: meta.color,
-                borderColor: fill,
+                borderColor: 'var(--atax-theme-handle-border)',
               }}
               className="!w-3.5 !h-3.5 !border-2 !rounded-full"
             />
@@ -139,17 +134,18 @@ export const CapabilityWorkflowNode = React.memo(function CapabilityWorkflowNode
         );
       })}
 
-      {/* Center Body: 2/3 Icon + 1/3 Dynamic Wrapping Title */}
+      {/* Center Body: 50/50 Left Icon + Right Centered Title */}
       {(() => {
         const displayTitle = node.label || cap?.name || node.capabilitySlug;
         const titleLayout = computeNodeTitleLayout({
           title: displayTitle,
-          widthPx: CAPABILITY_WORKFLOW_NODE_SIZE.width - 112,
-          heightPx: CAPABILITY_WORKFLOW_NODE_SIZE.height,
+          widthPx: Math.round((CAPABILITY_WORKFLOW_NODE_SIZE.width - 128) * 0.52),
+          heightPx: CAPABILITY_WORKFLOW_NODE_SIZE.height - 24,
+          compact: true,
         });
         return (
-          <div className="relative z-10 w-full h-full flex flex-col items-center justify-between px-14 py-3 text-center">
-            <div className="flex-[2] flex items-center justify-center min-h-0">
+          <div className="relative z-10 w-full h-full flex flex-row items-center px-16 py-3">
+            <div className="w-1/2 h-full flex items-center justify-center shrink-0 overflow-hidden">
               <SpriteIcon
                 packId={node.customIconId}
                 fallbackRole="capability"
@@ -157,13 +153,13 @@ export const CapabilityWorkflowNode = React.memo(function CapabilityWorkflowNode
                   isActive: Boolean(node.isActive),
                   status: cap?.status === 'deprecated' || cap?.status === 'disabled' ? 'blocked' : 'idle',
                 })}
-                size={52}
+                size={84}
               />
             </div>
-            <div className="flex-1 flex items-center justify-center w-full min-h-0">
+            <div className="w-1/2 h-full flex items-center justify-center min-w-0 overflow-hidden pl-2">
               <h3
                 className="font-display w-full text-center"
-                style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
+                style={getNodeTitleWrapStyle(titleColor, titleLayout)}
                 title={displayTitle}
               >
                 {displayTitle}
@@ -192,7 +188,7 @@ export const CapabilityWorkflowNode = React.memo(function CapabilityWorkflowNode
               style={{
                 top: `${top}%`,
                 backgroundColor: meta.color,
-                borderColor: fill,
+                borderColor: 'var(--atax-theme-handle-border)',
               }}
               className="!w-3.5 !h-3.5 !border-2 !rounded-full"
             />
@@ -223,14 +219,8 @@ export const CapabilityAspectNode = React.memo(function CapabilityAspectNode({
 }: NodeProps) {
   const { theme } = useATAXTheme();
   const node = data as unknown as EnrichedCapabilityAspectNodeData;
-  const fill = resolveThemedNodeColor(
-    node.customBodyColor,
-    DEFAULT_NODE_BODY_COLORS.capability_aspect,
-    theme.tokens.nodeCapability
-  );
-  const palette = getContrastTextPalette(fill);
+  const titleColor = theme.tokens.nodeText;
   const meta = ASPECT_META[node.aspectKind];
-  const stroke = selected ? '#F7F3EC' : meta.color;
 
   const inputs = node.inputs && node.inputs.length > 0 ? node.inputs : [];
   const outputs = node.outputs && node.outputs.length > 0 ? node.outputs : [];
@@ -254,7 +244,9 @@ export const CapabilityAspectNode = React.memo(function CapabilityAspectNode({
       data-aspect-kind={node.aspectKind}
       className="relative w-full h-full rounded-sm cursor-grab active:cursor-grabbing select-none"
       style={{
-        boxShadow: selected ? `0 0 0 2px ${meta.color}66` : '0 6px 16px rgba(0,0,0,0.35)',
+        boxShadow: selected
+          ? '0 0 0 2px var(--atax-theme-node-border-selected)'
+          : '0 6px 16px rgba(0,0,0,0.25)',
       }}
     >
       {/* Left Handles (inputs / parent connection) */}
@@ -270,9 +262,9 @@ export const CapabilityAspectNode = React.memo(function CapabilityAspectNode({
               style={{
                 top: `${top}%`,
                 backgroundColor: meta.color,
-                borderColor: fill,
+                borderColor: 'var(--atax-theme-handle-border)',
               }}
-              className="!w-3 !h-3 !border-2 !rounded-full"
+              className="!w-3.5 !h-3.5 !border-2 !rounded-full"
             />
             <span
               className="pointer-events-none absolute left-2 -translate-y-1/2 font-mono text-[8px] font-semibold uppercase tracking-tight max-w-[52px] truncate"
@@ -285,17 +277,17 @@ export const CapabilityAspectNode = React.memo(function CapabilityAspectNode({
         );
       })}
 
-      {/* Center Body: 2/3 Icon + 1/3 Dynamic Wrapping Title */}
+      {/* Center Body: 50/50 Left Icon + Right Centered Title */}
       {(() => {
         const titleLayout = computeNodeTitleLayout({
           title: node.title,
-          widthPx: CAPABILITY_ASPECT_NODE_SIZE.width - 104,
-          heightPx: CAPABILITY_ASPECT_NODE_SIZE.height,
+          widthPx: Math.round((CAPABILITY_ASPECT_NODE_SIZE.width - 116) * 0.52),
+          heightPx: CAPABILITY_ASPECT_NODE_SIZE.height - 24,
           compact: true,
         });
         return (
-          <div className="relative z-10 w-full h-full flex flex-col items-center justify-between px-13 py-3 text-center">
-            <div className="flex-[2] flex items-center justify-center min-h-0">
+          <div className="relative z-10 w-full h-full flex flex-row items-center px-15 py-3">
+            <div className="w-1/2 h-full flex items-center justify-center shrink-0 overflow-hidden">
               <SpriteIcon
                 packId={node.customIconId || aspectDefaultPackId(node.aspectKind)}
                 fallbackRole={'capability_aspect' satisfies SpriteRoleKey}
@@ -303,13 +295,13 @@ export const CapabilityAspectNode = React.memo(function CapabilityAspectNode({
                   isActive: Boolean(node.isActive),
                   status: node.isActive ? 'active' : 'idle',
                 })}
-                size={48}
+                size={76}
               />
             </div>
-            <div className="flex-1 flex items-center justify-center w-full min-h-0">
+            <div className="w-1/2 h-full flex items-center justify-center min-w-0 overflow-hidden pl-2">
               <h4
                 className="font-display w-full text-center"
-                style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
+                style={getNodeTitleWrapStyle(titleColor, titleLayout)}
                 title={node.title}
               >
                 {node.title}
@@ -339,9 +331,9 @@ export const CapabilityAspectNode = React.memo(function CapabilityAspectNode({
               style={{
                 top: `${top}%`,
                 backgroundColor: meta.color,
-                borderColor: fill,
+                borderColor: 'var(--atax-theme-handle-border)',
               }}
-              className="!w-3 !h-3 !border-2 !rounded-full"
+              className="!w-3.5 !h-3.5 !border-2 !rounded-full"
             />
           </React.Fragment>
         );
@@ -361,14 +353,8 @@ export const SubWorkflowCallNode = React.memo(function SubWorkflowCallNode({
 }: NodeProps) {
   const { theme } = useATAXTheme();
   const node = data as unknown as EnrichedSubWorkflowNodeData;
-  const fill = resolveThemedNodeColor(
-    node.customBodyColor,
-    DEFAULT_NODE_BODY_COLORS.sub_workflow,
-    theme.tokens.nodeCapability
-  );
-  const palette = getContrastTextPalette(fill);
-  const accent = '#A78BFA';
-  const stroke = selected ? '#F7F3EC' : accent;
+  const titleColor = theme.tokens.nodeText;
+  const workflowColor = WORKFLOW_ASPECT_COLORS.workflow;
 
   const inputPorts =
     node.inputPorts && node.inputPorts.length > 0
@@ -386,12 +372,14 @@ export const SubWorkflowCallNode = React.memo(function SubWorkflowCallNode({
       data-target-workflow-id={node.targetWorkflowId}
       className="relative w-full h-full rounded-sm cursor-grab active:cursor-grabbing select-none"
       style={{
-        boxShadow: selected ? '0 0 0 2px rgba(167, 139, 250, 0.5)' : '0 8px 20px rgba(0,0,0,0.4)',
+        boxShadow: selected
+          ? '0 0 0 2px var(--atax-theme-node-border-selected)'
+          : '0 8px 20px rgba(0,0,0,0.28)',
       }}
     >
       {inputPorts.map((port, idx) => {
         const top = getPortTopPercent(idx, inputPorts.length);
-        const color = port.kind === 'workflow' ? accent : ASPECT_META[port.kind].color;
+        const color = port.kind === 'workflow' ? workflowColor : ASPECT_META[port.kind].color;
         return (
           <React.Fragment key={port.id}>
             <Handle
@@ -401,7 +389,7 @@ export const SubWorkflowCallNode = React.memo(function SubWorkflowCallNode({
               style={{
                 top: `${top}%`,
                 backgroundColor: color,
-                borderColor: fill,
+                borderColor: 'var(--atax-theme-handle-border)',
               }}
               className="!w-3.5 !h-3.5 !border-2 !rounded-full"
             />
@@ -416,30 +404,31 @@ export const SubWorkflowCallNode = React.memo(function SubWorkflowCallNode({
         );
       })}
 
-      {/* Center Body: 2/3 Icon + 1/3 Dynamic Wrapping Title */}
+      {/* Center Body: 50/50 Left Icon + Right Centered Title */}
       {(() => {
         const displayTitle = node.targetWorkflow?.name || node.label;
         const titleLayout = computeNodeTitleLayout({
           title: displayTitle,
-          widthPx: SUB_WORKFLOW_NODE_SIZE.width - 112,
-          heightPx: SUB_WORKFLOW_NODE_SIZE.height,
+          widthPx: Math.round((SUB_WORKFLOW_NODE_SIZE.width - 128) * 0.52),
+          heightPx: SUB_WORKFLOW_NODE_SIZE.height - 24,
+          compact: true,
         });
         return (
-          <div className="relative z-10 w-full h-full flex flex-col items-center justify-between px-14 py-3 text-center">
-            <div className="flex-[2] flex items-center justify-center min-h-0">
+          <div className="relative z-10 w-full h-full flex flex-row items-center px-16 py-3">
+            <div className="w-1/2 h-full flex items-center justify-center shrink-0 overflow-hidden">
               <SpriteIcon
                 packId={node.customIconId}
                 fallbackRole="sub_workflow"
                 state={resolveNodeSpriteState({
                   status: node.targetWorkflow?.status || 'draft',
                 })}
-                size={48}
+                size={76}
               />
             </div>
-            <div className="flex-1 flex items-center justify-center w-full min-h-0">
+            <div className="w-1/2 h-full flex items-center justify-center min-w-0 overflow-hidden pl-2">
               <h3
                 className="font-display w-full text-center"
-                style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
+                style={getNodeTitleWrapStyle(titleColor, titleLayout)}
                 title={displayTitle}
               >
                 {displayTitle}
@@ -451,7 +440,7 @@ export const SubWorkflowCallNode = React.memo(function SubWorkflowCallNode({
 
       {outputPorts.map((port, idx) => {
         const top = getPortTopPercent(idx, outputPorts.length);
-        const color = port.kind === 'workflow' ? accent : ASPECT_META[port.kind].color;
+        const color = port.kind === 'workflow' ? workflowColor : ASPECT_META[port.kind].color;
         return (
           <React.Fragment key={port.id}>
             <span
@@ -468,7 +457,7 @@ export const SubWorkflowCallNode = React.memo(function SubWorkflowCallNode({
               style={{
                 top: `${top}%`,
                 backgroundColor: color,
-                borderColor: fill,
+                borderColor: 'var(--atax-theme-handle-border)',
               }}
               className="!w-3.5 !h-3.5 !border-2 !rounded-full"
             />

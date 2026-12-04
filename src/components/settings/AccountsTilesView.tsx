@@ -1,12 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
-  Cloud,
-  Cpu,
   ExternalLink,
   Eye,
   EyeOff,
-  GitBranch,
   KeyRound,
   Plus,
   RefreshCw,
@@ -19,20 +16,9 @@ import {
   type ProviderCatalogEntry,
 } from '../../libraries/providerCatalog';
 import type { ProviderAccountSummary, ProviderTestResult } from '../../types/substrate';
+import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../../utils/nodeTypography';
 import { DndTileGrid, SortableTile } from '../DndTileGrid';
-
-function ProviderGlyph({ category, className = 'w-8 h-8 text-[#DF6B3B]' }: { category?: string; className?: string }) {
-  switch (category) {
-    case 'infra':
-      return <GitBranch className={className} aria-hidden="true" />;
-    case 'compute':
-      return <Cloud className={className} aria-hidden="true" />;
-    case 'inference':
-      return <Cpu className={className} aria-hidden="true" />;
-    default:
-      return <KeyRound className={className} aria-hidden="true" />;
-  }
-}
+import { ServiceBrandIcon } from '../ServiceBrandIcon';
 
 interface AccountsTilesViewProps {
   accounts: ProviderAccountSummary[];
@@ -223,7 +209,7 @@ export function AccountsTilesView({
         </div>
       )}
 
-      <section data-theme-surface="section" className="border border-[#3F2E27] bg-[#1A110E] rounded-sm overflow-hidden">
+      <section data-theme-surface="section" className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm overflow-hidden">
         <DndTileGrid
           items={orderedAccounts}
           onReorder={setTileOrder}
@@ -235,13 +221,7 @@ export function AccountsTilesView({
             const testRes = testResults[item.id];
             const probeOk = testRes ? testRes.ok : acct.lastProbeOk;
 
-            const tileTone = !acct.enabled
-              ? 'border-[#4A362D] bg-[#160F0D] text-[#A89688] hover:border-[#7C695D]'
-              : probeOk === true
-                ? 'border-[#2EAD68]/75 bg-[#112A1D] text-[#E8FBF0] hover:border-[#4ADE80]'
-                : probeOk === false
-                  ? 'border-[#DC2626]/75 bg-[#2E1315] text-[#FEE8E8] hover:border-[#F87171]'
-                  : 'border-[#5A4439] bg-[#211613] text-[#F7F3EC] hover:border-[#DF6B3B]';
+            const tileTone = 'text-[var(--atax-theme-node-text)] border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)]';
 
             const statusText = !acct.enabled
               ? 'Disabled'
@@ -252,12 +232,12 @@ export function AccountsTilesView({
                   : 'Active';
 
             const statusColor = !acct.enabled
-              ? 'text-[#8F7B70]'
+              ? 'text-[var(--atax-theme-text-muted)]'
               : probeOk === true
-                ? 'text-[#6EE7A8]'
+                ? 'text-[#3E8E64]'
                 : probeOk === false
-                  ? 'text-[#FCA5A5]'
-                  : 'text-[#DF6B3B]';
+                  ? 'text-[#B55454]'
+                  : 'text-[var(--atax-theme-accent)]';
 
             const StatusIcon = !acct.enabled
               ? ShieldOff
@@ -266,6 +246,13 @@ export function AccountsTilesView({
                 : probeOk === false
                   ? AlertCircle
                   : KeyRound;
+
+            const aliasLayout = computeNodeTitleLayout({
+              title: acct.alias,
+              widthPx: 88,
+              heightPx: 68,
+              compact: true,
+            });
 
             return (
               <SortableTile
@@ -283,19 +270,25 @@ export function AccountsTilesView({
                 className={tileTone}
                 header={
                   <>
-                    <span className="text-[10px] font-mono opacity-80 truncate">
+                    <span className="text-[10px] font-mono text-[var(--atax-theme-text-muted)] truncate">
                       {entry?.label || acct.provider}
                     </span>
                     <StatusIcon className={`w-3.5 h-3.5 shrink-0 ${statusColor}`} aria-hidden="true" />
                   </>
                 }
                 body={
-                  <div className="h-full flex flex-col items-center justify-between text-center py-0.5">
-                    <div className="flex-[2] flex items-center justify-center min-h-0">
-                      <ProviderGlyph category={entry?.category} className="w-8 h-8 text-[#DF6B3B] shrink-0" />
+                  <div className="w-full h-full flex flex-row items-center">
+                    <div className="w-1/2 h-full flex items-center justify-center shrink-0 overflow-hidden">
+                      <ServiceBrandIcon
+                        providerId={acct.provider}
+                        className="w-9 h-9 text-[var(--atax-theme-node-text)] shrink-0"
+                      />
                     </div>
-                    <div className="flex-1 flex items-center justify-center min-h-0 w-full">
-                      <span className="text-xs font-mono font-semibold text-[#F7F3EC] truncate max-w-full">
+                    <div className="w-1/2 h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
+                      <span
+                        className="font-mono w-full text-center"
+                        style={getNodeTitleWrapStyle('var(--atax-theme-node-text)', aliasLayout)}
+                      >
                         {acct.alias}
                       </span>
                     </div>
@@ -312,7 +305,7 @@ export function AccountsTilesView({
               onClick={openCreateDialog}
               aria-label="Add Account"
               title="Add Account"
-              className="w-full min-w-0 h-[112px] p-3 rounded-sm border border-dashed border-[#5A4439] bg-[#160E0C] hover:bg-[#211613] hover:border-[#DF6B3B] text-[#DF6B3B] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DF6B3B] cursor-pointer"
+              className="w-full min-w-0 h-[112px] p-3 rounded-sm border border-dashed border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] hover:border-[var(--atax-theme-accent)] text-[var(--atax-theme-accent)] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--atax-theme-accent)] cursor-pointer"
             >
               <Plus className="w-7 h-7" />
             </button>
@@ -330,11 +323,12 @@ export function AccountsTilesView({
             data-theme-surface="panel"
             aria-label={isRotating ? `Rotate ${activeEntry.label} Account` : 'Create Account'}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg bg-[#160E0C] border border-[#4A362D] rounded-sm shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+            className="w-full max-w-lg bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] rounded-sm shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
           >
-            <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-[#382821] bg-[#1A110E]">
-              <div className="min-w-0">
-                <h2 className="atax-text-h2 text-[#F7F3EC]">
+            <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)]">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <ServiceBrandIcon providerId={activeEntry.id} className="w-5 h-5 text-[var(--atax-theme-text)] shrink-0" />
+                <h2 className="atax-text-h2 text-[var(--atax-theme-text)] truncate">
                   {isRotating ? `Rotate ${activeEntry.label} Credential` : 'Add Account'}
                 </h2>
               </div>
@@ -342,21 +336,21 @@ export function AccountsTilesView({
                 type="button"
                 aria-label="Close account dialog"
                 onClick={closeDialog}
-                className="p-1.5 border border-[#3F2E27] bg-[#211613] text-[#D8CFC2] hover:text-[#F7F3EC] hover:border-[#DF6B3B] rounded-sm shrink-0"
+                className="p-1.5 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)] hover:border-[var(--atax-theme-accent)] rounded-sm shrink-0 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <form onSubmit={handleSave} className="p-5 space-y-4 overflow-y-auto">
-              <label className="block text-xs text-[#B9AA9D]">
+              <label className="block text-xs text-[var(--atax-theme-text-muted)]">
                 Account Provider
                 <select
                   aria-label="Account provider"
                   value={activeEntry.id}
                   disabled={isRotating}
                   onChange={(e) => handleProviderChange(e.target.value)}
-                  className="mt-1.5 w-full px-3 py-2 text-sm border border-[#4A362D] bg-[#1D1411] text-[#F7F3EC] rounded-sm focus:outline-none focus:border-[#DF6B3B] disabled:opacity-60"
+                  className="mt-1.5 w-full px-3 py-2 text-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] rounded-sm focus:outline-none focus:border-[var(--atax-theme-accent)] disabled:opacity-60"
                 >
                   {groupedProviders.map((group) => (
                     <optgroup key={group.label} label={group.label}>
@@ -371,29 +365,29 @@ export function AccountsTilesView({
               </label>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="block text-xs text-[#B9AA9D]">
+                <label className="block text-xs text-[var(--atax-theme-text-muted)]">
                   Account Alias
                   <input
                     value={aliasInput}
                     disabled={isRotating}
                     onChange={(e) => setAliasInput(e.target.value)}
                     placeholder="PRIMARY"
-                    className="mt-1.5 w-full px-3 py-2 text-xs border border-[#4A362D] bg-[#1D1411] text-[#F7F3EC] rounded-sm font-mono focus:outline-none focus:border-[#DF6B3B] disabled:opacity-60"
+                    className="mt-1.5 w-full px-3 py-2 text-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] rounded-sm font-mono focus:outline-none focus:border-[var(--atax-theme-accent)] disabled:opacity-60"
                   />
                 </label>
 
-                <label className="block text-xs text-[#B9AA9D]">
+                <label className="block text-xs text-[var(--atax-theme-text-muted)]">
                   {activeEntry.accountIdLabel || 'Account / Org ID (optional)'}
                   <input
                     value={accountIdInput}
                     onChange={(e) => setAccountIdInput(e.target.value)}
                     placeholder={activeEntry.accountIdPlaceholder || 'optional-id'}
-                    className="mt-1.5 w-full px-3 py-2 text-xs border border-[#4A362D] bg-[#1D1411] text-[#F7F3EC] rounded-sm font-mono focus:outline-none focus:border-[#DF6B3B]"
+                    className="mt-1.5 w-full px-3 py-2 text-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] rounded-sm font-mono focus:outline-none focus:border-[var(--atax-theme-accent)]"
                   />
                 </label>
               </div>
 
-              <div className="text-xs text-[#B9AA9D]">
+              <div className="text-xs text-[var(--atax-theme-text-muted)]">
                 <label className="block">
                   Credential
                   <div className="relative mt-1.5">
@@ -403,13 +397,13 @@ export function AccountsTilesView({
                       value={credentialInput}
                       onChange={(e) => setCredentialInput(e.target.value)}
                       placeholder={activeEntry.tokenPlaceholder}
-                      className="w-full px-3 py-2 pr-9 text-xs border border-[#4A362D] bg-[#1D1411] text-[#F7F3EC] rounded-sm font-mono focus:outline-none focus:border-[#DF6B3B]"
+                      className="w-full px-3 py-2 pr-9 text-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] rounded-sm font-mono focus:outline-none focus:border-[var(--atax-theme-accent)]"
                     />
                     <button
                       type="button"
                       aria-label="Toggle credential visibility"
                       onClick={() => setShowCredential((v) => !v)}
-                      className="absolute right-2.5 top-2 text-[#8F7B70] hover:text-[#F7F3EC]"
+                      className="absolute right-2.5 top-2 text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)]"
                     >
                       {showCredential ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
@@ -419,7 +413,7 @@ export function AccountsTilesView({
                   href={activeEntry.apiKeyUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="mt-1.5 inline-flex items-center gap-1 text-[11px] text-[#DF6B3B] hover:underline"
+                  className="mt-1.5 inline-flex items-center gap-1 text-[11px] text-[var(--atax-theme-accent)] hover:underline"
                 >
                   {activeEntry.apiKeyLinkLabel}
                   <ExternalLink className="w-3 h-3" />
@@ -434,7 +428,7 @@ export function AccountsTilesView({
                       return (
                         <label
                           key={field.key}
-                          className="flex items-center gap-2 text-xs text-[#D8CFC2] border border-[#3F2E27] bg-[#1D1411] px-3 py-2 rounded-sm"
+                          className="flex items-center gap-2 text-xs text-[var(--atax-theme-text)] border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] px-3 py-2 rounded-sm"
                         >
                           <input
                             type="checkbox"
@@ -449,14 +443,14 @@ export function AccountsTilesView({
                     }
                     if (field.type === 'select' && field.options) {
                       return (
-                        <label key={field.key} className="block text-xs text-[#B9AA9D]">
+                        <label key={field.key} className="block text-xs text-[var(--atax-theme-text-muted)]">
                           {field.label}
                           <select
                             value={String(rawVal)}
                             onChange={(e) =>
                               setMetadataInput((prev) => ({ ...prev, [field.key]: e.target.value }))
                             }
-                            className="mt-1.5 w-full px-3 py-2 text-xs border border-[#4A362D] bg-[#1D1411] text-[#F7F3EC] rounded-sm"
+                            className="mt-1.5 w-full px-3 py-2 text-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] rounded-sm"
                           >
                             {field.options.map((opt) => (
                               <option key={opt} value={opt}>
@@ -468,7 +462,7 @@ export function AccountsTilesView({
                       );
                     }
                     return (
-                      <label key={field.key} className="block text-xs text-[#B9AA9D]">
+                      <label key={field.key} className="block text-xs text-[var(--atax-theme-text-muted)]">
                         {field.label}
                         <input
                           value={String(rawVal)}
@@ -476,7 +470,7 @@ export function AccountsTilesView({
                             setMetadataInput((prev) => ({ ...prev, [field.key]: e.target.value }))
                           }
                           placeholder={field.placeholder}
-                          className="mt-1.5 w-full px-3 py-2 text-xs border border-[#4A362D] bg-[#1D1411] text-[#F7F3EC] rounded-sm font-mono"
+                          className="mt-1.5 w-full px-3 py-2 text-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] rounded-sm font-mono"
                         />
                       </label>
                     );
@@ -485,18 +479,18 @@ export function AccountsTilesView({
               )}
 
               {formError && (
-                <div role="alert" className="text-xs text-[#FF9A7B] border border-[#C83214] bg-[#2B1410] px-3 py-2 rounded-sm">
+                <div role="alert" className="text-xs text-[var(--atax-theme-accent)] border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-canvas-panel-strong)] px-3 py-2 rounded-sm">
                   {formError}
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#2E211C]">
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--atax-theme-grid)]">
                 <button
                   type="button"
                   aria-label="Cancel"
                   title="Cancel"
                   onClick={closeDialog}
-                  className="p-2 border border-[#3F2E27] text-[#CBBFB2] hover:text-[#F7F3EC] rounded-sm cursor-pointer"
+                  className="p-2 border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)] rounded-sm cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -505,7 +499,7 @@ export function AccountsTilesView({
                   aria-label={isRotating ? 'Save Credential' : 'Create Account'}
                   title={isRotating ? 'Save Credential' : 'Create Account'}
                   disabled={saving}
-                  className="p-2 bg-[#C94A1B] hover:bg-[#DF5926] text-white rounded-sm disabled:opacity-50 cursor-pointer"
+                  className="p-2 border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)] rounded-sm disabled:opacity-50 cursor-pointer"
                 >
                   {saving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
                 </button>

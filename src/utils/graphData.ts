@@ -85,7 +85,7 @@ export function buildSystemsGraph(
           (showWormholes || !edge.isWormhole)
       )
       .map((edge) => {
-        const strokeColor = edge.isWormhole ? '#D9441E' : '#7D6659';
+        const strokeColor = edge.isWormhole ? 'var(--atax-theme-accent)' : 'var(--atax-theme-edge)';
         return {
           id: edge.id,
           type: 'smoothstep',
@@ -108,12 +108,12 @@ export function buildSystemsGraph(
             strokeDasharray: edge.isWormhole ? '6 4' : undefined,
           },
           labelStyle: {
-            fill: '#D8CFC2',
+            fill: 'var(--atax-theme-node-text)',
             fontSize: 10,
             fontFamily: 'JetBrains Mono, ui-monospace, monospace',
           },
           labelBgStyle: {
-            fill: '#1D1411',
+            fill: 'var(--atax-theme-canvas-panel-strong)',
             fillOpacity: 0.94,
           },
           labelBgPadding: [6, 3] as [number, number],
@@ -180,7 +180,7 @@ export function buildSystemsGraph(
         }
       }
 
-      const strokeColor = edge.isWormhole ? '#D9441E' : '#7D6659';
+      const strokeColor = edge.isWormhole ? 'var(--atax-theme-accent)' : 'var(--atax-theme-edge)';
       return {
         id: edge.id,
         type: 'smoothstep',
@@ -203,12 +203,12 @@ export function buildSystemsGraph(
           strokeDasharray: edge.isWormhole ? '6 4' : undefined,
         },
         labelStyle: {
-          fill: '#D8CFC2',
+          fill: 'var(--atax-theme-node-text)',
           fontSize: 10,
           fontFamily: 'JetBrains Mono, ui-monospace, monospace',
         },
         labelBgStyle: {
-          fill: '#1D1411',
+          fill: 'var(--atax-theme-canvas-panel-strong)',
           fillOpacity: 0.94,
         },
         labelBgPadding: [6, 3] as [number, number],
@@ -379,7 +379,7 @@ function buildStyledEdges(rawEdges: VisionGoalTaskEdge[], visibleIds: Set<string
     .map((e) => {
       const isTaskFlow = e.edgeKind === 'task_dependency' || e.edgeKind === 'artifact_flow';
       const isGate = e.edgeKind === 'goal_dependency' || e.edgeKind === 'vision_dependency';
-      const strokeColor = isTaskFlow ? '#38BDF8' : isGate ? '#F59E0B' : '#8C7263';
+      const strokeColor = isGate ? 'var(--atax-theme-accent)' : 'var(--atax-theme-edge)';
       return {
         id: e.id,
         type: 'smoothstep',
@@ -398,17 +398,17 @@ function buildStyledEdges(rawEdges: VisionGoalTaskEdge[], visibleIds: Set<string
         },
         style: {
           stroke: strokeColor,
-          strokeWidth: isGate ? 2.2 : 1.8,
+          strokeWidth: isGate ? 2.2 : isTaskFlow ? 1.8 : 1.6,
           strokeDasharray:
             e.edgeKind === 'goal_dependency' || e.dependencyType === 'advisory' ? '5 4' : undefined,
         },
         labelStyle: {
-          fill: '#E2DACD',
+          fill: 'var(--atax-theme-node-text)',
           fontSize: 10,
           fontFamily: 'JetBrains Mono, ui-monospace, monospace',
         },
         labelBgStyle: {
-          fill: '#1D1411',
+          fill: 'var(--atax-theme-canvas-panel-strong)',
           fillOpacity: 0.94,
         },
         labelBgPadding: [6, 3] as [number, number],

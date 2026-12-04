@@ -114,6 +114,10 @@
   stroke-linecap: round;
 }
 
+.react-flow__edgelabel-renderer {
+  z-index: 45 !important;
+}
+
 .react-flow__attribution {
   display: none;
 }
@@ -196,12 +200,25 @@
     infinite;
 }
 
+[data-atax-mode="light"] .atax-sprite-icon {
+  filter: drop-shadow(0 1px 1.5px rgba(20, 24, 34, 0.45)) brightness(0.74) contrast(1.18);
+}
+
 
 /* Extensible ATAX visual theme tokens. Semantic graph meaning is unchanged by themes. */
 :root{--atax-theme-canvas:#140D0B;--atax-theme-canvas-panel:#1A110E;--atax-theme-canvas-panel-strong:#241814;--atax-theme-grid:rgba(255,255,255,.08);--atax-theme-text:#F2EBE1;--atax-theme-text-muted:#A99C8A;--atax-theme-node-text:#F7F3EC;--atax-theme-node-muted:#CBD5E1;--atax-theme-node-border:#594238;--atax-theme-node-border-selected:#E4C27A;--atax-theme-edge:#A47B3B;--atax-theme-edge-selected:#E4C27A;--atax-theme-handle:#C79A4B;--atax-theme-handle-border:#2A211A;--atax-theme-accent:#C79A4B;--atax-theme-accent-soft:rgba(199,154,75,.2);--atax-theme-node-system:#30261D;--atax-theme-node-subsystem:#29221D;--atax-theme-node-branching:#33291F;--atax-theme-node-object:#27221C;--atax-theme-node-eval:#2C2431;--atax-theme-node-capability:#2B241D;--atax-theme-node-script:#211E19;--atax-theme-node-annotation:#332A20;--atax-theme-shadow:0 8px 24px rgba(0,0,0,.48);--atax-theme-radius:3px;--atax-theme-font-display:'Cinzel',Georgia,serif;--atax-theme-font-body:'Plus Jakarta Sans','Segoe UI',system-ui,sans-serif;--atax-theme-font-mono:'JetBrains Mono',ui-monospace,monospace;--atax-theme-minimap-mask:rgba(18,12,10,.72)}
 html,body,#root{background-color:var(--atax-theme-canvas);color:var(--atax-theme-text);font-family:var(--atax-theme-font-body)}body{font-family:var(--atax-theme-font-body)}.font-display{font-family:var(--atax-theme-font-display)}.font-mono,code,pre{font-family:var(--atax-theme-font-mono)}
-.react-flow__edge-path{stroke:var(--atax-theme-edge)!important}.react-flow__edge.selected .react-flow__edge-path{stroke:var(--atax-theme-edge-selected)!important}.react-flow__handle{background:var(--atax-theme-handle)!important;border-color:var(--atax-theme-handle-border)!important}.react-flow__minimap{background-color:var(--atax-theme-canvas-panel)!important;border-color:var(--atax-theme-node-border)!important}
-.atax-theme-grid{--xy-background-color:var(--atax-theme-canvas);--xy-background-pattern-color:var(--atax-theme-grid)}
+.react-flow__edge-path{stroke:var(--atax-theme-edge)}.react-flow__edge.selected .react-flow__edge-path{stroke:var(--atax-theme-edge-selected)!important}.react-flow__handle{background-color:var(--atax-theme-handle);border-color:var(--atax-theme-handle-border)}.react-flow__minimap{background-color:var(--atax-theme-canvas-panel)!important;border-color:var(--atax-theme-node-border)!important}
+.react-flow,
+.atax-theme-grid {
+  --xy-background-color: var(--atax-theme-canvas);
+  --xy-background-color-default: var(--atax-theme-canvas);
+  --xy-background-pattern-color: var(--atax-theme-grid);
+}
+.hayate-contour-bg .react-flow {
+  --xy-background-color: transparent;
+  --xy-background-color-default: transparent;
+}
 
 /* Theme bridge: legacy component utility classes remain semantically mapped to the active theme. */
 [class*="bg-[#140D0B]"],[class*="bg-[#120C0A]"],[class*="bg-[#160F0D]"],[class*="bg-[#16121E]"],[class*="bg-[#0D0A12]"],[class*="bg-[#0B0D14]"],[class*="bg-[#160E0C]"]{background-color:var(--atax-theme-canvas)!important}
@@ -228,8 +245,10 @@ html,body,#root{background-color:var(--atax-theme-canvas);color:var(--atax-theme
 header { background-image: var(--atax-theme-asset-ui-topbar, none); background-size: 100% 100%; background-position: center; background-repeat: no-repeat; }
 [role="toolbar"] { background-image: var(--atax-theme-asset-ui-toolbar, none); background-size: 100% 100%; background-position: center; background-repeat: no-repeat; }
 
-[data-theme-surface] {
+[data-theme-surface]:not(.absolute):not(.fixed):not(.sticky) {
   position: relative;
+}
+[data-theme-surface] {
   isolation: isolate;
   background-color: transparent !important;
   border-color: transparent !important;
@@ -238,14 +257,14 @@ header { background-image: var(--atax-theme-asset-ui-topbar, none); background-s
   content: '';
   position: absolute;
   inset: 0;
-  z-index: 0;
+  z-index: -1;
   pointer-events: none;
   border-radius: inherit;
   background-repeat: no-repeat;
   background-position: center;
   background-size: 100% 100%;
 }
-[data-theme-surface] > * {
+[data-theme-surface] > :not(.absolute) {
   position: relative;
   z-index: 1;
 }
@@ -256,6 +275,10 @@ header { background-image: var(--atax-theme-asset-ui-topbar, none); background-s
 [data-theme-surface="tile"]:hover::before,
 [data-theme-surface="button"]:hover::before {
   filter: brightness(1.12);
+}
+[data-atax-mode="light"] [data-theme-surface="tile"]:hover::before,
+[data-atax-mode="light"] [data-theme-surface="button"]:hover::before {
+  filter: brightness(0.94);
 }
 [data-theme-surface="tile"][aria-pressed="true"],
 [data-theme-surface="button"][aria-pressed="true"],
@@ -270,7 +293,7 @@ header { background-image: var(--atax-theme-asset-ui-topbar, none); background-s
   background-color: transparent !important;
   border-color: transparent !important;
 }
-[data-node-shape] > * {
+[data-node-shape] > :not(.react-flow__handle):not(.absolute) {
   position: relative;
   z-index: 1;
 }
@@ -278,7 +301,7 @@ header { background-image: var(--atax-theme-asset-ui-topbar, none); background-s
   content: '';
   position: absolute;
   inset: 0;
-  z-index: 0;
+  z-index: -1;
   pointer-events: none;
   border-radius: inherit;
   background-repeat: no-repeat;

@@ -1,5 +1,12 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { DEFAULT_NODE_SPRITE_ICONS, type SpriteIconPackId, type SpriteRoleKey } from '../utils/spriteIcons';
+import {
+  clampPastelColor,
+  enforceThemeTokensRules,
+  hexToRgb,
+  hslToHex,
+  MAX_THEME_SATURATION,
+} from './themeColors';
 
 export type ATAXThemeId = string;
 export type ATAXThemeMode = 'light' | 'dark';
@@ -267,19 +274,6 @@ function buildBundledBodyAssets(
   };
 }
 
-function hslToHex(h: number, s: number, l: number): string {
-  const hue = ((h % 360) + 360) % 360;
-  const sat = Math.max(0, Math.min(100, s)) / 100;
-  const lig = Math.max(0, Math.min(100, l)) / 100;
-  const a = sat * Math.min(lig, 1 - lig);
-  const f = (n: number) => {
-    const k = (n + hue / 30) % 12;
-    const color = lig - a * Math.max(Math.min(k - 3, 9 - k, 1), -1);
-    return Math.round(255 * color).toString(16).padStart(2, '0');
-  };
-  return `#${f(0)}${f(8)}${f(4)}`.toUpperCase();
-}
-
 export function deriveThemeTokensFromId(id: string, mode: ATAXThemeMode): ATAXThemeTokens {
   const seed = hashThemeId(id);
   const hue = seed % 360;
@@ -288,70 +282,76 @@ export function deriveThemeTokensFromId(id: string, mode: ATAXThemeMode): ATAXTh
   const fontPack = selectFontPackForTheme(id);
 
   if (mode === 'light') {
-    return {
-      canvas: hslToHex(hue, 20, 94),
-      canvasPanel: hslToHex(hue, 22, 97),
-      canvasPanelStrong: hslToHex(hue, 18, 89),
-      grid: `hsla(${hue}, 24%, 25%, 0.11)`,
-      text: hslToHex(hue, 24, 15),
-      textMuted: hslToHex(hue, 14, 41),
-      nodeText: hslToHex(hue, 26, 14),
-      nodeMuted: hslToHex(hue, 14, 39),
-      nodeBorder: hslToHex(hue, 18, 66),
-      nodeBorderSelected: hslToHex(hue, 65, 38),
-      edge: hslToHex(hue, 58, 40),
-      edgeSelected: hslToHex(hue, 72, 46),
-      handle: hslToHex(hue, 62, 42),
-      handleBorder: hslToHex(hue, 20, 94),
-      accent: hslToHex(hue, 68, 42),
-      accentSoft: `hsla(${hue}, 68%, 42%, 0.16)`,
-      nodeSystem: hslToHex(hue, 22, 87),
-      nodeSubsystem: hslToHex(hue2, 20, 86),
-      nodeBranching: hslToHex(hue3, 20, 87),
-      nodeObject: hslToHex((hue + 145) % 360, 20, 86),
-      nodeEval: hslToHex((hue + 275) % 360, 20, 87),
-      nodeCapability: hslToHex(hue, 24, 88),
-      nodeScript: hslToHex((hue + 160) % 360, 18, 85),
-      nodeAnnotation: hslToHex(hue2, 22, 88),
-      shadow: '0 6px 20px rgba(24, 24, 28, 0.16)',
+    return enforceThemeTokensRules(
+      {
+        canvas: hslToHex(hue, 20, 93),
+        canvasPanel: hslToHex(hue, 22, 95),
+        canvasPanelStrong: hslToHex(hue, 18, 88),
+        grid: `hsla(${hue}, 24%, 25%, 0.11)`,
+        text: hslToHex((hue + 180) % 360, 24, 17),
+        textMuted: hslToHex((hue + 180) % 360, 16, 36),
+        nodeText: hslToHex((hue + 180) % 360, 24, 17),
+        nodeMuted: hslToHex((hue + 180) % 360, 16, 36),
+        nodeBorder: hslToHex(hue, 18, 65),
+        nodeBorderSelected: hslToHex(hue, 32, 42),
+        edge: hslToHex(hue, 32, 44),
+        edgeSelected: hslToHex(hue, 34, 48),
+        handle: hslToHex(hue, 32, 46),
+        handleBorder: hslToHex(hue, 20, 93),
+        accent: hslToHex(hue, 32, 46),
+        accentSoft: `hsla(${hue}, 32%, 46%, 0.16)`,
+        nodeSystem: hslToHex(hue, 22, 87),
+        nodeSubsystem: hslToHex(hue2, 20, 86),
+        nodeBranching: hslToHex(hue3, 20, 87),
+        nodeObject: hslToHex((hue + 145) % 360, 20, 86),
+        nodeEval: hslToHex((hue + 275) % 360, 20, 87),
+        nodeCapability: hslToHex(hue, 24, 88),
+        nodeScript: hslToHex((hue + 160) % 360, 18, 85),
+        nodeAnnotation: hslToHex(hue2, 22, 88),
+        shadow: '0 6px 20px rgba(24, 24, 28, 0.14)',
+        radius: '3px',
+        fontDisplay: fontPack.display,
+        fontBody: fontPack.body,
+        fontMono: fontPack.mono,
+      },
+      'light'
+    );
+  }
+
+  return enforceThemeTokensRules(
+    {
+      canvas: hslToHex(hue, 22, 8),
+      canvasPanel: hslToHex(hue, 20, 11),
+      canvasPanelStrong: hslToHex(hue, 18, 15),
+      grid: `hsla(${hue}, 28%, 70%, 0.10)`,
+      text: hslToHex((hue + 180) % 360, 22, 90),
+      textMuted: hslToHex((hue + 180) % 360, 16, 70),
+      nodeText: hslToHex((hue + 180) % 360, 22, 91),
+      nodeMuted: hslToHex((hue + 180) % 360, 16, 72),
+      nodeBorder: hslToHex(hue, 22, 36),
+      nodeBorderSelected: hslToHex(hue, 32, 64),
+      edge: hslToHex(hue, 30, 56),
+      edgeSelected: hslToHex(hue, 34, 68),
+      handle: hslToHex(hue, 32, 60),
+      handleBorder: hslToHex(hue, 22, 14),
+      accent: hslToHex(hue, 32, 60),
+      accentSoft: `hsla(${hue}, 32%, 60%, 0.20)`,
+      nodeSystem: hslToHex(hue, 24, 15),
+      nodeSubsystem: hslToHex(hue2, 22, 15),
+      nodeBranching: hslToHex(hue3, 22, 16),
+      nodeObject: hslToHex((hue + 145) % 360, 22, 15),
+      nodeEval: hslToHex((hue + 275) % 360, 22, 16),
+      nodeCapability: hslToHex(hue, 22, 16),
+      nodeScript: hslToHex((hue + 160) % 360, 20, 14),
+      nodeAnnotation: hslToHex(hue2, 20, 16),
+      shadow: '0 8px 24px rgba(0, 0, 0, 0.44)',
       radius: '3px',
       fontDisplay: fontPack.display,
       fontBody: fontPack.body,
       fontMono: fontPack.mono,
-    };
-  }
-
-  return {
-    canvas: hslToHex(hue, 22, 7),
-    canvasPanel: hslToHex(hue, 20, 10),
-    canvasPanelStrong: hslToHex(hue, 18, 14),
-    grid: `hsla(${hue}, 40%, 70%, 0.10)`,
-    text: hslToHex(hue, 18, 90),
-    textMuted: hslToHex(hue, 12, 62),
-    nodeText: hslToHex(hue, 20, 93),
-    nodeMuted: hslToHex(hue, 14, 68),
-    nodeBorder: hslToHex(hue, 22, 34),
-    nodeBorderSelected: hslToHex(hue, 72, 62),
-    edge: hslToHex(hue, 56, 48),
-    edgeSelected: hslToHex(hue, 76, 65),
-    handle: hslToHex(hue, 66, 54),
-    handleBorder: hslToHex(hue, 22, 12),
-    accent: hslToHex(hue, 68, 54),
-    accentSoft: `hsla(${hue}, 68%, 54%, 0.20)`,
-    nodeSystem: hslToHex(hue, 26, 15),
-    nodeSubsystem: hslToHex(hue2, 24, 15),
-    nodeBranching: hslToHex(hue3, 24, 16),
-    nodeObject: hslToHex((hue + 145) % 360, 24, 15),
-    nodeEval: hslToHex((hue + 275) % 360, 24, 16),
-    nodeCapability: hslToHex(hue, 24, 16),
-    nodeScript: hslToHex((hue + 160) % 360, 22, 13),
-    nodeAnnotation: hslToHex(hue2, 22, 16),
-    shadow: '0 8px 24px rgba(0, 0, 0, 0.48)',
-    radius: '3px',
-    fontDisplay: fontPack.display,
-    fontBody: fontPack.body,
-    fontMono: fontPack.mono,
-  };
+    },
+    'dark'
+  );
 }
 
 export const ATAX_THEMES: Record<ATAXThemeId, ATAXThemeDefinition> = {
@@ -360,7 +360,7 @@ export const ATAX_THEMES: Record<ATAXThemeId, ATAXThemeDefinition> = {
     mode: 'dark',
     fontPack: ATAX_FONT_PACKS.aurelkeep,
     label: 'AURELKEEP',
-    description: 'Dark fortress stone, parchment, iron and restrained ember-gold',
+    description: 'Pastel fortress stone, muted cool slate ink and desaturated warm sand',
     spriteIcons: {
       vision: 'vision-beacon', goal: 'goal-flag', task: 'agent-bot', agent_task: 'agent-bot',
       human_task: 'human-engineer', system: 'system-core', subsystem: 'gear-engine', capability: 'magic-orb',
@@ -371,44 +371,47 @@ export const ATAX_THEMES: Record<ATAXThemeId, ATAXThemeDefinition> = {
       worksocket_human_task: 'human-engineer', worksocket_coord_task: 'wing-drone', worksocket_worker: 'cyber-crawler',
       capability_tile: 'magic-orb',
     },
-    tokens: {
-      canvas: '#120F0D',
-      canvasPanel: '#1A1511',
-      canvasPanelStrong: '#241C16',
-      grid: 'rgba(173, 143, 103, 0.10)',
-      text: '#E9E0D2',
-      textMuted: '#A99C8A',
-      nodeText: '#F1E7D5',
-      nodeMuted: '#B9AB97',
-      nodeBorder: '#6B5944',
-      nodeBorderSelected: '#D2A85A',
-      edge: '#A47B3B',
-      edgeSelected: '#E4C27A',
-      handle: '#C79A4B',
-      handleBorder: '#2A211A',
-      accent: '#C79A4B',
-      accentSoft: 'rgba(199, 154, 75, 0.20)',
-      nodeSystem: '#30261D',
-      nodeSubsystem: '#29221D',
-      nodeBranching: '#33291F',
-      nodeObject: '#27221C',
-      nodeEval: '#2C2431',
-      nodeCapability: '#2B241D',
-      nodeScript: '#211E19',
-      nodeAnnotation: '#332A20',
-      shadow: '0 8px 24px rgba(0, 0, 0, 0.48)',
-      radius: '3px',
-      fontDisplay: ATAX_FONT_PACKS.aurelkeep.display,
-      fontBody: ATAX_FONT_PACKS.aurelkeep.body,
-      fontMono: ATAX_FONT_PACKS.aurelkeep.mono,
-    },
+    tokens: enforceThemeTokensRules(
+      {
+        canvas: '#161210',
+        canvasPanel: '#1D1814',
+        canvasPanelStrong: '#26201B',
+        grid: 'rgba(173, 152, 126, 0.10)',
+        text: '#DCE4EC',
+        textMuted: '#A1ACB6',
+        nodeText: '#DEE6EE',
+        nodeMuted: '#A8B2BC',
+        nodeBorder: '#695C4E',
+        nodeBorderSelected: '#C4AE84',
+        edge: '#9E8863',
+        edgeSelected: '#CDB992',
+        handle: '#B8A074',
+        handleBorder: '#26201B',
+        accent: '#B8A074',
+        accentSoft: 'rgba(184, 160, 116, 0.20)',
+        nodeSystem: '#2F2720',
+        nodeSubsystem: '#2A231E',
+        nodeBranching: '#322921',
+        nodeObject: '#28231E',
+        nodeEval: '#2B2430',
+        nodeCapability: '#2C251F',
+        nodeScript: '#221E1A',
+        nodeAnnotation: '#322A22',
+        shadow: '0 8px 24px rgba(0, 0, 0, 0.44)',
+        radius: '3px',
+        fontDisplay: ATAX_FONT_PACKS.aurelkeep.display,
+        fontBody: ATAX_FONT_PACKS.aurelkeep.body,
+        fontMono: ATAX_FONT_PACKS.aurelkeep.mono,
+      },
+      'dark'
+    ),
   },
   hexcraft: {
     id: 'hexcraft',
     mode: 'dark',
     fontPack: ATAX_FONT_PACKS.hexcraft,
     label: 'HEXCRAFT',
-    description: 'Bone, ember and elemental charcoal inspired by the Hexcraft icon set',
+    description: 'Pastel slate-charcoal, muted copper mist and complementary cool ink',
     spriteIcons: {
       vision: 'magic-orb', goal: 'star-coin', task: 'cyber-crawler', agent_task: 'cyber-crawler',
       human_task: 'human-engineer', system: 'gear-engine', subsystem: 'flame-forge', capability: 'magic-orb',
@@ -419,37 +422,40 @@ export const ATAX_THEMES: Record<ATAXThemeId, ATAXThemeDefinition> = {
       worksocket_human_task: 'human-engineer', worksocket_coord_task: 'wing-drone', worksocket_worker: 'gear-engine',
       capability_tile: 'magic-orb',
     },
-    tokens: {
-      canvas: '#11100E',
-      canvasPanel: '#191714',
-      canvasPanelStrong: '#252019',
-      grid: 'rgba(202, 174, 125, 0.09)',
-      text: '#E8DFC9',
-      textMuted: '#9F9582',
-      nodeText: '#F2E8D0',
-      nodeMuted: '#B4A98F',
-      nodeBorder: '#625645',
-      nodeBorderSelected: '#D7A75A',
-      edge: '#B56E3C',
-      edgeSelected: '#E6B66D',
-      handle: '#D08A4C',
-      handleBorder: '#282119',
-      accent: '#D08A4C',
-      accentSoft: 'rgba(208, 138, 76, 0.18)',
-      nodeSystem: '#2D2820',
-      nodeSubsystem: '#26231E',
-      nodeBranching: '#32271F',
-      nodeObject: '#27231D',
-      nodeEval: '#292329',
-      nodeCapability: '#2B261F',
-      nodeScript: '#201E1A',
-      nodeAnnotation: '#30281F',
-      shadow: '0 7px 22px rgba(0, 0, 0, 0.46)',
-      radius: '2px',
-      fontDisplay: ATAX_FONT_PACKS.hexcraft.display,
-      fontBody: ATAX_FONT_PACKS.hexcraft.body,
-      fontMono: ATAX_FONT_PACKS.hexcraft.mono,
-    },
+    tokens: enforceThemeTokensRules(
+      {
+        canvas: '#141210',
+        canvasPanel: '#1C1916',
+        canvasPanelStrong: '#26211B',
+        grid: 'rgba(182, 164, 138, 0.09)',
+        text: '#DBE3EA',
+        textMuted: '#9EA8B1',
+        nodeText: '#DEE6ED',
+        nodeMuted: '#A5B0BA',
+        nodeBorder: '#655A4D',
+        nodeBorderSelected: '#C6A87E',
+        edge: '#A98566',
+        edgeSelected: '#CEAE8D',
+        handle: '#BA9472',
+        handleBorder: '#26211B',
+        accent: '#BA9472',
+        accentSoft: 'rgba(186, 148, 114, 0.18)',
+        nodeSystem: '#2E2821',
+        nodeSubsystem: '#27231E',
+        nodeBranching: '#312821',
+        nodeObject: '#28231E',
+        nodeEval: '#2A242B',
+        nodeCapability: '#2C2720',
+        nodeScript: '#221F1B',
+        nodeAnnotation: '#2F2821',
+        shadow: '0 7px 22px rgba(0, 0, 0, 0.44)',
+        radius: '2px',
+        fontDisplay: ATAX_FONT_PACKS.hexcraft.display,
+        fontBody: ATAX_FONT_PACKS.hexcraft.body,
+        fontMono: ATAX_FONT_PACKS.hexcraft.mono,
+      },
+      'dark'
+    ),
   },
 };
 
@@ -524,7 +530,10 @@ function remoteThemeDefinition(pack: {
   };
 }
 
-function applyMode(theme: ATAXThemeDefinition, mode: ATAXThemeMode): ATAXThemeDefinition {
+export function applyModeToTheme(
+  theme: ATAXThemeDefinition,
+  mode: ATAXThemeMode
+): ATAXThemeDefinition {
   const modeSpecificAssets = theme.modeAssets?.[mode];
   const fallbackAssets = theme.modeAssets?.[mode === 'dark' ? 'light' : 'dark'];
   const remoteAssets =
@@ -534,39 +543,40 @@ function applyMode(theme: ATAXThemeDefinition, mode: ATAXThemeMode): ATAXThemeDe
         ? fallbackAssets
         : theme.assetUrls || {};
 
-  const nextTokens: ATAXThemeTokens = theme.isDerived
+  const rawTokens: ATAXThemeTokens = theme.isDerived
     ? deriveThemeTokensFromId(theme.id, mode)
     : mode === 'dark'
       ? theme.tokens
       : {
           ...theme.tokens,
-          canvas: '#F4F0E8',
-          canvasPanel: '#FBF8F1',
-          canvasPanelStrong: '#E9E1D4',
-          grid: 'rgba(76, 62, 47, 0.10)',
-          text: '#2C2822',
-          textMuted: '#756B5D',
-          nodeText: '#28231D',
-          nodeMuted: '#71675A',
-          nodeBorder: '#B9AA96',
-          nodeBorderSelected: '#8B6431',
-          edge: '#9A6A32',
-          edgeSelected: '#B57A36',
-          handle: '#A56F2D',
-          handleBorder: '#F4F0E8',
-          accent: '#A56F2D',
-          accentSoft: 'rgba(165, 111, 45, 0.16)',
-          nodeSystem: '#E8E0D4',
-          nodeSubsystem: '#E5DDD1',
-          nodeBranching: '#EAE0D2',
-          nodeObject: '#E6DED2',
-          nodeEval: '#E4DCE8',
-          nodeCapability: '#E8E0D4',
-          nodeScript: '#DED9D0',
-          nodeAnnotation: '#E9DFD2',
-          shadow: '0 5px 18px rgba(45, 35, 25, 0.18)',
+          canvas: '#EFECE6',
+          canvasPanel: '#F5F2EC',
+          canvasPanelStrong: '#E7E1D6',
+          grid: 'rgba(76, 66, 54, 0.10)',
+          text: '#232D36',
+          textMuted: '#58626B',
+          nodeText: '#232D36',
+          nodeMuted: '#58626B',
+          nodeBorder: '#B4A999',
+          nodeBorderSelected: '#8F7A5D',
+          edge: '#967F61',
+          edgeSelected: '#A68B66',
+          handle: '#9C8362',
+          handleBorder: '#EFECE6',
+          accent: '#9C8362',
+          accentSoft: 'rgba(156, 131, 98, 0.16)',
+          nodeSystem: '#E8E2D7',
+          nodeSubsystem: '#E5DFD4',
+          nodeBranching: '#E9E2D6',
+          nodeObject: '#E5E0D5',
+          nodeEval: '#E4DEE6',
+          nodeCapability: '#E7E1D6',
+          nodeScript: '#E0DBD1',
+          nodeAnnotation: '#E8E1D5',
+          shadow: '0 5px 18px rgba(45, 35, 25, 0.14)',
         };
 
+  const nextTokens = enforceThemeTokensRules(rawTokens, mode);
   const bundledAssets = buildBundledBodyAssets(theme.id, nextTokens, mode);
   return {
     ...theme,
@@ -588,6 +598,10 @@ export function resolveThemedNodeColor(
     return customBodyColor;
   }
   return themeTokenColor;
+}
+
+export function clampThemeNodeFill(color: string): string {
+  return clampPastelColor(color, MAX_THEME_SATURATION);
 }
 
 export function ATAXThemeProvider({ children }: { children: React.ReactNode }) {
@@ -628,7 +642,7 @@ export function ATAXThemeProvider({ children }: { children: React.ReactNode }) {
 
   const selectedBase = availableThemes.find((candidate) => candidate.id === themeId)
     || ATAX_THEMES.aurelkeep;
-  const theme = useMemo(() => applyMode(selectedBase, mode), [selectedBase, mode]);
+  const theme = useMemo(() => applyModeToTheme(selectedBase, mode), [selectedBase, mode]);
 
   const setThemeId = (next: ATAXThemeId) => {
     setThemeIdState(next);
@@ -644,6 +658,7 @@ export function ATAXThemeProvider({ children }: { children: React.ReactNode }) {
     const root = document.documentElement;
     root.dataset.ataxTheme = theme.id;
     root.dataset.ataxMode = mode;
+    root.style.colorScheme = mode;
 
     const head = document.head;
     if (head && theme.fontPack?.googleFontsUrl) {
@@ -688,6 +703,7 @@ export function ATAXThemeProvider({ children }: { children: React.ReactNode }) {
     const displayFont = `${fontOverrides.display || ''}${theme.tokens.fontDisplay}`;
     const bodyFont = `${fontOverrides.body || ''}${theme.tokens.fontBody}`;
     const monoFont = `${fontOverrides.mono || ''}${theme.tokens.fontMono}`;
+    const canvasRgb = hexToRgb(theme.tokens.canvas) || (mode === 'light' ? { r: 239, g: 236, b: 230 } : { r: 22, g: 18, b: 16 });
 
     const entries: Record<string, string> = {
       '--atax-theme-canvas': theme.tokens.canvas,
@@ -722,7 +738,7 @@ export function ATAXThemeProvider({ children }: { children: React.ReactNode }) {
       '--font-display': displayFont,
       '--font-sans': bodyFont,
       '--font-mono': monoFont,
-      '--atax-theme-minimap-mask': mode === 'light' ? 'rgba(244, 240, 232, 0.72)' : 'rgba(18, 12, 10, 0.72)',
+      '--atax-theme-minimap-mask': `rgba(${canvasRgb.r}, ${canvasRgb.g}, ${canvasRgb.b}, 0.72)`,
     };
 
     for (const [key, value] of Object.entries(entries)) root.style.setProperty(key, value);

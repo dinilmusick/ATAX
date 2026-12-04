@@ -2,11 +2,12 @@ import React, { useMemo } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { Play, Trash2 } from 'lucide-react';
 import type { ScriptNodeItem } from '../types/substrate';
-import { DEFAULT_NODE_BODY_COLORS } from '../utils/graphAnnotations';
 import { MAX_SCRIPT_LINES, validateScriptConstraints } from '../utils/scriptEngine';
 import { resolveNodeSpriteState } from '../utils/spriteIcons';
 import { SpriteIcon } from './SpriteIcon';
-import { resolveThemedNodeColor, useATAXTheme } from '../theme/ATAXTheme';
+import { useATAXTheme } from '../theme/ATAXTheme';
+import { getContrastTextPalette } from '../utils/deadlineHighlight';
+import { HANDLE_ROLE_COLORS } from '../utils/handleColors';
 
 export const SCRIPT_NODE_SIZE = { width: 320, height: 256 };
 
@@ -27,23 +28,23 @@ export const ScriptNode = React.memo(function ScriptNode({
 }: NodeProps) {
   const { theme } = useATAXTheme();
   const item = data as unknown as EnrichedScriptNodeData;
-  const fill = resolveThemedNodeColor(
-    item.customBodyColor,
-    DEFAULT_NODE_BODY_COLORS.script_node,
-    theme.tokens.nodeScript
-  );
+  const fill = theme.tokens.nodeScript;
+  const palette = {
+    ...getContrastTextPalette(fill),
+    titleColor: theme.tokens.nodeText,
+  };
   const constraint = useMemo(() => validateScriptConstraints(item.code || ''), [item.code]);
   const liveConstraintError = !constraint.valid ? constraint.error : null;
   const displayError = liveConstraintError || item.lastError;
   const hasError = Boolean(displayError);
   const runCount = item.runCount ?? 0;
-  const accent = hasError ? '#F87171' : '#34D399';
+  const accent = hasError ? HANDLE_ROLE_COLORS.evalFail : HANDLE_ROLE_COLORS.scriptOut;
   const lineTone =
     constraint.lineCount > MAX_SCRIPT_LINES
-      ? 'text-[#FCA5A5] border-[#F87171]/60 bg-[#3B1111]/80'
+      ? 'text-[#F87171] border-[#F87171]/60'
       : constraint.lineCount >= Math.floor(MAX_SCRIPT_LINES * 0.9)
-        ? 'text-[#FDE68A] border-[#F59E0B]/50 bg-[#2E1E08]/75'
-        : 'text-[#94A3B8] border-white/15 bg-black/35';
+        ? 'text-[#F59E0B] border-[#F59E0B]/50'
+        : 'text-[var(--atax-theme-text-muted)] border-[var(--atax-theme-node-border)]';
 
   return (
     <div
@@ -54,10 +55,10 @@ export const ScriptNode = React.memo(function ScriptNode({
       data-line-count={constraint.lineCount}
       style={{
         backgroundColor: fill,
-        borderColor: selected ? '#F7F3EC' : accent,
+        borderColor: selected ? 'var(--atax-theme-node-border-selected)' : accent,
         boxShadow: selected
-          ? `0 0 0 2px ${accent}44, 0 10px 26px rgba(0,0,0,0.55)`
-          : '0 6px 16px rgba(0,0,0,0.4)',
+          ? '0 0 0 2px var(--atax-theme-node-border-selected), 0 10px 26px rgba(0,0,0,0.35)'
+          : '0 6px 16px rgba(0,0,0,0.22)',
       }}
       className="group relative w-full h-full rounded-sm border-2 flex flex-col overflow-hidden select-none"
     >
@@ -67,21 +68,32 @@ export const ScriptNode = React.memo(function ScriptNode({
             id="in-script:any"
             type="target"
             position={Position.Left}
-            style={{ top: '50%', backgroundColor: '#34D399', borderColor: fill }}
-            className="!w-3 !h-3 !border-2 !rounded-full"
+            style={{
+              top: '50%',
+              backgroundColor: HANDLE_ROLE_COLORS.scriptIn,
+              borderColor: 'var(--atax-theme-handle-border)',
+            }}
+            className="!w-3.5 !h-3.5 !border-2 !rounded-full"
           />
           <Handle
             id="out-script:any"
             type="source"
             position={Position.Right}
-            style={{ top: '50%', backgroundColor: '#34D399', borderColor: fill }}
-            className="!w-3 !h-3 !border-2 !rounded-full"
+            style={{
+              top: '50%',
+              backgroundColor: HANDLE_ROLE_COLORS.scriptOut,
+              borderColor: 'var(--atax-theme-handle-border)',
+            }}
+            className="!w-3.5 !h-3.5 !border-2 !rounded-full"
           />
         </>
       )}
 
       {/* Header (Drag Handle) */}
-      <div className="px-2.5 py-1.5 border-b border-white/15 bg-black/25 flex items-center justify-between gap-1.5 cursor-grab active:cursor-grabbing">
+      <div
+        className="px-2.5 py-1.5 border-b flex items-center justify-between gap-1.5 cursor-grab active:cursor-grabbing"
+        style={{ borderColor: palette.dividerColor, backgroundColor: palette.trackBg }}
+      >
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
           <SpriteIcon
             packId={item.customIconId}
@@ -102,7 +114,8 @@ export const ScriptNode = React.memo(function ScriptNode({
             aria-label="Script node title"
             value={item.title}
             onChange={(e) => item.onUpdateTitle?.(item.id, e.target.value)}
-            className="nodrag nowheel w-full bg-transparent font-mono text-[11px] font-semibold text-[#F7F3EC] focus:outline-none focus:underline"
+            style={{ color: palette.titleColor }}
+            className="nodrag nowheel w-full bg-transparent font-mono text-[11px] font-semibold focus:outline-none focus:underline"
           />
         </div>
 
@@ -118,10 +131,17 @@ export const ScriptNode = React.memo(function ScriptNode({
           <span
             data-testid="script-run-count"
             title={`Executed ${runCount} ${runCount === 1 ? 'time' : 'times'}`}
-            className={`px-1.5 py-0.5 rounded-xs font-mono text-[9px] font-bold tabular-nums border ${
+            style={
               runCount > 0
-                ? 'bg-[#064E3B]/80 border-[#34D399]/60 text-[#A7F3D0]'
-                : 'bg-black/35 border-white/15 text-[#94A3B8]'
+                ? undefined
+                : {
+                    backgroundColor: palette.trackBg,
+                    borderColor: palette.dividerColor,
+                    color: palette.mutedColor,
+                  }
+            }
+            className={`px-1.5 py-0.5 rounded-xs font-mono text-[9px] font-bold tabular-nums border ${
+              runCount > 0 ? 'bg-[#064E3B]/85 border-[#34D399]/60 text-[#A7F3D0]' : ''
             }`}
           >
             {runCount}×
@@ -143,7 +163,8 @@ export const ScriptNode = React.memo(function ScriptNode({
               type="button"
               aria-label={`Delete script node ${item.title}`}
               onClick={() => item.onDelete?.(item.id)}
-              className="p-0.5 text-white/50 hover:text-red-400 cursor-pointer"
+              style={{ color: palette.mutedColor }}
+              className="p-0.5 hover:text-red-500 cursor-pointer"
               title="Delete script node"
             >
               <Trash2 className="w-3.5 h-3.5" />

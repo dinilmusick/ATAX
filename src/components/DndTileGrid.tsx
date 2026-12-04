@@ -82,7 +82,7 @@ export function SortableTile({
       </div>
 
       {footer !== undefined && (
-        <div className="w-full min-w-0 flex items-center justify-between gap-2 shrink-0 overflow-hidden leading-tight pt-1 border-t border-white/10">
+        <div className="w-full min-w-0 flex items-center justify-between gap-2 shrink-0 overflow-hidden leading-tight pt-1 border-t border-[var(--atax-theme-node-border)]">
           {footer}
         </div>
       )}

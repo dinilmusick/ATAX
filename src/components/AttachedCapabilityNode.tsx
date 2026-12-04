@@ -1,12 +1,12 @@
 import React from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { Trash2 } from 'lucide-react';
-import { DEFAULT_NODE_BODY_COLORS } from '../utils/graphAnnotations';
 import { getContrastTextPalette } from '../utils/deadlineHighlight';
 import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
 import { resolveNodeSpriteState } from '../utils/spriteIcons';
 import { SpriteIcon } from './SpriteIcon';
-import { resolveThemedNodeColor, useATAXTheme } from '../theme/ATAXTheme';
+import { useATAXTheme } from '../theme/ATAXTheme';
+import { HANDLE_ROLE_COLORS } from '../utils/handleColors';
 
 export const ATTACHED_CAPABILITY_NODE_SIZE = { width: 210, height: 108 };
 
@@ -40,17 +40,17 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
     isActive,
     status: isActive ? 'active' : 'idle',
   });
-  const accentColor = isActive ? '#2DD4BF' : isWorkflow ? '#A78BFA' : 'var(--atax-theme-accent)';
-  const bgColor = resolveThemedNodeColor(
-    item.customBodyColor,
-    DEFAULT_NODE_BODY_COLORS.attached_capability,
-    theme.tokens.nodeCapability
-  );
-  const palette = getContrastTextPalette(bgColor);
+  const handleColor = isWorkflow
+    ? HANDLE_ROLE_COLORS.attachedWorkflow
+    : HANDLE_ROLE_COLORS.attachedCapability;
+  const palette = {
+    ...getContrastTextPalette(theme.tokens.nodeCapability),
+    titleColor: theme.tokens.nodeText,
+  };
   const titleLayout = computeNodeTitleLayout({
     title: item.title,
-    widthPx: ATTACHED_CAPABILITY_NODE_SIZE.width,
-    heightPx: ATTACHED_CAPABILITY_NODE_SIZE.height,
+    widthPx: Math.round((ATTACHED_CAPABILITY_NODE_SIZE.width - 28) * 0.52),
+    heightPx: ATTACHED_CAPABILITY_NODE_SIZE.height - 20,
     compact: true,
   });
 
@@ -65,10 +65,10 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
         boxShadow: isActive
           ? undefined
           : selected
-            ? `0 0 0 2px ${accentColor}66, 0 8px 24px rgba(0,0,0,0.5)`
-            : '0 4px 12px rgba(0,0,0,0.35)',
+            ? '0 0 0 2px var(--atax-theme-node-border-selected), 0 8px 24px rgba(0,0,0,0.35)'
+            : '0 4px 12px rgba(0,0,0,0.22)',
       }}
-      className={`group relative flex flex-col w-[210px] h-[108px] px-3 py-2 rounded-lg border transition-all select-none cursor-grab active:cursor-grabbing ${
+      className={`group relative w-[210px] h-[108px] rounded-lg border transition-all select-none cursor-grab active:cursor-grabbing ${
         isActive ? 'atax-usage-glow' : ''
       }`}
     >
@@ -76,23 +76,32 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
         <span
           data-testid="capability-usage-count"
           title={`Used ${usageCount} ${usageCount === 1 ? 'time' : 'times'} in task lifetime`}
-          className={`absolute top-1.5 left-2 z-10 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs font-mono text-[9px] font-bold tabular-nums border ${
-            isActive
-              ? 'bg-[#042F2E]/90 border-[#2DD4BF] text-[#99F6E4]'
-              : usageCount > 0
-                ? 'bg-[var(--atax-theme-canvas)]/85 border-[var(--atax-theme-node-border)] text-[#FDE68A]'
-                : 'bg-black/35 border-white/10 text-white/55'
-          }`}
+          style={{
+            backgroundColor: palette.trackBg,
+            borderColor: isActive ? HANDLE_ROLE_COLORS.evalPass : palette.dividerColor,
+            color: usageCount > 0 || isActive ? palette.titleColor : palette.mutedColor,
+          }}
+          className="absolute top-1.5 left-2 z-20 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs font-mono text-[9px] font-bold tabular-nums border"
         >
           {isActive && (
-            <span className="w-1.5 h-1.5 rounded-full bg-[#2DD4BF] atax-activity-pulse" />
+            <span
+              className="w-1.5 h-1.5 rounded-full atax-activity-pulse"
+              style={{ backgroundColor: HANDLE_ROLE_COLORS.evalPass }}
+            />
           )}
           <span>{usageCount}×</span>
         </span>
       )}
 
       {isActive && (
-        <span className="absolute top-1.5 right-2 z-10 px-1 py-px rounded-xs bg-[#042F2E]/90 border border-[#2DD4BF]/70 font-mono text-[8px] font-bold uppercase tracking-wider text-[#5EEAD4]">
+        <span
+          style={{
+            backgroundColor: palette.trackBg,
+            borderColor: HANDLE_ROLE_COLORS.evalPass,
+            color: palette.titleColor,
+          }}
+          className="absolute top-1.5 right-2 z-20 px-1 py-px rounded-xs border font-mono text-[8px] font-bold uppercase tracking-wider"
+        >
           Live
         </span>
       )}
@@ -104,7 +113,8 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
             e.stopPropagation();
             item.onDelete?.(item.id);
           }}
-          className={`absolute top-1.5 ${isActive ? 'right-11' : 'right-1.5'} z-20 opacity-0 group-hover:opacity-100 p-1 rounded hover:bg-red-500/20 text-white/50 hover:text-red-400 transition-opacity cursor-pointer`}
+          style={{ color: palette.mutedColor }}
+          className={`absolute top-1.5 ${isActive ? 'right-11' : 'right-1.5'} z-20 opacity-0 group-hover:opacity-100 p-1 rounded hover:opacity-100 transition-opacity cursor-pointer`}
           aria-label={`Remove ${item.title}`}
           title="Remove"
         >
@@ -112,23 +122,24 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
         </button>
       )}
 
-      <div className="relative z-10 flex-[2] flex items-center justify-center min-h-0">
-        <SpriteIcon
-          packId={item.customIconId}
-          fallbackRole={isWorkflow ? 'sub_workflow' : 'attached_capability'}
-          state={spriteState}
-          size={44}
-        />
-      </div>
-
-      <div className="relative z-10 flex-1 flex items-center justify-center text-center min-h-0 px-1">
-        <span
-          title={item.title}
-          className="font-display w-full text-center"
-          style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
-        >
-          {item.title}
-        </span>
+      <div className="relative z-10 w-full h-full flex flex-row items-center px-3 py-2">
+        <div className="w-1/2 h-full flex items-center justify-center shrink-0 overflow-hidden">
+          <SpriteIcon
+            packId={item.customIconId}
+            fallbackRole={isWorkflow ? 'sub_workflow' : 'attached_capability'}
+            state={spriteState}
+            size={56}
+          />
+        </div>
+        <div className="w-1/2 h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
+          <span
+            title={item.title}
+            className="font-display w-full text-center"
+            style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
+          >
+            {item.title}
+          </span>
+        </div>
       </div>
 
       {/* Source handle connecting to in-cap:capabilities */}
@@ -138,8 +149,11 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
           position={Position.Right}
           id="out-cap:capabilities"
           title="Capability output (connect to node Capabilities input)"
-          style={{ backgroundColor: accentColor }}
-          className="!w-3 !h-3 !border-2 !border-[#0A0D12] !-right-1.5 transition-transform hover:!scale-125 cursor-crosshair"
+          style={{
+            backgroundColor: handleColor,
+            borderColor: 'var(--atax-theme-handle-border)',
+          }}
+          className="!w-3.5 !h-3.5 !border-2 !rounded-full !-right-1.5 transition-transform hover:!scale-125 cursor-crosshair"
         />
       )}
     </div>

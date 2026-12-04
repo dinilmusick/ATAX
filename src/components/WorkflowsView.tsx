@@ -100,7 +100,6 @@ import {
   loadWorkflowSubWorkflowNodes,
   loadWorkflows,
   pullVisualStateFromServer,
-  resolveNodeBodyColor,
   saveBranchingNodes,
   saveCustomEdges,
   saveGroupingBoxes,
@@ -135,6 +134,8 @@ import {
   type HandleDragOrigin,
 } from '../utils/graphSpawn';
 import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
+import { DeletableEdge } from './DeletableEdge';
+import { useATAXTheme } from '../theme/ATAXTheme';
 
 interface WorkflowsViewProps {
   refreshTick?: number;
@@ -150,6 +151,11 @@ const WORKFLOW_NODE_TYPES: NodeTypes = {
   fanOutNode: FanOutNode,
   stickyNoteNode: StickyNoteNode,
   groupBoxNode: GroupBoxNode,
+};
+
+const WORKFLOW_EDGE_TYPES = {
+  smoothstep: DeletableEdge,
+  deletable: DeletableEdge,
 };
 
 interface AspectCandidate {
@@ -677,7 +683,6 @@ function WorkflowCanvas({
         data: {
           ...cn,
           capability: cap,
-          customBodyColor: resolveNodeBodyColor(colorPrefs, 'capability', cn.id),
           customIconId: resolveNodeSpriteIconId(iconPrefs, 'capability', cn.id),
         },
       });
@@ -706,7 +711,6 @@ function WorkflowCanvas({
         zIndex: 20,
         data: {
           ...an,
-          customBodyColor: resolveNodeBodyColor(colorPrefs, 'capability_aspect', an.id),
           customIconId: iconPrefs.byNodeId[an.id] || iconPrefs.byType.capability_aspect || aspectDefaultIcon,
         },
       });
@@ -735,7 +739,6 @@ function WorkflowCanvas({
           ...sw,
           targetWorkflow,
           ...summary,
-          customBodyColor: resolveNodeBodyColor(colorPrefs, 'sub_workflow', sw.id),
           customIconId: resolveNodeSpriteIconId(iconPrefs, 'sub_workflow', sw.id),
         },
       });
@@ -756,7 +759,6 @@ function WorkflowCanvas({
         zIndex: 20,
         data: {
           ...br,
-          customBodyColor: resolveNodeBodyColor(colorPrefs, br.kind, br.id),
           customIconId: resolveNodeSpriteIconId(iconPrefs, br.kind, br.id),
           spriteState: workflow.status === 'active' ? 'active' : workflow.status === 'archived' ? 'blocked' : 'idle',
         },
@@ -818,6 +820,14 @@ function WorkflowCanvas({
     workflowsById,
   ]);
 
+  const handleDeleteEdgeById = useCallback(
+    (edgeId: string) => {
+      persistCustomEdges((prev) => prev.filter((e) => e.id !== edgeId));
+      setSelectedEdgeId((prev) => (prev === edgeId ? null : prev));
+    },
+    [persistCustomEdges]
+  );
+
   const rfEdges = useMemo<Edge[]>(() => {
     return customEdges.map((ce) => ({
       id: ce.id,
@@ -828,6 +838,7 @@ function WorkflowCanvas({
       label: ce.label || undefined,
       type: 'smoothstep',
       animated: true,
+      data: { onDeleteEdge: handleDeleteEdgeById },
       markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--atax-theme-edge)' },
       style: {
         stroke: selectedEdgeId === ce.id ? 'var(--atax-theme-edge-selected)' : 'var(--atax-theme-edge)',
@@ -836,7 +847,7 @@ function WorkflowCanvas({
       labelStyle: { fill: 'var(--atax-theme-node-text)', fontSize: 10, fontFamily: 'monospace' },
       labelBgStyle: { fill: 'var(--atax-theme-canvas-panel-strong)', fillOpacity: 0.9 },
     }));
-  }, [customEdges, selectedEdgeId]);
+  }, [customEdges, handleDeleteEdgeById, selectedEdgeId]);
 
   const [nodes, setNodes, onNodesChange] = useNodesState(rfNodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(rfEdges);
@@ -1357,11 +1368,13 @@ function WorkflowCanvas({
   const selectedBranchNode = branchingNodes.find((b) => b.id === selectedNodeId) || null;
   const selectedEdge = customEdges.find((e) => e.id === selectedEdgeId) || null;
 
+  const { theme } = useATAXTheme();
+
   const renderWorkflowNodeIconPicker = (nodeId: string, nodeType: NodeTypeKey, defaultOverrideId?: string) => {
     const typeDefault = defaultOverrideId || resolveNodeSpriteIconId({ ...iconPrefs, byNodeId: {} }, nodeType);
     const currentIcon = iconPrefs.byNodeId[nodeId] || typeDefault;
     return (
-      <div className="pt-3 border-t border-[var(--atax-theme-grid)]">
+      <div className="pt-3 border-t border-[var(--atax-theme-node-border)]">
         <SpriteIconPicker
           selectedIconId={currentIcon}
           defaultIconId={typeDefault}
@@ -1369,7 +1382,7 @@ function WorkflowCanvas({
           hasOverride={Boolean(iconPrefs.byNodeId[nodeId])}
           onSelect={(iconId) => handleChangeNodeIcon(nodeId, iconId)}
           onReset={() => handleChangeNodeIcon(nodeId, null)}
-          tone="dark"
+          tone={theme.mode === 'light' ? 'light' : 'dark'}
           title="Node Sprite Icon"
           compact
         />
@@ -1378,9 +1391,9 @@ function WorkflowCanvas({
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-7.5rem)] border border-[var(--atax-theme-grid)] bg-[#160F0D] rounded-sm overflow-hidden relative">
+    <div className="flex flex-col h-[calc(100vh-7.5rem)] border border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas)] rounded-sm overflow-hidden relative">
       {/* Top Breadcrumb Bar (Full-Width) */}
-      <div className="h-12 shrink-0 px-4 border-b border-[var(--atax-theme-grid)] bg-[#1A110E] flex items-center gap-3 z-20">
+      <div className="h-12 shrink-0 px-4 border-b border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas-panel)] flex items-center gap-3 z-30">
         <nav
           aria-label="Workflow hierarchy"
           className="flex items-center gap-1.5 min-w-0 flex-1 w-full overflow-x-auto py-1"
@@ -1398,32 +1411,32 @@ function WorkflowCanvas({
                 : 'Back to workflows list'
             }
             title="Back"
-            className="inline-flex items-center justify-center p-1.5 rounded-xs border border-[#3F2E27] bg-[#241814] hover:bg-[#33221C] hover:border-[#DF6B3B] text-[#D8CFC2] hover:text-[#F7F3EC] transition-colors cursor-pointer mr-1 shrink-0"
+            className="inline-flex items-center justify-center p-1.5 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)] hover:border-[var(--atax-theme-accent)] text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)] transition-colors cursor-pointer mr-1 shrink-0"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
           </button>
 
-          <ol className="flex items-center gap-1.5 font-mono text-[11px] font-light text-[#B9AA9D] list-none p-0 m-0">
+          <ol className="flex items-center gap-1.5 font-mono text-[11px] font-light text-[var(--atax-theme-text-muted)] list-none p-0 m-0">
             <li className="inline-flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
                 aria-label="All workflows"
                 title="Workflows"
                 onClick={onBackToGrid}
-                className="inline-flex items-center justify-center p-1.5 rounded-xs hover:bg-[#2C1E19] hover:text-[#F7F3EC] text-[#D8CFC2] transition-colors cursor-pointer"
+                className="inline-flex items-center justify-center p-1.5 rounded-xs hover:bg-[var(--atax-theme-canvas-panel-strong)] hover:text-[var(--atax-theme-text)] text-[var(--atax-theme-text-muted)] transition-colors cursor-pointer"
               >
-                <Workflow className="w-3.5 h-3.5 text-[#DF6B3B] shrink-0" />
+                <Workflow className="w-3.5 h-3.5 text-[var(--atax-theme-accent)] shrink-0" />
               </button>
             </li>
             {workflowTrail.map((crumbWf, idx) => {
               const isLast = idx === workflowTrail.length - 1;
               return (
                 <li key={`${crumbWf.id}-${idx}`} className="inline-flex items-center gap-1.5 shrink-0">
-                  <ChevronRight className="w-3 h-3 text-[#6E584B] shrink-0" aria-hidden="true" />
+                  <ChevronRight className="w-3 h-3 text-[var(--atax-theme-text-muted)] shrink-0" aria-hidden="true" />
                   {isLast ? (
                     <span
                       aria-current="location"
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs bg-[#241814] text-[#F7F3EC] border border-[#594238] font-normal truncate max-w-[260px]"
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-text)] border border-[var(--atax-theme-node-border)] font-normal truncate max-w-[260px]"
                     >
                       <span className="truncate">{crumbWf.name}</span>
                     </span>
@@ -1431,7 +1444,7 @@ function WorkflowCanvas({
                     <button
                       type="button"
                       onClick={() => onNavigateToTrailIndex(idx)}
-                      className="inline-flex items-center gap-1.5 px-2 py-1 rounded-xs hover:bg-[#2C1E19] hover:text-[#F7F3EC] text-[#D8CFC2] font-light transition-colors cursor-pointer truncate max-w-[220px]"
+                      className="inline-flex items-center gap-1.5 px-2 py-1 rounded-xs hover:bg-[var(--atax-theme-canvas-panel-strong)] hover:text-[var(--atax-theme-text)] text-[var(--atax-theme-text-muted)] font-light transition-colors cursor-pointer truncate max-w-[220px]"
                     >
                       <span className="truncate">{crumbWf.name}</span>
                     </button>
@@ -1453,7 +1466,7 @@ function WorkflowCanvas({
                   updatedAt: new Date().toISOString(),
                 })
               }
-              className="bg-[#140D0B] border border-[#4A362D] text-[10px] font-mono font-light uppercase text-[#DF6B3B] px-1.5 py-0.5 rounded-xs cursor-pointer"
+              className="bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] text-[10px] font-mono font-light uppercase text-[var(--atax-theme-accent)] px-1.5 py-0.5 rounded-xs cursor-pointer"
             >
               <option value="draft">draft</option>
               <option value="active">active</option>
@@ -1477,15 +1490,15 @@ function WorkflowCanvas({
             </IconButton>
 
             {addCapOpen && (
-              <div data-theme-surface="panel" className="absolute right-0 mt-1.5 w-80 bg-[#1B120F] border border-[#594238] shadow-2xl rounded-sm p-2.5 z-50 space-y-2">
+              <div data-theme-surface="panel" className="absolute right-0 mt-1.5 w-80 bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] shadow-2xl rounded-sm p-2.5 z-50 space-y-2 text-[var(--atax-theme-text)]">
                 <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-[#8C7263] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <Search className="w-3.5 h-3.5 text-[var(--atax-theme-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={capSearch}
                     onChange={(e) => setCapSearch(e.target.value)}
                     placeholder="Filter capabilities..."
-                    className="w-full bg-[#120C0A] border border-[#433129] text-xs text-[#F2EBE1] pl-8 pr-2 py-1.5 rounded-xs focus:outline-none focus:border-[#DF6B3B]"
+                    className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] text-xs text-[var(--atax-theme-text)] pl-8 pr-2 py-1.5 rounded-xs focus:outline-none focus:border-[var(--atax-theme-accent)]"
                   />
                 </div>
                 <div className="max-h-60 overflow-y-auto space-y-1">
@@ -1504,17 +1517,17 @@ function WorkflowCanvas({
                             : 120 + Math.floor(capNodes.length / 4) * 240
                         )
                       }
-                      className="w-full text-left px-2.5 py-1.5 rounded-xs hover:bg-[#2A1C17] border border-transparent hover:border-[#4A362D] space-y-0.5 cursor-pointer"
+                      className="w-full text-left px-2.5 py-1.5 rounded-xs hover:bg-[var(--atax-theme-canvas-panel-strong)] border border-transparent hover:border-[var(--atax-theme-node-border)] space-y-0.5 cursor-pointer"
                     >
-                      <div className="text-xs font-medium text-[#F7F3EC] truncate">{cap.name}</div>
-                      <div className="text-[10px] font-mono text-[#A89688] truncate">
+                      <div className="text-xs font-medium text-[var(--atax-theme-text)] truncate">{cap.name}</div>
+                      <div className="text-[10px] font-mono text-[var(--atax-theme-text-muted)] truncate">
                         {cap.slug} · {cap.skills.length}sk / {cap.scripts.length}sc /{' '}
                         {cap.endpoints.length}api / {cap.mcpServers.length}mcp
                       </div>
                     </button>
                   ))}
                   {filteredCapChoices.length === 0 && (
-                    <div className="text-xs font-mono text-[#7C695D] p-2 text-center">
+                    <div className="text-xs font-mono text-[var(--atax-theme-text-muted)] p-2 text-center">
                       No matching capabilities
                     </div>
                   )}
@@ -1536,15 +1549,15 @@ function WorkflowCanvas({
             </IconButton>
 
             {addWorkflowOpen && (
-              <div data-theme-surface="panel" className="absolute right-0 mt-1.5 w-80 bg-[#1B120F] border border-[#A78BFA]/60 shadow-2xl rounded-sm p-2.5 z-50 space-y-2">
+              <div data-theme-surface="panel" className="absolute right-0 mt-1.5 w-80 bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] shadow-2xl rounded-sm p-2.5 z-50 space-y-2 text-[var(--atax-theme-text)]">
                 <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-[#8C7263] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <Search className="w-3.5 h-3.5 text-[var(--atax-theme-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
                   <input
                     type="text"
                     value={subWorkflowSearch}
                     onChange={(e) => setSubWorkflowSearch(e.target.value)}
                     placeholder="Filter workflows..."
-                    className="w-full bg-[#120C0A] border border-[#433129] text-xs text-[#F2EBE1] pl-8 pr-2 py-1.5 rounded-xs focus:outline-none focus:border-[#A78BFA]"
+                    className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] text-xs text-[var(--atax-theme-text)] pl-8 pr-2 py-1.5 rounded-xs focus:outline-none focus:border-[var(--atax-theme-accent)]"
                   />
                 </div>
                 <div className="max-h-60 overflow-y-auto space-y-1">
@@ -1563,23 +1576,23 @@ function WorkflowCanvas({
                             : 180 + Math.floor(subWorkflowNodes.length / 4) * 220
                         )
                       }
-                      className="w-full text-left px-2.5 py-1.5 rounded-xs hover:bg-[#251D3A] border border-transparent hover:border-[#A78BFA]/40 space-y-0.5 cursor-pointer"
+                      className="w-full text-left px-2.5 py-1.5 rounded-xs hover:bg-[var(--atax-theme-canvas-panel-strong)] border border-transparent hover:border-[var(--atax-theme-node-border)] space-y-0.5 cursor-pointer"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-medium text-[#F7F3EC] truncate">
+                        <span className="text-xs font-medium text-[var(--atax-theme-text)] truncate">
                           {wfChoice.name}
                         </span>
                         <StatusLed status={wfChoice.status} size="sm" />
                       </div>
                       {wfChoice.description && (
-                        <div className="text-[10px] text-[#A89688] truncate">
+                        <div className="text-[10px] text-[var(--atax-theme-text-muted)] truncate">
                           {wfChoice.description}
                         </div>
                       )}
                     </button>
                   ))}
                   {filteredCallableWorkflowChoices.length === 0 && (
-                    <div className="text-xs font-mono text-[#7C695D] p-2 text-center">
+                    <div className="text-xs font-mono text-[var(--atax-theme-text-muted)] p-2 text-center">
                       No other cycle-free workflows available
                     </div>
                   )}
@@ -1607,7 +1620,7 @@ function WorkflowCanvas({
             <Split className="w-4 h-4 text-[#84CC16]" />
           </IconButton>
           <IconButton label="Add Sticky Note" onClick={() => handleAddSticky(240, 140)}>
-            <StickyNote className="w-4 h-4 text-[#FEF08A]" />
+            <StickyNote className="w-4 h-4 text-[var(--atax-theme-accent)]" />
           </IconButton>
         </div>
       </div>
@@ -1619,6 +1632,7 @@ function WorkflowCanvas({
             nodes={nodes}
             edges={edges}
             nodeTypes={WORKFLOW_NODE_TYPES}
+            edgeTypes={WORKFLOW_EDGE_TYPES}
             connectionMode={ConnectionMode.Loose}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
@@ -1628,6 +1642,16 @@ function WorkflowCanvas({
             selectionOnDrag={true}
             panOnDrag={[1, 2]}
             selectionMode={SelectionMode.Partial}
+            connectionLineStyle={{ stroke: 'var(--atax-theme-edge)', strokeWidth: 2 }}
+            defaultEdgeOptions={{
+              type: 'smoothstep',
+              markerEnd: {
+                type: MarkerType.ArrowClosed,
+                color: 'var(--atax-theme-edge)',
+                width: 15,
+                height: 15,
+              },
+            }}
             onConnect={handleConnect}
             onConnectStart={handleConnectStart}
             onConnectEnd={handleConnectEnd}
@@ -1710,23 +1734,23 @@ function WorkflowCanvas({
                 left: Math.min(paneMenu.screenX, window.innerWidth - 310),
                 top: Math.min(paneMenu.screenY, window.innerHeight - 380),
               }}
-              className="fixed z-50 w-72 bg-[#1B120F] border border-[#594238] shadow-2xl rounded-sm p-2.5 space-y-2 text-[#F7F3EC]"
+              className="fixed z-50 w-72 bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] shadow-2xl rounded-sm p-2.5 space-y-2 text-[var(--atax-theme-text)]"
             >
               <div className="flex items-center justify-between border-b border-[var(--atax-theme-grid)] pb-1.5">
-                <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#DF6B3B]">
+                <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[var(--atax-theme-accent)]">
                   Add to Workflow
                 </span>
                 <button
                   type="button"
                   onClick={() => setPaneMenu(null)}
-                  className="p-0.5 text-[#A89688] hover:text-[#F7F3EC] cursor-pointer"
+                  className="p-0.5 text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)] cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
 
               <div className="space-y-1">
-                <div className="font-mono text-[10px] uppercase text-[#9C8A7C]">
+                <div className="font-mono text-[10px] uppercase text-[var(--atax-theme-text-muted)]">
                   Add Capability
                 </div>
                 <input
@@ -1734,7 +1758,7 @@ function WorkflowCanvas({
                   value={capSearch}
                   onChange={(e) => setCapSearch(e.target.value)}
                   placeholder="Search capability..."
-                  className="w-full bg-[#120C0A] border border-[#433129] text-xs text-[#F2EBE1] px-2 py-1 rounded-xs focus:outline-none focus:border-[#DF6B3B]"
+                  className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] text-xs text-[var(--atax-theme-text)] px-2 py-1 rounded-xs focus:outline-none focus:border-[var(--atax-theme-accent)]"
                 />
                 <div className="max-h-28 overflow-y-auto space-y-0.5">
                   {filteredCapChoices.map((cap) => (
@@ -1744,10 +1768,10 @@ function WorkflowCanvas({
                       onClick={() =>
                         handleAddCapabilityNode(cap, paneMenu.flowX, paneMenu.flowY)
                       }
-                      className="w-full text-left px-2 py-1 text-xs rounded-xs hover:bg-[#2A1C17] flex items-center justify-between gap-2 cursor-pointer"
+                      className="w-full text-left px-2 py-1 text-xs rounded-xs hover:bg-[var(--atax-theme-canvas-panel-strong)] flex items-center justify-between gap-2 cursor-pointer"
                     >
                       <span className="truncate">{cap.name}</span>
-                      <span className="font-mono text-[9px] text-[#A89688] shrink-0">
+                      <span className="font-mono text-[9px] text-[var(--atax-theme-text-muted)] shrink-0">
                         {cap.slug}
                       </span>
                     </button>
@@ -1767,7 +1791,7 @@ function WorkflowCanvas({
                       onClick={() =>
                         handleAddSubWorkflowNode(wfChoice, paneMenu.flowX, paneMenu.flowY)
                       }
-                      className="w-full text-left px-2 py-1 text-xs rounded-xs hover:bg-[#251D3A] flex items-center justify-between gap-2 cursor-pointer"
+                      className="w-full text-left px-2 py-1 text-xs rounded-xs hover:bg-[var(--atax-theme-canvas-panel-strong)] flex items-center justify-between gap-2 cursor-pointer"
                     >
                       <span className="inline-flex items-center gap-1.5 truncate">
                         <Workflow className="w-3 h-3 text-[#A78BFA] shrink-0" />
@@ -1777,7 +1801,7 @@ function WorkflowCanvas({
                     </button>
                   ))}
                   {callableWorkflowOptions.length === 0 && (
-                    <div className="px-2 py-1 text-[10px] font-mono text-[#7C695D]">
+                    <div className="px-2 py-1 text-[10px] font-mono text-[var(--atax-theme-text-muted)]">
                       No cycle-free workflows to call
                     </div>
                   )}
@@ -1785,7 +1809,7 @@ function WorkflowCanvas({
               </div>
 
               <div className="pt-1.5 border-t border-[var(--atax-theme-grid)] space-y-1">
-                <div className="font-mono text-[10px] uppercase text-[#9C8A7C]">
+                <div className="font-mono text-[10px] uppercase text-[var(--atax-theme-text-muted)]">
                   Branching Logic
                 </div>
                 <div className="grid grid-cols-1 gap-1">
@@ -1794,7 +1818,7 @@ function WorkflowCanvas({
                     onClick={() =>
                       handleAddBranching('multi_in_single_out', paneMenu.flowX, paneMenu.flowY)
                     }
-                    className="w-full text-left px-2 py-1 text-xs rounded-xs hover:bg-[#2A1C17] inline-flex items-center gap-2 cursor-pointer"
+                    className="w-full text-left px-2 py-1 text-xs rounded-xs hover:bg-[var(--atax-theme-canvas-panel-strong)] inline-flex items-center gap-2 cursor-pointer"
                   >
                     <GitMerge className="w-3.5 h-3.5 text-[#06B6D4]" />
                     Multi-In Selector (Funnel)
@@ -1804,7 +1828,7 @@ function WorkflowCanvas({
                     onClick={() =>
                       handleAddBranching('single_in_multi_out', paneMenu.flowX, paneMenu.flowY)
                     }
-                    className="w-full text-left px-2 py-1 text-xs rounded-xs hover:bg-[#2A1C17] inline-flex items-center gap-2 cursor-pointer"
+                    className="w-full text-left px-2 py-1 text-xs rounded-xs hover:bg-[var(--atax-theme-canvas-panel-strong)] inline-flex items-center gap-2 cursor-pointer"
                   >
                     <GitBranch className="w-3.5 h-3.5 text-[#F43F5E]" />
                     Single-In Router (Prism)
@@ -1814,7 +1838,7 @@ function WorkflowCanvas({
                     onClick={() =>
                       handleAddBranching('fan_out', paneMenu.flowX, paneMenu.flowY)
                     }
-                    className="w-full text-left px-2 py-1 text-xs rounded-xs hover:bg-[#2A1C17] inline-flex items-center gap-2 cursor-pointer"
+                    className="w-full text-left px-2 py-1 text-xs rounded-xs hover:bg-[var(--atax-theme-canvas-panel-strong)] inline-flex items-center gap-2 cursor-pointer"
                   >
                     <Split className="w-3.5 h-3.5 text-[#84CC16]" />
                     Fan-Out Fork (Parallel)
@@ -1828,18 +1852,18 @@ function WorkflowCanvas({
                   aria-label="Add Sticky Note"
                   title="Add Sticky Note"
                   onClick={() => handleAddSticky(paneMenu.flowX, paneMenu.flowY)}
-                  className="flex-1 inline-flex items-center justify-center p-1.5 rounded-xs bg-[#241814] hover:bg-[#33221C] border border-[#433129] cursor-pointer"
+                  className="flex-1 inline-flex items-center justify-center p-1.5 rounded-xs bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-node-border)] cursor-pointer"
                 >
-                  <StickyNote className="w-3.5 h-3.5 text-[#FEF08A]" />
+                  <StickyNote className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
                 </button>
                 <button
                   type="button"
                   aria-label="Add Group Box"
                   title="Add Group Box"
                   onClick={() => handleAddGroupBox(paneMenu.flowX, paneMenu.flowY)}
-                  className="flex-1 inline-flex items-center justify-center p-1.5 rounded-xs bg-[#241814] hover:bg-[#33221C] border border-[#433129] cursor-pointer"
+                  className="flex-1 inline-flex items-center justify-center p-1.5 rounded-xs bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-node-border)] cursor-pointer"
                 >
-                  <Box className="w-3.5 h-3.5 text-[#DF6B3B]" />
+                  <Box className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
                 </button>
               </div>
             </div>
@@ -1866,7 +1890,7 @@ function WorkflowCanvas({
                 left: Math.min(splitDialog.screenX, window.innerWidth - 350),
                 top: Math.min(splitDialog.screenY, window.innerHeight - 360),
               }}
-              className="fixed z-50 w-80 bg-[#1B120F] border border-[#DF6B3B] shadow-2xl rounded-sm p-3 space-y-2.5 text-[#F7F3EC]"
+              className="fixed z-50 w-80 bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-accent)] shadow-2xl rounded-sm p-3 space-y-2.5 text-[var(--atax-theme-text)]"
             >
               <div className="flex items-center justify-between gap-2 border-b border-[var(--atax-theme-grid)] pb-2">
                 <div className="min-w-0">
@@ -1879,7 +1903,7 @@ function WorkflowCanvas({
                   aria-label="Close selector"
                   title="Close"
                   onClick={() => setSplitDialog(null)}
-                  className="p-1 text-[#A89688] hover:text-[#F7F3EC] cursor-pointer"
+                  className="p-1 text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)] cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -1901,30 +1925,30 @@ function WorkflowCanvas({
                       }}
                       className={`w-full text-left px-2.5 py-2 rounded-xs border transition-colors flex items-start gap-2 cursor-pointer ${
                         checked
-                          ? 'bg-[#291711] border-[#DF6B3B]'
-                          : 'bg-[#140D0B] border-[var(--atax-theme-grid)] hover:border-[#594238]'
+                          ? 'bg-[var(--atax-theme-accent-soft)] border-[var(--atax-theme-accent)]'
+                          : 'bg-[var(--atax-theme-canvas)] border-[var(--atax-theme-grid)] hover:border-[var(--atax-theme-node-border)]'
                       }`}
                     >
                       <span
                         className={`mt-0.5 w-3.5 h-3.5 rounded-xs border flex items-center justify-center shrink-0 ${
                           checked
-                            ? 'bg-[#DF6B3B] border-[#DF6B3B] text-[#140D0B]'
-                            : 'border-[#6D5549]'
+                            ? 'bg-[var(--atax-theme-accent)] border-[var(--atax-theme-accent)] text-[var(--atax-theme-canvas)]'
+                            : 'border-[var(--atax-theme-node-border)]'
                         }`}
                       >
                         {checked && <Check className="w-2.5 h-2.5" />}
                       </span>
                       <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="text-xs font-medium text-[#F7F3EC] truncate">
+                        <div className="text-xs font-medium text-[var(--atax-theme-text)] truncate">
                           {cand.label}
                         </div>
                         {cand.detail && (
-                          <div className="font-mono text-[10px] text-[#A89688] truncate">
+                          <div className="font-mono text-[10px] text-[var(--atax-theme-text-muted)] truncate">
                             {cand.detail}
                           </div>
                         )}
                         {(cand.inputs.length > 0 || cand.outputs.length > 0) && (
-                          <div className="font-mono text-[9px] text-[#93C5FD] truncate">
+                          <div className="font-mono text-[9px] text-[var(--atax-theme-text-muted)] truncate">
                             {cand.inputs.length > 0 ? `in: ${cand.inputs.join(', ')}` : ''}{' '}
                             {cand.outputs.length > 0 ? `out: ${cand.outputs.join(', ')}` : ''}
                           </div>
@@ -1941,7 +1965,7 @@ function WorkflowCanvas({
                   aria-label="Cancel"
                   title="Cancel"
                   onClick={() => setSplitDialog(null)}
-                  className="p-1.5 border border-[#433129] text-[#B9AA9D] hover:text-[#F7F3EC] rounded-xs cursor-pointer"
+                  className="p-1.5 border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)] rounded-xs cursor-pointer"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -1951,7 +1975,7 @@ function WorkflowCanvas({
                   title={`Add ${selectedCandidateIds.length} node(s)`}
                   disabled={selectedCandidateIds.length === 0}
                   onClick={() => spawnAspectFromDialog(selectedCandidateIds)}
-                  className="inline-flex items-center justify-center p-1.5 bg-[#C83214] hover:bg-[#E04819] disabled:opacity-40 text-[#F7F3EC] rounded-xs cursor-pointer"
+                  className="inline-flex items-center justify-center p-1.5 border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] disabled:opacity-40 text-[var(--atax-theme-text)] rounded-xs cursor-pointer"
                 >
                   <Check className="w-3.5 h-3.5" />
                 </button>
@@ -1966,26 +1990,26 @@ function WorkflowCanvas({
           selectedSubWorkflowNode ||
           selectedBranchNode ||
           selectedEdge) && (
-          <aside data-theme-surface="panel" className="w-80 border-l border-[var(--atax-theme-grid)] bg-[#1A110E] p-4 overflow-y-auto space-y-3">
+          <aside data-theme-surface="panel" className="w-80 border-l border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-text)] p-4 overflow-y-auto space-y-3">
             {selectedCapNode && (
               <>
                 <div className="flex items-center justify-between gap-2 border-b border-[var(--atax-theme-grid)] pb-2">
-                  <Cpu className="w-4 h-4 text-[#DF6B3B]" aria-hidden="true" />
+                  <Cpu className="w-4 h-4 text-[var(--atax-theme-accent)]" aria-hidden="true" />
                   <button
                     type="button"
                     aria-label="Remove capability node"
                     title="Remove node"
                     onClick={() => handleDeleteNode(selectedCapNode.id)}
-                    className="p-1 text-[#A89688] hover:text-[#F87171] cursor-pointer"
+                    className="p-1 text-[var(--atax-theme-text-muted)] hover:text-[#F87171] cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
                 <div className="space-y-0.5">
-                  <div className="font-display text-sm font-bold text-[#F7F3EC]">
+                  <div className="font-display text-sm font-bold text-[var(--atax-theme-text)]">
                     {selectedCapNode.label}
                   </div>
-                  <div className="font-mono text-[11px] text-[#A89688]">
+                  <div className="font-mono text-[11px] text-[var(--atax-theme-text-muted)]">
                     {selectedCapNode.capabilitySlug}
                   </div>
                 </div>
@@ -1993,7 +2017,7 @@ function WorkflowCanvas({
                   const cap = capabilitiesBySlug.get(selectedCapNode.capabilitySlug);
                   if (!cap) return null;
                   return (
-                    <div className="space-y-2 text-xs text-[#CBBFB2]">
+                    <div className="space-y-2 text-xs text-[var(--atax-theme-text-muted)]">
                       {cap.description && <p className="leading-snug">{cap.description}</p>}
                       <div className="grid grid-cols-5 gap-1 pt-2 border-t border-[var(--atax-theme-grid)] font-mono text-[11px] text-center">
                         <div className="flex flex-col items-center gap-0.5 text-[#C084FC]" title="Skills">
@@ -2043,16 +2067,16 @@ function WorkflowCanvas({
                     aria-label="Remove aspect node"
                     title="Remove node"
                     onClick={() => handleDeleteNode(selectedAspectNode.id)}
-                    className="p-1 text-[#A89688] hover:text-[#F87171] cursor-pointer"
+                    className="p-1 text-[var(--atax-theme-text-muted)] hover:text-[#F87171] cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
                 <div className="space-y-0.5">
-                  <div className="font-display text-sm font-bold text-[#F7F3EC]">
+                  <div className="font-display text-sm font-bold text-[var(--atax-theme-text)]">
                     {selectedAspectNode.title}
                   </div>
-                  <div className="font-mono text-[11px] text-[#A89688]">
+                  <div className="font-mono text-[11px] text-[var(--atax-theme-text-muted)]">
                     {selectedAspectNode.capabilitySlug}
                   </div>
                 </div>
@@ -2061,7 +2085,7 @@ function WorkflowCanvas({
                     {selectedAspectNode.inputs.map((inp) => (
                       <span
                         key={inp}
-                        className="font-mono text-[10px] px-1.5 py-0.5 bg-[#120C0A] border border-[var(--atax-theme-grid)] text-[#93C5FD] rounded-xs"
+                        className="font-mono text-[10px] px-1.5 py-0.5 bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] rounded-xs"
                       >
                         {inp}
                       </span>
@@ -2073,7 +2097,7 @@ function WorkflowCanvas({
                     {selectedAspectNode.outputs.map((out) => (
                       <span
                         key={out}
-                        className="font-mono text-[10px] px-1.5 py-0.5 bg-[#120C0A] border border-[var(--atax-theme-grid)] text-[#6EE7B7] rounded-xs"
+                        className="font-mono text-[10px] px-1.5 py-0.5 bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] rounded-xs"
                       >
                         {out}
                       </span>
@@ -2084,16 +2108,16 @@ function WorkflowCanvas({
                   {selectedAspectNode.selectedItems.map((item) => (
                     <div
                       key={item.id}
-                      className="bg-[#120C0A] border border-[var(--atax-theme-grid)] p-2 rounded-xs space-y-1"
+                      className="bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-grid)] p-2 rounded-xs space-y-1"
                     >
-                      <div className="text-xs font-semibold text-[#F7F3EC]">{item.label}</div>
+                      <div className="text-xs font-semibold text-[var(--atax-theme-text)]">{item.label}</div>
                       {item.detail && (
-                        <div className="font-mono text-[10px] text-[#A89688] break-all">
+                        <div className="font-mono text-[10px] text-[var(--atax-theme-text-muted)] break-all">
                           {item.detail}
                         </div>
                       )}
                       {item.text && (
-                        <pre className="whitespace-pre-wrap font-mono text-[10px] text-[#CBBFB2] max-h-60 overflow-y-auto pt-1">
+                        <pre className="whitespace-pre-wrap font-mono text-[10px] text-[var(--atax-theme-text-muted)] max-h-60 overflow-y-auto pt-1">
                           {item.text}
                         </pre>
                       )}
@@ -2141,7 +2165,7 @@ function WorkflowCanvas({
                       type="button"
                       aria-label="Remove sub-workflow node"
                       onClick={() => handleDeleteNode(selectedSubWorkflowNode.id)}
-                      className="p-1 text-[#A89688] hover:text-[#F87171] cursor-pointer"
+                      className="p-1 text-[var(--atax-theme-text-muted)] hover:text-[#F87171] cursor-pointer"
                       title="Remove node"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -2150,12 +2174,12 @@ function WorkflowCanvas({
                   <div className="space-y-0.5">
                     <div className="flex items-center gap-2">
                       <StatusLed status={targetWf?.status} size="sm" />
-                      <div className="font-display text-sm font-bold text-[#F7F3EC] truncate">
+                      <div className="font-display text-sm font-bold text-[var(--atax-theme-text)] truncate">
                         {targetWf?.name || selectedSubWorkflowNode.label}
                       </div>
                     </div>
                     {targetWf?.description && (
-                      <p className="text-xs text-[#CBBFB2] leading-snug">{targetWf.description}</p>
+                      <p className="text-xs text-[var(--atax-theme-text-muted)] leading-snug">{targetWf.description}</p>
                     )}
                   </div>
                   {summary.stepLabels.length > 0 && (
@@ -2163,7 +2187,7 @@ function WorkflowCanvas({
                       {summary.stepLabels.map((step, i) => (
                         <span
                           key={`${step}-${i}`}
-                          className="font-mono text-[10px] px-1.5 py-0.5 bg-[#120C0A] border border-[var(--atax-theme-grid)] text-[#DDD6FE] rounded-xs"
+                          className="font-mono text-[10px] px-1.5 py-0.5 bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] rounded-xs"
                         >
                           {step}
                         </span>
@@ -2176,7 +2200,7 @@ function WorkflowCanvas({
                       aria-label={`Open sub-workflow ${targetWf.name}`}
                       title={`Open ${targetWf.name}`}
                       onClick={() => onOpenSubWorkflow(targetWf.id)}
-                      className="w-full inline-flex items-center justify-center p-2 bg-[#2A1F42] hover:bg-[#3A2B5A] border border-[#A78BFA]/50 text-[#EDE9FE] rounded-xs cursor-pointer"
+                      className="w-full inline-flex items-center justify-center p-2 bg-[var(--atax-theme-accent-soft)] border border-[var(--atax-theme-accent)] text-[var(--atax-theme-text)] rounded-xs cursor-pointer"
                     >
                       <ArrowUpRight className="w-4 h-4" />
                     </button>
@@ -2189,20 +2213,20 @@ function WorkflowCanvas({
             {selectedBranchNode && (
               <>
                 <div className="flex items-center justify-between gap-2 border-b border-[var(--atax-theme-grid)] pb-2">
-                  <GitBranch className="w-4 h-4 text-[#DF6B3B]" aria-hidden="true" />
+                  <GitBranch className="w-4 h-4 text-[var(--atax-theme-accent)]" aria-hidden="true" />
                   <button
                     type="button"
                     title="Remove node"
                     aria-label="Remove node"
                     onClick={() => handleDeleteNode(selectedBranchNode.id)}
-                    className="p-1 text-[#A89688] hover:text-[#F87171] cursor-pointer"
+                    className="p-1 text-[var(--atax-theme-text-muted)] hover:text-[#F87171] cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
                 <div className="space-y-2.5 text-xs">
                   <label className="block space-y-1">
-                    <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Title</span>
+                    <span className="font-mono text-[10px] uppercase text-[var(--atax-theme-text-muted)]">Title</span>
                     <input
                       type="text"
                       value={selectedBranchNode.title}
@@ -2213,11 +2237,11 @@ function WorkflowCanvas({
                           )
                         )
                       }
-                      className="w-full bg-[#120C0A] border border-[#433129] px-2 py-1 rounded-xs text-[#F7F3EC]"
+                      className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2 py-1 rounded-xs text-[var(--atax-theme-text)]"
                     />
                   </label>
                   <label className="block space-y-1">
-                    <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Rule</span>
+                    <span className="font-mono text-[10px] uppercase text-[var(--atax-theme-text-muted)]">Rule</span>
                     <input
                       type="text"
                       value={selectedBranchNode.rule}
@@ -2228,11 +2252,11 @@ function WorkflowCanvas({
                           )
                         )
                       }
-                      className="w-full bg-[#120C0A] border border-[#433129] px-2 py-1 rounded-xs text-[#F7F3EC]"
+                      className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2 py-1 rounded-xs text-[var(--atax-theme-text)]"
                     />
                   </label>
                   <label className="block space-y-1">
-                    <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Ports</span>
+                    <span className="font-mono text-[10px] uppercase text-[var(--atax-theme-text-muted)]">Ports</span>
                     <input
                       type="number"
                       min={2}
@@ -2252,7 +2276,7 @@ function WorkflowCanvas({
                           )
                         );
                       }}
-                      className="w-full bg-[#120C0A] border border-[#433129] px-2 py-1 rounded-xs text-[#F7F3EC]"
+                      className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2 py-1 rounded-xs text-[var(--atax-theme-text)]"
                     />
                   </label>
                   {renderWorkflowNodeIconPicker(selectedBranchNode.id, selectedBranchNode.kind)}
@@ -2263,7 +2287,7 @@ function WorkflowCanvas({
             {selectedEdge && (
               <>
                 <div className="flex items-center justify-between gap-2 border-b border-[var(--atax-theme-grid)] pb-2">
-                  <ChevronRight className="w-4 h-4 text-[#DF6B3B]" aria-hidden="true" />
+                  <ChevronRight className="w-4 h-4 text-[var(--atax-theme-accent)]" aria-hidden="true" />
                   <button
                     type="button"
                     title="Remove edge"
@@ -2272,7 +2296,7 @@ function WorkflowCanvas({
                       persistCustomEdges((prev) => prev.filter((e) => e.id !== selectedEdge.id));
                       setSelectedEdgeId(null);
                     }}
-                    className="p-1 text-[#A89688] hover:text-[#F87171] cursor-pointer"
+                    className="p-1 text-[var(--atax-theme-text-muted)] hover:text-[#F87171] cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -2289,7 +2313,7 @@ function WorkflowCanvas({
                       )
                     )
                   }
-                  className="w-full bg-[#120C0A] border border-[#433129] px-2 py-1 rounded-xs text-xs text-[#F7F3EC]"
+                  className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2 py-1 rounded-xs text-xs text-[var(--atax-theme-text)]"
                 />
               </>
             )}
@@ -2420,7 +2444,7 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between gap-4 border-b border-[var(--atax-theme-grid)] pb-4">
-        <h2 className="atax-text-h1 tracking-tight text-[#F7F3EC]">
+        <h2 className="atax-text-h1 tracking-tight text-[var(--atax-theme-text)]">
           Capability Workflows
         </h2>
 
@@ -2430,7 +2454,7 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
           aria-label="Create workflow"
           title="Create workflow"
           onClick={() => setCreating((v) => !v)}
-          className="inline-flex items-center justify-center p-2 bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-sm cursor-pointer"
+          className="inline-flex items-center justify-center p-2 border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)] rounded-sm cursor-pointer"
         >
           <Plus className="w-4 h-4" />
         </button>
@@ -2440,9 +2464,9 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
         <form
           onSubmit={handleCreateWorkflow}
           data-theme-surface="panel"
-          className="bg-[#1B120F] border border-[#DF6B3B] p-4 rounded-sm space-y-3 max-w-xl"
+          className="bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-accent)] p-4 rounded-sm space-y-3 max-w-xl"
         >
-          <div className="atax-text-label font-bold text-[#DF6B3B]">
+          <div className="atax-text-label font-bold text-[var(--atax-theme-accent)]">
             Create Workflow
           </div>
           <input
@@ -2451,14 +2475,14 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             placeholder="Workflow name (e.g. PR Release Pipeline)"
-            className="w-full bg-[#120C0A] border border-[#433129] text-sm text-[#F2EBE1] px-3 py-2 rounded-xs focus:outline-none focus:border-[#DF6B3B]"
+            className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] text-sm text-[var(--atax-theme-text)] px-3 py-2 rounded-xs focus:outline-none focus:border-[var(--atax-theme-accent)]"
           />
           <input
             type="text"
             value={newDescription}
             onChange={(e) => setNewDescription(e.target.value)}
             placeholder="Short description (optional)"
-            className="w-full bg-[#120C0A] border border-[#433129] text-xs text-[#F2EBE1] px-3 py-2 rounded-xs focus:outline-none focus:border-[#DF6B3B]"
+            className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] text-xs text-[var(--atax-theme-text)] px-3 py-2 rounded-xs focus:outline-none focus:border-[var(--atax-theme-accent)]"
           />
           <div className="flex items-center justify-end gap-2">
             <button
@@ -2466,7 +2490,7 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
               aria-label="Cancel"
               title="Cancel"
               onClick={() => setCreating(false)}
-              className="p-2 border border-[#433129] text-[#B9AA9D] hover:text-[#F7F3EC] rounded-xs cursor-pointer"
+              className="p-2 border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)] rounded-xs cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -2474,7 +2498,7 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
               type="submit"
               aria-label="Create and open workflow"
               title="Create & Open"
-              className="p-2 bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-xs cursor-pointer"
+              className="p-2 border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)] rounded-xs cursor-pointer"
             >
               <Check className="w-4 h-4" />
             </button>
@@ -2483,9 +2507,9 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
       )}
 
       {workflows.length === 0 ? (
-        <div className="border border-[#3B2A23] bg-[#1B120F] p-12 flex flex-col items-center justify-center gap-3 rounded-sm">
-          <Workflow className="w-10 h-10 text-[#DF6B3B]" aria-hidden="true" />
-          <div className="font-display text-base font-semibold text-[#F7F3EC]">
+        <div className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-12 flex flex-col items-center justify-center gap-3 rounded-sm">
+          <Workflow className="w-10 h-10 text-[var(--atax-theme-accent)]" aria-hidden="true" />
+          <div className="font-display text-base font-semibold text-[var(--atax-theme-text)]">
             No Workflows Yet
           </div>
           <button
@@ -2493,13 +2517,13 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
             aria-label="Create first workflow"
             title="Create workflow"
             onClick={() => setCreating(true)}
-            className="p-2.5 bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-xs cursor-pointer"
+            className="p-2.5 border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)] rounded-xs cursor-pointer"
           >
             <Plus className="w-5 h-5" />
           </button>
         </div>
       ) : (
-        <div data-theme-surface="section" className="border border-[var(--atax-theme-grid)] bg-[#160F0D] rounded-sm">
+        <div data-theme-surface="section" className="border border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas-panel)] rounded-sm">
           <DndTileGrid
             items={workflows}
             ariaLabel="Workflow tiles"
@@ -2518,7 +2542,7 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
                 aria-label="New workflow"
                 title="New workflow"
                 onClick={() => setCreating(true)}
-                className="h-[108px] rounded-xs border border-dashed border-[#DF6B3B]/60 bg-[#211613]/60 hover:bg-[#2A1D18] text-[#DF6B3B] flex items-center justify-center cursor-pointer transition-colors"
+                className="h-[108px] rounded-xs border border-dashed border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] hover:border-[var(--atax-theme-accent)] text-[var(--atax-theme-accent)] flex items-center justify-center cursor-pointer transition-colors"
               >
                 <Plus className="w-7 h-7" />
               </button>
@@ -2526,19 +2550,19 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
             renderTile={(wf) => {
               const layout = computeNodeTitleLayout({
                 title: wf.name,
-                widthPx: 180,
-                heightPx: 108,
+                widthPx: 94,
+                heightPx: 92,
                 compact: true,
               });
               return (
                 <SortableTile
                   key={wf.id}
                   id={wf.id}
-                  className="bg-[#211613] border-[#433129] hover:border-[#DF6B3B]"
+                  className="bg-[var(--atax-theme-canvas-panel-strong)] border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)]"
                   ariaLabel={`Open workflow ${wf.name}`}
                   onClick={() => setWorkflowStack([wf.id])}
                   body={
-                    <div className="relative h-full w-full flex flex-col items-center justify-between pt-1 pb-0.5">
+                    <div className="relative h-full w-full flex flex-row items-center gap-2 px-2 py-1">
                       <span
                         role="button"
                         tabIndex={0}
@@ -2550,17 +2574,21 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
                             handleDeleteWorkflow(wf.id, e as unknown as React.MouseEvent);
                           }
                         }}
-                        className="absolute top-0 right-0 p-0.5 text-[#8C7263] hover:text-[#F87171] cursor-pointer"
+                        className="absolute top-0 right-0 z-10 p-0.5 text-[var(--atax-theme-text-muted)] hover:text-[#B91C1C] cursor-pointer"
                       >
                         <Trash2 className="w-3 h-3" />
                       </span>
-                      <div className="flex-[2] w-full flex items-center justify-center min-h-0">
-                        <Workflow className="w-9 h-9 text-[#DF6B3B]" aria-hidden="true" />
+                      <div className="w-1/2 h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden">
+                        <Workflow
+                          className="w-10 h-10 text-[var(--atax-theme-accent)] shrink-0"
+                          aria-hidden="true"
+                        />
                       </div>
-                      <div className="flex-1 w-full flex items-center justify-center px-1 min-h-0 overflow-hidden">
+                      <div className="w-1/2 h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden pr-1">
                         <div
-                          className="atax-text-node-title font-semibold text-[#F7F3EC] text-center w-full"
-                          style={getNodeTitleWrapStyle('#F7F3EC', layout)}
+                          className="atax-text-node-title font-semibold text-center w-full"
+                          style={getNodeTitleWrapStyle('var(--atax-theme-node-text)', layout)}
+                          title={wf.name}
                         >
                           {wf.name}
                         </div>

@@ -2,14 +2,14 @@ import React from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { GitMerge, Split } from 'lucide-react';
 import type { EvalNodeItem, FieldBreakNodeItem, ObjectVariableItem } from '../types/substrate';
-import { DEFAULT_NODE_BODY_COLORS } from '../utils/graphAnnotations';
 import { evaluateEvalNode } from '../utils/executionProjection';
 import { buildFieldHandleId } from '../utils/graphFields';
 import { getContrastTextPalette } from '../utils/deadlineHighlight';
 import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
 import { resolveNodeSpriteState } from '../utils/spriteIcons';
 import { SpriteIcon } from './SpriteIcon';
-import { resolveThemedNodeColor, useATAXTheme } from '../theme/ATAXTheme';
+import { useATAXTheme } from '../theme/ATAXTheme';
+import { getHandleColor, HANDLE_ROLE_COLORS } from '../utils/handleColors';
 
 export const OBJECT_VARIABLE_NODE_SIZE = { width: 244, height: 126 };
 export const EVAL_NODE_SIZE = { width: 268, height: 146 };
@@ -40,20 +40,18 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
   const op = variable.operation || 'both';
   const showSet = op === 'set' || op === 'both';
   const showGet = op === 'get' || op === 'both';
-  const fill = resolveThemedNodeColor(
-    variable.customBodyColor,
-    DEFAULT_NODE_BODY_COLORS.object_variable,
-    theme.tokens.nodeObject
-  );
-  const palette = getContrastTextPalette(fill);
-  const baseStroke = variable.isActiveUsage ? '#2DD4BF' : op === 'set' ? '#F59E0B' : '#14B8A6';
-  const stroke = selected ? (op === 'set' ? '#FDE68A' : '#5EEAD4') : baseStroke;
+  const palette = {
+    ...getContrastTextPalette(theme.tokens.nodeObject),
+    titleColor: theme.tokens.nodeText,
+  };
+  const setColor = HANDLE_ROLE_COLORS.variableSet;
+  const getColor = HANDLE_ROLE_COLORS.variableGet;
   const hasUsage = typeof variable.usageCount === 'number';
   const usageCount = variable.usageCount ?? 0;
   const titleLayout = computeNodeTitleLayout({
     title: variable.name,
-    widthPx: OBJECT_VARIABLE_NODE_SIZE.width - 56,
-    heightPx: OBJECT_VARIABLE_NODE_SIZE.height,
+    widthPx: Math.round((OBJECT_VARIABLE_NODE_SIZE.width - 72) * 0.52),
+    heightPx: OBJECT_VARIABLE_NODE_SIZE.height - 20,
     compact: true,
   });
 
@@ -65,14 +63,14 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
       data-port-binding={variable.portBinding || undefined}
       data-active-usage={variable.isActiveUsage ? 'true' : 'false'}
       data-usage-count={hasUsage ? usageCount : undefined}
-      className={`relative w-full h-full rounded-sm flex flex-col justify-between px-7 py-2.5 select-none cursor-grab active:cursor-grabbing ${
+      className={`relative w-full h-full rounded-sm select-none cursor-grab active:cursor-grabbing ${
         variable.isActiveUsage ? 'atax-usage-glow' : ''
       }`}
       style={{
         boxShadow: variable.isActiveUsage
           ? undefined
           : selected
-            ? `0 0 0 3px ${op === 'set' ? 'rgba(245, 158, 11, 0.35)' : 'rgba(20, 184, 166, 0.35)'}`
+            ? '0 0 0 2.5px var(--atax-theme-node-border-selected)'
             : undefined,
       }}
     >
@@ -80,13 +78,12 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
         <span
           data-testid="variable-usage-count"
           title={`Used ${usageCount} ${usageCount === 1 ? 'time' : 'times'} in task lifetime`}
-          className={`absolute top-1.5 right-2 z-10 px-1.5 py-0.5 rounded-xs font-mono text-[9px] font-bold tabular-nums border ${
-            variable.isActiveUsage
-              ? 'bg-[#042F2E]/90 border-[#2DD4BF] text-[#99F6E4]'
-              : usageCount > 0
-                ? 'bg-black/50 border-white/25 text-[#FDE68A]'
-                : 'bg-black/30 border-white/10 text-white/55'
-          }`}
+          style={{
+            backgroundColor: palette.trackBg,
+            borderColor: variable.isActiveUsage ? HANDLE_ROLE_COLORS.evalPass : palette.dividerColor,
+            color: usageCount > 0 || variable.isActiveUsage ? palette.titleColor : palette.mutedColor,
+          }}
+          className="absolute top-1.5 right-2 z-20 px-1.5 py-0.5 rounded-xs font-mono text-[9px] font-bold tabular-nums border"
         >
           {usageCount}×
         </span>
@@ -97,45 +94,50 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
             id={`set:${variable.valueType}`}
             type="target"
             position={Position.Left}
-            style={{ top: '50%', backgroundColor: '#F59E0B', borderColor: fill }}
+            style={{
+              top: '50%',
+              backgroundColor: setColor,
+              borderColor: 'var(--atax-theme-handle-border)',
+            }}
             className="!w-3.5 !h-3.5 !border-2 !rounded-full"
           />
           <span
-            className="pointer-events-none absolute left-2 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#FCD34D]"
-            style={{ top: '50%' }}
+            className="pointer-events-none absolute left-2 -translate-y-1/2 font-mono text-[8px] font-bold uppercase"
+            style={{ top: '50%', color: setColor }}
           >
             Set
           </span>
         </>
       )}
 
-      <div className="relative z-10 flex-[2] flex items-center justify-center min-h-0">
-        <SpriteIcon
-          packId={variable.customIconId}
-          fallbackRole="object_variable"
-          state={resolveNodeSpriteState({
-            isActive: Boolean(variable.isActiveUsage),
-            status: variable.isActiveUsage ? 'active' : 'idle',
-          })}
-          size={46}
-        />
-      </div>
-
-      <div className="relative z-10 flex-1 flex items-center justify-center text-center min-h-0">
-        <span
-          title={variable.name}
-          className="font-display w-full text-center"
-          style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
-        >
-          {variable.name}
-        </span>
+      <div className="relative z-10 w-full h-full flex flex-row items-center px-9 py-2.5">
+        <div className="w-1/2 h-full flex items-center justify-center shrink-0 overflow-hidden">
+          <SpriteIcon
+            packId={variable.customIconId}
+            fallbackRole="object_variable"
+            state={resolveNodeSpriteState({
+              isActive: Boolean(variable.isActiveUsage),
+              status: variable.isActiveUsage ? 'active' : 'idle',
+            })}
+            size={64}
+          />
+        </div>
+        <div className="w-1/2 h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
+          <span
+            title={variable.name}
+            className="font-display w-full text-center"
+            style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
+          >
+            {variable.name}
+          </span>
+        </div>
       </div>
 
       {showGet && !variable.hideHandles && (
         <>
           <span
-            className="pointer-events-none absolute right-2 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#5EEAD4]"
-            style={{ top: '50%' }}
+            className="pointer-events-none absolute right-2 -translate-y-1/2 font-mono text-[8px] font-bold uppercase"
+            style={{ top: '50%', color: getColor }}
           >
             Get
           </span>
@@ -143,7 +145,11 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
             id={`get:${variable.valueType}`}
             type="source"
             position={Position.Right}
-            style={{ top: '50%', backgroundColor: '#14B8A6', borderColor: fill }}
+            style={{
+              top: '50%',
+              backgroundColor: getColor,
+              borderColor: 'var(--atax-theme-handle-border)',
+            }}
             className="!w-3.5 !h-3.5 !border-2 !rounded-full"
           />
         </>
@@ -167,20 +173,14 @@ export const FieldBreakFlowNode = React.memo(function FieldBreakFlowNode({
 }: NodeProps) {
   const { theme } = useATAXTheme();
   const node = data as unknown as EnrichedFieldBreakNodeData;
-  const fill = resolveThemedNodeColor(
-    node.customBodyColor,
-    DEFAULT_NODE_BODY_COLORS.field_break,
-    theme.tokens.nodeObject
-  );
-  const palette = getContrastTextPalette(fill);
+  const palette = {
+    ...getContrastTextPalette(theme.tokens.nodeObject),
+    titleColor: theme.tokens.nodeText,
+  };
   const isBreakOut = node.direction === 'break_output';
-  const stroke = selected
-    ? isBreakOut
-      ? '#BAE6FD'
-      : '#FDE68A'
-    : isBreakOut
-      ? '#38BDF8'
-      : '#F59E0B';
+  const wholeColor = isBreakOut
+    ? HANDLE_ROLE_COLORS.fieldBreakOutWhole
+    : HANDLE_ROLE_COLORS.fieldBreakInWhole;
   const fields = node.fields && node.fields.length > 0
     ? node.fields
     : [{ id: 'fld_1', name: 'field_1', valueType: 'string' as const }];
@@ -193,7 +193,7 @@ export const FieldBreakFlowNode = React.memo(function FieldBreakFlowNode({
       className="relative w-full h-full rounded-sm flex flex-col justify-between select-none cursor-grab active:cursor-grabbing overflow-visible"
       style={{
         boxShadow: selected
-          ? `0 0 0 3px ${isBreakOut ? 'rgba(56, 189, 248, 0.35)' : 'rgba(245, 158, 11, 0.35)'}`
+          ? '0 0 0 2.5px var(--atax-theme-node-border-selected)'
           : undefined,
       }}
     >
@@ -204,7 +204,11 @@ export const FieldBreakFlowNode = React.memo(function FieldBreakFlowNode({
           type="target"
           position={Position.Left}
           title={`Whole Input (${node.parentType})`}
-          style={{ top: '50%', backgroundColor: '#38BDF8', borderColor: fill }}
+          style={{
+            top: '50%',
+            backgroundColor: wholeColor,
+            borderColor: 'var(--atax-theme-handle-border)',
+          }}
           className="!w-3.5 !h-3.5 !border-2 !rounded-full"
         />
       ) : (
@@ -213,7 +217,11 @@ export const FieldBreakFlowNode = React.memo(function FieldBreakFlowNode({
           type="source"
           position={Position.Right}
           title={`Assembled Output (${node.parentType})`}
-          style={{ top: '50%', backgroundColor: '#F59E0B', borderColor: fill }}
+          style={{
+            top: '50%',
+            backgroundColor: wholeColor,
+            borderColor: 'var(--atax-theme-handle-border)',
+          }}
           className="!w-3.5 !h-3.5 !border-2 !rounded-full"
         />
       ))}
@@ -222,6 +230,7 @@ export const FieldBreakFlowNode = React.memo(function FieldBreakFlowNode({
       {!node.hideHandles && fields.map((f, idx) => {
         const handleId = buildFieldHandleId(node.direction, f.id, f.valueType);
         const topPx = 61 + idx * 34;
+        const fieldColor = getHandleColor({ handleId, dataType: f.valueType });
         return (
           <Handle
             key={handleId}
@@ -231,8 +240,8 @@ export const FieldBreakFlowNode = React.memo(function FieldBreakFlowNode({
             title={`${f.name} (${f.valueType})`}
             style={{
               top: `${topPx}px`,
-              backgroundColor: stroke,
-              borderColor: fill,
+              backgroundColor: fieldColor,
+              borderColor: 'var(--atax-theme-handle-border)',
             }}
             className="!w-3.5 !h-3.5 !border-2 !rounded-full"
           />
@@ -240,11 +249,13 @@ export const FieldBreakFlowNode = React.memo(function FieldBreakFlowNode({
       })}
 
       {/* Header bar: height 38px */}
-      <div className="relative z-10 h-[38px] px-3 flex items-center justify-between gap-2 border-b border-white/10 font-mono text-[10px]">
+      <div
+        className="relative z-10 h-[38px] px-3 flex items-center justify-between gap-2 border-b font-mono text-[10px]"
+        style={{ borderColor: palette.dividerColor }}
+      >
         <span
-          className={`inline-flex items-center gap-1.5 font-semibold uppercase tracking-wider truncate ${
-            isBreakOut ? 'text-[#7DD3FC]' : 'text-[#FCD34D]'
-          }`}
+          className="inline-flex items-center gap-1.5 font-semibold uppercase tracking-wider truncate"
+          style={{ color: wholeColor }}
         >
           {isBreakOut ? (
             <Split className="w-3.5 h-3.5 shrink-0" />
@@ -253,7 +264,14 @@ export const FieldBreakFlowNode = React.memo(function FieldBreakFlowNode({
           )}
           <span className="truncate" style={{ color: palette.titleColor }}>{node.title}</span>
         </span>
-        <span className="px-1.5 py-px rounded-xs bg-black/30 border border-white/15 text-[#E2E8F0] text-[9px] uppercase shrink-0">
+        <span
+          className="px-1.5 py-px rounded-xs border text-[9px] uppercase shrink-0"
+          style={{
+            backgroundColor: palette.trackBg,
+            borderColor: palette.dividerColor,
+            color: palette.bodyColor,
+          }}
+        >
           {fields.length} {fields.length === 1 ? 'field' : 'fields'}
         </span>
       </div>
@@ -268,15 +286,27 @@ export const FieldBreakFlowNode = React.memo(function FieldBreakFlowNode({
             <div
               key={f.id}
               data-field-id={f.id}
-              className="h-[30px] px-2 rounded-xs bg-black/25 border border-white/10 flex items-center justify-between gap-2 font-mono text-[10px]"
+              className="h-[30px] px-2 rounded-xs border flex items-center justify-between gap-2 font-mono text-[10px]"
+              style={{
+                backgroundColor: palette.trackBg,
+                borderColor: palette.dividerColor,
+              }}
             >
               <div className="min-w-0 flex items-center gap-1.5">
-                <span className="font-semibold text-[#F7F3EC] truncate">{f.name}</span>
-                <span className="px-1 py-px rounded-xs bg-white/10 text-[#CBD5E1] text-[8px] uppercase shrink-0">
+                <span className="font-semibold truncate" style={{ color: palette.titleColor }}>
+                  {f.name}
+                </span>
+                <span
+                  className="px-1 py-px rounded-xs text-[8px] uppercase shrink-0 border"
+                  style={{
+                    borderColor: palette.dividerColor,
+                    color: palette.bodyColor,
+                  }}
+                >
                   {f.valueType}
                 </span>
               </div>
-              <span className="text-[9px] text-[#94A3B8] truncate max-w-[96px]">
+              <span className="text-[9px] truncate max-w-[96px]" style={{ color: palette.mutedColor }}>
                 {previewVal !== undefined && previewVal !== '' ? previewVal : isBreakOut ? '—' : 'unwired'}
               </span>
             </div>
@@ -285,11 +315,14 @@ export const FieldBreakFlowNode = React.memo(function FieldBreakFlowNode({
       </div>
 
       {/* Footer bar: height 30px */}
-      <div className="relative z-10 h-[30px] px-3 flex items-center justify-between gap-2 text-[9px] font-mono text-[#CBD5E1] border-t border-white/10">
-        <span className="uppercase tracking-wider text-[#94A3B8] shrink-0">
+      <div
+        className="relative z-10 h-[30px] px-3 flex items-center justify-between gap-2 text-[9px] font-mono border-t"
+        style={{ borderColor: palette.dividerColor, color: palette.bodyColor }}
+      >
+        <span className="uppercase tracking-wider shrink-0" style={{ color: palette.mutedColor }}>
           {isBreakOut ? `In: ${node.parentType}` : `Out: ${node.parentType}`}
         </span>
-        <span className="truncate text-[#E2E8F0]">
+        <span className="truncate" style={{ color: palette.titleColor }}>
           {isBreakOut
             ? node.upstreamWholeValue || 'Wire Getter -> In'
             : node.assembledValue || '{}'}
@@ -313,12 +346,10 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
 }: NodeProps) {
   const { theme } = useATAXTheme();
   const evalNode = data as unknown as EnrichedEvalNodeData;
-  const fill = resolveThemedNodeColor(
-    evalNode.customBodyColor,
-    DEFAULT_NODE_BODY_COLORS.eval_node,
-    theme.tokens.nodeEval
-  );
-  const palette = getContrastTextPalette(fill);
+  const palette = {
+    ...getContrastTextPalette(theme.tokens.nodeEval),
+    titleColor: theme.tokens.nodeText,
+  };
   const evaluation = evaluateEvalNode({
     sourceValue: evalNode.upstreamValue ?? null,
     expectedValue: evalNode.upstreamExpected ?? evalNode.expectedValue,
@@ -327,23 +358,19 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
   const effectiveStatus =
     evalNode.upstreamValue !== undefined ? evaluation.status : evalNode.lastStatus || 'pending';
 
-  const stroke =
-    evalNode.isActiveUsage
-      ? '#2DD4BF'
-      : effectiveStatus === 'pass'
-        ? '#4ADE80'
-        : effectiveStatus === 'fail'
-          ? '#F87171'
-          : selected
-            ? '#E9D5FF'
-            : '#A855F7';
+  const outHandleColor =
+    effectiveStatus === 'pass'
+      ? HANDLE_ROLE_COLORS.evalPass
+      : effectiveStatus === 'fail'
+        ? HANDLE_ROLE_COLORS.evalFail
+        : HANDLE_ROLE_COLORS.evalPending;
   const hasUsage = typeof evalNode.usageCount === 'number';
   const usageCount = evalNode.usageCount ?? 0;
 
   const titleLayout = computeNodeTitleLayout({
     title: evalNode.title,
-    widthPx: EVAL_NODE_SIZE.width - 76,
-    heightPx: EVAL_NODE_SIZE.height,
+    widthPx: Math.round((EVAL_NODE_SIZE.width - 80) * 0.52),
+    heightPx: EVAL_NODE_SIZE.height - 20,
     compact: true,
   });
 
@@ -354,24 +381,25 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
       data-eval-status={effectiveStatus}
       data-active-usage={evalNode.isActiveUsage ? 'true' : 'false'}
       data-usage-count={hasUsage ? usageCount : undefined}
-      className={`relative w-full h-full rounded-sm flex flex-col justify-between px-9 py-3 select-none cursor-grab active:cursor-grabbing ${
+      className={`relative w-full h-full rounded-sm select-none cursor-grab active:cursor-grabbing ${
         evalNode.isActiveUsage ? 'atax-usage-glow' : ''
       }`}
       style={{
-        boxShadow: selected && !evalNode.isActiveUsage ? `0 0 0 2.5px ${stroke}` : undefined,
+        boxShadow: selected && !evalNode.isActiveUsage
+          ? '0 0 0 2.5px var(--atax-theme-node-border-selected)'
+          : undefined,
       }}
     >
       {hasUsage && (
         <span
           data-testid="eval-usage-count"
           title={`Evaluated ${usageCount} ${usageCount === 1 ? 'time' : 'times'} in task lifetime`}
-          className={`absolute top-1.5 right-2 z-10 px-1.5 py-0.5 rounded-xs font-mono text-[9px] font-bold tabular-nums border ${
-            evalNode.isActiveUsage
-              ? 'bg-[#042F2E]/90 border-[#2DD4BF] text-[#99F6E4]'
-              : usageCount > 0
-                ? 'bg-black/50 border-white/25 text-[#FDE68A]'
-                : 'bg-black/30 border-white/10 text-white/55'
-          }`}
+          style={{
+            backgroundColor: palette.trackBg,
+            borderColor: evalNode.isActiveUsage ? HANDLE_ROLE_COLORS.evalPass : palette.dividerColor,
+            color: usageCount > 0 || evalNode.isActiveUsage ? palette.titleColor : palette.mutedColor,
+          }}
+          className="absolute top-1.5 right-2 z-20 px-1.5 py-0.5 rounded-xs font-mono text-[9px] font-bold tabular-nums border"
         >
           {usageCount}×
         </span>
@@ -382,12 +410,16 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
             id={`source-in:${evalNode.sourceType}`}
             type="target"
             position={Position.Left}
-            style={{ top: '36%', backgroundColor: '#C084FC', borderColor: fill }}
+            style={{
+              top: '36%',
+              backgroundColor: HANDLE_ROLE_COLORS.evalSourceIn,
+              borderColor: 'var(--atax-theme-handle-border)',
+            }}
             className="!w-3.5 !h-3.5 !border-2 !rounded-full"
           />
           <span
-            className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#D8B4FE]"
-            style={{ top: '36%' }}
+            className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase"
+            style={{ top: '36%', color: HANDLE_ROLE_COLORS.evalSourceIn }}
           >
             Src
           </span>
@@ -396,45 +428,50 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
             id={`expected-in:${evalNode.sourceType}`}
             type="target"
             position={Position.Left}
-            style={{ top: '68%', backgroundColor: '#F59E0B', borderColor: fill }}
+            style={{
+              top: '68%',
+              backgroundColor: HANDLE_ROLE_COLORS.evalExpectedIn,
+              borderColor: 'var(--atax-theme-handle-border)',
+            }}
             className="!w-3.5 !h-3.5 !border-2 !rounded-full"
           />
           <span
-            className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase text-[#FCD34D]"
-            style={{ top: '68%' }}
+            className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase"
+            style={{ top: '68%', color: HANDLE_ROLE_COLORS.evalExpectedIn }}
           >
             Exp
           </span>
         </>
       )}
 
-      <div className="relative z-10 flex-[2] flex items-center justify-center min-h-0">
-        <SpriteIcon
-          packId={evalNode.customIconId}
-          fallbackRole="eval_node"
-          state={resolveNodeSpriteState({
-            evalStatus: effectiveStatus,
-            isActive: Boolean(evalNode.isActiveUsage),
-          })}
-          size={48}
-        />
-      </div>
-
-      <div className="relative z-10 flex-1 flex items-center justify-center text-center min-h-0">
-        <span
-          title={evalNode.title}
-          className="font-display w-full text-center"
-          style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
-        >
-          {evalNode.title}
-        </span>
+      <div className="relative z-10 w-full h-full flex flex-row items-center px-10 py-2.5">
+        <div className="w-1/2 h-full flex items-center justify-center shrink-0 overflow-hidden">
+          <SpriteIcon
+            packId={evalNode.customIconId}
+            fallbackRole="eval_node"
+            state={resolveNodeSpriteState({
+              evalStatus: effectiveStatus,
+              isActive: Boolean(evalNode.isActiveUsage),
+            })}
+            size={72}
+          />
+        </div>
+        <div className="w-1/2 h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
+          <span
+            title={evalNode.title}
+            className="font-display w-full text-center"
+            style={getNodeTitleWrapStyle(palette.titleColor, titleLayout)}
+          >
+            {evalNode.title}
+          </span>
+        </div>
       </div>
 
       {!evalNode.hideHandles && (
         <>
           <span
             className="pointer-events-none absolute right-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase"
-            style={{ top: '50%', color: stroke }}
+            style={{ top: '50%', color: outHandleColor }}
           >
             Out
           </span>
@@ -444,8 +481,8 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
             position={Position.Right}
             style={{
               top: '50%',
-              backgroundColor: effectiveStatus === 'fail' ? '#64748B' : stroke,
-              borderColor: fill,
+              backgroundColor: outHandleColor,
+              borderColor: 'var(--atax-theme-handle-border)',
             }}
             className="!w-3.5 !h-3.5 !border-2 !rounded-full"
           />

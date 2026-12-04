@@ -36,55 +36,57 @@ import {
 import { createDefaultPortFields } from './graphFields';
 import { DEFAULT_NODE_SPRITE_ICONS } from './spriteIcons';
 
+import { clampPastelColor, hslToHex, MAX_THEME_SATURATION } from '../theme/themeColors';
+
 export const DEFAULT_NODE_BODY_COLORS: Record<NodeTypeKey, string> = {
-  vision: '#0A2920',
-  goal: '#2E1A05',
-  task: '#0D1E36',
-  agent_task: '#0B1D3A',
-  human_task: '#2B190B',
-  system: '#24130E',
-  subsystem: '#1E1233',
-  capability: '#1C1427',
-  attached_capability: '#20132C',
-  capability_aspect: '#14242B',
-  sub_workflow: '#1B1932',
-  object_variable: '#132A2E',
-  field_break: '#142233',
-  eval_node: '#2A1B2E',
-  multi_in_single_out: '#0B2A30',
-  single_in_multi_out: '#331016',
-  fan_out: '#162712',
-  script_node: '#111B18',
-  task_checklist: '#16121E',
+  vision: hslToHex(162, 24, 15),
+  goal: hslToHex(34, 24, 15),
+  task: hslToHex(214, 24, 15),
+  agent_task: hslToHex(228, 24, 16),
+  human_task: hslToHex(24, 24, 16),
+  system: hslToHex(12, 22, 15),
+  subsystem: hslToHex(256, 22, 16),
+  capability: hslToHex(274, 20, 15),
+  attached_capability: hslToHex(292, 22, 16),
+  capability_aspect: hslToHex(196, 22, 15),
+  sub_workflow: hslToHex(242, 22, 17),
+  object_variable: hslToHex(178, 24, 15),
+  field_break: hslToHex(206, 24, 17),
+  eval_node: hslToHex(314, 22, 16),
+  multi_in_single_out: hslToHex(142, 22, 16),
+  single_in_multi_out: hslToHex(348, 24, 15),
+  fan_out: hslToHex(96, 22, 15),
+  script_node: hslToHex(156, 20, 13),
+  task_checklist: hslToHex(266, 22, 14),
 };
 
 export const NODE_COLOR_PRESETS: Array<{ label: string; color: string }> = [
-  { label: 'Emerald Forest', color: '#0A2920' },
-  { label: 'Burnished Amber', color: '#2E1A05' },
-  { label: 'Deep Cobalt', color: '#0D1E36' },
-  { label: 'Iron Copper', color: '#24130E' },
-  { label: 'Plum Violet', color: '#1E1233' },
-  { label: 'Crimson Slate', color: '#331016' },
-  { label: 'Teal Abyss', color: '#0B2A30' },
-  { label: 'Moss Canopy', color: '#162712' },
-  { label: 'Warm Parchment', color: '#DFE4D8' },
-  { label: 'Sandstone Gold', color: '#E8D5B5' },
+  { label: 'Sage Mist', color: clampPastelColor('#0A2920', MAX_THEME_SATURATION) },
+  { label: 'Muted Oat', color: clampPastelColor('#2E1A05', MAX_THEME_SATURATION) },
+  { label: 'Slate Cobalt', color: clampPastelColor('#0D1E36', MAX_THEME_SATURATION) },
+  { label: 'Dusty Clay', color: clampPastelColor('#24130E', MAX_THEME_SATURATION) },
+  { label: 'Soft Plum', color: clampPastelColor('#1E1233', MAX_THEME_SATURATION) },
+  { label: 'Muted Rose', color: clampPastelColor('#331016', MAX_THEME_SATURATION) },
+  { label: 'Seafoam Slate', color: clampPastelColor('#0B2A30', MAX_THEME_SATURATION) },
+  { label: 'Moss Mist', color: clampPastelColor('#162712', MAX_THEME_SATURATION) },
+  { label: 'Pastel Sage', color: hslToHex(94, 18, 86) },
+  { label: 'Pastel Linen', color: hslToHex(36, 22, 84) },
 ];
 
 export const STICKY_NOTE_COLORS: Array<{ label: string; hex: string }> = [
-  { label: 'Canary', hex: '#FEF08A' },
-  { label: 'Mint', hex: '#BBF7D0' },
-  { label: 'Sky', hex: '#BAE6FD' },
-  { label: 'Peach', hex: '#FED7AA' },
-  { label: 'Rose', hex: '#FECDD3' },
+  { label: 'Butter', hex: hslToHex(52, 32, 84) },
+  { label: 'Mint', hex: hslToHex(144, 30, 84) },
+  { label: 'Sky', hex: hslToHex(202, 32, 85) },
+  { label: 'Peach', hex: hslToHex(28, 32, 85) },
+  { label: 'Blush', hex: hslToHex(350, 32, 86) },
 ];
 
 export const GROUP_BOX_COLORS: Array<{ label: string; hex: string }> = [
-  { label: 'Terracotta', hex: '#E04819' },
-  { label: 'Emerald', hex: '#10B981' },
-  { label: 'Amber', hex: '#F59E0B' },
-  { label: 'Cobalt', hex: '#38BDF8' },
-  { label: 'Violet', hex: '#A78BFA' },
+  { label: 'Terracotta', hex: hslToHex(16, 34, 62) },
+  { label: 'Sage', hex: hslToHex(156, 32, 60) },
+  { label: 'Ochre', hex: hslToHex(38, 34, 62) },
+  { label: 'Periwinkle', hex: hslToHex(204, 34, 64) },
+  { label: 'Lavender', hex: hslToHex(262, 32, 66) },
 ];
 
 const STORAGE_KEYS = {
@@ -99,6 +101,7 @@ const STORAGE_KEYS = {
   fieldBreakNodes: 'atax.fieldBreakNodes.v1',
   evalNodes: 'atax.evalNodes.v1',
   customEdges: 'atax.customEdges.v1',
+  dismissedEdges: 'atax.dismissedEdges.v1',
   savedPositions: 'atax.nodePositions.v1',
   workflows: 'atax.workflows.v1',
   workflowCapabilityNodes: 'atax.workflowCapabilityNodes.v1',
@@ -1081,3 +1084,16 @@ export function createTaskStep(
   };
 }
 
+export function loadDismissedEdgeIds(): string[] {
+  const parsed = readJsonFromStorage<unknown>(STORAGE_KEYS.dismissedEdges, []);
+  return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+}
+
+export function saveDismissedEdgeIds(ids: string[]): void {
+  if (!canUseStorage()) return;
+  try {
+    window.localStorage.setItem(STORAGE_KEYS.dismissedEdges, JSON.stringify(Array.from(new Set(ids))));
+  } catch {
+    // ignore storage errors
+  }
+}

@@ -404,13 +404,13 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
 
   return (
     <div className="space-y-5 pb-8">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#382821] pb-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[var(--atax-theme-grid)] pb-4">
         <div className="space-y-1">
-          <h1 className="atax-text-h1 tracking-tight text-[#F7F3EC]">
+          <h1 className="atax-text-h1 tracking-tight text-[var(--atax-theme-text)]">
             Settings &amp; Accounts
           </h1>
           {status?.backend.hostLabel && (
-            <p className="atax-text-small font-mono text-[#9E8B7E]">
+            <p className="atax-text-small font-mono text-[var(--atax-theme-text-muted)]">
               Substrate: {status.backend.hostLabel}
             </p>
           )}
@@ -434,9 +434,9 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
                 title="Export JSON"
                 disabled={exporting}
                 onClick={() => void handleExportCredentials()}
-                className="p-2 border border-[#4A362D] bg-[#211613] text-[#F2EBE1] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50 cursor-pointer"
+                className="p-2 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-text)] hover:border-[var(--atax-theme-accent)] rounded-sm disabled:opacity-50 cursor-pointer"
               >
-                <Download className="w-4 h-4 text-[#DF6B3B]" />
+                <Download className="w-4 h-4 text-[var(--atax-theme-accent)]" />
               </button>
               <button
                 type="button"
@@ -445,7 +445,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
                 title="Import JSON"
                 disabled={importing}
                 onClick={() => fileInputRef.current?.click()}
-                className="p-2 border border-[#4A362D] bg-[#211613] text-[#F2EBE1] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50 cursor-pointer"
+                className="p-2 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-text)] hover:border-[var(--atax-theme-accent)] rounded-sm disabled:opacity-50 cursor-pointer"
               >
                 <Upload className="w-4 h-4 text-[#6EE7A8]" />
               </button>
@@ -455,9 +455,9 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
                 aria-label="Lock Vault"
                 title="Lock Vault"
                 onClick={() => void handleLock()}
-                className="p-2 border border-[#4A362D] bg-[#211613] text-[#F2EBE1] hover:border-[#C83214] rounded-sm cursor-pointer"
+                className="p-2 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-text)] hover:border-[var(--atax-theme-accent)] rounded-sm cursor-pointer"
               >
-                <Lock className="w-4 h-4 text-[#E04819]" />
+                <Lock className="w-4 h-4 text-[var(--atax-theme-accent)]" />
               </button>
             </>
           )}
@@ -467,7 +467,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
             aria-label="Refresh settings status"
             title="Refresh"
             onClick={() => void loadStatus()}
-            className="p-2 border border-[#3F2E27] bg-[#1A110E] text-[#D8CFC2] hover:text-[#F7F3EC] rounded-sm cursor-pointer"
+            className="p-2 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)] rounded-sm cursor-pointer"
           >
             <RefreshCw className={`w-4 h-4 ${loadingStatus ? 'animate-spin' : ''}`} />
           </button>
@@ -475,7 +475,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
       </div>
 
       {statusError && (
-        <div role="alert" className="border border-[#C83214] bg-[#2B1410] px-4 py-2.5 text-xs text-[#F7F3EC] rounded-sm">
+        <div role="alert" className="border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-canvas-panel-strong)] px-4 py-2.5 text-xs text-[var(--atax-theme-text)] rounded-sm">
           {statusError}
         </div>
       )}
@@ -483,9 +483,9 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
       {transferNotice && (
         <div
           role="status"
-          className="border border-[#2EAD68]/70 bg-[#112A1D] px-4 py-2.5 text-xs text-[#E8FBF0] rounded-sm flex items-center gap-2"
+          className="border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-canvas-panel-strong)] px-4 py-2.5 text-xs text-[var(--atax-theme-text)] rounded-sm flex items-center gap-2"
         >
-          <CheckCircle2 className="w-4 h-4 text-[#6EE7A8] shrink-0" />
+          <CheckCircle2 className="w-4 h-4 text-[var(--atax-theme-accent)] shrink-0" />
           <span>{transferNotice}</span>
         </div>
       )}
@@ -536,26 +536,28 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
                 data-theme-surface="button"
                 aria-pressed={mode === 'light'}
                 onClick={() => setMode('light')}
-                className={`inline-flex items-center justify-center gap-2 h-9 rounded-sm border atax-text-small transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-2 h-9 rounded-sm border atax-text-small font-medium transition-colors cursor-pointer ${
                   mode === 'light'
                     ? 'border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)]'
-                    : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text-muted)]'
+                    : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] opacity-80 hover:opacity-100'
                 }`}
               >
-                <Sun className="w-3.5 h-3.5" /> Light
+                <Sun className="w-3.5 h-3.5" />
+                <span>Light</span>
               </button>
               <button
                 type="button"
                 data-theme-surface="button"
                 aria-pressed={mode === 'dark'}
                 onClick={() => setMode('dark')}
-                className={`inline-flex items-center justify-center gap-2 h-9 rounded-sm border atax-text-small transition-colors cursor-pointer ${
+                className={`inline-flex items-center justify-center gap-2 h-9 rounded-sm border atax-text-small font-medium transition-colors cursor-pointer ${
                   mode === 'dark'
                     ? 'border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)]'
-                    : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text-muted)]'
+                    : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] opacity-80 hover:opacity-100'
                 }`}
               >
-                <Moon className="w-3.5 h-3.5" /> Dark
+                <Moon className="w-3.5 h-3.5" />
+                <span>Dark</span>
               </button>
             </div>
           </div>
@@ -567,13 +569,13 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
       </section>
 
       {!authenticated ? (
-        <section data-theme-surface="section" className="border border-[#4A362D] bg-[#1A110E] px-5 py-6 rounded-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <section data-theme-surface="section" className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] px-5 py-6 rounded-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
-            <div className="flex items-center gap-2 atax-text-label text-[#A89688]">
-              <KeyRound className="w-3.5 h-3.5 text-[#DF6B3B]" />
+            <div className="flex items-center gap-2 atax-text-label text-[var(--atax-theme-text-muted)]">
+              <KeyRound className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
               Vault Locked
             </div>
-            <h2 className="atax-text-h2 text-[#F7F3EC]">
+            <h2 className="atax-text-h2 text-[var(--atax-theme-node-text)]">
               Unlock Vault
             </h2>
           </div>
@@ -586,7 +588,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
                 value={passkey}
                 onChange={(e) => setPasskey(e.target.value)}
                 placeholder="Enter instance passkey"
-                className="w-64 px-3 py-2 atax-text-small border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm outline-none focus:border-[#DF6B3B]"
+                className="w-64 px-3 py-2 atax-text-small border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] rounded-sm outline-none focus:border-[var(--atax-theme-accent)]"
               />
               <button
                 type="submit"
@@ -594,22 +596,23 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
                 aria-label="Unlock"
                 title="Unlock"
                 disabled={unlocking || !status?.backend.reachable}
-                className="p-2 bg-[#C94A1B] text-white rounded-sm disabled:opacity-50 cursor-pointer"
+                className="p-2 border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)] rounded-sm disabled:opacity-50 cursor-pointer"
               >
                 {unlocking ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Unlock className="w-4 h-4" />}
               </button>
             </form>
-            {authError && <div className="text-xs text-[#FF9A7B]">{authError}</div>}
+            {authError && <div className="text-xs text-[var(--atax-theme-accent)]">{authError}</div>}
           </div>
         </section>
       ) : (
         <div className="space-y-4">
-          <div className="flex items-center gap-2 border-b border-[#382821] pb-2" role="tablist" aria-label="Settings tabs">
+          <div className="flex items-center gap-2 border-b border-[var(--atax-theme-grid)] pb-2" role="tablist" aria-label="Settings tabs">
             <button
               type="button"
+              data-theme-surface="button"
               role="tab"
               aria-selected={true}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-sm border border-[#DF6B3B] bg-[#291711] text-[#F7F3EC]"
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-sm border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)]"
             >
               Accounts
             </button>

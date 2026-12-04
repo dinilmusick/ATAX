@@ -17,7 +17,10 @@ import {
   Unlock,
 } from 'lucide-react';
 import type { TaskChecklistStepLink } from '../types/substrate';
-import { DEFAULT_NODE_BODY_COLORS, sanitizeStepExternalUrl } from '../utils/graphAnnotations';
+import type { TaskChecklistNodeData } from '../utils/taskGraphInternals';
+import { useATAXTheme } from '../theme/ATAXTheme';
+import { getContrastTextPalette } from '../utils/deadlineHighlight';
+import { sanitizeStepExternalUrl } from '../utils/graphAnnotations';
 import {
   claimHumanTask,
   clearStoredClaimToken,
@@ -27,8 +30,6 @@ import {
   submitHumanTaskResult,
   validateFinalResult,
 } from '../utils/humanTaskWorkspace';
-import type { TaskChecklistNodeData } from '../utils/taskGraphInternals';
-import { resolveThemedNodeColor, useATAXTheme } from '../theme/ATAXTheme';
 
 export const TaskChecklistNode = React.memo(function TaskChecklistNode({
   data,
@@ -38,12 +39,12 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
   const item = data as unknown as TaskChecklistNodeData;
   const task = item.task;
   const isHuman = task.executionActorType === 'human';
-  const accent = isHuman ? '#F59E0B' : '#38BDF8';
-  const fill = resolveThemedNodeColor(
-    item.customBodyColor,
-    DEFAULT_NODE_BODY_COLORS.task_checklist,
-    theme.tokens.nodeScript
-  );
+  const accent = isHuman ? 'var(--atax-theme-accent)' : 'var(--atax-theme-node-border-selected)';
+  const fill = theme.tokens.nodeSystem;
+  const palette = {
+    ...getContrastTextPalette(fill),
+    titleColor: theme.tokens.nodeText,
+  };
 
   const [newStepTitle, setNewStepTitle] = useState('');
   const [editingLinkStepId, setEditingLinkStepId] = useState<string | null>(null);
@@ -193,22 +194,25 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
       data-actor-type={task.executionActorType}
       style={{
         backgroundColor: fill,
-        borderColor: selected ? '#F7F3EC' : accent,
+        borderColor: selected ? 'var(--atax-theme-node-border-selected)' : accent,
         boxShadow: selected
-          ? `0 0 0 2px ${accent}55, 0 12px 28px rgba(0,0,0,0.55)`
-          : '0 8px 24px rgba(0,0,0,0.45)',
+          ? '0 0 0 2px var(--atax-theme-node-border-selected), 0 12px 28px rgba(0,0,0,0.35)'
+          : '0 8px 24px rgba(0,0,0,0.22)',
       }}
       className="relative w-full h-full rounded-sm border-2 flex flex-col overflow-hidden select-none"
     >
       {/* Header (Drag Handle) */}
-      <div className="px-3.5 py-2.5 border-b border-white/15 bg-black/25 flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing">
+      <div
+        className="px-3.5 py-2.5 border-b flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing"
+        style={{ borderColor: palette.dividerColor, backgroundColor: palette.trackBg }}
+      >
         <div className="flex items-center gap-2 min-w-0">
           <ListChecks className="w-4 h-4 shrink-0" style={{ color: accent }} />
           <div className="min-w-0">
-            <div className="font-mono text-[9px] uppercase tracking-wider text-[#B9AA9D] truncate">
+            <div className="font-mono text-[9px] uppercase tracking-wider truncate" style={{ color: palette.mutedColor }}>
               {task.readableKey} · Atomic Execution Frontier
             </div>
-            <h3 className="font-display text-sm font-bold text-[#F7F3EC] leading-tight truncate">
+            <h3 className="font-display text-sm font-bold leading-tight truncate" style={{ color: palette.titleColor }}>
               Plan & Execution Steps
             </h3>
           </div>
@@ -217,7 +221,12 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
         <div className="nodrag flex items-center gap-2 shrink-0">
           <span
             data-testid="checklist-progress-badge"
-            className="px-2 py-0.5 rounded-xs border border-white/15 bg-black/35 font-mono text-[10px] font-bold tabular-nums text-[#F7F3EC]"
+            style={{
+              borderColor: palette.dividerColor,
+              backgroundColor: palette.trackBg,
+              color: palette.titleColor,
+            }}
+            className="px-2 py-0.5 rounded-xs border font-mono text-[10px] font-bold tabular-nums"
           >
             {completedCount}/{steps.length} done
           </span>
@@ -227,7 +236,12 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
               aria-label="Refresh task workspace"
               title="Refresh task state"
               onClick={() => item.onRefreshWorkspace?.()}
-              className="p-1 rounded-xs border border-white/15 bg-black/25 hover:border-white/40 text-[#F7F3EC] cursor-pointer"
+              style={{
+                borderColor: palette.dividerColor,
+                backgroundColor: palette.trackBg,
+                color: palette.titleColor,
+              }}
+              className="p-1 rounded-xs border hover:opacity-90 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${item.loadingWorkspace ? 'animate-spin' : ''}`} />
             </button>
@@ -238,7 +252,8 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
       {/* Add Step Composer */}
       <form
         onSubmit={handleCreateStep}
-        className="nodrag px-3.5 py-2 border-b border-white/10 bg-black/15 flex items-center gap-2"
+        className="nodrag px-3.5 py-2 border-b flex items-center gap-2"
+        style={{ borderColor: palette.dividerColor, backgroundColor: palette.trackBg }}
       >
         <input
           type="text"
@@ -247,7 +262,7 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
           value={newStepTitle}
           onChange={(e) => setNewStepTitle(e.target.value)}
           placeholder="Write next line-by-line execution step..."
-          className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xs border border-white/15 bg-[#0D0A12] font-sans text-xs text-[#F7F3EC] placeholder:text-[#89776B] focus:outline-none focus:border-[#38BDF8]"
+          className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] font-sans text-xs text-[var(--atax-theme-text)] placeholder:text-[var(--atax-theme-text-muted)] focus:outline-none focus:border-[var(--atax-theme-accent)]"
         />
         <button
           type="submit"
@@ -282,10 +297,13 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                 key={step.id}
                 data-testid={`checklist-step-${step.id}`}
                 data-completed={step.completed ? 'true' : 'false'}
-                className={`p-2 rounded-xs border transition-colors ${
+                style={
                   step.completed
-                    ? 'bg-[#081A14]/65 border-[#10B981]/35'
-                    : 'bg-black/25 border-white/12 hover:border-white/25'
+                    ? undefined
+                    : { backgroundColor: palette.trackBg, borderColor: palette.dividerColor }
+                }
+                className={`p-2 rounded-xs border transition-colors ${
+                  step.completed ? 'bg-[#081A14]/75 border-[#10B981]/45 text-[#ECFDF5]' : ''
                 }`}
               >
                 <div className="flex items-start gap-2">
@@ -439,7 +457,7 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                               });
                             }
                           }}
-                          className="px-1.5 py-0.5 rounded-xs border border-white/15 bg-black/35 font-mono text-[9px] text-[#D8CFC2] cursor-pointer focus:outline-none"
+                          className="px-1.5 py-0.5 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] font-mono text-[9px] text-[var(--atax-theme-text)] cursor-pointer focus:outline-none"
                         >
                           <option value="">+ Cap</option>
                           {item.availableCapabilities
@@ -465,7 +483,7 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                               });
                             }
                           }}
-                          className="px-1.5 py-0.5 rounded-xs border border-white/15 bg-black/35 font-mono text-[9px] text-[#A7F3D0] cursor-pointer focus:outline-none"
+                          className="px-1.5 py-0.5 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] font-mono text-[9px] text-[var(--atax-theme-text)] cursor-pointer focus:outline-none"
                         >
                           <option value="">+ Script</option>
                           {item.availableScripts
@@ -484,7 +502,7 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                           data-testid={`checklist-create-script-${step.id}`}
                           aria-label={`Create script node for step ${step.title}`}
                           onClick={() => item.onCreateScriptForStep?.(step.id, step.title)}
-                          className="px-1.5 py-0.5 rounded-xs border border-[#34D399]/35 bg-[#06281F]/70 hover:border-[#34D399] font-mono text-[9px] text-[#6EE7B7] cursor-pointer"
+                          className="px-1.5 py-0.5 rounded-xs border border-[#059669]/50 bg-[#06281F] hover:border-[#34D399] font-mono text-[9px] text-[#6EE7B7] cursor-pointer"
                           title="Create a ScriptNode in this task workspace and link it to this step"
                         >
                           + New Script
@@ -504,7 +522,7 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                             setLinkError(null);
                           }
                         }}
-                        className="px-1.5 py-0.5 rounded-xs border border-white/15 bg-black/35 hover:border-[#38BDF8]/60 font-mono text-[9px] text-[#7DD3FC] cursor-pointer"
+                        className="px-1.5 py-0.5 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] hover:border-[var(--atax-theme-accent)] font-mono text-[9px] text-[var(--atax-theme-text)] cursor-pointer"
                       >
                         + Link
                       </button>

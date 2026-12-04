@@ -29,15 +29,15 @@ export function IconButton({
   const variantClasses =
     variant === 'accent'
       ? active
-        ? 'bg-[var(--atax-theme-accent)] text-[var(--atax-theme-node-text)] border-[var(--atax-theme-accent)]'
-        : 'bg-[var(--atax-theme-canvas-panel-strong)] text-[#E6DDD1] border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)] hover:text-[var(--atax-theme-node-text)]'
+        ? 'bg-[var(--atax-theme-accent)] text-[var(--atax-theme-text)] border-[var(--atax-theme-accent)]'
+        : 'bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-text)] border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)] hover:text-[var(--atax-theme-text)]'
       : variant === 'ivory'
       ? active
-        ? 'bg-[#DFE4D8] text-[var(--atax-theme-canvas)] border-[#DFE4D8]'
-        : 'bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-text-muted)] border-[#433129] hover:bg-[var(--atax-theme-canvas-panel-strong)] hover:text-[var(--atax-theme-text)]'
+        ? 'bg-[var(--atax-theme-text)] text-[var(--atax-theme-canvas)] border-[var(--atax-theme-text)]'
+        : 'bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-text-muted)] border-[var(--atax-theme-node-border)] hover:bg-[var(--atax-theme-canvas-panel-strong)] hover:text-[var(--atax-theme-text)]'
       : active
-      ? 'bg-[var(--atax-theme-accent)] text-[var(--atax-theme-node-text)] border-[var(--atax-theme-accent)]'
-      : 'bg-[#1F1512] text-[#CBBFB2] border-[var(--atax-theme-node-border)] hover:bg-[#2B1D19] hover:text-[var(--atax-theme-text)] hover:border-[#6A4E42]';
+      ? 'bg-[var(--atax-theme-accent)] text-[var(--atax-theme-text)] border-[var(--atax-theme-accent)]'
+      : 'bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-text-muted)] border-[var(--atax-theme-node-border)] hover:bg-[var(--atax-theme-canvas-panel-strong)] hover:text-[var(--atax-theme-text)] hover:border-[var(--atax-theme-accent)]';
 
   return (
     <div className="relative inline-flex items-center justify-center">
@@ -53,7 +53,7 @@ export function IconButton({
       </button>
       <span
         role="tooltip"
-        className={`pointer-events-none absolute ${tooltipPos} z-50 whitespace-nowrap bg-[#DFE4D8] text-[var(--atax-theme-canvas)] border border-[#8C7263] px-2.5 py-1 atax-text-small font-medium tracking-wide rounded-xs opacity-0 peer-hover:opacity-100 peer-focus-visible:opacity-100 transition-opacity duration-150`}
+        className={`pointer-events-none absolute ${tooltipPos} z-50 whitespace-nowrap bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-text)] border border-[var(--atax-theme-node-border)] shadow-md px-2.5 py-1 atax-text-small font-medium tracking-wide rounded-xs opacity-0 peer-hover:opacity-100 peer-focus-visible:opacity-100 transition-opacity duration-150`}
       >
         {label}
       </span>

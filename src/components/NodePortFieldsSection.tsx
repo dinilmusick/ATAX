@@ -95,8 +95,8 @@ export function NodePortFieldsSection({
     const isInput = portDirection === 'input';
     const fields = isInput ? inputFields : outputFields;
     const portType = isInput ? inputType : outputType;
-    const accentText = isInput ? 'text-[#0F766E]' : 'text-[#B45309]';
-    const dashedBorder = isInput ? 'border-[#0F766E]' : 'border-[#B45309]';
+    const accentText = 'text-[var(--atax-theme-accent)]';
+    const dashedBorder = 'border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)]';
     const scopeLabel =
       scopeLevel === 'vision' ? 'Vision' : scopeLevel === 'goal' ? 'Goal' : 'Task';
     const spawnLabel = isInput ? 'Spawn Get Input Node' : 'Spawn Set Output Node';
@@ -104,7 +104,7 @@ export function NodePortFieldsSection({
 
     return (
       <div
-        className="pt-2 border-t border-[#C5CBBF] space-y-2"
+        className="pt-2 border-t border-[var(--atax-theme-node-border)] space-y-2"
         data-testid={`${portDirection}-fields-tile-section`}
       >
         <div className="flex items-center justify-between gap-2">
@@ -122,7 +122,7 @@ export function NodePortFieldsSection({
               data-testid={`node-${portDirection}-type-select`}
               value={portType}
               onChange={(e) => onChangePortType(portDirection, e.target.value as PortDataType)}
-              className="bg-[#EEF1EA] border border-[#9DA594] px-1.5 py-0.5 rounded-xs font-mono text-[10px] text-[#18120F]"
+              className="bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-1.5 py-0.5 rounded-xs font-mono text-[10px] text-[var(--atax-theme-text)]"
             >
               {PORT_DATA_TYPE_OPTIONS.map((pt) => (
                 <option key={`${portDirection}-type-${pt}`} value={pt}>
@@ -137,11 +137,7 @@ export function NodePortFieldsSection({
                 title={spawnLabel}
                 data-testid={`spawn-${portDirection}-port-btn`}
                 onClick={() => onSpawnPortNode(portDirection)}
-                className={`p-1 rounded-xs cursor-pointer ${
-                  isInput
-                    ? 'bg-[#0F766E] text-[#ECFDF5] hover:bg-[#115E59]'
-                    : 'bg-[#B45309] text-[#FFFBEB] hover:bg-[#92400E]'
-                }`}
+                className="p-1 rounded-xs cursor-pointer bg-[var(--atax-theme-accent)] text-[var(--atax-theme-text)] hover:opacity-90"
               >
                 {isInput ? (
                   <ArrowUpFromLine className="w-3 h-3" />
@@ -162,7 +158,7 @@ export function NodePortFieldsSection({
               key={field.id}
               title={`${field.name} (${field.valueType})`}
               data-testid={`${portDirection}-field-tile-${field.id}`}
-              className="relative h-[78px] flex flex-col items-center justify-between p-2 rounded-xs bg-[#D2D8CA] border border-[#9DA594] text-[#18120F]"
+              className="relative h-[78px] flex flex-col items-center justify-between p-2 rounded-xs bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)]"
             >
               <div className="w-full flex items-center justify-end gap-1 shrink-0">
                 <button
@@ -190,7 +186,7 @@ export function NodePortFieldsSection({
                   title={`Delete ${field.name}`}
                   data-testid={`delete-${portDirection}-field-${field.id}`}
                   onClick={() => onDeleteField(portDirection, field.id)}
-                  className="p-0.5 text-[#6B5A4E] hover:text-[#B91C1C] cursor-pointer"
+                  className="p-0.5 text-[var(--atax-theme-text-muted)] hover:text-[#D17B7B] cursor-pointer"
                 >
                   <Trash2 className="w-3 h-3" />
                 </button>
@@ -199,7 +195,7 @@ export function NodePortFieldsSection({
                 <PortTypeIcon valueType={field.valueType} className="w-6 h-6 shrink-0" />
               </div>
               <div className="flex-1 w-full flex items-center justify-center min-h-0">
-                <span className="font-mono text-[10px] font-bold truncate max-w-full text-center">
+                <span className="font-mono text-[10px] font-bold truncate max-w-full text-center text-[var(--atax-theme-text)]">
                   {field.name}
                 </span>
               </div>
@@ -220,7 +216,7 @@ export function NodePortFieldsSection({
                 valueType: 'string',
               })
             }
-            className={`h-[78px] flex items-center justify-center p-2 rounded-xs border border-dashed ${dashedBorder} bg-[#E5EAE0] hover:bg-[#D2D8CA] ${accentText} cursor-pointer transition-colors`}
+            className={`h-[78px] flex items-center justify-center p-2 rounded-xs border border-dashed ${dashedBorder} bg-[var(--atax-theme-canvas)] hover:bg-[var(--atax-theme-canvas-panel-strong)] ${accentText} cursor-pointer transition-colors`}
           >
             <Plus className="w-6 h-6" />
           </button>
