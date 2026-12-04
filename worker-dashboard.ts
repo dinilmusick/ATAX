@@ -83,10 +83,10 @@ export function createDashboardWorker(
   const ensureWorkerRegistered = async (env: Record<string, unknown>) => {
     const rawAppUrl = String(env.APP_URL || '').trim();
     if (!rawAppUrl) return;
-    const appUrl = canonicalizeAppUrl(rawAppUrl);
     if (workerRegistration) return workerRegistration;
     if (workerState && Date.now() - workerState.lastHeartbeatAt < 30_000) return;
     workerRegistration = (async () => {
+      const appUrl = canonicalizeAppUrl(rawAppUrl);
       const db = await openControlPlaneLedger(env);
       const registry = createAtaxWorkerRegistry(db);
       const existing = workerState?.workerId
@@ -140,9 +140,13 @@ export function createDashboardWorker(
       }
 
       if (String(env.APP_URL || '').trim()) {
-        const task = ensureWorkerRegistered(env);
-        const waitUntil = (ctx as { waitUntil?: (promise: Promise<unknown>) => void } | undefined)?.waitUntil;
-        if (waitUntil) waitUntil(task); else await task;
+        const task = ensureWorkerRegistered(env).catch(() => undefined);
+        const execCtx = ctx as { waitUntil?: (promise: Promise<unknown>) => void } | undefined;
+        if (execCtx && typeof execCtx.waitUntil === 'function') {
+          execCtx.waitUntil(task);
+        } else {
+          await task;
+        }
       }
 
       if (

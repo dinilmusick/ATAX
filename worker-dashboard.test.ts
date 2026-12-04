@@ -337,3 +337,27 @@ test('production Worker /internal/atax/work-trigger enforces JSON validity, regi
   );
   assert.equal(unconfigured.status, 503);
 });
+
+test('background worker registration binds waitUntil to ctx and never rejects fetch on malformed APP_URL', async () => {
+  const worker = createDashboardWorker(() => fakeSettings() as never);
+  const waited: Promise<unknown>[] = [];
+  let waitUntilThis: unknown = null;
+  const ctx = {
+    waitUntil(this: unknown, promise: Promise<unknown>) {
+      waitUntilThis = this;
+      waited.push(promise);
+    },
+  };
+
+  const response = await worker.fetch(new Request('https://atax.example/health'), { APP_URL: 'not-a-canonical-url' }, ctx);
+  assert.equal(response.status, 200);
+  assert.equal(waitUntilThis, ctx, 'waitUntil must be invoked with this === ctx (Illegal invocation otherwise)');
+  assert.equal(waited.length, 1);
+  await assert.doesNotReject(() => Promise.resolve(waited[0]), 'background registration task must be caught');
+});
+
+test('background worker registration falls back to awaiting the task when ctx has no waitUntil', async () => {
+  const worker = createDashboardWorker(() => fakeSettings() as never);
+  const response = await worker.fetch(new Request('https://atax.example/health'), { APP_URL: 'https://atax.example' });
+  assert.equal(response.status, 200);
+});

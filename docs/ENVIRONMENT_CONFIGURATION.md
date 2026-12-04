@@ -27,6 +27,14 @@ Legacy aliases `SUPABASE_URL` and `SUPABASE_SECRET_KEY` / `SUPABASE_SERVICE_ROLE
 
 **Vercel:** there is currently **no live Vercel adapter** (`501 Not Implemented` in `server/supabaseVault.ts`, skipped in `tools/atax-mcp/ledger-config.mjs`).
 
+## Cloudflare Workers runtime contract (`worker-dashboard.ts`)
+
+The deployed Worker entrypoint (`worker-dashboard.ts`, also serving the remote ATAX MCP `/mcp` endpoint) must keep a bad `APP_URL` from turning every request into an HTTP 500:
+
+- `APP_URL` validation (`canonicalizeAppUrl`) runs **inside** the async registration block of `ensureWorkerRegistered`, never before it. A malformed value degrades to failed background registration instead of throwing synchronously inside `fetch()`.
+- `ctx.waitUntil` is always invoked **bound to `ctx`** (`ctx.waitUntil(task)`); destructuring or re-calling it unbound throws `Illegal invocation` in the Workers runtime and fails the whole request. The promise handed to `waitUntil` must already carry a `.catch(() => undefined)`, and when no `waitUntil` exists the task is awaited instead.
+- Regression coverage lives in `worker-dashboard.test.ts` (enforces `this === ctx` on `waitUntil` and that background registration never rejects `fetch`); `atax-dashboard-ci.yml` runs it on every push.
+
 ## Separate deployment and CLI settings
 
 - The remote ATAX MCP runtime does **not** consume Cloudflare provider credentials from GitHub repository secrets. Provider credentials are resolved from the authenticated ATAX runtime's Supabase Vault configuration.
