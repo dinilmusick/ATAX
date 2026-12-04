@@ -196,6 +196,52 @@ export function listInferenceProviders(env, principal) {
   });
 }
 
+function parseOptionalIntHeader(headers, names) {
+  if (!headers) return null;
+  for (const name of names) {
+    const raw = headers.get(name);
+    if (raw === null || raw === undefined || String(raw).trim() === '') continue;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 0) return Math.trunc(n);
+  }
+  return null;
+}
+
+function parseResetTimestamp(headers) {
+  if (!headers) return null;
+  const retryAfter = headers.get('retry-after');
+  if (retryAfter && String(retryAfter).trim()) {
+    const seconds = Number(retryAfter);
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return new Date(Date.now() + seconds * 1000).toISOString();
+    }
+    const parsedDate = Date.parse(retryAfter);
+    if (Number.isFinite(parsedDate) && parsedDate > Date.now()) {
+      return new Date(parsedDate).toISOString();
+    }
+  }
+  const isoReset = headers.get('anthropic-ratelimit-requests-reset') || headers.get('anthropic-ratelimit-tokens-reset');
+  if (isoReset && String(isoReset).trim()) {
+    const parsedIso = Date.parse(isoReset);
+    if (Number.isFinite(parsedIso)) return new Date(parsedIso).toISOString();
+  }
+  return parseResetDuration(headers.get('x-ratelimit-reset-requests') || headers.get('x-ratelimit-reset-tokens'));
+}
+
+function extractRateLimitMetadata(headers) {
+  return {
+    remainingRequests: parseOptionalIntHeader(headers, [
+      'x-ratelimit-remaining-requests',
+      'anthropic-ratelimit-requests-remaining',
+    ]),
+    remainingTokens: parseOptionalIntHeader(headers, [
+      'x-ratelimit-remaining-tokens',
+      'anthropic-ratelimit-tokens-remaining',
+    ]),
+    resetAt: parseResetTimestamp(headers),
+  };
+}
+
 function parseResetDuration(value) {
   if (typeof value !== 'string' || !value.trim()) return null;
   let seconds = 0;
@@ -213,7 +259,9 @@ async function recordInferenceCapacity(db, result, triggerId = null, workerId = 
     await db.rpc('atax_inference_capacity_observe_v1', {
       provider_id_in: result.providerId, account_alias_in: result.alias, model_id_in: result.model,
       success_in: Boolean(result.ok), http_status_in: result.httpStatus ?? null,
-      rate_limited_in: Boolean(result.rateLimited), input_tokens_in: null, output_tokens_in: null,
+      rate_limited_in: Boolean(result.rateLimited),
+      input_tokens_in: Number.isFinite(result.inputTokens) ? result.inputTokens : null,
+      output_tokens_in: Number.isFinite(result.outputTokens) ? result.outputTokens : null,
       remaining_requests_in: result.remainingRequests ?? null, remaining_tokens_in: result.remainingTokens ?? null,
       reset_at_in: result.resetAt ?? null, trigger_id_in: triggerId, worker_id_in: workerId,
       metadata_in: { source: 'atax-inference-execute' },
@@ -284,21 +332,31 @@ async function callInferenceProvider(candidate, { prompt, system, model, tempera
   if (res.status >= 300 && res.status < 400) {
     throw Object.assign(new Error('Inference provider redirect rejected'), { status: res.status });
   }
+  const rateMeta = extractRateLimitMetadata(res.headers);
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     throw Object.assign(new Error(`Inference provider returned HTTP ${res.status}`), {
       status: res.status,
       rateLimited: res.status === 429,
+      ...rateMeta,
     });
   }
 
   let text = '';
+  let inputTokens = null;
+  let outputTokens = null;
   if (spec.format === 'google') {
     text = String(data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '');
+    inputTokens = Number.isFinite(data?.usageMetadata?.promptTokenCount) ? data.usageMetadata.promptTokenCount : null;
+    outputTokens = Number.isFinite(data?.usageMetadata?.candidatesTokenCount) ? data.usageMetadata.candidatesTokenCount : null;
   } else if (spec.format === 'anthropic') {
     text = String(data?.content?.[0]?.text ?? '');
+    inputTokens = Number.isFinite(data?.usage?.input_tokens) ? data.usage.input_tokens : null;
+    outputTokens = Number.isFinite(data?.usage?.output_tokens) ? data.usage.output_tokens : null;
   } else {
     text = String(data?.choices?.[0]?.message?.content ?? '');
+    inputTokens = Number.isFinite(data?.usage?.prompt_tokens) ? data.usage.prompt_tokens : null;
+    outputTokens = Number.isFinite(data?.usage?.completion_tokens) ? data.usage.completion_tokens : null;
   }
   if (!text) throw new Error('Inference provider returned empty completion');
 
@@ -310,9 +368,9 @@ async function callInferenceProvider(candidate, { prompt, system, model, tempera
     ok: true,
     httpStatus: res.status,
     rateLimited: false,
-    remainingRequests: Number(res.headers.get('x-ratelimit-remaining-requests') || '') || null,
-    remainingTokens: Number(res.headers.get('x-ratelimit-remaining-tokens') || '') || null,
-    resetAt: parseResetDuration(res.headers.get('x-ratelimit-reset-requests') || res.headers.get('x-ratelimit-reset-tokens')),
+    inputTokens,
+    outputTokens,
+    ...rateMeta,
   };
 }
 
@@ -369,7 +427,17 @@ export async function executeWeightedInference(args, principal, env, fetcher, db
     } catch (err) {
       const rateLimited = Boolean(err?.rateLimited || err?.status === 429);
       recordAccountUsage(candidate.providerId, candidate.alias, { ok: false, rateLimited });
-      await recordInferenceCapacity(db, { providerId: candidate.providerId, alias: candidate.alias, model: args.model || AI_PROVIDER_ENDPOINTS[candidate.providerId]?.defaultModel, ok: false, httpStatus: err?.status ?? null, rateLimited }, triggerId, workerId);
+      await recordInferenceCapacity(db, {
+        providerId: candidate.providerId,
+        alias: candidate.alias,
+        model: args.model || AI_PROVIDER_ENDPOINTS[candidate.providerId]?.defaultModel,
+        ok: false,
+        httpStatus: err?.status ?? null,
+        rateLimited,
+        remainingRequests: err?.remainingRequests ?? null,
+        remainingTokens: err?.remainingTokens ?? null,
+        resetAt: err?.resetAt ?? null,
+      }, triggerId, workerId);
       failoverChain.push(`${candidate.providerId}:${candidate.alias}:failed`);
       lastError = err;
     }
