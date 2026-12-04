@@ -5,6 +5,7 @@
  */
 import { assertSafePublicHttpsUrl, invokeCapabilityEndpoint, resolveAuthHeader } from './capability-adapter.mjs';
 import {
+  clearCapabilityOverlayForKey,
   createCapabilityInStore,
   deleteCapabilityFromStore,
   mergeCapabilitiesWithStore,
@@ -84,7 +85,7 @@ async function capabilityUpsert(a, db) {
     };
   }
   if (a.update === true) {
-    return db.rpc('atax_mcp_capability_update_v1', {
+    const updated = await db.rpc('atax_mcp_capability_update_v1', {
       slug_or_id_in: a.slug,
       payload: {
         ...(a.name !== undefined ? { name: a.name } : {}),
@@ -93,8 +94,10 @@ async function capabilityUpsert(a, db) {
         ...(a.metadata !== undefined ? { metadata: a.metadata } : {}),
       },
     });
+    clearCapabilityOverlayForKey(a.slug, updated?.id, updated?.capability?.id);
+    return updated;
   }
-  return db.rpc('atax_mcp_capability_create_v1', {
+  const created = await db.rpc('atax_mcp_capability_create_v1', {
     payload: {
       slug: a.slug,
       name: a.name,
@@ -103,13 +106,18 @@ async function capabilityUpsert(a, db) {
       metadata: a.metadata ?? {},
     },
   });
+  clearCapabilityOverlayForKey(a.slug, created?.id, created?.capability?.id);
+  return created;
 }
 
 async function capabilityDelete(a, db) {
   if (db?.__isLocalVisualOverlay) {
     return deleteCapabilityFromStore(String(a.capability ?? ''));
   }
-  return db.rpc('atax_mcp_capability_delete_v1', { slug_or_id_in: String(a.capability ?? '') });
+  const key = String(a.capability ?? '');
+  const res = await db.rpc('atax_mcp_capability_delete_v1', { slug_or_id_in: key });
+  deleteCapabilityFromStore(key);
+  return res;
 }
 
 async function capabilitySkillAttach(a, db) {
