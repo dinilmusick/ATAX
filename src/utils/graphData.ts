@@ -76,7 +76,51 @@ export function buildSystemsGraph(
       };
     });
 
-    return { nodes, edges: [] };
+    const visibleSubIds = new Set(nodes.map((n) => n.id));
+    const subEdges: Edge[] = rawEdges
+      .filter(
+        (edge) =>
+          visibleSubIds.has(edge.source) &&
+          visibleSubIds.has(edge.target) &&
+          (showWormholes || !edge.isWormhole)
+      )
+      .map((edge) => {
+        const strokeColor = edge.isWormhole ? '#D9441E' : '#7D6659';
+        return {
+          id: edge.id,
+          type: 'smoothstep',
+          source: edge.source,
+          target: edge.target,
+          sourceHandle: 's-right',
+          targetHandle: 't-left',
+          label: edge.label,
+          animated: false,
+          zIndex: 10,
+          markerEnd: {
+            type: MarkerType.ArrowClosed,
+            color: strokeColor,
+            width: 14,
+            height: 14,
+          },
+          style: {
+            stroke: strokeColor,
+            strokeWidth: edge.isWormhole ? 2 : 1.5,
+            strokeDasharray: edge.isWormhole ? '6 4' : undefined,
+          },
+          labelStyle: {
+            fill: '#D8CFC2',
+            fontSize: 10,
+            fontFamily: 'JetBrains Mono, ui-monospace, monospace',
+          },
+          labelBgStyle: {
+            fill: '#1D1411',
+            fillOpacity: 0.94,
+          },
+          labelBgPadding: [6, 3] as [number, number],
+        };
+      });
+
+    return { nodes, edges: subEdges };
   }
 
   // Root view: Systems topology
