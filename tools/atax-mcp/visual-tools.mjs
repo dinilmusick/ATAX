@@ -357,19 +357,45 @@ export const visualTools = [
               domainNodes = [];
             }
           }
-        } else if (scopeKey === 'systems' || scopeKey.startsWith('system:')) {
+        } else if (
+          scopeKey === 'systems' ||
+          scopeKey === 'systems:root' ||
+          scopeKey.startsWith('system:') ||
+          scopeKey.startsWith('systems:system:')
+        ) {
           if (db?.rpc) {
             const overview = await db.rpc('agent_context_overview', {});
             const systems = overview?.systems || [];
-            domainNodes = systems.map((s) => ({
-              id: s.id || s.system_key,
-              kind: 'system',
-              title: s.name || s.title || s.system_key,
-              key: s.system_key,
-              status: s.status || 'active',
-              customBodyColor: state.nodeColors.byNodeId[s.id || s.system_key] || state.nodeColors.byType.system,
-              position: scopePositions[s.id || s.system_key] || { x: 260, y: 220 },
-            }));
+            if (scopeKey === 'systems' || scopeKey === 'systems:root') {
+              domainNodes = systems
+                .filter((s) => !s.parent_system_id && !s.parentSystemId)
+                .map((s) => ({
+                  id: s.id || s.system_key,
+                  kind: 'system',
+                  title: s.name || s.title || s.system_key,
+                  key: s.system_key,
+                  status: s.status || 'active',
+                  customBodyColor: state.nodeColors.byNodeId[s.id || s.system_key] || state.nodeColors.byType.system,
+                  position: scopePositions[s.id || s.system_key] || { x: 260, y: 220 },
+                }));
+            } else {
+              const systemId = scopeKey.startsWith('systems:system:')
+                ? scopeKey.slice('systems:system:'.length)
+                : scopeKey.slice('system:'.length);
+              const parentSys = systems.find((s) => s.id === systemId || s.system_key === systemId);
+              const resolvedParentId = parentSys?.id || systemId;
+              domainNodes = systems
+                .filter((s) => (s.parent_system_id || s.parentSystemId) === resolvedParentId)
+                .map((s) => ({
+                  id: s.id || s.system_key,
+                  kind: 'subsystem',
+                  title: s.name || s.title || s.system_key,
+                  key: s.system_key,
+                  status: s.status || 'active',
+                  customBodyColor: state.nodeColors.byNodeId[s.id || s.system_key] || state.nodeColors.byType.subsystem,
+                  position: scopePositions[s.id || s.system_key] || { x: 260, y: 220 },
+                }));
+            }
           }
         }
       } catch {
