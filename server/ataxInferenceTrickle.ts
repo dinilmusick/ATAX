@@ -1,5 +1,6 @@
 import { openControlPlaneLedger } from '../tools/atax-mcp/data-api-ledger.mjs';
 import { configuredInferenceAccounts, isOwnerPrincipal } from '../tools/atax-mcp/provider-accounts.mjs';
+import { loadMcpRuntimeConfig } from '../tools/atax-mcp/ledger-config.mjs';
 import { AI_PROVIDER_ENDPOINTS, INFERENCE_PROVIDER_IDS, executeWeightedInference } from '../tools/atax-mcp/inference-tools.mjs';
 
 export interface AtaxTriggerExecutionResult {
@@ -66,8 +67,9 @@ function capacityEntries(env: Record<string, unknown>) {
 }
 
 export async function syncInferenceCapacity(env: Record<string, unknown>) {
+  const resolvedEnv = await loadMcpRuntimeConfig(env);
   const db = await openControlPlaneLedger(env);
-  return db.rpc('atax_inference_capacity_sync_v1', { entries_in: capacityEntries(env) });
+  return db.rpc('atax_inference_capacity_sync_v1', { entries_in: capacityEntries(resolvedEnv) });
 }
 
 export async function executeAtaxWorkTrigger(
