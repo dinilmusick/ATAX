@@ -9,7 +9,7 @@ import {
 import { inspectSupabaseConnection } from './supabaseVault.ts';
 
 export const VISUAL_STATE_ROW_SLUG = '__atax_visual_substrate_state__';
-const SYNC_TTL_MS = 2000;
+const SYNC_TTL_MS = 0;
 
 export type VisualSyncLedger = Pick<LedgerDb, 'request' | 'rpc'>;
 export type VisualSyncLedgerFactory = (
@@ -143,6 +143,58 @@ export async function persistWorkflowRecordToSupabase(
   }
 }
 
+export async function syncWorkflowRecordsDiffToSupabase(
+  env: Record<string, string | undefined>,
+  beforeState: Record<string, unknown>,
+  afterState: Record<string, unknown>,
+  opts: { fetcher?: typeof fetch; ledgerFactory?: VisualSyncLedgerFactory } = {}
+): Promise<void> {
+  const conn = inspectSupabaseConnection(env);
+  if (!conn.configured) return;
+
+  const beforeWfs = Array.isArray(beforeState?.workflows)
+    ? (beforeState.workflows as Array<{ id?: string }>)
+    : [];
+  const afterWfs = Array.isArray(afterState?.workflows)
+    ? (afterState.workflows as Array<{ id?: string }>)
+    : [];
+
+  const beforeIds = new Set(beforeWfs.map((w) => w?.id).filter((id): id is string => Boolean(id)));
+  const afterIds = new Set(afterWfs.map((w) => w?.id).filter((id): id is string => Boolean(id)));
+
+  for (const oldId of beforeIds) {
+    if (!afterIds.has(oldId)) {
+      await persistWorkflowRecordToSupabase(env, oldId, true, opts);
+    }
+  }
+
+  const wfSlice = (state: Record<string, unknown>, wfId: string) => {
+    const scopeKey = `workflow:${wfId}`;
+    const byWf = (arr: unknown) =>
+      Array.isArray(arr) ? arr.filter((item: { workflowId?: string }) => item?.workflowId === wfId) : [];
+    const byScope = (arr: unknown) =>
+      Array.isArray(arr) ? arr.filter((item: { scopeKey?: string }) => item?.scopeKey === scopeKey) : [];
+    return JSON.stringify({
+      workflow: (Array.isArray(state.workflows) ? state.workflows : []).find(
+        (w: { id?: string }) => w?.id === wfId
+      ),
+      capabilityNodes: byWf(state.workflowCapabilityNodes),
+      aspectNodes: byWf(state.workflowAspectNodes),
+      subWorkflowNodes: byWf(state.workflowSubWorkflowNodes),
+      branchingNodes: byScope(state.branchingNodes),
+      stickyNotes: byScope(state.stickyNotes),
+      groupBoxes: byScope(state.groupBoxes),
+      edges: byScope(state.customEdges),
+    });
+  };
+
+  for (const wfId of afterIds) {
+    if (!beforeIds.has(wfId) || wfSlice(beforeState, wfId) !== wfSlice(afterState, wfId)) {
+      await persistWorkflowRecordToSupabase(env, wfId, false, opts);
+    }
+  }
+}
+
 export async function hydrateWorkflowRecordsFromSupabase(
   env: Record<string, string | undefined>,
   opts: { fetcher?: typeof fetch; ledgerFactory?: VisualSyncLedgerFactory } = {}
@@ -164,11 +216,156 @@ export async function hydrateWorkflowRecordsFromSupabase(
         count += 1;
       }
     }
-    return { hydrated: true, count };
+  return { hydrated: true, count };
   } catch (err) {
     const message = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
     return { hydrated: false, count: 0, error: message };
   }
+}
+
+function slugifyCapabilityName(input: unknown): string {
+  const cleaned = String(input || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return cleaned || `capability-${Date.now().toString(36)}`;
+}
+
+export async function persistCapabilityToSupabase(
+  env: Record<string, string | undefined>,
+  action: 'create' | 'update' | 'delete',
+  idOrSlug: string,
+  body: Record<string, unknown> = {},
+  opts: { fetcher?: typeof fetch; ledgerFactory?: VisualSyncLedgerFactory } = {}
+): Promise<Record<string, unknown> | null> {
+  if (!inspectSupabaseConnection(env).configured) return null;
+  try {
+    const ledger = await (opts.ledgerFactory ?? openControlPlaneLedger)(env, opts.fetcher);
+    if (action === 'create') {
+      const slug = slugifyCapabilityName(body.slug || body.name);
+      const created = (await ledger.rpc('atax_mcp_capability_create_v1', {
+        payload: {
+          slug,
+          name: String(body.name || slug).trim(),
+          description: typeof body.description === 'string' ? body.description : '',
+          status: typeof body.status === 'string' && body.status.trim() ? body.status.trim() : 'active',
+          metadata: body.metadata && typeof body.metadata === 'object' ? body.metadata : {},
+        },
+      })) as Record<string, unknown> | null;
+      const capObj =
+        created && typeof created.capability === 'object' && created.capability
+          ? (created.capability as Record<string, unknown>)
+          : created;
+      const capSlug = typeof capObj?.slug === 'string' ? capObj.slug : slug;
+
+      if (Array.isArray(body.mcpServers)) {
+        for (const rawSrv of body.mcpServers) {
+          const srv = rawSrv as Record<string, unknown>;
+          const serverUri = String(srv?.serverUri || srv?.server_uri || '').trim();
+          if (!serverUri) continue;
+          await ledger.rpc('atax_mcp_capability_server_upsert_v1', {
+            capability_in: capSlug,
+            payload: {
+              slug: slugifyCapabilityName(srv.slug || srv.name || capSlug),
+              name: String(srv.name || capSlug),
+              description: typeof srv.description === 'string' ? srv.description : '',
+              server_uri: serverUri,
+              transport: srv.transport === 'sse' ? 'sse' : 'streamable-http',
+              auth_reference: srv.authReference || srv.auth_reference || null,
+              status: typeof srv.status === 'string' ? srv.status : 'active',
+              metadata: {},
+            },
+          });
+        }
+      }
+      if (Array.isArray(body.endpoints)) {
+        for (const rawEp of body.endpoints) {
+          const ep = rawEp as Record<string, unknown>;
+          const urlTemplate = String(ep?.urlTemplate || ep?.url_template || '').trim();
+          if (!urlTemplate) continue;
+          await ledger.rpc('atax_mcp_capability_endpoint_upsert_v1', {
+            capability_in: capSlug,
+            payload: {
+              slug: slugifyCapabilityName(ep.slug || ep.name || 'endpoint'),
+              name: String(ep.name || ep.slug || 'Endpoint'),
+              description: typeof ep.description === 'string' ? ep.description : '',
+              method: String(ep.method || 'GET').toUpperCase(),
+              url_template: urlTemplate,
+              input_schema: ep.inputSchema || ep.input_schema || {},
+              output_schema: ep.outputSchema || ep.output_schema || {},
+              auth_reference: ep.authReference || ep.auth_reference || null,
+              side_effect:
+                typeof ep.sideEffect === 'string'
+                  ? ep.sideEffect
+                  : typeof ep.side_effect === 'string'
+                    ? ep.side_effect
+                    : 'read',
+              idempotent: Boolean(ep.idempotent),
+              mcp_exposed: Boolean(ep.mcpExposed ?? ep.mcp_exposed),
+              confirmation_required: Boolean(ep.confirmationRequired ?? ep.confirmation_required),
+              metadata: {},
+            },
+          });
+        }
+      }
+      if (Array.isArray(body.skills)) {
+        for (const rawSk of body.skills) {
+          const sk = rawSk as Record<string, unknown>;
+          if (typeof sk?.slug !== 'string' || !sk.slug.trim()) continue;
+          await ledger.rpc('atax_mcp_capability_skill_attach_v1', {
+            capability_in: capSlug,
+            skill_slug_in: sk.slug.trim(),
+            role_in: typeof sk.role === 'string' ? sk.role : 'supporting',
+            priority_in: Number(sk.priority ?? 0),
+            metadata_in: {},
+          });
+        }
+      }
+      if (Array.isArray(body.scripts)) {
+        for (const rawSc of body.scripts) {
+          const sc = rawSc as Record<string, unknown>;
+          if (!sc?.name || !sc?.path) continue;
+          await ledger.rpc('atax_mcp_capability_script_upsert_v1', {
+            capability_in: capSlug,
+            payload: sc,
+          });
+        }
+      }
+      if (Array.isArray(body.repos)) {
+        for (const rawRepo of body.repos) {
+          const repo = rawRepo as Record<string, unknown>;
+          if (!repo?.repository) continue;
+          await ledger.rpc('atax_mcp_capability_repository_upsert_v1', {
+            capability_in: capSlug,
+            payload: repo,
+          });
+        }
+      }
+      return capObj || null;
+    }
+
+    if (action === 'update') {
+      return (await ledger.rpc('atax_mcp_capability_update_v1', {
+        slug_or_id_in: idOrSlug,
+        payload: {
+          ...(body.name !== undefined ? { name: String(body.name).trim() } : {}),
+          ...(body.description !== undefined ? { description: String(body.description) } : {}),
+          ...(body.status !== undefined ? { status: String(body.status) } : {}),
+        },
+      })) as Record<string, unknown> | null;
+    }
+
+    if (action === 'delete') {
+      return (await ledger.rpc('atax_mcp_capability_delete_v1', {
+        slug_or_id_in: idOrSlug,
+      })) as Record<string, unknown> | null;
+    }
+  } catch (err) {
+    const message = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
+    console.warn('[capability-sync] Failed to persist capability to Supabase:', message);
+  }
+  return null;
 }
 
 export async function hydrateVisualStateFromSupabase(
@@ -206,7 +403,6 @@ export async function hydrateVisualStateFromSupabase(
 
       const localState = getVisualState();
       const localMeaningful = hasMeaningfulVisualState(localState);
-      const remoteMeaningful = Boolean(remoteState && hasMeaningfulVisualState(remoteState));
       const remoteTs = Math.max(
         parseTimestamp(remoteState?.updatedAt),
         parseTimestamp(metadata?.updatedAt),
@@ -218,7 +414,7 @@ export async function hydrateVisualStateFromSupabase(
       lastCheckedAt = Date.now();
 
       if (remoteState) {
-        if (!localMeaningful || (remoteMeaningful && remoteTs > localTs)) {
+        if (!localMeaningful || remoteTs > localTs) {
           replaceVisualStateFromRemote({
             ...remoteState,
             updatedAt:

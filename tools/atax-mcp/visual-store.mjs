@@ -525,6 +525,38 @@ export function deleteCapabilityFromStore(idOrSlug) {
   return { success: true, id: key };
 }
 
+export function clearCapabilityOverlayForKey(...keys) {
+  const cleanKeys = keys.map((k) => String(k || '').trim()).filter(Boolean);
+  if (cleanKeys.length === 0) return;
+  const keySet = new Set(cleanKeys);
+  let changed = false;
+  const nextDeleted = (storeState.deletedCapabilityIds || []).filter((d) => !keySet.has(d));
+  if (nextDeleted.length !== (storeState.deletedCapabilityIds || []).length) {
+    storeState.deletedCapabilityIds = nextDeleted;
+    changed = true;
+  }
+  if (storeState.capabilityOverrides && typeof storeState.capabilityOverrides === 'object') {
+    const nextOverrides = { ...storeState.capabilityOverrides };
+    for (const k of cleanKeys) {
+      if (k in nextOverrides) {
+        delete nextOverrides[k];
+        changed = true;
+      }
+    }
+    storeState.capabilityOverrides = nextOverrides;
+  }
+  const nextCustom = (storeState.customCapabilities || []).filter(
+    (c) => !keySet.has(c.id) && !keySet.has(c.slug)
+  );
+  if (nextCustom.length !== (storeState.customCapabilities || []).length) {
+    storeState.customCapabilities = nextCustom;
+    changed = true;
+  }
+  if (changed) {
+    saveStoreToDisk();
+  }
+}
+
 function findCapabilityBaseOrStore(idOrSlug, baseCapabilities = []) {
   const key = assertSafeKey(String(idOrSlug), 'capability id or slug');
   const slug = slugifyCap(key);
