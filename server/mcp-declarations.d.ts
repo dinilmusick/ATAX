@@ -5,6 +5,12 @@ declare module '*.mjs' {
   export const TOOLS: any;
   export const byName: any;
   export const getVisualState: () => any;
+  export const configuredInferenceAccounts: any;
+  export const isOwnerPrincipal: any;
+  export const AI_PROVIDER_ENDPOINTS: any;
+  export const INFERENCE_PROVIDER_IDS: any;
+  export const executeWeightedInference: any;
+  export const loadMcpRuntimeConfig: any;
   export const setVisualState: (incoming: any) => any;
   export const resetVisualState: (target?: string, scopeKey?: string) => any;
   export const hasMeaningfulVisualState: (candidate?: any) => boolean;
