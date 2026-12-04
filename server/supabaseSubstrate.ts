@@ -6,6 +6,9 @@ import {
   propagateActivityStates,
 } from '../src/utils/executionProjection.ts';
 import type {
+  ActiveWorkerFleetRecord,
+  ActiveWorkersSubstrateResponse,
+  ActiveWorkTriggerSummary,
   CapabilitiesSubstrateResponse,
   CapabilityEndpointRecord,
   CapabilityMcpExportRecord,
@@ -20,6 +23,8 @@ import type {
   CapabilitySkillAttachment,
   GoalGraphNodeData,
   HumanWorkspaceSummary,
+  IntelligenceModelsSubstrateResponse,
+  IntelligenceRouterModelRecord,
   SkillRecord,
   SkillsSubstrateResponse,
   SubstrateSubsystem,
@@ -2177,6 +2182,176 @@ export function createSubstrateService(
     return found;
   }
 
+  async function getActiveWorkers(): Promise<ActiveWorkersSubstrateResponse> {
+    const api = resolveApi();
+    const fetchedAt = new Date().toISOString();
+    const staleThresholdSeconds = 90;
+    const nowMs = Date.now();
+
+    const [workersRes, triggersRes] = await Promise.all([
+      api.selectAll(
+        'atax_workers?select=worker_id,app_url,status,registered_at,last_heartbeat_at,last_used_at,active_invocations,invocation_count,metadata&order=active_invocations.desc,last_heartbeat_at.desc'
+      ),
+      api.selectAll(
+        'atax_work_triggers?select=trigger_id,trigger_type,status,priority,target_worker_id,claimed_worker_id,work_socket_type,work_socket_id,attempt_count,created_at,completed_at&order=created_at.desc&limit=50'
+      ),
+    ]);
+
+    if (!workersRes.ok) {
+      throw new Error(workersRes.error || 'Unable to read active workers from Supabase.');
+    }
+
+    const workers: ActiveWorkerFleetRecord[] = workersRes.rows.map((row) => {
+      const lastHeartbeatAt = String(row.last_heartbeat_at || '');
+      const hbMs = Date.parse(lastHeartbeatAt);
+      const heartbeatAgeSeconds = Number.isFinite(hbMs)
+        ? Math.max(0, Math.round((nowMs - hbMs) / 1000))
+        : null;
+      const rawStatus = String(row.status || 'stale');
+      const isFresh = heartbeatAgeSeconds !== null && heartbeatAgeSeconds < staleThresholdSeconds;
+      const status = rawStatus === 'active' && !isFresh ? 'stale' : rawStatus;
+      return {
+        workerId: String(row.worker_id || ''),
+        appUrl: String(row.app_url || ''),
+        status,
+        eligible: status === 'active' && isFresh,
+        registeredAt: String(row.registered_at || ''),
+        lastHeartbeatAt,
+        heartbeatAgeSeconds,
+        lastUsedAt: typeof row.last_used_at === 'string' ? row.last_used_at : null,
+        activeInvocations: Number(row.active_invocations || 0),
+        invocationCount: Number(row.invocation_count || 0),
+        metadata: asRecord(row.metadata),
+      };
+    });
+
+    const recentTriggers: ActiveWorkTriggerSummary[] = triggersRes.ok
+      ? triggersRes.rows.map((t) => ({
+          triggerId: String(t.trigger_id || ''),
+          triggerType: String(t.trigger_type || 'inference.execute'),
+          status: String(t.status || 'queued'),
+          priority: Number(t.priority || 0),
+          targetWorkerId: t.target_worker_id ? String(t.target_worker_id) : null,
+          claimedWorkerId: t.claimed_worker_id ? String(t.claimed_worker_id) : null,
+          workSocketType: t.work_socket_type ? String(t.work_socket_type) : null,
+          workSocketId: t.work_socket_id ? String(t.work_socket_id) : null,
+          attemptCount: Number(t.attempt_count || 0),
+          createdAt: String(t.created_at || ''),
+          completedAt: typeof t.completed_at === 'string' ? t.completed_at : null,
+        }))
+      : [];
+
+    return { workers, recentTriggers, staleThresholdSeconds, fetchedAt };
+  }
+
+  async function getIntelligenceRouterModels(): Promise<IntelligenceModelsSubstrateResponse> {
+    const api = resolveApi();
+    const fetchedAt = new Date().toISOString();
+
+    const [modelsRes, capRes] = await Promise.all([
+      api.selectAll(
+        'atax_intelligence_models?select=model_id,provider_id,display_name,dimensions,intelligence_score,capabilities,confidence,score_version,enabled,updated_at&order=intelligence_score.asc,model_id.asc'
+      ),
+      api.selectAll(
+        'atax_inference_capacity?select=provider_id,account_alias,model_id,quota_total,reserved_calls,completed_calls,observed_remaining_calls,safety_fraction,enabled,reset_at'
+      ),
+    ]);
+
+    if (!modelsRes.ok) {
+      throw new Error(modelsRes.error || 'Unable to read intelligence models from Supabase.');
+    }
+
+    const capByModel = new Map<
+      string,
+      { accounts: Set<string>; safeQuota: number; remaining: number; completed: number; reserved: number }
+    >();
+    if (capRes.ok) {
+      for (const c of capRes.rows) {
+        if (c.enabled === false) continue;
+        const modelId = String(c.model_id || '');
+        if (!modelId) continue;
+        const cur = capByModel.get(modelId) ?? {
+          accounts: new Set<string>(),
+          safeQuota: 0,
+          remaining: 0,
+          completed: 0,
+          reserved: 0,
+        };
+        cur.accounts.add(`${String(c.provider_id || '')}:${String(c.account_alias || '')}`);
+        const quotaTotal = Number(c.quota_total || 0);
+        const safetyFraction = Number(c.safety_fraction ?? 0.7);
+        const reserved = Number(c.reserved_calls || 0);
+        const completed = Number(c.completed_calls || 0);
+        const safeQuota = Math.floor(quotaTotal * safetyFraction);
+        const remaining =
+          c.observed_remaining_calls !== null && c.observed_remaining_calls !== undefined
+            ? Math.max(
+                0,
+                Math.min(
+                  Number(c.observed_remaining_calls) - reserved - Math.max(0, quotaTotal - safeQuota),
+                  safeQuota - reserved - completed
+                )
+              )
+            : Math.max(0, safeQuota - reserved - completed);
+        cur.safeQuota += safeQuota;
+        cur.remaining += remaining;
+        cur.completed += completed;
+        cur.reserved += reserved;
+        capByModel.set(modelId, cur);
+      }
+    }
+
+    const models: IntelligenceRouterModelRecord[] = modelsRes.rows.map((m) => {
+      const modelId = String(m.model_id || '');
+      const cap = capByModel.get(modelId);
+      const rawDims = asRecord(m.dimensions);
+      const dimensions: Record<string, number> = {};
+      for (const [k, v] of Object.entries(rawDims)) {
+        if (typeof v === 'number' && Number.isFinite(v)) dimensions[k] = v;
+      }
+      return {
+        modelId,
+        providerId: String(m.provider_id || ''),
+        displayName: String(m.display_name || modelId),
+        intelligenceScore: Number(m.intelligence_score ?? 0),
+        dimensions,
+        capabilities: asArray(m.capabilities).map(String),
+        confidence: Number(m.confidence ?? 0.5),
+        scoreVersion: String(m.score_version || 'v2-provider-calibration'),
+        enabled: m.enabled !== false,
+        updatedAt: typeof m.updated_at === 'string' ? m.updated_at : null,
+        accountCount: cap ? cap.accounts.size : 0,
+        totalSafeQuota: cap ? cap.safeQuota : 0,
+        remainingSafeCalls: cap ? cap.remaining : 0,
+        completedCalls: cap ? cap.completed : 0,
+        reservedCalls: cap ? cap.reserved : 0,
+      };
+    });
+
+    return { models, fetchedAt };
+  }
+
+  async function updateModelIntelligenceScore(
+    modelId: string,
+    intelligenceScore: number,
+    enabled?: boolean
+  ): Promise<Record<string, unknown>> {
+    const normalizedId = String(modelId || '').trim();
+    if (!normalizedId) throw new Error('modelId is required.');
+    if (!Number.isFinite(intelligenceScore) || intelligenceScore < 0 || intelligenceScore > 100) {
+      throw new Error('intelligenceScore must be a number between 0 and 100.');
+    }
+    const res = await resolveApi().callRpc('atax_intelligence_model_score_update_v1', {
+      model_id_in: normalizedId,
+      intelligence_score_in: Math.round(intelligenceScore * 100) / 100,
+      enabled_in: typeof enabled === 'boolean' ? enabled : null,
+    });
+    if (!res.ok) {
+      throw new Error(res.error || 'Unable to update model intelligence score.');
+    }
+    return asRecord(res.rows[0]?.value);
+  }
+
   return {
     getSystemsGraph,
     getVisionsGoalsGraph,
@@ -2185,5 +2360,8 @@ export function createSubstrateService(
     getWorkSocketSuitability,
     getSkillsCatalog,
     getCapabilitiesCatalog,
+    getActiveWorkers,
+    getIntelligenceRouterModels,
+    updateModelIntelligenceScore,
   };
 }
