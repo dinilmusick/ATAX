@@ -383,6 +383,8 @@ const INTELLIGENCE_REQUIREMENT_SCHEMA = {
   type: 'object',
   properties: {
     minimum: { type: 'number', minimum: 0, maximum: 100 },
+    tolerance: { type: 'number', minimum: 0, maximum: 50 },
+    maxCostPerCall: { type: 'number', minimum: 0 },
     dimensions: { type: 'object' },
     weights: { type: 'object' },
     requiredCapabilities: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 80 }, maxItems: 50 }
