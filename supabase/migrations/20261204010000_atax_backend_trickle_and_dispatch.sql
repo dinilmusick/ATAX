@@ -213,12 +213,12 @@ begin
   if exists (select 1 from cron.job where jobname = 'atax-work-trigger-trickle') then
     perform cron.unschedule('atax-work-trigger-trickle');
   end if;
-  perform cron.schedule('atax-work-trigger-trickle','* * * * *',$$select public.atax_work_trigger_trickle_v1(4);$$);
+  perform cron.schedule('atax-work-trigger-trickle','* * * * *',$cron$select public.atax_work_trigger_trickle_v1(4);$cron$);
   if not exists (select 1 from cron.job where jobname = 'atax-work-trigger-dispatch') then
-    perform cron.schedule('atax-work-trigger-dispatch','*/10 * * * * *',$$select public.atax_work_trigger_dispatch_one_v1();$$);
+    perform cron.schedule('atax-work-trigger-dispatch','*/10 * * * * *',$cron$select public.atax_work_trigger_dispatch_one_v1();$cron$);
   end if;
   if not exists (select 1 from cron.job where jobname = 'atax-work-trigger-reconcile') then
-    perform cron.schedule('atax-work-trigger-reconcile','*/30 * * * * *',$$select public.atax_work_trigger_reconcile_v1();$$);
+    perform cron.schedule('atax-work-trigger-reconcile','*/30 * * * * *',$cron$select public.atax_work_trigger_reconcile_v1();$cron$);
   end if;
 exception when undefined_table or invalid_schema_name then
   null;
