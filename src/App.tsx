@@ -3,8 +3,10 @@ import {
   Activity,
   BookOpen,
   Cpu,
+  Gauge,
   GitBranch,
   RefreshCw,
+  Server,
   Settings,
   Workflow,
 } from 'lucide-react';
@@ -15,6 +17,8 @@ import { VisionsGoalsGraphView } from './components/VisionsGoalsGraphView';
 import { SkillCatalogView } from './components/SkillCatalogView';
 import { WorkflowsView } from './components/WorkflowsView';
 import { WorkSocketsView } from './components/WorkSocketsView';
+import { ActiveWorkersView } from './components/ActiveWorkersView';
+import { IntelligenceRouterView } from './components/IntelligenceRouterView';
 import { SettingsView } from './components/SettingsView';
 import { ATAXThemeProvider } from './theme/ATAXTheme';
 
@@ -91,6 +95,24 @@ function AppContent() {
             </IconButton>
 
             <IconButton
+              label="Active Workers"
+              active={activeTab === 'workers'}
+              variant="accent"
+              onClick={() => setActiveTab('workers')}
+            >
+              <Server className="w-4 h-4" />
+            </IconButton>
+
+            <IconButton
+              label="Intelligence Score Router"
+              active={activeTab === 'intelligence'}
+              variant="accent"
+              onClick={() => setActiveTab('intelligence')}
+            >
+              <Gauge className="w-4 h-4" />
+            </IconButton>
+
+            <IconButton
               label="Capabilities"
               active={activeTab === 'skills'}
               variant="accent"
@@ -140,6 +162,12 @@ function AppContent() {
         )}
         {activeTab === 'worksockets' && (
           <WorkSocketsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
+        )}
+        {activeTab === 'workers' && (
+          <ActiveWorkersView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
+        )}
+        {activeTab === 'intelligence' && (
+          <IntelligenceRouterView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}
         {activeTab === 'skills' && (
           <SkillCatalogView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />

@@ -361,3 +361,22 @@ test('background worker registration falls back to awaiting the task when ctx ha
   const response = await worker.fetch(new Request('https://atax.example/health'), { APP_URL: 'https://atax.example' });
   assert.equal(response.status, 200);
 });
+
+test('Worker /api/substrate/workers and /api/substrate/intelligence-models routes fail closed when unconfigured and validate score updates', async () => {
+  const realWorker = createDashboardWorker();
+  const workersRes = await realWorker.fetch(new Request('https://atax.example/api/substrate/workers'), {});
+  assert.equal(workersRes.status, 503);
+
+  const modelsRes = await realWorker.fetch(new Request('https://atax.example/api/substrate/intelligence-models'), {});
+  assert.equal(modelsRes.status, 503);
+
+  const badScore = await realWorker.fetch(
+    new Request('https://atax.example/api/substrate/intelligence-models/score', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ modelId: 'openai/gpt-oss-120b', intelligenceScore: 150 }),
+    }),
+    {}
+  );
+  assert.equal(badScore.status, 400);
+});

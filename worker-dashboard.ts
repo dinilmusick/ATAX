@@ -60,6 +60,8 @@ async function substrateResponse(path: string, env: Record<string, unknown>) {
     if (suitabilityRoute) return json(await service.getWorkSocketSuitability(suitabilityRoute[1]));
     if (path === '/api/substrate/skills') return json(await service.getSkillsCatalog());
     if (path === '/api/substrate/capabilities') return json(await service.getCapabilitiesCatalog());
+    if (path === '/api/substrate/workers') return json(await service.getActiveWorkers());
+    if (path === '/api/substrate/intelligence-models') return json(await service.getIntelligenceRouterModels());
     return json({ error: 'Not found' }, 404);
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Supabase substrate unavailable.';
@@ -457,6 +459,28 @@ export function createDashboardWorker(
           return json({ error: 'Method not allowed' }, 405);
         } catch (err) {
           return json({ error: err instanceof Error ? err.message : 'Unable to process vision request.' }, 400);
+        }
+      }
+
+      if (url.pathname === '/api/substrate/intelligence-models/score' && request.method === 'POST') {
+        try {
+          const body = (await request.json()) as Record<string, unknown>;
+          const modelId = String(body.modelId || '').trim();
+          const intelligenceScore = Number(body.intelligenceScore);
+          const enabled = typeof body.enabled === 'boolean' ? body.enabled : undefined;
+          if (!modelId || !Number.isFinite(intelligenceScore) || intelligenceScore < 0 || intelligenceScore > 100) {
+            return json({ error: 'Valid modelId and intelligenceScore (0-100) are required.' }, 400);
+          }
+          const service = createSubstrateService(env as Record<string, string | undefined>);
+          const updated = await service.updateModelIntelligenceScore(modelId, intelligenceScore, enabled);
+          return json({ model: updated });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'Unable to update intelligence score.';
+          const status =
+            message.includes('ATAX_SUPABASE_URL') || message.includes('ATAX_SUPABASE_SECRET_KEY')
+              ? 503
+              : 400;
+          return json({ error: message }, status);
         }
       }
 
