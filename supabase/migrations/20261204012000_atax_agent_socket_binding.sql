@@ -39,7 +39,8 @@ declare r public.atax_model_routing_evidence;
 begin
   update public.atax_model_routing_evidence set success=success_in,latency_ms=latency_ms_in,
     verification_score=verification_score_in,metadata=metadata||coalesce(metadata_in,'{}'::jsonb)
-  where trigger_id=trigger_id_in order by created_at desc limit 1 returning * into r;
+  where evidence_id=(select evidence_id from public.atax_model_routing_evidence where trigger_id=trigger_id_in order by created_at desc limit 1)
+  returning * into r;
   return coalesce(to_jsonb(r),'{}'::jsonb);
 end $$;
 
