@@ -176,6 +176,29 @@ async function persistWorkflowToSupabase(db, workflowId, deleted = false) {
   }
 }
 
+async function persistVisualStateToSupabase(db) {
+  if (!db?.rpc || db.__isLocalVisualOverlay) return;
+  try {
+    await db.rpc('atax_mcp_workflow_upsert_v1', {
+      payload: {
+        slug: '__atax_visual_substrate_state__',
+        name: 'ATAX Visual Substrate State',
+        description: 'Persisted ATAX visual substrate configuration and annotations',
+        status: 'archived',
+        steps: [],
+        edges: [],
+        metadata: {
+          kind: 'atax_visual_substrate_state',
+          version: 1,
+          state: getVisualState(),
+        },
+      },
+    });
+  } catch {
+    // Visual store keeps state available even if Supabase RPC is unavailable
+  }
+}
+
 async function hydrateWorkflowsFromSupabase(db) {
   if (!db?.rpc || db.__isLocalVisualOverlay) return;
   try {
@@ -853,8 +876,10 @@ export const visualTools = [
     one('delete domain node', {
       id: S.text('Custom domain node ID to delete', 120),
     }, ['id']),
-    async (args) => {
-      return deleteCustomDomainNode(args.id);
+    async (args, db) => {
+      const result = deleteCustomDomainNode(args.id);
+      await persistVisualStateToSupabase(db);
+      return result;
     }
   ),
 
@@ -1516,8 +1541,10 @@ export const visualTools = [
       },
       scope_key: S.optText('Optional canvas scope key filter', 120),
     }),
-    async (args) => {
-      return resetVisualState(args.target || 'all', args.scope_key);
+    async (args, db) => {
+      const result = resetVisualState(args.target || 'all', args.scope_key);
+      await persistVisualStateToSupabase(db);
+      return result;
     }
   ),
 ];
