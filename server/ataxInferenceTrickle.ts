@@ -101,22 +101,75 @@ export async function executeAtaxWorkTrigger(
   const system = typeof payload.system === 'string' ? payload.system : undefined;
   const principal = ownerPrincipal(env);
 
+  const catalog = await db.rpc('atax_intelligence_model_catalog_v1', {});
+  const model = Array.isArray(catalog) ? catalog.find((item: Record<string, unknown>) => item.model_id === modelId) : null;
+  if (!model) return { ok: false, triggerId, providerId, accountAlias, modelId, error: 'Model is not present in the canonical intelligence registry' };
+
+  const agentId = crypto.randomUUID();
+  const intelligenceScore = Number(model.intelligence_score ?? payload.intelligenceScore ?? 0);
+  await db.rpc('atax_agent_hydrate_v1', {
+    agent_id_in: agentId,
+    provider_id_in: providerId,
+    model_id_in: modelId,
+    account_alias_in: accountAlias,
+    intelligence_profile_in: {
+      intelligence_score: intelligenceScore,
+      dimensions: model.dimensions ?? {},
+      capabilities: model.capabilities ?? [],
+      confidence: model.confidence ?? 0,
+    },
+    hydrated_context_in: { triggerId, socketType, socketId, payload },
+    expires_at_in: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+  });
+  await db.rpc('atax_agent_attach_socket_v1', {
+    agent_id_in: agentId,
+    socket_type_in: socketType,
+    socket_id_in: socketId,
+  });
+
+  const startedAt = Date.now();
   try {
     const result = await executeWeightedInference({
       prompt, system, providerId, alias: accountAlias, model: modelId,
       maxTokens: 4096, includePaid: true,
     }, principal, resolvedEnv, fetcher, db, triggerId, workerId);
 
+    const latencyMs = Date.now() - startedAt;
+    await db.rpc('atax_agent_complete_v1', {
+      agent_id_in: agentId,
+      success_in: true,
+      metadata_in: { triggerId, completionBytes: result.text.length },
+    });
+    await db.rpc('atax_model_routing_evidence_finalize_v1', {
+      trigger_id_in: triggerId,
+      success_in: true,
+      latency_ms_in: latencyMs,
+      metadata_in: { agentId, providerId: result.providerId, accountAlias: result.alias, modelId: result.model },
+    });
     await db.rpc('atax_work_trigger_finish_v1', {
       trigger_id_in: triggerId, worker_id_in: workerId, success_in: true,
-      metadata_in: { providerId: result.providerId, accountAlias: result.alias, modelId: result.model },
+      metadata_in: {
+        providerId: result.providerId, accountAlias: result.alias, modelId: result.model,
+        agentId, resultSummary: result.text.slice(0, 4000),
+      },
     });
     return { ok: true, triggerId, providerId: result.providerId, accountAlias: result.alias, modelId: result.model, completion: result.text };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Inference execution failed';
+    await db.rpc('atax_agent_complete_v1', {
+      agent_id_in: agentId,
+      success_in: false,
+      metadata_in: { triggerId, error: message },
+    }).catch(() => undefined);
+    await db.rpc('atax_model_routing_evidence_finalize_v1', {
+      trigger_id_in: triggerId,
+      success_in: false,
+      latency_ms_in: Date.now() - startedAt,
+      metadata_in: { agentId, error: message },
+    }).catch(() => undefined);
     await db.rpc('atax_work_trigger_finish_v1', {
       trigger_id_in: triggerId, worker_id_in: workerId, success_in: false,
-      error_in: { message },
+      error_in: { message }, metadata_in: { agentId },
     }).catch(() => undefined);
     return { ok: false, triggerId, providerId, accountAlias, modelId, error: message };
   }
