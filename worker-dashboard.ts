@@ -5,7 +5,7 @@ import {
   dispatchHumanTaskRequest,
 } from './server/humanTaskWorkspace.ts';
 import { createSubstrateService } from './server/supabaseSubstrate.ts';
-import { createAtaxWorkerRegistry } from './server/ataxWorkerRegistry';
+import { canonicalizeAppUrl, createAtaxWorkerRegistry } from './server/ataxWorkerRegistry';
 import { executeAtaxWorkTrigger, syncInferenceCapacity } from './server/ataxInferenceTrickle';
 import { inspectSupabaseConnection } from './server/supabaseVault.ts';
 import { handleConsentApi, renderConsentPage } from './server/oauthConsent.ts';
@@ -81,16 +81,17 @@ export function createDashboardWorker(
   let workerRegistration: Promise<void> | null = null;
 
   const ensureWorkerRegistered = async (env: Record<string, unknown>) => {
-    const appUrl = String(env.APP_URL || '').trim();
-    if (!appUrl) return;
-    const parsed = new URL(appUrl);
-    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.hash) throw new Error('APP_URL must be a canonical HTTPS worker URL');
+    const rawAppUrl = String(env.APP_URL || '').trim();
+    if (!rawAppUrl) return;
+    const appUrl = canonicalizeAppUrl(rawAppUrl);
     if (workerRegistration) return workerRegistration;
     if (workerState && Date.now() - workerState.lastHeartbeatAt < 30_000) return;
     workerRegistration = (async () => {
       const db = await openControlPlaneLedger(env);
       const registry = createAtaxWorkerRegistry(db);
-      const existing = workerState?.workerId ? await registry.heartbeat(workerState.workerId) : null;
+      const existing = workerState?.workerId
+        ? await registry.heartbeat(workerState.workerId).catch(() => null)
+        : null;
       const worker = existing || await registry.register(appUrl, { runtime: 'cloudflare-worker', appUrl });
       workerState = { workerId: worker.worker_id, db, lastCapacitySync: workerState?.lastCapacitySync ?? 0, lastHeartbeatAt: Date.now() };
       if (Date.now() - workerState.lastCapacitySync > 10 * 60 * 1000) {
@@ -108,26 +109,45 @@ export function createDashboardWorker(
     async fetch(request: Request, env: Record<string, unknown> = {}, ctx?: unknown) {
       const url = new URL(request.url);
 
-      if (String(env.APP_URL || '').trim()) {
-        const task = ensureWorkerRegistered(env);
-        const waitUntil = (ctx as { waitUntil?: (promise: Promise<unknown>) => void } | undefined)?.waitUntil;
-        if (waitUntil) waitUntil(task); else await task;
-      }
-
       if (url.pathname === '/internal/atax/work-trigger' && request.method === 'POST') {
+        const expectedSecret = String(env.ATAX_INTERNAL_DISPATCH_SECRET || '').trim();
+        if (expectedSecret) {
+          const provided = request.headers.get('x-atax-dispatch-secret') || '';
+          if (provided !== expectedSecret) return json({ error: 'Forbidden' }, 403);
+        }
+        if (String(env.APP_URL || '').trim()) {
+          await ensureWorkerRegistered(env);
+        }
         if (!workerState) return json({ error: 'Worker is not registered' }, 503);
+        let body: Record<string, unknown>;
         try {
-          const body = (await request.json()) as Record<string, unknown>;
-          const triggerId = String(body.trigger_id || '');
-          const dispatchToken = String(body.dispatch_token || '');
-          if (!/^[0-9a-f-]{36}$/i.test(triggerId) || !/^[0-9a-f-]{36}$/.test(dispatchToken)) return json({ error: 'Invalid work trigger envelope' }, 400);
-          const claim = await workerState.db.rpc('atax_work_trigger_claim_dispatch_v1', { trigger_id_in: triggerId, worker_id_in: workerState.workerId, dispatch_token_in: dispatchToken });
-          if (!claim?.claimed) return json({ error: 'Trigger unavailable' }, 409);
+          body = (await request.json()) as Record<string, unknown>;
+        } catch {
+          return json({ error: 'Invalid JSON body' }, 400);
+        }
+        try {
+          const triggerId = String(body?.trigger_id || '');
+          const dispatchToken = String(body?.dispatch_token || '');
+          if (!/^[0-9a-f-]{36}$/i.test(triggerId) || !/^[0-9a-f-]{36}$/i.test(dispatchToken)) {
+            return json({ error: 'Invalid work trigger envelope' }, 400);
+          }
+          const claim = await workerState.db.rpc('atax_work_trigger_claim_dispatch_v1', {
+            trigger_id_in: triggerId,
+            worker_id_in: workerState.workerId,
+            dispatch_token_in: dispatchToken,
+          });
+          if (!claim?.claimed) return json({ error: 'Trigger unavailable', reason: claim?.reason }, 409);
           const result = await executeAtaxWorkTrigger(env, claim.trigger, workerState.workerId);
           return json(result, result.ok ? 200 : 502);
         } catch (error) {
           return json({ error: error instanceof Error ? error.message : 'Work Trigger execution failed' }, 502);
         }
+      }
+
+      if (String(env.APP_URL || '').trim()) {
+        const task = ensureWorkerRegistered(env);
+        const waitUntil = (ctx as { waitUntil?: (promise: Promise<unknown>) => void } | undefined)?.waitUntil;
+        if (waitUntil) waitUntil(task); else await task;
       }
 
       if (
