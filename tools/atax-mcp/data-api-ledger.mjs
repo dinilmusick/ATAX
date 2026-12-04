@@ -171,6 +171,9 @@ export const INSTANCE_CONTROL_PLANE_RPCS = Object.freeze(new Set([
   'atax_work_socket_upsert_v1',
   'atax_work_socket_set_intelligence_v1',
   'atax_work_socket_discover_v1',
+  'atax_agent_attach_socket_v1',
+  'atax_agent_complete_v1',
+  'atax_model_routing_evidence_finalize_v1',
 ]));
 
 export const CONTROL_PLANE_RPC_ALLOWLIST = Object.freeze(new Set([
