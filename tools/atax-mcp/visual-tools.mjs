@@ -705,8 +705,13 @@ export const visualTools = [
     one('delete flow edge', {
       id: S.text('Custom edge ID to remove', 120),
     }, ['id']),
-    async (args) => {
-      return deleteCustomEdge(args.id);
+    async (args, db) => {
+      const existingEdge = listCustomEdges().find((e) => e.id === args.id);
+      const result = deleteCustomEdge(args.id);
+      if (existingEdge?.scopeKey?.startsWith('workflow:')) {
+        await persistWorkflowToSupabase(db, existingEdge.scopeKey.slice('workflow:'.length));
+      }
+      return result;
     }
   ),
 
@@ -1568,7 +1573,18 @@ export const visualTools = [
       scope_key: S.optText('Optional canvas scope key filter', 120),
     }),
     async (args, db) => {
-      const result = resetVisualState(args.target || 'all', args.scope_key);
+      const target = args.target || 'all';
+      const scopeKey = args.scope_key;
+      const workflowsBefore =
+        target === 'all' || target === 'workflows' ? listWorkflows().map((w) => w.id) : [];
+      const clearedWorkflowIds =
+        target === 'workflows' && scopeKey && scopeKey.startsWith('workflow:')
+          ? [scopeKey.slice('workflow:'.length)]
+          : workflowsBefore;
+      const result = resetVisualState(target, scopeKey);
+      for (const wfId of clearedWorkflowIds) {
+        await persistWorkflowToSupabase(db, wfId, true);
+      }
       await persistVisualStateToSupabase(db);
       return result;
     }
