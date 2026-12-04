@@ -111,7 +111,7 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
       )}
 
       <div className="relative z-10 w-full h-full flex flex-row items-center px-9 py-2.5">
-        <div className="w-1/2 h-full flex items-center justify-center shrink-0 overflow-hidden">
+        <div className="w-[64%] h-full flex items-center justify-center shrink-0 overflow-hidden">
           <SpriteIcon
             packId={variable.customIconId}
             fallbackRole="object_variable"
@@ -119,10 +119,10 @@ export const ObjectVariableNode = React.memo(function ObjectVariableNode({
               isActive: Boolean(variable.isActiveUsage),
               status: variable.isActiveUsage ? 'active' : 'idle',
             })}
-            size={64}
+            size={80}
           />
         </div>
-        <div className="w-1/2 h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
+        <div className="w-[64%] h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
           <span
             title={variable.name}
             className="font-display w-full text-center"
@@ -445,7 +445,7 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
       )}
 
       <div className="relative z-10 w-full h-full flex flex-row items-center px-10 py-2.5">
-        <div className="w-1/2 h-full flex items-center justify-center shrink-0 overflow-hidden">
+        <div className="w-[64%] h-full flex items-center justify-center shrink-0 overflow-hidden">
           <SpriteIcon
             packId={evalNode.customIconId}
             fallbackRole="eval_node"
@@ -453,10 +453,10 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
               evalStatus: effectiveStatus,
               isActive: Boolean(evalNode.isActiveUsage),
             })}
-            size={72}
+            size={88}
           />
         </div>
-        <div className="w-1/2 h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
+        <div className="w-[64%] h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
           <span
             title={evalNode.title}
             className="font-display w-full text-center"

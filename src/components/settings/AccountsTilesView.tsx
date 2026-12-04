@@ -278,13 +278,13 @@ export function AccountsTilesView({
                 }
                 body={
                   <div className="w-full h-full flex flex-row items-center">
-                    <div className="w-1/2 h-full flex items-center justify-center shrink-0 overflow-hidden">
+                    <div className="w-[64%] h-full flex items-center justify-center shrink-0 overflow-hidden">
                       <ServiceBrandIcon
                         providerId={acct.provider}
                         className="w-9 h-9 text-[var(--atax-theme-node-text)] shrink-0"
                       />
                     </div>
-                    <div className="w-1/2 h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
+                    <div className="w-[64%] h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
                       <span
                         className="font-mono w-full text-center"
                         style={getNodeTitleWrapStyle('var(--atax-theme-node-text)', aliasLayout)}

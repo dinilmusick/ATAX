@@ -2578,13 +2578,13 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
                       >
                         <Trash2 className="w-3 h-3" />
                       </span>
-                      <div className="w-1/2 h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden">
+                      <div className="w-[64%] h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden">
                         <Workflow
                           className="w-10 h-10 text-[var(--atax-theme-accent)] shrink-0"
                           aria-hidden="true"
                         />
                       </div>
-                      <div className="w-1/2 h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden pr-1">
+                      <div className="w-[64%] h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden pr-1">
                         <div
                           className="atax-text-node-title font-semibold text-center w-full"
                           style={getNodeTitleWrapStyle('var(--atax-theme-node-text)', layout)}

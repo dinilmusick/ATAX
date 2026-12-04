@@ -1,7 +1,22 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-04T10:34:35.071Z",
-  "stickyNotes": [],
+  "updatedAt": "2026-12-04T11:12:17.519Z",
+  "stickyNotes": [
+    {
+      "x": 883,
+      "y": 908,
+      "id": "sticky-1796381663551-y7ncr",
+      "name": "Context 1",
+      "text": "",
+      "color": "#E3E0C9",
+      "width": 220,
+      "height": 164,
+      "isProxy": false,
+      "readOnly": false,
+      "scopeKey": "visions:vision:custom-vision-1796379294260-qc607",
+      "sourceNoteId": null
+    }
+  ],
   "groupBoxes": [],
   "branchingNodes": [
     {
@@ -19,12 +34,44 @@
         "Fallback"
       ],
       "description": "Evaluates an incoming flow and routes execution to one output branch."
+    },
+    {
+      "x": 1320,
+      "y": 1588,
+      "id": "branch-single_in_multi_out-1796382590392-jumbs",
+      "kind": "single_in_multi_out",
+      "rule": "Condition Match",
+      "title": "Single-In Router",
+      "scopeKey": "visions:root",
+      "portCount": 3,
+      "portLabels": [
+        "Route A",
+        "Route B",
+        "Fallback"
+      ],
+      "description": "Evaluates an incoming flow and routes execution to one output branch."
+    },
+    {
+      "x": 1629,
+      "y": 1513,
+      "id": "branch-fan_out-1796382600031-nk18g",
+      "kind": "fan_out",
+      "rule": "Parallel Broadcast",
+      "title": "Fan-Out Fork",
+      "scopeKey": "visions:root",
+      "portCount": 3,
+      "portLabels": [
+        "Lane 1",
+        "Lane 2",
+        "Lane 3"
+      ],
+      "description": "Dispatches an incoming signal concurrently across every connected output lane."
     }
   ],
   "customDomainNodes": [
     {
-      "x": 1565,
-      "y": 1056,
+      "x": 1476,
+      "y": 933,
       "id": "custom-vision-1796374726588-hta3o",
       "title": "Custom Vision 1",
       "status": "active",
@@ -111,8 +158,8 @@
       "executionActorType": "agent"
     },
     {
-      "x": 1969,
-      "y": 1046,
+      "x": 2551,
+      "y": 1285,
       "id": "custom-vision-1796378678169-t4f0l",
       "title": "Custom Vision 2",
       "status": "active",
@@ -140,8 +187,8 @@
       ]
     },
     {
-      "x": 2350,
-      "y": 998,
+      "x": 2561,
+      "y": 891,
       "id": "custom-vision-1796379294260-qc607",
       "title": "Secondary Verification Vision",
       "status": "active",
@@ -167,6 +214,64 @@
           "valueType": "string"
         }
       ]
+    },
+    {
+      "x": 1346,
+      "y": 732,
+      "id": "custom-goal-1796381638519-zmooo",
+      "title": "Custom Goal 1",
+      "status": "active",
+      "parentId": "custom-vision-1796379294260-qc607",
+      "scopeKey": "visions:vision:custom-vision-1796379294260-qc607",
+      "subtitle": "flow",
+      "inputType": "string",
+      "domainKind": "goal",
+      "outputType": "string",
+      "description": "User-created flow node. Click to edit details or connect edges.",
+      "inputFields": [
+        {
+          "id": "fld_in_1",
+          "name": "input",
+          "valueType": "string"
+        }
+      ],
+      "readableKey": "GOAL-NEW-1",
+      "outputFields": [
+        {
+          "id": "fld_out_1",
+          "name": "output",
+          "valueType": "string"
+        }
+      ]
+    },
+    {
+      "x": 1204,
+      "y": 1277,
+      "id": "custom-vision-1796381731161-a5id6",
+      "title": "Custom Vision 4",
+      "status": "active",
+      "parentId": null,
+      "scopeKey": "visions:root",
+      "subtitle": "flow",
+      "inputType": "string",
+      "domainKind": "vision",
+      "outputType": "string",
+      "description": "User-created flow node. Click to edit details or connect edges.",
+      "inputFields": [
+        {
+          "id": "fld_in_1",
+          "name": "input",
+          "valueType": "string"
+        }
+      ],
+      "readableKey": "VIS-NEW-4",
+      "outputFields": [
+        {
+          "id": "fld_out_1",
+          "name": "output",
+          "valueType": "string"
+        }
+      ]
     }
   ],
   "objectVariables": [],
@@ -174,7 +279,7 @@
   "evalNodes": [],
   "customEdges": [
     {
-      "id": "cedge-1796380455790-ef53m",
+      "id": "cedge-1796381551164-0kk54",
       "label": "string",
       "typed": true,
       "source": "custom-vision-1796374726588-hta3o",
@@ -184,6 +289,54 @@
       "targetType": "string",
       "sourceHandle": "out-typed:string",
       "targetHandle": "in-typed:string"
+    },
+    {
+      "id": "cedge-1796381650816-ftguo",
+      "label": "capability",
+      "typed": true,
+      "source": "attcap-1796381650815-gwjyk",
+      "target": "custom-goal-1796381638519-zmooo",
+      "scopeKey": "visions:vision:custom-vision-1796379294260-qc607",
+      "sourceType": "any",
+      "targetType": "any",
+      "sourceHandle": "out-cap:capabilities",
+      "targetHandle": "in-cap:capabilities"
+    },
+    {
+      "id": "cedge-1796381658655-7jbab",
+      "label": "capability",
+      "typed": true,
+      "source": "attcap-1796381658655-9r3rm",
+      "target": "custom-goal-1796381638519-zmooo",
+      "scopeKey": "visions:vision:custom-vision-1796379294260-qc607",
+      "sourceType": "any",
+      "targetType": "any",
+      "sourceHandle": "out-cap:capabilities",
+      "targetHandle": "in-cap:capabilities"
+    },
+    {
+      "id": "cedge-1796381663551-6l2lc",
+      "label": "context",
+      "typed": true,
+      "source": "sticky-1796381663551-y7ncr",
+      "target": "custom-goal-1796381638519-zmooo",
+      "scopeKey": "visions:vision:custom-vision-1796379294260-qc607",
+      "sourceType": "any",
+      "targetType": "any",
+      "sourceHandle": "out-ctx:context",
+      "targetHandle": "in-ctx:context"
+    },
+    {
+      "id": "cedge-1796381738765-15psg",
+      "label": "capability",
+      "typed": true,
+      "source": "attcap-1796381738765-y5o84",
+      "target": "custom-vision-1796374726588-hta3o",
+      "scopeKey": "visions:root",
+      "sourceType": "any",
+      "targetType": "any",
+      "sourceHandle": "out-cap:capabilities",
+      "targetHandle": "in-cap:capabilities"
     }
   ],
   "workflows": [
@@ -209,14 +362,97 @@
   ],
   "workflowAspectNodes": [],
   "workflowSubWorkflowNodes": [],
-  "attachedCapabilities": [],
+  "attachedCapabilities": [
+    {
+      "x": 933,
+      "y": 617,
+      "id": "attcap-1796381650815-gwjyk",
+      "kind": "capability",
+      "title": "AI Agent and Tooling Engineering",
+      "scopeKey": "visions:vision:custom-vision-1796379294260-qc607",
+      "targetId": "skill-cap:23",
+      "targetSlug": "agent-systems-engineering",
+      "description": "Build reliable tool-using agents with explicit contracts, bounded orchestration, state management, and measurable evaluations."
+    },
+    {
+      "x": 798,
+      "y": 756,
+      "id": "attcap-1796381658655-9r3rm",
+      "kind": "capability",
+      "title": "Application Security Audit",
+      "scopeKey": "visions:vision:custom-vision-1796379294260-qc607",
+      "targetId": "skill-cap:8",
+      "targetSlug": "security-audit",
+      "description": "Audit application code and infrastructure for exploitable vulnerabilities, unsafe trust boundaries, and security regressions."
+    },
+    {
+      "x": 850,
+      "y": 1120,
+      "id": "attcap-1796381706000-wf17b",
+      "kind": "capability",
+      "title": "API Contract and Integration Design",
+      "scopeKey": "visions:root",
+      "targetId": "skill-cap:22",
+      "targetSlug": "api-contract-design",
+      "description": "Design stable contracts and integrations between services, packages, clients, and external providers."
+    },
+    {
+      "x": 925,
+      "y": 828,
+      "id": "attcap-1796381738765-y5o84",
+      "kind": "capability",
+      "title": "AI Agent and Tooling Engineering",
+      "scopeKey": "visions:root",
+      "targetId": "skill-cap:23",
+      "targetSlug": "agent-systems-engineering",
+      "description": "Build reliable tool-using agents with explicit contracts, bounded orchestration, state management, and measurable evaluations."
+    }
+  ],
   "scriptNodes": [],
   "taskSteps": [],
   "savedPositions": {
     "visions:root": {
+      "attcap-1796381706000-wf17b": {
+        "x": 850,
+        "y": 1120
+      },
       "custom-vision-1796374726588-hta3o": {
-        "x": 1565,
-        "y": 1056
+        "x": 1476,
+        "y": 933
+      },
+      "custom-vision-1796378678169-t4f0l": {
+        "x": 2551,
+        "y": 1285
+      },
+      "custom-vision-1796379294260-qc607": {
+        "x": 2561,
+        "y": 891
+      },
+      "custom-vision-1796381731161-a5id6": {
+        "x": 1204,
+        "y": 1277
+      },
+      "branch-fan_out-1796382600031-nk18g": {
+        "x": 1629,
+        "y": 1513
+      },
+      "branch-single_in_multi_out-1796382590392-jumbs": {
+        "x": 1320,
+        "y": 1588
+      }
+    },
+    "visions:vision:custom-vision-1796379294260-qc607": {
+      "attcap-1796381650815-gwjyk": {
+        "x": 933,
+        "y": 617
+      },
+      "attcap-1796381658655-9r3rm": {
+        "x": 798,
+        "y": 756
+      },
+      "custom-goal-1796381638519-zmooo": {
+        "x": 1346,
+        "y": 732
       }
     }
   },
@@ -227,9 +463,9 @@
       "zoom": 0.8934
     },
     "visions:root": {
-      "x": -1122.07,
-      "y": -625.88,
-      "zoom": 0.8394
+      "x": -562.25,
+      "y": -748.84,
+      "zoom": 0.6859
     },
     "workflow:wf-1796136349080-w1xtj": {
       "x": 0,
@@ -305,6 +541,11 @@
       "x": -1432.3,
       "y": -682.2,
       "zoom": 1.15
+    },
+    "visions:vision:custom-vision-1796379294260-qc607": {
+      "x": -452.43,
+      "y": -361.46,
+      "zoom": 0.7631
     },
     "visions:goal:33d82bfe-88a9-4d48-a277-3428daefaf5a": {
       "x": 491.13,

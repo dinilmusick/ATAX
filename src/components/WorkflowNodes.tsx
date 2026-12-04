@@ -145,7 +145,7 @@ export const CapabilityWorkflowNode = React.memo(function CapabilityWorkflowNode
         });
         return (
           <div className="relative z-10 w-full h-full flex flex-row items-center px-16 py-3">
-            <div className="w-1/2 h-full flex items-center justify-center shrink-0 overflow-hidden">
+            <div className="w-[64%] h-full flex items-center justify-center shrink-0 overflow-hidden">
               <SpriteIcon
                 packId={node.customIconId}
                 fallbackRole="capability"
@@ -153,10 +153,10 @@ export const CapabilityWorkflowNode = React.memo(function CapabilityWorkflowNode
                   isActive: Boolean(node.isActive),
                   status: cap?.status === 'deprecated' || cap?.status === 'disabled' ? 'blocked' : 'idle',
                 })}
-                size={84}
+                size={100}
               />
             </div>
-            <div className="w-1/2 h-full flex items-center justify-center min-w-0 overflow-hidden pl-2">
+            <div className="w-[64%] h-full flex items-center justify-center min-w-0 overflow-hidden pl-2">
               <h3
                 className="font-display w-full text-center"
                 style={getNodeTitleWrapStyle(titleColor, titleLayout)}
@@ -287,7 +287,7 @@ export const CapabilityAspectNode = React.memo(function CapabilityAspectNode({
         });
         return (
           <div className="relative z-10 w-full h-full flex flex-row items-center px-15 py-3">
-            <div className="w-1/2 h-full flex items-center justify-center shrink-0 overflow-hidden">
+            <div className="w-[64%] h-full flex items-center justify-center shrink-0 overflow-hidden">
               <SpriteIcon
                 packId={node.customIconId || aspectDefaultPackId(node.aspectKind)}
                 fallbackRole={'capability_aspect' satisfies SpriteRoleKey}
@@ -295,10 +295,10 @@ export const CapabilityAspectNode = React.memo(function CapabilityAspectNode({
                   isActive: Boolean(node.isActive),
                   status: node.isActive ? 'active' : 'idle',
                 })}
-                size={76}
+                size={92}
               />
             </div>
-            <div className="w-1/2 h-full flex items-center justify-center min-w-0 overflow-hidden pl-2">
+            <div className="w-[64%] h-full flex items-center justify-center min-w-0 overflow-hidden pl-2">
               <h4
                 className="font-display w-full text-center"
                 style={getNodeTitleWrapStyle(titleColor, titleLayout)}
@@ -415,17 +415,17 @@ export const SubWorkflowCallNode = React.memo(function SubWorkflowCallNode({
         });
         return (
           <div className="relative z-10 w-full h-full flex flex-row items-center px-16 py-3">
-            <div className="w-1/2 h-full flex items-center justify-center shrink-0 overflow-hidden">
+            <div className="w-[64%] h-full flex items-center justify-center shrink-0 overflow-hidden">
               <SpriteIcon
                 packId={node.customIconId}
                 fallbackRole="sub_workflow"
                 state={resolveNodeSpriteState({
                   status: node.targetWorkflow?.status || 'draft',
                 })}
-                size={76}
+                size={92}
               />
             </div>
-            <div className="w-1/2 h-full flex items-center justify-center min-w-0 overflow-hidden pl-2">
+            <div className="w-[64%] h-full flex items-center justify-center min-w-0 overflow-hidden pl-2">
               <h3
                 className="font-display w-full text-center"
                 style={getNodeTitleWrapStyle(titleColor, titleLayout)}

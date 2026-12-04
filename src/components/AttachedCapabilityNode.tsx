@@ -123,15 +123,15 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
       )}
 
       <div className="relative z-10 w-full h-full flex flex-row items-center px-3 py-2">
-        <div className="w-1/2 h-full flex items-center justify-center shrink-0 overflow-hidden">
+        <div className="w-[64%] h-full flex items-center justify-center shrink-0 overflow-hidden">
           <SpriteIcon
             packId={item.customIconId}
             fallbackRole={isWorkflow ? 'sub_workflow' : 'attached_capability'}
             state={spriteState}
-            size={56}
+            size={88}
           />
         </div>
-        <div className="w-1/2 h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
+        <div className="w-[64%] h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
           <span
             title={item.title}
             className="font-display w-full text-center"

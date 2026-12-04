@@ -270,15 +270,15 @@ const SystemNode = React.memo(function SystemNode({ data, selected }: NodeProps)
 
       {/* Node Body: 50% Left Icon (full height) + 50% Right Wrapped Centered Title */}
       <div className="relative z-10 w-full h-full flex flex-row items-center px-5 py-2 gap-2">
-        <div className="w-1/2 h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden">
+        <div className="w-[64%] h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden">
           <SpriteIcon
             packId={sys.customIconId}
             fallbackRole="system"
             state={resolveNodeSpriteState({ status: sys.status })}
-            size={68}
+            size={100}
           />
         </div>
-        <div className="w-1/2 h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden px-1">
+        <div className="w-[64%] h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden px-1">
           <h3
             className="atax-text-node-title w-full text-center m-0"
             style={getNodeTitleWrapStyle(titleColor, titleLayout)}
@@ -322,15 +322,15 @@ const SubsystemNode = React.memo(function SubsystemNode({ data, selected }: Node
 
       {/* Node Body: 50% Left Icon (full height) + 50% Right Wrapped Centered Title */}
       <div className="relative z-10 w-full h-full flex flex-row items-center px-6 py-1.5 gap-2">
-        <div className="w-1/2 h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden">
+        <div className="w-[64%] h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden">
           <SpriteIcon
             packId={sub.customIconId}
             fallbackRole="subsystem"
             state={resolveNodeSpriteState({ status: sub.status })}
-            size={52}
+            size={68}
           />
         </div>
-        <div className="w-1/2 h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden px-1">
+        <div className="w-[64%] h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden px-1">
           <h3
             className="atax-text-node-title w-full text-center m-0"
             style={getNodeTitleWrapStyle(titleColor, titleLayout)}

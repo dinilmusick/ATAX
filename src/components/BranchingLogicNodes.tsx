@@ -81,15 +81,15 @@ export const MultiInSingleOutNode = React.memo(function MultiInSingleOutNode({
         });
         return (
           <div className="relative z-10 w-full h-full flex flex-row items-center pl-14 pr-5 py-2.5">
-            <div className="w-1/2 h-full flex items-center justify-center shrink-0 overflow-hidden">
+            <div className="w-[64%] h-full flex items-center justify-center shrink-0 overflow-hidden">
               <SpriteIcon
                 packId={node.customIconId}
                 fallbackRole="multi_in_single_out"
                 state={node.spriteState || 'idle'}
-                size={72}
+                size={88}
               />
             </div>
-            <div className="w-1/2 h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
+            <div className="w-[64%] h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
               <h3
                 className="font-display w-full text-center"
                 style={getNodeTitleWrapStyle(titleColor, titleLayout)}
@@ -160,15 +160,15 @@ export const SingleInMultiOutNode = React.memo(function SingleInMultiOutNode({
         });
         return (
           <div className="relative z-10 w-full h-full flex flex-row items-center pl-5 pr-15 py-2.5">
-            <div className="w-1/2 h-full flex items-center justify-center shrink-0 overflow-hidden">
+            <div className="w-[64%] h-full flex items-center justify-center shrink-0 overflow-hidden">
               <SpriteIcon
                 packId={node.customIconId}
                 fallbackRole="single_in_multi_out"
                 state={node.spriteState || 'idle'}
-                size={72}
+                size={88}
               />
             </div>
-            <div className="w-1/2 h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
+            <div className="w-[64%] h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
               <h3
                 className="font-display w-full text-center"
                 style={getNodeTitleWrapStyle(titleColor, titleLayout)}
@@ -251,15 +251,15 @@ export const FanOutNode = React.memo(function FanOutNode({ data, selected }: Nod
         });
         return (
           <div className="relative z-10 w-full h-full flex flex-row items-center pl-5 pr-15 py-2.5">
-            <div className="w-1/2 h-full flex items-center justify-center shrink-0 overflow-hidden">
+            <div className="w-[64%] h-full flex items-center justify-center shrink-0 overflow-hidden">
               <SpriteIcon
                 packId={node.customIconId}
                 fallbackRole="fan_out"
                 state={node.spriteState || 'idle'}
-                size={72}
+                size={88}
               />
             </div>
-            <div className="w-1/2 h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
+            <div className="w-[64%] h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
               <h3
                 className="font-display w-full text-center"
                 style={getNodeTitleWrapStyle(titleColor, titleLayout)}

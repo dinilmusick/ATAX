@@ -99,7 +99,7 @@ function CapabilityTileGlyph({
   const spriteState = resolveNodeSpriteState({
     status: cap.status === 'deprecated' || cap.status === 'disabled' ? 'blocked' : 'idle',
   });
-  return <SpriteIcon packId={resolvedId} fallbackRole="capability_tile" state={spriteState} size={56} />;
+  return <SpriteIcon packId={resolvedId} fallbackRole="capability_tile" state={spriteState} size={88} />;
 }
 
 interface SkillCatalogViewProps {
@@ -422,10 +422,10 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
                 onDoubleClick={() => setEditingCapability(cap)}
                 className="h-[108px] px-2.5 py-2 bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)] rounded-sm flex flex-row items-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--atax-theme-accent)] cursor-pointer select-none overflow-hidden"
               >
-                <div className="w-1/2 h-full flex items-center justify-center shrink-0 overflow-hidden">
+                <div className="w-[64%] h-full flex items-center justify-center shrink-0 overflow-hidden">
                   <CapabilityTileGlyph cap={cap} iconPrefs={iconPrefs} />
                 </div>
-                <div className="w-1/2 h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
+                <div className="w-[64%] h-full flex items-center justify-center min-w-0 overflow-hidden pl-1.5">
                   <span
                     className="atax-text-node-title w-full text-center"
                     style={getNodeTitleWrapStyle('var(--atax-theme-node-text)', titleLayout)}
