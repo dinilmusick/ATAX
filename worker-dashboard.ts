@@ -181,6 +181,8 @@ export function createDashboardWorker(
           transports: ['dashboard', 'mcp', 'socket'],
           databaseTransport: conn.configured ? 'supabase-data-api' : 'unconfigured',
           supabaseHost: conn.hostLabel,
+          appUrlConfigured: Boolean(String(env.APP_URL || '').trim()),
+          workerRegistered: Boolean(workerState?.workerId),
           settings: { routes: true, authentication: 'instance-passkey' },
         });
       }
