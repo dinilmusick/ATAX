@@ -318,12 +318,11 @@ test('buildVisionsGoalsGraph renders ONLY visions at root and supports 4-level n
     edges: FIXTURE_VG_EDGES,
     scope: { level: 'root' },
   });
-  // Root MUST show ONLY Vision nodes (2 explicit + 1 derived fallback for standalone goal), zero goals/tasks
-  assert.equal(root.nodes.filter((n) => n.type === 'visionNode').length, 3);
+  // Root MUST show ONLY actual backend Vision nodes (2 explicit, no derived fallback for standalone goal)
+  assert.equal(root.nodes.filter((n) => n.type === 'visionNode').length, 2);
   assert.equal(root.nodes.filter((n) => n.type === 'goalNode').length, 0);
   assert.equal(root.nodes.filter((n) => n.type === 'taskNode').length, 0);
-  // Cross-vision dependency derived from goal-1 -> goal-standalone
-  assert.equal(root.edges.some((e) => e.source === 'vision-1' && e.target === 'vision-unassigned-goals'), true);
+  assert.equal(root.edges.some((e) => e.target === 'vision-unassigned-goals'), false);
 
   const insideVision1 = buildVisionsGoalsGraph({
     visions: FIXTURE_VISIONS,
@@ -343,8 +342,7 @@ test('buildVisionsGoalsGraph renders ONLY visions at root and supports 4-level n
     edges: FIXTURE_VG_EDGES,
     scope: { level: 'vision', visionId: 'vision-unassigned-goals' },
   });
-  assert.equal(insideFallbackVision.nodes.length, 1);
-  assert.equal(insideFallbackVision.nodes[0].id, 'goal-standalone');
+  assert.equal(insideFallbackVision.nodes.length, 0);
 
   const insideGoal1 = buildVisionsGoalsGraph({
     visions: FIXTURE_VISIONS,

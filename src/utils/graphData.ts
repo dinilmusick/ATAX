@@ -373,52 +373,13 @@ function buildStyledEdges(rawEdges: VisionGoalTaskEdge[], visibleIds: Set<string
 }
 
 /**
- * Guarantees every goal belongs to a Vision container so root always renders ONLY Visions.
+ * Preserves exact backend Visions and Goals without synthesizing fallback visions.
  */
 export function normalizeVisionsHierarchy(
   visions: VisionGraphNodeData[],
   goals: GoalGraphNodeData[]
 ): { visions: VisionGraphNodeData[]; goals: GoalGraphNodeData[] } {
-  const visionIds = new Set(visions.map((v) => v.id));
-  const orphanGoals = goals.filter((g) => !g.visionId || !visionIds.has(g.visionId));
-
-  if (orphanGoals.length === 0) {
-    return { visions, goals };
-  }
-
-  const fallbackVisionId = 'vision-unassigned-goals';
-  const nextGoals = goals.map((g) =>
-    !g.visionId || !visionIds.has(g.visionId) ? { ...g, visionId: fallbackVisionId } : g
-  );
-
-  const starts = orphanGoals
-    .map((g) => g.createdAt)
-    .filter((d): d is string => Boolean(d))
-    .sort((a, b) => Date.parse(a) - Date.parse(b));
-  const deadlines = orphanGoals
-    .map((g) => g.deadlineAt)
-    .filter((d): d is string => Boolean(d))
-    .sort((a, b) => Date.parse(a) - Date.parse(b));
-
-  const fallbackVision: VisionGraphNodeData = {
-    id: fallbackVisionId,
-    readableKey: 'VIS-GENERAL',
-    title: 'General Substrate Vision',
-    description: 'Container vision for substrate goals not yet bound to a specific vision target.',
-    targetType: 'system',
-    targetLabel: 'substrate',
-    status: orphanGoals.some((g) => g.status === 'blocked') ? 'blocked' : 'active',
-    goalsCount: orphanGoals.length,
-    createdAt: starts[0] ?? null,
-    deadlineAt: deadlines[0] ?? null,
-    isDerived: true,
-    position: { x: 24, y: 24 },
-  };
-
-  return {
-    visions: [...visions, fallbackVision],
-    goals: nextGoals,
-  };
+  return { visions, goals };
 }
 
 export function buildVisionsGoalsGraph(

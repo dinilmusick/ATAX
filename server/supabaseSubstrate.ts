@@ -776,89 +776,9 @@ export function createSubstrateService(
 
     const assignVisionsToAllGoals = (
       baseVisions: VisionGraphNodeData[],
-      rawGoals: GoalGraphNodeData[],
-      goalTargetsById: Map<string, { type: string; id: string }>
+      rawGoals: GoalGraphNodeData[]
     ): VisionGraphNodeData[] => {
       const resultVisions = baseVisions.map((v) => ({ ...v }));
-      const visionById = new Map(resultVisions.map((v) => [v.id, v]));
-      const visionByTargetSig = new Map<string, VisionGraphNodeData>();
-      for (const v of resultVisions) {
-        if (v.targetType && v.targetLabel) {
-          visionByTargetSig.set(`${v.targetType}:${v.targetLabel}`.toLowerCase(), v);
-          const resolvedSysKey = sysKeyById.get(v.targetLabel);
-          if (resolvedSysKey) {
-            visionByTargetSig.set(`system:${resolvedSysKey}`.toLowerCase(), v);
-          }
-        }
-      }
-
-      const formatBucketTitle = (targetType: string, targetId: string, systemKey?: string | null): string => {
-        if (systemKey && systemNameByKey.has(systemKey)) {
-          return systemNameByKey.get(systemKey)!;
-        }
-        const raw = (systemKey || targetId || targetType || 'General').trim();
-        if (!raw || raw === 'unspecified' || raw.startsWith('legacy-goal:')) {
-          return 'General Substrate Operations';
-        }
-        return raw
-          .replace(/[-_]+/g, ' ')
-          .replace(/\b\w/g, (ch) => ch.toUpperCase());
-      };
-
-      const derivedVisionsByKey = new Map<string, VisionGraphNodeData>();
-      for (const goal of rawGoals) {
-        if (goal.visionId && visionById.has(goal.visionId)) continue;
-
-        const targetInfo = goalTargetsById.get(goal.id);
-        const targetType = targetInfo?.type || 'system';
-        const targetId = targetInfo?.id || goal.systemKey || '';
-        const targetSig = targetId ? `${targetType}:${targetId}`.toLowerCase() : '';
-        const resolvedGoalTargetKey = targetId ? sysKeyById.get(targetId) : undefined;
-
-        const matchedVision =
-          (targetSig ? visionByTargetSig.get(targetSig) : undefined) ||
-          (resolvedGoalTargetKey
-            ? visionByTargetSig.get(`system:${resolvedGoalTargetKey}`.toLowerCase())
-            : undefined) ||
-          (goal.systemKey ? visionByTargetSig.get(`system:${goal.systemKey}`.toLowerCase()) : undefined);
-
-        if (matchedVision) {
-          goal.visionId = matchedVision.id;
-          continue;
-        }
-
-        const bucketRaw =
-          goal.systemKey ||
-          (targetId && targetId !== 'unspecified' && !targetId.startsWith('legacy-goal:')
-            ? `${targetType}:${targetId}`
-            : `domain:${goal.goalType || 'general'}`);
-        const bucketKey = bucketRaw.toLowerCase();
-
-        let derived = derivedVisionsByKey.get(bucketKey);
-        if (!derived) {
-          const derivedId = `vision-domain:${bucketKey}`;
-          const readableKey = `VIS-${bucketKey.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').toUpperCase().slice(0, 24) || 'CORE'}`;
-          derived = {
-            id: derivedId,
-            readableKey,
-            title: formatBucketTitle(targetType, targetId, goal.systemKey),
-            description: `Goals and workstreams scoped to ${targetId || goal.systemKey || goal.goalType || 'general substrate'}.`,
-            targetType,
-            targetLabel: targetId || goal.systemKey || goal.goalType || 'general',
-            status: 'active',
-            goalsCount: 0,
-            createdAt: goal.createdAt ?? null,
-            deadlineAt: goal.deadlineAt ?? null,
-            isDerived: true,
-            position: { x: 20 + resultVisions.length * 420, y: 20 },
-          };
-          derivedVisionsByKey.set(bucketKey, derived);
-          resultVisions.push(derived);
-          visionById.set(derived.id, derived);
-        }
-        goal.visionId = derived.id;
-      }
-
       const goalsPerVision = new Map<string, GoalGraphNodeData[]>();
       for (const g of rawGoals) {
         if (!g.visionId) continue;
@@ -1074,7 +994,7 @@ export function createSubstrateService(
           })
         : [];
 
-      const visions = assignVisionsToAllGoals(baseVisions, goals, goalTargetsById);
+      const visions = assignVisionsToAllGoals(baseVisions, goals);
       const propagated = propagateActivityStates(visions, goals, tasks);
 
       const edges: VisionGoalTaskEdge[] = [];
@@ -1229,7 +1149,7 @@ export function createSubstrateService(
         });
       });
 
-      const visions = assignVisionsToAllGoals([], goals, goalTargetsById);
+      const visions = assignVisionsToAllGoals([], goals);
       return { visions, goals, tasks, edges, fetchedAt };
     }
 

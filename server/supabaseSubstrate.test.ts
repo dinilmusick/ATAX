@@ -285,15 +285,15 @@ test('getVisionsGoalsGraph excludes sensitive lease tokens, hashes agent IDs, an
   assert.equal(capturedTaskUrl.includes('started_at.asc'), true);
   assert.equal(capturedTaskUrl.includes('created_at'), false);
 
-  // Explicit vision + derived fallback vision for unlinked g2
-  assert.equal(res.visions.length, 2);
+  // Strict backend parity: only explicit backend visions, no derived fallback vision for unlinked g2
+  assert.equal(res.visions.length, 1);
   assert.equal(res.visions.find((v) => v.id === 'v1')!.goalsCount, 1);
   assert.equal(res.goals.length, 2);
   const g1 = res.goals.find((g) => g.id === 'g1')!;
   const g2 = res.goals.find((g) => g.id === 'g2')!;
   assert.equal(g1.systemKey, 'ledger');
   assert.equal(g1.deadlineAt, futureExpiry);
-  assert.ok(g2.visionId && g2.visionId !== 'v1');
+  assert.equal(g2.visionId, null);
 
   const t1 = res.tasks.find((t) => t.id === 't1')!;
   assert.equal(t1.occupancy.leaseState, 'lease_valid');

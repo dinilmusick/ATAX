@@ -227,11 +227,9 @@ export async function pullVisualStateFromServer(): Promise<boolean> {
       writeJsonToStorage(STORAGE_KEYS.savedPositions, data.savedPositions, false);
     }
     if (data.savedViewports && typeof data.savedViewports === 'object' && !Array.isArray(data.savedViewports)) {
-      const existingViewports = loadSavedViewports();
-      saveSavedViewportsMap({
-        ...(data.savedViewports as Record<string, { x: number; y: number; zoom: number }>),
-        ...existingViewports,
-      });
+      saveSavedViewportsMap(
+        data.savedViewports as Record<string, { x: number; y: number; zoom: number }>
+      );
     }
     if (data.nodeColors && typeof data.nodeColors === 'object') {
       writeJsonToStorage(STORAGE_KEYS.colors, data.nodeColors, false);
