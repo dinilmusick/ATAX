@@ -102,6 +102,9 @@ export function createDashboardWorker(
   };
 
   return {
+    async scheduled(_controller: ScheduledController, env: Record<string, unknown> = {}, _ctx?: ExecutionContext) {
+      if (String(env.APP_URL || '').trim()) await ensureWorkerRegistered(env);
+    },
     async fetch(request: Request, env: Record<string, unknown> = {}, ctx?: unknown) {
       const url = new URL(request.url);
 
