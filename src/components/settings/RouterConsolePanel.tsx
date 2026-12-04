@@ -4,6 +4,8 @@ import type {
   RoutingEvaluationResponse,
   RoutingExecutionRecord,
 } from '../../types/substrate';
+import { Button } from '../ui/Button';
+import { SelectInput, TextInput } from '../ui/Surface';
 
 interface RouterConsolePanelProps {
   authenticated: boolean;
@@ -101,15 +103,17 @@ export function RouterConsolePanel({
             Capacity Gravity CI/CD &amp; Compute Router
           </div>
           {authenticated && (
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="icon"
+              themeSurface={false}
               aria-label="Refresh execution log"
               title="Refresh Log"
               onClick={() => void onRefreshExecutions()}
-              className="p-2 border border-[#3F2E27] text-[#D8CFC2] rounded-sm cursor-pointer"
+              className="border-[#3F2E27] text-[#D8CFC2]"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingExecutions ? 'animate-spin' : ''}`} />
-            </button>
+            </Button>
           )}
         </div>
         <div className="grid sm:grid-cols-4 gap-2 pt-1 text-[11px] font-mono">
@@ -138,7 +142,7 @@ export function RouterConsolePanel({
             <div className="grid md:grid-cols-4 gap-3 text-xs text-[#B9AA9D]">
               <label>
                 Router Mode
-                <select
+                <SelectInput
                   value={kind}
                   onChange={(e) => {
                     const next = e.target.value as 'ci_cd' | 'compute';
@@ -146,20 +150,20 @@ export function RouterConsolePanel({
                     if (next === 'ci_cd') setCapability('ci_cd');
                     else if (capability === 'ci_cd') setCapability('compute');
                   }}
-                  className="mt-1 w-full px-2.5 py-2 border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm"
+                  className="mt-1 w-full px-2.5 border-[#4A362D] bg-[#160E0C] text-[#F7F3EC]"
                 >
                   <option value="ci_cd">CI / CD Router (Tiers A → B → C → D)</option>
                   <option value="compute">Compute / Runtime Gravity</option>
-                </select>
+                </SelectInput>
               </label>
 
               {kind === 'compute' ? (
                 <label>
                   Target Capability
-                  <select
+                  <SelectInput
                     value={capability}
                     onChange={(e) => setCapability(e.target.value)}
-                    className="mt-1 w-full px-2.5 py-2 border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm"
+                    className="mt-1 w-full px-2.5 border-[#4A362D] bg-[#160E0C] text-[#F7F3EC]"
                   >
                     <option value="compute">compute</option>
                     <option value="containers">containers</option>
@@ -168,78 +172,78 @@ export function RouterConsolePanel({
                     <option value="cloud_shell">cloud_shell</option>
                     <option value="vm">vm</option>
                     <option value="inference">inference</option>
-                  </select>
+                  </SelectInput>
                 </label>
               ) : (
                 <label>
                   Source Host
-                  <select
+                  <SelectInput
                     value={sourceProvider}
                     onChange={(e) => setSourceProvider(e.target.value)}
-                    className="mt-1 w-full px-2.5 py-2 border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm"
+                    className="mt-1 w-full px-2.5 border-[#4A362D] bg-[#160E0C] text-[#F7F3EC]"
                   >
                     <option value="github">github</option>
                     <option value="gitlab">gitlab</option>
                     <option value="bitbucket">bitbucket</option>
                     <option value="azure_devops">azure_devops</option>
-                  </select>
+                  </SelectInput>
                 </label>
               )}
 
               <label>
                 Repository Visibility
-                <select
+                <SelectInput
                   value={visibility}
                   onChange={(e) => setVisibility(e.target.value as 'private' | 'public')}
-                  className="mt-1 w-full px-2.5 py-2 border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm"
+                  className="mt-1 w-full px-2.5 border-[#4A362D] bg-[#160E0C] text-[#F7F3EC]"
                 >
                   <option value="private">private</option>
                   <option value="public">public</option>
-                </select>
+                </SelectInput>
               </label>
 
               <label>
                 Runtime / OS
                 <div className="mt-1 flex gap-1.5">
-                  <input
+                  <TextInput
                     value={runtime}
                     onChange={(e) => setRuntime(e.target.value)}
                     placeholder="node"
-                    className="w-1/2 px-2 py-2 border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm font-mono"
+                    className="w-1/2 px-2 border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] font-mono"
                   />
-                  <input
+                  <TextInput
                     value={os}
                     onChange={(e) => setOs(e.target.value)}
                     placeholder="linux"
-                    className="w-1/2 px-2 py-2 border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm font-mono"
+                    className="w-1/2 px-2 border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] font-mono"
                   />
                 </div>
               </label>
 
               <label>
                 Memory (MB)
-                <input
+                <TextInput
                   value={memoryMb}
                   onChange={(e) => setMemoryMb(e.target.value)}
-                  className="mt-1 w-full px-2.5 py-2 border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm font-mono tabular-nums"
+                  className="mt-1 w-full px-2.5 border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] font-mono tabular-nums"
                 />
               </label>
 
               <label>
                 Persistent Storage (MB)
-                <input
+                <TextInput
                   value={persistentStorageMb}
                   onChange={(e) => setPersistentStorageMb(e.target.value)}
-                  className="mt-1 w-full px-2.5 py-2 border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm font-mono tabular-nums"
+                  className="mt-1 w-full px-2.5 border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] font-mono tabular-nums"
                 />
               </label>
 
               <label>
                 Timeout (seconds)
-                <input
+                <TextInput
                   value={timeoutSeconds}
                   onChange={(e) => setTimeoutSeconds(e.target.value)}
-                  className="mt-1 w-full px-2.5 py-2 border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm font-mono tabular-nums"
+                  className="mt-1 w-full px-2.5 border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] font-mono tabular-nums"
                 />
               </label>
             </div>
@@ -287,23 +291,27 @@ export function RouterConsolePanel({
             )}
 
             <div className="flex flex-wrap items-center gap-2.5">
-              <button
+              <Button
                 type="submit"
+                variant="primary"
+                size="lg"
                 disabled={evaluating}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[#C94A1B] text-white rounded-sm disabled:opacity-50"
+                className="bg-[#C94A1B] border-transparent text-white font-medium"
               >
                 <Activity className="w-3.5 h-3.5" />
                 {evaluating ? 'Evaluating...' : 'Evaluate Gravity Routing'}
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="secondary"
+                size="lg"
+                themeSurface={false}
                 disabled={executing}
                 onClick={() => void handleExecute()}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium border border-[#4A362D] bg-[#211613] text-[#F7F3EC] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50"
+                className="border-[#4A362D] bg-[#211613] text-[#F7F3EC] hover:border-[#DF6B3B] font-medium"
               >
                 <Play className="w-3.5 h-3.5 text-[#DF6B3B]" />
                 {executing ? 'Recording...' : 'Record Routing Plan'}
-              </button>
+              </Button>
             </div>
 
             {error && <div className="text-xs text-[#FF9A7B]">{error}</div>}

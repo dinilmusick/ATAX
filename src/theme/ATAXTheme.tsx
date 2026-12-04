@@ -149,40 +149,226 @@ function buildBundledBodyAssets(
   mode: ATAXThemeMode
 ): Record<string, string> {
   const isHex = themeId === 'hexcraft';
+  const themeHash = hashThemeId(themeId);
   const stroke = tokens.nodeBorder;
   const accent = tokens.accent;
   const panel = tokens.canvasPanel;
   const panelStrong = tokens.canvasPanelStrong;
   const innerAlpha = mode === 'light' ? '0.28' : '0.32';
   const cornerAlpha = mode === 'light' ? '0.75' : '0.85';
+  const detailAlpha = mode === 'light' ? '0.20' : '0.24';
+  const bgStrokeAlpha = mode === 'light' ? '0.12' : '0.11';
+  const bgSubtleAlpha = mode === 'light' ? '0.07' : '0.06';
 
-  const makeNodeBody = (fillColor: string, accentOverride?: string) => {
-    const edgeAccent = accentOverride || accent;
-    return isHex
-      ? svgDataUri(
-          `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 140" preserveAspectRatio="none">
-            <polygon points="14,2 266,2 278,14 278,126 266,138 14,138 2,126 2,14" fill="${fillColor}" stroke="${stroke}" stroke-width="2"/>
-            <polygon points="18,7 262,7 273,18 273,122 262,133 18,133 7,122 7,18" fill="none" stroke="${edgeAccent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
-            <path d="M2 22V14L14 2h12M254 2h12l12 12v8M2 118v8l12 12h12M254 138h12l12-12v-8" fill="none" stroke="${edgeAccent}" stroke-opacity="${cornerAlpha}" stroke-width="2.2"/>
-            <rect x="11" y="11" width="4" height="4" fill="${edgeAccent}" fill-opacity="0.7"/>
-            <rect x="265" y="11" width="4" height="4" fill="${edgeAccent}" fill-opacity="0.7"/>
-            <rect x="11" y="125" width="4" height="4" fill="${edgeAccent}" fill-opacity="0.7"/>
-            <rect x="265" y="125" width="4" height="4" fill="${edgeAccent}" fill-opacity="0.7"/>
-          </svg>`
-        )
-      : svgDataUri(
-          `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 280 140" preserveAspectRatio="none">
-            <rect x="2" y="2" width="276" height="136" rx="5" fill="${fillColor}" stroke="${stroke}" stroke-width="2"/>
-            <rect x="7" y="7" width="266" height="126" rx="3" fill="none" stroke="${edgeAccent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
-            <path d="M2 16L16 2M264 2L278 16M2 124L16 138M264 138L278 124" stroke="${edgeAccent}" stroke-opacity="${cornerAlpha}" stroke-width="1.75"/>
-            <circle cx="13" cy="13" r="2" fill="${edgeAccent}" fill-opacity="0.75"/>
-            <circle cx="267" cy="13" r="2" fill="${edgeAccent}" fill-opacity="0.75"/>
-            <circle cx="13" cy="127" r="2" fill="${edgeAccent}" fill-opacity="0.75"/>
-            <circle cx="267" cy="127" r="2" fill="${edgeAccent}" fill-opacity="0.75"/>
-          </svg>`
-        );
-  };
+  const makeCorners = (accentColor: string) =>
+    isHex
+      ? `<path d="M2 20V12L12 2h10M258 2h10l10 10v8M2 120v8l10 10h10M258 138h10l10-10v-8" fill="none" stroke="${accentColor}" stroke-opacity="${cornerAlpha}" stroke-width="2"/>`
+      : `<path d="M2 16L16 2M264 2L278 16M2 124L16 138M264 138L278 124" stroke="${accentColor}" stroke-opacity="${cornerAlpha}" stroke-width="1.6"/>`;
 
+  const makeRivets = (accentColor: string, cx1 = 13, cx2 = 267, cy1 = 13, cy2 = 127) =>
+    isHex
+      ? `<rect x="${cx1 - 2}" y="${cy1 - 2}" width="4" height="4" fill="${accentColor}" fill-opacity="0.72"/><rect x="${cx2 - 2}" y="${cy1 - 2}" width="4" height="4" fill="${accentColor}" fill-opacity="0.72"/><rect x="${cx1 - 2}" y="${cy2 - 2}" width="4" height="4" fill="${accentColor}" fill-opacity="0.72"/><rect x="${cx2 - 2}" y="${cy2 - 2}" width="4" height="4" fill="${accentColor}" fill-opacity="0.72"/>`
+      : `<circle cx="${cx1}" cy="${cy1}" r="2" fill="${accentColor}" fill-opacity="0.72"/><circle cx="${cx2}" cy="${cy1}" r="2" fill="${accentColor}" fill-opacity="0.72"/><circle cx="${cx1}" cy="${cy2}" r="2" fill="${accentColor}" fill-opacity="0.72"/><circle cx="${cx2}" cy="${cy2}" r="2" fill="${accentColor}" fill-opacity="0.72"/>`;
+
+  const wrapNodeSvg = (inner: string, roleTag: string, viewBox = '0 0 280 140') =>
+    svgDataUri(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}" preserveAspectRatio="none" data-role="${roleTag}" data-theme="${themeId}" data-seed="${themeHash % 997}">${inner}</svg>`
+    );
+
+  // 1. Vision — Elevated architectural horizon crest & twin pilasters
+  const visionBody = wrapNodeSvg(
+    isHex
+      ? `<path d="M18 18 L140 3 L262 18 L276 34 L276 126 L262 137 L18 137 L4 126 L4 34 Z" fill="${tokens.nodeSystem}" stroke="${stroke}" stroke-width="2"/>
+         <path d="M24 24 L140 10 L256 24 L269 38 L269 121 L256 131 L24 131 L11 121 L11 38 Z" fill="none" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
+         <polygon points="140,4 146,10 140,16 134,10" fill="${accent}" fill-opacity="0.82"/>
+         <line x1="20" y1="34" x2="20" y2="122" stroke="${accent}" stroke-opacity="${detailAlpha}" stroke-width="1.5"/>
+         <line x1="260" y1="34" x2="260" y2="122" stroke="${accent}" stroke-opacity="${detailAlpha}" stroke-width="1.5"/>`
+      : `<path d="M6 34 Q140 2 274 34 L276 128 Q276 137 266 137 L14 137 Q4 137 4 128 Z" fill="${tokens.nodeSystem}" stroke="${stroke}" stroke-width="2"/>
+         <path d="M12 38 Q140 9 268 38 L270 124 Q270 131 262 131 L18 131 Q10 131 10 124 Z" fill="none" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
+         <circle cx="140" cy="14" r="3" fill="${accent}" fill-opacity="0.8"/>
+         <line x1="22" y1="44" x2="22" y2="122" stroke="${accent}" stroke-opacity="${detailAlpha}" stroke-width="1.4"/>
+         <line x1="258" y1="44" x2="258" y2="122" stroke="${accent}" stroke-opacity="${detailAlpha}" stroke-width="1.4"/>`,
+    'vision'
+  );
+
+  // 2. Goal — Tactical bastion hexagon with lateral reticle brackets
+  const goalBody = wrapNodeSvg(
+    `<polygon points="28,4 252,4 277,70 252,136 28,136 3,70" fill="${tokens.nodeSubsystem}" stroke="${stroke}" stroke-width="2"/>
+     <polygon points="33,10 247,10 270,70 247,130 33,130 10,70" fill="none" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
+     <path d="M18 52 L8 70 L18 88 M262 52 L272 70 L262 88" fill="none" stroke="${accent}" stroke-opacity="${cornerAlpha}" stroke-width="2"/>
+     ${makeRivets(accent, 36, 244, 18, 122)}`,
+    'goal'
+  );
+
+  // 3. Agent Task — Stepped armored chassis with corner circuit notches
+  const agentTaskBody = wrapNodeSvg(
+    `<polygon points="18,3 277,3 277,118 260,137 3,137 3,20" fill="${tokens.nodeCapability}" stroke="${stroke}" stroke-width="2"/>
+     <polygon points="22,9 271,9 271,115 256,131 9,131 9,24" fill="none" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
+     <path d="M3 26 L24 3 M254 137 L277 112" stroke="${accent}" stroke-opacity="${cornerAlpha}" stroke-width="2"/>
+     <line x1="26" y1="15" x2="86" y2="15" stroke="${accent}" stroke-opacity="0.55" stroke-width="1.8"/>
+     <line x1="194" y1="125" x2="250" y2="125" stroke="${accent}" stroke-opacity="0.55" stroke-width="1.8"/>`,
+    'agent_task'
+  );
+
+  // 4. Human Task — Drafted workbench tablet with top brass clasps
+  const humanTaskBody = wrapNodeSvg(
+    `<rect x="4" y="6" width="272" height="128" rx="${isHex ? 4 : 10}" fill="${tokens.nodeAnnotation}" stroke="${stroke}" stroke-width="2"/>
+     <rect x="10" y="12" width="260" height="116" rx="${isHex ? 2 : 7}" fill="none" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
+     <rect x="48" y="2" width="38" height="7" rx="2" fill="${accent}" fill-opacity="0.68"/>
+     <rect x="194" y="2" width="38" height="7" rx="2" fill="${accent}" fill-opacity="0.68"/>
+     <line x1="22" y1="118" x2="258" y2="118" stroke="${accent}" stroke-opacity="${detailAlpha}" stroke-width="1" stroke-dasharray="6 4"/>`,
+    'human_task'
+  );
+
+  // 5. System — Heavy octagonal fortress bastion with twin structural datum lines
+  const systemBody = wrapNodeSvg(
+    `<polygon points="22,3 258,3 277,22 277,118 258,137 22,137 3,118 3,22" fill="${tokens.nodeSystem}" stroke="${stroke}" stroke-width="2.2"/>
+     <polygon points="26,9 254,9 271,26 271,114 254,131 26,131 9,114 9,26" fill="none" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
+     ${makeCorners(accent)}
+     <line x1="36" y1="15" x2="244" y2="15" stroke="${accent}" stroke-opacity="0.35" stroke-width="1.5"/>
+     <line x1="36" y1="125" x2="244" y2="125" stroke="${accent}" stroke-opacity="0.35" stroke-width="1.5"/>`,
+    'system'
+  );
+
+  // 6. Subsystem — Asymmetric D-blade / starboard wing plate
+  const subsystemBody = wrapNodeSvg(
+    `<path d="M5 6 L228 6 L275 40 L275 100 L228 134 L5 134 Z" fill="${tokens.nodeSubsystem}" stroke="${stroke}" stroke-width="2"/>
+     <path d="M11 12 L224 12 L268 44 L268 96 L224 128 L11 128 Z" fill="none" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
+     <line x1="16" y1="16" x2="16" y2="124" stroke="${accent}" stroke-opacity="${cornerAlpha}" stroke-width="2.5"/>
+     <path d="M236 16 L266 44 M236 124 L266 96" stroke="${accent}" stroke-opacity="0.55" stroke-width="1.6"/>`,
+    'subsystem'
+  );
+
+  // 7. Capability — Runic lozenge vessel with center diamond ring
+  const capabilityBody = wrapNodeSvg(
+    `<polygon points="14,3 266,3 277,16 277,124 266,137 14,137 3,124 3,16" fill="${tokens.nodeCapability}" stroke="${stroke}" stroke-width="2"/>
+     <polygon points="22,9 258,9 270,22 270,118 258,131 22,131 10,118 10,22" fill="none" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
+     <polygon points="140,14 256,70 140,126 24,70" fill="none" stroke="${accent}" stroke-opacity="${detailAlpha}" stroke-width="1"/>
+     ${makeRivets(accent, 18, 262, 18, 122)}`,
+    'capability'
+  );
+
+  // 8. Capability Aspect — Stadium-end aspect capsule with dual side brackets
+  const capabilityAspectBody = wrapNodeSvg(
+    `<rect x="4" y="8" width="272" height="124" rx="44" fill="${tokens.nodeCapability}" stroke="${stroke}" stroke-width="2"/>
+     <rect x="11" y="14" width="258" height="112" rx="38" fill="none" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1.2"/>
+     <path d="M46 14 V126 M234 14 V126" stroke="${accent}" stroke-opacity="0.34" stroke-width="1.2"/>
+     <circle cx="26" cy="70" r="3" fill="${accent}" fill-opacity="0.6"/>
+     <circle cx="254" cy="70" r="3" fill="${accent}" fill-opacity="0.6"/>`,
+    'capability_aspect'
+  );
+
+  // 9. Sub-Workflow — Twin-portal nested composition frame
+  const subWorkflowBody = wrapNodeSvg(
+    `<rect x="3" y="3" width="274" height="134" rx="${isHex ? 2 : 6}" fill="${tokens.nodeCapability}" stroke="${stroke}" stroke-width="2"/>
+     <rect x="11" y="11" width="258" height="118" rx="${isHex ? 1 : 4}" fill="none" stroke="${accent}" stroke-opacity="0.52" stroke-width="1.5"/>
+     <rect x="18" y="18" width="244" height="104" rx="2" fill="none" stroke="${accent}" stroke-opacity="${detailAlpha}" stroke-width="1" stroke-dasharray="4 3"/>
+     <path d="M2 22V2h20M258 2h20v20M2 118v20h20M258 138h20v-20" fill="none" stroke="${accent}" stroke-opacity="${cornerAlpha}" stroke-width="2"/>`,
+    'sub_workflow'
+  );
+
+  // 10. Multi-In / Single-Out — Converging trapezoid funnel body
+  const misoBody = wrapNodeSvg(
+    `<polygon points="4,4 206,18 276,48 276,92 206,122 4,136" fill="${tokens.nodeBranching}" stroke="${stroke}" stroke-width="2"/>
+     <polygon points="11,12 203,24 268,52 268,88 203,116 11,128" fill="none" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
+     <path d="M18 36 L196 64 M18 70 L246 70 M18 104 L196 76" fill="none" stroke="${accent}" stroke-opacity="0.36" stroke-width="1.4"/>
+     <circle cx="252" cy="70" r="4" fill="${accent}" fill-opacity="0.72"/>`,
+    'multi_in_single_out'
+  );
+
+  // 11. Single-In / Multi-Out — Diverging prism router body
+  const simoBody = wrapNodeSvg(
+    `<polygon points="4,46 74,18 276,4 276,136 74,122 4,94" fill="${tokens.nodeBranching}" stroke="${stroke}" stroke-width="2"/>
+     <polygon points="12,51 77,24 269,12 269,128 77,116 12,89" fill="none" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
+     <path d="M32 70 L252 34 M32 70 L252 70 M32 70 L252 106" fill="none" stroke="${accent}" stroke-opacity="0.36" stroke-width="1.4"/>
+     <polygon points="28,64 36,70 28,76 20,70" fill="${accent}" fill-opacity="0.78"/>`,
+    'single_in_multi_out'
+  );
+
+  // 12. Fan-Out — Parallel terraced broadcast manifold
+  const fanOutBody = wrapNodeSvg(
+    `<path d="M4 52 L54 52 L82 6 L276 6 L276 134 L82 134 L54 88 L4 88 Z" fill="${tokens.nodeBranching}" stroke="${stroke}" stroke-width="2"/>
+     <path d="M11 58 L58 58 L86 13 L269 13 L269 127 L86 127 L58 82 L11 82 Z" fill="none" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
+     <line x1="92" y1="42" x2="256" y2="42" stroke="${accent}" stroke-opacity="0.32" stroke-width="1.2"/>
+     <line x1="92" y1="70" x2="256" y2="70" stroke="${accent}" stroke-opacity="0.42" stroke-width="1.4"/>
+     <line x1="92" y1="98" x2="256" y2="98" stroke="${accent}" stroke-opacity="0.32" stroke-width="1.2"/>`,
+    'fan_out'
+  );
+
+  // 13. Object Variable — Twin-capped data cartridge capsule
+  const objectVarBody = wrapNodeSvg(
+    `<rect x="3" y="10" width="274" height="120" rx="60" fill="${tokens.nodeObject}" stroke="${stroke}" stroke-width="2"/>
+     <rect x="10" y="17" width="260" height="106" rx="53" fill="none" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
+     <line x1="42" y1="20" x2="42" y2="120" stroke="${accent}" stroke-opacity="0.32" stroke-width="1.2"/>
+     <line x1="238" y1="20" x2="238" y2="120" stroke="${accent}" stroke-opacity="0.32" stroke-width="1.2"/>`,
+    'object_variable'
+  );
+
+  // 14. Field Break — Stepped split deconstructor frame with angled seam marks
+  const fieldBreakBody = wrapNodeSvg(
+    `<polygon points="10,4 134,4 144,14 154,4 270,4 277,14 277,126 270,136 154,136 144,126 134,136 10,136 3,126 3,14" fill="${tokens.nodeObject}" stroke="${stroke}" stroke-width="2"/>
+     <rect x="10" y="11" width="260" height="118" rx="3" fill="none" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
+     <path d="M144 16 L138 56 L150 84 L144 124" fill="none" stroke="${accent}" stroke-opacity="0.28" stroke-width="1.4" stroke-dasharray="3 3"/>`,
+    'field_break'
+  );
+
+  // 15. Eval Node — Shielded diamond-chevron gate frame
+  const evalNodeBody = wrapNodeSvg(
+    `<polygon points="140,2 276,30 264,114 140,138 16,114 4,30" fill="${tokens.nodeEval}" stroke="${stroke}" stroke-width="2"/>
+     <polygon points="140,9 268,35 257,109 140,131 23,109 12,35" fill="none" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
+     <polygon points="140,18 248,70 140,122 32,70" fill="none" stroke="${accent}" stroke-opacity="${detailAlpha}" stroke-width="1"/>`,
+    'eval_node'
+  );
+
+  // 16. Attached Capability — Compact socketed badge with right docking collar
+  const attachedCapBody = wrapNodeSvg(
+    `<path d="M12 4 L256 4 L276 26 L276 114 L256 136 L12 136 Q3 136 3 127 L3 13 Q3 4 12 4 Z" fill="${tokens.nodeCapability}" stroke="${stroke}" stroke-width="2"/>
+     <path d="M15 10 L252 10 L269 29 L269 111 L252 130 L15 130 Q9 130 9 124 L9 16 Q9 10 15 10 Z" fill="none" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
+     <rect x="260" y="48" width="12" height="44" rx="2" fill="${accent}" fill-opacity="0.25" stroke="${accent}" stroke-opacity="0.65" stroke-width="1.2"/>`,
+    'attached_capability'
+  );
+
+  // 17. Script Node — Recessed terminal frame with top header rail
+  const scriptNodeBody = wrapNodeSvg(
+    `<rect x="2" y="2" width="276" height="136" rx="3" fill="${tokens.nodeScript}" stroke="${stroke}" stroke-width="2"/>
+     <rect x="2" y="2" width="276" height="22" fill="${accent}" fill-opacity="0.12"/>
+     <line x1="2" y1="24" x2="278" y2="24" stroke="${accent}" stroke-opacity="0.48" stroke-width="1.2"/>
+     ${makeRivets(accent, 11, 269, 13, 129)}`,
+    'script_node'
+  );
+
+  // 18. Task Checklist — Tall architectural folio ledger with binding rail
+  const checklistBody = wrapNodeSvg(
+    `<rect x="2" y="2" width="276" height="136" rx="4" fill="${tokens.nodeSystem}" stroke="${stroke}" stroke-width="2"/>
+     <rect x="2" y="2" width="12" height="136" fill="${accent}" fill-opacity="0.16"/>
+     <line x1="14" y1="2" x2="14" y2="138" stroke="${accent}" stroke-opacity="0.48" stroke-width="1.4"/>
+     <line x1="18" y1="30" x2="272" y2="30" stroke="${accent}" stroke-opacity="0.28" stroke-width="1"/>
+     ${makeRivets(accent, 8, 268, 12, 128)}`,
+    'task_checklist'
+  );
+
+  // Generic fallbacks (also unique)
+  const defaultBody = wrapNodeSvg(
+    `<rect x="2" y="2" width="276" height="136" rx="${isHex ? 2 : 5}" fill="${tokens.nodeSystem}" stroke="${stroke}" stroke-width="2"/>
+     <rect x="7" y="7" width="266" height="126" rx="${isHex ? 1 : 3}" fill="none" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>
+     ${makeCorners(accent)}
+     ${makeRivets(accent)}`,
+    'default'
+  );
+
+  const taskFallbackBody = wrapNodeSvg(
+    `<polygon points="10,2 270,2 278,10 278,130 270,138 10,138 2,130 2,10" fill="${tokens.nodeCapability}" stroke="${stroke}" stroke-width="2"/>
+     <rect x="8" y="8" width="264" height="124" rx="2" fill="none" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>`,
+    'task'
+  );
+
+  const branchingFallbackBody = wrapNodeSvg(
+    `<polygon points="18,4 262,4 276,70 262,136 18,136 4,70" fill="${tokens.nodeBranching}" stroke="${stroke}" stroke-width="2"/>
+     <line x1="16" y1="70" x2="264" y2="70" stroke="${accent}" stroke-opacity="${innerAlpha}" stroke-width="1"/>`,
+    'branching'
+  );
+
+  // UI Surfaces & Per-Graph Canvas Backdrops
   const tileFrame = isHex
     ? svgDataUri(
         `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 112" preserveAspectRatio="none">
@@ -244,33 +430,121 @@ function buildBundledBodyAssets(
     </svg>`
   );
 
+  const canvasDefaultBackdrop = svgDataUri(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" data-role="canvas" data-theme="${themeId}">
+      <g fill="none" stroke="${accent}" stroke-opacity="${bgSubtleAlpha}" stroke-width="1">
+        <circle cx="600" cy="400" r="240"/>
+        <circle cx="600" cy="400" r="390" stroke-dasharray="6 10"/>
+        <line x1="80" y1="400" x2="1120" y2="400"/>
+        <line x1="600" y1="60" x2="600" y2="740"/>
+      </g>
+    </svg>`
+  );
+
+  const canvasVisionsBackdrop = svgDataUri(
+    isHex
+      ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" data-role="canvas_visions" data-theme="${themeId}">
+          <g fill="none" stroke="${accent}">
+            <polygon points="600,70 960,260 960,540 600,730 240,540 240,260" stroke-opacity="${bgStrokeAlpha}" stroke-width="1.2"/>
+            <polygon points="600,150 860,295 860,505 600,650 340,505 340,295" stroke-opacity="${bgSubtleAlpha}" stroke-width="1" stroke-dasharray="8 8"/>
+            <path d="M40 620 Q340 500 600 540 T1160 440" stroke-opacity="${bgStrokeAlpha}" stroke-width="1.2"/>
+            <path d="M40 700 Q360 570 620 610 T1160 520" stroke-opacity="${bgSubtleAlpha}" stroke-width="1"/>
+            <line x1="600" y1="30" x2="600" y2="770" stroke-opacity="${bgSubtleAlpha}" stroke-width="1"/>
+          </g>
+        </svg>`
+      : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" data-role="canvas_visions" data-theme="${themeId}">
+          <g fill="none" stroke="${accent}">
+            <circle cx="600" cy="420" r="190" stroke-opacity="${bgStrokeAlpha}" stroke-width="1.2"/>
+            <circle cx="600" cy="420" r="320" stroke-opacity="${bgSubtleAlpha}" stroke-width="1" stroke-dasharray="10 8"/>
+            <circle cx="600" cy="420" r="460" stroke-opacity="${bgSubtleAlpha}" stroke-width="1"/>
+            <path d="M0 640 C280 510 520 560 760 490 C940 438 1080 410 1200 440" stroke-opacity="${bgStrokeAlpha}" stroke-width="1.2"/>
+            <path d="M0 720 C300 595 540 630 800 565 C960 525 1090 505 1200 530" stroke-opacity="${bgSubtleAlpha}" stroke-width="1"/>
+            <line x1="600" y1="40" x2="600" y2="760" stroke-opacity="${bgSubtleAlpha}" stroke-width="1"/>
+          </g>
+        </svg>`
+  );
+
+  const canvasSystemsBackdrop = svgDataUri(
+    isHex
+      ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" data-role="canvas_systems" data-theme="${themeId}">
+          <g fill="none" stroke="${accent}">
+            <rect x="110" y="90" width="980" height="620" stroke-opacity="${bgSubtleAlpha}" stroke-width="1"/>
+            <polygon points="360,180 840,180 940,280 940,520 840,620 360,620 260,520 260,280" stroke-opacity="${bgStrokeAlpha}" stroke-width="1.3"/>
+            <line x1="110" y1="400" x2="1090" y2="400" stroke-opacity="${bgSubtleAlpha}" stroke-width="1" stroke-dasharray="6 8"/>
+            <line x1="600" y1="90" x2="600" y2="710" stroke-opacity="${bgSubtleAlpha}" stroke-width="1" stroke-dasharray="6 8"/>
+            <polygon points="180,140 240,140 260,160 260,220 240,240 180,240 160,220 160,160" stroke-opacity="${bgStrokeAlpha}" stroke-width="1"/>
+            <polygon points="960,560 1020,560 1040,580 1040,640 1020,660 960,660 940,640 940,580" stroke-opacity="${bgStrokeAlpha}" stroke-width="1"/>
+          </g>
+        </svg>`
+      : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" data-role="canvas_systems" data-theme="${themeId}">
+          <g fill="none" stroke="${accent}">
+            <rect x="90" y="80" width="1020" height="640" stroke-opacity="${bgSubtleAlpha}" stroke-width="1"/>
+            <polygon points="380,160 820,160 920,260 920,540 820,640 380,640 280,540 280,260" stroke-opacity="${bgStrokeAlpha}" stroke-width="1.2"/>
+            <line x1="90" y1="240" x2="1110" y2="240" stroke-opacity="${bgSubtleAlpha}" stroke-width="1"/>
+            <line x1="90" y1="560" x2="1110" y2="560" stroke-opacity="${bgSubtleAlpha}" stroke-width="1"/>
+            <line x1="340" y1="80" x2="340" y2="720" stroke-opacity="${bgSubtleAlpha}" stroke-width="1"/>
+            <line x1="860" y1="80" x2="860" y2="720" stroke-opacity="${bgSubtleAlpha}" stroke-width="1"/>
+            <path d="M120 140 h30 M135 125 v30 M1050 660 h30 M1065 645 v30" stroke-opacity="${bgStrokeAlpha}" stroke-width="1.4"/>
+          </g>
+        </svg>`
+  );
+
+  const canvasWorkflowsBackdrop = svgDataUri(
+    isHex
+      ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" data-role="canvas_workflows" data-theme="${themeId}">
+          <g fill="none" stroke="${accent}">
+            <path d="M0 190 H420 L480 250 H1200" stroke-opacity="${bgStrokeAlpha}" stroke-width="1.2"/>
+            <path d="M0 400 H1200" stroke-opacity="${bgSubtleAlpha}" stroke-width="1" stroke-dasharray="10 8"/>
+            <path d="M0 610 H720 L780 550 H1200" stroke-opacity="${bgStrokeAlpha}" stroke-width="1.2"/>
+            <polyline points="260,178 274,190 260,202" stroke-opacity="${bgStrokeAlpha}" stroke-width="1.3"/>
+            <polyline points="590,388 604,400 590,412" stroke-opacity="${bgStrokeAlpha}" stroke-width="1.3"/>
+            <polyline points="920,538 934,550 920,562" stroke-opacity="${bgStrokeAlpha}" stroke-width="1.3"/>
+          </g>
+        </svg>`
+      : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" data-role="canvas_workflows" data-theme="${themeId}">
+          <g fill="none" stroke="${accent}">
+            <path d="M0 200 H360 Q410 200 440 245 T520 290 H1200" stroke-opacity="${bgStrokeAlpha}" stroke-width="1.2"/>
+            <path d="M0 400 H1200" stroke-opacity="${bgSubtleAlpha}" stroke-width="1" stroke-dasharray="12 8"/>
+            <path d="M0 600 H660 Q710 600 740 555 T820 510 H1200" stroke-opacity="${bgStrokeAlpha}" stroke-width="1.2"/>
+            <polyline points="240,188 254,200 240,212" stroke-opacity="${bgStrokeAlpha}" stroke-width="1.3"/>
+            <polyline points="600,388 614,400 600,412" stroke-opacity="${bgStrokeAlpha}" stroke-width="1.3"/>
+            <polyline points="940,498 954,510 940,522" stroke-opacity="${bgStrokeAlpha}" stroke-width="1.3"/>
+          </g>
+        </svg>`
+  );
+
   return {
-    'node-body:default': makeNodeBody(tokens.nodeSystem),
-    'node-body:vision': makeNodeBody(tokens.nodeSystem),
-    'node-body:goal': makeNodeBody(tokens.nodeSubsystem),
-    'node-body:agent_task': makeNodeBody(tokens.nodeCapability),
-    'node-body:human_task': makeNodeBody(tokens.nodeAnnotation),
-    'node-body:system': makeNodeBody(tokens.nodeSystem),
-    'node-body:subsystem': makeNodeBody(tokens.nodeSubsystem),
-    'node-body:capability': makeNodeBody(tokens.nodeCapability),
-    'node-body:capability_aspect': makeNodeBody(tokens.nodeCapability),
-    'node-body:sub_workflow': makeNodeBody(tokens.nodeCapability),
-    'node-body:branching': makeNodeBody(tokens.nodeBranching),
-    'node-body:multi_in_single_out': makeNodeBody(tokens.nodeBranching),
-    'node-body:single_in_multi_out': makeNodeBody(tokens.nodeBranching),
-    'node-body:fan_out': makeNodeBody(tokens.nodeBranching),
-    'node-body:object_variable': makeNodeBody(tokens.nodeObject),
-    'node-body:field_break': makeNodeBody(tokens.nodeObject),
-    'node-body:eval_node': makeNodeBody(tokens.nodeEval),
-    'node-body:attached_capability': makeNodeBody(tokens.nodeCapability),
-    'node-body:script_node': makeNodeBody(tokens.nodeScript),
-    'node-body:task_checklist': makeNodeBody(tokens.nodeCapability),
+    'node-body:default': defaultBody,
+    'node-body:task': taskFallbackBody,
+    'node-body:branching': branchingFallbackBody,
+    'node-body:vision': visionBody,
+    'node-body:goal': goalBody,
+    'node-body:agent_task': agentTaskBody,
+    'node-body:human_task': humanTaskBody,
+    'node-body:system': systemBody,
+    'node-body:subsystem': subsystemBody,
+    'node-body:capability': capabilityBody,
+    'node-body:capability_aspect': capabilityAspectBody,
+    'node-body:sub_workflow': subWorkflowBody,
+    'node-body:multi_in_single_out': misoBody,
+    'node-body:single_in_multi_out': simoBody,
+    'node-body:fan_out': fanOutBody,
+    'node-body:object_variable': objectVarBody,
+    'node-body:field_break': fieldBreakBody,
+    'node-body:eval_node': evalNodeBody,
+    'node-body:attached_capability': attachedCapBody,
+    'node-body:script_node': scriptNodeBody,
+    'node-body:task_checklist': checklistBody,
     'ui:tile': tileFrame,
     'ui:button': buttonFrame,
     'ui:panel': panelFrame,
     'ui:section': sectionFrame,
     'ui:topbar': topbarFrame,
     'ui:toolbar': toolbarFrame,
+    'ui:canvas': canvasDefaultBackdrop,
+    'ui:canvas_visions': canvasVisionsBackdrop,
+    'ui:canvas_systems': canvasSystemsBackdrop,
+    'ui:canvas_workflows': canvasWorkflowsBackdrop,
   };
 }
 

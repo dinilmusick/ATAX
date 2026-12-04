@@ -8,6 +8,8 @@ import type {
 import { DEFAULT_NODE_BODY_COLORS, NODE_COLOR_PRESETS } from '../utils/graphAnnotations';
 import { resolveNodeSpriteIconId } from '../utils/spriteIcons';
 import { SpriteIconPicker } from './SpriteIconPicker';
+import { Button } from './ui/Button';
+import { Surface } from './ui/Surface';
 
 interface GraphAppearancePopoverProps {
   open: boolean;
@@ -44,11 +46,11 @@ export function GraphAppearancePopover({
   if (!open) return null;
 
   return (
-    <div
+    <Surface
+      variant="panel"
       role="dialog"
-      data-theme-surface="panel"
       aria-label="Node colors, sprite icons, and deadline highlights"
-      className="absolute top-16 right-4 z-40 w-80 max-h-[calc(100vh-140px)] overflow-y-auto bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] shadow-2xl rounded-sm text-[var(--atax-theme-node-text)] p-4 space-y-4"
+      className="absolute top-16 right-4 z-40 w-80 max-h-[calc(100vh-140px)] overflow-y-auto text-[var(--atax-theme-node-text)] p-4 space-y-4"
     >
       <div className="flex items-center justify-between gap-2 border-b border-[var(--atax-theme-node-border)] pb-2.5">
         <div className="inline-flex items-center gap-2 atax-text-label font-bold text-[#DFE4D8]">
@@ -56,26 +58,26 @@ export function GraphAppearancePopover({
           <span>Node Appearance</span>
         </div>
         <div className="flex items-center gap-1">
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="iconXs"
             onClick={() => {
               onResetColors();
               onResetIcons?.();
             }}
             title="Reset default node colors & icons"
             aria-label="Reset default node colors and icons"
-            className="p-1 text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)] hover:bg-[var(--atax-theme-canvas-panel-strong)] rounded-xs cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="ghost"
+            size="iconXs"
             onClick={onClose}
             aria-label="Close appearance panel"
-            className="p-1 text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)] hover:bg-[var(--atax-theme-canvas-panel-strong)] rounded-xs cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
-          </button>
+          </Button>
         </div>
       </div>
 
@@ -103,21 +105,22 @@ export function GraphAppearancePopover({
                 </label>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                {NODE_COLOR_PRESETS.map((preset) => (
-                  <button
-                    key={`${key}-${preset.color}`}
-                    type="button"
-                    aria-label={`Set ${label} color to ${preset.label}`}
-                    title={preset.label}
-                    onClick={() => onChangeTypeColor(key, preset.color)}
-                    className={`w-4 h-4 rounded-xs border transition-transform cursor-pointer ${
-                      current.toLowerCase() === preset.color.toLowerCase()
-                        ? 'border-[var(--atax-theme-node-text)] scale-110 ring-1 ring-[var(--atax-theme-node-text)]'
-                        : 'border-white/25 hover:scale-105'
-                    }`}
-                    style={{ backgroundColor: preset.color }}
-                  />
-                ))}
+                {NODE_COLOR_PRESETS.map((preset) => {
+                  const isActive = current.toLowerCase() === preset.color.toLowerCase();
+                  return (
+                    <Button
+                      key={`${key}-${preset.color}`}
+                      variant="swatch"
+                      size="none"
+                      active={isActive}
+                      aria-label={`Set ${label} color to ${preset.label}`}
+                      title={preset.label}
+                      onClick={() => onChangeTypeColor(key, preset.color)}
+                      className="w-4 h-4 rounded-xs transition-transform"
+                      style={{ backgroundColor: preset.color }}
+                    />
+                  );
+                })}
               </div>
               {iconPrefs && onChangeTypeIcon && (
                 <SpriteIconPicker
@@ -160,6 +163,6 @@ export function GraphAppearancePopover({
           </div>
         </div>
       )}
-    </div>
+    </Surface>
   );
 }

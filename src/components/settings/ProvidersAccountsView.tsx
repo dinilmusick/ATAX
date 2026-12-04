@@ -20,6 +20,8 @@ import {
 } from '../../libraries/providerCatalog';
 import type { ProviderAccountSummary, ProviderTestResult } from '../../types/substrate';
 import { StatusLed } from '../StatusLed';
+import { Button } from '../ui/Button';
+import { SelectInput, TextInput } from '../ui/Surface';
 
 const CAPABILITY_FILTERS = [
   { id: 'all', label: 'All Capabilities' },
@@ -173,20 +175,23 @@ export function ProvidersAccountsView({
               : PROVIDER_CATALOG.filter((p) => p.capabilities.includes(f.id)).length;
           const active = capabilityFilter === f.id;
           return (
-            <button
+            <Button
               key={f.id}
-              type="button"
+              variant="tab"
+              size="sm"
+              themeSurface={false}
+              active={active}
               role="tab"
               aria-selected={active}
               onClick={() => setCapabilityFilter(f.id)}
-              className={`px-2.5 py-1.5 text-xs font-medium border rounded-sm whitespace-nowrap transition-colors tabular-nums ${
+              className={`font-sans text-xs rounded-sm whitespace-nowrap tabular-nums ${
                 active
                   ? 'border-[#DF6B3B] bg-[#291711] text-[#F7F3EC]'
                   : 'border-[#3F2E27] bg-[#1A110E] text-[#A89688] hover:text-[#F7F3EC]'
               }`}
             >
               {f.label} <span className="text-[#8F7B70] ml-1">{count}</span>
-            </button>
+            </Button>
           );
         })}
       </div>
@@ -214,21 +219,25 @@ export function ProvidersAccountsView({
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
+                      size="none"
+                      themeSurface={false}
                       onClick={() => selectProvider(entry.id)}
-                      className="text-left text-xs font-semibold text-[#F7F3EC] hover:text-[#DF6B3B]"
+                      className="text-left text-xs font-semibold text-[#F7F3EC] hover:text-[#DF6B3B] hover:bg-transparent justify-start"
                     >
                       {entry.label}
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="iconXs"
+                      themeSurface={false}
                       aria-label={`Inspect ${entry.label} spec`}
                       onClick={() => onInspectProvider(entry)}
-                      className="p-1 text-[#8F7B70] hover:text-[#DF6B3B] rounded-sm shrink-0"
+                      className="text-[#8F7B70] hover:text-[#DF6B3B] hover:bg-transparent shrink-0"
                     >
                       <Info className="w-3.5 h-3.5" />
-                    </button>
+                    </Button>
                   </div>
                   <div className="mt-1 text-[11px] font-mono text-[#A89688] truncate">
                     {entry.capabilities.join(' · ')}
@@ -255,35 +264,37 @@ export function ProvidersAccountsView({
                   {activeEntry.label} Account
                 </h2>
               </div>
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="iconSm"
+                themeSurface={false}
                 aria-label="Inspect provider specification"
                 title="Inspect Spec"
                 onClick={() => onInspectProvider(activeEntry)}
-                className="p-1.5 border border-[#4A362D] text-[#D8CFC2] hover:border-[#DF6B3B] rounded-sm shrink-0 cursor-pointer"
+                className="border-[#4A362D] bg-transparent text-[#D8CFC2] hover:border-[#DF6B3B] shrink-0"
               >
                 <Info className="w-3.5 h-3.5 text-[#DF6B3B]" />
-              </button>
+              </Button>
             </div>
 
             <form onSubmit={handleSave} className="mt-3.5 grid md:grid-cols-3 gap-3">
               <label className="text-xs text-[#B9AA9D]">
                 Account Alias
-                <input
+                <TextInput
                   value={aliasInput}
                   onChange={(e) => setAliasInput(e.target.value)}
                   placeholder="PRIMARY"
-                  className="mt-1 w-full px-3 py-2 border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm font-mono"
+                  className="mt-1 w-full border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] font-mono"
                 />
               </label>
 
               <label className="text-xs text-[#B9AA9D]">
                 {activeEntry.accountIdLabel || 'Account / Org ID (optional)'}
-                <input
+                <TextInput
                   value={accountIdInput}
                   onChange={(e) => setAccountIdInput(e.target.value)}
                   placeholder={activeEntry.accountIdPlaceholder || 'optional-id'}
-                  className="mt-1 w-full px-3 py-2 border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm font-mono"
+                  className="mt-1 w-full border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] font-mono"
                 />
               </label>
 
@@ -291,22 +302,24 @@ export function ProvidersAccountsView({
                 <label>
                   Credential
                   <div className="relative mt-1">
-                    <input
+                    <TextInput
                       type={showCredential ? 'text' : 'password'}
                       autoComplete="new-password"
                       value={credentialInput}
                       onChange={(e) => setCredentialInput(e.target.value)}
                       placeholder={activeEntry.tokenPlaceholder}
-                      className="w-full px-3 py-2 pr-9 border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm font-mono"
+                      className="w-full pr-9 border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] font-mono"
                     />
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
+                      size="iconXs"
+                      themeSurface={false}
                       aria-label="Toggle credential visibility"
                       onClick={() => setShowCredential((v) => !v)}
-                      className="absolute right-2.5 top-2.5 text-[#8F7B70] hover:text-[#F7F3EC]"
+                      className="absolute right-2 top-2 text-[#8F7B70] hover:text-[#F7F3EC] hover:bg-transparent"
                     >
                       {showCredential ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
+                    </Button>
                   </div>
                 </label>
                 <a
@@ -343,46 +356,48 @@ export function ProvidersAccountsView({
                   return (
                     <label key={field.key} className="text-xs text-[#B9AA9D]">
                       {field.label}
-                      <select
+                      <SelectInput
                         value={String(rawVal)}
                         onChange={(e) =>
                           setMetadataInput((prev) => ({ ...prev, [field.key]: e.target.value }))
                         }
-                        className="mt-1 w-full px-3 py-2 border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm"
+                        className="mt-1 w-full border-[#4A362D] bg-[#160E0C] text-[#F7F3EC]"
                       >
                         {field.options.map((opt) => (
                           <option key={opt} value={opt}>
                             {opt}
                           </option>
                         ))}
-                      </select>
+                      </SelectInput>
                     </label>
                   );
                 }
                 return (
                   <label key={field.key} className="text-xs text-[#B9AA9D]">
                     {field.label}
-                    <input
+                    <TextInput
                       value={String(rawVal)}
                       onChange={(e) =>
                         setMetadataInput((prev) => ({ ...prev, [field.key]: e.target.value }))
                       }
                       placeholder={field.placeholder}
-                      className="mt-1 w-full px-3 py-2 border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm font-mono"
+                      className="mt-1 w-full border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] font-mono"
                     />
                   </label>
                 );
               })}
 
               <div className="md:col-span-3 flex flex-wrap items-center gap-2 pt-1">
-                <button
+                <Button
                   type="submit"
+                  variant="primary"
+                  size="lg"
                   disabled={saving}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[#C94A1B] text-white rounded-sm disabled:opacity-50"
+                  className="bg-[#C94A1B] border-transparent text-white font-medium"
                 >
                   <KeyRound className="w-3.5 h-3.5" />
                   {saving ? 'Saving...' : 'Save / Rotate Account'}
-                </button>
+                </Button>
               </div>
             </form>
 
@@ -462,91 +477,107 @@ export function ProvidersAccountsView({
 
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                           {entry && (
-                            <button
-                              type="button"
+                            <Button
+                              variant="secondary"
+                              size="iconSm"
+                              themeSurface={false}
                               aria-label="Inspect account"
                               title="Inspect"
                               onClick={() => onInspectProvider(entry, acct)}
-                              className="p-1.5 border border-[#4A362D] text-[#D8CFC2] rounded-sm cursor-pointer"
+                              className="border-[#4A362D] bg-transparent text-[#D8CFC2]"
                             >
                               <Info className="w-3.5 h-3.5" />
-                            </button>
+                            </Button>
                           )}
-                          <button
-                            type="button"
+                          <Button
+                            variant="secondary"
+                            size="iconSm"
+                            themeSurface={false}
                             aria-label="Probe account"
                             title="Probe"
                             disabled={busyKey === key}
                             onClick={() => void onTestAccount(acct)}
-                            className="p-1.5 border border-[#4A362D] text-[#D8CFC2] rounded-sm disabled:opacity-50 cursor-pointer"
+                            className="border-[#4A362D] bg-transparent text-[#D8CFC2]"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="iconSm"
+                            themeSurface={false}
                             aria-label="Refresh usage"
                             title="Usage"
                             disabled={busyKey === key}
                             onClick={() => void onRefreshUsage(acct)}
-                            className="p-1.5 border border-[#4A362D] text-[#D8CFC2] rounded-sm disabled:opacity-50 cursor-pointer"
+                            className="border-[#4A362D] bg-transparent text-[#D8CFC2]"
                           >
                             <RefreshCw className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="iconSm"
+                            themeSurface={false}
                             aria-label="Rotate credential"
                             title="Rotate"
                             disabled={busyKey === key}
                             onClick={() => startRotate(acct)}
-                            className="p-1.5 border border-[#4A362D] text-[#D8CFC2] rounded-sm disabled:opacity-50 cursor-pointer"
+                            className="border-[#4A362D] bg-transparent text-[#D8CFC2]"
                           >
                             <RotateCw className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="iconSm"
+                            themeSurface={false}
                             aria-label={acct.enabled ? 'Disable account' : 'Enable account'}
                             title={acct.enabled ? 'Disable' : 'Enable'}
                             disabled={busyKey === key}
                             onClick={() => void onToggleAccount(acct)}
-                            className="p-1.5 border border-[#4A362D] text-[#D8CFC2] rounded-sm disabled:opacity-50 cursor-pointer"
+                            className="border-[#4A362D] bg-transparent text-[#D8CFC2]"
                           >
                             <Power className="w-3.5 h-3.5" />
-                          </button>
+                          </Button>
                           {confirmDeleteKey === key ? (
                             <>
-                              <button
-                                type="button"
+                              <Button
+                                variant="danger"
+                                size="iconSm"
+                                themeSurface={false}
                                 aria-label="Confirm revoke"
                                 title="Confirm"
                                 onClick={() => {
                                   setConfirmDeleteKey(null);
                                   void onDeleteAccount(acct);
                                 }}
-                                className="p-1.5 border border-[#C83214] text-[#FF9A7B] rounded-sm cursor-pointer"
+                                className="border-[#C83214] bg-transparent text-[#FF9A7B] hover:bg-transparent"
                               >
                                 <Check className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="iconSm"
+                                themeSurface={false}
                                 aria-label="Cancel revoke"
                                 title="Cancel"
                                 onClick={() => setConfirmDeleteKey(null)}
-                                className="p-1.5 border border-[#3F2E27] text-[#A89688] rounded-sm cursor-pointer"
+                                className="border-[#3F2E27] text-[#A89688]"
                               >
                                 <X className="w-3.5 h-3.5" />
-                              </button>
+                              </Button>
                             </>
                           ) : (
-                            <button
-                              type="button"
+                            <Button
+                              variant="danger"
+                              size="iconSm"
+                              themeSurface={false}
                               aria-label="Revoke account"
                               title="Revoke"
                               disabled={busyKey === key}
                               onClick={() => setConfirmDeleteKey(key)}
-                              className="p-1.5 border border-[#4A362D] text-[#FF9A7B] rounded-sm disabled:opacity-50 cursor-pointer"
+                              className="border-[#4A362D] bg-transparent text-[#FF9A7B] hover:bg-transparent"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            </Button>
                           )}
                         </div>
                       </div>

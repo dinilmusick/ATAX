@@ -7,6 +7,7 @@ import { resolveNodeSpriteState } from '../utils/spriteIcons';
 import { SpriteIcon } from './SpriteIcon';
 import { useATAXTheme } from '../theme/ATAXTheme';
 import { HANDLE_ROLE_COLORS } from '../utils/handleColors';
+import { Button } from './ui/Button';
 
 export const ATTACHED_CAPABILITY_NODE_SIZE = { width: 210, height: 108 };
 
@@ -107,19 +108,20 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
       )}
 
       {item.onDelete && (
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="icon2xs"
           onClick={(e) => {
             e.stopPropagation();
             item.onDelete?.(item.id);
           }}
           style={{ color: palette.mutedColor }}
-          className={`absolute top-1.5 ${isActive ? 'right-11' : 'right-1.5'} z-20 opacity-0 group-hover:opacity-100 p-1 rounded hover:opacity-100 transition-opacity cursor-pointer`}
+          className={`absolute top-1.5 ${isActive ? 'right-11' : 'right-1.5'} z-20 opacity-0 group-hover:opacity-100 hover:opacity-100 hover:bg-transparent transition-opacity`}
           aria-label={`Remove ${item.title}`}
           title="Remove"
         >
           <Trash2 size={13} />
-        </button>
+        </Button>
       )}
 
       <div className="relative z-10 w-full h-full flex flex-row items-center px-3 py-2">

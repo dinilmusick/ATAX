@@ -1,10 +1,14 @@
 import React from 'react';
+import { Button, type ButtonSize, type ButtonVariant } from './ui/Button';
+import { cn } from '../utils/cn';
 
-interface IconButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+interface IconButtonProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'size'> {
   label: string;
   active?: boolean;
   tooltipSide?: 'top' | 'bottom' | 'left' | 'right';
-  variant?: 'default' | 'accent' | 'ivory';
+  variant?: ButtonVariant;
+  size?: Extract<ButtonSize, 'icon2xs' | 'iconXs' | 'iconSm' | 'icon' | 'iconLg'>;
+  themeSurface?: 'button' | 'tile' | false;
   children: React.ReactNode;
 }
 
@@ -13,7 +17,9 @@ export function IconButton({
   active = false,
   tooltipSide = 'bottom',
   variant = 'default',
-  className = '',
+  size = 'iconLg',
+  themeSurface,
+  className,
   children,
   ...props
 }: IconButtonProps) {
@@ -26,34 +32,26 @@ export function IconButton({
       ? 'left-full top-1/2 -translate-y-1/2 ml-2'
       : 'top-full left-1/2 -translate-x-1/2 mt-2';
 
-  const variantClasses =
-    variant === 'accent'
-      ? active
-        ? 'bg-[var(--atax-theme-accent)] text-[var(--atax-theme-text)] border-[var(--atax-theme-accent)]'
-        : 'bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-text)] border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)] hover:text-[var(--atax-theme-text)]'
-      : variant === 'ivory'
-      ? active
-        ? 'bg-[var(--atax-theme-text)] text-[var(--atax-theme-canvas)] border-[var(--atax-theme-text)]'
-        : 'bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-text-muted)] border-[var(--atax-theme-node-border)] hover:bg-[var(--atax-theme-canvas-panel-strong)] hover:text-[var(--atax-theme-text)]'
-      : active
-      ? 'bg-[var(--atax-theme-accent)] text-[var(--atax-theme-text)] border-[var(--atax-theme-accent)]'
-      : 'bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-text-muted)] border-[var(--atax-theme-node-border)] hover:bg-[var(--atax-theme-canvas-panel-strong)] hover:text-[var(--atax-theme-text)] hover:border-[var(--atax-theme-accent)]';
-
   return (
     <div className="relative inline-flex items-center justify-center">
-      <button
-        type="button"
-        data-theme-surface="button"
+      <Button
+        variant={variant}
+        size={size}
+        active={active}
+        themeSurface={themeSurface}
         aria-label={label}
         aria-pressed={active || undefined}
-        className={`peer relative inline-flex items-center justify-center w-10 h-10 border rounded-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--atax-theme-accent)] cursor-pointer ${variantClasses} ${className}`}
+        className={cn('peer relative', className)}
         {...props}
       >
         {children}
-      </button>
+      </Button>
       <span
         role="tooltip"
-        className={`pointer-events-none absolute ${tooltipPos} z-50 whitespace-nowrap bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-text)] border border-[var(--atax-theme-node-border)] shadow-md px-2.5 py-1 atax-text-small font-medium tracking-wide rounded-xs opacity-0 peer-hover:opacity-100 peer-focus-visible:opacity-100 transition-opacity duration-150`}
+        className={cn(
+          'pointer-events-none absolute z-50 whitespace-nowrap bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-text)] border border-[var(--atax-theme-node-border)] shadow-md px-2.5 py-1 atax-text-small font-medium tracking-wide rounded-xs opacity-0 peer-hover:opacity-100 peer-focus-visible:opacity-100 transition-opacity duration-150',
+          tooltipPos
+        )}
       >
         {label}
       </span>

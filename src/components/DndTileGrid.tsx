@@ -14,6 +14,7 @@ import {
   useSortable,
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
+import { Button } from './ui/Button';
 
 export interface SortableTileProps {
   id: string;
@@ -55,11 +56,11 @@ export function SortableTile({
   };
 
   return (
-    <button
+    <Button
       ref={setNodeRef}
       style={style}
-      type="button"
-      data-theme-surface="tile"
+      variant="tile"
+      size="tile"
       title={title}
       aria-label={ariaLabel}
       onClick={onClick}
@@ -67,7 +68,7 @@ export function SortableTile({
       {...dataAttributes}
       {...attributes}
       {...listeners}
-      className={`group relative w-full min-w-0 h-[112px] p-2.5 overflow-hidden box-border rounded-sm border text-left flex flex-col justify-between gap-1 select-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--atax-theme-accent)] ${
+      className={`group relative box-border gap-1 ${
         isDragging ? 'z-30 opacity-85 shadow-xl cursor-grabbing' : 'cursor-pointer'
       } ${className}`}
     >
@@ -86,7 +87,7 @@ export function SortableTile({
           {footer}
         </div>
       )}
-    </button>
+    </Button>
   );
 }
 

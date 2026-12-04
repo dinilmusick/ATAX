@@ -7,6 +7,8 @@ import {
 import type { ProviderAccountSummary, ProviderTestResult } from '../../types/substrate';
 import { StatusLed } from '../StatusLed';
 import { ServiceBrandIcon } from '../ServiceBrandIcon';
+import { Button } from '../ui/Button';
+import { Surface } from '../ui/Surface';
 
 interface CapabilityDetailDrawerProps {
   providerEntry: ProviderCatalogEntry | null;
@@ -45,12 +47,12 @@ export function CapabilityDetailDrawer({
       className="fixed inset-0 z-50 flex justify-end bg-black/55"
       onClick={onClose}
     >
-      <div
+      <Surface
+        variant="panel"
         role="dialog"
-        data-theme-surface="panel"
         aria-label={`${m.label} capability specification`}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl h-full bg-[#160E0C] border-l border-[#4A362D] shadow-2xl flex flex-col"
+        className="w-full max-w-xl h-full bg-[#160E0C] border-0 border-l border-[#4A362D] rounded-none flex flex-col"
       >
         <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)]">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -60,14 +62,16 @@ export function CapabilityDetailDrawer({
               {account ? ` — ${account.alias}` : ''}
             </h2>
           </div>
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="iconSm"
+            themeSurface={false}
             aria-label="Close capability drawer"
             onClick={onClose}
-            className="p-1.5 border border-[#3F2E27] bg-[#211613] text-[#D8CFC2] hover:text-[#F7F3EC] hover:border-[#DF6B3B] rounded-sm shrink-0"
+            className="border-[#3F2E27] bg-[#211613] text-[#D8CFC2] hover:text-[#F7F3EC] hover:border-[#DF6B3B] shrink-0"
           >
             <X className="w-4 h-4" />
-          </button>
+          </Button>
         </div>
 
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5 text-xs">
@@ -92,58 +96,69 @@ export function CapabilityDetailDrawer({
 
               <div className="flex flex-wrap items-center gap-2">
                 {onTest && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="icon"
+                    themeSurface={false}
                     aria-label="Probe account"
                     title="Probe"
                     disabled={busy}
                     onClick={() => onTest(account)}
-                    className="p-2 border border-[#4A362D] text-[#D8CFC2] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50 cursor-pointer"
+                    className="border-[#4A362D] bg-transparent text-[#D8CFC2] hover:border-[#DF6B3B]"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
-                  </button>
+                  </Button>
                 )}
                 {onRefreshUsage && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="icon"
+                    themeSurface={false}
                     aria-label="Refresh Quota"
                     title="Refresh Quota"
                     disabled={busy}
                     onClick={() => onRefreshUsage(account)}
-                    className="p-2 border border-[#4A362D] text-[#D8CFC2] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50 cursor-pointer"
+                    className="border-[#4A362D] bg-transparent text-[#D8CFC2] hover:border-[#DF6B3B]"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-                  </button>
+                  </Button>
                 )}
                 {onRotate && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="icon"
+                    themeSurface={false}
                     aria-label="Rotate credential"
                     title="Rotate"
                     disabled={busy}
                     onClick={() => onRotate(account)}
-                    className="p-2 border border-[#4A362D] text-[#D8CFC2] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50 cursor-pointer"
+                    className="border-[#4A362D] bg-transparent text-[#D8CFC2] hover:border-[#DF6B3B]"
                   >
                     <RotateCw className="w-3.5 h-3.5" />
-                  </button>
+                  </Button>
                 )}
                 {onToggleEnabled && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="icon"
+                    themeSurface={false}
                     aria-label={account.enabled ? 'Disable account' : 'Enable account'}
                     title={account.enabled ? 'Disable' : 'Enable'}
                     disabled={busy}
                     onClick={() => onToggleEnabled(account)}
-                    className="p-2 border border-[#4A362D] text-[#D8CFC2] hover:border-[#DF6B3B] rounded-sm disabled:opacity-50 cursor-pointer"
+                    className="border-[#4A362D] bg-transparent text-[#D8CFC2] hover:border-[#DF6B3B]"
                   >
                     <Power className="w-3.5 h-3.5" />
-                  </button>
+                  </Button>
                 )}
                 {onDelete && (
                   confirmRevoke ? (
                     <>
-                      <button
-                        type="button"
+                      <Button
+                        variant="danger"
+                        size="icon"
+                        active
+                        themeSurface={false}
                         aria-label="Confirm revoke"
                         title="Confirm Revoke"
                         disabled={busy}
@@ -151,31 +166,35 @@ export function CapabilityDetailDrawer({
                           setConfirmRevoke(false);
                           onDelete(account);
                         }}
-                        className="p-2 border border-[#C83214] bg-[#2D1410] text-[#FF9A7B] rounded-sm disabled:opacity-50 cursor-pointer"
+                        className="border-[#C83214] bg-[#2D1410] text-[#FF9A7B]"
                       >
                         <Check className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        themeSurface={false}
                         aria-label="Cancel revoke"
                         title="Cancel"
                         onClick={() => setConfirmRevoke(false)}
-                        className="p-2 border border-[#3F2E27] text-[#A89688] rounded-sm cursor-pointer"
+                        className="border-[#3F2E27] text-[#A89688]"
                       >
                         <X className="w-3.5 h-3.5" />
-                      </button>
+                      </Button>
                     </>
                   ) : (
-                    <button
-                      type="button"
+                    <Button
+                      variant="danger"
+                      size="icon"
+                      themeSurface={false}
                       aria-label="Revoke account"
                       title="Revoke"
                       disabled={busy}
                       onClick={() => setConfirmRevoke(true)}
-                      className="p-2 border border-[#4A362D] text-[#FF9A7B] hover:border-[#C83214] rounded-sm disabled:opacity-50 cursor-pointer"
+                      className="border-[#4A362D] bg-transparent text-[#FF9A7B] hover:border-[#C83214] hover:bg-transparent"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    </Button>
                   )
                 )}
               </div>
@@ -364,7 +383,7 @@ export function CapabilityDetailDrawer({
           </a>
         </div>
       </div>
-    </div>
+    </Surface>
   </div>
   );
 }

@@ -31,6 +31,8 @@ import { IconButton } from './IconButton';
 import { CapabilityDetailsModal } from './CapabilityDetailsModal';
 import { SpriteIcon } from './SpriteIcon';
 import { matchServiceBrandFromText, ServiceBrandIcon } from './ServiceBrandIcon';
+import { Button } from './ui/Button';
+import { TextInput } from './ui/Surface';
 
 function defaultPackForCapabilityKind(kind: CapabilityVisualKind): string {
   switch (kind) {
@@ -291,19 +293,21 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="relative">
             <Search className="w-4 h-4 text-[var(--atax-theme-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
+            <TextInput
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search capabilities..."
               aria-label="Search capabilities"
-              className="w-64 sm:w-72 bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] atax-text-body text-[var(--atax-theme-text)] placeholder-[var(--atax-theme-text-muted)] pl-9 pr-8 py-2 rounded-sm focus:outline-none focus:border-[var(--atax-theme-accent)]"
+              className="w-64 sm:w-72 bg-[var(--atax-theme-canvas-panel)] atax-text-body pl-9 pr-8"
             />
             {query && (
               <div className="absolute right-1 top-1/2 -translate-y-1/2">
                 <IconButton
                   label="Clear Capability Search"
-                  className="!w-7 !h-7 !border-transparent !bg-transparent hover:!bg-[var(--atax-theme-canvas-panel-strong)]"
+                  variant="ghost"
+                  size="iconSm"
+                  themeSurface={false}
                   onClick={() => setQuery('')}
                 >
                   <X className="w-3.5 h-3.5" />
@@ -312,38 +316,34 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
             )}
           </div>
 
-          <button
-            type="button"
-            data-theme-surface="button"
+          <Button
+            variant="softAccent"
+            size="icon"
             aria-label="Add Capability"
             title="Add Capability"
             onClick={() => setCreating(true)}
-            className="inline-flex items-center justify-center p-2 border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)] rounded-sm cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-          </button>
+          </Button>
         </div>
       </div>
 
       {/* Aspect Filter Strip */}
       <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Capability aspect filters">
         {filterChips.map((chip) => (
-          <button
+          <Button
             key={chip.key}
-            type="button"
-            data-theme-surface="button"
+            variant="tab"
+            size="md"
             role="tab"
+            active={aspectFilter === chip.key}
             aria-selected={aspectFilter === chip.key}
             onClick={() => setAspectFilter(chip.key)}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 atax-text-mono rounded-sm border transition-colors cursor-pointer ${
-              aspectFilter === chip.key
-                ? 'border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)]'
-                : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)]'
-            }`}
+            className="gap-1.5 atax-text-mono"
           >
             <span>{chip.label}</span>
             <span className="text-[10px] opacity-80">({chip.count})</span>
-          </button>
+          </Button>
         ))}
       </div>
 
@@ -356,15 +356,17 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
             <AlertTriangle className="w-4 h-4 text-[var(--atax-theme-accent)] shrink-0 mt-0.5" />
             <span className="font-mono break-words">{error}</span>
           </div>
-          <button
-            type="button"
+          <Button
+            variant="softAccent"
+            size="iconSm"
+            themeSurface={false}
             aria-label="Retry loading capabilities"
             title="Retry"
             onClick={() => void fetchCapabilitiesAndSkills()}
-            className="p-1.5 border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)] rounded-xs shrink-0 cursor-pointer"
+            className="shrink-0"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-          </button>
+          </Button>
         </div>
       )}
 
@@ -376,28 +378,30 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
       ) : filteredCapabilities.length === 0 ? (
         <div className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-10 flex items-center justify-center gap-2 rounded-sm">
           {(query || aspectFilter !== 'all') && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="icon"
+              themeSurface={false}
               aria-label="Reset filters"
               title="Reset Filters"
               onClick={() => {
                 setQuery('');
                 setAspectFilter('all');
               }}
-              className="p-2 bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] rounded-xs cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" />
-            </button>
+            </Button>
           )}
-          <button
-            type="button"
+          <Button
+            variant="softAccent"
+            size="icon"
+            themeSurface={false}
             aria-label="Add Capability"
             title="Add Capability"
             onClick={() => setCreating(true)}
-            className="p-2 border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)] rounded-xs cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-          </button>
+          </Button>
         </div>
       ) : (
         <div
@@ -413,14 +417,14 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
               compact: true,
             });
             return (
-              <button
+              <Button
                 key={cap.id}
-                type="button"
-                data-theme-surface="tile"
+                variant="tile"
+                size="none"
                 data-capability-tile={cap.slug}
                 title={`${cap.name} — Double-click to inspect & edit`}
                 onDoubleClick={() => setEditingCapability(cap)}
-                className="h-[108px] px-2.5 py-2 bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)] rounded-sm flex flex-row items-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--atax-theme-accent)] cursor-pointer select-none overflow-hidden"
+                className="h-[108px] px-2.5 py-2 flex-row items-center justify-start"
               >
                 <div className="w-[64%] h-full flex items-center justify-center shrink-0 overflow-hidden">
                   <CapabilityTileGlyph cap={cap} iconPrefs={iconPrefs} />
@@ -433,20 +437,20 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
                     {cap.name}
                   </span>
                 </div>
-              </button>
+              </Button>
             );
           })}
 
-          <button
-            type="button"
-            data-theme-surface="tile"
+          <Button
+            variant="tile"
+            size="none"
             onClick={() => setCreating(true)}
             aria-label="New Capability"
             title="New Capability"
-            className="h-[108px] px-3 py-2.5 bg-[var(--atax-theme-canvas-panel)] border border-dashed border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)] rounded-sm flex items-center justify-center text-[var(--atax-theme-accent)] transition-colors cursor-pointer"
+            className="h-[108px] px-3 py-2.5 border-dashed items-center justify-center text-[var(--atax-theme-accent)]"
           >
             <Plus className="w-7 h-7" />
-          </button>
+          </Button>
         </div>
       )}
 

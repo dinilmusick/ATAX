@@ -7,6 +7,7 @@ import {
   type SpriteRoleKey,
 } from '../utils/spriteIcons';
 import { SpriteIcon } from './SpriteIcon';
+import { Button } from './ui/Button';
 
 interface SpriteIconPickerProps {
   selectedIconId: string;
@@ -66,15 +67,16 @@ export function SpriteIconPicker({
           <span className={`font-normal normal-case ${subCls}`}>· {activePack.label}</span>
         </span>
         {(hasOverride || (defaultIconId && activePack.id !== defaultIconId)) && onReset && (
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="iconXs"
             aria-label="Reset icon to default"
             title="Reset icon to default"
             onClick={onReset}
-            className={`p-1 rounded-xs cursor-pointer ${resetCls}`}
+            className={resetCls}
           >
             <RotateCcw className="w-3.5 h-3.5" />
-          </button>
+          </Button>
         )}
       </div>
 
@@ -106,16 +108,18 @@ export function SpriteIconPicker({
         {SPRITE_ICON_PACKS.map((pack) => {
           const isSelected = activePack.id === pack.id;
           return (
-            <button
+            <Button
               key={pack.id}
-              type="button"
+              variant={isSelected ? 'softAccent' : 'secondary'}
+              size="none"
+              themeSurface={false}
               role="option"
               aria-selected={isSelected}
               aria-label={`Set icon to ${pack.label}`}
               title={`${pack.label} (${pack.cols} active frames)`}
               data-sprite-option={pack.id}
               onClick={() => onSelect(pack.id)}
-              className={`flex flex-col items-center justify-center gap-0.5 p-1 rounded-xs border transition-colors cursor-pointer ${
+              className={`flex-col gap-0.5 p-1 rounded-xs ${
                 isSelected ? tileActiveCls : tileBaseCls
               }`}
             >
@@ -125,7 +129,7 @@ export function SpriteIconPicker({
                   {pack.label.split(' ')[0]}
                 </span>
               )}
-            </button>
+            </Button>
           );
         })}
       </div>

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-04T11:12:17.519Z",
+  "updatedAt": "2026-12-04T12:12:17.492Z",
   "stickyNotes": [
     {
       "x": 883,
@@ -36,8 +36,8 @@
       "description": "Evaluates an incoming flow and routes execution to one output branch."
     },
     {
-      "x": 1320,
-      "y": 1588,
+      "x": 1226,
+      "y": 1575,
       "id": "branch-single_in_multi_out-1796382590392-jumbs",
       "kind": "single_in_multi_out",
       "rule": "Condition Match",
@@ -245,7 +245,7 @@
       ]
     },
     {
-      "x": 1204,
+      "x": 1171,
       "y": 1277,
       "id": "custom-vision-1796381731161-a5id6",
       "title": "Custom Vision 4",
@@ -429,7 +429,7 @@
         "y": 891
       },
       "custom-vision-1796381731161-a5id6": {
-        "x": 1204,
+        "x": 1171,
         "y": 1277
       },
       "branch-fan_out-1796382600031-nk18g": {
@@ -437,8 +437,8 @@
         "y": 1513
       },
       "branch-single_in_multi_out-1796382590392-jumbs": {
-        "x": 1320,
-        "y": 1588
+        "x": 1226,
+        "y": 1575
       }
     },
     "visions:vision:custom-vision-1796379294260-qc607": {
@@ -458,14 +458,14 @@
   },
   "savedViewports": {
     "systems:root": {
-      "x": 47.22,
-      "y": 106.32,
-      "zoom": 0.8934
+      "x": 155.16,
+      "y": 155.31,
+      "zoom": 0.6968
     },
     "visions:root": {
-      "x": -562.25,
-      "y": -748.84,
-      "zoom": 0.6859
+      "x": -362.74,
+      "y": -479.22,
+      "zoom": 0.5721
     },
     "workflow:wf-1796136349080-w1xtj": {
       "x": 0,
@@ -668,9 +668,9 @@
       "zoom": 0.6678
     },
     "systems:system:4d938d20-c29c-4be4-9286-c03ddd1dda0d": {
-      "x": -12.12,
-      "y": 5.58,
-      "zoom": 0.5467
+      "x": 24.68,
+      "y": 44.3,
+      "zoom": 0.5989
     },
     "systems:system:924961be-3da3-4cf7-9aa2-a3ca834fae68": {
       "x": -6.5,

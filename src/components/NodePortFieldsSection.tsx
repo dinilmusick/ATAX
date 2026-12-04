@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 import type { FieldPieceSpec, PortDataType, VariableScopeLevel } from '../types/substrate';
 import { isFieldNameDuplicate, isPortDefined } from '../utils/graphFields';
+import { Button } from './ui/Button';
+import { SelectInput, TextInput } from './ui/Surface';
 
 const PORT_DATA_TYPE_OPTIONS: PortDataType[] = [
   'any',
@@ -117,34 +119,35 @@ export function NodePortFieldsSection({
             <span>{isInput ? 'In' : 'Out'}</span>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            <select
+            <SelectInput
               aria-label={`${scopeLabel} ${portDirection} handle type`}
               data-testid={`node-${portDirection}-type-select`}
               value={portType}
               onChange={(e) => onChangePortType(portDirection, e.target.value as PortDataType)}
-              className="bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-1.5 py-0.5 rounded-xs font-mono text-[10px] text-[var(--atax-theme-text)]"
+              className="px-1.5 py-0.5 rounded-xs font-mono text-[10px]"
             >
               {PORT_DATA_TYPE_OPTIONS.map((pt) => (
                 <option key={`${portDirection}-type-${pt}`} value={pt}>
                   {pt}
                 </option>
               ))}
-            </select>
+            </SelectInput>
             {isInsideOwnerGraph && onSpawnPortNode && isPortDefined(portType, fields) && (
-              <button
-                type="button"
+              <Button
+                variant="primary"
+                size="iconXs"
                 aria-label={spawnLabel}
                 title={spawnLabel}
                 data-testid={`spawn-${portDirection}-port-btn`}
                 onClick={() => onSpawnPortNode(portDirection)}
-                className="p-1 rounded-xs cursor-pointer bg-[var(--atax-theme-accent)] text-[var(--atax-theme-text)] hover:opacity-90"
+                className="text-[var(--atax-theme-text)] hover:opacity-90"
               >
                 {isInput ? (
                   <ArrowUpFromLine className="w-3 h-3" />
                 ) : (
                   <ArrowDownToLine className="w-3 h-3" />
                 )}
-              </button>
+              </Button>
             )}
             <span className={`font-mono text-[10px] ${accentText} tabular-nums`}>
               {fields.length}
@@ -161,8 +164,9 @@ export function NodePortFieldsSection({
               className="relative h-[78px] flex flex-col items-center justify-between p-2 rounded-xs bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)]"
             >
               <div className="w-full flex items-center justify-end gap-1 shrink-0">
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="icon2xs"
                   aria-label={`Edit ${portDirection} field ${field.name}`}
                   title={`Edit ${field.name}`}
                   data-testid={`edit-${portDirection}-field-${field.id}`}
@@ -176,20 +180,21 @@ export function NodePortFieldsSection({
                       valueType: field.valueType,
                     })
                   }
-                  className={`p-0.5 ${accentText} hover:opacity-75 cursor-pointer`}
+                  className={`${accentText} hover:opacity-75 hover:bg-transparent`}
                 >
                   <Pencil className="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon2xs"
                   aria-label={`Delete ${portDirection} field ${field.name}`}
                   title={`Delete ${field.name}`}
                   data-testid={`delete-${portDirection}-field-${field.id}`}
                   onClick={() => onDeleteField(portDirection, field.id)}
-                  className="p-0.5 text-[var(--atax-theme-text-muted)] hover:text-[#D17B7B] cursor-pointer"
+                  className="hover:text-[#D17B7B] hover:bg-transparent"
                 >
                   <Trash2 className="w-3 h-3" />
-                </button>
+                </Button>
               </div>
               <div className={`flex-[2] flex items-center justify-center min-h-0 ${accentText}`}>
                 <PortTypeIcon valueType={field.valueType} className="w-6 h-6 shrink-0" />
@@ -202,8 +207,10 @@ export function NodePortFieldsSection({
             </div>
           ))}
 
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="none"
+            themeSurface={false}
             aria-label={addLabel}
             title={addLabel}
             data-testid={`add-${portDirection}-field-tile-${nodeId}`}
@@ -216,10 +223,10 @@ export function NodePortFieldsSection({
                 valueType: 'string',
               })
             }
-            className={`h-[78px] flex items-center justify-center p-2 rounded-xs border border-dashed ${dashedBorder} bg-[var(--atax-theme-canvas)] hover:bg-[var(--atax-theme-canvas-panel-strong)] ${accentText} cursor-pointer transition-colors`}
+            className={`h-[78px] p-2 rounded-xs border-dashed ${dashedBorder} bg-[var(--atax-theme-canvas)] hover:bg-[var(--atax-theme-canvas-panel-strong)] ${accentText}`}
           >
             <Plus className="w-6 h-6" />
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -310,20 +317,21 @@ export function NodeFieldEditDialog({
                   : 'Add Output Field'}
             </span>
           </div>
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="iconXs"
             aria-label="Cancel field edit"
             title="Close"
             onClick={onClose}
-            className="text-[#B9AA9D] hover:text-white cursor-pointer"
+            className="text-[#B9AA9D] hover:text-white"
           >
             <X className="w-4 h-4" />
-          </button>
+          </Button>
         </div>
 
         <label className="flex flex-col gap-1">
           <span className="text-[10px] uppercase text-[#B9AA9D]">Field Name</span>
-          <input
+          <TextInput
             type="text"
             autoFocus
             aria-label="Port field name"
@@ -334,25 +342,25 @@ export function NodeFieldEditDialog({
               if (errorMsg) setErrorMsg(null);
             }}
             placeholder="e.g. repo_url, target_branch, summary"
-            className="bg-[#120C0A] border border-[#433129] px-2.5 py-1.5 rounded-xs text-[#F7F3EC] focus:outline-none focus:border-[#5EEAD4]"
+            className="bg-[#120C0A] border-[#433129] px-2.5 py-1.5 rounded-xs text-[#F7F3EC] focus:border-[#5EEAD4]"
           />
         </label>
 
         <label className="flex flex-col gap-1">
           <span className="text-[10px] uppercase text-[#B9AA9D]">Field Type</span>
-          <select
+          <SelectInput
             aria-label="Port field type"
             data-testid="port-field-type-select"
             value={valueType}
             onChange={(e) => setValueType(e.target.value as PortDataType)}
-            className="bg-[#120C0A] border border-[#433129] px-2.5 py-1.5 rounded-xs text-[#F7F3EC]"
+            className="bg-[#120C0A] border-[#433129] px-2.5 py-1.5 rounded-xs text-[#F7F3EC]"
           >
             {PORT_DATA_TYPE_OPTIONS.map((pt) => (
               <option key={`port-fld-type-${pt}`} value={pt}>
                 {pt}
               </option>
             ))}
-          </select>
+          </SelectInput>
         </label>
 
         {errorMsg && (
@@ -365,28 +373,28 @@ export function NodeFieldEditDialog({
         )}
 
         <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#382821]">
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="none"
+            themeSurface={false}
             aria-label="Cancel"
             title="Cancel"
             onClick={onClose}
-            className="p-2 border border-[#433129] text-[#B9AA9D] hover:text-white rounded-xs cursor-pointer"
+            className="p-2 border-[#433129] bg-transparent text-[#B9AA9D] hover:text-white rounded-xs"
           >
             <X className="w-4 h-4" />
-          </button>
-          <button
+          </Button>
+          <Button
             type="submit"
+            variant={isInput ? 'teal' : 'warning'}
+            size="none"
             aria-label="Save Field"
             title="Save Field"
             data-testid="save-port-field-btn"
-            className={`p-2 rounded-xs cursor-pointer ${
-              isInput
-                ? 'bg-[#0F766E] hover:bg-[#14B8A6] text-[#F7F3EC]'
-                : 'bg-[#B45309] hover:bg-[#D97706] text-[#F7F3EC]'
-            }`}
+            className="p-2 rounded-xs"
           >
             <Check className="w-4 h-4" />
-          </button>
+          </Button>
         </div>
       </form>
     </div>

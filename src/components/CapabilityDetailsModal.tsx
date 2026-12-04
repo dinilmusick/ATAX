@@ -14,6 +14,8 @@ import {
   X,
 } from 'lucide-react';
 import { StatusLed } from './StatusLed';
+import { Button } from './ui/Button';
+import { SelectInput, Surface, TextInput } from './ui/Surface';
 import type {
   CapabilityEndpointRecord,
   CapabilityMcpServerRecord,
@@ -349,12 +351,12 @@ export function CapabilityDetailsModal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div
+      <Surface
+        variant="panel"
         role="dialog"
-        data-theme-surface="panel"
         aria-modal="true"
         aria-label={mode === 'create' ? 'Create Capability' : `Edit Capability ${name}`}
-        className="w-full max-w-3xl max-h-[90vh] flex flex-col bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] rounded-sm shadow-2xl overflow-hidden text-[var(--atax-theme-node-text)]"
+        className="w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden text-[var(--atax-theme-node-text)]"
       >
         {/* Header */}
         <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)]">
@@ -364,15 +366,17 @@ export function CapabilityDetailsModal({
               {mode === 'create' ? 'New Capability' : initialCapability?.name || 'Capability'}
             </h3>
           </div>
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="iconSm"
+            themeSurface={false}
             aria-label="Close capability editor"
             title="Close"
             onClick={onClose}
-            className="p-1.5 text-[#A89688] hover:text-[var(--atax-theme-node-text)] rounded-xs hover:bg-[#2A1C17] cursor-pointer"
+            className="text-[#A89688] hover:text-[var(--atax-theme-node-text)] hover:bg-[#2A1C17]"
           >
             <X className="w-4 h-4" />
-          </button>
+          </Button>
         </div>
 
         <form onSubmit={handleSave} className="flex-1 flex flex-col min-h-0">
@@ -392,13 +396,13 @@ export function CapabilityDetailsModal({
                 <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
                   Capability Title
                 </span>
-                <input
+                <TextInput
                   type="text"
                   required
                   value={name}
                   onChange={(e) => handleNameChange(e.target.value)}
                   placeholder="e.g. Deploy Cloudflare Worker"
-                  className="w-full bg-[#120C0A] border border-[#433129] px-3 py-2 text-sm text-[var(--atax-theme-node-text)] rounded-xs focus:outline-none focus:border-[var(--atax-theme-accent)]"
+                  className="w-full bg-[#120C0A] border-[#433129] text-sm text-[var(--atax-theme-node-text)] rounded-xs"
                 />
               </label>
 
@@ -407,16 +411,16 @@ export function CapabilityDetailsModal({
                   <StatusLed status={status} size="sm" />
                   Status
                 </span>
-                <select
+                <SelectInput
                   aria-label="Capability status"
                   value={status}
                   onChange={(e) => setStatus(e.target.value)}
-                  className="w-full bg-[#120C0A] border border-[#433129] px-3 py-2 text-sm text-[var(--atax-theme-node-text)] rounded-xs focus:outline-none focus:border-[var(--atax-theme-accent)]"
+                  className="w-full bg-[#120C0A] border-[#433129] text-sm text-[var(--atax-theme-node-text)] rounded-xs"
                 >
                   <option value="active">active</option>
                   <option value="draft">draft</option>
                   <option value="deprecated">deprecated</option>
-                </select>
+                </SelectInput>
               </label>
             </div>
 
@@ -425,7 +429,7 @@ export function CapabilityDetailsModal({
                 <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
                   Slug
                 </span>
-                <input
+                <TextInput
                   type="text"
                   value={slug}
                   onChange={(e) => {
@@ -433,7 +437,7 @@ export function CapabilityDetailsModal({
                     setSlug(e.target.value);
                   }}
                   placeholder="deploy-cloudflare-worker"
-                  className="w-full bg-[#120C0A] border border-[#433129] px-3 py-1.5 font-mono text-xs text-[var(--atax-theme-accent)] rounded-xs focus:outline-none focus:border-[var(--atax-theme-accent)]"
+                  className="w-full bg-[#120C0A] border-[#433129] py-1.5 font-mono text-xs text-[var(--atax-theme-accent)] rounded-xs"
                 />
               </label>
 
@@ -441,12 +445,12 @@ export function CapabilityDetailsModal({
                 <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
                   Description
                 </span>
-                <input
+                <TextInput
                   type="text"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="What this capability executes or orchestrates..."
-                  className="w-full bg-[#120C0A] border border-[#433129] px-3 py-1.5 text-xs text-[var(--atax-theme-node-text)] rounded-xs focus:outline-none focus:border-[var(--atax-theme-accent)]"
+                  className="w-full bg-[#120C0A] border-[#433129] py-1.5 text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                 />
               </label>
             </div>
@@ -455,22 +459,25 @@ export function CapabilityDetailsModal({
             <div className="space-y-3 pt-2 border-t border-[var(--atax-theme-node-border)]">
               <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Capability components">
                 {tabs.map((tab) => (
-                  <button
+                  <Button
                     key={tab.key}
-                    type="button"
+                    variant="tab"
+                    size="sm"
+                    themeSurface={false}
+                    active={activeTab === tab.key}
                     role="tab"
                     aria-selected={activeTab === tab.key}
                     onClick={() => setActiveTab(tab.key)}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-mono rounded-xs border transition-colors cursor-pointer ${
+                    className={
                       activeTab === tab.key
-                        ? 'bg-[#291711] border-[var(--atax-theme-accent)] text-[var(--atax-theme-node-text)]'
-                        : 'bg-[var(--atax-theme-canvas)] border-[var(--atax-theme-node-border)] text-[#A89688] hover:text-[var(--atax-theme-node-text)]'
-                    }`}
+                        ? 'bg-[#291711] text-[var(--atax-theme-node-text)]'
+                        : 'bg-[var(--atax-theme-canvas)] text-[#A89688] hover:text-[var(--atax-theme-node-text)]'
+                    }
                   >
                     {tab.icon}
                     <span>{tab.label}</span>
                     <span className="text-[10px] opacity-80">({tab.count})</span>
-                  </button>
+                  </Button>
                 ))}
               </div>
 
@@ -482,11 +489,11 @@ export function CapabilityDetailsModal({
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">
                         Add Skill from Catalog
                       </span>
-                      <select
+                      <SelectInput
                         aria-label="Select skill to attach"
                         value={selectedSkillId}
                         onChange={(e) => setSelectedSkillId(e.target.value)}
-                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1.5 text-xs text-[var(--atax-theme-node-text)] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border-[#433129] px-2.5 py-1.5 text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       >
                         {unattachedSkills.length === 0 ? (
                           <option value="">All catalog skills attached</option>
@@ -497,30 +504,32 @@ export function CapabilityDetailsModal({
                             </option>
                           ))
                         )}
-                      </select>
+                      </SelectInput>
                     </label>
                     <label className="w-32 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Role</span>
-                      <select
+                      <SelectInput
                         aria-label="Skill role"
                         value={skillRole}
                         onChange={(e) => setSkillRole(e.target.value)}
-                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2 py-1.5 text-xs text-[var(--atax-theme-node-text)] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border-[#433129] px-2 py-1.5 text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       >
                         <option value="primary">primary</option>
                         <option value="supporting">supporting</option>
-                      </select>
+                      </SelectInput>
                     </label>
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="icon"
+                      themeSurface={false}
                       aria-label="Add skill"
                       title="Add skill"
                       disabled={!selectedSkillId}
                       onClick={handleAddSkill}
-                      className="inline-flex items-center justify-center p-2 bg-[#291711] hover:bg-[#3A2018] border border-[var(--atax-theme-accent)] text-[var(--atax-theme-node-text)] rounded-xs disabled:opacity-40 cursor-pointer"
+                      className="bg-[#291711] hover:bg-[#3A2018] border-[var(--atax-theme-accent)] text-[var(--atax-theme-node-text)] rounded-xs"
                     >
                       <Plus className="w-4 h-4" />
-                    </button>
+                    </Button>
                   </div>
 
                   {skills.length > 0 && (
@@ -536,18 +545,20 @@ export function CapabilityDetailsModal({
                               {s.slug} · {s.role}
                             </span>
                           </div>
-                          <button
-                            type="button"
+                          <Button
+                            variant="ghost"
+                            size="iconXs"
+                            themeSurface={false}
                             aria-label={`Remove skill ${s.name || s.slug}`}
                             onClick={() =>
                               setSkills((prev) =>
                                 prev.filter((item) => item.skillId !== s.skillId || item.slug !== s.slug)
                               )
                             }
-                            className="p-1 text-[#A89688] hover:text-[#FCA5A5] cursor-pointer"
+                            className="text-[#A89688] hover:text-[#FCA5A5] hover:bg-transparent"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          </Button>
                         </div>
                       ))}
                     </div>
@@ -561,72 +572,74 @@ export function CapabilityDetailsModal({
                   <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-end">
                     <label className="sm:col-span-2 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Script Name</span>
-                      <input
+                      <TextInput
                         type="text"
                         value={scriptName}
                         onChange={(e) => setScriptName(e.target.value)}
                         placeholder="deploy.sh"
-                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1.5 text-xs text-[var(--atax-theme-node-text)] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border-[#433129] px-2.5 py-1.5 text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <label className="sm:col-span-2 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Entrypoint / Path</span>
-                      <input
+                      <TextInput
                         type="text"
                         value={scriptPath}
                         onChange={(e) => setScriptPath(e.target.value)}
                         placeholder="scripts/deploy.sh"
-                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <label className="space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Runtime</span>
-                      <input
+                      <TextInput
                         type="text"
                         value={scriptRuntime}
                         onChange={(e) => setScriptRuntime(e.target.value)}
                         placeholder="node"
-                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="icon"
+                      themeSurface={false}
                       aria-label="Add script"
                       title="Add script"
                       disabled={!scriptName.trim()}
                       onClick={handleAddScript}
-                      className="inline-flex items-center justify-center p-2 bg-[#291711] hover:bg-[#3A2018] border border-[#38BDF8] text-[var(--atax-theme-node-text)] rounded-xs disabled:opacity-40 cursor-pointer"
+                      className="bg-[#291711] hover:bg-[#3A2018] border-[#38BDF8] text-[var(--atax-theme-node-text)] rounded-xs"
                     >
                       <Plus className="w-4 h-4" />
-                    </button>
+                    </Button>
                     <label className="sm:col-span-2 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Inputs (CSV)</span>
-                      <input
+                      <TextInput
                         type="text"
                         value={scriptInputs}
                         onChange={(e) => setScriptInputs(e.target.value)}
                         placeholder="branch, env"
-                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <label className="sm:col-span-2 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Outputs (CSV)</span>
-                      <input
+                      <TextInput
                         type="text"
                         value={scriptOutputs}
                         onChange={(e) => setScriptOutputs(e.target.value)}
                         placeholder="url, exitCode"
-                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <label className="sm:col-span-2 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Environments (CSV)</span>
-                      <input
+                      <TextInput
                         type="text"
                         value={scriptEnvs}
                         onChange={(e) => setScriptEnvs(e.target.value)}
                         placeholder="node, cloud-shell"
-                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                   </div>
@@ -646,14 +659,16 @@ export function CapabilityDetailsModal({
                               {sc.path} · in: {sc.inputs.join(', ')} · out: {sc.outputs.join(', ')}
                             </div>
                           </div>
-                          <button
-                            type="button"
+                          <Button
+                            variant="ghost"
+                            size="iconXs"
+                            themeSurface={false}
                             aria-label={`Remove script ${sc.name}`}
                             onClick={() => setScripts((prev) => prev.filter((item) => item.id !== sc.id))}
-                            className="p-1 text-[#A89688] hover:text-[#FCA5A5] cursor-pointer"
+                            className="text-[#A89688] hover:text-[#FCA5A5] hover:bg-transparent"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          </Button>
                         </div>
                       ))}
                     </div>
@@ -667,69 +682,71 @@ export function CapabilityDetailsModal({
                   <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-end">
                     <label className="space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Method</span>
-                      <select
+                      <SelectInput
                         value={epMethod}
                         onChange={(e) => setEpMethod(e.target.value)}
-                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border-[#433129] px-2 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       >
                         <option value="GET">GET</option>
                         <option value="POST">POST</option>
                         <option value="PUT">PUT</option>
                         <option value="PATCH">PATCH</option>
                         <option value="DELETE">DELETE</option>
-                      </select>
+                      </SelectInput>
                     </label>
                     <label className="sm:col-span-2 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Endpoint Name</span>
-                      <input
+                      <TextInput
                         type="text"
                         value={epName}
                         onChange={(e) => setEpName(e.target.value)}
                         placeholder="Trigger Build"
-                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1.5 text-xs text-[var(--atax-theme-node-text)] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border-[#433129] px-2.5 py-1.5 text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <label className="sm:col-span-2 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">URL Template</span>
-                      <input
+                      <TextInput
                         type="text"
                         value={epUrl}
                         onChange={(e) => setEpUrl(e.target.value)}
                         placeholder="https://api.example.com/v1/builds"
-                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="icon"
+                      themeSurface={false}
                       aria-label="Add API endpoint"
                       title="Add API endpoint"
                       disabled={!epName.trim() || !epUrl.trim()}
                       onClick={handleAddEndpoint}
-                      className="inline-flex items-center justify-center p-2 bg-[#291711] hover:bg-[#3A2018] border border-[var(--atax-theme-accent)] text-[var(--atax-theme-node-text)] rounded-xs disabled:opacity-40 cursor-pointer"
+                      className="bg-[#291711] hover:bg-[#3A2018] border-[var(--atax-theme-accent)] text-[var(--atax-theme-node-text)] rounded-xs"
                     >
                       <Plus className="w-4 h-4" />
-                    </button>
+                    </Button>
                     <label className="sm:col-span-3 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Auth Reference (optional)</span>
-                      <input
+                      <TextInput
                         type="text"
                         value={epAuthRef}
                         onChange={(e) => setEpAuthRef(e.target.value)}
                         placeholder="CLOUDFLARE_API_TOKEN"
-                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <label className="sm:col-span-3 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Side Effect</span>
-                      <select
+                      <SelectInput
                         value={epSideEffect}
                         onChange={(e) => setEpSideEffect(e.target.value)}
-                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border-[#433129] px-2 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
                       >
                         <option value="read">read</option>
                         <option value="write">write</option>
                         <option value="destructive">destructive</option>
-                      </select>
+                      </SelectInput>
                     </label>
                   </div>
 
@@ -749,14 +766,16 @@ export function CapabilityDetailsModal({
                               {ep.urlTemplate}
                             </div>
                           </div>
-                          <button
-                            type="button"
+                          <Button
+                            variant="ghost"
+                            size="iconXs"
+                            themeSurface={false}
                             aria-label={`Remove endpoint ${ep.name}`}
                             onClick={() => setEndpoints((prev) => prev.filter((item) => item.id !== ep.id))}
-                            className="p-1 text-[#A89688] hover:text-[#FCA5A5] cursor-pointer"
+                            className="text-[#A89688] hover:text-[#FCA5A5] hover:bg-transparent"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          </Button>
                         </div>
                       ))}
                     </div>
@@ -770,56 +789,58 @@ export function CapabilityDetailsModal({
                   <div className="grid grid-cols-1 sm:grid-cols-6 gap-2 items-end">
                     <label className="sm:col-span-2 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Server Name</span>
-                      <input
+                      <TextInput
                         type="text"
                         value={mcpName}
                         onChange={(e) => setMcpName(e.target.value)}
                         placeholder="ATAX MCP"
-                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1.5 text-xs text-[var(--atax-theme-node-text)] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border-[#433129] px-2.5 py-1.5 text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <label className="sm:col-span-2 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Server URI</span>
-                      <input
+                      <TextInput
                         type="text"
                         value={mcpUri}
                         onChange={(e) => setMcpUri(e.target.value)}
                         placeholder="https://mcp.example.com/mcp"
-                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <label className="space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Transport</span>
-                      <select
+                      <SelectInput
                         value={mcpTransport}
                         onChange={(e) => setMcpTransport(e.target.value)}
-                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border-[#433129] px-2 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       >
                         <option value="streamable-http">streamable-http</option>
                         <option value="sse">sse</option>
                         <option value="stdio">stdio</option>
-                      </select>
+                      </SelectInput>
                     </label>
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="icon"
+                      themeSurface={false}
                       aria-label="Add MCP server"
                       title="Add MCP server"
                       disabled={!mcpName.trim() || !mcpUri.trim()}
                       onClick={handleAddMcpServer}
-                      className="inline-flex items-center justify-center p-2 bg-[#291711] hover:bg-[#3A2018] border border-[#10B981] text-[var(--atax-theme-node-text)] rounded-xs disabled:opacity-40 cursor-pointer"
+                      className="bg-[#291711] hover:bg-[#3A2018] border-[#10B981] text-[var(--atax-theme-node-text)] rounded-xs"
                     >
                       <Plus className="w-4 h-4" />
-                    </button>
+                    </Button>
                     <label className="sm:col-span-6 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">
                         Exposed Tool Names (CSV, optional)
                       </span>
-                      <input
+                      <TextInput
                         type="text"
                         value={mcpTools}
                         onChange={(e) => setMcpTools(e.target.value)}
                         placeholder="run_query, list_deployments"
-                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                   </div>
@@ -841,14 +862,16 @@ export function CapabilityDetailsModal({
                               {srv.tools.length > 0 ? ` · tools: ${srv.tools.map((t) => t.toolName).join(', ')}` : ''}
                             </div>
                           </div>
-                          <button
-                            type="button"
+                          <Button
+                            variant="ghost"
+                            size="iconXs"
+                            themeSurface={false}
                             aria-label={`Remove MCP server ${srv.name}`}
                             onClick={() => setMcpServers((prev) => prev.filter((item) => item.id !== srv.id))}
-                            className="p-1 text-[#A89688] hover:text-[#FCA5A5] cursor-pointer"
+                            className="text-[#A89688] hover:text-[#FCA5A5] hover:bg-transparent"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          </Button>
                         </div>
                       ))}
                     </div>
@@ -864,44 +887,46 @@ export function CapabilityDetailsModal({
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">
                         Repository (owner/repo or URL)
                       </span>
-                      <input
+                      <TextInput
                         type="text"
                         value={repoSlug}
                         onChange={(e) => setRepoSlug(e.target.value)}
                         placeholder="dinilmusick/ATAX"
-                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                     <label className="sm:col-span-2 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">Branch</span>
-                      <input
+                      <TextInput
                         type="text"
                         value={repoBranch}
                         onChange={(e) => setRepoBranch(e.target.value)}
                         placeholder="main"
-                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border-[#433129] px-2.5 py-1.5 font-mono text-xs text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="icon"
+                      themeSurface={false}
                       aria-label="Add repository"
                       title="Add repository"
                       disabled={!repoSlug.trim()}
                       onClick={handleAddRepo}
-                      className="inline-flex items-center justify-center p-2 bg-[#291711] hover:bg-[#3A2018] border border-[#F59E0B] text-[var(--atax-theme-node-text)] rounded-xs disabled:opacity-40 cursor-pointer"
+                      className="bg-[#291711] hover:bg-[#3A2018] border-[#F59E0B] text-[var(--atax-theme-node-text)] rounded-xs"
                     >
                       <Plus className="w-4 h-4" />
-                    </button>
+                    </Button>
                     <label className="sm:col-span-6 space-y-1">
                       <span className="font-mono text-[10px] uppercase text-[#9C8A7C]">
                         Callable Operations (CSV, optional)
                       </span>
-                      <input
+                      <TextInput
                         type="text"
                         value={repoOps}
                         onChange={(e) => setRepoOps(e.target.value)}
                         placeholder="build, test, lint"
-                        className="w-full bg-[var(--atax-theme-canvas-panel)] border border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
+                        className="w-full bg-[var(--atax-theme-canvas-panel)] border-[#433129] px-2.5 py-1 font-mono text-[11px] text-[var(--atax-theme-node-text)] rounded-xs"
                       />
                     </label>
                   </div>
@@ -924,16 +949,18 @@ export function CapabilityDetailsModal({
                               </div>
                             )}
                           </div>
-                          <button
-                            type="button"
+                          <Button
+                            variant="ghost"
+                            size="iconXs"
+                            themeSurface={false}
                             aria-label={`Remove repository ${r.repository}`}
                             onClick={() =>
                               setRepos((prev) => prev.filter((_, i) => i !== idx))
                             }
-                            className="p-1 text-[#A89688] hover:text-[#FCA5A5] cursor-pointer"
+                            className="text-[#A89688] hover:text-[#FCA5A5] hover:bg-transparent"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          </Button>
                         </div>
                       ))}
                     </div>
@@ -949,71 +976,81 @@ export function CapabilityDetailsModal({
               {mode === 'edit' && initialCapability && (
                 confirmDelete ? (
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
+                    <Button
+                      variant="danger"
+                      size="icon"
+                      active
                       aria-label="Confirm delete capability"
                       title="Confirm Delete"
                       disabled={deleting}
                       onClick={handleDelete}
-                      className="p-2 bg-[#991B1B] hover:bg-[#DC2626] text-[var(--atax-theme-node-text)] rounded-xs cursor-pointer disabled:opacity-50"
+                      className="rounded-xs"
                     >
                       {deleting ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
                       ) : (
                         <Check className="w-4 h-4" />
                       )}
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      themeSurface={false}
                       aria-label="Keep capability"
                       title="Keep"
                       onClick={() => setConfirmDelete(false)}
-                      className="p-2 border border-[var(--atax-theme-node-border)] text-[#A89688] hover:text-[var(--atax-theme-node-text)] rounded-xs cursor-pointer"
+                      className="border-[var(--atax-theme-node-border)] text-[#A89688] hover:text-[var(--atax-theme-node-text)] rounded-xs"
                     >
                       <RotateCcw className="w-4 h-4" />
-                    </button>
+                    </Button>
                   </div>
                 ) : (
-                  <button
-                    type="button"
+                  <Button
+                    variant="danger"
+                    size="icon"
+                    themeSurface={false}
                     aria-label="Delete capability"
                     title="Delete Capability"
                     onClick={() => setConfirmDelete(true)}
-                    className="inline-flex items-center justify-center p-2 text-[#FCA5A5] hover:bg-[#2E1315] border border-[#5B2124] rounded-xs cursor-pointer"
+                    className="bg-transparent hover:bg-[#2E1315] rounded-xs"
                   >
                     <Trash2 className="w-4 h-4" />
-                  </button>
+                  </Button>
                 )
               )}
             </div>
 
             <div className="flex items-center gap-2 ml-auto">
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="icon"
+                themeSurface={false}
                 aria-label="Cancel"
                 title="Cancel"
                 onClick={onClose}
-                className="p-2 text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)] border border-[var(--atax-theme-node-border)] rounded-xs cursor-pointer"
+                className="border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)] rounded-xs"
               >
                 <X className="w-4 h-4" />
-              </button>
-              <button
+              </Button>
+              <Button
                 type="submit"
+                variant="primary"
+                size="icon"
                 aria-label={mode === 'create' ? 'Create capability' : 'Save changes'}
                 title={mode === 'create' ? 'Create Capability' : 'Save Changes'}
                 disabled={saving}
-                className="inline-flex items-center justify-center p-2 bg-[var(--atax-theme-accent)] hover:bg-[var(--atax-theme-accent)] disabled:opacity-50 text-[var(--atax-theme-node-text)] rounded-xs cursor-pointer"
+                className="rounded-xs"
               >
                 {saving ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <Save className="w-4 h-4" />
                 )}
-              </button>
+              </Button>
             </div>
           </div>
         </form>
-      </div>
+      </Surface>
     </div>
   );
 }

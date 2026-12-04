@@ -19,6 +19,8 @@ import type { ProviderAccountSummary, ProviderTestResult } from '../../types/sub
 import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../../utils/nodeTypography';
 import { DndTileGrid, SortableTile } from '../DndTileGrid';
 import { ServiceBrandIcon } from '../ServiceBrandIcon';
+import { Button } from '../ui/Button';
+import { SelectInput, Surface, TextInput } from '../ui/Surface';
 
 interface AccountsTilesViewProps {
   accounts: ProviderAccountSummary[];
@@ -298,17 +300,17 @@ export function AccountsTilesView({
             );
           }}
           trailingSlot={
-            <button
-              type="button"
-              data-theme-surface="tile"
+            <Button
+              variant="tile"
+              size="tile"
               data-add-account-tile="true"
               onClick={openCreateDialog}
               aria-label="Add Account"
               title="Add Account"
-              className="w-full min-w-0 h-[112px] p-3 rounded-sm border border-dashed border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] hover:border-[var(--atax-theme-accent)] text-[var(--atax-theme-accent)] flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--atax-theme-accent)] cursor-pointer"
+              className="p-3 border-dashed text-[var(--atax-theme-accent)] items-center justify-center"
             >
               <Plus className="w-7 h-7" />
-            </button>
+            </Button>
           }
         />
       </section>
@@ -318,12 +320,12 @@ export function AccountsTilesView({
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
           onClick={closeDialog}
         >
-          <div
+          <Surface
+            variant="panel"
             role="dialog"
-            data-theme-surface="panel"
             aria-label={isRotating ? `Rotate ${activeEntry.label} Account` : 'Create Account'}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] rounded-sm shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+            className="w-full max-w-lg overflow-hidden flex flex-col max-h-[90vh]"
           >
             <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)]">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -332,25 +334,27 @@ export function AccountsTilesView({
                   {isRotating ? `Rotate ${activeEntry.label} Credential` : 'Add Account'}
                 </h2>
               </div>
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="iconSm"
+                themeSurface={false}
                 aria-label="Close account dialog"
                 onClick={closeDialog}
-                className="p-1.5 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)] hover:border-[var(--atax-theme-accent)] rounded-sm shrink-0 cursor-pointer"
+                className="bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)] shrink-0"
               >
                 <X className="w-4 h-4" />
-              </button>
+              </Button>
             </div>
 
             <form onSubmit={handleSave} className="p-5 space-y-4 overflow-y-auto">
               <label className="block text-xs text-[var(--atax-theme-text-muted)]">
                 Account Provider
-                <select
+                <SelectInput
                   aria-label="Account provider"
                   value={activeEntry.id}
                   disabled={isRotating}
                   onChange={(e) => handleProviderChange(e.target.value)}
-                  className="mt-1.5 w-full px-3 py-2 text-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] rounded-sm focus:outline-none focus:border-[var(--atax-theme-accent)] disabled:opacity-60"
+                  className="mt-1.5 w-full text-sm"
                 >
                   {groupedProviders.map((group) => (
                     <optgroup key={group.label} label={group.label}>
@@ -361,28 +365,28 @@ export function AccountsTilesView({
                       ))}
                     </optgroup>
                   ))}
-                </select>
+                </SelectInput>
               </label>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="block text-xs text-[var(--atax-theme-text-muted)]">
                   Account Alias
-                  <input
+                  <TextInput
                     value={aliasInput}
                     disabled={isRotating}
                     onChange={(e) => setAliasInput(e.target.value)}
                     placeholder="PRIMARY"
-                    className="mt-1.5 w-full px-3 py-2 text-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] rounded-sm font-mono focus:outline-none focus:border-[var(--atax-theme-accent)] disabled:opacity-60"
+                    className="mt-1.5 w-full text-xs font-mono"
                   />
                 </label>
 
                 <label className="block text-xs text-[var(--atax-theme-text-muted)]">
                   {activeEntry.accountIdLabel || 'Account / Org ID (optional)'}
-                  <input
+                  <TextInput
                     value={accountIdInput}
                     onChange={(e) => setAccountIdInput(e.target.value)}
                     placeholder={activeEntry.accountIdPlaceholder || 'optional-id'}
-                    className="mt-1.5 w-full px-3 py-2 text-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] rounded-sm font-mono focus:outline-none focus:border-[var(--atax-theme-accent)]"
+                    className="mt-1.5 w-full text-xs font-mono"
                   />
                 </label>
               </div>
@@ -391,22 +395,24 @@ export function AccountsTilesView({
                 <label className="block">
                   Credential
                   <div className="relative mt-1.5">
-                    <input
+                    <TextInput
                       type={showCredential ? 'text' : 'password'}
                       autoComplete="new-password"
                       value={credentialInput}
                       onChange={(e) => setCredentialInput(e.target.value)}
                       placeholder={activeEntry.tokenPlaceholder}
-                      className="w-full px-3 py-2 pr-9 text-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] rounded-sm font-mono focus:outline-none focus:border-[var(--atax-theme-accent)]"
+                      className="w-full pr-9 text-xs font-mono"
                     />
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
+                      size="iconXs"
+                      themeSurface={false}
                       aria-label="Toggle credential visibility"
                       onClick={() => setShowCredential((v) => !v)}
-                      className="absolute right-2.5 top-2 text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)]"
+                      className="absolute right-2 top-1.5 hover:bg-transparent"
                     >
                       {showCredential ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                    </button>
+                    </Button>
                   </div>
                 </label>
                 <a
@@ -445,32 +451,32 @@ export function AccountsTilesView({
                       return (
                         <label key={field.key} className="block text-xs text-[var(--atax-theme-text-muted)]">
                           {field.label}
-                          <select
+                          <SelectInput
                             value={String(rawVal)}
                             onChange={(e) =>
                               setMetadataInput((prev) => ({ ...prev, [field.key]: e.target.value }))
                             }
-                            className="mt-1.5 w-full px-3 py-2 text-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] rounded-sm"
+                            className="mt-1.5 w-full text-xs"
                           >
                             {field.options.map((opt) => (
                               <option key={opt} value={opt}>
                                 {opt}
                               </option>
                             ))}
-                          </select>
+                          </SelectInput>
                         </label>
                       );
                     }
                     return (
                       <label key={field.key} className="block text-xs text-[var(--atax-theme-text-muted)]">
                         {field.label}
-                        <input
+                        <TextInput
                           value={String(rawVal)}
                           onChange={(e) =>
                             setMetadataInput((prev) => ({ ...prev, [field.key]: e.target.value }))
                           }
                           placeholder={field.placeholder}
-                          className="mt-1.5 w-full px-3 py-2 text-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] rounded-sm font-mono"
+                          className="mt-1.5 w-full text-xs font-mono"
                         />
                       </label>
                     );
@@ -485,27 +491,31 @@ export function AccountsTilesView({
               )}
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--atax-theme-grid)]">
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  themeSurface={false}
                   aria-label="Cancel"
                   title="Cancel"
                   onClick={closeDialog}
-                  className="p-2 border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)] rounded-sm cursor-pointer"
+                  className="border-[var(--atax-theme-node-border)]"
                 >
                   <X className="w-4 h-4" />
-                </button>
-                <button
+                </Button>
+                <Button
                   type="submit"
+                  variant="softAccent"
+                  size="icon"
+                  themeSurface={false}
                   aria-label={isRotating ? 'Save Credential' : 'Create Account'}
                   title={isRotating ? 'Save Credential' : 'Create Account'}
                   disabled={saving}
-                  className="p-2 border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)] rounded-sm disabled:opacity-50 cursor-pointer"
                 >
                   {saving ? <RefreshCw className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
-                </button>
+                </Button>
               </div>
             </form>
-          </div>
+          </Surface>
         </div>
       )}
     </div>

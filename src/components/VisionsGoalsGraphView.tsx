@@ -191,7 +191,6 @@ import {
   syncVisualStateToServer,
 } from '../utils/graphAnnotations';
 import {
-  DEFAULT_NODE_SPRITE_ICONS,
   resolveNodeSpriteIconId,
   resolveNodeSpriteState,
 } from '../utils/spriteIcons';
@@ -199,7 +198,6 @@ import { SpriteIcon } from './SpriteIcon';
 import { SpriteIconPicker } from './SpriteIconPicker';
 import { DeletableEdge } from './DeletableEdge';
 import { getHandleColor, HANDLE_ROLE_COLORS } from '../utils/handleColors';
-import { GraphAppearancePopover } from './GraphAppearancePopover';
 import {
   computeOriginViewport,
   getStoredViewport,
@@ -229,6 +227,8 @@ import {
 import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
 import { useGraphInteraction } from '../hooks/useGraphInteraction';
 import { IconButton } from './IconButton';
+import { Button } from './ui/Button';
+import { SelectInput, TextAreaInput, TextInput } from './ui/Surface';
 import {
   GroupBoxNode,
   StickyNoteNode,
@@ -791,7 +791,6 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
   const [colorPrefs, setColorPrefs] = useState<NodeColorPreferences>(() => loadNodeColorPreferences());
   const [iconPrefs, setIconPrefs] = useState<NodeIconPreferences>(() => loadNodeIconPreferences());
-  const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [stickyNotes, setStickyNotes] = useState<StickyNoteItem[]>(() => loadStickyNotes());
   const [groupBoxes, setGroupBoxes] = useState<GroupingBoxItem[]>(() => loadGroupingBoxes());
   const [branchingNodes, setBranchingNodes] = useState<BranchingNodeItem[]>(() =>
@@ -3143,46 +3142,6 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     });
   }, []);
 
-  const handleChangeTypeColor = useCallback((nodeType: NodeTypeKey, color: string) => {
-    setColorPrefs((prev) => {
-      const next: NodeColorPreferences = {
-        ...prev,
-        byType: { ...prev.byType, [nodeType]: color },
-      };
-      saveNodeColorPreferences(next);
-      return next;
-    });
-  }, []);
-
-  const handleResetColors = useCallback(() => {
-    const next: NodeColorPreferences = {
-      byType: { ...DEFAULT_NODE_BODY_COLORS },
-      byNodeId: {},
-    };
-    setColorPrefs(next);
-    saveNodeColorPreferences(next);
-  }, []);
-
-  const handleChangeTypeIcon = useCallback((nodeType: NodeTypeKey, iconId: string) => {
-    setIconPrefs((prev) => {
-      const next: NodeIconPreferences = {
-        ...prev,
-        byType: { ...prev.byType, [nodeType]: iconId },
-      };
-      saveNodeIconPreferences(next);
-      return next;
-    });
-  }, []);
-
-  const handleResetIcons = useCallback(() => {
-    const next: NodeIconPreferences = {
-      byType: { ...DEFAULT_NODE_SPRITE_ICONS },
-      byNodeId: {},
-    };
-    setIconPrefs(next);
-    saveNodeIconPreferences(next);
-  }, []);
-
   const handleSetDeadlineOverride = useCallback(
     (nodeId: string, override: NodeDeadlineOverride | null) => {
       setDeadlineOverrides((prev) => {
@@ -4209,15 +4168,16 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         <AlertTriangle className="w-10 h-10 text-[#E04819] mb-3" />
         <h2 className="font-display text-lg font-bold mb-1">Failed to Connect Substrate</h2>
         <p className="font-mono text-xs text-[#B9AA9D] max-w-md mb-4">{error}</p>
-        <button
-          type="button"
-          aria-label="Retry connection"
-          title="Retry connection"
+        <IconButton
+          label="Retry connection"
+          size="iconLg"
+          variant="primary"
+          themeSurface={false}
           onClick={fetchData}
-          className="p-2.5 bg-[#DF6B3B] hover:bg-[#C83214] text-[#F7F3EC] rounded-xs transition-colors cursor-pointer"
+          className="bg-[#DF6B3B] hover:bg-[#C83214] border-transparent text-[#F7F3EC]"
         >
           <RefreshCw className="w-4 h-4" />
-        </button>
+        </IconButton>
       </div>
     );
   }
@@ -4259,40 +4219,47 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               <div className="flex items-center justify-between gap-1 pt-1 border-t border-[var(--atax-theme-node-border)]">
                 {isInsideOwnerGraph ? (
                   <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      aria-label={`Get ${v.name}`}
+                    <IconButton
+                      label={`Get ${v.name}`}
                       title={`Spawn Get ${v.name}`}
+                      size="icon2xs"
+                      variant="primary"
+                      themeSurface={false}
                       onClick={() => handleSpawnScopedVariableAt(v, 'get', 220, 220)}
-                      className="p-1 rounded-xs bg-[var(--atax-theme-accent)] text-[var(--atax-theme-text)] cursor-pointer hover:opacity-90"
+                      className="w-auto h-auto p-1 bg-[var(--atax-theme-accent)] border-transparent text-[var(--atax-theme-text)] hover:opacity-90"
                     >
                       <ArrowUpFromLine className="w-3 h-3" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`Set ${v.name}`}
+                    </IconButton>
+                    <IconButton
+                      label={`Set ${v.name}`}
                       title={`Spawn Set ${v.name}`}
+                      size="icon2xs"
+                      variant="secondary"
+                      themeSurface={false}
                       onClick={() => handleSpawnScopedVariableAt(v, 'set', 260, 220)}
-                      className="p-1 rounded-xs bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] cursor-pointer hover:border-[var(--atax-theme-accent)]"
+                      className="w-auto h-auto p-1 bg-[var(--atax-theme-canvas)]"
                     >
                       <ArrowDownToLine className="w-3 h-3" />
-                    </button>
+                    </IconButton>
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    aria-label={`Open ${ownerScope} graph for ${v.name}`}
+                  <IconButton
+                    label={`Open ${ownerScope} graph for ${v.name}`}
                     title={`Open inner graph for ${v.name}`}
+                    size="icon2xs"
+                    variant="secondary"
+                    themeSurface={false}
                     onClick={onEnterGraph}
-                    className="p-1 rounded-xs bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] cursor-pointer hover:border-[var(--atax-theme-accent)]"
+                    className="w-auto h-auto p-1 bg-[var(--atax-theme-canvas)]"
                   >
                     <FolderOpen className="w-3 h-3" />
-                  </button>
+                  </IconButton>
                 )}
-                <button
-                  type="button"
-                  aria-label={`Delete variable ${v.name}`}
+                <IconButton
+                  label={`Delete variable ${v.name}`}
                   title={`Delete ${v.name}`}
+                  size="icon2xs"
+                  variant="ghost"
                   onClick={() => {
                     setObjectVariables((prev) => {
                       const next = prev.filter(
@@ -4304,15 +4271,17 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                       return next;
                     });
                   }}
-                  className="p-1 text-[var(--atax-theme-text-muted)] hover:text-[#D17B7B] cursor-pointer"
+                  className="w-auto h-auto p-1 hover:text-[#D17B7B]"
                 >
                   <Trash2 className="w-3 h-3" />
-                </button>
+                </IconButton>
               </div>
             </div>
           ))}
-          <button
-            type="button"
+          <Button
+            variant="tile"
+            size="none"
+            themeSurface={false}
             data-testid={`add-var-tile-${ownerScope}-${ownerId}`}
             aria-label={`Add ${ownerScope} variable`}
             title={`Add ${ownerScope} variable`}
@@ -4325,10 +4294,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 initialValue: '',
               })
             }
-            className="min-h-[72px] flex items-center justify-center p-2 rounded-xs border border-dashed border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] hover:bg-[var(--atax-theme-canvas-panel-strong)] hover:border-[var(--atax-theme-accent)] text-[var(--atax-theme-accent)] cursor-pointer transition-colors"
+            className="min-h-[72px] items-center justify-center p-2 rounded-xs border-dashed bg-[var(--atax-theme-canvas)] hover:bg-[var(--atax-theme-canvas-panel-strong)] hover:border-[var(--atax-theme-accent)] text-[var(--atax-theme-accent)]"
           >
             <Plus className="w-6 h-6" />
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -4374,26 +4343,28 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               <Palette className="w-3.5 h-3.5" aria-label="Body color" />
             </span>
             {hasCustomNodeColor && (
-              <button
-                type="button"
-                aria-label={`Use type default (${typeDefault})`}
-                title={`Use type default (${typeDefault})`}
+              <IconButton
+                label={`Use type default (${typeDefault})`}
+                size="icon2xs"
+                variant="ghost"
                 onClick={() => handleChangeNodeColor(nodeId, null)}
-                className="p-1 text-[var(--atax-theme-accent)] hover:bg-[var(--atax-theme-canvas-panel-strong)] rounded-xs cursor-pointer"
+                className="text-[var(--atax-theme-accent)]"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-              </button>
+              </IconButton>
             )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {NODE_COLOR_PRESETS.map((preset) => (
-              <button
+              <Button
                 key={`node-color-${preset.color}`}
-                type="button"
+                variant="swatch"
+                size="none"
+                themeSurface={false}
                 aria-label={`Set selected node color to ${preset.label}`}
                 title={preset.label}
                 onClick={() => handleChangeNodeColor(nodeId, preset.color)}
-                className={`w-5 h-5 rounded-xs border transition-transform cursor-pointer ${
+                className={`w-5 h-5 rounded-xs ${
                   currentColor.toLowerCase() === preset.color.toLowerCase()
                     ? 'border-[var(--atax-theme-text)] ring-2 ring-[var(--atax-theme-accent)] scale-110'
                     : 'border-[var(--atax-theme-node-border)] hover:scale-105'
@@ -4454,7 +4425,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             <div className="grid grid-cols-1 gap-1.5 font-mono text-[11px]">
               <label className="flex items-center gap-2">
                 <span className="w-10 text-[10px] text-[var(--atax-theme-text-muted)] uppercase shrink-0">Start</span>
-                <input
+                <TextInput
                   type="datetime-local"
                   aria-label="Node deadline start time"
                   value={toDatetimeLocalValue(effectiveStart)}
@@ -4465,12 +4436,12 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                       deadlineAt: effectiveDeadline,
                     });
                   }}
-                  className="flex-1 min-w-0 bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2 py-1 rounded-xs text-[var(--atax-theme-text)] text-xs"
+                  className="flex-1 min-w-0 px-2 py-1 rounded-xs text-xs"
                 />
               </label>
               <label className="flex items-center gap-2">
                 <span className="w-10 text-[10px] text-[var(--atax-theme-text-muted)] uppercase shrink-0">Due</span>
-                <input
+                <TextInput
                   type="datetime-local"
                   aria-label="Node deadline target time"
                   value={toDatetimeLocalValue(effectiveDeadline)}
@@ -4485,58 +4456,68 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                       });
                     }
                   }}
-                  className="flex-1 min-w-0 bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2 py-1 rounded-xs text-[var(--atax-theme-text)] text-xs"
+                  className="flex-1 min-w-0 px-2 py-1 rounded-xs text-xs"
                 />
               </label>
             </div>
 
             <div className="flex items-center gap-1.5 pt-1">
-              <button
-                type="button"
+              <Button
+                variant="swatch"
+                size="none"
+                themeSurface={false}
                 aria-label="Safe (80% remaining)"
                 title="Safe (80%)"
                 onClick={() => applyPresetWindow(100, 80)}
-                className="w-6 h-6 rounded-full border-2 border-[#22C55E] bg-[#DCFCE7] flex items-center justify-center cursor-pointer"
+                className="w-6 h-6 border-2 border-[#22C55E] bg-[#DCFCE7] hover:scale-105"
               >
                 <span className="w-2.5 h-2.5 rounded-full bg-[#22C55E]" />
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="swatch"
+                size="none"
+                themeSurface={false}
                 aria-label="Half (40% remaining)"
                 title="Half (40%)"
                 onClick={() => applyPresetWindow(100, 40)}
-                className="w-6 h-6 rounded-full border-2 border-[#EAB308] bg-[#FEF9C3] flex items-center justify-center cursor-pointer"
+                className="w-6 h-6 border-2 border-[#EAB308] bg-[#FEF9C3] hover:scale-105"
               >
                 <span className="w-2.5 h-2.5 rounded-full bg-[#EAB308]" />
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="swatch"
+                size="none"
+                themeSurface={false}
                 aria-label="Urgent (15% remaining)"
                 title="Urgent (15%)"
                 onClick={() => applyPresetWindow(100, 15)}
-                className="w-6 h-6 rounded-full border-2 border-[#F97316] bg-[#FFEDD5] flex items-center justify-center cursor-pointer"
+                className="w-6 h-6 border-2 border-[#F97316] bg-[#FFEDD5] hover:scale-105"
               >
                 <span className="w-2.5 h-2.5 rounded-full bg-[#F97316]" />
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="swatch"
+                size="none"
+                themeSurface={false}
                 aria-label="Critical (<=5% remaining)"
                 title="Critical (<=5%)"
                 onClick={() => applyPresetWindow(100, 3)}
-                className="w-6 h-6 rounded-full border-2 border-[#EF4444] bg-[#FEE2E2] flex items-center justify-center cursor-pointer"
+                className="w-6 h-6 border-2 border-[#EF4444] bg-[#FEE2E2] hover:scale-105"
               >
                 <span className="w-2.5 h-2.5 rounded-full bg-[#EF4444]" />
-              </button>
+              </Button>
               {override && (
-                <button
-                  type="button"
-                  aria-label="Clear deadline override"
+                <IconButton
+                  label="Clear deadline override"
                   title="Clear deadline"
+                  size="icon2xs"
+                  variant="secondary"
+                  themeSurface={false}
                   onClick={() => handleSetDeadlineOverride(nodeId, null)}
-                  className="ml-auto p-1 rounded-xs border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] hover:bg-[var(--atax-theme-canvas-panel-strong)] cursor-pointer"
+                  className="ml-auto w-auto h-auto p-1 bg-transparent text-[var(--atax-theme-text)]"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                </button>
+                </IconButton>
               )}
             </div>
           </div>
@@ -4550,58 +4531,63 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   );
 
   return (
-    <div className="flex flex-col w-full h-[calc(100vh-112px)] min-h-[680px] border border-[#3B2A23] bg-[#140D0B] overflow-hidden">
-      {/* Top Canvas Bar: Full-Width 4-Level Nested Breadcrumbs */}
-      <div className="h-12 shrink-0 px-4 border-b border-[#382821] bg-[#18100D] flex items-center z-20">
-        <nav
-          aria-label="Visions nesting hierarchy"
-          className="flex items-center gap-1.5 min-w-0 flex-1 w-full overflow-x-auto py-1"
-        >
-          {navScope.level !== 'root' && (
-            <button
-              type="button"
+    <div className="flex flex-col w-full h-[calc(100vh-112px)] min-h-[680px] border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] overflow-hidden">
+      <div
+        ref={canvasWrapperRef}
+        className="relative flex-1 hayate-contour-bg"
+        data-graph-bg="visions"
+      >
+        {navScope.level !== 'root' && (
+          <nav
+            aria-label="Visions nesting hierarchy"
+            data-theme-surface="panel"
+            className="absolute top-3 left-3 z-20 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)]/95 shadow-lg max-w-[calc(100%-24px)] overflow-x-auto"
+          >
+            <IconButton
+              label="Go back one nesting level"
+              size="iconSm"
               onClick={handleBack}
-              aria-label="Go back one nesting level"
-              title="Back"
-              className="inline-flex items-center justify-center p-1.5 rounded-xs border border-[#3F2E27] bg-[#1F1512] text-[#D8CFC2] hover:text-[#F7F3EC] hover:border-[#DF6B3B] transition-colors cursor-pointer mr-1 shrink-0"
+              className="shrink-0"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
-            </button>
-          )}
+            </IconButton>
 
-          <ol className="flex items-center gap-1.5 font-mono text-[11px] font-light text-[#B9AA9D] list-none p-0 m-0">
-            {breadcrumbs.map((crumb, idx) => {
-              const isLast = idx === breadcrumbs.length - 1;
-              const Icon = crumb.icon;
-              return (
-                <li key={crumb.id} className="inline-flex items-center gap-1.5 shrink-0">
-                  {idx > 0 && (
-                    <ChevronRight className="w-3 h-3 text-[#6E584B] shrink-0" aria-hidden="true" />
-                  )}
-                  {isLast || !crumb.onClick ? (
-                    <span
-                      aria-current="location"
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs bg-[#241814] text-[#F7F3EC] border border-[#594238] font-normal truncate max-w-[260px]"
-                    >
-                      {Icon && <Icon className="w-3 h-3 text-[#DF6B3B] shrink-0" />}
-                      <span className="truncate">{crumb.label}</span>
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={crumb.onClick}
-                      className="inline-flex items-center gap-1.5 px-2 py-1 rounded-xs hover:bg-[#2C1E19] hover:text-[#F7F3EC] text-[#D8CFC2] font-light transition-colors cursor-pointer truncate max-w-[220px]"
-                    >
-                      {Icon && <Icon className="w-3 h-3 text-[#DF6B3B] shrink-0" />}
-                      <span className="truncate">{crumb.label}</span>
-                    </button>
-                  )}
-                </li>
-              );
-            })}
-          </ol>
+            <ol className="flex items-center gap-1.5 font-mono text-[11px] font-light text-[var(--atax-theme-text-muted)] list-none p-0 m-0">
+              {breadcrumbs.map((crumb, idx) => {
+                const isLast = idx === breadcrumbs.length - 1;
+                const Icon = crumb.icon;
+                return (
+                  <li key={crumb.id} className="inline-flex items-center gap-1.5 shrink-0">
+                    {idx > 0 && (
+                      <ChevronRight
+                        className="w-3 h-3 text-[var(--atax-theme-text-muted)] shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
+                    {isLast || !crumb.onClick ? (
+                      <span
+                        aria-current="location"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-text)] border border-[var(--atax-theme-node-border)] font-normal truncate max-w-[240px]"
+                      >
+                        {Icon && <Icon className="w-3 h-3 text-[var(--atax-theme-accent)] shrink-0" />}
+                        <span className="truncate">{crumb.label}</span>
+                      </span>
+                    ) : (
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={crumb.onClick}
+                        className="font-mono text-[11px] font-light px-2 py-1 max-w-[200px]"
+                      >
+                        {Icon && <Icon className="w-3 h-3 text-[var(--atax-theme-accent)] shrink-0" />}
+                        <span className="truncate">{crumb.label}</span>
+                      </Button>
+                    )}
+                  </li>
+                );
+              })}
+            </ol>
 
-          {navScope.level !== 'root' && (
             <IconButton
               label={
                 navScope.level === 'task'
@@ -4610,47 +4596,14 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   ? 'View current Goal details'
                   : 'View current Vision details'
               }
+              size="iconSm"
               onClick={handleInspectCurrentScope}
-              className="ml-1 shrink-0 !w-7 !h-7"
+              className="ml-0.5 shrink-0"
             >
               <Info className="w-3.5 h-3.5" />
             </IconButton>
-          )}
-        </nav>
-
-        <IconButton
-          label="Node appearance and icons"
-          tooltipSide="left"
-          active={appearanceOpen}
-          onClick={() => setAppearanceOpen((prev) => !prev)}
-          className="ml-2 shrink-0 !w-8 !h-8"
-        >
-          <Palette className="w-4 h-4" />
-        </IconButton>
-      </div>
-
-      <div ref={canvasWrapperRef} className="relative flex-1 hayate-contour-bg">
-        <GraphAppearancePopover
-          open={appearanceOpen}
-          onClose={() => setAppearanceOpen(false)}
-          nodeTypes={[
-            { key: 'vision', label: 'Visions' },
-            { key: 'goal', label: 'Goals' },
-            { key: 'agent_task', label: 'Agent Tasks' },
-            { key: 'human_task', label: 'Human Tasks' },
-            { key: 'object_variable', label: 'Variables' },
-            { key: 'eval_node', label: 'Eval Gates' },
-            { key: 'attached_capability', label: 'Capabilities' },
-            { key: 'script_node', label: 'Script Nodes' },
-          ]}
-          colorPrefs={colorPrefs}
-          onChangeTypeColor={handleChangeTypeColor}
-          onResetColors={handleResetColors}
-          iconPrefs={iconPrefs}
-          onChangeTypeIcon={handleChangeTypeIcon}
-          onResetIcons={handleResetIcons}
-          showDeadlineLegend
-        />
+          </nav>
+        )}
         <div className="absolute inset-0 w-full h-full" data-testid="visions-goals-react-flow">
           <ReactFlow
             nodes={nodes}
@@ -4697,7 +4650,6 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               setSelectedItem(null);
               setContextMenu(null);
               setDockCapabilityMenuOpen(false);
-              setAppearanceOpen(false);
             }}
             onPaneContextMenu={(event) => {
               event.preventDefault();
@@ -4801,39 +4753,47 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             data-testid="task-canvas-dock"
             className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 px-2 py-1.5 rounded-sm border border-[#594238] bg-[#1D1411]/95 shadow-2xl whitespace-nowrap"
           >
-            <button
-              type="button"
+            <Button
+              variant={interactionTool === 'select' ? 'primary' : 'ghost'}
+              size="xs"
+              active={interactionTool === 'select'}
+              themeSurface={false}
               aria-label="Select tool"
               title="Select & Marquee (S)"
               aria-pressed={interactionTool === 'select'}
               onClick={() => setInteractionTool('select')}
-              className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-xs font-mono text-[11px] transition-colors cursor-pointer shrink-0 ${
+              className={`px-2 py-1.5 text-[11px] shrink-0 ${
                 interactionTool === 'select'
-                  ? 'bg-[#DF6B3B] text-[#140D0B] font-semibold'
+                  ? 'bg-[#DF6B3B] border-transparent text-[#140D0B] font-semibold'
                   : 'text-[#D8CFC2] hover:bg-[#2C1E19] hover:text-[#F7F3EC]'
               }`}
             >
               <MousePointer2 className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant={interactionTool === 'pan' ? 'primary' : 'ghost'}
+              size="xs"
+              active={interactionTool === 'pan'}
+              themeSurface={false}
               aria-label="Hand pan tool"
               title="Pan Canvas (H)"
               aria-pressed={interactionTool === 'pan'}
               onClick={() => setInteractionTool('pan')}
-              className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-xs font-mono text-[11px] transition-colors cursor-pointer shrink-0 ${
+              className={`px-2 py-1.5 text-[11px] shrink-0 ${
                 interactionTool === 'pan'
-                  ? 'bg-[#DF6B3B] text-[#140D0B] font-semibold'
+                  ? 'bg-[#DF6B3B] border-transparent text-[#140D0B] font-semibold'
                   : 'text-[#D8CFC2] hover:bg-[#2C1E19] hover:text-[#F7F3EC]'
               }`}
             >
               <Hand className="w-3.5 h-3.5" />
-            </button>
+            </Button>
 
             <span aria-hidden="true" className="w-px h-5 bg-[#433129] mx-0.5 shrink-0" />
 
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="xs"
+              themeSurface={false}
               aria-label="Add sticky note"
               title="Sticky Note"
               data-testid="dock-add-sticky-note"
@@ -4841,13 +4801,15 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 const p = getViewportCenterFlowPosition({ width: 220, height: 164 });
                 handleAddStickyNoteAt(p.x, p.y);
               }}
-              className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-xs font-mono text-[11px] text-[var(--atax-theme-text)] hover:bg-[var(--atax-theme-canvas-panel-strong)] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+              className="gap-1.5 px-2 py-1.5 text-[11px] font-normal text-[var(--atax-theme-text)] shrink-0 whitespace-nowrap"
             >
               <StickyNote className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
               <span>Note</span>
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              themeSurface={false}
               aria-label="Add frame box"
               title="Context Frame"
               data-testid="dock-add-frame"
@@ -4855,14 +4817,16 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 const p = getViewportCenterFlowPosition({ width: 480, height: 300 });
                 handleAddGroupingBoxAt(p.x, p.y);
               }}
-              className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-xs font-mono text-[11px] text-[var(--atax-theme-text)] hover:bg-[var(--atax-theme-canvas-panel-strong)] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+              className="gap-1.5 px-2 py-1.5 text-[11px] font-normal text-[var(--atax-theme-text)] shrink-0 whitespace-nowrap"
             >
               <Square className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
               <span>Frame</span>
-            </button>
+            </Button>
             {focusedTaskForInternals && (
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="xs"
+                themeSurface={false}
                 aria-label="Add task variable"
                 title="Task Variable"
                 data-testid="dock-add-variable"
@@ -4879,14 +4843,16 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     initialValue: '',
                   });
                 }}
-                className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-xs font-mono text-[11px] text-[var(--atax-theme-text)] hover:bg-[var(--atax-theme-canvas-panel-strong)] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+                className="gap-1.5 px-2 py-1.5 text-[11px] font-normal text-[var(--atax-theme-text)] shrink-0 whitespace-nowrap"
               >
                 <Box className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
                 <span>Var</span>
-              </button>
+              </Button>
             )}
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="xs"
+              themeSurface={false}
               aria-label="Add eval gate"
               title="Eval Gate"
               data-testid="dock-add-eval"
@@ -4894,13 +4860,15 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 const p = getViewportCenterFlowPosition(EVAL_NODE_SIZE);
                 handleAddEvalNodeAt(p.x, p.y);
               }}
-              className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-xs font-mono text-[11px] text-[var(--atax-theme-text)] hover:bg-[var(--atax-theme-canvas-panel-strong)] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+              className="gap-1.5 px-2 py-1.5 text-[11px] font-normal text-[var(--atax-theme-text)] shrink-0 whitespace-nowrap"
             >
               <ShieldCheck className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
               <span>Eval</span>
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              themeSurface={false}
               aria-label="Add script node"
               title="JavaScript Script Node"
               data-testid="dock-add-script"
@@ -4908,13 +4876,15 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 const p = getViewportCenterFlowPosition(SCRIPT_NODE_SIZE);
                 handleAddScriptNodeAt(p.x, p.y);
               }}
-              className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-xs font-mono text-[11px] text-[var(--atax-theme-text)] hover:bg-[var(--atax-theme-canvas-panel-strong)] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+              className="gap-1.5 px-2 py-1.5 text-[11px] font-normal text-[var(--atax-theme-text)] shrink-0 whitespace-nowrap"
             >
               <Code2 className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
               <span>Script</span>
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              themeSurface={false}
               aria-label="Add branch router"
               title="Branch Node"
               data-testid="dock-add-branch"
@@ -4922,29 +4892,28 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 const p = getViewportCenterFlowPosition(BRANCHING_NODE_SIZE);
                 handleAddBranchingNodeAt('single_in_multi_out', p.x, p.y);
               }}
-              className="inline-flex items-center gap-1.5 px-2 py-1.5 rounded-xs font-mono text-[11px] text-[var(--atax-theme-text)] hover:bg-[var(--atax-theme-canvas-panel-strong)] transition-colors cursor-pointer shrink-0 whitespace-nowrap"
+              className="gap-1.5 px-2 py-1.5 text-[11px] font-normal text-[var(--atax-theme-text)] shrink-0 whitespace-nowrap"
             >
               <GitBranch className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
               <span>Branch</span>
-            </button>
+            </Button>
 
             <div className="relative shrink-0">
-              <button
-                type="button"
+              <Button
+                variant="ghost"
+                size="xs"
+                active={dockCapabilityMenuOpen}
+                themeSurface={false}
                 aria-label="Attach capability"
                 title="Attach Capability"
                 aria-expanded={dockCapabilityMenuOpen}
                 data-testid="dock-add-capability"
                 onClick={() => setDockCapabilityMenuOpen((prev) => !prev)}
-                className={`inline-flex items-center gap-1.5 px-2 py-1.5 rounded-xs font-mono text-[11px] text-[var(--atax-theme-text)] transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
-                  dockCapabilityMenuOpen
-                    ? 'bg-[var(--atax-theme-canvas-panel-strong)]'
-                    : 'hover:bg-[var(--atax-theme-canvas-panel-strong)]'
-                }`}
+                className="gap-1.5 px-2 py-1.5 text-[11px] font-normal text-[var(--atax-theme-text)] shrink-0 whitespace-nowrap"
               >
                 <Cpu className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
                 <span>Capability</span>
-              </button>
+              </Button>
               {dockCapabilityMenuOpen && (
                 <div
                   role="menu"
@@ -4957,19 +4926,21 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     </div>
                   ) : (
                     capabilities.map((cap) => (
-                      <button
+                      <Button
                         key={cap.id}
-                        type="button"
+                        variant="menuItem"
+                        size="none"
+                        fullWidth
                         role="menuitem"
                         onClick={() => {
                           const p = getViewportCenterFlowPosition(ATTACHED_CAPABILITY_NODE_SIZE);
                           handleAttachCapabilityAt(cap, p.x, p.y);
                         }}
-                        className="w-full text-left px-2 py-1.5 rounded-xs hover:bg-[#2C1E19] text-[#F7F3EC] font-mono text-[11px] truncate cursor-pointer"
+                        className="px-2 py-1.5 rounded-xs hover:bg-[#2C1E19] text-[#F7F3EC] font-mono text-[11px] truncate font-normal"
                         title={cap.description || cap.name}
                       >
                         {cap.name}
-                      </button>
+                      </Button>
                     ))
                   )}
                 </div>
@@ -4978,15 +4949,17 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
             <span aria-hidden="true" className="w-px h-5 bg-[#433129] mx-0.5 shrink-0" />
 
-            <button
-              type="button"
-              aria-label="Fit task workspace to screen"
+            <IconButton
+              label="Fit task workspace to screen"
               title="Fit View"
+              size="iconSm"
+              variant="ghost"
+              themeSurface={false}
               onClick={() => fitView({ padding: 0.22, duration: 200, maxZoom: 1.1 })}
-              className="inline-flex items-center justify-center p-1.5 rounded-xs text-[#D8CFC2] hover:bg-[#2C1E19] hover:text-[#F7F3EC] transition-colors cursor-pointer shrink-0"
+              className="text-[#D8CFC2] hover:bg-[#2C1E19] hover:text-[#F7F3EC] shrink-0"
             >
               <Maximize2 className="w-3.5 h-3.5" />
-            </button>
+            </IconButton>
           </div>
         )}
 
@@ -5022,14 +4995,15 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           >
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             <span>{connectionWarning}</span>
-            <button
-              type="button"
+            <IconButton
+              label="Dismiss connection warning"
+              size="icon2xs"
+              variant="ghost"
               onClick={() => setConnectionWarning(null)}
-              className="ml-1 hover:text-white cursor-pointer"
-              aria-label="Dismiss connection warning"
+              className="ml-1 w-auto h-auto p-0 text-[#FEE2E2] hover:text-white hover:bg-transparent"
             >
               <X className="w-3.5 h-3.5" />
-            </button>
+            </IconButton>
           </div>
         )}
 
@@ -5048,24 +5022,26 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               </div>
               {navScope.level !== 'root' && (
                 <div className="flex items-center justify-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    aria-label="Go Back"
-                    title="Go Back"
+                  <IconButton
+                    label="Go Back"
+                    size="icon"
+                    variant="secondary"
+                    themeSurface={false}
                     onClick={handleBack}
-                    className="p-2 bg-[#2A1D18] hover:bg-[#3A2821] border border-[#594238] text-[#F7F3EC] rounded-xs cursor-pointer"
+                    className="bg-[#2A1D18] hover:bg-[#3A2821] border-[#594238] text-[#F7F3EC]"
                   >
                     <ChevronLeft className="w-4 h-4" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="View Details"
-                    title="View Details"
+                  </IconButton>
+                  <IconButton
+                    label="View Details"
+                    size="icon"
+                    variant="primary"
+                    themeSurface={false}
                     onClick={handleInspectCurrentScope}
-                    className="p-2 bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-xs cursor-pointer"
+                    className="bg-[#C83214] hover:bg-[#E04819] border-transparent text-[#F7F3EC]"
                   >
                     <Info className="w-4 h-4" />
-                  </button>
+                  </IconButton>
                 </div>
               )}
             </div>
@@ -5115,7 +5091,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 <div className="bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-node-border)] px-2.5 py-2 rounded-xs font-mono text-[11px] truncate text-[var(--atax-theme-text)]">
                   {activeSelectedItem.data.source} → {activeSelectedItem.data.target}
                 </div>
-                <input
+                <TextInput
                   type="text"
                   aria-label="Edge label"
                   placeholder="Edge label"
@@ -5130,17 +5106,20 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                       return next;
                     });
                   }}
-                  className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-[var(--atax-theme-text)] font-mono"
+                  className="w-full px-2.5 py-1.5 rounded-xs font-mono text-xs"
                 />
-                <button
-                  type="button"
+                <Button
+                  variant="danger"
+                  size="sm"
+                  fullWidth
+                  themeSurface={false}
                   aria-label="Delete connection"
                   title="Delete connection"
                   onClick={() => handleDeleteCustomEdge(activeSelectedItem.data.id)}
-                  className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs transition-colors cursor-pointer"
+                  className="p-2 bg-[#B91C1C] hover:bg-[#991B1B] border-transparent text-[#FEF2F2]"
                 >
                   <Trash2 className="w-4 h-4" />
-                </button>
+                </Button>
               </div>
             )}
 
@@ -5158,27 +5137,27 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
                 <label className="flex flex-col gap-1 font-mono">
                   <span className="text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">Title</span>
-                  <input
+                  <TextInput
                     type="text"
                     aria-label="Branching node title"
                     value={activeSelectedItem.data.title}
                     onChange={(e) =>
                       updateBranchingNodeField(activeSelectedItem.data.id, { title: e.target.value })
                     }
-                    className="bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-[var(--atax-theme-text)]"
+                    className="px-2.5 py-1.5 rounded-xs text-xs"
                   />
                 </label>
 
                 <label className="flex flex-col gap-1 font-mono">
                   <span className="text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">Rule</span>
-                  <input
+                  <TextInput
                     type="text"
                     aria-label="Branching node rule"
                     value={activeSelectedItem.data.rule}
                     onChange={(e) =>
                       updateBranchingNodeField(activeSelectedItem.data.id, { rule: e.target.value })
                     }
-                    className="bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-[var(--atax-theme-text)]"
+                    className="px-2.5 py-1.5 rounded-xs text-xs"
                   />
                 </label>
 
@@ -5186,7 +5165,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   <span className="text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
                     Ports
                   </span>
-                  <select
+                  <SelectInput
                     aria-label="Branching port count"
                     value={activeSelectedItem.data.portCount}
                     onChange={(e) => {
@@ -5203,19 +5182,19 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                         portLabels: mergedLabels,
                       });
                     }}
-                    className="bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-[var(--atax-theme-text)]"
+                    className="px-2.5 py-1.5 rounded-xs text-xs"
                   >
                     <option value={2}>2</option>
                     <option value={3}>3</option>
                     <option value={4}>4</option>
-                  </select>
+                  </SelectInput>
                 </label>
 
                 <div className="grid grid-cols-2 gap-1.5 font-mono">
                   {activeSelectedItem.data.portLabels
                     .slice(0, activeSelectedItem.data.portCount)
                     .map((lbl, idx) => (
-                      <input
+                      <TextInput
                         key={`port-lbl-${idx}`}
                         type="text"
                         aria-label={`Port ${idx + 1} label`}
@@ -5227,7 +5206,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                             portLabels: updated,
                           });
                         }}
-                        className="bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2 py-1 rounded-xs text-[11px] text-[var(--atax-theme-text)]"
+                        className="px-2 py-1 rounded-xs text-[11px]"
                       />
                     ))}
                 </div>
@@ -5239,15 +5218,18 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 )}
 
                 <div className="pt-2 border-t border-[var(--atax-theme-node-border)]">
-                  <button
-                    type="button"
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    fullWidth
+                    themeSurface={false}
                     aria-label="Delete branching node"
                     title="Delete branching node"
                     onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
-                    className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs transition-colors cursor-pointer"
+                    className="p-2 bg-[#B91C1C] hover:bg-[#991B1B] border-transparent text-[#FEF2F2]"
                   >
                     <Trash2 className="w-4 h-4" />
-                  </button>
+                  </Button>
                 </div>
               </div>
             )}
@@ -5256,7 +5238,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs font-mono text-[var(--atax-theme-text)]">
                 <label className="flex flex-col gap-1">
                   <span className="text-[10px] uppercase text-[var(--atax-theme-text-muted)]">Name</span>
-                  <input
+                  <TextInput
                     type="text"
                     aria-label="Variable name"
                     value={activeSelectedItem.data.name}
@@ -5270,12 +5252,12 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                         return next;
                       });
                     }}
-                    className="bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-[var(--atax-theme-text)]"
+                    className="px-2.5 py-1.5 rounded-xs text-xs"
                   />
                 </label>
                 <label className="flex flex-col gap-1">
                   <span className="text-[10px] uppercase text-[var(--atax-theme-text-muted)]">Type</span>
-                  <select
+                  <SelectInput
                     aria-label="Variable type"
                     value={activeSelectedItem.data.valueType}
                     onChange={(e) => {
@@ -5288,7 +5270,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                         return next;
                       });
                     }}
-                    className="bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-[var(--atax-theme-text)]"
+                    className="px-2.5 py-1.5 rounded-xs text-xs"
                   >
                     <option value="string">string</option>
                     <option value="number">number</option>
@@ -5296,18 +5278,18 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     <option value="json">json</option>
                     <option value="artifact">artifact</option>
                     <option value="list">list</option>
-                  </select>
+                  </SelectInput>
                 </label>
                 <label className="flex flex-col gap-1">
                   <span className="text-[10px] uppercase text-[var(--atax-theme-text-muted)]">Value</span>
-                  <textarea
+                  <TextAreaInput
                     rows={3}
                     aria-label="Variable value"
                     value={activeSelectedItem.data.value}
                     onChange={(e) =>
                       handleUpdateObjectValue(activeSelectedItem.data.id, e.target.value)
                     }
-                    className="bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-[var(--atax-theme-text)]"
+                    className="px-2.5 py-1.5 rounded-xs text-xs"
                   />
                 </label>
                 {renderSidebarAppearanceAndDeadline(
@@ -5319,15 +5301,18 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   navScope.level === 'task' &&
                   isProjectedTaskInternalNodeId(activeSelectedItem.data.id, navScope.taskId)
                 ) && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    fullWidth
+                    themeSurface={false}
                     aria-label="Delete variable"
                     title="Delete variable"
                     onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
-                    className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs cursor-pointer"
+                    className="p-2 bg-[#B91C1C] hover:bg-[#991B1B] border-transparent text-[#FEF2F2]"
                   >
                     <Trash2 className="w-4 h-4" />
-                  </button>
+                  </Button>
                 )}
               </div>
             )}
@@ -5347,14 +5332,14 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
                 <label className="flex flex-col gap-1">
                   <span className="text-[10px] uppercase text-[var(--atax-theme-text-muted)]">Title</span>
-                  <input
+                  <TextInput
                     type="text"
                     aria-label="Field break node title"
                     value={activeSelectedItem.data.title}
                     onChange={(e) =>
                       updateFieldBreakNode(activeSelectedItem.data.id, { title: e.target.value })
                     }
-                    className="bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-[var(--atax-theme-text)]"
+                    className="px-2.5 py-1.5 rounded-xs text-xs"
                   />
                 </label>
 
@@ -5381,9 +5366,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                             const isLastSelected =
                               included && activeSelectedItem.data.fields.length <= 1;
                             return (
-                              <button
+                              <Button
                                 key={field.id}
-                                type="button"
+                                variant={included ? 'secondary' : 'default'}
+                                size="none"
+                                themeSurface={false}
                                 role="checkbox"
                                 aria-checked={included}
                                 disabled={isLastSelected}
@@ -5401,7 +5388,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                                     fields: nextFields,
                                   });
                                 }}
-                                className={`flex items-center justify-between gap-1.5 p-2 rounded-xs border text-left transition-colors cursor-pointer disabled:cursor-not-allowed ${
+                                className={`justify-between gap-1.5 p-2 rounded-xs text-left disabled:cursor-not-allowed ${
                                   included
                                     ? 'bg-[var(--atax-theme-canvas-panel-strong)] border-[var(--atax-theme-accent)] text-[var(--atax-theme-text)]'
                                     : 'bg-[var(--atax-theme-canvas)] border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text-muted)] opacity-75 hover:opacity-100'
@@ -5413,7 +5400,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                                 <span className="px-1 py-px rounded-xs bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-accent)] font-mono text-[8px] uppercase shrink-0">
                                   {field.valueType}
                                 </span>
-                              </button>
+                              </Button>
                             );
                           })}
                         </div>
@@ -5444,15 +5431,18 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   { showDeadline: false }
                 )}
 
-                <button
-                  type="button"
+                <Button
+                  variant="danger"
+                  size="sm"
+                  fullWidth
+                  themeSurface={false}
                   aria-label="Delete field break node"
                   title="Delete field break node"
                   onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
-                  className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs cursor-pointer"
+                  className="p-2 bg-[#B91C1C] hover:bg-[#991B1B] border-transparent text-[#FEF2F2]"
                 >
                   <Trash2 className="w-4 h-4" />
-                </button>
+                </Button>
               </div>
             )}
 
@@ -5460,7 +5450,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs font-mono text-[var(--atax-theme-text)]">
                 <label className="flex flex-col gap-1">
                   <span className="text-[10px] uppercase text-[var(--atax-theme-text-muted)]">Title</span>
-                  <input
+                  <TextInput
                     type="text"
                     aria-label="Eval title"
                     value={activeSelectedItem.data.title}
@@ -5474,12 +5464,12 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                         return next;
                       });
                     }}
-                    className="bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-[var(--atax-theme-text)]"
+                    className="px-2.5 py-1.5 rounded-xs text-xs"
                   />
                 </label>
                 <label className="flex flex-col gap-1">
                   <span className="text-[10px] uppercase text-[var(--atax-theme-text-muted)]">Type</span>
-                  <select
+                  <SelectInput
                     aria-label="Eval source type"
                     value={activeSelectedItem.data.sourceType}
                     onChange={(e) => {
@@ -5492,7 +5482,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                         return next;
                       });
                     }}
-                    className="bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-[var(--atax-theme-text)]"
+                    className="px-2.5 py-1.5 rounded-xs text-xs"
                   >
                     <option value="string">string</option>
                     <option value="number">number</option>
@@ -5501,11 +5491,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     <option value="artifact">artifact</option>
                     <option value="list">list</option>
                     <option value="any">any</option>
-                  </select>
+                  </SelectInput>
                 </label>
                 <label className="flex flex-col gap-1">
                   <span className="text-[10px] uppercase text-[var(--atax-theme-text-muted)]">Target</span>
-                  <input
+                  <TextInput
                     type="text"
                     aria-label="Expected target value"
                     value={activeSelectedItem.data.expectedValue}
@@ -5519,12 +5509,12 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                         return next;
                       });
                     }}
-                    className="bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-[var(--atax-theme-text)]"
+                    className="px-2.5 py-1.5 rounded-xs text-xs"
                   />
                 </label>
                 <label className="flex flex-col gap-1">
                   <span className="text-[10px] uppercase text-[var(--atax-theme-text-muted)]">Predicate</span>
-                  <input
+                  <TextInput
                     type="text"
                     aria-label="Evaluator predicate"
                     value={activeSelectedItem.data.evaluatorScript}
@@ -5539,7 +5529,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                       });
                     }}
                     placeholder="equals | nonempty | contains:text | regex:pattern | gt:0"
-                    className="bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-[var(--atax-theme-text)]"
+                    className="px-2.5 py-1.5 rounded-xs text-xs"
                   />
                 </label>
                 {renderSidebarAppearanceAndDeadline(
@@ -5551,15 +5541,18 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   navScope.level === 'task' &&
                   isProjectedTaskInternalNodeId(activeSelectedItem.data.id, navScope.taskId)
                 ) && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    fullWidth
+                    themeSurface={false}
                     aria-label="Delete eval gate"
                     title="Delete eval gate"
                     onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
-                    className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs cursor-pointer"
+                    className="p-2 bg-[#B91C1C] hover:bg-[#991B1B] border-transparent text-[#FEF2F2]"
                   >
                     <Trash2 className="w-4 h-4" />
-                  </button>
+                  </Button>
                 )}
               </div>
             )}
@@ -5568,7 +5561,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs text-[var(--atax-theme-text)]">
                 {activeSelectedItem.isCustom && (
                   <div className="space-y-2 bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-node-border)] p-2.5 rounded-xs font-mono">
-                    <input
+                    <TextInput
                       type="text"
                       aria-label="Vision title"
                       value={activeSelectedItem.data.title}
@@ -5577,9 +5570,9 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                           title: e.target.value,
                         })
                       }
-                      className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2 py-1 rounded-xs text-xs text-[var(--atax-theme-text)]"
+                      className="w-full px-2 py-1 rounded-xs text-xs"
                     />
-                    <textarea
+                    <TextAreaInput
                       rows={2}
                       aria-label="Vision description"
                       value={activeSelectedItem.data.description}
@@ -5588,7 +5581,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                           description: e.target.value,
                         })
                       }
-                      className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2 py-1 rounded-xs text-xs text-[var(--atax-theme-text)]"
+                      className="w-full px-2 py-1 rounded-xs text-xs"
                     />
                   </div>
                 )}
@@ -5644,15 +5637,18 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 {!(
                   navScope.level === 'vision' && navScope.visionId === activeSelectedItem.data.id
                 ) && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="success"
+                    size="sm"
+                    fullWidth
+                    themeSurface={false}
                     aria-label="Open goals inside vision"
                     title="Open goals inside vision"
                     onClick={() => enterVision(activeSelectedItem.data.id)}
-                    className="w-full inline-flex items-center justify-center p-2 bg-[#0F5132] hover:bg-[#146C43] text-[#ECFDF5] rounded-xs transition-colors cursor-pointer"
+                    className="p-2 bg-[#0F5132] hover:bg-[#146C43] border-transparent text-[#ECFDF5] font-medium"
                   >
                     <FolderOpen className="w-4 h-4" />
-                  </button>
+                  </Button>
                 )}
                 {renderScopedVarsTileSection('vision', activeSelectedItem.data.id, () =>
                   enterVision(activeSelectedItem.data.id)
@@ -5663,15 +5659,18 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   status: activeSelectedItem.data.status,
                 })}
                 {activeSelectedItem.isCustom && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    fullWidth
+                    themeSurface={false}
                     aria-label="Delete custom vision"
                     title="Delete custom vision"
                     onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
-                    className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs transition-colors cursor-pointer"
+                    className="p-2 bg-[#B91C1C] hover:bg-[#991B1B] border-transparent text-[#FEF2F2]"
                   >
                     <Trash2 className="w-4 h-4" />
-                  </button>
+                  </Button>
                 )}
               </div>
             )}
@@ -5680,7 +5679,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs text-[var(--atax-theme-text)]">
                 {activeSelectedItem.isCustom && (
                   <div className="space-y-2 bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-node-border)] p-2.5 rounded-xs font-mono">
-                    <input
+                    <TextInput
                       type="text"
                       aria-label="Goal title"
                       value={activeSelectedItem.data.title}
@@ -5689,9 +5688,9 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                           title: e.target.value,
                         })
                       }
-                      className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2 py-1 rounded-xs text-xs text-[var(--atax-theme-text)]"
+                      className="w-full px-2 py-1 rounded-xs text-xs"
                     />
-                    <textarea
+                    <TextAreaInput
                       rows={2}
                       aria-label="Goal directive"
                       value={activeSelectedItem.data.description || ''}
@@ -5700,7 +5699,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                           description: e.target.value,
                         })
                       }
-                      className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2 py-1 rounded-xs text-xs text-[var(--atax-theme-text)]"
+                      className="w-full px-2 py-1 rounded-xs text-xs"
                     />
                   </div>
                 )}
@@ -5777,15 +5776,18 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   )}
                 </div>
                 {!(navScope.level === 'goal' && navScope.goalId === activeSelectedItem.data.id) && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="warning"
+                    size="sm"
+                    fullWidth
+                    themeSurface={false}
                     aria-label="Open tasks inside goal"
                     title="Open tasks inside goal"
                     onClick={() => enterGoal(activeSelectedItem.data.id)}
-                    className="w-full inline-flex items-center justify-center p-2 bg-[#B45309] hover:bg-[#92400E] text-[#FEF3C7] rounded-xs transition-colors cursor-pointer"
+                    className="p-2 bg-[#B45309] hover:bg-[#92400E] border-transparent text-[#FEF3C7] font-medium"
                   >
                     <FolderOpen className="w-4 h-4" />
-                  </button>
+                  </Button>
                 )}
                 {renderScopedVarsTileSection('goal', activeSelectedItem.data.id, () =>
                   enterGoal(activeSelectedItem.data.id)
@@ -5796,15 +5798,18 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   status: activeSelectedItem.data.status,
                 })}
                 {activeSelectedItem.isCustom && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    fullWidth
+                    themeSurface={false}
                     aria-label="Delete custom goal"
                     title="Delete custom goal"
                     onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
-                    className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs transition-colors cursor-pointer"
+                    className="p-2 bg-[#B91C1C] hover:bg-[#991B1B] border-transparent text-[#FEF2F2]"
                   >
                     <Trash2 className="w-4 h-4" />
-                  </button>
+                  </Button>
                 )}
               </div>
             )}
@@ -5814,7 +5819,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
                 {activeSelectedItem.isCustom && (
                   <div className="space-y-2 bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-node-border)] p-2.5 rounded-xs font-mono">
-                    <input
+                    <TextInput
                       type="text"
                       aria-label="Task title"
                       value={activeSelectedItem.data.title}
@@ -5823,9 +5828,9 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                           title: e.target.value,
                         })
                       }
-                      className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2 py-1 rounded-xs text-xs text-[var(--atax-theme-text)]"
+                      className="w-full px-2 py-1 rounded-xs text-xs"
                     />
-                    <textarea
+                    <TextAreaInput
                       rows={2}
                       aria-label="Task specification"
                       value={activeSelectedItem.data.description || ''}
@@ -5834,7 +5839,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                           description: e.target.value,
                         })
                       }
-                      className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2 py-1 rounded-xs text-xs text-[var(--atax-theme-text)]"
+                      className="w-full px-2 py-1 rounded-xs text-xs"
                     />
                   </div>
                 )}
@@ -5907,16 +5912,19 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   )}
 
                 {!(navScope.level === 'task' && navScope.taskId === activeSelectedItem.data.id) && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="info"
+                    size="sm"
+                    fullWidth
+                    themeSurface={false}
                     aria-label="Open Task Workspace"
                     title="Open Task Workspace"
                     onClick={() => enterTask(activeSelectedItem.data.id)}
-                    className="w-full inline-flex items-center justify-center gap-2 p-2 bg-[#0369A1] hover:bg-[#075985] text-[#F0F9FF] font-mono text-xs rounded-xs transition-colors cursor-pointer"
+                    className="p-2 font-mono text-xs font-normal"
                   >
                     <FolderOpen className="w-4 h-4" />
                     <span>Open Task Workspace</span>
-                  </button>
+                  </Button>
                 )}
 
                 {renderScopedVarsTileSection('task', activeSelectedItem.data.id, () =>
@@ -5983,15 +5991,18 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 )}
 
                 {activeSelectedItem.isCustom && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    fullWidth
+                    themeSurface={false}
                     aria-label="Delete custom task"
                     title="Delete custom task"
                     onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
-                    className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs transition-colors cursor-pointer"
+                    className="p-2 bg-[#B91C1C] hover:bg-[#991B1B] border-transparent text-[#FEF2F2]"
                   >
                     <Trash2 className="w-4 h-4" />
-                  </button>
+                  </Button>
                 )}
               </div>
             )}
@@ -6017,19 +6028,20 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                         ? 'Create Human Task Node'
                         : 'Create Agent Task Node'}
                 </span>
-                <button
-                  type="button"
-                  aria-label="Cancel node creation"
+                <IconButton
+                  label="Cancel node creation"
+                  size="icon2xs"
+                  variant="ghost"
                   onClick={() => setDomainCreateDialog(null)}
-                  className="text-[#B9AA9D] hover:text-white cursor-pointer"
+                  className="text-[#B9AA9D] hover:text-white hover:bg-transparent"
                 >
                   <X className="w-4 h-4" />
-                </button>
+                </IconButton>
               </div>
 
               <label className="flex flex-col gap-1">
                 <span className="text-[10px] uppercase text-[#B9AA9D]">Node Title</span>
-                <input
+                <TextInput
                   type="text"
                   autoFocus
                   aria-label="New node title"
@@ -6039,7 +6051,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                       prev ? { ...prev, title: e.target.value } : null
                     )
                   }
-                  className="bg-[#120C0A] border border-[#433129] px-2.5 py-1.5 rounded-xs text-[#F7F3EC] focus:outline-none focus:border-[#DF6B3B]"
+                  className="bg-[#120C0A] border-[#433129] px-2.5 py-1.5 rounded-xs text-xs text-[#F7F3EC] focus:border-[#DF6B3B]"
                 />
               </label>
 
@@ -6048,7 +6060,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   <span className="text-[10px] uppercase text-[#B9AA9D]">
                     Typed Input (Single-In)
                   </span>
-                  <select
+                  <SelectInput
                     aria-label="Typed input port type"
                     value={domainCreateDialog.inputType}
                     onChange={(e) =>
@@ -6056,21 +6068,21 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                         prev ? { ...prev, inputType: e.target.value as PortDataType } : null
                       )
                     }
-                    className="bg-[#120C0A] border border-[#433129] px-2 py-1.5 rounded-xs text-[#F7F3EC]"
+                    className="bg-[#120C0A] border-[#433129] px-2 py-1.5 rounded-xs text-xs text-[#F7F3EC]"
                   >
                     {PORT_DATA_TYPES.map((pt) => (
                       <option key={`in-${pt}`} value={pt}>
                         {pt}
                       </option>
                     ))}
-                  </select>
+                  </SelectInput>
                 </label>
 
                 <label className="flex flex-col gap-1">
                   <span className="text-[10px] uppercase text-[#B9AA9D]">
                     Typed Output (Single-Out)
                   </span>
-                  <select
+                  <SelectInput
                     aria-label="Typed output port type"
                     value={domainCreateDialog.outputType}
                     onChange={(e) =>
@@ -6078,14 +6090,14 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                         prev ? { ...prev, outputType: e.target.value as PortDataType } : null
                       )
                     }
-                    className="bg-[#120C0A] border border-[#433129] px-2 py-1.5 rounded-xs text-[#F7F3EC]"
+                    className="bg-[#120C0A] border-[#433129] px-2 py-1.5 rounded-xs text-xs text-[#F7F3EC]"
                   >
                     {PORT_DATA_TYPES.map((pt) => (
                       <option key={`out-${pt}`} value={pt}>
                         {pt}
                       </option>
                     ))}
-                  </select>
+                  </SelectInput>
                 </label>
               </div>
 
@@ -6093,7 +6105,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 <span className="text-[10px] uppercase text-[#B9AA9D]">
                   Description (Optional)
                 </span>
-                <textarea
+                <TextAreaInput
                   rows={2}
                   aria-label="New node description"
                   value={domainCreateDialog.description}
@@ -6103,30 +6115,32 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     )
                   }
                   placeholder="Optional node specification..."
-                  className="bg-[#120C0A] border border-[#433129] px-2.5 py-1.5 rounded-xs text-[#F7F3EC] focus:outline-none focus:border-[#DF6B3B]"
+                  className="bg-[#120C0A] border-[#433129] px-2.5 py-1.5 rounded-xs text-xs text-[#F7F3EC] focus:border-[#DF6B3B]"
                 />
               </label>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#382821]">
-                <button
-                  type="button"
-                  aria-label="Cancel"
-                  title="Cancel"
+                <IconButton
+                  label="Cancel"
+                  size="icon"
+                  variant="ghost"
+                  themeSurface={false}
                   onClick={() => setDomainCreateDialog(null)}
-                  className="p-2 border border-[#433129] text-[#B9AA9D] hover:text-white rounded-xs cursor-pointer"
+                  className="border-[#433129] text-[#B9AA9D] hover:text-white hover:bg-transparent"
                 >
                   <X className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Create Node"
-                  title="Create Node"
+                </IconButton>
+                <IconButton
+                  label="Create Node"
+                  size="icon"
+                  variant="primary"
+                  themeSurface={false}
                   data-testid="confirm-create-domain-node"
                   onClick={commitDomainCreateDialog}
-                  className="p-2 bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-xs cursor-pointer"
+                  className="bg-[#C83214] hover:bg-[#E04819] border-transparent text-[#F7F3EC]"
                 >
                   <Check className="w-4 h-4" />
-                </button>
+                </IconButton>
               </div>
             </div>
           </div>
@@ -6145,19 +6159,20 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 <span className="text-xs font-bold uppercase tracking-wider text-[#5EEAD4]">
                   New Scoped Variable ({varCreateDialog.ownerScope})
                 </span>
-                <button
-                  type="button"
-                  aria-label="Cancel variable creation"
+                <IconButton
+                  label="Cancel variable creation"
+                  size="icon2xs"
+                  variant="ghost"
                   onClick={() => setVarCreateDialog(null)}
-                  className="text-[#B9AA9D] hover:text-white cursor-pointer"
+                  className="text-[#B9AA9D] hover:text-white hover:bg-transparent"
                 >
                   <X className="w-4 h-4" />
-                </button>
+                </IconButton>
               </div>
 
               <label className="flex flex-col gap-1">
                 <span className="text-[10px] uppercase text-[#B9AA9D]">Variable Name</span>
-                <input
+                <TextInput
                   type="text"
                   autoFocus
                   aria-label="Variable name"
@@ -6165,13 +6180,13 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   onChange={(e) =>
                     setVarCreateDialog((prev) => (prev ? { ...prev, name: e.target.value } : null))
                   }
-                  className="bg-[#120C0A] border border-[#433129] px-2.5 py-1.5 rounded-xs text-[#F7F3EC] focus:outline-none focus:border-[#14B8A6]"
+                  className="bg-[#120C0A] border-[#433129] px-2.5 py-1.5 rounded-xs text-xs text-[#F7F3EC] focus:border-[#14B8A6]"
                 />
               </label>
 
               <label className="flex flex-col gap-1">
                 <span className="text-[10px] uppercase text-[#B9AA9D]">Variable Type</span>
-                <select
+                <SelectInput
                   aria-label="Variable type"
                   value={varCreateDialog.valueType}
                   onChange={(e) =>
@@ -6179,7 +6194,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                       prev ? { ...prev, valueType: e.target.value as PortDataType } : null
                     )
                   }
-                  className="bg-[#120C0A] border border-[#433129] px-2 py-1.5 rounded-xs text-[#F7F3EC]"
+                  className="bg-[#120C0A] border-[#433129] px-2 py-1.5 rounded-xs text-xs text-[#F7F3EC]"
                 >
                   <option value="string">string</option>
                   <option value="number">number</option>
@@ -6188,12 +6203,12 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   <option value="artifact">artifact</option>
                   <option value="list">list</option>
                   <option value="any">any</option>
-                </select>
+                </SelectInput>
               </label>
 
               <label className="flex flex-col gap-1">
                 <span className="text-[10px] uppercase text-[#B9AA9D]">Initial Value</span>
-                <input
+                <TextInput
                   type="text"
                   aria-label="Variable initial value"
                   value={varCreateDialog.initialValue}
@@ -6203,24 +6218,26 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     )
                   }
                   placeholder={`Initial ${varCreateDialog.valueType} value...`}
-                  className="bg-[#120C0A] border border-[#433129] px-2.5 py-1.5 rounded-xs text-[#F7F3EC] focus:outline-none focus:border-[#14B8A6]"
+                  className="bg-[#120C0A] border-[#433129] px-2.5 py-1.5 rounded-xs text-xs text-[#F7F3EC] focus:border-[#14B8A6]"
                 />
               </label>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#382821]">
-                <button
-                  type="button"
-                  aria-label="Cancel"
-                  title="Cancel"
+                <IconButton
+                  label="Cancel"
+                  size="icon"
+                  variant="ghost"
+                  themeSurface={false}
                   onClick={() => setVarCreateDialog(null)}
-                  className="p-2 border border-[#433129] text-[#B9AA9D] hover:text-white rounded-xs cursor-pointer"
+                  className="border-[#433129] text-[#B9AA9D] hover:text-white hover:bg-transparent"
                 >
                   <X className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Save Variable"
-                  title="Save Variable"
+                </IconButton>
+                <IconButton
+                  label="Save Variable"
+                  size="icon"
+                  variant="teal"
+                  themeSurface={false}
                   data-testid="confirm-create-scoped-var"
                   onClick={() => {
                     const innerScope = getEncompassedScopeKey(
@@ -6245,10 +6262,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     });
                     setVarCreateDialog(null);
                   }}
-                  className="p-2 bg-[#0F766E] hover:bg-[#14B8A6] text-[#F7F3EC] rounded-xs cursor-pointer"
+                  className="bg-[#0F766E] hover:bg-[#14B8A6]"
                 >
                   <Check className="w-4 h-4" />
-                </button>
+                </IconButton>
               </div>
             </div>
           </div>
@@ -6279,19 +6296,20 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     {fieldBreakDialog.parentType}
                   </span>
                 </span>
-                <button
-                  type="button"
-                  aria-label="Cancel field break creation"
+                <IconButton
+                  label="Cancel field break creation"
+                  size="icon2xs"
+                  variant="ghost"
                   onClick={() => setFieldBreakDialog(null)}
-                  className="text-[#B9AA9D] hover:text-white cursor-pointer"
+                  className="text-[#B9AA9D] hover:text-white hover:bg-transparent"
                 >
                   <X className="w-4 h-4" />
-                </button>
+                </IconButton>
               </div>
 
               <label className="flex flex-col gap-1">
                 <span className="text-[10px] uppercase text-[#B9AA9D]">Node Title</span>
-                <input
+                <TextInput
                   type="text"
                   autoFocus
                   aria-label="Field break title"
@@ -6301,7 +6319,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                       prev ? { ...prev, title: e.target.value } : null
                     )
                   }
-                  className="bg-[#120C0A] border border-[#433129] px-2.5 py-1.5 rounded-xs text-[#F7F3EC] focus:outline-none focus:border-[#38BDF8]"
+                  className="bg-[#120C0A] border-[#433129] px-2.5 py-1.5 rounded-xs text-xs text-[#F7F3EC] focus:border-[#38BDF8]"
                 />
               </label>
 
@@ -6313,10 +6331,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   </span>
                   {fieldBreakDialog.availableFields.length > 0 && (
                     <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        aria-label="Select All"
-                        title="Select All"
+                      <IconButton
+                        label="Select All"
+                        size="icon2xs"
+                        variant="ghost"
                         onClick={() =>
                           setFieldBreakDialog((prev) =>
                             prev
@@ -6327,23 +6345,23 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                               : null
                           )
                         }
-                        className="p-1 rounded-xs bg-[#120C0A] border border-[#433129] text-[#7DD3FC] hover:border-[#38BDF8] cursor-pointer"
+                        className="w-auto h-auto p-1 bg-[#120C0A] border-[#433129] text-[#7DD3FC] hover:border-[#38BDF8] hover:bg-[#120C0A]"
                       >
                         <CheckSquare className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="Clear selection"
-                        title="Clear selection"
+                      </IconButton>
+                      <IconButton
+                        label="Clear selection"
+                        size="icon2xs"
+                        variant="ghost"
                         onClick={() =>
                           setFieldBreakDialog((prev) =>
                             prev ? { ...prev, selectedFieldIds: [] } : null
                           )
                         }
-                        className="p-1 rounded-xs bg-[#120C0A] border border-[#433129] text-[#B9AA9D] hover:text-white cursor-pointer"
+                        className="w-auto h-auto p-1 bg-[#120C0A] border-[#433129] text-[#B9AA9D] hover:text-white hover:bg-[#120C0A]"
                       >
                         <Square className="w-3.5 h-3.5" />
-                      </button>
+                      </IconButton>
                     </div>
                   )}
                 </div>
@@ -6354,10 +6372,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     className="bg-[#120C0A] border border-[#433129] p-3 rounded-xs flex items-center justify-center"
                   >
                     {fieldBreakDialog.sourceOwner && (
-                      <button
-                        type="button"
-                        aria-label={`Define field on ${fieldBreakDialog.sourceOwner.portDirection} handle`}
-                        title={`Define field on ${fieldBreakDialog.sourceOwner.portDirection} handle`}
+                      <IconButton
+                        label={`Define field on ${fieldBreakDialog.sourceOwner.portDirection} handle`}
+                        size="icon"
+                        variant="teal"
+                        themeSurface={false}
                         data-testid="define-field-from-break-btn"
                         onClick={() => {
                           const owner = fieldBreakDialog.sourceOwner!;
@@ -6369,10 +6388,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                             valueType: 'string',
                           });
                         }}
-                        className="p-2 rounded-xs bg-[#0F766E] hover:bg-[#14B8A6] text-[#F7F3EC] cursor-pointer"
+                        className="bg-[#0F766E] hover:bg-[#14B8A6]"
                       >
                         <Plus className="w-4 h-4" />
-                      </button>
+                      </IconButton>
                     )}
                   </div>
                 ) : (
@@ -6380,9 +6399,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     {fieldBreakDialog.availableFields.map((field) => {
                       const isSelected = fieldBreakDialog.selectedFieldIds.includes(field.id);
                       return (
-                        <button
+                        <Button
                           key={field.id}
-                          type="button"
+                          variant={isSelected ? 'info' : 'default'}
+                          size="none"
+                          themeSurface={false}
                           role="checkbox"
                           aria-checked={isSelected}
                           data-testid={`break-field-option-${field.id}`}
@@ -6395,17 +6416,17 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                               return { ...prev, selectedFieldIds: nextIds };
                             })
                           }
-                          className={`flex items-center justify-between gap-1.5 p-2 rounded-xs border text-left transition-colors cursor-pointer ${
+                          className={`justify-between gap-1.5 p-2 rounded-xs text-left ${
                             isSelected
                               ? 'bg-[#082F49] border-[#38BDF8] text-[#F7F3EC]'
-                              : 'bg-[#120C0A] border-[#382821] text-[#B9AA9D] hover:border-[#594238]'
+                              : 'bg-[#120C0A] border-[#382821] text-[#B9AA9D] hover:border-[#594238] hover:bg-[#120C0A]'
                           }`}
                         >
                           <span className="font-semibold truncate">{field.name}</span>
                           <span className="px-1 py-px rounded-xs bg-black/40 text-[#BAE6FD] text-[8px] uppercase shrink-0">
                             {field.valueType}
                           </span>
-                        </button>
+                        </Button>
                       );
                     })}
                   </div>
@@ -6413,26 +6434,28 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#382821]">
-                <button
-                  type="button"
-                  aria-label="Cancel"
-                  title="Cancel"
+                <IconButton
+                  label="Cancel"
+                  size="icon"
+                  variant="ghost"
+                  themeSurface={false}
                   onClick={() => setFieldBreakDialog(null)}
-                  className="p-2 border border-[#433129] text-[#B9AA9D] hover:text-white rounded-xs cursor-pointer"
+                  className="border-[#433129] text-[#B9AA9D] hover:text-white hover:bg-transparent"
                 >
                   <X className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  aria-label="Spawn Field Break"
-                  title="Spawn Field Break"
+                </IconButton>
+                <IconButton
+                  label="Spawn Field Break"
+                  size="icon"
+                  variant="info"
+                  themeSurface={false}
                   disabled={fieldBreakDialog.selectedFieldIds.length === 0}
                   data-testid="confirm-create-field-break"
                   onClick={commitFieldBreakDialog}
-                  className="p-2 bg-[#0369A1] hover:bg-[#0284C7] disabled:opacity-40 disabled:cursor-not-allowed text-[#F7F3EC] rounded-xs cursor-pointer"
+                  className="hover:bg-[#0284C7] disabled:opacity-40"
                 >
                   <Check className="w-4 h-4" />
-                </button>
+                </IconButton>
               </div>
             </div>
           </div>

@@ -17,6 +17,8 @@ import {
   Workflow,
   X,
 } from 'lucide-react';
+import { Button } from './ui/Button';
+import { TextAreaInput, TextInput } from './ui/Surface';
 import type {
   ObjectVariableItem,
   StickyNoteItem,
@@ -243,14 +245,16 @@ export const TaskWorkspace = React.memo(function TaskWorkspace({
               />
               <span>{activityToken.label}</span>
             </span>
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="iconSm"
+              themeSurface={false}
               onClick={onClose}
               aria-label="Close workspace"
-              className="p-1.5 rounded-xs text-[#DFE4D8] hover:bg-[#382821] cursor-pointer"
+              className="text-[#DFE4D8] hover:bg-[#382821] hover:text-[#DFE4D8]"
             >
               <X className="w-4 h-4" />
-            </button>
+            </Button>
           </div>
         </header>
 
@@ -626,15 +630,16 @@ export const TaskWorkspace = React.memo(function TaskWorkspace({
                       : 'Claim this task to open an exclusive workspace lease.'}
                   </span>
                   {(!humanView.claim.claimed || humanView.claim.mine) && (
-                    <button
-                      type="button"
+                    <Button
+                      variant="info"
+                      size="sm"
                       onClick={handleClaim}
                       disabled={busy}
-                      className="inline-flex items-center gap-2 px-3 py-1.5 bg-[#0369A1] hover:bg-[#075985] disabled:opacity-50 text-[#F0F9FF] font-mono text-[11px] font-semibold rounded-xs cursor-pointer"
+                      className="px-3 gap-2 font-semibold"
                     >
                       <Lock className="w-3.5 h-3.5" />
                       {humanView.claim.mine ? 'Reclaim lease' : 'Claim task'}
-                    </button>
+                    </Button>
                   )}
                 </div>
               )}
@@ -651,7 +656,7 @@ export const TaskWorkspace = React.memo(function TaskWorkspace({
                     <span className="text-[10px] uppercase text-[#5D5046] font-mono">
                       Final result (required)
                     </span>
-                    <textarea
+                    <TextAreaInput
                       rows={4}
                       value={resultText}
                       onChange={(e) => setResultText(e.target.value)}
@@ -659,38 +664,40 @@ export const TaskWorkspace = React.memo(function TaskWorkspace({
                         humanView.workspace.resultPlaceholder ||
                         'Describe what you completed, including anything a reviewer needs to verify the result.'
                       }
-                      className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1.5 rounded-xs text-xs text-[#18120F] font-mono resize-y"
+                      className="bg-[#EEF1EA] border-[#9DA594] px-2 py-1.5 rounded-xs text-xs text-[#18120F] font-mono resize-y"
                     />
                   </label>
                   <label className="flex flex-col gap-1">
                     <span className="text-[10px] uppercase text-[#5D5046] font-mono">
                       Summary (optional)
                     </span>
-                    <input
+                    <TextInput
                       type="text"
                       value={summaryText}
                       onChange={(e) => setSummaryText(e.target.value)}
-                      className="bg-[#EEF1EA] border border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
+                      className="bg-[#EEF1EA] border-[#9DA594] px-2 py-1 rounded-xs text-xs text-[#18120F]"
                     />
                   </label>
                   <div className="flex items-center justify-between gap-2">
-                    <button
-                      type="button"
+                    <Button
+                      variant="subtle"
+                      size="sm"
                       onClick={handleRelease}
                       disabled={busy}
-                      className="px-3 py-1.5 border border-[#9DA594] hover:bg-[#E2E6DC] disabled:opacity-50 text-[#5D5046] font-mono text-[11px] font-semibold rounded-xs cursor-pointer"
+                      className="px-3 font-semibold"
                     >
                       Release claim
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      variant="info"
+                      size="sm"
                       onClick={handleSubmit}
                       disabled={!canSubmit}
-                      className="inline-flex items-center gap-2 px-4 py-1.5 bg-[#0369A1] hover:bg-[#075985] disabled:opacity-50 text-[#F0F9FF] font-mono text-[11px] font-semibold rounded-xs cursor-pointer"
+                      className="px-4 gap-2 font-semibold"
                     >
                       {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                       Submit completion
-                    </button>
+                    </Button>
                   </div>
                 </>
               )}
@@ -716,22 +723,24 @@ export const TaskWorkspace = React.memo(function TaskWorkspace({
             Projected from canonical Supabase task ledger & task_events.
           </span>
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
+            <Button
+              variant="subtle"
+              size="sm"
               onClick={handleRefresh}
               disabled={busy}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 border border-[#9DA594] hover:bg-[#E2E6DC] disabled:opacity-50 text-[#5D5046] font-mono text-[11px] rounded-xs cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
               Refresh
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="default"
+              size="sm"
+              themeSurface={false}
               onClick={onClose}
-              className="px-3 py-1.5 bg-[#18120F] hover:bg-[#2C221D] text-[#F2EBE1] font-mono text-[11px] font-semibold rounded-xs cursor-pointer"
+              className="px-3 bg-[#18120F] hover:bg-[#2C221D] border-transparent text-[#F2EBE1] hover:text-[#F2EBE1] font-semibold"
             >
               Close
-            </button>
+            </Button>
           </div>
         </footer>
       </div>

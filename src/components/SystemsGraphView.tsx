@@ -94,7 +94,6 @@ import {
   syncVisualStateToServer,
 } from '../utils/graphAnnotations';
 import {
-  DEFAULT_NODE_SPRITE_ICONS,
   resolveNodeSpriteIconId,
   resolveNodeSpriteState,
 } from '../utils/spriteIcons';
@@ -102,7 +101,6 @@ import { SpriteIcon } from './SpriteIcon';
 import { SpriteIconPicker } from './SpriteIconPicker';
 import { DeletableEdge } from './DeletableEdge';
 import { getHandleColor, HANDLE_ROLE_COLORS } from '../utils/handleColors';
-import { GraphAppearancePopover } from './GraphAppearancePopover';
 import {
   computeOriginViewport,
   getStoredViewport,
@@ -114,6 +112,8 @@ import {
 } from '../utils/graphViewport';
 import { useGraphInteraction } from '../hooks/useGraphInteraction';
 import { IconButton } from './IconButton';
+import { Button } from './ui/Button';
+import { SelectInput, TextAreaInput, TextInput } from './ui/Surface';
 import {
   GroupBoxNode,
   StickyNoteNode,
@@ -420,7 +420,6 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
 
   const [colorPrefs, setColorPrefs] = useState<NodeColorPreferences>(() => loadNodeColorPreferences());
   const [iconPrefs, setIconPrefs] = useState<NodeIconPreferences>(() => loadNodeIconPreferences());
-  const [appearanceOpen, setAppearanceOpen] = useState(false);
   const [stickyNotes, setStickyNotes] = useState<StickyNoteItem[]>(() => loadStickyNotes());
   const [groupBoxes, setGroupBoxes] = useState<GroupingBoxItem[]>(() => loadGroupingBoxes());
   const [branchingNodes, setBranchingNodes] = useState<BranchingNodeItem[]>(() =>
@@ -1358,46 +1357,6 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
     });
   }, []);
 
-  const handleChangeTypeColor = useCallback((nodeType: NodeTypeKey, color: string) => {
-    setColorPrefs((prev) => {
-      const next: NodeColorPreferences = {
-        ...prev,
-        byType: { ...prev.byType, [nodeType]: color },
-      };
-      saveNodeColorPreferences(next);
-      return next;
-    });
-  }, []);
-
-  const handleResetColors = useCallback(() => {
-    const next: NodeColorPreferences = {
-      byType: { ...DEFAULT_NODE_BODY_COLORS },
-      byNodeId: {},
-    };
-    setColorPrefs(next);
-    saveNodeColorPreferences(next);
-  }, []);
-
-  const handleChangeTypeIcon = useCallback((nodeType: NodeTypeKey, iconId: string) => {
-    setIconPrefs((prev) => {
-      const next: NodeIconPreferences = {
-        ...prev,
-        byType: { ...prev.byType, [nodeType]: iconId },
-      };
-      saveNodeIconPreferences(next);
-      return next;
-    });
-  }, []);
-
-  const handleResetIcons = useCallback(() => {
-    const next: NodeIconPreferences = {
-      byType: { ...DEFAULT_NODE_SPRITE_ICONS },
-      byNodeId: {},
-    };
-    setIconPrefs(next);
-    saveNodeIconPreferences(next);
-  }, []);
-
   const updateCustomDomainField = useCallback(
     (nodeId: string, patch: Partial<CustomDomainNodeItem>) => {
       setCustomDomainNodes((prev) => {
@@ -1592,26 +1551,28 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
               <Palette className="w-3.5 h-3.5" aria-label="Body color" />
             </span>
             {hasCustomNodeColor && (
-              <button
-                type="button"
-                aria-label={`Use type default (${typeDefault})`}
-                title={`Use type default (${typeDefault})`}
+              <IconButton
+                label={`Use type default (${typeDefault})`}
+                size="icon2xs"
+                variant="ghost"
                 onClick={() => handleChangeNodeColor(nodeId, null)}
-                className="p-1 text-[var(--atax-theme-accent)] hover:bg-[var(--atax-theme-canvas-panel-strong)] rounded-xs cursor-pointer"
+                className="text-[var(--atax-theme-accent)]"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-              </button>
+              </IconButton>
             )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {NODE_COLOR_PRESETS.map((preset) => (
-              <button
+              <Button
                 key={`sys-node-color-${preset.color}`}
-                type="button"
+                variant="swatch"
+                size="none"
+                themeSurface={false}
                 aria-label={`Set selected node color to ${preset.label}`}
                 title={preset.label}
                 onClick={() => handleChangeNodeColor(nodeId, preset.color)}
-                className={`w-5 h-5 rounded-xs border transition-transform cursor-pointer ${
+                className={`w-5 h-5 rounded-xs ${
                   currentColor.toLowerCase() === preset.color.toLowerCase()
                     ? 'border-[var(--atax-theme-text)] ring-2 ring-[var(--atax-theme-accent)] scale-110'
                     : 'border-[var(--atax-theme-node-border)] hover:scale-105'
@@ -1652,98 +1613,73 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
   );
 
   return (
-    <div className="flex flex-col w-full h-[calc(100vh-112px)] min-h-[680px] border border-[#3B2A23] bg-[#140D0B] overflow-hidden">
-      {/* Top Canvas Bar: Full-Width Nested Breadcrumbs */}
-      <div className="h-12 shrink-0 px-4 border-b border-[#382821] bg-[#18100D] flex items-center z-20">
-        <nav
-          aria-label="Systems nesting hierarchy"
-          className="flex items-center gap-1.5 min-w-0 flex-1 w-full overflow-x-auto py-1"
-        >
-          {focusedSystem && (
-            <button
-              type="button"
+    <div className="flex flex-col w-full h-[calc(100vh-112px)] min-h-[680px] border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] overflow-hidden">
+      <div
+        ref={canvasWrapperRef}
+        className="relative flex-1 hayate-contour-bg"
+        data-graph-bg="systems"
+      >
+        {focusedSystem && (
+          <nav
+            aria-label="Systems nesting hierarchy"
+            data-theme-surface="panel"
+            className="absolute top-3 left-3 z-20 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)]/95 shadow-lg max-w-[calc(100%-24px)] overflow-x-auto"
+          >
+            <IconButton
+              label="Go back to Systems"
+              size="iconSm"
               onClick={handleBack}
-              aria-label="Go back to Systems"
-              title="Back"
-              className="inline-flex items-center justify-center p-1.5 rounded-xs border border-[#3F2E27] bg-[#1F1512] text-[#D8CFC2] hover:text-[#F7F3EC] hover:border-[#E04819] transition-colors cursor-pointer mr-1 shrink-0"
+              className="shrink-0"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
-            </button>
-          )}
+            </IconButton>
 
-          <ol className="flex items-center gap-1.5 font-mono text-[11px] font-light text-[#B9AA9D] list-none p-0 m-0">
-            {breadcrumbs.map((crumb, idx) => {
-              const isLast = idx === breadcrumbs.length - 1;
-              const Icon = crumb.icon;
-              return (
-                <li key={crumb.id} className="inline-flex items-center gap-1.5 shrink-0">
-                  {idx > 0 && (
-                    <ChevronRight className="w-3 h-3 text-[#6E584B] shrink-0" aria-hidden="true" />
-                  )}
-                  {isLast ? (
-                    <span
-                      aria-current="location"
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs bg-[#241814] text-[#F7F3EC] border border-[#594238] font-normal truncate max-w-[260px]"
-                    >
-                      {Icon && <Icon className="w-3 h-3 text-[#E04819] shrink-0" />}
-                      <span className="truncate">{crumb.label}</span>
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={crumb.onClick}
-                      className="inline-flex items-center gap-1.5 px-2 py-1 rounded-xs hover:bg-[#2C1E19] hover:text-[#F7F3EC] text-[#D8CFC2] font-light transition-colors cursor-pointer truncate max-w-[220px]"
-                    >
-                      {Icon && <Icon className="w-3 h-3 text-[#DF6B3B] shrink-0" />}
-                      <span className="truncate">{crumb.label}</span>
-                    </button>
-                  )}
-                </li>
-              );
-            })}
-          </ol>
+            <ol className="flex items-center gap-1.5 font-mono text-[11px] font-light text-[var(--atax-theme-text-muted)] list-none p-0 m-0">
+              {breadcrumbs.map((crumb, idx) => {
+                const isLast = idx === breadcrumbs.length - 1;
+                const Icon = crumb.icon;
+                return (
+                  <li key={crumb.id} className="inline-flex items-center gap-1.5 shrink-0">
+                    {idx > 0 && (
+                      <ChevronRight
+                        className="w-3 h-3 text-[var(--atax-theme-text-muted)] shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
+                    {isLast ? (
+                      <span
+                        aria-current="location"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-text)] border border-[var(--atax-theme-node-border)] font-normal truncate max-w-[240px]"
+                      >
+                        {Icon && <Icon className="w-3 h-3 text-[var(--atax-theme-accent)] shrink-0" />}
+                        <span className="truncate">{crumb.label}</span>
+                      </span>
+                    ) : (
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        onClick={crumb.onClick}
+                        className="font-mono text-[11px] font-light px-2 py-1 max-w-[200px]"
+                      >
+                        {Icon && <Icon className="w-3 h-3 text-[var(--atax-theme-accent)] shrink-0" />}
+                        <span className="truncate">{crumb.label}</span>
+                      </Button>
+                    )}
+                  </li>
+                );
+              })}
+            </ol>
 
-          {focusedSystem && (
             <IconButton
               label="View current System details"
+              size="iconSm"
               onClick={handleInspectCurrentSystem}
-              className="ml-1 shrink-0 !w-7 !h-7"
+              className="ml-0.5 shrink-0"
             >
               <Info className="w-3.5 h-3.5" />
             </IconButton>
-          )}
-        </nav>
-
-        <IconButton
-          label="Node appearance and icons"
-          tooltipSide="left"
-          active={appearanceOpen}
-          onClick={() => setAppearanceOpen((prev) => !prev)}
-          className="ml-2 shrink-0 !w-8 !h-8"
-        >
-          <Palette className="w-4 h-4" />
-        </IconButton>
-      </div>
-
-      <div ref={canvasWrapperRef} className="relative flex-1 hayate-contour-bg">
-        <GraphAppearancePopover
-          open={appearanceOpen}
-          onClose={() => setAppearanceOpen(false)}
-          nodeTypes={[
-            { key: 'system', label: 'Systems' },
-            { key: 'subsystem', label: 'Subsystems' },
-            { key: 'multi_in_single_out', label: 'Merge Nodes' },
-            { key: 'single_in_multi_out', label: 'Branch Nodes' },
-            { key: 'fan_out', label: 'Fan-Out Nodes' },
-          ]}
-          colorPrefs={colorPrefs}
-          onChangeTypeColor={handleChangeTypeColor}
-          onResetColors={handleResetColors}
-          iconPrefs={iconPrefs}
-          onChangeTypeIcon={handleChangeTypeIcon}
-          onResetIcons={handleResetIcons}
-          showDeadlineLegend={false}
-        />
+          </nav>
+        )}
         <div className="absolute inset-0 w-full h-full" data-testid="systems-react-flow">
           <ReactFlow
             nodes={nodes}
@@ -1789,7 +1725,6 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
             onPaneClick={() => {
               setSelectedItem(null);
               setContextMenu(null);
-              setAppearanceOpen(false);
             }}
             onPaneContextMenu={(event) => {
               event.preventDefault();
@@ -1898,15 +1833,17 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                 <AlertTriangle className="w-4 h-4 text-[#E04819] shrink-0 mt-0.5" />
                 <span className="font-mono break-words">{error}</span>
               </div>
-              <button
-                type="button"
-                onClick={() => void fetchSystems()}
-                aria-label="Retry loading systems"
+              <IconButton
+                label="Retry loading systems"
                 title="Retry"
-                className="p-1.5 bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-xs shrink-0 cursor-pointer"
+                size="iconSm"
+                variant="danger"
+                themeSurface={false}
+                onClick={() => void fetchSystems()}
+                className="bg-[#C83214] hover:bg-[#E04819] border-transparent text-[#F7F3EC] shrink-0"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-              </button>
+              </IconButton>
             </div>
           </div>
         )}
@@ -1918,24 +1855,26 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                 {focusedSystem.name}
               </div>
               <div className="flex items-center justify-center gap-2 pt-1">
-                <button
-                  type="button"
+                <IconButton
+                  label="Back to Systems"
+                  size="icon"
+                  variant="secondary"
+                  themeSurface={false}
                   onClick={handleBack}
-                  aria-label="Back to Systems"
-                  title="Back to Systems"
-                  className="p-2 bg-[#2A1D18] hover:bg-[#3A2821] border border-[#594238] text-[#F7F3EC] rounded-xs cursor-pointer"
+                  className="bg-[#2A1D18] hover:bg-[#3A2821] border-[#594238] text-[#F7F3EC]"
                 >
                   <ChevronLeft className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
+                </IconButton>
+                <IconButton
+                  label="View System Details"
+                  size="icon"
+                  variant="primary"
+                  themeSurface={false}
                   onClick={handleInspectCurrentSystem}
-                  aria-label="View System Details"
-                  title="View System Details"
-                  className="p-2 bg-[#C83214] hover:bg-[#E04819] text-[#F7F3EC] rounded-xs cursor-pointer"
+                  className="bg-[#C83214] hover:bg-[#E04819] border-transparent text-[#F7F3EC]"
                 >
                   <Info className="w-4 h-4" />
-                </button>
+                </IconButton>
               </div>
             </div>
           </div>
@@ -1985,7 +1924,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                 <div className="bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-node-border)] px-2.5 py-2 rounded-xs font-mono text-[11px] truncate text-[var(--atax-theme-text)]">
                   {activeSelectedItem.data.source} → {activeSelectedItem.data.target}
                 </div>
-                <input
+                <TextInput
                   type="text"
                   aria-label="Edge label"
                   placeholder="Edge label"
@@ -2000,17 +1939,20 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                       return next;
                     });
                   }}
-                  className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-[var(--atax-theme-text)] font-mono"
+                  className="w-full px-2.5 py-1.5 rounded-xs font-mono text-xs"
                 />
-                <button
-                  type="button"
+                <Button
+                  variant="danger"
+                  size="sm"
+                  fullWidth
+                  themeSurface={false}
                   aria-label="Delete connection"
                   title="Delete connection"
                   onClick={() => handleDeleteCustomEdge(activeSelectedItem.data.id)}
-                  className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs transition-colors cursor-pointer"
+                  className="p-2 bg-[#B91C1C] hover:bg-[#991B1B] border-transparent text-[#FEF2F2]"
                 >
                   <Trash2 className="w-4 h-4" />
-                </button>
+                </Button>
               </div>
             )}
 
@@ -2028,33 +1970,33 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
 
                 <label className="flex flex-col gap-1 font-mono">
                   <span className="text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">Title</span>
-                  <input
+                  <TextInput
                     type="text"
                     aria-label="Branching node title"
                     value={activeSelectedItem.data.title}
                     onChange={(e) =>
                       updateBranchingNodeField(activeSelectedItem.data.id, { title: e.target.value })
                     }
-                    className="bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-[var(--atax-theme-text)]"
+                    className="px-2.5 py-1.5 rounded-xs text-xs"
                   />
                 </label>
 
                 <label className="flex flex-col gap-1 font-mono">
                   <span className="text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">Rule</span>
-                  <input
+                  <TextInput
                     type="text"
                     aria-label="Branching node rule"
                     value={activeSelectedItem.data.rule}
                     onChange={(e) =>
                       updateBranchingNodeField(activeSelectedItem.data.id, { rule: e.target.value })
                     }
-                    className="bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-[var(--atax-theme-text)]"
+                    className="px-2.5 py-1.5 rounded-xs text-xs"
                   />
                 </label>
 
                 <label className="flex flex-col gap-1 font-mono">
                   <span className="text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">Ports</span>
-                  <select
+                  <SelectInput
                     aria-label="Branching port count"
                     value={activeSelectedItem.data.portCount}
                     onChange={(e) => {
@@ -2071,12 +2013,12 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                         portLabels: mergedLabels,
                       });
                     }}
-                    className="bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2.5 py-1.5 rounded-xs text-[var(--atax-theme-text)]"
+                    className="px-2.5 py-1.5 rounded-xs text-xs"
                   >
                     <option value={2}>2</option>
                     <option value={3}>3</option>
                     <option value={4}>4</option>
-                  </select>
+                  </SelectInput>
                 </label>
 
                 {renderDrawerColorCustomizer(
@@ -2084,15 +2026,18 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                   activeSelectedItem.data.kind
                 )}
 
-                <button
-                  type="button"
+                <Button
+                  variant="danger"
+                  size="sm"
+                  fullWidth
+                  themeSurface={false}
                   aria-label="Delete branching node"
                   title="Delete branching node"
                   onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
-                  className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs transition-colors cursor-pointer"
+                  className="p-2 bg-[#B91C1C] hover:bg-[#991B1B] border-transparent text-[#FEF2F2]"
                 >
                   <Trash2 className="w-4 h-4" />
-                </button>
+                </Button>
               </div>
             )}
 
@@ -2106,7 +2051,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
 
                 {activeSelectedItem.isCustom && (
                   <div className="space-y-2 bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-node-border)] p-2.5 rounded-xs font-mono">
-                    <input
+                    <TextInput
                       type="text"
                       aria-label="System name"
                       value={activeSelectedItem.data.name}
@@ -2115,9 +2060,9 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                           title: e.target.value,
                         })
                       }
-                      className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2 py-1 rounded-xs text-xs text-[var(--atax-theme-text)]"
+                      className="w-full px-2 py-1 rounded-xs text-xs"
                     />
-                    <textarea
+                    <TextAreaInput
                       rows={2}
                       aria-label="System role description"
                       value={activeSelectedItem.data.description}
@@ -2126,21 +2071,24 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                           description: e.target.value,
                         })
                       }
-                      className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2 py-1 rounded-xs text-xs text-[var(--atax-theme-text)]"
+                      className="w-full px-2 py-1 rounded-xs text-xs"
                     />
                   </div>
                 )}
 
                 {focusedSystemId !== activeSelectedItem.data.id && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    fullWidth
+                    themeSurface={false}
                     aria-label="Open subsystems inside system"
                     title="Open subsystems inside system"
                     onClick={() => enterSystem(activeSelectedItem.data.id)}
-                    className="w-full inline-flex items-center justify-center p-2 bg-[var(--atax-theme-accent)] text-[var(--atax-theme-canvas)] rounded-xs transition-opacity hover:opacity-90 cursor-pointer"
+                    className="p-2 bg-[var(--atax-theme-accent)] border-transparent text-[var(--atax-theme-canvas)] hover:opacity-90"
                   >
                     <FolderOpen className="w-4 h-4" />
-                  </button>
+                  </Button>
                 )}
 
                 {!activeSelectedItem.isCustom && activeSelectedItem.data.description && (
@@ -2224,15 +2172,18 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                 )}
 
                 {activeSelectedItem.isCustom && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    fullWidth
+                    themeSurface={false}
                     aria-label="Delete custom system"
                     title="Delete custom system"
                     onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
-                    className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs transition-colors cursor-pointer"
+                    className="p-2 bg-[#B91C1C] hover:bg-[#991B1B] border-transparent text-[#FEF2F2]"
                   >
                     <Trash2 className="w-4 h-4" />
-                  </button>
+                  </Button>
                 )}
               </div>
             )}
@@ -2244,7 +2195,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                 </div>
                 {activeSelectedItem.isCustom && (
                   <div className="space-y-2 bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-node-border)] p-2.5 rounded-xs font-mono">
-                    <input
+                    <TextInput
                       type="text"
                       aria-label="Subsystem name"
                       value={activeSelectedItem.data.name}
@@ -2253,9 +2204,9 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                           title: e.target.value,
                         })
                       }
-                      className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2 py-1 rounded-xs text-xs text-[var(--atax-theme-text)]"
+                      className="w-full px-2 py-1 rounded-xs text-xs"
                     />
-                    <textarea
+                    <TextAreaInput
                       rows={2}
                       aria-label="Subsystem responsibility"
                       value={activeSelectedItem.data.description}
@@ -2264,7 +2215,7 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                           description: e.target.value,
                         })
                       }
-                      className="w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] px-2 py-1 rounded-xs text-xs text-[var(--atax-theme-text)]"
+                      className="w-full px-2 py-1 rounded-xs text-xs"
                     />
                   </div>
                 )}
@@ -2280,15 +2231,18 @@ function SystemsGraphCanvas({ refreshTick = 0, onLoadingChange }: SystemsGraphVi
                 )}
                 {renderDrawerColorCustomizer(activeSelectedItem.data.id, 'subsystem')}
                 {activeSelectedItem.isCustom && (
-                  <button
-                    type="button"
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    fullWidth
+                    themeSurface={false}
                     aria-label="Delete custom subsystem"
                     title="Delete custom subsystem"
                     onClick={() => handleDeleteNode(activeSelectedItem.data.id)}
-                    className="w-full inline-flex items-center justify-center p-2 bg-[#B91C1C] hover:bg-[#991B1B] text-[#FEF2F2] rounded-xs transition-colors cursor-pointer"
+                    className="p-2 bg-[#B91C1C] hover:bg-[#991B1B] border-transparent text-[#FEF2F2]"
                   >
                     <Trash2 className="w-4 h-4" />
-                  </button>
+                  </Button>
                 )}
               </div>
             )}

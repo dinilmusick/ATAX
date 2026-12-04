@@ -8,6 +8,7 @@ import { SpriteIcon } from './SpriteIcon';
 import { useATAXTheme } from '../theme/ATAXTheme';
 import { getContrastTextPalette } from '../utils/deadlineHighlight';
 import { HANDLE_ROLE_COLORS } from '../utils/handleColors';
+import { Button } from './ui/Button';
 
 export const SCRIPT_NODE_SIZE = { width: 320, height: 256 };
 
@@ -147,28 +148,30 @@ export const ScriptNode = React.memo(function ScriptNode({
             {runCount}×
           </span>
 
-          <button
-            type="button"
+          <Button
+            variant="success"
+            size="xs"
             data-testid={`script-run-btn-${item.id}`}
             aria-label={`Run ${item.title}`}
             onClick={() => item.onRunScript?.(item.id)}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-xs bg-[#059669] hover:bg-[#10B981] text-[#051B14] font-mono text-[10px] font-bold uppercase cursor-pointer"
+            className="px-2 uppercase"
           >
             <Play className="w-2.5 h-2.5 fill-current" />
             Run
-          </button>
+          </Button>
 
           {item.onDelete && (
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="icon2xs"
               aria-label={`Delete script node ${item.title}`}
               onClick={() => item.onDelete?.(item.id)}
               style={{ color: palette.mutedColor }}
-              className="p-0.5 hover:text-red-500 cursor-pointer"
+              className="hover:text-red-500 hover:bg-transparent"
               title="Delete script node"
             >
               <Trash2 className="w-3.5 h-3.5" />
-            </button>
+            </Button>
           )}
         </div>
       </div>

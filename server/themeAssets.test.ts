@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   THEME_ASSET_MAX_BYTES,
+  THEME_PACK_SPEC,
+  buildCanonicalThemeAssetPath,
   cloneThemePack,
   deleteThemePack,
   deleteThemePackAsset,
@@ -313,3 +315,54 @@ test('upsertThemePackAssets, moveOrCopyThemeAsset, cloneThemePack, and deleteThe
   assert.equal(del.deletedCount, 1);
   assert.equal(objects.size, 0);
 });
+
+test('THEME_PACK_SPEC mandates unique node-body roles and per-graph canvas background roles', () => {
+  const expectedNodeBodyRoles = [
+    'default',
+    'vision',
+    'goal',
+    'agent_task',
+    'human_task',
+    'system',
+    'subsystem',
+    'capability',
+    'capability_aspect',
+    'sub_workflow',
+    'multi_in_single_out',
+    'single_in_multi_out',
+    'fan_out',
+    'object_variable',
+    'field_break',
+    'eval_node',
+    'attached_capability',
+    'script_node',
+    'task_checklist',
+  ];
+
+  for (const role of expectedNodeBodyRoles) {
+    assert.ok(
+      THEME_PACK_SPEC.requiredRoles['node-body'].includes(role),
+      `THEME_PACK_SPEC.requiredRoles['node-body'] should include ${role}`
+    );
+  }
+  assert.equal(
+    new Set(THEME_PACK_SPEC.requiredRoles['node-body']).size,
+    THEME_PACK_SPEC.requiredRoles['node-body'].length
+  );
+
+  for (const canvasRole of ['canvas_visions', 'canvas_systems', 'canvas_workflows']) {
+    assert.ok(
+      THEME_PACK_SPEC.requiredRoles.ui.includes(canvasRole),
+      `THEME_PACK_SPEC.requiredRoles.ui should include ${canvasRole}`
+    );
+    const built = buildCanonicalThemeAssetPath({
+      themeId: 'obsidian-forge',
+      mode: 'dark',
+      kind: 'ui',
+      role: canvasRole,
+      extension: 'svg',
+    });
+    assert.equal(built.path, `theme-packs/obsidian-forge/dark/ui/${canvasRole}.body.svg`);
+  }
+});
+

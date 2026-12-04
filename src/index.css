@@ -87,6 +87,24 @@
   background-size: cover, auto, auto;
   background-position: center, center, center;
 }
+.hayate-contour-bg[data-graph-bg="visions"] {
+  background-image:
+    var(--atax-theme-asset-ui-canvas_visions, var(--atax-theme-asset-ui-canvas, none)),
+    radial-gradient(ellipse 75% 55% at 12% 88%, var(--atax-theme-accent-soft), transparent 60%),
+    radial-gradient(ellipse 60% 45% at 88% 12%, var(--atax-theme-accent-soft), transparent 62%);
+}
+.hayate-contour-bg[data-graph-bg="systems"] {
+  background-image:
+    var(--atax-theme-asset-ui-canvas_systems, var(--atax-theme-asset-ui-canvas, none)),
+    radial-gradient(ellipse 75% 55% at 12% 88%, var(--atax-theme-accent-soft), transparent 60%),
+    radial-gradient(ellipse 60% 45% at 88% 12%, var(--atax-theme-accent-soft), transparent 62%);
+}
+.hayate-contour-bg[data-graph-bg="workflows"] {
+  background-image:
+    var(--atax-theme-asset-ui-canvas_workflows, var(--atax-theme-asset-ui-canvas, none)),
+    radial-gradient(ellipse 75% 55% at 12% 88%, var(--atax-theme-accent-soft), transparent 60%),
+    radial-gradient(ellipse 60% 45% at 88% 12%, var(--atax-theme-accent-soft), transparent 62%);
+}
 
 /* React Flow theme overrides */
 .react-flow__node {

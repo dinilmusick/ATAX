@@ -6,6 +6,7 @@ import {
   type EdgeProps,
 } from '@xyflow/react';
 import { Trash2 } from 'lucide-react';
+import { Button } from './ui/Button';
 
 export interface DeletableEdgeData {
   onDeleteEdge?: (edgeId: string) => void;
@@ -75,8 +76,10 @@ export const DeletableEdge: React.FC<EdgeProps> = ({
             </span>
           ) : null}
           {onDeleteEdge ? (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="iconXs"
+              themeSurface={false}
               onClick={(event) => {
                 event.stopPropagation();
                 event.preventDefault();
@@ -84,7 +87,7 @@ export const DeletableEdge: React.FC<EdgeProps> = ({
               }}
               aria-label={`Delete wire${labelText ? ` ${labelText}` : ''}`}
               title="Delete wire"
-              className="w-6 h-6 rounded-full border flex items-center justify-center shadow-sm transition-transform hover:scale-110 cursor-pointer"
+              className="rounded-full shadow-sm transition-transform hover:scale-110"
               style={{
                 backgroundColor: 'var(--atax-theme-canvas-panel-strong)',
                 borderColor: selected
@@ -94,7 +97,7 @@ export const DeletableEdge: React.FC<EdgeProps> = ({
               }}
             >
               <Trash2 className="w-3 h-3" />
-            </button>
+            </Button>
           ) : null}
         </div>
       </EdgeLabelRenderer>

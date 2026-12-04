@@ -30,6 +30,8 @@ import {
   submitHumanTaskResult,
   validateFinalResult,
 } from '../utils/humanTaskWorkspace';
+import { Button } from './ui/Button';
+import { SelectInput, TextInput } from './ui/Surface';
 
 export const TaskChecklistNode = React.memo(function TaskChecklistNode({
   data,
@@ -231,8 +233,10 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
             {completedCount}/{steps.length} done
           </span>
           {item.onRefreshWorkspace && (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="iconXs"
+              themeSurface={false}
               aria-label="Refresh task workspace"
               title="Refresh task state"
               onClick={() => item.onRefreshWorkspace?.()}
@@ -241,10 +245,10 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                 backgroundColor: palette.trackBg,
                 color: palette.titleColor,
               }}
-              className="p-1 rounded-xs border hover:opacity-90 cursor-pointer"
+              className="hover:opacity-90"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${item.loadingWorkspace ? 'animate-spin' : ''}`} />
-            </button>
+            </Button>
           )}
         </div>
       </div>
@@ -255,23 +259,25 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
         className="nodrag px-3.5 py-2 border-b flex items-center gap-2"
         style={{ borderColor: palette.dividerColor, backgroundColor: palette.trackBg }}
       >
-        <input
+        <TextInput
           type="text"
           aria-label="New execution step"
           data-testid="checklist-new-step-input"
           value={newStepTitle}
           onChange={(e) => setNewStepTitle(e.target.value)}
           placeholder="Write next line-by-line execution step..."
-          className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] font-sans text-xs text-[var(--atax-theme-text)] placeholder:text-[var(--atax-theme-text-muted)] focus:outline-none focus:border-[var(--atax-theme-accent)]"
+          className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xs font-sans text-xs"
         />
-        <button
+        <Button
           type="submit"
+          variant="primary"
+          size="sm"
           data-testid="checklist-add-step-btn"
-          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xs bg-[#C83214] hover:bg-[#E04819] text-white font-mono text-[10px] font-semibold uppercase tracking-wider cursor-pointer shrink-0"
+          className="bg-[#C83214] hover:bg-[#E04819] border-transparent text-white text-[10px] font-semibold uppercase tracking-wider shrink-0"
         >
           <Plus className="w-3.5 h-3.5" />
           Step
-        </button>
+        </Button>
       </form>
 
       {/* Scrollable Steps List */}
@@ -307,19 +313,20 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                 }`}
               >
                 <div className="flex items-start gap-2">
-                  <button
-                    type="button"
+                  <Button
+                    variant="ghost"
+                    size="none"
                     aria-label={step.completed ? `Mark step "${step.title}" incomplete` : `Complete step "${step.title}"`}
                     data-testid={`checklist-toggle-${step.id}`}
                     onClick={() => item.onToggleStep?.(step.id)}
-                    className="mt-0.5 shrink-0 cursor-pointer text-[#D8CFC2] hover:text-[#4ADE80]"
+                    className="mt-0.5 shrink-0 text-[#D8CFC2] hover:text-[#4ADE80] hover:bg-transparent"
                   >
                     {step.completed ? (
                       <CheckSquare className="w-4 h-4 text-[#34D399]" />
                     ) : (
                       <Square className="w-4 h-4 text-[#89776B]" />
                     )}
-                  </button>
+                  </Button>
 
                   <div className="flex-1 min-w-0 space-y-1.5">
                     <div className="flex items-center gap-1.5">
@@ -348,15 +355,16 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                           {step.completedBy ? ` · ${step.completedBy}` : ''}
                         </span>
                       )}
-                      <button
-                        type="button"
+                      <Button
+                        variant="ghost"
+                        size="icon2xs"
                         aria-label={`Delete step ${step.title}`}
                         onClick={() => item.onDeleteStep?.(step.id)}
-                        className="p-0.5 text-[#89776B] hover:text-[#F87171] cursor-pointer shrink-0"
+                        className="text-[#89776B] hover:text-[#F87171] hover:bg-transparent shrink-0"
                         title="Delete step"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
-                      </button>
+                      </Button>
                     </div>
 
                     {/* Linked Capabilities, ScriptNodes, and External URLs */}
@@ -368,18 +376,19 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                         >
                           <Cpu className="w-2.5 h-2.5 text-[#DF6B3B]" />
                           <span>{slug}</span>
-                          <button
-                            type="button"
+                          <Button
+                            variant="ghost"
+                            size="none"
                             aria-label={`Remove capability ${slug}`}
                             onClick={() =>
                               item.onUpdateStep?.(step.id, {
                                 capabilitySlugs: step.capabilitySlugs.filter((s) => s !== slug),
                               })
                             }
-                            className="hover:text-white cursor-pointer ml-0.5"
+                            className="text-[inherit] hover:text-white hover:bg-transparent ml-0.5 leading-none"
                           >
                             ×
-                          </button>
+                          </Button>
                         </span>
                       ))}
 
@@ -390,27 +399,29 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                         >
                           <Code2 className="w-2.5 h-2.5 text-[#34D399]" />
                           <span className="truncate max-w-[110px]">{sc.title}</span>
-                          <button
-                            type="button"
+                          <Button
+                            variant="success"
+                            size="none"
                             aria-label={`Run linked script ${sc.title}`}
                             onClick={() => item.onRunScript?.(sc.id)}
-                            className="p-0.5 rounded-xs bg-[#059669] hover:bg-[#10B981] text-[#051B14] cursor-pointer"
+                            className="p-0.5 rounded-xs"
                             title="Run linked ScriptNode"
                           >
                             <Play className="w-2 h-2 fill-current" />
-                          </button>
-                          <button
-                            type="button"
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="none"
                             aria-label={`Unlink script ${sc.title}`}
                             onClick={() =>
                               item.onUpdateStep?.(step.id, {
                                 scriptNodeIds: step.scriptNodeIds.filter((id) => id !== sc.id),
                               })
                             }
-                            className="hover:text-white cursor-pointer"
+                            className="text-[inherit] hover:text-white hover:bg-transparent leading-none"
                           >
                             ×
-                          </button>
+                          </Button>
                         </span>
                       ))}
 
@@ -428,24 +439,25 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                             <ExternalLink className="w-2.5 h-2.5 text-[#38BDF8]" />
                             <span className="truncate max-w-[120px]">{lnk.label}</span>
                           </a>
-                          <button
-                            type="button"
+                          <Button
+                            variant="ghost"
+                            size="none"
                             aria-label={`Remove link ${lnk.label}`}
                             onClick={() =>
                               item.onUpdateStep?.(step.id, {
                                 links: step.links.filter((l) => l.id !== lnk.id),
                               })
                             }
-                            className="hover:text-white cursor-pointer ml-0.5"
+                            className="text-[inherit] hover:text-white hover:bg-transparent ml-0.5 leading-none"
                           >
                             ×
-                          </button>
+                          </Button>
                         </span>
                       ))}
 
                       {/* Quick Attach Controls */}
                       {item.availableCapabilities.length > 0 && (
-                        <select
+                        <SelectInput
                           aria-label={`Add capability to ${step.title}`}
                           value=""
                           onChange={(e) => {
@@ -457,7 +469,7 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                               });
                             }
                           }}
-                          className="px-1.5 py-0.5 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] font-mono text-[9px] text-[var(--atax-theme-text)] cursor-pointer focus:outline-none"
+                          className="px-1.5 py-0.5 rounded-xs font-mono text-[9px] cursor-pointer"
                         >
                           <option value="">+ Cap</option>
                           {item.availableCapabilities
@@ -467,11 +479,11 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                                 {cap.name}
                               </option>
                             ))}
-                        </select>
+                        </SelectInput>
                       )}
 
                       {item.availableScripts.length > 0 && (
-                        <select
+                        <SelectInput
                           aria-label={`Link script to ${step.title}`}
                           value=""
                           onChange={(e) => {
@@ -483,7 +495,7 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                               });
                             }
                           }}
-                          className="px-1.5 py-0.5 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] font-mono text-[9px] text-[var(--atax-theme-text)] cursor-pointer focus:outline-none"
+                          className="px-1.5 py-0.5 rounded-xs font-mono text-[9px] cursor-pointer"
                         >
                           <option value="">+ Script</option>
                           {item.availableScripts
@@ -493,24 +505,28 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                                 {sc.title}
                               </option>
                             ))}
-                        </select>
+                        </SelectInput>
                       )}
 
                       {item.onCreateScriptForStep && (
-                        <button
-                          type="button"
+                        <Button
+                          variant="secondary"
+                          size="chip"
+                          themeSurface={false}
                           data-testid={`checklist-create-script-${step.id}`}
                           aria-label={`Create script node for step ${step.title}`}
                           onClick={() => item.onCreateScriptForStep?.(step.id, step.title)}
-                          className="px-1.5 py-0.5 rounded-xs border border-[#059669]/50 bg-[#06281F] hover:border-[#34D399] font-mono text-[9px] text-[#6EE7B7] cursor-pointer"
+                          className="border-[#059669]/50 bg-[#06281F] hover:border-[#34D399] text-[#6EE7B7]"
                           title="Create a ScriptNode in this task workspace and link it to this step"
                         >
                           + New Script
-                        </button>
+                        </Button>
                       )}
 
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="chip"
+                        themeSurface={false}
                         onClick={() => {
                           if (editingLinkStepId === step.id) {
                             setEditingLinkStepId(null);
@@ -522,36 +538,37 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                             setLinkError(null);
                           }
                         }}
-                        className="px-1.5 py-0.5 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] hover:border-[var(--atax-theme-accent)] font-mono text-[9px] text-[var(--atax-theme-text)] cursor-pointer"
+                        className="bg-[var(--atax-theme-canvas)] hover:border-[var(--atax-theme-accent)]"
                       >
                         + Link
-                      </button>
+                      </Button>
                     </div>
 
                     {editingLinkStepId === step.id && (
                       <div className="pl-4 pt-1 flex flex-col gap-1">
                         <div className="flex items-center gap-1.5">
-                          <input
+                          <TextInput
                             type="text"
                             placeholder="Label (optional)"
                             value={linkLabel}
                             onChange={(e) => setLinkLabel(e.target.value)}
-                            className="w-28 px-2 py-1 rounded-xs border border-white/15 bg-[#0B0D14] font-mono text-[10px] text-[#F7F3EC] focus:outline-none"
+                            className="w-28 px-2 py-1 rounded-xs border-white/15 bg-[#0B0D14] font-mono text-[10px] text-[#F7F3EC]"
                           />
-                          <input
+                          <TextInput
                             type="url"
                             placeholder="https://..."
                             value={linkUrl}
                             onChange={(e) => setLinkUrl(e.target.value)}
-                            className="flex-1 min-w-0 px-2 py-1 rounded-xs border border-white/15 bg-[#0B0D14] font-mono text-[10px] text-[#F7F3EC] focus:outline-none"
+                            className="flex-1 min-w-0 px-2 py-1 rounded-xs border-white/15 bg-[#0B0D14] font-mono text-[10px] text-[#F7F3EC]"
                           />
-                          <button
-                            type="button"
+                          <Button
+                            variant="info"
+                            size="xs"
                             onClick={() => handleConfirmAddLink(step.id, step.links || [])}
-                            className="px-2 py-1 rounded-xs bg-[#0284C7] hover:bg-[#0EA5E9] text-white font-mono text-[10px] font-semibold cursor-pointer"
+                            className="px-2 py-1"
                           >
                             Add
-                          </button>
+                          </Button>
                         </div>
                         {linkError && (
                           <span className="font-mono text-[9px] text-[#FCA5A5]">{linkError}</span>
@@ -581,38 +598,42 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
           ) : (
             <div className="flex items-center gap-1.5">
               {!claim?.claimed ? (
-                <button
-                  type="button"
+                <Button
+                  variant="primary"
+                  size="xs"
                   disabled={busy}
                   onClick={() => void handleClaim()}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-xs bg-[#C83214] hover:bg-[#E04819] text-white font-mono text-[10px] font-semibold uppercase disabled:opacity-50 cursor-pointer shrink-0"
+                  className="px-2 py-1 bg-[#C83214] hover:bg-[#E04819] border-transparent text-white font-semibold uppercase shrink-0"
                 >
                   <Lock className="w-3 h-3" />
                   Claim
-                </button>
+                </Button>
               ) : claim.mine && !claim.leaseExpired && claimToken ? (
-                <button
-                  type="button"
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  themeSurface={false}
                   disabled={busy}
                   onClick={() => void handleRelease()}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-xs border border-white/25 bg-black/35 hover:bg-black/50 text-[#F7F3EC] font-mono text-[10px] uppercase disabled:opacity-50 cursor-pointer shrink-0"
+                  className="px-2 py-1 border-white/25 bg-black/35 hover:bg-black/50 text-[#F7F3EC] uppercase shrink-0"
                 >
                   <Unlock className="w-3 h-3" />
                   Release
-                </button>
+                </Button>
               ) : (
-                <button
-                  type="button"
+                <Button
+                  variant="warning"
+                  size="xs"
                   disabled={busy}
                   onClick={() => void handleClaim()}
-                  className="inline-flex items-center gap-1 px-2 py-1 rounded-xs bg-[#D97706] hover:bg-[#B45309] text-white font-mono text-[10px] uppercase disabled:opacity-50 cursor-pointer shrink-0"
+                  className="px-2 py-1 uppercase shrink-0"
                 >
                   <Clock3 className="w-3 h-3" />
                   Reclaim
-                </button>
+                </Button>
               )}
 
-              <input
+              <TextInput
                 type="text"
                 aria-label="Human task deliverable"
                 value={resultText}
@@ -623,17 +644,18 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                     ? 'Enter final deliverable to submit...'
                     : 'Claim lease to unlock deliverable submit'
                 }
-                className="flex-1 min-w-0 px-2 py-1 rounded-xs border border-white/15 bg-black/40 font-mono text-[10px] text-[#F7F3EC] placeholder:text-white/40 focus:outline-none focus:border-[#F59E0B] disabled:opacity-55"
+                className="flex-1 min-w-0 px-2 py-1 rounded-xs border-white/15 bg-black/40 font-mono text-[10px] text-[#F7F3EC] placeholder:text-white/40 focus:border-[#F59E0B] disabled:opacity-55"
               />
-              <button
-                type="button"
+              <Button
+                variant="teal"
+                size="xs"
                 disabled={!canHumanSubmit || busy}
                 onClick={() => void handleSubmitDeliverable()}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-xs bg-[#0F766E] hover:bg-[#115E59] text-white font-mono text-[10px] font-semibold uppercase disabled:opacity-45 cursor-pointer shrink-0"
+                className="px-2 py-1 uppercase shrink-0 disabled:opacity-45"
               >
                 <Send className="w-3 h-3" />
                 Submit
-              </button>
+              </Button>
             </div>
           )}
         </div>

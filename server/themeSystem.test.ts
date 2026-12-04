@@ -201,3 +201,70 @@ test('findThemeAsset resolves mode-scoped node-body, ui, icon, and font assets',
   assert.equal(findThemeAsset(pack, 'dark', 'font', 'display')?.role, 'display');
   assert.equal(findThemeAsset(pack, 'light', 'font', 'display'), null);
 });
+
+test('bundled and derived themes provide unique node-body assets per node type and distinct per-graph canvas backdrops', () => {
+  const concreteNodeBodyRoles = [
+    'vision',
+    'goal',
+    'agent_task',
+    'human_task',
+    'system',
+    'subsystem',
+    'capability',
+    'capability_aspect',
+    'sub_workflow',
+    'multi_in_single_out',
+    'single_in_multi_out',
+    'fan_out',
+    'object_variable',
+    'field_break',
+    'eval_node',
+    'attached_capability',
+    'script_node',
+    'task_checklist',
+  ] as const;
+
+  const candidateThemes = [
+    ATAX_THEMES.aurelkeep,
+    ATAX_THEMES.hexcraft,
+    {
+      ...ATAX_THEMES.aurelkeep,
+      id: 'obsidian-forge',
+      label: 'Obsidian Forge',
+      isDerived: true,
+    },
+  ];
+
+  for (const base of candidateThemes) {
+    for (const mode of ['dark', 'light'] as const) {
+      const themed = applyModeToTheme(base, mode);
+      const assets = themed.assetUrls || {};
+      assert.ok(assets['node-body:default'], `${base.id}:${mode} must define node-body:default`);
+
+      const concreteUrls = concreteNodeBodyRoles.map((role) => {
+        const url = assets[`node-body:${role}`];
+        assert.ok(url, `${base.id}:${mode} must define node-body:${role}`);
+        return url;
+      });
+      assert.equal(
+        new Set(concreteUrls).size,
+        concreteNodeBodyRoles.length,
+        `${base.id}:${mode} must have strictly unique assets for all ${concreteNodeBodyRoles.length} concrete node-body roles`
+      );
+
+      for (const uiRole of ['ui:canvas', 'ui:canvas_visions', 'ui:canvas_systems', 'ui:canvas_workflows'] as const) {
+        assert.ok(assets[uiRole], `${base.id}:${mode} must define ${uiRole}`);
+      }
+      assert.equal(
+        new Set([
+          assets['ui:canvas_visions'],
+          assets['ui:canvas_systems'],
+          assets['ui:canvas_workflows'],
+        ]).size,
+        3,
+        `${base.id}:${mode} graph canvas backgrounds must be distinct`
+      );
+    }
+  }
+});
+

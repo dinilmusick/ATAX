@@ -33,6 +33,8 @@ import {
   type HandleDragOrigin,
 } from '../utils/graphSpawn';
 import { parseTypedHandle } from '../utils/executionProjection';
+import { Button } from './ui/Button';
+import { Surface, TextInput } from './ui/Surface';
 
 export type ContextMenuState =
   | {
@@ -252,59 +254,62 @@ export function GraphContextMenu({
     if (domainAddMode === 'task_split' && onAddAgentTask && onAddHumanTask) {
       return (
         <>
-          <button
-            type="button"
+          <Button
+            variant="menuItem"
+            size="menu"
             role="menuitem"
             onClick={() => {
               onAddAgentTask(flowX, flowY);
               onClose();
             }}
-            className={`w-full px-3 ${compact ? 'py-1.5' : 'py-2'} flex items-center gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer`}
+            className={compact ? 'py-1.5' : undefined}
           >
             <Bot className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />
             <span>Add Agent Task</span>
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="menuItem"
+            size="menu"
             role="menuitem"
             onClick={() => {
               onAddHumanTask(flowX, flowY);
               onClose();
             }}
-            className={`w-full px-3 ${compact ? 'py-1.5' : 'py-2'} flex items-center gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer`}
+            className={compact ? 'py-1.5' : undefined}
           >
             <UserCheck className="w-3.5 h-3.5 text-[#F59E0B] shrink-0" />
             <span>Add Human Task</span>
-          </button>
+          </Button>
         </>
       );
     }
 
     return (
-      <button
-        type="button"
+      <Button
+        variant="menuItem"
+        size="menu"
         role="menuitem"
         onClick={() => {
           onAddDomainNode(flowX, flowY);
           onClose();
         }}
-        className={`w-full px-3 ${compact ? 'py-1.5' : 'py-2'} flex items-center gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer`}
+        className={compact ? 'py-1.5' : undefined}
       >
         <PlusSquare className="w-3.5 h-3.5 text-[var(--atax-theme-accent)] shrink-0" />
         <span>{domainAddLabel}</span>
-      </button>
+      </Button>
     );
   };
 
   return (
-    <div
+    <Surface
       ref={menuRef}
+      variant="panel"
       role="menu"
-      data-theme-surface="panel"
       aria-label="Graph canvas actions"
       data-testid="graph-context-menu"
       onContextMenu={(e) => e.preventDefault()}
-      className="fixed z-50 bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] shadow-2xl rounded-sm py-1.5 text-[var(--atax-theme-node-text)] atax-text-mono max-h-[78vh] overflow-y-auto"
+      className="fixed z-50 py-1.5 text-[var(--atax-theme-node-text)] atax-text-mono max-h-[78vh] overflow-y-auto"
       style={{ left, top, width: menuWidth }}
     >
       {menu.kind === 'handle_spawn' && isCapHandleSpawn && (
@@ -317,15 +322,16 @@ export function GraphContextMenu({
                 </span>
                 <span className="text-[9px] text-[var(--atax-theme-text-muted)] truncate">in-cap</span>
               </div>
-              <button
-                type="button"
+              <Button
+                variant="menuItem"
+                size="menu"
                 role="menuitem"
                 data-testid="cap-picker-open-capability"
                 onClick={() => {
                   setCapPickerMode('capability');
                   setPickerQuery('');
                 }}
-                className="w-full px-3 py-2.5 flex items-center justify-between gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer"
+                className="py-2.5 justify-between"
               >
                 <span className="flex items-center gap-2.5 min-w-0">
                   <Cpu className="w-4 h-4 text-[var(--atax-theme-accent)] shrink-0" />
@@ -335,16 +341,17 @@ export function GraphContextMenu({
                   <span>{capabilities.length}</span>
                   <ChevronRight className="w-3.5 h-3.5" />
                 </span>
-              </button>
-              <button
-                type="button"
+              </Button>
+              <Button
+                variant="menuItem"
+                size="menu"
                 role="menuitem"
                 data-testid="cap-picker-open-workflow"
                 onClick={() => {
                   setCapPickerMode('workflow');
                   setPickerQuery('');
                 }}
-                className="w-full px-3 py-2.5 flex items-center justify-between gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer"
+                className="py-2.5 justify-between"
               >
                 <span className="flex items-center gap-2.5 min-w-0">
                   <Workflow className="w-4 h-4 text-[#A78BFA] shrink-0" />
@@ -354,13 +361,14 @@ export function GraphContextMenu({
                   <span>{workflows.length}</span>
                   <ChevronRight className="w-3.5 h-3.5" />
                 </span>
-              </button>
+              </Button>
             </>
           ) : (
             <div className="flex flex-col">
               <div className="px-2.5 py-1.5 flex items-center gap-2 border-b border-[var(--atax-theme-node-border)]">
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="iconXs"
                   aria-label="Back to attach options"
                   title="Back"
                   data-testid="cap-picker-back-btn"
@@ -368,10 +376,9 @@ export function GraphContextMenu({
                     setCapPickerMode('root');
                     setPickerQuery('');
                   }}
-                  className="p-1 rounded-xs hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)] cursor-pointer"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
-                </button>
+                </Button>
                 <span className="text-[10px] uppercase tracking-wider font-semibold text-[var(--atax-theme-node-text)]">
                   {capPickerMode === 'capability' ? 'Capabilities' : 'Workflows'}
                 </span>
@@ -380,7 +387,7 @@ export function GraphContextMenu({
               <div className="px-2.5 py-2 border-b border-[var(--atax-theme-node-border)]">
                 <div className="relative flex items-center">
                   <Search className="w-3.5 h-3.5 text-[#8C7263] absolute left-2 pointer-events-none" />
-                  <input
+                  <TextInput
                     type="search"
                     autoFocus
                     value={pickerQuery}
@@ -396,7 +403,7 @@ export function GraphContextMenu({
                         : 'Search workflows by name'
                     }
                     data-testid="cap-picker-search-input"
-                    className="w-full bg-[#120C0A] border border-[#433129] pl-7 pr-2.5 py-1.5 rounded-xs text-[11px] text-[var(--atax-theme-node-text)] placeholder-[#7D6659] focus:outline-none focus:border-[var(--atax-theme-accent)]"
+                    className="w-full bg-[#120C0A] border-[#433129] pl-7 pr-2.5 py-1.5 rounded-xs text-[11px] text-[var(--atax-theme-node-text)] placeholder-[#7D6659]"
                   />
                 </div>
               </div>
@@ -411,9 +418,10 @@ export function GraphContextMenu({
                     </div>
                   ) : (
                     filteredCapabilities.map((cap) => (
-                      <button
+                      <Button
                         key={cap.id || cap.slug}
-                        type="button"
+                        variant="menuItem"
+                        size="menu"
                         role="menuitem"
                         data-testid={`cap-picker-item-${cap.slug}`}
                         onClick={() => {
@@ -436,7 +444,6 @@ export function GraphContextMenu({
                           );
                           onClose();
                         }}
-                        className="w-full px-3 py-2 flex items-center gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer"
                       >
                         <Cpu className="w-3.5 h-3.5 text-[var(--atax-theme-accent)] shrink-0" />
                         <span className="min-w-0 flex-1">
@@ -449,7 +456,7 @@ export function GraphContextMenu({
                             </span>
                           )}
                         </span>
-                      </button>
+                      </Button>
                     ))
                   )
                 ) : filteredWorkflows.length === 0 ? (
@@ -460,9 +467,10 @@ export function GraphContextMenu({
                   </div>
                 ) : (
                   filteredWorkflows.map((wf) => (
-                    <button
+                    <Button
                       key={wf.id}
-                      type="button"
+                      variant="menuItem"
+                      size="menu"
                       role="menuitem"
                       data-testid={`wf-picker-item-${wf.id}`}
                       onClick={() => {
@@ -484,7 +492,6 @@ export function GraphContextMenu({
                         );
                         onClose();
                       }}
-                      className="w-full px-3 py-2 flex items-center gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer"
                     >
                       <Workflow className="w-3.5 h-3.5 text-[#A78BFA] shrink-0" />
                       <span className="min-w-0 flex-1">
@@ -495,7 +502,7 @@ export function GraphContextMenu({
                           </span>
                         )}
                       </span>
-                    </button>
+                    </Button>
                   ))
                 )}
               </div>
@@ -520,16 +527,17 @@ export function GraphContextMenu({
             </div>
           ) : (
             menu.options.map((opt) => (
-              <button
+              <Button
                 key={opt.id}
-                type="button"
+                variant="menuItem"
+                size="menu"
                 role="menuitem"
                 data-testid={`spawn-option-${opt.id}`}
                 onClick={() => {
                   onSelectSpawnOption?.(menu.origin, opt, menu.flowX, menu.flowY);
                   onClose();
                 }}
-                className="w-full px-3 py-2 flex items-start gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer"
+                className="items-start"
               >
                 <span className="mt-0.5">{renderSpawnOptionIcon(opt)}</span>
                 <span className="min-w-0 flex-1">
@@ -540,7 +548,7 @@ export function GraphContextMenu({
                     </span>
                   )}
                 </span>
-              </button>
+              </Button>
             ))
           )}
         </>
@@ -560,42 +568,42 @@ export function GraphContextMenu({
           <div className="px-3 py-1 text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
             Branching Logic
           </div>
-          <button
-            type="button"
+          <Button
+            variant="menuItem"
+            size="menu"
             role="menuitem"
             onClick={() => {
               onAddBranchingNode('multi_in_single_out', menu.flowX, menu.flowY);
               onClose();
             }}
-            className="w-full px-3 py-2 flex items-center gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer"
           >
             <GitMerge className="w-3.5 h-3.5 text-[#06B6D4] shrink-0" />
             <span>Multi-In → Single-Out Selector</span>
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="menuItem"
+            size="menu"
             role="menuitem"
             onClick={() => {
               onAddBranchingNode('single_in_multi_out', menu.flowX, menu.flowY);
               onClose();
             }}
-            className="w-full px-3 py-2 flex items-center gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer"
           >
             <GitBranch className="w-3.5 h-3.5 text-[#F43F5E] shrink-0" />
             <span>Single-In → Multi-Out Selector</span>
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="menuItem"
+            size="menu"
             role="menuitem"
             onClick={() => {
               onAddBranchingNode('fan_out', menu.flowX, menu.flowY);
               onClose();
             }}
-            className="w-full px-3 py-2 flex items-center gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer"
           >
             <Split className="w-3.5 h-3.5 text-[#84CC16] shrink-0" />
             <span>Fan-Out Node</span>
-          </button>
+          </Button>
 
           {onAddEvalNode && (
             <>
@@ -603,18 +611,18 @@ export function GraphContextMenu({
               <div className="px-3 py-1 text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
                 Evaluation
               </div>
-              <button
-                type="button"
+              <Button
+                variant="menuItem"
+                size="menu"
                 role="menuitem"
                 onClick={() => {
                   onAddEvalNode(menu.flowX, menu.flowY);
                   onClose();
                 }}
-                className="w-full px-3 py-2 flex items-center gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer"
               >
                 <ShieldCheck className="w-3.5 h-3.5 text-[#A855F7] shrink-0" />
                 <span>Add Eval Gate</span>
-              </button>
+              </Button>
             </>
           )}
 
@@ -624,18 +632,18 @@ export function GraphContextMenu({
               <div className="px-3 py-1 text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
                 Scripting
               </div>
-              <button
-                type="button"
+              <Button
+                variant="menuItem"
+                size="menu"
                 role="menuitem"
                 onClick={() => {
                   onAddScriptNode(menu.flowX, menu.flowY);
                   onClose();
                 }}
-                className="w-full px-3 py-2 flex items-center gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer"
               >
                 <Code2 className="w-3.5 h-3.5 text-[#34D399] shrink-0" />
                 <span>Add Script Node (JS)</span>
-              </button>
+              </Button>
             </>
           )}
 
@@ -660,8 +668,9 @@ export function GraphContextMenu({
                       <span className="truncate text-[11px]">{pv.name}</span>
                       <span className="text-[9px] text-[#94A3B8] uppercase">({pv.valueType})</span>
                     </div>
-                    <button
-                      type="button"
+                    <Button
+                      variant={isInput ? 'info' : 'warning'}
+                      size="xs"
                       role="menuitem"
                       aria-label={isInput ? `Get ${pv.name}` : `Set ${pv.name}`}
                       onClick={() => {
@@ -673,14 +682,14 @@ export function GraphContextMenu({
                         );
                         onClose();
                       }}
-                      className={`px-1.5 py-0.5 rounded-xs text-[10px] font-semibold cursor-pointer shrink-0 ${
+                      className={`shrink-0 font-semibold ${
                         isInput
-                          ? 'bg-[#0F2428] border border-[#14B8A6]/50 text-[#5EEAD4] hover:bg-[#14B8A6]/20'
-                          : 'bg-[#2E1A05] border border-[#F59E0B]/50 text-[#FCD34D] hover:bg-[#F59E0B]/20'
+                          ? 'bg-[#0F2428] border-[#14B8A6]/50 text-[#5EEAD4] hover:bg-[#14B8A6]/20'
+                          : 'bg-[#2E1A05] border-[#F59E0B]/50 text-[#FCD34D] hover:bg-[#F59E0B]/20'
                       }`}
                     >
                       {isInput ? 'Get' : 'Set'}
-                    </button>
+                    </Button>
                   </div>
                 );
               })}
@@ -704,30 +713,32 @@ export function GraphContextMenu({
                     <span className="text-[9px] text-[#94A3B8] uppercase">({v.valueType})</span>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
+                    <Button
+                      variant="info"
+                      size="xs"
                       role="menuitem"
                       aria-label={`Get ${v.name}`}
                       onClick={() => {
                         onSpawnScopedVariable(v, 'get', menu.flowX, menu.flowY);
                         onClose();
                       }}
-                      className="px-1.5 py-0.5 rounded-xs bg-[#0F2428] border border-[#14B8A6]/50 text-[#5EEAD4] hover:bg-[#14B8A6]/20 text-[10px] font-semibold cursor-pointer"
+                      className="bg-[#0F2428] border-[#14B8A6]/50 text-[#5EEAD4] hover:bg-[#14B8A6]/20 font-semibold"
                     >
                       Get
-                    </button>
-                    <button
-                      type="button"
+                    </Button>
+                    <Button
+                      variant="warning"
+                      size="xs"
                       role="menuitem"
                       aria-label={`Set ${v.name}`}
                       onClick={() => {
                         onSpawnScopedVariable(v, 'set', menu.flowX, menu.flowY);
                         onClose();
                       }}
-                      className="px-1.5 py-0.5 rounded-xs bg-[#2E1A05] border border-[#F59E0B]/50 text-[#FCD34D] hover:bg-[#F59E0B]/20 text-[10px] font-semibold cursor-pointer"
+                      className="bg-[#2E1A05] border-[#F59E0B]/50 text-[#FCD34D] hover:bg-[#F59E0B]/20 font-semibold"
                     >
                       Set
-                    </button>
+                    </Button>
                   </div>
                 </div>
               ))}
@@ -738,30 +749,30 @@ export function GraphContextMenu({
           <div className="px-3 py-1 text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
             Canvas Annotations
           </div>
-          <button
-            type="button"
+          <Button
+            variant="menuItem"
+            size="menu"
             role="menuitem"
             onClick={() => {
               onAddStickyNote(menu.flowX, menu.flowY);
               onClose();
             }}
-            className="w-full px-3 py-2 flex items-center gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer"
           >
             <StickyNote className="w-3.5 h-3.5 text-[#FDE047] shrink-0" />
             <span>Add Sticky Note</span>
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="menuItem"
+            size="menu"
             role="menuitem"
             onClick={() => {
               onAddGroupingBox(menu.flowX, menu.flowY);
               onClose();
             }}
-            className="w-full px-3 py-2 flex items-center gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer"
           >
             <BoxSelect className="w-3.5 h-3.5 text-[var(--atax-theme-accent)] shrink-0" />
             <span>Add Grouping Box</span>
-          </button>
+          </Button>
         </>
       )}
 
@@ -775,102 +786,107 @@ export function GraphContextMenu({
             typeof menu.flowY === 'number' && (
               <>
                 {renderDomainAddEntries(menu.flowX, menu.flowY, true)}
-                <button
-                  type="button"
+                <Button
+                  variant="menuItem"
+                  size="menu"
                   role="menuitem"
                   onClick={() => {
                     onAddBranchingNode('multi_in_single_out', menu.flowX!, menu.flowY!);
                     onClose();
                   }}
-                  className="w-full px-3 py-1.5 flex items-center gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer"
+                  className="py-1.5"
                 >
                   <GitMerge className="w-3.5 h-3.5 text-[#06B6D4] shrink-0" />
                   <span>Multi-In → Single-Out Selector</span>
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="menuItem"
+                  size="menu"
                   role="menuitem"
                   onClick={() => {
                     onAddBranchingNode('single_in_multi_out', menu.flowX!, menu.flowY!);
                     onClose();
                   }}
-                  className="w-full px-3 py-1.5 flex items-center gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer"
+                  className="py-1.5"
                 >
                   <GitBranch className="w-3.5 h-3.5 text-[#F43F5E] shrink-0" />
                   <span>Single-In → Multi-Out Selector</span>
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="menuItem"
+                  size="menu"
                   role="menuitem"
                   onClick={() => {
                     onAddBranchingNode('fan_out', menu.flowX!, menu.flowY!);
                     onClose();
                   }}
-                  className="w-full px-3 py-1.5 flex items-center gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer"
+                  className="py-1.5"
                 >
                   <Split className="w-3.5 h-3.5 text-[#84CC16] shrink-0" />
                   <span>Fan-Out Node</span>
-                </button>
-                <button
-                  type="button"
+                </Button>
+                <Button
+                  variant="menuItem"
+                  size="menu"
                   role="menuitem"
                   onClick={() => {
                     onAddStickyNote(menu.flowX!, menu.flowY!);
                     onClose();
                   }}
-                  className="w-full px-3 py-1.5 flex items-center gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer"
+                  className="py-1.5"
                 >
                   <StickyNote className="w-3.5 h-3.5 text-[#FDE047] shrink-0" />
                   <span>Add Sticky Note</span>
-                </button>
+                </Button>
                 <div className="my-1 border-t border-[var(--atax-theme-node-border)]" />
               </>
             )}
           {menu.nodeType !== 'groupBoxNode' &&
             menu.nodeType !== 'stickyNoteNode' &&
             onInspectNode && (
-              <button
-                type="button"
+              <Button
+                variant="menuItem"
+                size="menu"
                 role="menuitem"
                 onClick={() => {
                   onInspectNode(menu.nodeId);
                   onClose();
                 }}
-                className="w-full px-3 py-2 flex items-center gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer"
               >
                 <Info className="w-3.5 h-3.5 text-[var(--atax-theme-accent)] shrink-0" />
                 <span>Inspect / Edit Node</span>
-              </button>
+              </Button>
             )}
           {onResetNodePosition && menu.nodeType !== 'groupBoxNode' && menu.nodeType !== 'stickyNoteNode' && (
-            <button
-              type="button"
+            <Button
+              variant="menuItem"
+              size="menu"
               role="menuitem"
               onClick={() => {
                 onResetNodePosition(menu.nodeId);
                 onClose();
               }}
-              className="w-full px-3 py-2 flex items-center gap-2.5 text-left hover:bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-node-text)] transition-colors cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5 text-[var(--atax-theme-text-muted)] shrink-0" />
               <span>Reset Node Position</span>
-            </button>
+            </Button>
           )}
           {menu.isDeletable && onDeleteNode && (
             <>
               <div className="my-1 border-t border-[var(--atax-theme-node-border)]" />
-              <button
-                type="button"
+              <Button
+                variant="danger"
+                size="menu"
                 role="menuitem"
                 onClick={() => {
                   onDeleteNode(menu.nodeId);
                   onClose();
                 }}
-                className="w-full px-3 py-2 flex items-center gap-2.5 text-left hover:bg-[#3A1713] text-[#FCA5A5] transition-colors cursor-pointer"
+                className="border-transparent bg-transparent hover:bg-[#3A1713] text-[#FCA5A5] rounded-none"
               >
                 <Trash2 className="w-3.5 h-3.5 shrink-0" />
                 <span>Delete Node</span>
-              </button>
+              </Button>
             </>
           )}
         </>
@@ -882,18 +898,19 @@ export function GraphContextMenu({
             Connection{menu.edgeLabel ? ` · ${menu.edgeLabel}` : ''}
           </div>
           {menu.isCustomEdge && onDeleteEdge ? (
-            <button
-              type="button"
+            <Button
+              variant="danger"
+              size="menu"
               role="menuitem"
               onClick={() => {
                 onDeleteEdge(menu.edgeId);
                 onClose();
               }}
-              className="w-full px-3 py-2 flex items-center gap-2.5 text-left hover:bg-[#3A1713] text-[#FCA5A5] transition-colors cursor-pointer"
+              className="border-transparent bg-transparent hover:bg-[#3A1713] text-[#FCA5A5] rounded-none"
             >
               <Trash2 className="w-3.5 h-3.5 shrink-0" />
               <span>Delete Connection</span>
-            </button>
+            </Button>
           ) : (
             <div className="px-3 py-2 text-[11px] text-[var(--atax-theme-text-muted)]">
               Substrate ledger edge (read-only)
@@ -901,6 +918,6 @@ export function GraphContextMenu({
           )}
         </>
       )}
-    </div>
+    </Surface>
   );
 }

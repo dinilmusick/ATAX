@@ -39,6 +39,9 @@ import {
 import { SpriteIcon } from './SpriteIcon';
 import { SpriteIconPicker } from './SpriteIconPicker';
 import { StatusLed } from './StatusLed';
+import { Button } from './ui/Button';
+import { IconButton } from './IconButton';
+import { SelectInput, TextInput } from './ui/Surface';
 
 interface WorkSocketsViewProps {
   refreshTick?: number;
@@ -349,20 +352,20 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
             <Search className="w-4 h-4 text-[#8C7263] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
+            <TextInput
               type="search"
               aria-label="Search WorkSockets"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               placeholder="Search task, goal, actor..."
-              className="w-64 bg-[#1D1411] border border-[#4A362D] atax-text-body text-[#F2EBE1] placeholder-[#7C695D] pl-9 pr-3 py-2 rounded-sm focus:outline-none focus:border-[#C83214]"
+              className="w-64 bg-[#1D1411] border-[#4A362D] atax-text-body text-[#F2EBE1] placeholder-[#7C695D] pl-9 pr-3 focus:border-[#C83214]"
             />
           </div>
-          <select
+          <SelectInput
             aria-label="Filter WorkSockets by status"
             value={statusFilter}
             onChange={(event) => setStatusFilter(event.target.value)}
-            className="bg-[#1D1411] border border-[#4A362D] atax-text-body text-[#F2EBE1] px-3 py-2 rounded-sm focus:outline-none focus:border-[#C83214]"
+            className="bg-[#1D1411] border-[#4A362D] atax-text-body text-[#F2EBE1] focus:border-[#C83214]"
           >
             <option value="all">All states</option>
             <option value="running">Running</option>
@@ -371,17 +374,16 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
             <option value="completed">Completed</option>
             <option value="blocked">Blocked</option>
             <option value="failed">Failed</option>
-          </select>
-          <button
-            type="button"
-            data-theme-surface="button"
-            aria-label="Refresh WorkSockets"
-            title="Refresh"
+          </SelectInput>
+          <IconButton
+            label="Refresh WorkSockets"
+            variant="secondary"
+            size="icon"
             onClick={() => void fetchWorkSockets()}
-            className="p-2 border border-[#684331] bg-[#241814] hover:bg-[#332019] text-[#F7F3EC] rounded-sm cursor-pointer"
+            className="border-[#684331] bg-[#241814] hover:bg-[#332019] text-[#F7F3EC]"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          </button>
+          </IconButton>
         </div>
       </div>
 
@@ -440,17 +442,18 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                 const isSelected = selectedTaskId === task.id;
                 const tileState = resolveWorkSocketTileSpriteState(task);
                 return (
-                  <button
+                  <Button
                     key={task.id}
-                    type="button"
-                    data-theme-surface="tile"
+                    variant="tile"
+                    size="none"
+                    active={isSelected}
                     data-socket-tile={task.id}
                     data-tile-state={tileState}
                     data-testid={`work-socket-tile-${task.id}`}
                     aria-pressed={isSelected}
                     title={`${task.name} (${task.taskKey}) — ${leaseLabel(task)}`}
                     onClick={() => setSelectedTaskId(isSelected ? null : task.id)}
-                    className={`group relative h-[84px] px-2 py-2 rounded-sm border flex flex-col items-center justify-between text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DF6B3B] cursor-pointer select-none overflow-hidden ${
+                    className={`group relative h-[84px] px-2 py-2 items-center text-center ${
                       isSelected
                         ? 'bg-[#291B17] border-[#DF6B3B] shadow-[0_0_0_1px_rgba(223,107,59,0.4)]'
                         : 'bg-[#211613] border-[#433129] hover:border-[#DF6B3B] hover:bg-[#291B17]'
@@ -469,7 +472,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                         {task.name}
                       </span>
                     </div>
-                  </button>
+                  </Button>
                 );
               })}
             </div>
@@ -525,25 +528,28 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
 
                 <div className="flex items-center gap-3 shrink-0">
                   <BudgetMeter task={selectedTask} />
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    themeSurface={false}
                     onClick={() => void fetchSuitability(selectedTask.id)}
                     disabled={suitabilityLoading && suitabilityTaskId === selectedTask.id}
-                    className="inline-flex items-center gap-2 border border-[#684331] bg-[#241814] hover:bg-[#332019] disabled:opacity-50 text-[#E8CDB7] px-2.5 py-1.5 text-[10px] font-mono rounded-sm cursor-pointer"
+                    className="gap-2 border-[#684331] bg-[#241814] hover:bg-[#332019] text-[#E8CDB7] text-[10px] rounded-sm"
                   >
                     {suitabilityLoading && suitabilityTaskId === selectedTask.id
                       ? <Loader2 className="w-3 h-3 animate-spin" />
                       : <Cpu className="w-3 h-3" />}
                     Assess suitability
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="iconSm"
                     aria-label="Close socket inspector"
                     onClick={() => setSelectedTaskId(null)}
-                    className="p-1.5 border border-[#4A362D] bg-[#211613] hover:border-[#DF6B3B] text-[#B9AA9D] hover:text-[#F7F3EC] rounded-xs cursor-pointer"
+                    className="border-[#4A362D] bg-[#211613] hover:border-[#DF6B3B] text-[#B9AA9D] hover:text-[#F7F3EC]"
                   >
                     <X className="w-3.5 h-3.5" />
-                  </button>
+                  </Button>
                 </div>
               </div>
 
@@ -677,16 +683,17 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                   const isSelected = selectedWorkerKey === key;
                   const tileState = resolveWorkerTileSpriteState(worker);
                   return (
-                    <button
+                    <Button
                       key={key}
-                      type="button"
-                      data-theme-surface="tile"
+                      variant="tile"
+                      size="none"
+                      active={isSelected}
                       data-worker-tile={key}
                       data-tile-state={tileState}
                       aria-pressed={isSelected}
                       title={`${worker.name} — ${worker.role}`}
                       onClick={() => setSelectedWorkerKey(isSelected ? null : key)}
-                      className={`group relative h-[78px] px-1.5 py-1.5 rounded-sm border flex flex-col items-center justify-between text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#DF6B3B] cursor-pointer select-none overflow-hidden ${
+                      className={`group relative h-[78px] px-1.5 py-1.5 items-center text-center ${
                         isSelected
                           ? 'bg-[#291B17] border-[#DF6B3B] shadow-[0_0_0_1px_rgba(223,107,59,0.4)]'
                           : 'bg-[#211613] border-[#433129] hover:border-[#DF6B3B] hover:bg-[#291B17]'
@@ -703,7 +710,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                           {worker.name}
                         </span>
                       </div>
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
@@ -715,14 +722,15 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                       <div className="text-xs font-semibold text-[#F2EBE1] truncate">{selectedWorker.name}</div>
                       <div className="text-[10px] font-mono text-[#DF6B3B]">{selectedWorker.role}</div>
                     </div>
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
+                      size="iconXs"
                       aria-label="Close worker inspector"
                       onClick={() => setSelectedWorkerKey(null)}
-                      className="p-1 text-[#89776B] hover:text-[#F7F3EC] cursor-pointer"
+                      className="text-[#89776B] hover:text-[#F7F3EC] hover:bg-transparent"
                     >
                       <X className="w-3.5 h-3.5" />
-                    </button>
+                    </Button>
                   </div>
                   <div className="text-[9px] font-mono text-[#806E62]">{selectedWorker.label}</div>
                   {selectedWorker.capabilities.length > 0 && (

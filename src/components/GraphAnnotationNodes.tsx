@@ -2,6 +2,7 @@ import React from 'react';
 import { Handle, NodeResizer, Position, type NodeProps, type ResizeParams } from '@xyflow/react';
 import { Activity, GripHorizontal, Link2, StickyNote, Trash2 } from 'lucide-react';
 import { GROUP_BOX_COLORS, STICKY_NOTE_COLORS } from '../utils/graphAnnotations';
+import { Button } from './ui/Button';
 
 export interface StickyNoteNodeData extends Record<string, unknown> {
   id: string;
@@ -116,30 +117,36 @@ export const StickyNoteNode = React.memo(function StickyNoteNode({
           )}
           {!isReadOnly && (
             <div className="nodrag flex items-center gap-1 shrink-0">
-              {STICKY_NOTE_COLORS.map((swatch) => (
-                <button
-                  key={swatch.hex}
-                  type="button"
-                  aria-label={`Set sticky note color ${swatch.label}`}
-                  title={swatch.label}
-                  onClick={() => note.onUpdateColor(note.id, swatch.hex)}
-                  className={`w-3 h-3 rounded-full border transition-transform cursor-pointer ${
-                    bg.toLowerCase() === swatch.hex.toLowerCase()
-                      ? 'border-[var(--atax-theme-canvas)] scale-125'
-                      : 'border-[var(--atax-theme-canvas)]/35 hover:scale-110'
-                  }`}
-                  style={{ backgroundColor: swatch.hex }}
-                />
-              ))}
-              <button
-                type="button"
+              {STICKY_NOTE_COLORS.map((swatch) => {
+                const isActive = bg.toLowerCase() === swatch.hex.toLowerCase();
+                return (
+                  <Button
+                    key={swatch.hex}
+                    variant="swatch"
+                    size="none"
+                    active={isActive}
+                    aria-label={`Set sticky note color ${swatch.label}`}
+                    title={swatch.label}
+                    onClick={() => note.onUpdateColor(note.id, swatch.hex)}
+                    className={`w-3 h-3 transition-transform ${
+                      isActive
+                        ? 'border-[var(--atax-theme-canvas)] ring-0 scale-125'
+                        : 'border-[var(--atax-theme-canvas)]/35 hover:scale-110'
+                    }`}
+                    style={{ backgroundColor: swatch.hex }}
+                  />
+                );
+              })}
+              <Button
+                variant="ghost"
+                size="icon2xs"
                 aria-label={`Delete sticky note ${note.id}`}
                 title="Delete sticky note"
                 onClick={() => note.onDelete(note.id)}
-                className="ml-1 p-0.5 text-[#3B2A23] hover:text-[#B91C1C] transition-colors cursor-pointer"
+                className="ml-1 text-[#3B2A23] hover:text-[#B91C1C] hover:bg-transparent"
               >
                 <Trash2 className="w-3 h-3" />
-              </button>
+              </Button>
             </div>
           )}
         </div>
@@ -278,30 +285,36 @@ export const GroupBoxNode = React.memo(function GroupBoxNode({ data, selected }:
 
         {!isReadOnly && (
           <div className="nodrag flex items-center gap-1 shrink-0">
-            {GROUP_BOX_COLORS.map((swatch) => (
-              <button
-                key={swatch.hex}
-                type="button"
-                aria-label={`Set group box color ${swatch.label}`}
-                title={swatch.label}
-                onClick={() => box.onUpdateColor(box.id, swatch.hex)}
-                className={`w-3 h-3 rounded-full border transition-transform cursor-pointer ${
-                  accent.toLowerCase() === swatch.hex.toLowerCase()
-                    ? 'border-[var(--atax-theme-node-text)] scale-125'
-                    : 'border-white/30 hover:scale-110'
-                }`}
-                style={{ backgroundColor: swatch.hex }}
-              />
-            ))}
-            <button
-              type="button"
+            {GROUP_BOX_COLORS.map((swatch) => {
+              const isActive = accent.toLowerCase() === swatch.hex.toLowerCase();
+              return (
+                <Button
+                  key={swatch.hex}
+                  variant="swatch"
+                  size="none"
+                  active={isActive}
+                  aria-label={`Set group box color ${swatch.label}`}
+                  title={swatch.label}
+                  onClick={() => box.onUpdateColor(box.id, swatch.hex)}
+                  className={`w-3 h-3 transition-transform ${
+                    isActive
+                      ? 'border-[var(--atax-theme-node-text)] ring-0 scale-125'
+                      : 'border-white/30 hover:scale-110'
+                  }`}
+                  style={{ backgroundColor: swatch.hex }}
+                />
+              );
+            })}
+            <Button
+              variant="ghost"
+              size="icon2xs"
               aria-label={`Delete grouping box ${box.id}`}
               title="Delete grouping box"
               onClick={() => box.onDelete(box.id)}
-              className="ml-1 p-0.5 text-[var(--atax-theme-text-muted)] hover:text-[#F87171] transition-colors cursor-pointer"
+              className="ml-1 text-[var(--atax-theme-text-muted)] hover:text-[#F87171] hover:bg-transparent"
             >
               <Trash2 className="w-3.5 h-3.5" />
-            </button>
+            </Button>
           </div>
         )}
       </div>

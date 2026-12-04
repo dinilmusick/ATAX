@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { GitFork, Plus, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
 import type { BackupEndpoint, BackupPolicyRecord, ProviderAccountSummary } from '../../types/substrate';
+import { Button } from '../ui/Button';
+import { SelectInput, TextInput } from '../ui/Surface';
 
 const REPO_HOST_PROVIDERS = new Set(['github', 'gitlab', 'bitbucket', 'azure_devops']);
 
@@ -149,15 +151,17 @@ export function RepositoryBackupPanel({
             Repository Backup &amp; Mirroring
           </div>
           {authenticated && (
-            <button
-              type="button"
+            <Button
+              variant="ghost"
+              size="icon"
+              themeSurface={false}
               aria-label="Refresh backup policies"
               title="Refresh"
               onClick={() => void onRefresh()}
-              className="p-2 border border-[#3F2E27] text-[#D8CFC2] rounded-sm cursor-pointer"
+              className="border-[#3F2E27] text-[#D8CFC2]"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            </button>
+            </Button>
           )}
         </div>
       </section>
@@ -172,35 +176,35 @@ export function RepositoryBackupPanel({
             <div className="grid md:grid-cols-3 gap-3 text-xs text-[#B9AA9D]">
               <label>
                 Policy Name
-                <input
+                <TextInput
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  className="mt-1 w-full px-3 py-2 border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm"
+                  className="mt-1 w-full border-[#4A362D] bg-[#160E0C] text-[#F7F3EC]"
                 />
               </label>
               <label>
                 Visibility Policy
-                <select
+                <SelectInput
                   value={visibilityPolicy}
                   onChange={(e) => setVisibilityPolicy(e.target.value as typeof visibilityPolicy)}
-                  className="mt-1 w-full px-3 py-2 border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm"
+                  className="mt-1 w-full border-[#4A362D] bg-[#160E0C] text-[#F7F3EC]"
                 >
                   <option value="private_only">private_only (never leak private to public)</option>
                   <option value="match_source">match_source</option>
                   <option value="allow_public">allow_public</option>
-                </select>
+                </SelectInput>
               </label>
               <label>
                 Conflict Policy
-                <select
+                <SelectInput
                   value={conflictPolicy}
                   onChange={(e) => setConflictPolicy(e.target.value as typeof conflictPolicy)}
-                  className="mt-1 w-full px-3 py-2 border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm"
+                  className="mt-1 w-full border-[#4A362D] bg-[#160E0C] text-[#F7F3EC]"
                 >
                   <option value="fail_on_conflict">fail_on_conflict (safe default)</option>
                   <option value="source_wins">source_wins (canonical authoritative)</option>
                   <option value="manual_review">manual_review</option>
-                </select>
+                </SelectInput>
               </label>
             </div>
 
@@ -211,51 +215,51 @@ export function RepositoryBackupPanel({
               <div className="grid md:grid-cols-5 gap-2.5 text-xs text-[#B9AA9D]">
                 <label>
                   Provider
-                  <select
+                  <SelectInput
                     value={srcProvider}
                     onChange={(e) => setSrcProvider(e.target.value)}
-                    className="mt-1 w-full px-2.5 py-1.5 border border-[#4A362D] bg-[#1A110E] text-[#F7F3EC] rounded-sm"
+                    className="mt-1 w-full px-2.5 py-1.5 border-[#4A362D] bg-[#1A110E] text-[#F7F3EC]"
                   >
                     <option value="github">github</option>
                     <option value="gitlab">gitlab</option>
                     <option value="bitbucket">bitbucket</option>
                     <option value="azure_devops">azure_devops</option>
-                  </select>
+                  </SelectInput>
                 </label>
                 <label>
                   Account Alias
-                  <input
+                  <TextInput
                     value={srcAlias}
                     onChange={(e) => setSrcAlias(e.target.value)}
                     list="repo-account-aliases"
-                    className="mt-1 w-full px-2.5 py-1.5 border border-[#4A362D] bg-[#1A110E] text-[#F7F3EC] rounded-sm font-mono"
+                    className="mt-1 w-full px-2.5 py-1.5 border-[#4A362D] bg-[#1A110E] text-[#F7F3EC] font-mono"
                   />
                 </label>
                 <label className="md:col-span-2">
                   Repository (owner/repo or org/project/repo)
-                  <input
+                  <TextInput
                     value={srcRepo}
                     onChange={(e) => setSrcRepo(e.target.value)}
                     placeholder="owner/app-core"
-                    className="mt-1 w-full px-2.5 py-1.5 border border-[#4A362D] bg-[#1A110E] text-[#F7F3EC] rounded-sm font-mono"
+                    className="mt-1 w-full px-2.5 py-1.5 border-[#4A362D] bg-[#1A110E] text-[#F7F3EC] font-mono"
                   />
                 </label>
                 <label>
                   Visibility / Branch
                   <div className="mt-1 flex gap-1.5">
-                    <select
+                    <SelectInput
                       value={srcVisibility}
                       onChange={(e) => setSrcVisibility(e.target.value as 'private' | 'public')}
-                      className="w-1/2 px-2 py-1.5 border border-[#4A362D] bg-[#1A110E] text-[#F7F3EC] rounded-sm"
+                      className="w-1/2 px-2 py-1.5 border-[#4A362D] bg-[#1A110E] text-[#F7F3EC]"
                     >
                       <option value="private">private</option>
                       <option value="public">public</option>
-                    </select>
-                    <input
+                    </SelectInput>
+                    <TextInput
                       value={srcBranch}
                       onChange={(e) => setSrcBranch(e.target.value)}
                       placeholder="main"
-                      className="w-1/2 px-2 py-1.5 border border-[#4A362D] bg-[#1A110E] text-[#F7F3EC] rounded-sm font-mono"
+                      className="w-1/2 px-2 py-1.5 border-[#4A362D] bg-[#1A110E] text-[#F7F3EC] font-mono"
                     />
                   </div>
                 </label>
@@ -274,51 +278,53 @@ export function RepositoryBackupPanel({
                 <div className="text-[11px] font-mono uppercase tracking-wider text-[#A89688]">
                   Backup Destinations (0..N · executionSourceAllowed = false)
                 </div>
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="iconSm"
+                  themeSurface={false}
                   aria-label="Add destination"
                   title="Add Destination"
                   onClick={addDestination}
-                  className="p-1.5 border border-[#4A362D] text-[#D8CFC2] rounded-sm cursor-pointer"
+                  className="border-[#4A362D] text-[#D8CFC2]"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                </button>
+                </Button>
               </div>
 
               {destinations.map((dest, idx) => (
                 <div key={idx} className="grid md:grid-cols-6 gap-2 text-xs text-[#B9AA9D] items-end">
                   <label>
                     Provider
-                    <select
+                    <SelectInput
                       value={dest.provider}
                       onChange={(e) =>
                         setDestinations((prev) =>
                           prev.map((item, i) => (i === idx ? { ...item, provider: e.target.value } : item))
                         )
                       }
-                      className="mt-1 w-full px-2 py-1.5 border border-[#4A362D] bg-[#1A110E] text-[#F7F3EC] rounded-sm"
+                      className="mt-1 w-full px-2 py-1.5 border-[#4A362D] bg-[#1A110E] text-[#F7F3EC]"
                     >
                       <option value="gitlab">gitlab</option>
                       <option value="bitbucket">bitbucket</option>
                       <option value="azure_devops">azure_devops</option>
                       <option value="github">github</option>
-                    </select>
+                    </SelectInput>
                   </label>
                   <label>
                     Alias
-                    <input
+                    <TextInput
                       value={dest.alias}
                       onChange={(e) =>
                         setDestinations((prev) =>
                           prev.map((item, i) => (i === idx ? { ...item, alias: e.target.value } : item))
                         )
                       }
-                      className="mt-1 w-full px-2 py-1.5 border border-[#4A362D] bg-[#1A110E] text-[#F7F3EC] rounded-sm font-mono"
+                      className="mt-1 w-full px-2 py-1.5 border-[#4A362D] bg-[#1A110E] text-[#F7F3EC] font-mono"
                     />
                   </label>
                   <label className="md:col-span-2">
                     Destination Repository
-                    <input
+                    <TextInput
                       value={dest.repository}
                       onChange={(e) =>
                         setDestinations((prev) =>
@@ -326,12 +332,12 @@ export function RepositoryBackupPanel({
                         )
                       }
                       placeholder="owner/app-core-mirror"
-                      className="mt-1 w-full px-2 py-1.5 border border-[#4A362D] bg-[#1A110E] text-[#F7F3EC] rounded-sm font-mono"
+                      className="mt-1 w-full px-2 py-1.5 border-[#4A362D] bg-[#1A110E] text-[#F7F3EC] font-mono"
                     />
                   </label>
                   <label>
                     Visibility
-                    <select
+                    <SelectInput
                       value={dest.visibility || 'private'}
                       onChange={(e) =>
                         setDestinations((prev) =>
@@ -342,21 +348,23 @@ export function RepositoryBackupPanel({
                           )
                         )
                       }
-                      className="mt-1 w-full px-2 py-1.5 border border-[#4A362D] bg-[#1A110E] text-[#F7F3EC] rounded-sm"
+                      className="mt-1 w-full px-2 py-1.5 border-[#4A362D] bg-[#1A110E] text-[#F7F3EC]"
                     >
                       <option value="private">private</option>
                       <option value="public">public</option>
-                    </select>
+                    </SelectInput>
                   </label>
-                  <button
-                    type="button"
+                  <Button
+                    variant="danger"
+                    size="icon"
+                    themeSurface={false}
                     aria-label="Remove destination"
                     title="Remove"
                     onClick={() => removeDestination(idx)}
-                    className="inline-flex items-center justify-center p-2 border border-[#4A362D] text-[#FF9A7B] rounded-sm cursor-pointer"
+                    className="border-[#4A362D] bg-transparent text-[#FF9A7B] hover:bg-transparent"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  </Button>
                 </div>
               ))}
             </div>
@@ -364,25 +372,27 @@ export function RepositoryBackupPanel({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <label className="text-xs text-[#B9AA9D] flex items-center gap-2">
                 <span>Sync Mode:</span>
-                <select
+                <SelectInput
                   value={syncMode}
                   onChange={(e) => setSyncMode(e.target.value as typeof syncMode)}
-                  className="px-2.5 py-1.5 border border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] rounded-sm"
+                  className="px-2.5 py-1.5 border-[#4A362D] bg-[#160E0C] text-[#F7F3EC]"
                 >
                   <option value="manual">manual</option>
                   <option value="scheduled_poll">scheduled_poll</option>
                   <option value="webhook_verified">webhook_verified</option>
-                </select>
+                </SelectInput>
               </label>
 
-              <button
+              <Button
                 type="submit"
+                variant="primary"
+                size="lg"
                 disabled={submitting}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-[#C94A1B] text-white rounded-sm disabled:opacity-50"
+                className="bg-[#C94A1B] border-transparent text-white font-medium"
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
                 {submitting ? 'Saving...' : 'Save Backup Policy'}
-              </button>
+              </Button>
             </div>
 
             {feedback && (
@@ -414,26 +424,30 @@ export function RepositoryBackupPanel({
                           </div>
                         </div>
                         <div className="flex items-center gap-2">
-                          <button
-                            type="button"
+                          <Button
+                            variant="secondary"
+                            size="iconSm"
+                            themeSurface={false}
                             aria-label="Sync and verify backup"
                             title="Sync & Verify"
                             disabled={busyPolicyId === pol.id}
                             onClick={() => void handleSync(pol.id)}
-                            className="p-1.5 border border-[#4A362D] text-[#D8CFC2] rounded-sm disabled:opacity-50 cursor-pointer"
+                            className="border-[#4A362D] bg-transparent text-[#D8CFC2]"
                           >
                             <RefreshCw className={`w-3.5 h-3.5 ${busyPolicyId === pol.id ? 'animate-spin' : ''}`} />
-                          </button>
-                          <button
-                            type="button"
+                          </Button>
+                          <Button
+                            variant="danger"
+                            size="iconSm"
+                            themeSurface={false}
                             aria-label="Delete policy"
                             title="Delete"
                             disabled={busyPolicyId === pol.id}
                             onClick={() => void onDeletePolicy(pol.id)}
-                            className="p-1.5 border border-[#4A362D] text-[#FF9A7B] rounded-sm cursor-pointer"
+                            className="border-[#4A362D] bg-transparent text-[#FF9A7B] hover:bg-transparent"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          </Button>
                         </div>
                       </div>
                       {latest && (

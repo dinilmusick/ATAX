@@ -45,12 +45,17 @@ const EXT_TO_MIME = Object.freeze({
 });
 
 export const NODE_BODY_ROLES = Object.freeze({
-  required: ['default', 'vision', 'goal', 'agent_task', 'human_task', 'system', 'subsystem'],
-  recommended: [
+  required: [
+    'default',
+    'vision',
+    'goal',
+    'agent_task',
+    'human_task',
+    'system',
+    'subsystem',
     'capability',
     'capability_aspect',
     'sub_workflow',
-    'branching',
     'multi_in_single_out',
     'single_in_multi_out',
     'fan_out',
@@ -61,6 +66,7 @@ export const NODE_BODY_ROLES = Object.freeze({
     'script_node',
     'task_checklist',
   ],
+  recommended: ['branching'],
 });
 
 export const ICON_SPRITE_ROLES = Object.freeze({
@@ -88,7 +94,7 @@ export const ICON_SPRITE_ROLES = Object.freeze({
 });
 
 export const UI_SURFACE_ROLES = Object.freeze({
-  required: ['tile', 'button', 'panel', 'section'],
+  required: ['tile', 'button', 'panel', 'section', 'canvas_visions', 'canvas_systems', 'canvas_workflows'],
   recommended: ['topbar', 'toolbar', 'canvas'],
 });
 
@@ -121,7 +127,7 @@ export const THEME_PACK_GUIDE = Object.freeze({
       required_roles: NODE_BODY_ROLES.required,
       recommended_roles: NODE_BODY_ROLES.recommended,
       rendering_notes:
-        'Rendered full-bleed behind node content via CSS ::before (background-size: 100% 100%). For SVG, use preserveAspectRatio="none" and include full fill, inner bevel, and border; keep center readable for node title text.',
+        'Each node type mandates its own distinct silhouette asset (do not reuse one asset across roles). Rendered full-bleed behind node content via CSS ::before (background-size: 100% 100%). For SVG, use preserveAspectRatio="none" and include full fill, inner bevel, and border; keep center readable for text-bearing nodes.',
     },
     icon: {
       folder: 'icons',
@@ -139,7 +145,7 @@ export const THEME_PACK_GUIDE = Object.freeze({
       required_roles: UI_SURFACE_ROLES.required,
       recommended_roles: UI_SURFACE_ROLES.recommended,
       rendering_notes:
-        'Applied to [data-theme-surface="tile|button|panel|section"], header (topbar), [role="toolbar"] (toolbar), and .hayate-contour-bg (canvas). Transparent outer edges with crisp border/fill work best.',
+        'Applied to [data-theme-surface="tile|button|panel|section"], header (topbar), [role="toolbar"] (toolbar), and graph canvas backgrounds (.hayate-contour-bg[data-graph-bg="visions|systems|workflows"] using canvas_visions, canvas_systems, canvas_workflows with canvas fallback). Transparent outer edges with crisp border/fill work best.',
     },
     font: {
       folder: 'fonts',

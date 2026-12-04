@@ -21,7 +21,21 @@ Examples:
 - `theme-packs/obsidian-forge/dark/ui/button.body.png`
 - `theme-packs/obsidian-forge/dark/ui/panel.body.png`
 - `theme-packs/obsidian-forge/dark/ui/section.body.png`
+- `theme-packs/obsidian-forge/dark/ui/canvas_visions.body.svg`
+- `theme-packs/obsidian-forge/dark/ui/canvas_systems.body.svg`
+- `theme-packs/obsidian-forge/dark/ui/canvas_workflows.body.svg`
 - `theme-packs/obsidian-forge/dark/fonts/display.woff2`
+
+## Required Unique Node Bodies & Graph Backgrounds
+
+Every node type requires its own distinct `nodes/<role>.body.<ext>` silhouette (reusing a single asset across node types is non-compliant):
+`default`, `vision`, `goal`, `agent_task`, `human_task`, `system`, `subsystem`, `capability`, `capability_aspect`, `sub_workflow`, `multi_in_single_out`, `single_in_multi_out`, `fan_out`, `object_variable`, `field_break`, `eval_node`, `attached_capability`, `script_node`, `task_checklist`.
+
+Each node graph canvas supports its own dedicated background asset in `ui/`:
+- `canvas_visions` -> `.hayate-contour-bg[data-graph-bg="visions"]`
+- `canvas_systems` -> `.hayate-contour-bg[data-graph-bg="systems"]`
+- `canvas_workflows` -> `.hayate-contour-bg[data-graph-bg="workflows"]`
+- `canvas` -> fallback backdrop for any graph surface
 
 ## Runtime Delivery & Security
 
@@ -38,5 +52,6 @@ UI text uses standardized semantic classes in `src/index.css`:
 
 UI containers participate in theme-pack body artwork via:
 - `data-theme-surface="tile" | "button" | "panel" | "section"`
-- `[data-node-shape]` for graph nodes (falling back to `node-body:default` and semantic SVG bodies)
+- `[data-node-shape]` for graph nodes (each mapped to its own `node-body:<role>` asset)
+- `.hayate-contour-bg[data-graph-bg="visions" | "systems" | "workflows"]` for per-graph canvas backgrounds
 - `header` (`ui:topbar`) and `[role="toolbar"]` (`ui:toolbar`)

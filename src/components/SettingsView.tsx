@@ -22,6 +22,9 @@ import type {
 import { AccountsTilesView } from './settings/AccountsTilesView';
 import { CapabilityDetailDrawer } from './settings/CapabilityDetailDrawer';
 import { useATAXTheme } from '../theme/ATAXTheme';
+import { Button } from './ui/Button';
+import { IconButton } from './IconButton';
+import { SelectInput, TextInput } from './ui/Surface';
 
 interface SettingsViewProps {
   refreshTick?: number;
@@ -427,50 +430,41 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
                 onChange={(e) => void handleImportFiles(e)}
                 className="hidden"
               />
-              <button
-                type="button"
-                data-theme-surface="button"
-                aria-label="Export JSON"
-                title="Export JSON"
+              <IconButton
+                label="Export JSON"
+                size="icon"
                 disabled={exporting}
                 onClick={() => void handleExportCredentials()}
-                className="p-2 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-text)] hover:border-[var(--atax-theme-accent)] rounded-sm disabled:opacity-50 cursor-pointer"
+                className="text-[var(--atax-theme-text)]"
               >
                 <Download className="w-4 h-4 text-[var(--atax-theme-accent)]" />
-              </button>
-              <button
-                type="button"
-                data-theme-surface="button"
-                aria-label="Import JSON"
-                title="Import JSON"
+              </IconButton>
+              <IconButton
+                label="Import JSON"
+                size="icon"
                 disabled={importing}
                 onClick={() => fileInputRef.current?.click()}
-                className="p-2 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-text)] hover:border-[var(--atax-theme-accent)] rounded-sm disabled:opacity-50 cursor-pointer"
+                className="text-[var(--atax-theme-text)]"
               >
                 <Upload className="w-4 h-4 text-[#6EE7A8]" />
-              </button>
-              <button
-                type="button"
-                data-theme-surface="button"
-                aria-label="Lock Vault"
-                title="Lock Vault"
+              </IconButton>
+              <IconButton
+                label="Lock Vault"
+                size="icon"
                 onClick={() => void handleLock()}
-                className="p-2 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-text)] hover:border-[var(--atax-theme-accent)] rounded-sm cursor-pointer"
+                className="text-[var(--atax-theme-text)]"
               >
                 <Lock className="w-4 h-4 text-[var(--atax-theme-accent)]" />
-              </button>
+              </IconButton>
             </>
           )}
-          <button
-            type="button"
-            data-theme-surface="button"
-            aria-label="Refresh settings status"
-            title="Refresh"
+          <IconButton
+            label="Refresh settings status"
+            size="icon"
             onClick={() => void loadStatus()}
-            className="p-2 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)] rounded-sm cursor-pointer"
           >
             <RefreshCw className={`w-4 h-4 ${loadingStatus ? 'animate-spin' : ''}`} />
-          </button>
+          </IconButton>
         </div>
       </div>
 
@@ -502,63 +496,57 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
               Theme packs are discovered from Supabase Storage using canonical filenames. No mapping file is required.
             </p>
           </div>
-          <button
-            type="button"
-            data-theme-surface="button"
+          <Button
+            variant="secondary"
+            size="md"
             onClick={() => void refreshThemes()}
-            className="inline-flex items-center gap-2 px-3 py-2 atax-text-small border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)] text-[var(--atax-theme-text)] rounded-sm hover:border-[var(--atax-theme-accent)] cursor-pointer"
+            className="py-2 atax-text-small"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             Refresh packs
-          </button>
+          </Button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label className="space-y-1.5">
             <span className="atax-text-label text-[var(--atax-theme-text-muted)]">Theme pack</span>
-            <select
+            <SelectInput
               aria-label="Theme pack"
               value={themeId}
               onChange={(event) => setThemeId(event.target.value)}
-              className="w-full h-9 rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] px-3 atax-text-body text-[var(--atax-theme-text)] outline-none focus:border-[var(--atax-theme-accent)]"
+              className="w-full h-9 atax-text-body"
             >
               {availableThemes.map((themeOption) => (
                 <option key={themeOption.id} value={themeOption.id}>{themeOption.label}</option>
               ))}
-            </select>
+            </SelectInput>
           </label>
 
           <div className="space-y-1.5">
             <span className="atax-text-label text-[var(--atax-theme-text-muted)]">Appearance mode</span>
             <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                data-theme-surface="button"
+              <Button
+                variant="tab"
+                size="md"
+                active={mode === 'light'}
                 aria-pressed={mode === 'light'}
                 onClick={() => setMode('light')}
-                className={`inline-flex items-center justify-center gap-2 h-9 rounded-sm border atax-text-small font-medium transition-colors cursor-pointer ${
-                  mode === 'light'
-                    ? 'border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)]'
-                    : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] opacity-80 hover:opacity-100'
-                }`}
+                className={`h-9 atax-text-small ${mode === 'light' ? '' : 'opacity-80 hover:opacity-100'}`}
               >
                 <Sun className="w-3.5 h-3.5" />
                 <span>Light</span>
-              </button>
-              <button
-                type="button"
-                data-theme-surface="button"
+              </Button>
+              <Button
+                variant="tab"
+                size="md"
+                active={mode === 'dark'}
                 aria-pressed={mode === 'dark'}
                 onClick={() => setMode('dark')}
-                className={`inline-flex items-center justify-center gap-2 h-9 rounded-sm border atax-text-small font-medium transition-colors cursor-pointer ${
-                  mode === 'dark'
-                    ? 'border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)]'
-                    : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] opacity-80 hover:opacity-100'
-                }`}
+                className={`h-9 atax-text-small ${mode === 'dark' ? '' : 'opacity-80 hover:opacity-100'}`}
               >
                 <Moon className="w-3.5 h-3.5" />
                 <span>Dark</span>
-              </button>
+              </Button>
             </div>
           </div>
         </div>
@@ -581,25 +569,25 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
           </div>
           <div className="space-y-2">
             <form onSubmit={handleUnlock} className="flex flex-wrap items-center gap-2">
-              <input
+              <TextInput
                 aria-label="Enter passkey"
                 type="password"
                 autoComplete="current-password"
                 value={passkey}
                 onChange={(e) => setPasskey(e.target.value)}
                 placeholder="Enter instance passkey"
-                className="w-64 px-3 py-2 atax-text-small border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] rounded-sm outline-none focus:border-[var(--atax-theme-accent)]"
+                className="w-64 atax-text-small"
               />
-              <button
+              <Button
                 type="submit"
-                data-theme-surface="button"
+                variant="softAccent"
+                size="icon"
                 aria-label="Unlock"
                 title="Unlock"
                 disabled={unlocking || !status?.backend.reachable}
-                className="p-2 border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)] rounded-sm disabled:opacity-50 cursor-pointer"
               >
                 {unlocking ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Unlock className="w-4 h-4" />}
-              </button>
+              </Button>
             </form>
             {authError && <div className="text-xs text-[var(--atax-theme-accent)]">{authError}</div>}
           </div>
@@ -607,15 +595,16 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
       ) : (
         <div className="space-y-4">
           <div className="flex items-center gap-2 border-b border-[var(--atax-theme-grid)] pb-2" role="tablist" aria-label="Settings tabs">
-            <button
-              type="button"
-              data-theme-surface="button"
+            <Button
+              variant="tab"
+              size="md"
               role="tab"
+              active={true}
               aria-selected={true}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-sm border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-text)]"
+              className="px-3.5 py-2"
             >
               Accounts
-            </button>
+            </Button>
           </div>
 
           <AccountsTilesView
