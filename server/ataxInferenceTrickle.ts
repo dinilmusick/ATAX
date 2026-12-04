@@ -31,7 +31,7 @@ const ownerPrincipal = (env: Record<string, unknown>) => ({
   id: String(env.MCP_ATAX_OWNER_JWT_SUBJECT || ''),
 });
 
-function capacityEntries(env: Record<string, unknown>) {
+function capacityEntries(env: Record<string, unknown>, catalog: Array<Record<string, unknown>>) {
   const principal = ownerPrincipal(env);
   if (!isOwnerPrincipal(env, principal)) return [];
   const entries: Array<Record<string, unknown>> = [];
@@ -44,9 +44,10 @@ function capacityEntries(env: Record<string, unknown>) {
         estimatedCostPerCall?: number; enabled?: boolean; allowPaid?: boolean;
         source?: string; sourceUrl?: string; confidence?: number; modelIds?: string[];
       };
+      const catalogModels = catalog.filter(model => String(model.provider_id || '') === providerId).map(model => String(model.model_id || '')).filter(Boolean);
       const modelIds = Array.isArray(configured.modelIds) && configured.modelIds.length
         ? configured.modelIds
-        : [AI_PROVIDER_ENDPOINTS[providerId].defaultModel];
+        : (catalogModels.length ? catalogModels : [AI_PROVIDER_ENDPOINTS[providerId].defaultModel]);
       for (const modelId of modelIds) {
         const paid = !AI_PROVIDER_ENDPOINTS[providerId].isFreeTier;
         entries.push({
@@ -69,7 +70,8 @@ function capacityEntries(env: Record<string, unknown>) {
 export async function syncInferenceCapacity(env: Record<string, unknown>) {
   const resolvedEnv = await loadMcpRuntimeConfig(env);
   const db = await openControlPlaneLedger(env);
-  return db.rpc('atax_inference_capacity_sync_v1', { entries_in: capacityEntries(resolvedEnv) });
+  const catalog = await db.rpc('atax_intelligence_model_catalog_v1', {});
+  return db.rpc('atax_inference_capacity_sync_v1', { entries_in: capacityEntries(resolvedEnv, Array.isArray(catalog) ? catalog : []) });
 }
 
 export async function executeAtaxWorkTrigger(
