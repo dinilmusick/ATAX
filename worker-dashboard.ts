@@ -297,11 +297,13 @@ export function createDashboardWorker(
               capabilities: mergeCapabilitiesWithStore(base.capabilities || []),
               fetchedAt: base.fetchedAt || new Date().toISOString(),
             });
-          } catch {
-            return json({
-              capabilities: mergeCapabilitiesWithStore([]),
-              fetchedAt: new Date().toISOString(),
-            });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : 'Supabase substrate unavailable.';
+            const status =
+              message.includes('ATAX_SUPABASE_URL') || message.includes('ATAX_SUPABASE_SECRET_KEY')
+                ? 503
+                : 502;
+            return json({ error: message }, status);
           }
         }
         if (url.pathname === '/api/substrate/capabilities' && request.method === 'POST') {
