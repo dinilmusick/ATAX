@@ -1,4 +1,12 @@
-export type ActiveTab = 'systems' | 'visions' | 'worksockets' | 'skills' | 'workflows' | 'settings';
+export type ActiveTab =
+  | 'systems'
+  | 'visions'
+  | 'worksockets'
+  | 'workers'
+  | 'intelligence'
+  | 'skills'
+  | 'workflows'
+  | 'settings';
 
 export type BranchingNodeKind = 'multi_in_single_out' | 'single_in_multi_out' | 'fan_out';
 
@@ -1030,5 +1038,63 @@ export interface ScriptNodeItem {
   lastLogs?: string[];
   lastError?: string | null;
   lastDurationMs?: number | null;
+}
+
+export interface ActiveWorkerFleetRecord {
+  workerId: string;
+  appUrl: string;
+  status: 'active' | 'draining' | 'disabled' | 'stale' | string;
+  eligible: boolean;
+  registeredAt: string;
+  lastHeartbeatAt: string;
+  heartbeatAgeSeconds: number | null;
+  lastUsedAt: string | null;
+  activeInvocations: number;
+  invocationCount: number;
+  metadata: Record<string, unknown>;
+}
+
+export interface ActiveWorkTriggerSummary {
+  triggerId: string;
+  triggerType: string;
+  status: string;
+  priority: number;
+  targetWorkerId: string | null;
+  claimedWorkerId: string | null;
+  workSocketType: string | null;
+  workSocketId: string | null;
+  attemptCount: number;
+  createdAt: string;
+  completedAt: string | null;
+}
+
+export interface ActiveWorkersSubstrateResponse {
+  workers: ActiveWorkerFleetRecord[];
+  recentTriggers: ActiveWorkTriggerSummary[];
+  staleThresholdSeconds: number;
+  fetchedAt: string;
+}
+
+export interface IntelligenceRouterModelRecord {
+  modelId: string;
+  providerId: string;
+  displayName: string;
+  intelligenceScore: number;
+  dimensions: Record<string, number>;
+  capabilities: string[];
+  confidence: number;
+  scoreVersion: string;
+  enabled: boolean;
+  updatedAt: string | null;
+  accountCount: number;
+  totalSafeQuota: number;
+  remainingSafeCalls: number;
+  completedCalls: number;
+  reservedCalls: number;
+}
+
+export interface IntelligenceModelsSubstrateResponse {
+  models: IntelligenceRouterModelRecord[];
+  fetchedAt: string;
 }
 
