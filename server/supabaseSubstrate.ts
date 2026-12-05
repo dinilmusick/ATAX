@@ -777,6 +777,21 @@ export function createSubstrateService(
       overviewRpc = rpc.ok ? { ok: true, rows: [{ overview: rpc.rows[0]?.value }] } : rpc;
     }
 
+    const parseWorkIntelligence = (raw: unknown): WorkIntelligenceRequirement | undefined => {
+      const wi = asRecord(raw);
+      const dims = asRecord(wi.dimensions);
+      const keys = ['reasoning','planning','tool_use','context','execution'] as const;
+      const dimensions = Object.fromEntries(keys.map((k) => [k, Math.max(0, Math.min(100, Number(dims[k] ?? 0)))])) as WorkIntelligenceRequirement['dimensions'];
+      const domainTags = asArray(wi.domainTags ?? wi.domain_tags).map(String).map((v) => v.trim().toLowerCase()).filter(Boolean);
+      if (!keys.some((k) => dimensions[k] > 0) && domainTags.length === 0) return undefined;
+      return {
+        dimensions,
+        domainTags: [...new Set(domainTags)],
+        minimum: Math.min(...keys.map((k) => dimensions[k])),
+        weights: Object.fromEntries(keys.map((k) => [k, 1])) as WorkIntelligenceRequirement['weights'],
+      };
+    };
+
     const extractTimestamp = (val: unknown): string | null =>
       typeof val === 'string' && val.trim() && !Number.isNaN(Date.parse(val)) ? val.trim() : null;
 
@@ -911,6 +926,7 @@ export function createSubstrateService(
           blockerNotoriety: Number(r.blocker_notoriety || 0),
           startedAt: extractTimestamp(r.started_at),
           dueAt: extractTimestamp(r.due_at) || extractTimestamp(meta.due_at) || extractTimestamp(meta.deadline_at),
+          workIntelligence,
           updatedAt: r.updated_at ? String(r.updated_at) : null,
           position: { x: 20 + idx * 360, y: 98 },
         };
@@ -930,6 +946,7 @@ export function createSubstrateService(
         const visionId = visionLink?.visionId ?? null;
         const targetObj = asRecord(g.target);
         const meta = asRecord(g.metadata);
+        const workIntelligence = parseWorkIntelligence(meta.work_intelligence);
         goalTargetsById.set(goalId, {
           type: String(targetObj.type || 'system'),
           id: String(targetObj.id || ''),
@@ -969,6 +986,7 @@ export function createSubstrateService(
           tasksCount: goalTasks.length,
           createdAt: extractTimestamp(g.created_at),
           deadlineAt: extractTimestamp(g.deadline_at) || extractTimestamp(meta.deadline_at),
+          workIntelligence,
           position: { x: 24 + idx * 356, y: 112 },
         };
       });
@@ -978,6 +996,7 @@ export function createSubstrateService(
             const vid = String(v.id);
             const target = asRecord(v.target);
             const meta = asRecord(v.metadata);
+            const workIntelligence = parseWorkIntelligence(meta.work_intelligence);
             const rawTargetType = String(target.type || 'system');
             const rawTargetId = String(target.id || '');
             const displayTargetLabel =
@@ -995,6 +1014,7 @@ export function createSubstrateService(
               goalsCount: 0,
               createdAt: extractTimestamp(v.created_at),
               deadlineAt: extractTimestamp(meta.deadline_at) || extractTimestamp(meta.due_at),
+              workIntelligence,
               position: { x: 20 + idx * 450, y: 20 },
             };
           })
