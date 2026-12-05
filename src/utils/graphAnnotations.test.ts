@@ -15,10 +15,13 @@ import {
   DEFAULT_NODE_BODY_COLORS,
   defaultPortLabelsForBranching,
   ensureUniqueStickyNoteName,
+  formatRuleSetText,
   getEncompassedScopeKey,
   getVariableDefinitionsForScopes,
   isPointInsideRect,
   normalizeScopedVariables,
+  parseRuleSetText,
+  resolveApplicableConstraints,
   resolveNodeBodyColor,
   resolveScopedContextNotes,
   sanitizeStepExternalUrl,
@@ -258,6 +261,89 @@ test('sanitizeStepExternalUrl permits only http/https URLs and createScriptNode/
   assert.deepEqual(step.scriptNodeIds, [script.id]);
   assert.equal(step.links.length, 1);
   assert.equal(step.links[0].url, 'https://atax.dev/');
+});
+
+test('rule_set sticky notes format numbered lists and inherit parent Vision -> Goal -> Task constraints', () => {
+  assert.deepEqual(parseRuleSetText('1. First rule\n2. Second rule\n- Third rule'), [
+    'First rule',
+    'Second rule',
+    'Third rule',
+  ]);
+  assert.equal(formatRuleSetText(['Alpha', 'Beta']), '1. Alpha\n2. Beta');
+
+  const visionRules = createStickyNote(
+    'visions:vision:v1',
+    10,
+    10,
+    undefined,
+    'Vision Constraints',
+    [],
+    'rule_set',
+    ['Never expose credentials', 'Always validate inputs']
+  );
+  assert.equal(visionRules.noteType, 'rule_set');
+  assert.deepEqual(visionRules.rules, ['Never expose credentials', 'Always validate inputs']);
+  assert.equal(visionRules.text, '1. Never expose credentials\n2. Always validate inputs');
+
+  const goalRules = createStickyNote(
+    'visions:goal:g1',
+    20,
+    20,
+    undefined,
+    'Goal Constraints',
+    [],
+    'rule_set',
+    ['Run integration tests before merge']
+  );
+
+  const taskRules = createStickyNote(
+    'visions:task:t1',
+    30,
+    30,
+    undefined,
+    'Task Constraints',
+    [],
+    'rule_set',
+    ['Keep diff minimal']
+  );
+
+  const taskContext = createStickyNote(
+    'visions:task:t1',
+    40,
+    40,
+    undefined,
+    'Task Context',
+    [],
+    'context'
+  );
+  taskContext.text = 'Just informational context';
+
+  // Scoped context resolution preserves noteType & rules on inherited proxies
+  const scoped = resolveScopedContextNotes(
+    [visionRules, goalRules, taskRules, taskContext],
+    'visions:task:t1',
+    ['visions:vision:v1', 'visions:goal:g1']
+  );
+  const proxyVision = scoped.find((n) => n.sourceNoteId === visionRules.id);
+  assert.ok(proxyVision);
+  assert.equal(proxyVision.noteType, 'rule_set');
+  assert.deepEqual(proxyVision.rules, ['Never expose credentials', 'Always validate inputs']);
+
+  // Applicable constraints for task include Vision -> Goal -> Task rules (excluding context notes)
+  const resolved = resolveApplicableConstraints({
+    allNotes: [visionRules, goalRules, taskRules, taskContext],
+    targetScopeKey: 'visions:task:t1',
+    parentScopeKeys: ['visions:vision:v1', 'visions:goal:g1'],
+  });
+  assert.deepEqual(resolved.statements, [
+    'Never expose credentials',
+    'Always validate inputs',
+    'Run integration tests before merge',
+    'Keep diff minimal',
+  ]);
+  assert.equal(resolved.constraints[0].inherited, true);
+  assert.equal(resolved.constraints[3].inherited, false);
+  assert.equal(resolved.constraints[3].index, 4);
 });
 
 
