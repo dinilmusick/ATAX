@@ -272,10 +272,15 @@ async function runCall(name,args,principal,env,fetcher){
     const result=await match.invoke(args,db,principal,{env,fetcher});
     let queueState = name === 'atax_query_graph' ? result : {};
     if (name !== 'atax_query_graph') {
-      try {
-        queueState = await getOrchestrator(db, env).queryGraph({ includeSockets: false });
-      } catch {
-        queueState = {};
+      const orch = env?.__orchestrator;
+      if (orch && !orch._useRemoteRpc?.()) {
+        queueState = await orch.queryGraph({ includeSockets: false });
+      } else if (['atax_upsert_node', 'atax_claim_socket', 'atax_commit_socket', 'atax_admin_sweep'].includes(name)) {
+        try {
+          queueState = await getOrchestrator(db, env).queryGraph({ includeSockets: false });
+        } catch {
+          queueState = {};
+        }
       }
     }
     const wrapped = withPreemptiveGuidance(name, args, result, { queueState });
