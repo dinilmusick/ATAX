@@ -44,6 +44,7 @@ import {
 import { createSkillService } from './server/skills.ts';
 import { downloadThemeAsset } from './server/themeAssets.ts';
 import { createNodeOrchestrator } from './server/nodeOrchestrator.ts';
+import { spawnAndRoamAgents } from './server/ataxInferenceTrickle.ts';
 
 const rootDir = dirname(fileURLToPath(import.meta.url));
 
@@ -345,6 +346,32 @@ app.get('/api/substrate/intelligence-models', (_req, res) => {
   );
 });
 
+app.get('/api/substrate/agents', (_req, res) => {
+  void handleSubstrate(
+    res,
+    () => substrateService.getActiveAgents(),
+    'Unable to query active agents from Supabase.'
+  );
+});
+
+app.post('/api/substrate/agents/spawn', async (req, res) => {
+  const conn = inspectSupabaseConnection(process.env);
+  if (!conn.configured) {
+    res.status(503).json({ error: conn.error || 'Supabase backend is not connected.' });
+    return;
+  }
+  try {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const result = await spawnAndRoamAgents(process.env as Record<string, unknown>, {
+      maxAgents: Number(body.maxAgents ?? 3),
+      maxCyclesPerAgent: Number(body.maxCyclesPerAgent ?? 5),
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Unable to spawn agents.' });
+  }
+});
+
 app.post('/api/substrate/intelligence-models/score', async (req, res) => {
   const conn = inspectSupabaseConnection(process.env);
   if (!conn.configured) {
@@ -466,7 +493,16 @@ app.post('/api/nodes/commit', (req, res) => {
 
 app.post('/api/admin/sweep', (req, res) => {
   const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
-  void withNodeOrchestrator(res, (orch) => orch.adminSweep(body));
+  void withNodeOrchestrator(res, async (orch) => {
+    const [sweep, agentRoam] = await Promise.all([
+      orch.adminSweep(body),
+      spawnAndRoamAgents(process.env as Record<string, unknown>, {
+        maxAgents: Number(body.maxAgents ?? 3),
+        maxCyclesPerAgent: Number(body.maxCyclesPerAgent ?? 5),
+      }).catch((err) => ({ spawned: 0, error: err instanceof Error ? err.message : 'Agent roam failed' })),
+    ]);
+    return { ...sweep, agentRoam };
+  });
 });
 
 app.get('/api/skills', async (req, res) => {
@@ -809,7 +845,11 @@ async function handleMcp(req: express.Request, res: express.Response) {
   try {
     await hydrateVisualStateFromSupabase(process.env as Record<string, string | undefined>);
     const beforeUpdatedAt = getVisualState().updatedAt;
-    const response = await mcpHandler(webRequest, process.env as Record<string, string>);
+    const response = await mcpHandler(webRequest, {
+      ...(process.env as Record<string, unknown>),
+      __spawnAndRoamAgents: (opts: { maxAgents?: number; maxCyclesPerAgent?: number } = {}) =>
+        spawnAndRoamAgents(process.env as Record<string, unknown>, opts),
+    } as Record<string, string>);
     const afterUpdatedAt = getVisualState().updatedAt;
     if (afterUpdatedAt !== beforeUpdatedAt) {
       await persistVisualStateToSupabase(process.env as Record<string, string | undefined>);

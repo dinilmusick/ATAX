@@ -62,6 +62,7 @@ async function substrateResponse(path: string, env: Record<string, unknown>) {
     if (path === '/api/substrate/skills') return json(await service.getSkillsCatalog());
     if (path === '/api/substrate/capabilities') return json(await service.getCapabilitiesCatalog());
     if (path === '/api/substrate/workers') return json(await service.getActiveWorkers());
+    if (path === '/api/substrate/agents') return json(await service.getActiveAgents());
     if (path === '/api/substrate/intelligence-models') return json(await service.getIntelligenceRouterModels());
     return json({ error: 'Not found' }, 404);
   } catch (error) {
@@ -184,7 +185,12 @@ export function createDashboardWorker(
           await hydrateVisualStateFromSupabase(typedEnv);
         }
         const beforeUpdatedAt = getVisualState().updatedAt;
-        const response = await mcpHandler(request, env, ctx);
+        const mcpEnv = {
+          ...env,
+          __spawnAndRoamAgents: (opts: { maxAgents?: number; maxCyclesPerAgent?: number } = {}) =>
+            spawnAndRoamAgents(env, opts),
+        };
+        const response = await mcpHandler(request, mcpEnv, ctx);
         if (url.pathname === '/mcp' && getVisualState().updatedAt !== beforeUpdatedAt) {
           await persistVisualStateToSupabase(typedEnv);
         }
@@ -576,6 +582,20 @@ export function createDashboardWorker(
           const message = error instanceof Error ? error.message : 'Unable to batch score intelligence models.';
           const status = message.includes('ATAX_SUPABASE_URL') || message.includes('ATAX_SUPABASE_SECRET_KEY') ? 503 : 400;
           return json({ error: message }, status);
+        }
+      }
+
+      if (url.pathname === '/api/substrate/agents/spawn' && request.method === 'POST') {
+        try {
+          const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+          const result = await spawnAndRoamAgents(env, {
+            maxAgents: Number(body.maxAgents ?? 3),
+            maxCyclesPerAgent: Number(body.maxCyclesPerAgent ?? 5),
+          });
+          return json(result);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'Unable to spawn agents.';
+          return json({ error: message }, 502);
         }
       }
 

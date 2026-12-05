@@ -332,6 +332,7 @@ export const THEME_PACK_SPEC = {
       'multi_in_single_out', 'single_in_multi_out', 'fan_out',
       'worksocket_task', 'worksocket_agent_task', 'worksocket_human_task',
       'worksocket_coord_task', 'worksocket_worker', 'capability_tile',
+      'unbound_agent', 'bound_agent',
     ],
     ui: [
       'tile',

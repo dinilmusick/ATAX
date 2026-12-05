@@ -35,7 +35,9 @@ export type SpriteRoleKey =
   | 'worksocket_human_task'
   | 'worksocket_coord_task'
   | 'worksocket_worker'
-  | 'capability_tile';
+  | 'capability_tile'
+  | 'unbound_agent'
+  | 'bound_agent';
 
 export interface SpriteIconPackSpec {
   id: SpriteIconPackId;
@@ -258,6 +260,8 @@ export const DEFAULT_NODE_SPRITE_ICONS: Record<SpriteRoleKey, SpriteIconPackId> 
   worksocket_coord_task: 'wing-drone',
   worksocket_worker: 'cyber-crawler',
   capability_tile: 'magic-orb',
+  unbound_agent: 'explorer-bot',
+  bound_agent: 'agent-bot',
 };
 
 export function isValidSpriteIconPackId(value: unknown): value is SpriteIconPackId {

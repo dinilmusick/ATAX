@@ -1111,3 +1111,26 @@ export interface IntelligenceModelsSubstrateResponse {
   fetchedAt: string;
 }
 
+export interface AgentInstanceRecord {
+  agentId: string;
+  providerId: string;
+  modelId: string;
+  accountAlias: string | null;
+  status: 'unbound' | 'bound' | 'hydrated' | 'attached' | 'running' | 'completed' | 'failed' | 'expired' | 'terminated' | string;
+  socketType: string | null;
+  socketId: string | null;
+  intelligenceScore: number;
+  dimensions: Record<string, number>;
+  domainTags: string[];
+  cyclesCompleted: number;
+  lastClosingMessage: string | null;
+  attachedAt: string | null;
+  expiresAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface ActiveAgentsSubstrateResponse {
+  agents: AgentInstanceRecord[];
+  fetchedAt: string;
+}
+

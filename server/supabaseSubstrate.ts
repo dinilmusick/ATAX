@@ -9,9 +9,11 @@ import {
   propagateActivityStates,
 } from '../src/utils/executionProjection.ts';
 import type {
+  ActiveAgentsSubstrateResponse,
   ActiveWorkerFleetRecord,
   ActiveWorkersSubstrateResponse,
   ActiveWorkTriggerSummary,
+  AgentInstanceRecord,
   CapabilitiesSubstrateResponse,
   CapabilityEndpointRecord,
   CapabilityMcpExportRecord,
@@ -2602,6 +2604,55 @@ export function createSubstrateService(
     };
   }
 
+  async function getActiveAgents(): Promise<ActiveAgentsSubstrateResponse> {
+    const api = resolveApi();
+    const fetchedAt = new Date().toISOString();
+    const res = await api.selectAll(
+      'atax_agent_instances?select=agent_id,provider_id,model_id,account_alias,status,socket_type,socket_id,intelligence_score,intelligence_profile,attached_at,expires_at,metadata,updated_at&order=updated_at.desc&limit=100'
+    );
+    if (!res.ok) throw new Error(res.error || 'Unable to read active agent instances from Supabase.');
+
+    const nowMs = Date.now();
+    const agents: AgentInstanceRecord[] = res.rows
+      .filter((row) => {
+        const status = String(row.status || '');
+        if (status === 'unbound' || status === 'bound' || status === 'hydrated' || status === 'attached' || status === 'running') {
+          const exp = typeof row.expires_at === 'string' ? Date.parse(row.expires_at) : Infinity;
+          return !Number.isFinite(exp) || exp > nowMs;
+        }
+        const upd = typeof row.updated_at === 'string' ? Date.parse(row.updated_at) : 0;
+        return Number.isFinite(upd) && nowMs - upd < 5 * 60 * 1000;
+      })
+      .map((row) => {
+        const profile = asRecord(row.intelligence_profile);
+        const meta = asRecord(row.metadata);
+        const rawDims = asRecord(profile.dimensions);
+        const dimensions: Record<string, number> = {};
+        for (const k of ['reasoning', 'planning', 'tool_use', 'context', 'execution']) {
+          dimensions[k] = Number(rawDims[k] ?? 0);
+        }
+        return {
+          agentId: String(row.agent_id || ''),
+          providerId: String(row.provider_id || ''),
+          modelId: String(row.model_id || ''),
+          accountAlias: typeof row.account_alias === 'string' ? row.account_alias : null,
+          status: String(row.status || 'unbound'),
+          socketType: typeof row.socket_type === 'string' ? row.socket_type : null,
+          socketId: typeof row.socket_id === 'string' ? row.socket_id : null,
+          intelligenceScore: Number(row.intelligence_score ?? 0),
+          dimensions,
+          domainTags: asArray(profile.domainTags ?? profile.domain_tags).map(String),
+          cyclesCompleted: Number(meta.cycles_completed ?? meta.cyclesCompleted ?? 0),
+          lastClosingMessage: typeof meta.last_closing_message === 'string' ? meta.last_closing_message : null,
+          attachedAt: typeof row.attached_at === 'string' ? row.attached_at : null,
+          expiresAt: typeof row.expires_at === 'string' ? row.expires_at : null,
+          updatedAt: typeof row.updated_at === 'string' ? row.updated_at : null,
+        };
+      });
+
+    return { agents, fetchedAt };
+  }
+
   return {
     getSystemsGraph,
     getVisionsGoalsGraph,
@@ -2611,6 +2662,7 @@ export function createSubstrateService(
     getSkillsCatalog,
     getCapabilitiesCatalog,
     getActiveWorkers,
+    getActiveAgents,
     getIntelligenceRouterModels,
     updateModelIntelligenceScore,
     updateModelIntelligenceProfile,

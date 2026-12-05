@@ -48,6 +48,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   Split,
   Square,
   StickyNote,
@@ -57,6 +58,8 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ActiveAgentsSubstrateResponse,
+  AgentInstanceRecord,
   AttachedCapabilityItem,
   BranchingNodeItem,
   BranchingNodeKind,
@@ -736,10 +739,47 @@ const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
   );
 });
 
+const AgentRoamNode = React.memo(function AgentRoamNode({ data }: NodeProps) {
+  const agent = data as unknown as AgentInstanceRecord & { shortModel: string };
+  const isBound = agent.status === 'bound' || agent.status === 'attached' || agent.status === 'running';
+  const isTerminated = agent.status === 'terminated' || agent.status === 'failed';
+  const isFinished = agent.status === 'completed';
+  const spriteState = isTerminated ? 'blocked' : isFinished ? 'finished' : 'active';
+  const role = isBound ? 'bound_agent' : 'unbound_agent';
+
+  return (
+    <div
+      data-testid={`agent-roam-sprite-${agent.agentId}`}
+      data-agent-status={agent.status}
+      title={`${agent.modelId} (${agent.status}) · ${agent.cyclesCompleted} cycle(s)${agent.lastClosingMessage ? ` — ${agent.lastClosingMessage}` : ''}`}
+      className={`pointer-events-auto select-none flex flex-col items-center gap-1 ${
+        isBound ? 'atax-agent-bound-ring rounded-full p-1 bg-[var(--atax-theme-canvas-panel)]/90' : 'atax-agent-roaming-float'
+      }`}
+    >
+      <SpriteIcon
+        fallbackRole={role}
+        state={spriteState}
+        size={48}
+        label={`${agent.modelId} (${agent.status})`}
+      />
+      <span
+        className={`px-1.5 py-0.5 rounded-xs border font-mono text-[9px] whitespace-nowrap shadow-md ${
+          isBound
+            ? 'bg-[var(--atax-theme-accent)] border-transparent text-[var(--atax-theme-canvas)] font-bold'
+            : 'bg-[var(--atax-theme-canvas-panel-strong)]/95 border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)]'
+        }`}
+      >
+        {isBound ? 'Working' : isFinished ? 'Done' : isTerminated ? 'Stopped' : 'Roam'} · {agent.shortModel}
+      </span>
+    </div>
+  );
+});
+
 const nodeTypes = {
   visionNode: VisionNode,
   goalNode: GoalNode,
   taskNode: TaskNode,
+  agentRoamNode: AgentRoamNode,
   taskChecklistNode: TaskChecklistNode,
   scriptNode: ScriptNode,
   attachedCapabilityNode: AttachedCapabilityNode,
@@ -873,6 +913,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   const [domainTagInput, setDomainTagInput] = useState('');
   const [domainTagSaving, setDomainTagSaving] = useState(false);
   const [domainTagError, setDomainTagError] = useState<string | null>(null);
+  const [activeAgents, setActiveAgents] = useState<AgentInstanceRecord[]>([]);
+  const [roamTick, setRoamTick] = useState(0);
+  const [spawningAgents, setSpawningAgents] = useState(false);
+  const [spawnNotice, setSpawnNotice] = useState<string | null>(null);
 
   const connectOriginRef = useRef<HandleDragOrigin | null>(null);
   const pendingNodeClickTimerRef = useRef<number | null>(null);
@@ -906,10 +950,13 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       setDeadlineOverrides(loadDeadlineOverrides());
       setNodePortSchemas(loadNodePortSchemas());
 
-      const [res, capPayload] = await Promise.all([
+      const [res, capPayload, agentsPayload] = await Promise.all([
         fetch('/api/substrate/visions-goals'),
         fetch('/api/substrate/capabilities')
           .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        fetch('/api/substrate/agents')
+          .then((r) => (r.ok ? (r.json() as Promise<ActiveAgentsSubstrateResponse>) : null))
           .catch(() => null),
       ]);
       if (!res.ok) {
@@ -919,6 +966,9 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       setRawSubstrate(json);
       if (capPayload && Array.isArray((capPayload as { capabilities?: unknown }).capabilities)) {
         setCapabilities((capPayload as { capabilities: CapabilityRecord[] }).capabilities);
+      }
+      if (agentsPayload && Array.isArray(agentsPayload.agents)) {
+        setActiveAgents(agentsPayload.agents);
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
@@ -931,6 +981,67 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   useEffect(() => {
     fetchData();
   }, [fetchData, refreshTick]);
+
+  // Smoothly animate roaming UnboundAgents and poll live agent state while agents are active
+  useEffect(() => {
+    const hasLiveAgents = activeAgents.some((a) =>
+      ['unbound', 'bound', 'hydrated', 'attached', 'running'].includes(a.status)
+    );
+    if (!hasLiveAgents) return undefined;
+    const roamTimer = window.setInterval(() => {
+      setRoamTick((t) => t + 1);
+    }, 1400);
+    const pollTimer = window.setInterval(() => {
+      void fetch('/api/substrate/agents')
+        .then((r) => (r.ok ? (r.json() as Promise<ActiveAgentsSubstrateResponse>) : null))
+        .then((payload) => {
+          if (payload && Array.isArray(payload.agents)) {
+            setActiveAgents(payload.agents);
+          }
+        })
+        .catch(() => undefined);
+    }, 4000);
+    return () => {
+      window.clearInterval(roamTimer);
+      window.clearInterval(pollTimer);
+    };
+  }, [activeAgents]);
+
+  const handleTriggerAgentSpawn = useCallback(async () => {
+    if (spawningAgents) return;
+    setSpawningAgents(true);
+    setSpawnNotice(null);
+    try {
+      const res = await fetch('/api/substrate/agents/spawn', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ maxAgents: 3, maxCyclesPerAgent: 5 }),
+      });
+      const body = (await res.json().catch(() => null)) as {
+        spawned?: number;
+        cyclesCompleted?: number;
+        reason?: string;
+        error?: string;
+      } | null;
+      if (!res.ok) {
+        throw new Error(body?.error || `HTTP ${res.status}`);
+      }
+      const spawned = Number(body?.spawned ?? 0);
+      const cycles = Number(body?.cyclesCompleted ?? 0);
+      setSpawnNotice(
+        spawned > 0
+          ? `Spawned ${spawned} agent(s) · ${cycles} socket cycle(s)`
+          : body?.reason === 'no_ready_sockets'
+            ? 'No ready WorkSockets on graph'
+            : 'Agent sweep complete (0 matched)'
+      );
+      await fetchData();
+    } catch (err) {
+      setSpawnNotice(err instanceof Error ? err.message : 'Unable to spawn agents.');
+    } finally {
+      setSpawningAgents(false);
+    }
+  }, [fetchData, spawningAgents]);
 
   const customDomainIds = useMemo(
     () => new Set(customDomainNodes.map((n) => n.id)),
@@ -2394,7 +2505,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             })()
           : [];
 
-      return [
+      const baseNodes = [
         ...scopedGroups,
         ...substrateNodes,
         ...checklistNodes,
@@ -2409,8 +2520,51 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         ...scopedScriptFlowNodes,
         ...scopedNotes,
       ];
+
+      const roamTargets = [...substrateNodes, ...scopedCustomDomain];
+      const agentOverlayNodes: Node[] = activeAgents.map((agent, idx) => {
+        const isBound = agent.status === 'bound' || agent.status === 'attached' || agent.status === 'running';
+        const boundTarget = isBound && agent.socketId
+          ? roamTargets.find((n) => n.id === agent.socketId)
+          : undefined;
+        let pos: { x: number; y: number };
+        if (boundTarget) {
+          const w = Number(boundTarget.width || 300);
+          pos = {
+            x: Math.round(boundTarget.position.x + w - 42),
+            y: Math.round(boundTarget.position.y - 26),
+          };
+        } else if (roamTargets.length > 0) {
+          const target = roamTargets[(roamTick + idx) % roamTargets.length];
+          const w = Number(target.width || 300);
+          pos = {
+            x: Math.round(target.position.x + w * 0.5 - 32),
+            y: Math.round(target.position.y - 54),
+          };
+        } else {
+          pos = { x: 180 + idx * 96, y: 120 };
+        }
+        const shortModel = (agent.modelId.split('/').pop() || agent.modelId).slice(0, 18);
+        return {
+          id: `agent-sprite:${agent.agentId}`,
+          type: 'agentRoamNode',
+          position: pos,
+          draggable: false,
+          selectable: false,
+          zIndex: 60,
+          className: 'atax-agent-roam-node',
+          data: {
+            ...agent,
+            shortModel,
+          },
+        };
+      });
+
+      return [...baseNodes, ...agentOverlayNodes];
     },
     [
+      activeAgents,
+      roamTick,
       savedPositions,
       groupBoxes,
       baseSubstrateGraph.nodes,
@@ -4955,6 +5109,43 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               maskColor="var(--atax-theme-minimap-mask)"
             />
           </ReactFlow>
+        </div>
+
+        {/* Floating Manual Agent Spawn Trigger Button on the Visions Graph */}
+        <div className="absolute bottom-4 left-4 z-20 flex items-center gap-2">
+          <Button
+            variant="primary"
+            size="sm"
+            data-testid="spawn-agents-button"
+            aria-label="Spawn UnboundAgents to roam and execute ready WorkSockets"
+            title="Manually trigger UnboundAgent spawn & roam cycle"
+            onClick={() => void handleTriggerAgentSpawn()}
+            disabled={spawningAgents}
+            className="gap-1.5 px-3 py-2 font-mono text-[11px] shadow-xl"
+          >
+            {spawningAgents ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5" />
+            )}
+            <span>{spawningAgents ? 'Spawning Agents…' : 'Spawn Agents'}</span>
+          </Button>
+          {spawnNotice && (
+            <div
+              role="status"
+              className="px-2.5 py-1.5 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)]/95 font-mono text-[10px] text-[var(--atax-theme-text)] shadow-lg flex items-center gap-1.5"
+            >
+              <span>{spawnNotice}</span>
+              <button
+                type="button"
+                aria-label="Dismiss agent spawn notice"
+                onClick={() => setSpawnNotice(null)}
+                className="text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)]"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Tldraw-inspired Floating Canvas Dock inside Task Node Internals */}

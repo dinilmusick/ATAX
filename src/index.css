@@ -345,3 +345,34 @@ header { background-image: var(--atax-theme-asset-ui-topbar, none); background-s
 [data-node-shape="workflow-capability"]::before { background-image: var(--atax-theme-asset-node-body-capability, var(--atax-theme-asset-node-body-default)); }
 [data-node-shape="workflow-aspect"]::before { background-image: var(--atax-theme-asset-node-body-capability_aspect, var(--atax-theme-asset-node-body-default)); }
 [data-node-shape="sub-workflow"]::before { background-image: var(--atax-theme-asset-node-body-sub_workflow, var(--atax-theme-asset-node-body-default)); }
+
+/* Unbound & Bound Agent roaming / socket-docking animations */
+@keyframes atax-agent-hover {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+@keyframes atax-agent-work-ring {
+  0%, 100% {
+    box-shadow: 0 0 0 2px var(--atax-theme-accent), 0 0 14px 2px var(--atax-theme-accent-soft);
+  }
+  50% {
+    box-shadow: 0 0 0 4px var(--atax-theme-edge-selected), 0 0 24px 6px var(--atax-theme-accent-soft);
+  }
+}
+
+.atax-agent-roam-node {
+  transition: transform 1.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s ease;
+}
+
+.atax-agent-roaming-float {
+  animation: atax-agent-hover 2.1s ease-in-out infinite;
+}
+
+.atax-agent-bound-ring {
+  animation: atax-agent-work-ring 1.5s ease-in-out infinite;
+}
