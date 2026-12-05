@@ -19,6 +19,8 @@ export function normalizeIntelligenceRequirement(input = {}) {
   }
   const minimum = Number.isFinite(input.minimum) ? input.minimum : 0;
   if (minimum < 0 || minimum > 100) throw new RangeError('intelligence minimum must be 0..100');
+  const tolerance = Number.isFinite(input.tolerance) ? input.tolerance : 10;
+  if (tolerance < 0 || tolerance > 50) throw new RangeError('intelligence tolerance must be 0..50');
   const weights = {};
   for (const key of SCORE_DIMENSIONS) {
     const value = input.weights?.[key] ?? 1;
@@ -31,11 +33,40 @@ export function normalizeIntelligenceRequirement(input = {}) {
   const requiredCapabilities = normalizeTags(input.requiredCapabilities ?? input.capabilities ?? []);
   return Object.freeze({
     minimum,
+    tolerance,
     dimensions:Object.freeze(dimensions),
     weights:Object.freeze(weights),
     totalWeight,
     domainTags,
     requiredCapabilities,
+  });
+}
+
+export function resolveEffectiveSocketRequirement(socket, socketsByKey = new Map()) {
+  const visited = new Set();
+  const inheritedDomains = new Set();
+  let cur = socket;
+  let depth = 0;
+  while (cur && depth < 8) {
+    const sType = String(cur.socketType ?? cur.socket_type ?? '').trim().toLowerCase();
+    const sId = String(cur.socketId ?? cur.socket_id ?? '').trim();
+    const key = `${sType}:${sId}`;
+    if (!sType || !sId || visited.has(key)) break;
+    visited.add(key);
+    const req = cur.intelligenceRequirement ?? cur.intelligence_requirement ?? {};
+    for (const tag of normalizeTags(req.domainTags ?? req.domains ?? [])) {
+      inheritedDomains.add(tag);
+    }
+    const pType = String(cur.parentSocketType ?? cur.parent_socket_type ?? '').trim().toLowerCase();
+    const pId = String(cur.parentSocketId ?? cur.parent_socket_id ?? '').trim();
+    if (!pType || !pId) break;
+    cur = socketsByKey.get(`${pType}:${pId}`) ?? null;
+    depth += 1;
+  }
+  const baseReq = socket?.intelligenceRequirement ?? socket?.intelligence_requirement ?? {};
+  return normalizeIntelligenceRequirement({
+    ...baseReq,
+    domainTags: [...inheritedDomains],
   });
 }
 
@@ -61,27 +92,51 @@ export function normalizeIntelligenceProfile(input = {}) {
 export function intelligenceFit(requirement, profile) {
   const req = normalizeIntelligenceRequirement(requirement);
   const p = normalizeIntelligenceProfile(profile);
+  const tolerance = req.tolerance ?? 10;
   const scores = {};
   let weighted = 0;
+  let distance = 0;
+  let specifiedDims = 0;
+  const outOfRangeDimensions = [];
   for (const key of SCORE_DIMENSIONS) {
     const score = Number(p.dimensions[key] ?? 0);
     const required = Number(req.dimensions[key] ?? 0);
-    scores[key] = required <= 0 ? 1 : Math.min(1, score / required);
-    weighted += Math.min(score, required) * req.weights[key];
+    if (required > 0) {
+      specifiedDims += 1;
+      const diff = Math.abs(score - required);
+      distance += diff * req.weights[key];
+      scores[key] = Math.max(0, 1 - diff / 100);
+      weighted += Math.max(0, 100 - diff) * req.weights[key];
+      if (diff > tolerance) outOfRangeDimensions.push(key);
+    } else {
+      scores[key] = 1;
+    }
   }
-  const weightedMax = SCORE_DIMENSIONS.reduce((sum,key) => sum + Math.max(req.dimensions[key],1) * req.weights[key], 0);
-  const fit = weightedMax > 0 ? weighted / weightedMax : 1;
+  const avgScore = SCORE_DIMENSIONS.reduce((sum, k) => sum + Number(p.dimensions[k] ?? 0), 0) / SCORE_DIMENSIONS.length;
+  const weightedMax = specifiedDims > 0
+    ? SCORE_DIMENSIONS.reduce((sum, key) => sum + (Number(req.dimensions[key] ?? 0) > 0 ? 100 * req.weights[key] : 0), 0)
+    : 100;
+  const fit = specifiedDims > 0 && weightedMax > 0
+    ? weighted / weightedMax
+    : req.minimum > 0
+      ? Math.max(0, 1 - Math.abs(avgScore - req.minimum) / 100)
+      : 1;
+  if (specifiedDims === 0 && req.minimum > 0) {
+    distance = Math.abs(avgScore - req.minimum);
+    if (distance > tolerance) outOfRangeDimensions.push('minimum');
+  }
   const minimumScore = Math.min(...SCORE_DIMENSIONS.map(k => Number(p.dimensions[k] ?? 0)));
   const profileDomains = new Set(p.domainTags);
-  const missingDimensions = SCORE_DIMENSIONS.filter(k => Number(p.dimensions[k] ?? 0) < Number(req.dimensions[k] ?? 0));
+  const missingDimensions = outOfRangeDimensions;
   const missingDomains = req.domainTags.filter(tag => !profileDomains.has(tag));
   const missingCapabilities = req.requiredCapabilities.filter(cap => !new Set(p.requiredCapabilities).has(cap));
-  const eligible = minimumScore >= Math.min(req.minimum, 100)
-    && missingDimensions.length === 0
+  const eligible = missingDimensions.length === 0
     && missingDomains.length === 0
     && missingCapabilities.length === 0;
   return Object.freeze({
     fit,
+    distance,
+    tolerance,
     eligible,
     minimumScore,
     missingDimensions,
@@ -135,3 +190,219 @@ export function isWorkSocketType(value) { return SOCKET_TYPES.has(String(value))
 export const WORK_SOCKET_TYPES = Object.freeze([...SOCKET_TYPES]);
 export const INTELLIGENCE_DIMENSIONS = Object.freeze([...SCORE_DIMENSIONS]);
 export const INTELLIGENCE_DOMAIN_TAGS = Object.freeze(['domain']);
+
+export function isLlmDeathError(error) {
+  const status = Number(error?.status ?? error?.httpStatus ?? 0);
+  if (status === 401 || status === 402 || status === 403 || status === 429) return true;
+  const msg = String(error instanceof Error ? error.message : error || '').toLowerCase();
+  return (
+    msg.includes('rate limit') ||
+    msg.includes('quota') ||
+    msg.includes('credit') ||
+    msg.includes('insufficient') ||
+    msg.includes('unauthorized') ||
+    msg.includes('all ai inference accounts failed') ||
+    msg.includes('no enabled ai inference accounts') ||
+    msg.includes('http 401') ||
+    msg.includes('http 402') ||
+    msg.includes('http 403') ||
+    msg.includes('http 429')
+  );
+}
+
+/**
+ * UnboundAgent: wraps an LLM with its intelligence spec and roams the Visions WorkSocket graph
+ * programmatically (no LLM decision) to find and bind to the closest matching WorkSocket.
+ */
+export class UnboundAgent {
+  constructor({
+    agentId,
+    providerId,
+    modelId,
+    runtimeModelId,
+    accountAlias,
+    intelligenceScore = 0,
+    intelligenceProfile = {},
+    db = null,
+    maxCycles = 5,
+  }) {
+    this.state = 'unbound';
+    this.agentId = agentId;
+    this.providerId = providerId;
+    this.modelId = modelId;
+    this.runtimeModelId = runtimeModelId || modelId;
+    this.accountAlias = accountAlias;
+    this.intelligenceScore = Number(intelligenceScore || 0);
+    this.intelligenceProfile = normalizeIntelligenceProfile({
+      ...intelligenceProfile,
+      modelId,
+      providerId,
+      alias: accountAlias,
+    });
+    this.db = db;
+    this.maxCycles = maxCycles;
+    this.cyclesCompleted = 0;
+  }
+
+  async hydrate(hydratedContext = {}, expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString()) {
+    if (!this.db) return this;
+    await this.db.rpc('atax_agent_hydrate_v1', {
+      agent_id_in: this.agentId,
+      provider_id_in: this.providerId,
+      model_id_in: this.modelId,
+      account_alias_in: this.accountAlias ?? null,
+      intelligence_profile_in: {
+        intelligence_score: this.intelligenceScore,
+        dimensions: this.intelligenceProfile.dimensions,
+        domainTags: this.intelligenceProfile.domainTags,
+        capabilities: this.intelligenceProfile.requiredCapabilities,
+      },
+      hydrated_context_in: hydratedContext,
+      expires_at_in: expiresAt,
+    });
+    return this;
+  }
+
+  /**
+   * Programmatically traverse the Visions graph of WorkSockets and pick the closest match
+   * within +/-tolerance (default 10) and satisfying inherited domain tags.
+   */
+  roamVisionsGraph(sockets = [], visitedSocketKeys = new Set(), nowMs = Date.now()) {
+    const byKey = new Map();
+    for (const s of sockets) {
+      const sType = String(s.socketType ?? s.socket_type ?? '').trim().toLowerCase();
+      const sId = String(s.socketId ?? s.socket_id ?? '').trim();
+      if (sType && sId) byKey.set(`${sType}:${sId}`, s);
+    }
+
+    const visionsGraphTypes = new Set(['vision', 'goal', 'task']);
+    const scored = [];
+    for (const socket of sockets) {
+      const sType = String(socket.socketType ?? socket.socket_type ?? '').trim().toLowerCase();
+      const sId = String(socket.socketId ?? socket.socket_id ?? '').trim();
+      const status = String(socket.status ?? '').trim().toLowerCase();
+      if (!visionsGraphTypes.has(sType)) continue;
+      if (status !== 'ready' && status !== 'queued') continue;
+      const key = `${sType}:${sId}`;
+      if (visitedSocketKeys.has(key)) continue;
+
+      const deadlineStr = socket.deadlineAt ?? socket.deadline_at ?? null;
+      const deadlineMs = deadlineStr ? Date.parse(String(deadlineStr)) : Infinity;
+      if (Number.isFinite(deadlineMs) && deadlineMs <= nowMs) continue;
+
+      const effectiveReq = resolveEffectiveSocketRequirement(socket, byKey);
+      const fit = intelligenceFit(effectiveReq, this.intelligenceProfile);
+      if (!fit.eligible) continue;
+
+      const urgency = Number.isFinite(deadlineMs) ? 1 / Math.max(1, deadlineMs - nowMs) : 0;
+      scored.push({
+        socket,
+        socketType: sType,
+        socketId: sId,
+        effectiveRequirement: effectiveReq,
+        fit,
+        urgency,
+      });
+    }
+
+    scored.sort(
+      (a, b) =>
+        a.fit.distance - b.fit.distance ||
+        b.urgency - a.urgency ||
+        b.fit.fit - a.fit.fit ||
+        a.socketId.localeCompare(b.socketId)
+    );
+    return scored[0] ?? null;
+  }
+
+  async bind(match, tools = [], context = {}) {
+    if (!match) throw new Error('Cannot bind UnboundAgent without a matched WorkSocket');
+    if (this.db) {
+      await this.db.rpc('atax_agent_attach_socket_v1', {
+        agent_id_in: this.agentId,
+        socket_type_in: match.socketType,
+        socket_id_in: match.socketId,
+      });
+    }
+    return new BoundAgent({
+      unboundAgent: this,
+      workSocket: match.socket,
+      socketType: match.socketType,
+      socketId: match.socketId,
+      effectiveRequirement: match.effectiveRequirement,
+      tools,
+      context,
+    });
+  }
+
+  async terminate(success = true, metadata = {}) {
+    this.state = 'terminated';
+    if (this.db) {
+      await this.db.rpc('atax_agent_complete_v1', {
+        agent_id_in: this.agentId,
+        success_in: Boolean(success),
+        metadata_in: {
+          terminated: true,
+          cyclesCompleted: this.cyclesCompleted,
+          ...metadata,
+        },
+      });
+    }
+    return this;
+  }
+}
+
+/**
+ * BoundAgent: attached to a specific WorkSocket with its tools and context.
+ * Performs work, writes a closing message (success or failure), and ejects back to UnboundAgent.
+ */
+export class BoundAgent {
+  constructor({
+    unboundAgent,
+    workSocket,
+    socketType,
+    socketId,
+    effectiveRequirement,
+    tools = [],
+    context = {},
+  }) {
+    this.state = 'bound';
+    this.unboundAgent = unboundAgent;
+    this.agentId = unboundAgent.agentId;
+    this.workSocket = workSocket;
+    this.socketType = socketType;
+    this.socketId = socketId;
+    this.effectiveRequirement = effectiveRequirement;
+    this.tools = tools;
+    this.context = context;
+  }
+
+  async performWork(executor) {
+    if (typeof executor !== 'function') {
+      throw new Error('BoundAgent.performWork requires an executor function');
+    }
+    return executor({
+      agent: this,
+      workSocket: this.workSocket,
+      socketType: this.socketType,
+      socketId: this.socketId,
+      tools: this.tools,
+      context: this.context,
+      effectiveRequirement: this.effectiveRequirement,
+    });
+  }
+
+  async unbind(closingMessage, success = true, metadata = {}) {
+    if (this.unboundAgent.db) {
+      await this.unboundAgent.db.rpc('atax_agent_unbind_v1', {
+        agent_id_in: this.agentId,
+        closing_message_in: String(closingMessage || (success ? 'Completed work socket.' : 'Work socket failed.')),
+        success_in: Boolean(success),
+        metadata_in: metadata,
+      });
+    }
+    this.unboundAgent.cyclesCompleted += 1;
+    this.unboundAgent.state = 'unbound';
+    return this.unboundAgent;
+  }
+}

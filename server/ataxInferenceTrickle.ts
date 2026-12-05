@@ -3,6 +3,12 @@ import { isOwnerPrincipal } from '../tools/atax-mcp/provider-accounts.mjs';
 import { loadMcpRuntimeConfig } from '../tools/atax-mcp/ledger-config.mjs';
 import { INFERENCE_PROVIDER_IDS, configuredInferenceAccounts, executeWeightedInference } from '../tools/atax-mcp/inference-tools.mjs';
 import { listInferenceModels, fetchProviderUsageSnapshot } from '../tools/atax-mcp/provider-adapters.mjs';
+import {
+  BoundAgent,
+  UnboundAgent,
+  isLlmDeathError,
+  resolveEffectiveSocketRequirement,
+} from '../tools/atax-mcp/intelligence-routing.mjs';
 
 export interface AtaxTriggerExecutionResult {
   ok: boolean;
@@ -204,7 +210,7 @@ export async function executeAtaxWorkTrigger(
   const system = typeof payload.system === 'string' ? payload.system : undefined;
   const principal = ownerPrincipal(resolvedEnv);
 
-  let agentId: string | null = null;
+  let agent: UnboundAgent | null = null;
   const startedAt = Date.now();
   try {
     await db.rpc('atax_work_trigger_start_v1', {
@@ -213,97 +219,327 @@ export async function executeAtaxWorkTrigger(
     });
 
     const catalog = await db.rpc('atax_intelligence_model_catalog_v2', {});
-    const model = Array.isArray(catalog) ? catalog.find((item: Record<string, unknown>) => item.model_id === modelId && item.provider_id === providerId) : null;
+    const model = Array.isArray(catalog)
+      ? catalog.find((item: Record<string, unknown>) => item.model_id === modelId && item.provider_id === providerId)
+      : null;
     if (!model) {
       throw new Error('Model is not present in the canonical intelligence registry');
     }
 
-    if (!isMaintenance) {
-      agentId = crypto.randomUUID();
-      const intelligenceScore = Number(model.intelligence_score ?? payload.intelligenceScore ?? 0);
-      await db.rpc('atax_agent_hydrate_v1', {
-        agent_id_in: agentId,
-        provider_id_in: providerId,
-        model_id_in: modelId,
-        account_alias_in: accountAlias,
-        intelligence_profile_in: {
-          intelligence_score: intelligenceScore,
-          dimensions: model.dimensions ?? {},
-          capabilities: model.capabilities ?? [],
-          confidence: model.confidence ?? 0,
+    const dims = (model.dimensions && typeof model.dimensions === 'object' ? model.dimensions : {}) as Record<string, number>;
+    const dimVals = ['reasoning', 'planning', 'tool_use', 'context', 'execution'].map((k) => Number(dims[k] ?? 0));
+    const computedScore = dimVals.reduce((a, b) => a + b, 0) / 5;
+    const intelligenceScore = Number(model.intelligence_score ?? payload.intelligenceScore ?? computedScore);
+
+    if (isMaintenance) {
+      const result = await executeWeightedInference({
+        prompt,
+        system,
+        providerId,
+        alias: accountAlias,
+        model: runtimeModelId,
+        capacityModelId: modelId,
+        maxTokens: 4096,
+        includePaid: payload.allowPaid === true,
+      }, principal, resolvedEnv, fetcher, db, triggerId, workerId);
+
+      const latencyMs = Date.now() - startedAt;
+      await db.rpc('atax_model_routing_evidence_finalize_v1', {
+        trigger_id_in: triggerId,
+        success_in: true,
+        latency_ms_in: latencyMs,
+        metadata_in: { triggerType, providerId: result.providerId, accountAlias: result.alias, modelId: result.model },
+      });
+      await db.rpc('atax_work_trigger_finish_v1', {
+        trigger_id_in: triggerId,
+        worker_id_in: workerId,
+        success_in: true,
+        metadata_in: {
+          providerId: result.providerId,
+          accountAlias: result.alias,
+          modelId: result.model,
+          catalogModelId: modelId,
+          triggerType,
+          resultSummary: result.text.slice(0, 4000),
         },
-        hydrated_context_in: { triggerId, socketType, socketId, payload },
-        expires_at_in: new Date(Date.now() + 90 * 1000).toISOString(),
       });
-      await db.rpc('atax_agent_attach_socket_v1', {
-        agent_id_in: agentId,
-        socket_type_in: socketType,
-        socket_id_in: socketId,
-      });
+      return { ok: true, triggerId, providerId: result.providerId, accountAlias: result.alias, modelId: result.model, completion: result.text };
     }
 
-    const result = await executeWeightedInference({
-      prompt,
-      system,
+    const agentId = crypto.randomUUID();
+    agent = new UnboundAgent({
+      agentId,
       providerId,
-      alias: accountAlias,
-      model: runtimeModelId,
-      capacityModelId: modelId,
-      maxTokens: 4096,
-      includePaid: payload.allowPaid === true,
-    }, principal, resolvedEnv, fetcher, db, triggerId, workerId);
+      modelId,
+      runtimeModelId,
+      accountAlias,
+      intelligenceScore,
+      intelligenceProfile: {
+        dimensions: dims,
+        domainTags: Array.isArray(model.domain_tags) ? model.domain_tags : [],
+        capabilities: Array.isArray(model.capabilities) ? model.capabilities : [],
+      },
+      db,
+      maxCycles: Number(payload.maxCycles ?? 5),
+    });
+    await agent.hydrate({ triggerId, socketType, socketId, payload });
+
+    const socketsRaw = await db.rpc('atax_work_socket_discover_v1', {
+      socket_type_in: null,
+      minimum_intelligence_in: 0,
+      deadline_before_in: null,
+      limit_in: 100,
+    });
+    const allSockets: Array<Record<string, unknown>> = Array.isArray(socketsRaw) ? socketsRaw : [];
+    const byKey = new Map<string, Record<string, unknown>>();
+    for (const s of allSockets) {
+      const st = String(s.socket_type ?? '').trim().toLowerCase();
+      const sid = String(s.socket_id ?? '').trim();
+      if (st && sid) byKey.set(`${st}:${sid}`, s);
+    }
+
+    const visitedSockets = new Set<string>();
+    let firstResult: { providerId: string; alias: string; model: string; text: string } | null = null;
+    let lastClosingMessage = '';
+
+    for (let cycle = 0; cycle < agent.maxCycles; cycle += 1) {
+      let match: ReturnType<UnboundAgent['roamVisionsGraph']> = null;
+      if (cycle === 0 && socketType && socketId && byKey.has(`${socketType.toLowerCase()}:${socketId}`)) {
+        const initialSocket = byKey.get(`${socketType.toLowerCase()}:${socketId}`)!;
+        match = {
+          socket: initialSocket,
+          socketType: socketType.toLowerCase(),
+          socketId,
+          effectiveRequirement: resolveEffectiveSocketRequirement(initialSocket, byKey),
+          fit: { fit: 1, distance: 0, eligible: true },
+          urgency: 0,
+        };
+      } else {
+        match = agent.roamVisionsGraph(allSockets, visitedSockets);
+      }
+
+      if (!match) break;
+      visitedSockets.add(`${match.socketType}:${match.socketId}`);
+
+      const tools = Array.isArray(match.effectiveRequirement?.requiredCapabilities)
+        ? match.effectiveRequirement.requiredCapabilities
+        : [];
+      const bound: BoundAgent = await agent.bind(match, tools, {
+        triggerId,
+        cycle,
+        hydratedContext: payload,
+      });
+
+      const workPrompt = cycle === 0
+        ? prompt
+        : `Execute the canonical ATAX WorkSocket ${bound.socketType}:${bound.socketId}. Available tools/capabilities: ${tools.join(', ') || 'standard'}. Retrieve its persisted context and perform the bounded work represented by the socket. Return a concise closing summary of the performed work.`;
+
+      try {
+        const res = await bound.performWork(async () => executeWeightedInference({
+          prompt: workPrompt,
+          system,
+          providerId,
+          alias: accountAlias,
+          model: runtimeModelId,
+          capacityModelId: modelId,
+          maxTokens: 4096,
+          includePaid: payload.allowPaid === true,
+        }, principal, resolvedEnv, fetcher, db, triggerId, workerId));
+
+        if (!firstResult) firstResult = res;
+        lastClosingMessage = res.text.slice(0, 2000);
+        agent = await bound.unbind(lastClosingMessage, true, {
+          triggerId,
+          cycle,
+          modelId: res.model,
+          accountAlias: res.alias,
+        });
+      } catch (workErr) {
+        const errMsg = workErr instanceof Error ? workErr.message : 'BoundAgent work failed';
+        lastClosingMessage = `Failed: ${errMsg}`;
+        agent = await bound.unbind(lastClosingMessage, false, { triggerId, cycle, error: errMsg });
+        if (isLlmDeathError(workErr)) {
+          await agent.terminate(false, { triggerId, reason: 'llm_died', error: errMsg });
+          throw workErr;
+        }
+      }
+    }
+
+    await agent.terminate(Boolean(firstResult), {
+      triggerId,
+      lastClosingMessage,
+      reason: firstResult ? 'graph_exhausted_or_max_cycles' : 'no_compatible_work_socket',
+    });
 
     const latencyMs = Date.now() - startedAt;
-    if (agentId) {
-      await db.rpc('atax_agent_complete_v1', {
-        agent_id_in: agentId,
-        success_in: true,
-        metadata_in: { triggerId, completionBytes: result.text.length },
-      });
-    }
     await db.rpc('atax_model_routing_evidence_finalize_v1', {
       trigger_id_in: triggerId,
-      success_in: true,
+      success_in: Boolean(firstResult),
       latency_ms_in: latencyMs,
-      metadata_in: { agentId, triggerType, providerId: result.providerId, accountAlias: result.alias, modelId: result.model },
+      metadata_in: {
+        agentId,
+        triggerType,
+        providerId: firstResult?.providerId ?? providerId,
+        accountAlias: firstResult?.alias ?? accountAlias,
+        modelId: firstResult?.model ?? runtimeModelId,
+        cyclesCompleted: agent.cyclesCompleted,
+      },
     });
     await db.rpc('atax_work_trigger_finish_v1', {
       trigger_id_in: triggerId,
       worker_id_in: workerId,
       success_in: true,
       metadata_in: {
-        providerId: result.providerId,
-        accountAlias: result.alias,
-        modelId: result.model,
+        providerId: firstResult?.providerId ?? providerId,
+        accountAlias: firstResult?.alias ?? accountAlias,
+        modelId: firstResult?.model ?? runtimeModelId,
         catalogModelId: modelId,
         agentId,
+        cyclesCompleted: agent.cyclesCompleted,
         triggerType,
-        resultSummary: result.text.slice(0, 4000),
+        resultSummary: (firstResult?.text ?? lastClosingMessage).slice(0, 4000),
       },
     });
-    return { ok: true, triggerId, providerId: result.providerId, accountAlias: result.alias, modelId: result.model, completion: result.text };
+    return {
+      ok: true,
+      triggerId,
+      providerId: firstResult?.providerId ?? providerId,
+      accountAlias: firstResult?.alias ?? accountAlias,
+      modelId: firstResult?.model ?? runtimeModelId,
+      completion: firstResult?.text ?? lastClosingMessage,
+    };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Inference execution failed';
-    if (agentId) {
-      await db.rpc('atax_agent_complete_v1', {
-        agent_id_in: agentId,
-        success_in: false,
-        metadata_in: { triggerId, error: message },
-      }).catch(() => undefined);
+    if (agent && agent.state !== 'terminated') {
+      await agent.terminate(false, { triggerId, error: message }).catch(() => undefined);
     }
     await db.rpc('atax_model_routing_evidence_finalize_v1', {
       trigger_id_in: triggerId,
       success_in: false,
       latency_ms_in: Date.now() - startedAt,
-      metadata_in: { agentId, triggerType, error: message },
+      metadata_in: { agentId: agent?.agentId ?? null, triggerType, error: message },
     }).catch(() => undefined);
     await db.rpc('atax_work_trigger_finish_v1', {
       trigger_id_in: triggerId,
       worker_id_in: workerId,
       success_in: false,
       error_in: { message },
-      metadata_in: { agentId, triggerType },
+      metadata_in: { agentId: agent?.agentId ?? null, triggerType },
     }).catch(() => undefined);
     return { ok: false, triggerId, providerId, accountAlias, modelId, error: message };
   }
+}
+
+/**
+ * Periodically spawn UnboundAgents for available live models & configured accounts,
+ * let them roam the Visions graph, bind to closest WorkSockets, execute, unbind, and repeat
+ * until no compatible sockets remain or the wrapped LLM dies.
+ */
+export async function spawnAndRoamAgents(
+  env: Record<string, unknown>,
+  options: { maxAgents?: number; maxCyclesPerAgent?: number; fetcher?: typeof fetch } = {},
+) {
+  const maxAgents = Math.min(Math.max(Number(options.maxAgents ?? 3), 1), 10);
+  const maxCycles = Math.min(Math.max(Number(options.maxCyclesPerAgent ?? 5), 1), 10);
+  const fetcher = options.fetcher ?? fetch;
+  const resolvedEnv = await loadMcpRuntimeConfig(env as Record<string, string | undefined>);
+  const db = await openControlPlaneLedger(env as Record<string, string | undefined>);
+  const principal = ownerPrincipal(resolvedEnv);
+  if (!isOwnerPrincipal(resolvedEnv, principal)) {
+    return { spawned: 0, cyclesCompleted: 0, reason: 'unauthorized' };
+  }
+
+  const [catalogRaw, socketsRaw] = await Promise.all([
+    db.rpc('atax_intelligence_model_catalog_v2', {}),
+    db.rpc('atax_work_socket_discover_v1', {
+      socket_type_in: null,
+      minimum_intelligence_in: 0,
+      deadline_before_in: null,
+      limit_in: 100,
+    }),
+  ]);
+  const catalog: Array<Record<string, unknown>> = Array.isArray(catalogRaw) ? catalogRaw : [];
+  const allSockets: Array<Record<string, unknown>> = Array.isArray(socketsRaw) ? socketsRaw : [];
+  if (!catalog.length || !allSockets.length) {
+    return { spawned: 0, cyclesCompleted: 0, reason: !catalog.length ? 'empty_catalog' : 'no_ready_sockets' };
+  }
+
+  const visitedSockets = new Set<string>();
+  let spawned = 0;
+  let totalCycles = 0;
+
+  for (const providerId of INFERENCE_PROVIDER_IDS) {
+    if (spawned >= maxAgents) break;
+    const accounts = configuredInferenceAccounts(resolvedEnv, providerId);
+    const enabledAccount = [...accounts.values()].find((a) => a.enabled !== false);
+    if (!enabledAccount) continue;
+
+    const providerModels = catalog.filter((m) => String(m.provider_id || '').toLowerCase() === providerId);
+    for (const model of providerModels) {
+      if (spawned >= maxAgents) break;
+      const dims = (model.dimensions && typeof model.dimensions === 'object' ? model.dimensions : {}) as Record<string, number>;
+      const dimVals = ['reasoning', 'planning', 'tool_use', 'context', 'execution'].map((k) => Number(dims[k] ?? 0));
+      const score = Number(model.intelligence_score ?? dimVals.reduce((a, b) => a + b, 0) / 5);
+
+      let agent = new UnboundAgent({
+        agentId: crypto.randomUUID(),
+        providerId,
+        modelId: String(model.model_id),
+        runtimeModelId: String(model.runtime_model_id || model.model_id),
+        accountAlias: enabledAccount.alias,
+        intelligenceScore: score,
+        intelligenceProfile: {
+          dimensions: dims,
+          domainTags: Array.isArray(model.domain_tags) ? model.domain_tags : [],
+          capabilities: Array.isArray(model.capabilities) ? model.capabilities : [],
+        },
+        db,
+        maxCycles,
+      });
+
+      const firstMatch = agent.roamVisionsGraph(allSockets, visitedSockets);
+      if (!firstMatch) continue;
+
+      await agent.hydrate({ spawnMode: 'periodic-roam' });
+      spawned += 1;
+
+      let match: ReturnType<UnboundAgent['roamVisionsGraph']> = firstMatch;
+      while (match && agent.cyclesCompleted < maxCycles) {
+        visitedSockets.add(`${match.socketType}:${match.socketId}`);
+        const tools = Array.isArray(match.effectiveRequirement?.requiredCapabilities)
+          ? match.effectiveRequirement.requiredCapabilities
+          : [];
+        const bound = await agent.bind(match, tools, { spawnMode: 'periodic-roam' });
+        const workPrompt = `Execute the canonical ATAX WorkSocket ${bound.socketType}:${bound.socketId}. Available tools/capabilities: ${tools.join(', ') || 'standard'}. Retrieve its persisted context and perform the bounded work represented by the socket. Return a concise closing summary of the performed work.`;
+
+        try {
+          const res = await bound.performWork(async () => executeWeightedInference({
+            prompt: workPrompt,
+            providerId,
+            alias: enabledAccount.alias,
+            model: agent.runtimeModelId,
+            capacityModelId: agent.modelId,
+            maxTokens: 4096,
+          }, principal, resolvedEnv, fetcher, db));
+          agent = await bound.unbind(res.text.slice(0, 2000), true, { modelId: res.model, accountAlias: res.alias });
+          totalCycles += 1;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : 'Work execution failed';
+          agent = await bound.unbind(`Failed: ${msg}`, false, { error: msg });
+          totalCycles += 1;
+          if (isLlmDeathError(err)) {
+            await agent.terminate(false, { reason: 'llm_died', error: msg });
+            break;
+          }
+        }
+        match = agent.roamVisionsGraph(allSockets, visitedSockets);
+      }
+
+      if (agent.state !== 'terminated') {
+        await agent.terminate(true, { reason: 'roam_complete' });
+      }
+    }
+  }
+
+  return { spawned, cyclesCompleted: totalCycles };
 }

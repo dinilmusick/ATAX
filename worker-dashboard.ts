@@ -6,7 +6,7 @@ import {
 } from './server/humanTaskWorkspace.ts';
 import { createSubstrateService } from './server/supabaseSubstrate.ts';
 import { canonicalizeAppUrl, createAtaxWorkerRegistry } from './server/ataxWorkerRegistry';
-import { executeAtaxWorkTrigger, syncInferenceCapacity } from './server/ataxInferenceTrickle';
+import { executeAtaxWorkTrigger, spawnAndRoamAgents, syncInferenceCapacity } from './server/ataxInferenceTrickle';
 import { inspectSupabaseConnection } from './server/supabaseVault.ts';
 import { handleConsentApi, renderConsentPage } from './server/oauthConsent.ts';
 import {
@@ -125,6 +125,7 @@ export function createDashboardWorker(
   return {
     async scheduled(_controller: ScheduledController, env: Record<string, unknown> = {}, _ctx?: ExecutionContext) {
       if (String(env.APP_URL || '').trim()) await ensureWorkerRegistered(env);
+      await spawnAndRoamAgents(env, { maxAgents: 3, maxCyclesPerAgent: 5 }).catch(() => undefined);
     },
     async fetch(request: Request, env: Record<string, unknown> = {}, ctx?: unknown) {
       const url = new URL(request.url);
@@ -607,7 +608,14 @@ export function createDashboardWorker(
           }
           if (url.pathname === '/api/admin/sweep' && request.method === 'POST') {
             const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
-            return json(await orch.adminSweep(body));
+            const [sweepResult, agentRoam] = await Promise.all([
+              orch.adminSweep(body),
+              spawnAndRoamAgents(env, {
+                maxAgents: Number(body.maxAgents ?? 3),
+                maxCyclesPerAgent: Number(body.maxCyclesPerAgent ?? 5),
+              }).catch((err) => ({ spawned: 0, error: err instanceof Error ? err.message : 'Agent roam failed' })),
+            ]);
+            return json({ ...sweepResult, agentRoam });
           }
           return json({ error: 'Method not allowed' }, 405);
         } catch (err) {
