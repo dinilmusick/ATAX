@@ -563,6 +563,21 @@ export function createDashboardWorker(
         }
       }
 
+      if (url.pathname === '/api/substrate/intelligence-models/batch-score' && request.method === 'POST') {
+        try {
+          const body = (await request.json()) as Record<string, unknown>;
+          const entries = Array.isArray(body.entries) ? body.entries : [];
+          if (!entries.length) return json({ error: 'entries array is required.' }, 400);
+          const service = createSubstrateService(env as Record<string, string | undefined>);
+          const result = await service.batchUpdateModelIntelligenceProfiles(entries as any);
+          return json(result);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'Unable to batch score intelligence models.';
+          const status = message.includes('ATAX_SUPABASE_URL') || message.includes('ATAX_SUPABASE_SECRET_KEY') ? 503 : 400;
+          return json({ error: message }, status);
+        }
+      }
+
       if (url.pathname === '/api/nodes' || url.pathname.startsWith('/api/nodes/') || url.pathname === '/api/admin/sweep') {
         const typedEnv = env as Record<string, string | undefined>;
         const conn = inspectSupabaseConnection(typedEnv);
