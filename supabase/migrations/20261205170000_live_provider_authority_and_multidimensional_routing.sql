@@ -292,7 +292,7 @@ begin
   end if;
 
   if jsonb_typeof(req->'dimensions')='object' then
-    foreach key in array['reasoning','planning','tool_use','context','execution'] loop
+    foreach key in array array['reasoning','planning','tool_use','context','execution'] loop
       required:=coalesce((req->'dimensions'->>key)::numeric,0);
       actual:=coalesce((ad->'dimensions'->>key)::numeric,0);
       if actual + tolerance < required then missing:=missing+1; end if;
