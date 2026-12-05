@@ -507,6 +507,7 @@ export interface GoalGraphNodeData {
   createdAt?: string | null;
   deadlineAt?: string | null;
   position: { x: number; y: number };
+  workIntelligence?: WorkIntelligenceRequirement;
 }
 
 export interface TaskContextLimit {
