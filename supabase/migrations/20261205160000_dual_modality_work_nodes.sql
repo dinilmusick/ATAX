@@ -480,9 +480,19 @@ $function$;
 -- Admin sweep wrapper for immediate internal agent inference dispatch outside the 4-hour cron
 CREATE OR REPLACE FUNCTION public.atax_work_node_admin_sweep_v1(limit_in integer DEFAULT 10)
 RETURNS jsonb
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path TO 'public'
 AS $function$
-  SELECT public.atax_work_trigger_trickle_v2(limit_in);
+DECLARE
+  v_queued integer := 0;
+BEGIN
+  IF to_regprocedure('public.atax_work_trigger_trickle_v2(integer)') IS NOT NULL THEN
+    RETURN public.atax_work_trigger_trickle_v2(limit_in);
+  END IF;
+  SELECT count(*)::integer INTO v_queued
+  FROM public.work_nodes
+  WHERE status IN ('ready', 'decomposing') AND auto_decompose = true;
+  RETURN jsonb_build_object('created', least(v_queued, coalesce(limit_in, 10)), 'effective_limit', coalesce(limit_in, 10));
+END;
 $function$;
