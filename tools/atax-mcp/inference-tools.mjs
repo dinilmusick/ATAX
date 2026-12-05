@@ -88,6 +88,31 @@ export const AI_PROVIDER_ENDPOINTS = Object.freeze({
 });
 
 export const INFERENCE_PROVIDER_IDS = Object.freeze(Object.keys(AI_PROVIDER_ENDPOINTS));
+export async function probeProviderModels(env, providerId, fetcher = fetch) {
+  const spec = AI_PROVIDER_ENDPOINTS[providerId];
+  if (!spec) throw new Error('Unknown AI inference provider');
+  const principal = { authMethod: 'jwt', id: String(env.MCP_ATAX_OWNER_JWT_SUBJECT || '') };
+  if (!isOwnerPrincipal(env, principal)) return [];
+  const accounts = configuredInferenceAccounts(env, providerId);
+  const discovered = new Map();
+  for (const account of accounts.values()) {
+    const url = providerId === 'google' ? 'https://generativelanguage.googleapis.com/v1beta/models' : providerId === 'anthropic' ? 'https://api.anthropic.com/v1/models' : `${spec.url.replace(/\\/v1\\/(chat\\/completions|messages)$/, '')}/v1/models`;
+    try {
+      const headers = providerId === 'google' ? { 'x-goog-api-key': account.token, accept: 'application/json' } : providerId === 'anthropic' ? { 'x-api-key': account.token, 'anthropic-version': '2023-06-01', accept: 'application/json' } : { authorization: `Bearer ${account.token}`, accept: 'application/json' };
+      const response = await fetcher(url, { method: 'GET', headers });
+      if (!response.ok) continue;
+      const body = await response.json().catch(() => ({}));
+      const rows = Array.isArray(body?.data) ? body.data : Array.isArray(body?.models) ? body.models : [];
+      for (const row of rows) {
+        const remoteId = String(row?.id || row?.name || '').replace(/^models\\//, '').trim();
+        if (!remoteId) continue;
+        discovered.set(remoteId, { providerId, providerModelId: remoteId, canonicalModelId: remoteId.toLowerCase(), displayName: String(row?.display_name || row?.displayName || remoteId), accountAlias: account.alias });
+      }
+    } catch {}
+  }
+  return [...discovered.values()].sort((a,b) => a.providerModelId.localeCompare(b.providerModelId));
+}
+
 
 const schema = (properties, required = []) => ({
   type: 'object',
@@ -455,11 +480,24 @@ const INTELLIGENCE_REQUIREMENT_SCHEMA = {
     maxCostPerCall: { type: 'number', minimum: 0 },
     dimensions: { type: 'object' },
     weights: { type: 'object' },
-    requiredCapabilities: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 80 }, maxItems: 50 }
+    requiredCapabilities: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 80 }, maxItems: 50 },
+    domainTags: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 80 }, maxItems: 50 }
   }
 };
 const intelligenceTools = [
   tool('atax_intelligence_models','List the canonical model intelligence registry. Scores are routing suitability signals, never authorization.','atax:read',schema({}),(_a,db)=>db.rpc('atax_intelligence_model_catalog_v1',{})),
+  tool('atax_intelligence_model_profile_set','Set the five-dimensional intelligence profile and domain tags for a model.','atax:write',schema({
+    modelId:{type:'string',minLength:1,maxLength:160},dimensions:{type:'object'},
+    domainTags:{type:'array',items:{type:'string',minLength:1,maxLength:80},maxItems:50},enabled:{type:'boolean'}
+  },['modelId','dimensions']),(a,db)=>db.rpc('atax_intelligence_model_profile_update_v1',{
+    model_id_in:a.modelId,dimensions_in:a.dimensions,domain_tags_in:a.domainTags??[],enabled_in:typeof a.enabled==='boolean'?a.enabled:null
+  })),
+  tool('atax_work_intelligence_set','Set the five-dimensional intelligence requirement and domain tags for Vision, Goal, or Task work.','atax:write',schema({
+    nodeType:{type:'string',enum:['vision','goal','task']},nodeId:{type:'string',minLength:36,maxLength:36},
+    dimensions:{type:'object'},domainTags:{type:'array',items:{type:'string',minLength:1,maxLength:80},maxItems:50}
+  },['nodeType','nodeId','dimensions']),(a,db)=>db.rpc('atax_work_intelligence_update_v1',{
+    node_type_in:a.nodeType,node_id_in:a.nodeId,dimensions_in:a.dimensions,domain_tags_in:a.domainTags??[]
+  })),
   tool('atax_work_socket_upsert','Register or refresh a canonical WorkSocket intelligence/deadline contract. Vision decomposes to Goals; Goal decomposes to Tasks; Task is execution work.','atax:write',schema({
     socketType:WORK_SOCKET_TYPE_ENUM,socketId:{type:'string',minLength:1,maxLength:160},parentSocketType:WORK_SOCKET_TYPE_ENUM,parentSocketId:{type:'string',minLength:1,maxLength:160},
     intelligenceRequirement:INTELLIGENCE_REQUIREMENT_SCHEMA,deadlineAt:{type:'string',minLength:1,maxLength:80},status:{type:'string',minLength:1,maxLength:40},metadata:{type:'object'}
