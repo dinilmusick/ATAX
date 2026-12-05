@@ -2429,5 +2429,6 @@ export function createSubstrateService(
     getIntelligenceRouterModels,
     updateModelIntelligenceScore,
     updateModelIntelligenceProfile,
+    refreshInferenceModelCatalog,
   };
 }
