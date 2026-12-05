@@ -486,6 +486,40 @@ export function createDashboardWorker(
         }
       }
 
+      if (url.pathname === '/api/substrate/intelligence-models/profile' && request.method === 'POST') {
+        try {
+          const body = (await request.json()) as Record<string, unknown>;
+          const modelId = String(body.modelId || '').trim();
+          const dimensions = body.dimensions && typeof body.dimensions === 'object' ? body.dimensions as Record<string, number> : {};
+          const domainTags = Array.isArray(body.domainTags) ? body.domainTags.map(String) : [];
+          const enabled = typeof body.enabled === 'boolean' ? body.enabled : undefined;
+          if (!modelId) return json({ error: 'modelId is required.' }, 400);
+          const service = createSubstrateService(env as Record<string, string | undefined>);
+          const updated = await service.updateModelIntelligenceProfile(modelId, dimensions, domainTags, enabled);
+          return json({ model: updated });
+        } catch (error) {
+          return json({ error: error instanceof Error ? error.message : 'Unable to update intelligence profile.' }, 400);
+        }
+      }
+
+      if (url.pathname === '/api/substrate/work-intelligence' && request.method === 'POST') {
+        try {
+          const body = (await request.json()) as Record<string, unknown>;
+          const nodeType = String(body.nodeType || '') as 'vision' | 'goal' | 'task';
+          const nodeId = String(body.nodeId || '').trim();
+          const dimensions = body.dimensions && typeof body.dimensions === 'object' ? body.dimensions as Record<string, number> : {};
+          const domainTags = Array.isArray(body.domainTags) ? body.domainTags.map(String) : [];
+          if (!['vision','goal','task'].includes(nodeType) || !/^[0-9a-f-]{36}$/i.test(nodeId)) {
+            return json({ error: 'Valid nodeType and UUID nodeId are required.' }, 400);
+          }
+          const service = createSubstrateService(env as Record<string, string | undefined>);
+          const updated = await service.updateWorkIntelligence(nodeType, nodeId, dimensions, domainTags);
+          return json({ node: updated });
+        } catch (error) {
+          return json({ error: error instanceof Error ? error.message : 'Unable to update WorkSocket intelligence.' }, 400);
+        }
+      }
+
       if (url.pathname.startsWith('/api/')) {
         if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
         return substrateResponse(url.pathname, env);
