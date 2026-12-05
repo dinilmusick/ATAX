@@ -135,6 +135,29 @@ begin
   into updated_row;
 
   if updated_row is null then raise exception 'node not found: %', node_id_in; end if;
+
+  update public.atax_work_sockets
+  set intelligence_requirement = jsonb_build_object(
+    'dimensions', jsonb_build_object(
+      'reasoning', coalesce((dims->>'reasoning')::numeric,0),
+      'planning', coalesce((dims->>'planning')::numeric,0),
+      'tool_use', coalesce((dims->>'tool_use')::numeric,0),
+      'context', coalesce((dims->>'context')::numeric,0),
+      'execution', coalesce((dims->>'execution')::numeric,0)
+    ),
+    'domainTags', tags,
+    'minimum', least(
+      coalesce((dims->>'reasoning')::numeric,0),
+      coalesce((dims->>'planning')::numeric,0),
+      coalesce((dims->>'tool_use')::numeric,0),
+      coalesce((dims->>'context')::numeric,0),
+      coalesce((dims->>'execution')::numeric,0)
+    )
+  ),
+  generation = generation + 1,
+  updated_at = now()
+  where socket_type = node_type_in and socket_id = node_id_in::text;
+
   return updated_row;
 end;
 $$;
