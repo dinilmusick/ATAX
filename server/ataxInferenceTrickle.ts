@@ -1,7 +1,7 @@
 import { openControlPlaneLedger } from '../tools/atax-mcp/data-api-ledger.mjs';
 import { isOwnerPrincipal } from '../tools/atax-mcp/provider-accounts.mjs';
 import { loadMcpRuntimeConfig } from '../tools/atax-mcp/ledger-config.mjs';
-import { AI_PROVIDER_ENDPOINTS, INFERENCE_PROVIDER_IDS, configuredInferenceAccounts, executeWeightedInference } from '../tools/atax-mcp/inference-tools.mjs';
+import { INFERENCE_PROVIDER_IDS, configuredInferenceAccounts, executeWeightedInference } from '../tools/atax-mcp/inference-tools.mjs';
 import { listInferenceModels, fetchProviderUsageSnapshot } from '../tools/atax-mcp/provider-adapters.mjs';
 
 export interface AtaxTriggerExecutionResult {
