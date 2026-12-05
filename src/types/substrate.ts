@@ -1083,6 +1083,9 @@ export interface IntelligenceRouterModelRecord {
   providerId: string;
   displayName: string;
   canonicalModelId?: string;
+  runtimeModelId?: string;
+  liveVerifiedAt?: string | null;
+  liveSource?: string | null;
   providers?: Array<{ providerId: string; modelId: string; accountCount: number }>;
   domainTags: string[];
   dimensions: Record<'reasoning' | 'planning' | 'tool_use' | 'context' | 'execution', number>;
