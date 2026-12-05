@@ -234,8 +234,8 @@ test('Config 1.11: Zero secret leakage in thrown config error messages', () => {
 // 2. ALLOWLIST ENFORCEMENT (assertAllowedRpc & CANONICAL_RPC_ALLOWLIST)
 // ============================================================================
 
-test('Allowlist 2.1: Allowlist contains exactly 92 canonical functions and is frozen', () => {
-  assert.equal(CANONICAL_RPC_ALLOWLIST.size, 92);
+test('Allowlist 2.1: Allowlist contains exactly 93 canonical functions and is frozen', () => {
+  assert.equal(CANONICAL_RPC_ALLOWLIST.size, 93);
   assert.ok(Object.isFrozen(CANONICAL_RPC_ALLOWLIST));
   assert.equal(ALLOWED_RPCS, CANONICAL_RPC_ALLOWLIST);
 });
@@ -281,6 +281,7 @@ test('Allowlist 2.2: All 83 canonical ATAX functions are allowed without excepti
     'atax_mcp_capability_repository_upsert_v1', 'atax_mcp_repository_asset_store_v1',
     'atax_mcp_repository_operation_upsert_v1', 'atax_mcp_code_execution_record_v1',
     'atax_mcp_workflow_upsert_v1', 'atax_mcp_workflows_list_v1',
+    'atax_intelligence_model_catalog_v2',
   ];
 
   for (const name of expected) {
