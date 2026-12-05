@@ -486,6 +486,33 @@ export function createDashboardWorker(
         }
       }
 
+      if (url.pathname === '/api/substrate/worksockets/domain-tags' && request.method === 'POST') {
+        try {
+          const body = (await request.json()) as Record<string, unknown>;
+          const socketType = String(body.socketType || '').trim().toLowerCase();
+          const socketId = String(body.socketId || '').trim();
+          const domainTags = Array.isArray(body.domainTags) ? body.domainTags.map(String) : [];
+          const parentSocketType = typeof body.parentSocketType === 'string' ? body.parentSocketType : null;
+          const parentSocketId = typeof body.parentSocketId === 'string' ? body.parentSocketId : null;
+          if ((socketType !== 'vision' && socketType !== 'goal' && socketType !== 'task') || !socketId) {
+            return json({ error: 'Valid socketType (vision, goal, task) and socketId are required.' }, 400);
+          }
+          const service = createSubstrateService(env as Record<string, string | undefined>);
+          const updated = await service.updateWorkSocketDomainTags(
+            socketType,
+            socketId,
+            domainTags,
+            parentSocketType,
+            parentSocketId
+          );
+          return json(updated);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'Unable to update WorkSocket domain tags.';
+          const status = message.includes('ATAX_SUPABASE_URL') || message.includes('ATAX_SUPABASE_SECRET_KEY') ? 503 : 400;
+          return json({ error: message }, status);
+        }
+      }
+
       if (url.pathname === '/api/substrate/intelligence-models/refresh' && request.method === 'POST') {
         try {
           const service = createSubstrateService(env as Record<string, string | undefined>);
