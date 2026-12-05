@@ -36,6 +36,7 @@ export interface WorkNode {
   result: Record<string, unknown>;
   evidence: unknown[];
   metadata: Record<string, unknown>;
+  constraints?: string[];
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -64,6 +65,14 @@ export interface GraphQueryResult {
 export interface ClaimSocketResult {
   claimed: boolean;
   socket: WorkNode | null;
+  constraints?: string[];
+  ruleSets?: Array<{
+    id: string;
+    name: string;
+    scopeKey: string;
+    inherited: boolean;
+    rules: string[];
+  }>;
   reason: string | null;
 }
 
