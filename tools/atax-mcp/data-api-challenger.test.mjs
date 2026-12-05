@@ -98,7 +98,7 @@ test('Challenger 1.1: Non-allowlisted RPC invocations are rejected pre-flight wi
 });
 
 test('Challenger 1.2: All canonical RPCs are permitted by allowlist', () => {
-  assert.equal(CANONICAL_RPC_ALLOWLIST.size, 92, 'CANONICAL_RPC_ALLOWLIST must contain exactly 92 functions');
+  assert.equal(CANONICAL_RPC_ALLOWLIST.size, 93, 'CANONICAL_RPC_ALLOWLIST must contain exactly 93 functions');
   for (const rpcName of CANONICAL_RPC_ALLOWLIST) {
     assert.doesNotThrow(() => assertAllowedRpc(rpcName), `Canonical RPC was incorrectly rejected: ${rpcName}`);
   }
