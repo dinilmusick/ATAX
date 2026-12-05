@@ -413,6 +413,15 @@ const PORT_DATA_TYPES: PortDataType[] = [
  * VISION NODE — Crowned Observatory Archway / Stepped Citadel Crest (356 x 162)
  * Structured 3-In (Capabilities, Context, Typed Input) + 1-Out (Typed Output).
  */
+function WorkFingerprint({ requirement }: { requirement?: import('../types/substrate').WorkIntelligenceRequirement }) {
+  const values = WORK_DIALS.map((k) => Math.round(Number(requirement?.dimensions?.[k] ?? 0) / 10));
+  return (
+    <div title="WorkSocket intelligence fingerprint" className="absolute right-2 bottom-2 z-20 grid grid-cols-5 gap-[2px] rounded-[3px] border border-[var(--atax-theme-node-border)]/70 bg-[var(--atax-theme-canvas-panel-strong)]/90 p-1 pointer-events-none">
+      {values.map((v, i) => <span key={WORK_DIALS[i]} className="w-3 h-3 rounded-full border border-[var(--atax-theme-node-border)] flex items-center justify-center text-[6px] font-mono">{v}</span>)}
+    </div>
+  );
+}
+
 const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps) {
   const { theme } = useATAXTheme();
   const vision = data as unknown as EnrichedVisionNodeData;
@@ -516,6 +525,8 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
           </h3>
         </div>
       </div>
+
+      <WorkFingerprint requirement={vision.workIntelligence} />
 
       <Handle
         id={`out-typed:${outputType}`}
@@ -645,6 +656,8 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
           </h3>
         </div>
       </div>
+
+      <WorkFingerprint requirement={goal.workIntelligence} />
 
       <Handle
         id={`out-typed:${outputType}`}
@@ -780,6 +793,8 @@ const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
           </h3>
         </div>
       </div>
+
+      <WorkFingerprint requirement={task.workIntelligence} />
 
       <Handle
         id={`out-typed:${outputType}`}
