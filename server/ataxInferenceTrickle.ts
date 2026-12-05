@@ -246,6 +246,7 @@ export async function executeAtaxWorkTrigger(
       providerId,
       alias: accountAlias,
       model: runtimeModelId,
+      capacityModelId: modelId,
       maxTokens: 4096,
       includePaid: payload.allowPaid === true,
     }, principal, resolvedEnv, fetcher, db, triggerId, workerId);
