@@ -466,6 +466,8 @@ do $$
 begin
   if exists(select 1 from cron.job where jobname='atax-work-trigger-trickle') then perform cron.unschedule('atax-work-trigger-trickle'); end if;
   perform cron.schedule('atax-work-trigger-trickle','* * * * *',$cron$select public.atax_work_trigger_trickle_v2(null);$cron$);
+exception when undefined_table or invalid_schema_name then
+  null;
 end $$;
 
 do $$
