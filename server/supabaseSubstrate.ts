@@ -2379,5 +2379,6 @@ export function createSubstrateService(
     getActiveWorkers,
     getIntelligenceRouterModels,
     updateModelIntelligenceScore,
+    updateModelIntelligenceProfile,
   };
 }
