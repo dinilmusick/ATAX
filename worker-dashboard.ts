@@ -495,7 +495,10 @@ export function createDashboardWorker(
           const enabled = typeof body.enabled === 'boolean' ? body.enabled : undefined;
           if (!modelId) return json({ error: 'modelId is required.' }, 400);
           const service = createSubstrateService(env as Record<string, string | undefined>);
-          return json({ model: await service.updateModelIntelligenceProfile(modelId, dimensions, domainTags, enabled) });
+          const ids = Array.isArray(body.modelIds) ? body.modelIds.map(String).filter(Boolean) : [modelId];
+          const updated = [];
+          for (const id of ids) updated.push(await service.updateModelIntelligenceProfile(id, dimensions, domainTags, enabled));
+          return json({ models: updated });
         } catch (error) { return json({ error: error instanceof Error ? error.message : 'Unable to update intelligence profile.' }, 400); }
       }
 
