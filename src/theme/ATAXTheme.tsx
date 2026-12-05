@@ -513,6 +513,53 @@ function buildBundledBodyAssets(
         </svg>`
   );
 
+  const buildAgentSpriteSheet = (kind: 'unbound' | 'bound') => {
+    const frames: string[] = [];
+    const bodyFill = kind === 'unbound' ? tokens.canvasPanelStrong : tokens.nodeCapability;
+    const coreColor = kind === 'unbound' ? accent : tokens.edgeSelected;
+    for (let row = 0; row < 4; row += 1) {
+      const rowColor = row === 2 ? '#34D399' : row === 3 ? '#F87171' : coreColor;
+      for (let col = 0; col < 4; col += 1) {
+        const ox = col * 64;
+        const oy = row * 64;
+        const dy = row === 1 ? (col % 2 === 0 ? -3 : 3) : 0;
+        const pulseR = row === 1 ? 22 + col * 2 : 20;
+        const ringOp = row === 1 ? (0.45 - col * 0.08).toFixed(2) : '0.25';
+        const rot = col * 22;
+        if (kind === 'unbound') {
+          const shape = isHex
+            ? `<polygon points="32,12 50,24 44,48 20,48 14,24" fill="${bodyFill}" stroke="${stroke}" stroke-width="2"/>`
+            : `<circle cx="32" cy="32" r="16" fill="${bodyFill}" stroke="${stroke}" stroke-width="2"/>`;
+          frames.push(
+            `<g transform="translate(${ox},${oy + dy})">
+              <circle cx="32" cy="32" r="${pulseR}" fill="none" stroke="${rowColor}" stroke-opacity="${ringOp}" stroke-width="1.5" stroke-dasharray="4 3"/>
+              ${shape}
+              <g transform="rotate(${rot} 32 32)">
+                <polygon points="32,19 36,32 32,45 28,32" fill="${rowColor}" fill-opacity="0.9"/>
+              </g>
+              <circle cx="32" cy="32" r="4" fill="${tokens.nodeText}"/>
+            </g>`
+          );
+        } else {
+          const hull = isHex
+            ? `<polygon points="16,14 48,14 54,32 48,50 16,50 10,32" fill="${bodyFill}" stroke="${rowColor}" stroke-width="2.2"/>`
+            : `<rect x="13" y="14" width="38" height="36" rx="8" fill="${bodyFill}" stroke="${rowColor}" stroke-width="2.2"/>`;
+          frames.push(
+            `<g transform="translate(${ox},${oy + dy})">
+              <rect x="6" y="6" width="52" height="52" rx="${isHex ? 4 : 12}" fill="none" stroke="${rowColor}" stroke-opacity="${ringOp}" stroke-width="1.5"/>
+              ${hull}
+              <rect x="21" y="25" width="22" height="10" rx="2" fill="${tokens.canvas}" stroke="${rowColor}" stroke-width="1.2"/>
+              <circle cx="${26 + col * 3}" cy="30" r="2.6" fill="${rowColor}"/>
+              <circle cx="38" cy="30" r="2.2" fill="${tokens.nodeText}" fill-opacity="0.8"/>
+              <line x1="22" y1="42" x2="42" y2="42" stroke="${rowColor}" stroke-width="2" stroke-linecap="round"/>
+            </g>`
+          );
+        }
+      }
+    }
+    return svgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" data-role="${kind}_agent" data-theme="${themeId}">${frames.join('')}</svg>`);
+  };
+
   return {
     'node-body:default': defaultBody,
     'node-body:task': taskFallbackBody,
@@ -545,6 +592,8 @@ function buildBundledBodyAssets(
     'ui:canvas_visions': canvasVisionsBackdrop,
     'ui:canvas_systems': canvasSystemsBackdrop,
     'ui:canvas_workflows': canvasWorkflowsBackdrop,
+    'icon:unbound_agent': buildAgentSpriteSheet('unbound'),
+    'icon:bound_agent': buildAgentSpriteSheet('bound'),
   };
 }
 
@@ -643,7 +692,7 @@ export const ATAX_THEMES: Record<ATAXThemeId, ATAXThemeDefinition> = {
       task_checklist: 'goal-flag', multi_in_single_out: 'cyber-crawler', single_in_multi_out: 'wing-drone',
       fan_out: 'starship-craft', worksocket_task: 'explorer-bot', worksocket_agent_task: 'agent-bot',
       worksocket_human_task: 'human-engineer', worksocket_coord_task: 'wing-drone', worksocket_worker: 'cyber-crawler',
-      capability_tile: 'magic-orb',
+      capability_tile: 'magic-orb', unbound_agent: 'explorer-bot', bound_agent: 'agent-bot',
     },
     tokens: enforceThemeTokensRules(
       {
@@ -694,7 +743,7 @@ export const ATAX_THEMES: Record<ATAXThemeId, ATAXThemeDefinition> = {
       task_checklist: 'goal-flag', multi_in_single_out: 'wing-drone', single_in_multi_out: 'cyber-crawler',
       fan_out: 'starship-craft', worksocket_task: 'explorer-bot', worksocket_agent_task: 'cyber-crawler',
       worksocket_human_task: 'human-engineer', worksocket_coord_task: 'wing-drone', worksocket_worker: 'gear-engine',
-      capability_tile: 'magic-orb',
+      capability_tile: 'magic-orb', unbound_agent: 'wing-drone', bound_agent: 'cyber-crawler',
     },
     tokens: enforceThemeTokensRules(
       {
