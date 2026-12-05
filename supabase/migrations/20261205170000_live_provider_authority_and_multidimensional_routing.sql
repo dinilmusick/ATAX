@@ -289,10 +289,19 @@ begin
       and (
         case
           when cap.quota_total>0 then least(
-            cap.observed_remaining_calls-cap.reserved_calls-greatest(0,cap.quota_total-floor(cap.quota_total*0.70)),
-            floor(cap.quota_total*0.70)-cap.reserved_calls-cap.completed_calls
+            cap.observed_remaining_calls-
+              (select coalesce(sum(x.reserved_calls),0) from public.atax_inference_capacity x
+               where x.provider_id=cap.provider_id and x.account_alias=cap.account_alias)-
+              greatest(0,cap.quota_total-floor(cap.quota_total*0.70)),
+            floor(cap.quota_total*0.70)-
+              (select coalesce(sum(x.reserved_calls),0) from public.atax_inference_capacity x
+               where x.provider_id=cap.provider_id and x.account_alias=cap.account_alias)-
+              (select coalesce(sum(x.completed_calls),0) from public.atax_inference_capacity x
+               where x.provider_id=cap.provider_id and x.account_alias=cap.account_alias)
           )
-          else cap.observed_remaining_calls-cap.reserved_calls
+          else cap.observed_remaining_calls-
+            (select coalesce(sum(x.reserved_calls),0) from public.atax_inference_capacity x
+             where x.provider_id=cap.provider_id and x.account_alias=cap.account_alias)
         end
       )>0
     order by
