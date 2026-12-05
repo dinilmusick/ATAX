@@ -1490,3 +1490,47 @@ export async function inspectRemoteCi(executionRecord = {}, credentialEntry = nu
     checkedAt,
   };
 }
+
+
+/** Fetch the live model catalog exposed by an authenticated inference provider account. */
+export async function listInferenceModels(
+  { provider, alias, token, metadata = {} },
+  fetcher = fetch
+) {
+  const headers = providerAuthHeaders(provider, token, metadata);
+  let url;
+  if (provider === 'google') url = 'https://generativelanguage.googleapis.com/v1beta/models';
+  else if (provider === 'together') url = 'https://api.together.xyz/v1/models';
+  else if (provider === 'openrouter') url = 'https://openrouter.ai/api/v1/models';
+  else if (provider === 'huggingface') url = 'https://huggingface.co/api/models?limit=200';
+  else {
+    const manifest = getProviderManifest(provider);
+    url = manifest?.account_health_probe?.url || '';
+  }
+  if (!url) return { ok:false, provider, alias, models:[], statusCode:501, summary:'No inference model catalog endpoint is registered.' };
+
+  const { res, data, networkError, timedOut } = await fetchJsonWithTimeout(fetcher, url, { method:'GET', headers });
+  if (networkError || !res) {
+    return { ok:false, provider, alias, models:[], statusCode:502, summary:timedOut ? 'Inference model probe timed out.' : 'Inference model probe could not be reached.' };
+  }
+  if (!res.ok) return { ok:false, provider, alias, models:[], statusCode:res.status, summary:`Inference model probe rejected credential (HTTP ${res.status}).` };
+
+  const raw = provider === 'google'
+    ? (Array.isArray(data?.models) ? data.models : [])
+    : provider === 'huggingface'
+      ? (Array.isArray(data) ? data : [])
+      : (Array.isArray(data?.data) ? data.data : Array.isArray(data) ? data : []);
+
+  const models = raw.map((item) => {
+    const id = String(item?.id || item?.name || item?.modelId || '').replace(/^models\//,'').trim();
+    if (!id) return null;
+    return {
+      modelId:id,
+      displayName:String(item?.displayName || item?.name || id).replace(/^models\//,''),
+      provider,
+      alias,
+    };
+  }).filter(Boolean);
+
+  return { ok:true, provider, alias, models, statusCode:res.status, summary:`Fetched ${models.length} models from ${provider}.` };
+}
