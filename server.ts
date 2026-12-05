@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSettingsControlPlane, dispatchSettingsRequest } from './server/settingsControlPlane.ts';
 import { createSubstrateService } from './server/supabaseSubstrate.ts';
+import { refreshInferenceModelCatalog } from './server/ataxInferenceTrickle.ts';
 import {
   createHumanTaskWorkspaceService,
   dispatchHumanTaskRequest,
