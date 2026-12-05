@@ -455,11 +455,20 @@ const INTELLIGENCE_REQUIREMENT_SCHEMA = {
     maxCostPerCall: { type: 'number', minimum: 0 },
     dimensions: { type: 'object' },
     weights: { type: 'object' },
-    requiredCapabilities: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 80 }, maxItems: 50 }
+    requiredCapabilities: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 80 }, maxItems: 50 },
+    domainTags: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 80 }, maxItems: 50 }
   }
 };
 const intelligenceTools = [
   tool('atax_intelligence_models','List the canonical model intelligence registry. Scores are routing suitability signals, never authorization.','atax:read',schema({}),(_a,db)=>db.rpc('atax_intelligence_model_catalog_v1',{})),
+  tool('atax_intelligence_model_profile_set','Set the five-dimensional intelligence profile and domain tags for a model.','atax:write',schema({
+    modelId:{type:'string',minLength:1,maxLength:160},
+    dimensions:{type:'object'},
+    domainTags:{type:'array',items:{type:'string',minLength:1,maxLength:80},maxItems:50},
+    enabled:{type:'boolean'}
+  },['modelId','dimensions']),(a,db)=>db.rpc('atax_intelligence_model_profile_update_v1',{
+    model_id_in:a.modelId,dimensions_in:a.dimensions,domain_tags_in:a.domainTags??[],enabled_in:typeof a.enabled==='boolean'?a.enabled:null
+  })),
   tool('atax_work_socket_upsert','Register or refresh a canonical WorkSocket intelligence/deadline contract. Vision decomposes to Goals; Goal decomposes to Tasks; Task is execution work.','atax:write',schema({
     socketType:WORK_SOCKET_TYPE_ENUM,socketId:{type:'string',minLength:1,maxLength:160},parentSocketType:WORK_SOCKET_TYPE_ENUM,parentSocketId:{type:'string',minLength:1,maxLength:160},
     intelligenceRequirement:INTELLIGENCE_REQUIREMENT_SCHEMA,deadlineAt:{type:'string',minLength:1,maxLength:80},status:{type:'string',minLength:1,maxLength:40},metadata:{type:'object'}
