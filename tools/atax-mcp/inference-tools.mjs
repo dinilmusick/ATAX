@@ -106,7 +106,8 @@ export async function probeProviderModels(env, providerId, fetcher = fetch) {
       for (const row of rows) {
         const remoteId = String(row?.id || row?.name || '').replace(/^models\\//, '').trim();
         if (!remoteId) continue;
-        discovered.set(remoteId, { providerId, providerModelId: remoteId, canonicalModelId: remoteId.toLowerCase(), displayName: String(row?.display_name || row?.displayName || remoteId), accountAlias: account.alias });
+        const canonicalModelId = remoteId.toLowerCase().replace(/^[^/]+\//, '').replace(/:(free|paid)$/i, '').replace(/-turbo-free$/i, '').replace(/-instruct-turbo$/i, '-instruct');
+        discovered.set(remoteId, { providerId, providerModelId: remoteId, canonicalModelId, displayName: String(row?.display_name || row?.displayName || remoteId), accountAlias: account.alias });
       }
     } catch {}
   }
