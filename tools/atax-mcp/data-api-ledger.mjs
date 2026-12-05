@@ -137,7 +137,7 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   'atax_work_node_query_graph_v1',
   'atax_work_node_claim_socket_v1',
   'atax_work_node_commit_socket_v1',
-  'atax_work_trigger_trickle_v2',
+  'atax_work_node_admin_sweep_v1',
 ]));
 
 export const ALLOWED_RPCS = CANONICAL_RPC_ALLOWLIST;
