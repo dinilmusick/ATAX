@@ -253,11 +253,11 @@ function parseResetDuration(value) {
   return Number.isFinite(seconds) && seconds > 0 ? new Date(Date.now() + seconds * 1000).toISOString() : null;
 }
 
-async function recordInferenceCapacity(db, result, triggerId = null, workerId = null) {
+async function recordInferenceCapacity(db, result, triggerId = null, workerId = null, capacityModelId = null) {
   if (!db || !result?.providerId || !result?.alias || !result?.model) return;
   try {
     await db.rpc('atax_inference_capacity_observe_v1', {
-      provider_id_in: result.providerId, account_alias_in: result.alias, model_id_in: result.model,
+      provider_id_in: result.providerId, account_alias_in: result.alias, model_id_in: capacityModelId || result.model,
       success_in: Boolean(result.ok), http_status_in: result.httpStatus ?? null,
       rate_limited_in: Boolean(result.rateLimited),
       input_tokens_in: Number.isFinite(result.inputTokens) ? result.inputTokens : null,
@@ -419,7 +419,7 @@ export async function executeWeightedInference(args, principal, env, fetcher, db
     try {
       const result = await callInferenceProvider(candidate, args, fetcher);
       recordAccountUsage(candidate.providerId, candidate.alias, { ok: true });
-      await recordInferenceCapacity(db, result, triggerId, workerId);
+      await recordInferenceCapacity(db, result, triggerId, workerId, args.capacityModelId || null);
       return {
         ...result,
         failoverChain: [...failoverChain, `${candidate.providerId}:${candidate.alias}`],
@@ -437,7 +437,7 @@ export async function executeWeightedInference(args, principal, env, fetcher, db
         remainingRequests: err?.remainingRequests ?? null,
         remainingTokens: err?.remainingTokens ?? null,
         resetAt: err?.resetAt ?? null,
-      }, triggerId, workerId);
+      }, triggerId, workerId, args.capacityModelId || null);
       failoverChain.push(`${candidate.providerId}:${candidate.alias}:failed`);
       lastError = err;
     }
