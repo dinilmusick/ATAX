@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSettingsControlPlane, dispatchSettingsRequest } from './server/settingsControlPlane.ts';
 import { createSubstrateService } from './server/supabaseSubstrate.ts';
+import { refreshInferenceModelCatalog } from './server/ataxInferenceTrickle.ts';
 import {
   createHumanTaskWorkspaceService,
   dispatchHumanTaskRequest,
@@ -760,4 +761,46 @@ async function startServer() {
 startServer().catch((err) => {
   console.error('Failed to start server:', err);
   process.exit(1);
+});app.get('/api/substrate/intelligence-models', (_req, res) => {
+  void handleSubstrate(
+    res,
+    async () => {
+      await refreshInferenceModelCatalog(process.env as Record<string, unknown>).catch(() => undefined);
+      return substrateService.getIntelligenceRouterModels();
+    },
+    'Unable to query intelligence models from Supabase.'
+  );
 });
+
+app.post('/api/substrate/intelligence-models/profile', async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : {};
+    const modelId = String(body.modelId || '').trim();
+    const dimensions = body.dimensions && typeof body.dimensions === 'object' ? body.dimensions as Record<string, number> : {};
+    const domainTags = Array.isArray(body.domainTags) ? body.domainTags.map(String) : [];
+    const updated = await substrateService.updateModelIntelligenceProfile(modelId, dimensions, domainTags, typeof body.enabled === 'boolean' ? body.enabled : undefined);
+    res.json({ model: updated });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update intelligence profile.' });
+  }
+});
+
+app.post('/api/substrate/work-intelligence', async (req, res) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : {};
+    const nodeType = String(body.nodeType || '') as 'vision' | 'goal' | 'task';
+    const nodeId = String(body.nodeId || '').trim();
+    const dimensions = body.dimensions && typeof body.dimensions === 'object' ? body.dimensions as Record<string, number> : {};
+    const domainTags = Array.isArray(body.domainTags) ? body.domainTags.map(String) : [];
+    if (!['vision','goal','task'].includes(nodeType) || !/^[0-9a-f-]{36}$/i.test(nodeId)) {
+      res.status(400).json({ error: 'Valid nodeType and UUID nodeId are required.' });
+      return;
+    }
+    const updated = await substrateService.updateWorkIntelligence(nodeType, nodeId, dimensions, domainTags);
+    res.json({ node: updated });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update WorkSocket intelligence.' });
+  }
+});
+
+
