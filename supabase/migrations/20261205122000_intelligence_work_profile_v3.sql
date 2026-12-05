@@ -228,3 +228,71 @@ $$;
 
 revoke all on function public.atax_intelligence_model_catalog_refresh_v1(jsonb) from public;
 grant execute on function public.atax_intelligence_model_catalog_refresh_v1(jsonb) to service_role;
+
+
+create or replace function public.atax_agent_attach_best_v1(agent_id_in uuid)
+returns jsonb
+language plpgsql
+security definer
+set search_path=public
+as $$
+declare
+  a public.atax_agent_instances;
+  w public.atax_work_sockets;
+  req jsonb;
+  prof jsonb;
+  tags text[];
+  p_tags text[];
+  fit numeric;
+begin
+  select * into a
+  from public.atax_agent_instances
+  where agent_id = agent_id_in
+    and status in ('hydrated','opportunity')
+    and (expires_at is null or expires_at > now());
+
+  if not found then raise exception 'Agent instance not hydrated or expired'; end if;
+
+  select * into w
+  from public.atax_work_sockets
+  where status in ('ready','queued')
+  order by case when deadline_at is null then 1 else 0 end, deadline_at asc nulls last, updated_at asc;
+
+  for w in select * from public.atax_work_sockets
+    where status in ('ready','queued')
+    order by case when deadline_at is null then 1 else 0 end, deadline_at asc nulls last, updated_at asc
+  loop
+    req := coalesce(w.intelligence_requirement, '{}'::jsonb);
+    prof := coalesce(a.intelligence_profile, '{}'::jsonb);
+
+    if coalesce((req->>'minimum')::numeric,0) > coalesce(a.intelligence_score,0) then continue; end if;
+
+    if exists (
+      select 1 from jsonb_each(coalesce(req->'dimensions','{}'::jsonb)) d
+      where coalesce((d.value)::numeric,0) >
+        coalesce((prof->'dimensions'->>d.key)::numeric, coalesce((a.intelligence_score),0))
+    ) then continue; end if;
+
+    tags := array(
+      select lower(btrim(x::text)) from jsonb_array_elements_text(coalesce(req->'domainTags','[]'::jsonb)) x
+      where btrim(x::text) <> ''
+    );
+    p_tags := array(
+      select lower(btrim(x::text)) from jsonb_array_elements_text(coalesce(prof->'domainTags','[]'::jsonb)) x
+      where btrim(x::text) <> ''
+    );
+    if exists (select 1 from unnest(tags) t where not (t = any(p_tags))) then continue; end if;
+
+    update public.atax_agent_instances
+    set status='attached', socket_type=w.socket_type, socket_id=w.socket_id, attached_at=now(),
+      updated_at=now(), metadata=metadata||jsonb_build_object('routing','five-dimension+domain-tags+deadline')
+    where agent_id=agent_id_in;
+
+    return jsonb_build_object('attached',true,'agent_id',agent_id_in,'socket',to_jsonb(w));
+  end loop;
+
+  return jsonb_build_object('attached',false,'reason','no compatible WorkSocket');
+end $$;
+
+revoke all on function public.atax_agent_attach_best_v1(uuid) from public,anon,authenticated;
+grant execute on function public.atax_agent_attach_best_v1(uuid) to service_role;
