@@ -1094,6 +1094,7 @@ export interface ActiveWorkersSubstrateResponse {
 export interface IntelligenceRouterModelRecord {
   modelId: string;
   providerId: string;
+  providerModelId?: string;
   displayName: string;
   intelligenceScore: number;
   dimensions: Record<string, number>;
