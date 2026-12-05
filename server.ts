@@ -337,6 +337,96 @@ app.get('/api/substrate/worksockets/:taskId/suitability', (req, res) => {
   );
 });
 
+app.get('/api/substrate/intelligence-models', (_req, res) => {
+  void handleSubstrate(
+    res,
+    () => substrateService.getIntelligenceRouterModels(),
+    'Unable to query intelligence models from Supabase.'
+  );
+});
+
+app.post('/api/substrate/intelligence-models/score', async (req, res) => {
+  const conn = inspectSupabaseConnection(process.env);
+  if (!conn.configured) {
+    res.status(503).json({ error: conn.error || 'Supabase backend is not connected.' });
+    return;
+  }
+  try {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const modelId = String(body.modelId || '').trim();
+    const intelligenceScore = Number(body.intelligenceScore);
+    const enabled = typeof body.enabled === 'boolean' ? body.enabled : undefined;
+    if (!modelId || !Number.isFinite(intelligenceScore) || intelligenceScore < 0 || intelligenceScore > 100) {
+      res.status(400).json({ error: 'Valid modelId and intelligenceScore (0-100) are required.' });
+      return;
+    }
+    const updated = await substrateService.updateModelIntelligenceScore(modelId, intelligenceScore, enabled);
+    res.json({ model: updated });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update intelligence score.' });
+  }
+});
+
+app.post('/api/substrate/intelligence-models/profile', async (req, res) => {
+  const conn = inspectSupabaseConnection(process.env);
+  if (!conn.configured) {
+    res.status(503).json({ error: conn.error || 'Supabase backend is not connected.' });
+    return;
+  }
+  try {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const modelIds = Array.isArray(body.modelIds) ? body.modelIds.map(String).filter(Boolean) : [];
+    const dimensions = body.dimensions && typeof body.dimensions === 'object' && !Array.isArray(body.dimensions)
+      ? (body.dimensions as Record<string, number>)
+      : {};
+    const domainTags = Array.isArray(body.domainTags) ? body.domainTags.map(String) : [];
+    const enabled = typeof body.enabled === 'boolean' ? body.enabled : undefined;
+    if (!modelIds.length) {
+      res.status(400).json({ error: 'At least one model variant is required.' });
+      return;
+    }
+    const updated = await substrateService.updateModelIntelligenceProfile(modelIds, dimensions, domainTags, enabled);
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update intelligence profile.' });
+  }
+});
+
+app.post('/api/substrate/intelligence-models/batch-score', async (req, res) => {
+  const conn = inspectSupabaseConnection(process.env);
+  if (!conn.configured) {
+    res.status(503).json({ error: conn.error || 'Supabase backend is not connected.' });
+    return;
+  }
+  try {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const entries = Array.isArray(body.entries) ? body.entries : [];
+    if (!entries.length) {
+      res.status(400).json({ error: 'entries array is required.' });
+      return;
+    }
+    const result = await substrateService.batchUpdateModelIntelligenceProfiles(entries as any);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to batch score intelligence models.' });
+  }
+});
+
+app.post('/api/substrate/intelligence-models/refresh', async (_req, res) => {
+  const conn = inspectSupabaseConnection(process.env);
+  if (!conn.configured) {
+    res.status(503).json({ error: conn.error || 'Supabase backend is not connected.' });
+    return;
+  }
+  try {
+    res.json(await substrateService.refreshInferenceModelCatalog());
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unable to refresh inference model catalog.';
+    const status = message.includes('required for live inference') || message.includes('not authorized') ? 403 : 502;
+    res.status(status).json({ error: message });
+  }
+});
+
 async function withNodeOrchestrator(res: express.Response, fn: (orch: ReturnType<typeof createNodeOrchestrator>) => Promise<unknown>) {
   const conn = inspectSupabaseConnection(process.env);
   if (!conn.configured) {
