@@ -138,6 +138,7 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange }: Intelli
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           modelId: selected.modelId,
+          modelIds: selectedGroup.models.map((m) => m.modelId),
           canonicalModelId: selectedGroup.key,
           dimensions: selected.dimensions,
           domainTags: tagsDraft,
