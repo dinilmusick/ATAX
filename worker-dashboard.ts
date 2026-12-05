@@ -19,6 +19,7 @@ import {
 } from './server/visualStateSync.ts';
 import { openControlPlaneLedger } from './tools/atax-mcp/data-api-ledger.mjs';
 import { createHandler as createMcpHandler } from './tools/atax-mcp/worker.mjs';
+import { createNodeOrchestrator } from './server/nodeOrchestrator.ts';
 import {
   addWorkflowAspectNode,
   addWorkflowCapabilityNode,
@@ -559,6 +560,43 @@ export function createDashboardWorker(
           const message = error instanceof Error ? error.message : 'Unable to update intelligence profile.';
           const status = message.includes('ATAX_SUPABASE_URL') || message.includes('ATAX_SUPABASE_SECRET_KEY') ? 503 : 400;
           return json({ error: message }, status);
+        }
+      }
+
+      if (url.pathname === '/api/nodes' || url.pathname.startsWith('/api/nodes/') || url.pathname === '/api/admin/sweep') {
+        const typedEnv = env as Record<string, string | undefined>;
+        const conn = inspectSupabaseConnection(typedEnv);
+        if (!conn.configured) {
+          return json({ error: conn.error || 'Supabase backend unavailable.' }, 503);
+        }
+        try {
+          const ledger = await openControlPlaneLedger(typedEnv);
+          const orch = createNodeOrchestrator({ db: ledger });
+          if (url.pathname === '/api/nodes' && request.method === 'POST') {
+            const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+            return json(await orch.upsertNode(body, 'dashboard-operator'));
+          }
+          if (url.pathname === '/api/nodes/graph' && request.method === 'GET') {
+            const rootId = url.searchParams.get('rootId')?.trim() || null;
+            const level = url.searchParams.get('level')?.trim() || null;
+            const includeSockets = url.searchParams.get('includeSockets') !== 'false';
+            return json(await orch.queryGraph({ rootId, level, includeSockets }));
+          }
+          if (url.pathname === '/api/nodes/claim' && request.method === 'POST') {
+            const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+            return json(await orch.claimSocket(body, 'dashboard-operator'));
+          }
+          if (url.pathname === '/api/nodes/commit' && request.method === 'POST') {
+            const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+            return json(await orch.commitSocket(body, 'dashboard-operator'));
+          }
+          if (url.pathname === '/api/admin/sweep' && request.method === 'POST') {
+            const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+            return json(await orch.adminSweep(body));
+          }
+          return json({ error: 'Method not allowed' }, 405);
+        } catch (err) {
+          return json({ error: err instanceof Error ? err.message : 'Node orchestrator operation failed.' }, 400);
         }
       }
 
