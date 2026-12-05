@@ -86,7 +86,7 @@ export function createDashboardWorker(
     const rawAppUrl = String(env.APP_URL || '').trim();
     if (!rawAppUrl) return;
     if (workerRegistration) return workerRegistration;
-    if (workerState && Date.now() - workerState.lastHeartbeatAt < 30_000) return;
+    if (workerState && Date.now() - workerState.lastHeartbeatAt < 3 * 60 * 60 * 1000) return;
     workerRegistration = (async () => {
       const appUrl = canonicalizeAppUrl(rawAppUrl);
       const db = await openControlPlaneLedger(env);
@@ -96,7 +96,7 @@ export function createDashboardWorker(
         : null;
       const worker = existing || await registry.register(appUrl, { runtime: 'cloudflare-worker', appUrl });
       workerState = { workerId: worker.worker_id, db, lastCapacitySync: workerState?.lastCapacitySync ?? 0, lastHeartbeatAt: Date.now() };
-      if (Date.now() - workerState.lastCapacitySync > 10 * 60 * 1000) {
+      if (Date.now() - workerState.lastCapacitySync > 3 * 60 * 60 * 1000) {
         const lease = await db.rpc('atax_inference_sync_lease_claim_v1', {
           worker_id_in: worker.worker_id,
           lease_seconds_in: 120,
