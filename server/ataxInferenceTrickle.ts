@@ -233,7 +233,7 @@ export async function executeAtaxWorkTrigger(
           confidence: model.confidence ?? 0,
         },
         hydrated_context_in: { triggerId, socketType, socketId, payload },
-        expires_at_in: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+        expires_at_in: new Date(Date.now() + 90 * 1000).toISOString(),
       });
       await db.rpc('atax_agent_attach_socket_v1', {
         agent_id_in: agentId,
