@@ -90,7 +90,30 @@ const TOOLS = [...computeTools, ...inferenceTools, ...unifiedTools,
 
   tool('atax_admin_sweep', 'Manually trigger an immediate internal agent inference sweep outside the 4-hour cron schedule.', 'atax:write', one('admin sweep', {
     limit: S.int('Maximum queued sockets to dispatch (1..50)', 1, 50),
-  }), (a, db, _p, ctx) => getOrchestrator(db, ctx?.env).adminSweep(a)),
+  }), async (a, db, _p, ctx) => {
+    const sweep = await getOrchestrator(db, ctx?.env).adminSweep(a);
+    if (typeof ctx?.env?.__spawnAndRoamAgents === 'function') {
+      const agentRoam = await ctx.env.__spawnAndRoamAgents({ maxAgents: 3, maxCyclesPerAgent: 5 }).catch((err) => ({
+        spawned: 0,
+        error: err instanceof Error ? err.message : 'Agent roam failed',
+      }));
+      return { ...sweep, agentRoam };
+    }
+    return sweep;
+  }),
+
+  tool('atax_agents_spawn', 'Manually spawn UnboundAgents to roam the Visions graph, bind to closest WorkSockets, execute, unbind, and repeat outside the 4-hour cron schedule.', 'atax:write', one('spawn agents', {
+    maxAgents: S.int('Maximum UnboundAgents to spawn (1..10)', 1, 10),
+    maxCyclesPerAgent: S.int('Maximum WorkSocket cycles per agent (1..10)', 1, 10),
+  }), async (a, db, _p, ctx) => {
+    if (typeof ctx?.env?.__spawnAndRoamAgents === 'function') {
+      return ctx.env.__spawnAndRoamAgents({
+        maxAgents: a.maxAgents ?? 3,
+        maxCyclesPerAgent: a.maxCyclesPerAgent ?? 5,
+      });
+    }
+    return getOrchestrator(db, ctx?.env).adminSweep({ limit: a.maxAgents ?? 10 });
+  }),
 
   tool('atax_skills_search', 'Search live canonical skill registry by term', 'atax:read', one('find skills',{query:S.text('Skill name or slug',120)}, ['query']), (a,db) => db.skills(a.query)),
   tool('atax_skill_get', 'Fetch the current published canonical instructions of a skill', 'atax:read', one('read skill',{slug:S.text('Skill slug',120)}, ['slug']), (a,db) => db.skill(a.slug)),
