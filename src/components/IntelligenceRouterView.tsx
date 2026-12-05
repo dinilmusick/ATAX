@@ -1,496 +1,264 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Check, Gauge, Save } from 'lucide-react';
-import type {
-  IntelligenceModelsSubstrateResponse,
-  IntelligenceRouterModelRecord,
-} from '../types/substrate';
+import { AlertTriangle, Check, RefreshCw, Save, X } from 'lucide-react';
+import type { IntelligenceModelsSubstrateResponse, IntelligenceRouterModelRecord } from '../types/substrate';
+import { DndTileGrid, SortableTile } from './DndTileGrid';
+import { Button } from './ui/Button';
+import { Surface } from './ui/Surface';
+
+type IntelligenceDimension = 'reasoning' | 'planning' | 'tool_use' | 'context' | 'execution';
+const DIMENSIONS: Array<{ key:IntelligenceDimension; label:string; short:string }> = [
+  {key:'reasoning',label:'Reasoning',short:'R'},
+  {key:'planning',label:'Planning',short:'P'},
+  {key:'tool_use',label:'Tool use',short:'T'},
+  {key:'context',label:'Context',short:'C'},
+  {key:'execution',label:'Execution',short:'E'},
+];
 
 interface IntelligenceRouterViewProps {
   refreshTick: number;
   onLoadingChange?: (loading: boolean) => void;
 }
 
-const PROVIDER_COLORS: Record<string, string> = {
-  groq: '#f97316',
-  cerebras: '#a855f7',
-  google: '#3b82f6',
-  together: '#10b981',
-  nvidia: '#84cc16',
-  openrouter: '#06b6d4',
-  huggingface: '#eab308',
-  anthropic: '#ec4899',
-  openai: '#14b8a6',
-};
-
-function providerColor(providerId: string): string {
-  return PROVIDER_COLORS[providerId.toLowerCase()] || '#94a3b8';
+function modelTileId(model: IntelligenceRouterModelRecord) {
+  return model.canonicalModelId || model.modelId;
 }
 
-interface PlottedModel {
-  model: IntelligenceRouterModelRecord;
-  score: number;
-  xPct: number;
-  yOffsetPx: number;
+function Dial({ label, value, onChange }: { label:string; value:number; onChange:(v:number)=>void }) {
+  const angle = -135 + (270 * value) / 100;
+  return (
+    <div className="flex min-w-[76px] flex-col items-center gap-1.5">
+      <div
+        className="relative h-16 w-16 rounded-full border border-[var(--atax-theme-node-border)]"
+        style={{ background: `conic-gradient(from 225deg, var(--atax-theme-accent) 0deg ${value * 2.7}deg, var(--atax-theme-canvas) ${value * 2.7}deg 270deg, var(--atax-theme-canvas) 270deg)` }}
+        aria-label={`${label}: ${value}`}
+      >
+        <div className="absolute inset-[7px] rounded-full bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)]" />
+        <div
+          className="absolute left-1/2 top-1/2 h-6 w-px origin-bottom bg-[var(--atax-theme-node-text)]"
+          style={{ transform: `translate(-50%, -100%) rotate(${angle}deg)` }}
+        />
+        <div className="absolute inset-0 flex items-center justify-center font-mono text-[11px] font-bold text-[var(--atax-theme-node-text)]">{Math.round(value)}</div>
+      </div>
+      <span className="text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">{label}</span>
+      <input
+        className="sr-only"
+        type="range"
+        min={0}
+        max={100}
+        value={value}
+        onChange={(e)=>onChange(Number(e.target.value))}
+        aria-label={label}
+      />
+    </div>
+  );
 }
 
-/**
- * Places models along the horizontal intelligence axis (X = min -> max score)
- * and distributes them above and below the center line on the non-numeric Y axis
- * so overlapping scores stagger cleanly up and down.
- */
-function layoutModelsOnSpectrum(
-  models: IntelligenceRouterModelRecord[],
-  draftScores: Record<string, number>,
-  minScore: number,
-  maxScore: number
-): PlottedModel[] {
-  const span = Math.max(1, maxScore - minScore);
-  const sorted = [...models].sort((a, b) => {
-    const sa = draftScores[a.modelId] ?? a.intelligenceScore;
-    const sb = draftScores[b.modelId] ?? b.intelligenceScore;
-    return sa - sb || a.modelId.localeCompare(b.modelId);
+function fingerprint(model: IntelligenceRouterModelRecord) {
+  return DIMENSIONS.map(d => `${d.short} ${Math.round(Number(model.dimensions?.[d.key] ?? 0))}`).join(' · ');
+}
+
+export function IntelligenceRouterView({ refreshTick, onLoadingChange }: IntelligenceRouterViewProps) {
+  const [data,setData] = useState<IntelligenceModelsSubstrateResponse|null>(null);
+  const [error,setError] = useState<string|null>(null);
+  const [selected,setSelected] = useState<IntelligenceRouterModelRecord|null>(null);
+  const [draft,setDraft] = useState<Record<IntelligenceDimension,number>>({
+    reasoning:0,planning:0,tool_use:0,context:0,execution:0,
   });
+  const [tags,setTags] = useState<string[]>([]);
+  const [tagInput,setTagInput] = useState('');
+  const [saving,setSaving] = useState(false);
+  const [refreshing,setRefreshing] = useState(false);
+  const [notice,setNotice] = useState<string|null>(null);
+  const [tileOrder,setTileOrder] = useState<string[]>([]);
 
-  const placed: PlottedModel[] = [];
-  const laneOffsets = [32, -32, 64, -64, 96, -96, 128, -128];
-
-  for (let i = 0; i < sorted.length; i += 1) {
-    const model = sorted[i];
-    const score = draftScores[model.modelId] ?? model.intelligenceScore;
-    const clamped = Math.min(maxScore, Math.max(minScore, score));
-    const xPct = ((clamped - minScore) / span) * 100;
-
-    let chosenOffset = laneOffsets[i % laneOffsets.length];
-    for (const candidateOffset of laneOffsets) {
-      const collides = placed.some(
-        (p) => Math.abs(p.xPct - xPct) < 5.5 && Math.abs(p.yOffsetPx - candidateOffset) < 26
-      );
-      if (!collides) {
-        chosenOffset = candidateOffset;
-        break;
-      }
-    }
-
-    placed.push({ model, score, xPct, yOffsetPx: chosenOffset });
-  }
-  return placed;
-}
-
-export function IntelligenceRouterView({
-  refreshTick,
-  onLoadingChange,
-}: IntelligenceRouterViewProps) {
-  const [data, setData] = useState<IntelligenceModelsSubstrateResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
-  const [hoveredModelId, setHoveredModelId] = useState<string | null>(null);
-  const [draftScores, setDraftScores] = useState<Record<string, number>>({});
-  const [draftEnabled, setDraftEnabled] = useState<Record<string, boolean>>({});
-  const [savingModelId, setSavingModelId] = useState<string | null>(null);
-  const [savedBanner, setSavedBanner] = useState<string | null>(null);
-  const [zoomToData, setZoomToData] = useState(false);
-
-  const loadModels = useCallback(async () => {
+  const loadModels = useCallback(async()=>{
     onLoadingChange?.(true);
     try {
-      const res = await fetch('/api/substrate/intelligence-models', { cache: 'no-store' });
-      const text = await res.text();
-      let parsed: unknown = null;
-      try {
-        parsed = text ? JSON.parse(text) : null;
-      } catch {
-        throw new Error(`Intelligence models API returned non-JSON response (HTTP ${res.status})`);
-      }
-      if (!res.ok) {
-        const msg =
-          parsed && typeof parsed === 'object' && 'error' in parsed
-            ? String((parsed as { error?: unknown }).error)
-            : `HTTP ${res.status}`;
-        throw new Error(msg);
-      }
-      const response = parsed as IntelligenceModelsSubstrateResponse;
-      setData(response);
-      setDraftScores({});
-      setDraftEnabled({});
-      setSelectedModelId((prev) => prev ?? response.models[0]?.modelId ?? null);
+      const res=await fetch('/api/substrate/intelligence-models',{cache:'no-store'});
+      const body=await res.json().catch(()=>null);
+      if(!res.ok) throw new Error(body?.error || `HTTP ${res.status}`);
+      setData(body as IntelligenceModelsSubstrateResponse);
       setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load intelligence models.');
-    } finally {
-      onLoadingChange?.(false);
-    }
-  }, [onLoadingChange]);
+    } catch(e) {
+      setError(e instanceof Error ? e.message : 'Unable to load intelligence models.');
+    } finally { onLoadingChange?.(false); }
+  },[onLoadingChange]);
 
-  useEffect(() => {
-    void loadModels();
-  }, [loadModels, refreshTick]);
+  useEffect(()=>{ void loadModels(); },[loadModels,refreshTick]);
 
-  const models = data?.models ?? [];
+  const models=data?.models ?? [];
+  const orderedModels=useMemo(()=>{
+    if(!tileOrder.length) return models;
+    const rank=new Map(tileOrder.map((id,i)=>[id,i]));
+    return [...models].sort((a,b)=>(rank.get(modelTileId(a)) ?? 99999)-(rank.get(modelTileId(b)) ?? 99999));
+  },[models,tileOrder]);
 
-  const { minScore, maxScore } = useMemo(() => {
-    if (!zoomToData || models.length === 0) return { minScore: 0, maxScore: 100 };
-    const scores = models.map((m) => draftScores[m.modelId] ?? m.intelligenceScore);
-    const minVal = Math.max(0, Math.floor((Math.min(...scores) - 5) / 5) * 5);
-    const maxVal = Math.min(100, Math.ceil((Math.max(...scores) + 5) / 5) * 5);
-    return maxVal - minVal >= 10 ? { minScore: minVal, maxScore: maxVal } : { minScore: 0, maxScore: 100 };
-  }, [zoomToData, models, draftScores]);
-
-  const plotted = useMemo(
-    () => layoutModelsOnSpectrum(models, draftScores, minScore, maxScore),
-    [models, draftScores, minScore, maxScore]
-  );
-
-  const selectedModel = useMemo(
-    () => models.find((m) => m.modelId === selectedModelId) ?? null,
-    [models, selectedModelId]
-  );
-
-  const hoveredPlotted = useMemo(
-    () => plotted.find((p) => p.model.modelId === hoveredModelId) ?? null,
-    [plotted, hoveredModelId]
-  );
-
-  const handleSaveScore = async (model: IntelligenceRouterModelRecord) => {
-    const score = draftScores[model.modelId] ?? model.intelligenceScore;
-    const enabled = draftEnabled[model.modelId] ?? model.enabled;
-    setSavingModelId(model.modelId);
-    setSavedBanner(null);
-    setError(null);
-    try {
-      const res = await fetch('/api/substrate/intelligence-models/score', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          modelId: model.modelId,
-          intelligenceScore: score,
-          enabled,
-        }),
-      });
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
-      if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
-      setSavedBanner(`Saved ${model.displayName} score = ${score}`);
-      await loadModels();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save intelligence score.');
-    } finally {
-      setSavingModelId(null);
-    }
+  const openModel=(model:IntelligenceRouterModelRecord)=>{
+    setSelected(model);
+    setDraft({
+      reasoning:Number(model.dimensions?.reasoning ?? 0),
+      planning:Number(model.dimensions?.planning ?? 0),
+      tool_use:Number(model.dimensions?.tool_use ?? 0),
+      context:Number(model.dimensions?.context ?? 0),
+      execution:Number(model.dimensions?.execution ?? 0),
+    });
+    setTags(model.domainTags ?? []);
+    setTagInput('');
+    setNotice(null);
   };
 
-  const ticks = useMemo(() => {
-    const step = maxScore - minScore <= 40 ? 5 : 10;
-    const list: number[] = [];
-    for (let v = minScore; v <= maxScore; v += step) list.push(v);
-    return list;
-  }, [minScore, maxScore]);
+  const addTag=()=>{
+    const tag=tagInput.trim().toLowerCase();
+    if(tag && !tags.includes(tag)) setTags(prev=>[...prev,tag]);
+    setTagInput('');
+  };
+
+  const save=async()=>{
+    if(!selected) return;
+    setSaving(true); setError(null); setNotice(null);
+    try {
+      const modelIds=(selected.providers?.length ? selected.providers.map(p=>p.modelId) : [selected.modelId]);
+      const res=await fetch('/api/substrate/intelligence-models/profile',{
+        method:'POST',
+        headers:{'content-type':'application/json'},
+        body:JSON.stringify({modelIds,dimensions:draft,domainTags:tags,enabled:selected.enabled}),
+      });
+      const body=await res.json().catch(()=>null);
+      if(!res.ok) throw new Error(body?.error || `HTTP ${res.status}`);
+      setNotice(`Saved profile for ${selected.displayName} across ${modelIds.length} provider variant(s).`);
+      await loadModels();
+      const refreshed=(data?.models ?? []).find(m=>modelTileId(m)===modelTileId(selected));
+      if(refreshed) openModel(refreshed);
+    } catch(e) {
+      setError(e instanceof Error ? e.message : 'Unable to save intelligence profile.');
+    } finally { setSaving(false); }
+  };
+
+  const refreshCatalog=async()=>{
+    setRefreshing(true); setError(null); setNotice(null);
+    try {
+      const res=await fetch('/api/substrate/intelligence-models/refresh',{method:'POST'});
+      const body=await res.json().catch(()=>null);
+      if(!res.ok) throw new Error(body?.error || `HTTP ${res.status}`);
+      setNotice(`Live provider probe synchronized ${body?.modelsSeen ?? 0} model records across ${body?.providersProbed?.length ?? 0} provider(s).`);
+      await loadModels();
+    } catch(e) {
+      setError(e instanceof Error ? e.message : 'Unable to refresh live provider models.');
+    } finally { setRefreshing(false); }
+  };
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-5 pb-8">
+      <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="font-display text-lg font-bold tracking-wider uppercase text-[var(--atax-theme-node-text)] flex items-center gap-2">
-            <Gauge className="w-5 h-5 text-[var(--atax-theme-accent)]" />
-            Intelligence Score Router
-          </h1>
-          <p className="text-xs text-[var(--atax-theme-text)]/70 mt-0.5">
-            X-axis shows model intelligence score (min → max). Y-axis places models above and below the axis for
-            readability. Click any dot to calibrate its score.
+          <h1 className="atax-text-h1 text-[var(--atax-theme-node-text)]">Intelligence Router</h1>
+          <p className="mt-1 max-w-3xl text-xs text-[var(--atax-theme-text-muted)]">
+            Live model catalog with five numeric work-routing dimensions. Domain is categorical and matched by tags.
+            Double-click a model tile to edit its profile.
           </p>
         </div>
-        <label className="flex items-center gap-2 text-xs text-[var(--atax-theme-text)]/80 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={zoomToData}
-            onChange={(e) => setZoomToData(e.target.checked)}
-            className="accent-[var(--atax-theme-accent)]"
-          />
-          Zoom axis to model range
-        </label>
+        <Button variant="secondary" size="md" onClick={()=>void refreshCatalog()} disabled={refreshing}>
+          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+          {refreshing ? 'Probing providers…' : 'Probe providers'}
+        </Button>
       </div>
 
-      {error && (
-        <div className="rounded-sm border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200 flex items-center gap-2">
-          <AlertTriangle className="w-4 h-4 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
+      {error && <div role="alert" className="border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200 flex items-center gap-2"><AlertTriangle className="w-4 h-4"/>{error}</div>}
+      {notice && <div role="status" className="border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200 flex items-center gap-2"><Check className="w-4 h-4"/>{notice}</div>}
 
-      {savedBanner && (
-        <div className="rounded-sm border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200 flex items-center gap-2">
-          <Check className="w-4 h-4 shrink-0" />
-          <span>{savedBanner}</span>
-        </div>
-      )}
-
-      {/* Horizontal Intelligence Spectrum Graph */}
-      <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-4">
-        <div className="flex items-center justify-between text-[11px] uppercase tracking-wider text-[var(--atax-theme-text)]/60 mb-2">
-          <span>Min Intelligence ({minScore})</span>
-          <span>Model Distribution Around Intelligence Axis</span>
-          <span>Max Intelligence ({maxScore})</span>
-        </div>
-
-        <div className="relative h-[320px] w-full select-none overflow-hidden rounded-xs border border-[var(--atax-theme-node-border)]/60 bg-[var(--atax-theme-canvas)]">
-          {/* Vertical Gridlines & X-Axis Ticks */}
-          {ticks.map((tick) => {
-            const pct = ((tick - minScore) / Math.max(1, maxScore - minScore)) * 100;
+      <section data-theme-surface="section" className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm overflow-hidden">
+        <DndTileGrid
+          items={orderedModels.map(model=>({id:modelTileId(model),model}))}
+          onReorder={setTileOrder}
+          ariaLabel="Inference model tiles"
+          gridClassName="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 p-4"
+          renderTile={(item)=>{
+            const model=item.model;
+            const unscored=DIMENSIONS.every(d=>Number(model.dimensions?.[d.key] ?? 0)===0);
             return (
-              <div
-                key={tick}
-                style={{ left: `${pct}%` }}
-                className="absolute top-0 bottom-0 border-l border-dashed border-[var(--atax-theme-node-border)]/35 pointer-events-none"
-              >
-                <span className="absolute bottom-1.5 -translate-x-1/2 text-[10px] font-mono text-[var(--atax-theme-text)]/55">
-                  {tick}
-                </span>
-              </div>
-            );
-          })}
-
-          {/* Center Horizontal Intelligence Axis Line */}
-          <div className="absolute left-0 right-0 top-1/2 -translate-y-1/2 h-[2px] bg-[var(--atax-theme-accent)]/60 pointer-events-none" />
-
-          {/* Model Dots Placed Above & Below Axis */}
-          {plotted.map(({ model, score, xPct, yOffsetPx }) => {
-            const isSelected = model.modelId === selectedModelId;
-            const isHovered = model.modelId === hoveredModelId;
-            const enabled = draftEnabled[model.modelId] ?? model.enabled;
-            const color = providerColor(model.providerId);
-            const stemHeight = Math.abs(yOffsetPx);
-            const stemTop = yOffsetPx < 0 ? `calc(50% + ${yOffsetPx}px)` : '50%';
-
-            return (
-              <React.Fragment key={model.modelId}>
-                {/* Stem connecting dot to the X-axis */}
-                <div
-                  style={{
-                    left: `${xPct}%`,
-                    top: stemTop,
-                    height: `${stemHeight}px`,
-                  }}
-                  className="absolute w-px border-l border-dashed border-[var(--atax-theme-text)]/25 pointer-events-none"
-                />
-
-                {/* Model Dot */}
-                <button
-                  type="button"
-                  onClick={() => setSelectedModelId(model.modelId)}
-                  onMouseEnter={() => setHoveredModelId(model.modelId)}
-                  onMouseLeave={() => setHoveredModelId((cur) => (cur === model.modelId ? null : cur))}
-                  aria-label={`${model.displayName} (${model.providerId}) score ${score}`}
-                  style={{
-                    left: `${xPct}%`,
-                    top: `calc(50% + ${yOffsetPx}px)`,
-                    backgroundColor: color,
-                  }}
-                  className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-full transition-transform cursor-pointer ${
-                    isSelected || isHovered ? 'w-4 h-4 ring-2 ring-white z-20 scale-110' : 'w-3 h-3 z-10'
-                  } ${enabled ? 'opacity-95' : 'opacity-35'}`}
-                />
-              </React.Fragment>
-            );
-          })}
-
-          {/* Hover Tooltip */}
-          {hoveredPlotted && (
-            <div
-              style={{
-                left: `${Math.min(82, Math.max(18, hoveredPlotted.xPct))}%`,
-                top: hoveredPlotted.yOffsetPx < 0 ? 'calc(50% + 16px)' : '12px',
-              }}
-              className="absolute -translate-x-1/2 z-30 pointer-events-none rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)] px-3 py-2 shadow-lg text-xs max-w-[260px]"
-            >
-              <div className="font-semibold text-[var(--atax-theme-node-text)] truncate">
-                {hoveredPlotted.model.displayName}
-              </div>
-              <div className="font-mono text-[10px] text-[var(--atax-theme-text)]/65 truncate">
-                {hoveredPlotted.model.providerId} · {hoveredPlotted.model.modelId}
-              </div>
-              <div className="mt-1 flex items-center gap-3 text-[11px]">
-                <span className="font-mono font-bold text-[var(--atax-theme-accent)]">
-                  Score: {hoveredPlotted.score}
-                </span>
-                <span className="text-[var(--atax-theme-text)]/70">
-                  Safe calls: {hoveredPlotted.model.remainingSafeCalls}
-                </span>
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Provider Legend */}
-        <div className="mt-3 flex flex-wrap items-center gap-3 text-[11px] text-[var(--atax-theme-text)]/75">
-          {Array.from(new Set(models.map((m) => m.providerId))).map((pid) => (
-            <span key={pid} className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: providerColor(pid) }} />
-              {pid}
-            </span>
-          ))}
-        </div>
-      </div>
-
-      {/* Selected Model Score Calibrator */}
-      {selectedModel && (
-        <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-4">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <div className="text-xs uppercase tracking-wider text-[var(--atax-theme-text)]/60">
-                Selected Model Calibration
-              </div>
-              <div className="text-sm font-bold text-[var(--atax-theme-node-text)] mt-0.5">
-                {selectedModel.displayName}{' '}
-                <span className="font-mono text-xs font-normal text-[var(--atax-theme-text)]/70">
-                  ({selectedModel.providerId} / {selectedModel.modelId})
-                </span>
-              </div>
-              <div className="text-[11px] text-[var(--atax-theme-text)]/65 mt-0.5">
-                Capabilities: {selectedModel.capabilities.join(', ') || 'general'} · Version:{' '}
-                {selectedModel.scoreVersion}
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3">
-              <input
-                type="range"
-                min={0}
-                max={100}
-                step={1}
-                value={draftScores[selectedModel.modelId] ?? selectedModel.intelligenceScore}
-                onChange={(e) =>
-                  setDraftScores((prev) => ({ ...prev, [selectedModel.modelId]: Number(e.target.value) }))
+              <SortableTile
+                key={item.id}
+                id={item.id}
+                onDoubleClick={()=>openModel(model)}
+                onClick={()=>undefined}
+                title={`${model.displayName} — double-click to edit intelligence profile`}
+                ariaLabel={`${model.displayName}, ${model.providers?.length ?? 1} provider variants, ${unscored ? 'not scored yet' : fingerprint(model)}`}
+                className="text-[var(--atax-theme-node-text)] border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)]"
+                header={
+                  <>
+                    <span className="truncate text-[10px] font-mono text-[var(--atax-theme-text-muted)]">{model.providers?.map(p=>p.providerId).join(' · ') || model.providerId}</span>
+                    {unscored && <span className="rounded-sm border border-[var(--atax-theme-accent)] px-1 py-0.5 text-[8px] uppercase text-[var(--atax-theme-accent)]">Not scored yet</span>}
+                  </>
                 }
-                aria-label="Intelligence score slider"
-                className="w-40 accent-[var(--atax-theme-accent)]"
-              />
-              <input
-                type="number"
-                min={0}
-                max={100}
-                step={0.5}
-                value={draftScores[selectedModel.modelId] ?? selectedModel.intelligenceScore}
-                onChange={(e) =>
-                  setDraftScores((prev) => ({
-                    ...prev,
-                    [selectedModel.modelId]: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
-                  }))
+                body={
+                  <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-2">
+                    <div className="text-center text-xs font-semibold leading-tight">{model.displayName}</div>
+                    <div className="text-center text-[9px] font-mono text-[var(--atax-theme-text-muted)]">{fingerprint(model)}</div>
+                    <div className="flex flex-wrap justify-center gap-1">
+                      {(model.domainTags ?? []).slice(0,3).map(tag=><span key={tag} className="rounded-sm border border-[var(--atax-theme-node-border)] px-1 py-0.5 text-[8px]">{tag}</span>)}
+                    </div>
+                  </div>
                 }
-                aria-label="Intelligence score input"
-                className="w-20 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] px-2 py-1 text-xs font-mono text-[var(--atax-theme-node-text)]"
               />
-              <label className="flex items-center gap-1.5 text-xs text-[var(--atax-theme-text)]/80">
-                <input
-                  type="checkbox"
-                  checked={draftEnabled[selectedModel.modelId] ?? selectedModel.enabled}
-                  onChange={(e) =>
-                    setDraftEnabled((prev) => ({ ...prev, [selectedModel.modelId]: e.target.checked }))
-                  }
-                  className="accent-[var(--atax-theme-accent)]"
-                />
-                Enabled
-              </label>
-              <button
-                type="button"
-                disabled={savingModelId === selectedModel.modelId}
-                onClick={() => void handleSaveScore(selectedModel)}
-                className="inline-flex items-center gap-1.5 rounded-xs border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent)]/20 px-3 py-1.5 text-xs font-semibold text-[var(--atax-theme-node-text)] hover:bg-[var(--atax-theme-accent)]/30 disabled:opacity-50 cursor-pointer"
-              >
-                <Save className="w-3.5 h-3.5" />
-                {savingModelId === selectedModel.modelId ? 'Saving...' : 'Save Score'}
-              </button>
+            );
+          }}
+        />
+      </section>
+
+      {selected && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4" onClick={()=>setSelected(null)}>
+          <Surface variant="panel" role="dialog" aria-label={`Edit intelligence profile for ${selected.displayName}`} onClick={e=>e.stopPropagation()} className="w-full max-w-3xl overflow-hidden">
+            <div className="flex items-start justify-between gap-3 border-b border-[var(--atax-theme-node-border)] px-5 py-4">
+              <div className="min-w-0">
+                <h2 className="atax-text-h2 truncate text-[var(--atax-theme-node-text)]">{selected.displayName}</h2>
+                <p className="mt-1 text-[10px] font-mono text-[var(--atax-theme-text-muted)]">
+                  {selected.providers?.map(p=>p.providerId + ':' + p.modelId).join(' · ') || selected.providerId + ':' + selected.modelId}
+                </p>
+              </div>
+              <Button variant="ghost" size="sm" onClick={()=>setSelected(null)} aria-label="Close"><X className="w-4 h-4"/></Button>
             </div>
-          </div>
+
+            <div className="space-y-5 p-5">
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
+                {DIMENSIONS.map(d=><Dial key={d.key} label={d.label} value={draft[d.key]} onChange={v=>setDraft(prev=>({...prev,[d.key]:v}))}/>)}
+              </div>
+
+              <div>
+                <div className="mb-2 text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">Domain tags</div>
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {tags.map(tag=><button key={tag} type="button" onClick={()=>setTags(prev=>prev.filter(v=>v!==tag))} className="rounded-sm border border-[var(--atax-theme-node-border)] px-2 py-1 text-[10px] font-mono hover:border-[var(--atax-theme-accent)]">{tag} ×</button>)}
+                </div>
+                <div className="flex gap-2">
+                  <input value={tagInput} onChange={e=>setTagInput(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();addTag();}}} placeholder="supabase, coding, audio-dsp…" className="min-w-0 flex-1 rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] px-2.5 py-2 text-xs text-[var(--atax-theme-node-text)]"/>
+                  <Button variant="secondary" size="sm" onClick={addTag}>Add tag</Button>
+                </div>
+              </div>
+
+              <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] p-3">
+                <div className="mb-2 text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">Provider variants</div>
+                <div className="grid gap-1.5 sm:grid-cols-2">
+                  {(selected.providers ?? [{providerId:selected.providerId,modelId:selected.modelId,accountCount:selected.accountCount}]).map(p=>(
+                    <div key={p.providerId+':'+p.modelId} className="rounded-sm border border-[var(--atax-theme-node-border)] px-2.5 py-2 text-[10px]">
+                      <div className="font-semibold">{p.providerId}</div>
+                      <div className="font-mono text-[var(--atax-theme-text-muted)] break-all">{p.modelId}</div>
+                      <div className="mt-0.5 text-[var(--atax-theme-text-muted)]">{p.accountCount} account(s)</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--atax-theme-node-border)] pt-4">
+                <div className="text-[10px] text-[var(--atax-theme-text-muted)]">
+                  Aggregate score is derived from the five dials. Domain is tag-matched, not numerically scored.
+                </div>
+                <Button variant="primary" size="md" onClick={()=>void save()} disabled={saving}>
+                  <Save className="w-3.5 h-3.5"/>{saving ? 'Saving…' : 'Save profile'}
+                </Button>
+              </div>
+            </div>
+          </Surface>
         </div>
       )}
-
-      {/* All Models Table */}
-      <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] overflow-x-auto">
-        <table className="w-full text-left border-collapse text-xs">
-          <thead>
-            <tr className="border-b border-[var(--atax-theme-node-border)] text-[11px] uppercase tracking-wider text-[var(--atax-theme-text)]/60">
-              <th className="py-2.5 px-3">Model</th>
-              <th className="py-2.5 px-3">Provider</th>
-              <th className="py-2.5 px-3">Score (0–100)</th>
-              <th className="py-2.5 px-3 text-right">Accounts</th>
-              <th className="py-2.5 px-3 text-right">Safe Remaining</th>
-              <th className="py-2.5 px-3">Enabled</th>
-              <th className="py-2.5 px-3 text-right">Action</th>
-            </tr>
-          </thead>
-          <tbody>
-            {models.map((m) => {
-              const score = draftScores[m.modelId] ?? m.intelligenceScore;
-              const enabled = draftEnabled[m.modelId] ?? m.enabled;
-              const dirty =
-                score !== m.intelligenceScore || enabled !== m.enabled;
-              return (
-                <tr
-                  key={m.modelId}
-                  onClick={() => setSelectedModelId(m.modelId)}
-                  className={`border-b border-[var(--atax-theme-node-border)]/50 cursor-pointer ${
-                    selectedModelId === m.modelId
-                      ? 'bg-[var(--atax-theme-accent)]/10'
-                      : 'hover:bg-[var(--atax-theme-canvas-panel-strong)]/40'
-                  }`}
-                >
-                  <td className="py-2 px-3">
-                    <div className="font-medium text-[var(--atax-theme-node-text)]">{m.displayName}</div>
-                    <div className="font-mono text-[10px] text-[var(--atax-theme-text)]/55">{m.modelId}</div>
-                  </td>
-                  <td className="py-2 px-3">
-                    <span className="inline-flex items-center gap-1.5 font-mono text-[11px]">
-                      <span
-                        className="w-2 h-2 rounded-full"
-                        style={{ backgroundColor: providerColor(m.providerId) }}
-                      />
-                      {m.providerId}
-                    </span>
-                  </td>
-                  <td className="py-2 px-3" onClick={(e) => e.stopPropagation()}>
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step={0.5}
-                      value={score}
-                      onChange={(e) =>
-                        setDraftScores((prev) => ({
-                          ...prev,
-                          [m.modelId]: Math.min(100, Math.max(0, Number(e.target.value) || 0)),
-                        }))
-                      }
-                      aria-label={`Score for ${m.modelId}`}
-                      className="w-20 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] px-2 py-1 text-xs font-mono text-[var(--atax-theme-node-text)]"
-                    />
-                  </td>
-                  <td className="py-2 px-3 text-right font-mono">{m.accountCount}</td>
-                  <td className="py-2 px-3 text-right font-mono">{m.remainingSafeCalls}</td>
-                  <td className="py-2 px-3" onClick={(e) => e.stopPropagation()}>
-                    <input
-                      type="checkbox"
-                      checked={enabled}
-                      onChange={(e) =>
-                        setDraftEnabled((prev) => ({ ...prev, [m.modelId]: e.target.checked }))
-                      }
-                      aria-label={`Enable ${m.modelId}`}
-                      className="accent-[var(--atax-theme-accent)]"
-                    />
-                  </td>
-                  <td className="py-2 px-3 text-right" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
-                      disabled={!dirty || savingModelId === m.modelId}
-                      onClick={() => void handleSaveScore(m)}
-                      className="px-2.5 py-1 rounded-xs border border-[var(--atax-theme-node-border)] text-[11px] font-medium hover:border-[var(--atax-theme-accent)] disabled:opacity-40 cursor-pointer"
-                    >
-                      {savingModelId === m.modelId ? 'Saving...' : 'Save'}
-                    </button>
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
     </div>
   );
 }
