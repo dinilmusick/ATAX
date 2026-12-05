@@ -45,3 +45,8 @@ export function inspectRemoteCi(
   credentialEntry: { token: string; accountId?: string | null; metadata?: Record<string, unknown> } | null | undefined,
   fetcher?: typeof fetch
 ): Promise<Record<string, unknown>>;
+
+export function listInferenceModels(
+  args: { provider:string; alias:string; token:string; metadata?:Record<string,unknown> },
+  fetcher?: typeof fetch
+): Promise<{ok:boolean;provider:string;alias:string;models:Array<{modelId:string;displayName:string;provider:string;alias:string}>;statusCode:number;summary:string}>;
