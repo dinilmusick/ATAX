@@ -2267,15 +2267,31 @@ export function createSubstrateService(
   async function getIntelligenceRouterModels(): Promise<IntelligenceModelsSubstrateResponse> {
     const api = resolveApi();
     const fetchedAt = new Date().toISOString();
-    const [modelsRes, capRes] = await Promise.all([
+    const [modelsRes, capRes, acctCountsRes] = await Promise.all([
       api.selectAll(
         'atax_intelligence_models?select=model_id,provider_id,runtime_model_id,display_name,dimensions,domain_tags,capabilities,confidence,score_version,enabled,live_verified_at,live_source,updated_at,provider_variants&order=display_name.asc,model_id.asc'
       ),
       api.selectAll(
         'atax_inference_capacity?select=provider_id,account_alias,model_id,quota_total,reserved_calls,completed_calls,observed_remaining_calls,safety_fraction,enabled,reset_at'
       ),
+      api.callRpc('atax_inference_provider_account_counts_v1').catch(() => ({
+        ok: false as const,
+        error: 'Account counts unavailable',
+      })),
     ]);
     if (!modelsRes.ok) throw new Error(modelsRes.error || 'Unable to read intelligence models from Supabase.');
+
+    const vaultAccountCounts = new Map<string, number>();
+    if (acctCountsRes.ok) {
+      const rawCounts = asRecord(acctCountsRes.rows[0]?.value);
+      for (const [prov, cnt] of Object.entries(rawCounts)) {
+        const key = prov.trim().toLowerCase();
+        const num = Number(cnt);
+        if (key && Number.isFinite(num) && num >= 0) {
+          vaultAccountCounts.set(key, Math.trunc(num));
+        }
+      }
+    }
 
     const capByModel = new Map<string, { accounts:Set<string>; safeQuota:number; remaining:number; completed:number; reserved:number }>();
     if (capRes.ok) {
@@ -2315,10 +2331,13 @@ export function createSubstrateService(
         dimensions[key] = Number.isFinite(v) ? v : 0;
       }
       const cap = capByModel.get(modelId);
-      const providerId = String(m.provider_id || '');
-      const variant = { providerId, modelId, accountCount: cap ? cap.accounts.size : 0 };
+      const providerId = String(m.provider_id || '').trim().toLowerCase();
+      const variantAccountCount = Math.max(cap ? cap.accounts.size : 0, vaultAccountCounts.get(providerId) ?? 0);
+      const variant = { providerId, modelId, accountCount: variantAccountCount };
       const existing = groups.get(canonicalModelId);
       if (!existing) {
+        const providerAccountMap = new Map<string, number>();
+        if (variantAccountCount > 0) providerAccountMap.set(providerId, variantAccountCount);
         groups.set(canonicalModelId, {
           modelId: canonicalModelId,
           canonicalModelId,
@@ -2336,12 +2355,13 @@ export function createSubstrateService(
           liveVerifiedAt: typeof m.live_verified_at === 'string' ? m.live_verified_at : null,
           liveSource: typeof m.live_source === 'string' ? m.live_source : null,
           updatedAt: typeof m.updated_at === 'string' ? m.updated_at : null,
-          accountCount: cap ? cap.accounts.size : 0,
+          accountCount: variantAccountCount,
           totalSafeQuota: cap ? cap.safeQuota : 0,
           remainingSafeCalls: cap ? cap.remaining : 0,
           completedCalls: cap ? cap.completed : 0,
           reservedCalls: cap ? cap.reserved : 0,
           _variantIds:[modelId],
+          _providerAccountMap: providerAccountMap,
         });
       } else {
         existing.providers.push(variant);
@@ -2350,7 +2370,11 @@ export function createSubstrateService(
         existing.intelligenceScore = (existing.intelligenceScore + Number(m.intelligence_score ?? 0)) / 2;
         existing.domainTags = [...new Set([...existing.domainTags, ...asArray(m.domain_tags).map(String).map(v=>v.toLowerCase()).filter(Boolean)])];
         existing.capabilities = [...new Set([...existing.capabilities, ...asArray(m.capabilities).map(String)])];
-        existing.accountCount += cap ? cap.accounts.size : 0;
+        const prevProvCount = existing._providerAccountMap.get(providerId) ?? 0;
+        if (variantAccountCount > prevProvCount) {
+          existing._providerAccountMap.set(providerId, variantAccountCount);
+        }
+        existing.accountCount = Array.from(existing._providerAccountMap.values()).reduce((sum: number, n: number) => sum + n, 0);
         existing.totalSafeQuota += cap ? cap.safeQuota : 0;
         existing.remainingSafeCalls += cap ? cap.remaining : 0;
         existing.completedCalls += cap ? cap.completed : 0;
@@ -2358,7 +2382,7 @@ export function createSubstrateService(
         existing.confidence = Math.min(existing.confidence, Number(m.confidence ?? 0.5));
       }
     }
-    const models = [...groups.values()].map(({_variantIds,...model}) => ({...model, dimensions:Object.fromEntries(Object.entries(model.dimensions).map(([k,v])=>[k,Math.round(Number(v)*100)/100]))}));
+    const models = [...groups.values()].map(({_variantIds,_providerAccountMap,...model}) => ({...model, dimensions:Object.fromEntries(Object.entries(model.dimensions).map(([k,v])=>[k,Math.round(Number(v)*100)/100]))}));
     return { models, fetchedAt };
   }
 
