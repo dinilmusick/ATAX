@@ -1,6 +1,7 @@
 -- Formalize multidimensional intelligence profiles and domain-tag routing.
 alter table if exists public.atax_intelligence_models
   add column if not exists canonical_model_id text,
+  add column if not exists provider_model_id text,
   add column if not exists domain_tags text[] not null default '{}';
 
 update public.atax_intelligence_models
@@ -140,3 +141,67 @@ $$;
 
 revoke all on function public.atax_work_intelligence_update_v1(text,uuid,jsonb,text[]) from public;
 grant execute on function public.atax_work_intelligence_update_v1(text,uuid,jsonb,text[]) to service_role;
+
+
+create index if not exists atax_intelligence_models_provider_model_idx
+  on public.atax_intelligence_models(provider_id, provider_model_id);
+
+create or replace function public.atax_intelligence_model_catalog_refresh_v1(entries_in jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  entry jsonb;
+  provider text;
+  remote_id text;
+  storage_id text;
+  touched_providers text[] := '{}';
+  touched_count integer := 0;
+begin
+  if jsonb_typeof(coalesce(entries_in, '[]'::jsonb)) <> 'array' then
+    raise exception 'entries_in must be an array';
+  end if;
+
+  for entry in select value from jsonb_array_elements(coalesce(entries_in, '[]'::jsonb))
+  loop
+    provider := btrim(entry->>'providerId');
+    remote_id := btrim(entry->>'providerModelId');
+    if provider = '' or remote_id = '' then continue; end if;
+    storage_id := provider || ':' || remote_id;
+    touched_providers := array_append(touched_providers, provider);
+    insert into public.atax_intelligence_models
+      (model_id, provider_id, provider_model_id, canonical_model_id, display_name, dimensions,
+       intelligence_score, capabilities, confidence, score_version, domain_tags, evidence, enabled)
+    values
+      (storage_id, provider, remote_id,
+       coalesce(nullif(entry->>'canonicalModelId',''), lower(remote_id)),
+       coalesce(nullif(entry->>'displayName',''), remote_id),
+       '{"reasoning":0,"planning":0,"tool_use":0,"context":0,"execution":0}'::jsonb,
+       0, '{}', 0, 'v3-live-provider-catalog',
+       '{}', jsonb_build_object('source','live_provider_probe'), true)
+    on conflict (model_id) do update set
+      provider_model_id = excluded.provider_model_id,
+      canonical_model_id = excluded.canonical_model_id,
+      display_name = excluded.display_name,
+      enabled = true,
+      updated_at = now();
+    touched_count := touched_count + 1;
+  end loop;
+
+  delete from public.atax_intelligence_models m
+  where m.score_version = 'v3-live-provider-catalog'
+    and m.provider_id = any(touched_providers)
+    and not exists (
+      select 1 from jsonb_array_elements(coalesce(entries_in, '[]'::jsonb)) e
+      where btrim(e->>'providerId') = m.provider_id
+        and m.provider_model_id = btrim(e->>'providerModelId')
+    );
+
+  return jsonb_build_object('discovered', touched_count, 'providers', array(select distinct unnest(touched_providers)));
+end;
+$$;
+
+revoke all on function public.atax_intelligence_model_catalog_refresh_v1(jsonb) from public;
+grant execute on function public.atax_intelligence_model_catalog_refresh_v1(jsonb) to service_role;
