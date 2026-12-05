@@ -2371,6 +2371,52 @@ export function createSubstrateService(
     return { updated:results.length, models:results };
   }
 
+  async function refreshInferenceModelCatalog(): Promise<Record<string, unknown>> {
+    const owner = String((env as Record<string, unknown>).MCP_ATAX_OWNER_JWT_SUBJECT || '').trim();
+    if (!owner) throw new Error('MCP_ATAX_OWNER_JWT_SUBJECT is required for live inference model probing.');
+    const principal = { authMethod:'jwt', id:owner };
+    if (!isOwnerPrincipal(env as Record<string, string | undefined>, principal)) throw new Error('Inference model probe is not authorized.');
+    const accounts = buildUnifiedAccounts(env as Record<string, string | undefined>, principal, []);
+    const inference = accounts.filter((a:any) => INFERENCE_PROVIDER_IDS.has(String(a.provider)));
+    const entries:any[] = [];
+    const probedProviders = new Set<string>();
+    const failures:any[] = [];
+    for (const account of inference) {
+      if (account.enabled === false) continue;
+      const result = await listInferenceModels({
+        provider:String(account.provider),
+        alias:String(account.alias),
+        token:String(account.token),
+        metadata:account.metadata || {},
+      });
+      if (!result.ok) {
+        failures.push({provider:account.provider,alias:account.alias,statusCode:result.statusCode,summary:result.summary});
+        continue;
+      }
+      probedProviders.add(String(account.provider));
+      for (const model of result.models) entries.push({
+        provider_id:String(model.provider),
+        model_id:String(model.modelId),
+        display_name:String(model.displayName),
+        account_alias:String(model.alias),
+      });
+    }
+    const api = resolveApi();
+    const synced = await api.callRpc('atax_intelligence_model_catalog_refresh_v1', {
+      entries_in:entries,
+      probed_providers_in:[...probedProviders],
+    });
+    if (!synced.ok) throw new Error(synced.error || 'Unable to synchronize live inference model catalog.');
+    return {
+      synchronized: true,
+      providersProbed:[...probedProviders],
+      modelsSeen:entries.length,
+      failures,
+      result:asRecord(synced.rows[0]?.value),
+      fetchedAt:new Date().toISOString(),
+    };
+  }
+
   return {
     getSystemsGraph,
     getVisionsGoalsGraph,
