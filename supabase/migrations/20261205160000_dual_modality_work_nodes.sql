@@ -476,3 +476,13 @@ BEGIN
   );
 END;
 $function$;
+
+-- Admin sweep wrapper for immediate internal agent inference dispatch outside the 4-hour cron
+CREATE OR REPLACE FUNCTION public.atax_work_node_admin_sweep_v1(limit_in integer DEFAULT 10)
+RETURNS jsonb
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+  SELECT public.atax_work_trigger_trickle_v2(limit_in);
+$function$;
