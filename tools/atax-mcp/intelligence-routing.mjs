@@ -17,7 +17,7 @@ export function normalizeIntelligenceRequirement(input = {}) {
     if (!Number.isFinite(value) || value < 0 || value > 100) throw new RangeError(`intelligence ${key} must be 0..100`);
     dimensions[key] = value;
   }
-  const minimum = Number.isFinite(input.minimum) ? input.minimum : Math.max(...Object.values(dimensions));
+  const minimum = Number.isFinite(input.minimum) ? input.minimum : 0;
   if (minimum < 0 || minimum > 100) throw new RangeError('intelligence minimum must be 0..100');
   const weights = {};
   for (const key of SCORE_DIMENSIONS) {
@@ -73,15 +73,18 @@ export function intelligenceFit(requirement, profile) {
   const fit = weightedMax > 0 ? weighted / weightedMax : 1;
   const minimumScore = Math.min(...SCORE_DIMENSIONS.map(k => Number(p.dimensions[k] ?? 0)));
   const profileDomains = new Set(p.domainTags);
+  const missingDimensions = SCORE_DIMENSIONS.filter(k => Number(p.dimensions[k] ?? 0) < Number(req.dimensions[k] ?? 0));
   const missingDomains = req.domainTags.filter(tag => !profileDomains.has(tag));
   const missingCapabilities = req.requiredCapabilities.filter(cap => !new Set(p.requiredCapabilities).has(cap));
   const eligible = minimumScore >= Math.min(req.minimum, 100)
+    && missingDimensions.length === 0
     && missingDomains.length === 0
     && missingCapabilities.length === 0;
   return Object.freeze({
     fit,
     eligible,
     minimumScore,
+    missingDimensions,
     missingDomains,
     missingCapabilities,
     dimensionFit:Object.freeze(scores),
@@ -96,8 +99,9 @@ export function rankIntelligenceCandidates(requirement, candidates = [], now = D
     const deadlineUrgency = Number.isFinite(deadlineAt) ? 1 / Math.max(1, deadlineAt - now) : 0;
     const quota = Number.isFinite(candidate.quotaRemaining) ? Math.max(0, candidate.quotaRemaining) : 1;
     const health = candidate.healthy === false ? 0 : 1;
-    const score = fit.eligible ? fit.fit * 100 + deadlineUrgency * 1000000 + health * 0.01 + Math.min(1, quota) * 0.01 : 0;
-    return { ...candidate, suitability: fit, routingScore: score };
+    const available = health === 1 && quota > 0;
+    const score = fit.eligible && available ? fit.fit * 100 + deadlineUrgency * 1000000 + health * 0.01 + Math.min(1, quota) * 0.01 : 0;
+    return { ...candidate, available, suitability: fit, routingScore: score };
   }).sort((a,b)=>b.routingScore-a.routingScore || String(a.modelId ?? '').localeCompare(String(b.modelId ?? '')));
 }
 
