@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Check, Gauge, Save, Tag } from 'lucide-react';
 import type { IntelligenceModelsSubstrateResponse, IntelligenceRouterModelRecord } from '../types/substrate';
+import { Button } from './ui/Button';
 
 const DIALS = ['reasoning', 'planning', 'tool_use', 'context', 'execution'] as const;
 type Dial = (typeof DIALS)[number];
@@ -179,12 +180,15 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange }: Intelli
           const active = selectedGroup?.key === group.key;
           const scored = group.models.some(isScored);
           return (
-            <button
+            <Button
               key={group.key}
               type="button"
+              variant="tile"
+              size="none"
+              themeSurface="tile"
               onDoubleClick={() => setSelectedKey(group.key)}
               onClick={() => setSelectedKey(group.key)}
-              className={`text-left rounded-sm border p-3 bg-[var(--atax-theme-canvas-panel)] hover:border-[var(--atax-theme-accent)] ${active ? 'border-[var(--atax-theme-accent)]' : 'border-[var(--atax-theme-node-border)]'}`}
+              className={`text-left p-3 min-h-[130px] ${active ? 'border-[var(--atax-theme-accent)]' : ''}`}
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
@@ -206,7 +210,7 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange }: Intelli
                   <span key={DIALS[i]} title={LABELS[DIALS[i]]} className="w-5 h-5 rounded-full border border-[var(--atax-theme-node-border)] flex items-center justify-center text-[7px] font-mono">{Math.round(v / 10)}</span>
                 ))}
               </div>
-            </button>
+            </Button>
           );
         })}
       </div>
