@@ -78,6 +78,7 @@ import type {
   SavedNodePositionsMap,
   ScriptNodeItem,
   StickyNoteItem,
+  StickyNoteType,
   TaskChecklistStepItem,
   TaskExecutionActorType,
   TaskGraphNodeData,
@@ -146,6 +147,7 @@ import {
   DEFAULT_NODE_BODY_COLORS,
   defaultPortLabelsForBranching,
   ensureUniqueStickyNoteName,
+  formatRuleSetText,
   getEncompassedScopeKey,
   getVariableDefinitionsForScopes,
   loadAttachedCapabilities,
@@ -168,6 +170,7 @@ import {
   loadWorkflows,
   NODE_COLOR_PRESETS,
   type NodePortSchemasMap,
+  parseRuleSetText,
   pullVisualStateFromServer,
   resolveNodeBodyColor,
   resolveScopedContextNotes,
@@ -1204,6 +1207,49 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     });
   }, []);
 
+  const handleUpdateNoteType = useCallback((id: string, noteType: StickyNoteType) => {
+    setStickyNotes((prev) => {
+      const next = prev.map((n) => {
+        if (n.id !== id) return n;
+        if (noteType === 'rule_set') {
+          const rules =
+            Array.isArray(n.rules) && n.rules.length > 0
+              ? n.rules
+              : parseRuleSetText(n.text);
+          return {
+            ...n,
+            noteType: 'rule_set' as const,
+            rules,
+            text: formatRuleSetText(rules),
+          };
+        }
+        return {
+          ...n,
+          noteType: 'context' as const,
+        };
+      });
+      saveStickyNotes(next);
+      return next;
+    });
+  }, []);
+
+  const handleUpdateNoteRules = useCallback((id: string, rules: string[]) => {
+    setStickyNotes((prev) => {
+      const next = prev.map((n) =>
+        n.id === id
+          ? {
+              ...n,
+              noteType: 'rule_set' as const,
+              rules,
+              text: formatRuleSetText(rules),
+            }
+          : n
+      );
+      saveStickyNotes(next);
+      return next;
+    });
+  }, []);
+
   const handleUpdateNoteColor = useCallback((id: string, color: string) => {
     setStickyNotes((prev) => {
       const next = prev.map((n) => (n.id === id ? { ...n, color } : n));
@@ -1896,8 +1942,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             style: { width: n.width, height: n.height, zIndex: 15 },
             data: {
               id: n.id,
+              noteType: n.noteType || 'context',
               name: n.name,
               text: n.text,
+              rules: n.rules,
               color: n.color,
               sourceNoteId: n.sourceNoteId,
               isProxy: n.isProxy,
@@ -1908,6 +1956,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               usageCount,
               hideHandles: isTaskInternalScope,
               disableFloat: true,
+              onUpdateNoteType: handleUpdateNoteType,
+              onUpdateRules: handleUpdateNoteRules,
               onUpdateName: handleUpdateNoteName,
               onUpdateText: handleUpdateNoteText,
               onUpdateColor: handleUpdateNoteColor,
@@ -2392,6 +2442,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       handleResizeGroup,
       handleUpdateNoteName,
       handleUpdateNoteText,
+      handleUpdateNoteType,
+      handleUpdateNoteRules,
       handleUpdateNoteColor,
       handleDeleteNote,
       handleResizeNote,
