@@ -6,7 +6,7 @@ import {
 } from './server/humanTaskWorkspace.ts';
 import { createSubstrateService } from './server/supabaseSubstrate.ts';
 import { canonicalizeAppUrl, createAtaxWorkerRegistry } from './server/ataxWorkerRegistry';
-import { executeAtaxWorkTrigger, syncInferenceCapacity } from './server/ataxInferenceTrickle';
+import { executeAtaxWorkTrigger, refreshInferenceModelCatalog, syncInferenceCapacity } from './server/ataxInferenceTrickle';
 import { inspectSupabaseConnection } from './server/supabaseVault.ts';
 import { handleConsentApi, renderConsentPage } from './server/oauthConsent.ts';
 import {
@@ -61,7 +61,10 @@ async function substrateResponse(path: string, env: Record<string, unknown>) {
     if (path === '/api/substrate/skills') return json(await service.getSkillsCatalog());
     if (path === '/api/substrate/capabilities') return json(await service.getCapabilitiesCatalog());
     if (path === '/api/substrate/workers') return json(await service.getActiveWorkers());
-    if (path === '/api/substrate/intelligence-models') return json(await service.getIntelligenceRouterModels());
+    if (path === '/api/substrate/intelligence-models') {
+      await refreshInferenceModelCatalog(env).catch(() => undefined);
+      return json(await service.getIntelligenceRouterModels());
+    }
     return json({ error: 'Not found' }, 404);
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Supabase substrate unavailable.';
