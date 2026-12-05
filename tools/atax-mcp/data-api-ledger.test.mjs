@@ -287,7 +287,7 @@ test('Allowlist 2.2: All 83 canonical ATAX functions are allowed without excepti
     'atax_work_node_query_graph_v1',
     'atax_work_node_claim_socket_v1',
     'atax_work_node_commit_socket_v1',
-    'atax_work_trigger_trickle_v2',
+    'atax_work_node_admin_sweep_v1',
   ];
 
   for (const name of expected) {
