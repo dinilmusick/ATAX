@@ -1,7 +1,7 @@
 import { openControlPlaneLedger } from '../tools/atax-mcp/data-api-ledger.mjs';
 import { isOwnerPrincipal } from '../tools/atax-mcp/provider-accounts.mjs';
 import { loadMcpRuntimeConfig } from '../tools/atax-mcp/ledger-config.mjs';
-import { AI_PROVIDER_ENDPOINTS, INFERENCE_PROVIDER_IDS, configuredInferenceAccounts, executeWeightedInference } from '../tools/atax-mcp/inference-tools.mjs';
+import { AI_PROVIDER_ENDPOINTS, INFERENCE_PROVIDER_IDS, configuredInferenceAccounts, executeWeightedInference, probeProviderModels } from '../tools/atax-mcp/inference-tools.mjs';
 
 export interface AtaxTriggerExecutionResult {
   ok: boolean;
@@ -65,6 +65,16 @@ function capacityEntries(env: Record<string, unknown>, catalog: Array<Record<str
     }
   }
   return entries;
+}
+
+export async function refreshInferenceModelCatalog(env: Record<string, unknown>) {
+  const db = await openControlPlaneLedger(env as Record<string, string | undefined>);
+  const entries: Array<Record<string, unknown>> = [];
+  for (const providerId of INFERENCE_PROVIDER_IDS) {
+    const models = await probeProviderModels(env, providerId);
+    for (const model of models) entries.push(model);
+  }
+  return db.rpc('atax_intelligence_model_catalog_refresh_v1', { entries_in: entries });
 }
 
 export async function syncInferenceCapacity(env: Record<string, unknown>) {
@@ -141,6 +151,7 @@ export async function executeAtaxWorkTrigger(
           intelligence_score: intelligenceScore,
           dimensions: model.dimensions ?? {},
           capabilities: model.capabilities ?? [],
+          domainTags: model.domain_tags ?? model.domainTags ?? [],
           confidence: model.confidence ?? 0,
         },
         hydrated_context_in: { triggerId, socketType, socketId, payload },
@@ -158,7 +169,7 @@ export async function executeAtaxWorkTrigger(
       system,
       providerId,
       alias: accountAlias,
-      model: modelId,
+      model: String(model.provider_model_id || modelId),
       maxTokens: 4096,
       includePaid: payload.allowPaid === true,
     }, principal, resolvedEnv, fetcher, db, triggerId, workerId);
