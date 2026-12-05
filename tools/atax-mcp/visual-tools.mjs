@@ -50,6 +50,7 @@ import {
   listWorkflows,
   resetNodePosition,
   resetVisualState,
+  resolveApplicableConstraints,
   setNodeColor,
   setNodeDeadline,
   setNodePortSchema,
@@ -239,6 +240,13 @@ export const visualTools = [
       const scopeTaskSteps = (state.taskSteps || []).filter((t) => t.scopeKey === scopeKey);
       const scopeEdges = state.customEdges.filter((e) => e.scopeKey === scopeKey);
       const scopePositions = state.savedPositions[scopeKey] || {};
+      const resolvedConstraints = resolveApplicableConstraints({
+        targetScopeKey: scopeKey,
+        parentScopeKeys:
+          scopeKey !== 'root' && scopeKey !== 'visions:root'
+            ? ['visions:root', 'root']
+            : [],
+      });
 
       let workflowMeta = null;
       let workflowCapabilityNodes = [];
@@ -418,6 +426,8 @@ export const visualTools = [
         workflowAspectNodes,
         workflowSubWorkflowNodes,
         stickyNotes: scopeSticky,
+        inheritedRuleSets: resolvedConstraints.ruleSets,
+        constraints: resolvedConstraints.constraints,
         groupBoxes: scopeGroups,
         customEdges: scopeEdges,
         savedPositions: scopePositions,
@@ -543,11 +553,14 @@ export const visualTools = [
   // 5. Sticky note create
   tool(
     'atax_visual_sticky_note_create',
-    'Create a visual sticky note on the canvas with text, color, and coordinates',
+    'Create a visual sticky note on the canvas with type (context or rule_set), text/rules, color, and coordinates',
     'atax:write',
     one('create sticky note', {
       scope_key: S.text('Canvas scope (e.g. "root", "systems", "vision:<id>", "goal:<id>")', 120),
-      text: { type: 'string', description: 'Note markdown content', maxLength: 4000 },
+      note_type: { type: 'string', enum: ['context', 'rule_set'], description: 'Sticky note type (context for reference context, rule_set for numbered execution constraints)' },
+      name: S.optText('Optional sticky note title', 120),
+      text: { type: 'string', description: 'Note markdown content (or numbered rules for rule_set)', maxLength: 4000 },
+      rules: { type: 'array', maxItems: 100, items: S.text('Constraint rule statement', 500), description: 'Numbered constraint statements when note_type is rule_set' },
       x: S.int('Canvas X coordinate', -100000, 100000),
       y: S.int('Canvas Y coordinate', -100000, 100000),
       color: S.optText('Color hex (e.g. #FEF08A Canary, #BBF7D0 Mint, #BAE6FD Sky, #FED7AA Peach, #FECDD3 Rose)', 32),
@@ -557,7 +570,10 @@ export const visualTools = [
     async (args) => {
       const created = addStickyNote({
         scopeKey: args.scope_key,
+        noteType: args.note_type,
+        name: args.name,
         text: args.text,
+        rules: args.rules,
         x: args.x,
         y: args.y,
         color: args.color,
@@ -571,11 +587,14 @@ export const visualTools = [
   // 6. Sticky note update
   tool(
     'atax_visual_sticky_note_update',
-    'Update text, color, position, or dimensions of an existing visual sticky note',
+    'Update type, rules, text, color, position, or dimensions of an existing visual sticky note',
     'atax:write',
     one('update sticky note', {
       id: S.text('Sticky note ID', 120),
+      note_type: { type: 'string', enum: ['context', 'rule_set'], description: 'Updated sticky note type' },
+      name: S.optText('Updated sticky note title', 120),
       text: { type: 'string', description: 'Updated text content', maxLength: 4000 },
+      rules: { type: 'array', maxItems: 100, items: S.text('Constraint rule statement', 500), description: 'Updated numbered constraint statements for rule_set' },
       color: S.optText('Updated color hex', 32),
       x: { type: 'integer', minimum: -100000, maximum: 100000, description: 'Updated X coordinate' },
       y: { type: 'integer', minimum: -100000, maximum: 100000, description: 'Updated Y coordinate' },
@@ -583,7 +602,17 @@ export const visualTools = [
       height: { type: 'integer', minimum: 80, maximum: 1200, description: 'Updated height' },
     }, ['id']),
     async (args) => {
-      const updated = updateStickyNote(args.id, args);
+      const updated = updateStickyNote(args.id, {
+        ...(args.note_type !== undefined ? { noteType: args.note_type } : {}),
+        ...(args.name !== undefined ? { name: args.name } : {}),
+        ...(args.text !== undefined ? { text: args.text } : {}),
+        ...(args.rules !== undefined ? { rules: args.rules } : {}),
+        ...(args.color !== undefined ? { color: args.color } : {}),
+        ...(args.x !== undefined ? { x: args.x } : {}),
+        ...(args.y !== undefined ? { y: args.y } : {}),
+        ...(args.width !== undefined ? { width: args.width } : {}),
+        ...(args.height !== undefined ? { height: args.height } : {}),
+      });
       return { success: true, stickyNote: updated };
     }
   ),
