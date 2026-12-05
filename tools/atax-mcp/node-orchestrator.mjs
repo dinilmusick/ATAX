@@ -207,7 +207,7 @@ export class NodeOrchestrator {
     this.pendingDecomposeQueue.push(node.id);
     if (this._useRemoteRpc()) {
       try {
-        await this.db.rpc('atax_work_trigger_trickle_v2', { limit_in: 4 });
+        await this.db.rpc('atax_work_node_admin_sweep_v1', { limit_in: 4 });
       } catch {
         // Non-fatal: trigger remains queued in atax_work_triggers for the 4-hour cron sweep
       }
@@ -528,7 +528,7 @@ export class NodeOrchestrator {
       return { swept: true, limit, ...hookRes };
     }
     if (this._useRemoteRpc()) {
-      const res = await this.db.rpc('atax_work_trigger_trickle_v2', { limit_in: limit });
+      const res = await this.db.rpc('atax_work_node_admin_sweep_v1', { limit_in: limit });
       return {
         swept: true,
         limit,
