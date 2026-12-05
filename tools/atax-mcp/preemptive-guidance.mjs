@@ -58,11 +58,15 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
     if (result?.claimed && result?.socket) {
       const sock = result.socket;
       const isDecompose = sock.socketKind === 'decompose';
+      const constraintCount = Array.isArray(sock.constraints) ? sock.constraints.length : 0;
+      const constraintNotice = constraintCount > 0
+        ? ` ${constraintCount} constraint rule(s) apply.`
+        : '';
       return {
         modality: 'imperative_execution',
-        systemNotice: isDecompose
+        systemNotice: (isDecompose
           ? `Claimed decompose socket "${sock.title}" (${sock.level}). Subdivide it into child nodes and call atax_commit_socket with childNodes.`
-          : `Claimed leaf execute socket "${sock.title}". Complete the work externally and call atax_commit_socket with result and evidence.`,
+          : `Claimed leaf execute socket "${sock.title}". Complete the work externally and call atax_commit_socket with result and evidence.`) + constraintNotice,
         recommendedNextCalls: [
           {
             tool: 'atax_commit_socket',
