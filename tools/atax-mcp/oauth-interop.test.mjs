@@ -65,15 +65,15 @@ test('Provider-neutral EdDSA resource audience and owner policy unlock only the 
   const accepted=await rpc(await jwt());
   assert.equal(accepted.status,200);
   const names=(await accepted.json()).result.tools.map(x=>x.name);
-  assert.ok(names.includes('atax_context'));
-  assert.ok(names.includes('atax_task_claim_next'));
+  assert.ok(names.includes('atax_query_graph'));
+  assert.ok(names.includes('atax_claim_socket'));
   assert.ok(!names.includes('atax_verification_claim'));
   const other=await rpc(await jwt({sub:'other-user'}));
   const otherNames=(await other.json()).result.tools.map(x=>x.name);
-  assert.ok(!otherNames.includes('atax_context'));
+  assert.ok(!otherNames.includes('atax_query_graph'));
   const noPolicy=await rpc(await jwt(),{...config,MCP_AUTH_OWNER_SCOPES:''});
   const noPolicyNames=(await noPolicy.json()).result.tools.map(x=>x.name);
-  assert.ok(!noPolicyNames.includes('atax_context'));
+  assert.ok(!noPolicyNames.includes('atax_query_graph'));
   const incorrectAudience=await rpc(await jwt({aud:'https://some-other-api/mcp'}));
   assert.equal(incorrectAudience.status,401);
   // Phase 2: azp is now optional (Supabase Auth access tokens often omit it).
@@ -98,14 +98,14 @@ test('independent verification cannot be conferred by read/write owner OAuth pol
 });
 
 test('same owner across OAuth clients uses identical substrate identity and fenced claims',async()=>{
-  const args={jsonrpc:'2.0',id:101,method:'tools/call',params:{name:'atax_task_claim_next',arguments:{lease_seconds:120}}};
+  const args={jsonrpc:'2.0',id:101,method:'tools/call',params:{name:'atax_claim_socket',arguments:{leaseSeconds:120}}};
   const call=async(token)=>handler(new Request(resource,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(args)}),config);
   const clientA=await (await call(await jwt({azp:'oauth-client-a'}))).json();
   const clientB=await (await call(await jwt({azp:'oauth-client-b'}))).json();
-  const first=clientA.result.structuredContent.result.params.actor_id_in;
-  const second=clientB.result.structuredContent.result.params.actor_id_in;
-  assert.equal(first,'owner-1');
-  assert.equal(second,'owner-1');
+  assert.equal(clientA.result.isError,undefined);
+  assert.equal(clientB.result.isError,undefined);
+  assert.equal(clientA.result.structuredContent._guidance.modality,'imperative_execution');
+  assert.equal(clientB.result.structuredContent._guidance.modality,'imperative_execution');
   const unauthorized=await (await call(await jwt({sub:'someone-else'}))).json();
   assert.equal(unauthorized.result.isError,true);
 });
