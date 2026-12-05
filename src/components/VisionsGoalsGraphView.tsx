@@ -258,6 +258,33 @@ interface VisionsGoalsGraphViewProps {
   onLoadingChange?: (loading: boolean) => void;
 }
 
+const WORK_DIALS = ['reasoning','planning','tool_use','context','execution'] as const;
+type WorkDial = (typeof WORK_DIALS)[number];
+const WORK_DIAL_LABELS: Record<WorkDial,string> = { reasoning:'Reasoning', planning:'Planning', tool_use:'Tool Use', context:'Context', execution:'Execution' };
+
+function WorkIntelligenceEditor({ nodeType, nodeId, requirement, onSaved }: {
+  nodeType:'vision'|'goal'|'task'; nodeId:string;
+  requirement?: import('../types/substrate').WorkIntelligenceRequirement; onSaved?:()=>void;
+}) {
+  const initial = requirement?.dimensions || {reasoning:0,planning:0,tool_use:0,context:0,execution:0};
+  const [dimensions,setDimensions]=useState<Record<WorkDial,number>>({...initial});
+  const [tags,setTags]=useState<string[]>(requirement?.domainTags || []);
+  const [tag,setTag]=useState(''); const [saving,setSaving]=useState(false);
+  const save=async()=>{setSaving(true);try{const res=await fetch('/api/substrate/work-intelligence',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({nodeType,nodeId,dimensions,domainTags:tags})});if(!res.ok)throw new Error((await res.json().catch(()=>({})))?.error||`HTTP ${res.status}`);onSaved?.();}finally{setSaving(false)}};
+  const addTag=()=>{const n=tag.trim().toLowerCase().replace(/\\s+/g,'-');if(n&&!tags.includes(n))setTags(p=>[...p,n]);setTag('')};
+  return <div className="space-y-3 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)] p-3">
+    <div className="text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">WorkSocket intelligence</div>
+    <div className="grid grid-cols-5 gap-1">{WORK_DIALS.map(k=>{const v=dimensions[k]??0;const angle=-135+v*2.7;return <label key={k} className="flex flex-col items-center gap-1"><span className="text-[8px] uppercase text-[var(--atax-theme-text-muted)] text-center">{WORK_DIAL_LABELS[k]}</span><span className="relative w-9 h-9 rounded-full border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)]"><span className="absolute left-1/2 top-1/2 w-px h-3 origin-bottom bg-[var(--atax-theme-accent)]" style={{transform:`translate(-50%,-100%) rotate(${angle}deg)`}}/><span className="absolute left-1/2 top-1/2 w-1 h-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[var(--atax-theme-accent)]"/></span><input type="range" min={0} max={100} value={v} onChange={e=>setDimensions(p=>({...p,[k]:Number(e.target.value)}))} className="w-12 accent-[var(--atax-theme-accent)]" aria-label={WORK_DIAL_LABELS[k]}/><span className="font-mono text-[9px]">{v}</span></label>})}</div>
+    <div className="space-y-1.5"><div className="text-[9px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">Domain tags</div><div className="flex flex-wrap gap-1">{tags.map(t=><button key={t} type="button" onClick={()=>setTags(p=>p.filter(x=>x!==t))} className="px-1.5 py-0.5 rounded border border-[var(--atax-theme-node-border)] text-[9px]">{t} ×</button>)}</div><div className="flex gap-1"><input value={tag} onChange={e=>setTag(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();addTag()}}} placeholder="domain tag" className="flex-1 px-2 py-1 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[10px]"/><button type="button" onClick={addTag} className="px-2 rounded-xs border border-[var(--atax-theme-node-border)] text-[9px]">Add</button></div></div>
+    <button type="button" disabled={saving} onClick={()=>void save()} className="w-full px-2 py-1.5 rounded-xs border border-[var(--atax-theme-accent)] text-[10px] font-semibold disabled:opacity-50">{saving?'Saving…':'Save WorkSocket Requirement'}</button>
+  </div>;
+}
+
+function WorkFingerprint({ requirement }: { requirement?: import('../types/substrate').WorkIntelligenceRequirement }) {
+  const values=WORK_DIALS.map(k=>Math.round(Number(requirement?.dimensions?.[k]??0)/10));
+  return <div title="WorkSocket intelligence fingerprint" className="absolute right-2 bottom-2 z-20 grid grid-cols-5 gap-[2px] rounded-[3px] border border-[var(--atax-theme-node-border)]/70 bg-[var(--atax-theme-canvas-panel-strong)]/90 p-1 pointer-events-none">{values.map((v,i)=><span key={WORK_DIALS[i]} className="w-3 h-3 rounded-full border border-[var(--atax-theme-node-border)] flex items-center justify-center text-[6px] font-mono">{v}</span>)}</div>;
+}
+
 type SelectedGraphItem =
   | { kind: 'vision'; data: VisionGraphNodeData; isCustom?: boolean }
   | { kind: 'goal'; data: GoalGraphNodeData; isCustom?: boolean }
@@ -447,6 +474,8 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
         </div>
       </div>
 
+      <WorkFingerprint requirement={vision.workIntelligence} />
+
       <Handle
         id={`out-typed:${outputType}`}
         type="source"
@@ -575,6 +604,8 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
           </h3>
         </div>
       </div>
+
+      <WorkFingerprint requirement={goal.workIntelligence} />
 
       <Handle
         id={`out-typed:${outputType}`}
@@ -710,6 +741,8 @@ const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
           </h3>
         </div>
       </div>
+
+      <WorkFingerprint requirement={task.workIntelligence} />
 
       <Handle
         id={`out-typed:${outputType}`}
@@ -5585,6 +5618,9 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     />
                   </div>
                 )}
+                <WorkIntelligenceEditor nodeType="vision" nodeId={activeSelectedItem.data.id} requirement={activeSelectedItem.data.workIntelligence} />
+                <WorkIntelligenceEditor nodeType="goal" nodeId={activeSelectedItem.data.id} requirement={activeSelectedItem.data.workIntelligence} />
+                <WorkIntelligenceEditor nodeType="task" nodeId={activeSelectedItem.data.id} requirement={activeSelectedItem.data.workIntelligence} />
                 <NodePortFieldsSection
                   nodeId={activeSelectedItem.data.id}
                   nodeTitle={activeSelectedItem.data.title}
