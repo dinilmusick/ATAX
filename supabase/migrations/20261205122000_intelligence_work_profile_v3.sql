@@ -166,6 +166,10 @@ revoke all on function public.atax_work_intelligence_update_v1(text,uuid,jsonb,t
 grant execute on function public.atax_work_intelligence_update_v1(text,uuid,jsonb,text[]) to service_role;
 
 
+update public.atax_intelligence_models
+set dimensions = dimensions - 'domain'
+where dimensions ? 'domain';
+
 create index if not exists atax_intelligence_models_provider_model_idx
   on public.atax_intelligence_models(provider_id, provider_model_id);
 
