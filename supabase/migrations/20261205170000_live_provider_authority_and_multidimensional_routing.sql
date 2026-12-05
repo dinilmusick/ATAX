@@ -252,6 +252,73 @@ $;
 revoke all on function public.atax_intelligence_model_catalog_v2() from public,anon,authenticated;
 grant execute on function public.atax_intelligence_model_catalog_v2() to service_role;
 
+create or replace function public.atax_agent_attach_socket_v1(
+  agent_id_in uuid,socket_type_in text,socket_id_in text
+) returns jsonb language plpgsql security definer set search_path=public as $
+declare
+  a public.atax_agent_instances;
+  w public.atax_work_sockets;
+  req jsonb;
+  ad jsonb;
+  key text;
+  required numeric;
+  actual numeric;
+  tolerance numeric;
+  domain_tags text[];
+  agent_tags text[];
+  missing integer:=0;
+begin
+  select * into a from public.atax_agent_instances
+  where agent_id=agent_id_in and status in ('hydrated','opportunity')
+    and (expires_at is null or expires_at>now());
+  if not found then raise exception 'Agent instance not hydrated or expired'; end if;
+
+  select * into w from public.atax_work_sockets
+  where socket_type=socket_type_in and socket_id=socket_id_in
+    and status in ('ready','queued');
+  if not found then raise exception 'WorkSocket not available'; end if;
+
+  req:=coalesce(w.intelligence_requirement,'{}');
+  ad:=coalesce(a.intelligence_profile,'{}');
+  tolerance:=coalesce((req->>'tolerance')::numeric,10);
+  domain_tags:=array(select lower(trim(value)) from jsonb_array_elements_text(coalesce(req->'domainTags',req->'domains','[]'::jsonb)) value);
+  agent_tags:=array(select lower(trim(value)) from jsonb_array_elements_text(coalesce(ad->'domainTags',ad->'domain_tags','[]'::jsonb)) value);
+
+  if cardinality(domain_tags)>0 and not (agent_tags @> domain_tags) then
+    raise exception 'Agent domain profile does not satisfy WorkSocket domain requirements';
+  end if;
+
+  if jsonb_typeof(req->'dimensions')='object' then
+    foreach key in array['reasoning','planning','tool_use','context','execution'] loop
+      required:=coalesce((req->'dimensions'->>key)::numeric,0);
+      actual:=coalesce((ad->'dimensions'->>key)::numeric,0);
+      if actual + tolerance < required then missing:=missing+1; end if;
+    end loop;
+    if missing>0 then raise exception 'Agent multidimensional intelligence is below WorkSocket requirements'; end if;
+  else
+    if coalesce(a.intelligence_score,0) < coalesce((req->>'minimum')::numeric,0) then
+      raise exception 'Agent intelligence score is below WorkSocket minimum';
+    end if;
+  end if;
+
+  update public.atax_agent_instances
+  set status='attached',
+      socket_type=w.socket_type,
+      socket_id=w.socket_id,
+      attached_at=now(),
+      updated_at=now(),
+      metadata=metadata||jsonb_build_object(
+        'routing','exact-socket-multidimensional',
+        'requirements',req
+      )
+  where agent_id=agent_id_in returning * into a;
+
+  return to_jsonb(a);
+end $;
+
+revoke all on function public.atax_agent_attach_socket_v1(uuid,text,text) from public,anon,authenticated;
+grant execute on function public.atax_agent_attach_socket_v1(uuid,text,text) to service_role;
+
 -- Runtime routing must use the live model identity and five-dimensional intelligence profile.
 create or replace function public.atax_work_trigger_trickle_v2(limit_in integer default null)
 returns jsonb
