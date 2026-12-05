@@ -1020,6 +1020,20 @@ export function createSubstrateService(
         : [];
 
       const visions = assignVisionsToAllGoals(baseVisions, goals);
+      const visionTagsById = new Map<string, string[]>(
+        visions.map((v) => [v.id, v.domainTags ?? []])
+      );
+      const goalTagsById = new Map<string, string[]>();
+      for (const g of goals) {
+        const inherited = g.visionId ? visionTagsById.get(g.visionId) ?? [] : [];
+        const merged = [...new Set([...inherited, ...(g.domainTags ?? [])])];
+        g.domainTags = merged;
+        goalTagsById.set(g.id, merged);
+      }
+      for (const t of tasks) {
+        const inherited = t.goalId ? goalTagsById.get(t.goalId) ?? [] : [];
+        t.domainTags = [...new Set([...inherited, ...(t.domainTags ?? [])])];
+      }
       const propagated = propagateActivityStates(visions, goals, tasks);
 
       const edges: VisionGoalTaskEdge[] = [];
