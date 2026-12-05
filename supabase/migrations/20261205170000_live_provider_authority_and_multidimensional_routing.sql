@@ -465,6 +465,15 @@ begin
   perform cron.schedule('atax-work-trigger-trickle','* * * * *',$cron$select public.atax_work_trigger_trickle_v2(null);$cron$);
 end $$;
 
+do $
+begin
+  if exists(select 1 from cron.job where jobname='atax-work-trigger-maintenance') then
+    perform cron.unschedule('atax-work-trigger-maintenance');
+  end if;
+exception when undefined_table or invalid_schema_name then
+  null;
+end $;
+
 revoke all on function public.atax_inference_sync_lease_claim_v1(uuid,integer) from public,anon,authenticated;
 revoke all on function public.atax_inference_sync_lease_finish_v1(uuid,boolean) from public,anon,authenticated;
 revoke all on function public.atax_intelligence_model_catalog_live_sync_v2(jsonb,text[]) from public,anon,authenticated;
