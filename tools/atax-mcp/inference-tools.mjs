@@ -88,6 +88,48 @@ export const AI_PROVIDER_ENDPOINTS = Object.freeze({
 });
 
 export const INFERENCE_PROVIDER_IDS = Object.freeze(Object.keys(AI_PROVIDER_ENDPOINTS));
+export async function probeProviderModels(env, providerId, fetcher = fetch) {
+  const spec = AI_PROVIDER_ENDPOINTS[providerId];
+  if (!spec) throw new Error('Unknown AI inference provider');
+  const principal = { authMethod: 'jwt', id: String(env.MCP_ATAX_OWNER_JWT_SUBJECT || '') };
+  if (!isOwnerPrincipal(env, principal)) return [];
+  const accounts = configuredInferenceAccounts(env, providerId);
+  const discovered = new Map();
+  for (const account of accounts.values()) {
+    let url = providerId === 'google'
+      ? 'https://generativelanguage.googleapis.com/v1beta/models'
+      : providerId === 'anthropic'
+        ? 'https://api.anthropic.com/v1/models'
+        : `${spec.url.replace(/\\/v1\\/(chat\\/completions|messages)$/, '')}/v1/models`;
+    try {
+      const headers = providerId === 'google'
+        ? { 'x-goog-api-key': account.token, accept: 'application/json' }
+        : providerId === 'anthropic'
+          ? { 'x-api-key': account.token, 'anthropic-version': '2023-06-01', accept: 'application/json' }
+          : { authorization: `Bearer ${account.token}`, accept: 'application/json' };
+      const response = await fetcher(url, { method: 'GET', headers });
+      if (!response.ok) continue;
+      const body = await response.json().catch(() => ({}));
+      const rows = Array.isArray(body?.data) ? body.data : Array.isArray(body?.models) ? body.models : [];
+      for (const row of rows) {
+        const remoteId = String(row?.id || row?.name || '').replace(/^models\\//, '').trim();
+        if (!remoteId) continue;
+        discovered.set(remoteId, {
+          providerId,
+          providerModelId: remoteId,
+          canonicalModelId: remoteId.toLowerCase().replace(/^models\\//, ''),
+          displayName: String(row?.display_name || row?.displayName || remoteId),
+          accountAlias: account.alias,
+        });
+      }
+    } catch {
+      // One provider/account probe must not prevent other providers from refreshing.
+    }
+  }
+  return [...discovered.values()].sort((a,b) => a.providerModelId.localeCompare(b.providerModelId));
+}
+
+
 
 const schema = (properties, required = []) => ({
   type: 'object',
