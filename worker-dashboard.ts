@@ -486,6 +486,18 @@ export function createDashboardWorker(
         }
       }
 
+      if (url.pathname === '/api/substrate/intelligence-models/refresh' && request.method === 'POST') {
+        try {
+          const service = createSubstrateService(env as Record<string, string | undefined>);
+          const result = await service.refreshInferenceModelCatalog();
+          return json(result);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'Unable to refresh inference model catalog.';
+          const status = message.includes('required for live inference') || message.includes('not authorized') ? 403 : message.includes('ATAX_SUPABASE_URL') || message.includes('ATAX_SUPABASE_SECRET_KEY') ? 503 : 502;
+          return json({ error: message }, status);
+        }
+      }
+
       if (url.pathname === '/api/substrate/intelligence-models/profile' && request.method === 'POST') {
         try {
           const body = (await request.json()) as Record<string, unknown>;
