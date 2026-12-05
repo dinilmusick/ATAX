@@ -2269,7 +2269,7 @@ export function createSubstrateService(
     const fetchedAt = new Date().toISOString();
     const [modelsRes, capRes] = await Promise.all([
       api.selectAll(
-        'atax_intelligence_models?select=model_id,provider_id,display_name,dimensions,domain_tags,capabilities,confidence,score_version,enabled,updated_at,provider_variants&order=display_name.asc,model_id.asc'
+        'atax_intelligence_models?select=model_id,provider_id,runtime_model_id,display_name,dimensions,domain_tags,capabilities,confidence,score_version,enabled,live_verified_at,live_source,updated_at,provider_variants&order=display_name.asc,model_id.asc'
       ),
       api.selectAll(
         'atax_inference_capacity?select=provider_id,account_alias,model_id,quota_total,reserved_calls,completed_calls,observed_remaining_calls,safety_fraction,enabled,reset_at'
@@ -2322,6 +2322,7 @@ export function createSubstrateService(
         groups.set(canonicalModelId, {
           modelId: canonicalModelId,
           canonicalModelId,
+          runtimeModelId: String(m.runtime_model_id || modelId),
           providerId,
           displayName: String(m.display_name || modelId).replace(/\s+on\s+\S+$/i,''),
           providers:[variant],
@@ -2332,6 +2333,8 @@ export function createSubstrateService(
           confidence: Number(m.confidence ?? 0.5),
           scoreVersion: String(m.score_version || 'v3-multidimensional'),
           enabled: m.enabled !== false,
+          liveVerifiedAt: typeof m.live_verified_at === 'string' ? m.live_verified_at : null,
+          liveSource: typeof m.live_source === 'string' ? m.live_source : null,
           updatedAt: typeof m.updated_at === 'string' ? m.updated_at : null,
           accountCount: cap ? cap.accounts.size : 0,
           totalSafeQuota: cap ? cap.safeQuota : 0,
