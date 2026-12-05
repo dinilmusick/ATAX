@@ -2271,7 +2271,7 @@ export function createSubstrateService(
 
     const [modelsRes, capRes] = await Promise.all([
       api.selectAll(
-        'atax_intelligence_models?select=model_id,provider_id,display_name,canonical_model_id,domain_tags,dimensions,intelligence_score,capabilities,confidence,score_version,enabled,updated_at&order=display_name.asc,model_id.asc'
+        'atax_intelligence_models?select=model_id,provider_id,provider_model_id,display_name,canonical_model_id,domain_tags,dimensions,intelligence_score,capabilities,confidence,score_version,enabled,updated_at&order=display_name.asc,model_id.asc'
       ),
       api.selectAll(
         'atax_inference_capacity?select=provider_id,account_alias,model_id,quota_total,reserved_calls,completed_calls,observed_remaining_calls,safety_fraction,enabled,reset_at'
@@ -2332,6 +2332,7 @@ export function createSubstrateService(
       }
       return {
         modelId,
+        providerModelId: typeof m.provider_model_id === 'string' && m.provider_model_id ? m.provider_model_id : modelId,
         providerId: String(m.provider_id || ''),
         displayName: String(m.display_name || modelId),
         intelligenceScore: Number(m.intelligence_score ?? 0),
