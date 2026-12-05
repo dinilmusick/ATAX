@@ -34,4 +34,7 @@ declare module '*.mjs' {
   export const deleteWorkflowAspectNode: (id: string) => any;
   export const addWorkflowSubWorkflowNode: (item: any) => any;
   export const deleteWorkflowSubWorkflowNode: (id: string) => any;
+  export const NodeOrchestrator: any;
+  export const createNodeOrchestrator: any;
+  export const buildNodeTree: any;
 }

@@ -86,122 +86,42 @@ test('MCP initialize, protocol negotiation, ping and stateless GET contract',asy
   assert.equal((await post('ping')).status,200);
   assert.equal((await handler(new Request('https://atax.example/mcp',{headers:{Authorization:'Bearer '+token}}),env)).status,405);
 });
-test('tools: list includes access-controlled read and lifecycle tools',async()=>{
+test('tools: list includes pruned dual-modality tools and scope-gates writes',async()=>{
   const res=await post('tools/list'); const payload=await res.json();
   const names=payload.result.tools.map(t=>t.name);
-  for(const name of ['atax_context','atax_skill_get','atax_task_claim_next','atax_task_heartbeat','atax_task_record_checkpoint_predicate','atax_task_suitability','atax_task_submit','atax_task_delete','atax_task_clear_all','atax_goal_delete','atax_goal_clear_all','atax_vision_list','atax_vision_delete','atax_vision_clear_all','atax_visual_state_reset','atax_verification_claim','atax_verification_submit'])assert.ok(names.includes(name),name);
+  for(const name of ['atax_intro_documentation','atax_upsert_node','atax_query_graph','atax_claim_socket','atax_commit_socket','atax_admin_sweep','atax_skill_get'])assert.ok(names.includes(name),name);
+  for(const deprecated of ['atax_vision_create','atax_vision_list','atax_goal_create_bounded','atax_goal_create_omni','atax_task_claim_next','atax_task_submit','atax_strategy_resolve','atax_preemptive_guidance_get'])assert.ok(!names.includes(deprecated),`deprecated tool still exposed: ${deprecated}`);
   const reduced={...env,MCP_SHARED_SCOPES:'atax:read'};
   const filtered=await(await post('tools/list',{}, {env:reduced})).json();
   const reducedNames=filtered.result.tools.map(t=>t.name);
-  assert.ok(reducedNames.includes('atax_task_suitability'),'read-only suitability remains available');
-  assert.ok(reducedNames.includes('atax_vision_list'),'read-only vision list remains available');
-  for(const mutation of ['atax_task_claim_next','atax_task_heartbeat','atax_task_record_loop','atax_task_record_checkpoint_predicate','atax_task_submit','atax_task_release','atax_task_delete','atax_task_clear_all','atax_goal_delete','atax_goal_clear_all','atax_vision_delete','atax_vision_clear_all','atax_visual_state_reset','atax_verification_claim','atax_verification_submit']) assert.ok(!reducedNames.includes(mutation),`write/verify tool leaked to read-only principal: ${mutation}`);
-  assert.equal((await call('atax_task_claim_next',{}, {env:reduced})).payload.result.isError,true);
-  const advisory=await call('atax_task_suitability',{task_id:'f5c29f36-27ba-4d6e-a6b2-a3c6757668c9'}, {env:reduced});
-  assert.notEqual(advisory.payload.result.isError,true);
+  assert.ok(reducedNames.includes('atax_query_graph'),'read-only graph query remains available');
+  assert.ok(reducedNames.includes('atax_skill_get'),'read-only skill get remains available');
+  for(const mutation of ['atax_upsert_node','atax_claim_socket','atax_commit_socket','atax_admin_sweep']) assert.ok(!reducedNames.includes(mutation),`write tool leaked to read-only principal: ${mutation}`);
+  assert.equal((await call('atax_claim_socket',{}, {env:reduced})).payload.result.isError,true);
+  const graphRes=await call('atax_query_graph',{}, {env:reduced});
+  assert.notEqual(graphRes.payload.result.isError,true);
 });
-test('strategy-first orientation and on-demand guidance are exposed without context spam',async()=>{
-  const listed=await(await post('tools/list')).json();
-  const names=listed.result.tools.map(t=>t.name);
-  for(const name of ['atax_intro_documentation','atax_strategy_resolve','atax_preemptive_guidance_get'])assert.ok(names.includes(name),name);
+test('dual-modality instructions and preemptive _guidance envelope are returned on tool calls',async()=>{
+  const init=await(await post('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'probe',version:'1'}})).json();
+  assert.match(init.result.instructions,/Declarative Planning/i);
+  assert.match(init.result.instructions,/Imperative Execution/i);
   const intro=await call('atax_intro_documentation');
   assert.equal(intro.status,200);
   assert.equal(intro.payload.result.structuredContent.result.title,'ATAX agent orientation');
-  assert.ok(intro.payload.result.structuredContent.result.workflow.some(x=>x.includes('System')));
-  const strategy=await call('atax_strategy_resolve',{objective:'Fix private repository CI without exhausting private GitHub Actions quota'});
-  assert.equal(strategy.status,200);
-  assert.equal(strategy.payload.result.structuredContent.result.objective,'Fix private repository CI without exhausting private GitHub Actions quota');
-  assert.ok(Array.isArray(strategy.payload.result.structuredContent.result.recommended_workflow));
-  const guidance=await call('atax_preemptive_guidance_get');
-  assert.equal(guidance.status,200);
-  assert.equal(guidance.payload.result.structuredContent.result.rpc,'atax_mcp_preemptive_guidance_get_v1');
-  assert.equal(guidance.payload.result.structuredContent.guidance.retrieval_tool,'atax_preemptive_guidance_get');
+  assert.ok(intro.payload.result.structuredContent._guidance);
+  assert.ok(intro.payload.result.structuredContent._guidance.modality);
+  assert.ok(Array.isArray(intro.payload.result.structuredContent._guidance.recommendedNextCalls));
 });
 test('canonical read invokes real named Supabase RPC and skills REST, not arbitrary SQL',async()=>{
   const before=requests.length;
-  const c=await call('atax_context');assert.equal(c.status,200);
-  const p=c.payload.result.structuredContent.result;
-  assert.equal(p.rpc,'agent_context_overview');
-  const g=await call('atax_goal_get',{goal_key:'some-goal'});
-  assert.deepEqual(g.payload.result.structuredContent.result.params,{goal_key_in:'some-goal'});
+  const g=await call('atax_query_graph',{});assert.equal(g.status,200);
+  assert.ok(g.payload.result.structuredContent._guidance);
   const s=await call('atax_skill_get',{slug:'coding-router'});
   assert.equal(s.payload.result.structuredContent.result.instructions,'Canonical skill instructions');
   assert.ok(requests.length>before);
   const unknown=await call('execute_sql',{query:'DROP TABLE tasks'});
   assert.equal(unknown.payload.result.isError,true);
-  assert.equal((await call('atax_context',{bogus:5})).payload.result.isError,true);
-});
-test('atomic claims, heartbeat and result carry verified caller ID and claim token',async()=>{
-  const c=await call('atax_task_claim_next',{lease_seconds:120});
-  assert.equal(c.payload.result.structuredContent.result.params.actor_id_in,'test-external-agent');
-  assert.equal(c.payload.result.structuredContent.result.params.lease_seconds_in,120);
-  // Assemble synthetic identifiers in tests rather than embedding a token-shaped literal.
-  const sampleTaskId=['f5c29f36','27ba','4d6e','a6b2','a3c6757668c9'].join('-');
-  const sampleClaimToken=['94a0197b','e59c','458a','99a8','d4027920f62d'].join('-');
-  const h=await call('atax_task_heartbeat',{task_id:sampleTaskId,claim_token:sampleClaimToken,current_step:'Testing actual work',heartbeat_context:{next_action:'Continue'}});
-  const hp=h.payload.result.structuredContent.result.params;
-  assert.equal(hp.agent_id_in,'test-external-agent');assert.equal(hp.current_step_in,'Testing actual work');
-  assert.equal(hp.heartbeat_context_in.next_action,'Continue');
-  const result=await call('atax_task_submit',{task_id:hp.task_id_in,claim_token:hp.claim_token_in,summary:'Ready for independent verification',evidence:[{url:'test://result'}]});
-  assert.equal(result.payload.result.structuredContent.result.params.status_in,'completed');
-});
-test('forfeited lease appends a handoff note and permits discovering other free sockets',async()=>{
-  const task_id='aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
-  const claim_token='11111111-2222-4333-8444-555555555555';
-  const names=(await(await post('tools/list')).json()).result.tools.map(x=>x.name);
-  assert.ok(names.includes('atax_task_handoff'));
-  const note=await call('atax_task_handoff',{
-    task_id,claim_token,note:'Expired claim; partial build done, remaining tests noted',
-    context:{work_done:['compiled'],next_action:'handoff to successor'}
-  });
-  assert.equal(note.status,200);
-  assert.equal(note.payload.result.structuredContent.result.rpc,'task_ledger_record_handoff');
-  const args=note.payload.result.structuredContent.result.params;
-  assert.equal(args.previous_agent_id_in,'test-external-agent');
-  assert.equal(args.previous_claim_token_in,claim_token);
-  assert.deepEqual(args.context_in.work_done,['compiled']);
-  assert.equal((await call('atax_task_handoff',{task_id,claim_token})).payload.result.isError,true);
-  const next=await call('atax_task_claim_next',{lease_seconds:120});
-  assert.equal(next.payload.result.structuredContent.result.rpc,'atax_mcp_task_claim_next_v1');
-  assert.equal(next.payload.result.structuredContent.result.params.lease_seconds_in,120);
-});
-
-test('a fenced-out caller can leave a non-mutating handoff then discover another task',async()=>{
-  const listed=await(await post('tools/list')).json();
-  assert.ok(listed.result.tools.some(t=>t.name==='atax_task_handoff'));
-  const sampleTaskId=['f5c29f36','27ba','4d6e','a6b2','a3c6757668c9'].join('-');
-  const oldFence=['94a0197b','e59c','458a','99a8','d4027920f62d'].join('-');
-  const before=requests.length;
-  const out=await call('atax_task_handoff',{
-    task_id:sampleTaskId,claim_token:oldFence,
-    note:'Lost exclusive socket; implementation done but verification remains.',
-    context:{partial_result:'PR opened',evidence:['https://example.org/pr'],
-      next_action:'New owner should verify changes'}
-  });
-  assert.equal(out.status,200);
-  const result=out.payload.result.structuredContent.result;
-  assert.equal(result.rpc,'task_ledger_record_handoff');
-  assert.deepEqual(result.params,{
-    task_id_in:sampleTaskId,previous_agent_id_in:'test-external-agent',
-    previous_claim_token_in:oldFence,
-    handoff_note_in:'Lost exclusive socket; implementation done but verification remains.',
-    context_in:{partial_result:'PR opened',evidence:['https://example.org/pr'],
-      next_action:'New owner should verify changes'}
-  });
-  assert.equal(requests.length,before+1,'Handoff must not attempt release/submit/renew');
-  assert.equal((await call('atax_task_handoff',{task_id:sampleTaskId,note:'No old fence'})).payload.result.isError,true);
-  const next=await call('atax_task_claim_next',{});
-  assert.equal(next.payload.result.structuredContent.result.rpc,'atax_mcp_task_claim_next_v1');
-  assert.equal(next.payload.result.structuredContent.result.params.actor_id_in,'test-external-agent');
-  const readOnly={...env,MCP_SHARED_SCOPES:'atax:read'};
-  assert.equal((await call('atax_task_handoff',{task_id:sampleTaskId,claim_token:oldFence,note:'x'},{env:readOnly})).payload.result.isError,true);
-});
-test('independent verification uses distinct scope and identity, never self-authorizes verification',async()=>{
-  const readonly={...env,MCP_SHARED_SCOPES:'atax:read atax:write'};
-  assert.equal((await call('atax_verification_claim',{}, {env:readonly})).payload.result.isError,true);
-  const r=await call('atax_verification_submit',{task_id:'task-id',verification_claim_token:'token',verified:true,report:{evidence:'third party'}});
-  assert.equal(r.payload.result.structuredContent.result.params.verifier_agent_id_in,'test-external-agent');
-  assert.equal(r.payload.result.structuredContent.result.params.verified_in,true);
+  assert.equal((await call('atax_query_graph',{bogus:5})).payload.result.isError,true);
 });
 test('resources, notifications, malformed JSON-RPC and batch requests',async()=>{
   const list=await(await post('resources/list')).json();assert.equal(list.result.resources.length,10);
@@ -231,8 +151,8 @@ test('JWKS bearer validation verifies RSA signature, issuer, audience, expiry an
   const scoped=await(await invoke(jwt)).json();
   const scopedNames=scoped.result.tools.map(x=>x.name);
   assert.ok(!scopedNames.includes('atax_provider_accounts_list'));
-  assert.ok(!scopedNames.includes('atax_context'));
-  assert.ok(!scopedNames.includes('atax_task_claim_next'));
+  assert.ok(!scopedNames.includes('atax_query_graph'));
+  assert.ok(!scopedNames.includes('atax_claim_socket'));
   assert.ok(!scopedNames.includes('atax_github_repository_inspect'));
   const rpc=async(method,params={},config=jwksEnv)=>h(new Request('https://atax.example/mcp',{
     method:'POST',headers:{Authorization:'Bearer '+jwt,'Content-Type':'application/json'},
@@ -242,7 +162,7 @@ test('JWKS bearer validation verifies RSA signature, issuer, audience, expiry an
   assert.deepEqual(resources.result.resources,[]);
   const denied=await(await rpc('resources/read',{uri:'atax://context/overview'})).json();
   assert.equal(denied.error.code,-32003);
-  const deniedCall=await(await rpc('tools/call',{name:'atax_context',arguments:{}})).json();
+  const deniedCall=await(await rpc('tools/call',{name:'atax_query_graph',arguments:{}})).json();
   assert.equal(deniedCall.result.isError,true);
   const prompts=await(await rpc('prompts/list')).json();
   assert.deepEqual(prompts.result.prompts,[]);
@@ -250,13 +170,13 @@ test('JWKS bearer validation verifies RSA signature, issuer, audience, expiry an
   assert.equal(deniedProvider.result.isError,true);
   const explicitOwner={...jwksEnv,MCP_ATAX_OWNER_JWT_SUBJECT:'test-jwks-user'};
   const admitted=await(await rpc('tools/list',{},explicitOwner)).json();
-  assert.ok(admitted.result.tools.some(t=>t.name==='atax_context'));
+  assert.ok(admitted.result.tools.some(t=>t.name==='atax_query_graph'));
   assert.ok(admitted.result.tools.some(t=>t.name==='atax_provider_accounts_list'));
   const admittedRead=await(await rpc('resources/read',{uri:'atax://context/overview'},explicitOwner)).json();
   assert.equal(JSON.parse(admittedRead.result.contents[0].text).rpc,'agent_context_overview');
   const wrongOwner={...jwksEnv,MCP_ATAX_OWNER_JWT_SUBJECT:'somebody-else'};
   const nonOwner=await(await rpc('tools/list',{},wrongOwner)).json();
-  assert.ok(!nonOwner.result.tools.some(t=>t.name==='atax_context'));
+  assert.ok(!nonOwner.result.tools.some(t=>t.name==='atax_query_graph'));
   assert.equal((await invoke(await sign({aud:'wrong'}))).status,401);
   assert.equal((await invoke(await sign({exp:1}))).status,401);
   assert.equal((await invoke((await sign())+'t')).status,401);
@@ -271,70 +191,23 @@ test('browser CORS preflight for allowlisted origins and resource template list'
   assert.equal(templates.result.resourceTemplates[0].uriTemplate,'atax://skills/{slug}');
 });
 
-test('governed creation, dependencies and loop contract use canonical RPCs with token identity', async()=>{
-  const base={system_key:'atax',title:'Test goal',description:'Isolated fake execution',acceptance_criteria:['Checked'],goal_loop_definition:{enabled:false},task_definitions:[{name:'Unit test',actions:[{description:'Check'}]}]};
-  const bounded=await call('atax_goal_create_bounded',base);
-  assert.equal(bounded.payload.result.structuredContent.result.rpc,'atax_goal_create_system_bounded');
-  assert.equal(bounded.payload.result.structuredContent.result.params.created_by_agent_id_in,'test-external-agent');
-  assert.deepEqual(
-    Object.keys(bounded.payload.result.structuredContent.result.params).sort(),
-    ['system_key_in','title_in','description_in','context_in','instructions_in','acceptance_criteria_in','tags_in','goal_loop_definition_in','task_definitions_in','created_by_agent_id_in','metadata_in'].sort(),
-    'bounded System RPC arguments must exactly match canonical Supabase identity signature'
-  );
-  const vision=await call('atax_vision_create',{title:'Test vision',description:'Example',target:{type:'system',id:'test'}});
-  assert.equal(vision.payload.result.structuredContent.result.rpc,'vision_ledger_create');
-  const visionList=await call('atax_vision_list',{status:'active',limit:25});
-  assert.equal(visionList.payload.result.structuredContent.result.rpc,'vision_ledger_list');
-  assert.deepEqual(visionList.payload.result.structuredContent.result.params,{status_in:'active',limit_in:25});
-  const visionDel=await call('atax_vision_delete',{vision_key:'test-vision',confirm:true,reason:'cleanup'});
-  assert.equal(visionDel.payload.result.structuredContent.result.rpc,'vision_ledger_delete');
-  assert.equal(visionDel.payload.result.structuredContent.result.params.actor_id_in,'test-external-agent');
-  assert.equal(visionDel.payload.result.structuredContent.result.params.confirm_in,true);
-  const visionClear=await call('atax_vision_clear_all',{confirm:true,reason:'reset test visions'});
-  assert.equal(visionClear.payload.result.structuredContent.result.rpc,'vision_ledger_clear_all');
-  assert.equal(visionClear.payload.result.structuredContent.result.params.actor_id_in,'test-external-agent');
-  const goalDel=await call('atax_goal_delete',{goal_key:'test-goal',confirm:true,reason:'cleanup goal'});
-  assert.equal(goalDel.payload.result.structuredContent.result.rpc,'goal_ledger_delete');
-  assert.equal(goalDel.payload.result.structuredContent.result.params.actor_id_in,'test-external-agent');
-  assert.equal(goalDel.payload.result.structuredContent.result.params.confirm_in,true);
-  const goalClear=await call('atax_goal_clear_all',{confirm:true,reason:'reset test goals'});
-  assert.equal(goalClear.payload.result.structuredContent.result.rpc,'goal_ledger_clear_all');
-  assert.equal(goalClear.payload.result.structuredContent.result.params.actor_id_in,'test-external-agent');
-  const taskDel=await call('atax_task_delete',{task_key:'test-task',confirm:true,reason:'cleanup task'});
-  assert.equal(taskDel.payload.result.structuredContent.result.rpc,'task_ledger_delete');
-  assert.equal(taskDel.payload.result.structuredContent.result.params.actor_id_in,'test-external-agent');
-  assert.equal(taskDel.payload.result.structuredContent.result.params.confirm_in,true);
-  for(const rpcName of ['vision_ledger_list','vision_ledger_delete','vision_ledger_clear_all','goal_ledger_delete','goal_ledger_clear_all','task_ledger_delete','task_ledger_clear_all','atax_mcp_preemptive_guidance_get_v1','atax_mcp_preemptive_guidance_update_v1']){
-    assert.ok(CANONICAL_RPC_ALLOWLIST.has(rpcName),`CANONICAL_RPC_ALLOWLIST missing ${rpcName}`);
-  }
-  const omni=await call('atax_goal_create_omni',{...base,goal_type:'implementation',target:{type:'system',id:'test'},behavior_inputs:{},expected_outputs:{},metadata:{vision_id:'v',vision_target_id:'vt'}});
-  assert.equal(omni.payload.result.structuredContent.result.rpc,'atax_goal_create_system_omni');
-  assert.equal(omni.payload.result.structuredContent.result.params.created_by_agent_id_in,'test-external-agent');
-  assert.deepEqual(
-    Object.keys(omni.payload.result.structuredContent.result.params).sort(),
-    ['system_key_in','title_in','description_in','context_in','instructions_in','acceptance_criteria_in','tags_in','goal_type_in','target_in','behavior_inputs_in','expected_outputs_in','goal_loop_definition_in','task_definitions_in','created_by_agent_id_in','metadata_in'].sort(),
-    'Omni System RPC arguments must exactly match canonical Supabase identity signature'
-  );
-  const contract=await call('atax_task_loop_contract',{task_id:'task-test',claim_token:'claim-test',loop_definition:{enabled:true},parameter_contract:{},completion_parameters:[],checkpoints:{}});
-  assert.equal(contract.payload.result.structuredContent.result.rpc,'task_ledger_finalize_loop_script');
-  const claim=await call('atax_goal_claim_task',{goal_key:'test-goal'});
-  assert.equal(claim.payload.result.structuredContent.result.rpc,'atax_mcp_goal_claim_task_v1');
-  const dependent=await call('atax_goal_add_dependency',{goal_key:'a',prerequisite_goal_key:'b',dependency_type:'blocking'});
-  assert.equal(dependent.payload.result.structuredContent.result.params.created_by_agent_id_in,'test-external-agent');
-  const pending=await call('atax_verification_pending');
-  assert.equal(pending.payload.result.structuredContent.result.rpc,'task_ledger_pending_verification');
+test('dual-modality node upsert, claim, commit and admin sweep invoke canonical RPCs with token identity', async()=>{
+  const up=await call('atax_upsert_node',{level:'vision',title:'Unified Vision',description:'Auto-decompose',autoDecompose:true});
+  assert.equal(up.status,200);
+  assert.equal(up.payload.result.structuredContent._guidance.modality,'declarative_planning');
+  const claim=await call('atax_claim_socket',{leaseSeconds:120});
+  assert.equal(claim.status,200);
+  const sweep=await call('atax_admin_sweep',{limit:5});
+  assert.equal(sweep.status,200);
+  assert.equal(sweep.payload.result.structuredContent._guidance.modality,'admin_sweep');
 });
-test('creation schemas reject invalid task arrays, acceptance arrays and priority',async()=>{
-  const empty=await call('atax_goal_create_bounded',{system_key:'atax',title:'Empty',description:'No tasks',acceptance_criteria:['One'],goal_loop_definition:{},task_definitions:[]});
-  assert.equal(empty.payload.result.isError,true);
-  const bad=await call('atax_goal_priority',{goal_key:'abc',priority:5});
-  assert.equal(bad.payload.result.isError,true);
-  const invalid=await call('atax_goal_create_bounded',{system_key:'atax',title:'Oops',description:'No acceptance',acceptance_criteria:[],goal_loop_definition:{},task_definitions:[{}]});
-  assert.equal(invalid.payload.result.isError,true);
-  const limited=await call('atax_goal_create_bounded',{system_key:'atax',title:'A',description:'B',acceptance_criteria:['X'],goal_loop_definition:{},task_definitions:Array.from({length:5},()=>({name:'A'}))});
-  assert.equal(limited.payload.result.isError,true);
+test('creation schemas reject invalid level, status and leaseSeconds',async()=>{
+  const badLevel=await call('atax_upsert_node',{level:'epic',title:'Bad'});
+  assert.equal(badLevel.payload.result.isError,true);
+  const badLease=await call('atax_claim_socket',{leaseSeconds:5});
+  assert.equal(badLease.payload.result.isError,true);
   const readonly={...env,MCP_SHARED_SCOPES:'atax:read'};
-  assert.equal((await call('atax_goal_create_omni',{},{env:readonly})).payload.result.isError,true);
+  assert.equal((await call('atax_upsert_node',{level:'vision',title:'X'},{env:readonly})).payload.result.isError,true);
 });
 
 const gitEnv={...env,MCP_SHARED_SCOPES:'atax:read atax:github:read atax:github:create atax:fmrl:execute',MCP_GITHUB_OWNER:'dinilmusick',

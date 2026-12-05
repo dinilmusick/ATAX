@@ -130,6 +130,14 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
 
   // Live Intelligence Model Catalog (1)
   'atax_intelligence_model_catalog_v2',
+
+  // Unified WorkNode & Dual-Modality Orchestrator (6)
+  'atax_work_node_upsert_v1',
+  'atax_work_node_rollup_v1',
+  'atax_work_node_query_graph_v1',
+  'atax_work_node_claim_socket_v1',
+  'atax_work_node_commit_socket_v1',
+  'atax_work_node_admin_sweep_v1',
 ]));
 
 export const ALLOWED_RPCS = CANONICAL_RPC_ALLOWLIST;

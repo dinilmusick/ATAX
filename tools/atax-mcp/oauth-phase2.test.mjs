@@ -86,7 +86,7 @@ test('Phase2: JWT without azp claim is accepted (Supabase-compatible flow)',asyn
   const res = await rpc(tokenWithoutAzp);
   assert.equal(res.status, 200, 'Token without azp should be accepted');
   const names = (await res.json()).result.tools.map(x=>x.name);
-  assert.ok(names.includes('atax_context'), 'Owner tools should be accessible without azp');
+  assert.ok(names.includes('atax_query_graph'), 'Owner tools should be accessible without azp');
 });
 
 test('Phase2: JWT with azp claim is still accepted (backward compat)',async()=>{
@@ -160,7 +160,7 @@ test('Phase2: Supabase UUID subject (owner-uuid-1234 matches MCP_ATAX_OWNER_JWT_
   const res = await rpc(token,config);
   assert.equal(res.status,200);
   const names=(await res.json()).result.tools.map(x=>x.name);
-  assert.ok(names.includes('atax_context'));
+  assert.ok(names.includes('atax_query_graph'));
 });
 
 test('Phase2: non-owner UUID subject gets empty tool list not 401',async()=>{
@@ -170,7 +170,7 @@ test('Phase2: non-owner UUID subject gets empty tool list not 401',async()=>{
   // Response is 200 but tools don't include owner-only tools
   const body = await res.json();
   const names = (body.result?.tools||[]).map(x=>x.name);
-  assert.ok(!names.includes('atax_context'),'Non-owner must not see owner tools');
+  assert.ok(!names.includes('atax_query_graph'),'Non-owner must not see owner tools');
 });
 
 // ---------------------------------------------------------------------------
@@ -241,9 +241,9 @@ test('Phase2: real Supabase OAuth 2.1 ES256 JWT (typ=JWT, aud=authenticated, cli
         scopes_supported:['openid','profile','email','offline_access'],
       });
     }
-    if(String(url).includes('/rpc/agent_context_overview')){
+    if(String(url).includes('/rpc/atax_work_node_query_graph_v1')){
       // Even if a downstream RPC tried to echo a configured secret, scrubSecrets must strip it
-      return Response.json({status:'ok',leaked:sbEnv.GH_KEY_PERSONAL,db:sbEnv.ATAX_SUPABASE_SECRET_KEY});
+      return Response.json({nodes:[],ready_sockets:[],metrics:{},leaked:sbEnv.GH_KEY_PERSONAL,db:sbEnv.ATAX_SUPABASE_SECRET_KEY});
     }
     if(String(url).includes('/rpc/'))return Response.json({ok:true,params:JSON.parse(options.body||'{}')});
     throw Error('Unexpected upstream: '+url);
@@ -288,7 +288,7 @@ test('Phase2: real Supabase OAuth 2.1 ES256 JWT (typ=JWT, aud=authenticated, cli
   assert.equal(jwksFetches,1);
 
   // 4. Second request hits JWKS cache (no extra network fetch)
-  const res2=await sbHandler(new Request(resource,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+tok1},body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'atax_context',arguments:{}}})}),sbEnv);
+  const res2=await sbHandler(new Request(resource,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+tok1},body:JSON.stringify({jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'atax_query_graph',arguments:{}}})}),sbEnv);
   assert.equal(res2.status,200);
   assert.equal(jwksFetches,1,'JWKS should be served from TTL cache');
   const ctxText=JSON.stringify(await res2.json());

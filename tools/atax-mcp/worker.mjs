@@ -10,13 +10,14 @@ import {computeTools} from './compute-tools.mjs';
 import {inferenceTools} from './inference-tools.mjs';
 import {createConfiguredSocketWorker} from './socket-worker.mjs';
 import {visualTools, visualResourceDefs} from './visual-tools.mjs';
-import {resolveBudget, estimateTextTokens} from '../socket-budget/index.mjs';
 import {skillTools} from './skill-tools.mjs';
 import {unifiedTools} from './unified-tools.mjs';
 import {capabilityTools} from './capability-tools.mjs';
 import {codeExecutionTools} from './code-execution-tools.mjs';
 import {themeTools, THEME_PACK_GUIDE} from './theme-tools.mjs';
 import {getVisualState} from './visual-store.mjs';
+import {createNodeOrchestrator} from './node-orchestrator.mjs';
+import {DUAL_MODALITY_INSTRUCTIONS, withPreemptiveGuidance} from './preemptive-guidance.mjs';
 /** ATAX MCP adapter: stateless JSON-RPC 2.0 / Streamable HTTP, no resident agents. */
 const PROTOCOL = '2025-06-18';
 const SUPPORTED = new Set(['2025-11-25', '2025-06-18', '2025-03-26']);
@@ -34,114 +35,65 @@ const S = {
   bool: description => ({ type: 'boolean', description }),
 };
 const tool = (name, description, scope, inputSchema, invoke) => ({name, description, scope, inputSchema, invoke});
-const MCP_SOCKET_BUDGET = resolveBudget('unknown');
-const MCP_SOCKET_PROFILE = Object.freeze({
-  modelId:MCP_SOCKET_BUDGET.modelId,
-  tokenizerId:MCP_SOCKET_BUDGET.tokenizerId,
-  profileSetVersion:MCP_SOCKET_BUDGET.profileSetVersion,
-  overhead:MCP_SOCKET_BUDGET.overhead,
-  inputLimit:MCP_SOCKET_BUDGET.inputLimit,
-  outputLimit:MCP_SOCKET_BUDGET.outputLimit,
-  maxUsableTokens:MCP_SOCKET_BUDGET.maxUsableTokens,
-});
-const mcpSocketCommand = (args,principalId,operation,capability,payload) => {
-  const requestWire=JSON.stringify(args);
-  return {
-    transport:'mcp',
-    profileSource:'atax-mcp-pinned-fallback',
-    operation,capability,principalId,sessionId:principalId,
-    taskId:args.task_id,claimToken:args.claim_token,payload,
-    requestWire,inboundTokens:estimateTextTokens(requestWire)+MCP_SOCKET_BUDGET.overhead,
-    replyId:'1',maxReplyBytes:8192,budgetProfile:MCP_SOCKET_PROFILE,
-  };
+const getOrchestrator = (db, env) => {
+  if (env?.__orchestrator) return env.__orchestrator;
+  const orch = createNodeOrchestrator({ db });
+  if (env && typeof env === 'object') env.__orchestrator = orch;
+  return orch;
 };
 const ATAX_INTRO_DOCUMENTATION = {
   title: 'ATAX agent orientation',
-  version: 1,
-  purpose: 'ATAX is the durable strategic substrate for externally created transient agents. It is the persistent graph of systems, visions, targets, goals, tasks, dependencies, evidence and verified results.',
-  workflow: [
-    'Hydrate ATAX context and the narrowest applicable skills before interpreting substantive work.',
-    'Resolve the existing System and strategic graph first.',
-    'Reuse an existing Vision/Goal when the request belongs to it; create missing strategic structure only when necessary.',
-    'Decompose substantive goals into bounded tasks with 1–4 actions and explicit acceptance/verification.',
-    'Claim one eligible task, execute externally, persist evidence, obtain independent verification, then reassess the strategic graph.',
-    'Use goal and task dependencies to express strategy and execution order; ATAX is the graph, not merely a task queue.'
-  ],
-  guidance: 'Preemptive guidance is durable state. Tool actions update it, but normal responses do not include the documentation. When the next strategic move is unclear, call atax_preemptive_guidance_get to retrieve the current guidance and graph briefing.',
+  version: 2,
+  purpose: 'ATAX is a Dual-Modality strategic substrate and work-socket orchestrator built on a unified recursive WorkNode hierarchy (vision -> goal -> task) with automatic bottom-up progress rollup.',
+  modalities: {
+    declarative_planning: 'Write top-level vision and goal nodes via atax_upsert_node (autoDecompose: true) and let Atax internal agents decompose and execute tasks.',
+    imperative_execution: 'Loop through atax_claim_socket and atax_commit_socket to subdivide decompose sockets or complete leaf execute sockets.',
+  },
   privateCi: 'CI/CD routing order: (A) authorized local container runtime -> (B) eligible external CI (CircleCI, Azure Pipelines, GitLab, Bitbucket) via atax_ci_run -> (C) GitHub Actions where permitted -> (D) disposable ATAX FMRL-* as LAST RESORT, always polled to terminal state and independently 404-verified on cleanup. Never execute private target code in ATAX Actions.',
-  execution: 'ATAX never spawns or schedules agents. It provides durable state, capability gravity routing, independent repository backup policies, authorization and external execution interfaces; the incoming agent performs the work.'
 };
 
 const TOOLS = [...computeTools, ...inferenceTools, ...unifiedTools,
 
-  tool('atax_intro_documentation', 'Read the concise ATAX operating manual for agents. Use this to understand the strategic graph, planning workflow, on-demand preemptive guidance and private-repository FMRL CI policy.', 'atax:read', one('intro', {}), () => ATAX_INTRO_DOCUMENTATION),
-  tool('atax_strategy_resolve', 'Preferred strategic entry point for substantive objectives. Resolve the request against the live System → Vision/Target → Goal graph and return compact candidate work before any task creation or claim.', 'atax:read', one('strategy resolve',{objective:S.text('Natural-language user objective',4000),system_key:{type:'string',maxLength:120,description:'Optional known canonical System key'}},['objective']), async (a,db) => {
-    const context=await db.rpc('agent_context_overview',{});
-    const objective=String(a.objective||'').toLowerCase();
-    const tokens=new Set((objective.match(/[a-z0-9][a-z0-9_-]{2,}/g)||[]).filter(x=>!['the','and','for','with','from','that','this','into','need','want','make','implement','fix','build'].includes(x)));
-    const scoreMatch=(parts)=>{const hay=String(parts.filter(Boolean).join(' ')).toLowerCase();return [...tokens].reduce((n,t)=>n+(hay.includes(t)?1:0),0);};
-    const systems=(context?.systems||[]).map(s=>({...s,score:scoreMatch([s.system_key,s.name,s.system_type])})).filter(x=>!a.system_key||x.system_key===a.system_key).sort((x,y)=>y.score-x.score||Number(y.work_priority||0)-Number(x.work_priority||0)).slice(0,8);
-    const goals=(context?.goals||[]).map(g=>({...g,score:scoreMatch([g.goal_key,g.name,g.status])})).filter(x=>x.score>0).sort((x,y)=>y.score-x.score||Number(y.user_priority||0)-Number(x.user_priority||0)).slice(0,8);
-    const safeRequest=async (query)=>{try{return await db.request(query);}catch(e){console.warn('[mcp:strategy:graph-read]',e instanceof Error?e.message:String(e));return [];}};
-    const [visions,targets,edges,tasks]=await Promise.all([
-      safeRequest('visions?select=id,vision_key,title,description,status,updated_at&order=updated_at.desc&limit=40'),
-      safeRequest('vision_targets?select=id,vision_id,parent_target_id,label,target,created_at&order=created_at.desc&limit=80'),
-      safeRequest('vision_target_goals?select=vision_target_id,goal_id,created_at&limit=160'),
-      safeRequest('tasks?select=id,task_key,goal_id,task_name,status,priority,verification_status,updated_at&order=updated_at.desc&limit=120')
-    ]);
-    const candidateVisions=(visions||[]).map(v=>({...v,score:scoreMatch([v.vision_key,v.title,v.description])})).filter(v=>v.score>0).sort((x,y)=>y.score-x.score).slice(0,8);
-    const candidateTargets=(targets||[]).filter(t=>candidateVisions.some(v=>v.id===t.vision_id)||scoreMatch([t.label,JSON.stringify(t.target)])>0).slice(0,12);
-    const candidateEdges=(edges||[]).filter(e=>candidateTargets.some(t=>t.id===e.vision_target_id)||goals.some(g=>g.id===e.goal_id)).slice(0,20);
-    const candidateTasks=(tasks||[]).filter(t=>goals.some(g=>g.id===t.goal_id)||scoreMatch([t.task_key,t.task_name,t.status])>0).slice(0,16);
-    return {objective:a.objective,recommended_workflow:['Resolve/reuse System','Resolve/reuse Vision','Resolve/reuse Target','Resolve/reuse or create Goal','Attach Vision/Target/Goal dependencies','Decompose into 1–4 action tasks','Claim one eligible task','Execute externally','Submit evidence','Independently verify','Reassess the entire graph'],candidate_systems:systems,candidate_visions:candidateVisions,candidate_targets:candidateTargets,candidate_goal_links:candidateEdges,candidate_goals:goals,candidate_tasks:candidateTasks,planning_rule:'Do not create a new strategic node merely because the user phrased a new request. First determine whether it advances an existing System, Vision, Target, Goal or Task. Create only the missing layer.',next:'If the correct strategic location is still unclear, call atax_preemptive_guidance_get; otherwise reuse the best matching graph node and continue through the canonical lifecycle.'};
-  }),
-  tool('atax_preemptive_guidance_get', 'Retrieve current durable preemptive guidance on demand. Guidance is updated after tool actions and intentionally omitted from ordinary tool responses to avoid context bloat.', 'atax:read', one('guidance', {}), (_,db,p) => db.rpc('atax_mcp_preemptive_guidance_get_v1',{owner_subject_in:p.id})),
-    tool('atax_context', 'Live canonical ATAX universe, systems, goals, tasks, maintenance and priorities', 'atax:read', one('context', {}), (_,db) => db.rpc('agent_context_overview', {})),
-  tool('atax_system_context', 'Live canonical context snapshot for one system key', 'atax:read', one('system', {system_key:S.text('Canonical system key')}, ['system_key']), (a,db) => db.rpc('atax_context_snapshot', {system_key_in:a.system_key})),
-  tool('atax_goal_overview', 'Open goals and their task states, optionally tag-filtered', 'atax:read', one('overview', {tags:{type:'array',items:S.text('Tag',80),maxItems:20}}), (a,db) => db.rpc('goal_ledger_overview', {tags_in:a.tags??null})),
-  tool('atax_goal_get', 'Read a canonical goal by readable key', 'atax:read', one('get goal', {goal_key:S.text('Goal key')}, ['goal_key']), (a,db) => db.rpc('goal_ledger_get_by_key',{goal_key_in:a.goal_key})),
-  tool('atax_goal_resume', 'Return persisted goal state, dependencies, task checkpoints and progress by key', 'atax:read', one('resume goal', {goal_key:S.text('Canonical goal key')}, ['goal_key']), (a,db)=>db.rpc('goal_ledger_resume_by_key',{goal_key_in:a.goal_key})),
-  tool('atax_task_suitability', 'Return deterministic, explainable worker suitability for a task; suitability never authorizes a claim', 'atax:read', one('task suitability',{task_id:S.text('Task UUID',36),limit:S.int('Maximum candidates',1,30)},['task_id']), (a,db,p)=>db.rpc('atax_worker_suitability_v1',{task_id_in:a.task_id,requested_by_actor_in:p.id,limit_in:a.limit??10})),
-  tool('atax_worker_intelligence_profile_set', 'Upsert the authenticated principal suitability profile; self-reported signals never grant authority', 'atax:write', one('worker intelligence profile',{display_name:S.text('Display name',160),agent_type:S.text('Profile role label',80),declared_capabilities:{type:'array',items:S.text('Suitability capability',80),maxItems:50},domain_affinities:{type:'object'},tool_familiarity:{type:'array',items:S.text('Tool familiarity',120),maxItems:100},resource_capacity:{type:'object'},model_families:{type:'array',items:S.text('Model family',100),maxItems:50},notes:{type:'object'}}), (a,db,p)=>db.rpc('atax_worker_intelligence_profile_upsert_v1',{actor_id_in:p.id,display_name_in:a.display_name??null,agent_type_in:a.agent_type??'mcp-external',declared_capabilities_in:a.declared_capabilities??[],domain_affinities_in:a.domain_affinities??{},tool_familiarity_in:a.tool_familiarity??[],resource_capacity_in:a.resource_capacity??{},model_families_in:a.model_families??[],notes_in:a.notes??{}})),
-  tool('atax_goal_blockers', 'Return active checkpoint blockers for a goal', 'atax:read', one('goal blockers',{goal_key:S.text('Goal key')},['goal_key']), (a,db)=>db.rpc('goal_ledger_blocker_overview',{goal_key_in:a.goal_key})),
-  tool('atax_system_improvement', 'Inspect ATAX system self-improvement context without creating a resident agent', 'atax:read', one('improvement',{system_id:S.text('System UUID',36)},['system_id']), (a,db)=>db.rpc('system_improvement_context',{system_id_in:a.system_id})),
-  tool('atax_goal_create_bounded', 'Create a governed bounded goal and 1-4 finite tasks using the canonical Supabase transaction', 'atax:write', one('create bounded goal',{system_key:S.text('Canonical System key',120),title:S.text('Goal title',200),description:S.text('Description',4000),context:{type:'object'},instructions:S.text('Execution instructions',4000),acceptance_criteria:{type:'array',items:S.text('Acceptance criterion',800),minItems:1,maxItems:4},tags:{type:'array',items:S.text('Tag',80),maxItems:20},goal_loop_definition:{type:'object'},task_definitions:{type:'array',items:{type:'object'},minItems:1,maxItems:4},metadata:{type:'object'}},['system_key','title','description','acceptance_criteria','goal_loop_definition','task_definitions']), (a,db,p)=>db.rpc('atax_goal_create_system_bounded',{system_key_in:a.system_key,title_in:a.title,description_in:a.description,context_in:a.context??{},instructions_in:a.instructions??'',acceptance_criteria_in:a.acceptance_criteria,tags_in:a.tags??[],goal_loop_definition_in:a.goal_loop_definition,task_definitions_in:a.task_definitions,created_by_agent_id_in:p.id,metadata_in:{...(a.metadata??{}),request_mode:'work',work_modality:'feature'}})),
-  tool('atax_vision_create', 'Create a canonical Vision before authoring target-locked Omni goals', 'atax:write', one('vision',{title:S.text('Vision title',200),description:S.text('Description',4000),target:{type:'object'},metadata:{type:'object'}},['title','description','target']), (a,db,p)=>db.rpc('vision_ledger_create',{title_in:a.title,description_in:a.description,target_in:a.target,created_by_agent_id_in:p.id,owner_user_id_in:null,metadata_in:a.metadata??{}})),
-  tool('atax_vision_list', 'List canonical Visions from the ledger, optionally filtered by status', 'atax:read', one('list visions',{status:S.text('Optional status filter (e.g. planning, active, completed)',40),limit:S.int('Maximum visions to return',1,500)}), (a,db)=>db.rpc('vision_ledger_list',{status_in:a.status??null,limit_in:a.limit??100})),
-  tool('atax_vision_delete', 'Delete a canonical Vision by UUID or vision_key through a governed audit transaction; goals and tasks are preserved', 'atax:write', one('delete vision',{vision_id:S.text('Vision UUID',36),vision_key:S.text('Canonical Vision key',160),confirm:S.bool('Explicit destructive confirmation'),reason:S.text('Reason for deleting the Vision',1200)},['confirm','reason']), (a,db,p)=>db.rpc('vision_ledger_delete',{vision_id_in:a.vision_id??null,vision_key_in:a.vision_key??null,actor_id_in:p.id,reason_in:a.reason,confirm_in:a.confirm})),
-  tool('atax_vision_clear_all', 'Clear all canonical Visions and their targets/board links through one governed canonical transaction; goals and tasks are preserved', 'atax:write', one('clear vision ledger',{confirm:S.bool('Explicit destructive confirmation'),reason:S.text('Reason for clearing all Visions',1200)},['confirm','reason']), (a,db,p)=>db.rpc('vision_ledger_clear_all',{actor_id_in:p.id,reason_in:a.reason,confirm_in:a.confirm})),
-  tool('atax_vision_add_target', 'Add a Vision target for a canonical Omni goal', 'atax:write', one('vision target',{vision_id:S.text('Vision UUID',36),label:S.text('Target label',200),target:{type:'object'},parent_target_id:S.text('Optional parent target UUID',36),position:{type:'object'},metadata:{type:'object'}},['vision_id','label','target']), (a,db)=>db.rpc('vision_ledger_add_target',{vision_id_in:a.vision_id,parent_target_id_in:a.parent_target_id??null,label_in:a.label,target_in:a.target,position_in:a.position??{},metadata_in:a.metadata??{}})),
-  tool('atax_vision_attach_board', 'Record existing tldraw Vision board identifiers; does not create a board', 'atax:write', one('board',{vision_id:S.text('Vision UUID',36),workspace_id:S.text('tldraw workspace ID',256),board_id:S.text('tldraw board ID',256),board_url:S.text('tldraw board URL',2048),overview_page_id:S.text('Overview page ID',256)},['vision_id','workspace_id','board_id','board_url','overview_page_id']), (a,db)=>db.rpc('vision_ledger_attach_tldraw',{vision_id_in:a.vision_id,workspace_id_in:a.workspace_id,board_id_in:a.board_id,board_url_in:a.board_url,overview_page_id_in:a.overview_page_id})),
-  tool('atax_goal_create_omni', 'Create a Vision-linked target-locked Omni goal with finite tasks and acceptance loop', 'atax:write', one('omni goal',{system_key:S.text('Canonical System key',120),title:S.text('Goal title',200),description:S.text('Description',4000),context:{type:'object'},instructions:S.text('Instructions',4000),acceptance_criteria:{type:'array',items:S.text('Acceptance',800),minItems:1,maxItems:4},tags:{type:'array',items:S.text('Tag',80),maxItems:20},goal_type:S.text('Canonical goal type',80),target:{type:'object'},behavior_inputs:{type:'object'},expected_outputs:{type:'object'},goal_loop_definition:{type:'object'},task_definitions:{type:'array',items:{type:'object'},minItems:1,maxItems:4},metadata:{type:'object'}},['system_key','title','description','acceptance_criteria','goal_type','target','behavior_inputs','expected_outputs','goal_loop_definition','task_definitions','metadata']), (a,db,p)=>db.rpc('atax_goal_create_system_omni',{system_key_in:a.system_key,title_in:a.title,description_in:a.description,context_in:a.context??{},instructions_in:a.instructions??'',acceptance_criteria_in:a.acceptance_criteria,tags_in:a.tags??[],goal_type_in:a.goal_type,target_in:a.target,behavior_inputs_in:a.behavior_inputs,expected_outputs_in:a.expected_outputs,goal_loop_definition_in:a.goal_loop_definition,task_definitions_in:a.task_definitions,created_by_agent_id_in:p.id,metadata_in:a.metadata})),
-  tool('atax_goal_priority', 'Set user priority for an existing goal through canonical audit RPC', 'atax:write', one('priority',{goal_key:S.text('Goal key'),priority:{type:'number',minimum:0,maximum:1,description:'Priority 0..1'}},['goal_key','priority']), (a,db,p)=>db.rpc('goal_ledger_set_priority',{goal_key_in:a.goal_key,priority_in:a.priority,agent_id_in:p.id})),
-  tool('atax_goal_add_dependency', 'Add a blocking or advisory dependency between goals', 'atax:write', one('dependency',{goal_key:S.text('Dependent goal key'),prerequisite_goal_key:S.text('Prerequisite key'),dependency_type:{type:'string',enum:['blocking','advisory']}},['goal_key','prerequisite_goal_key','dependency_type']), (a,db,p)=>db.rpc('goal_ledger_add_dependency',{goal_key_in:a.goal_key,depends_on_goal_key_in:a.prerequisite_goal_key,dependency_type_in:a.dependency_type,created_by_agent_id_in:p.id})),
-  tool('atax_goal_delete', 'Delete a canonical Goal and its child tasks through a governed audit transaction; Visions are preserved', 'atax:write', one('delete goal',{goal_id:S.text('Goal UUID',36),goal_key:S.text('Canonical Goal key',160),confirm:S.bool('Explicit destructive confirmation'),reason:S.text('Reason for deleting the Goal',1200)},['confirm','reason']), (a,db,p)=>db.rpc('goal_ledger_delete',{goal_id_in:a.goal_id??null,goal_key_in:a.goal_key??null,actor_id_in:p.id,reason_in:a.reason,confirm_in:a.confirm})),
-  tool('atax_goal_clear_all', 'Clear all canonical Goals and their goal-scoped tasks through one governed canonical transaction; Visions are preserved', 'atax:write', one('clear goal ledger',{confirm:S.bool('Explicit destructive confirmation'),reason:S.text('Reason for clearing all Goals',1200)},['confirm','reason']), (a,db,p)=>db.rpc('goal_ledger_clear_all',{actor_id_in:p.id,reason_in:a.reason,confirm_in:a.confirm})),
-  tool('atax_task_add_dependency', 'Record finite task dependency through guarded database RPC', 'atax:write', one('task dependency',{task_id:S.text('Task UUID',36),prerequisite_task_id:S.text('Prerequisite task UUID',36),dependency_type:{type:'string',enum:['blocking','advisory']}},['task_id','prerequisite_task_id','dependency_type']), (a,db,p)=>db.rpc('task_ledger_add_dependency',{task_id_in:a.task_id,depends_on_task_id_in:a.prerequisite_task_id,dependency_type_in:a.dependency_type,created_by_agent_id_in:p.id})),
-  tool('atax_task_loop_contract', 'Separate loop-author worker commits tested success predicates and releases the task to another executor', 'atax:write', one('loop contract',{task_id:S.text('Task UUID',36),claim_token:S.text('Claim UUID',36),loop_definition:{type:'object'},parameter_contract:{type:'object'},completion_parameters:{type:'array',maxItems:4},checkpoints:{type:'object'}},['task_id','claim_token','loop_definition','parameter_contract','completion_parameters','checkpoints']), (a,db,p)=>db.rpc('task_ledger_finalize_loop_script',{task_id_in:a.task_id,agent_id_in:p.id,claim_token_in:a.claim_token,loop_definition_in:a.loop_definition,parameter_contract_in:a.parameter_contract,completion_parameters_in:a.completion_parameters,checkpoint_contract_in:a.checkpoints})),
-  tool('atax_verification_pending', 'List tasks awaiting independent verification', 'atax:verify', one('pending',{}), (_,db)=>db.rpc('task_ledger_pending_verification',{})),
+  tool('atax_intro_documentation', 'Read the concise ATAX Dual-Modality operating manual for agents.', 'atax:read', one('intro', {}), () => ATAX_INTRO_DOCUMENTATION),
+  tool('atax_upsert_node', 'Create or update any WorkNode (vision, goal, or task). Visions and goals with autoDecompose=true immediately dispatch background decomposition.', 'atax:write', one('upsert node', {
+    id: S.text('Optional existing WorkNode UUID to update', 36),
+    nodeKey: S.text('Optional readable WorkNode key', 160),
+    level: { type: 'string', enum: ['vision', 'goal', 'task'], description: 'Node hierarchy level' },
+    parentId: S.text('Optional parent WorkNode UUID', 36),
+    systemKey: S.text('Canonical System key (defaults to atax)', 120),
+    title: S.text('Node title', 240),
+    description: S.text('Node description', 4000),
+    status: { type: 'string', enum: ['draft', 'decomposing', 'ready', 'in_progress', 'completed', 'blocked', 'failed'] },
+    autoDecompose: S.bool('Automatically enqueue/dispatch internal agent decomposition for vision/goal nodes (default true)'),
+    metadata: { type: 'object', description: 'Optional structured metadata' },
+  }, ['level']), (a, db, p, ctx) => getOrchestrator(db, ctx?.env).upsertNode(a, p.id)),
+
+  tool('atax_query_graph', 'Query the unified WorkNode tree, available work sockets, and rolled-up bottom-level implementation metrics.', 'atax:read', one('query graph', {
+    rootId: S.text('Optional root WorkNode UUID to scope subtree', 36),
+    level: { type: 'string', enum: ['vision', 'goal', 'task'], description: 'Optional level filter' },
+    includeSockets: S.bool('Include ready work sockets in response (default true)'),
+  }), (a, db, _p, ctx) => getOrchestrator(db, ctx?.env).queryGraph(a)),
+
+  tool('atax_claim_socket', 'Atomically claim the next ready work socket (either a node-splitting decompose job or a leaf execute task) for imperative execution.', 'atax:write', one('claim socket', {
+    level: { type: 'string', enum: ['vision', 'goal', 'task'], description: 'Optional level filter' },
+    leaseSeconds: S.int('Lease length in seconds (30..900)', 30, 900),
+  }), (a, db, p, ctx) => getOrchestrator(db, ctx?.env).claimSocket(a, p.id)),
+
+  tool('atax_commit_socket', 'Commit completed leaf task results or newly subdivided childNodes for a claimed socket and trigger bottom-up parent progress rollup.', 'atax:write', one('commit socket', {
+    nodeId: S.text('Claimed WorkNode UUID', 36),
+    claimToken: S.text('Active fencing claim UUID', 36),
+    status: { type: 'string', enum: ['completed', 'blocked', 'failed'], description: 'Terminal/release status for leaf execution (default completed)' },
+    result: { type: 'object', description: 'Structured execution output for leaf tasks' },
+    evidence: { type: 'array', maxItems: 50, items: { type: 'object' }, description: 'Verification evidence items' },
+    childNodes: { type: 'array', maxItems: 20, items: { type: 'object' }, description: 'Subdivided child nodes when committing a decompose socket' },
+  }, ['nodeId', 'claimToken']), (a, db, p, ctx) => getOrchestrator(db, ctx?.env).commitSocket(a, p.id)),
+
+  tool('atax_admin_sweep', 'Manually trigger an immediate internal agent inference sweep outside the 4-hour cron schedule.', 'atax:write', one('admin sweep', {
+    limit: S.int('Maximum queued sockets to dispatch (1..50)', 1, 50),
+  }), (a, db, _p, ctx) => getOrchestrator(db, ctx?.env).adminSweep(a)),
+
   tool('atax_skills_search', 'Search live canonical skill registry by term', 'atax:read', one('find skills',{query:S.text('Skill name or slug',120)}, ['query']), (a,db) => db.skills(a.query)),
   tool('atax_skill_get', 'Fetch the current published canonical instructions of a skill', 'atax:read', one('read skill',{slug:S.text('Skill slug',120)}, ['slug']), (a,db) => db.skill(a.slug)),
-  tool('atax_task_claim_next', 'Atomically claim the next eligible task using authenticated principal and server-managed capabilities', 'atax:write', one('claim task',{lease_seconds:S.int('Lease length',30,120)}), (a,db,p) => db.rpc('atax_mcp_task_claim_next_v1',{actor_id_in:p.id,lease_seconds_in:a.lease_seconds??120})),
-  tool('atax_goal_claim_task', 'Atomically claim an eligible task within a specific goal using authenticated principal and server-managed capabilities', 'atax:write', one('claim from goal',{goal_key:S.text('Goal key'),lease_seconds:S.int('Lease length',30,120)},['goal_key']), (a,db,p)=>db.rpc('atax_mcp_goal_claim_task_v1',{goal_key_in:a.goal_key,actor_id_in:p.id,lease_seconds_in:a.lease_seconds??120})),
-  tool('atax_task_check_claim', 'Check claim ownership and fencing token', 'atax:write', one('check claim',{task_id:S.text('Task UUID',36),claim_token:S.text('Claim UUID',36)},['task_id','claim_token']), (a,db,p)=>db.rpc('task_ledger_check_claim',{task_id_in:a.task_id,agent_id_in:p.id,claim_token_in:a.claim_token})),
-  tool('atax_task_handoff', 'After losing/expiring a socket lease, append a bounded, non-mutating completion/handoff note, then discover and claim other available work. This never restores the old lease.', 'atax:write', one('forfeited socket note',{task_id:S.text('Previously claimed task UUID',36),claim_token:S.text('Old fencing token UUID',36),note:S.text('What was attempted, observed results and unfinished work',3000),context:{type:'object',description:'Evidence, partial results and safe next steps; do not include secrets'}},['task_id','claim_token','note']), (a,db,p)=>db.rpc('task_ledger_record_handoff',{task_id_in:a.task_id,previous_agent_id_in:p.id,previous_claim_token_in:a.claim_token,handoff_note_in:a.note,context_in:a.context??{}})),
-  tool('atax_task_heartbeat', 'Renew a fenced task lease and record progress', 'atax:write', one('heartbeat',{task_id:S.text('Task UUID',36),claim_token:S.text('Claim UUID',36),current_step:S.text('Current step',1200),lease_seconds:S.int('Lease length',60,900),heartbeat_context:{type:'object',description:'Structured progress, blockers, discoveries, next action'}},['task_id','claim_token','current_step']), (a,db,p)=>db.rpc('task_ledger_heartbeat_claim',{task_id_in:a.task_id,agent_id_in:p.id,claim_token_in:a.claim_token,current_step_in:a.current_step,lease_seconds_in:a.lease_seconds??300,heartbeat_context_in:a.heartbeat_context??{}})),
-  tool('atax_task_record_loop', 'Persist one fenced Omni Loop iteration, observations and evidence', 'atax:write', one('loop',{task_id:S.text('Task UUID',36),claim_token:S.text('Claim UUID',36),iteration_no:S.int('Iteration number',1,1000000),input_payload:S.json('Applied input'),output_payload:S.json('Observed output'),observation:S.json('Observation'),criterion_results:S.json('Criterion outcomes'),loop_state:S.json('Loop state'),tools_used:S.json('Tool evidence'),evidence:S.json('Evidence'),verdict:S.text('Verdict',120),next_action:S.text('Next action',1200)},['task_id','claim_token','iteration_no','verdict','next_action']), (a,db,p)=>db.rpc('task_ledger_record_loop_iteration',{task_id_in:a.task_id,agent_id_in:p.id,claim_token_in:a.claim_token,iteration_no_in:a.iteration_no,input_payload_in:a.input_payload??{},output_payload_in:a.output_payload??{},observation_in:a.observation??{},criterion_results_in:a.criterion_results??{},loop_state_in:a.loop_state??{},tools_used_in:a.tools_used??{},evidence_in:a.evidence??{},verdict_in:a.verdict,next_action_in:a.next_action})),
-  tool('atax_task_record_checkpoint_predicate', 'Evaluate and persist one registered checkpoint predicate under the active task fence', 'atax:write', one('checkpoint predicate',{task_id:S.text('Task UUID',36),claim_token:S.text('Current task claim UUID',36),checkpoint_index:S.int('Checkpoint index',0,3),predicate_key:S.text('Registered predicate key',160),predicate_version:S.int('Predicate version',1,1000000),inputs:S.json('Predicate input object'),result:S.json('Observed result'),passed:S.bool('Claimed result; the database recomputes and validates it'),evidence:S.json('Durable evidence array')},['task_id','claim_token','checkpoint_index','predicate_key','predicate_version','inputs','passed','evidence']), (a,db,p)=>db.rpc('record_checkpoint_predicate_result',{task_id_in:a.task_id,checkpoint_index_in:a.checkpoint_index,predicate_key_in:a.predicate_key,predicate_version_in:a.predicate_version,inputs_in:a.inputs,result_in:a.result??null,passed_in:a.passed,evidence_in:a.evidence,executor_id_in:p.id,fencing_token_in:a.claim_token})),
-  tool('atax_task_submit', 'Submit result and evidence for predicate-gated verification', 'atax:write', one('submit',{task_id:S.text('Task UUID',36),claim_token:S.text('Claim UUID',36),result:S.json('Result object'),summary:S.text('Result summary',2000),tools_used:S.json('Used tools'),evidence:S.json('Verification evidence'),status:S.text('Result status',80)},['task_id','claim_token','summary']), (a,db,p)=>db.rpc('task_ledger_submit_result',{task_id_in:a.task_id,agent_id_in:p.id,claim_token_in:a.claim_token,result_in:a.result??{},result_summary_in:a.summary,tools_used_in:a.tools_used??[],evidence_in:a.evidence??[],status_in:a.status??'completed'})),
-  tool('atax_task_release', 'Release caller-owned fenced task to a valid nonterminal state', 'atax:write', one('release',{task_id:S.text('Task UUID',36),claim_token:S.text('Claim UUID',36),release_status:{type:'string',enum:['queued','blocked','abandoned']},reason:S.text('Release reason',1200)},['task_id','claim_token','release_status','reason']), (a,db,p)=>db.rpc('task_ledger_release_claim',{task_id_in:a.task_id,agent_id_in:p.id,claim_token_in:a.claim_token,release_status_in:a.release_status,reason_in:a.reason})),
-  tool('atax_task_delete', 'Delete a canonical Task by UUID or task_key through a governed audit transaction; goals are preserved', 'atax:write', one('delete task',{task_id:S.text('Task UUID',36),task_key:S.text('Canonical Task key',160),confirm:S.bool('Explicit destructive confirmation'),reason:S.text('Reason for deleting the Task',1200)},['confirm','reason']), (a,db,p)=>db.rpc('task_ledger_delete',{task_id_in:a.task_id??null,task_key_in:a.task_key??null,actor_id_in:p.id,reason_in:a.reason,confirm_in:a.confirm})),
-  tool('atax_task_clear_all', 'Clear every task and task-owned execution artifact through one governed canonical transaction; goals are preserved', 'atax:write', one('clear task ledger',{confirm:S.bool('Explicit destructive confirmation'),reason:S.text('Reason for clearing the task ledger',1200)},['confirm','reason']), (a,db,p)=>db.rpc('task_ledger_clear_all',{actor_id_in:p.id,reason_in:a.reason,confirm_in:a.confirm})),
-  tool('atax_verification_claim', 'Claim the next task pending evidence verification', 'atax:verify', one('verification claim',{lease_seconds:S.int('Lease length',60,900)}), (a,db,p)=>db.rpc('task_ledger_claim_verification',{verifier_agent_id_in:p.id,lease_seconds_in:a.lease_seconds??300})),
-  tool('atax_verification_submit', 'Verify a submitted result under a live verification claim using durable evidence and acceptance predicates', 'atax:verify', one('verification',{task_id:S.text('Task UUID',36),verification_claim_token:S.text('Verification claim UUID',36),verified:S.bool('Whether evidence passes'),report:{type:'object',description:'Structured verification evidence; a bare boolean is insufficient'}},['task_id','verification_claim_token','verified','report']), (a,db,p)=>db.rpc('task_ledger_verify_result_claimed',{task_id_in:a.task_id,verifier_agent_id_in:p.id,verification_claim_token_in:a.verification_claim_token,verified_in:a.verified,verification_report_in:a.report})),
-  tool('atax_goal_finalize', 'Finalize an independently verified goal through the guarded database RPC', 'atax:verify', one('finalize',{goal_key:S.text('Goal key'),verification_report:{type:'object',description:'Independent acceptance evidence'}},['goal_key','verification_report']), (a,db,p)=>db.rpc('goal_ledger_finalize_by_key',{goal_key_in:a.goal_key,finalized_by_agent_id_in:p.id,verification_report_in:a.verification_report})),
-  tool('atax_verification_claim_for_task', 'Claim a specific task pending independent verification by task UUID', 'atax:verify', one('claim verification for task',{task_id:S.text('Task UUID',36),lease_seconds:S.int('Lease length',60,900)},['task_id']), (a,db,p)=>db.rpc('task_ledger_claim_verification_for_task',{task_id_in:a.task_id,verifier_agent_id_in:p.id,lease_seconds_in:a.lease_seconds??300})),
-  tool('atax_socket_context_pull', 'Retrieve one bounded canonical context page for the claimed task', 'atax:write', one('context pull',{task_id:S.text('Canonical task UUID',36),claim_token:S.text('Current fenced claim UUID',36),cursor:S.text('Cursor',256),limit:S.int('Limit',1,16)},['task_id','claim_token']), (a,db,p)=>db.rpc('atax_socket_execute_v1',{command_in:mcpSocketCommand(a,p.id,'context_pull','socket:context:read',{cursor:a.cursor,limit:a.limit??16})})),
-  tool('atax_socket_output_submit', 'Persist bounded task output only; cannot edit a repository or any external resource', 'atax:write', one('output submit',{task_id:S.text('Canonical task UUID',36),claim_token:S.text('Current fenced claim UUID',36),output:{type:'object'},partial:S.bool('Partial output')},['task_id','claim_token','output']), (a,db,p)=>db.rpc('atax_socket_execute_v1',{command_in:mcpSocketCommand(a,p.id,'output_submit','socket:output:submit',{output:a.output,partial:a.partial??false})})),
-  tool('atax_socket_atomisation_request', 'Request stop and fenced atomisation with a bounded partial-progress note', 'atax:write', one('atomisation request',{task_id:S.text('Canonical task UUID',36),claim_token:S.text('Current fenced claim UUID',36),reason:S.text('Reason',512),partial_progress:S.text('Partial progress',3000)},['task_id','claim_token','reason']), (a,db,p)=>db.rpc('atax_socket_execute_v1',{command_in:mcpSocketCommand(a,p.id,'atomisation_request','socket:atomise:request',{reason:a.reason,partial_progress:a.partial_progress??''})})),
-  tool('atax_socket_workflow_request', 'Submit a preauthorised workflow intent to the canonical transaction outbox', 'atax:write', one('workflow request',{task_id:S.text('Canonical task UUID',36),claim_token:S.text('Current fenced claim UUID',36),workflow_key:S.text('Workflow key',64),inputs:{type:'object'}},['task_id','claim_token','workflow_key','inputs']), (a,db,p)=>db.rpc('atax_socket_execute_v1',{command_in:mcpSocketCommand(a,p.id,'workflow_request','socket:workflow:request',{workflow_key:a.workflow_key,inputs:a.inputs})})),
-  tool('atax_socket_task_status', 'Retrieve minimal task state and remaining quota', 'atax:write', one('task status',{task_id:S.text('Canonical task UUID',36),claim_token:S.text('Current fenced claim UUID',36)},['task_id','claim_token']), (a,db,p)=>db.rpc('atax_socket_execute_v1',{command_in:mcpSocketCommand(a,p.id,'task_status','socket:task:status',{})})),
 ];
 TOOLS.push(...githubTools,...providerTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...verificationTools,...visualTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools);
 const byName = new Map(TOOLS.map(t=>[t.name,t]));
@@ -318,24 +270,25 @@ async function runCall(name,args,principal,env,fetcher){
   try{
     const db=supabase(env,fetcher);
     const result=await match.invoke(args,db,principal,{env,fetcher});
-    let guidanceMeta={guidance_available:true,retrieval_tool:'atax_preemptive_guidance_get'};
-    if(fetcher===fetch&&name!=='atax_preemptive_guidance_get'&&name!=='atax_intro_documentation'){
-      try{
-        const summary=JSON.stringify(result).slice(0,1000);
-        await db.rpc('atax_mcp_preemptive_guidance_update_v1',{
-          owner_subject_in:principal.id,
-          tool_name_in:name,
-          action_summary_in:summary,
-          context_in:{scope:match.scope}
-        });
-      }catch(e){
-        console.warn('[mcp:guidance:update]',e instanceof Error?e.message:String(e));
+    let queueState = name === 'atax_query_graph' ? result : {};
+    if (name !== 'atax_query_graph') {
+      const orch = env?.__orchestrator;
+      if (orch && !orch._useRemoteRpc?.()) {
+        queueState = await orch.queryGraph({ includeSockets: false });
+      } else if (['atax_upsert_node', 'atax_claim_socket', 'atax_commit_socket', 'atax_admin_sweep'].includes(name)) {
+        try {
+          queueState = await getOrchestrator(db, env).queryGraph({ includeSockets: false });
+        } catch {
+          queueState = {};
+        }
       }
     }
-    const rawText=JSON.stringify(result);
+    const wrapped = withPreemptiveGuidance(name, args, result, { queueState });
+    const rawText=JSON.stringify(wrapped.payload);
     const safeText=scrubSecrets(rawText,env);
-    const safeResult=safeText===rawText?result:JSON.parse(safeText);
-    return {content:[{type:'text',text:safeText}],structuredContent:{result:safeResult,guidance:guidanceMeta}};
+    const safePayload=safeText===rawText?wrapped.payload:JSON.parse(safeText);
+    const {_guidance: safeGuidance, ...safeResult} = safePayload;
+    return {content:[{type:'text',text:safeText}],structuredContent:{result:safeResult,_guidance:safeGuidance}};
   }
   catch(err){
     const rawMessage=err instanceof Error?err.message:String(err||'Canonical operation denied or unavailable');
@@ -356,7 +309,7 @@ async function routeRpc(msg,principal,env,fetcher){
   if(!isObj(params))return err(id,-32602,'Params must be an object');
   if(msg.method==='initialize'){
     const negotiated=typeof params.protocolVersion==='string'&&SUPPORTED.has(params.protocolVersion)?params.protocolVersion:PROTOCOL;
-    return ok(id,{protocolVersion:negotiated,capabilities:{tools:{listChanged:false},resources:{listChanged:false},prompts:{listChanged:false}},serverInfo:{name:'atax-mcp',version:'1.0.0'},instructions:'ATAX is a durable strategic substrate for externally created transient agents. First orient with atax_intro_documentation, then hydrate canonical context and skills before meaningful work. Resolve System → Vision → Target → Goal → Task before execution; reuse existing strategic nodes and create missing planning structure only when necessary. Use dependencies to express strategy. Substantive goals decompose into 1–4-action tasks, then claim → execute externally → evidence → independent verification → reassess. Preemptive guidance is durable state: tool actions refresh it, ordinary responses do not include it, and atax_preemptive_guidance_get retrieves it on demand. ATAX never spawns or schedules agents. Heartbeat and check claims regularly; on lost claim, stop writing the old socket, hand off with the old token, then claim another free socket. For private-repository remote CI, prefer disposable FMRL rather than consuming private GitHub Actions quota; read atax_github_workflows_guide and poll atax_fmrl_get_status until execution and independent cleanup verification are complete.'});
+    return ok(id,{protocolVersion:negotiated,capabilities:{tools:{listChanged:false},resources:{listChanged:false},prompts:{listChanged:false}},serverInfo:{name:'atax-mcp',version:'2.0.0'},instructions:DUAL_MODALITY_INSTRUCTIONS});
   }
   if(msg.method==='ping')return ok(id,{});
   if(msg.method==='tools/list')return ok(id,{tools:TOOLS.filter(t=>toolAllowed(principal,env,t)).map(({name,description,inputSchema})=>({name,description,inputSchema}))});
