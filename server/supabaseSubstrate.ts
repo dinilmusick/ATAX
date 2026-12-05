@@ -2322,7 +2322,7 @@ export function createSubstrateService(
       }
     }
 
-    const models: IntelligenceRouterModelRecord[] = modelsRes.rows.map((m) => {
+    const models: IntelligenceRouterModelRecord[] = modelsRes.rows.filter((m) => String(m.score_version || '').startsWith('v3-')).map((m) => {
       const modelId = String(m.model_id || '');
       const cap = capByModel.get(modelId);
       const rawDims = asRecord(m.dimensions);
