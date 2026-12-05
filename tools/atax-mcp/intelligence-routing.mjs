@@ -1,7 +1,13 @@
 const SOCKET_TYPES = new Set(['system','subsystem','vision','goal','task']);
 const FLOW_KINDS = new Set(['sequence','parallel','join','conditional']);
 const EDGE_KINDS = new Set(['sequence','parallel','join','conditional']);
-const SCORE_DIMENSIONS = Object.freeze(['reasoning','planning','domain','tool_use','context','execution']);
+
+// Domain is categorical. These are the five numeric model/work dimensions.
+const SCORE_DIMENSIONS = Object.freeze(['reasoning','planning','tool_use','context','execution']);
+
+function normalizeTags(value) {
+  return [...new Set((Array.isArray(value) ? value : []).map(String).map(v => v.trim().toLowerCase()).filter(Boolean))];
+}
 
 export function normalizeIntelligenceRequirement(input = {}) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new TypeError('intelligence requirement must be an object');
@@ -11,7 +17,7 @@ export function normalizeIntelligenceRequirement(input = {}) {
     if (!Number.isFinite(value) || value < 0 || value > 100) throw new RangeError(`intelligence ${key} must be 0..100`);
     dimensions[key] = value;
   }
-  const minimum = Number.isFinite(input.minimum) ? input.minimum : Math.max(...Object.values(dimensions));
+  const minimum = Number.isFinite(input.minimum) ? input.minimum : 0;
   if (minimum < 0 || minimum > 100) throw new RangeError('intelligence minimum must be 0..100');
   const weights = {};
   for (const key of SCORE_DIMENSIONS) {
@@ -21,13 +27,23 @@ export function normalizeIntelligenceRequirement(input = {}) {
   }
   const totalWeight = Object.values(weights).reduce((a,b)=>a+b,0);
   if (totalWeight <= 0) throw new RangeError('at least one intelligence weight must be positive');
-  return Object.freeze({ minimum, dimensions:Object.freeze(dimensions), weights:Object.freeze(weights), totalWeight, requiredCapabilities:[...(input.requiredCapabilities ?? [])].map(String) });
+  const domainTags = normalizeTags(input.domainTags ?? input.domains ?? []);
+  const requiredCapabilities = normalizeTags(input.requiredCapabilities ?? input.capabilities ?? []);
+  return Object.freeze({
+    minimum,
+    dimensions:Object.freeze(dimensions),
+    weights:Object.freeze(weights),
+    totalWeight,
+    domainTags,
+    requiredCapabilities,
+  });
 }
 
 export function normalizeIntelligenceProfile(input = {}) {
   const req = normalizeIntelligenceRequirement({
     ...input,
     requiredCapabilities: input.requiredCapabilities ?? input.capabilities ?? [],
+    domainTags: input.domainTags ?? input.domains ?? [],
   });
   return Object.freeze({
     id: input.id ?? null,
@@ -37,6 +53,7 @@ export function normalizeIntelligenceProfile(input = {}) {
     dimensions: req.dimensions,
     minimum: req.minimum,
     weights: req.weights,
+    domainTags: req.domainTags,
     requiredCapabilities: req.requiredCapabilities,
   });
 }
@@ -49,15 +66,29 @@ export function intelligenceFit(requirement, profile) {
   for (const key of SCORE_DIMENSIONS) {
     const score = Number(p.dimensions[key] ?? 0);
     const required = Number(req.dimensions[key] ?? 0);
-    scores[key] = Math.min(1, score / Math.max(1, required || 1));
+    scores[key] = required <= 0 ? 1 : Math.min(1, score / required);
     weighted += Math.min(score, required) * req.weights[key];
   }
   const weightedMax = SCORE_DIMENSIONS.reduce((sum,key) => sum + Math.max(req.dimensions[key],1) * req.weights[key], 0);
   const fit = weightedMax > 0 ? weighted / weightedMax : 1;
   const minimumScore = Math.min(...SCORE_DIMENSIONS.map(k => Number(p.dimensions[k] ?? 0)));
+  const profileDomains = new Set(p.domainTags);
+  const missingDimensions = SCORE_DIMENSIONS.filter(k => Number(p.dimensions[k] ?? 0) < Number(req.dimensions[k] ?? 0));
+  const missingDomains = req.domainTags.filter(tag => !profileDomains.has(tag));
   const missingCapabilities = req.requiredCapabilities.filter(cap => !new Set(p.requiredCapabilities).has(cap));
-  const eligible = minimumScore >= Math.min(req.minimum, 100) && missingCapabilities.length === 0;
-  return Object.freeze({ fit, eligible, minimumScore, missingCapabilities, dimensionFit:Object.freeze(scores) });
+  const eligible = minimumScore >= Math.min(req.minimum, 100)
+    && missingDimensions.length === 0
+    && missingDomains.length === 0
+    && missingCapabilities.length === 0;
+  return Object.freeze({
+    fit,
+    eligible,
+    minimumScore,
+    missingDimensions,
+    missingDomains,
+    missingCapabilities,
+    dimensionFit:Object.freeze(scores),
+  });
 }
 
 export function rankIntelligenceCandidates(requirement, candidates = [], now = Date.now()) {
@@ -68,8 +99,9 @@ export function rankIntelligenceCandidates(requirement, candidates = [], now = D
     const deadlineUrgency = Number.isFinite(deadlineAt) ? 1 / Math.max(1, deadlineAt - now) : 0;
     const quota = Number.isFinite(candidate.quotaRemaining) ? Math.max(0, candidate.quotaRemaining) : 1;
     const health = candidate.healthy === false ? 0 : 1;
-    const score = fit.eligible ? fit.fit * 100 + deadlineUrgency * 1000000 + health * 0.01 + Math.min(1, quota) * 0.01 : 0;
-    return { ...candidate, suitability: fit, routingScore: score };
+    const available = health === 1 && quota > 0;
+    const score = fit.eligible && available ? fit.fit * 100 + deadlineUrgency * 1000000 + health * 0.01 + Math.min(1, quota) * 0.01 : 0;
+    return { ...candidate, available, suitability: fit, routingScore: score };
   }).sort((a,b)=>b.routingScore-a.routingScore || String(a.modelId ?? '').localeCompare(String(b.modelId ?? '')));
 }
 
@@ -102,3 +134,4 @@ export function validateDecompositionFlow(parentType, flow) {
 export function isWorkSocketType(value) { return SOCKET_TYPES.has(String(value)); }
 export const WORK_SOCKET_TYPES = Object.freeze([...SOCKET_TYPES]);
 export const INTELLIGENCE_DIMENSIONS = Object.freeze([...SCORE_DIMENSIONS]);
+export const INTELLIGENCE_DOMAIN_TAGS = Object.freeze(['domain']);

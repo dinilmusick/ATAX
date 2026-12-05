@@ -867,6 +867,9 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   } | null>(null);
   const [nodePortSchemas, setNodePortSchemas] = useState<NodePortSchemasMap>(() => loadNodePortSchemas());
   const [nodeFieldDialog, setNodeFieldDialog] = useState<NodeFieldDialogState | null>(null);
+  const [domainTagInput, setDomainTagInput] = useState('');
+  const [domainTagSaving, setDomainTagSaving] = useState(false);
+  const [domainTagError, setDomainTagError] = useState<string | null>(null);
 
   const connectOriginRef = useRef<HandleDragOrigin | null>(null);
   const pendingNodeClickTimerRef = useRef<number | null>(null);
@@ -3158,6 +3161,75 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     []
   );
 
+  const handleSaveWorkSocketDomainTags = useCallback(
+    async (
+      socketType: 'vision' | 'goal' | 'task',
+      socketId: string,
+      nextTags: string[],
+      parentSocketType?: 'vision' | 'goal' | null,
+      parentSocketId?: string | null
+    ) => {
+      const normalized = [
+        ...new Set(
+          nextTags
+            .map((t) => String(t).trim().toLowerCase())
+            .filter(Boolean)
+        ),
+      ];
+      setDomainTagSaving(true);
+      setDomainTagError(null);
+      setRawSubstrate((prev) => {
+        if (!prev) return prev;
+        if (socketType === 'vision') {
+          return {
+            ...prev,
+            visions: prev.visions.map((v) =>
+              v.id === socketId ? { ...v, domainTags: normalized } : v
+            ),
+          };
+        }
+        if (socketType === 'goal') {
+          return {
+            ...prev,
+            goals: prev.goals.map((g) =>
+              g.id === socketId ? { ...g, domainTags: normalized } : g
+            ),
+          };
+        }
+        return {
+          ...prev,
+          tasks: prev.tasks.map((t) =>
+            t.id === socketId ? { ...t, domainTags: normalized } : t
+          ),
+        };
+      });
+      try {
+        const res = await fetch('/api/substrate/worksockets/domain-tags', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            socketType,
+            socketId,
+            domainTags: normalized,
+            parentSocketType: parentSocketType ?? null,
+            parentSocketId: parentSocketId ?? null,
+          }),
+        });
+        const body = await res.json().catch(() => null);
+        if (!res.ok) {
+          throw new Error(body?.error || `HTTP ${res.status}`);
+        }
+      } catch (err) {
+        setDomainTagError(
+          err instanceof Error ? err.message : 'Unable to persist WorkSocket domain tags.'
+        );
+      } finally {
+        setDomainTagSaving(false);
+      }
+    },
+    []
+  );
+
   const updateCustomDomainField = useCallback(
     (nodeId: string, patch: Partial<CustomDomainNodeItem>) => {
       setCustomDomainNodes((prev) => {
@@ -4181,6 +4253,94 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       </div>
     );
   }
+
+  const renderWorkSocketDomainTagsSection = (
+    socketType: 'vision' | 'goal' | 'task',
+    socketId: string,
+    currentTags: string[] = [],
+    parentSocketType?: 'vision' | 'goal' | null,
+    parentSocketId?: string | null
+  ) => {
+    const tags = Array.isArray(currentTags) ? currentTags : [];
+    const addTag = () => {
+      const candidate = domainTagInput.trim().toLowerCase();
+      if (!candidate) return;
+      setDomainTagInput('');
+      if (tags.includes(candidate)) return;
+      void handleSaveWorkSocketDomainTags(
+        socketType,
+        socketId,
+        [...tags, candidate],
+        parentSocketType,
+        parentSocketId
+      );
+    };
+    return (
+      <div
+        className="pt-2 border-t border-[var(--atax-theme-node-border)] space-y-2"
+        data-testid={`worksocket-domain-tags-${socketType}-${socketId}`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
+            Domain
+          </span>
+          {domainTagSaving && (
+            <span className="font-mono text-[9px] text-[var(--atax-theme-accent)]">Saving…</span>
+          )}
+        </div>
+        {domainTagError && (
+          <div className="font-mono text-[10px] text-rose-400">{domainTagError}</div>
+        )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {tags.map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              onClick={() =>
+                void handleSaveWorkSocketDomainTags(
+                  socketType,
+                  socketId,
+                  tags.filter((t) => t !== tag),
+                  parentSocketType,
+                  parentSocketId
+                )
+              }
+              title={`Remove domain tag ${tag}`}
+              className="rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)] px-2 py-0.5 font-mono text-[10px] text-[var(--atax-theme-text)] hover:border-[var(--atax-theme-accent)]"
+            >
+              {tag} ×
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <TextInput
+            type="text"
+            aria-label={`${socketType} domain tag`}
+            placeholder="supabase, coding, audio-dsp…"
+            value={domainTagInput}
+            onChange={(e) => setDomainTagInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                addTag();
+              }
+            }}
+            className="min-w-0 flex-1 px-2 py-1 rounded-xs font-mono text-[11px]"
+          />
+          <Button
+            variant="secondary"
+            size="xs"
+            themeSurface={false}
+            onClick={addTag}
+            disabled={domainTagSaving}
+            className="px-2 py-1 font-mono text-[10px] shrink-0"
+          >
+            + Add
+          </Button>
+        </div>
+      </div>
+    );
+  };
 
   const renderScopedVarsTileSection = (
     ownerScope: 'vision' | 'goal' | 'task',
@@ -5653,6 +5813,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 {renderScopedVarsTileSection('vision', activeSelectedItem.data.id, () =>
                   enterVision(activeSelectedItem.data.id)
                 )}
+                {renderWorkSocketDomainTagsSection(
+                  'vision',
+                  activeSelectedItem.data.id,
+                  activeSelectedItem.data.domainTags
+                )}
                 {renderSidebarAppearanceAndDeadline(activeSelectedItem.data.id, 'vision', {
                   defaultStart: activeSelectedItem.data.createdAt,
                   defaultDeadline: activeSelectedItem.data.deadlineAt,
@@ -5792,6 +5957,13 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 {renderScopedVarsTileSection('goal', activeSelectedItem.data.id, () =>
                   enterGoal(activeSelectedItem.data.id)
                 )}
+                {renderWorkSocketDomainTagsSection(
+                  'goal',
+                  activeSelectedItem.data.id,
+                  activeSelectedItem.data.domainTags,
+                  activeSelectedItem.data.visionId ? 'vision' : null,
+                  activeSelectedItem.data.visionId ?? null
+                )}
                 {renderSidebarAppearanceAndDeadline(activeSelectedItem.data.id, 'goal', {
                   defaultStart: activeSelectedItem.data.createdAt,
                   defaultDeadline: activeSelectedItem.data.deadlineAt,
@@ -5929,6 +6101,13 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
                 {renderScopedVarsTileSection('task', activeSelectedItem.data.id, () =>
                   enterTask(activeSelectedItem.data.id)
+                )}
+                {renderWorkSocketDomainTagsSection(
+                  'task',
+                  activeSelectedItem.data.id,
+                  activeSelectedItem.data.domainTags,
+                  activeSelectedItem.data.goalId ? 'goal' : null,
+                  activeSelectedItem.data.goalId ?? null
                 )}
 
                 {activeSelectedItem.data.evalScript && (

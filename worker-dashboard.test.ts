@@ -379,4 +379,44 @@ test('Worker /api/substrate/workers and /api/substrate/intelligence-models route
     {}
   );
   assert.equal(badScore.status, 400);
+
+  const badProfile = await realWorker.fetch(
+    new Request('https://atax.example/api/substrate/intelligence-models/profile', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ modelIds: [], dimensions: { reasoning: 80 } }),
+    }),
+    {}
+  );
+  assert.equal(badProfile.status, 400);
+
+  const unconfiguredProfile = await realWorker.fetch(
+    new Request('https://atax.example/api/substrate/intelligence-models/profile', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ modelIds: ['openai/gpt-oss-120b'], dimensions: { reasoning: 80, planning: 80, tool_use: 80, context: 80, execution: 80 }, domainTags: ['coding'] }),
+    }),
+    {}
+  );
+  assert.equal(unconfiguredProfile.status, 503);
+
+  const badDomainTags = await realWorker.fetch(
+    new Request('https://atax.example/api/substrate/worksockets/domain-tags', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ socketType: 'invalid', socketId: 'id-1', domainTags: ['supabase'] }),
+    }),
+    {}
+  );
+  assert.equal(badDomainTags.status, 400);
+
+  const unconfiguredDomainTags = await realWorker.fetch(
+    new Request('https://atax.example/api/substrate/worksockets/domain-tags', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ socketType: 'task', socketId: 'task-1', domainTags: ['supabase', 'coding'] }),
+    }),
+    {}
+  );
+  assert.equal(unconfiguredDomainTags.status, 503);
 });
