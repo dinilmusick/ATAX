@@ -25,23 +25,40 @@ function modelTileId(model: IntelligenceRouterModelRecord) {
 
 function Dial({ label, value, onChange }: { label:string; value:number; onChange:(v:number)=>void }) {
   const angle = -135 + (270 * value) / 100;
+  const updateFromPointer = (clientX: number, clientY: number, rect: DOMRect) => {
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    let deg = (Math.atan2(clientY - cy, clientX - cx) * 180) / Math.PI + 90;
+    if (deg > 180) deg -= 360;
+    const clamped = Math.max(-135, Math.min(135, deg));
+    onChange(Math.round(((clamped + 135) / 270) * 100));
+  };
   return (
     <div className="flex min-w-[76px] flex-col items-center gap-1.5">
       <div
-        className="relative h-16 w-16 rounded-full border border-[var(--atax-theme-node-border)]"
+        className="relative h-16 w-16 cursor-pointer select-none rounded-full border border-[var(--atax-theme-node-border)]"
         style={{ background: `conic-gradient(from 225deg, var(--atax-theme-accent) 0deg ${value * 2.7}deg, var(--atax-theme-canvas) ${value * 2.7}deg 270deg, var(--atax-theme-canvas) 270deg)` }}
         aria-label={`${label}: ${value}`}
+        onPointerDown={(e) => {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          updateFromPointer(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect());
+        }}
+        onPointerMove={(e) => {
+          if (e.buttons === 1) {
+            updateFromPointer(e.clientX, e.clientY, e.currentTarget.getBoundingClientRect());
+          }
+        }}
       >
-        <div className="absolute inset-[7px] rounded-full bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)]" />
+        <div className="absolute inset-[7px] rounded-full bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)] pointer-events-none" />
         <div
-          className="absolute left-1/2 top-1/2 h-6 w-px origin-bottom bg-[var(--atax-theme-node-text)]"
+          className="absolute left-1/2 top-1/2 h-6 w-px origin-bottom bg-[var(--atax-theme-node-text)] pointer-events-none"
           style={{ transform: `translate(-50%, -100%) rotate(${angle}deg)` }}
         />
-        <div className="absolute inset-0 flex items-center justify-center font-mono text-[11px] font-bold text-[var(--atax-theme-node-text)]">{Math.round(value)}</div>
+        <div className="absolute inset-0 flex items-center justify-center font-mono text-[11px] font-bold text-[var(--atax-theme-node-text)] pointer-events-none">{Math.round(value)}</div>
       </div>
       <span className="text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">{label}</span>
       <input
-        className="sr-only"
+        className="w-16 accent-[var(--atax-theme-accent)]"
         type="range"
         min={0}
         max={100}
@@ -71,16 +88,19 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange }: Intelli
   const [notice,setNotice] = useState<string|null>(null);
   const [tileOrder,setTileOrder] = useState<string[]>([]);
 
-  const loadModels = useCallback(async()=>{
+  const loadModels = useCallback(async(): Promise<IntelligenceModelsSubstrateResponse | null> =>{
     onLoadingChange?.(true);
     try {
       const res=await fetch('/api/substrate/intelligence-models',{cache:'no-store'});
       const body=await res.json().catch(()=>null);
       if(!res.ok) throw new Error(body?.error || `HTTP ${res.status}`);
-      setData(body as IntelligenceModelsSubstrateResponse);
+      const parsed = body as IntelligenceModelsSubstrateResponse;
+      setData(parsed);
       setError(null);
+      return parsed;
     } catch(e) {
       setError(e instanceof Error ? e.message : 'Unable to load intelligence models.');
+      return null;
     } finally { onLoadingChange?.(false); }
   },[onLoadingChange]);
 
@@ -126,8 +146,8 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange }: Intelli
       const body=await res.json().catch(()=>null);
       if(!res.ok) throw new Error(body?.error || `HTTP ${res.status}`);
       setNotice(`Saved profile for ${selected.displayName} across ${modelIds.length} provider variant(s).`);
-      await loadModels();
-      const refreshed=(data?.models ?? []).find(m=>modelTileId(m)===modelTileId(selected));
+      const latestData = await loadModels();
+      const refreshed=(latestData?.models ?? []).find(m=>modelTileId(m)===modelTileId(selected));
       if(refreshed) openModel(refreshed);
     } catch(e) {
       setError(e instanceof Error ? e.message : 'Unable to save intelligence profile.');
