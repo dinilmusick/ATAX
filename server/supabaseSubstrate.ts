@@ -671,7 +671,8 @@ export function createSubstrateService(
     let overviewRpc: SafeQueryResult | null = null;
 
     let rawSystemsRes: SafeQueryResult;
-    [visionsRes, targetsRes, linksRes, goalsRes, tasksRes, rawSystemsRes] = await Promise.all([
+    let workSocketsRes: SafeQueryResult = { ok: false, error: 'Skipped' };
+    [visionsRes, targetsRes, linksRes, goalsRes, tasksRes, rawSystemsRes, workSocketsRes] = await Promise.all([
       api.selectAll(
         'visions?select=id,vision_key,title,description,target,status,metadata,created_at,updated_at&status=neq.archived&order=updated_at.desc'
       ),
@@ -684,6 +685,7 @@ export function createSubstrateService(
         'tasks?select=id,task_key,goal_id,parent_task_id,task_name,description,task_type,status,verification_status,priority,execution_actor_type,human_workspace,claimed_by_agent_id,claimed_by_agent_name,claimed_by_human_subject,claimed_at,heartbeat_at,heartbeat_context,claim_expires_at,current_step,blocker,blocker_notoriety,input_contract,output_contract,required_tools,required_capabilities,acceptance_criteria,verification_plan,loop_definition,task_definition,checkpoints,started_at,due_at,metadata,updated_at&status=not.in.(cancelled,abandoned)&order=priority.asc,started_at.asc'
       ),
       api.selectAll('systems?select=id,system_key,name'),
+      api.selectAll('atax_work_sockets?select=socket_type,socket_id,intelligence_requirement'),
     ]);
 
     if (linksRes.ok && targetsRes.ok) {
@@ -860,6 +862,18 @@ export function createSubstrateService(
         }
       }
 
+      const domainTagsBySocket = new Map<string, string[]>();
+      if (workSocketsRes.ok) {
+        for (const ws of workSocketsRes.rows) {
+          const st = String(ws.socket_type || '').toLowerCase();
+          const sid = String(ws.socket_id || '');
+          if (!st || !sid) continue;
+          const req = asRecord(ws.intelligence_requirement);
+          const tags = [...new Set(asArray(req.domainTags ?? req.domains).map(String).map((v) => v.trim().toLowerCase()).filter(Boolean))];
+          domainTagsBySocket.set(`${st}:${sid}`, tags);
+        }
+      }
+
       const tasksByGoal = new Map<string, TaskGraphNodeData[]>();
       const tasks: TaskGraphNodeData[] = tasksRes.rows.map((r, idx) => {
         const taskId = String(r.id);
@@ -914,6 +928,7 @@ export function createSubstrateService(
           startedAt: extractTimestamp(r.started_at),
           dueAt: extractTimestamp(r.due_at) || extractTimestamp(meta.due_at) || extractTimestamp(meta.deadline_at),
           updatedAt: r.updated_at ? String(r.updated_at) : null,
+          domainTags: domainTagsBySocket.get(`task:${taskId}`) ?? [],
           position: { x: 20 + idx * 360, y: 98 },
         };
 
@@ -971,6 +986,7 @@ export function createSubstrateService(
           tasksCount: goalTasks.length,
           createdAt: extractTimestamp(g.created_at),
           deadlineAt: extractTimestamp(g.deadline_at) || extractTimestamp(meta.deadline_at),
+          domainTags: domainTagsBySocket.get(`goal:${goalId}`) ?? [],
           position: { x: 24 + idx * 356, y: 112 },
         };
       });
@@ -997,6 +1013,7 @@ export function createSubstrateService(
               goalsCount: 0,
               createdAt: extractTimestamp(v.created_at),
               deadlineAt: extractTimestamp(meta.deadline_at) || extractTimestamp(meta.due_at),
+              domainTags: domainTagsBySocket.get(`vision:${vid}`) ?? [],
               position: { x: 20 + idx * 450, y: 20 },
             };
           })
@@ -2282,12 +2299,12 @@ export function createSubstrateService(
     }
 
     const canonicalize = (raw:string) => raw.toLowerCase().trim()
-      .replace(/^(openai|anthropic|google|xai|groq|cerebras|together|nvidia|openrouter|huggingface|meta-llama|meta|qwen)\//,'')
-      .replace(/^models\//,'')
+      .replace(/^((openai|anthropic|google|xai|groq|cerebras|together|nvidia|openrouter|huggingface|meta-llama|meta|qwen|models)\/)+/,'')
       .replace(/:free$/,'')
       .replace(/-free$/,'');
     const groups = new Map<string, any>();
     for (const m of modelsRes.rows) {
+      if (m.enabled === false) continue;
       const modelId = String(m.model_id || '');
       if (!modelId) continue;
       const canonicalModelId = canonicalize(modelId);
@@ -2306,7 +2323,7 @@ export function createSubstrateService(
           modelId: canonicalModelId,
           canonicalModelId,
           providerId,
-          displayName: String(m.display_name || modelId).replace(/\\s+on\\s+[^\\s]+$/i,''),
+          displayName: String(m.display_name || modelId).replace(/\s+on\s+\S+$/i,''),
           providers:[variant],
           domainTags: asArray(m.domain_tags).map(String).map(v=>v.toLowerCase()).filter(Boolean),
           dimensions,
@@ -2342,13 +2359,13 @@ export function createSubstrateService(
     return { models, fetchedAt };
   }
 
-    const api = resolveApi();
   async function updateModelIntelligenceProfile(
     modelIds: string[],
     dimensions: Record<string, number>,
     domainTags: string[],
     enabled?: boolean
   ): Promise<Record<string, unknown>> {
+    const api = resolveApi();
     const ids = [...new Set((Array.isArray(modelIds) ? modelIds : []).map(String).filter(Boolean))];
     if (!ids.length) throw new Error('At least one model variant is required.');
     const normalized: Record<string, number> = {};
@@ -2439,6 +2456,49 @@ export function createSubstrateService(
   }
 
 
+  async function updateWorkSocketDomainTags(
+    socketType: 'vision' | 'goal' | 'task',
+    socketId: string,
+    domainTags: string[],
+    parentSocketType?: string | null,
+    parentSocketId?: string | null
+  ): Promise<Record<string, unknown>> {
+    const normalizedType = String(socketType || '').trim().toLowerCase();
+    if (normalizedType !== 'vision' && normalizedType !== 'goal' && normalizedType !== 'task') {
+      throw new Error('socketType must be vision, goal, or task.');
+    }
+    const normalizedId = String(socketId || '').trim();
+    if (!normalizedId) throw new Error('socketId is required.');
+    const tags = [...new Set((Array.isArray(domainTags) ? domainTags : []).map(String).map((v) => v.trim().toLowerCase()).filter(Boolean))];
+    const api = resolveApi();
+    const existingRes = await api.selectAll(
+      `atax_work_sockets?socket_type=eq.${encodeURIComponent(normalizedType)}&socket_id=eq.${encodeURIComponent(normalizedId)}&select=parent_socket_type,parent_socket_id,intelligence_requirement,deadline_at,status,metadata&limit=1`
+    );
+    const existing = existingRes.ok ? existingRes.rows[0] : undefined;
+    const currentReq = asRecord(existing?.intelligence_requirement);
+    const nextReq = {
+      ...currentReq,
+      domainTags: tags,
+    };
+    const res = await api.callRpc('atax_work_socket_upsert_v1', {
+      socket_type_in: normalizedType,
+      socket_id_in: normalizedId,
+      parent_socket_type_in: existing?.parent_socket_type ?? (parentSocketType || null),
+      parent_socket_id_in: existing?.parent_socket_id ?? (parentSocketId || null),
+      intelligence_requirement_in: nextReq,
+      deadline_at_in: existing?.deadline_at ?? null,
+      status_in: existing?.status ?? 'ready',
+      metadata_in: asRecord(existing?.metadata),
+    });
+    if (!res.ok) throw new Error(res.error || 'Unable to update WorkSocket domain tags.');
+    return {
+      socketType: normalizedType,
+      socketId: normalizedId,
+      domainTags: tags,
+      workSocket: asRecord(res.rows[0]?.value),
+    };
+  }
+
   return {
     getSystemsGraph,
     getVisionsGoalsGraph,
@@ -2452,5 +2512,6 @@ export function createSubstrateService(
     updateModelIntelligenceScore,
     updateModelIntelligenceProfile,
     refreshInferenceModelCatalog,
+    updateWorkSocketDomainTags,
   };
 }
