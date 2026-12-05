@@ -74,6 +74,8 @@ export async function syncLiveInferenceState(env: Record<string, unknown>) {
         note: error instanceof Error ? error.message : 'Live usage probe failed.',
         quota_remaining: null,
         quota_total: null,
+        reset_at: null,
+        source: null,
       }));
 
       const remainingRequests =
@@ -135,15 +137,15 @@ export async function syncLiveInferenceState(env: Record<string, unknown>) {
     }
   }
 
-  const catalogSync = await db.rpc('atax_intelligence_model_catalog_live_sync_v2', {
+  const catalogSync = (await db.rpc('atax_intelligence_model_catalog_live_sync_v2', {
     entries_in: modelEntries,
     probed_providers_in: [...probedProviders],
-  });
+  })) as Record<string, unknown> | null;
   if (catalogSync?.error) throw new Error(String(catalogSync.error));
 
-  const capacitySync = await db.rpc('atax_inference_capacity_live_sync_v1', {
+  const capacitySync = (await db.rpc('atax_inference_capacity_live_sync_v1', {
     entries_in: capacityEntries,
-  });
+  })) as Record<string, unknown> | null;
   if (capacitySync?.error) throw new Error(String(capacitySync.error));
 
   return {
