@@ -5,6 +5,8 @@
  * Zero external dependencies; works identically in Cloudflare Workers, Node.js, and Express.
  */
 
+import { resolveApplicableConstraints } from './visual-store.mjs';
+
 const VALID_LEVELS = new Set(['vision', 'goal', 'task']);
 const VALID_STATUSES = new Set(['draft', 'decomposing', 'ready', 'in_progress', 'completed', 'blocked', 'failed']);
 
@@ -115,6 +117,43 @@ export class NodeOrchestrator {
 
   _useRemoteRpc() {
     return Boolean(this.db && typeof this.db.rpc === 'function' && !this.db.__isLocalVisualOverlay);
+  }
+
+  _resolveConstraintsForNode(node, nodesLookup = this.nodes) {
+    if (!node || !node.id) {
+      return { ruleSets: [], constraints: [], statements: [] };
+    }
+    const chain = [];
+    const visited = new Set();
+    let cur = node;
+    while (cur && cur.id && !visited.has(cur.id)) {
+      visited.add(cur.id);
+      chain.unshift(cur);
+      const pid = cur.parentId ?? cur.parent_id ?? null;
+      if (!pid) break;
+      if (nodesLookup instanceof Map) {
+        cur = nodesLookup.get(pid) ?? null;
+      } else if (Array.isArray(nodesLookup)) {
+        cur = nodesLookup.find((n) => n.id === pid) ?? null;
+      } else {
+        cur = null;
+      }
+    }
+    const parentScopeKeys = ['visions:root', 'root'];
+    for (let i = 0; i < chain.length - 1; i += 1) {
+      const ancestor = chain[i];
+      if (ancestor?.level && ancestor?.id) {
+        parentScopeKeys.push(`visions:${ancestor.level}:${ancestor.id}`);
+        parentScopeKeys.push(`${ancestor.level}:${ancestor.id}`);
+      }
+    }
+    const targetScopeKey = `visions:${node.level}:${node.id}`;
+    const altTargetScope = `${node.level}:${node.id}`;
+    return resolveApplicableConstraints({
+      targetScopeKey,
+      parentScopeKeys: [...parentScopeKeys, altTargetScope],
+      targetNodeId: node.id,
+    });
   }
 
   _isSocketClaimable(node, nowMs = Date.now()) {
@@ -397,9 +436,30 @@ export class NodeOrchestrator {
         level_in: level,
         lease_seconds_in: leaseSeconds,
       });
+      const socket = res?.socket ? normalizeNode(res.socket) : null;
+      let resolvedConstraints = { ruleSets: [], constraints: [], statements: [] };
+      if (socket) {
+        let lookup = this.nodes;
+        try {
+          const graphRes = await this.db.rpc('atax_work_node_query_graph_v1', {
+            root_id_in: null,
+            level_in: null,
+            include_sockets_in: false,
+          });
+          if (Array.isArray(graphRes?.nodes)) {
+            lookup = graphRes.nodes.map(normalizeNode).filter(Boolean);
+          }
+        } catch {
+          // fallback to in-memory lookup
+        }
+        resolvedConstraints = this._resolveConstraintsForNode(socket, lookup);
+        socket.constraints = resolvedConstraints.statements;
+      }
       return {
         claimed: Boolean(res?.claimed),
-        socket: res?.socket ? normalizeNode(res.socket) : null,
+        socket,
+        constraints: resolvedConstraints.statements,
+        ruleSets: resolvedConstraints.ruleSets,
         reason: res?.reason ?? null,
       };
     }
@@ -426,7 +486,17 @@ export class NodeOrchestrator {
     target.updatedAt = claimedAt;
     this.nodes.set(target.id, target);
 
-    return { claimed: true, socket: { ...target }, reason: null };
+    const claimedSocket = { ...target };
+    const resolvedConstraints = this._resolveConstraintsForNode(claimedSocket, this.nodes);
+    claimedSocket.constraints = resolvedConstraints.statements;
+
+    return {
+      claimed: true,
+      socket: claimedSocket,
+      constraints: resolvedConstraints.statements,
+      ruleSets: resolvedConstraints.ruleSets,
+      reason: null,
+    };
   }
 
   async commitSocket(input = {}, actorId = 'mcp') {

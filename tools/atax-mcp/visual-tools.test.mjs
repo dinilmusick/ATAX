@@ -761,3 +761,49 @@ test('visual MCP inspect supports systems:root and systems:system:<id> with exac
   resetVisualState('all');
 });
 
+test('visual MCP sticky notes support note_type=rule_set with numbered rules and inherited constraints', async () => {
+  resetVisualState('all');
+
+  const rootRulesRes = await callTool('atax_visual_sticky_note_create', {
+    scope_key: 'visions:root',
+    note_type: 'rule_set',
+    name: 'Global Rules',
+    text: '1. Stay within quota\n2. Log all actions',
+    x: 40,
+    y: 40,
+  });
+  assert.equal(rootRulesRes.isError, undefined);
+  const rootSticky = rootRulesRes.structuredContent.result.stickyNote;
+  assert.equal(rootSticky.noteType, 'rule_set');
+  assert.deepEqual(rootSticky.rules, ['Stay within quota', 'Log all actions']);
+  assert.equal(rootSticky.text, '1. Stay within quota\n2. Log all actions');
+
+  const goalRulesRes = await callTool('atax_visual_sticky_note_create', {
+    scope_key: 'visions:goal:goal-1',
+    note_type: 'rule_set',
+    name: 'Goal Rules',
+    text: '',
+    rules: ['Verify output schema'],
+    x: 80,
+    y: 80,
+  });
+  assert.equal(goalRulesRes.isError, undefined);
+  const goalSticky = goalRulesRes.structuredContent.result.stickyNote;
+  assert.equal(goalSticky.text, '1. Verify output schema');
+
+  const updateRes = await callTool('atax_visual_sticky_note_update', {
+    id: goalSticky.id,
+    rules: ['Verify output schema', 'Emit evidence'],
+  });
+  assert.equal(updateRes.structuredContent.result.stickyNote.text, '1. Verify output schema\n2. Emit evidence');
+
+  const inspectGoal = await callTool('atax_visual_graph_inspect', { scope_key: 'visions:goal:goal-1' });
+  const constraints = inspectGoal.structuredContent.result.constraints;
+  assert.deepEqual(
+    constraints.map((c) => c.statement),
+    ['Stay within quota', 'Log all actions', 'Verify output schema', 'Emit evidence']
+  );
+
+  resetVisualState('all');
+});
+

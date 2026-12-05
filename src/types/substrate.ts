@@ -49,11 +49,15 @@ export type VariableScopeLevel = 'vision' | 'goal' | 'task';
 
 export type DeadlineUrgencyLevel = 'green' | 'yellow' | 'orange' | 'red' | 'none';
 
+export type StickyNoteType = 'context' | 'rule_set';
+
 export interface StickyNoteItem {
   id: string;
   scopeKey: string;
+  noteType?: StickyNoteType;
   name?: string;
   text: string;
+  rules?: string[];
   color: string;
   x: number;
   y: number;

@@ -684,18 +684,47 @@ export function removeCapabilityRepoInStore(capabilityIdOrSlug, repoIdOrRepo, ba
 
 // ---------------- STICKY NOTES ----------------
 
+export function parseRuleSetText(text) {
+  if (typeof text !== 'string' || !text.trim()) return [];
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim().replace(/^(?:\d+[.)]\s*|[-*]\s+)/, '').trim())
+    .filter(Boolean);
+}
+
+export function formatRuleSetText(rules) {
+  const clean = (Array.isArray(rules) ? rules : [])
+    .map((r) => String(r || '').trim())
+    .filter(Boolean);
+  return clean.map((rule, idx) => `${idx + 1}. ${rule}`).join('\n');
+}
+
 export function addStickyNote(item) {
   const id = item.id || `sticky-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const noteType = item.noteType === 'rule_set' ? 'rule_set' : 'context';
+  const rawRules = Array.isArray(item.rules)
+    ? item.rules.map((r) => String(r || '').trim()).filter(Boolean)
+    : noteType === 'rule_set'
+      ? parseRuleSetText(item.text || '')
+      : undefined;
+  const resolvedText =
+    noteType === 'rule_set'
+      ? rawRules && rawRules.length > 0
+        ? formatRuleSetText(rawRules)
+        : String(item.text || '')
+      : String(item.text || '');
   const record = {
     id,
     scopeKey: item.scopeKey || 'root',
+    noteType,
     ...(item.name !== undefined ? { name: String(item.name) } : {}),
-    text: item.text || '',
-    color: item.color || '#FEF08A',
+    text: resolvedText,
+    ...(noteType === 'rule_set' ? { rules: rawRules || [] } : {}),
+    color: item.color || (noteType === 'rule_set' ? '#FED7AA' : '#FEF08A'),
     x: Math.round(item.x ?? 200),
     y: Math.round(item.y ?? 200),
-    width: Math.round(item.width ?? 220),
-    height: Math.round(item.height ?? 164),
+    width: Math.round(item.width ?? (noteType === 'rule_set' ? 260 : 220)),
+    height: Math.round(item.height ?? (noteType === 'rule_set' ? 200 : 164)),
     ...(item.sourceNoteId !== undefined ? { sourceNoteId: item.sourceNoteId } : {}),
     ...(item.isProxy !== undefined ? { isProxy: Boolean(item.isProxy) } : {}),
     ...(item.readOnly !== undefined ? { readOnly: Boolean(item.readOnly) } : {}),
@@ -712,19 +741,124 @@ export function updateStickyNote(id, patch) {
   const idx = storeState.stickyNotes.findIndex((n) => n.id === id);
   if (idx < 0) throw new Error(`Sticky note not found: ${id}`);
   const existing = storeState.stickyNotes[idx];
+  const nextType =
+    patch.noteType === 'rule_set' || patch.noteType === 'context'
+      ? patch.noteType
+      : existing.noteType || 'context';
+
+  let nextRules = existing.rules;
+  let nextText = patch.text !== undefined ? String(patch.text) : existing.text;
+
+  if (nextType === 'rule_set') {
+    if (Array.isArray(patch.rules)) {
+      nextRules = patch.rules.map((r) => String(r || '').trim()).filter(Boolean);
+      nextText = formatRuleSetText(nextRules);
+    } else if (patch.text !== undefined) {
+      nextRules = parseRuleSetText(nextText);
+      nextText = nextRules.length > 0 ? formatRuleSetText(nextRules) : nextText;
+    } else if (!Array.isArray(nextRules)) {
+      nextRules = parseRuleSetText(nextText);
+      nextText = nextRules.length > 0 ? formatRuleSetText(nextRules) : nextText;
+    }
+  }
+
   const updated = {
     ...existing,
+    noteType: nextType,
     ...(patch.name !== undefined ? { name: String(patch.name) } : {}),
-    ...(patch.text !== undefined ? { text: String(patch.text) } : {}),
+    text: nextText,
+    ...(nextType === 'rule_set' ? { rules: nextRules || [] } : {}),
     ...(patch.color ? { color: String(patch.color) } : {}),
     ...(patch.x !== undefined ? { x: Math.round(patch.x) } : {}),
     ...(patch.y !== undefined ? { y: Math.round(patch.y) } : {}),
     ...(patch.width !== undefined ? { width: Math.round(patch.width) } : {}),
     ...(patch.height !== undefined ? { height: Math.round(patch.height) } : {}),
   };
+  if (nextType !== 'rule_set' && 'rules' in updated) {
+    delete updated.rules;
+  }
   storeState.stickyNotes[idx] = updated;
   saveStoreToDisk();
   return updated;
+}
+
+export function resolveApplicableConstraints({
+  targetScopeKey,
+  parentScopeKeys = [],
+  targetNodeId = null,
+} = {}) {
+  const allNotes = Array.isArray(storeState.stickyNotes) ? storeState.stickyNotes : [];
+  const customEdges = Array.isArray(storeState.customEdges) ? storeState.customEdges : [];
+  const seenNoteIds = new Set();
+  const ruleSets = [];
+
+  const collectFromNote = (note, inherited) => {
+    if (!note || note.isHeartbeat || note.noteType !== 'rule_set') return;
+    const stableId = note.sourceNoteId || note.id;
+    if (seenNoteIds.has(stableId)) return;
+    const rules =
+      Array.isArray(note.rules) && note.rules.length > 0
+        ? note.rules.map((r) => String(r || '').trim()).filter(Boolean)
+        : parseRuleSetText(note.text || '');
+    if (rules.length === 0) return;
+    seenNoteIds.add(stableId);
+    ruleSets.push({
+      id: stableId,
+      name: note.name || 'Rule Set',
+      scopeKey: note.scopeKey,
+      inherited,
+      rules,
+    });
+  };
+
+  for (const parentScope of parentScopeKeys) {
+    if (!parentScope || parentScope === targetScopeKey) continue;
+    for (const note of allNotes) {
+      if (note.scopeKey === parentScope) {
+        collectFromNote(note, true);
+      }
+    }
+  }
+
+  if (targetScopeKey) {
+    for (const note of allNotes) {
+      if (note.scopeKey === targetScopeKey) {
+        collectFromNote(note, Boolean(note.isProxy));
+      }
+    }
+  }
+
+  if (targetNodeId && customEdges.length > 0) {
+    const connectedSourceIds = new Set(
+      customEdges.filter((e) => e.target === targetNodeId).map((e) => e.source)
+    );
+    for (const note of allNotes) {
+      if (
+        connectedSourceIds.has(note.id) ||
+        (note.sourceNoteId && connectedSourceIds.has(note.sourceNoteId))
+      ) {
+        collectFromNote(note, note.scopeKey !== targetScopeKey || Boolean(note.isProxy));
+      }
+    }
+  }
+
+  const constraints = [];
+  const statements = [];
+  for (const rs of ruleSets) {
+    for (const statement of rs.rules) {
+      constraints.push({
+        index: constraints.length + 1,
+        statement,
+        sourceNoteId: rs.id,
+        sourceNoteName: rs.name,
+        sourceScopeKey: rs.scopeKey,
+        inherited: rs.inherited,
+      });
+      statements.push(statement);
+    }
+  }
+
+  return { ruleSets, constraints, statements };
 }
 
 export function deleteStickyNote(id) {

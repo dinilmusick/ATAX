@@ -1,13 +1,21 @@
 import React from 'react';
 import { Handle, NodeResizer, Position, type NodeProps, type ResizeParams } from '@xyflow/react';
-import { Activity, GripHorizontal, Link2, StickyNote, Trash2 } from 'lucide-react';
-import { GROUP_BOX_COLORS, STICKY_NOTE_COLORS } from '../utils/graphAnnotations';
+import { Activity, GripHorizontal, Link2, ListOrdered, Plus, StickyNote, Trash2, X } from 'lucide-react';
+import {
+  formatRuleSetText,
+  GROUP_BOX_COLORS,
+  parseRuleSetText,
+  STICKY_NOTE_COLORS,
+} from '../utils/graphAnnotations';
+import type { StickyNoteType } from '../types/substrate';
 import { Button } from './ui/Button';
 
 export interface StickyNoteNodeData extends Record<string, unknown> {
   id: string;
+  noteType?: StickyNoteType;
   name?: string;
   text: string;
+  rules?: string[];
   color: string;
   sourceNoteId?: string | null;
   isProxy?: boolean;
@@ -18,6 +26,8 @@ export interface StickyNoteNodeData extends Record<string, unknown> {
   usageCount?: number;
   disableFloat?: boolean;
   hideHandles?: boolean;
+  onUpdateNoteType?: (id: string, noteType: StickyNoteType) => void;
+  onUpdateRules?: (id: string, rules: string[]) => void;
   onUpdateName?: (id: string, name: string) => void;
   onUpdateText: (id: string, text: string) => void;
   onUpdateColor: (id: string, color: string) => void;
@@ -32,11 +42,27 @@ export const StickyNoteNode = React.memo(function StickyNoteNode({
   const note = data as unknown as StickyNoteNodeData;
   const bg = note.color || STICKY_NOTE_COLORS[0].hex;
   const isReadOnly = Boolean(note.readOnly || note.isProxy || note.isHeartbeat);
+  const noteType: StickyNoteType = note.noteType === 'rule_set' ? 'rule_set' : 'context';
+  const isRuleSet = noteType === 'rule_set' && !note.isHeartbeat;
+  const resolvedRules: string[] = isRuleSet
+    ? Array.isArray(note.rules)
+      ? note.rules
+      : parseRuleSetText(note.text)
+    : [];
+
+  const commitRules = (nextRules: string[]) => {
+    if (note.onUpdateRules) {
+      note.onUpdateRules(note.id, nextRules);
+    } else {
+      note.onUpdateText(note.id, formatRuleSetText(nextRules));
+    }
+  };
 
   return (
     <div
       data-node-id={note.id}
       data-testid={`sticky-note-${note.id}`}
+      data-note-type={isRuleSet ? 'rule_set' : 'context'}
       data-active-context={note.activeContext ? 'true' : 'false'}
       data-heartbeat-note={note.isHeartbeat ? 'true' : 'false'}
       data-proxy-note={note.isProxy ? 'true' : 'false'}
@@ -90,6 +116,8 @@ export const StickyNoteNode = React.memo(function StickyNoteNode({
               <Activity className="w-3 h-3 shrink-0 text-[#166534]" />
             ) : note.isProxy ? (
               <Link2 className="w-3 h-3 shrink-0 text-[#0369A1]" />
+            ) : isRuleSet ? (
+              <ListOrdered className="w-3 h-3 shrink-0 text-[#9A3412]" />
             ) : (
               <StickyNote className="w-3 h-3 shrink-0" />
             )}
@@ -97,14 +125,51 @@ export const StickyNoteNode = React.memo(function StickyNoteNode({
               <input
                 type="text"
                 aria-label="Sticky note name"
-                value={note.name || 'Context Note'}
+                value={note.name || (isRuleSet ? 'Rule Set' : 'Context Note')}
                 onChange={(e) => note.onUpdateName?.(note.id, e.target.value)}
                 className="nodrag nowheel w-full bg-transparent font-mono text-[10px] font-bold uppercase tracking-wider text-[#2C221D] focus:outline-none focus:underline"
               />
             ) : (
-              <span className="truncate">{note.name || (note.isHeartbeat ? 'Agent Heartbeat' : 'Context Note')}</span>
+              <span className="truncate">
+                {note.name || (note.isHeartbeat ? 'Agent Heartbeat' : isRuleSet ? 'Rule Set' : 'Context Note')}
+              </span>
             )}
           </span>
+          {!note.isHeartbeat && !isReadOnly && note.onUpdateNoteType && (
+            <div
+              className="nodrag inline-flex items-center rounded-xs border border-[var(--atax-theme-canvas)]/25 overflow-hidden shrink-0"
+              role="group"
+              aria-label="Sticky note type"
+            >
+              <button
+                type="button"
+                onClick={() => note.onUpdateNoteType?.(note.id, 'context')}
+                className={`px-1 py-px font-mono text-[8px] font-bold uppercase transition-colors ${
+                  !isRuleSet
+                    ? 'bg-[#2C221D] text-[#FEF08A]'
+                    : 'bg-transparent text-[#3B2A23]/75 hover:bg-[#2C221D]/10'
+                }`}
+              >
+                Ctx
+              </button>
+              <button
+                type="button"
+                onClick={() => note.onUpdateNoteType?.(note.id, 'rule_set')}
+                className={`px-1 py-px font-mono text-[8px] font-bold uppercase transition-colors ${
+                  isRuleSet
+                    ? 'bg-[#9A3412] text-[#FFEDD5]'
+                    : 'bg-transparent text-[#3B2A23]/75 hover:bg-[#9A3412]/10'
+                }`}
+              >
+                Rules
+              </button>
+            </div>
+          )}
+          {isRuleSet && isReadOnly && (
+            <span className="shrink-0 px-1 py-px rounded-xs bg-[#9A3412]/15 text-[#9A3412] font-mono text-[8px] font-bold uppercase">
+              Rules
+            </span>
+          )}
           {note.isProxy && (
             <span className="shrink-0 px-1 py-px rounded-xs bg-[#0369A1]/15 text-[#075985] font-mono text-[8px] font-bold uppercase">
               Proxy
@@ -152,16 +217,84 @@ export const StickyNoteNode = React.memo(function StickyNoteNode({
         </div>
 
         {/* Body */}
-        <textarea
-          aria-label="Sticky note text"
-          value={note.text}
-          readOnly={isReadOnly}
-          onChange={(e) => {
-            if (!isReadOnly) note.onUpdateText(note.id, e.target.value);
-          }}
-          placeholder={isReadOnly ? 'No persisted heartbeat yet.' : 'Write context note...'}
-          className="nodrag nowheel flex-1 w-full resize-none bg-transparent px-2.5 py-2 font-sans text-xs font-medium leading-relaxed text-[var(--atax-theme-canvas)] placeholder:text-[#4A3E36]/70 focus:outline-none"
-        />
+        {isRuleSet ? (
+          <div className="nodrag nowheel flex-1 w-full overflow-y-auto px-2.5 py-2 space-y-1.5">
+            {resolvedRules.length === 0 ? (
+              <div className="font-sans text-[11px] italic text-[#4A3E36]/75">
+                {isReadOnly ? 'No constraints defined.' : 'Add numbered constraint rules below...'}
+              </div>
+            ) : (
+              <ol className="list-none p-0 m-0 space-y-1" aria-label="Rule set constraints">
+                {resolvedRules.map((rule, idx) => (
+                  <li key={`${note.id}-rule-${idx}`} className="flex items-start gap-1.5 text-xs">
+                    <span className="font-mono text-[10px] font-bold text-[#9A3412] pt-0.5 shrink-0 tabular-nums">
+                      {idx + 1}.
+                    </span>
+                    {isReadOnly ? (
+                      <span className="flex-1 font-sans text-xs font-medium leading-snug text-[var(--atax-theme-canvas)] break-words">
+                        {rule}
+                      </span>
+                    ) : (
+                      <>
+                        <input
+                          type="text"
+                          aria-label={`Rule ${idx + 1}`}
+                          value={rule}
+                          onChange={(e) => {
+                            const updated = [...resolvedRules];
+                            updated[idx] = e.target.value;
+                            commitRules(updated);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              commitRules([...resolvedRules, '']);
+                            }
+                          }}
+                          placeholder="Constraint statement..."
+                          className="flex-1 min-w-0 bg-transparent border-b border-[var(--atax-theme-canvas)]/20 focus:border-[#9A3412] font-sans text-xs font-medium leading-snug text-[var(--atax-theme-canvas)] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          aria-label={`Remove rule ${idx + 1}`}
+                          onClick={() => {
+                            const updated = resolvedRules.filter((_, i) => i !== idx);
+                            commitRules(updated);
+                          }}
+                          className="shrink-0 p-0.5 text-[#3B2A23]/60 hover:text-[#B91C1C]"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            )}
+            {!isReadOnly && (
+              <button
+                type="button"
+                data-testid={`sticky-add-rule-${note.id}`}
+                onClick={() => commitRules([...resolvedRules, ''])}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-xs border border-[#9A3412]/35 bg-[#9A3412]/10 hover:bg-[#9A3412]/20 font-mono text-[9px] font-bold uppercase text-[#7C2D12]"
+              >
+                <Plus className="w-2.5 h-2.5" />
+                <span>Add Rule</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <textarea
+            aria-label="Sticky note text"
+            value={note.text}
+            readOnly={isReadOnly}
+            onChange={(e) => {
+              if (!isReadOnly) note.onUpdateText(note.id, e.target.value);
+            }}
+            placeholder={isReadOnly ? 'No persisted heartbeat yet.' : 'Write context note...'}
+            className="nodrag nowheel flex-1 w-full resize-none bg-transparent px-2.5 py-2 font-sans text-xs font-medium leading-relaxed text-[var(--atax-theme-canvas)] placeholder:text-[#4A3E36]/70 focus:outline-none"
+          />
+        )}
 
         {( (note.isHeartbeat && note.heartbeatAt) || typeof note.usageCount === 'number' ) && (
           <div className="px-2.5 py-1 border-t border-[var(--atax-theme-canvas)]/15 flex items-center justify-between gap-2 font-mono text-[9px] text-[#3B2A23]">
