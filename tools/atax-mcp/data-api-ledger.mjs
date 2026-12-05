@@ -173,6 +173,8 @@ export const INSTANCE_CONTROL_PLANE_RPCS = Object.freeze(new Set([
   'atax_inference_capacity_observe_v1',
   'atax_intelligence_model_catalog_v1',
   'atax_intelligence_model_score_update_v1',
+  'atax_intelligence_model_profile_update_v1',
+  'atax_work_intelligence_update_v1',
   'atax_work_socket_upsert_v1',
   'atax_work_socket_set_intelligence_v1',
   'atax_work_socket_discover_v1',
