@@ -482,7 +482,7 @@ export function createHandler(fetcher=(u,i)=>fetch(u,i),configLoader=loadMcpRunt
     if(path==='/mcp'||path==='/socket'||path==='/.well-known/oauth-protected-resource'||
        path==='/.well-known/oauth-protected-resource/mcp'||path==='/.well-known/oauth-authorization-server'||
        path==='/.well-known/oauth-authorization-server/mcp'||path==='/.well-known/openid-configuration'){
-      try{env=await configLoader(bootstrapEnv);}
+      try{env=await configLoader(bootstrapEnv);if(typeof bootstrapEnv?.__spawnAndRoamAgents==='function')env.__spawnAndRoamAgents=bootstrapEnv.__spawnAndRoamAgents;}
       catch(err){console.error('[worker:configLoader]', err);return json({error:'ATAX MCP not configured'},503);}
     }
     const response=await dispatch(req,env);
