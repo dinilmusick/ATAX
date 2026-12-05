@@ -221,6 +221,37 @@ begin
 end;
 $$;
 
+create or replace function public.atax_intelligence_model_catalog_v2()
+returns jsonb language sql security definer set search_path=public as $
+  select coalesce(jsonb_agg(
+    jsonb_build_object(
+      'model_id',m.model_id,
+      'provider_id',m.provider_id,
+      'runtime_model_id',m.runtime_model_id,
+      'display_name',m.display_name,
+      'dimensions',m.dimensions,
+      'domain_tags',m.domain_tags,
+      'capabilities',m.capabilities,
+      'confidence',m.confidence,
+      'score_version',m.score_version,
+      'enabled',m.enabled,
+      'live_verified_at',m.live_verified_at,
+      'live_source',m.live_source,
+      'provider_model_metadata',m.provider_model_metadata,
+      'updated_at',m.updated_at,
+      'provider_variants',m.provider_variants
+    ) order by m.display_name,m.model_id
+  ),'[]'::jsonb)
+  from public.atax_intelligence_models m
+  where m.enabled
+    and m.live_verified_at is not null
+    and m.live_verified_at > now()-interval '24 hours'
+    and m.live_source='authenticated-provider-model-probe';
+$;
+
+revoke all on function public.atax_intelligence_model_catalog_v2() from public,anon,authenticated;
+grant execute on function public.atax_intelligence_model_catalog_v2() to service_role;
+
 -- Runtime routing must use the live model identity and five-dimensional intelligence profile.
 create or replace function public.atax_work_trigger_trickle_v2(limit_in integer default null)
 returns jsonb
