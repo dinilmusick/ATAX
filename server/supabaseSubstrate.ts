@@ -2342,6 +2342,7 @@ export function createSubstrateService(
     return { models, fetchedAt };
   }
 
+    const api = resolveApi();
   async function updateModelIntelligenceProfile(
     modelIds: string[],
     dimensions: Record<string, number>,
@@ -2416,6 +2417,27 @@ export function createSubstrateService(
       fetchedAt:new Date().toISOString(),
     };
   }
+
+  async function updateModelIntelligenceScore(
+    modelId: string,
+    intelligenceScore: number,
+    enabled?: boolean
+  ): Promise<Record<string, unknown>> {
+    const normalizedId = String(modelId || '').trim();
+    if (!normalizedId) throw new Error('modelId is required.');
+    if (!Number.isFinite(intelligenceScore) || intelligenceScore < 0 || intelligenceScore > 100) {
+      throw new Error('intelligenceScore must be a number between 0 and 100.');
+    }
+    const api = resolveApi();
+    const res = await api.callRpc('atax_intelligence_model_score_update_v1', {
+      model_id_in: normalizedId,
+      intelligence_score_in: Math.round(intelligenceScore * 100) / 100,
+      enabled_in: typeof enabled === 'boolean' ? enabled : null,
+    });
+    if (!res.ok) throw new Error(res.error || 'Unable to update model intelligence score.');
+    return asRecord(res.rows[0]?.value);
+  }
+
 
   return {
     getSystemsGraph,
