@@ -420,3 +420,17 @@ test('Worker /api/substrate/workers and /api/substrate/intelligence-models route
   );
   assert.equal(unconfiguredDomainTags.status, 503);
 });
+
+test('Worker /api/nodes/* and /api/admin/sweep act as thin adapters and fail closed when unconfigured', async () => {
+  const realWorker = createDashboardWorker();
+  for (const [path, method] of [
+    ['/api/nodes', 'POST'],
+    ['/api/nodes/graph', 'GET'],
+    ['/api/nodes/claim', 'POST'],
+    ['/api/nodes/commit', 'POST'],
+    ['/api/admin/sweep', 'POST'],
+  ]) {
+    const res = await realWorker.fetch(new Request(`https://atax.example${path}`, { method }), {});
+    assert.equal(res.status, 503, `${method} ${path} should fail closed when unconfigured`);
+  }
+});
