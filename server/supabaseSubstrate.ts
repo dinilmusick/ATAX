@@ -2420,7 +2420,7 @@ export function createSubstrateService(
       });
     }
     const api = resolveApi();
-    const synced = await api.callRpc('atax_intelligence_model_catalog_refresh_v1', {
+    const synced = await api.callRpc('atax_intelligence_model_catalog_live_sync_v2', {
       entries_in:entries,
       probed_providers_in:[...probedProviders],
     });
