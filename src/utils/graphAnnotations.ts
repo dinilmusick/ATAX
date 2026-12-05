@@ -20,6 +20,7 @@ import type {
   SavedNodePositionsMap,
   ScriptNodeItem,
   StickyNoteItem,
+  StickyNoteType,
   TaskChecklistStepItem,
   TaskChecklistStepLink,
   TaskExecutionActorType,
@@ -621,29 +622,56 @@ export function ensureUniqueStickyNoteName(
   return `${base} (${counter})`;
 }
 
+export function parseRuleSetText(text: string): string[] {
+  if (typeof text !== 'string' || !text.trim()) return [];
+  return text
+    .split(/\r?\n/)
+    .map((line) => line.trim().replace(/^(?:\d+[.)]\s*|[-*]\s+)/, '').trim())
+    .filter(Boolean);
+}
+
+export function formatRuleSetText(rules: string[]): string {
+  const clean = rules.map((r) => String(r || '').trim()).filter(Boolean);
+  return clean.map((rule, idx) => `${idx + 1}. ${rule}`).join('\n');
+}
+
 export function createStickyNote(
   scopeKey: string,
   x: number,
   y: number,
-  color = STICKY_NOTE_COLORS[0].hex,
+  color?: string,
   name?: string,
-  existingNotes: StickyNoteItem[] = []
+  existingNotes: StickyNoteItem[] = [],
+  noteType: StickyNoteType = 'context',
+  rules?: string[]
 ): StickyNoteItem {
+  const resolvedType: StickyNoteType = noteType === 'rule_set' ? 'rule_set' : 'context';
+  const resolvedColor =
+    color || (resolvedType === 'rule_set' ? STICKY_NOTE_COLORS[3].hex : STICKY_NOTE_COLORS[0].hex);
+  const countInScope = existingNotes.filter((n) => n.scopeKey === scopeKey).length + 1;
+  const defaultLabel =
+    resolvedType === 'rule_set' ? `Rule Set ${countInScope}` : `Context ${countInScope}`;
   const uniqueName = ensureUniqueStickyNoteName(
     existingNotes,
     scopeKey,
-    name || `Context ${existingNotes.filter((n) => n.scopeKey === scopeKey).length + 1}`
+    name || defaultLabel
   );
+  const normalizedRules =
+    resolvedType === 'rule_set'
+      ? (Array.isArray(rules) ? rules.map((r) => String(r || '').trim()).filter(Boolean) : [])
+      : undefined;
   return {
     id: `sticky-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     scopeKey,
+    noteType: resolvedType,
     name: uniqueName,
-    text: '',
-    color,
+    text: normalizedRules ? formatRuleSetText(normalizedRules) : '',
+    ...(normalizedRules ? { rules: normalizedRules } : {}),
+    color: resolvedColor,
     x: Math.round(x),
     y: Math.round(y),
-    width: 220,
-    height: 164,
+    width: resolvedType === 'rule_set' ? 260 : 220,
+    height: resolvedType === 'rule_set' ? 200 : 164,
     sourceNoteId: null,
     isProxy: false,
     readOnly: false,
@@ -651,7 +679,7 @@ export function createStickyNote(
 }
 
 /**
- * Vision context -> Goal context -> Task context.
+ * Vision context/rules -> Goal context/rules -> Task context/rules.
  * Downstream scopes expose lightweight read-only proxy nodes backed by the same stable ID.
  */
 export function resolveScopedContextNotes(
@@ -673,16 +701,30 @@ export function resolveScopedContextNotes(
       const stableId = parentNote.sourceNoteId || parentNote.id;
       if (localSourceIds.has(stableId)) continue;
       localSourceIds.add(stableId);
+      const resolvedType: StickyNoteType =
+        parentNote.noteType === 'rule_set' ? 'rule_set' : 'context';
+      const resolvedRules =
+        resolvedType === 'rule_set'
+          ? parentNote.rules && parentNote.rules.length > 0
+            ? [...parentNote.rules]
+            : parseRuleSetText(parentNote.text)
+          : undefined;
       proxies.push({
         id: `proxy:${targetScopeKey}:${stableId}`,
         scopeKey: targetScopeKey,
-        name: parentNote.name || `Inherited Context ${proxyIdx + 1}`,
+        noteType: resolvedType,
+        name:
+          parentNote.name ||
+          (resolvedType === 'rule_set'
+            ? `Inherited Rules ${proxyIdx + 1}`
+            : `Inherited Context ${proxyIdx + 1}`),
         text: parentNote.text,
+        ...(resolvedRules ? { rules: resolvedRules } : {}),
         color: parentNote.color,
         x: 24 + (proxyIdx % 3) * 240,
         y: -200 - Math.floor(proxyIdx / 3) * 180,
-        width: 210,
-        height: 140,
+        width: resolvedType === 'rule_set' ? 240 : 210,
+        height: resolvedType === 'rule_set' ? 180 : 140,
         sourceNoteId: stableId,
         isProxy: true,
         readOnly: true,
@@ -692,6 +734,110 @@ export function resolveScopedContextNotes(
   }
 
   return [...localNotes, ...proxies];
+}
+
+export interface ResolvedConstraintEntry {
+  index: number;
+  statement: string;
+  sourceNoteId: string;
+  sourceNoteName: string;
+  sourceScopeKey: string;
+  inherited: boolean;
+}
+
+export interface ResolvedRuleSetSummary {
+  id: string;
+  name: string;
+  scopeKey: string;
+  inherited: boolean;
+  rules: string[];
+}
+
+export function resolveApplicableConstraints(params: {
+  allNotes: StickyNoteItem[];
+  targetScopeKey: string;
+  parentScopeKeys?: string[];
+  customEdges?: CustomEdgeItem[];
+  targetNodeId?: string;
+}): {
+  ruleSets: ResolvedRuleSetSummary[];
+  constraints: ResolvedConstraintEntry[];
+  statements: string[];
+} {
+  const {
+    allNotes,
+    targetScopeKey,
+    parentScopeKeys = [],
+    customEdges = [],
+    targetNodeId,
+  } = params;
+  const seenNoteIds = new Set<string>();
+  const ruleSets: ResolvedRuleSetSummary[] = [];
+
+  const collectFromNote = (note: StickyNoteItem, inherited: boolean) => {
+    if (note.isHeartbeat || note.noteType !== 'rule_set') return;
+    const stableId = note.sourceNoteId || note.id;
+    if (seenNoteIds.has(stableId)) return;
+    const rules =
+      Array.isArray(note.rules) && note.rules.length > 0
+        ? note.rules.map((r) => String(r || '').trim()).filter(Boolean)
+        : parseRuleSetText(note.text);
+    if (rules.length === 0) return;
+    seenNoteIds.add(stableId);
+    ruleSets.push({
+      id: stableId,
+      name: note.name || 'Rule Set',
+      scopeKey: note.scopeKey,
+      inherited,
+      rules,
+    });
+  };
+
+  for (const parentScope of parentScopeKeys) {
+    if (!parentScope || parentScope === targetScopeKey) continue;
+    for (const note of allNotes) {
+      if (note.scopeKey === parentScope) {
+        collectFromNote(note, true);
+      }
+    }
+  }
+
+  for (const note of allNotes) {
+    if (note.scopeKey === targetScopeKey) {
+      collectFromNote(note, Boolean(note.isProxy));
+    }
+  }
+
+  if (targetNodeId && customEdges.length > 0) {
+    const connectedSourceIds = new Set(
+      customEdges
+        .filter((e) => e.target === targetNodeId)
+        .map((e) => e.source)
+    );
+    for (const note of allNotes) {
+      if (connectedSourceIds.has(note.id) || (note.sourceNoteId && connectedSourceIds.has(note.sourceNoteId))) {
+        collectFromNote(note, note.scopeKey !== targetScopeKey || Boolean(note.isProxy));
+      }
+    }
+  }
+
+  const constraints: ResolvedConstraintEntry[] = [];
+  const statements: string[] = [];
+  for (const rs of ruleSets) {
+    for (const statement of rs.rules) {
+      constraints.push({
+        index: constraints.length + 1,
+        statement,
+        sourceNoteId: rs.id,
+        sourceNoteName: rs.name,
+        sourceScopeKey: rs.scopeKey,
+        inherited: rs.inherited,
+      });
+      statements.push(statement);
+    }
+  }
+
+  return { ruleSets, constraints, statements };
 }
 
 export function createObjectVariable(
