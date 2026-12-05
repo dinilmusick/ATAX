@@ -43,6 +43,7 @@ import {
 } from './tools/atax-mcp/visual-store.mjs';
 import { createSkillService } from './server/skills.ts';
 import { downloadThemeAsset } from './server/themeAssets.ts';
+import { createNodeOrchestrator } from './server/nodeOrchestrator.ts';
 
 const rootDir = dirname(fileURLToPath(import.meta.url));
 
@@ -334,6 +335,48 @@ app.get('/api/substrate/worksockets/:taskId/suitability', (req, res) => {
     () => substrateService.getWorkSocketSuitability(taskId),
     'Unable to evaluate WorkSocket suitability.'
   );
+});
+
+async function withNodeOrchestrator(res: express.Response, fn: (orch: ReturnType<typeof createNodeOrchestrator>) => Promise<unknown>) {
+  const conn = inspectSupabaseConnection(process.env);
+  if (!conn.configured) {
+    res.status(503).json({ error: conn.error || 'Supabase backend unavailable.' });
+    return;
+  }
+  try {
+    const db = await openControlPlaneLedger(process.env as Record<string, string | undefined>);
+    const orch = createNodeOrchestrator({ db });
+    res.json(await fn(orch));
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Node orchestrator operation failed.' });
+  }
+}
+
+app.post('/api/nodes', (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  void withNodeOrchestrator(res, (orch) => orch.upsertNode(body, 'dashboard-operator'));
+});
+
+app.get('/api/nodes/graph', (req, res) => {
+  const rootId = typeof req.query.rootId === 'string' && req.query.rootId.trim() ? req.query.rootId.trim() : null;
+  const level = typeof req.query.level === 'string' && req.query.level.trim() ? req.query.level.trim() : null;
+  const includeSockets = req.query.includeSockets !== 'false';
+  void withNodeOrchestrator(res, (orch) => orch.queryGraph({ rootId, level, includeSockets }));
+});
+
+app.post('/api/nodes/claim', (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  void withNodeOrchestrator(res, (orch) => orch.claimSocket(body, 'dashboard-operator'));
+});
+
+app.post('/api/nodes/commit', (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  void withNodeOrchestrator(res, (orch) => orch.commitSocket(body, 'dashboard-operator'));
+});
+
+app.post('/api/admin/sweep', (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+  void withNodeOrchestrator(res, (orch) => orch.adminSweep(body));
 });
 
 app.get('/api/skills', async (req, res) => {
