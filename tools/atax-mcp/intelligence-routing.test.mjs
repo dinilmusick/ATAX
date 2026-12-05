@@ -38,8 +38,8 @@ test('Tasks cannot contain decomposition children', () => {
 
 test('intelligence suitability is independent from authorization', () => {
   const fit = intelligenceFit(
-    { minimum: 70, dimensions: { reasoning: 80, planning: 70, domain: 50, tool_use: 60, context: 80, execution: 70 } },
-    { modelId: 'test-model', dimensions: { reasoning: 90, planning: 80, domain: 70, tool_use: 80, context: 90, execution: 80 }, requiredCapabilities: [] },
+    { minimum: 70, dimensions: { reasoning: 80, planning: 70, tool_use: 60, context: 80, execution: 70 } },
+    { modelId: 'test-model', dimensions: { reasoning: 90, planning: 80, tool_use: 80, context: 90, execution: 80 }, domainTags: [], requiredCapabilities: [] },
   );
   assert.equal(fit.eligible, true);
   assert.equal(fit.missingCapabilities.length, 0);
@@ -47,10 +47,10 @@ test('intelligence suitability is independent from authorization', () => {
 
 test('routing prefers eligible higher-fit candidates and then deadline pressure', () => {
   const candidates = rankIntelligenceCandidates(
-    { minimum: 60, dimensions: { reasoning: 60, planning: 60, domain: 50, tool_use: 50, context: 60, execution: 50 } },
+    { minimum: 60, dimensions: { reasoning: 60, planning: 60, tool_use: 50, context: 60, execution: 50 } },
     [
-      { modelId: 'slow-low-fit', deadlineAt: '2099-01-01T00:00:00Z', profile: { dimensions: { reasoning: 60, planning: 60, domain: 50, tool_use: 50, context: 60, execution: 50 }, requiredCapabilities: [] } },
-      { modelId: 'strong', deadlineAt: '2027-01-01T00:00:00Z', profile: { dimensions: { reasoning: 90, planning: 90, domain: 90, tool_use: 90, context: 90, execution: 90 }, requiredCapabilities: [] } },
+      { modelId: 'slow-low-fit', deadlineAt: '2099-01-01T00:00:00Z', profile: { dimensions: { reasoning: 60, planning: 60, tool_use: 50, context: 60, execution: 50 }, domainTags: [], requiredCapabilities: [] } },
+      { modelId: 'strong', deadlineAt: '2027-01-01T00:00:00Z', profile: { dimensions: { reasoning: 90, planning: 90, tool_use: 90, context: 90, execution: 90 }, domainTags: [], requiredCapabilities: [] } },
     ],
     Date.parse('2026-12-02T00:00:00Z'),
   );
