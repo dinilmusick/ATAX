@@ -14,7 +14,10 @@ alter table public.atax_inference_capacity
   add column if not exists runtime_model_id text;
 
 -- Existing seeded/catalog rows are retained for history but cannot participate in routing until live-verified.
-update public.atax_intelligence_models set enabled=false where live_verified_at is null;\nupdate public.atax_inference_capacity set enabled=false where live_verified_at is null;\n\ncreate index if not exists atax_intelligence_models_live_idx
+update public.atax_intelligence_models set enabled=false where live_verified_at is null;
+update public.atax_inference_capacity set enabled=false where live_verified_at is null;
+
+create index if not exists atax_intelligence_models_live_idx
   on public.atax_intelligence_models(provider_id, enabled, live_verified_at);
 
 create index if not exists atax_inference_capacity_live_idx
