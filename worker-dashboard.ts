@@ -486,6 +486,26 @@ export function createDashboardWorker(
         }
       }
 
+      if (url.pathname === '/api/substrate/intelligence-models/profile' && request.method === 'POST') {
+        try {
+          const body = (await request.json()) as Record<string, unknown>;
+          const modelIds = Array.isArray(body.modelIds) ? body.modelIds.map(String).filter(Boolean) : [];
+          const dimensions = body.dimensions && typeof body.dimensions === 'object' && !Array.isArray(body.dimensions)
+            ? body.dimensions as Record<string, number>
+            : {};
+          const domainTags = Array.isArray(body.domainTags) ? body.domainTags.map(String) : [];
+          const enabled = typeof body.enabled === 'boolean' ? body.enabled : undefined;
+          if (!modelIds.length) return json({ error: 'At least one model variant is required.' }, 400);
+          const service = createSubstrateService(env as Record<string, string | undefined>);
+          const updated = await service.updateModelIntelligenceProfile(modelIds, dimensions, domainTags, enabled);
+          return json(updated);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'Unable to update intelligence profile.';
+          const status = message.includes('ATAX_SUPABASE_URL') || message.includes('ATAX_SUPABASE_SECRET_KEY') ? 503 : 400;
+          return json({ error: message }, status);
+        }
+      }
+
       if (url.pathname.startsWith('/api/')) {
         if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
         return substrateResponse(url.pathname, env);
