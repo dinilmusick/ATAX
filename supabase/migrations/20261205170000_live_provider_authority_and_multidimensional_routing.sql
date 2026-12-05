@@ -225,7 +225,7 @@ end;
 $$;
 
 create or replace function public.atax_intelligence_model_catalog_v2()
-returns jsonb language sql security definer set search_path=public as $
+returns jsonb language sql security definer set search_path=public as $$
   select coalesce(jsonb_agg(
     jsonb_build_object(
       'model_id',m.model_id,
@@ -250,14 +250,14 @@ returns jsonb language sql security definer set search_path=public as $
     and m.live_verified_at is not null
     and m.live_verified_at > now()-interval '24 hours'
     and m.live_source='authenticated-provider-model-probe';
-$;
+$$;
 
 revoke all on function public.atax_intelligence_model_catalog_v2() from public,anon,authenticated;
 grant execute on function public.atax_intelligence_model_catalog_v2() to service_role;
 
 create or replace function public.atax_agent_attach_socket_v1(
   agent_id_in uuid,socket_type_in text,socket_id_in text
-) returns jsonb language plpgsql security definer set search_path=public as $
+) returns jsonb language plpgsql security definer set search_path=public as $$
 declare
   a public.atax_agent_instances;
   w public.atax_work_sockets;
@@ -317,7 +317,7 @@ begin
   where agent_id=agent_id_in returning * into a;
 
   return to_jsonb(a);
-end $;
+end $$;
 
 revoke all on function public.atax_agent_attach_socket_v1(uuid,text,text) from public,anon,authenticated;
 grant execute on function public.atax_agent_attach_socket_v1(uuid,text,text) to service_role;
@@ -468,14 +468,14 @@ begin
   perform cron.schedule('atax-work-trigger-trickle','* * * * *',$cron$select public.atax_work_trigger_trickle_v2(null);$cron$);
 end $$;
 
-do $
+do $$
 begin
   if exists(select 1 from cron.job where jobname='atax-work-trigger-maintenance') then
     perform cron.unschedule('atax-work-trigger-maintenance');
   end if;
 exception when undefined_table or invalid_schema_name then
   null;
-end $;
+end $$;
 
 revoke all on function public.atax_inference_sync_lease_claim_v1(uuid,integer) from public,anon,authenticated;
 revoke all on function public.atax_inference_sync_lease_finish_v1(uuid,boolean) from public,anon,authenticated;
