@@ -151,6 +151,7 @@ export async function executeAtaxWorkTrigger(
           intelligence_score: intelligenceScore,
           dimensions: model.dimensions ?? {},
           capabilities: model.capabilities ?? [],
+          domainTags: model.domain_tags ?? model.domainTags ?? [],
           confidence: model.confidence ?? 0,
         },
         hydrated_context_in: { triggerId, socketType, socketId, payload },
