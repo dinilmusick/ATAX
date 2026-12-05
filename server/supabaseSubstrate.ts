@@ -2374,7 +2374,7 @@ export function createSubstrateService(
         if (variantAccountCount > prevProvCount) {
           existing._providerAccountMap.set(providerId, variantAccountCount);
         }
-        existing.accountCount = Array.from(existing._providerAccountMap.values()).reduce((sum: number, n: number) => sum + n, 0);
+        existing.accountCount = (Array.from(existing._providerAccountMap.values()) as number[]).reduce((sum, n) => sum + n, 0);
         existing.totalSafeQuota += cap ? cap.safeQuota : 0;
         existing.remainingSafeCalls += cap ? cap.remaining : 0;
         existing.completedCalls += cap ? cap.completed : 0;
