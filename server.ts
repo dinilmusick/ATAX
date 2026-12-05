@@ -337,6 +337,16 @@ app.get('/api/substrate/worksockets/:taskId/suitability', (req, res) => {
   );
 });
 
+app.get('/api/substrate/intelligence-models', (_req, res) => {
+  void handleSubstrate(res, async () => { await refreshInferenceModelCatalog(process.env as Record<string, unknown>).catch(() => undefined); return substrateService.getIntelligenceRouterModels(); }, 'Unable to query intelligence models from Supabase.');
+});
+app.post('/api/substrate/intelligence-models/profile', async (req, res) => {
+  try { const b=req.body&&typeof req.body==='object'?req.body as Record<string,unknown>:{}; const modelId=String(b.modelId||'').trim(); const dimensions=b.dimensions&&typeof b.dimensions==='object'?b.dimensions as Record<string,number>:{}; const tags=Array.isArray(b.domainTags)?b.domainTags.map(String):[]; res.json({model:await substrateService.updateModelIntelligenceProfile(modelId,dimensions,tags,typeof b.enabled==='boolean'?b.enabled:undefined)}); } catch(e){res.status(400).json({error:e instanceof Error?e.message:'Unable to update intelligence profile.'});}
+});
+app.post('/api/substrate/work-intelligence', async (req, res) => {
+  try { const b=req.body&&typeof req.body==='object'?req.body as Record<string,unknown>:{}; const nodeType=String(b.nodeType||'') as 'vision'|'goal'|'task'; const nodeId=String(b.nodeId||'').trim(); const dimensions=b.dimensions&&typeof b.dimensions==='object'?b.dimensions as Record<string,number>:{}; const tags=Array.isArray(b.domainTags)?b.domainTags.map(String):[]; if(!['vision','goal','task'].includes(nodeType)||!/^[0-9a-f-]{36}$/i.test(nodeId)){res.status(400).json({error:'Valid nodeType and UUID nodeId are required.'});return;} res.json({node:await substrateService.updateWorkIntelligence(nodeType,nodeId,dimensions,tags)}); } catch(e){res.status(400).json({error:e instanceof Error?e.message:'Unable to update WorkSocket intelligence.'});}
+});
+
 app.get('/api/skills', async (req, res) => {
   try {
     res.json(await skillService.search(typeof req.query.q === 'string' ? req.query.q : ''));
