@@ -2458,6 +2458,68 @@ export function createSubstrateService(
     return asRecord(res.rows[0]?.value);
   }
 
+  async function batchUpdateModelIntelligenceProfiles(
+    entries: Array<{
+      modelId: string;
+      dimensions: Record<string, number>;
+      domainTags?: string[];
+      capabilities?: string[];
+      confidence?: number;
+      scoreVersion?: string;
+      evidence?: Record<string, unknown>;
+      enabled?: boolean;
+    }>
+  ): Promise<Record<string, unknown>> {
+    const list = Array.isArray(entries) ? entries : [];
+    if (!list.length) throw new Error('At least one model scoring entry is required.');
+    const normalizedEntries = list.map((entry) => {
+      const modelId = String(entry?.modelId || '').trim();
+      if (!modelId) throw new Error('Each scoring entry requires a non-empty modelId.');
+      const normalizedDims: Record<string, number> = {};
+      for (const key of ['reasoning', 'planning', 'tool_use', 'context', 'execution']) {
+        const v = Number(entry?.dimensions?.[key]);
+        if (!Number.isFinite(v) || v < 0 || v > 100) {
+          throw new Error(`Dimension ${key} for ${modelId} must be between 0 and 100.`);
+        }
+        normalizedDims[key] = Math.round(v * 100) / 100;
+      }
+      const domainTags = [...new Set((Array.isArray(entry?.domainTags) ? entry.domainTags : []).map(String).map((v) => v.trim().toLowerCase()).filter(Boolean))];
+      const capabilities = Array.isArray(entry?.capabilities)
+        ? [...new Set(entry.capabilities.map(String).map((v) => v.trim().toLowerCase()).filter(Boolean))]
+        : undefined;
+      const confidence = entry?.confidence !== undefined && entry?.confidence !== null
+        ? Math.max(0, Math.min(1, Math.round(Number(entry.confidence) * 100) / 100))
+        : undefined;
+      return {
+        model_id: modelId,
+        dimensions: normalizedDims,
+        domain_tags: domainTags,
+        ...(capabilities ? { capabilities } : {}),
+        ...(confidence !== undefined && Number.isFinite(confidence) ? { confidence } : {}),
+        score_version: typeof entry?.scoreVersion === 'string' && entry.scoreVersion.trim()
+          ? entry.scoreVersion.trim()
+          : 'v4-benchmark-grounded',
+        ...(entry?.evidence && typeof entry.evidence === 'object' ? { evidence: entry.evidence } : {}),
+        ...(typeof entry?.enabled === 'boolean' ? { enabled: entry.enabled } : {}),
+      };
+    });
+
+    const api = resolveApi();
+    let totalUpdated = 0;
+    const missing: string[] = [];
+    for (let i = 0; i < normalizedEntries.length; i += 100) {
+      const chunk = normalizedEntries.slice(i, i + 100);
+      const res = await api.callRpc('atax_intelligence_model_score_batch_v1', {
+        entries_in: chunk,
+      });
+      if (!res.ok) throw new Error(res.error || 'Unable to batch score intelligence models.');
+      const val = asRecord(res.rows[0]?.value);
+      totalUpdated += Number(val.updated || 0);
+      for (const m of asArray(val.missing)) missing.push(String(m));
+    }
+    return { updated: totalUpdated, missing };
+  }
+
 
   async function updateWorkSocketDomainTags(
     socketType: 'vision' | 'goal' | 'task',
@@ -2514,6 +2576,7 @@ export function createSubstrateService(
     getIntelligenceRouterModels,
     updateModelIntelligenceScore,
     updateModelIntelligenceProfile,
+    batchUpdateModelIntelligenceProfiles,
     refreshInferenceModelCatalog,
     updateWorkSocketDomainTags,
   };
