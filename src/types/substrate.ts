@@ -1079,8 +1079,11 @@ export interface IntelligenceRouterModelRecord {
   modelId: string;
   providerId: string;
   displayName: string;
+  canonicalModelId?: string;
+  providers?: Array<{ providerId: string; modelId: string; accountCount: number }>;
+  domainTags: string[];
+  dimensions: Record<'reasoning' | 'planning' | 'tool_use' | 'context' | 'execution', number>;
   intelligenceScore: number;
-  dimensions: Record<string, number>;
   capabilities: string[];
   confidence: number;
   scoreVersion: string;
