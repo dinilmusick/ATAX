@@ -2205,7 +2205,7 @@ export function createSubstrateService(
   async function getActiveWorkers(): Promise<ActiveWorkersSubstrateResponse> {
     const api = resolveApi();
     const fetchedAt = new Date().toISOString();
-    const staleThresholdSeconds = 90;
+    const staleThresholdSeconds = 18000;
     const nowMs = Date.now();
 
     const [workersRes, triggersRes] = await Promise.all([

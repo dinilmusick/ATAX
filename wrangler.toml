@@ -15,4 +15,4 @@ run_worker_first = ["/api/*", "/internal/*", "/health", "/mcp", "/socket", "/.we
 
 # Heartbeat only. Work Trigger dispatch is centralized in Supabase and is never a per-worker cron.
 [triggers]
-crons = ["*/2 * * * *"]
+crons = ["0 */4 * * *"]
