@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createHandler } from './worker.mjs';
 import { createNodeOrchestrator } from './node-orchestrator.mjs';
+import { addStickyNote, resetVisualState } from './visual-store.mjs';
 
 const token = 'dual-modality-test-token-1234567890';
 const tokenSha = createHash('sha256').update(token).digest('hex');
@@ -233,4 +234,86 @@ test('4. Deprecated/redundant MCP tools are removed and all responses conform to
     const parsedText = JSON.parse(res.result.content[0].text);
     assert.deepEqual(parsedText._guidance, sc._guidance);
   }
+});
+
+test('5. Parent Vision -> Goal -> Task rule_set sticky note constraints are inherited when claiming sockets', async () => {
+  resetVisualState('all');
+  const orchestrator = createNodeOrchestrator();
+  const callMcp = makeMcpCaller(orchestrator);
+
+  const vision = (await callMcp('tools/call', {
+    name: 'atax_upsert_node',
+    arguments: { level: 'vision', title: 'Constrained Vision', autoDecompose: false },
+  })).result.structuredContent.result.node;
+
+  const goal = (await callMcp('tools/call', {
+    name: 'atax_upsert_node',
+    arguments: { level: 'goal', parentId: vision.id, title: 'Constrained Goal', autoDecompose: false },
+  })).result.structuredContent.result.node;
+
+  const task = (await callMcp('tools/call', {
+    name: 'atax_upsert_node',
+    arguments: { level: 'task', parentId: goal.id, title: 'Constrained Task' },
+  })).result.structuredContent.result.node;
+
+  addStickyNote({
+    scopeKey: `visions:vision:${vision.id}`,
+    noteType: 'rule_set',
+    name: 'Vision Rules',
+    rules: ['Follow vision policy'],
+    x: 10,
+    y: 10,
+  });
+  addStickyNote({
+    scopeKey: `visions:goal:${goal.id}`,
+    noteType: 'rule_set',
+    name: 'Goal Rules',
+    rules: ['Follow goal policy'],
+    x: 20,
+    y: 20,
+  });
+  addStickyNote({
+    scopeKey: `visions:task:${task.id}`,
+    noteType: 'rule_set',
+    name: 'Task Rules',
+    rules: ['Follow task policy'],
+    x: 30,
+    y: 30,
+  });
+  // Context note must NOT be treated as a rule_set constraint
+  addStickyNote({
+    scopeKey: `visions:vision:${vision.id}`,
+    noteType: 'context',
+    name: 'Background Context',
+    text: 'Informational only',
+    x: 40,
+    y: 40,
+  });
+
+  // Claiming the task inherits Vision -> Goal -> Task rule_set constraints
+  const claimTask = await callMcp('tools/call', {
+    name: 'atax_claim_socket',
+    arguments: { level: 'task' },
+  });
+  const taskResult = claimTask.result.structuredContent.result;
+  assert.equal(taskResult.claimed, true);
+  assert.equal(taskResult.socket.id, task.id);
+  assert.deepEqual(taskResult.constraints, [
+    'Follow vision policy',
+    'Follow goal policy',
+    'Follow task policy',
+  ]);
+  assert.deepEqual(taskResult.socket.constraints, taskResult.constraints);
+  assert.ok(claimTask.result.structuredContent._guidance.systemNotice.includes('3 constraint rule(s) apply'));
+
+  // Claiming the goal inherits Vision + Goal constraints (not child task rules)
+  const claimGoal = await callMcp('tools/call', {
+    name: 'atax_claim_socket',
+    arguments: { level: 'goal' },
+  });
+  const goalResult = claimGoal.result.structuredContent.result;
+  assert.equal(goalResult.claimed, true);
+  assert.deepEqual(goalResult.constraints, ['Follow vision policy', 'Follow goal policy']);
+
+  resetVisualState('all');
 });
