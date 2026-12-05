@@ -6,7 +6,7 @@ import {
 } from './server/humanTaskWorkspace.ts';
 import { createSubstrateService } from './server/supabaseSubstrate.ts';
 import { canonicalizeAppUrl, createAtaxWorkerRegistry } from './server/ataxWorkerRegistry';
-import { executeAtaxWorkTrigger, syncInferenceCapacity } from './server/ataxInferenceTrickle';
+import { executeAtaxWorkTrigger, refreshInferenceModelCatalog, syncInferenceCapacity } from './server/ataxInferenceTrickle';
 import { inspectSupabaseConnection } from './server/supabaseVault.ts';
 import { handleConsentApi, renderConsentPage } from './server/oauthConsent.ts';
 import {
@@ -61,7 +61,7 @@ async function substrateResponse(path: string, env: Record<string, unknown>) {
     if (path === '/api/substrate/skills') return json(await service.getSkillsCatalog());
     if (path === '/api/substrate/capabilities') return json(await service.getCapabilitiesCatalog());
     if (path === '/api/substrate/workers') return json(await service.getActiveWorkers());
-    if (path === '/api/substrate/intelligence-models') return json(await service.getIntelligenceRouterModels());
+    if (path === '/api/substrate/intelligence-models') { await refreshInferenceModelCatalog(env).catch(() => undefined); return json(await service.getIntelligenceRouterModels()); }
     return json({ error: 'Not found' }, 404);
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Supabase substrate unavailable.';
@@ -484,6 +484,32 @@ export function createDashboardWorker(
               : 400;
           return json({ error: message }, status);
         }
+      }
+
+      if (url.pathname === '/api/substrate/intelligence-models/profile' && request.method === 'POST') {
+        try {
+          const body = (await request.json()) as Record<string, unknown>;
+          const modelId = String(body.modelId || '').trim();
+          const dimensions = body.dimensions && typeof body.dimensions === 'object' ? body.dimensions as Record<string, number> : {};
+          const domainTags = Array.isArray(body.domainTags) ? body.domainTags.map(String) : [];
+          const enabled = typeof body.enabled === 'boolean' ? body.enabled : undefined;
+          if (!modelId) return json({ error: 'modelId is required.' }, 400);
+          const service = createSubstrateService(env as Record<string, string | undefined>);
+          return json({ model: await service.updateModelIntelligenceProfile(modelId, dimensions, domainTags, enabled) });
+        } catch (error) { return json({ error: error instanceof Error ? error.message : 'Unable to update intelligence profile.' }, 400); }
+      }
+
+      if (url.pathname === '/api/substrate/work-intelligence' && request.method === 'POST') {
+        try {
+          const body = (await request.json()) as Record<string, unknown>;
+          const nodeType = String(body.nodeType || '') as 'vision' | 'goal' | 'task';
+          const nodeId = String(body.nodeId || '').trim();
+          const dimensions = body.dimensions && typeof body.dimensions === 'object' ? body.dimensions as Record<string, number> : {};
+          const domainTags = Array.isArray(body.domainTags) ? body.domainTags.map(String) : [];
+          if (!['vision','goal','task'].includes(nodeType) || !/^[0-9a-f-]{36}$/i.test(nodeId)) return json({ error: 'Valid nodeType and UUID nodeId are required.' }, 400);
+          const service = createSubstrateService(env as Record<string, string | undefined>);
+          return json({ node: await service.updateWorkIntelligence(nodeType, nodeId, dimensions, domainTags) });
+        } catch (error) { return json({ error: error instanceof Error ? error.message : 'Unable to update WorkSocket intelligence.' }, 400); }
       }
 
       if (url.pathname.startsWith('/api/')) {
