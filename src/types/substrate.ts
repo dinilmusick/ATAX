@@ -480,6 +480,7 @@ export interface VisionGraphNodeData {
   deadlineAt?: string | null;
   isDerived?: boolean;
   position: { x: number; y: number };
+  workIntelligence?: WorkIntelligenceRequirement;
 }
 
 export interface GoalGraphNodeData {
@@ -642,6 +643,7 @@ export interface TaskGraphNodeData {
   dueAt?: string | null;
   updatedAt?: string | null;
   position: { x: number; y: number };
+  workIntelligence?: WorkIntelligenceRequirement;
 }
 
 export interface VisionGoalTaskEdge {
@@ -659,6 +661,19 @@ export interface VisionsGoalsSubstrateResponse {
   tasks: TaskGraphNodeData[];
   edges: VisionGoalTaskEdge[];
   fetchedAt: string;
+}
+
+export interface WorkIntelligenceRequirement {
+  dimensions: {
+    reasoning: number;
+    planning: number;
+    tool_use: number;
+    context: number;
+    execution: number;
+  };
+  domainTags: string[];
+  minimum: number;
+  weights: Record<'reasoning' | 'planning' | 'tool_use' | 'context' | 'execution', number>;
 }
 
 export interface WorkSocketBudgetSummary {
@@ -1081,6 +1096,11 @@ export interface IntelligenceRouterModelRecord {
   displayName: string;
   intelligenceScore: number;
   dimensions: Record<string, number>;
+  domainTags: string[];
+  canonicalModelId?: string;
+  canonicalDisplayName?: string;
+  providerVariants?: string[];
+  scored?: boolean;
   capabilities: string[];
   confidence: number;
   scoreVersion: string;
