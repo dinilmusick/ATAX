@@ -136,6 +136,10 @@ BEGIN
     )
   ));
 
+  UPDATE public.atax_intelligence_models
+  SET enabled = true
+  WHERE model_id IN ('openai/gpt-oss-120b', 'meta/llama-3.1-8b-instruct');
+
   -- Create 8 ready WorkSockets requiring minimum=80, tolerance=10 (85 qualifies, 67 must NOT)
   FOR i IN 1..8 LOOP
     INSERT INTO public.atax_work_sockets(socket_type, socket_id, status, intelligence_requirement)

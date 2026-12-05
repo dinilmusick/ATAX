@@ -97,7 +97,24 @@ export function createDashboardWorker(
       const worker = existing || await registry.register(appUrl, { runtime: 'cloudflare-worker', appUrl });
       workerState = { workerId: worker.worker_id, db, lastCapacitySync: workerState?.lastCapacitySync ?? 0, lastHeartbeatAt: Date.now() };
       if (Date.now() - workerState.lastCapacitySync > 10 * 60 * 1000) {
-        await syncInferenceCapacity(env).catch(() => undefined);
+        const lease = await db.rpc('atax_inference_sync_lease_claim_v1', {
+          worker_id_in: worker.worker_id,
+          lease_seconds_in: 120,
+        }).catch(() => ({ claimed: false }));
+        if (lease?.claimed) {
+          let syncOk = false;
+          try {
+            await syncInferenceCapacity(env);
+            syncOk = true;
+          } catch {
+            // Preserve the lease release path; the next worker may retry.
+          } finally {
+            await db.rpc('atax_inference_sync_lease_finish_v1', {
+              worker_id_in: worker.worker_id,
+              success_in: syncOk,
+            }).catch(() => undefined);
+          }
+        }
         workerState.lastCapacitySync = Date.now();
       }
     })().finally(() => { workerRegistration = null; });

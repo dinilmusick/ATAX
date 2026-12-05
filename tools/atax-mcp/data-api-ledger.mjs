@@ -127,6 +127,9 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   'atax_mcp_code_execution_record_v1',
   'atax_mcp_workflow_upsert_v1',
   'atax_mcp_workflows_list_v1',
+
+  // Live Intelligence Model Catalog (1)
+  'atax_intelligence_model_catalog_v2',
 ]));
 
 export const ALLOWED_RPCS = CANONICAL_RPC_ALLOWLIST;
@@ -170,11 +173,15 @@ export const INSTANCE_CONTROL_PLANE_RPCS = Object.freeze(new Set([
   'atax_work_trigger_schedule_maintenance_v1',
   'atax_release_trigger_capacity_v1',
   'atax_inference_capacity_sync_v1',
+  'atax_inference_sync_lease_claim_v1',
+  'atax_inference_sync_lease_finish_v1',
+  'atax_intelligence_model_catalog_live_sync_v2',
+  'atax_inference_capacity_live_sync_v1',
+  'atax_work_trigger_trickle_v2',
   'atax_inference_capacity_observe_v1',
   'atax_intelligence_model_catalog_v1',
   'atax_intelligence_model_score_update_v1',
   'atax_intelligence_model_profile_update_v1',
-  'atax_intelligence_model_catalog_v2',
   'atax_intelligence_model_catalog_refresh_v1',
   'atax_work_socket_upsert_v1',
   'atax_work_socket_set_intelligence_v1',

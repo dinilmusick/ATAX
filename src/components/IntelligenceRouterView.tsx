@@ -207,7 +207,7 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange }: Intelli
                 header={
                   <>
                     <span className="truncate text-[10px] font-mono text-[var(--atax-theme-text-muted)]">{model.providers?.map(p=>p.providerId).join(' · ') || model.providerId}</span>
-                    {unscored && <span className="rounded-sm border border-[var(--atax-theme-accent)] px-1 py-0.5 text-[8px] uppercase text-[var(--atax-theme-accent)]">Not scored yet</span>}
+                    {unscored && <span className="rounded-sm border border-[var(--atax-theme-accent)] px-1 py-0.5 text-[8px] uppercase text-[var(--atax-theme-accent)]">Not scored yet</span>}<span className="rounded-sm border border-emerald-500/50 px-1 py-0.5 text-[8px] uppercase text-emerald-300">Live provider</span>
                   </>
                 }
                 body={
@@ -255,7 +255,7 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange }: Intelli
               </div>
 
               <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] p-3">
-                <div className="mb-2 text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">Provider variants</div>
+                <div className="mb-2 text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">Live provider variants</div>
                 <div className="grid gap-1.5 sm:grid-cols-2">
                   {(selected.providers ?? [{providerId:selected.providerId,modelId:selected.modelId,accountCount:selected.accountCount}]).map(p=>(
                     <div key={p.providerId+':'+p.modelId} className="rounded-sm border border-[var(--atax-theme-node-border)] px-2.5 py-2 text-[10px]">
