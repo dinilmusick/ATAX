@@ -469,6 +469,14 @@ const intelligenceTools = [
   },['modelId','dimensions']),(a,db)=>db.rpc('atax_intelligence_model_profile_update_v1',{
     model_id_in:a.modelId,dimensions_in:a.dimensions,domain_tags_in:a.domainTags??[],enabled_in:typeof a.enabled==='boolean'?a.enabled:null
   })),
+  tool('atax_work_intelligence_set','Set the five-dimensional intelligence requirement and domain tags for Vision, Goal, or Task work.','atax:write',schema({
+    nodeType:{type:'string',enum:['vision','goal','task']},
+    nodeId:{type:'string',minLength:36,maxLength:36},
+    dimensions:{type:'object'},
+    domainTags:{type:'array',items:{type:'string',minLength:1,maxLength:80},maxItems:50}
+  },['nodeType','nodeId','dimensions']),(a,db)=>db.rpc('atax_work_intelligence_update_v1',{
+    node_type_in:a.nodeType,node_id_in:a.nodeId,dimensions_in:a.dimensions,domain_tags_in:a.domainTags??[]
+  })),
   tool('atax_work_socket_upsert','Register or refresh a canonical WorkSocket intelligence/deadline contract. Vision decomposes to Goals; Goal decomposes to Tasks; Task is execution work.','atax:write',schema({
     socketType:WORK_SOCKET_TYPE_ENUM,socketId:{type:'string',minLength:1,maxLength:160},parentSocketType:WORK_SOCKET_TYPE_ENUM,parentSocketId:{type:'string',minLength:1,maxLength:160},
     intelligenceRequirement:INTELLIGENCE_REQUIREMENT_SCHEMA,deadlineAt:{type:'string',minLength:1,maxLength:80},status:{type:'string',minLength:1,maxLength:40},metadata:{type:'object'}
