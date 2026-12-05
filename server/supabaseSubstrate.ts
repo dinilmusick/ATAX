@@ -45,6 +45,7 @@ import type {
   WorkSocketSubstrateResponse,
   WorkSocketTaskRecord,
   WorkSocketWorkerRecord,
+  WorkIntelligenceRequirement,
 } from '../src/types/substrate.ts';
 
 function asRecord(val: unknown): Record<string, unknown> {
@@ -776,6 +777,15 @@ export function createSubstrateService(
       overviewRpc = rpc.ok ? { ok: true, rows: [{ overview: rpc.rows[0]?.value }] } : rpc;
     }
 
+    const parseWorkIntelligence = (raw: unknown): WorkIntelligenceRequirement | undefined => {
+      const wi = asRecord(raw); const dims = asRecord(wi.dimensions);
+      const keys = ['reasoning','planning','tool_use','context','execution'] as const;
+      const dimensions = Object.fromEntries(keys.map((k) => [k, Math.max(0, Math.min(100, Number(dims[k] ?? 0)))])) as WorkIntelligenceRequirement['dimensions'];
+      const domainTags = asArray(wi.domainTags ?? wi.domain_tags).map(String).map((v) => v.trim().toLowerCase()).filter(Boolean);
+      if (!keys.some((k) => dimensions[k] > 0) && domainTags.length === 0) return undefined;
+      return { dimensions, domainTags: [...new Set(domainTags)], minimum: Math.min(...keys.map((k) => dimensions[k])), weights: Object.fromEntries(keys.map((k) => [k, 1])) as WorkIntelligenceRequirement['weights'] };
+    };
+
     const extractTimestamp = (val: unknown): string | null =>
       typeof val === 'string' && val.trim() && !Number.isNaN(Date.parse(val)) ? val.trim() : null;
 
@@ -910,6 +920,7 @@ export function createSubstrateService(
           blockerNotoriety: Number(r.blocker_notoriety || 0),
           startedAt: extractTimestamp(r.started_at),
           dueAt: extractTimestamp(r.due_at) || extractTimestamp(meta.due_at) || extractTimestamp(meta.deadline_at),
+          workIntelligence,
           updatedAt: r.updated_at ? String(r.updated_at) : null,
           position: { x: 20 + idx * 360, y: 98 },
         };
@@ -929,6 +940,7 @@ export function createSubstrateService(
         const visionId = visionLink?.visionId ?? null;
         const targetObj = asRecord(g.target);
         const meta = asRecord(g.metadata);
+        const workIntelligence = parseWorkIntelligence(meta.work_intelligence);
         goalTargetsById.set(goalId, {
           type: String(targetObj.type || 'system'),
           id: String(targetObj.id || ''),
@@ -968,6 +980,7 @@ export function createSubstrateService(
           tasksCount: goalTasks.length,
           createdAt: extractTimestamp(g.created_at),
           deadlineAt: extractTimestamp(g.deadline_at) || extractTimestamp(meta.deadline_at),
+          workIntelligence,
           position: { x: 24 + idx * 356, y: 112 },
         };
       });
@@ -977,6 +990,7 @@ export function createSubstrateService(
             const vid = String(v.id);
             const target = asRecord(v.target);
             const meta = asRecord(v.metadata);
+            const workIntelligence = parseWorkIntelligence(meta.work_intelligence);
             const rawTargetType = String(target.type || 'system');
             const rawTargetId = String(target.id || '');
             const displayTargetLabel =
@@ -994,6 +1008,7 @@ export function createSubstrateService(
               goalsCount: 0,
               createdAt: extractTimestamp(v.created_at),
               deadlineAt: extractTimestamp(meta.deadline_at) || extractTimestamp(meta.due_at),
+              workIntelligence,
               position: { x: 20 + idx * 450, y: 20 },
             };
           })
@@ -2250,7 +2265,7 @@ export function createSubstrateService(
 
     const [modelsRes, capRes] = await Promise.all([
       api.selectAll(
-        'atax_intelligence_models?select=model_id,provider_id,display_name,dimensions,intelligence_score,capabilities,confidence,score_version,enabled,updated_at&order=intelligence_score.asc,model_id.asc'
+        'atax_intelligence_models?select=model_id,provider_id,provider_model_id,display_name,canonical_model_id,domain_tags,dimensions,intelligence_score,capabilities,confidence,score_version,enabled,updated_at&order=display_name.asc,model_id.asc'
       ),
       api.selectAll(
         'atax_inference_capacity?select=provider_id,account_alias,model_id,quota_total,reserved_calls,completed_calls,observed_remaining_calls,safety_fraction,enabled,reset_at'
@@ -2301,7 +2316,7 @@ export function createSubstrateService(
       }
     }
 
-    const models: IntelligenceRouterModelRecord[] = modelsRes.rows.map((m) => {
+    const models: IntelligenceRouterModelRecord[] = modelsRes.rows.filter((m) => String(m.score_version || '').startsWith('v3-')).map((m) => {
       const modelId = String(m.model_id || '');
       const cap = capByModel.get(modelId);
       const rawDims = asRecord(m.dimensions);
@@ -2311,10 +2326,16 @@ export function createSubstrateService(
       }
       return {
         modelId,
+        providerModelId: typeof m.provider_model_id === 'string' && m.provider_model_id ? m.provider_model_id : modelId,
         providerId: String(m.provider_id || ''),
         displayName: String(m.display_name || modelId),
         intelligenceScore: Number(m.intelligence_score ?? 0),
         dimensions,
+        domainTags: asArray(m.domain_tags).map(String).map((v) => v.trim().toLowerCase()).filter(Boolean),
+        canonicalModelId: typeof m.canonical_model_id === 'string' && m.canonical_model_id ? m.canonical_model_id : modelId,
+        canonicalDisplayName: String(m.display_name || modelId).replace(/\\s+on\\s+(Groq|Cerebras|Google|Together|NVIDIA|OpenRouter|HuggingFace|Anthropic|OpenAI|xAI)$/i, ''),
+        providerVariants: [String(m.provider_id || '')],
+        scored: Object.values(dimensions).some((v) => v > 0),
         capabilities: asArray(m.capabilities).map(String),
         confidence: Number(m.confidence ?? 0.5),
         scoreVersion: String(m.score_version || 'v2-provider-calibration'),
@@ -2331,24 +2352,26 @@ export function createSubstrateService(
     return { models, fetchedAt };
   }
 
-  async function updateModelIntelligenceScore(
-    modelId: string,
-    intelligenceScore: number,
-    enabled?: boolean
-  ): Promise<Record<string, unknown>> {
+  async function updateModelIntelligenceScore(modelId: string, intelligenceScore: number, enabled?: boolean): Promise<Record<string, unknown>> {
+    const dimensions = { reasoning: intelligenceScore, planning: intelligenceScore, tool_use: intelligenceScore, context: intelligenceScore, execution: intelligenceScore };
+    return updateModelIntelligenceProfile(modelId, dimensions, [], enabled);
+  }
+
+  async function updateModelIntelligenceProfile(modelId: string, dimensions: Record<string, number>, domainTags: string[], enabled?: boolean): Promise<Record<string, unknown>> {
     const normalizedId = String(modelId || '').trim();
     if (!normalizedId) throw new Error('modelId is required.');
-    if (!Number.isFinite(intelligenceScore) || intelligenceScore < 0 || intelligenceScore > 100) {
-      throw new Error('intelligenceScore must be a number between 0 and 100.');
+    for (const key of ['reasoning','planning','tool_use','context','execution']) {
+      const value = Number(dimensions?.[key] ?? 0);
+      if (!Number.isFinite(value) || value < 0 || value > 100) throw new Error(`intelligence ${key} must be between 0 and 100.`);
     }
-    const res = await resolveApi().callRpc('atax_intelligence_model_score_update_v1', {
-      model_id_in: normalizedId,
-      intelligence_score_in: Math.round(intelligenceScore * 100) / 100,
-      enabled_in: typeof enabled === 'boolean' ? enabled : null,
-    });
-    if (!res.ok) {
-      throw new Error(res.error || 'Unable to update model intelligence score.');
-    }
+    const res = await resolveApi().callRpc('atax_intelligence_model_profile_update_v1', { model_id_in: normalizedId, dimensions_in: dimensions, domain_tags_in: [...new Set((domainTags || []).map(String).map((v) => v.trim().toLowerCase()).filter(Boolean))], enabled_in: typeof enabled === 'boolean' ? enabled : null });
+    if (!res.ok) throw new Error(res.error || 'Unable to update model intelligence profile.');
+    return asRecord(res.rows[0]?.value);
+  }
+
+  async function updateWorkIntelligence(nodeType: 'vision' | 'goal' | 'task', nodeId: string, dimensions: Record<string, number>, domainTags: string[]): Promise<Record<string, unknown>> {
+    const res = await resolveApi().callRpc('atax_work_intelligence_update_v1', { node_type_in: nodeType, node_id_in: nodeId, dimensions_in: dimensions, domain_tags_in: [...new Set((domainTags || []).map(String).map((v) => v.trim().toLowerCase()).filter(Boolean))] });
+    if (!res.ok) throw new Error(res.error || 'Unable to update WorkSocket intelligence requirement.');
     return asRecord(res.rows[0]?.value);
   }
 
@@ -2363,5 +2386,7 @@ export function createSubstrateService(
     getActiveWorkers,
     getIntelligenceRouterModels,
     updateModelIntelligenceScore,
+    updateModelIntelligenceProfile,
+    updateWorkIntelligence,
   };
 }
