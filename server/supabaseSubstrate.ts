@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
 import { inspectSupabaseConnection, sanitizeVaultMessage } from './supabaseVault.ts';
+import { listInferenceModels } from '../tools/atax-mcp/provider-adapters.mjs';
+import { buildUnifiedAccounts, isOwnerPrincipal } from '../tools/atax-mcp/provider-accounts.mjs';
+import { INFERENCE_PROVIDER_IDS } from '../tools/atax-mcp/provider-manifests.mjs';
 import {
   deriveTaskActivityState,
   projectTaskExecution,
