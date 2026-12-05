@@ -478,6 +478,7 @@ export interface VisionGraphNodeData {
   goalsCount: number;
   createdAt?: string | null;
   deadlineAt?: string | null;
+  domainTags?: string[];
   isDerived?: boolean;
   position: { x: number; y: number };
 }
@@ -505,6 +506,7 @@ export interface GoalGraphNodeData {
   tasksCount: number;
   createdAt?: string | null;
   deadlineAt?: string | null;
+  domainTags?: string[];
   position: { x: number; y: number };
 }
 
@@ -641,6 +643,7 @@ export interface TaskGraphNodeData {
   startedAt?: string | null;
   dueAt?: string | null;
   updatedAt?: string | null;
+  domainTags?: string[];
   position: { x: number; y: number };
 }
 
