@@ -388,6 +388,16 @@ BEGIN
   END;
   IF NOT rejected THEN RAISE EXCEPTION 'FAIL: parent finalized prematurely'; END IF;
 
+  -- The atomiser is explicitly barred from executing its own child.
+  rejected:=false;
+  BEGIN
+    PERFORM public.socket_claim_child(c1,inv_unrelated_worker.id,inv_unrelated_worker.secret);
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS msg=MESSAGE_TEXT;
+    rejected:=position('Atomiser identity/session cannot execute its child' IN msg)>0;
+  END;
+  IF NOT rejected THEN RAISE EXCEPTION 'FAIL: atomiser executed its own child'; END IF;
+
   -- A distinct executor, not the atomiser, must claim the child.
   claim:=public.socket_claim_child(c1,inv_exec.id,inv_exec.secret);
   IF claim.claim_token IS NULL OR claim.claimed_session_id<>inv_exec.session_id THEN
