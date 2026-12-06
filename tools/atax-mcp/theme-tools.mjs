@@ -94,7 +94,7 @@ export const ICON_SPRITE_ROLES = Object.freeze({
 });
 
 export const UI_SURFACE_ROLES = Object.freeze({
-  required: ['tile', 'button', 'panel', 'section', 'canvas_visions', 'canvas_systems', 'canvas_workflows'],
+  required: ['tile', 'button', 'panel', 'section', 'canvas_visions', 'canvas_systems', 'canvas_workflows', 'space_backdrop'],
   recommended: ['topbar', 'toolbar', 'canvas'],
 });
 

@@ -52,11 +52,21 @@ export interface ATAXThemeTokens {
   fontMono: string;
 }
 
+export interface ATAXSpaceBackdropSpec {
+  style: 'starfield';
+  skyTop: string;
+  skyBottom: string;
+  nebulaAccent: string;
+  starColor: string;
+  starCount: number;
+}
+
 export interface ATAXThemeDefinition {
   mode: ATAXThemeMode;
   fontPack: ATAXFontPack;
   assetUrls?: Record<string, string>;
   modeAssets?: Record<ATAXThemeMode, Record<string, string>>;
+  spaceBackdrop?: ATAXSpaceBackdropSpec;
   isDerived?: boolean;
   id: ATAXThemeId;
   label: string;
@@ -560,6 +570,45 @@ function buildBundledBodyAssets(
     return svgDataUri(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" data-role="${kind}_agent" data-theme="${themeId}">${frames.join('')}</svg>`);
   };
 
+  const spaceBackdrop = svgDataUri(
+    mode === 'light'
+      ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" data-role="space_backdrop" data-theme="${themeId}">
+          <defs>
+            <radialGradient id="neb1" cx="28%" cy="32%" r="55%">
+              <stop offset="0%" stop-color="${accent}" stop-opacity="0.14"/>
+              <stop offset="100%" stop-color="${tokens.canvas}" stop-opacity="0"/>
+            </radialGradient>
+            <radialGradient id="neb2" cx="76%" cy="68%" r="50%">
+              <stop offset="0%" stop-color="${tokens.edge}" stop-opacity="0.12"/>
+              <stop offset="100%" stop-color="${tokens.canvas}" stop-opacity="0"/>
+            </radialGradient>
+          </defs>
+          <rect width="1200" height="800" fill="${tokens.canvas}"/>
+          <rect width="1200" height="800" fill="url(#neb1)"/>
+          <rect width="1200" height="800" fill="url(#neb2)"/>
+        </svg>`
+      : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" data-role="space_backdrop" data-theme="${themeId}">
+          <defs>
+            <linearGradient id="sky" x1="0%" y1="0%" x2="0%" y2="100%">
+              <stop offset="0%" stop-color="#040711"/>
+              <stop offset="55%" stop-color="${tokens.canvas}"/>
+              <stop offset="100%" stop-color="#060913"/>
+            </linearGradient>
+            <radialGradient id="neb1" cx="24%" cy="28%" r="52%">
+              <stop offset="0%" stop-color="${accent}" stop-opacity="0.18"/>
+              <stop offset="100%" stop-color="#040711" stop-opacity="0"/>
+            </radialGradient>
+            <radialGradient id="neb2" cx="78%" cy="70%" r="48%">
+              <stop offset="0%" stop-color="${tokens.edge}" stop-opacity="0.14"/>
+              <stop offset="100%" stop-color="#040711" stop-opacity="0"/>
+            </radialGradient>
+          </defs>
+          <rect width="1200" height="800" fill="url(#sky)"/>
+          <rect width="1200" height="800" fill="url(#neb1)"/>
+          <rect width="1200" height="800" fill="url(#neb2)"/>
+        </svg>`
+  );
+
   return {
     'node-body:default': defaultBody,
     'node-body:task': taskFallbackBody,
@@ -592,6 +641,7 @@ function buildBundledBodyAssets(
     'ui:canvas_visions': canvasVisionsBackdrop,
     'ui:canvas_systems': canvasSystemsBackdrop,
     'ui:canvas_workflows': canvasWorkflowsBackdrop,
+    'ui:space_backdrop': spaceBackdrop,
     'icon:unbound_agent': buildAgentSpriteSheet('unbound'),
     'icon:bound_agent': buildAgentSpriteSheet('bound'),
   };
@@ -901,9 +951,18 @@ export function applyModeToTheme(
 
   const nextTokens = enforceThemeTokensRules(rawTokens, mode);
   const bundledAssets = buildBundledBodyAssets(theme.id, nextTokens, mode);
+  const spaceBackdrop: ATAXSpaceBackdropSpec = theme.spaceBackdrop || {
+    style: 'starfield',
+    skyTop: mode === 'light' ? nextTokens.canvasPanel : '#040711',
+    skyBottom: mode === 'light' ? nextTokens.canvas : nextTokens.canvas,
+    nebulaAccent: nextTokens.accent,
+    starColor: mode === 'light' ? nextTokens.textMuted : '#E2E8F0',
+    starCount: 160,
+  };
   return {
     ...theme,
     mode,
+    spaceBackdrop,
     tokens: nextTokens,
     assetUrls: {
       ...bundledAssets,
