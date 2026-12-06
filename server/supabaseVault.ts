@@ -29,6 +29,14 @@ import {
   fetchProviderUsageSnapshot,
   probeProviderAccount,
 } from '../tools/atax-mcp/provider-adapters.mjs';
+import {
+  groupAccountsByCanonicalIdentity,
+  normalizeAccountIdentity,
+  resolveAccountIdentity,
+  scrubSecretFields,
+  type AccountResolutionResult,
+  type NormalizedAccountIdentity,
+} from '../tools/atax-mcp/account-identity.mjs';
 
 export type ProviderType = string;
 
@@ -41,6 +49,7 @@ export interface ProviderAccountSummary {
   metadata?: Record<string, unknown>;
   policyConstraints?: Record<string, unknown>;
   verifiedIdentity?: string | null;
+  identity?: NormalizedAccountIdentity;
   lastProbeOk?: boolean | null;
   lastProbeStatus?: number | null;
   lastProbeSummary?: string | null;
@@ -91,6 +100,7 @@ export interface ProviderTestResult {
   apiReachable?: boolean;
   authVerified?: boolean;
   verifiedIdentity?: string | null;
+  identity?: NormalizedAccountIdentity;
   computeSupported?: boolean;
   inferenceSupported?: boolean;
 }
@@ -278,7 +288,17 @@ type RuntimeAccount = {
   metadata?: Record<string, unknown>;
   policyConstraints?: Record<string, unknown>;
   verifiedIdentity?: string | null;
+  canonicalUsername?: string | null;
+  displayName?: string | null;
+  accountName?: string | null;
+  primaryEmail?: string | null;
+  organizationName?: string | null;
+  verificationStatus?: string | null;
+  verifiedAt?: string | null;
+  identityProfile?: Record<string, unknown>;
   lastProbeOk?: boolean | null;
+  lastProbeStatus?: number | null;
+  lastProbeSummary?: string | null;
   lastProbeAt?: string | null;
 };
 
@@ -351,29 +371,56 @@ export function createVaultService(
   async function listAccounts(suppliedOwner?: string): Promise<ProviderAccountSummary[]> {
     const db = await open();
     const owner = await ownerSubject(db, suppliedOwner);
-    const raw = await db.rpc('atax_mcp_provider_summary_v1', { owner_subject_in: owner });
+    let raw: unknown = null;
+    try {
+      raw = await db.rpc('atax_mcp_provider_summary_v2', { owner_subject_in: owner });
+    } catch (err) {
+      if (err instanceof VaultError && err.statusCode === 404) {
+        raw = await db.rpc('atax_mcp_provider_summary_v1', { owner_subject_in: owner });
+      } else {
+        throw err;
+      }
+    }
     if (!Array.isArray(raw)) return [];
     return raw
       .filter((item): item is Record<string, unknown> => item !== null && typeof item === 'object')
       .map((item) => {
         const provider = String(item.provider || 'github') as ProviderType;
+        const alias = String(item.alias || '');
         const accountId = item.accountId ? String(item.accountId) : null;
         const metadata = isPlainObject(item.metadata) ? item.metadata : {};
         const policyConstraints = isPlainObject(item.policyConstraints) ? item.policyConstraints : {};
         const capabilities = resolveAccountCapabilities(provider, { accountId, metadata, policyConstraints });
+        const lastProbeOk = typeof item.lastProbeOk === 'boolean' ? item.lastProbeOk : null;
+        const lastProbeStatus = typeof item.lastProbeStatus === 'number' ? item.lastProbeStatus : null;
+        const lastProbeAt = typeof item.lastProbeAt === 'string' ? item.lastProbeAt : null;
+        const verifiedIdentity = typeof item.verifiedIdentity === 'string' ? item.verifiedIdentity : null;
+        const identity = scrubSecretFields(
+          normalizeAccountIdentity(item, {
+            provider,
+            alias,
+            accountId,
+            metadata,
+            verifiedIdentity,
+            lastProbeOk,
+            lastProbeStatus,
+            lastProbeAt,
+          })
+        );
         return {
           id: String(item.id || ''),
           provider,
-          alias: String(item.alias || ''),
-          accountId,
+          alias,
+          accountId: accountId ?? identity.provider_account_id ?? null,
           enabled: item.enabled !== false,
           metadata,
           policyConstraints,
-          verifiedIdentity: typeof item.verifiedIdentity === 'string' ? item.verifiedIdentity : null,
-          lastProbeOk: typeof item.lastProbeOk === 'boolean' ? item.lastProbeOk : null,
-          lastProbeStatus: typeof item.lastProbeStatus === 'number' ? item.lastProbeStatus : null,
+          verifiedIdentity: verifiedIdentity ?? identity.verified_identity ?? null,
+          identity,
+          lastProbeOk,
+          lastProbeStatus,
           lastProbeSummary: typeof item.lastProbeSummary === 'string' ? item.lastProbeSummary : null,
-          lastProbeAt: typeof item.lastProbeAt === 'string' ? item.lastProbeAt : null,
+          lastProbeAt,
           capabilities,
           createdAt: String(item.createdAt || ''),
           updatedAt: String(item.updatedAt || ''),
@@ -512,6 +559,81 @@ export function createVaultService(
       accounts: Array.isArray(cfg?.accounts) ? cfg.accounts : [],
       ownerMismatch: false,
     };
+  }
+
+  async function resolveAccount(
+    suppliedOwner: string | undefined,
+    input: {
+      provider: string;
+      identifier?: string | null;
+      identifierType?: string;
+      refresh?: boolean;
+      requireFresh?: boolean;
+    }
+  ): Promise<AccountResolutionResult> {
+    const provider = assertValidProviderId(input.provider);
+    const db = await open();
+    const owner = await ownerSubject(db, suppliedOwner);
+    const [summaries, runtimeCfg] = await Promise.all([
+      listAccounts(owner),
+      loadRuntimeConfigValidated(db, owner),
+    ]);
+
+    if (runtimeCfg.ownerMismatch) {
+      throw new VaultError('Configured Vault owner does not match the instance owner.', 403);
+    }
+
+    const tokenByKey = new Map<string, RuntimeAccount>();
+    for (const acct of runtimeCfg.accounts) {
+      tokenByKey.set(`${String(acct.provider || '').toLowerCase()}:${String(acct.alias || '').toUpperCase()}`, acct);
+    }
+
+    const entries = summaries
+      .filter((s) => s.provider === provider)
+      .map((s) => {
+        const rt = tokenByKey.get(`${s.provider}:${s.alias.toUpperCase()}`);
+        return {
+          ...s,
+          token: rt?.token ?? null,
+        };
+      });
+
+    const result = await resolveAccountIdentity({
+      entries,
+      provider,
+      identifier: input.identifier ?? null,
+      identifierType: input.identifierType || 'auto',
+      refresh: input.refresh !== false,
+      requireFresh: input.requireFresh === true,
+      fetcher,
+      db,
+      actorSubject: owner,
+    });
+
+    return scrubSecretFields(result);
+  }
+
+  async function getAccountByIdentifier(
+    suppliedOwner: string | undefined,
+    providerRaw: string,
+    identifier: string
+  ): Promise<{ ok: boolean; account: ProviderAccountSummary | null; resolution: AccountResolutionResult }> {
+    const resolution = await resolveAccount(suppliedOwner, {
+      provider: providerRaw,
+      identifier,
+      refresh: true,
+    });
+    if (!resolution.ok || !resolution.selected_alias) {
+      return { ok: false, account: null, resolution };
+    }
+    const accounts = await listAccounts(suppliedOwner);
+    const account =
+      accounts.find(
+        (a) =>
+          a.provider === resolution.provider &&
+          a.alias.toUpperCase() === resolution.selected_alias?.toUpperCase()
+      ) || null;
+    return { ok: true, account, resolution };
   }
 
   async function exportCredentials(suppliedOwner?: string): Promise<CredentialsExportPayload> {
@@ -777,6 +899,30 @@ export function createVaultService(
       fetcher
     );
 
+    const normalizedIdentity = scrubSecretFields(
+      normalizeAccountIdentity(
+        {
+          ...(isPlainObject((probe as Record<string, unknown>).identity)
+            ? ((probe as Record<string, unknown>).identity as Record<string, unknown>)
+            : {}),
+          provider,
+          alias,
+          verified: Boolean(probe.ok),
+          verified_at: probe.ok ? probe.checkedAt : null,
+          verified_identity: probe.verifiedIdentity ?? null,
+          statusCode: probe.statusCode,
+          ok: probe.ok,
+          summary: probe.summary,
+        },
+        {
+          provider,
+          alias,
+          accountId: match.accountId ?? null,
+          metadata: match.metadata ?? {},
+        }
+      )
+    );
+
     const result: ProviderTestResult = {
       ok: probe.ok,
       provider,
@@ -786,7 +932,8 @@ export function createVaultService(
       checkedAt: probe.checkedAt,
       apiReachable: probe.apiReachable,
       authVerified: probe.authVerified,
-      verifiedIdentity: probe.verifiedIdentity,
+      verifiedIdentity: probe.verifiedIdentity ?? normalizedIdentity.verified_identity,
+      identity: normalizedIdentity,
       computeSupported: probe.computeSupported,
       inferenceSupported: probe.inferenceSupported,
     };
@@ -798,8 +945,9 @@ export function createVaultService(
         ok_in: result.ok,
         status_code_in: result.statusCode,
         actor_subject_in: owner,
-        verified_identity_in: probe.verifiedIdentity ?? null,
+        verified_identity_in: result.verifiedIdentity ?? null,
         summary_in: result.summary,
+        identity_in: normalizedIdentity,
       });
     } catch {
       try {
@@ -997,6 +1145,12 @@ export function createVaultService(
     return {
       ownerSubject: owner,
       accounts: enriched,
+      canonicalIdentities: groupAccountsByCanonicalIdentity(enriched).map((g) => ({
+        canonical_key: g.canonicalKey,
+        provider: g.provider,
+        aliases: g.entries.map((x) => x.entry.alias as string).sort(),
+        identity: scrubSecretFields(g.identity),
+      })),
       checkedAt: new Date().toISOString(),
     };
   }
@@ -1109,7 +1263,7 @@ export function createVaultService(
               alias: compEval.selected.alias,
               status: 'selected',
               weight: compEval.selected.weight,
-              reason: compEval.selected.reason,
+              reason: compEval.reason,
               estimated_usage: {
                 unit: compEval.selected.unit,
                 remaining_before: compEval.selected.remaining_native_quota,
@@ -1204,6 +1358,8 @@ export function createVaultService(
 
   return {
     listAccounts,
+    resolveAccount,
+    getAccountByIdentifier,
     getCapabilityOverview,
     getCapabilityUsage,
     getComputeAccountUsage,
