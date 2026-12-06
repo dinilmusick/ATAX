@@ -156,5 +156,5 @@ id = "jwt"
 
 [[allowlists]]
 description = "Historical provider-identity test commits used deterministic synthetic provider tokens; current tests generate inert fixtures at runtime"
-paths = ['''tools/atax-mcp/provider-identity\\.test\\.mjs$''']
+paths = ['''tools/atax-mcp/provider-identity\.test\.mjs$''']
 regexes = ['''(?:ghp_secret_token_123456|cf_secret_tok_12345|cf_user_tok_12345|ado-pat-123|CCIPAT_123|glpat-123456|bb-tok-123|sbp_123456|napi_123456|v-tok-123|tok-1234567890|ghp_SUPER_SECRET_TOKEN_XYZ_999|ghp_SUPER_SECRET|abcdef123456|sk-proj-99999999|ghp_aaa111222|ghp_bbb333444|ghp_tok)''']
