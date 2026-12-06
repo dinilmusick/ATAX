@@ -171,6 +171,11 @@ export async function listRepositories(a, _db, principal, ctx) {
       throw classifyGithubError(res, 'GitHub repository inventory lookup');
     }
     const items = Array.isArray(res.data) ? res.data : [];
+    if (items.length === 0 && pagesFetched > 0) {
+      lastNextUrl = null;
+      nextUrl = null;
+      break;
+    }
     for (const item of items) {
       repositories.push(normalizeRepoDetails(item));
     }
