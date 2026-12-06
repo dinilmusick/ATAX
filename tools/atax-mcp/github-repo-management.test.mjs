@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createHandler as createRuntimeHandler } from './worker.mjs';
 import {
   GithubManagementError,
   listRepositories,
@@ -494,4 +496,54 @@ test('verifyRepositoryTransfer rejects wrong destination and visibility mismatch
     ),
     (err) => err instanceof GithubManagementError && err.code === 'VISIBILITY_MISMATCH'
   );
+});
+
+test('MCP worker exposes new GitHub management tools with proper scope gating and secret scrubbing', async () => {
+  const mcpToken = 'mcp-test-token-999999999999';
+  const mcpSha = createHash('sha256').update(mcpToken).digest('hex');
+  const mcpEnv = {
+    ...baseEnv,
+    MCP_SHARED_TOKEN_SHA256: mcpSha,
+    MCP_SHARED_SCOPES: 'atax:read atax:github:read',
+  };
+  const fetcher = async (url, opts = {}) => {
+    const auth = opts.headers?.authorization || '';
+    if (url === 'https://api.github.com/user') {
+      return auth.includes('source-token')
+        ? jsonRes({ login: 'source-user', id: 101, type: 'User' })
+        : jsonRes({ login: 'dest-user', id: 202, type: 'User' });
+    }
+    if (url.includes('/user/repos')) {
+      return jsonRes([{ id: 5001, name: 'alpha', full_name: 'source-user/alpha', owner: { login: 'source-user', id: 101, type: 'User' }, private: true, default_branch: 'main' }]);
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+  const handler = createRuntimeHandler(fetcher, async (e) => ({ ...e, __ledgerDb: { rpc: async () => ({}) } }));
+  const rpc = async (method, params, scopes = mcpEnv.MCP_SHARED_SCOPES) => {
+    const req = new Request('https://atax.example/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${mcpToken}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    });
+    const res = await handler(req, { ...mcpEnv, MCP_SHARED_SCOPES: scopes });
+    return res.json();
+  };
+
+  const listedTools = (await rpc('tools/list', {})).result.tools.map((t) => t.name);
+  assert.ok(listedTools.includes('atax_github_repositories_list'));
+  assert.ok(listedTools.includes('atax_github_repository_branches_list'));
+  assert.ok(listedTools.includes('atax_github_migration_readiness_report'));
+  assert.ok(listedTools.includes('atax_github_repository_transfer_verify'));
+  assert.ok(!listedTools.includes('atax_github_repository_transfer'), 'transfer requires atax:github:create');
+
+  const invRes = await rpc('tools/call', { name: 'atax_github_repositories_list', arguments: { account: 'SOURCE_ACCT' } });
+  assert.equal(invRes.result.isError, undefined);
+  assert.equal(invRes.result.structuredContent.result.repositories[0].full_name, 'source-user/alpha');
+  assert.ok(!JSON.stringify(invRes).includes('secret-source-token'));
+
+  const deniedTransfer = await rpc('tools/call', {
+    name: 'atax_github_repository_transfer',
+    arguments: { repository: 'source-user/alpha', source_account: 'SOURCE_ACCT', destination_account: 'DEST_ACCT', allowlist: ['source-user/alpha'] },
+  });
+  assert.equal(deniedTransfer.result.isError, true);
 });
