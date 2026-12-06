@@ -1,5 +1,13 @@
 import {resolveProviderAccount} from './provider-accounts.mjs';
 import {ensureGithubFmrlPool,configureGithubFmrlRun} from './fmrl-pool.mjs';
+import {
+  normalizeRepoDetails,
+  listRepositories,
+  listRepositoryBranches,
+  generateMigrationReadinessReport,
+  transferRepository,
+  verifyRepositoryTransfer,
+} from './github-repo-management.mjs';
 /** First-class GitHub/FMRL control-plane tools. No target code or credentials enter MCP results. */
 // Phase 3: OWNER constant is kept as a build-time safety net for the FMRL controller
 // repository path, but assertOwner() now validates against the env var rather than
@@ -159,7 +167,21 @@ async function repositoryInfo(repo,ctx,token) {
   const data=requireOk(await githubRequest(ctx.fetcher,`${API}/repos/${repo}`,token),'GitHub repository lookup');
   if (String(data.full_name||'').toLowerCase()!==repo.toLowerCase())
     throw new Error(`Repository identity mismatch: requested ${repo}, canonical ${data.full_name||'<missing>'}`);
-  return {repository:data.full_name,url:data.html_url,visibility:data.private?'private':'public',default_branch:data.default_branch};
+  const normalized=normalizeRepoDetails(data,repo);
+  return {
+    repository:data.full_name,
+    url:data.html_url,
+    visibility:normalized.visibility,
+    default_branch:data.default_branch,
+    id:normalized.id,
+    owner:normalized.owner,
+    owner_id:normalized.owner_id,
+    owner_type:normalized.owner_type,
+    private:normalized.private,
+    archived:normalized.archived,
+    fork:normalized.fork,
+    permissions:normalized.permissions,
+  };
 }
 async function createRepository(a,_db,p,ctx){
   const env=ctx.env;
@@ -657,4 +679,19 @@ export const githubTools=[
   tool('atax_github_pull_request_merge',
     'Merge an open Pull Request on GitHub using squash, merge, or rebase (falls back to branch merge when PAT lacks Pull requests: write).',
     'atax:github:create',one('Merge pull request on GitHub',{repository:s('GitHub owner/name repository',205),pull_number:{type:'integer',minimum:1,maximum:9007199254740991,description:'Pull request number'},merge_method:{type:'string',enum:['squash','merge','rebase'],description:'Merge method (default squash)'},commit_title:s('Optional merge commit title',300),sha:s('Optional expected head SHA for safe merge',40),account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential'}},['repository','pull_number']),mergePullRequest),
+  tool('atax_github_repositories_list',
+    'List repositories accessible to a configured GitHub account with pagination and full repository metadata.',
+    'atax:github:read',one('List accessible GitHub repositories',{account:s('Explicit GH_KEY_<ALIAS> account alias',48),page:{type:'integer',minimum:1,maximum:1000,description:'Page number (default 1)'},per_page:{type:'integer',minimum:1,maximum:100,description:'Items per page (default 30, max 100)'},all_pages:{type:'boolean',description:'Follow Link rel="next" pagination automatically (default false)'},affiliation:s('Comma-separated affiliation filter (default owner,collaborator,organization_member)',120),visibility:{type:'string',enum:['all','public','private'],description:'Visibility filter (default all)'},sort:{type:'string',enum:['updated','created','pushed','full_name'],description:'Sort order (default updated)'}},['account']),listRepositories),
+  tool('atax_github_repository_branches_list',
+    'Enumerate repository branches and relevant repository configuration.',
+    'atax:github:read',one('List repository branches and configuration',{repository:s('GitHub owner/name repository',205),account:s('Explicit GH_KEY_<ALIAS> account alias',48)},['repository','account']),listRepositoryBranches),
+  tool('atax_github_migration_readiness_report',
+    'Inspect repository settings, branch protection, rulesets, workflows, source-owner references, secrets/variables metadata, webhooks, deploy keys, collaborators, teams, and Pages for migration readiness.',
+    'atax:github:read',one('Repository migration-readiness report',{repository:s('GitHub owner/name repository',205),account:s('Explicit GH_KEY_<ALIAS> account alias',48)},['repository','account']),generateMigrationReadinessReport),
+  tool('atax_github_repository_transfer',
+    'Safely transfer an allowlisted GitHub repository from an explicit source account to an explicit destination account with identity resolution, org-policy checks, audit metadata, and idempotency.',
+    'atax:github:create',one('Transfer repository ownership',{repository:s('GitHub owner/name repository to transfer',205),source_account:s('Explicit source GH_KEY_<ALIAS> account alias',48),destination_account:s('Explicit destination GH_KEY_<ALIAS> account alias',48),allowlist:{type:'array',minItems:1,maxItems:100,items:s('Allowlisted owner/repo',205),description:'Explicit allowlist of owner/repo names permitted for transfer'},allow_org_transfer:{type:'boolean',description:'Explicit authorization required to transfer organization-controlled repositories'},team_ids:{type:'array',maxItems:50,items:{type:'integer',minimum:1},description:'Optional destination organization team IDs'},new_name:s('Optional new repository name at destination',100),verify_immediately:{type:'boolean',description:'Immediately verify ownership through destination account (default true)'}},['repository','source_account','destination_account','allowlist']),transferRepository),
+  tool('atax_github_repository_transfer_verify',
+    'Accept any pending transfer invitation (if present) and independently verify repository ownership, ID, and visibility through the destination GitHub account.',
+    'atax:github:read',one('Verify repository ownership transfer',{repository:s('Source owner/repo or repository name',205),source_account:s('Explicit source GH_KEY_<ALIAS> account alias',48),destination_account:s('Explicit destination GH_KEY_<ALIAS> account alias',48),expected_repo_id:{type:'integer',minimum:1,maximum:9007199254740991,description:'Optional expected repository ID'},expected_visibility:{type:'string',enum:['private','public'],description:'Optional expected repository visibility'},accept_invitation:{type:'boolean',description:'Accept matching pending repository invitation on destination account (default true)'}},['repository','source_account','destination_account']),verifyRepositoryTransfer),
 ];
