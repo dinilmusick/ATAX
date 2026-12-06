@@ -5,6 +5,7 @@ import {
   dispatchHumanTaskRequest,
 } from './server/humanTaskWorkspace.ts';
 import { createSubstrateService } from './server/supabaseSubstrate.ts';
+import { createSubstrateEventsResponse } from './server/supabaseRealtimeBridge.ts';
 import { canonicalizeAppUrl, createAtaxWorkerRegistry } from './server/ataxWorkerRegistry';
 import { executeAtaxWorkTrigger, spawnAndRoamAgents, syncInferenceCapacity } from './server/ataxInferenceTrickle';
 import { inspectSupabaseConnection } from './server/supabaseVault.ts';
@@ -641,6 +642,10 @@ export function createDashboardWorker(
         } catch (err) {
           return json({ error: err instanceof Error ? err.message : 'Node orchestrator operation failed.' }, 400);
         }
+      }
+
+      if (url.pathname === '/api/substrate/events' && request.method === 'GET') {
+        return createSubstrateEventsResponse(request, env as Record<string, string | undefined>);
       }
 
       if (url.pathname.startsWith('/api/')) {
