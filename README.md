@@ -14,7 +14,7 @@ ATAX is a durable substrate for **externally created, transient agents**. One ca
 
 **All three must enforce one occupied task socket at a time** through database-atomic claims, leases and fencing tokens, with external execution and independent verification. No tool/client/model/vendor-specific identity belongs in task scheduling. Tool coverage is not yet identical: the GitHub-only live-ledger bridge and native third-party MCP certification remain explicit acceptance gaps.
 
-Read [**Connection modes and guarantees**](docs/connection-modes.md) and [**Architecture**](docs/architecture.md) first.
+Read [**Connection modes and guarantees**](docs/connection-modes.md), [**Architecture**](docs/architecture.md), and the [**tab-aligned MCP module endpoint contract**](docs/MCP_MODULE_ENDPOINTS.md) first.
 
 **Dashboard & Environment Configuration:** [Read-only node graph UI specification](docs/AI_STUDIO_REACT_HANDOFF.md) · [Provider and backend Data API configuration](docs/ENVIRONMENT_CONFIGURATION.md) · [blank `.env.example`](.env.example). Sensitive Supabase and provider Vault keys remain strictly server-side (`ATAX_SUPABASE_URL` + `ATAX_SUPABASE_SECRET_KEY`). For owner setup, see [owner setup](tools/atax-mcp/OWNER_SETUP.md).
 
