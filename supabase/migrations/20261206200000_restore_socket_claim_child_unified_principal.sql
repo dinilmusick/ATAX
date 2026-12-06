@@ -1,5 +1,5 @@
--- Restore unified-principal execution in socket_claim_child while preserving the 90-second lease
--- after 20261205200000_worksocket_90s_lease.sql inadvertently restored the legacy atomiser/executor separation check.
+-- Restore same-principal execution in public.socket_claim_child while preserving the 90-second lease
+-- introduced by 20261205200000_worksocket_90s_lease.sql.
 
 create or replace function public.socket_claim_child(
   child_in uuid,

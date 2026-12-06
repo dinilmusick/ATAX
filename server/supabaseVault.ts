@@ -19,6 +19,10 @@ import {
   type ComputeRequestContract,
 } from '../tools/atax-mcp/gravity-router.mjs';
 import {
+  allocateCiExecution,
+  executeCiWithFailover,
+} from '../tools/atax-mcp/ci-allocator.mjs';
+import {
   executeBackupSync,
   validateBackupPolicy,
   type BackupPolicyInput,
@@ -29,14 +33,6 @@ import {
   fetchProviderUsageSnapshot,
   probeProviderAccount,
 } from '../tools/atax-mcp/provider-adapters.mjs';
-import {
-  groupAccountsByCanonicalIdentity,
-  normalizeAccountIdentity,
-  resolveAccountIdentity,
-  scrubSecretFields,
-  type AccountResolutionResult,
-  type NormalizedAccountIdentity,
-} from '../tools/atax-mcp/account-identity.mjs';
 
 export type ProviderType = string;
 
@@ -49,7 +45,6 @@ export interface ProviderAccountSummary {
   metadata?: Record<string, unknown>;
   policyConstraints?: Record<string, unknown>;
   verifiedIdentity?: string | null;
-  identity?: NormalizedAccountIdentity;
   lastProbeOk?: boolean | null;
   lastProbeStatus?: number | null;
   lastProbeSummary?: string | null;
@@ -100,7 +95,6 @@ export interface ProviderTestResult {
   apiReachable?: boolean;
   authVerified?: boolean;
   verifiedIdentity?: string | null;
-  identity?: NormalizedAccountIdentity;
   computeSupported?: boolean;
   inferenceSupported?: boolean;
 }
@@ -288,17 +282,7 @@ type RuntimeAccount = {
   metadata?: Record<string, unknown>;
   policyConstraints?: Record<string, unknown>;
   verifiedIdentity?: string | null;
-  canonicalUsername?: string | null;
-  displayName?: string | null;
-  accountName?: string | null;
-  primaryEmail?: string | null;
-  organizationName?: string | null;
-  verificationStatus?: string | null;
-  verifiedAt?: string | null;
-  identityProfile?: Record<string, unknown>;
   lastProbeOk?: boolean | null;
-  lastProbeStatus?: number | null;
-  lastProbeSummary?: string | null;
   lastProbeAt?: string | null;
 };
 
@@ -371,56 +355,29 @@ export function createVaultService(
   async function listAccounts(suppliedOwner?: string): Promise<ProviderAccountSummary[]> {
     const db = await open();
     const owner = await ownerSubject(db, suppliedOwner);
-    let raw: unknown = null;
-    try {
-      raw = await db.rpc('atax_mcp_provider_summary_v2', { owner_subject_in: owner });
-    } catch (err) {
-      if (err instanceof VaultError && err.statusCode === 404) {
-        raw = await db.rpc('atax_mcp_provider_summary_v1', { owner_subject_in: owner });
-      } else {
-        throw err;
-      }
-    }
+    const raw = await db.rpc('atax_mcp_provider_summary_v1', { owner_subject_in: owner });
     if (!Array.isArray(raw)) return [];
     return raw
       .filter((item): item is Record<string, unknown> => item !== null && typeof item === 'object')
       .map((item) => {
         const provider = String(item.provider || 'github') as ProviderType;
-        const alias = String(item.alias || '');
         const accountId = item.accountId ? String(item.accountId) : null;
         const metadata = isPlainObject(item.metadata) ? item.metadata : {};
         const policyConstraints = isPlainObject(item.policyConstraints) ? item.policyConstraints : {};
         const capabilities = resolveAccountCapabilities(provider, { accountId, metadata, policyConstraints });
-        const lastProbeOk = typeof item.lastProbeOk === 'boolean' ? item.lastProbeOk : null;
-        const lastProbeStatus = typeof item.lastProbeStatus === 'number' ? item.lastProbeStatus : null;
-        const lastProbeAt = typeof item.lastProbeAt === 'string' ? item.lastProbeAt : null;
-        const verifiedIdentity = typeof item.verifiedIdentity === 'string' ? item.verifiedIdentity : null;
-        const identity = scrubSecretFields(
-          normalizeAccountIdentity(item, {
-            provider,
-            alias,
-            accountId,
-            metadata,
-            verifiedIdentity,
-            lastProbeOk,
-            lastProbeStatus,
-            lastProbeAt,
-          })
-        );
         return {
           id: String(item.id || ''),
           provider,
-          alias,
-          accountId: accountId ?? identity.provider_account_id ?? null,
+          alias: String(item.alias || ''),
+          accountId,
           enabled: item.enabled !== false,
           metadata,
           policyConstraints,
-          verifiedIdentity: verifiedIdentity ?? identity.verified_identity ?? null,
-          identity,
-          lastProbeOk,
-          lastProbeStatus,
+          verifiedIdentity: typeof item.verifiedIdentity === 'string' ? item.verifiedIdentity : null,
+          lastProbeOk: typeof item.lastProbeOk === 'boolean' ? item.lastProbeOk : null,
+          lastProbeStatus: typeof item.lastProbeStatus === 'number' ? item.lastProbeStatus : null,
           lastProbeSummary: typeof item.lastProbeSummary === 'string' ? item.lastProbeSummary : null,
-          lastProbeAt,
+          lastProbeAt: typeof item.lastProbeAt === 'string' ? item.lastProbeAt : null,
           capabilities,
           createdAt: String(item.createdAt || ''),
           updatedAt: String(item.updatedAt || ''),
@@ -559,81 +516,6 @@ export function createVaultService(
       accounts: Array.isArray(cfg?.accounts) ? cfg.accounts : [],
       ownerMismatch: false,
     };
-  }
-
-  async function resolveAccount(
-    suppliedOwner: string | undefined,
-    input: {
-      provider: string;
-      identifier?: string | null;
-      identifierType?: string;
-      refresh?: boolean;
-      requireFresh?: boolean;
-    }
-  ): Promise<AccountResolutionResult> {
-    const provider = assertValidProviderId(input.provider);
-    const db = await open();
-    const owner = await ownerSubject(db, suppliedOwner);
-    const [summaries, runtimeCfg] = await Promise.all([
-      listAccounts(owner),
-      loadRuntimeConfigValidated(db, owner),
-    ]);
-
-    if (runtimeCfg.ownerMismatch) {
-      throw new VaultError('Configured Vault owner does not match the instance owner.', 403);
-    }
-
-    const tokenByKey = new Map<string, RuntimeAccount>();
-    for (const acct of runtimeCfg.accounts) {
-      tokenByKey.set(`${String(acct.provider || '').toLowerCase()}:${String(acct.alias || '').toUpperCase()}`, acct);
-    }
-
-    const entries = summaries
-      .filter((s) => s.provider === provider)
-      .map((s) => {
-        const rt = tokenByKey.get(`${s.provider}:${s.alias.toUpperCase()}`);
-        return {
-          ...s,
-          token: rt?.token ?? null,
-        };
-      });
-
-    const result = await resolveAccountIdentity({
-      entries,
-      provider,
-      identifier: input.identifier ?? null,
-      identifierType: input.identifierType || 'auto',
-      refresh: input.refresh !== false,
-      requireFresh: input.requireFresh === true,
-      fetcher,
-      db,
-      actorSubject: owner,
-    });
-
-    return scrubSecretFields(result);
-  }
-
-  async function getAccountByIdentifier(
-    suppliedOwner: string | undefined,
-    providerRaw: string,
-    identifier: string
-  ): Promise<{ ok: boolean; account: ProviderAccountSummary | null; resolution: AccountResolutionResult }> {
-    const resolution = await resolveAccount(suppliedOwner, {
-      provider: providerRaw,
-      identifier,
-      refresh: true,
-    });
-    if (!resolution.ok || !resolution.selected_alias) {
-      return { ok: false, account: null, resolution };
-    }
-    const accounts = await listAccounts(suppliedOwner);
-    const account =
-      accounts.find(
-        (a) =>
-          a.provider === resolution.provider &&
-          a.alias.toUpperCase() === resolution.selected_alias?.toUpperCase()
-      ) || null;
-    return { ok: true, account, resolution };
   }
 
   async function exportCredentials(suppliedOwner?: string): Promise<CredentialsExportPayload> {
@@ -899,30 +781,6 @@ export function createVaultService(
       fetcher
     );
 
-    const normalizedIdentity = scrubSecretFields(
-      normalizeAccountIdentity(
-        {
-          ...(isPlainObject((probe as Record<string, unknown>).identity)
-            ? ((probe as Record<string, unknown>).identity as Record<string, unknown>)
-            : {}),
-          provider,
-          alias,
-          verified: Boolean(probe.ok),
-          verified_at: probe.ok ? probe.checkedAt : null,
-          verified_identity: probe.verifiedIdentity ?? null,
-          statusCode: probe.statusCode,
-          ok: probe.ok,
-          summary: probe.summary,
-        },
-        {
-          provider,
-          alias,
-          accountId: match.accountId ?? null,
-          metadata: match.metadata ?? {},
-        }
-      )
-    );
-
     const result: ProviderTestResult = {
       ok: probe.ok,
       provider,
@@ -932,8 +790,7 @@ export function createVaultService(
       checkedAt: probe.checkedAt,
       apiReachable: probe.apiReachable,
       authVerified: probe.authVerified,
-      verifiedIdentity: probe.verifiedIdentity ?? normalizedIdentity.verified_identity,
-      identity: normalizedIdentity,
+      verifiedIdentity: probe.verifiedIdentity,
       computeSupported: probe.computeSupported,
       inferenceSupported: probe.inferenceSupported,
     };
@@ -945,9 +802,8 @@ export function createVaultService(
         ok_in: result.ok,
         status_code_in: result.statusCode,
         actor_subject_in: owner,
-        verified_identity_in: result.verifiedIdentity ?? null,
+        verified_identity_in: probe.verifiedIdentity ?? null,
         summary_in: result.summary,
-        identity_in: normalizedIdentity,
       });
     } catch {
       try {
@@ -1145,12 +1001,6 @@ export function createVaultService(
     return {
       ownerSubject: owner,
       accounts: enriched,
-      canonicalIdentities: groupAccountsByCanonicalIdentity(enriched).map((g) => ({
-        canonical_key: g.canonicalKey,
-        provider: g.provider,
-        aliases: g.entries.map((x) => x.entry.alias as string).sort(),
-        identity: scrubSecretFields(g.identity),
-      })),
       checkedAt: new Date().toISOString(),
     };
   }
@@ -1165,7 +1015,7 @@ export function createVaultService(
     if (isCicd) {
       return {
         router: 'ci_cd',
-        ...routeCicdExecution(overview.accounts, req),
+        ...allocateCiExecution(overview.accounts, req as Record<string, unknown>),
       };
     }
     return {
@@ -1191,32 +1041,75 @@ export function createVaultService(
   ) {
     const db = await open();
     const owner = await ownerSubject(db, suppliedOwner);
-    const evaluation = await evaluateRouting(owner, input);
+    const overview = await getCapabilityOverview(owner);
+    const req = input.request || {};
+    const isCicd = input.kind === 'ci_cd' || (!input.kind && (!req.capability || req.capability === 'ci_cd'));
 
-    if (evaluation.router === 'ci_cd') {
-      const cicdEval = evaluation as ReturnType<typeof routeCicdExecution> & { router: string };
+    if (isCicd) {
+      const cicdEval = {
+        router: 'ci_cd',
+        ...allocateCiExecution(overview.accounts, req as Record<string, unknown>),
+      } as ReturnType<typeof routeCicdExecution> & {
+        router: string;
+        ci_execution_provider?: string;
+        fmrl_workspace_account?: Record<string, unknown> | null;
+      };
       if (cicdEval.tier === 'A_LOCAL_RUNTIME') {
         return { ...cicdEval, dispatched: false };
       }
       if (!cicdEval.selected?.provider || !cicdEval.selected?.alias) {
         return { ...cicdEval, dispatched: false };
       }
-      const { accounts } = await loadRuntimeConfigValidated(db, owner);
-      const cred = accounts.find(
-        (a) => a.provider === cicdEval.selected?.provider && a.alias === cicdEval.selected?.alias
-      );
-      if (!cred) {
-        throw new VaultError('Selected routing account credential not available.', 404);
-      }
+      const { accounts: runtimeAccounts } = await loadRuntimeConfigValidated(db, owner);
       let execution: Record<string, unknown> | null = null;
+      let finalTier = cicdEval.tier;
+      let finalMode = cicdEval.execution_mode;
+      let finalProvider = cicdEval.selected.provider;
+      let finalAlias = cicdEval.selected.alias;
+      let finalWeight = cicdEval.selected.weight ?? null;
+      let finalUnit = cicdEval.selected.unit || 'units';
+      let finalRemaining = cicdEval.selected.remaining_native_quota ?? null;
+      let finalReason = cicdEval.reason;
+      let finalCiExecutionProvider = cicdEval.ci_execution_provider;
+      let finalFmrlAccount: Record<string, unknown> | null =
+        (cicdEval.fmrl_workspace_account as Record<string, unknown> | null) ?? null;
+      let attempts: unknown[] = [];
+      let failoverUsed = false;
+
       if (input.dispatch?.repository) {
-        execution = await dispatchRemoteCi(
-          cicdEval,
-          { token: cred.token, accountId: cred.accountId ?? null, metadata: cred.metadata ?? {} },
-          { ...input.dispatch, owner },
-          fetcher
-        );
+        const result = await executeCiWithFailover({
+          accounts: overview.accounts,
+          request: { ...(req as Record<string, unknown>), ...input.dispatch, owner, db },
+          resolveCredential: (prov: string, alias: string) => {
+            const cred = runtimeAccounts.find(
+              (a) => a.provider.toLowerCase() === prov.toLowerCase() && a.alias.toUpperCase() === alias.toUpperCase()
+            );
+            if (!cred?.token) {
+              throw new VaultError(`Selected routing account credential not available for ${prov}:${alias}.`, 404);
+            }
+            return { token: cred.token, accountId: cred.accountId ?? null, metadata: cred.metadata ?? {} };
+          },
+          fetcher,
+        });
+        const sel = (result.selected as Record<string, unknown> | null) || null;
+        if (!result.ok || !sel?.provider || !sel?.alias) {
+          throw new VaultError(String(result.reason || 'CI dispatch failed across eligible accounts.'), 502);
+        }
+        execution = (result.execution as Record<string, unknown>) || null;
+        finalTier = String(result.tier || finalTier);
+        finalMode = String(result.execution_mode || finalMode);
+        finalProvider = String(sel.provider);
+        finalAlias = String(sel.alias);
+        finalWeight = typeof sel.weight === 'number' ? sel.weight : finalWeight;
+        finalUnit = typeof sel.unit === 'string' ? sel.unit : finalUnit;
+        finalRemaining = typeof sel.remaining_native_quota === 'number' ? sel.remaining_native_quota : finalRemaining;
+        finalReason = String(result.reason || finalReason);
+        finalCiExecutionProvider = typeof result.ci_execution_provider === 'string' ? result.ci_execution_provider : finalCiExecutionProvider;
+        finalFmrlAccount = (result.fmrl_workspace_account as Record<string, unknown> | null) ?? null;
+        attempts = Array.isArray(result.attempts) ? result.attempts : [];
+        failoverUsed = Boolean(result.failover_used);
       }
+
       const executionRecordId = await safeRpc(
         db,
         'atax_mcp_routing_execution_record_v1',
@@ -1225,28 +1118,41 @@ export function createVaultService(
           execution_in: {
             router_kind: 'ci_cd',
             capability: 'ci_cd',
-            tier: cicdEval.tier,
-            execution_mode: cicdEval.execution_mode,
-            provider: cicdEval.selected.provider,
-            alias: cicdEval.selected.alias,
+            tier: finalTier,
+            execution_mode: finalMode,
+            provider: finalProvider,
+            alias: finalAlias,
             execution_id: execution?.execution_id || execution?.request_id || execution?.external_run_id || null,
             external_run_id: execution?.external_run_id ? String(execution.external_run_id) : null,
             status: execution?.status || execution?.state || 'planned',
-            weight: cicdEval.selected.weight ?? null,
-            reason: cicdEval.reason,
+            weight: finalWeight,
+            reason: finalReason,
             estimated_usage: {
-              unit: cicdEval.selected.unit || 'units',
-              remaining_before: cicdEval.selected.remaining_native_quota ?? null,
+              unit: finalUnit,
+              remaining_before: finalRemaining,
             },
             evidence: execution || { dry_run: true },
           },
         },
         null
       );
-      return { ...cicdEval, executionRecordId, execution };
+      return {
+        ...cicdEval,
+        tier: finalTier,
+        execution_mode: finalMode,
+        ci_execution_provider: finalCiExecutionProvider,
+        fmrl_workspace_account: finalFmrlAccount,
+        attempts,
+        failover_used: failoverUsed,
+        executionRecordId,
+        execution,
+      };
     }
 
-    const compEval = evaluation as ReturnType<typeof routeComputeExecution> & { router: string };
+    const compEval = {
+      router: 'compute',
+      ...routeComputeExecution(overview.accounts, req),
+    } as ReturnType<typeof routeComputeExecution> & { router: string };
     const executionRecordId = compEval.selected
       ? await safeRpc(
           db,
@@ -1263,7 +1169,7 @@ export function createVaultService(
               alias: compEval.selected.alias,
               status: 'selected',
               weight: compEval.selected.weight,
-              reason: compEval.selected?.reason ?? 'No eligible compute account satisfies the request constraints.',
+              reason: compEval.selected.reason,
               estimated_usage: {
                 unit: compEval.selected.unit,
                 remaining_before: compEval.selected.remaining_native_quota,
@@ -1358,8 +1264,6 @@ export function createVaultService(
 
   return {
     listAccounts,
-    resolveAccount,
-    getAccountByIdentifier,
     getCapabilityOverview,
     getCapabilityUsage,
     getComputeAccountUsage,
