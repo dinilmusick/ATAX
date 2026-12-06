@@ -18,16 +18,16 @@ Note: `AUDIOSAMPLES_DINILMUSICK` resolves to `@dinilmeditates`; identity resolut
 
 ## 2. Exact Agent 5 Dependency Blocker
 
-Actual repository transfers and full owner-account enumeration cannot execute yet because Agent 5's ATAX M-series GitHub operations are not yet present on `dinilmusick/ATAX@main` (`tools/atax-mcp/github-tools.mjs`) or in any open PR:
+Actual repository transfers and full owner-account enumeration cannot execute yet because Agent 5's ATAX M-series GitHub operations are in open, unmerged [PR #1887](https://github.com/dinilmusick/ATAX/pull/1887) (`feat/github-repository-management`) and are not yet merged to `dinilmusick/ATAX@main` or deployed to the live ATAX MCP server:
 
-- Missing `list_owner_repositories`: needed to enumerate all `@dinilmusick` repositories and retrieve immutable numeric GitHub `repository_id` values.
-- Missing `transfer_repository_ownership`: needed to transfer repositories via ATAX M-series without bypassing ATAX.
+- `atax_github_repositories_list`: needed to enumerate all `@dinilmusick` repositories and retrieve immutable numeric GitHub `repository_id` values.
+- `atax_github_repository_transfer` & `atax_github_repository_transfer_verify`: needed to transfer repositories and verify destination ownership via ATAX M-series without bypassing ATAX.
 
 Per execution constraints, no direct GitHub REST workaround was used and no transfers were executed.
 
 ## 3. Repository Inventory & Classification Summary
 
-39 repositories were verified via ATAX's canonical Supabase substrate (`system_github_repositories`, `systems`) and live `atax_github_repository_inspect` calls (`docs/ultrst-armada-migration-manifest.json`):
+45 repositories were verified via ATAX's canonical Supabase substrate (`system_github_repositories`, `systems`) and live `atax_github_repository_inspect` calls (`docs/ultrst-armada-migration-manifest.json`):
 
 ### Approved for Transfer to `@dextro1n1laevo` (3 verified)
 - `dinilmusick/Aiko` (`private`, `main`) — blocked on Agent 5 (`repository_id` + transfer capability).
@@ -37,9 +37,9 @@ Per execution constraints, no direct GitHub REST workaround was used and no tran
 ### Approved for Transfer to `@dinilmeditates` (1 verified)
 - `dinilmusick/MDT-Compression-is-Intelligence` (`private`, `main`) — blocked on Agent 5.
 
-### Explicitly Excluded — Keep in `@dinilmusick` (27 verified)
-- **Core libraries (exact KRNL/FRNL spelling):** `GutTS`, `GutCPP`, `GutRS`, `GutC`, `KrnlTS`, `KrnlCPP`, `KrnlRS`, `KrnlC`, `FrnlTS`, `FrnlCPP`, `FrnlRS`, `FrnlC`, `Kloks`, `KloksCPP`, `KloksRS`, `KloksC`, `Floks`, `FloksCPP`, `FloksRS`, `FloksC`.
-- **Scaffolds & frameworks:** `Skipo`, `SkipoCPP`, `SkipoRS`, `SkipoC`, `Skiplet`.
+### Explicitly Excluded — Keep in `@dinilmusick` (33 verified)
+- **Core libraries (exact KRNL/FRNL spelling):** `GutTS`, `GutCPP`, `GutRS`, `GutC`, `GutWP`, `KrnlTS`, `KrnlCPP`, `KrnlRS`, `KrnlC`, `KrnlWP`, `FrnlTS`, `FrnlCPP`, `FrnlRS`, `FrnlC`, `FrnlWP`, `Kloks`, `KloksCPP`, `KloksRS`, `KloksC`, `KloksWP`, `Floks`, `FloksCPP`, `FloksRS`, `FloksC`, `FloksWP`.
+- **Scaffolds & frameworks:** `Skipo`, `SkipoCPP`, `SkipoRS`, `SkipoC`, `SkipoWP`, `Skiplet`.
 - **Control plane / workspace:** `ATAX`, `ULTRST-Armada`.
 - **TMPO commercial/template repositories:** excluded by rule (none present in the 39 substrate-backed entries; will be excluded if discovered by Agent 5 `list_owner_repositories`).
 
