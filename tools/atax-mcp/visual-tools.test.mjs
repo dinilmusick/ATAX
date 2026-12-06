@@ -13,7 +13,6 @@ const env = {
   MCP_SHARED_SUBJECT: 'visual-mcp-operator',
   MCP_SHARED_SCOPES: 'atax:read atax:write',
   MCP_ALLOWED_ORIGINS: 'https://client.example',
-  MCP_TOOL_SURFACE: 'legacy',
 };
 
 function testLedger() {

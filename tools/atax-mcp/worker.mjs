@@ -15,7 +15,6 @@ import {unifiedTools} from './unified-tools.mjs';
 import {capabilityTools} from './capability-tools.mjs';
 import {codeExecutionTools} from './code-execution-tools.mjs';
 import {themeTools, THEME_PACK_GUIDE} from './theme-tools.mjs';
-import {createModuleTools} from './module-tools.mjs';
 import {getVisualState} from './visual-store.mjs';
 import {createNodeOrchestrator} from './node-orchestrator.mjs';
 import {DUAL_MODALITY_INSTRUCTIONS, withPreemptiveGuidance} from './preemptive-guidance.mjs';
@@ -67,7 +66,7 @@ const TOOLS = [...computeTools, ...inferenceTools, ...unifiedTools,
     status: { type: 'string', enum: ['draft', 'decomposing', 'ready', 'in_progress', 'completed', 'blocked', 'failed'] },
     autoDecompose: S.bool('Automatically enqueue/dispatch internal agent decomposition for vision/goal nodes (default true)'),
     metadata: { type: 'object', description: 'Optional structured metadata' },
-  }, ['level']), (a, db, p, ctx) => getOrchestrator(db, ctx?.env).upsertNode({...a, autoDecompose:false}, p.id)),
+  }, ['level']), (a, db, p, ctx) => getOrchestrator(db, ctx?.env).upsertNode(a, p.id)),
 
   tool('atax_query_graph', 'Query the unified WorkNode tree, available work sockets, and rolled-up bottom-level implementation metrics.', 'atax:read', one('query graph', {
     rootId: S.text('Optional root WorkNode UUID to scope subtree', 36),
@@ -323,19 +322,6 @@ async function runCall(name,args,principal,env,fetcher){
     return {isError:true,content:[{type:'text',text:safeMessage}]};
   }
 }
-const MODULE_TOOLS = createModuleTools({
-  tools: TOOLS,
-  invokeTool: runCall,
-  canUseScope: (principal, scope) => allowedScope(principal, scope),
-});
-for (const moduleTool of MODULE_TOOLS) byName.set(moduleTool.name, moduleTool);
-function activePublicTools(env) {
-  if (env?.MCP_TOOL_SURFACE === 'legacy') {
-    return TOOLS.filter((entry) => !['atax_agents_spawn', 'atax_admin_sweep'].includes(entry.name));
-  }
-  return MODULE_TOOLS;
-}
-
 async function routeRpc(msg,principal,env,fetcher){
   if(!isObj(msg)||msg.jsonrpc!=='2.0'||(msg.id!==undefined && !(typeof msg.id==='number'||typeof msg.id==='string'||msg.id===null)))return err(null,-32600,'Invalid request');
   const id=msg.id??null;
@@ -349,11 +335,9 @@ async function routeRpc(msg,principal,env,fetcher){
     return ok(id,{protocolVersion:negotiated,capabilities:{tools:{listChanged:false},resources:{listChanged:false},prompts:{listChanged:false}},serverInfo:{name:'atax-mcp',version:'2.0.0'},instructions:DUAL_MODALITY_INSTRUCTIONS});
   }
   if(msg.method==='ping')return ok(id,{});
-  if(msg.method==='tools/list')return ok(id,{tools:activePublicTools(env).filter(t=>toolAllowed(principal,env,t)).map(({name,description,inputSchema})=>({name,description,inputSchema}))});
+  if(msg.method==='tools/list')return ok(id,{tools:TOOLS.filter(t=>toolAllowed(principal,env,t)).map(({name,description,inputSchema})=>({name,description,inputSchema}))});
   if(msg.method==='tools/call'){
     if(typeof params.name!=='string')return err(id,-32602,'Missing tool name');
-    const callable = activePublicTools(env).some((entry) => entry.name === params.name);
-    if(!callable)return ok(id,{isError:true,content:[{type:'text',text:'Unknown tool'}]});
     return ok(id,await runCall(params.name,params.arguments??{},principal,env,fetcher));
   }
   if(msg.method==='resources/list')return ok(id,{resources:canonicalOwner(principal,env)?resourceDefs:[]});

@@ -11,7 +11,6 @@ import {
   Workflow,
 } from 'lucide-react';
 import type { ActiveTab } from './types/substrate';
-import { ATAX_MODULES } from '../shared/atax-module-registry.mjs';
 import { IconButton } from './components/IconButton';
 import { SystemsGraphView } from './components/SystemsGraphView';
 import { VisionsGoalsGraphView } from './components/VisionsGoalsGraphView';
@@ -22,17 +21,6 @@ import { ActiveWorkersView } from './components/ActiveWorkersView';
 import { IntelligenceRouterView } from './components/IntelligenceRouterView';
 import { SettingsView } from './components/SettingsView';
 import { ATAXThemeProvider } from './theme/ATAXTheme';
-
-const TAB_ICONS = {
-  systems: Cpu,
-  visions: GitBranch,
-  worksockets: Activity,
-  workers: Server,
-  intelligence: Gauge,
-  skills: BookOpen,
-  workflows: Workflow,
-  settings: Settings,
-} as const;
 
 function HayateCrest() {
   return (
@@ -79,20 +67,77 @@ function AppContent() {
           </div>
 
           <nav aria-label="Primary Substrate Views" className="flex items-center gap-1.5 sm:gap-2">
-            {ATAX_MODULES.map((module) => {
-              const Icon = TAB_ICONS[module.id];
-              return (
-                <IconButton
-                  key={module.id}
-                  label={module.label}
-                  active={activeTab === module.id}
-                  variant="accent"
-                  onClick={() => setActiveTab(module.id as ActiveTab)}
-                >
-                  <Icon className="w-4 h-4" />
-                </IconButton>
-              );
-            })}
+            <IconButton
+              label="Systems"
+              active={activeTab === 'systems'}
+              variant="accent"
+              onClick={() => setActiveTab('systems')}
+            >
+              <Cpu className="w-4 h-4" />
+            </IconButton>
+
+            <IconButton
+              label="Visions"
+              active={activeTab === 'visions'}
+              variant="accent"
+              onClick={() => setActiveTab('visions')}
+            >
+              <GitBranch className="w-4 h-4" />
+            </IconButton>
+
+            <IconButton
+              label="WorkSocket Operations"
+              active={activeTab === 'worksockets'}
+              variant="accent"
+              onClick={() => setActiveTab('worksockets')}
+            >
+              <Activity className="w-4 h-4" />
+            </IconButton>
+
+            <IconButton
+              label="Active Workers"
+              active={activeTab === 'workers'}
+              variant="accent"
+              onClick={() => setActiveTab('workers')}
+            >
+              <Server className="w-4 h-4" />
+            </IconButton>
+
+            <IconButton
+              label="Intelligence Score Router"
+              active={activeTab === 'intelligence'}
+              variant="accent"
+              onClick={() => setActiveTab('intelligence')}
+            >
+              <Gauge className="w-4 h-4" />
+            </IconButton>
+
+            <IconButton
+              label="Capabilities"
+              active={activeTab === 'skills'}
+              variant="accent"
+              onClick={() => setActiveTab('skills')}
+            >
+              <BookOpen className="w-4 h-4" />
+            </IconButton>
+
+            <IconButton
+              label="Workflows"
+              active={activeTab === 'workflows'}
+              variant="accent"
+              onClick={() => setActiveTab('workflows')}
+            >
+              <Workflow className="w-4 h-4" />
+            </IconButton>
+
+            <IconButton
+              label="Settings & Accounts"
+              active={activeTab === 'settings'}
+              variant="accent"
+              onClick={() => setActiveTab('settings')}
+            >
+              <Settings className="w-4 h-4" />
+            </IconButton>
           </nav>
 
           <div className="flex items-center gap-2 shrink-0">

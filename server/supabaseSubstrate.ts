@@ -8,6 +8,13 @@ import {
   projectTaskExecution,
   propagateActivityStates,
 } from '../src/utils/executionProjection.ts';
+import {
+  DOMAIN_SPACE_PROJECTION_VERSION,
+  extractContextDomainTags,
+  formatDomainTagLabel,
+  mergeEntityDomainTags,
+  projectDomainTagsTo3D,
+} from '../src/utils/domainSpace';
 import type {
   ActiveAgentsSubstrateResponse,
   ActiveWorkerFleetRecord,
@@ -26,6 +33,9 @@ import type {
   CapabilityServiceAccountLink,
   CapabilityServiceRecord,
   CapabilitySkillAttachment,
+  DomainCoordinate3D,
+  DomainTagProvenance,
+  EntityDomainTagEntry,
   GoalGraphNodeData,
   HumanWorkspaceSummary,
   IntelligenceModelsSubstrateResponse,
@@ -674,7 +684,21 @@ export function createSubstrateService(
 
     let rawSystemsRes: SafeQueryResult;
     let workSocketsRes: SafeQueryResult = { ok: false, error: 'Skipped' };
-    [visionsRes, targetsRes, linksRes, goalsRes, tasksRes, rawSystemsRes, workSocketsRes] = await Promise.all([
+    let domainTagsDictRes: SafeQueryResult = { ok: false, error: 'Skipped' };
+    let entityDomainTagsRes: SafeQueryResult = { ok: false, error: 'Skipped' };
+    let entityDomainCoordsRes: SafeQueryResult = { ok: false, error: 'Skipped' };
+    [
+      visionsRes,
+      targetsRes,
+      linksRes,
+      goalsRes,
+      tasksRes,
+      rawSystemsRes,
+      workSocketsRes,
+      domainTagsDictRes,
+      entityDomainTagsRes,
+      entityDomainCoordsRes,
+    ] = await Promise.all([
       api.selectAll(
         'visions?select=id,vision_key,title,description,target,status,metadata,created_at,updated_at&status=neq.archived&order=updated_at.desc'
       ),
@@ -688,6 +712,13 @@ export function createSubstrateService(
       ),
       api.selectAll('systems?select=id,system_key,name'),
       api.selectAll('atax_work_sockets?select=socket_type,socket_id,intelligence_requirement'),
+      api.selectAll('domain_tags?select=id,slug,label'),
+      api.selectAll(
+        'entity_domain_tags?select=entity_type,entity_id,tag_id,provenance,confidence,context_source_id,extraction_revision&entity_type=in.(vision,goal,task)'
+      ),
+      api.selectAll(
+        `entity_domain_coordinates?select=entity_type,entity_id,projection_version,x,y,z,tag_signature,tag_count,computed_at&entity_type=eq.vision&projection_version=eq.${encodeURIComponent(DOMAIN_SPACE_PROJECTION_VERSION)}`
+      ),
     ]);
 
     if (linksRes.ok && targetsRes.ok) {
@@ -876,6 +907,55 @@ export function createSubstrateService(
         }
       }
 
+      const tagMetaById = new Map<string, { slug: string; label: string }>();
+      if (domainTagsDictRes.ok) {
+        for (const row of domainTagsDictRes.rows) {
+          const tid = String(row.id || '');
+          const slug = String(row.slug || '');
+          if (tid && slug) {
+            tagMetaById.set(tid, { slug, label: String(row.label || formatDomainTagLabel(slug)) });
+          }
+        }
+      }
+
+      const canonicalTagEntriesByEntity = new Map<string, EntityDomainTagEntry[]>();
+      if (entityDomainTagsRes.ok) {
+        for (const row of entityDomainTagsRes.rows) {
+          const et = String(row.entity_type || '').toLowerCase();
+          const eid = String(row.entity_id || '');
+          const tagMeta = tagMetaById.get(String(row.tag_id || ''));
+          if (!et || !eid || !tagMeta) continue;
+          const key = `${et}:${eid}`;
+          const list = canonicalTagEntriesByEntity.get(key) ?? [];
+          list.push({
+            slug: tagMeta.slug,
+            label: tagMeta.label,
+            provenance: (String(row.provenance || 'explicit') as DomainTagProvenance),
+            confidence: Number(row.confidence ?? 1.0),
+            contextSourceId: typeof row.context_source_id === 'string' ? row.context_source_id : null,
+            extractionRevision: typeof row.extraction_revision === 'string' ? row.extraction_revision : null,
+          });
+          canonicalTagEntriesByEntity.set(key, list);
+        }
+      }
+
+      const storedCoordByVisionId = new Map<string, DomainCoordinate3D>();
+      if (entityDomainCoordsRes.ok) {
+        for (const row of entityDomainCoordsRes.rows) {
+          const eid = String(row.entity_id || '');
+          if (!eid) continue;
+          storedCoordByVisionId.set(eid, {
+            x: Number(row.x || 0),
+            y: Number(row.y || 0),
+            z: Number(row.z || 0),
+            projectionVersion: String(row.projection_version || DOMAIN_SPACE_PROJECTION_VERSION),
+            tagSignature: String(row.tag_signature || ''),
+            tagCount: Number(row.tag_count || 0),
+            computedAt: typeof row.computed_at === 'string' ? row.computed_at : null,
+          });
+        }
+      }
+
       const tasksByGoal = new Map<string, TaskGraphNodeData[]>();
       const tasks: TaskGraphNodeData[] = tasksRes.rows.map((r, idx) => {
         const taskId = String(r.id);
@@ -1004,18 +1084,40 @@ export function createSubstrateService(
               rawTargetType === 'system' && sysKeyById.has(rawTargetId)
                 ? sysKeyById.get(rawTargetId)!
                 : rawTargetId;
+            const wsTags = domainTagsBySocket.get(`vision:${vid}`) ?? [];
+            const canonicalTags = canonicalTagEntriesByEntity.get(`vision:${vid}`) ?? [];
+            const titleText = String(v.title || v.vision_key || 'Untitled Vision');
+            const descText = String(v.description || '');
+            const contextDerived = extractContextDomainTags(`${titleText} ${descText}`, {
+              contextSourceId: `vision:${vid}`,
+              maxTags: 6,
+            });
+            const explicitMerged = mergeEntityDomainTags(canonicalTags, wsTags, 'explicit');
+            const domainTagEntries = mergeEntityDomainTags(
+              explicitMerged,
+              contextDerived,
+              'context_derived',
+            );
+            const computedCoord = projectDomainTagsTo3D(domainTagEntries);
+            const persistedCoord = storedCoordByVisionId.get(vid);
+            const domainCoordinate =
+              persistedCoord && persistedCoord.tagSignature === computedCoord.tagSignature
+                ? persistedCoord
+                : computedCoord;
             return {
               id: vid,
               readableKey: String(v.vision_key || vid),
-              title: String(v.title || v.vision_key || 'Untitled Vision'),
-              description: String(v.description || ''),
+              title: titleText,
+              description: descText,
               targetType: rawTargetType,
               targetLabel: displayTargetLabel,
               status: String(v.status || 'planning'),
               goalsCount: 0,
               createdAt: extractTimestamp(v.created_at),
               deadlineAt: extractTimestamp(meta.deadline_at) || extractTimestamp(meta.due_at),
-              domainTags: domainTagsBySocket.get(`vision:${vid}`) ?? [],
+              domainTags: domainTagEntries.map((t) => t.slug),
+              domainTagEntries,
+              domainCoordinate,
               position: { x: 20 + idx * 450, y: 20 },
             };
           })

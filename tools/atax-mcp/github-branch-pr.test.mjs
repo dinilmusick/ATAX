@@ -28,7 +28,6 @@ const env = {
   MCP_SHARED_TOKEN_SHA256: '',
   MCP_GITHUB_OWNER: 'dinilmusick',
   GH_KEY_DINILMUSICK: 'gh-token-test-1234567890',
-  MCP_TOOL_SURFACE: 'legacy',
 };
 
 test('ATAX MCP branch create/delete, PR list/merge, and file delete', async () => {

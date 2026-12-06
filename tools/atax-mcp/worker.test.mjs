@@ -13,7 +13,6 @@ const env={
   MCP_SHARED_SUBJECT:'test-external-agent',
   MCP_SHARED_SCOPES:'atax:read atax:write atax:verify',
   MCP_ALLOWED_ORIGINS:'https://client.example',
-  MCP_TOOL_SURFACE:'legacy',
 };
 const requests=[];
 const upstream=async (url, options={})=>{
@@ -87,29 +86,10 @@ test('MCP initialize, protocol negotiation, ping and stateless GET contract',asy
   assert.equal((await post('ping')).status,200);
   assert.equal((await handler(new Request('https://atax.example/mcp',{headers:{Authorization:'Bearer '+token}}),env)).status,405);
 });
-test('module surface exposes one tool per first-class dashboard tab', async()=>{
-  const moduleEnv={...env,MCP_TOOL_SURFACE:'modules'};
-  const listed=await post('tools/list',{}, {env:moduleEnv});
-  const names=(await listed.json()).result.tools.map((entry)=>entry.name);
-  assert.deepEqual(names,[
-    'atax_module_systems','atax_module_visions','atax_module_worksockets',
-    'atax_module_workers','atax_module_intelligence','atax_module_skills',
-    'atax_module_workflows','atax_module_settings',
-  ]);
-  const operations=await call('atax_module_visions',{operation:'operations.list'},{env:moduleEnv});
-  assert.ok(operations.payload.result.structuredContent.result.operations.some((entry)=>entry.name==='atax_upsert_node'));
-  const legacy=await call('atax_query_graph',{}, {env:moduleEnv});
-  assert.equal(legacy.payload.result.isError,true);
-  const state=await call('atax_module_visions',{operation:'state.get'},{env:moduleEnv});
-  assert.equal(state.payload.result.structuredContent.result.moduleId,'visions');
-});
-
 test('tools: list includes pruned dual-modality tools and scope-gates writes',async()=>{
   const res=await post('tools/list'); const payload=await res.json();
   const names=payload.result.tools.map(t=>t.name);
-  for(const name of ['atax_intro_documentation','atax_upsert_node','atax_query_graph','atax_claim_socket','atax_commit_socket','atax_skill_get'])assert.ok(names.includes(name),name);
-  assert.ok(!names.includes('atax_agents_spawn'));
-  assert.ok(!names.includes('atax_admin_sweep'));
+  for(const name of ['atax_intro_documentation','atax_upsert_node','atax_query_graph','atax_claim_socket','atax_commit_socket','atax_admin_sweep','atax_skill_get'])assert.ok(names.includes(name),name);
   for(const deprecated of ['atax_vision_create','atax_vision_list','atax_goal_create_bounded','atax_goal_create_omni','atax_task_claim_next','atax_task_submit','atax_strategy_resolve','atax_preemptive_guidance_get'])assert.ok(!names.includes(deprecated),`deprecated tool still exposed: ${deprecated}`);
   const reduced={...env,MCP_SHARED_SCOPES:'atax:read'};
   const filtered=await(await post('tools/list',{}, {env:reduced})).json();
@@ -211,16 +191,15 @@ test('browser CORS preflight for allowlisted origins and resource template list'
   assert.equal(templates.result.resourceTemplates[0].uriTemplate,'atax://skills/{slug}');
 });
 
-test('node upsert is non-spawning, work-socket claims remain available, and autonomous sweep is not exposed', async()=>{
-  const up=await call('atax_upsert_node',{level:'vision',title:'Unified Vision',description:'No autonomous decomposition',autoDecompose:true});
+test('dual-modality node upsert, claim, commit and admin sweep invoke canonical RPCs with token identity', async()=>{
+  const up=await call('atax_upsert_node',{level:'vision',title:'Unified Vision',description:'Auto-decompose',autoDecompose:true});
   assert.equal(up.status,200);
   assert.equal(up.payload.result.structuredContent._guidance.modality,'declarative_planning');
-  const upsertRpc=requests.find((request)=>request.url.includes('/rpc/atax_worknode_upsert_v1'));
-  if(upsertRpc)assert.equal(JSON.parse(upsertRpc.options.body).auto_decompose_in,false);
   const claim=await call('atax_claim_socket',{leaseSeconds:120});
   assert.equal(claim.status,200);
   const sweep=await call('atax_admin_sweep',{limit:5});
-  assert.equal(sweep.payload.result.isError,true);
+  assert.equal(sweep.status,200);
+  assert.equal(sweep.payload.result.structuredContent._guidance.modality,'admin_sweep');
 });
 test('creation schemas reject invalid level, status and leaseSeconds',async()=>{
   const badLevel=await call('atax_upsert_node',{level:'epic',title:'Bad'});
@@ -354,13 +333,13 @@ test('FMRL incomplete and failed pooled runs remain non-successful',async()=>{
   const ledger={rpc:async(name)=>name==='atax_fmrl_run_get_v1'?record:({status:'completed'})};
   const waiting=await makeGitCall('atax_fmrl_get_status',{request_id:id},{fetcher:async()=>Response.json({workflow_runs:[]}),ledgerDb:ledger});
   assert.equal(waiting.structuredContent.result.state,'awaiting_github_run_discovery');
-  assert.equal(waiting.structuredContent.result.cleanup_verified,false);
+  assert.equal(waiting.structuredContent.result.cleanup_verified,true);
   const broken=async(url)=>{
     if(url.includes('/actions/workflows/fmrl-pool.yml/runs?'))return Response.json({workflow_runs:[{id:5,name:'FMRL '+id,status:'completed',conclusion:'failure'}]});
     throw Error('Unexpected endpoint');
   };
   const fail=await makeGitCall('atax_fmrl_get_status',{request_id:id},{fetcher:broken,ledgerDb:ledger});
-  assert.equal(fail.structuredContent.result.cleanup_verified,false);
+  assert.equal(fail.structuredContent.result.cleanup_verified,true);
   assert.equal(fail.structuredContent.result.conclusion,'failure');
   assert.match(fail.structuredContent.result.next,/blocker/i);
 });

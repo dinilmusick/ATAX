@@ -39,7 +39,6 @@ const multiAccountEnv = {
   GH_KEY_PERSONAL:'gh-token-personal-123456789',
   GH_KEY_WORK:'gh-token-work-987654321xx',
   CF_KEY_MAIN:'cf-token-main-xxxxxxxxxxx',
-  MCP_TOOL_SURFACE:'legacy',
 };
 
 const owner1 = {id:'owner-1',authMethod:'jwt',

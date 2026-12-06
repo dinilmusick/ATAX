@@ -21,6 +21,7 @@ import {
 import { openControlPlaneLedger } from './tools/atax-mcp/data-api-ledger.mjs';
 import { createHandler as createMcpHandler } from './tools/atax-mcp/worker.mjs';
 import { createNodeOrchestrator } from './server/nodeOrchestrator.ts';
+import { dispatchDomainSpaceRequest } from './server/domainSpaceService.ts';
 import {
   addWorkflowAspectNode,
   addWorkflowCapabilityNode,
@@ -244,6 +245,15 @@ export function createDashboardWorker(
         if (!result) return json({ error: 'Not found' }, 404);
         const extraHeaders = result.headers ? Object.fromEntries(result.headers.entries()) : {};
         return json(result.body, result.status, extraHeaders);
+      }
+
+      if (url.pathname.startsWith('/api/domain-space/')) {
+        const result = await dispatchDomainSpaceRequest(
+          request,
+          env as Record<string, string | undefined>,
+        );
+        if (!result) return json({ error: 'Not found' }, 404);
+        return json(result.body, result.status);
       }
 
       if (url.pathname === '/api/substrate/visual-state') {
