@@ -1,5 +1,5 @@
 import {resolveProviderAccount} from './provider-accounts.mjs';
-import {ensureGithubFmrlPool,configureGithubFmrlRun} from './fmrl-pool.mjs';
+import {ensureGithubFmrlPool,configureGithubFmrlRun,releaseGithubFmrlPool} from './fmrl-pool.mjs';
 import {
   normalizeRepoDetails,
   listRepositories,
@@ -237,7 +237,7 @@ async function dispatchFmrl(a,db,principal,ctx){
   if(!['direct','workflow'].includes(mode)) throw new Error('Pooled FMRL supports direct or workflow execution; use the canonical repair path for lockfile writeback.');
   if(mode==='workflow'&&!a.workflow) throw new Error('Pooled workflow mode requires a target workflow file');
   if(branch&&!BRANCH_NAME.test(branch)) throw new Error('Invalid FMRL target branch');
-  const pool=await ensureGithubFmrlPool({db,fetcher:ctx.fetcher,selected});
+  const pool=await ensureGithubFmrlPool({db,fetcher:ctx.fetcher,selected,sourceRepository:repository,purpose:mode,requestId,env:ctx.env});
   await configureGithubFmrlRun({db,fetcher:ctx.fetcher,selected,pool,requestId,repository,ref:a.ref,event:a.event||'push',workflow:a.workflow||'',mode,branch,secretWriter:ctx.env.__testFmrlSecretWriter});
   const res=await githubRequest(ctx.fetcher,`${API}/repos/${pool.repository_full_name}/actions/workflows/fmrl-pool.yml/dispatches`,selected.token,{method:'POST',body:{ref:'main',inputs:{request_id:requestId,mode}}});
   requireOk(res,'FMRL pooled workflow dispatch');
@@ -258,10 +258,26 @@ async function getFmrlStatus(a,db,principal,ctx){
     const data=requireOk(await githubRequest(ctx.fetcher,`${API}/repos/${poolRepository}/actions/workflows/fmrl-pool.yml/runs?event=workflow_dispatch&per_page=100`,token),'FMRL pooled run list');
     run=(data.workflow_runs||[]).find(x=>String(x.name||x.display_title||'').includes(a.request_id));
   }
-  if(!run)return {request_id:a.request_id,account:selected.alias,pool_repository:poolRepository,pool_expires_at:record.pool_expires_at,state:'awaiting_github_run_discovery',cleanup_verified:true,next:'Retry after GitHub Actions dispatch propagation.'};
+  if(!run)return {request_id:a.request_id,account:selected.alias,pool_repository:poolRepository,pool_expires_at:record.pool_expires_at,state:'awaiting_github_run_discovery',cleanup_verified:false,next:'Retry after GitHub Actions dispatch propagation.'};
   const state=run.status||'unknown';
   const terminal=state==='completed';
-  const result={request_id:a.request_id,account:selected.alias,pool_repository:poolRepository,pool_expires_at:record.pool_expires_at,run_id:run.id,state,conclusion:run.conclusion||null,run_url:run.html_url||null,cleanup_verified:true,pool_lifecycle:'48h_reuse'};
+  let cleanupVerified=false;
+  if(terminal){
+    let checkoutCleaned=run.conclusion==='success';
+    try{
+      const jobsData=requireOk(await githubRequest(ctx.fetcher,`${API}/repos/${poolRepository}/actions/runs/${run.id}/jobs?per_page=50`,token),'FMRL pooled jobs lookup');
+      const steps=(jobsData.jobs||[]).flatMap(j=>j.steps||[]);
+      const cleanupStep=steps.find(s=>String(s.name||'').toLowerCase().includes('remove private checkout'));
+      if(cleanupStep){checkoutCleaned=cleanupStep.conclusion==='success';}
+    }catch{}
+    cleanupVerified=checkoutCleaned;
+    if(record.pool_id){
+      try{
+        await releaseGithubFmrlPool({db,fetcher:ctx.fetcher,selected,poolId:record.pool_id,requestId:a.request_id,repositoryFullName:poolRepository,outcome:run.conclusion||'failure',checkoutCleaned});
+      }catch{}
+    }
+  }
+  const result={request_id:a.request_id,account:selected.alias,pool_repository:poolRepository,pool_expires_at:record.pool_expires_at,run_id:run.id,state,conclusion:run.conclusion||null,run_url:run.html_url||null,cleanup_verified:cleanupVerified,pool_lifecycle:'configurable_ttl_reuse'};
   await db.rpc('atax_fmrl_run_update_v1',{request_id_in:a.request_id,status_in:state,github_run_id_in:run.id,conclusion_in:run.conclusion||null});
   if(!terminal){result.next='Poll this tool; pooled FMRL run is not terminal.';return result;}
   result.next=run.conclusion==='success'?'Persist exact CI evidence and independently verify the result.':'CI failed; persist the failure as a blocker and do not claim success.';
