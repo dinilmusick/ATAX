@@ -3,7 +3,11 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createHandler as createRuntimeHandler } from './worker.mjs';
 import { resetVisualState } from './visual-store.mjs';
-import { projectTagsTo3D } from './domain-space-tools.mjs';
+import { distance3D, projectTagsTo3D, tagSimilarity } from './domain-space-tools.mjs';
+import {
+  clearNeuralTagVectorCache,
+  resolveWorkersAINeuralVectors,
+} from '../../shared/semantic-nlp-kernel.mjs';
 import { ATAX_MODULES } from '../../shared/atax-module-registry.mjs';
 
 const token = 'virtual-brain-test-token-1234567890';
@@ -186,4 +190,71 @@ test('Virtual Brain MCP operations stay inside the 8-endpoint module surface and
   assert.equal(cons.archivedMemoryIds.length, 2);
 
   resetVisualState('all');
+});
+
+test('Hybrid CF-native NLP pulls unmapped synonyms & morphological variants together and guards Workers AI quota', async () => {
+  clearNeuralTagVectorCache();
+
+  // 1. Unmapped synonyms with ZERO shared letters pull near each other (0 Workers AI Neurons)
+  const cFintech = projectTagsTo3D(['fintech']);
+  const cPayroll = projectTagsTo3D(['payroll']);
+  const cSynth = projectTagsTo3D(['synth']);
+  const dRelated = distance3D(cFintech, cPayroll);
+  const dUnrelated = distance3D(cFintech, cSynth);
+  assert.ok(
+    dRelated < dUnrelated,
+    `expected fintech<->payroll (${dRelated.toFixed(1)}) closer than fintech<->synth (${dUnrelated.toFixed(1)})`,
+  );
+  const simFP = tagSimilarity(['fintech'], ['payroll']);
+  assert.ok(simFP.similarity > 0.35, `expected high concept similarity for fintech<->payroll, got ${simFP.similarity}`);
+  assert.ok(simFP.sharedConcepts.includes('finance'));
+
+  // 2. Unmapped morphological variants pull together via FastText subword n-grams + stemmer
+  const simMorph = tagSimilarity(['authenticator'], ['authentication']);
+  assert.ok(simMorph.similarity > 0.35, `expected strong subword similarity, got ${simMorph.similarity}`);
+
+  // 3. Quota-frugal Workers AI: skips locally covered tags, batches unknown tags, and caches forever in-isolate
+  const aiCalls = [];
+  const mockEnv = {
+    AI: {
+      run: async (model, payload) => {
+        aiCalls.push({ model, text: payload.text });
+        // Return nearly identical 16-dim neural embeddings for espresso & cappuccino, orthogonal for telescope
+        return {
+          data: payload.text.map((t) =>
+            t.includes('espresso')
+              ? [0.9, 0.4, 0.1, 0.0, 0.2, 0.1, 0.0, 0.3]
+              : t.includes('cappuccino')
+                ? [0.88, 0.42, 0.12, 0.01, 0.21, 0.09, 0.02, 0.29]
+                : [-0.2, -0.7, 0.6, 0.4, -0.3, 0.5, -0.4, -0.1],
+          ),
+        };
+      },
+    },
+  };
+
+  // Locally covered tag 'fintech' must NOT trigger Workers AI (0 Neurons spent)
+  const localOnly = await resolveWorkersAINeuralVectors(['fintech', 'payroll'], { env: mockEnv });
+  assert.equal(aiCalls.length, 0, 'locally covered tags must spend 0 Workers AI Neurons');
+  assert.deepEqual(localOnly, {});
+
+  // Genuinely unmapped tags trigger exactly 1 batched AI call
+  const neural = await resolveWorkersAINeuralVectors(['espresso', 'cappuccino', 'telescope'], { env: mockEnv });
+  assert.equal(aiCalls.length, 1, 'unmapped tags should be batched into 1 single Workers AI call');
+  assert.equal(aiCalls[0].model, '@cf/baai/bge-small-en-v1.5');
+  assert.ok(neural.espresso && neural.cappuccino && neural.telescope);
+
+  const cEsp = projectTagsTo3D(['espresso'], undefined, neural);
+  const cCap = projectTagsTo3D(['cappuccino'], undefined, neural);
+  const cTel = projectTagsTo3D(['telescope'], undefined, neural);
+  assert.ok(
+    distance3D(cEsp, cCap) < distance3D(cEsp, cTel),
+    'Workers AI neural embeddings must pull espresso closer to cappuccino than telescope in 3D space',
+  );
+
+  // Second call hits in-isolate cache -> 0 additional Workers AI calls!
+  await resolveWorkersAINeuralVectors(['espresso', 'cappuccino'], { env: mockEnv });
+  assert.equal(aiCalls.length, 1, 'cached tags must never consume additional Workers AI Neurons');
+
+  clearNeuralTagVectorCache();
 });

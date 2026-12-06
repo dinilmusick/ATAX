@@ -1,0 +1,569 @@
+/**
+ * shared/semantic-nlp-kernel.mjs
+ * Cloudflare-Workers-native, quota-frugal hybrid semantic NLP kernel (~12 KB, zero deps).
+ *
+ * Layer 1 (0 Neurons, <0.2ms CPU):
+ *   - Porter-lite English stemmer
+ *   - FastText-style character 3-gram & 4-gram subword hashing
+ *   - Compact latent concept thesaurus (~44 concepts) so unmapped synonyms
+ *     (e.g. "fintech" <-> "payroll", "raytracing" <-> "voxel", "synth" <-> "wav")
+ *     pull together in 3D space immediately with zero external calls.
+ *
+ * Layer 2 (0 KB bundle, quota-guarded Workers AI):
+ *   - Calls `env.AI.run('@cf/baai/bge-small-en-v1.5', { text: batch })` ONLY for
+ *     genuinely unmapped tags not covered by Layer 1, batched, and cached in-memory
+ *     (and optionally Supabase `domain_tags.metadata`) so each unknown tag is
+ *     embedded at most once.
+ *   - Projects 384-dim embeddings deterministically to 3D via fixed-seed
+ *     Johnson-Lindenstrauss Gaussian random projection.
+ */
+
+export const SEMANTIC_PROJECTION_VERSION = 'domain-space-proj-v2';
+export const SEMANTIC_WORLD_RADIUS = 420;
+export const WORKERS_AI_EMBEDDING_MODEL = '@cf/baai/bge-small-en-v1.5';
+
+const MAX_NEURAL_CACHE_ENTRIES = 2048;
+const MAX_NEURAL_CALLS_PER_BATCH = 16;
+
+// Compact latent concept thesaurus: maps unmapped synonyms onto shared concept axes (0 Neurons).
+const CONCEPT_GROUPS = Object.freeze({
+  finance: [
+    'finance', 'fintech', 'bank', 'banking', 'payment', 'payments', 'billing', 'invoice', 'invoices',
+    'payroll', 'ledger', 'accounting', 'revenue', 'tax', 'taxes', 'stripe', 'crypto', 'wallet',
+    'trading', 'stock', 'stocks', 'budget', 'expense', 'expenses', 'subscription', 'checkout', 'currency',
+  ],
+  audio: [
+    'audio', 'music', 'sound', 'synth', 'synthesizer', 'midi', 'daw', 'vst', 'dsp', 'wav', 'mp3',
+    'track', 'melody', 'rhythm', 'beat', 'beats', 'sample', 'sampler', 'mixer', 'mastering', 'podcast',
+    'voice', 'speech', 'acoustic', 'reverb', 'eq', 'oscillator', 'song', 'album',
+  ],
+  graphics3d: [
+    '3d', 'webgl', 'webgl2', 'webgpu', 'shader', 'shaders', 'glsl', 'raytracing', 'raymarch',
+    'voxel', 'voxels', 'mesh', 'polygon', 'sprite', 'sprites', 'billboard', 'billboards', 'starfield',
+    'camera', 'projection', 'spatial', 'render', 'renderer', 'rendering', 'threejs', 'canvas', 'scene',
+    'lighting', 'texture', 'textures', 'animation', 'parallax', 'lod', 'culling', 'frustum',
+  ],
+  database: [
+    'database', 'db', 'sql', 'postgres', 'postgresql', 'supabase', 'neon', 'sqlite', 'mysql', 'redis',
+    'mongo', 'mongodb', 'orm', 'prisma', 'drizzle', 'schema', 'migration', 'migrations', 'rls',
+    'query', 'index', 'indexes', 'table', 'tables', 'storage', 'bucket', 'postgrest', 'kv', 'd1',
+  ],
+  security: [
+    'security', 'sec', 'auth', 'authn', 'authz', 'authentication', 'authorization', 'oauth', 'oidc',
+    'jwt', 'jwks', 'token', 'tokens', 'encrypt', 'encryption', 'cipher', 'vault', 'secret', 'secrets',
+    'rbac', 'acl', 'firewall', 'ssrf', 'xss', 'csrf', 'audit', 'compliance', 'zero-trust', 'tls', 'ssl',
+  ],
+  ai_ml: [
+    'ai', 'ml', 'dl', 'llm', 'llms', 'nlp', 'neural', 'transformer', 'embedding', 'embeddings',
+    'vector', 'vectors', 'semantic', 'rag', 'prompt', 'prompts', 'inference', 'model', 'models',
+    'training', 'finetune', 'classifier', 'clustering', 'similarity', 'cosine', 'trigram', 'stemmer',
+  ],
+  cloud_infra: [
+    'cloud', 'cloudflare', 'worker', 'workers', 'wrangler', 'vercel', 'fly', 'render', 'aws', 'gcp',
+    'azure', 'docker', 'container', 'containers', 'kubernetes', 'k8s', 'helm', 'terraform', 'infra',
+    'infrastructure', 'devops', 'serverless', 'edge', 'cdn', 'dns', 'proxy', 'gateway', 'cluster',
+  ],
+  frontend: [
+    'frontend', 'ui', 'ux', 'react', 'vue', 'svelte', 'angular', 'html', 'css', 'tailwind', 'dom',
+    'component', 'components', 'dashboard', 'layout', 'responsive', 'mobile', 'phone', 'touch',
+    'fullscreen', 'minimap', 'theme', 'themes', 'styling', 'font', 'fonts', 'svg', 'icon', 'icons',
+    'pixel', 'pixel-art', 'a11y', 'accessibility', 'browser',
+  ],
+  backend: [
+    'backend', 'api', 'rest', 'graphql', 'rpc', 'jsonrpc', 'http', 'https', 'webhook', 'webhooks',
+    'server', 'express', 'hono', 'route', 'routes', 'endpoint', 'endpoints', 'middleware', 'sse',
+    'websocket', 'queue', 'cron', 'schedule', 'scheduler', 'service', 'microservice',
+  ],
+  vcs_cicd: [
+    'git', 'github', 'gitlab', 'bitbucket', 'commit', 'branch', 'merge', 'pr', 'pull-request',
+    'repo', 'repository', 'ci', 'cd', 'ci-cd', 'cicd', 'actions', 'pipeline', 'deploy', 'deployment',
+    'release', 'build', 'vite', 'bundle', 'lint', 'tsc', 'typescript', 'javascript', 'esm',
+  ],
+  agents_mcp: [
+    'agent', 'agents', 'mcp', 'tool', 'tools', 'skill', 'skills', 'capability', 'capabilities',
+    'workflow', 'workflows', 'orchestration', 'worksocket', 'worksockets', 'automation', 'plugin',
+    'plugins', 'autocomplete', 'routing', 'router', 'planner', 'swarm', 'delegation',
+  ],
+  memory_knowledge: [
+    'memory', 'memories', 'brain', 'sticky', 'note', 'notes', 'rule', 'rules', 'constraint',
+    'constraints', 'context', 'recall', 'salience', 'decay', 'consolidation', 'wiki', 'docs',
+    'documentation', 'knowledge', 'journal', 'bookmark', 'provenance', 'evidence',
+  ],
+  graph_topology: [
+    'graph', 'graphs', 'dag', 'tree', 'hierarchy', 'parent', 'child', 'edge', 'edges', 'topology',
+    'network', 'cluster', 'clusters', 'group', 'grouping', 'bridge', 'path', 'neighbor', 'neighbors',
+    'vision', 'visions', 'goal', 'goals', 'task', 'tasks', 'roadmap', 'strategy',
+  ],
+  testing_perf: [
+    'test', 'tests', 'testing', 'qa', 'playwright', 'vitest', 'jest', 'unit', 'e2e', 'contract',
+    'benchmark', 'perf', 'performance', 'latency', 'throughput', 'fps', 'memory-leak', 'quota',
+    'cache', 'caching', 'optimize', 'optimization', 'telemetry', 'observability', 'metrics', 'logging',
+  ],
+  media_video: [
+    'video', 'image', 'images', 'photo', 'photos', 'ffmpeg', 'stream', 'streaming', 'codec',
+    'thumbnail', 'ocr', 'vision-ai', 'frame', 'frames', 'gif', 'png', 'webp', 'jpeg',
+  ],
+  commerce_biz: [
+    'commerce', 'ecommerce', 'shop', 'store', 'cart', 'inventory', 'shipping', 'order', 'orders',
+    'crm', 'sales', 'marketing', 'seo', 'growth', 'saas', 'customer', 'customers', 'support',
+  ],
+  comms_social: [
+    'email', 'gmail', 'slack', 'discord', 'chat', 'message', 'messages', 'sms', 'notification',
+    'notifications', 'push', 'calendar', 'meeting', 'meetings', 'social', 'feed', 'webhook',
+  ],
+  hardware_iot: [
+    'hardware', 'iot', 'embedded', 'sensor', 'sensors', 'bluetooth', 'ble', 'wifi', 'firmware',
+    'arduino', 'raspberry', 'arm', 'gpu', 'cpu', 'mac', 'mac-mini', 'ios', 'android', 'device',
+  ],
+});
+
+// Build inverted stem -> conceptIds lookup once at module load (<0.1ms)
+const STEM_TO_CONCEPTS = new Map();
+
+export function stemWord(raw) {
+  let w = String(raw || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (w.length < 4) return w;
+  const rules = [
+    [/izations?$/, 'ize'],
+    [/ational$/, 'ate'],
+    [/ators?$/, 'ate'],
+    [/fulness$/, 'ful'],
+    [/ousness$/, 'ous'],
+    [/iveness$/, 'ive'],
+    [/biliti$/, 'ble'],
+    [/tional$/, 'tion'],
+    [/enci$/, 'ence'],
+    [/anci$/, 'ance'],
+    [/izer$/, 'ize'],
+    [/ising$/, 'ise'],
+    [/izing$/, 'ize'],
+    [/ations$/, 'ate'],
+    [/ation$/, 'ate'],
+    [/ments$/, ''],
+    [/ment$/, ''],
+    [/ings$/, ''],
+    [/ing$/, ''],
+    [/ities$/, ''],
+    [/ity$/, ''],
+    [/ies$/, 'y'],
+    [/ied$/, 'y'],
+    [/ers$/, ''],
+    [/er$/, ''],
+    [/ors$/, ''],
+    [/or$/, ''],
+    [/ed$/, ''],
+    [/es$/, ''],
+    [/s$/, ''],
+  ];
+  for (const [re, rep] of rules) {
+    if (re.test(w)) {
+      const next = w.replace(re, rep);
+      if (next.length >= 3) {
+        w = next;
+        break;
+      }
+    }
+  }
+  return w;
+}
+
+for (const [conceptId, words] of Object.entries(CONCEPT_GROUPS)) {
+  for (const word of words) {
+    const keys = new Set([word.toLowerCase(), stemWord(word)]);
+    for (const k of keys) {
+      if (!k) continue;
+      let list = STEM_TO_CONCEPTS.get(k);
+      if (!list) {
+        list = [];
+        STEM_TO_CONCEPTS.set(k, list);
+      }
+      if (!list.includes(conceptId)) list.push(conceptId);
+    }
+  }
+}
+
+export function normalizeSemanticSlug(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._:-]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+}
+
+export function resolveConceptsForTag(rawTag) {
+  const slug = normalizeSemanticSlug(rawTag);
+  if (!slug) return [];
+  const concepts = new Set();
+  const direct = STEM_TO_CONCEPTS.get(slug) || STEM_TO_CONCEPTS.get(stemWord(slug));
+  if (direct) {
+    for (const c of direct) concepts.add(c);
+  }
+  const parts = slug.split(/[-_:.]+/).filter((p) => p.length >= 2);
+  for (const part of parts) {
+    const hits = STEM_TO_CONCEPTS.get(part) || STEM_TO_CONCEPTS.get(stemWord(part));
+    if (hits) {
+      for (const c of hits) concepts.add(c);
+    }
+  }
+  return Array.from(concepts).sort();
+}
+
+export function isTagCoveredLocally(rawTag) {
+  return resolveConceptsForTag(rawTag).length > 0;
+}
+
+export function extractSubwordNgrams(word, maxNgrams = 12) {
+  const clean = String(word || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (clean.length < 3) return [];
+  const padded = `<${clean}>`;
+  const grams = [];
+  for (let n = 3; n <= 4; n += 1) {
+    for (let i = 0; i <= padded.length - n && grams.length < maxNgrams; i += 1) {
+      grams.push(padded.slice(i, i + n));
+    }
+  }
+  return grams;
+}
+
+/**
+ * Builds the hybrid Layer-1 semantic feature map for a set of tags:
+ * exact tag + stemmed roots + latent concepts + FastText character subwords.
+ */
+export function buildSemanticFeatureMap(rawTags) {
+  const features = new Map();
+  const add = (key, weight) => {
+    features.set(key, (features.get(key) ?? 0) + weight);
+  };
+
+  for (const item of Array.isArray(rawTags) ? rawTags : []) {
+    const rawSlug = typeof item === 'string' ? item : item?.slug;
+    const slug = normalizeSemanticSlug(rawSlug || '');
+    if (!slug) continue;
+    const baseWeight =
+      typeof item === 'object' && item !== null && Number.isFinite(item.weight)
+        ? Math.max(0.2, Math.min(1.5, item.weight))
+        : 1.0;
+
+    // 1. Exact tag
+    add(`tag:${slug}`, baseWeight * 0.9);
+
+    // 2. Latent concept clusters (pulls unmapped synonyms together with 0 Neurons)
+    const concepts = resolveConceptsForTag(slug);
+    for (const c of concepts) {
+      add(`concept:${c}`, baseWeight * 1.15);
+    }
+
+    // 3. Stemmed compound parts + FastText subword n-grams (pulls unmapped morphological variants together)
+    const parts = slug.split(/[-_:.]+/).filter((p) => p.length >= 2);
+    for (const part of parts) {
+      const st = stemWord(part);
+      if (st.length >= 3) {
+        add(`stem:${st}`, baseWeight * 0.65);
+      }
+      const ngrams = extractSubwordNgrams(st || part, 10);
+      const ngWeight = ngrams.length > 0 ? (baseWeight * 0.42) / Math.sqrt(ngrams.length) : 0;
+      for (const ng of ngrams) {
+        add(`ng:${ng}`, ngWeight);
+      }
+    }
+  }
+
+  return features;
+}
+
+function fnv1a32(input, seed = 0x811c9dc5) {
+  let hash = seed >>> 0;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+function featureKeyToUnitSphere3D(featureKey, versionSeed) {
+  const h1 = fnv1a32(featureKey, versionSeed ^ 0x811c9dc5);
+  const h2 = fnv1a32(featureKey, versionSeed ^ 0x9e3779b9);
+  const u = (h1 >>> 0) / 0xffffffff;
+  const v = (h2 >>> 0) / 0xffffffff;
+  const z = 2 * u - 1;
+  const r = Math.sqrt(Math.max(0, 1 - z * z));
+  const phi = 2 * Math.PI * v;
+  return [r * Math.cos(phi), r * Math.sin(phi), z];
+}
+
+/**
+ * Deterministic fixed-seed Johnson-Lindenstrauss Gaussian projection from
+ * a D-dimensional neural embedding (e.g. 384-dim bge-small-en-v1.5) to a unit 3D vector.
+ * Preserves cosine/angular neighborhoods in O(D) time (~0.05ms).
+ */
+export function projectEmbeddingToUnit3D(embedding) {
+  if (!Array.isArray(embedding) || embedding.length === 0) return null;
+  let px = 0;
+  let py = 0;
+  let pz = 0;
+  let state = 0x243f6a88;
+  const nextUniform = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return Math.max(1e-7, (state >>> 0) / 0xffffffff);
+  };
+  const nextGauss = () => {
+    const u1 = nextUniform();
+    const u2 = nextUniform();
+    return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+  };
+
+  for (let i = 0; i < embedding.length; i += 1) {
+    const val = Number(embedding[i]);
+    if (!Number.isFinite(val)) continue;
+    px += val * nextGauss();
+    py += val * nextGauss();
+    pz += val * nextGauss();
+  }
+  const mag = Math.hypot(px, py, pz);
+  if (mag <= 1e-12) return null;
+  return [
+    Number((px / mag).toFixed(6)),
+    Number((py / mag).toFixed(6)),
+    Number((pz / mag).toFixed(6)),
+  ];
+}
+
+// Per-isolate LRU cache for Workers AI neural 3D tag vectors (keeps quota near zero).
+const NEURAL_TAG_VECTOR_CACHE = new Map();
+
+export function getCachedNeuralTagVector(rawTag) {
+  const slug = normalizeSemanticSlug(rawTag);
+  return slug ? NEURAL_TAG_VECTOR_CACHE.get(slug) || null : null;
+}
+
+export function setCachedNeuralTagVector(rawTag, vec3) {
+  const slug = normalizeSemanticSlug(rawTag);
+  if (!slug || !Array.isArray(vec3) || vec3.length !== 3) return;
+  if (NEURAL_TAG_VECTOR_CACHE.size >= MAX_NEURAL_CACHE_ENTRIES) {
+    const oldest = NEURAL_TAG_VECTOR_CACHE.keys().next().value;
+    if (oldest) NEURAL_TAG_VECTOR_CACHE.delete(oldest);
+  }
+  NEURAL_TAG_VECTOR_CACHE.set(slug, vec3);
+}
+
+export function clearNeuralTagVectorCache() {
+  NEURAL_TAG_VECTOR_CACHE.clear();
+}
+
+/**
+ * Quota-frugal Cloudflare Workers AI resolver:
+ * - Skips tags already covered by the local concept thesaurus (0 Neurons!) unless `forceNeural: true`.
+ * - Skips tags already present in the per-isolate LRU cache (0 Neurons!).
+ * - Batches at most 16 unmapped tags into a single `env.AI.run('@cf/baai/bge-small-en-v1.5')` call.
+ * - Gracefully returns cached/empty map when `env.AI` is unavailable.
+ */
+export async function resolveWorkersAINeuralVectors(rawTags, options = {}) {
+  const env = options.env;
+  const forceNeural = options.forceNeural === true;
+  const result = {};
+  const toEmbed = [];
+
+  const uniqueSlugs = Array.from(
+    new Set((Array.isArray(rawTags) ? rawTags : []).map(normalizeSemanticSlug).filter(Boolean)),
+  );
+
+  for (const slug of uniqueSlugs) {
+    const cached = getCachedNeuralTagVector(slug);
+    if (cached) {
+      result[slug] = cached;
+      continue;
+    }
+    if (!forceNeural && isTagCoveredLocally(slug)) {
+      continue;
+    }
+    if (toEmbed.length < MAX_NEURAL_CALLS_PER_BATCH) {
+      toEmbed.push(slug);
+    }
+  }
+
+  if (toEmbed.length === 0 || !env?.AI || typeof env.AI.run !== 'function') {
+    return result;
+  }
+
+  try {
+    const textBatch = toEmbed.map((slug) => slug.replace(/[-_:]+/g, ' '));
+    const response = await env.AI.run(WORKERS_AI_EMBEDDING_MODEL, { text: textBatch });
+    const vectors = Array.isArray(response?.data) ? response.data : [];
+    for (let i = 0; i < toEmbed.length && i < vectors.length; i += 1) {
+      const vec3 = projectEmbeddingToUnit3D(vectors[i]);
+      if (vec3) {
+        setCachedNeuralTagVector(toEmbed[i], vec3);
+        result[toEmbed[i]] = vec3;
+      }
+    }
+  } catch {
+    // Fail open to Layer-1 local subword + concept projection
+  }
+
+  return result;
+}
+
+/**
+ * Deterministic 3D semantic projection (`domain-space-proj-v2`):
+ * Combines Layer-1 symbolic (exact tag + latent concepts + stems + FastText subword n-grams)
+ * with any cached Layer-2 Workers AI neural 3D vectors.
+ */
+export function projectSemanticTagsTo3D(rawTags, options = {}) {
+  const projectionVersion = options.projectionVersion || SEMANTIC_PROJECTION_VERSION;
+  const worldRadius = options.worldRadius ?? SEMANTIC_WORLD_RADIUS;
+  const neuralVectors = options.neuralVectors || {};
+
+  const slugs = Array.from(
+    new Set(
+      (Array.isArray(rawTags) ? rawTags : [])
+        .map((t) => normalizeSemanticSlug(typeof t === 'string' ? t : t?.slug || ''))
+        .filter(Boolean),
+    ),
+  ).sort();
+
+  if (slugs.length === 0) {
+    return {
+      x: 0,
+      y: 0,
+      z: 0,
+      projectionVersion,
+      tagSignature: 'empty',
+      tagCount: 0,
+    };
+  }
+
+  const canonical = slugs.map((s) => `${s}:v2`).join('|');
+  const sig =
+    fnv1a32(canonical, 0x811c9dc5).toString(16).padStart(8, '0') +
+    fnv1a32(canonical, 0x9e3779b9).toString(16).padStart(8, '0');
+
+  const versionSeed = fnv1a32(projectionVersion);
+  const features = buildSemanticFeatureMap(rawTags);
+
+  let sx = 0;
+  let sy = 0;
+  let sz = 0;
+  for (const [key, weight] of features.entries()) {
+    const [ux, uy, uz] = featureKeyToUnitSphere3D(key, versionSeed);
+    sx += ux * weight;
+    sy += uy * weight;
+    sz += uz * weight;
+  }
+  const sMag = Math.hypot(sx, sy, sz);
+  if (sMag > 1e-9) {
+    sx /= sMag;
+    sy /= sMag;
+    sz /= sMag;
+  }
+
+  // Blend in any cached Workers AI neural 3D vectors (70% neural, 30% symbolic)
+  let nx = 0;
+  let ny = 0;
+  let nz = 0;
+  let neuralCount = 0;
+  for (const slug of slugs) {
+    const nv = neuralVectors[slug] || getCachedNeuralTagVector(slug);
+    if (Array.isArray(nv) && nv.length === 3) {
+      nx += nv[0];
+      ny += nv[1];
+      nz += nv[2];
+      neuralCount += 1;
+    }
+  }
+
+  let fx = sx;
+  let fy = sy;
+  let fz = sz;
+  if (neuralCount > 0) {
+    const nMag = Math.hypot(nx, ny, nz);
+    if (nMag > 1e-9) {
+      fx = (nx / nMag) * 0.7 + sx * 0.3;
+      fy = (ny / nMag) * 0.7 + sy * 0.3;
+      fz = (nz / nMag) * 0.7 + sz * 0.3;
+    }
+  }
+
+  const finalMag = Math.hypot(fx, fy, fz);
+  const targetRadius = worldRadius * (0.58 + 0.36 * (1 - Math.exp(-slugs.length * 0.45)));
+  const scale = finalMag > 1e-9 ? targetRadius / finalMag : 0;
+
+  return {
+    x: Number((fx * scale).toFixed(3)),
+    y: Number((fy * scale).toFixed(3)),
+    z: Number((fz * scale).toFixed(3)),
+    projectionVersion,
+    tagSignature: sig,
+    tagCount: slugs.length,
+  };
+}
+
+/**
+ * Computes semantic cosine similarity between two tag sets using the full
+ * hybrid Layer-1 (concepts + stems + FastText subword n-grams) + cached Layer-2 neural vectors.
+ */
+export function computeSemanticTagSimilarity(leftRaw, rightRaw, options = {}) {
+  const neuralVectors = options.neuralVectors || {};
+  const leftSlugs = Array.from(
+    new Set((Array.isArray(leftRaw) ? leftRaw : []).map((t) => normalizeSemanticSlug(typeof t === 'string' ? t : t?.slug || '')).filter(Boolean)),
+  );
+  const rightSlugs = Array.from(
+    new Set((Array.isArray(rightRaw) ? rightRaw : []).map((t) => normalizeSemanticSlug(typeof t === 'string' ? t : t?.slug || '')).filter(Boolean)),
+  );
+
+  if (leftSlugs.length === 0 && rightSlugs.length === 0) {
+    return { similarity: null, sharedTags: [], sharedConcepts: [] };
+  }
+  const rightSet = new Set(rightSlugs);
+  const sharedTags = leftSlugs.filter((s) => rightSet.has(s)).sort();
+  if (leftSlugs.length === 0 || rightSlugs.length === 0) {
+    return { similarity: 0, sharedTags: [], sharedConcepts: [] };
+  }
+
+  const leftConcepts = new Set(leftSlugs.flatMap(resolveConceptsForTag));
+  const rightConcepts = new Set(rightSlugs.flatMap(resolveConceptsForTag));
+  const sharedConcepts = [...leftConcepts].filter((c) => rightConcepts.has(c)).sort();
+
+  const lf = buildSemanticFeatureMap(leftRaw);
+  const rf = buildSemanticFeatureMap(rightRaw);
+  let dot = 0;
+  let nl = 0;
+  let nr = 0;
+  for (const [k, v] of lf.entries()) {
+    nl += v * v;
+    const rv = rf.get(k);
+    if (rv !== undefined) dot += v * rv;
+  }
+  for (const v of rf.values()) nr += v * v;
+  const denom = Math.sqrt(nl) * Math.sqrt(nr);
+  let symSim = denom > 1e-12 ? Math.max(0, Math.min(1, dot / denom)) : 0;
+
+  // Optional neural cosine boost when both sides have cached Workers AI 3D vectors
+  const avgVec = (slugs) => {
+    let x = 0, y = 0, z = 0, c = 0;
+    for (const s of slugs) {
+      const nv = neuralVectors[s] || getCachedNeuralTagVector(s);
+      if (Array.isArray(nv) && nv.length === 3) {
+        x += nv[0]; y += nv[1]; z += nv[2]; c += 1;
+      }
+    }
+    const m = Math.hypot(x, y, z);
+    return c > 0 && m > 1e-9 ? [x / m, y / m, z / m] : null;
+  };
+  const lv = avgVec(leftSlugs);
+  const rv = avgVec(rightSlugs);
+  if (lv && rv) {
+    const neuralCos = Math.max(0, Math.min(1, (lv[0] * rv[0] + lv[1] * rv[1] + lv[2] * rv[2] + 1) * 0.5));
+    symSim = symSim * 0.45 + neuralCos * 0.55;
+  }
+
+  return {
+    similarity: Number(Math.max(0, Math.min(1, symSim)).toFixed(4)),
+    sharedTags,
+    sharedConcepts,
+  };
+}

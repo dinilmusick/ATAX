@@ -1,0 +1,51 @@
+export const SEMANTIC_PROJECTION_VERSION: string;
+export const SEMANTIC_WORLD_RADIUS: number;
+export const WORKERS_AI_EMBEDDING_MODEL: string;
+
+export interface SemanticCoordinate3D {
+  x: number;
+  y: number;
+  z: number;
+  projectionVersion: string;
+  tagSignature: string;
+  tagCount: number;
+}
+
+export function stemWord(raw: string): string;
+export function normalizeSemanticSlug(raw: string): string;
+export function resolveConceptsForTag(rawTag: string): string[];
+export function isTagCoveredLocally(rawTag: string): boolean;
+export function extractSubwordNgrams(word: string, maxNgrams?: number): string[];
+export function buildSemanticFeatureMap(
+  rawTags: ReadonlyArray<string | { slug?: string; weight?: number }>,
+): Map<string, number>;
+export function projectEmbeddingToUnit3D(embedding: ReadonlyArray<number>): [number, number, number] | null;
+export function getCachedNeuralTagVector(rawTag: string): [number, number, number] | null;
+export function setCachedNeuralTagVector(rawTag: string, vec3: [number, number, number]): void;
+export function clearNeuralTagVectorCache(): void;
+export function resolveWorkersAINeuralVectors(
+  rawTags: ReadonlyArray<string>,
+  options?: {
+    env?: { AI?: { run: (model: string, input: { text: string[] }) => Promise<{ data?: number[][] }> } };
+    forceNeural?: boolean;
+  },
+): Promise<Record<string, [number, number, number]>>;
+export function projectSemanticTagsTo3D(
+  rawTags: ReadonlyArray<string | { slug?: string; weight?: number }>,
+  options?: {
+    worldRadius?: number;
+    projectionVersion?: string;
+    neuralVectors?: Record<string, [number, number, number]>;
+  },
+): SemanticCoordinate3D;
+export function computeSemanticTagSimilarity(
+  leftRaw: ReadonlyArray<string | { slug?: string; weight?: number }>,
+  rightRaw: ReadonlyArray<string | { slug?: string; weight?: number }>,
+  options?: {
+    neuralVectors?: Record<string, [number, number, number]>;
+  },
+): {
+  similarity: number | null;
+  sharedTags: string[];
+  sharedConcepts: string[];
+};

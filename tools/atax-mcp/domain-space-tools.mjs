@@ -18,9 +18,16 @@ import {
   setAgentAttention,
   updateStickyNote,
 } from './visual-store.mjs';
+import {
+  SEMANTIC_PROJECTION_VERSION,
+  SEMANTIC_WORLD_RADIUS,
+  computeSemanticTagSimilarity,
+  projectSemanticTagsTo3D,
+  resolveWorkersAINeuralVectors,
+} from '../../shared/semantic-nlp-kernel.mjs';
 
-export const DOMAIN_SPACE_PROJECTION_VERSION = 'domain-space-proj-v1';
-export const DOMAIN_SPACE_WORLD_RADIUS = 420;
+export const DOMAIN_SPACE_PROJECTION_VERSION = SEMANTIC_PROJECTION_VERSION;
+export const DOMAIN_SPACE_WORLD_RADIUS = SEMANTIC_WORLD_RADIUS;
 
 const BUILTIN_ALIASES = Object.freeze({
   ai: 'artificial-intelligence',
@@ -152,103 +159,23 @@ export function extractTagsFromText(text, maxTags = 8) {
     .map(([slug]) => slug);
 }
 
-function fnv1a32(input, seed = 0x811c9dc5) {
-  let hash = seed >>> 0;
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return hash >>> 0;
-}
-
-function featureKeyToUnitSphere3D(featureKey, versionSeed) {
-  const h1 = fnv1a32(featureKey, versionSeed ^ 0x811c9dc5);
-  const h2 = fnv1a32(featureKey, versionSeed ^ 0x9e3779b9);
-  const u = (h1 >>> 0) / 0xffffffff;
-  const v = (h2 >>> 0) / 0xffffffff;
-  const z = 2 * u - 1;
-  const r = Math.sqrt(Math.max(0, 1 - z * z));
-  const phi = 2 * Math.PI * v;
-  return [r * Math.cos(phi), r * Math.sin(phi), z];
-}
-
-function buildFeatureMap(tags) {
-  const features = new Map();
-  for (const raw of tags) {
-    const slug = normalizeSlug(typeof raw === 'string' ? raw : raw?.slug);
-    if (!slug) continue;
-    features.set(`tag:${slug}`, Math.max(features.get(`tag:${slug}`) ?? 0, 1.0));
-    const parts = slug.split(/[-_:]+/).filter((p) => p.length >= 3);
-    if (parts.length > 1) {
-      for (const part of parts) {
-        const key = `sub:${part}`;
-        features.set(key, (features.get(key) ?? 0) + 0.35);
-      }
-    }
-  }
-  return features;
-}
-
-export function projectTagsTo3D(rawTags, projectionVersion = DOMAIN_SPACE_PROJECTION_VERSION) {
+export function projectTagsTo3D(rawTags, projectionVersion = DOMAIN_SPACE_PROJECTION_VERSION, neuralVectors = {}) {
   const tags = Array.from(new Set((Array.isArray(rawTags) ? rawTags : []).map(normalizeSlug).filter(Boolean))).sort();
-  if (tags.length === 0) {
-    return { x: 0, y: 0, z: 0, projectionVersion, tagSignature: 'empty', tagCount: 0 };
-  }
-  const canonical = tags.map((slug) => `${slug}:explicit:1.00`).join('|');
-  const sig =
-    fnv1a32(canonical, 0x811c9dc5).toString(16).padStart(8, '0') +
-    fnv1a32(canonical, 0x9e3779b9).toString(16).padStart(8, '0');
-  const versionSeed = fnv1a32(projectionVersion);
-  const features = buildFeatureMap(tags);
-  let px = 0;
-  let py = 0;
-  let pz = 0;
-  for (const [featureKey, weight] of features.entries()) {
-    const [ux, uy, uz] = featureKeyToUnitSphere3D(featureKey, versionSeed);
-    px += ux * weight;
-    py += uy * weight;
-    pz += uz * weight;
-  }
-  const rawMag = Math.sqrt(px * px + py * py + pz * pz);
-  const targetRadius = DOMAIN_SPACE_WORLD_RADIUS * (0.58 + 0.36 * (1 - Math.exp(-tags.length * 0.45)));
-  const scale = rawMag > 1e-9 ? targetRadius / rawMag : 0;
-  return {
-    x: Number((px * scale).toFixed(3)),
-    y: Number((py * scale).toFixed(3)),
-    z: Number((pz * scale).toFixed(3)),
-    projectionVersion,
-    tagSignature: sig,
-    tagCount: tags.length,
-  };
+  return projectSemanticTagsTo3D(tags, { projectionVersion, neuralVectors });
 }
 
 export function distance3D(a, b) {
   return Math.hypot((a.x || 0) - (b.x || 0), (a.y || 0) - (b.y || 0), (a.z || 0) - (b.z || 0));
 }
 
-export function tagSimilarity(leftTags, rightTags) {
+export function tagSimilarity(leftTags, rightTags, neuralVectors = {}) {
   const left = Array.from(new Set((leftTags || []).map(normalizeSlug).filter(Boolean)));
   const right = Array.from(new Set((rightTags || []).map(normalizeSlug).filter(Boolean)));
-  if (left.length === 0 || right.length === 0) {
-    return { similarity: 0, sharedTags: [] };
-  }
-  const rightSet = new Set(right);
-  const sharedTags = left.filter((t) => rightSet.has(t)).sort();
-  const lf = buildFeatureMap(left);
-  const rf = buildFeatureMap(right);
-  let dot = 0;
-  let nl = 0;
-  let nr = 0;
-  for (const [k, v] of lf.entries()) {
-    nl += v * v;
-    const rv = rf.get(k);
-    if (rv !== undefined) dot += v * rv;
-  }
-  for (const v of rf.values()) nr += v * v;
-  const denom = Math.sqrt(nl) * Math.sqrt(nr);
+  const cmp = computeSemanticTagSimilarity(left, right, { neuralVectors });
   return {
-    similarity: denom > 1e-12 ? Number(Math.max(0, Math.min(1, dot / denom)).toFixed(4)) : 0,
-    sharedTags,
+    similarity: cmp.similarity ?? 0,
+    sharedTags: cmp.sharedTags,
+    sharedConcepts: cmp.sharedConcepts,
   };
 }
 
@@ -551,13 +478,15 @@ export const domainSpaceTools = [
       },
       ['text'],
     ),
-    async (args) => {
+    async (args, _db, _principal, ctx) => {
       const explicitTags = (args.domain_tags || []).map(normalizeSlug).filter(Boolean);
       const domainTags =
         explicitTags.length > 0
           ? Array.from(new Set(explicitTags)).slice(0, 12)
           : extractTagsFromText(`${args.name || ''} ${args.text}`, 6);
-      const coord = projectTagsTo3D(domainTags);
+      // Quota-frugal Workers AI: only embeds truly unmapped tags not covered locally, cached per isolate
+      const neuralVectors = await resolveWorkersAINeuralVectors(domainTags, { env: ctx?.env });
+      const coord = projectTagsTo3D(domainTags, DOMAIN_SPACE_PROJECTION_VERSION, neuralVectors);
 
       // Scan existing memories in the same 3D neighborhood for overlap / potential contradiction
       const existingNotes = (getVisualState().stickyNotes || []).filter(
@@ -726,9 +655,10 @@ export const domainSpaceTools = [
       },
       ['entity_type', 'entity_id', 'domain_tags'],
     ),
-    async (args, db) => {
+    async (args, db, _principal, ctx) => {
       const domainTags = Array.from(new Set((args.domain_tags || []).map(normalizeSlug).filter(Boolean)));
-      const coordinate = projectTagsTo3D(domainTags);
+      const neuralVectors = await resolveWorkersAINeuralVectors(domainTags, { env: ctx?.env });
+      const coordinate = projectTagsTo3D(domainTags, DOMAIN_SPACE_PROJECTION_VERSION, neuralVectors);
 
       if (args.entity_type === 'memory' || args.entity_type === 'rule_set') {
         const updated = updateStickyNote(args.entity_id, {

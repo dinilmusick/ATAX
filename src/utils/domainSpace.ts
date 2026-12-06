@@ -16,6 +16,11 @@ import {
   comparePrimitiveTypeFields,
   type PrimitiveFieldDescriptor,
 } from '../../server/primitiveTypeVector';
+import {
+  SEMANTIC_PROJECTION_VERSION,
+  computeSemanticTagSimilarity,
+  projectSemanticTagsTo3D,
+} from '../../shared/semantic-nlp-kernel.mjs';
 import type {
   CapabilityRecord,
   CapabilitySuggestionItem,
@@ -32,7 +37,7 @@ import type {
   VisionSimilarityWeights,
 } from '../types/substrate';
 
-export const DOMAIN_SPACE_PROJECTION_VERSION = 'domain-space-proj-v1';
+export const DOMAIN_SPACE_PROJECTION_VERSION = SEMANTIC_PROJECTION_VERSION;
 export const DOMAIN_SPACE_AUTO_GROUP_VERSION = 'domain-auto-group-v1';
 export const DOMAIN_SPACE_EXTRACTION_REVISION = 'ctx-lex-v1';
 export const DOMAIN_SPACE_WORLD_RADIUS = 420;
@@ -431,31 +436,22 @@ export function projectDomainTagsTo3D(
     };
   }
 
-  const worldRadius = options?.worldRadius ?? DOMAIN_SPACE_WORLD_RADIUS;
-  const versionSeed = fnv1a32(projectionVersion);
-  const features = buildTagSemanticFeatureMap(normalized);
-
-  let px = 0;
-  let py = 0;
-  let pz = 0;
-  for (const [featureKey, weight] of features.entries()) {
-    const [ux, uy, uz] = featureKeyToUnitSphere3D(featureKey, versionSeed);
-    px += ux * weight;
-    py += uy * weight;
-    pz += uz * weight;
-  }
-
-  // Smooth radial scaling by tag richness while preserving angular direction
-  const rawMag = Math.sqrt(px * px + py * py + pz * pz);
-  const targetRadius =
-    worldRadius * (0.58 + 0.36 * (1 - Math.exp(-normalized.length * 0.45)));
-  const scale = rawMag > 1e-9 ? targetRadius / rawMag : 0;
+  const weighted = normalized.map((entry) => ({
+    slug: entry.slug,
+    weight:
+      (PROVENANCE_PROJECTION_WEIGHT[entry.provenance] ?? 0.7) *
+      Math.max(0.2, Math.min(1, entry.confidence)),
+  }));
+  const projected = projectSemanticTagsTo3D(weighted, {
+    worldRadius: options?.worldRadius ?? DOMAIN_SPACE_WORLD_RADIUS,
+    projectionVersion,
+  });
 
   return {
-    x: Number((px * scale).toFixed(3)),
-    y: Number((py * scale).toFixed(3)),
-    z: Number((pz * scale).toFixed(3)),
-    projectionVersion,
+    x: projected.x,
+    y: projected.y,
+    z: projected.z,
+    projectionVersion: projected.projectionVersion,
     tagSignature,
     tagCount: normalized.length,
   };
@@ -704,26 +700,13 @@ export function computeDomainTagSimilarity(
     return { similarity: 0, sharedTags, leftOnlyTags, rightOnlyTags };
   }
 
-  const leftFeat = buildTagSemanticFeatureMap(left);
-  const rightFeat = buildTagSemanticFeatureMap(right);
-
-  let dot = 0;
-  let normL = 0;
-  let normR = 0;
-  for (const [k, v] of leftFeat.entries()) {
-    normL += v * v;
-    const rv = rightFeat.get(k);
-    if (rv !== undefined) dot += v * rv;
-  }
-  for (const v of rightFeat.values()) {
-    normR += v * v;
-  }
-
-  const denom = Math.sqrt(normL) * Math.sqrt(normR);
-  const similarity = denom > 1e-12 ? Math.max(0, Math.min(1, dot / denom)) : 0;
+  const semanticCmp = computeSemanticTagSimilarity(
+    left.map((t) => ({ slug: t.slug, weight: PROVENANCE_PROJECTION_WEIGHT[t.provenance] ?? 0.7 })),
+    right.map((t) => ({ slug: t.slug, weight: PROVENANCE_PROJECTION_WEIGHT[t.provenance] ?? 0.7 })),
+  );
 
   return {
-    similarity: Number(similarity.toFixed(4)),
+    similarity: semanticCmp.similarity ?? 0,
     sharedTags,
     leftOnlyTags,
     rightOnlyTags,
