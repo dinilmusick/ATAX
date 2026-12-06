@@ -41,6 +41,18 @@ export function normalizeUsageSnapshot(raw = {}, manifest = null, nowMs = Date.n
   // Never treat reset-elapsed snapshot as confirmed unconsumed without refresh; mark stale
   if (quotaRemaining !== null && quotaRemaining < 0) quotaRemaining = 0;
 
+  const rateLimitRemaining =
+    typeof raw.rate_limit_remaining === 'number' && Number.isFinite(raw.rate_limit_remaining)
+      ? Math.max(0, raw.rate_limit_remaining)
+      : null;
+  const rateLimitLimit =
+    typeof raw.rate_limit_limit === 'number' && Number.isFinite(raw.rate_limit_limit)
+      ? Math.max(0, raw.rate_limit_limit)
+      : null;
+  const rateLimitResetAt = raw.rate_limit_reset_at ? String(raw.rate_limit_reset_at) : null;
+  const rateLimitResetMs = rateLimitResetAt ? Date.parse(rateLimitResetAt) : NaN;
+  const rateLimitResetElapsed = Number.isFinite(rateLimitResetMs) && rateLimitResetMs <= nowMs;
+
   return {
     capability: raw.capability || 'usage',
     quota_total: quotaTotal,
@@ -61,6 +73,10 @@ export function normalizeUsageSnapshot(raw = {}, manifest = null, nowMs = Date.n
       typeof raw.concurrency_remaining === 'number' && Number.isFinite(raw.concurrency_remaining)
         ? raw.concurrency_remaining
         : null,
+    rate_limit_remaining: rateLimitRemaining,
+    rate_limit_limit: rateLimitLimit,
+    rate_limit_reset_at: rateLimitResetAt,
+    rate_limit_reset_elapsed: rateLimitResetElapsed,
     health_state: raw.health_state || (confidence === 'error' ? 'degraded' : 'healthy'),
     consecutive_errors:
       typeof raw.consecutive_errors === 'number' && Number.isFinite(raw.consecutive_errors) ? raw.consecutive_errors : 0,
@@ -128,12 +144,20 @@ export function evaluateCapabilityEligibility(account, capability, request = {},
     reasons.push(contract?.reason ? `capability_unsupported:${contract.reason}` : `capability_unsupported:${capability}`);
   }
 
-  // Health & probe state checks
+  // Health, rate-limit, and probe state checks
   const health = account.health || {};
   if (health.authVerified === false || health.state === 'auth_failed') {
     reasons.push('auth_verification_failed');
   } else if (health.state === 'unhealthy' || health.ok === false) {
     reasons.push('account_unhealthy');
+  } else if (typeof health.unhealthyUntil === 'number' && health.unhealthyUntil > nowMs) {
+    reasons.push('account_unhealthy');
+  }
+
+  if (typeof health.rateLimitedUntil === 'number' && health.rateLimitedUntil > nowMs) {
+    reasons.push('rate_limited');
+  } else if (typeof health.cooldownUntil === 'number' && health.cooldownUntil > nowMs) {
+    reasons.push('in_cooldown');
   }
 
   const policy = account.policyConstraints || {};
@@ -149,7 +173,7 @@ export function evaluateCapabilityEligibility(account, capability, request = {},
     reasons.push('usage_health_unhealthy');
   }
 
-  // Exhaustion / hard limit / concurrency checks
+  // Exhaustion / hard limit / concurrency / rate-limit checks
   if (usage.quota_remaining !== null && usage.quota_remaining <= 0) {
     reasons.push('quota_exhausted');
   }
@@ -158,6 +182,9 @@ export function evaluateCapabilityEligibility(account, capability, request = {},
   }
   if (usage.concurrency_remaining !== null && usage.concurrency_remaining <= 0) {
     reasons.push('no_concurrency_remaining');
+  }
+  if (usage.rate_limit_remaining !== null && usage.rate_limit_remaining <= 0 && !usage.rate_limit_reset_elapsed) {
+    reasons.push('rate_limit_exhausted');
   }
 
   // Request-level constraints
@@ -206,6 +233,14 @@ export function evaluateCapabilityEligibility(account, capability, request = {},
     }
     if (account.provider === 'github' && visibility === 'private' && request.forbidDirectPrivateGithubActions && !request.allowFmrl) {
       reasons.push('direct_private_github_actions_disallowed');
+    }
+    if (
+      request.mode === 'fmrl' &&
+      account.provider === 'github' &&
+      typeof request.repository === 'string' &&
+      /\/ATAX$/i.test(request.repository.trim())
+    ) {
+      reasons.push('atax_repo_never_ci_target');
     }
   }
 
@@ -315,7 +350,7 @@ export function evaluateCapabilityEligibility(account, capability, request = {},
 
 /**
  * Step 7: Capability-specific routing weight.
- * Formula: eligible ? f(remaining_capacity, freshness, health, fit, policy, reliability) : 0
+ * Formula: eligible ? f(remaining_capacity, freshness, health, fit, policy, reliability, spread) : 0
  */
 export function computeCapabilityWeight(account, capability, eligibility, request = {}) {
   if (!eligibility || !eligibility.eligible) return 0;
@@ -342,8 +377,18 @@ export function computeCapabilityWeight(account, capability, eligibility, reques
   else if (usage?.confidence === 'error') freshnessFactor = 0.25;
 
   let healthFactor = 1.0;
-  if (usage?.health_state === 'degraded') healthFactor = 0.5;
-  const reliabilityFactor = 1 / (1 + Math.max(0, usage?.consecutive_errors || 0) * 0.5);
+  if (usage?.health_state === 'degraded' || account?.health?.state === 'degraded') healthFactor = 0.5;
+  const totalErrors = Math.max(
+    usage?.consecutive_errors || 0,
+    account?.health?.consecutiveErrors || 0,
+    account?.allocationStats?.consecutiveErrors || 0
+  );
+  const reliabilityFactor = 1 / (1 + Math.max(0, totalErrors) * 0.5);
+
+  // Deterministic workload spreading across eligible accounts
+  const dispatchCount = Math.max(0, Number(account?.allocationStats?.dispatchCount || 0));
+  const activeCount = Math.max(0, Number(account?.allocationStats?.activeCount || 0));
+  const spreadFactor = 1 / (1 + dispatchCount * 0.35 + activeCount * 0.5);
 
   const policy = account.policyConstraints || {};
   let policyFactor =
@@ -367,6 +412,7 @@ export function computeCapabilityWeight(account, capability, eligibility, reques
     freshnessFactor *
     healthFactor *
     reliabilityFactor *
+    spreadFactor *
     (eligibility.fitScore || 1.0) *
     policyFactor;
 
@@ -383,7 +429,7 @@ export function selectBestAccountForCapability(accounts = [], capability, reques
       providerLabel: manifest?.label || account.provider,
       alias: account.alias,
       accountId: account.accountId ?? null,
-      identity: account.identity ?? account.accountId ?? null,
+      identity: account.verifiedIdentity ?? account.identity ?? account.accountId ?? null,
       capability,
       eligible: eligibility.eligible,
       weight,
@@ -396,16 +442,18 @@ export function selectBestAccountForCapability(accounts = [], capability, reques
       unit: eligibility.usage?.unit ?? manifest?.quota_unit ?? 'units',
       reset_at: eligibility.usage?.reset_at ?? null,
       confidence: eligibility.usage?.confidence ?? 'unavailable',
-      health_state: eligibility.usage?.health_state ?? 'healthy',
+      health_state: account?.health?.state || eligibility.usage?.health_state || 'healthy',
+      dispatch_count: Number(account?.allocationStats?.dispatchCount || 0),
       contract: eligibility.contract,
       usage: eligibility.usage,
     };
   });
 
-  // Deterministic tie-break: higher weight, then fresh > stale > unavailable, then alphabetical provider/alias
+  // Deterministic tie-break: higher weight, then fewer dispatches, then fresh > stale > unavailable, then alphabetical provider/alias
   const rankConfidence = { fresh: 3, estimated_from_observed: 2, stale: 1, unavailable: 0, error: 0 };
   const sorted = [...candidates].sort((a, b) => {
     if (b.weight !== a.weight) return b.weight - a.weight;
+    if (a.dispatch_count !== b.dispatch_count) return a.dispatch_count - b.dispatch_count;
     const confDiff = (rankConfidence[b.confidence] || 0) - (rankConfidence[a.confidence] || 0);
     if (confDiff !== 0) return confDiff;
     const provDiff = a.provider.localeCompare(b.provider);
@@ -426,6 +474,13 @@ export function selectBestAccountForCapability(accounts = [], capability, reques
   };
 }
 
+function executionProviderForTier(tier, provider) {
+  if (tier === 'A_LOCAL_RUNTIME') return 'local_runtime';
+  if (tier === 'D_FMRL_LAST_RESORT') return 'fmrl_disposable_workspace';
+  if (provider === 'github') return 'github_actions';
+  return provider || 'none';
+}
+
 /**
  * Section 7 CI/CD Router:
  * Strictly enforces:
@@ -440,25 +495,50 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
 
   // Explicit account override by user
   if (request.explicitAccount && !request.forceFmrl) {
+    const reqProvider = String(request.explicitAccount.provider || '').toLowerCase();
+    const isPrivateGithub = reqProvider === 'github' && visibility === 'private' && request.allowDirectPrivateGithubActions !== true;
     const explicitResult = selectBestAccountForCapability(
       accounts,
       'ci_cd',
-      { ...request, allowFmrl: false },
+      {
+        ...request,
+        forbidDirectPrivateGithubActions: isPrivateGithub,
+        allowFmrl: isPrivateGithub && request.useFmrlForGithubPrivate !== false,
+        mode: isPrivateGithub ? 'fmrl' : request.mode,
+      },
       nowMs
     );
     if (explicitResult.selected) {
       const sel = explicitResult.selected;
-      const isFmrl = sel.provider === 'github' && visibility === 'private' && request.useFmrlForGithubPrivate !== false;
+      const isFmrl = sel.provider === 'github' && visibility === 'private' && request.useFmrlForGithubPrivate !== false && request.allowDirectPrivateGithubActions !== true;
+      const tier = isFmrl ? 'D_FMRL_LAST_RESORT' : sel.provider === 'github' ? 'C_GITHUB_ACTIONS' : 'B_EXTERNAL_CI';
       return {
-        tier: isFmrl ? 'D_FMRL_LAST_RESORT' : sel.provider === 'github' ? 'C_GITHUB_ACTIONS' : 'B_EXTERNAL_CI',
+        tier,
         execution_mode: isFmrl ? 'fmrl_disposable_public_bridge' : `${sel.provider}_native_or_integrated`,
+        ci_execution_provider: executionProviderForTier(tier, sel.provider),
+        fmrl_workspace_account: isFmrl
+          ? { provider: 'github', alias: sel.alias, identity: sel.identity ?? null, account_id: sel.accountId ?? null }
+          : null,
         selected: sel,
+        ranked_candidates: [{ ...sel, tier, execution_mode: isFmrl ? 'fmrl_disposable_public_bridge' : `${sel.provider}_native_or_integrated` }],
         candidates: explicitResult.candidates,
         fmrl_used: isFmrl,
         reason: `Explicitly requested account ${sel.provider}:${sel.alias} selected (${sel.reason}).`,
         evaluatedAt,
       };
     }
+    return {
+      tier: 'NONE_ELIGIBLE',
+      execution_mode: 'blocked',
+      ci_execution_provider: 'none',
+      fmrl_workspace_account: null,
+      selected: null,
+      ranked_candidates: [],
+      candidates: explicitResult.candidates,
+      fmrl_used: false,
+      reason: `Explicitly requested account ${request.explicitAccount.provider}:${request.explicitAccount.alias} is unavailable or ineligible.`,
+      evaluatedAt,
+    };
   }
 
   // Tier A: Local agent runtime
@@ -472,6 +552,8 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
     return {
       tier: 'A_LOCAL_RUNTIME',
       execution_mode: 'local_agent_container',
+      ci_execution_provider: 'local_runtime',
+      fmrl_workspace_account: null,
       selected: {
         provider: 'local_runtime',
         providerLabel: 'Local Agent Runtime',
@@ -484,6 +566,7 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
         reset_at: null,
         reason: 'Tier A: local agent container runtime is available, sufficient, and authorized.',
       },
+      ranked_candidates: [],
       candidates: [],
       fmrl_used: false,
       reason: 'Tier A selected: local agent container/runtime before remote CI.',
@@ -505,20 +588,6 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
     nowMs
   );
 
-  if (!request.forceFmrl && externalEval.selected && externalEval.selected.weight > 0) {
-    const sel = externalEval.selected;
-    const isMirrorMode = sel.provider === 'gitlab' && sel.contract?.external_repo_mode === 'lightweight_pull_mirror_project';
-    return {
-      tier: 'B_EXTERNAL_CI',
-      execution_mode: isMirrorMode ? 'gitlab_premium_lightweight_pull_mirror_ci' : `${sel.provider}_ci`,
-      selected: sel,
-      candidates: externalEval.candidates,
-      fmrl_used: false,
-      reason: `Tier B selected: external CI ${sel.provider}:${sel.alias} evaluated ahead of FMRL (${sel.reason}).`,
-      evaluatedAt,
-    };
-  }
-
   // Tier C: GitHub Actions directly when eligible & policy permits (public repos, or explicit direct private allowance)
   const githubAccounts = (Array.isArray(accounts) ? accounts : []).filter((a) => a.provider === 'github');
   const directGithubAllowed = visibility === 'public' || request.allowDirectPrivateGithubActions === true;
@@ -530,38 +599,105 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
       { ...request, forbidDirectPrivateGithubActions: !request.allowDirectPrivateGithubActions },
       nowMs
     );
-    if (githubEval.selected && githubEval.selected.weight > 0) {
-      const sel = githubEval.selected;
-      return {
-        tier: 'C_GITHUB_ACTIONS',
-        execution_mode: 'github_actions_direct',
-        selected: sel,
-        candidates: [...externalEval.candidates, ...githubEval.candidates],
-        fmrl_used: false,
-        reason: `Tier C selected: GitHub Actions ${sel.provider}:${sel.alias} (${visibility} repo, no eligible external CI preferred).`,
-        evaluatedAt,
-      };
-    }
   }
 
   // Tier D: Disposable public FMRL-* GitHub repository as LAST RESORT
+  let fmrlEval = { selected: null, candidates: [] };
   if (visibility === 'private' || request.forceFmrl) {
-    const fmrlEval = selectBestAccountForCapability(
-      githubAccounts,
+    const fmrlAccounts = request.fmrlAccount
+      ? githubAccounts.filter(
+          (a) => a.alias.toUpperCase() === String(request.fmrlAccount.alias || '').toUpperCase()
+        )
+      : githubAccounts;
+    fmrlEval = selectBestAccountForCapability(
+      fmrlAccounts,
       'ci_cd',
       { ...request, allowFmrl: true, mode: 'fmrl' },
       nowMs
     );
+  }
+
+  // Build ordered failover list strictly respecting B -> C -> D
+  const rankedCandidates = [
+    ...externalEval.candidates
+      .filter((c) => !request.forceFmrl && c.eligible && c.weight > 0)
+      .map((c) => ({
+        ...c,
+        tier: 'B_EXTERNAL_CI',
+        execution_mode:
+          c.provider === 'gitlab' && c.contract?.external_repo_mode === 'lightweight_pull_mirror_project'
+            ? 'gitlab_premium_lightweight_pull_mirror_ci'
+            : `${c.provider}_ci`,
+      })),
+    ...githubEval.candidates
+      .filter((c) => !request.forceFmrl && c.eligible && c.weight > 0)
+      .map((c) => ({
+        ...c,
+        tier: 'C_GITHUB_ACTIONS',
+        execution_mode: 'github_actions_direct',
+      })),
+    ...fmrlEval.candidates
+      .filter((c) => c.eligible && c.weight > 0 && c.contract?.supports_fmrl_controller !== false)
+      .map((c) => ({
+        ...c,
+        tier: 'D_FMRL_LAST_RESORT',
+        execution_mode: 'fmrl_disposable_public_bridge',
+      })),
+  ];
+
+  if (!request.forceFmrl && externalEval.selected && externalEval.selected.weight > 0) {
+    const sel = externalEval.selected;
+    const isMirrorMode = sel.provider === 'gitlab' && sel.contract?.external_repo_mode === 'lightweight_pull_mirror_project';
+    return {
+      tier: 'B_EXTERNAL_CI',
+      execution_mode: isMirrorMode ? 'gitlab_premium_lightweight_pull_mirror_ci' : `${sel.provider}_ci`,
+      ci_execution_provider: sel.provider,
+      fmrl_workspace_account: null,
+      selected: sel,
+      ranked_candidates: rankedCandidates,
+      candidates: [...externalEval.candidates, ...githubEval.candidates],
+      fmrl_used: false,
+      reason: `Tier B selected: external CI ${sel.provider}:${sel.alias} evaluated ahead of FMRL (${sel.reason}).`,
+      evaluatedAt,
+    };
+  }
+
+  if (!request.forceFmrl && directGithubAllowed && githubEval.selected && githubEval.selected.weight > 0) {
+    const sel = githubEval.selected;
+    return {
+      tier: 'C_GITHUB_ACTIONS',
+      execution_mode: 'github_actions_direct',
+      ci_execution_provider: 'github_actions',
+      fmrl_workspace_account: null,
+      selected: sel,
+      ranked_candidates: rankedCandidates,
+      candidates: [...externalEval.candidates, ...githubEval.candidates],
+      fmrl_used: false,
+      reason: `Tier C selected: GitHub Actions ${sel.provider}:${sel.alias} (${visibility} repo, no eligible external CI preferred).`,
+      evaluatedAt,
+    };
+  }
+
+  if (visibility === 'private' || request.forceFmrl) {
     const allCandidates = [...externalEval.candidates, ...githubEval.candidates, ...fmrlEval.candidates];
     if (fmrlEval.selected && fmrlEval.selected.contract?.supports_fmrl_controller !== false) {
+      const sel = fmrlEval.selected;
       return {
         tier: 'D_FMRL_LAST_RESORT',
         execution_mode: 'fmrl_disposable_public_bridge',
-        selected: {
-          ...fmrlEval.selected,
-          capability: 'ci_cd',
-          reason: `Tier D (LAST RESORT): no eligible external CI available; routing via disposable FMRL-* public bridge on GitHub ${fmrlEval.selected.alias} with mandatory 404 teardown verification.`,
+        ci_execution_provider: 'fmrl_disposable_workspace',
+        fmrl_workspace_account: {
+          provider: 'github',
+          alias: sel.alias,
+          identity: sel.identity ?? null,
+          account_id: sel.accountId ?? null,
         },
+        selected: {
+          ...sel,
+          capability: 'ci_cd',
+          reason: `Tier D (LAST RESORT): no eligible external CI available; routing via disposable FMRL-* public bridge on GitHub ${sel.alias} with mandatory 404 teardown verification.`,
+        },
+        ranked_candidates: rankedCandidates,
         candidates: allCandidates,
         fmrl_used: true,
         reason: 'Tier D (LAST RESORT) selected: no eligible Tier A/B/C CI candidate available.',
@@ -571,7 +707,10 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
     return {
       tier: 'NONE_ELIGIBLE',
       execution_mode: 'blocked',
+      ci_execution_provider: 'none',
+      fmrl_workspace_account: null,
       selected: null,
+      ranked_candidates: [],
       candidates: allCandidates,
       fmrl_used: false,
       reason: 'No eligible local, external CI, GitHub Actions, or FMRL controller account available.',
@@ -582,7 +721,10 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
   return {
     tier: 'NONE_ELIGIBLE',
     execution_mode: 'blocked',
+    ci_execution_provider: 'none',
+    fmrl_workspace_account: null,
     selected: null,
+    ranked_candidates: [],
     candidates: [...externalEval.candidates, ...githubEval.candidates],
     fmrl_used: false,
     reason: 'No eligible CI/CD account satisfies the request constraints.',
