@@ -13,6 +13,7 @@ import {
   refreshProviderIdentity,
   areSameProviderIdentity,
 } from './provider-identity.mjs';
+import { ensureGithubFmrlPool, configureGithubFmrlRun } from './fmrl-pool.mjs';
 
 export {
   discoverProviderIdentity,
@@ -23,6 +24,14 @@ export {
 };
 
 const REQUEST_TIMEOUT_MS = 9000;
+
+function randomUuid() {
+  if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+  });
+}
 
 function providerAuthHeaders(provider, token, metadata = {}) {
   const headers = {
@@ -61,18 +70,69 @@ function providerAuthHeaders(provider, token, metadata = {}) {
   return headers;
 }
 
+function parseRateLimitHeaders(res) {
+  if (!res?.headers?.get) return {};
+  const parseNum = (h) => {
+    const v = res.headers.get(h);
+    if (v === null || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const retryAfterRaw = res.headers.get('retry-after');
+  const retryAfterSeconds = retryAfterRaw && /^\d+$/.test(retryAfterRaw.trim()) ? Number(retryAfterRaw.trim()) : null;
+  const rateLimitRemaining =
+    parseNum('x-ratelimit-remaining') ??
+    parseNum('ratelimit-remaining') ??
+    parseNum('x-ratelimit-remaining-requests');
+  const rateLimitLimit =
+    parseNum('x-ratelimit-limit') ??
+    parseNum('ratelimit-limit') ??
+    parseNum('x-ratelimit-limit-requests');
+  const resetRaw = res.headers.get('x-ratelimit-reset') || res.headers.get('ratelimit-reset');
+  let rateLimitResetAt = null;
+  if (resetRaw) {
+    const asNum = Number(resetRaw);
+    if (Number.isFinite(asNum) && asNum > 1_000_000_000) {
+      rateLimitResetAt = new Date(asNum * 1000).toISOString();
+    } else if (!Number.isNaN(Date.parse(resetRaw))) {
+      rateLimitResetAt = new Date(Date.parse(resetRaw)).toISOString();
+    }
+  }
+  return { retryAfterSeconds, rateLimitRemaining, rateLimitLimit, rateLimitResetAt };
+}
+
+function makeHttpError(message, res, networkError = false) {
+  const err = new Error(message);
+  err.status = res?.status ?? (networkError ? 503 : 502);
+  const rl = parseRateLimitHeaders(res);
+  if (rl.retryAfterSeconds !== null) err.retryAfterSeconds = rl.retryAfterSeconds;
+  if (rl.rateLimitRemaining !== null) err.rateLimitRemaining = rl.rateLimitRemaining;
+  if (rl.rateLimitLimit !== null) err.rateLimitLimit = rl.rateLimitLimit;
+  if (rl.rateLimitResetAt) err.rateLimitResetAt = rl.rateLimitResetAt;
+  return err;
+}
+
 async function fetchJsonWithTimeout(fetcher, url, init = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetcher(url, { redirect: 'manual', signal: controller.signal, ...init });
     const data = await res.json().catch(() => null);
-    return { res, data, timedOut: false, networkError: false };
+    return { res, data, timedOut: false, networkError: false, rateLimit: parseRateLimitHeaders(res) };
   } catch (err) {
-    return { res: null, data: null, timedOut: err?.name === 'AbortError', networkError: true };
+    return { res: null, data: null, timedOut: err?.name === 'AbortError', networkError: true, rateLimit: {} };
   } finally {
     clearTimeout(timer);
   }
+}
+
+function deriveCircleCiProjectSlug(repository, sourceProvider) {
+  const repo = String(repository || '').trim();
+  if (!repo) return '';
+  if (/^(?:gh|github|gl|gitlab|bb|bitbucket)\//.test(repo)) return repo;
+  const sp = String(sourceProvider || 'github').trim().toLowerCase();
+  const prefix = sp === 'gitlab' ? 'gl' : sp === 'bitbucket' ? 'bb' : 'gh';
+  return `${prefix}/${repo}`;
 }
 
 /**
@@ -921,9 +981,11 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
   }
   if (routeDecision.tier === 'A_LOCAL_RUNTIME') {
     return {
-      execution_id: `local-${crypto.randomUUID()}`,
+      execution_id: `local-${randomUuid()}`,
       tier: 'A_LOCAL_RUNTIME',
       provider: 'local_runtime',
+      ci_execution_provider: 'local_runtime',
+      fmrl_workspace_account: null,
       alias: 'LOCAL',
       capability: 'ci_cd',
       status: 'ready_for_local_container',
@@ -934,7 +996,9 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
   }
 
   if (!credentialEntry?.token) {
-    throw new Error(`No Vault credential available for ${selected.provider}:${selected.alias}`);
+    const err = new Error(`No Vault credential available for ${selected.provider}:${selected.alias}`);
+    err.status = 401;
+    throw err;
   }
   const meta = credentialEntry.metadata || {};
   const headers = {
@@ -945,9 +1009,14 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
   const branch = String(request.branch || 'main').trim();
 
   if (selected.provider === 'circleci') {
-    const projectSlug = String(request.projectSlug || meta.project_slug || '').trim();
+    const projectSlug = String(
+      request.projectSlug ||
+        request.project ||
+        meta.project_slug ||
+        deriveCircleCiProjectSlug(request.repository, request.sourceProvider)
+    ).trim();
     if (!projectSlug) throw new Error('CircleCI pipeline dispatch requires projectSlug (e.g. gh/org/repo).');
-    const { res, data } = await fetchJsonWithTimeout(
+    const { res, data, networkError, rateLimit } = await fetchJsonWithTimeout(
       fetcher,
       `https://circleci.com/api/v2/project/${projectSlug}/pipeline`,
       {
@@ -957,17 +1026,22 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
       }
     );
     if (!res?.ok || !data?.id) {
-      throw new Error(`CircleCI pipeline dispatch failed (HTTP ${res?.status || 502}).`);
+      throw makeHttpError(`CircleCI pipeline dispatch failed (HTTP ${res?.status || 502}).`, res, networkError);
     }
     return {
       execution_id: String(data.id),
       tier: routeDecision.tier,
       provider: 'circleci',
+      ci_execution_provider: 'circleci',
+      fmrl_workspace_account: null,
       alias: selected.alias,
       capability: 'ci_cd',
       status: String(data.state || 'created'),
       external_run_id: String(data.id),
       external_number: data.number ?? null,
+      rate_limit_remaining: rateLimit?.rateLimitRemaining ?? null,
+      rate_limit_limit: rateLimit?.rateLimitLimit ?? null,
+      rate_limit_reset_at: rateLimit?.rateLimitResetAt ?? null,
       dispatchedAt,
     };
   }
@@ -975,11 +1049,11 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
   if (selected.provider === 'azure_devops') {
     const org = String(request.org || meta.org || credentialEntry.accountId || '').trim();
     const project = String(request.project || meta.project || '').trim();
-    const pipelineId = String(request.pipelineId || meta.default_pipeline_id || '').trim();
+    const pipelineId = String(request.pipelineId ?? request.definitionId ?? meta.default_pipeline_id ?? '').trim();
     if (!org || !project || !pipelineId) {
       throw new Error('Azure Pipelines dispatch requires org, project, and pipelineId.');
     }
-    const { res, data } = await fetchJsonWithTimeout(
+    const { res, data, networkError, rateLimit } = await fetchJsonWithTimeout(
       fetcher,
       `https://dev.azure.com/${encodeURIComponent(org)}/${encodeURIComponent(project)}/_apis/pipelines/${encodeURIComponent(pipelineId)}/runs?api-version=7.1`,
       {
@@ -992,17 +1066,22 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
       }
     );
     if (!res?.ok || !data?.id) {
-      throw new Error(`Azure Pipelines dispatch failed (HTTP ${res?.status || 502}).`);
+      throw makeHttpError(`Azure Pipelines dispatch failed (HTTP ${res?.status || 502}).`, res, networkError);
     }
     return {
       execution_id: String(data.id),
       tier: routeDecision.tier,
       provider: 'azure_devops',
+      ci_execution_provider: 'azure_devops',
+      fmrl_workspace_account: null,
       alias: selected.alias,
       capability: 'ci_cd',
       status: String(data.state || 'inProgress'),
       external_run_id: String(data.id),
       external_url: data?._links?.web?.href || null,
+      rate_limit_remaining: rateLimit?.rateLimitRemaining ?? null,
+      rate_limit_limit: rateLimit?.rateLimitLimit ?? null,
+      rate_limit_reset_at: rateLimit?.rateLimitResetAt ?? null,
       dispatchedAt,
     };
   }
@@ -1018,7 +1097,7 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
         headers,
       });
     }
-    const { res, data } = await fetchJsonWithTimeout(
+    const { res, data, networkError, rateLimit } = await fetchJsonWithTimeout(
       fetcher,
       `${base}/api/v4/projects/${encodeURIComponent(projectId)}/pipeline`,
       {
@@ -1028,17 +1107,22 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
       }
     );
     if (!res?.ok || !data?.id) {
-      throw new Error(`GitLab CI pipeline dispatch failed (HTTP ${res?.status || 502}).`);
+      throw makeHttpError(`GitLab CI pipeline dispatch failed (HTTP ${res?.status || 502}).`, res, networkError);
     }
     return {
       execution_id: String(data.id),
       tier: routeDecision.tier,
       provider: 'gitlab',
+      ci_execution_provider: 'gitlab',
+      fmrl_workspace_account: null,
       alias: selected.alias,
       capability: 'ci_cd',
       status: String(data.status || 'created'),
       external_run_id: String(data.id),
       external_url: data.web_url || null,
+      rate_limit_remaining: rateLimit?.rateLimitRemaining ?? null,
+      rate_limit_limit: rateLimit?.rateLimitLimit ?? null,
+      rate_limit_reset_at: rateLimit?.rateLimitResetAt ?? null,
       dispatchedAt,
     };
   }
@@ -1049,7 +1133,7 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
     const ws = parts.length >= 2 ? parts[0] : String(meta.workspace || credentialEntry.accountId || '').trim();
     const slug = parts[parts.length - 1] || repo;
     if (!ws || !slug) throw new Error('Bitbucket Pipelines dispatch requires workspace/repo.');
-    const { res, data } = await fetchJsonWithTimeout(
+    const { res, data, networkError, rateLimit } = await fetchJsonWithTimeout(
       fetcher,
       `https://api.bitbucket.org/2.0/repositories/${encodeURIComponent(ws)}/${encodeURIComponent(slug)}/pipelines/`,
       {
@@ -1061,30 +1145,104 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
       }
     );
     if (!res?.ok || !data?.uuid) {
-      throw new Error(`Bitbucket Pipelines dispatch failed (HTTP ${res?.status || 502}).`);
+      throw makeHttpError(`Bitbucket Pipelines dispatch failed (HTTP ${res?.status || 502}).`, res, networkError);
     }
     return {
       execution_id: String(data.uuid),
       tier: routeDecision.tier,
       provider: 'bitbucket',
+      ci_execution_provider: 'bitbucket',
+      fmrl_workspace_account: null,
       alias: selected.alias,
       capability: 'ci_cd',
       status: String(data?.state?.name || 'PENDING'),
       external_run_id: String(data.uuid),
       external_number: data.build_number ?? null,
+      rate_limit_remaining: rateLimit?.rateLimitRemaining ?? null,
+      rate_limit_limit: rateLimit?.rateLimitLimit ?? null,
+      rate_limit_reset_at: rateLimit?.rateLimitResetAt ?? null,
       dispatchedAt,
     };
   }
 
   if (selected.provider === 'github') {
     if (routeDecision.tier === 'D_FMRL_LAST_RESORT') {
-      const controllerRepo = String(request.controllerRepo || `${String(request.repository || '').split('/')[0]}/ATAX`);
+      const repo = String(request.repository || '').trim();
+      if (!repo || /\/ATAX$/i.test(repo)) {
+        throw new Error('ATAX itself is never a CI target; FMRL requires a non-ATAX repository.');
+      }
       const sha = String(request.ref || '').trim();
       if (!/^[0-9a-f]{40}$/.test(sha)) {
-        throw new Error('Tier D FMRL dispatch requires exact 40-character commit SHA in request.ref.');
+        throw new Error('Tier D FMRL dispatch requires exact 40-character lowercase commit SHA in request.ref.');
       }
-      const requestId = crypto.randomUUID();
-      const { res } = await fetchJsonWithTimeout(
+      const requestId = randomUuid();
+      const fmrlMode = request.mode && ['direct', 'workflow'].includes(request.mode) ? request.mode : 'direct';
+      const fmrlWorkspaceAccount = {
+        provider: 'github',
+        alias: selected.alias,
+        identity: selected.identity ?? null,
+        account_id: credentialEntry.accountId ?? selected.accountId ?? null,
+      };
+
+      // Integrate with Agent 3's canonical 48h pooled FMRL lifecycle when db is available
+      if (request.db && typeof request.db.rpc === 'function') {
+        const pool = await ensureGithubFmrlPool({
+          db: request.db,
+          fetcher,
+          selected: { alias: selected.alias, token: credentialEntry.token },
+          secretWriter: request.secretWriter,
+        });
+        await configureGithubFmrlRun({
+          db: request.db,
+          fetcher,
+          selected: { alias: selected.alias, token: credentialEntry.token },
+          pool,
+          requestId,
+          repository: repo,
+          ref: sha,
+          event: String(request.event || 'push'),
+          workflow: String(request.workflow || ''),
+          mode: fmrlMode,
+          branch: request.branch || '',
+          secretWriter: request.secretWriter,
+        });
+        const { res, networkError, rateLimit } = await fetchJsonWithTimeout(
+          fetcher,
+          `https://api.github.com/repos/${pool.repository_full_name}/actions/workflows/fmrl-pool.yml/dispatches`,
+          {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ ref: 'main', inputs: { request_id: requestId, mode: fmrlMode } }),
+          }
+        );
+        if (!res?.ok) {
+          throw makeHttpError(`FMRL pooled workflow dispatch failed (HTTP ${res?.status || 502}).`, res, networkError);
+        }
+        return {
+          execution_id: requestId,
+          request_id: requestId,
+          tier: 'D_FMRL_LAST_RESORT',
+          provider: 'github',
+          alias: selected.alias,
+          ci_execution_provider: 'fmrl_disposable_workspace',
+          fmrl_workspace_account: fmrlWorkspaceAccount,
+          pool_repository: pool.repository_full_name,
+          pool_expires_at: pool.expires_at ?? null,
+          target_repository: repo,
+          target_ref: sha,
+          capability: 'ci_cd',
+          status: 'dispatch_accepted_not_executed',
+          external_run_id: requestId,
+          cleanup_verified: false,
+          rate_limit_remaining: rateLimit?.rateLimitRemaining ?? null,
+          rate_limit_limit: rateLimit?.rateLimitLimit ?? null,
+          rate_limit_reset_at: rateLimit?.rateLimitResetAt ?? null,
+          dispatchedAt,
+        };
+      }
+
+      const controllerRepo = String(request.controllerRepo || `${repo.split('/')[0]}/ATAX`);
+      const { res, networkError, rateLimit } = await fetchJsonWithTimeout(
         fetcher,
         `https://api.github.com/repos/${controllerRepo}/actions/workflows/private-repo-ci.yml/dispatches`,
         {
@@ -1093,7 +1251,7 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
           body: JSON.stringify({
             ref: 'main',
             inputs: {
-              repository: String(request.repository || ''),
+              repository: repo,
               ref: sha,
               event: String(request.event || 'push'),
               workflow: String(request.workflow || ''),
@@ -1103,24 +1261,32 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
         }
       );
       if (!res?.ok) {
-        throw new Error(`FMRL controller dispatch failed (HTTP ${res?.status || 502}).`);
+        throw makeHttpError(`FMRL controller dispatch failed (HTTP ${res?.status || 502}).`, res, networkError);
       }
       return {
         execution_id: requestId,
+        request_id: requestId,
         tier: 'D_FMRL_LAST_RESORT',
         provider: 'github',
         alias: selected.alias,
+        ci_execution_provider: 'fmrl_disposable_workspace',
+        fmrl_workspace_account: fmrlWorkspaceAccount,
+        target_repository: repo,
+        target_ref: sha,
         capability: 'ci_cd',
         status: 'dispatch_accepted_not_executed',
         external_run_id: requestId,
         cleanup_verified: false,
+        rate_limit_remaining: rateLimit?.rateLimitRemaining ?? null,
+        rate_limit_limit: rateLimit?.rateLimitLimit ?? null,
+        rate_limit_reset_at: rateLimit?.rateLimitResetAt ?? null,
         dispatchedAt,
       };
     }
 
     const repo = String(request.repository || '').trim();
     const workflow = String(request.workflow || 'ci.yml').trim();
-    const { res } = await fetchJsonWithTimeout(
+    const { res, networkError, rateLimit } = await fetchJsonWithTimeout(
       fetcher,
       `https://api.github.com/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`,
       {
@@ -1130,16 +1296,21 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
       }
     );
     if (!res?.ok) {
-      throw new Error(`GitHub Actions workflow dispatch failed (HTTP ${res?.status || 502}).`);
+      throw makeHttpError(`GitHub Actions workflow dispatch failed (HTTP ${res?.status || 502}).`, res, networkError);
     }
     return {
-      execution_id: `gha-${crypto.randomUUID()}`,
+      execution_id: `gha-${randomUuid()}`,
       tier: 'C_GITHUB_ACTIONS',
       provider: 'github',
+      ci_execution_provider: 'github_actions',
+      fmrl_workspace_account: null,
       alias: selected.alias,
       capability: 'ci_cd',
       status: 'dispatched',
       external_run_id: null,
+      rate_limit_remaining: rateLimit?.rateLimitRemaining ?? null,
+      rate_limit_limit: rateLimit?.rateLimitLimit ?? null,
+      rate_limit_reset_at: rateLimit?.rateLimitResetAt ?? null,
       dispatchedAt,
     };
   }
@@ -1157,6 +1328,8 @@ export async function inspectRemoteCi(executionRecord = {}, credentialEntry = nu
     return {
       execution_id: executionRecord.execution_id,
       provider,
+      ci_execution_provider: 'local_runtime',
+      fmrl_workspace_account: null,
       alias,
       status: executionRecord.status || 'completed',
       conclusion: 'local_verified',
@@ -1183,6 +1356,7 @@ export async function inspectRemoteCi(executionRecord = {}, credentialEntry = nu
     return {
       execution_id: runId,
       provider,
+      ci_execution_provider: 'circleci',
       alias,
       status: primary?.status || 'running',
       workflows: workflows.map((w) => ({ id: w.id, name: w.name, status: w.status, created_at: w.created_at, stopped_at: w.stopped_at })),
@@ -1193,7 +1367,7 @@ export async function inspectRemoteCi(executionRecord = {}, credentialEntry = nu
   if (provider === 'azure_devops') {
     const org = String(executionRecord.org || meta.org || credentialEntry.accountId || '').trim();
     const project = String(executionRecord.project || meta.project || '').trim();
-    const pipelineId = String(executionRecord.pipelineId || meta.default_pipeline_id || '').trim();
+    const pipelineId = String(executionRecord.pipelineId ?? executionRecord.definitionId ?? meta.default_pipeline_id ?? '').trim();
     const { res, data } = await fetchJsonWithTimeout(
       fetcher,
       `https://dev.azure.com/${encodeURIComponent(org)}/${encodeURIComponent(project)}/_apis/pipelines/${encodeURIComponent(pipelineId)}/runs/${encodeURIComponent(runId)}?api-version=7.1`,
@@ -1203,6 +1377,7 @@ export async function inspectRemoteCi(executionRecord = {}, credentialEntry = nu
     return {
       execution_id: runId,
       provider,
+      ci_execution_provider: 'azure_devops',
       alias,
       status: data?.state || 'unknown',
       conclusion: data?.result || null,
@@ -1223,6 +1398,7 @@ export async function inspectRemoteCi(executionRecord = {}, credentialEntry = nu
     return {
       execution_id: runId,
       provider,
+      ci_execution_provider: 'gitlab',
       alias,
       status: data?.status || 'unknown',
       conclusion: data?.status || null,
@@ -1246,6 +1422,7 @@ export async function inspectRemoteCi(executionRecord = {}, credentialEntry = nu
     return {
       execution_id: runId,
       provider,
+      ci_execution_provider: 'bitbucket',
       alias,
       status: data?.state?.name || 'unknown',
       conclusion: data?.state?.result?.name || null,
@@ -1265,6 +1442,7 @@ export async function inspectRemoteCi(executionRecord = {}, credentialEntry = nu
     return {
       execution_id: runId,
       provider,
+      ci_execution_provider: 'google_cloud',
       alias,
       status: data?.status || 'UNKNOWN',
       external_url: data?.logUrl || null,
@@ -1272,22 +1450,94 @@ export async function inspectRemoteCi(executionRecord = {}, credentialEntry = nu
     };
   }
 
-  if (provider === 'github' && executionRecord.repository && runId && /^\d+$/.test(runId)) {
-    const { res, data } = await fetchJsonWithTimeout(
-      fetcher,
-      `https://api.github.com/repos/${executionRecord.repository}/actions/runs/${runId}`,
-      { method: 'GET', headers }
-    );
-    if (!res?.ok) throw new Error(`GitHub Actions inspect failed (HTTP ${res?.status || 502}).`);
-    return {
-      execution_id: runId,
-      provider,
-      alias,
-      status: data?.status || 'unknown',
-      conclusion: data?.conclusion || null,
-      external_url: data?.html_url || null,
-      checkedAt,
-    };
+  if (provider === 'github') {
+    const isFmrl =
+      executionRecord.tier === 'D_FMRL_LAST_RESORT' ||
+      Boolean(executionRecord.pool_repository) ||
+      (/^[a-f0-9-]{36}$/i.test(runId) && Boolean(executionRecord.db));
+
+    if (isFmrl) {
+      let poolRepository = executionRecord.pool_repository || null;
+      let poolExpiresAt = executionRecord.pool_expires_at || null;
+      if (!poolRepository && executionRecord.db && typeof executionRecord.db.rpc === 'function') {
+        const record = await executionRecord.db.rpc('atax_fmrl_run_get_v1', { request_id_in: runId });
+        if (record) {
+          poolRepository = record.repository_full_name;
+          poolExpiresAt = record.pool_expires_at ?? poolExpiresAt;
+        }
+      }
+      if (poolRepository) {
+        const { res, data } = await fetchJsonWithTimeout(
+          fetcher,
+          `https://api.github.com/repos/${poolRepository}/actions/workflows/fmrl-pool.yml/runs?event=workflow_dispatch&per_page=100`,
+          { method: 'GET', headers }
+        );
+        if (!res?.ok) throw new Error(`FMRL pooled run list failed (HTTP ${res?.status || 502}).`);
+        const run = (data?.workflow_runs || []).find((x) =>
+          String(x.name || x.display_title || '').includes(runId)
+        );
+        if (!run) {
+          return {
+            execution_id: runId,
+            request_id: runId,
+            tier: 'D_FMRL_LAST_RESORT',
+            provider: 'github',
+            ci_execution_provider: 'fmrl_disposable_workspace',
+            fmrl_workspace_account: { provider: 'github', alias },
+            alias,
+            pool_repository: poolRepository,
+            pool_expires_at: poolExpiresAt,
+            status: 'awaiting_github_run_discovery',
+            cleanup_verified: true,
+            checkedAt,
+          };
+        }
+        if (executionRecord.db && typeof executionRecord.db.rpc === 'function') {
+          await executionRecord.db.rpc('atax_fmrl_run_update_v1', {
+            request_id_in: runId,
+            status_in: run.status || 'unknown',
+            github_run_id_in: run.id,
+            conclusion_in: run.conclusion || null,
+          });
+        }
+        return {
+          execution_id: runId,
+          request_id: runId,
+          tier: 'D_FMRL_LAST_RESORT',
+          provider: 'github',
+          ci_execution_provider: 'fmrl_disposable_workspace',
+          fmrl_workspace_account: { provider: 'github', alias },
+          alias,
+          pool_repository: poolRepository,
+          pool_expires_at: poolExpiresAt,
+          run_id: run.id,
+          status: run.status || 'unknown',
+          conclusion: run.conclusion || null,
+          external_url: run.html_url || null,
+          cleanup_verified: true,
+          checkedAt,
+        };
+      }
+    }
+
+    if (executionRecord.repository && runId && /^\d+$/.test(runId)) {
+      const { res, data } = await fetchJsonWithTimeout(
+        fetcher,
+        `https://api.github.com/repos/${executionRecord.repository}/actions/runs/${runId}`,
+        { method: 'GET', headers }
+      );
+      if (!res?.ok) throw new Error(`GitHub Actions inspect failed (HTTP ${res?.status || 502}).`);
+      return {
+        execution_id: runId,
+        provider,
+        ci_execution_provider: 'github_actions',
+        alias,
+        status: data?.status || 'unknown',
+        conclusion: data?.conclusion || null,
+        external_url: data?.html_url || null,
+        checkedAt,
+      };
+    }
   }
 
   return {

@@ -1,5 +1,5 @@
--- Restore unified-principal execution in socket_claim_child while preserving the
--- 90-second lease and stale-heartbeat takeover threshold from 20261205200000_worksocket_90s_lease.sql.
+-- Restore same-principal execution in public.socket_claim_child while preserving the 90-second lease
+-- introduced by 20261205200000_worksocket_90s_lease.sql.
 
 create or replace function public.socket_claim_child(
   child_in uuid,
@@ -14,14 +14,12 @@ as $$
 declare v_inv public.socket_invocations; v_child public.tasks;
         v_atom public.socket_atomizations; v_token uuid:=gen_random_uuid();
 begin
-  v_inv:=public.socket_require_invocation(invocation_in,secret_in,array['worker','atomizer','executor','verifier']);
+  v_inv:=public.socket_require_invocation(invocation_in,secret_in,array['executor','worker']);
   select * into v_child from public.tasks where id=child_in for update;
   select a.* into v_atom from public.socket_atomizations a
     join public.socket_atomization_children c on c.parent_task_id=a.parent_task_id
     where c.child_task_id=child_in;
   if not found then raise exception 'Not an atomised child'; end if;
-  -- The atomiser may also execute descendants; live child fencing and
-  -- child-grant checks below remain mandatory.
   if v_child.task_role<>'execution' or v_child.loop_script_status<>'ready'
     or v_child.attempt_count>=v_child.max_attempts
     or exists(select 1 from public.socket_atomizations where parent_task_id=child_in)

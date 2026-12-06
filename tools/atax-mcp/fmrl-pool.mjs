@@ -2,8 +2,7 @@ import nacl from './vendor/sealed-box.mjs';
 
 const API = 'https://api.github.com';
 const WORKFLOW_PATH = '.github/workflows/fmrl-pool.yml';
-const DEFAULT_POOL_TTL_HOURS = 48;
-const MAX_POOL_TTL_HOURS = 720;
+const POOL_TTL_HOURS = 48;
 const NAME_SAFE = /^[A-Za-z0-9_.-]{1,100}$/;
 
 const POOL_WORKFLOW = [
@@ -14,7 +13,7 @@ const POOL_WORKFLOW = [
   '  workflow_dispatch:',
   '    inputs:',
   '      request_id: { required: true, type: string }',
-  '      mode: { required: false, default: direct, type: string }',
+    '      mode: { required: false, default: direct, type: string }',
   '',
   'concurrency:',
   '  group: fmrl-pool-${{ github.repository }}',
@@ -29,132 +28,57 @@ const POOL_WORKFLOW = [
   '    runs-on: ubuntu-latest',
   '    timeout-minutes: 60',
   '    env:',
+  '      FMRL_TARGET_REPOSITORY: ${{ secrets.FMRL_TARGET_REPOSITORY }}',
+  '      FMRL_TARGET_REF: ${{ secrets.FMRL_TARGET_REF }}',
+  '      FMRL_TARGET_EVENT: ${{ secrets.FMRL_TARGET_EVENT }}',
+  '      FMRL_TARGET_WORKFLOW: ${{ secrets.FMRL_TARGET_WORKFLOW }}',
   '      FMRL_EXECUTION_MODE: ${{ secrets.FMRL_EXECUTION_MODE }}',
+  '      FMRL_TARGET_BRANCH: ${{ secrets.FMRL_TARGET_BRANCH }}',
   '    steps:',
-  '      - name: Verify secret-bound private identity and exact commit',
-  '        env:',
-  '          TARGET_REPOSITORY: ${{ secrets.FMRL_TARGET_REPOSITORY }}',
-  '          TARGET_REF: ${{ secrets.FMRL_TARGET_REF }}',
+  '      - name: Checkout exact private target',
+  '        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683',
+  '        with:',
+  '          repository: ${{ secrets.FMRL_TARGET_REPOSITORY }}',
+  '          ref: ${{ secrets.FMRL_TARGET_REF }}',
+  '          token: ${{ secrets.FMRL_PRIVATE_REPO_TOKEN }}',
+  '          path: target',
+  '          persist-credentials: false',
+  '      - name: Verify exact target revision',
   '        shell: bash',
   '        run: |',
   '          set -euo pipefail',
-  '          [[ "$TARGET_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]',
-  '          [[ "$TARGET_REF" =~ ^[0-9a-f]{40}$ ]]',
-  '          [[ "$FMRL_EXECUTION_MODE" =~ ^(direct|workflow)$ ]]',
-  '      - name: Clone exact private target at runtime',
-  '        env:',
-  '          FMRL_PRIVATE_REPO_TOKEN: ${{ secrets.FMRL_PRIVATE_REPO_TOKEN }}',
-  '          TARGET_REPOSITORY: ${{ secrets.FMRL_TARGET_REPOSITORY }}',
-  '          TARGET_REF: ${{ secrets.FMRL_TARGET_REF }}',
-  '        shell: bash',
-  '        run: |',
-  '          set -euo pipefail',
-  '          test -n "$FMRL_PRIVATE_REPO_TOKEN"',
-  '          rm -rf target',
-  '          askpass="$(mktemp)"',
-  '          trap \'rm -f "$askpass" /tmp/fmrl-clone-private.log\' EXIT',
-  '          cat > "$askpass" <<\'ASKPASS\'',
-  '          #!/usr/bin/env bash',
-  '          case "$1" in',
-  '            *Username*) printf %s \'x-access-token\' ;;',
-  '            *Password*) printf %s "$FMRL_PRIVATE_REPO_TOKEN" ;;',
-  '            *) exit 1 ;;',
-  '          esac',
-  '          ASKPASS',
-  '          chmod 700 "$askpass"',
-  '          export GIT_ASKPASS="$askpass" GIT_TERMINAL_PROMPT=0',
-  '          if ! git -c credential.helper= clone --no-checkout "https://github.com/$TARGET_REPOSITORY.git" target >/tmp/fmrl-clone-private.log 2>&1; then',
-  '            echo "FMRL private clone failed (details suppressed)" >&2',
-  '            exit 1',
-  '          fi',
-  '          if ! git -C target -c credential.helper= fetch --no-tags origin "$TARGET_REF" >>/tmp/fmrl-clone-private.log 2>&1; then',
-  '            echo "FMRL exact private SHA fetch failed (details suppressed)" >&2',
-  '            exit 1',
-  '          fi',
-  '          if ! git -C target checkout --detach FETCH_HEAD >>/tmp/fmrl-clone-private.log 2>&1; then',
-  '            echo "FMRL exact private SHA checkout failed (details suppressed)" >&2',
-  '            exit 1',
-  '          fi',
-  '          test "$(git -C target rev-parse HEAD)" = "$TARGET_REF"',
-  '          rm -f /tmp/fmrl-clone-private.log',
-  '          echo "FMRL exact target revision verified without exposing its value"',
+  '          test "$(git -C target rev-parse HEAD)" = "$FMRL_TARGET_REF"',
+  '          echo "FMRL exact target revision verified"',
   '      - name: Execute portable CI gates',
   "        if: env.FMRL_EXECUTION_MODE == 'direct'",
   '        shell: bash',
   '        run: |',
   '          set -euo pipefail',
-  '          set +e',
-  '          (',
-  '            set -euo pipefail',
-  '            cd target',
-  '            test -f package.json',
-  '            if [[ -f pnpm-lock.yaml ]]; then corepack enable; pnpm install --frozen-lockfile; PM=pnpm; elif [[ -f package-lock.json ]]; then npm ci --include=optional --no-audit --no-fund; PM=npm; else exit 2; fi',
-  '            for gate in lint typecheck build test; do',
-  '              if node -e "const s=require(\'./package.json\').scripts||{}; process.exit(s[process.argv[1]]?0:1)" "$gate"; then',
-  '                "$PM" run "$gate"',
-  '              fi',
-  '            done',
-  '          ) >/tmp/fmrl-direct-raw.log 2>&1',
-  '          status=$?',
-  '          set -e',
-  '          echo "FMRL direct suite: $([[ $status == 0 ]] && echo PASS || echo FAIL); exit=$status"',
-  '          echo "FMRL coverage: frozen install plus portable package scripts; NOT full workflow parity"',
-  '          rm -f /tmp/fmrl-direct-raw.log',
-  '          exit "$status"',
+  '          cd target',
+  '          test -f package.json',
+  '          if [[ -f pnpm-lock.yaml ]]; then corepack enable; pnpm install --frozen-lockfile; PM=pnpm; elif [[ -f package-lock.json ]]; then npm ci --include=optional --no-audit --no-fund; PM=npm; else exit 2; fi',
+  '          for gate in lint typecheck build test; do',
+  "            if node -e \"const s=require('./package.json').scripts||{}; process.exit(s[process.argv[1]]?0:1)\" \"$gate\"; then",
+  '              "$PM" run "$gate"',
+  '            fi',
+  '          done',
   '      - name: Execute requested target workflow',
   "        if: env.FMRL_EXECUTION_MODE == 'workflow'",
-  '        env:',
-  '          TARGET_EVENT: ${{ secrets.FMRL_TARGET_EVENT }}',
-  '          TARGET_WORKFLOW: ${{ secrets.FMRL_TARGET_WORKFLOW }}',
   '        shell: bash',
   '        run: |',
   '          set -euo pipefail',
-  '          test -n "$TARGET_WORKFLOW"',
-  '          test -f "target/.github/workflows/$TARGET_WORKFLOW"',
+  '          test -n "$FMRL_TARGET_WORKFLOW"',
+  '          test -f "target/.github/workflows/$FMRL_TARGET_WORKFLOW"',
   '          cd target',
   '          curl -fsSL --retry 5 --retry-delay 3 --connect-timeout 20 --max-time 180 https://github.com/nektos/act/releases/download/v0.2.89/act_Linux_x86_64.tar.gz -o /tmp/act.tar.gz',
   '          echo "0191d6f1f3b716b5c55820032605d05fc3c1cdbf581ebeff655019e5dd1524c0  /tmp/act.tar.gz" | sha256sum -c -',
   '          tar -xzf /tmp/act.tar.gz -C /tmp act',
   '          sudo install -m 0755 /tmp/act /usr/local/bin/act',
-  '          set +e',
-  '          act "$TARGET_EVENT" --bind --directory "$PWD" --platform "ubuntu-latest=catthehacker/ubuntu:act-latest" -W ".github/workflows/$TARGET_WORKFLOW" >/tmp/fmrl-nested-raw.log 2>&1',
-  '          nested_status=$?',
-  '          set -e',
-  '          echo "FMRL nested execution diagnostic: raw target output suppressed"',
-  '          rm -f /tmp/fmrl-nested-raw.log',
-  '          exit "$nested_status"',
+  '          act "$FMRL_TARGET_EVENT" --bind --directory "$PWD" --platform "ubuntu-latest=catthehacker/ubuntu:act-latest" -W ".github/workflows/$FMRL_TARGET_WORKFLOW"',
   '      - name: Remove private checkout',
   '        if: always()',
-  '        run: |',
-  '          set -euo pipefail',
-  '          sudo rm -rf -- target',
-  '          test ! -e target',
+  '        run: sudo rm -rf -- target',
 ].join('\n');
-
-export function resolvePoolTtlHours(env = {}, requestedHours = undefined) {
-  const raw = requestedHours !== undefined && requestedHours !== null
-    ? requestedHours
-    : (env.FMRL_POOL_TTL_HOURS ?? env.FMRL_RETENTION_HOURS);
-  if (raw === undefined || raw === null || String(raw).trim() === '') {
-    return DEFAULT_POOL_TTL_HOURS;
-  }
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed <= 0 || parsed > MAX_POOL_TTL_HOURS) {
-    throw new Error(`FMRL pool TTL hours must be > 0 and <= ${MAX_POOL_TTL_HOURS}`);
-  }
-  return parsed;
-}
-
-export async function workflowDigestHex(content = POOL_WORKFLOW) {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) {
-    let h = 0;
-    for (let i = 0; i < content.length; i++) h = (Math.imul(31, h) + content.charCodeAt(i)) | 0;
-    return `fallback-${(h >>> 0).toString(16)}`;
-  }
-  const digest = await subtle.digest('SHA-256', new TextEncoder().encode(content));
-  return Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, '0')).join('');
-}
 
 function headers(token) {
   return {
@@ -166,59 +90,42 @@ function headers(token) {
   };
 }
 
-async function gh(fetcher, url, token, method = 'GET', body) {
-  const response = await fetcher(url, {
-    method,
-    headers: headers(token),
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  let data = null;
-  try { data = await response.json(); } catch {}
-  if (!response.ok) {
-    throw new Error(
-      'GitHub API ' + method + ' failed (HTTP ' + response.status + ')' + (data?.message ? ': ' + data.message : '')
-    );
-  }
+async function gh(fetcher, url, token, method='GET', body) {
+  const response=await fetcher(url,{method,headers:headers(token),...(body===undefined?{}:{body:JSON.stringify(body)})});
+  let data=null;
+  try { data=await response.json(); } catch {}
+  if(!response.ok) throw new Error('GitHub API ' + method + ' failed (HTTP ' + response.status + ')' + (data?.message ? ': ' + data.message : ''));
   return data;
 }
 
-async function verify404(fetcher, repository, independentToken = null, preDeletedConfirmed = false) {
-  const response = await fetcher(API + '/repos/' + repository, {
-    headers: {
-      accept: 'application/vnd.github+json',
-      'x-github-api-version': '2022-11-28',
-      'user-agent': 'atax-fmrl-pool-controller',
-    },
+async function verify404(fetcher, repository) {
+  const response=await fetcher(API + '/repos/' + repository,{
+    headers:{accept:'application/vnd.github+json','x-github-api-version':'2022-11-28','user-agent':'atax-fmrl-pool-controller'}
   });
-  if (response.status === 404) return;
-  if ((response.status === 403 || response.status === 429) && preDeletedConfirmed && independentToken) {
-    const authRes = await fetcher(API + '/repos/' + repository, { headers: headers(independentToken) });
-    if (authRes.status === 404) return;
-  }
-  throw new Error('FMRL pool deletion was not independently verified (HTTP ' + response.status + ')');
+  if(response.status!==404) throw new Error('FMRL pool deletion was not independently verified (HTTP ' + response.status + ')');
 }
 
 async function putFile(fetcher, repository, path, content, token, message) {
-  await gh(fetcher, API + '/repos/' + repository + '/contents/' + path, token, 'PUT', {
+  await gh(fetcher,API + '/repos/' + repository + '/contents/' + path,token,'PUT',{
     message,
-    content: Buffer.from(content, 'utf8').toString('base64'),
-    branch: 'main',
+    content:Buffer.from(content,'utf8').toString('base64'),
+    branch:'main'
   });
 }
 
 async function putSecret(fetcher, repository, token, name, value) {
-  const key = await gh(fetcher, API + '/repos/' + repository + '/actions/secrets/public-key', token);
-  const publicKey = Uint8Array.from(atob(key.key), (c) => c.charCodeAt(0));
-  const encrypted = nacl.seal(new TextEncoder().encode(String(value)), publicKey);
-  await gh(fetcher, API + '/repos/' + repository + '/actions/secrets/' + encodeURIComponent(name), token, 'PUT', {
-    encrypted_value: btoa(String.fromCharCode(...encrypted)),
-    key_id: key.key_id,
+  const key=await gh(fetcher,API + '/repos/' + repository + '/actions/secrets/public-key',token);
+  const publicKey=Uint8Array.from(atob(key.key),c=>c.charCodeAt(0));
+  const encrypted=nacl.seal(new TextEncoder().encode(String(value)),publicKey);
+  await gh(fetcher,API + '/repos/' + repository + '/actions/secrets/' + encodeURIComponent(name),token,'PUT',{
+    encrypted_value:btoa(String.fromCharCode(...encrypted)),
+    key_id:key.key_id,
   });
 }
 
 function poolName(alias) {
-  const suffix = Math.random().toString(36).slice(2, 10).toUpperCase();
-  const clean = String(alias || 'ACCOUNT').replace(/[^A-Za-z0-9-]/g, '-').slice(0, 45);
+  const suffix=Math.random().toString(36).slice(2,10).toUpperCase();
+  const clean=String(alias||'ACCOUNT').replace(/[^A-Za-z0-9-]/g,'-').slice(0,45);
   return 'FMRL-POOL-' + clean + '-' + suffix;
 }
 
@@ -227,197 +134,65 @@ async function deleteRepoAllow404(fetcher, repository, token) {
   if (response.status === 204 || response.status === 404) return;
   let data = null;
   try { data = await response.json(); } catch {}
-  throw new Error(
-    'GitHub API DELETE failed (HTTP ' + response.status + ')' + (data?.message ? ': ' + data.message : '')
-  );
+  throw new Error('GitHub API DELETE failed (HTTP ' + response.status + ')' + (data?.message ? ': ' + data.message : ''));
 }
 
-async function retirePoolWith404({ db, fetcher, repositoryFullName, poolId, token }) {
-  await deleteRepoAllow404(fetcher, repositoryFullName, token);
-  await verify404(fetcher, repositoryFullName);
-  await db.rpc('atax_fmrl_pool_retire_v1', { pool_id_in: poolId });
-}
-
-export async function ensureGithubFmrlPool({
-  db,
-  fetcher,
-  selected,
-  sourceRepository = null,
-  purpose = 'ci',
-  requestId = null,
-  env = {},
-  ttlHours = undefined,
-  cloneToken = null,
-  secretWriter = putSecret,
-}) {
-  const effectiveTtl = resolvePoolTtlHours(env, ttlHours);
-  const securityHash = await workflowDigestHex(POOL_WORKFLOW);
-  const leaseParams = {
-    provider_in: 'github',
-    account_alias_in: selected.alias,
-    ...(sourceRepository ? { source_repository_in: sourceRepository } : {}),
-    ...(purpose && purpose !== 'ci' ? { purpose_in: purpose } : {}),
-    ...(requestId ? { request_id_in: requestId } : {}),
-  };
-
-  const leased = await db.rpc('atax_fmrl_pool_lease_v1', leaseParams);
-  if (leased?.status === 'active') {
-    if (sourceRepository && leased.source_repository && leased.source_repository.toLowerCase() !== sourceRepository.toLowerCase()) {
-      throw new Error('FMRL pool source repository isolation violation');
-    }
-    return leased;
+export async function ensureGithubFmrlPool({db,fetcher,selected,secretWriter=putSecret}) {
+  const leased=await db.rpc('atax_fmrl_pool_lease_v1',{provider_in:'github',account_alias_in:selected.alias});
+  if(leased?.status==='active') return leased;
+  if(leased?.status==='expired' && leased.repository_full_name) {
+    await deleteRepoAllow404(fetcher,leased.repository_full_name,selected.token);
+    await verify404(fetcher,leased.repository_full_name);
+    await db.rpc('atax_fmrl_pool_retire_v1',{pool_id_in:leased.pool_id});
   }
-
-  if (leased?.status === 'busy') {
-    throw new Error(
-      `FMRL workspace ${leased.repository_full_name} is currently leased by active run ${leased.active_run_id}; refusing concurrent mutation.`
-    );
-  }
-
-  if (
-    (leased?.status === 'expired' || leased?.status === 'abandoned' || leased?.status === 'failed' || leased?.status === 'incompatible') &&
-    leased.repository_full_name
-  ) {
-    await retirePoolWith404({
-      db,
-      fetcher,
-      repositoryFullName: leased.repository_full_name,
-      poolId: leased.pool_id,
-      token: selected.token,
-    });
-  }
-
-  const identity = await gh(fetcher, API + '/user', selected.token);
-  const name = poolName(selected.alias);
-  const created = await gh(fetcher, API + '/user/repos', selected.token, 'POST', {
+  const identity=await gh(fetcher,API + '/user',selected.token);
+  const name=poolName(selected.alias);
+  const created=await gh(fetcher,API + '/user/repos',selected.token,'POST',{
     name,
-    description: 'ATAX FMRL pooled CI bridge; public by design, no source code.',
-    private: false,
-    auto_init: true,
+    description:'ATAX FMRL pooled CI bridge; public by design, no source code.',
+    private:false,
+    auto_init:true,
   });
-
   try {
-    if (created.full_name !== identity.login + '/' + name) {
-      throw new Error('FMRL pool owner verification failed');
-    }
-    await putFile(fetcher, created.full_name, WORKFLOW_PATH, POOL_WORKFLOW, selected.token, 'chore: install ATAX FMRL pooled CI bridge');
-    await secretWriter(fetcher, created.full_name, selected.token, 'FMRL_PRIVATE_REPO_TOKEN', cloneToken || selected.token);
-    return await db.rpc('atax_fmrl_pool_register_v1', {
-      provider_in: 'github',
-      account_alias_in: selected.alias,
-      repository_provider_in: 'github',
-      repository_full_name_in: created.full_name,
-      ...(sourceRepository ? { source_repository_in: sourceRepository } : {}),
-      ...(purpose && purpose !== 'ci' ? { purpose_in: purpose } : {}),
-      ...(sourceRepository ? { security_config_hash_in: securityHash, owner_login_in: identity.login, ttl_hours_in: effectiveTtl } : {}),
-      ...(requestId ? { request_id_in: requestId } : {}),
+    if(created.full_name!==identity.login + '/' + name) throw new Error('FMRL pool owner verification failed');
+    await putFile(fetcher,created.full_name,WORKFLOW_PATH,POOL_WORKFLOW,selected.token,'chore: install ATAX FMRL pooled CI bridge');
+    await secretWriter(fetcher,created.full_name,selected.token,'FMRL_PRIVATE_REPO_TOKEN',selected.token);
+    return await db.rpc('atax_fmrl_pool_register_v1',{
+      provider_in:'github',
+      account_alias_in:selected.alias,
+      repository_provider_in:'github',
+      repository_full_name_in:created.full_name,
     });
   } catch (err) {
-    try {
-      await deleteRepoAllow404(fetcher, created.full_name, selected.token);
-      await verify404(fetcher, created.full_name);
-    } catch {}
+    try { await deleteRepoAllow404(fetcher,created.full_name,selected.token); } catch {}
     throw err;
   }
 }
 
-export async function releaseGithubFmrlPool({ db, fetcher, selected, poolId, requestId, repositoryFullName, outcome, checkoutCleaned }) {
-  const released = await db.rpc('atax_fmrl_pool_release_v1', {
-    pool_id_in: poolId,
-    request_id_in: requestId,
-    outcome_in: outcome,
-    checkout_cleaned_in: checkoutCleaned,
-  });
-  if (released?.status === 'retiring' && repositoryFullName) {
-    await retirePoolWith404({
-      db,
-      fetcher,
-      repositoryFullName,
-      poolId,
-      token: selected.token,
-    });
-    return { ...released, status: 'retired', cleanup_verified: true };
-  }
-  return released;
-}
-
-export async function cleanupExpiredGithubFmrlPools({ db, fetcher, selected }) {
-  const candidates = await db.rpc('atax_fmrl_pool_cleanup_candidates_v1', {
-    provider_in: 'github',
-    account_alias_in: selected.alias,
-  });
-  const deleted = [];
-  const failed = [];
-  for (const item of Array.isArray(candidates) ? candidates : []) {
-    try {
-      await retirePoolWith404({
-        db,
-        fetcher,
-        repositoryFullName: item.repository_full_name,
-        poolId: item.pool_id,
-        token: selected.token,
-      });
-      deleted.push(item.repository_full_name);
-    } catch (err) {
-      failed.push({ repository: item.repository_full_name, error: err.message });
-    }
-  }
-  if (failed.length > 0) {
-    throw new Error('FMRL pool cleanup verification failed: ' + failed.map((f) => `${f.repository} (${f.error})`).join(', '));
-  }
-  return { deleted, failed };
-}
-
-export async function configureGithubFmrlRun({
-  db,
-  fetcher,
-  selected,
-  pool,
-  requestId,
-  repository,
-  ref,
-  event,
-  workflow,
-  mode,
-  branch,
-  secretWriter = putSecret,
-}) {
-  if (!NAME_SAFE.test(pool.repository_full_name.split('/').pop() || '')) {
-    throw new Error('Invalid FMRL pool repository');
-  }
-  if (pool.source_repository && pool.source_repository.toLowerCase() !== repository.toLowerCase()) {
-    throw new Error('Refusing to configure FMRL run: pool is bound to a different source repository');
-  }
-  const values = [
-    ['FMRL_TARGET_REPOSITORY', repository],
-    ['FMRL_TARGET_REF', ref],
-    ['FMRL_TARGET_EVENT', event || 'push'],
-    ['FMRL_TARGET_WORKFLOW', workflow || ''],
-    ['FMRL_EXECUTION_MODE', mode || 'direct'],
-    ['FMRL_TARGET_BRANCH', branch || ''],
-    ['FMRL_REQUEST_ID', requestId],
+export async function configureGithubFmrlRun({db,fetcher,selected,pool,requestId,repository,ref,event,workflow,mode,branch,secretWriter=putSecret}) {
+  if(!NAME_SAFE.test((pool.repository_full_name.split('/').pop()||''))) throw new Error('Invalid FMRL pool repository');
+  const values=[
+    ['FMRL_TARGET_REPOSITORY',repository],
+    ['FMRL_TARGET_REF',ref],
+    ['FMRL_TARGET_EVENT',event||'push'],
+    ['FMRL_TARGET_WORKFLOW',workflow||''],
+    ['FMRL_EXECUTION_MODE',mode||'direct'],
+    ['FMRL_TARGET_BRANCH',branch||''],
+    ['FMRL_REQUEST_ID',requestId],
   ];
-  for (const item of values) {
-    await secretWriter(fetcher, pool.repository_full_name, selected.token, item[0], item[1]);
-  }
-  return db.rpc('atax_fmrl_run_register_v1', {
-    request_id_in: requestId,
-    pool_id_in: pool.pool_id,
-    provider_in: 'github',
-    account_alias_in: selected.alias,
-    repository_full_name_in: pool.repository_full_name,
-    target_repository_in: repository,
-    target_ref_in: ref,
-    mode_in: mode || 'direct',
-    workflow_in: workflow || null,
-    branch_in: branch || null,
+  for(const item of values) await secretWriter(fetcher,pool.repository_full_name,selected.token,item[0],item[1]);
+  return db.rpc('atax_fmrl_run_register_v1',{
+    request_id_in:requestId,
+    pool_id_in:pool.pool_id,
+    provider_in:'github',
+    account_alias_in:selected.alias,
+    repository_full_name_in:pool.repository_full_name,
+    target_repository_in:repository,
+    target_ref_in:ref,
+    mode_in:mode||'direct',
+    workflow_in:workflow||null,
+    branch_in:branch||null,
   });
 }
 
-export const fmrlPoolConstants = {
-  POOL_TTL_HOURS: DEFAULT_POOL_TTL_HOURS,
-  DEFAULT_POOL_TTL_HOURS,
-  MAX_POOL_TTL_HOURS,
-  WORKFLOW_PATH,
-  POOL_WORKFLOW,
-};
+export const fmrlPoolConstants={POOL_TTL_HOURS,WORKFLOW_PATH};

@@ -19,6 +19,10 @@ import {
   type ComputeRequestContract,
 } from '../tools/atax-mcp/gravity-router.mjs';
 import {
+  allocateCiExecution,
+  executeCiWithFailover,
+} from '../tools/atax-mcp/ci-allocator.mjs';
+import {
   executeBackupSync,
   validateBackupPolicy,
   type BackupPolicyInput,
@@ -1011,7 +1015,7 @@ export function createVaultService(
     if (isCicd) {
       return {
         router: 'ci_cd',
-        ...routeCicdExecution(overview.accounts, req),
+        ...allocateCiExecution(overview.accounts, req as Record<string, unknown>),
       };
     }
     return {
@@ -1037,32 +1041,75 @@ export function createVaultService(
   ) {
     const db = await open();
     const owner = await ownerSubject(db, suppliedOwner);
-    const evaluation = await evaluateRouting(owner, input);
+    const overview = await getCapabilityOverview(owner);
+    const req = input.request || {};
+    const isCicd = input.kind === 'ci_cd' || (!input.kind && (!req.capability || req.capability === 'ci_cd'));
 
-    if (evaluation.router === 'ci_cd') {
-      const cicdEval = evaluation as ReturnType<typeof routeCicdExecution> & { router: string };
+    if (isCicd) {
+      const cicdEval = {
+        router: 'ci_cd',
+        ...allocateCiExecution(overview.accounts, req as Record<string, unknown>),
+      } as ReturnType<typeof routeCicdExecution> & {
+        router: string;
+        ci_execution_provider?: string;
+        fmrl_workspace_account?: Record<string, unknown> | null;
+      };
       if (cicdEval.tier === 'A_LOCAL_RUNTIME') {
         return { ...cicdEval, dispatched: false };
       }
       if (!cicdEval.selected?.provider || !cicdEval.selected?.alias) {
         return { ...cicdEval, dispatched: false };
       }
-      const { accounts } = await loadRuntimeConfigValidated(db, owner);
-      const cred = accounts.find(
-        (a) => a.provider === cicdEval.selected?.provider && a.alias === cicdEval.selected?.alias
-      );
-      if (!cred) {
-        throw new VaultError('Selected routing account credential not available.', 404);
-      }
+      const { accounts: runtimeAccounts } = await loadRuntimeConfigValidated(db, owner);
       let execution: Record<string, unknown> | null = null;
+      let finalTier = cicdEval.tier;
+      let finalMode = cicdEval.execution_mode;
+      let finalProvider = cicdEval.selected.provider;
+      let finalAlias = cicdEval.selected.alias;
+      let finalWeight = cicdEval.selected.weight ?? null;
+      let finalUnit = cicdEval.selected.unit || 'units';
+      let finalRemaining = cicdEval.selected.remaining_native_quota ?? null;
+      let finalReason = cicdEval.reason;
+      let finalCiExecutionProvider = cicdEval.ci_execution_provider;
+      let finalFmrlAccount: Record<string, unknown> | null =
+        (cicdEval.fmrl_workspace_account as Record<string, unknown> | null) ?? null;
+      let attempts: unknown[] = [];
+      let failoverUsed = false;
+
       if (input.dispatch?.repository) {
-        execution = await dispatchRemoteCi(
-          cicdEval,
-          { token: cred.token, accountId: cred.accountId ?? null, metadata: cred.metadata ?? {} },
-          { ...input.dispatch, owner },
-          fetcher
-        );
+        const result = await executeCiWithFailover({
+          accounts: overview.accounts,
+          request: { ...(req as Record<string, unknown>), ...input.dispatch, owner, db },
+          resolveCredential: (prov: string, alias: string) => {
+            const cred = runtimeAccounts.find(
+              (a) => a.provider.toLowerCase() === prov.toLowerCase() && a.alias.toUpperCase() === alias.toUpperCase()
+            );
+            if (!cred?.token) {
+              throw new VaultError(`Selected routing account credential not available for ${prov}:${alias}.`, 404);
+            }
+            return { token: cred.token, accountId: cred.accountId ?? null, metadata: cred.metadata ?? {} };
+          },
+          fetcher,
+        });
+        const sel = (result.selected as Record<string, unknown> | null) || null;
+        if (!result.ok || !sel?.provider || !sel?.alias) {
+          throw new VaultError(String(result.reason || 'CI dispatch failed across eligible accounts.'), 502);
+        }
+        execution = (result.execution as Record<string, unknown>) || null;
+        finalTier = String(result.tier || finalTier);
+        finalMode = String(result.execution_mode || finalMode);
+        finalProvider = String(sel.provider);
+        finalAlias = String(sel.alias);
+        finalWeight = typeof sel.weight === 'number' ? sel.weight : finalWeight;
+        finalUnit = typeof sel.unit === 'string' ? sel.unit : finalUnit;
+        finalRemaining = typeof sel.remaining_native_quota === 'number' ? sel.remaining_native_quota : finalRemaining;
+        finalReason = String(result.reason || finalReason);
+        finalCiExecutionProvider = typeof result.ci_execution_provider === 'string' ? result.ci_execution_provider : finalCiExecutionProvider;
+        finalFmrlAccount = (result.fmrl_workspace_account as Record<string, unknown> | null) ?? null;
+        attempts = Array.isArray(result.attempts) ? result.attempts : [];
+        failoverUsed = Boolean(result.failover_used);
       }
+
       const executionRecordId = await safeRpc(
         db,
         'atax_mcp_routing_execution_record_v1',
@@ -1071,28 +1118,41 @@ export function createVaultService(
           execution_in: {
             router_kind: 'ci_cd',
             capability: 'ci_cd',
-            tier: cicdEval.tier,
-            execution_mode: cicdEval.execution_mode,
-            provider: cicdEval.selected.provider,
-            alias: cicdEval.selected.alias,
+            tier: finalTier,
+            execution_mode: finalMode,
+            provider: finalProvider,
+            alias: finalAlias,
             execution_id: execution?.execution_id || execution?.request_id || execution?.external_run_id || null,
             external_run_id: execution?.external_run_id ? String(execution.external_run_id) : null,
             status: execution?.status || execution?.state || 'planned',
-            weight: cicdEval.selected.weight ?? null,
-            reason: cicdEval.reason,
+            weight: finalWeight,
+            reason: finalReason,
             estimated_usage: {
-              unit: cicdEval.selected.unit || 'units',
-              remaining_before: cicdEval.selected.remaining_native_quota ?? null,
+              unit: finalUnit,
+              remaining_before: finalRemaining,
             },
             evidence: execution || { dry_run: true },
           },
         },
         null
       );
-      return { ...cicdEval, executionRecordId, execution };
+      return {
+        ...cicdEval,
+        tier: finalTier,
+        execution_mode: finalMode,
+        ci_execution_provider: finalCiExecutionProvider,
+        fmrl_workspace_account: finalFmrlAccount,
+        attempts,
+        failover_used: failoverUsed,
+        executionRecordId,
+        execution,
+      };
     }
 
-    const compEval = evaluation as ReturnType<typeof routeComputeExecution> & { router: string };
+    const compEval = {
+      router: 'compute',
+      ...routeComputeExecution(overview.accounts, req),
+    } as ReturnType<typeof routeComputeExecution> & { router: string };
     const executionRecordId = compEval.selected
       ? await safeRpc(
           db,
