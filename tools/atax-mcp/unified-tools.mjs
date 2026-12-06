@@ -25,6 +25,12 @@ import {
   buildUnifiedAccounts,
   resolveUnifiedCredential,
 } from './provider-accounts.mjs';
+import {
+  resolveCiAccountIdentities,
+  buildCiAccountInventory,
+  allocateCiExecution,
+  executeCiWithFailover,
+} from './ci-allocator.mjs';
 import { normalizeProviderManifestToServices } from './service-environment-adapter.mjs';
 
 const tool = (name, description, scope, inputSchema, invoke) => ({
@@ -66,6 +72,7 @@ function toRouterRequest(a = {}) {
     requiresExternalRepoIntegration: a.requires_external_repo_integration,
     preferredProviders: a.preferred_providers,
     explicitAccount: a.explicit_account,
+    fmrlAccount: a.fmrl_account,
     securityConstraints: a.security_constraints,
     localRuntimeAvailable: a.local_runtime_available,
     localRuntimeAuthorized: a.local_runtime_authorized,
@@ -413,6 +420,28 @@ export const unifiedTools = [
   ),
 
   tool(
+    'atax_ci_inventory',
+    'Build the canonical inventory of configured CI execution accounts, resolved identities, capabilities, quotas, health, and unavailable provider readiness.',
+    'atax:read',
+    schema({
+      visibility: { type: 'string', enum: ['public', 'private'] },
+      source_provider: { type: 'string', maxLength: 64 },
+      resolve_identities: { type: 'boolean' },
+    }),
+    async (a, db, p, ctx) => {
+      const usageRows = await safeLoadUsageRows(db, p);
+      let accounts = buildUnifiedAccounts(ctx.env, p, usageRows);
+      if (a.resolve_identities && ctx.fetcher) {
+        accounts = await resolveCiAccountIdentities(accounts, {
+          fetcher: ctx.fetcher,
+          resolveCredentialFn: (prov, alias) => resolveUnifiedCredential(ctx.env, p, prov, alias),
+        });
+      }
+      return buildCiAccountInventory(accounts, toRouterRequest({ ...a, capability: 'ci_cd' }));
+    }
+  ),
+
+  tool(
     'atax_routing_evaluate',
     'Evaluate capacity gravity routing for CI/CD (strict order: local runtime -> external CI -> GitHub Actions -> FMRL last resort) or Compute without executing.',
     'atax:read',
@@ -455,11 +484,13 @@ export const unifiedTools = [
       const req = toRouterRequest(a);
       const isCicd = a.kind === 'ci_cd' || (!a.kind && (!a.capability || a.capability === 'ci_cd'));
       if (isCicd) {
-        const decision = routeCicdExecution(accounts, req);
+        const decision = allocateCiExecution(accounts, req);
         return {
           router: 'ci_cd',
           tier: decision.tier,
           execution_mode: decision.execution_mode,
+          ci_execution_provider: decision.ci_execution_provider,
+          fmrl_workspace_account: decision.fmrl_workspace_account,
           fmrl_used: decision.fmrl_used,
           reason: decision.reason,
           selected: summarizeCandidate(decision.selected),
@@ -604,6 +635,7 @@ export const unifiedTools = [
       allow_direct_private_github_actions: { type: 'boolean' },
       force_fmrl: { type: 'boolean' },
       preferred_providers: { type: 'array', items: { type: 'string', maxLength: 64 }, maxItems: 20 },
+      fmrl_account: { type: 'string', maxLength: 48 },
       explicit_account: {
         type: 'object',
         properties: {
@@ -616,40 +648,18 @@ export const unifiedTools = [
     }),
     async (a, db, p, ctx) => {
       const usageRows = await safeLoadUsageRows(db, p);
-      const accounts = buildUnifiedAccounts(ctx.env, p, usageRows);
-      const decision = routeCicdExecution(accounts, toRouterRequest({ ...a, capability: 'ci_cd' }));
-
-      if (decision.tier === 'A_LOCAL_RUNTIME') {
-        return {
-          tier: decision.tier,
-          execution_mode: decision.execution_mode,
-          fmrl_used: false,
-          provider: 'local_runtime',
-          account: null,
-          capability: 'ci_cd',
-          weight: 100,
-          reason: decision.reason,
-          candidates: decision.candidates.map(summarizeCandidate),
-          next: 'Execute build/lint/test commands in your authorized local container runtime and record evidence directly.',
-        };
+      let accounts = buildUnifiedAccounts(ctx.env, p, usageRows);
+      if (ctx.fetcher) {
+        accounts = await resolveCiAccountIdentities(accounts, {
+          fetcher: ctx.fetcher,
+          resolveCredentialFn: (prov, alias) => resolveUnifiedCredential(ctx.env, p, prov, alias),
+          resolveMissing: true,
+        });
       }
+      const req = toRouterRequest({ ...a, capability: 'ci_cd' });
+      const preDecision = allocateCiExecution(accounts, req);
 
-      if (!decision.selected) {
-        return {
-          tier: decision.tier,
-          execution_mode: decision.execution_mode,
-          fmrl_used: false,
-          provider: null,
-          account: null,
-          capability: 'ci_cd',
-          weight: 0,
-          reason: decision.reason,
-          candidates: decision.candidates.map(summarizeCandidate),
-          error: 'NO_ELIGIBLE_CI_PROVIDER',
-        };
-      }
-
-      if (decision.tier === 'D_FMRL_LAST_RESORT') {
+      if (preDecision.tier === 'D_FMRL_LAST_RESORT') {
         if (!p.scopes?.has('atax:fmrl:execute') && !p.scopes?.has('atax:admin')) {
           throw new Error('atax:fmrl:execute scope required for disposable FMRL last-resort fallback');
         }
@@ -664,11 +674,10 @@ export const unifiedTools = [
         }
       }
 
-      const cred = resolveUnifiedCredential(ctx.env, p, decision.selected.provider, decision.selected.alias);
-      const dispatch = await dispatchRemoteCi(
-        decision,
-        cred,
-        {
+      const result = await executeCiWithFailover({
+        accounts,
+        request: {
+          ...req,
           repository: a.repository,
           ref: a.ref,
           branch: a.branch,
@@ -679,43 +688,88 @@ export const unifiedTools = [
           mode: a.mode,
           parameters: a.pipeline_parameters,
           owner: ctx.env.MCP_GITHUB_OWNER,
+          db,
         },
-        ctx.fetcher
-      );
+        resolveCredential: (prov, alias) => resolveUnifiedCredential(ctx.env, p, prov, alias),
+        fetcher: ctx.fetcher,
+      });
 
+      if (result.tier === 'A_LOCAL_RUNTIME') {
+        return {
+          tier: result.tier,
+          execution_mode: result.execution_mode,
+          ci_execution_provider: result.ci_execution_provider,
+          fmrl_workspace_account: null,
+          fmrl_used: false,
+          provider: 'local_runtime',
+          account: null,
+          capability: 'ci_cd',
+          weight: 100,
+          reason: result.reason,
+          candidates: (result.candidates || []).map(summarizeCandidate),
+          attempts: result.attempts || [],
+          failover_used: false,
+          next: 'Execute build/lint/test commands in your authorized local container runtime and record evidence directly.',
+        };
+      }
+
+      if (!result.ok || !result.selected) {
+        return {
+          tier: result.tier,
+          execution_mode: result.execution_mode,
+          ci_execution_provider: result.ci_execution_provider,
+          fmrl_workspace_account: result.fmrl_workspace_account,
+          fmrl_used: Boolean(result.fmrl_used),
+          provider: null,
+          account: null,
+          capability: 'ci_cd',
+          weight: 0,
+          reason: result.reason,
+          candidates: (result.candidates || []).map(summarizeCandidate),
+          attempts: result.attempts || [],
+          failover_used: Boolean(result.failover_used),
+          error: result.error || 'NO_ELIGIBLE_CI_PROVIDER',
+        };
+      }
+
+      const dispatch = result.execution;
       await safeRecordExecution(db, p, {
         router_kind: 'ci_cd',
         capability: 'ci_cd',
-        tier: decision.tier,
-        execution_mode: decision.execution_mode,
-        provider: decision.selected.provider,
-        alias: decision.selected.alias,
+        tier: result.tier,
+        execution_mode: result.execution_mode,
+        provider: result.selected.provider,
+        alias: result.selected.alias,
         execution_id: dispatch.execution_id || dispatch.request_id || dispatch.external_run_id || null,
         external_run_id: dispatch.external_run_id ? String(dispatch.external_run_id) : null,
         status: dispatch.status || dispatch.state || 'dispatched',
-        weight: decision.selected.weight ?? null,
-        reason: decision.reason,
+        weight: result.selected.weight ?? null,
+        reason: result.reason,
         estimated_usage: {
-          unit: decision.selected.unit || 'units',
-          remaining_before: decision.selected.remaining_native_quota ?? null,
+          unit: result.selected.unit || 'units',
+          remaining_before: result.selected.remaining_native_quota ?? null,
         },
         evidence: dispatch,
       });
 
       return {
-        tier: decision.tier,
-        execution_mode: decision.execution_mode,
-        fmrl_used: decision.fmrl_used,
-        provider: decision.selected.provider,
-        account: decision.selected.alias,
+        tier: result.tier,
+        execution_mode: result.execution_mode,
+        ci_execution_provider: result.ci_execution_provider,
+        fmrl_workspace_account: result.fmrl_workspace_account,
+        fmrl_used: result.fmrl_used,
+        provider: result.selected.provider,
+        account: result.selected.alias,
         capability: 'ci_cd',
-        weight: decision.selected.weight,
-        remaining_native_quota: decision.selected.remaining_native_quota,
-        unit: decision.selected.unit,
-        reset: decision.selected.reset_at,
-        reason: decision.reason,
+        weight: result.selected.weight,
+        remaining_native_quota: result.selected.remaining_native_quota,
+        unit: result.selected.unit,
+        reset: result.selected.reset_at,
+        reason: result.reason,
         execution: dispatch,
-        candidates: decision.candidates.map(summarizeCandidate),
+        attempts: result.attempts,
+        failover_used: result.failover_used,
+        candidates: (result.candidates || []).map(summarizeCandidate),
       };
     }
   ),
@@ -732,10 +786,12 @@ export const unifiedTools = [
         external_run_id: { type: 'string', maxLength: 160 },
         repository: { type: 'string', maxLength: 256 },
         project: { type: 'string', maxLength: 160 },
+        pool_repository: { type: 'string', maxLength: 256 },
+        tier: { type: 'string', maxLength: 64 },
       },
       ['provider']
     ),
-    async (a, _db, p, ctx) => {
+    async (a, db, p, ctx) => {
       const cred = resolveUnifiedCredential(ctx.env, p, a.provider, a.account);
       return inspectRemoteCi(
         {
@@ -745,6 +801,9 @@ export const unifiedTools = [
           external_run_id: a.external_run_id || a.execution_id,
           repository: a.repository,
           project: a.project,
+          pool_repository: a.pool_repository,
+          tier: a.tier,
+          db,
         },
         cred,
         ctx.fetcher
