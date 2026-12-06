@@ -290,8 +290,7 @@ function scanWorkflowContent(content, sourceOwner, path) {
         kind: 'source_owner_reference',
         snippet: line.trim().slice(0, 200),
       });
-    }
-    if (/github\.repository_owner\b/.test(line)) {
+    } else if (/github\.repository_owner\b/.test(line)) {
       findings.push({
         file: path,
         line: i + 1,
