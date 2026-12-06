@@ -1361,3 +1361,241 @@ export function searchDomainSpace(
     hits: hits.slice(0, limit),
   };
 }
+
+// ---------------- H. LIGHTWEIGHT ZERO-DEPENDENCY FUZZY + SEMANTIC AUTOCOMPLETE ----------------
+// Designed for tiny bundle footprint (< 3 KB) and Cloudflare Workers compatibility (no Wink NLP).
+
+function buildTrigramCounts(text: string): Map<string, number> {
+  const clean = `  ${text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()}  `;
+  const counts = new Map<string, number>();
+  for (let i = 0; i <= clean.length - 3; i += 1) {
+    const tri = clean.slice(i, i + 3);
+    counts.set(tri, (counts.get(tri) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export function trigramSimilarity(a: string, b: string): number {
+  const cleanA = (a || '').trim().toLowerCase();
+  const cleanB = (b || '').trim().toLowerCase();
+  if (!cleanA || !cleanB) return 0;
+  if (cleanA === cleanB) return 1;
+  const mapA = buildTrigramCounts(cleanA);
+  const mapB = buildTrigramCounts(cleanB);
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (const [k, v] of mapA.entries()) {
+    normA += v * v;
+    const bv = mapB.get(k);
+    if (bv !== undefined) dot += v * bv;
+  }
+  for (const v of mapB.values()) {
+    normB += v * v;
+  }
+  const denom = Math.sqrt(normA) * Math.sqrt(normB);
+  return denom > 1e-9 ? Number((dot / denom).toFixed(4)) : 0;
+}
+
+function liteStem(token: string): string {
+  return token
+    .toLowerCase()
+    .replace(/(?:ings|ing|tions|tion|ments|ment|ities|ity|ies|ied|ed|es|s)$/, (m) =>
+      token.length - m.length >= 3 ? '' : m,
+    );
+}
+
+export function computeTextSimilarity(query: string, candidate: string): number {
+  const q = (query || '').trim().toLowerCase();
+  const c = (candidate || '').trim().toLowerCase();
+  if (!q || !c) return 0;
+  if (c === q) return 1;
+  if (c.startsWith(q)) return 0.94;
+  if (c.includes(q)) return 0.84;
+
+  const qTokens = q
+    .replace(/[^a-z0-9._:-]+/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 2)
+    .map(liteStem);
+  const cTokens = c
+    .replace(/[^a-z0-9._:-]+/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 2)
+    .map(liteStem);
+
+  let tokenScore = 0;
+  if (qTokens.length > 0 && cTokens.length > 0) {
+    let matched = 0;
+    for (const qt of qTokens) {
+      if (cTokens.some((ct) => ct === qt || ct.startsWith(qt) || qt.startsWith(ct))) {
+        matched += 1;
+      }
+    }
+    tokenScore = matched / qTokens.length;
+  }
+
+  const tri = trigramSimilarity(q, c);
+  return Number(Math.max(tri, tokenScore * 0.72 + tri * 0.28).toFixed(4));
+}
+
+export interface AutocompleteNodeCandidate {
+  id: string;
+  level: 'vision' | 'goal' | 'task';
+  readableKey: string;
+  title: string;
+  description?: string;
+  status: string;
+  domainTags: string[];
+  coordinate: DomainCoordinate3D;
+}
+
+export interface AutocompleteTagSuggestion {
+  kind: 'domain_tag';
+  slug: string;
+  label: string;
+  coordinate: DomainCoordinate3D;
+  score: number;
+  matchingNodeCount: number;
+}
+
+export interface AutocompleteNodeSuggestion {
+  kind: 'node';
+  id: string;
+  level: 'vision' | 'goal' | 'task';
+  readableKey: string;
+  title: string;
+  status: string;
+  coordinate: DomainCoordinate3D;
+  score: number;
+  matchedTags: string[];
+}
+
+export interface DomainSpaceAutocompleteResult {
+  tags: AutocompleteTagSuggestion[];
+  nodes: AutocompleteNodeSuggestion[];
+}
+
+export function autocompleteDomainSpace(
+  rawQuery: string,
+  candidates: ReadonlyArray<AutocompleteNodeCandidate>,
+  extraDomainTags: ReadonlyArray<string> = [],
+  options?: { maxTags?: number; maxNodes?: number },
+): DomainSpaceAutocompleteResult {
+  const query = (rawQuery || '').trim();
+  const maxTags = options?.maxTags ?? 5;
+  const maxNodes = options?.maxNodes ?? 6;
+
+  // Gather all known domain tags across current-level nodes + catalog + built-in aliases
+  const tagNodeCounts = new Map<string, number>();
+  for (const node of candidates) {
+    for (const rawTag of node.domainTags || []) {
+      const slug = canonicalizeDomainTag(rawTag);
+      if (!slug) continue;
+      tagNodeCounts.set(slug, (tagNodeCounts.get(slug) ?? 0) + 1);
+    }
+  }
+  for (const rawTag of extraDomainTags) {
+    const slug = canonicalizeDomainTag(rawTag);
+    if (slug && !tagNodeCounts.has(slug)) {
+      tagNodeCounts.set(slug, 0);
+    }
+  }
+  for (const canonical of Object.values(BUILTIN_DOMAIN_TAG_ALIASES)) {
+    if (!tagNodeCounts.has(canonical)) {
+      tagNodeCounts.set(canonical, 0);
+    }
+  }
+
+  // Empty query -> show top active tags & top current-level nodes
+  if (!query) {
+    const tags: AutocompleteTagSuggestion[] = Array.from(tagNodeCounts.entries())
+      .filter(([, count]) => count > 0)
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, maxTags)
+      .map(([slug, matchingNodeCount]) => ({
+        kind: 'domain_tag' as const,
+        slug,
+        label: formatDomainTagLabel(slug),
+        coordinate: projectDomainTagsTo3D([slug]),
+        score: 1,
+        matchingNodeCount,
+      }));
+    const nodes: AutocompleteNodeSuggestion[] = candidates.slice(0, maxNodes).map((n) => ({
+      kind: 'node' as const,
+      id: n.id,
+      level: n.level,
+      readableKey: n.readableKey,
+      title: n.title,
+      status: n.status,
+      coordinate: n.coordinate,
+      score: 1,
+      matchedTags: (n.domainTags || []).slice(0, 3),
+    }));
+    return { tags, nodes };
+  }
+
+  const normalizedQueryTag = canonicalizeDomainTag(query.replace(/^#/, ''));
+  const derivedQueryTags = extractContextDomainTags(query, { maxTags: 6 });
+
+  // 1. Rank domain tags
+  const tagSuggestions: AutocompleteTagSuggestion[] = [];
+  for (const [slug, matchingNodeCount] of tagNodeCounts.entries()) {
+    const label = formatDomainTagLabel(slug);
+    const directAliasBoost = normalizedQueryTag && slug === normalizedQueryTag ? 1.0 : 0;
+    const textSim = Math.max(
+      computeTextSimilarity(query.replace(/^#/, ''), slug),
+      computeTextSimilarity(query.replace(/^#/, ''), label),
+    );
+    const derivedMatch = derivedQueryTags.some((dt) => dt.slug === slug) ? 0.78 : 0;
+    const score = Number(Math.max(directAliasBoost, textSim, derivedMatch).toFixed(4));
+    if (score < 0.22) continue;
+    tagSuggestions.push({
+      kind: 'domain_tag',
+      slug,
+      label,
+      coordinate: projectDomainTagsTo3D([slug]),
+      score,
+      matchingNodeCount,
+    });
+  }
+  tagSuggestions.sort(
+    (a, b) => b.score - a.score || b.matchingNodeCount - a.matchingNodeCount || a.slug.localeCompare(b.slug),
+  );
+
+  // 2. Rank current-level nodes using combined fuzzy text + semantic domain similarity
+  const queryTags = mergeEntityDomainTags(
+    normalizedQueryTag ? [normalizedQueryTag] : [],
+    derivedQueryTags,
+    'context_derived',
+  );
+  const nodeSuggestions: AutocompleteNodeSuggestion[] = [];
+  for (const node of candidates) {
+    const titleSim = computeTextSimilarity(query, node.title);
+    const keySim = computeTextSimilarity(query, node.readableKey);
+    const descSim = node.description ? computeTextSimilarity(query, node.description) * 0.75 : 0;
+    const domainCmp = computeDomainTagSimilarity(queryTags, node.domainTags || []);
+    const domainSim = domainCmp.similarity ?? 0;
+    const score = Number(
+      Math.max(titleSim, keySim, descSim, domainSim * 0.92, titleSim * 0.55 + domainSim * 0.45).toFixed(4),
+    );
+    if (score < 0.18) continue;
+    nodeSuggestions.push({
+      kind: 'node',
+      id: node.id,
+      level: node.level,
+      readableKey: node.readableKey,
+      title: node.title,
+      status: node.status,
+      coordinate: node.coordinate,
+      score,
+      matchedTags: domainCmp.sharedTags.length > 0 ? domainCmp.sharedTags : (node.domainTags || []).slice(0, 3),
+    });
+  }
+  nodeSuggestions.sort((a, b) => b.score - a.score || a.title.localeCompare(b.title));
+
+  return {
+    tags: tagSuggestions.slice(0, maxTags),
+    nodes: nodeSuggestions.slice(0, maxNodes),
+  };
+}
