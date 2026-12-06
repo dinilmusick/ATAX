@@ -1002,7 +1002,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           const mapped: AgentInstanceRecord = {
             agentId: String(rec.agent_id),
             modelId: String(rec.model_id || ''),
-            providerId: rec.provider_id ? String(rec.provider_id) : null,
+            providerId: rec.provider_id ? String(rec.provider_id) : '',
             status: String(rec.status || 'unbound'),
             socketType: rec.socket_type ? String(rec.socket_type) : null,
             socketId: rec.socket_id ? String(rec.socket_id) : null,
