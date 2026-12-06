@@ -21,10 +21,15 @@
     }
   },
   "agent5_dependency": {
-    "status": "unavailable",
-    "required_operations": [
-      "list_owner_repositories",
-      "transfer_repository_ownership"
+    "status": "open_unmerged_pr",
+    "pr_url": "https://github.com/dinilmusick/ATAX/pull/1887",
+    "branch": "feat/github-repository-management",
+    "required_tools": [
+      "atax_github_repositories_list",
+      "atax_github_repository_branches_list",
+      "atax_github_migration_readiness_report",
+      "atax_github_repository_transfer",
+      "atax_github_repository_transfer_verify"
     ],
     "checked_against": "dinilmusick/ATAX@main (tools/atax-mcp/github-tools.mjs)"
   },
@@ -498,6 +503,78 @@
       "action": "keep",
       "classification_category": "skiplet",
       "classification_reason": "Core ULTRST library/framework (Skiplet) must remain in @dinilmusick.",
+      "migration_readiness": "excluded",
+      "known_blockers": []
+    },
+    {
+      "source_repository": "dinilmusick/GutWP",
+      "repository_id": null,
+      "visibility": "public",
+      "default_branch": "main",
+      "intended_destination": "dinilmusick",
+      "action": "keep",
+      "classification_category": "core_library",
+      "classification_reason": "Core ULTRST library/framework (GutWP) must remain in @dinilmusick.",
+      "migration_readiness": "excluded",
+      "known_blockers": []
+    },
+    {
+      "source_repository": "dinilmusick/KrnlWP",
+      "repository_id": null,
+      "visibility": "public",
+      "default_branch": "main",
+      "intended_destination": "dinilmusick",
+      "action": "keep",
+      "classification_category": "core_library",
+      "classification_reason": "Core ULTRST library/framework (KrnlWP) must remain in @dinilmusick.",
+      "migration_readiness": "excluded",
+      "known_blockers": []
+    },
+    {
+      "source_repository": "dinilmusick/FrnlWP",
+      "repository_id": null,
+      "visibility": "public",
+      "default_branch": "main",
+      "intended_destination": "dinilmusick",
+      "action": "keep",
+      "classification_category": "core_library",
+      "classification_reason": "Core ULTRST library/framework (FrnlWP) must remain in @dinilmusick.",
+      "migration_readiness": "excluded",
+      "known_blockers": []
+    },
+    {
+      "source_repository": "dinilmusick/FloksWP",
+      "repository_id": null,
+      "visibility": "public",
+      "default_branch": "main",
+      "intended_destination": "dinilmusick",
+      "action": "keep",
+      "classification_category": "core_library",
+      "classification_reason": "Core ULTRST library/framework (FloksWP) must remain in @dinilmusick.",
+      "migration_readiness": "excluded",
+      "known_blockers": []
+    },
+    {
+      "source_repository": "dinilmusick/KloksWP",
+      "repository_id": null,
+      "visibility": "public",
+      "default_branch": "main",
+      "intended_destination": "dinilmusick",
+      "action": "keep",
+      "classification_category": "core_library",
+      "classification_reason": "Core ULTRST library/framework (KloksWP) must remain in @dinilmusick.",
+      "migration_readiness": "excluded",
+      "known_blockers": []
+    },
+    {
+      "source_repository": "dinilmusick/SkipoWP",
+      "repository_id": null,
+      "visibility": "private",
+      "default_branch": "main",
+      "intended_destination": "dinilmusick",
+      "action": "keep",
+      "classification_category": "skippo",
+      "classification_reason": "Core ULTRST library/framework (SkipoWP) must remain in @dinilmusick.",
       "migration_readiness": "excluded",
       "known_blockers": []
     },
