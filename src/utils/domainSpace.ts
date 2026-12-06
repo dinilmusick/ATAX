@@ -1610,3 +1610,21 @@ export function autocompleteDomainSpace(
     nodes: nodeSuggestions.slice(0, maxNodes),
   };
 }
+
+/**
+ * Computes a compact, screen-proportional minimap edge length (in CSS px)
+ * based on the rendered 3D viewport dimensions and phone/touch form factor.
+ */
+export function computeResponsiveMinimapSize(
+  viewportWidth: number,
+  viewportHeight: number,
+  isPhoneOrTouch = false,
+): number {
+  const safeW = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 360;
+  const safeH = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 360;
+  const minEdge = Math.min(safeW, safeH);
+  const ratio = isPhoneOrTouch ? 0.18 : 0.15;
+  const minPx = isPhoneOrTouch ? 72 : 84;
+  const maxPx = isPhoneOrTouch ? 104 : 124;
+  return Math.round(Math.max(minPx, Math.min(maxPx, minEdge * ratio)));
+}

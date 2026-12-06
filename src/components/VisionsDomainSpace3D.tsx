@@ -1,8 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   ChevronLeft,
   Crosshair,
   Layers,
+  Maximize2,
+  Minimize2,
   Plus,
   Search,
   Sparkles,
@@ -22,6 +26,7 @@ import {
   DOMAIN_SPACE_WORLD_RADIUS,
   autocompleteDomainSpace,
   canonicalizeDomainTag,
+  computeResponsiveMinimapSize,
   computeVisionSimilarity,
   projectDomainTagsTo3D,
   resolveVisionTagEntries,
@@ -191,6 +196,13 @@ function projectToScreen(
   return { sx, sy, depth: camZ, visible };
 }
 
+function detectPhoneOrTouchDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  const coarse = window.matchMedia?.('(pointer: coarse)')?.matches ?? false;
+  const touchPoints = typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0;
+  return coarse || window.innerWidth <= 768 || (touchPoints > 0 && window.innerWidth <= 960);
+}
+
 function deterministicFallbackCoord(id: string, index: number, total: number): DomainCoordinate3D {
   const angle = (index / Math.max(1, total)) * Math.PI * 2;
   const ring = 170 + (index % 3) * 85;
@@ -239,6 +251,26 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
     moved: boolean;
   } | null>(null);
   const minimapDragRef = useRef(false);
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStartDistRef = useRef<number | null>(null);
+  const lastTapRef = useRef<{ time: number; id: string | null }>({ time: 0, id: null });
+  const joystickVecRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const altitudeDirRef = useRef<number>(0);
+  const joystickKnobRef = useRef<HTMLDivElement | null>(null);
+  const joystickDragRef = useRef<{ pointerId: number; cx: number; cy: number; maxR: number } | null>(null);
+
+  const [isPhoneOrTouch, setIsPhoneOrTouch] = useState<boolean>(() => detectPhoneOrTouchDevice());
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({ width: 960, height: 640 });
+  const isFullscreenRef = useRef(false);
+  isFullscreenRef.current = isFullscreen;
+
+  const minimapSize = useMemo(
+    () => computeResponsiveMinimapSize(viewportSize.width, viewportSize.height, isPhoneOrTouch),
+    [viewportSize.width, viewportSize.height, isPhoneOrTouch],
+  );
+  const minimapSizeRef = useRef(minimapSize);
+  minimapSizeRef.current = minimapSize;
 
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -267,6 +299,68 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
       cancelled = true;
     };
   }, []);
+
+  // Detect phone / touch access and track rendered viewport size for responsive minimap
+  useEffect(() => {
+    const updateDevice = () => setIsPhoneOrTouch(detectPhoneOrTouchDevice());
+    updateDevice();
+    window.addEventListener('resize', updateDevice);
+    const mq = window.matchMedia?.('(pointer: coarse)');
+    mq?.addEventListener?.('change', updateDevice);
+    return () => {
+      window.removeEventListener('resize', updateDevice);
+      mq?.removeEventListener?.('change', updateDevice);
+    };
+  }, []);
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const syncSize = () => {
+      const rect = el.getBoundingClientRect();
+      const w = Math.max(240, Math.round(rect.width));
+      const h = Math.max(240, Math.round(rect.height));
+      setViewportSize((prev) =>
+        Math.abs(prev.width - w) >= 4 || Math.abs(prev.height - h) >= 4 ? { width: w, height: h } : prev,
+      );
+    };
+    syncSize();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', syncSize);
+      return () => window.removeEventListener('resize', syncSize);
+    }
+    const ro = new ResizeObserver(syncSize);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [isFullscreen]);
+
+  // Sync native browser Fullscreen API exit (e.g. Esc) with immersive fullscreen state
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement) {
+        setIsFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    setIsFullscreen((prev) => {
+      const next = !prev;
+      if (next) {
+        onSelectNode(null);
+        setSearchFocused(false);
+        const host = containerRef.current;
+        if (host && typeof host.requestFullscreen === 'function' && !document.fullscreenElement) {
+          host.requestFullscreen().catch(() => undefined);
+        }
+      } else if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+        document.exitFullscreen().catch(() => undefined);
+      }
+      return next;
+    });
+  }, [onSelectNode]);
 
   const stars = useMemo(
     () => buildStarfield(Math.min(180, theme.spaceBackdrop?.starCount ?? 160)),
@@ -507,6 +601,19 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (isTypingTarget(e.target)) return;
       const key = e.key.toLowerCase();
+      if (key === 'f' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        toggleFullscreen();
+        return;
+      }
+      if (key === 'escape' && isFullscreenRef.current) {
+        e.preventDefault();
+        setIsFullscreen(false);
+        if (document.fullscreenElement && typeof document.exitFullscreen === 'function') {
+          document.exitFullscreen().catch(() => undefined);
+        }
+        return;
+      }
       if (['w', 'a', 's', 'd', 'q', 'e', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'shift'].includes(key)) {
         keysRef.current.add(key);
         flyTargetRef.current = null;
@@ -524,7 +631,7 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, []);
+  }, [toggleFullscreen]);
 
   // Main ultra-lightweight Canvas 2D 2.5D billboard + starry sky render loop
   // Throttled to ~18fps when idle (gentle space drift) and 60fps during WASD/drag/fly-to for old Mac Mini safety
@@ -534,16 +641,27 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
     let lastDrawTime = 0;
 
     const drawMinimap = (cam: FirstPersonCamera, basis: ReturnType<typeof getCameraBasis>) => {
+      if (isFullscreenRef.current) return;
       const mini = minimapRef.current;
       if (!mini) return;
+      const cssSize = minimapSizeRef.current;
+      const dpr = Math.min(1.5, window.devicePixelRatio || 1);
+      const pixelSize = Math.round(cssSize * dpr);
+      if (mini.width !== pixelSize || mini.height !== pixelSize) {
+        mini.width = pixelSize;
+        mini.height = pixelSize;
+      }
       const ctx = mini.getContext('2d');
       if (!ctx) return;
-      const w = mini.width;
-      const h = mini.height;
+      const w = cssSize;
+      const h = cssSize;
+      const scale = Math.max(0.62, cssSize / 120);
       const half = DOMAIN_SPACE_WORLD_RADIUS * 1.45;
       const toMiniX = (wx: number) => ((wx + half) / (half * 2)) * w;
       const toMiniY = (wz: number) => ((wz + half) / (half * 2)) * h;
 
+      ctx.save();
+      ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, w, h);
       ctx.fillStyle = theme.mode === 'light' ? 'rgba(241,238,231,0.88)' : 'rgba(6,10,18,0.86)';
       ctx.fillRect(0, 0, w, h);
@@ -560,9 +678,9 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
         const bx = toMiniX(tagBeacon.coord.x);
         const by = toMiniY(tagBeacon.coord.z);
         ctx.beginPath();
-        ctx.arc(bx, by, 6, 0, Math.PI * 2);
+        ctx.arc(bx, by, 5 * scale, 0, Math.PI * 2);
         ctx.strokeStyle = '#38BDF8';
-        ctx.lineWidth = 1.5;
+        ctx.lineWidth = 1.4;
         ctx.stroke();
       }
 
@@ -572,7 +690,7 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
         const ny = toMiniY(entity.coord.z);
         const isSel = entity.id === selectedNodeId;
         ctx.beginPath();
-        ctx.arc(nx, ny, isSel ? 4.2 : 2.8, 0, Math.PI * 2);
+        ctx.arc(nx, ny, (isSel ? 3.5 : 2.3) * scale, 0, Math.PI * 2);
         ctx.fillStyle = isSel
           ? '#F59E0B'
           : entity.status === 'blocked'
@@ -584,20 +702,21 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
       }
 
       // Camera position + view cone
-      const cx = Math.max(6, Math.min(w - 6, toMiniX(cam.x)));
-      const cy = Math.max(6, Math.min(h - 6, toMiniY(cam.z)));
+      const cx = Math.max(5, Math.min(w - 5, toMiniX(cam.x)));
+      const cy = Math.max(5, Math.min(h - 5, toMiniY(cam.z)));
       const dirAngle = Math.atan2(basis.fz, basis.fx);
       ctx.beginPath();
       ctx.moveTo(cx, cy);
-      ctx.arc(cx, cy, 18, dirAngle - 0.42, dirAngle + 0.42);
+      ctx.arc(cx, cy, 14 * scale, dirAngle - 0.42, dirAngle + 0.42);
       ctx.closePath();
-      ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.24)';
       ctx.fill();
 
       ctx.beginPath();
-      ctx.arc(cx, cy, 3.5, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 2.8 * scale, 0, Math.PI * 2);
       ctx.fillStyle = '#FFFFFF';
       ctx.fill();
+      ctx.restore();
     };
 
     const drawScene = (now: number) => {
@@ -915,6 +1034,28 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
         }
       }
 
+      // 1b. Phone virtual thumbstick + vertical altitude buttons
+      const joy = joystickVecRef.current;
+      const altDir = altitudeDirRef.current;
+      if (Math.abs(joy.x) > 0.04 || Math.abs(joy.y) > 0.04 || altDir !== 0) {
+        activeMotion = true;
+        flyTargetRef.current = null;
+        const basis = getCameraBasis(cam);
+        const speed = 360 * dt;
+        if (Math.abs(joy.y) > 0.04) {
+          cam.x += basis.fx * -joy.y * speed;
+          cam.y += basis.fy * -joy.y * speed;
+          cam.z += basis.fz * -joy.y * speed;
+        }
+        if (Math.abs(joy.x) > 0.04) {
+          cam.x += basis.rx * joy.x * speed;
+          cam.z += basis.rz * joy.x * speed;
+        }
+        if (altDir !== 0) {
+          cam.y += altDir * speed * 0.85;
+        }
+      }
+
       // 2. Smooth fly-to camera interpolation (from autocomplete or minimap click)
       const target = flyTargetRef.current;
       if (target) {
@@ -980,9 +1121,35 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
     return null;
   }, []);
 
+  const drillIntoEntity = useCallback(
+    (hit: SpaceEntityItem) => {
+      if (hit.level === 'vision') {
+        onSelectNode(null);
+        onScopeChange({ level: 'vision', visionId: hit.id });
+      } else if (hit.level === 'goal') {
+        onSelectNode(null);
+        onScopeChange({
+          level: 'goal',
+          visionId: scope.level === 'vision' ? scope.visionId : hit.goal?.visionId ?? null,
+          goalId: hit.id,
+        });
+      }
+    },
+    [onScopeChange, onSelectNode, scope],
+  );
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
     flyTargetRef.current = null;
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (activePointersRef.current.size === 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      pinchStartDistRef.current = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      dragRef.current = null;
+      return;
+    }
+
     dragRef.current = {
       active: true,
       mode: e.shiftKey || e.button === 2 ? 'pan' : 'look',
@@ -994,16 +1161,37 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    // Two-finger pinch to fly forward / backward on phone/touch
+    if (activePointersRef.current.size === 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+      if (pinchStartDistRef.current !== null) {
+        const delta = dist - pinchStartDistRef.current;
+        const cam = cameraRef.current;
+        const basis = getCameraBasis(cam);
+        cam.x += basis.fx * delta * 3.0;
+        cam.y += basis.fy * delta * 3.0;
+        cam.z += basis.fz * delta * 3.0;
+      }
+      pinchStartDistRef.current = dist;
+      return;
+    }
+
     const drag = dragRef.current;
     if (drag?.active) {
       const dx = e.clientX - drag.startX;
       const dy = e.clientY - drag.startY;
-      if (Math.hypot(dx, dy) > 3) drag.moved = true;
+      if (Math.hypot(dx, dy) > 4) drag.moved = true;
       if (drag.mode === 'look') {
+        const sensitivity = e.pointerType === 'touch' ? 0.0072 : 0.0055;
         cameraRef.current = {
           ...drag.startCam,
-          yaw: drag.startCam.yaw - dx * 0.0055,
-          pitch: Math.max(-1.35, Math.min(1.35, drag.startCam.pitch - dy * 0.0055)),
+          yaw: drag.startCam.yaw - dx * sensitivity,
+          pitch: Math.max(-1.35, Math.min(1.35, drag.startCam.pitch - dy * sensitivity)),
         };
       } else {
         const basis = getCameraBasis(drag.startCam);
@@ -1017,32 +1205,61 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
       }
       return;
     }
-    const hit = pickEntityAt(e.clientX, e.clientY);
-    setHoveredId(hit ? hit.id : null);
+    if (e.pointerType !== 'touch') {
+      const hit = pickEntityAt(e.clientX, e.clientY);
+      setHoveredId(hit ? hit.id : null);
+    }
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchStartDistRef.current = null;
+    }
     const drag = dragRef.current;
     dragRef.current = null;
     if (drag && !drag.moved) {
       const hit = pickEntityAt(e.clientX, e.clientY);
-      onSelectNode(hit ? hit.id : null);
+      const now = performance.now();
+      if (hit && e.pointerType === 'touch' && lastTapRef.current.id === hit.id && now - lastTapRef.current.time < 340) {
+        lastTapRef.current = { time: 0, id: null };
+        drillIntoEntity(hit);
+        return;
+      }
+      lastTapRef.current = { time: now, id: hit ? hit.id : null };
+      if (!isFullscreenRef.current) {
+        onSelectNode(hit ? hit.id : null);
+      } else if (hit) {
+        flyToCoordinate(hit.coord, 320);
+      }
     }
   };
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const hit = pickEntityAt(e.clientX, e.clientY);
-    if (!hit) return;
-    if (hit.level === 'vision') {
-      onSelectNode(null);
-      onScopeChange({ level: 'vision', visionId: hit.id });
-    } else if (hit.level === 'goal') {
-      onSelectNode(null);
-      onScopeChange({
-        level: 'goal',
-        visionId: scope.level === 'vision' ? scope.visionId : hit.goal?.visionId ?? null,
-        goalId: hit.id,
-      });
+    if (hit) drillIntoEntity(hit);
+  };
+
+  const updateJoystickFromEvent = (e: React.PointerEvent<HTMLDivElement>) => {
+    const j = joystickDragRef.current;
+    if (!j || j.pointerId !== e.pointerId) return;
+    const rawX = e.clientX - j.cx;
+    const rawY = e.clientY - j.cy;
+    const dist = Math.hypot(rawX, rawY);
+    const clamped = Math.min(dist, j.maxR);
+    const nx = dist > 0.01 ? (rawX / dist) * (clamped / j.maxR) : 0;
+    const ny = dist > 0.01 ? (rawY / dist) * (clamped / j.maxR) : 0;
+    joystickVecRef.current = { x: nx, y: ny };
+    if (joystickKnobRef.current) {
+      joystickKnobRef.current.style.transform = `translate(${(nx * j.maxR).toFixed(1)}px, ${(ny * j.maxR).toFixed(1)}px)`;
+    }
+  };
+
+  const resetJoystick = () => {
+    joystickDragRef.current = null;
+    joystickVecRef.current = { x: 0, y: 0 };
+    if (joystickKnobRef.current) {
+      joystickKnobRef.current.style.transform = 'translate(0px, 0px)';
     }
   };
 
@@ -1108,23 +1325,52 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
   return (
     <div
       ref={containerRef}
-      className="relative w-full h-full overflow-hidden select-none"
+      className={
+        isFullscreen
+          ? 'fixed inset-0 z-[100] w-screen h-screen overflow-hidden select-none'
+          : 'relative w-full h-full overflow-hidden select-none'
+      }
       style={{ background: theme.spaceBackdrop?.skyTop || theme.tokens.canvas || '#040711' }}
       data-testid="visions-domain-space-3d"
+      data-fullscreen={isFullscreen ? 'true' : 'false'}
+      data-phone-controls={isPhoneOrTouch ? 'true' : 'false'}
     >
       <canvas
         ref={canvasRef}
-        className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing"
+        className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing touch-none"
+        style={{ touchAction: 'none' }}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
         onDoubleClick={handleDoubleClick}
         onWheel={handleWheel}
         onContextMenu={(e) => e.preventDefault()}
       />
 
-      {/* Minimal Floating Search & Autocomplete Input (NO top toolbar) */}
-      <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 w-[min(520px,calc(100%-24px))]">
+      {/* Immersive Fullscreen Toggle (Top-Right; ultra-subtle in fullscreen game mode) */}
+      <button
+        type="button"
+        onClick={toggleFullscreen}
+        aria-label={isFullscreen ? 'Exit fullscreen mode' : 'Enter immersive fullscreen mode'}
+        title={isFullscreen ? 'Exit fullscreen (Esc / F)' : 'Immersive fullscreen (F)'}
+        className={`absolute top-3 right-3 z-30 inline-flex items-center justify-center rounded-lg border backdrop-blur-md transition-opacity ${
+          isFullscreen
+            ? 'w-9 h-9 opacity-35 hover:opacity-95 active:opacity-100'
+            : 'w-9 h-9 opacity-85 hover:opacity-100 shadow-lg'
+        }`}
+        style={{
+          background: `${theme.tokens.canvasPanel || '#0F172A'}CC`,
+          borderColor: theme.tokens.nodeBorder || 'rgba(148,163,184,0.28)',
+          color: theme.tokens.text || '#F8FAFC',
+        }}
+      >
+        {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+      </button>
+
+      {/* Minimal Floating Search & Autocomplete Input (hidden in immersive fullscreen mode) */}
+      {!isFullscreen && (
+      <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 w-[min(480px,calc(100%-104px))]">
         {scope.level !== 'root' && (
           <button
             type="button"
@@ -1284,11 +1530,123 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
           )}
         </div>
       </div>
+      )}
 
-      {/* Clickable 3D Minimap (Bottom-Right) */}
+      {/* Phone / Touch Virtual Game Controls (Virtual Thumbstick + Altitude Lift) */}
+      {isPhoneOrTouch && (
+        <div
+          className="absolute bottom-3 left-3 z-30 flex items-end gap-2.5 touch-none"
+          style={{ touchAction: 'none' }}
+          data-testid="phone-nav-controls"
+        >
+          {/* Virtual Thumbstick (Move Forward/Back & Strafe Left/Right) */}
+          <div
+            className="relative w-24 h-24 rounded-full border backdrop-blur-sm flex items-center justify-center touch-none"
+            style={{
+              touchAction: 'none',
+              background: `${theme.tokens.canvasPanel || '#0F172A'}66`,
+              borderColor: theme.tokens.nodeBorder || 'rgba(148,163,184,0.35)',
+            }}
+            aria-label="Touch movement joystick"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              const rect = e.currentTarget.getBoundingClientRect();
+              joystickDragRef.current = {
+                pointerId: e.pointerId,
+                cx: rect.left + rect.width * 0.5,
+                cy: rect.top + rect.height * 0.5,
+                maxR: rect.width * 0.34,
+              };
+              updateJoystickFromEvent(e);
+            }}
+            onPointerMove={(e) => {
+              e.stopPropagation();
+              updateJoystickFromEvent(e);
+            }}
+            onPointerUp={(e) => {
+              e.stopPropagation();
+              resetJoystick();
+            }}
+            onPointerCancel={(e) => {
+              e.stopPropagation();
+              resetJoystick();
+            }}
+          >
+            <div
+              ref={joystickKnobRef}
+              className="w-9 h-9 rounded-full border shadow-md pointer-events-none"
+              style={{
+                background: `${theme.tokens.accent || '#38BDF8'}55`,
+                borderColor: theme.tokens.accent || '#38BDF8',
+              }}
+            />
+          </div>
+
+          {/* Vertical Lift Controls (Fly Up / Down) */}
+          <div className="flex flex-col gap-1.5 pb-1">
+            <button
+              type="button"
+              aria-label="Fly up"
+              className="w-9 h-9 rounded-full border backdrop-blur-sm flex items-center justify-center active:scale-95 touch-none"
+              style={{
+                touchAction: 'none',
+                background: `${theme.tokens.canvasPanel || '#0F172A'}80`,
+                borderColor: theme.tokens.nodeBorder || 'rgba(148,163,184,0.35)',
+                color: theme.tokens.text || '#F8FAFC',
+              }}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                altitudeDirRef.current = 1;
+              }}
+              onPointerUp={(e) => {
+                e.stopPropagation();
+                altitudeDirRef.current = 0;
+              }}
+              onPointerCancel={(e) => {
+                e.stopPropagation();
+                altitudeDirRef.current = 0;
+              }}
+            >
+              <ArrowUp className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              aria-label="Fly down"
+              className="w-9 h-9 rounded-full border backdrop-blur-sm flex items-center justify-center active:scale-95 touch-none"
+              style={{
+                touchAction: 'none',
+                background: `${theme.tokens.canvasPanel || '#0F172A'}80`,
+                borderColor: theme.tokens.nodeBorder || 'rgba(148,163,184,0.35)',
+                color: theme.tokens.text || '#F8FAFC',
+              }}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.currentTarget.setPointerCapture(e.pointerId);
+                altitudeDirRef.current = -1;
+              }}
+              onPointerUp={(e) => {
+                e.stopPropagation();
+                altitudeDirRef.current = 0;
+              }}
+              onPointerCancel={(e) => {
+                e.stopPropagation();
+                altitudeDirRef.current = 0;
+              }}
+            >
+              <ArrowDown className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Smaller, Screen-Responsive Clickable 3D Minimap (Bottom-Right, hidden in fullscreen) */}
+      {!isFullscreen && (
       <div
         className="absolute bottom-3 right-3 z-20 rounded-lg border overflow-hidden shadow-xl backdrop-blur-md"
         style={{
+          width: `${minimapSize}px`,
           borderColor: theme.tokens.nodeBorder || 'rgba(148,163,184,0.3)',
           background: `${theme.tokens.canvasPanel || '#0F172A'}CC`,
         }}
@@ -1296,9 +1654,10 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
       >
         <canvas
           ref={minimapRef}
-          width={156}
-          height={156}
-          className="block w-[156px] h-[156px] cursor-crosshair"
+          width={minimapSize}
+          height={minimapSize}
+          style={{ width: `${minimapSize}px`, height: `${minimapSize}px`, touchAction: 'none' }}
+          className="block cursor-crosshair touch-none"
           onPointerDown={(e) => {
             e.currentTarget.setPointerCapture(e.pointerId);
             minimapDragRef.current = true;
@@ -1310,18 +1669,22 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
           onPointerUp={() => {
             minimapDragRef.current = false;
           }}
+          onPointerCancel={() => {
+            minimapDragRef.current = false;
+          }}
         />
         <div
-          className="px-2 py-1 text-[9px] font-mono flex items-center justify-between border-t border-white/10"
+          className="px-1.5 py-0.5 text-[8px] font-mono flex items-center justify-between border-t border-white/10 truncate"
           style={{ color: theme.tokens.textMuted || '#94A3B8' }}
         >
-          <span>{levelLabel} ({spaceEntities.length})</span>
-          <span>WASD · Drag · Click map</span>
+          <span className="truncate">{levelLabel} ({spaceEntities.length})</span>
+          {!isPhoneOrTouch && minimapSize >= 104 && <span className="opacity-70">WASD</span>}
         </div>
       </div>
+      )}
 
-      {/* Compact Node Inspector (only shown when a node is selected) */}
-      {selectedEntity && (
+      {/* Compact Node Inspector (only shown when a node is selected and not in fullscreen) */}
+      {!isFullscreen && selectedEntity && (
         <div
           className="absolute top-16 right-3 bottom-48 z-20 w-76 overflow-y-auto rounded-xl border p-3 space-y-3 backdrop-blur-md shadow-2xl"
           style={{
