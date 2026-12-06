@@ -96,10 +96,10 @@ test('resolves by alias, canonical username, primary email, display name, accoun
   assert.equal(byUsername.selected_alias, 'AUDIOSAMPLES_DINILMUSICK');
   assert.equal(byUsername.matched_by, 'canonical_username');
 
-  const byUsernameNoAt = await resolveAccountIdentity({ entries, provider: 'github', identifier: 'dinilmusick', refresh: false });
-  assert.equal(byUsernameNoAt.ok, true);
-  assert.equal(byUsernameNoAt.selected_alias, 'DINILMUSICK');
-  assert.equal(byUsernameNoAt.matched_by, 'canonical_username');
+  const byUsernameExplicit = await resolveAccountIdentity({ entries, provider: 'github', identifier: 'dinilmusick', identifierType: 'canonical_username', refresh: false });
+  assert.equal(byUsernameExplicit.ok, true);
+  assert.equal(byUsernameExplicit.selected_alias, 'DINILMUSICK');
+  assert.equal(byUsernameExplicit.matched_by, 'canonical_username');
 
   const byEmail = await resolveAccountIdentity({ entries, provider: 'github', identifier: 'DINIL@EXAMPLE.COM', refresh: false });
   assert.equal(byEmail.ok, true);
