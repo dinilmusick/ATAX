@@ -21,7 +21,7 @@ function assertPrimitiveField(value: unknown, index: number): asserts value is P
   }
 
   const field = value as Record<string, unknown>;
-  if (typeof field.type !== 'string' || !(field.type in AXIS_INDEX)) {
+  if (typeof field.type !== 'string' || !Object.prototype.hasOwnProperty.call(AXIS_INDEX, field.type)) {
     throw new TypeError(`Field at index ${index} must use one of: number, boolean, string.`);
   }
 
