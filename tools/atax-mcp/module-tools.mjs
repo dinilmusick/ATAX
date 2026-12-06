@@ -1,0 +1,104 @@
+import { ATAX_MODULES, ATAX_EXCLUDED_MCP_TOOLS } from '../../shared/atax-module-registry.mjs';
+
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function moduleMatches(module, name) {
+  return module.toolNames.includes(name) || module.toolPrefixes.some((prefix) => name.startsWith(prefix));
+}
+
+function unwrapToolResult(response) {
+  if (response?.isError) {
+    return { status: 'unavailable', error: response.content?.[0]?.text || 'Operation unavailable' };
+  }
+  if (response?.structuredContent && Object.prototype.hasOwnProperty.call(response.structuredContent, 'result')) {
+    return { status: 'available', data: response.structuredContent.result };
+  }
+  const raw = response?.content?.find((item) => item.type === 'text')?.text;
+  if (typeof raw === 'string') {
+    try { return { status: 'available', data: JSON.parse(raw) }; } catch { return { status: 'available', data: raw }; }
+  }
+  return { status: 'available', data: response };
+}
+
+export function createModuleTools({ tools, invokeTool, canUseScope }) {
+  const excluded = new Set(ATAX_EXCLUDED_MCP_TOOLS);
+  const eligibleTools = tools.filter((entry) => !excluded.has(entry.name));
+  const claimed = new Set();
+  const modules = ATAX_MODULES.map((module) => {
+    let operations = eligibleTools.filter((entry) => moduleMatches(module, entry.name));
+    if (module.fallback) operations = eligibleTools.filter((entry) => !claimed.has(entry.name));
+    for (const entry of operations) claimed.add(entry.name);
+    const operationMap = new Map(operations.map((entry) => [entry.name, entry]));
+    return {
+      name: module.toolName,
+      description: module.description + ' Supports operations.list, state.get, and the registered operations listed by this module.',
+      scope: 'atax:read',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          operation: { type: 'string', minLength: 1, maxLength: 160, description: 'state.get, operations.list, or an exact registered operation name.' },
+          input: { type: 'object', description: 'Arguments for the selected registered operation.' },
+        },
+        required: ['operation'],
+        additionalProperties: false,
+      },
+      invoke: async (args, _db, principal, context = {}) => {
+        if (!isObject(args) || typeof args.operation !== 'string') {
+          return { isError: true, content: [{ type: 'text', text: 'A module operation is required.' }] };
+        }
+        const visibleOperations = [...operationMap.values()]
+          .filter((entry) => canUseScope(principal, entry.scope))
+          .map(({ name, description, inputSchema, scope }) => ({ name, description, inputSchema, scope }));
+        if (args.operation === 'operations.list') {
+          return { moduleId: module.id, operations: [
+            { name: 'state.get', description: 'Fetch this module frontend-state snapshot.' },
+            { name: 'operations.list', description: 'List operations authorized for this principal.' },
+            ...visibleOperations,
+          ] };
+        }
+        if (args.operation === 'state.get') {
+          const sources = {};
+          for (const toolName of module.stateTools) {
+            const entry = operationMap.get(toolName);
+            if (!entry || !canUseScope(principal, entry.scope)) {
+              sources[toolName] = { status: 'unavailable', reason: 'No registered read operation is available for this module state source.' };
+              continue;
+            }
+            const result = await invokeTool(toolName, {}, principal, context.env, context.fetcher);
+            sources[toolName] = unwrapToolResult(result);
+          }
+          const statuses = Object.values(sources).map((source) => source.status);
+          const status = statuses.length && statuses.every((value) => value === 'available')
+            ? 'ready'
+            : statuses.some((value) => value === 'available') ? 'partial' : 'unavailable';
+          return {
+            moduleId: module.id,
+            status,
+            revision: null,
+            fetchedAt: new Date().toISOString(),
+            data: sources,
+            availableOperations: ['state.get', 'operations.list', ...visibleOperations.map((entry) => entry.name)],
+            frontendStatePath: module.frontendStatePath,
+            note: 'This snapshot is assembled from authorized canonical MCP read operations. A null revision means the backing sources do not yet expose a shared module revision.',
+          };
+        }
+        const entry = operationMap.get(args.operation);
+        if (!entry) {
+          return { isError: true, content: [{ type: 'text', text: 'Unknown operation for this module. Call operations.list to discover registered operations.' }] };
+        }
+        if (!canUseScope(principal, entry.scope)) {
+          return { isError: true, content: [{ type: 'text', text: 'Principal or scope not authorized for this operation.' }] };
+        }
+        const input = args.input === undefined ? {} : args.input;
+        if (!isObject(input)) {
+          return { isError: true, content: [{ type: 'text', text: 'Operation input must be an object.' }] };
+        }
+        if (args.operation === 'atax_upsert_node' && input.autoDecompose === true) {
+          return { isError: true, content: [{ type: 'text', text: 'ATAX does not spawn or schedule agents; autoDecompose must be false.' }] };
+        }
+        return invokeTool(entry.name, input, principal, context.env, context.fetcher);
+      },
+    };
+  });
+  return modules;
+}
