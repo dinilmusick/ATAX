@@ -22,6 +22,7 @@ import type {
   WorkSocketWorkerRecord,
 } from '../types/substrate';
 import { getActivityToken } from '../utils/executionProjection';
+import { useSubstrateEvents } from '../hooks/useSubstrateEvents';
 import {
   loadNodeIconPreferences,
   pullVisualStateFromServer,
@@ -288,6 +289,13 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
     void fetchWorkSockets(controller.signal);
     return () => controller.abort();
   }, [fetchWorkSockets, refreshTick]);
+
+  useSubstrateEvents({
+    tables: ['atax_work_sockets', 'tasks', 'atax_workers', 'atax_agent_instances'],
+    onEvent: () => {
+      void fetchWorkSockets();
+    },
+  });
 
   const fetchSuitability = useCallback(async (taskId: string) => {
     setSuitabilityTaskId(taskId);
