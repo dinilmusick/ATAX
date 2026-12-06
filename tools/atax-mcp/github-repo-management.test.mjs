@@ -34,43 +34,47 @@ test('listRepositories returns inventory with full metadata and handles paginati
     if (url === 'https://api.github.com/user') {
       return jsonRes({ login: 'source-user', id: 101, type: 'User' });
     }
-    if (url.includes('/user/repos') && url.includes('page=1')) {
-      return jsonRes(
-        [
+    if (url.includes('/user/repos')) {
+      const page = new URL(url).searchParams.get('page');
+      if (page === '1') {
+        return jsonRes(
+          [
+            {
+              id: 5001,
+              name: 'alpha',
+              full_name: 'source-user/alpha',
+              owner: { login: 'source-user', id: 101, type: 'User' },
+              private: true,
+              visibility: 'private',
+              default_branch: 'main',
+              archived: false,
+              fork: false,
+              permissions: { admin: true, maintain: true, push: true, triage: true, pull: true },
+              html_url: 'https://github.com/source-user/alpha',
+            },
+          ],
+          200,
+          { link: '<https://api.github.com/user/repos?per_page=1&page=2>; rel="next"' }
+        );
+      }
+      if (page === '2') {
+        return jsonRes([
           {
-            id: 5001,
-            name: 'alpha',
-            full_name: 'source-user/alpha',
+            id: 5002,
+            name: 'beta',
+            full_name: 'source-user/beta',
             owner: { login: 'source-user', id: 101, type: 'User' },
-            private: true,
-            visibility: 'private',
-            default_branch: 'main',
-            archived: false,
-            fork: false,
-            permissions: { admin: true, maintain: true, push: true, triage: true, pull: true },
-            html_url: 'https://github.com/source-user/alpha',
+            private: false,
+            visibility: 'public',
+            default_branch: 'master',
+            archived: true,
+            fork: true,
+            permissions: { admin: false, push: false, pull: true },
+            html_url: 'https://github.com/source-user/beta',
           },
-        ],
-        200,
-        { link: '<https://api.github.com/user/repos?per_page=1&page=2>; rel="next"' }
-      );
-    }
-    if (url.includes('/user/repos') && url.includes('page=2')) {
-      return jsonRes([
-        {
-          id: 5002,
-          name: 'beta',
-          full_name: 'source-user/beta',
-          owner: { login: 'source-user', id: 101, type: 'User' },
-          private: false,
-          visibility: 'public',
-          default_branch: 'master',
-          archived: true,
-          fork: true,
-          permissions: { admin: false, push: false, pull: true },
-          html_url: 'https://github.com/source-user/beta',
-        },
-      ]);
+        ]);
+      }
+      return jsonRes([]);
     }
     throw new Error('Unexpected URL: ' + url);
   };
