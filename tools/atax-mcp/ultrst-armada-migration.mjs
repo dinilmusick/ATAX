@@ -644,3 +644,59 @@ export async function runMigrationOrchestration({
     skipped,
   };
 }
+
+/**
+ * Build an ataxClient adapter backed by Agent 5's ATAX M-series MCP tools
+ * (defined in PR #1887: feat/github-repository-management).
+ * @param {(toolName: string, args: Record<string, unknown>) => Promise<any>} callTool
+ */
+export function createAtaxMcpClient(callTool) {
+  if (typeof callTool !== 'function') {
+    throw new Error('callTool(toolName, args) function is required');
+  }
+  return {
+    listRepositories: (args) => callTool('atax_github_repositories_list', args),
+    inspectRepository: (args) => callTool('atax_github_repository_inspect', args),
+    listBranches: async ({ account, repository }) => {
+      const res = await callTool('atax_github_repository_branches_list', { account, repository });
+      return Array.isArray(res?.branches)
+        ? res.branches.map((b) => (typeof b === 'string' ? b : b?.name)).filter(Boolean)
+        : [];
+    },
+    listWorkflows: async ({ account, repository }) => {
+      const res = await callTool('atax_github_migration_readiness_report', { account, repository });
+      return Array.isArray(res?.workflows) ? res.workflows : [];
+    },
+    transferRepository: ({
+      account,
+      repository,
+      new_owner,
+      allowlist,
+      destination_account,
+    }) =>
+      callTool('atax_github_repository_transfer', {
+        repository,
+        source_account: account,
+        destination_account:
+          destination_account ||
+          resolveAccountIdentity(VERIFIED_ACCOUNTS, new_owner).alias,
+        allowlist: allowlist || [repository],
+        verify_immediately: true,
+      }),
+    verifyTransfer: ({
+      repository,
+      source_account,
+      destination_account,
+      expected_repo_id,
+      expected_visibility,
+    }) =>
+      callTool('atax_github_repository_transfer_verify', {
+        repository,
+        source_account,
+        destination_account,
+        ...(expected_repo_id ? { expected_repo_id } : {}),
+        ...(expected_visibility ? { expected_visibility } : {}),
+        accept_invitation: true,
+      }),
+  };
+}
