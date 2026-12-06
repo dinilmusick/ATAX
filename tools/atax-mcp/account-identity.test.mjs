@@ -30,7 +30,7 @@ function makeRichEntries() {
     {
       provider: 'github',
       alias: 'AUDIOSAMPLES_DINILMUSICK',
-      token: 'ghp_secret_audiosamples_token_123456',
+      token: 'credential-fixture-alpha',
       accountId: '1010101',
       enabled: true,
       metadata: { org: 'meditate-org', team: 'audio-team' },
@@ -56,7 +56,7 @@ function makeRichEntries() {
     {
       provider: 'github',
       alias: 'DINILMUSICK',
-      token: 'ghp_secret_dinilmusick_token_987654',
+      token: 'credential-fixture-beta',
       accountId: '2020202',
       enabled: true,
       metadata: { org: 'musick-org' },
@@ -133,7 +133,7 @@ test('deduplicates multiple aliases pointing to the same canonical provider iden
     {
       provider: 'github',
       alias: 'PRIMARY',
-      token: 'ghp_secret_1111111111111111',
+      token: 'credential-fixture-gamma',
       accountId: '55555',
       enabled: true,
       identity: {
@@ -150,7 +150,7 @@ test('deduplicates multiple aliases pointing to the same canonical provider iden
     {
       provider: 'github',
       alias: 'BACKUP',
-      token: 'ghp_secret_2222222222222222',
+      token: 'credential-fixture-delta',
       accountId: '55555',
       enabled: true,
       identity: {
@@ -213,7 +213,7 @@ test('refreshes stale or missing identity via provider adapter and persists to S
     {
       provider: 'github',
       alias: 'AUDIOSAMPLES_DINILMUSICK',
-      token: 'ghp_secret_stale_refresh_123456',
+      token: 'credential-fixture-epsilon',
       enabled: true,
       verifiedIdentity: '@old_cached_handle',
       verifiedAt: staleTime,
@@ -285,7 +285,7 @@ test('distinguishes missing scopes (provider_auth_failed), provider failure (una
     {
       provider: 'github',
       alias: 'BROKEN_AUTH',
-      token: 'ghp_secret_bad_scope_123456',
+      token: 'credential-fixture-zeta',
       enabled: true,
     },
   ];
@@ -337,7 +337,7 @@ test('distinguishes missing scopes (provider_auth_failed), provider failure (una
       {
         provider: 'github',
         alias: 'STALE_ONLY',
-        token: 'ghp_secret_stale_123456',
+        token: 'credential-fixture-eta',
         enabled: true,
         identity: {
           provider: 'github',
@@ -370,7 +370,7 @@ test('distinguishes missing scopes (provider_auth_failed), provider failure (una
 });
 
 test('preserves secret isolation across all identity, listing, and resolution surfaces', async () => {
-  const secretToken = 'ghp_super_secret_do_not_leak_999999';
+  const secretToken = 'credential-fixture-theta';
   const env = {
     MCP_SHARED_SUBJECT: 'owner',
     MCP_SHARED_TOKEN_SHA256: 'digest',
@@ -420,7 +420,7 @@ test('preserves backward compatibility for sync alias resolution and loadMcpRunt
       {
         provider: 'github',
         alias: 'DINILMUSICK',
-        token: 'ghp_compat_token_1234567890',
+        token: 'credential-fixture-iota',
         accountId: '2020202',
         verifiedIdentity: '@dinilmusick',
         canonicalUsername: 'dinilmusick',
