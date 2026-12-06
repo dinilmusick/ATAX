@@ -134,6 +134,13 @@ id = "generic-api-key"
   paths = ['''tools/atax-mcp/unified-platform\.test\.mjs$''']
   regexes = ['''(?:CCIPAT_verysecret_circle_123456|bb_secret_987654)''']
 
+  [[rules.allowlists]]
+  description = "Historical account-identity test commits contain deterministic synthetic GitHub token fixtures; current test fixtures are inert placeholders"
+  condition = "AND"
+  regexTarget = "match"
+  paths = ['''tools/atax-mcp/account-identity\.test\.mjs$''']
+  regexes = ['''(?:ghp_secret_audiosamples_token_123456|ghp_secret_dinilmusick_token_987654|ghp_secret_1111111111111111|ghp_secret_2222222222222222|ghp_secret_stale_refresh_123456|ghp_secret_bad_scope_123456|ghp_secret_stale_123456|ghp_super_secret_do_not_leak_999999|ghp_compat_token_1234567890)''']
+
 [[rules]]
 id = "gitlab-pat"
 
