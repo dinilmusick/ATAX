@@ -316,3 +316,58 @@ test('runMigrationOrchestration skips keep/hold entries and only executes approv
   assert.deepEqual(transferred, ['dinilmusick/Aiko']);
   assert.equal(summary.receipts[0].status, 'verified');
 });
+
+import { createAtaxMcpClient } from './ultrst-armada-migration.mjs';
+
+test('createAtaxMcpClient maps to Agent 5 PR #1887 M-series tool names and parameters', async () => {
+  const calls = [];
+  const client = createAtaxMcpClient(async (tool, args) => {
+    calls.push({ tool, args });
+    if (tool === 'atax_github_repository_transfer') {
+      return { transfer_id: 'tx-agent5-1' };
+    }
+    if (tool === 'atax_github_repository_inspect') {
+      return {
+        repository: 'dextro1n1laevo/Aiko',
+        visibility: 'private',
+        default_branch: 'main',
+      };
+    }
+    if (tool === 'atax_github_repository_branches_list') {
+      return { branches: [{ name: 'main' }] };
+    }
+    if (tool === 'atax_github_migration_readiness_report') {
+      return { workflows: ['validate.yml', 'skipo-pages.yml'] };
+    }
+    return {};
+  });
+
+  const receipt = await transferRepositoryWithReceipt({
+    entry: {
+      source_repository: 'dinilmusick/Aiko',
+      repository_id: 999,
+      visibility: 'private',
+      default_branch: 'main',
+      intended_destination: 'dextro1n1laevo',
+      classification_category: 'consumer_application',
+      action: 'transfer',
+    },
+    ataxClient: client,
+  });
+
+  assert.equal(receipt.status, 'verified');
+  assert.equal(receipt.branches_validated, true);
+  assert.equal(receipt.workflows_count, 2);
+  assert.deepEqual(
+    calls.map((c) => c.tool),
+    [
+      'atax_github_repository_transfer',
+      'atax_github_repository_inspect',
+      'atax_github_repository_branches_list',
+      'atax_github_migration_readiness_report',
+    ],
+  );
+  assert.equal(calls[0].args.source_account, 'DINILMUSICK');
+  assert.equal(calls[0].args.destination_account, 'DEXTRO1N1LAEVO');
+  assert.deepEqual(calls[0].args.allowlist, ['dinilmusick/Aiko']);
+});
