@@ -37,11 +37,11 @@ id = "generic-api-key"
   regexes = ['''(?:ghp_1234567890abcdef123456|gsk_1234567890abcdef123456|glpat-secret-123456)''']
 
   [[rules.allowlists]]
-  description = "ATAX MCP ledger uses a canonical RPC identifier, not a credential"
+  description = "ATAX MCP ledger uses canonical RPC identifiers, not credentials"
   condition = "AND"
   regexTarget = "match"
-  paths = ['''tools/atax-mcp/data-api-ledger\.mjs$''']
-  regexes = ['''atax_mcp_instance_auth_status_v1''']
+  paths = ['''^"?tools/atax-mcp/data-api-ledger\.mjs"?$''']
+  regexes = ['''(?:atax_mcp_instance_auth_status_v1|atax_mcp_verify_instance_passkey_v1)''']
 
   [[rules.allowlists]]
   description = "Worker dashboard test uses a deterministic non-secret Supabase fixture"
@@ -144,6 +144,13 @@ id = "gitlab-pat"
   paths = ['''tools/atax-mcp/unified-platform\.test\.mjs$''']
   regexes = ['''glpat-(?:alpha-secret-token-11111|beta-secret-token-22222|alpha-secret-token|beta-secret-token|verysecret-gitlab-123456|verysecret-gitlab)''']
 
+  [[rules.allowlists]]
+  description = "Historical ci-allocation test commit uses deterministic non-secret GitLab fixture token"
+  condition = "AND"
+  regexTarget = "match"
+  paths = ['''tools/atax-mcp/ci-allocation\.test\.mjs$''']
+  regexes = ['''glpat-secret-bad-token-123(?:45)?''']
+
 [[rules]]
 id = "jwt"
 
@@ -173,4 +180,4 @@ description = "Historical ci-allocation test commits used deterministic syntheti
 condition = "AND"
 regexTarget = "match"
 paths = ['''tools/atax-mcp/ci-allocation\.test\.mjs$''']
-regexes = ['''(?:cci-secret-good-token-12345|glpat-secret-bad-token-12345|ghp-secret-token-123456|super-secret-cci-token-999999999)''']
+regexes = ['''(?:cci-secret-good-token-12345|glpat-secret-bad-token-123(?:45)?|ghp-secret-token-123456|super-secret-cci-token-999999999)''']
