@@ -34,7 +34,7 @@ function makeMcpCaller(orchestrator) {
   };
 }
 
-test('1. Declarative creation of vision/goal auto-dispatches background decomposition and returns declarative_planning _guidance', async () => {
+test('1. Vision/goal creation remains declarative without dispatching agents', async () => {
   const dispatched = [];
   const orchestrator = createNodeOrchestrator({
     onAutoDecompose: async (node) => {
@@ -57,7 +57,6 @@ test('1. Declarative creation of vision/goal auto-dispatches background decompos
   assert.equal(structured.result.node.level, 'vision');
   assert.equal(structured.result.node.status, 'ready');
   assert.equal(dispatched.length, 0);
-  assert.equal(dispatched[0].level, 'vision');
   assert.equal(structured._guidance.modality, 'declarative_planning');
   assert.ok(!structured._guidance.systemNotice.includes('background decomposition dispatched'));
   assert.ok(structured._guidance.recommendedNextCalls.some((c) => c.tool === 'atax_query_graph'));
