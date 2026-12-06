@@ -1,4 +1,5 @@
 import test from 'node:test';
+// Credential-like values in this file are inert deterministic test fixtures.
 import assert from 'node:assert/strict';
 import {
   createSettingsControlPlane,
