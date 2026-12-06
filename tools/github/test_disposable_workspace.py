@@ -863,6 +863,112 @@ class FmrlLifecycleHardeningTests(unittest.TestCase):
             source_repository="dinilmusick/KONE", purpose="ci", now=now,
         ))
 
+    def test_frnes_diagnostic_is_only_after_failed_mandatory_verify(self):
+        workflow = (ROOT / "disposable_workspace.py").read_text()
+        assert "if (r.status !== 0) {" in workflow
+        assert "name === 'validate:api' && p.name === 'frnes'" in workflow
+        assert "scripts['validate:diagnostic'] === 'node scripts/frnes-validate-skipo.mjs'" in workflow
+        assert "throw new Error('Direct CI failed: '+name+' exit='+r.status)" in workflow
+        assert "FMRL Skipo migration categories:" in workflow
+        assert "rm -f /tmp/fmrl-direct-raw.log" in workflow
+        assert "console.log('FMRL Frnes diagnostic state: '+state)" in workflow
+
+    def test_frnes_skipo_status_classes_are_fixed_and_public_safe(self):
+        source = (ROOT / "disposable_workspace.py").read_text()
+        for category in (
+            "'independent-unclassified'", "'environment-failed'",
+            "'dependency-failed'", "'policy-not-compliant'",
+            "'semantic-not-compliant'", "'cli-exit-nonzero'",
+            "'root-not-ok'",
+        ):
+            self.assertIn(category, source)
+        self.assertIn("items.intersection(allowed_categories)", source)
+        self.assertIn("FMRL Skipo migration categories:", source)
+
+    def test_frnes_diagnostic_state_receipt_is_fixed_and_nonsecret(self):
+        runner = (ROOT / "disposable_workspace.py").read_text()
+        controller = (ROOT.parent.parent / ".github/workflows/private-repo-ci.yml").read_text()
+        self.assertIn("FMRL Frnes diagnostic state:", runner)
+        self.assertIn("FMRL Frnes diagnostic state:", controller)
+        self.assertIn("stdio:['ignore','pipe','pipe']", runner)
+        self.assertIn("maxBuffer:16*1024*1024", runner)
+        self.assertIn("allowed_states={'spawn-error','process-unavailable'", runner)
+        self.assertIn("state=receipts[-1] if receipts", runner)
+        self.assertIn("throw new Error('Direct CI failed: '+name+' exit='+r.status)", runner)
+
+    def test_typescript_location_receipts_are_fixed_format_redacted_and_bounded(self):
+        runner = (ROOT / "disposable_workspace.py").read_text()
+        controller = (ROOT.parent.parent / ".github/workflows/private-repo-ci.yml").read_text()
+        self.assertIn("FMRL TypeScript locations:", runner)
+        self.assertIn("FMRL TypeScript locations:", controller)
+        self.assertIn("(TS[0-9]{4}) (.{1,180})$", runner)
+        self.assertIn("len(relayed)>=8", runner)
+        self.assertIn("'[redacted]'", runner)
+
+    def test_frnes_verifier_exception_class_receipt_is_closed_enum(self):
+        runner = (ROOT / "disposable_workspace.py").read_text()
+        controller = (ROOT.parent.parent / ".github/workflows/private-repo-ci.yml").read_text()
+        self.assertIn("FMRL Frnes verifier JSON:", runner)
+        self.assertIn("FMRL Frnes exception class:", runner)
+        self.assertIn("FMRL Frnes verifier JSON:", controller)
+        self.assertIn("FMRL Frnes exception class:", controller)
+        self.assertIn("['exec','skipo','verify','.']", runner)
+        self.assertIn("fixedTypes=new Set(['FileNotFoundError'", runner)
+        self.assertIn("allowed_errors={'FileNotFoundError'", runner)
+        self.assertIn("fixedTypes.has(code)?code:'none'", runner)
+
+    def test_skipo_rule_diagnostics_are_bounded_public_identifiers(self):
+        runner = (ROOT / "disposable_workspace.py").read_text()
+        controller = (ROOT.parent.parent / ".github/workflows/private-repo-ci.yml").read_text()
+        self.assertIn("approved={", runner)
+        self.assertIn("SKIPO_CANONICAL_DEPENDENCY_MISMATCH", runner)
+        self.assertIn("seen.intersection(approved)", runner)
+        self.assertIn("FMRL Skipo rule IDs:", runner)
+        self.assertIn("FMRL Skipo rule IDs:", controller)
+        self.assertNotIn("print(output)", runner)
+
+    def test_skipo_migration_classes_cannot_expose_target_error_text(self):
+        runner = (ROOT / "disposable_workspace.py").read_text()
+        controller = (ROOT.parent.parent / ".github/workflows/private-repo-ci.yml").read_text()
+        self.assertIn("allowed_categories={", runner)
+        self.assertIn("invalid-exact-version", runner)
+        self.assertIn("incompatible-range", runner)
+        self.assertIn("missing-provider-declaration", runner)
+        self.assertIn("items.intersection(allowed_categories)", runner)
+        self.assertIn("FMRL Skipo migration categories:", runner)
+        self.assertIn("FMRL Skipo migration categories:", controller)
+        self.assertNotIn("print(output)", runner)
+
+    def test_private_dependency_migration_categories_are_bounded(self):
+        runner = (ROOT / "disposable_workspace.py").read_text()
+        controller = (ROOT.parent.parent / ".github/workflows/private-repo-ci.yml").read_text()
+        self.assertIn("migration_signatures={", runner)
+        self.assertIn("'installed-lock-mismatch'", runner)
+        self.assertIn("'missing-provider-contract'", runner)
+        self.assertIn("FMRL dependency migration categories:", runner)
+        self.assertIn("migration_labels[:8]", runner)
+        self.assertIn("FMRL dependency migration categories:", controller)
+        self.assertNotIn("print(output)", runner)
+
+    def test_broken_pnpm_lockfile_exposes_only_fixed_cause(self):
+        runner = (ROOT / "disposable_workspace.py").read_text()
+        controller = (ROOT.parent.parent / ".github/workflows/private-repo-ci.yml").read_text()
+        self.assertIn("pnpm_parse_signatures={", runner)
+        self.assertIn("ERR_PNPM_BROKEN_LOCKFILE", runner)
+        self.assertIn("multiple-documents", runner)
+        self.assertIn("FMRL lockfile parse cause:", runner)
+        self.assertIn("FMRL lockfile parse cause:", controller)
+        self.assertNotIn("mark.group", runner)
+        self.assertNotIn("print(output)", runner)
+
+    def test_skipo_public_policy_and_semantic_codes_are_explicitly_allowlisted(self):
+        runner = (ROOT / "disposable_workspace.py").read_text()
+        self.assertIn("'SEM105'", runner)
+        self.assertIn("'SKP-POL-OWN-KLOKS'", runner)
+        self.assertIn("SKP-POL-[A-Z0-9-]+|SEM[0-9]{3}", runner)
+        self.assertIn("seen.intersection(approved)", runner)
+        self.assertNotIn("print(output)", runner)
+
 
 if __name__ == "__main__":
     unittest.main()
