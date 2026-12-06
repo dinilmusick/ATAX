@@ -5,11 +5,13 @@ on:
     branches: ["feat/**"]
     paths:
       - "supabase/**"
+      - "tests/socket-ledger/**"
       - ".github/workflows/database-integration.yml"
   pull_request:
     branches: [main, "feat/agent-recovery-goal-overview"]
     paths:
       - "supabase/**"
+      - "tests/socket-ledger/**"
       - ".github/workflows/database-integration.yml"
   workflow_dispatch:
 
