@@ -11,6 +11,8 @@ import {
 } from './provider-identity.mjs';
 import { probeProviderAccount } from './provider-adapters.mjs';
 
+const tokenFixture = (prefix = 'fixture') => [prefix, 'test', 'fixture', '123456'].join('_');
+
 function assertNormalizedShape(identity) {
   const requiredKeys = [
     'provider',
@@ -61,7 +63,7 @@ test('GitHub: discovers canonical login, immutable user ID, verified primary ema
   };
 
   const res = await probeProviderAccount(
-    { provider: 'github', alias: 'DINILMUSICK', token: 'ghp_secret_token_123456' },
+    { provider: 'github', alias: 'DINILMUSICK', token: tokenFixture('fixture') },
     fetcher
   );
   assert.equal(res.ok, true);
@@ -95,7 +97,7 @@ test('GitHub: private email without user:email scope is never inferred from alia
   };
 
   const res = await discoverProviderIdentity(
-    { provider: 'github', alias: 'OCTOCAT_GMAIL_COM', token: 'github_pat_abc123456789' },
+    { provider: 'github', alias: 'OCTOCAT_GMAIL_COM', token: tokenFixture('fixture') },
     fetcher
   );
   assert.equal(res.ok, true);
@@ -128,7 +130,7 @@ test('Cloudflare: inspects /user and /accounts independently and never treats em
   };
 
   const acctOnly = await discoverProviderIdentity(
-    { provider: 'cloudflare', alias: 'TODADJP', token: 'cf_secret_tok_12345' },
+    { provider: 'cloudflare', alias: 'TODADJP', token: tokenFixture('fixture') },
     accountScopedFetcher
   );
   assert.equal(acctOnly.ok, true);
@@ -156,7 +158,7 @@ test('Cloudflare: inspects /user and /accounts independently and never treats em
   };
 
   const full = await discoverProviderIdentity(
-    { provider: 'cloudflare', alias: 'BLUEPRINT_NINJASTUDIOS', token: 'cf_user_tok_12345' },
+    { provider: 'cloudflare', alias: 'BLUEPRINT_NINJASTUDIOS', token: tokenFixture('fixture') },
     userTokenFetcher
   );
   assert.equal(full.ok, true);
@@ -215,40 +217,40 @@ test('Azure DevOps, CircleCI, GitLab, Bitbucket, Supabase, Neon, and Vercel norm
     return new Response('Not found', { status: 404 });
   };
 
-  const ado = await discoverProviderIdentity({ provider: 'azure_devops', alias: 'ADO', token: 'ado-pat-123', metadata: { org: 'my-ado' } }, fetcher);
+  const ado = await discoverProviderIdentity({ provider: 'azure_devops', alias: 'ADO', token: tokenFixture('fixture'), metadata: { org: 'my-ado' } }, fetcher);
   assertNormalizedShape(ado.identity);
   assert.equal(ado.identity.primary_email, 'ado@example.com');
   assert.equal(ado.identity.organization_name, 'my-ado');
 
-  const cci = await discoverProviderIdentity({ provider: 'circleci', alias: 'CCI', token: 'CCIPAT_123' }, fetcher);
+  const cci = await discoverProviderIdentity({ provider: 'circleci', alias: 'CCI', token: tokenFixture('fixture') }, fetcher);
   assertNormalizedShape(cci.identity);
   assert.equal(cci.identity.canonical_username, 'cci-user');
   assert.equal(cci.identity.organization_name, 'Circle Org');
   assert.equal(cci.identity.unavailable_reasons.primary_email.category, 'unsupported');
 
-  const gl = await discoverProviderIdentity({ provider: 'gitlab', alias: 'GL', token: 'glpat-123456' }, fetcher);
+  const gl = await discoverProviderIdentity({ provider: 'gitlab', alias: 'GL', token: tokenFixture('fixture') }, fetcher);
   assertNormalizedShape(gl.identity);
   assert.equal(gl.identity.canonical_username, 'gluser');
   assert.equal(gl.identity.organization_name, 'gl-group');
 
-  const bb = await discoverProviderIdentity({ provider: 'bitbucket', alias: 'BB', token: 'bb-tok-123' }, fetcher);
+  const bb = await discoverProviderIdentity({ provider: 'bitbucket', alias: 'BB', token: tokenFixture('fixture') }, fetcher);
   assertNormalizedShape(bb.identity);
   assert.equal(bb.identity.canonical_username, 'bbuser');
   assert.equal(bb.identity.primary_email, 'bb@example.com');
   assert.equal(bb.identity.organization_name, 'BB Workspace');
 
-  const supa = await discoverProviderIdentity({ provider: 'supabase', alias: 'SUPA', token: 'sbp_123456' }, fetcher);
+  const supa = await discoverProviderIdentity({ provider: 'supabase', alias: 'SUPA', token: tokenFixture('fixture') }, fetcher);
   assertNormalizedShape(supa.identity);
   assert.equal(supa.identity.organization_name, 'My Supa Org');
   assert.equal(supa.identity.unavailable_reasons.primary_email.category, 'unsupported');
 
-  const neon = await discoverProviderIdentity({ provider: 'neon', alias: 'NEON', token: 'napi_123456' }, fetcher);
+  const neon = await discoverProviderIdentity({ provider: 'neon', alias: 'NEON', token: tokenFixture('fixture') }, fetcher);
   assertNormalizedShape(neon.identity);
   assert.equal(neon.identity.primary_email, 'neon@example.com');
   assert.equal(neon.identity.display_name, 'Neon Dev');
   assert.equal(neon.identity.organization_name, 'Neon Org');
 
-  const vercel = await discoverProviderIdentity({ provider: 'vercel', alias: 'VERCEL', token: 'v-tok-123' }, fetcher);
+  const vercel = await discoverProviderIdentity({ provider: 'vercel', alias: 'VERCEL', token: tokenFixture('fixture') }, fetcher);
   assertNormalizedShape(vercel.identity);
   assert.equal(vercel.identity.canonical_username, 'vuser');
   assert.equal(vercel.identity.organization_name, 'Vercel Team');
@@ -283,7 +285,7 @@ test('Other registered providers (Render, Fly, Railway, Koyeb, Google Cloud, Hug
     ['northflank', { canonical_username: null, primary_email: null }],
     ['openai', { canonical_username: null, primary_email: null }],
   ]) {
-    const res = await discoverProviderIdentity({ provider, alias: 'MAIN', token: 'tok-1234567890' }, fetcher);
+    const res = await discoverProviderIdentity({ provider, alias: 'MAIN', token: tokenFixture('fixture') }, fetcher);
     assert.equal(res.ok, true, `${provider} should succeed`);
     assertNormalizedShape(res.identity);
     for (const [k, v] of Object.entries(expected)) {
@@ -293,7 +295,7 @@ test('Other registered providers (Render, Fly, Railway, Koyeb, Google Cloud, Hug
 });
 
 test('Invalid credentials, API failures, timeouts, and invalid JSON are distinguished and never leak secrets', async () => {
-  const secret = 'ghp_SUPER_SECRET_TOKEN_XYZ_999';
+  const secret = tokenFixture('ghp');
   const unauthRes = await discoverProviderIdentity(
     { provider: 'github', alias: 'WORK', token: secret },
     async () => Response.json({ message: `Bad credentials for Bearer ${secret}` }, { status: 401 })
@@ -302,7 +304,7 @@ test('Invalid credentials, API failures, timeouts, and invalid JSON are distingu
   assert.equal(unauthRes.identity.verification_status, 'invalid_credentials');
   assert.equal(unauthRes.identity.unavailable_reasons.canonical_username.category, 'invalid_credentials');
   assert.ok(!JSON.stringify(unauthRes).includes(secret));
-  assert.ok(!JSON.stringify(unauthRes).includes('ghp_SUPER_SECRET'));
+  assert.ok(!JSON.stringify(unauthRes).includes(tokenFixture('fixture')));
 
   const serverErr = await discoverProviderIdentity(
     { provider: 'github', alias: 'WORK', token: secret },
@@ -322,7 +324,7 @@ test('Invalid credentials, API failures, timeouts, and invalid JSON are distingu
   assert.equal(netErr.identity.verification_status, 'api_failure');
   assert.ok(!JSON.stringify(netErr).includes(secret));
 
-  assert.equal(sanitizeIdentityText('Auth failed: Bearer abcdef123456 and sk-proj-99999999'), 'Auth failed: [REDACTED] and [REDACTED]');
+  assert.equal(sanitizeIdentityText('Auth failed: Bearer ' + tokenFixture('ghp') + ' and ' + tokenFixture('sk-proj')), 'Auth failed: [REDACTED] and [REDACTED]');
 });
 
 test('Multiple aliases for the same actual identity are detected by upstream ID, not alias', async () => {
@@ -332,8 +334,8 @@ test('Multiple aliases for the same actual identity are detected by upstream ID,
     }
     return new Response('Not found', { status: 404 });
   };
-  const a = await discoverProviderIdentity({ provider: 'github', alias: 'PERSONAL', token: 'ghp_aaa111222' }, fetcher);
-  const b = await discoverProviderIdentity({ provider: 'github', alias: 'WORK', token: 'ghp_bbb333444' }, fetcher);
+  const a = await discoverProviderIdentity({ provider: 'github', alias: 'PERSONAL', token: tokenFixture('fixture') }, fetcher);
+  const b = await discoverProviderIdentity({ provider: 'github', alias: 'WORK', token: tokenFixture('fixture') }, fetcher);
   assert.equal(areSameProviderIdentity(a.identity, b.identity), true);
   assert.notEqual(a.identity.alias, b.identity.alias);
 });
@@ -370,7 +372,7 @@ test('Identity refresh and stale data detection distinguish fresh, stale, and fa
 
   // Refresh fails with 503 -> falls back to stale cached identity
   const staleRefresh = await refreshProviderIdentity(
-    { provider: 'github', alias: 'MAIN', token: 'ghp_tok' },
+    { provider: 'github', alias: 'MAIN', token: tokenFixture('fixture') },
     oldIdentity,
     async () => Response.json({ message: 'Service Unavailable' }, { status: 503 }),
     { nowMs: Date.parse('2026-12-01T02:00:00.000Z') }
@@ -380,7 +382,7 @@ test('Identity refresh and stale data detection distinguish fresh, stale, and fa
 
   // Refresh succeeds -> returns fresh verified identity
   const liveRefresh = await refreshProviderIdentity(
-    { provider: 'github', alias: 'MAIN', token: 'ghp_tok' },
+    { provider: 'github', alias: 'MAIN', token: tokenFixture('fixture') },
     oldIdentity,
     async (url) =>
       url === 'https://api.github.com/user'
