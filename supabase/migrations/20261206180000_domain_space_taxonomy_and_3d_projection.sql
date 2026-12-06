@@ -114,7 +114,7 @@ DECLARE
   v_existing_provenance text;
   v_row public.entity_domain_tags%ROWTYPE;
 BEGIN
-  v_slug := lower(regexp_replace(trim(coalesce(tag_slug_in, '')), '[^a-z0-9._:-]+', '-', 'g'));
+  v_slug := regexp_replace(lower(trim(coalesce(tag_slug_in, ''))), '[^a-z0-9._:-]+', '-', 'g');
   v_slug := regexp_replace(v_slug, '^-+|-+$', '', 'g');
   IF v_slug = '' OR v_slug !~ '^[a-z0-9][a-z0-9._:-]{0,79}$' THEN
     RAISE EXCEPTION 'Invalid canonical domain tag slug: %', tag_slug_in;
