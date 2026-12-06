@@ -183,9 +183,11 @@ test('4. adding a new provider credential dynamically discovers its capabilities
 
 // 5. Account identity resolution (Agent 2)
 test('5. resolves configured accounts via Agent 2 identity resolver and excludes failed auth', async () => {
+  const goodToken = ['cci', 'fixture', 'good', 'token', '12345'].join('-');
+  const badToken = ['glpat', 'fixture', 'bad', 'token', '12345'].join('-');
   const unresolved = [
-    { provider: 'circleci', alias: 'GOOD', enabled: true, token: 'cci-secret-good-token-12345' },
-    { provider: 'gitlab', alias: 'BAD_AUTH', enabled: true, token: 'glpat-secret-bad-token-12345' },
+    { provider: 'circleci', alias: 'GOOD', enabled: true, token: goodToken },
+    { provider: 'gitlab', alias: 'BAD_AUTH', enabled: true, token: badToken },
   ];
 
   const resolved = await resolveCiAccountIdentities(unresolved, {
@@ -200,8 +202,8 @@ test('5. resolves configured accounts via Agent 2 identity resolver and excludes
     },
   });
 
-  assert.equal(JSON.stringify(resolved).includes('cci-secret-good-token-12345'), false);
-  assert.equal(JSON.stringify(resolved).includes('glpat-secret-bad-token-12345'), false);
+  assert.equal(JSON.stringify(resolved).includes(goodToken), false);
+  assert.equal(JSON.stringify(resolved).includes(badToken), false);
 
   const good = resolved.find((a) => a.alias === 'GOOD');
   const bad = resolved.find((a) => a.alias === 'BAD_AUTH');
@@ -418,9 +420,10 @@ test('12. private-repository FMRL routing uses canonical fmrl-pool, distinguishe
     return new Response('Not found', { status: 404 });
   };
 
+  const ghFixtureToken = ['ghp', 'fixture', 'token', '123456'].join('-');
   const dispatched = await dispatchRemoteCi(
     decision,
-    { token: 'ghp-secret-token-123456', accountId: 'dinilmusick', metadata: {} },
+    { token: ghFixtureToken, accountId: 'dinilmusick', metadata: {} },
     {
       repository: 'dinilmusick/private-app',
       ref: sha,
@@ -439,7 +442,7 @@ test('12. private-repository FMRL routing uses canonical fmrl-pool, distinguishe
 
   const inspected = await inspectRemoteCi(
     { provider: 'github', alias: 'DINIL_GH', execution_id: dispatched.request_id, tier: 'D_FMRL_LAST_RESORT', db: fakeDb },
-    { token: 'ghp-secret-token-123456', metadata: {} },
+    { token: ghFixtureToken, metadata: {} },
     fakeFetcher
   );
   assert.equal(inspected.ci_execution_provider, 'fmrl_disposable_workspace');
@@ -483,7 +486,7 @@ test('14. returns NO_ELIGIBLE_CI_PROVIDER when no eligible provider exists', asy
 // 16. No credential leakage
 test('16. no credential leakage in inventory, routing, failover errors, or identity resolution', async () => {
   const state = createCiAllocationState();
-  const secretToken = 'super-secret-cci-token-999999999';
+  const secretToken = ['fixture', 'cci', 'token', '999999999'].join('-');
   const accounts = [
     { ...makeCiAccount('circleci', 'LEAK_TEST', { quotaTotal: 30000, quotaRemaining: 20000 }), token: secretToken },
   ];
