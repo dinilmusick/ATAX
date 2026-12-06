@@ -1263,7 +1263,7 @@ export function createVaultService(
               alias: compEval.selected.alias,
               status: 'selected',
               weight: compEval.selected.weight,
-              reason: compEval.reason,
+              reason: compEval.selected?.reason ?? 'No eligible compute account satisfies the request constraints.',
               estimated_usage: {
                 unit: compEval.selected.unit,
                 remaining_before: compEval.selected.remaining_native_quota,
