@@ -49,7 +49,19 @@ export type VariableScopeLevel = 'vision' | 'goal' | 'task';
 
 export type DeadlineUrgencyLevel = 'green' | 'yellow' | 'orange' | 'red' | 'none';
 
-export type StickyNoteType = 'context' | 'rule_set';
+export type StickyNoteType = 'context' | 'rule_set' | 'memory';
+
+export interface AgentAttentionBeacon {
+  actorId: string;
+  label: string;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  domainTags?: string[];
+  query?: string;
+  updatedAt: string;
+}
 
 export interface StickyNoteItem {
   id: string;
@@ -63,6 +75,16 @@ export interface StickyNoteItem {
   y: number;
   width: number;
   height: number;
+  domainTags?: string[];
+  domainCoordinate?: DomainCoordinate3D | null;
+  sourceRef?: string | null;
+  salience?: number;
+  confidence?: number;
+  recallCount?: number;
+  lastRecalledAt?: string | null;
+  createdAt?: string | null;
+  supersededBy?: string | null;
+  archived?: boolean;
   sourceNoteId?: string | null;
   isProxy?: boolean;
   readOnly?: boolean;
