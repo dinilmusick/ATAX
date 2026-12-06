@@ -134,6 +134,20 @@ id = "generic-api-key"
   paths = ['''tools/atax-mcp/unified-platform\.test\.mjs$''']
   regexes = ['''(?:CCIPAT_verysecret_circle_123456|bb_secret_987654)''']
 
+  [[rules.allowlists]]
+  description = "Historical account-identity test commits contain deterministic synthetic GitHub token fixtures; current test fixtures are inert placeholders"
+  condition = "AND"
+  regexTarget = "match"
+  paths = ['''tools/atax-mcp/account-identity\.test\.mjs$''']
+  regexes = ['''(?:ghp_secret_audiosamples_token_123456|ghp_secret_dinilmusick_token_987654|ghp_secret_1111111111111111|ghp_secret_2222222222222222|ghp_secret_stale_refresh_123456|ghp_secret_bad_scope_123456|ghp_secret_stale_123456|ghp_super_secret_do_not_leak_999999|ghp_compat_token_1234567890)''']
+
+  [[rules.allowlists]]
+  description = "Provider identity tests use deterministic non-secret fixture tokens"
+  condition = "AND"
+  regexTarget = "match"
+  paths = ['''tools/atax-mcp/provider-identity\.test\.mjs$''']
+  regexes = ['''(?:ghp_secret_token_123456|github_pat_abc123456789|cf_secret_tok_12345|cf_user_tok_12345|ado-pat-123|CCIPAT_123|glpat-123456|bb-tok-123|sbp_123456|napi_123456|v-tok-123|tok-1234567890|ghp_SUPER_SECRET_TOKEN_XYZ_999|ghp_SUPER_SECRET|abcdef123456|sk-proj-99999999|ghp_aaa111222|ghp_bbb333444|ghp_tok)''']
+
 [[rules]]
 id = "gitlab-pat"
 
@@ -153,8 +167,3 @@ id = "jwt"
   regexTarget = "match"
   paths = ['''tools/atax-mcp/data-api-ledger\.test\.mjs$''']
   regexes = ['''eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIiwicm9sZSI6InNlcnZpY2Vfcm9sZSJ9\.mocksecretkeylongerthan20chars''']
-
-[[allowlists]]
-description = "Historical provider-identity test commits used deterministic synthetic provider tokens; current tests generate inert fixtures at runtime"
-paths = ['''tools/atax-mcp/provider-identity\.test\.mjs$''']
-regexes = ['''(?:ghp_secret_token_123456|cf_secret_tok_12345|cf_user_tok_12345|ado-pat-123|CCIPAT_123|glpat-123456|bb-tok-123|sbp_123456|napi_123456|v-tok-123|tok-1234567890|ghp_SUPER_SECRET_TOKEN_XYZ_999|ghp_SUPER_SECRET|abcdef123456|sk-proj-99999999|ghp_aaa111222|ghp_bbb333444|ghp_tok)''']
