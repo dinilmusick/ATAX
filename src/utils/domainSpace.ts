@@ -1574,10 +1574,21 @@ export function autocompleteDomainSpace(
     const titleSim = computeTextSimilarity(query, node.title);
     const keySim = computeTextSimilarity(query, node.readableKey);
     const descSim = node.description ? computeTextSimilarity(query, node.description) * 0.75 : 0;
+    const tagTextSim = (node.domainTags || []).reduce(
+      (best, tag) => Math.max(best, computeTextSimilarity(query, tag)),
+      0,
+    );
     const domainCmp = computeDomainTagSimilarity(queryTags, node.domainTags || []);
     const domainSim = domainCmp.similarity ?? 0;
     const score = Number(
-      Math.max(titleSim, keySim, descSim, domainSim * 0.92, titleSim * 0.55 + domainSim * 0.45).toFixed(4),
+      Math.max(
+        titleSim,
+        keySim,
+        descSim,
+        tagTextSim * 0.9,
+        domainSim * 0.92,
+        titleSim * 0.55 + domainSim * 0.45,
+      ).toFixed(4),
     );
     if (score < 0.18) continue;
     nodeSuggestions.push({
