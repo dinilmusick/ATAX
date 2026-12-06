@@ -127,11 +127,7 @@ test('valid passkey creates durable opaque cookie session; plaintext passkey nev
   assert.match(parsed.atax_settings_session,/^[0-9a-f]{64}$/);
   assert.equal(state.createdSessionHash?.length,64);
   assert.notEqual(state.createdSessionHash,parsed.atax_settings_session);
-  assert.match(cookie!,/HttpOnly/);
-  assert.match(cookie!,/Secure/);
-  assert.match(cookie!,/SameSite=None/);
-  assert.match(cookie!,/Partitioned/);
-});
+  assert.match(cookie!,/HttpOnly/);\n  assert.match(cookie!,/Secure/);\n  assert.match(cookie!,/SameSite=None/);\n  assert.match(cookie!,/Partitioned/);\n});
 
 test('proxy x-forwarded-host and x-forwarded-proto allow same-origin unlock and emit partitioned iframe cookie', async () => {
   const {controller} = makeFixture();
@@ -333,4 +329,171 @@ test('unified catalog is readable without secret leakage; overview, routing, and
   const backups = await ctrl.listBackups(req('https://atax.example/api/settings/backups', { headers: { cookie } }));
   assert.equal(backups.status, 200);
   assert.equal((backups.body.policies as Array<unknown>).length, 1);
+});
+
+test('provider identity resolution and account-fetch endpoints enforce auth/CSRF and map status codes cleanly', async () => {
+  const { dispatchSettingsRequest } = await import('./settingsControlPlane.ts');
+  const env = {
+    ATAX_SUPABASE_URL: 'https://vcaerawuwffziufvpbvw.supabase.co',
+    ATAX_SUPABASE_SECRET_KEY: 'sb_secret_test_key_0123456789abcdef',
+  };
+  const ledgerFactory = async () => ({
+    ping: async () => true,
+    rpc: async (name: string, params: Record<string, unknown> = {}) => {
+      if (name === 'atax_mcp_instance_auth_status_v1') return { passkeyConfigured: true };
+      if (name === 'atax_mcp_verify_instance_passkey_v1') return { ok: params.passkey_in === 'right-passphrase' };
+      if (name === 'atax_mcp_create_instance_session_v1') return null;
+      if (name === 'atax_mcp_validate_instance_session_v1') return true;
+      if (name === 'atax_mcp_instance_owner_subject_v1') return 'canonical-owner';
+      return null;
+    },
+  });
+  const vaultFactory = () => ({
+    listAccounts: async () => [],
+    upsertSecret: async () => ({ id: '1', provider: 'github', alias: 'PRIMARY', accountId: null, enabled: true }),
+    setAccountEnabled: async () => {},
+    deleteAccount: async () => {},
+    testAccountConnection: async () => ({ ok: true, provider: 'github', alias: 'PRIMARY', statusCode: 200, summary: 'ok', checkedAt: '2026-12-06T00:00:00Z' }),
+    resolveAccount: async (_owner: string | undefined, input: { provider: string; identifier?: string | null }) => {
+      if (input.identifier === '@dinilmeditates') {
+        return {
+          ok: true,
+          status: 'resolved' as const,
+          provider: 'github',
+          selected_alias: 'AUDIOSAMPLES_DINILMUSICK',
+          matched_by: 'canonical_username',
+          refreshed: false,
+          multiple_matches: false,
+          deduplicated_identity: false,
+          matched_aliases: ['AUDIOSAMPLES_DINILMUSICK'],
+          matches: [],
+          identity: {
+            alias: 'AUDIOSAMPLES_DINILMUSICK',
+            provider: 'github',
+            verified: true,
+            verified_at: '2026-12-06T00:00:00Z',
+            account_name: 'dinilmeditates',
+            display_name: 'Dinil Meditates',
+            primary_email: 'meditates@example.com',
+            organization_name: null,
+            canonical_username: 'dinilmeditates',
+            provider_account_id: '101',
+            verified_identity: '@dinilmeditates',
+            organizations: [],
+            teams: [],
+            field_provenance: {},
+            unavailable_reasons: {},
+            verification_status: 'verified' as const,
+          },
+          failure_reason: null,
+          error: null,
+        };
+      }
+      if (input.identifier === 'shared-org') {
+        return {
+          ok: false,
+          status: 'ambiguous' as const,
+          provider: 'github',
+          selected_alias: null,
+          matched_by: null,
+          refreshed: false,
+          multiple_matches: true,
+          deduplicated_identity: false,
+          matched_aliases: ['AUDIOSAMPLES_DINILMUSICK', 'DINILMUSICK'],
+          matches: [],
+          identity: null,
+          failure_reason: 'ambiguous',
+          error: 'Ambiguous match',
+        };
+      }
+      return {
+        ok: false,
+        status: 'not_found' as const,
+        provider: 'github',
+        selected_alias: null,
+        matched_by: null,
+        refreshed: false,
+        multiple_matches: false,
+        deduplicated_identity: false,
+        matched_aliases: [],
+        matches: [],
+        identity: null,
+        failure_reason: 'not_found',
+        error: 'Not found',
+      };
+    },
+    getAccountByIdentifier: async (_owner: string | undefined, provider: string, identifier: string) => ({
+      ok: true,
+      account: {
+        id: 'a1',
+        provider,
+        alias: 'AUDIOSAMPLES_DINILMUSICK',
+        accountId: '101',
+        enabled: true,
+        verifiedIdentity: '@dinilmeditates',
+        createdAt: '2026-12-06T00:00:00Z',
+        updatedAt: '2026-12-06T00:00:00Z',
+      },
+      resolution: {
+        ok: true,
+        status: 'resolved' as const,
+        provider,
+        selected_alias: 'AUDIOSAMPLES_DINILMUSICK',
+        matched_by: 'canonical_username',
+        refreshed: false,
+        multiple_matches: false,
+        deduplicated_identity: false,
+        matched_aliases: ['AUDIOSAMPLES_DINILMUSICK'],
+        matches: [],
+        identity: null,
+        failure_reason: null,
+        error: null,
+      },
+    }),
+  });
+
+  const ctrl = createSettingsControlPlane(env, fetch, ledgerFactory, vaultFactory);
+  const unlock = await ctrl.unlock(req('https://atax.example/api/settings/auth/unlock', { method: 'POST', headers: { origin: 'https://atax.example' } }), 'right-passphrase');
+  const cookie = unlock.headers.get('set-cookie')!.split(';')[0];
+
+  const resolved = await dispatchSettingsRequest(
+    req('https://atax.example/api/settings/providers/resolve', {
+      method: 'POST',
+      headers: { origin: 'https://atax.example', cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ provider: 'github', identifier: '@dinilmeditates' }),
+    }),
+    ctrl
+  );
+  assert.equal(resolved?.status, 200);
+  assert.equal((resolved?.body as { selected_alias?: string }).selected_alias, 'AUDIOSAMPLES_DINILMUSICK');
+
+  const ambig = await dispatchSettingsRequest(
+    req('https://atax.example/api/settings/providers/resolve', {
+      method: 'POST',
+      headers: { origin: 'https://atax.example', cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ provider: 'github', identifier: 'shared-org' }),
+    }),
+    ctrl
+  );
+  assert.equal(ambig?.status, 409);
+
+  const missing = await dispatchSettingsRequest(
+    req('https://atax.example/api/settings/providers/resolve', {
+      method: 'POST',
+      headers: { origin: 'https://atax.example', cookie, 'content-type': 'application/json' },
+      body: JSON.stringify({ provider: 'github', identifier: 'nobody' }),
+    }),
+    ctrl
+  );
+  assert.equal(missing?.status, 404);
+
+  const fetched = await dispatchSettingsRequest(
+    req('https://atax.example/api/settings/providers/github/%40dinilmeditates', {
+      method: 'GET',
+      headers: { cookie },
+    }),
+    ctrl
+  );
+  assert.equal(fetched?.status, 200);
+  assert.equal((fetched?.body as { account?: { alias?: string } }).account?.alias, 'AUDIOSAMPLES_DINILMUSICK');
 });
