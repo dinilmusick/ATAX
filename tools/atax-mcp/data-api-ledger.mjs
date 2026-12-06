@@ -74,7 +74,7 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   // Restricted Socket Gateway Transaction (1)
   'atax_socket_execute_v1',
 
-  // Skills Registry & Runtime Configuration & Unified Capability/Backup/Routing (19)
+  // Skills Registry & Runtime Configuration & Unified Capability/Backup/Routing (18)
   'atax_mcp_skills_search_v1',
   'atax_mcp_skill_get_v1',
   'atax_mcp_skills_catalog_v1',
@@ -85,7 +85,6 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   'atax_mcp_runtime_config_v1',
   'atax_mcp_socket_config_v1',
   'atax_mcp_audit_provider_test_v2',
-  'atax_mcp_provider_identity_upsert_v1',
   'atax_mcp_capability_usage_list_v1',
   'atax_mcp_upsert_capability_usage_v1',
   'atax_mcp_backup_policies_list_v1',
@@ -161,6 +160,7 @@ export const INSTANCE_CONTROL_PLANE_RPCS = Object.freeze(new Set([
   'atax_mcp_set_provider_enabled_v1',
   'atax_mcp_delete_provider_v1',
   'atax_mcp_audit_provider_test_v1',
+  'atax_mcp_provider_identity_upsert_v1',
   'atax_mcp_set_settings_v1',
   'task_ledger_claim_human',
   'task_ledger_submit_human_result',
