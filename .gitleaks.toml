@@ -141,6 +141,13 @@ id = "generic-api-key"
   paths = ['''tools/atax-mcp/account-identity\.test\.mjs$''']
   regexes = ['''(?:ghp_secret_audiosamples_token_123456|ghp_secret_dinilmusick_token_987654|ghp_secret_1111111111111111|ghp_secret_2222222222222222|ghp_secret_stale_refresh_123456|ghp_secret_bad_scope_123456|ghp_secret_stale_123456|ghp_super_secret_do_not_leak_999999|ghp_compat_token_1234567890)''']
 
+  [[rules.allowlists]]
+  description = "Provider identity tests use deterministic non-secret fixture tokens"
+  condition = "AND"
+  regexTarget = "match"
+  paths = ['''tools/atax-mcp/provider-identity\.test\.mjs$''']
+  regexes = ['''(?:ghp_secret_token_123456|github_pat_abc123456789|cf_secret_tok_12345|cf_user_tok_12345|ado-pat-123|CCIPAT_123|glpat-123456|bb-tok-123|sbp_123456|napi_123456|v-tok-123|tok-1234567890|ghp_SUPER_SECRET_TOKEN_XYZ_999|abcdef123456|sk-proj-99999999|ghp_aaa111222|ghp_bbb333444|ghp_tok)''']
+
 [[rules]]
 id = "gitlab-pat"
 
