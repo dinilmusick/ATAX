@@ -40,7 +40,7 @@ begin
   select * into premature_claim from public.task_ledger_claim_goal_next(goal_id_value,'recovery-worker-premature','Premature Worker','worker',array['recovery-test']::text[],900);
   if premature_claim.id is not null then raise exception 'Stale heartbeat must not override active lease'; end if;
   update public.tasks set claim_expires_at=now()-interval '1 second' where id=first_claim.id;
-  select * into recovered from public.goal_ledger_claim_task_by_key(goal_key_value,'recovery-worker-new','Recovery Worker','worker',array['recovery-test']::text[],'recovery-session-new',900);
+  select * into recovered from public.task_ledger_claim_goal_next(goal_id_value,'recovery-worker-new','Recovery Worker','worker',array['recovery-test']::text[],90);
   if recovered.id is distinct from first_claim.id then raise exception 'Stale task was not reclaimed'; end if;
   if recovered.claimed_by_agent_id<>'recovery-worker-new' or recovered.claim_token=first_claim.claim_token or recovered.attempt_count<>first_claim.attempt_count+1 then raise exception 'Recovery did not replace owner, token and attempt'; end if;
   if not exists(select 1 from public.task_events e where e.task_id=recovered.id and e.event_type='lease_recovered' and e.payload->>'previous_agent_id'='recovery-worker-old' and e.payload->>'recovery_reason'='heartbeat_timeout') then raise exception 'Recovery event did not preserve prior worker evidence'; end if;
