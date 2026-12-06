@@ -114,6 +114,7 @@ function defaultState() {
     customCapabilities: [],
     capabilityOverrides: {},
     deletedCapabilityIds: [],
+    agentAttention: null,
   };
 }
 
@@ -259,6 +260,10 @@ function normalizeFullState(parsed) {
     deletedCapabilityIds: Array.isArray(parsed.deletedCapabilityIds)
       ? parsed.deletedCapabilityIds
       : base.deletedCapabilityIds,
+    agentAttention:
+      parsed.agentAttention && typeof parsed.agentAttention === 'object' && !Array.isArray(parsed.agentAttention)
+        ? parsed.agentAttention
+        : null,
   };
 }
 
@@ -352,6 +357,7 @@ export function setVisualState(incoming) {
     } : storeState.nodeIcons,
     deadlineOverrides: incoming.deadlineOverrides && typeof incoming.deadlineOverrides === 'object' ? incoming.deadlineOverrides : storeState.deadlineOverrides,
     nodePortSchemas: incoming.nodePortSchemas && typeof incoming.nodePortSchemas === 'object' && !Array.isArray(incoming.nodePortSchemas) ? incoming.nodePortSchemas : storeState.nodePortSchemas,
+    agentAttention: incoming.agentAttention !== undefined ? incoming.agentAttention : storeState.agentAttention,
     updatedAt: new Date().toISOString(),
   };
   saveStoreToDisk();
@@ -701,7 +707,12 @@ export function formatRuleSetText(rules) {
 
 export function addStickyNote(item) {
   const id = item.id || `sticky-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  const noteType = item.noteType === 'rule_set' ? 'rule_set' : 'context';
+  const noteType =
+    item.noteType === 'rule_set'
+      ? 'rule_set'
+      : item.noteType === 'memory'
+        ? 'memory'
+        : 'context';
   const rawRules = Array.isArray(item.rules)
     ? item.rules.map((r) => String(r || '').trim()).filter(Boolean)
     : noteType === 'rule_set'
@@ -713,6 +724,10 @@ export function addStickyNote(item) {
         ? formatRuleSetText(rawRules)
         : String(item.text || '')
       : String(item.text || '');
+  const nowIso = new Date().toISOString();
+  const domainTags = Array.isArray(item.domainTags)
+    ? Array.from(new Set(item.domainTags.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean))).slice(0, 24)
+    : undefined;
   const record = {
     id,
     scopeKey: item.scopeKey || 'root',
@@ -720,11 +735,39 @@ export function addStickyNote(item) {
     ...(item.name !== undefined ? { name: String(item.name) } : {}),
     text: resolvedText,
     ...(noteType === 'rule_set' ? { rules: rawRules || [] } : {}),
-    color: item.color || (noteType === 'rule_set' ? '#FED7AA' : '#FEF08A'),
+    color:
+      item.color ||
+      (noteType === 'rule_set' ? '#FED7AA' : noteType === 'memory' ? '#DDD6FE' : '#FEF08A'),
     x: Math.round(item.x ?? 200),
     y: Math.round(item.y ?? 200),
     width: Math.round(item.width ?? (noteType === 'rule_set' ? 260 : 220)),
     height: Math.round(item.height ?? (noteType === 'rule_set' ? 200 : 164)),
+    ...(domainTags ? { domainTags } : {}),
+    ...(item.domainCoordinate && typeof item.domainCoordinate === 'object'
+      ? { domainCoordinate: item.domainCoordinate }
+      : {}),
+    ...(typeof item.sourceRef === 'string' && item.sourceRef.trim()
+      ? { sourceRef: item.sourceRef.trim().slice(0, 512) }
+      : {}),
+    ...(typeof item.salience === 'number' && Number.isFinite(item.salience)
+      ? { salience: Math.max(0.05, Math.min(5, Number(item.salience.toFixed(3)))) }
+      : noteType === 'memory'
+        ? { salience: 1.0 }
+        : {}),
+    ...(typeof item.confidence === 'number' && Number.isFinite(item.confidence)
+      ? { confidence: Math.max(0, Math.min(1, Number(item.confidence.toFixed(3)))) }
+      : noteType === 'memory'
+        ? { confidence: 0.9 }
+        : {}),
+    ...(typeof item.recallCount === 'number'
+      ? { recallCount: Math.max(0, Math.round(item.recallCount)) }
+      : noteType === 'memory'
+        ? { recallCount: 0 }
+        : {}),
+    ...(item.lastRecalledAt !== undefined ? { lastRecalledAt: item.lastRecalledAt } : {}),
+    createdAt: typeof item.createdAt === 'string' && item.createdAt.trim() ? item.createdAt : nowIso,
+    ...(item.supersededBy !== undefined ? { supersededBy: item.supersededBy } : {}),
+    ...(item.archived !== undefined ? { archived: Boolean(item.archived) } : {}),
     ...(item.sourceNoteId !== undefined ? { sourceNoteId: item.sourceNoteId } : {}),
     ...(item.isProxy !== undefined ? { isProxy: Boolean(item.isProxy) } : {}),
     ...(item.readOnly !== undefined ? { readOnly: Boolean(item.readOnly) } : {}),
@@ -742,7 +785,7 @@ export function updateStickyNote(id, patch) {
   if (idx < 0) throw new Error(`Sticky note not found: ${id}`);
   const existing = storeState.stickyNotes[idx];
   const nextType =
-    patch.noteType === 'rule_set' || patch.noteType === 'context'
+    patch.noteType === 'rule_set' || patch.noteType === 'context' || patch.noteType === 'memory'
       ? patch.noteType
       : existing.noteType || 'context';
 
@@ -773,6 +816,29 @@ export function updateStickyNote(id, patch) {
     ...(patch.y !== undefined ? { y: Math.round(patch.y) } : {}),
     ...(patch.width !== undefined ? { width: Math.round(patch.width) } : {}),
     ...(patch.height !== undefined ? { height: Math.round(patch.height) } : {}),
+    ...(Array.isArray(patch.domainTags)
+      ? {
+          domainTags: Array.from(
+            new Set(patch.domainTags.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean))
+          ).slice(0, 24),
+        }
+      : {}),
+    ...(patch.domainCoordinate && typeof patch.domainCoordinate === 'object'
+      ? { domainCoordinate: patch.domainCoordinate }
+      : {}),
+    ...(patch.sourceRef !== undefined
+      ? { sourceRef: patch.sourceRef ? String(patch.sourceRef).trim().slice(0, 512) : null }
+      : {}),
+    ...(typeof patch.salience === 'number' && Number.isFinite(patch.salience)
+      ? { salience: Math.max(0.05, Math.min(5, Number(patch.salience.toFixed(3)))) }
+      : {}),
+    ...(typeof patch.confidence === 'number' && Number.isFinite(patch.confidence)
+      ? { confidence: Math.max(0, Math.min(1, Number(patch.confidence.toFixed(3)))) }
+      : {}),
+    ...(typeof patch.recallCount === 'number' ? { recallCount: Math.max(0, Math.round(patch.recallCount)) } : {}),
+    ...(patch.lastRecalledAt !== undefined ? { lastRecalledAt: patch.lastRecalledAt } : {}),
+    ...(patch.supersededBy !== undefined ? { supersededBy: patch.supersededBy } : {}),
+    ...(patch.archived !== undefined ? { archived: Boolean(patch.archived) } : {}),
   };
   if (nextType !== 'rule_set' && 'rules' in updated) {
     delete updated.rules;
@@ -780,6 +846,32 @@ export function updateStickyNote(id, patch) {
   storeState.stickyNotes[idx] = updated;
   saveStoreToDisk();
   return updated;
+}
+
+export function getAgentAttention() {
+  return storeState.agentAttention ? { ...storeState.agentAttention } : null;
+}
+
+export function setAgentAttention(attention) {
+  if (!attention || typeof attention !== 'object') {
+    storeState.agentAttention = null;
+  } else {
+    storeState.agentAttention = {
+      actorId: String(attention.actorId || 'mcp-agent').slice(0, 120),
+      label: String(attention.label || 'MCP Agent Focus').slice(0, 160),
+      x: Number(attention.x ?? 0),
+      y: Number(attention.y ?? 0),
+      z: Number(attention.z ?? 0),
+      radius: Number.isFinite(Number(attention.radius)) ? Math.max(20, Math.min(1200, Number(attention.radius))) : 280,
+      domainTags: Array.isArray(attention.domainTags)
+        ? attention.domainTags.map((t) => String(t)).slice(0, 12)
+        : [],
+      query: typeof attention.query === 'string' ? attention.query.slice(0, 240) : '',
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  saveStoreToDisk();
+  return getAgentAttention();
 }
 
 export function resolveApplicableConstraints({
