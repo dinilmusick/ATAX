@@ -1,0 +1,1426 @@
+/**
+ * src/utils/domainSpace.ts
+ * Pure, deterministic, zero-dependency semantic domain-space engine for ATAX.
+ *
+ * Implements:
+ * - Canonical domain-tag normalization, alias resolution, provenance merge, and context extraction
+ * - Versioned, deterministic, incremental 3D semantic projection (no hardcoded X/Y/Z categories)
+ * - 3D spatial grid index (SpatialGrid3D) for sub-quadratic neighbor/culling/picking queries
+ * - 3-dimension similarity engine reusing server/primitiveTypeVector.ts
+ * - Idempotent hysteresis automatic grouping reusing GroupingBoxItem / GroupBoxNode
+ * - Explainable domain-similarity capability autocomplete (never silently auto-attaches)
+ * - Spatial search across visions and future entity classes
+ */
+
+import {
+  comparePrimitiveTypeFields,
+  type PrimitiveFieldDescriptor,
+} from '../../server/primitiveTypeVector';
+import type {
+  CapabilityRecord,
+  CapabilitySuggestionItem,
+  DomainCoordinate3D,
+  DomainEntityType,
+  DomainSpaceSearchHit,
+  DomainTagProvenance,
+  EntityDomainTagEntry,
+  FieldPieceSpec,
+  GroupingBoxItem,
+  PortDataType,
+  VisionGraphNodeData,
+  VisionSimilarityBreakdown,
+  VisionSimilarityWeights,
+} from '../types/substrate';
+
+export const DOMAIN_SPACE_PROJECTION_VERSION = 'domain-space-proj-v1';
+export const DOMAIN_SPACE_AUTO_GROUP_VERSION = 'domain-auto-group-v1';
+export const DOMAIN_SPACE_EXTRACTION_REVISION = 'ctx-lex-v1';
+export const DOMAIN_SPACE_WORLD_RADIUS = 420;
+
+export const DOMAIN_ENTITY_TYPES: readonly DomainEntityType[] = [
+  'vision',
+  'goal',
+  'task',
+  'capability',
+  'capability_workflow',
+  'context',
+  'memory',
+  'ai_model',
+  'provider',
+  'provider_account',
+] as const;
+
+export const DEFAULT_VISION_SIMILARITY_WEIGHTS: VisionSimilarityWeights = {
+  input: 0.25,
+  output: 0.25,
+  domain: 0.5,
+};
+
+const PROVENANCE_RANK: Record<DomainTagProvenance, number> = {
+  explicit: 4,
+  context_derived: 3,
+  migrated_model_tag: 2,
+  system_inferred: 1,
+};
+
+const PROVENANCE_PROJECTION_WEIGHT: Record<DomainTagProvenance, number> = {
+  explicit: 1.0,
+  migrated_model_tag: 0.85,
+  context_derived: 0.75,
+  system_inferred: 0.6,
+};
+
+export const BUILTIN_DOMAIN_TAG_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+  ai: 'artificial-intelligence',
+  ml: 'machine-learning',
+  dl: 'deep-learning',
+  llm: 'large-language-models',
+  llms: 'large-language-models',
+  nlp: 'natural-language-processing',
+  ts: 'typescript',
+  js: 'javascript',
+  k8s: 'kubernetes',
+  db: 'database',
+  sql: 'database',
+  postgres: 'database',
+  postgresql: 'database',
+  supabase: 'database',
+  ui: 'frontend-ui',
+  ux: 'frontend-ui',
+  frontend: 'frontend-ui',
+  api: 'backend-api',
+  rest: 'backend-api',
+  graphql: 'backend-api',
+  devops: 'infrastructure',
+  infra: 'infrastructure',
+  sec: 'security',
+  auth: 'authentication',
+  authn: 'authentication',
+  authz: 'authorization',
+  viz: 'visualization',
+  '3d': '3d-graphics',
+  webgl: '3d-graphics',
+  webgl2: '3d-graphics',
+  ci: 'ci-cd',
+  cd: 'ci-cd',
+  qa: 'testing',
+  test: 'testing',
+  tests: 'testing',
+  perf: 'performance',
+  obs: 'observability',
+  docs: 'documentation',
+  doc: 'documentation',
+  graph: 'graph-systems',
+  graphs: 'graph-systems',
+  agent: 'agent-orchestration',
+  agents: 'agent-orchestration',
+  mcp: 'mcp-tools',
+  workflow: 'workflow-automation',
+  workflows: 'workflow-automation',
+});
+
+const CONTEXT_STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'onto', 'over',
+  'under', 'about', 'after', 'before', 'between', 'through', 'during', 'without',
+  'within', 'across', 'using', 'used', 'make', 'build', 'create', 'update',
+  'implement', 'system', 'feature', 'support', 'enable', 'ensure', 'provide',
+  'allow', 'should', 'must', 'will', 'have', 'has', 'been', 'being', 'more',
+  'less', 'most', 'some', 'such', 'only', 'also', 'than', 'then', 'when',
+  'where', 'what', 'which', 'while', 'their', 'there', 'these', 'those', 'your',
+  'ours', 'ourselves', 'each', 'every', 'other', 'first', 'second', 'third',
+  'new', 'existing', 'current', 'future', 'data', 'item', 'items', 'node',
+  'nodes', 'value', 'values', 'state', 'based', 'level', 'work', 'works',
+]);
+
+const DOMAIN_PHRASE_PATTERNS: ReadonlyArray<{ pattern: RegExp; slug: string; confidence: number }> = [
+  { pattern: /\b(machine learning|ml model|training pipeline|neural net)/i, slug: 'machine-learning', confidence: 0.84 },
+  { pattern: /\b(large language model|llm|prompt engineering|ai model|inference routing)/i, slug: 'large-language-models', confidence: 0.84 },
+  { pattern: /\b(semantic|embedding|vector space|domain space|similarity)/i, slug: 'semantic-space', confidence: 0.82 },
+  { pattern: /\b(3d|webgl|spatial|projection|rendering|shader|instancing)/i, slug: '3d-graphics', confidence: 0.82 },
+  { pattern: /\b(graph|dag|hierarchy|parent-child|react flow|topology)/i, slug: 'graph-systems', confidence: 0.80 },
+  { pattern: /\b(database|postgres|supabase|migration|rls|schema|sql)/i, slug: 'database', confidence: 0.82 },
+  { pattern: /\b(github|pull request|branch|commit|repository|git)/i, slug: 'github-vcs', confidence: 0.80 },
+  { pattern: /\b(ci\/cd|ci-cd|pipeline|github actions|deployment|cloudflare|worker)/i, slug: 'ci-cd', confidence: 0.80 },
+  { pattern: /\b(security|authentication|authorization|oauth|jwt|encryption|audit)/i, slug: 'security', confidence: 0.82 },
+  { pattern: /\b(benchmark|latency|throughput|performance|culling|lod|cache)/i, slug: 'performance', confidence: 0.80 },
+  { pattern: /\b(frontend|react|theme|canvas|dashboard|ui|ux|component)/i, slug: 'frontend-ui', confidence: 0.78 },
+  { pattern: /\b(backend|endpoint|rest api|http|server|service|rpc)/i, slug: 'backend-api', confidence: 0.78 },
+  { pattern: /\b(workflow|automation|orchestration|agent|worksocket|scheduler)/i, slug: 'workflow-automation', confidence: 0.80 },
+  { pattern: /\b(capability|skill|mcp|tool|autocomplete|plugin)/i, slug: 'mcp-tools', confidence: 0.78 },
+  { pattern: /\b(test|testing|verification|unit test|integration test|playwright)/i, slug: 'testing', confidence: 0.78 },
+  { pattern: /\b(finance|billing|payment|invoice|revenue|accounting|trading)/i, slug: 'finance', confidence: 0.80 },
+  { pattern: /\b(music|audio|midi|synthesizer|daw|sound|track)/i, slug: 'audio-music', confidence: 0.82 },
+  { pattern: /\b(video|media|image|photo|rendering|animation|vision)/i, slug: 'media-visual', confidence: 0.72 },
+  { pattern: /\b(search|lookup|retrieval|indexing|query|ranking)/i, slug: 'search-retrieval', confidence: 0.80 },
+  { pattern: /\b(analytics|metrics|telemetry|observability|logging|monitoring)/i, slug: 'observability', confidence: 0.80 },
+];
+
+const AUTO_GROUP_PALETTE = [
+  '#06B6D4',
+  '#8B5CF6',
+  '#10B981',
+  '#F59E0B',
+  '#EC4899',
+  '#3B82F6',
+  '#14B8A6',
+  '#F97316',
+];
+
+// ---------------- A. CANONICAL DOMAIN-TAG INFRASTRUCTURE ----------------
+
+export function normalizeDomainTagSlug(raw: string): string {
+  if (typeof raw !== 'string') return '';
+  const slug = raw
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._:-]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+  if (!slug || !/^[a-z0-9][a-z0-9._:-]{0,79}$/.test(slug)) {
+    return '';
+  }
+  return slug;
+}
+
+export function formatDomainTagLabel(slug: string): string {
+  return slug
+    .split(/[-_:]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+export function canonicalizeDomainTag(
+  raw: string,
+  customAliases?: Record<string, string>,
+): string {
+  const normalized = normalizeDomainTagSlug(raw);
+  if (!normalized) return '';
+  if (customAliases && customAliases[normalized]) {
+    return normalizeDomainTagSlug(customAliases[normalized]) || normalized;
+  }
+  if (BUILTIN_DOMAIN_TAG_ALIASES[normalized]) {
+    return BUILTIN_DOMAIN_TAG_ALIASES[normalized];
+  }
+  return normalized;
+}
+
+export function normalizeTagEntries(
+  input: ReadonlyArray<string | EntityDomainTagEntry> | undefined | null,
+  defaultProvenance: DomainTagProvenance = 'explicit',
+  customAliases?: Record<string, string>,
+): EntityDomainTagEntry[] {
+  if (!Array.isArray(input) || input.length === 0) return [];
+  const map = new Map<string, EntityDomainTagEntry>();
+
+  for (const item of input) {
+    const rawSlug = typeof item === 'string' ? item : item?.slug;
+    const slug = canonicalizeDomainTag(rawSlug || '', customAliases);
+    if (!slug) continue;
+
+    const provenance: DomainTagProvenance =
+      typeof item === 'string' ? defaultProvenance : item.provenance || defaultProvenance;
+    const confidence =
+      typeof item === 'string'
+        ? provenance === 'explicit'
+          ? 1.0
+          : 0.75
+        : Math.max(0, Math.min(1, Number.isFinite(item.confidence) ? item.confidence : 1.0));
+    const entry: EntityDomainTagEntry = {
+      slug,
+      label: typeof item === 'string' ? formatDomainTagLabel(slug) : item.label || formatDomainTagLabel(slug),
+      provenance,
+      confidence,
+      contextSourceId: typeof item === 'string' ? null : item.contextSourceId ?? null,
+      extractionRevision: typeof item === 'string' ? null : item.extractionRevision ?? null,
+    };
+
+    const existing = map.get(slug);
+    if (!existing) {
+      map.set(slug, entry);
+    } else {
+      map.set(slug, resolveTagEntryPrecedence(existing, entry));
+    }
+  }
+
+  return Array.from(map.values()).sort((a, b) => a.slug.localeCompare(b.slug));
+}
+
+function resolveTagEntryPrecedence(
+  existing: EntityDomainTagEntry,
+  incoming: EntityDomainTagEntry,
+): EntityDomainTagEntry {
+  // Hard invariant: inferred/context-derived tags NEVER silently overwrite explicit tags.
+  if (existing.provenance === 'explicit' && incoming.provenance !== 'explicit') {
+    return existing;
+  }
+  if (incoming.provenance === 'explicit') {
+    return incoming;
+  }
+  const existingRank = PROVENANCE_RANK[existing.provenance] || 0;
+  const incomingRank = PROVENANCE_RANK[incoming.provenance] || 0;
+  if (incomingRank > existingRank) {
+    return incoming;
+  }
+  if (incomingRank === existingRank && incoming.confidence >= existing.confidence) {
+    return incoming;
+  }
+  return existing;
+}
+
+export function mergeEntityDomainTags(
+  existing: ReadonlyArray<string | EntityDomainTagEntry>,
+  incoming: ReadonlyArray<string | EntityDomainTagEntry>,
+  incomingDefaultProvenance: DomainTagProvenance = 'context_derived',
+  customAliases?: Record<string, string>,
+): EntityDomainTagEntry[] {
+  const base = normalizeTagEntries(existing, 'explicit', customAliases);
+  const next = normalizeTagEntries(incoming, incomingDefaultProvenance, customAliases);
+  const bySlug = new Map<string, EntityDomainTagEntry>();
+  for (const item of base) {
+    bySlug.set(item.slug, item);
+  }
+  for (const item of next) {
+    const prev = bySlug.get(item.slug);
+    bySlug.set(item.slug, prev ? resolveTagEntryPrecedence(prev, item) : item);
+  }
+  return Array.from(bySlug.values()).sort((a, b) => a.slug.localeCompare(b.slug));
+}
+
+export function extractContextDomainTags(
+  text: string,
+  options?: {
+    contextSourceId?: string | null;
+    maxTags?: number;
+    customAliases?: Record<string, string>;
+  },
+): EntityDomainTagEntry[] {
+  const clean = typeof text === 'string' ? text.trim() : '';
+  if (!clean) return [];
+  const maxTags = Math.max(1, Math.min(24, options?.maxTags ?? 8));
+  const scores = new Map<string, number>();
+
+  for (const rule of DOMAIN_PHRASE_PATTERNS) {
+    if (rule.pattern.test(clean)) {
+      const slug = canonicalizeDomainTag(rule.slug, options?.customAliases);
+      if (slug) {
+        scores.set(slug, Math.max(scores.get(slug) ?? 0, rule.confidence));
+      }
+    }
+  }
+
+  const tokens = clean
+    .toLowerCase()
+    .replace(/[^a-z0-9._:-]+/g, ' ')
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 3 && !CONTEXT_STOP_WORDS.has(tok) && !/^\d+$/.test(tok));
+
+  const freq = new Map<string, number>();
+  for (const token of tokens) {
+    const slug = canonicalizeDomainTag(token, options?.customAliases);
+    if (!slug || CONTEXT_STOP_WORDS.has(slug)) continue;
+    freq.set(slug, (freq.get(slug) ?? 0) + 1);
+  }
+
+  for (const [slug, count] of freq.entries()) {
+    const lexicalScore = Math.min(0.74, 0.54 + Math.min(4, count - 1) * 0.05);
+    scores.set(slug, Math.max(scores.get(slug) ?? 0, lexicalScore));
+  }
+
+  return Array.from(scores.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, maxTags)
+    .map(([slug, confidence]) => ({
+      slug,
+      label: formatDomainTagLabel(slug),
+      provenance: 'context_derived' as const,
+      confidence: Number(confidence.toFixed(3)),
+      contextSourceId: options?.contextSourceId ?? null,
+      extractionRevision: DOMAIN_SPACE_EXTRACTION_REVISION,
+    }));
+}
+
+// ---------------- B. DETERMINISTIC VERSIONED 3D SEMANTIC PROJECTION ----------------
+
+const FEATURE_DIM = 48;
+
+function fnv1a32(input: string, seed = 0x811c9dc5): number {
+  let hash = seed >>> 0;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+function seededUnitGaussian(seedA: number, seedB: number): number {
+  let x = (seedA ^ Math.imul(seedB, 0x9e3779b1)) >>> 0;
+  x ^= x >>> 16;
+  x = Math.imul(x, 0x85ebca6b) >>> 0;
+  x ^= x >>> 13;
+  x = Math.imul(x, 0xc2b2ae35) >>> 0;
+  x ^= x >>> 16;
+  const u1 = Math.max(1e-7, (x >>> 0) / 0xffffffff);
+
+  let y = (seedB ^ Math.imul(seedA + 0x7f4a7c15, 0x27d4eb2d)) >>> 0;
+  y ^= y >>> 15;
+  y = Math.imul(y, 0x165667b1) >>> 0;
+  y ^= y >>> 16;
+  const u2 = (y >>> 0) / 0xffffffff;
+
+  return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+}
+
+/**
+ * Deterministic, Gram-Schmidt orthonormalized 3 x FEATURE_DIM projection matrix.
+ * No axis is assigned to any hardcoded semantic category; distances and inner products
+ * between semantic feature vectors are preserved smoothly across 3D space.
+ */
+const PROJECTION_MATRIX_V1: readonly [Float64Array, Float64Array, Float64Array] = (() => {
+  const versionSeed = fnv1a32(DOMAIN_SPACE_PROJECTION_VERSION);
+  const rows: [Float64Array, Float64Array, Float64Array] = [
+    new Float64Array(FEATURE_DIM),
+    new Float64Array(FEATURE_DIM),
+    new Float64Array(FEATURE_DIM),
+  ];
+
+  for (let r = 0; r < 3; r += 1) {
+    for (let c = 0; c < FEATURE_DIM; c += 1) {
+      rows[r][c] = seededUnitGaussian(versionSeed + r * 9973, c * 7919 + 17);
+    }
+    // Gram-Schmidt orthogonalization against previous rows
+    for (let prev = 0; prev < r; prev += 1) {
+      let dot = 0;
+      for (let c = 0; c < FEATURE_DIM; c += 1) {
+        dot += rows[r][c] * rows[prev][c];
+      }
+      for (let c = 0; c < FEATURE_DIM; c += 1) {
+        rows[r][c] -= dot * rows[prev][c];
+      }
+    }
+    // Normalize row to unit L2 norm
+    let normSq = 0;
+    for (let c = 0; c < FEATURE_DIM; c += 1) {
+      normSq += rows[r][c] * rows[r][c];
+    }
+    const norm = Math.sqrt(normSq) || 1;
+    for (let c = 0; c < FEATURE_DIM; c += 1) {
+      rows[r][c] /= norm;
+    }
+  }
+  return rows;
+})();
+
+function buildTagSemanticFeatureMap(
+  entries: ReadonlyArray<EntityDomainTagEntry>,
+): Map<string, number> {
+  const features = new Map<string, number>();
+  for (const entry of entries) {
+    const provWeight = PROVENANCE_PROJECTION_WEIGHT[entry.provenance] ?? 0.7;
+    const baseWeight = provWeight * Math.max(0.2, Math.min(1, entry.confidence));
+    features.set(`tag:${entry.slug}`, Math.max(features.get(`tag:${entry.slug}`) ?? 0, baseWeight));
+
+    // Sub-token sharing for compound tags (e.g. machine-learning & deep-learning share "learning")
+    const parts = entry.slug.split(/[-_:]+/).filter((p) => p.length >= 3);
+    if (parts.length > 1) {
+      for (const part of parts) {
+        const key = `sub:${part}`;
+        features.set(key, (features.get(key) ?? 0) + baseWeight * 0.35);
+      }
+    }
+  }
+  return features;
+}
+
+function buildFeatureVector48(entries: ReadonlyArray<EntityDomainTagEntry>): Float64Array {
+  const vec = new Float64Array(FEATURE_DIM);
+  const features = buildTagSemanticFeatureMap(entries);
+  if (features.size === 0) return vec;
+
+  for (const [featureKey, weight] of features.entries()) {
+    const h1 = fnv1a32(featureKey, 0x811c9dc5);
+    const h2 = fnv1a32(featureKey, 0x9e3779b9);
+    // Project each feature into 4 sparse signed coordinates for low-collision hashing
+    for (let k = 0; k < 4; k += 1) {
+      const idx = ((h1 + Math.imul(k, h2 | 1)) >>> 0) % FEATURE_DIM;
+      const sign = (((h2 >>> k) & 1) === 0 ? 1 : -1);
+      vec[idx] += sign * weight * (k === 0 ? 1.0 : 0.72);
+    }
+  }
+
+  let normSq = 0;
+  for (let i = 0; i < FEATURE_DIM; i += 1) {
+    normSq += vec[i] * vec[i];
+  }
+  const norm = Math.sqrt(normSq);
+  if (norm > 1e-12) {
+    for (let i = 0; i < FEATURE_DIM; i += 1) {
+      vec[i] /= norm;
+    }
+  }
+  return vec;
+}
+
+export function computeDomainTagSignature(
+  tags: ReadonlyArray<string | EntityDomainTagEntry>,
+): string {
+  const normalized = normalizeTagEntries(tags);
+  if (normalized.length === 0) return 'empty';
+  const canonical = normalized
+    .map((t) => `${t.slug}:${t.provenance}:${t.confidence.toFixed(2)}`)
+    .join('|');
+  const h1 = fnv1a32(canonical, 0x811c9dc5).toString(16).padStart(8, '0');
+  const h2 = fnv1a32(canonical, 0x9e3779b9).toString(16).padStart(8, '0');
+  return `${h1}${h2}`;
+}
+
+/**
+ * Deterministic, versioned, incremental O(|tags|) projection of domain tags to 3D coordinates.
+ * Updating one entity never requires recomputing other entities.
+ */
+export function projectDomainTagsTo3D(
+  tags: ReadonlyArray<string | EntityDomainTagEntry>,
+  options?: {
+    worldRadius?: number;
+    projectionVersion?: string;
+  },
+): DomainCoordinate3D {
+  const normalized = normalizeTagEntries(tags);
+  const projectionVersion = options?.projectionVersion || DOMAIN_SPACE_PROJECTION_VERSION;
+  const tagSignature = computeDomainTagSignature(normalized);
+
+  if (normalized.length === 0) {
+    return {
+      x: 0,
+      y: 0,
+      z: 0,
+      projectionVersion,
+      tagSignature,
+      tagCount: 0,
+    };
+  }
+
+  const worldRadius = options?.worldRadius ?? DOMAIN_SPACE_WORLD_RADIUS;
+  const vec48 = buildFeatureVector48(normalized);
+
+  let px = 0;
+  let py = 0;
+  let pz = 0;
+  for (let c = 0; c < FEATURE_DIM; c += 1) {
+    const val = vec48[c];
+    if (val === 0) continue;
+    px += PROJECTION_MATRIX_V1[0][c] * val;
+    py += PROJECTION_MATRIX_V1[1][c] * val;
+    pz += PROJECTION_MATRIX_V1[2][c] * val;
+  }
+
+  // Smooth radial scaling by tag richness while preserving angular direction
+  const rawMag = Math.sqrt(px * px + py * py + pz * pz);
+  const targetRadius =
+    worldRadius * (0.58 + 0.36 * (1 - Math.exp(-normalized.length * 0.45)));
+  const scale = rawMag > 1e-9 ? targetRadius / rawMag : 0;
+
+  return {
+    x: Number((px * scale).toFixed(3)),
+    y: Number((py * scale).toFixed(3)),
+    z: Number((pz * scale).toFixed(3)),
+    projectionVersion,
+    tagSignature,
+    tagCount: normalized.length,
+  };
+}
+
+export function euclideanDistance3D(
+  a: { x: number; y: number; z: number },
+  b: { x: number; y: number; z: number },
+): number {
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  const dz = a.z - b.z;
+  return Math.sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+// ---------------- D. 3D SPATIAL GRID INDEX ----------------
+
+export interface SpatialGridEntry<T = unknown> {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  payload: T;
+}
+
+export class SpatialGrid3D<T = unknown> {
+  private readonly cellSize: number;
+  private readonly cells = new Map<string, Set<string>>();
+  private readonly items = new Map<string, { entry: SpatialGridEntry<T>; cellKey: string }>();
+
+  constructor(cellSize = 180) {
+    this.cellSize = Math.max(10, cellSize);
+  }
+
+  private cellCoords(x: number, y: number, z: number): [number, number, number] {
+    return [
+      Math.floor(x / this.cellSize),
+      Math.floor(y / this.cellSize),
+      Math.floor(z / this.cellSize),
+    ];
+  }
+
+  private keyFromCoords(cx: number, cy: number, cz: number): string {
+    return `${cx},${cy},${cz}`;
+  }
+
+  upsert(entry: SpatialGridEntry<T>): void {
+    const existing = this.items.get(entry.id);
+    const [cx, cy, cz] = this.cellCoords(entry.x, entry.y, entry.z);
+    const nextKey = this.keyFromCoords(cx, cy, cz);
+
+    if (existing && existing.cellKey !== nextKey) {
+      const oldBucket = this.cells.get(existing.cellKey);
+      if (oldBucket) {
+        oldBucket.delete(entry.id);
+        if (oldBucket.size === 0) this.cells.delete(existing.cellKey);
+      }
+    }
+
+    let bucket = this.cells.get(nextKey);
+    if (!bucket) {
+      bucket = new Set<string>();
+      this.cells.set(nextKey, bucket);
+    }
+    bucket.add(entry.id);
+    this.items.set(entry.id, { entry, cellKey: nextKey });
+  }
+
+  remove(id: string): boolean {
+    const existing = this.items.get(id);
+    if (!existing) return false;
+    const bucket = this.cells.get(existing.cellKey);
+    if (bucket) {
+      bucket.delete(id);
+      if (bucket.size === 0) this.cells.delete(existing.cellKey);
+    }
+    this.items.delete(id);
+    return true;
+  }
+
+  get size(): number {
+    return this.items.size;
+  }
+
+  queryRadius(
+    point: { x: number; y: number; z: number },
+    radius: number,
+  ): Array<{ entry: SpatialGridEntry<T>; distance: number }> {
+    const r = Math.max(0, radius);
+    const rSq = r * r;
+    const [cx, cy, cz] = this.cellCoords(point.x, point.y, point.z);
+    const span = Math.ceil(r / this.cellSize);
+    const hits: Array<{ entry: SpatialGridEntry<T>; distance: number }> = [];
+
+    for (let dx = -span; dx <= span; dx += 1) {
+      for (let dy = -span; dy <= span; dy += 1) {
+        for (let dz = -span; dz <= span; dz += 1) {
+          const bucket = this.cells.get(this.keyFromCoords(cx + dx, cy + dy, cz + dz));
+          if (!bucket) continue;
+          for (const id of bucket) {
+            const record = this.items.get(id);
+            if (!record) continue;
+            const ddx = record.entry.x - point.x;
+            const ddy = record.entry.y - point.y;
+            const ddz = record.entry.z - point.z;
+            const dSq = ddx * ddx + ddy * ddy + ddz * ddz;
+            if (dSq <= rSq) {
+              hits.push({ entry: record.entry, distance: Math.sqrt(dSq) });
+            }
+          }
+        }
+      }
+    }
+
+    return hits.sort((a, b) => a.distance - b.distance);
+  }
+
+  queryKNearest(
+    point: { x: number; y: number; z: number },
+    k: number,
+    maxRadius = DOMAIN_SPACE_WORLD_RADIUS * 2.5,
+  ): Array<{ entry: SpatialGridEntry<T>; distance: number }> {
+    if (k <= 0 || this.items.size === 0) return [];
+    let radius = this.cellSize;
+    let hits = this.queryRadius(point, radius);
+    while (hits.length < k && radius < maxRadius) {
+      radius = Math.min(maxRadius, radius * 2);
+      hits = this.queryRadius(point, radius);
+    }
+    if (hits.length < k && hits.length < this.items.size) {
+      hits = Array.from(this.items.values())
+        .map(({ entry }) => ({ entry, distance: euclideanDistance3D(entry, point) }))
+        .sort((a, b) => a.distance - b.distance);
+    }
+    return hits.slice(0, k);
+  }
+
+  queryCandidatePairs(maxDistance: number): Array<[SpatialGridEntry<T>, SpatialGridEntry<T>]> {
+    const pairs: Array<[SpatialGridEntry<T>, SpatialGridEntry<T>]> = [];
+    const seen = new Set<string>();
+    for (const { entry } of this.items.values()) {
+      const neighbors = this.queryRadius(entry, maxDistance);
+      for (const n of neighbors) {
+        if (n.entry.id === entry.id) continue;
+        const pairKey =
+          entry.id < n.entry.id ? `${entry.id}::${n.entry.id}` : `${n.entry.id}::${entry.id}`;
+        if (seen.has(pairKey)) continue;
+        seen.add(pairKey);
+        pairs.push(entry.id < n.entry.id ? [entry, n.entry] : [n.entry, entry]);
+      }
+    }
+    return pairs;
+  }
+}
+
+// ---------------- C. 3-DIMENSION SIMILARITY ENGINE ----------------
+
+export function portFieldsToPrimitiveDescriptors(
+  fields?: ReadonlyArray<FieldPieceSpec> | null,
+  fallbackPortType?: PortDataType | null,
+): PrimitiveFieldDescriptor[] {
+  const descriptors: PrimitiveFieldDescriptor[] = [];
+
+  if (Array.isArray(fields) && fields.length > 0) {
+    for (const field of fields) {
+      const vt = field?.valueType || 'string';
+      if (vt === 'number') {
+        descriptors.push({ type: 'number' });
+      } else if (vt === 'boolean') {
+        descriptors.push({ type: 'boolean' });
+      } else if (vt === 'list') {
+        descriptors.push({ type: 'string', arrayLength: 2 });
+      } else {
+        descriptors.push({ type: 'string' });
+      }
+    }
+    return descriptors;
+  }
+
+  if (fallbackPortType) {
+    if (fallbackPortType === 'number') return [{ type: 'number' }];
+    if (fallbackPortType === 'boolean') return [{ type: 'boolean' }];
+    if (fallbackPortType === 'list') return [{ type: 'string', arrayLength: 2 }];
+    return [{ type: 'string' }];
+  }
+
+  return descriptors;
+}
+
+export function computeHandleSimilarity(
+  leftFields?: ReadonlyArray<FieldPieceSpec> | null,
+  rightFields?: ReadonlyArray<FieldPieceSpec> | null,
+  leftFallbackType?: PortDataType | null,
+  rightFallbackType?: PortDataType | null,
+): { similarity: number | null; euclideanDistance: number | null; cosineSimilarity: number | null } {
+  const leftDesc = portFieldsToPrimitiveDescriptors(leftFields, leftFallbackType);
+  const rightDesc = portFieldsToPrimitiveDescriptors(rightFields, rightFallbackType);
+
+  // Missing handles must NEVER silently score 1.0
+  if (leftDesc.length === 0 || rightDesc.length === 0) {
+    return { similarity: null, euclideanDistance: null, cosineSimilarity: null };
+  }
+
+  // Strictly reuse the dependency branch primitive-vector implementation
+  const cmp = comparePrimitiveTypeFields(leftDesc, rightDesc);
+  if (cmp.cosineSimilarity === null) {
+    return {
+      similarity: null,
+      euclideanDistance: cmp.euclideanDistance,
+      cosineSimilarity: null,
+    };
+  }
+
+  const distanceScore = 1 / (1 + cmp.euclideanDistance);
+  const similarity = Math.max(0, Math.min(1, 0.7 * cmp.cosineSimilarity + 0.3 * distanceScore));
+  return {
+    similarity: Number(similarity.toFixed(4)),
+    euclideanDistance: Number(cmp.euclideanDistance.toFixed(4)),
+    cosineSimilarity: Number(cmp.cosineSimilarity.toFixed(4)),
+  };
+}
+
+export function computeDomainTagSimilarity(
+  leftInput: ReadonlyArray<string | EntityDomainTagEntry> | undefined | null,
+  rightInput: ReadonlyArray<string | EntityDomainTagEntry> | undefined | null,
+): {
+  similarity: number | null;
+  sharedTags: string[];
+  leftOnlyTags: string[];
+  rightOnlyTags: string[];
+} {
+  const left = normalizeTagEntries(leftInput);
+  const right = normalizeTagEntries(rightInput);
+
+  if (left.length === 0 && right.length === 0) {
+    return { similarity: null, sharedTags: [], leftOnlyTags: [], rightOnlyTags: [] };
+  }
+
+  const leftSlugs = new Set(left.map((t) => t.slug));
+  const rightSlugs = new Set(right.map((t) => t.slug));
+  const sharedTags = Array.from(leftSlugs).filter((s) => rightSlugs.has(s)).sort();
+  const leftOnlyTags = Array.from(leftSlugs).filter((s) => !rightSlugs.has(s)).sort();
+  const rightOnlyTags = Array.from(rightSlugs).filter((s) => !leftSlugs.has(s)).sort();
+
+  if (left.length === 0 || right.length === 0) {
+    return { similarity: 0, sharedTags, leftOnlyTags, rightOnlyTags };
+  }
+
+  const leftFeat = buildTagSemanticFeatureMap(left);
+  const rightFeat = buildTagSemanticFeatureMap(right);
+
+  let dot = 0;
+  let normL = 0;
+  let normR = 0;
+  for (const [k, v] of leftFeat.entries()) {
+    normL += v * v;
+    const rv = rightFeat.get(k);
+    if (rv !== undefined) dot += v * rv;
+  }
+  for (const v of rightFeat.values()) {
+    normR += v * v;
+  }
+
+  const denom = Math.sqrt(normL) * Math.sqrt(normR);
+  const similarity = denom > 1e-12 ? Math.max(0, Math.min(1, dot / denom)) : 0;
+
+  return {
+    similarity: Number(similarity.toFixed(4)),
+    sharedTags,
+    leftOnlyTags,
+    rightOnlyTags,
+  };
+}
+
+export interface VisionSimilarityTarget {
+  id: string;
+  inputType?: PortDataType | null;
+  outputType?: PortDataType | null;
+  inputFields?: ReadonlyArray<FieldPieceSpec> | null;
+  outputFields?: ReadonlyArray<FieldPieceSpec> | null;
+  domainTags?: ReadonlyArray<string> | null;
+  domainTagEntries?: ReadonlyArray<EntityDomainTagEntry> | null;
+  domainCoordinate?: DomainCoordinate3D | null;
+}
+
+export function resolveVisionTagEntries(vision: VisionSimilarityTarget): EntityDomainTagEntry[] {
+  if (Array.isArray(vision.domainTagEntries) && vision.domainTagEntries.length > 0) {
+    return mergeEntityDomainTags(vision.domainTagEntries, vision.domainTags || [], 'explicit');
+  }
+  return normalizeTagEntries(vision.domainTags || [], 'explicit');
+}
+
+export function computeVisionSimilarity(
+  left: VisionSimilarityTarget,
+  right: VisionSimilarityTarget,
+  weightsInput?: Partial<VisionSimilarityWeights>,
+): VisionSimilarityBreakdown {
+  const weights: VisionSimilarityWeights = {
+    input: Math.max(0, weightsInput?.input ?? DEFAULT_VISION_SIMILARITY_WEIGHTS.input),
+    output: Math.max(0, weightsInput?.output ?? DEFAULT_VISION_SIMILARITY_WEIGHTS.output),
+    domain: Math.max(0, weightsInput?.domain ?? DEFAULT_VISION_SIMILARITY_WEIGHTS.domain),
+  };
+
+  const inputRes = computeHandleSimilarity(
+    left.inputFields,
+    right.inputFields,
+    left.inputType,
+    right.inputType,
+  );
+  const outputRes = computeHandleSimilarity(
+    left.outputFields,
+    right.outputFields,
+    left.outputType,
+    right.outputType,
+  );
+  const leftTags = resolveVisionTagEntries(left);
+  const rightTags = resolveVisionTagEntries(right);
+  const domainRes = computeDomainTagSimilarity(leftTags, rightTags);
+
+  const missingDimensions: Array<'input' | 'output' | 'domain'> = [];
+  if (inputRes.similarity === null) missingDimensions.push('input');
+  if (outputRes.similarity === null) missingDimensions.push('output');
+  if (domainRes.similarity === null) missingDimensions.push('domain');
+
+  const activeWeightSum =
+    (inputRes.similarity !== null ? weights.input : 0) +
+    (outputRes.similarity !== null ? weights.output : 0) +
+    (domainRes.similarity !== null ? weights.domain : 0);
+
+  const effectiveWeights: VisionSimilarityWeights =
+    activeWeightSum > 1e-9
+      ? {
+          input: Number(((inputRes.similarity !== null ? weights.input : 0) / activeWeightSum).toFixed(4)),
+          output: Number(((outputRes.similarity !== null ? weights.output : 0) / activeWeightSum).toFixed(4)),
+          domain: Number(((domainRes.similarity !== null ? weights.domain : 0) / activeWeightSum).toFixed(4)),
+        }
+      : { input: 0, output: 0, domain: 0 };
+
+  const aggregate =
+    activeWeightSum > 1e-9
+      ? (inputRes.similarity ?? 0) * effectiveWeights.input +
+        (outputRes.similarity ?? 0) * effectiveWeights.output +
+        (domainRes.similarity ?? 0) * effectiveWeights.domain
+      : 0;
+
+  const leftCoord = left.domainCoordinate || projectDomainTagsTo3D(leftTags);
+  const rightCoord = right.domainCoordinate || projectDomainTagsTo3D(rightTags);
+  const dist3D =
+    leftCoord.tagCount > 0 && rightCoord.tagCount > 0
+      ? Number(euclideanDistance3D(leftCoord, rightCoord).toFixed(3))
+      : null;
+
+  return {
+    leftVisionId: left.id,
+    rightVisionId: right.id,
+    aggregate: Number(Math.max(0, Math.min(1, aggregate)).toFixed(4)),
+    inputSimilarity: inputRes.similarity,
+    outputSimilarity: outputRes.similarity,
+    domainSimilarity: domainRes.similarity,
+    weights,
+    effectiveWeights,
+    sharedTags: domainRes.sharedTags,
+    missingDimensions,
+    euclideanDistance3D: dist3D,
+    inputDistance: inputRes.euclideanDistance,
+    outputDistance: outputRes.euclideanDistance,
+  };
+}
+
+// ---------------- E. IDEMPOTENT HYSTERESIS AUTO-GROUPING ----------------
+
+export interface AutoGroupOptions {
+  scopeKey?: string;
+  enterThreshold?: number;
+  exitThreshold?: number;
+  minMembers?: number;
+  maxGroupsPerVision?: number;
+  weights?: Partial<VisionSimilarityWeights>;
+  existingGroupBoxes?: ReadonlyArray<GroupingBoxItem>;
+}
+
+export interface AutoGroupResult {
+  groupBoxes: GroupingBoxItem[];
+  autoGroups: GroupingBoxItem[];
+  preservedManualCount: number;
+  createdCount: number;
+  updatedCount: number;
+  unchangedCount: number;
+  removedCount: number;
+}
+
+export function computeAutoVisionGroups(
+  visions: ReadonlyArray<VisionGraphNodeData>,
+  options?: AutoGroupOptions,
+): AutoGroupResult {
+  const scopeKey = options?.scopeKey || 'visions:root';
+  const enterThreshold = Math.max(0.1, Math.min(0.99, options?.enterThreshold ?? 0.62));
+  const exitThreshold = Math.max(
+    0.05,
+    Math.min(enterThreshold, options?.exitThreshold ?? Math.max(0.45, enterThreshold - 0.12)),
+  );
+  const minMembers = Math.max(2, options?.minMembers ?? 2);
+  const maxGroupsPerVision = Math.max(1, options?.maxGroupsPerVision ?? 2);
+
+  const existingAll = Array.isArray(options?.existingGroupBoxes) ? options.existingGroupBoxes : [];
+  const manualGroups = existingAll.filter((g) => !g.autoGenerated || g.scopeKey !== scopeKey);
+  const existingAutoGroups = existingAll.filter((g) => g.autoGenerated && g.scopeKey === scopeKey);
+
+  if (visions.length < minMembers) {
+    return {
+      groupBoxes: [...manualGroups],
+      autoGroups: [],
+      preservedManualCount: manualGroups.length,
+      createdCount: 0,
+      updatedCount: 0,
+      unchangedCount: 0,
+      removedCount: existingAutoGroups.length,
+    };
+  }
+
+  // Build spatial grid to avoid unbounded O(N^2) pairwise checks on large graphs
+  const visionById = new Map<string, VisionGraphNodeData>();
+  const coordById = new Map<string, DomainCoordinate3D>();
+  const grid = new SpatialGrid3D<VisionGraphNodeData>(220);
+
+  for (const v of visions) {
+    visionById.set(v.id, v);
+    const coord = v.domainCoordinate || projectDomainTagsTo3D(resolveVisionTagEntries(v));
+    coordById.set(v.id, coord);
+    grid.upsert({ id: v.id, x: coord.x, y: coord.y, z: coord.z, payload: v });
+  }
+
+  // Track previous co-membership for hysteresis
+  const prevPairCoMembers = new Set<string>();
+  for (const grp of existingAutoGroups) {
+    const members = Array.isArray(grp.memberVisionIds) ? grp.memberVisionIds : [];
+    for (let i = 0; i < members.length; i += 1) {
+      for (let j = i + 1; j < members.length; j += 1) {
+        const key = members[i] < members[j] ? `${members[i]}::${members[j]}` : `${members[j]}::${members[i]}`;
+        prevPairCoMembers.add(key);
+      }
+    }
+  }
+
+  // Gather candidate pairs: full pairs for <= 80 visions, spatial grid neighborhood for > 80
+  const candidatePairs: Array<[VisionGraphNodeData, VisionGraphNodeData]> = [];
+  if (visions.length <= 80) {
+    for (let i = 0; i < visions.length; i += 1) {
+      for (let j = i + 1; j < visions.length; j += 1) {
+        candidatePairs.push([visions[i], visions[j]]);
+      }
+    }
+  } else {
+    const spatialPairs = grid.queryCandidatePairs(DOMAIN_SPACE_WORLD_RADIUS * 1.15);
+    for (const [a, b] of spatialPairs) {
+      candidatePairs.push([a.payload, b.payload]);
+    }
+  }
+
+  // Evaluate qualifying similarity edges with hysteresis
+  const adjacency = new Map<string, Map<string, { score: number; sharedTags: string[] }>>();
+  for (const [a, b] of candidatePairs) {
+    const sim = computeVisionSimilarity(a, b, options?.weights);
+    const pairKey = a.id < b.id ? `${a.id}::${b.id}` : `${b.id}::${a.id}`;
+    const threshold = prevPairCoMembers.has(pairKey) ? exitThreshold : enterThreshold;
+    if (sim.aggregate >= threshold) {
+      if (!adjacency.has(a.id)) adjacency.set(a.id, new Map());
+      if (!adjacency.has(b.id)) adjacency.set(b.id, new Map());
+      adjacency.get(a.id)!.set(b.id, { score: sim.aggregate, sharedTags: sim.sharedTags });
+      adjacency.get(b.id)!.set(a.id, { score: sim.aggregate, sharedTags: sim.sharedTags });
+    }
+  }
+
+  // Build deterministic overlapping clusters anchored on highest-degree / deterministic IDs
+  const sortedSeeds = Array.from(adjacency.keys()).sort((a, b) => {
+    const degDiff = (adjacency.get(b)?.size ?? 0) - (adjacency.get(a)?.size ?? 0);
+    return degDiff !== 0 ? degDiff : a.localeCompare(b);
+  });
+
+  const membershipCount = new Map<string, number>();
+  const rawClusters: Array<{
+    memberIds: string[];
+    avgSimilarity: number;
+    dominantTags: string[];
+    autoGroupKey: string;
+  }> = [];
+  const seenClusterSignatures = new Set<string>();
+
+  for (const seed of sortedSeeds) {
+    if ((membershipCount.get(seed) ?? 0) >= maxGroupsPerVision) continue;
+    const neighbors = Array.from(adjacency.get(seed)?.entries() ?? [])
+      .sort((a, b) => b[1].score - a[1].score || a[0].localeCompare(b[0]));
+
+    const members = [seed];
+    for (const [neighborId] of neighbors) {
+      if ((membershipCount.get(neighborId) ?? 0) >= maxGroupsPerVision) continue;
+      // Check average similarity to current cluster members stays above exitThreshold
+      let sum = 0;
+      let links = 0;
+      for (const m of members) {
+        const edge = adjacency.get(m)?.get(neighborId);
+        if (edge) {
+          sum += edge.score;
+          links += 1;
+        }
+      }
+      if (links > 0 && sum / members.length >= exitThreshold * 0.85) {
+        members.push(neighborId);
+      }
+    }
+
+    if (members.length < minMembers) continue;
+    members.sort();
+    const sig = members.join('|');
+    if (seenClusterSignatures.has(sig)) continue;
+    seenClusterSignatures.add(sig);
+
+    let pairSum = 0;
+    let pairCount = 0;
+    const tagFreq = new Map<string, number>();
+    for (let i = 0; i < members.length; i += 1) {
+      const v = visionById.get(members[i]);
+      for (const t of v ? resolveVisionTagEntries(v) : []) {
+        tagFreq.set(t.slug, (tagFreq.get(t.slug) ?? 0) + 1);
+      }
+      for (let j = i + 1; j < members.length; j += 1) {
+        const edge = adjacency.get(members[i])?.get(members[j]);
+        if (edge) {
+          pairSum += edge.score;
+          pairCount += 1;
+        }
+      }
+    }
+
+    const dominantTags = Array.from(tagFreq.entries())
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+      .slice(0, 3)
+      .map(([slug]) => slug);
+
+    const keyHash = fnv1a32(dominantTags.length > 0 ? dominantTags.join('|') : sig)
+      .toString(36)
+      .slice(0, 8);
+    const autoGroupKey = `auto-domain:${dominantTags[0] || 'cluster'}:${keyHash}`;
+
+    for (const m of members) {
+      membershipCount.set(m, (membershipCount.get(m) ?? 0) + 1);
+    }
+
+    rawClusters.push({
+      memberIds: members,
+      avgSimilarity: pairCount > 0 ? Number((pairSum / pairCount).toFixed(4)) : enterThreshold,
+      dominantTags,
+      autoGroupKey,
+    });
+  }
+
+  // Idempotent reconciliation against existing auto-generated GroupBoxNodes
+  const matchedExistingIds = new Set<string>();
+  const nextAutoGroups: GroupingBoxItem[] = [];
+  let createdCount = 0;
+  let updatedCount = 0;
+  let unchangedCount = 0;
+
+  rawClusters.forEach((cluster, idx) => {
+    const memberSet = new Set(cluster.memberIds);
+    let matchedExisting: GroupingBoxItem | undefined = existingAutoGroups.find(
+      (g) => !matchedExistingIds.has(g.id) && g.autoGroupKey === cluster.autoGroupKey,
+    );
+
+    if (!matchedExisting) {
+      let bestJaccard = 0;
+      for (const candidate of existingAutoGroups) {
+        if (matchedExistingIds.has(candidate.id)) continue;
+        const prevMembers = new Set(candidate.memberVisionIds || []);
+        let inter = 0;
+        for (const m of memberSet) {
+          if (prevMembers.has(m)) inter += 1;
+        }
+        const union = memberSet.size + prevMembers.size - inter;
+        const jaccard = union > 0 ? inter / union : 0;
+        if (jaccard >= 0.5 && jaccard > bestJaccard) {
+          bestJaccard = jaccard;
+          matchedExisting = candidate;
+        }
+      }
+    }
+
+    if (matchedExisting) {
+      matchedExistingIds.add(matchedExisting.id);
+    }
+
+    // Compute 2D bounding box around member visions' 2D positions
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const mId of cluster.memberIds) {
+      const v = visionById.get(mId);
+      const px = v?.position?.x ?? 120;
+      const py = v?.position?.y ?? 120;
+      if (px < minX) minX = px;
+      if (py < minY) minY = py;
+      if (px + 280 > maxX) maxX = px + 280;
+      if (py + 160 > maxY) maxY = py + 160;
+    }
+
+    const padX = 48;
+    const padY = 56;
+    const boxX = Math.round((Number.isFinite(minX) ? minX : 100) - padX);
+    const boxY = Math.round((Number.isFinite(minY) ? minY : 100) - padY);
+    const boxW = Math.max(360, Math.round((Number.isFinite(maxX) ? maxX : 420) - boxX + padX));
+    const boxH = Math.max(240, Math.round((Number.isFinite(maxY) ? maxY : 300) - boxY + padY));
+
+    const defaultTitle =
+      cluster.dominantTags.length > 0
+        ? `Domain: ${cluster.dominantTags.slice(0, 2).map(formatDomainTagLabel).join(' / ')}`
+        : `Domain Cluster ${idx + 1}`;
+    const color =
+      matchedExisting?.color ||
+      AUTO_GROUP_PALETTE[fnv1a32(cluster.autoGroupKey) % AUTO_GROUP_PALETTE.length];
+
+    const record: GroupingBoxItem = {
+      id: matchedExisting?.id || `autogroup-${cluster.autoGroupKey.replace(/[^a-z0-9-]+/g, '-')}`,
+      scopeKey,
+      title: matchedExisting?.title || defaultTitle,
+      color,
+      x: boxX,
+      y: boxY,
+      width: boxW,
+      height: boxH,
+      autoGenerated: true,
+      autoGroupKey: cluster.autoGroupKey,
+      memberVisionIds: cluster.memberIds,
+      similarityThreshold: enterThreshold,
+      exitThreshold,
+      averageSimilarity: cluster.avgSimilarity,
+      domainTags: cluster.dominantTags,
+      algorithmVersion: DOMAIN_SPACE_AUTO_GROUP_VERSION,
+    };
+
+    if (!matchedExisting) {
+      createdCount += 1;
+    } else {
+      const sameMembers =
+        JSON.stringify(matchedExisting.memberVisionIds || []) === JSON.stringify(record.memberVisionIds);
+      const sameBounds =
+        matchedExisting.x === record.x &&
+        matchedExisting.y === record.y &&
+        matchedExisting.width === record.width &&
+        matchedExisting.height === record.height;
+      if (sameMembers && sameBounds) {
+        unchangedCount += 1;
+      } else {
+        updatedCount += 1;
+      }
+    }
+
+    nextAutoGroups.push(record);
+  });
+
+  const removedCount = existingAutoGroups.filter((g) => !matchedExistingIds.has(g.id)).length;
+
+  return {
+    groupBoxes: [...manualGroups, ...nextAutoGroups],
+    autoGroups: nextAutoGroups,
+    preservedManualCount: manualGroups.length,
+    createdCount,
+    updatedCount,
+    unchangedCount,
+    removedCount,
+  };
+}
+
+// ---------------- F. CAPABILITY AUTOCOMPLETE ----------------
+
+export function deriveCapabilityDomainTags(
+  capability: CapabilityRecord,
+  explicitTags?: ReadonlyArray<string | EntityDomainTagEntry>,
+): EntityDomainTagEntry[] {
+  const corpusParts = [
+    capability.name,
+    capability.slug,
+    capability.description,
+    ...(capability.skills || []).map((s) => `${s.name} ${s.slug} ${s.description || ''}`),
+    ...(capability.endpoints || []).map((e) => `${e.name} ${e.slug} ${e.description}`),
+    ...(capability.mcpServers || []).map((m) => `${m.name} ${m.slug} ${m.description}`),
+  ];
+  const derived = extractContextDomainTags(corpusParts.join(' '), {
+    contextSourceId: `capability:${capability.id}`,
+    maxTags: 10,
+  });
+  return mergeEntityDomainTags(explicitTags || [], derived, 'context_derived');
+}
+
+export function suggestCapabilitiesForVision(
+  vision: Pick<VisionGraphNodeData, 'id' | 'title' | 'description' | 'domainTags' | 'domainTagEntries'>,
+  capabilities: ReadonlyArray<CapabilityRecord>,
+  options?: {
+    attachedCapabilityIds?: ReadonlyArray<string>;
+    capabilityDomainTagsById?: Readonly<Record<string, ReadonlyArray<string | EntityDomainTagEntry>>>;
+    limit?: number;
+    minScore?: number;
+  },
+): CapabilitySuggestionItem[] {
+  const limit = Math.max(1, Math.min(20, options?.limit ?? 5));
+  const minScore = Math.max(0, Math.min(1, options?.minScore ?? 0.12));
+  const attachedSet = new Set(options?.attachedCapabilityIds || []);
+
+  const explicitVisionTags = resolveVisionTagEntries(vision);
+  const contextVisionTags = extractContextDomainTags(
+    `${vision.title || ''} ${vision.description || ''}`,
+    { contextSourceId: `vision:${vision.id}`, maxTags: 8 },
+  );
+  const visionTags = mergeEntityDomainTags(explicitVisionTags, contextVisionTags, 'context_derived');
+  const visionTextTokens = new Set(
+    `${vision.title || ''} ${vision.description || ''}`
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, ' ')
+      .split(/\s+/)
+      .filter((t) => t.length >= 3 && !CONTEXT_STOP_WORDS.has(t)),
+  );
+
+  const suggestions: CapabilitySuggestionItem[] = [];
+
+  for (const cap of capabilities) {
+    if (!cap || attachedSet.has(cap.id) || attachedSet.has(cap.slug)) continue;
+    const capExplicit =
+      options?.capabilityDomainTagsById?.[cap.id] ||
+      options?.capabilityDomainTagsById?.[cap.slug] ||
+      [];
+    const capTags = deriveCapabilityDomainTags(cap, capExplicit);
+    const domainCmp = computeDomainTagSimilarity(visionTags, capTags);
+    const domainSim = domainCmp.similarity ?? 0;
+
+    const capTokens = new Set(
+      `${cap.name} ${cap.slug} ${cap.description || ''}`
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, ' ')
+        .split(/\s+/)
+        .filter((t) => t.length >= 3 && !CONTEXT_STOP_WORDS.has(t)),
+    );
+    const matchedTerms = Array.from(visionTextTokens).filter((t) => capTokens.has(t)).sort();
+    const lexicalBonus = Math.min(0.25, matchedTerms.length * 0.08);
+    const score = Number(Math.min(1, domainSim * 0.82 + lexicalBonus).toFixed(4));
+
+    if (score < minScore) continue;
+
+    const explanationParts: string[] = [];
+    if (domainCmp.sharedTags.length > 0) {
+      explanationParts.push(`Matches domain tags: ${domainCmp.sharedTags.slice(0, 4).join(', ')}`);
+    }
+    if (matchedTerms.length > 0) {
+      explanationParts.push(`Shared terms: ${matchedTerms.slice(0, 4).join(', ')}`);
+    }
+    if (explanationParts.length === 0) {
+      explanationParts.push(`Semantic domain similarity ${(domainSim * 100).toFixed(0)}%`);
+    }
+
+    suggestions.push({
+      capabilityId: cap.id,
+      capabilitySlug: cap.slug,
+      capabilityName: cap.name,
+      description: cap.description || '',
+      score,
+      domainSimilarity: domainSim,
+      sharedTags: domainCmp.sharedTags,
+      matchedTerms,
+      capabilityTags: capTags.map((t) => t.slug),
+      explanation: explanationParts.join(' · '),
+      autoAttach: false,
+    });
+  }
+
+  return suggestions
+    .sort((a, b) => b.score - a.score || a.capabilityName.localeCompare(b.capabilityName))
+    .slice(0, limit);
+}
+
+// ---------------- G. SPATIAL SEARCH ----------------
+
+export interface SearchableDomainEntity {
+  entityType: DomainEntityType;
+  entityId: string;
+  readableKey?: string;
+  title: string;
+  description?: string;
+  tags: ReadonlyArray<string | EntityDomainTagEntry>;
+  coordinate?: DomainCoordinate3D | null;
+}
+
+export interface DomainSpaceSearchQuery {
+  query?: string;
+  tags?: ReadonlyArray<string>;
+  entityTypes?: ReadonlyArray<DomainEntityType>;
+  limit?: number;
+  minScore?: number;
+}
+
+export interface DomainSpaceSearchResult {
+  queryCoordinate: DomainCoordinate3D;
+  queryTags: EntityDomainTagEntry[];
+  projectionVersion: string;
+  totalCandidates: number;
+  hits: DomainSpaceSearchHit[];
+}
+
+export function searchDomainSpace(
+  entities: ReadonlyArray<SearchableDomainEntity>,
+  params: DomainSpaceSearchQuery,
+): DomainSpaceSearchResult {
+  const limit = Math.max(1, Math.min(100, params.limit ?? 20));
+  const minScore = Math.max(0, Math.min(1, params.minScore ?? 0.08));
+  const allowedTypes =
+    Array.isArray(params.entityTypes) && params.entityTypes.length > 0
+      ? new Set(params.entityTypes)
+      : null;
+
+  const explicitQueryTags = normalizeTagEntries(params.tags || [], 'explicit');
+  const derivedQueryTags = params.query
+    ? extractContextDomainTags(params.query, { contextSourceId: 'search_query', maxTags: 8 })
+    : [];
+  const queryTags = mergeEntityDomainTags(explicitQueryTags, derivedQueryTags, 'context_derived');
+  const queryCoordinate = projectDomainTagsTo3D(queryTags);
+
+  const queryTokens = (params.query || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._:-]+/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 2 && !CONTEXT_STOP_WORDS.has(t));
+
+  const filtered = allowedTypes
+    ? entities.filter((e) => allowedTypes.has(e.entityType))
+    : entities;
+
+  const hits: DomainSpaceSearchHit[] = [];
+
+  for (const entity of filtered) {
+    const entityTags = normalizeTagEntries(entity.tags, 'explicit');
+    const coord = entity.coordinate || projectDomainTagsTo3D(entityTags);
+    const domainCmp = computeDomainTagSimilarity(queryTags, entityTags);
+    const domainSimilarity = domainCmp.similarity ?? 0;
+
+    const dist =
+      queryCoordinate.tagCount > 0 && coord.tagCount > 0
+        ? euclideanDistance3D(queryCoordinate, coord)
+        : DOMAIN_SPACE_WORLD_RADIUS * 2;
+    const spatialProximity = Number(
+      Math.max(0, Math.min(1, Math.exp(-dist / (DOMAIN_SPACE_WORLD_RADIUS * 0.65)))).toFixed(4),
+    );
+
+    let textRelevance = 0;
+    if (queryTokens.length > 0) {
+      const haystack = `${entity.title || ''} ${entity.description || ''} ${entity.readableKey || ''} ${entityTags.map((t) => t.slug).join(' ')}`.toLowerCase();
+      let matched = 0;
+      for (const tok of queryTokens) {
+        if (haystack.includes(tok)) matched += 1;
+      }
+      textRelevance = Number((matched / queryTokens.length).toFixed(4));
+    }
+
+    const score =
+      queryTokens.length > 0 && queryTags.length > 0
+        ? Number((domainSimilarity * 0.5 + spatialProximity * 0.2 + textRelevance * 0.3).toFixed(4))
+        : queryTokens.length > 0
+          ? Number((textRelevance * 0.75 + spatialProximity * 0.25).toFixed(4))
+          : Number((domainSimilarity * 0.75 + spatialProximity * 0.25).toFixed(4));
+
+    if (score < minScore) continue;
+
+    hits.push({
+      entityType: entity.entityType,
+      entityId: entity.entityId,
+      readableKey: entity.readableKey,
+      title: entity.title,
+      description: entity.description,
+      score,
+      domainSimilarity,
+      spatialProximity,
+      textRelevance,
+      euclideanDistance3D: Number(dist.toFixed(3)),
+      coordinate: coord,
+      matchedTags: domainCmp.sharedTags,
+      tags: entityTags,
+    });
+  }
+
+  hits.sort((a, b) => b.score - a.score || a.euclideanDistance3D - b.euclideanDistance3D);
+
+  return {
+    queryCoordinate,
+    queryTags,
+    projectionVersion: DOMAIN_SPACE_PROJECTION_VERSION,
+    totalCandidates: filtered.length,
+    hits: hits.slice(0, limit),
+  };
+}
