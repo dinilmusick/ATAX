@@ -56,6 +56,21 @@ on:
         required: false
         default: ""
         type: string
+      retention_hours:
+        description: Optional workspace retention interval in hours (0 = immediate delete)
+        required: false
+        default: ""
+        type: string
+      reuse:
+        description: Reuse an eligible compatible workspace when retention > 0
+        required: false
+        default: false
+        type: boolean
+      account:
+        description: Optional named GitHub account alias
+        required: false
+        default: ""
+        type: string
   workflow_call:
     inputs:
       repository:
@@ -113,6 +128,10 @@ jobs:
           INPUT_SKILL_WORKDIR: ${{ inputs.skill_workdir }}
           INPUT_SKILL_OUTPUT: ${{ inputs.skill_output }}
           INPUT_REQUEST_ID: ${{ inputs.request_id }}
+          INPUT_RETENTION_HOURS: ${{ inputs.retention_hours }}
+          INPUT_REUSE: ${{ inputs.reuse }}
+          INPUT_ACCOUNT: ${{ inputs.account }}
+          VAR_RETENTION_HOURS: ${{ vars.FMRL_RETENTION_HOURS }}
         shell: bash
         run: |
           python3 - <<'PY'
@@ -137,6 +156,12 @@ jobs:
           mode=data.get('mode') or 'direct'
           branch=data.get('branch') or ''
           request_id=data.get('request_id') or ''
+          raw_retention=(os.environ.get('INPUT_RETENTION_HOURS') or os.environ.get('VAR_RETENTION_HOURS') or '0').strip()
+          retention=float(raw_retention)
+          assert 0 <= retention <= 720
+          reuse='true' if str(os.environ.get('INPUT_REUSE','false')).lower() == 'true' and retention > 0 else 'false'
+          account=(os.environ.get('INPUT_ACCOUNT') or '').strip().upper()
+          assert not account or re.fullmatch(r'[A-Z][A-Z0-9_]{0,47}', account)
           assert re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',repo)
           assert re.fullmatch(r'[0-9a-f]{40}',ref)
           assert event in ('push','pull_request','workflow_dispatch')
@@ -147,7 +172,7 @@ jobs:
           assert mode != 'repair' or branch
           assert mode != 'artifact' or branch
           with open(os.environ['GITHUB_OUTPUT'],'a') as out:
-            for key,val in [('repository',repo),('ref',ref),('event',event),('workflow',workflow),('mode',mode),('branch',branch),('skill_command',data.get('skill_command','')),('skill_install',data.get('skill_install','')),('skill_workdir',data.get('skill_workdir','')),('skill_output',data.get('skill_output',''))]:
+            for key,val in [('repository',repo),('ref',ref),('event',event),('workflow',workflow),('mode',mode),('branch',branch),('skill_command',data.get('skill_command','')),('skill_install',data.get('skill_install','')),('skill_workdir',data.get('skill_workdir','')),('skill_output',data.get('skill_output','')),('retention_hours',str(retention)),('reuse',reuse),('account',account)]:
               print(key+'='+val,file=out)
           PY
 
@@ -167,13 +192,25 @@ jobs:
           SKILL_INSTALL: ${{ steps.request.outputs.skill_install }}
           SKILL_WORKDIR: ${{ steps.request.outputs.skill_workdir }}
           SKILL_OUTPUT: ${{ steps.request.outputs.skill_output }}
+          RETENTION_HOURS: ${{ steps.request.outputs.retention_hours }}
+          REUSE_WORKSPACE: ${{ steps.request.outputs.reuse }}
+          ACCOUNT_ALIAS: ${{ steps.request.outputs.account }}
+          RUN_CORRELATION_ID: ${{ inputs.request_id || github.run_id }}
         shell: bash
         run: |
           set -euo pipefail
+          extra_args=(--retention-hours "$RETENTION_HOURS" --run-id "$RUN_CORRELATION_ID")
+          if [[ "$REUSE_WORKSPACE" == "true" ]]; then
+            extra_args+=(--reuse)
+          fi
+          if [[ -n "$ACCOUNT_ALIAS" ]]; then
+            extra_args+=(--account "$ACCOUNT_ALIAS")
+          fi
           python3 tools/github/disposable_workspace.py --source "$TARGET" \
             --target "FMRL-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
             --ref "$TARGET_REF" --event "$TARGET_EVENT" --workflow "$TARGET_WORKFLOW" \
-            --mode "$TARGET_MODE" --branch "$TARGET_BRANCH" --command "$SKILL_COMMAND" --install "$SKILL_INSTALL" --working-directory "$SKILL_WORKDIR" --output-path "$SKILL_OUTPUT" > /tmp/fmrl.json
+            --mode "$TARGET_MODE" --branch "$TARGET_BRANCH" --command "$SKILL_COMMAND" --install "$SKILL_INSTALL" --working-directory "$SKILL_WORKDIR" --output-path "$SKILL_OUTPUT" \
+            "${extra_args[@]}" > /tmp/fmrl.json
           bridge="$(python3 -c 'import json;print(json.load(open("/tmp/fmrl.json"))["disposable_repository"])')"
           [[ "$bridge" =~ ^[A-Za-z0-9_.-]+/FMRL-[A-Za-z0-9-]+$ ]]
           echo "repository=$bridge" >> "$GITHUB_OUTPUT"
@@ -181,6 +218,7 @@ jobs:
           echo "FMRL mode: ${TARGET_MODE} (exact private revision; no raw source logs or artifacts)." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Dispatch FMRL runner and independently inspect result
+        id: dispatch
         env:
           GH_TOKEN: ${{ secrets.FMRL_DISPATCH_TOKEN || secrets.FMRL_SECRETS_TOKEN }}
           FMRL_CONTENTS_TOKEN: ${{ secrets.CODING_REPO_TOKEN }}
@@ -197,11 +235,6 @@ jobs:
               break
             fi
             if [[ "$dispatch_error" == *"Resource not accessible by personal access token"* ]]; then
-              # Workflow dispatch requires Actions: write, while bridge provisioning
-              # already has Contents: write. A personal-token push on this exact
-              # marker can trigger the FMRL workflow without expanding secret scope.
-              # Target identity/ref/event are encrypted as disposable Actions secrets.
-              # The static committed workflow and one-shot marker contain no private metadata.
               echo "FMRL workflow_dispatch denied (HTTP 403); using one-shot Contents:write push trigger." >> "$GITHUB_STEP_SUMMARY"
               registered=0
               for ready in $(seq 1 12); do
@@ -220,9 +253,6 @@ jobs:
               break
             fi
             if [[ "$i" == 12 ]]; then
-              # GitHub CLI error text contains API diagnostics only; redact the
-              # controller token and bound the output. Never print inputs,
-              # source contents, private logs, or clone credentials.
               dispatch_error="${dispatch_error//"$GH_TOKEN"/[redacted]}"
               diagnostic="$(printf '%s' "$dispatch_error" | tr '\r\n' ' ' | cut -c1-500)"
               echo "FMRL dispatch failed after 12 attempts: ${diagnostic:-no GitHub API diagnostic returned}" | tee -a "$GITHUB_STEP_SUMMARY" >&2
@@ -241,29 +271,18 @@ jobs:
               if [[ "$status" == completed ]]; then
                 completed=1
                 echo "FMRL run: $url; conclusion: $conclusion" >> "$GITHUB_STEP_SUMMARY"
-                # Preserve failure step names before the disposable repository is deleted.
-                # Do not retain private-source artifacts or raw logs.
                 jobs="$(curl -fsS --connect-timeout 10 --max-time 20 \
                   "https://api.github.com/repos/$BRIDGE/actions/runs/$run_id/jobs?per_page=100" 2>/dev/null || true)"
                 failure_details="$(printf '%s' "$jobs" | jq -r '.jobs[]? | "Job: " + .name + " (" + (.conclusion // .status) + ")", (.steps[]? | select(.conclusion == "failure") | "Failed step: " + .name)' 2>/dev/null || true)"
                 if [[ -n "$failure_details" ]]; then
-                  # Print only job and failed-step names. Do not persist raw
-                  # private-source logs or upload any source-bearing artifacts.
                   printf '%s\n' "$failure_details" | tee -a "$GITHUB_STEP_SUMMARY"
                 else
                   echo "FMRL job-step detail unavailable." | tee -a "$GITHUB_STEP_SUMMARY"
                 fi
-                # Runner-local nested output is classified before any public logging.
-                # Retain only our own fixed-prefix safe summaries from the disposable
-                # job log; never echo or archive raw private-target output.
                 if [[ "$conclusion" != success ]]; then
                   first_job="$(printf '%s' "$jobs" | jq -r '.jobs[0].id // empty' 2>/dev/null || true)"
                   if [[ "$first_job" =~ ^[0-9]+$ ]]; then
                     safe_log="$(mktemp)"
-                    # Check only the static FMRL sanitizer receipts. Token scopes
-                    # differ: the repository Contents token can lack Actions:read
-                    # even when it was authorized to provision a disposable repo.
-                    # None of the credentials are passed to private target scripts.
                     for attempt in $(seq 1 15); do
                       for reader_token in "$FMRL_LOGS_TOKEN" "$GH_TOKEN" "$FMRL_CONTENTS_TOKEN"; do
                         [[ -n "$reader_token" ]] || continue
@@ -272,8 +291,6 @@ jobs:
                           -H "Accept: application/vnd.github+json" \
                           "https://api.github.com/repos/$BRIDGE/actions/jobs/$first_job/logs" \
                           -o "$safe_log" 2>/dev/null; then
-                          # Only exact, allowlisted sanitizer prefixes are eligible.
-                          # Raw logs remain transient and are deleted below.
                           summary="$(sed -E 's/^[^ ]*Z //' "$safe_log" \
                             | grep -E '^(FMRL coverage:|FMRL direct suite:|FMRL failure categories:|FMRL failing gate:|FMRL TypeScript codes:|FMRL TypeScript locations:|FMRL Skipo rule IDs:|FMRL Skipo migration categories:|FMRL dependency migration categories:|FMRL lockfile parse cause:|FMRL Frnes diagnostic state:|FMRL Frnes verifier JSON:|FMRL Frnes exception class:|FMRL last observed nested script:|Nested failure categories:|Safe error identifiers:)' \
                             | tail -n 16 || true)"
@@ -285,7 +302,7 @@ jobs:
                               grep -E "$ts_loc_paren" "$safe_log" \
                               | sed -E -n -e 's/^[^ ]*Z //' -e 's/^([^ ]+[.](tsx?|mts|cts))[(]([0-9]+),[0-9]+[)]:?.*TS(2304|2305|2307|2322|2339|2367).*/\1:\3 TS\4/p'; } \
                               | head -n 8 | sed 's/^/FMRL TypeScript locations: /' || true)"
-                            summary="$(printf '%s\\n%s' "$summary" "$locations" | sed '/^$/d' | tail -n 16)"
+                            summary="$(printf '%s\n%s' "$summary" "$locations" | sed '/^$/d' | tail -n 16)"
                           fi
                           if [[ -n "$summary" ]]; then
                             printf '%s\n' "$summary" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -314,11 +331,21 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.CODING_REPO_TOKEN }}
           GITHUB_INDEPENDENT_READ_TOKEN: ${{ secrets.FMRL_SECRETS_TOKEN }}
+          CODING_REPO_TOKEN: ${{ secrets.CODING_REPO_TOKEN }}
           BRIDGE: ${{ steps.bridge.outputs.repository }}
+          REUSE_WORKSPACE: ${{ steps.request.outputs.reuse }}
+          DISPATCH_OUTCOME: ${{ steps.dispatch.outcome }}
+          RUN_CORRELATION_ID: ${{ inputs.request_id || github.run_id }}
         shell: bash
         run: |
           set -euo pipefail
           [[ "$BRIDGE" =~ ^[A-Za-z0-9_.-]+/FMRL-[A-Za-z0-9-]+$ ]]
           [[ "$BRIDGE" != "$GITHUB_REPOSITORY" ]]
-          python3 tools/github/repository_lifecycle.py delete --repository "$BRIDGE"
-          echo "FMRL cleanup independently verified." >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$REUSE_WORKSPACE" == "true" && "$DISPATCH_OUTCOME" == "success" ]]; then
+            python3 tools/github/disposable_workspace.py --action release --target "$BRIDGE" --run-id "$RUN_CORRELATION_ID" --outcome success
+            python3 tools/github/disposable_workspace.py --action cleanup
+            echo "FMRL workspace lease released and expired workspaces cleaned up." >> "$GITHUB_STEP_SUMMARY"
+          else
+            python3 tools/github/repository_lifecycle.py delete --repository "$BRIDGE"
+            echo "FMRL cleanup independently verified." >> "$GITHUB_STEP_SUMMARY"
+          fi
