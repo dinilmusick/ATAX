@@ -586,24 +586,24 @@ BEGIN
   -- rewrite the result as verified.
   SELECT child_task_id INTO c2 FROM public.socket_atomization_children
     WHERE parent_task_id=p_crash AND ordinal=2;
-  claim:=public.socket_claim_child(c2,inv_other.id,inv_other.secret);
-  PERFORM public.task_ledger_record_loop_iteration(c2,inv_other.agent_id,claim.claim_token,
+  claim:=public.socket_claim_child(c2,inv_unrelated_worker.id,inv_unrelated_worker.secret);
+  PERFORM public.task_ledger_record_loop_iteration(c2,inv_unrelated_worker.agent_id,claim.claim_token,
     1,'{}'::jsonb,'{}'::jsonb,'{}'::jsonb,
     jsonb_build_array(jsonb_build_object('status','satisfied')),
     '{}'::jsonb,'[]'::jsonb,jsonb_build_array('execution-evidence'),
     'pass','Awaiting independent result');
-  PERFORM pg_temp.socket_fixture_pass_checkpoints(c2,inv_other.agent_id,claim.claim_token);
-  PERFORM public.task_ledger_submit_result(c2,inv_other.agent_id,claim.claim_token,
+  PERFORM pg_temp.socket_fixture_pass_checkpoints(c2,inv_unrelated_worker.agent_id,claim.claim_token);
+  PERFORM public.task_ledger_submit_result(c2,inv_unrelated_worker.agent_id,claim.claim_token,
     '{}'::jsonb,'Result awaiting review','[]'::jsonb,
     jsonb_build_array('negative-test-result'),'completed');
-  verification:=public.socket_claim_child_verification(c2,inv_other.id,inv_other.secret);
-  PERFORM public.socket_verify_child(c2,inv_other.id,inv_other.secret,
+  verification:=public.socket_claim_child_verification(c2,inv_unrelated_worker.id,inv_unrelated_worker.secret);
+  PERFORM public.socket_verify_child(c2,inv_unrelated_worker.id,inv_unrelated_worker.secret,
     verification.verification_claim_token,false,
     jsonb_build_object('reason','Negative test outcome'));
   rejected:=false;
   BEGIN
     UPDATE public.tasks SET verification_status='verified',
-      verified_by_agent_id=inv_other.agent_id WHERE id=c2;
+      verified_by_agent_id=inv_unrelated_worker.agent_id WHERE id=c2;
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS msg=MESSAGE_TEXT;
     rejected:=position('Child verification requires an approved evidence grant' IN msg)>0;
