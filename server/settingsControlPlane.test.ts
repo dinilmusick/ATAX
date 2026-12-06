@@ -281,7 +281,7 @@ test('unified catalog is readable without secret leakage; overview, routing, and
     setAccountEnabled: async () => {},
     deleteAccount: async () => {},
     testAccountConnection: async () => ({ ok: true, provider: 'gitlab' as const, alias: 'MAIN', statusCode: 200, summary: 'ok', checkedAt: '2026-11-29T00:00:00Z' }),
-    getCapabilityOverview: async () => ({ ownerSubject: 'canonical-owner', accounts: [], checkedAt: '2026-11-29T00:00:00Z' }),
+    getCapabilityOverview: async () => ({ ownerSubject: 'canonical-owner', accounts: [], canonicalIdentities: [], checkedAt: '2026-11-29T00:00:00Z' }),
     evaluateRouting: async (_o: string | undefined, body: { kind?: string }) => ({
       router: body.kind || 'ci_cd',
       tier: 'B_EXTERNAL_CI',
