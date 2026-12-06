@@ -388,19 +388,9 @@ BEGIN
   END;
   IF NOT rejected THEN RAISE EXCEPTION 'FAIL: parent finalized prematurely'; END IF;
 
-  -- The atomiser is explicitly barred from executing its own child.
-  rejected:=false;
-  BEGIN
-    PERFORM public.socket_claim_child(c1,inv_unrelated_worker.id,inv_unrelated_worker.secret);
-  EXCEPTION WHEN OTHERS THEN
-    GET STACKED DIAGNOSTICS msg=MESSAGE_TEXT;
-    rejected:=position('Atomiser identity/session cannot execute its child' IN msg)>0;
-  END;
-  IF NOT rejected THEN RAISE EXCEPTION 'FAIL: atomiser executed its own child'; END IF;
-
-  -- A distinct executor, not the atomiser, must claim the child.
-  claim:=public.socket_claim_child(c1,inv_exec.id,inv_exec.secret);
-  IF claim.claim_token IS NULL OR claim.claimed_session_id<>inv_exec.session_id THEN
+  -- The same invocation that atomised the parent may claim its child.
+  claim:=public.socket_claim_child(c1,inv_unrelated_worker.id,inv_unrelated_worker.secret);
+  IF claim.claim_token IS NULL OR claim.claimed_session_id<>inv_unrelated_worker.session_id THEN
     RAISE EXCEPTION 'FAIL: same-principal child claim not recorded'; END IF;
 
   -- Competing holder cannot take an occupied socket; no lease token rotation.
@@ -417,7 +407,7 @@ BEGIN
   -- A legacy release-to-queued cannot make socket work globally claimable.
   rejected:=false;
   BEGIN
-    PERFORM public.task_ledger_release_claim(c1,inv_exec.agent_id,claim.claim_token,
+    PERFORM public.task_ledger_release_claim(c1,inv_unrelated_worker.agent_id,claim.claim_token,
       'queued','Legacy release attempt');
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS msg=MESSAGE_TEXT;
@@ -446,13 +436,13 @@ BEGIN
   IF NOT rejected THEN RAISE EXCEPTION 'FAIL: unverified dependency ignored'; END IF;
 
   -- Result submission follows the persisted loop and evidence contract.
-  PERFORM public.task_ledger_record_loop_iteration(c1,inv_exec.agent_id,claim.claim_token,
+  PERFORM public.task_ledger_record_loop_iteration(c1,inv_unrelated_worker.agent_id,claim.claim_token,
     1,'{}'::jsonb,'{}'::jsonb,'{}'::jsonb,
     jsonb_build_array(jsonb_build_object('status','satisfied')),
     '{}'::jsonb,'[]'::jsonb,jsonb_build_array('independent-execution-evidence'),
     'pass','Ready for independent verification');
-  PERFORM pg_temp.socket_fixture_pass_checkpoints(c1,inv_exec.agent_id,claim.claim_token);
-  child:=public.task_ledger_submit_result(c1,inv_exec.agent_id,claim.claim_token,
+  PERFORM pg_temp.socket_fixture_pass_checkpoints(c1,inv_unrelated_worker.agent_id,claim.claim_token);
+  child:=public.task_ledger_submit_result(c1,inv_unrelated_worker.agent_id,claim.claim_token,
     '{}'::jsonb,'First child completed','[]'::jsonb,
     jsonb_build_array('execution-evidence'),'completed');
   IF child.verification_status<>'pending' THEN
@@ -462,11 +452,11 @@ BEGIN
 
   -- The same caller may claim verification. Direct promotion still fails
   -- until this invocation's fenced verification grant is explicitly approved.
-  verification:=public.socket_claim_child_verification(c1,inv_ver.id,inv_ver.secret);
+  verification:=public.socket_claim_child_verification(c1,inv_unrelated_worker.id,inv_unrelated_worker.secret);
   rejected:=false;
   BEGIN
     UPDATE public.tasks SET verification_status='verified',
-      verified_by_agent_id=inv_ver.agent_id WHERE id=c1;
+      verified_by_agent_id=inv_unrelated_worker.agent_id WHERE id=c1;
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS msg=MESSAGE_TEXT;
     rejected:=position('Child verification requires an approved evidence grant' IN msg)>0;
@@ -474,35 +464,35 @@ BEGIN
   IF NOT rejected THEN RAISE EXCEPTION 'FAIL: direct verification bypassed grant approval'; END IF;
   rejected:=false;
   BEGIN
-    PERFORM public.socket_verify_child(c1,inv_ver.id,inv_ver.secret,
+    PERFORM public.socket_verify_child(c1,inv_unrelated_worker.id,inv_unrelated_worker.secret,
       gen_random_uuid(),true,jsonb_build_object('evidence',jsonb_build_array('x')));
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS msg=MESSAGE_TEXT;
     rejected:=position('Verification fence' IN msg)>0;
   END;
   IF NOT rejected THEN RAISE EXCEPTION 'FAIL: stale verification fence accepted'; END IF;
-  child:=public.socket_verify_child(c1,inv_ver.id,inv_ver.secret,
+  child:=public.socket_verify_child(c1,inv_unrelated_worker.id,inv_unrelated_worker.secret,
     verification.verification_claim_token,true,
     jsonb_build_object('evidence',jsonb_build_array('first verified with the evidence gate')));
   IF child.verification_status<>'verified' THEN
     RAISE EXCEPTION 'FAIL: independent verification not persisted'; END IF;
 
   -- Now the typed blocking edge is satisfied.
-  claim:=public.socket_claim_child(c2,inv_exec.id,inv_exec.secret);
-  PERFORM public.task_ledger_record_loop_iteration(c2,inv_exec.agent_id,claim.claim_token,
+  claim:=public.socket_claim_child(c2,inv_unrelated_worker.id,inv_unrelated_worker.secret);
+  PERFORM public.task_ledger_record_loop_iteration(c2,inv_unrelated_worker.agent_id,claim.claim_token,
     1,'{}'::jsonb,'{}'::jsonb,'{}'::jsonb,
     jsonb_build_array(jsonb_build_object('status','satisfied')),
     '{}'::jsonb,'[]'::jsonb,jsonb_build_array('evidence'),
     'pass','Second child ready');
-  PERFORM pg_temp.socket_fixture_pass_checkpoints(c2,inv_exec.agent_id,claim.claim_token);
-  child:=public.task_ledger_submit_result(c2,inv_exec.agent_id,claim.claim_token,
-    '{}'::jsonb,'Second child completed under the independent executor','[]'::jsonb,
+  PERFORM pg_temp.socket_fixture_pass_checkpoints(c2,inv_unrelated_worker.agent_id,claim.claim_token);
+  child:=public.task_ledger_submit_result(c2,inv_unrelated_worker.agent_id,claim.claim_token,
+    '{}'::jsonb,'Second child completed under the atomizer principal','[]'::jsonb,
     jsonb_build_array('result-evidence'),'completed');
-  verification:=public.socket_claim_child_verification(c2,inv_ver.id,inv_ver.secret);
-  PERFORM public.socket_verify_child(c2,inv_ver.id,inv_ver.secret,
+  verification:=public.socket_claim_child_verification(c2,inv_unrelated_worker.id,inv_unrelated_worker.secret);
+  PERFORM public.socket_verify_child(c2,inv_unrelated_worker.id,inv_unrelated_worker.secret,
     verification.verification_claim_token,true,
     jsonb_build_object('evidence',jsonb_build_array('second verified')));
-  child:=public.socket_finalize_parent(p,inv_ver.id,inv_ver.secret,
+  child:=public.socket_finalize_parent(p,inv_unrelated_worker.id,inv_unrelated_worker.secret,
     jsonb_build_object('evidence',jsonb_build_array('both descendants verified')));
   IF child.status<>'completed' OR child.verification_status<>'verified' THEN
     RAISE EXCEPTION 'FAIL: verified parent did not finalize'; END IF;
@@ -557,37 +547,37 @@ BEGIN
     WHERE parent_task_id=nested_c1 AND ordinal=1;
   SELECT child_task_id INTO c2 FROM public.socket_atomization_children
     WHERE parent_task_id=nested_c1 AND ordinal=2;
-  claim:=public.socket_claim_child(c1,inv_unrelated_worker.id,inv_unrelated_worker.secret);
-  PERFORM public.task_ledger_record_loop_iteration(c1,inv_unrelated_worker.agent_id,claim.claim_token,
+  claim:=public.socket_claim_child(c1,inv_exec.id,inv_exec.secret);
+  PERFORM public.task_ledger_record_loop_iteration(c1,inv_exec.agent_id,claim.claim_token,
     1,'{}'::jsonb,'{}'::jsonb,'{}'::jsonb,
     jsonb_build_array(jsonb_build_object('status','satisfied')),
     '{}'::jsonb,'[]'::jsonb,jsonb_build_array('nested-first-work'),
     'pass','Nested first ready');
-  PERFORM pg_temp.socket_fixture_pass_checkpoints(c1,inv_unrelated_worker.agent_id,claim.claim_token);
-  PERFORM public.task_ledger_submit_result(c1,inv_unrelated_worker.agent_id,claim.claim_token,
+  PERFORM pg_temp.socket_fixture_pass_checkpoints(c1,inv_exec.agent_id,claim.claim_token);
+  PERFORM public.task_ledger_submit_result(c1,inv_exec.agent_id,claim.claim_token,
     '{}'::jsonb,'Nested first complete','[]'::jsonb,
     jsonb_build_array('nested-first-evidence'),'completed');
-  verification:=public.socket_claim_child_verification(c1,inv_ver.id,inv_ver.secret);
-  PERFORM public.socket_verify_child(c1,inv_ver.id,inv_ver.secret,
+  verification:=public.socket_claim_child_verification(c1,inv_exec.id,inv_exec.secret);
+  PERFORM public.socket_verify_child(c1,inv_exec.id,inv_exec.secret,
     verification.verification_claim_token,true,
     jsonb_build_object('evidence',jsonb_build_array('nested first verified')));
-  claim:=public.socket_claim_child(c2,inv_unrelated_worker.id,inv_unrelated_worker.secret);
-  PERFORM public.task_ledger_record_loop_iteration(c2,inv_unrelated_worker.agent_id,claim.claim_token,
+  claim:=public.socket_claim_child(c2,inv_exec.id,inv_exec.secret);
+  PERFORM public.task_ledger_record_loop_iteration(c2,inv_exec.agent_id,claim.claim_token,
     1,'{}'::jsonb,'{}'::jsonb,'{}'::jsonb,
     jsonb_build_array(jsonb_build_object('status','satisfied')),
     '{}'::jsonb,'[]'::jsonb,jsonb_build_array('nested-second-work'),
     'pass','Nested second ready');
-  PERFORM pg_temp.socket_fixture_pass_checkpoints(c2,inv_unrelated_worker.agent_id,claim.claim_token);
-  PERFORM public.task_ledger_submit_result(c2,inv_unrelated_worker.agent_id,claim.claim_token,
+  PERFORM pg_temp.socket_fixture_pass_checkpoints(c2,inv_exec.agent_id,claim.claim_token);
+  PERFORM public.task_ledger_submit_result(c2,inv_exec.agent_id,claim.claim_token,
     '{}'::jsonb,'Nested second complete','[]'::jsonb,
     jsonb_build_array('nested-second-evidence'),'completed');
-  verification:=public.socket_claim_child_verification(c2,inv_ver.id,inv_ver.secret);
-  PERFORM public.socket_verify_child(c2,inv_ver.id,inv_ver.secret,
+  verification:=public.socket_claim_child_verification(c2,inv_exec.id,inv_exec.secret);
+  PERFORM public.socket_verify_child(c2,inv_exec.id,inv_exec.secret,
     verification.verification_claim_token,true,
     jsonb_build_object('evidence',jsonb_build_array('nested second verified')));
-  -- An independent verifier may finalize
+  -- The same caller that atomised and executed both descendants may finalize
   -- the parent once every descendant has passed evidence verification.
-  child:=public.socket_finalize_parent(nested_c1,inv_ver.id,inv_ver.secret,
+  child:=public.socket_finalize_parent(nested_c1,inv_exec.id,inv_exec.secret,
     jsonb_build_object('evidence',jsonb_build_array('grandchildren verified by same principal')));
   IF child.status<>'completed' OR child.verification_status<>'verified' THEN
     RAISE EXCEPTION 'FAIL: nested parent failed verified finalization';
@@ -596,24 +586,24 @@ BEGIN
   -- rewrite the result as verified.
   SELECT child_task_id INTO c2 FROM public.socket_atomization_children
     WHERE parent_task_id=p_crash AND ordinal=2;
-  claim:=public.socket_claim_child(c2,inv_unrelated_worker.id,inv_unrelated_worker.secret);
-  PERFORM public.task_ledger_record_loop_iteration(c2,inv_unrelated_worker.agent_id,claim.claim_token,
+  claim:=public.socket_claim_child(c2,inv_other.id,inv_other.secret);
+  PERFORM public.task_ledger_record_loop_iteration(c2,inv_other.agent_id,claim.claim_token,
     1,'{}'::jsonb,'{}'::jsonb,'{}'::jsonb,
     jsonb_build_array(jsonb_build_object('status','satisfied')),
     '{}'::jsonb,'[]'::jsonb,jsonb_build_array('execution-evidence'),
     'pass','Awaiting independent result');
-  PERFORM pg_temp.socket_fixture_pass_checkpoints(c2,inv_unrelated_worker.agent_id,claim.claim_token);
-  PERFORM public.task_ledger_submit_result(c2,inv_unrelated_worker.agent_id,claim.claim_token,
+  PERFORM pg_temp.socket_fixture_pass_checkpoints(c2,inv_other.agent_id,claim.claim_token);
+  PERFORM public.task_ledger_submit_result(c2,inv_other.agent_id,claim.claim_token,
     '{}'::jsonb,'Result awaiting review','[]'::jsonb,
     jsonb_build_array('negative-test-result'),'completed');
-  verification:=public.socket_claim_child_verification(c2,inv_ver.id,inv_ver.secret);
-  PERFORM public.socket_verify_child(c2,inv_ver.id,inv_ver.secret,
+  verification:=public.socket_claim_child_verification(c2,inv_other.id,inv_other.secret);
+  PERFORM public.socket_verify_child(c2,inv_other.id,inv_other.secret,
     verification.verification_claim_token,false,
     jsonb_build_object('reason','Negative test outcome'));
   rejected:=false;
   BEGIN
     UPDATE public.tasks SET verification_status='verified',
-      verified_by_agent_id=inv_ver.agent_id WHERE id=c2;
+      verified_by_agent_id=inv_other.agent_id WHERE id=c2;
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS msg=MESSAGE_TEXT;
     rejected:=position('Child verification requires an approved evidence grant' IN msg)>0;

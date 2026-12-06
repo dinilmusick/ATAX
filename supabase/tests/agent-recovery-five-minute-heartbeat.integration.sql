@@ -1,4 +1,4 @@
--- Rollback-only regression test for 90-second heartbeat recovery and fencing.
+-- Rollback-only regression test for five-minute heartbeat recovery and fencing.
 begin;
 do $test$
 declare
@@ -7,7 +7,7 @@ declare
   forged_note_rejected boolean := false; active_note_rejected boolean := false; old_token uuid; expired_heartbeat_rejected boolean := false;
 begin
   insert into public.goals(name,created_by_agent_id,status) values ('Fixture heartbeat-hardening ' || replace(gen_random_uuid()::text,'-',''),'heartbeat-hardening-orchestrator','ready') returning id into fixture_goal_id;
-  select * into registered from public.task_ledger_register('heartbeat-hardening-test','Heartbeat Hardening Test','90-second recovery leaf','Disposable integration-test task',array['heartbeat-hardening']::text[],'heartbeat-hardening-session','worker',3::smallint,'Testing 90-second recovery','{}'::jsonb,null);
+  select * into registered from public.task_ledger_register('heartbeat-hardening-test','Heartbeat Hardening Test','5-minute recovery leaf','Disposable integration-test task',array['heartbeat-hardening']::text[],'heartbeat-hardening-session','worker',3::smallint,'Testing five-minute recovery','{}'::jsonb,null);
   update public.tasks set status='waiting' where id<>registered.id and status in ('queued','running');
   update public.tasks set goal_id=fixture_goal_id,target=(select target from public.goals where id=fixture_goal_id),required_capabilities=array['heartbeat-hardening']::text[],task_role='loop_authoring' where id=registered.id;
   select * into first_claim from public.task_ledger_claim_next('heartbeat-hardening-old','Old Worker','worker',array['heartbeat-hardening']::text[],600);
@@ -23,18 +23,18 @@ begin
   end;
   if not expired_heartbeat_rejected then raise exception 'Expired claim holder renewed its socket lease'; end if;
   update public.tasks set claim_expires_at=now()+interval '10 minutes' where id=first_claim.id;
-  update public.tasks set heartbeat_at=now()-interval '89 seconds' where id=first_claim.id;
+  update public.tasks set heartbeat_at=now()-interval '4 minutes 59 seconds' where id=first_claim.id;
   select * into early_claim from public.task_ledger_claim_next('heartbeat-hardening-early','Early Worker','worker',array['heartbeat-hardening']::text[],600);
-  if early_claim.id is not null then raise exception 'Task was reclaimed before the 90-second heartbeat threshold'; end if;
-  update public.tasks set heartbeat_at=now()-interval '91 seconds' where id=first_claim.id;
+  if early_claim.id is not null then raise exception 'Task was reclaimed before the five-minute heartbeat threshold'; end if;
+  update public.tasks set heartbeat_at=now()-interval '5 minutes 1 second' where id=first_claim.id;
   select * into premature_claim from public.task_ledger_claim_next('heartbeat-hardening-premature','Premature Worker','worker',array['heartbeat-hardening']::text[],600);
   if premature_claim.id is not null then raise exception 'Stale heartbeat bypassed a still-valid socket lease'; end if;
   update public.tasks set claim_expires_at=now()-interval '1 second' where id=first_claim.id;
   select * into recovered from public.task_ledger_claim_next('heartbeat-hardening-new','Recovery Worker','worker',array['heartbeat-hardening']::text[],600);
-  if recovered.id is distinct from first_claim.id then raise exception 'Stale heartbeat did not allow reassignment after 90 seconds'; end if;
+  if recovered.id is distinct from first_claim.id then raise exception 'Stale heartbeat did not allow reassignment after five minutes'; end if;
   if recovered.claimed_by_agent_id<>'heartbeat-hardening-new' then raise exception 'Recovered task owner was not replaced'; end if;
   if recovered.claim_token=old_token then raise exception 'Recovery did not rotate the fencing token'; end if;
-  if not exists(select 1 from public.task_events e where e.task_id=recovered.id and e.event_type='lease_recovered' and e.payload->>'previous_agent_id'='heartbeat-hardening-old' and e.payload->>'recovery_reason'='heartbeat_timeout' and e.payload->>'recovery_threshold_seconds'='90' and (e.payload->'previous_heartbeat_context'->>'activity')='writing recovery migration') then raise exception 'Recovery did not preserve the last heartbeat context'; end if;
+  if not exists(select 1 from public.task_events e where e.task_id=recovered.id and e.event_type='lease_recovered' and e.payload->>'previous_agent_id'='heartbeat-hardening-old' and e.payload->>'recovery_reason'='heartbeat_timeout' and e.payload->>'recovery_threshold_minutes'='5' and (e.payload->'previous_heartbeat_context'->>'activity')='writing recovery migration') then raise exception 'Recovery did not preserve the last heartbeat context'; end if;
   if public.task_ledger_check_claim(first_claim.id,'heartbeat-hardening-old',old_token) then raise exception 'Old worker retained ownership after fencing-token rotation'; end if;
   select * into handoff from public.task_ledger_record_handoff(recovered.id,'heartbeat-hardening-old',old_token,'Lost ownership while implementing lease hardening; next worker should continue from the last heartbeat checkpoint.',jsonb_build_object('last_known_step','Implementing lease hardening'));
   if handoff.event_type<>'handoff' then raise exception 'Handoff event was not recorded'; end if;
@@ -55,7 +55,7 @@ begin
   select * into next_claim from public.task_ledger_claim_next('heartbeat-hardening-old','Continuing Worker','worker',array['heartbeat-hardening']::text[],120);
   if next_claim.id is distinct from next_task.id then raise exception 'Displaced worker could not claim another available socket'; end if;
   if next_claim.id=recovered.id or next_claim.claim_token=old_token then raise exception 'Displaced worker reused forbidden socket/fencing token'; end if;
-  raise notice 'PASS: 90-second stale heartbeat plus expired lease recovery, durable checkpoint context, fencing and handoff evidence';
+  raise notice 'PASS: stale heartbeat plus expired lease recovery, durable checkpoint context, fencing and handoff evidence';
 end;
 $test$;
 rollback;

@@ -88,7 +88,6 @@ on:
         default: ""
         type: string
       mode:
-        description: FMRL execution mode
         required: false
         default: direct
         type: string
