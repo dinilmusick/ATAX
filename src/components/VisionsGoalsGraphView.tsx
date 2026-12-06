@@ -104,6 +104,7 @@ import {
 } from '../utils/taskGraphInternals';
 import { TaskChecklistNode } from './TaskChecklistNode';
 import { SCRIPT_NODE_SIZE, ScriptNode } from './ScriptNode';
+import { VisionsDomainSpace3D } from './VisionsDomainSpace3D';
 import { executeSandboxedScript } from '../utils/scriptEngine';
 import { StatusLed } from './StatusLed';
 import {
@@ -830,6 +831,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   const [rawSubstrate, setRawSubstrate] = useState<VisionsGoalsSubstrateResponse | null>(null);
 
   const [navScope, setNavScope] = useState<VisionsGoalsScope>({ level: 'root' });
+  const [spaceViewMode, setSpaceViewMode] = useState<'2d' | '3d'>('2d');
+  const [selectedVision3DId, setSelectedVision3DId] = useState<string | null>(null);
   const [selectedItem, setSelectedItem] = useState<SelectedGraphItem | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState>(null);
 
@@ -5000,6 +5003,80 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             </IconButton>
           </nav>
         )}
+        {navScope.level === 'root' && (
+          <div
+            data-testid="visions-view-mode-toggle"
+            className="absolute top-3 right-3 z-30 inline-flex items-center gap-1 p-1 rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)]/95 shadow-lg backdrop-blur-md"
+          >
+            <button
+              type="button"
+              onClick={() => setSpaceViewMode('2d')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs font-mono text-[11px] transition-colors ${
+                spaceViewMode === '2d'
+                  ? 'bg-[var(--atax-theme-accent)] text-white font-medium'
+                  : 'text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)]'
+              }`}
+            >
+              2D Graph
+            </button>
+            <button
+              type="button"
+              onClick={() => setSpaceViewMode('3d')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xs font-mono text-[11px] transition-colors ${
+                spaceViewMode === '3d'
+                  ? 'bg-[var(--atax-theme-accent)] text-white font-medium'
+                  : 'text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)]'
+              }`}
+            >
+              <Box className="w-3.5 h-3.5" />
+              3D Domain Space
+            </button>
+          </div>
+        )}
+        {navScope.level === 'root' && spaceViewMode === '3d' ? (
+          <div className="absolute inset-0 w-full h-full" data-testid="visions-domain-space-3d">
+            <VisionsDomainSpace3D
+              visions={rawSubstrate?.visions ?? []}
+              edges={rawSubstrate?.edges ?? []}
+              groupBoxes={groupBoxes}
+              capabilities={capabilities}
+              attachedCapabilities={attachedCapabilities}
+              selectedVisionId={selectedVision3DId}
+              onSelectVision={setSelectedVision3DId}
+              onDrillDownVision={(vision) => {
+                setSpaceViewMode('2d');
+                setNavScope({ level: 'vision', visionId: vision.id });
+              }}
+              onPersistAutoGroups={(nextGroupBoxes) => {
+                setGroupBoxes(nextGroupBoxes);
+                saveGroupingBoxes(nextGroupBoxes);
+                void syncVisualStateToServer();
+              }}
+              onAttachCapability={(vision, sug) => {
+                const newAttachment: AttachedCapabilityItem = {
+                  id: `attcap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                  scopeKey: `visions:vision:${vision.id}`,
+                  kind: 'capability',
+                  targetId: sug.capabilityId,
+                  targetSlug: sug.capabilitySlug,
+                  title: sug.capabilityName,
+                  description: sug.description,
+                  x: 320,
+                  y: 260,
+                };
+                setAttachedCapabilities((prev) => {
+                  const next = [...prev, newAttachment];
+                  saveAttachedCapabilities(next);
+                  return next;
+                });
+                void syncVisualStateToServer();
+              }}
+              onUpdateVisionTags={(visionId, nextTags) =>
+                handleSaveWorkSocketDomainTags('vision', visionId, nextTags)
+              }
+            />
+          </div>
+        ) : (
         <div className="absolute inset-0 w-full h-full" data-testid="visions-goals-react-flow">
           <ReactFlow
             nodes={nodes}
@@ -5140,6 +5217,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             />
           </ReactFlow>
         </div>
+        )}
 
         {/* Floating Manual Agent Spawn Trigger Button on the Visions Graph */}
         <div className="absolute bottom-4 left-4 z-20 flex items-center gap-2">
