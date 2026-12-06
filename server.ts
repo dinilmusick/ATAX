@@ -51,6 +51,7 @@ import {
 import { downloadThemeAsset } from './server/themeAssets.ts';
 import { createNodeOrchestrator } from './server/nodeOrchestrator.ts';
 import { spawnAndRoamAgents } from './server/ataxInferenceTrickle.ts';
+import { dispatchDomainSpaceRequest } from './server/domainSpaceService.ts';
 
 const rootDir = dirname(fileURLToPath(import.meta.url));
 
@@ -199,6 +200,59 @@ app.post('/api/data-types/compare', (req, res) => {
     res.json(result);
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid primitive field sets.' });
+  }
+});
+
+app.use('/api/domain-space', (req, res) => {
+  void (async () => {
+    try {
+      const request = toWebRequest(req, { forceJsonBody: req.method !== 'GET' && req.method !== 'HEAD' });
+      const result = await dispatchDomainSpaceRequest(
+        request,
+        process.env as Record<string, string | undefined>,
+      );
+      if (!result) {
+        res.status(404).json({ error: 'Not found' });
+        return;
+      }
+      res.status(result.status).json(result.body);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Domain space request failed.',
+      });
+    }
+  })();
+});
+
+app.post('/api/substrate/worksockets/domain-tags', async (req, res) => {
+  const conn = inspectSupabaseConnection(process.env);
+  if (!conn.configured) {
+    res.status(503).json({ error: conn.error || 'Supabase backend is not connected.' });
+    return;
+  }
+  try {
+    const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+    const socketType = String(body.socketType || '').trim().toLowerCase();
+    const socketId = String(body.socketId || '').trim();
+    const domainTags = Array.isArray(body.domainTags) ? body.domainTags.map(String) : [];
+    const parentSocketType = typeof body.parentSocketType === 'string' ? body.parentSocketType : null;
+    const parentSocketId = typeof body.parentSocketId === 'string' ? body.parentSocketId : null;
+    if ((socketType !== 'vision' && socketType !== 'goal' && socketType !== 'task') || !socketId) {
+      res.status(400).json({ error: 'Valid socketType (vision, goal, task) and socketId are required.' });
+      return;
+    }
+    const updated = await substrateService.updateWorkSocketDomainTags(
+      socketType,
+      socketId,
+      domainTags,
+      parentSocketType,
+      parentSocketId,
+    );
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Unable to update WorkSocket domain tags.',
+    });
   }
 });
 
