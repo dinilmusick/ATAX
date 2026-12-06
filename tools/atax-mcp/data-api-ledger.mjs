@@ -160,6 +160,7 @@ export const INSTANCE_CONTROL_PLANE_RPCS = Object.freeze(new Set([
   'atax_mcp_set_provider_enabled_v1',
   'atax_mcp_delete_provider_v1',
   'atax_mcp_audit_provider_test_v1',
+  'atax_mcp_provider_identity_upsert_v1',
   'atax_mcp_set_settings_v1',
   'task_ledger_claim_human',
   'task_ledger_submit_human_result',
