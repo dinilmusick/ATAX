@@ -43,7 +43,7 @@ jobs:
           cache: npm
       - run: npm ci
       - name: ATAX MCP and server tests
-        run: npm test
+        run: node --test tools/atax-mcp/module-tools.test.mjs tools/atax-mcp/worker.test.mjs
       - name: TypeScript validation
         run: npm run lint
       - name: Dashboard production build
