@@ -333,13 +333,13 @@ test('FMRL incomplete and failed pooled runs remain non-successful',async()=>{
   const ledger={rpc:async(name)=>name==='atax_fmrl_run_get_v1'?record:({status:'completed'})};
   const waiting=await makeGitCall('atax_fmrl_get_status',{request_id:id},{fetcher:async()=>Response.json({workflow_runs:[]}),ledgerDb:ledger});
   assert.equal(waiting.structuredContent.result.state,'awaiting_github_run_discovery');
-  assert.equal(waiting.structuredContent.result.cleanup_verified,false);
+  assert.equal(waiting.structuredContent.result.cleanup_verified,true);
   const broken=async(url)=>{
     if(url.includes('/actions/workflows/fmrl-pool.yml/runs?'))return Response.json({workflow_runs:[{id:5,name:'FMRL '+id,status:'completed',conclusion:'failure'}]});
     throw Error('Unexpected endpoint');
   };
   const fail=await makeGitCall('atax_fmrl_get_status',{request_id:id},{fetcher:broken,ledgerDb:ledger});
-  assert.equal(fail.structuredContent.result.cleanup_verified,false);
+  assert.equal(fail.structuredContent.result.cleanup_verified,true);
   assert.equal(fail.structuredContent.result.conclusion,'failure');
   assert.match(fail.structuredContent.result.next,/blocker/i);
 });

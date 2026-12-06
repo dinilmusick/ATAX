@@ -446,6 +446,76 @@ export function createSettingsControlPlane(
     }
   }
 
+  async function resolveProvider(request: Request, body: Record<string, unknown>) {
+    if (!sameOriginRequest(request)) {
+      return { body: { error: 'Cross-origin request rejected.' }, status: 403 };
+    }
+    const auth = await requireOwnerSession(request);
+    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+    try {
+      if (!vault.resolveAccount) {
+        return { body: { error: 'Account identity resolver is unavailable.' }, status: 501 };
+      }
+      const result = await vault.resolveAccount(auth.ownerSubject, {
+        provider: String(body.provider || ''),
+        identifier: typeof body.identifier === 'string' ? body.identifier : null,
+        identifierType: typeof body.identifierType === 'string' ? body.identifierType : 'auto',
+        refresh: body.refresh !== false,
+        requireFresh: body.requireFresh === true,
+      });
+      const httpStatus = result.ok
+        ? 200
+        : result.status === 'not_found'
+          ? 404
+          : result.status === 'ambiguous'
+            ? 409
+            : result.status === 'provider_auth_failed'
+              ? 401
+              : result.status === 'stale'
+                ? 409
+                : 503;
+      return { body: result, status: httpStatus };
+    } catch (err) {
+      return {
+        body: { error: err instanceof Error ? err.message : 'Account resolution failed.' },
+        status: err instanceof VaultError ? err.statusCode : 502,
+      };
+    }
+  }
+
+  async function getProvider(request: Request, provider: string, identifier: string) {
+    const auth = await requireOwnerSession(request);
+    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+    try {
+      if (!vault.getAccountByIdentifier) {
+        const accounts = await vault.listAccounts(auth.ownerSubject);
+        const hit = accounts.find(
+          (a) => a.provider === provider.toLowerCase() && a.alias.toUpperCase() === identifier.toUpperCase()
+        );
+        if (!hit) return { body: { error: 'Provider account not found.' }, status: 404 };
+        return { body: { account: hit }, status: 200 };
+      }
+      const res = await vault.getAccountByIdentifier(auth.ownerSubject, provider, identifier);
+      if (!res.ok || !res.account) {
+        const httpStatus =
+          res.resolution.status === 'not_found'
+            ? 404
+            : res.resolution.status === 'ambiguous'
+              ? 409
+              : res.resolution.status === 'provider_auth_failed'
+                ? 401
+                : 503;
+        return { body: { error: res.resolution.error, resolution: res.resolution }, status: httpStatus };
+      }
+      return { body: { account: res.account, resolution: res.resolution }, status: 200 };
+    } catch (err) {
+      return {
+        body: { error: err instanceof Error ? err.message : 'Unable to fetch provider account.' },
+        status: err instanceof VaultError ? err.statusCode : 502,
+      };
+    }
+  }
+
   async function exportCredentials(request: Request) {
     const auth = await requireOwnerSession(request);
     if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
@@ -765,6 +835,8 @@ export function createSettingsControlPlane(
     unlock,
     logout,
     listProviders,
+    resolveProvider,
+    getProvider,
     listThemes,
     themeSpec,
     upsertThemeAssets,
@@ -906,6 +978,16 @@ export async function dispatchSettingsRequest(
     return { status: result.status, body: result.body };
   }
 
+  if (request.method === 'POST' && path === '/api/settings/providers/resolve') {
+    try {
+      const body = await readJson();
+      const result = await controller.resolveProvider(request, body);
+      return { status: result.status, body: result.body };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Invalid request.' } };
+    }
+  }
+
   if (request.method === 'GET' && path === '/api/settings/credentials/export') {
     const result = await controller.exportCredentials(request);
     return { status: result.status, body: result.body };
@@ -933,6 +1015,16 @@ export async function dispatchSettingsRequest(
     } catch (err) {
       return { status: 400, body: { error: err instanceof Error ? err.message : 'Invalid request.' } };
     }
+  }
+
+  const getProviderMatch = path.match(/^\/api\/settings\/providers\/([^/]+)\/([^/]+)$/);
+  if (getProviderMatch && request.method === 'GET') {
+    const result = await controller.getProvider(
+      request,
+      decodeURIComponent(getProviderMatch[1]),
+      decodeURIComponent(getProviderMatch[2])
+    );
+    return { status: result.status, body: result.body };
   }
 
   const testMatch = path.match(/^\/api\/settings\/providers\/([^/]+)\/([^/]+)\/test$/);

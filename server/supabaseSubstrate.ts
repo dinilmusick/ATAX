@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { inspectSupabaseConnection, sanitizeVaultMessage } from './supabaseVault.ts';
 import { listInferenceModels } from '../tools/atax-mcp/provider-adapters.mjs';
-import { buildUnifiedAccounts, isOwnerPrincipal } from '../tools/atax-mcp/provider-accounts.mjs';
+import { buildUnifiedAccounts, isOwnerPrincipal, resolveUnifiedCredential } from '../tools/atax-mcp/provider-accounts.mjs';
 import { INFERENCE_PROVIDER_IDS } from '../tools/atax-mcp/provider-manifests.mjs';
 import {
   deriveTaskActivityState,
@@ -2444,10 +2444,16 @@ export function createSubstrateService(
     const failures:any[] = [];
     for (const account of inference) {
       if (account.enabled === false) continue;
+      const credential = resolveUnifiedCredential(
+        env as Record<string, string | undefined>,
+        principal,
+        String(account.provider),
+        String(account.alias)
+      );
       const result = await listInferenceModels({
         provider:String(account.provider),
         alias:String(account.alias),
-        token:String(account.token),
+        token:String(credential.token),
         metadata:account.metadata || {},
       });
       if (!result.ok) {
