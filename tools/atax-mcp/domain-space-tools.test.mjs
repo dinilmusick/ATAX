@@ -1,0 +1,189 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createHandler as createRuntimeHandler } from './worker.mjs';
+import { resetVisualState } from './visual-store.mjs';
+import { projectTagsTo3D } from './domain-space-tools.mjs';
+import { ATAX_MODULES } from '../../shared/atax-module-registry.mjs';
+
+const token = 'virtual-brain-test-token-1234567890';
+const tokenSha = createHash('sha256').update(token).digest('hex');
+const env = {
+  SUPABASE_URL: 'https://vcaerawuwffziufvpbvw.supabase.co',
+  SUPABASE_SERVICE_ROLE_KEY: 'dummy-service-role-jwt',
+  MCP_SHARED_TOKEN_SHA256: tokenSha,
+  MCP_SHARED_SUBJECT: 'brain-agent-tester',
+  MCP_SHARED_SCOPES: 'atax:read atax:write',
+};
+
+const mockNodes = [
+  {
+    id: 'vis-3d-space',
+    node_key: 'VIS-3D',
+    level: 'vision',
+    title: '3D Semantic Domain Space',
+    description: 'Spatial 3D graph with pixel billboards and starry sky',
+    status: 'active',
+    metadata: { domainTags: ['3d-graphics', 'graph-systems', 'frontend-ui'] },
+  },
+  {
+    id: 'vis-audio-synth',
+    node_key: 'VIS-AUDIO',
+    level: 'vision',
+    title: 'Procedural Audio Synthesizer',
+    description: 'MIDI and audio track generation engine',
+    status: 'active',
+    metadata: { domainTags: ['audio-music', 'performance'] },
+  },
+  {
+    id: 'vis-bridge-av',
+    node_key: 'VIS-BRIDGE',
+    level: 'vision',
+    title: 'Audio-Reactive 3D Visualizer',
+    description: 'Real-time 3D shader graphics driven by live audio MIDI streams',
+    status: 'active',
+    metadata: { domainTags: ['3d-graphics', 'audio-music', 'performance'] },
+  },
+];
+
+const mockCaps = [
+  {
+    id: 'cap-3d-canvas',
+    slug: 'canvas-3d-billboard-engine',
+    name: 'Canvas 3D Billboard Engine',
+    description: 'Lightweight 3D graphics and graph systems renderer for low-spec hardware',
+    status: 'active',
+    metadata: { domainTags: ['3d-graphics', 'graph-systems', 'performance'] },
+  },
+];
+
+function createTestHandler() {
+  const ledger = {
+    rpc: async (name) => {
+      if (name === 'atax_worknode_query_v1') return { nodes: mockNodes, sockets: [], metrics: {} };
+      return { ok: true, rpc: name };
+    },
+    request: async (path) => {
+      if (path.startsWith('capabilities?')) return mockCaps;
+      return [];
+    },
+  };
+  return createRuntimeHandler(fetch, async (e) => ({ ...e, __ledgerDb: ledger }));
+}
+
+async function rpc(handler, method, params = {}) {
+  const res = await handler(
+    new Request('https://atax.example/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    }),
+    env,
+  );
+  return res.json();
+}
+
+async function visionsOp(handler, operation, input = {}) {
+  const res = await rpc(handler, 'tools/call', {
+    name: 'atax_module_visions',
+    arguments: { operation, input },
+  });
+  return res.result.structuredContent.result;
+}
+
+test('Virtual Brain MCP operations stay inside the 8-endpoint module surface and support full memory/roam/bridge/gap/consolidation lifecycle', async () => {
+  resetVisualState('all');
+  const handler = createTestHandler();
+
+  // 1. Public MCP surface remains strictly 8 module endpoints
+  const listed = await rpc(handler, 'tools/list');
+  const publicTools = listed.result.tools.map((t) => t.name);
+  assert.equal(publicTools.length, ATAX_MODULES.length);
+  assert.equal(publicTools.length, 8);
+  assert.ok(publicTools.includes('atax_module_visions'));
+
+  // 2. Store memories positioned automatically in 3D via domain_tags (with provenance + overlap detection)
+  const m1 = await visionsOp(handler, 'atax_domain_space_memory_store', {
+    name: 'Mac Mini DPR Cap',
+    text: 'Always cap 3D canvas DPR at 1.5 and avoid WebGL to prevent Mac Mini crashes.',
+    domain_tags: ['3d-graphics', 'performance'],
+    source_ref: 'commit:a24bdce',
+  });
+  assert.equal(m1.memory.noteType, 'memory');
+  assert.deepEqual(m1.coordinate, projectTagsTo3D(['3d-graphics', 'performance']));
+  assert.equal(m1.memory.sourceRef, 'commit:a24bdce');
+
+  const m2 = await visionsOp(handler, 'atax_domain_space_memory_store', {
+    name: '3D Idle FPS Throttle',
+    text: 'Throttle idle 3D starfield animation to 18fps for old Mac Mini thermal safety.',
+    domain_tags: ['3d-graphics', 'performance'],
+  });
+  assert.ok(m2.nearbyRelatedMemories.length >= 1, 'should detect overlapping memory in same 3D region');
+  assert.equal(m2.nearbyRelatedMemories[0].id, m1.memory.id);
+
+  // Store a regional rule_set in the same 3D neighborhood
+  const rule = await visionsOp(handler, 'atax_domain_space_memory_store', {
+    name: '3D Rendering Rules',
+    note_type: 'rule_set',
+    text: '1. Keep pure Canvas 2D billboards\n2. Never add heavy 3D WebGL meshes',
+    domain_tags: ['3d-graphics', 'performance'],
+  });
+  assert.equal(rule.memory.noteType, 'rule_set');
+
+  // 3. Roam the 3D space: retrieves visions, capabilities, memories, applicableRules, reinforces salience, and sets live agentAttention
+  const roam = await visionsOp(handler, 'atax_domain_space_roam', {
+    domain_tags: ['3d-graphics', 'performance'],
+    radius: 450,
+    label: 'Inspecting 3D performance region',
+  });
+  assert.ok(roam.visions.some((v) => v.id === 'vis-3d-space'));
+  assert.ok(roam.capabilities.some((c) => c.readableKey === 'canvas-3d-billboard-engine'));
+  assert.ok(roam.memories.some((m) => m.id === m1.memory.id));
+  assert.ok(roam.applicableRules.some((r) => r.id === rule.memory.id));
+  assert.equal(roam.attention.label, 'Inspecting 3D performance region');
+
+  // Verify salience & recall_count reinforcement via attention_get
+  const attn = await visionsOp(handler, 'atax_domain_space_attention_get', {});
+  assert.equal(attn.attention.label, 'Inspecting 3D performance region');
+  const recalledM1 = attn.topSalientMemories.find((m) => m.id === m1.memory.id);
+  assert.ok(recalledM1 && recalledM1.recallCount >= 1);
+
+  // 4. Suggest capabilities for a Vision
+  const capSug = await visionsOp(handler, 'atax_domain_space_suggest_capabilities', {
+    vision_id: 'vis-3d-space',
+  });
+  assert.equal(capSug.suggestions[0]?.capabilitySlug, 'canvas-3d-billboard-engine');
+
+  // 5. Cross-domain bridge discovery between 3d-graphics and audio-music
+  const bridge = await visionsOp(handler, 'atax_domain_space_bridge', {
+    from_tags: ['3d-graphics'],
+    to_tags: ['audio-music'],
+  });
+  assert.equal(bridge.bridges[0]?.id, 'vis-bridge-av');
+
+  // 6. Capability gap radar flags audio-music vision (no audio capability exists)
+  const gaps = await visionsOp(handler, 'atax_domain_space_capability_gaps', {
+    min_coverage_score: 0.45,
+  });
+  assert.ok(gaps.gaps.some((g) => g.id === 'vis-audio-synth'));
+
+  // 7. Update memory tags & verify 3D coordinate updates
+  const retagged = await visionsOp(handler, 'atax_domain_space_tags_set', {
+    entity_type: 'memory',
+    entity_id: m2.memory.id,
+    domain_tags: ['3d-graphics', 'performance', 'frontend-ui'],
+  });
+  assert.deepEqual(retagged.coordinate, projectTagsTo3D(['3d-graphics', 'performance', 'frontend-ui']));
+
+  // 8. Sleep-cycle consolidation distills m1 + m2 into a canonical rule_set and archives raw notes
+  const cons = await visionsOp(handler, 'atax_domain_space_consolidate', {
+    memory_ids: [m1.memory.id, m2.memory.id],
+    synthesized_title: 'Mac Mini 3D Rendering Standards',
+    synthesized_rules: ['Cap DPR at 1.5', 'Throttle idle starfield to 18fps'],
+  });
+  assert.equal(cons.consolidated, true);
+  assert.equal(cons.ruleSet.noteType, 'rule_set');
+  assert.equal(cons.archivedMemoryIds.length, 2);
+
+  resetVisualState('all');
+});

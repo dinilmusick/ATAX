@@ -15,6 +15,7 @@ import {unifiedTools} from './unified-tools.mjs';
 import {capabilityTools} from './capability-tools.mjs';
 import {codeExecutionTools} from './code-execution-tools.mjs';
 import {themeTools, THEME_PACK_GUIDE} from './theme-tools.mjs';
+import {domainSpaceTools} from './domain-space-tools.mjs';
 import {createModuleTools} from './module-tools.mjs';
 import {getVisualState} from './visual-store.mjs';
 import {createNodeOrchestrator} from './node-orchestrator.mjs';
@@ -119,7 +120,7 @@ const TOOLS = [...computeTools, ...inferenceTools, ...unifiedTools,
   tool('atax_skills_search', 'Search live canonical skill registry by term', 'atax:read', one('find skills',{query:S.text('Skill name or slug',120)}, ['query']), (a,db) => db.skills(a.query)),
   tool('atax_skill_get', 'Fetch the current published canonical instructions of a skill', 'atax:read', one('read skill',{slug:S.text('Skill slug',120)}, ['slug']), (a,db) => db.skill(a.slug)),
 ];
-TOOLS.push(...githubTools,...providerTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...verificationTools,...visualTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools);
+TOOLS.push(...githubTools,...providerTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...verificationTools,...visualTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools);
 const byName = new Map(TOOLS.map(t=>[t.name,t]));
 const resourceDefs = [
   {uri:'atax://documentation/intro',name:'ATAX agent introduction',mimeType:'application/json',description:'Concise strategy-first operating manual for agents'},

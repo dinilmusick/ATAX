@@ -28,6 +28,7 @@ import {
   canonicalizeDomainTag,
   computeResponsiveMinimapSize,
   computeVisionSimilarity,
+  extractContextDomainTags,
   projectDomainTagsTo3D,
   resolveVisionTagEntries,
   suggestCapabilitiesForVision,
@@ -36,12 +37,14 @@ import {
   type AutocompleteTagSuggestion,
 } from '../utils/domainSpace';
 import type {
+  AgentAttentionBeacon,
   AttachedCapabilityItem,
   CapabilityRecord,
   CapabilitySuggestionItem,
   DomainCoordinate3D,
   GoalGraphNodeData,
   GroupingBoxItem,
+  StickyNoteItem,
   TaskGraphNodeData,
   VisionGoalTaskEdge,
   VisionGraphNodeData,
@@ -61,6 +64,8 @@ interface VisionsDomainSpace3DProps {
   tasks: TaskGraphNodeData[];
   edges: VisionGoalTaskEdge[];
   groupBoxes: GroupingBoxItem[];
+  stickyNotes?: StickyNoteItem[];
+  agentAttention?: AgentAttentionBeacon | null;
   capabilities: CapabilityRecord[];
   attachedCapabilities: AttachedCapabilityItem[];
   selectedNodeId: string | null;
@@ -85,6 +90,8 @@ interface SpaceEntityItem {
   vision?: VisionGraphNodeData;
   goal?: GoalGraphNodeData;
   task?: TaskGraphNodeData;
+  stickyNote?: StickyNoteItem;
+  salience?: number;
 }
 
 interface ProjectedBillboard {
@@ -224,6 +231,8 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
   tasks,
   edges,
   groupBoxes,
+  stickyNotes = [],
+  agentAttention = null,
   capabilities,
   attachedCapabilities,
   selectedNodeId,
@@ -382,10 +391,47 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
     [scope, goals],
   );
 
-  // Build current-level 3D entities (preserving strict Vision -> Goal -> Task nesting)
+  // Build current-level 3D entities (preserving strict Vision -> Goal -> Task nesting + semantic memory sticky notes)
   const spaceEntities = useMemo<SpaceEntityItem[]>(() => {
+    const activeNotes: SpaceEntityItem[] = stickyNotes
+      .filter((n) => !n.archived && !n.supersededBy && !n.isHeartbeat)
+      .filter((n) => {
+        if (scope.level === 'root') return !n.scopeKey || n.scopeKey === 'visions:root' || n.scopeKey === 'root';
+        if (scope.level === 'vision') return n.scopeKey === `visions:vision:${scope.visionId}` || n.scopeKey === 'visions:root';
+        return n.scopeKey === `visions:goal:${scope.goalId}`;
+      })
+      .map((note, idx) => {
+        const explicit = Array.isArray(note.domainTags) ? note.domainTags : [];
+        const derived =
+          explicit.length > 0
+            ? []
+            : extractContextDomainTags(`${note.name || ''} ${note.text || ''}`, { maxTags: 5 }).map((t) => t.slug);
+        const tags = Array.from(new Set([...explicit, ...derived]));
+        const computed =
+          note.domainCoordinate && typeof note.domainCoordinate.x === 'number'
+            ? note.domainCoordinate
+            : projectDomainTagsTo3D(tags);
+        const coord = computed.tagCount > 0 ? computed : deterministicFallbackCoord(note.id, idx + 7, stickyNotes.length + 7);
+        const isRule = note.noteType === 'rule_set';
+        return {
+          id: note.id,
+          level: scope.level === 'root' ? 'vision' : scope.level === 'vision' ? 'goal' : 'task',
+          readableKey: isRule ? 'RULE' : note.noteType === 'memory' ? 'MEM' : 'NOTE',
+          title: note.name || (isRule ? 'Rule Set' : 'Memory Note'),
+          description: note.text || '',
+          status: isRule ? 'rule_set' : note.noteType === 'memory' ? 'memory' : 'context',
+          spriteRole: 'vision',
+          bodyRole: 'vision',
+          childCountLabel: note.recallCount ? `recalled ${note.recallCount}×` : isRule ? `${note.rules?.length ?? 0} rules` : 'memory',
+          domainTags: tags,
+          coord,
+          stickyNote: note,
+          salience: typeof note.salience === 'number' ? note.salience : 1.0,
+        };
+      });
+
     if (scope.level === 'root') {
-      return visions.map((v, idx) => {
+      const visionItems: SpaceEntityItem[] = visions.map((v, idx) => {
         const entries = resolveVisionTagEntries(v);
         const computed = v.domainCoordinate || projectDomainTagsTo3D(entries);
         const coord = computed.tagCount > 0 ? computed : deterministicFallbackCoord(v.id, idx, visions.length);
@@ -404,11 +450,12 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
           vision: v,
         };
       });
+      return [...visionItems, ...activeNotes];
     }
 
     if (scope.level === 'vision') {
       const scopedGoals = goals.filter((g) => g.visionId === scope.visionId);
-      return scopedGoals.map((g, idx) => {
+      const goalItems: SpaceEntityItem[] = scopedGoals.map((g, idx) => {
         const tags = g.domainTags || [];
         const projected = projectDomainTagsTo3D(tags);
         const coord = projected.tagCount > 0 ? projected : deterministicFallbackCoord(g.id, idx, scopedGoals.length);
@@ -427,10 +474,11 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
           goal: g,
         };
       });
+      return [...goalItems, ...activeNotes];
     }
 
     const scopedTasks = tasks.filter((t) => t.goalId === scope.goalId);
-    return scopedTasks.map((t, idx) => {
+    const taskItems: SpaceEntityItem[] = scopedTasks.map((t, idx) => {
       const tags = t.domainTags || [];
       const projected = projectDomainTagsTo3D(tags);
       const coord = projected.tagCount > 0 ? projected : deterministicFallbackCoord(t.id, idx, scopedTasks.length);
@@ -450,7 +498,8 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
         task: t,
       };
     });
-  }, [scope, visions, goals, tasks]);
+    return [...taskItems, ...activeNotes];
+  }, [scope, visions, goals, tasks, stickyNotes]);
 
   const entityById = useMemo(() => {
     const m = new Map<string, SpaceEntityItem>();
@@ -684,20 +733,35 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
         ctx.stroke();
       }
 
+      // Live Agent Attention Beacon on minimap
+      if (agentAttention) {
+        const ax = toMiniX(agentAttention.x);
+        const ay = toMiniY(agentAttention.z);
+        ctx.beginPath();
+        ctx.arc(ax, ay, 6 * scale, 0, Math.PI * 2);
+        ctx.strokeStyle = '#10B981';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+
       // Nodes
       for (const entity of spaceEntities) {
         const nx = toMiniX(entity.coord.x);
         const ny = toMiniY(entity.coord.z);
         const isSel = entity.id === selectedNodeId;
         ctx.beginPath();
-        ctx.arc(nx, ny, (isSel ? 3.5 : 2.3) * scale, 0, Math.PI * 2);
+        ctx.arc(nx, ny, (isSel ? 3.5 : entity.stickyNote ? 2.0 : 2.3) * scale, 0, Math.PI * 2);
         ctx.fillStyle = isSel
           ? '#F59E0B'
-          : entity.status === 'blocked'
-            ? '#EF4444'
-            : entity.status === 'completed'
-              ? '#22C55E'
-              : theme.tokens.accent || '#38BDF8';
+          : entity.stickyNote
+            ? entity.stickyNote.noteType === 'rule_set'
+              ? '#FB923C'
+              : '#C084FC'
+            : entity.status === 'blocked'
+              ? '#EF4444'
+              : entity.status === 'completed'
+                ? '#22C55E'
+                : theme.tokens.accent || '#38BDF8';
         ctx.fill();
       }
 
@@ -882,11 +946,64 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
         }
       }
 
-      // 7. Render 2.5D Camera-Facing Pixel-Art Sprite Billboards
+      // 6b. Live MCP Agent Attention Beacon in 3D space
+      if (agentAttention) {
+        const ap = projectToScreen(cam, basis, agentAttention.x, agentAttention.y, agentAttention.z, width, height, focal);
+        if (ap.visible) {
+          const pulse = 20 + 6 * Math.sin(now * 0.004);
+          ctx.beginPath();
+          ctx.arc(ap.sx, ap.sy, pulse, 0, Math.PI * 2);
+          ctx.strokeStyle = '#10B981';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          ctx.font = '600 10px ui-monospace, monospace';
+          ctx.fillStyle = '#34D399';
+          ctx.textAlign = 'center';
+          ctx.fillText(agentAttention.label || 'AI Focus', ap.sx, ap.sy - pulse - 6);
+        }
+      }
+
+      // 7. Render 2.5D Camera-Facing Pixel-Art Sprite Billboards (+ Memory/Rule Sticky Notes)
       for (const b of billboards) {
         if (!b.visible) continue;
         const isSelected = b.item.id === selectedNodeId;
         const isHovered = b.item.id === hoveredId;
+
+        if (b.item.stickyNote) {
+          const note = b.item.stickyNote;
+          const isRule = note.noteType === 'rule_set';
+          const salienceAlpha = Math.max(0.45, Math.min(1, 0.55 + (b.item.salience ?? 1) * 0.35));
+          const nw = Math.round(b.cardW * 0.86);
+          const nh = Math.round(b.cardH * 0.78);
+          const nx = b.screenX - nw * 0.5;
+          const ny = b.screenY - nh * 0.5;
+          ctx.save();
+          ctx.globalAlpha = isSelected || isHovered ? 1 : salienceAlpha;
+          ctx.fillStyle = isRule ? 'rgba(67, 20, 7, 0.9)' : 'rgba(30, 27, 75, 0.88)';
+          ctx.strokeStyle = isSelected ? '#F59E0B' : isRule ? '#FB923C' : '#C084FC';
+          ctx.lineWidth = isSelected ? 2.2 : 1.3;
+          ctx.fillRect(nx, ny, nw, nh);
+          ctx.strokeRect(nx, ny, nw, nh);
+          // Top sticky accent bar
+          ctx.fillStyle = isRule ? '#FB923C' : '#C084FC';
+          ctx.fillRect(nx, ny, nw, 3);
+          const titleFontPx = Math.max(9, Math.min(11, Math.round(nh * 0.2)));
+          ctx.font = `600 ${titleFontPx}px ui-monospace, monospace`;
+          ctx.fillStyle = '#F8FAFC';
+          ctx.textAlign = 'left';
+          const maxChars = Math.max(8, Math.floor((nw - 14) / (titleFontPx * 0.58)));
+          const label = `${isRule ? '⚑' : '✦'} ${b.item.title}`;
+          ctx.fillText(label.length > maxChars ? `${label.slice(0, maxChars - 1)}…` : label, nx + 7, ny + titleFontPx + 8);
+          if (b.lod === 0 && note.text) {
+            const snippetFont = Math.max(8, titleFontPx - 1);
+            ctx.font = `400 ${snippetFont}px Inter, system-ui, sans-serif`;
+            ctx.fillStyle = '#CBD5E1';
+            const snip = note.text.replace(/\s+/g, ' ').trim();
+            ctx.fillText(snip.length > maxChars + 6 ? `${snip.slice(0, maxChars + 5)}…` : snip, nx + 7, ny + nh - 8);
+          }
+          ctx.restore();
+          continue;
+        }
 
         const pack = getSpriteIconPack(theme.spriteIcons?.[b.item.spriteRole], b.item.spriteRole);
         const spriteState = resolveNodeSpriteState({ status: b.item.status });
@@ -1089,6 +1206,7 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
   }, [
+    agentAttention,
     edges,
     getCachedImage,
     groupBoxes,
@@ -1709,7 +1827,22 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
             </button>
           </div>
 
-          {selectedEntity.level === 'vision' && (
+          {selectedEntity.stickyNote && (
+            <div className="rounded-lg border border-violet-500/30 bg-violet-950/30 p-2 space-y-1.5 text-[11px]">
+              <div className="flex items-center justify-between text-[10px] font-mono text-violet-300">
+                <span>{selectedEntity.stickyNote.noteType === 'rule_set' ? 'REGIONAL RULE SET' : 'SPATIAL MEMORY'}</span>
+                <span>salience {(selectedEntity.salience ?? 1).toFixed(2)}</span>
+              </div>
+              <p className="whitespace-pre-wrap leading-relaxed opacity-90">{selectedEntity.stickyNote.text}</p>
+              {selectedEntity.stickyNote.sourceRef && (
+                <div className="text-[9px] font-mono opacity-65 truncate">
+                  source: {selectedEntity.stickyNote.sourceRef}
+                </div>
+              )}
+            </div>
+          )}
+
+          {selectedEntity.vision && (
             <button
               type="button"
               onClick={() => {
