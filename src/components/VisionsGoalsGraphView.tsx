@@ -9,7 +9,7 @@ import type {
   VisionsGoalsSubstrateResponse,
 } from '../types/substrate';
 import {
-  hydrateVisualStateFromServer,
+  pullVisualStateFromServer,
   loadAttachedCapabilities,
   loadGroupingBoxes,
   saveAttachedCapabilities,
@@ -48,7 +48,7 @@ export function VisionsGoalsGraphView({
       const [graphRes, capsRes] = await Promise.all([
         fetch('/api/substrate/visions-goals', { cache: 'no-store' }),
         fetch('/api/substrate/capabilities', { cache: 'no-store' }).catch(() => null),
-        hydrateVisualStateFromServer().catch(() => null),
+        pullVisualStateFromServer().catch(() => null),
       ]);
       if (!graphRes.ok) {
         const body = await graphRes.json().catch(() => ({}));
@@ -111,7 +111,7 @@ export function VisionsGoalsGraphView({
         saveAttachedCapabilities(next);
         return next;
       });
-      await syncVisualStateToServer().catch(() => undefined);
+      syncVisualStateToServer();
     },
     [],
   );
