@@ -1,0 +1,92 @@
+export const ATAX_MODULES = Object.freeze([
+  {
+    id: 'systems',
+    label: 'Systems',
+    description: 'Systems and universe graph, relationships, annotations, and visual state.',
+    toolName: 'atax_module_systems',
+    toolPrefixes: ['atax_visual_'],
+    toolNames: ['atax_query_graph'],
+    stateTools: ['atax_query_graph', 'atax_visual_state_get'],
+    frontendStatePath: '/api/substrate/systems',
+  },
+  {
+    id: 'visions',
+    label: 'Visions',
+    description: 'Vision, goal, task, and graph state and operations.',
+    toolName: 'atax_module_visions',
+    toolPrefixes: ['atax_visual_'],
+    toolNames: ['atax_query_graph', 'atax_upsert_node'],
+    stateTools: ['atax_query_graph', 'atax_visual_state_get'],
+    frontendStatePath: '/api/substrate/visions-goals',
+  },
+  {
+    id: 'worksockets',
+    label: 'WorkSocket Operations',
+    description: 'WorkSocket discovery, claims, execution handoff, and completion evidence.',
+    toolName: 'atax_module_worksockets',
+    toolPrefixes: ['atax_work_socket_', 'atax_decomposition_'],
+    toolNames: ['atax_query_graph', 'atax_claim_socket', 'atax_commit_socket'],
+    stateTools: ['atax_query_graph'],
+    frontendStatePath: '/api/substrate/worksockets',
+  },
+  {
+    id: 'workers',
+    label: 'Active Workers',
+    description: 'Externally registered workers and bounded compute status.',
+    toolName: 'atax_module_workers',
+    toolPrefixes: ['atax_agent_', 'atax_compute_'],
+    toolNames: [],
+    stateTools: ['atax_compute_status', 'atax_compute_account_usage'],
+    frontendStatePath: '/api/substrate/workers',
+  },
+  {
+    id: 'intelligence',
+    label: 'Intelligence Score Router',
+    description: 'Intelligence models, provider capacity, scoring, and inference routing.',
+    toolName: 'atax_module_intelligence',
+    toolPrefixes: ['atax_intelligence_', 'atax_inference_'],
+    toolNames: ['atax_routing_evaluate'],
+    stateTools: ['atax_intelligence_models', 'atax_inference_providers'],
+    frontendStatePath: '/api/substrate/intelligence-models',
+  },
+  {
+    id: 'skills',
+    label: 'Capabilities',
+    description: 'Capability and skill catalogue, definitions, registrations, and invocation.',
+    toolName: 'atax_module_skills',
+    toolPrefixes: ['atax_capability_', 'atax_capabilities_', 'atax_skill'],
+    toolNames: ['atax_skills_search'],
+    stateTools: ['atax_skills_search', 'atax_capabilities_search'],
+    frontendStatePath: '/api/substrate/capabilities',
+  },
+  {
+    id: 'workflows',
+    label: 'Workflows',
+    description: 'Visual capability workflow definitions, graphs, and operations.',
+    toolName: 'atax_module_workflows',
+    toolPrefixes: ['atax_workflow_'],
+    toolNames: [],
+    stateTools: ['atax_workflow_list'],
+    frontendStatePath: '/api/substrate/workflows',
+  },
+  {
+    id: 'settings',
+    label: 'Settings & Accounts',
+    description: 'Provider accounts, integrations, repository operations, themes, and settings.',
+    toolName: 'atax_module_settings',
+    toolPrefixes: [],
+    toolNames: [],
+    stateTools: ['atax_accounts_list', 'atax_providers_list', 'atax_capabilities_list', 'atax_theme_packs_list'],
+    frontendStatePath: '/api/settings/status',
+    fallback: true,
+  },
+]);
+
+export const ATAX_EXCLUDED_MCP_TOOLS = Object.freeze([
+  'atax_agents_spawn',
+  'atax_admin_sweep',
+]);
+
+export function getAtaxModule(id) {
+  return ATAX_MODULES.find((module) => module.id === id) || null;
+}
