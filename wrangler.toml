@@ -10,6 +10,10 @@ directory = "./dist"
 binding = "ASSETS"
 run_worker_first = ["/api/*", "/internal/*", "/health", "/mcp", "/socket", "/.well-known/*", "/oauth/consent"]
 
+# Native Cloudflare Workers AI binding (0 KB bundle overhead; used only for unmapped domain tags on write)
+[ai]
+binding = "AI"
+
 # Production MCP database transport: Supabase Data API / PostgREST over HTTPS.
 # Set ATAX_SUPABASE_URL and ATAX_SUPABASE_SECRET_KEY via `wrangler secret put`. Never in [vars].
 
