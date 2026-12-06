@@ -1,11 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Compass,
+  ChevronLeft,
   Crosshair,
-  FolderKanban,
   Layers,
   Plus,
-  RotateCcw,
   Search,
   Sparkles,
   Tag,
@@ -14,825 +12,969 @@ import {
 } from 'lucide-react';
 import { useATAXTheme } from '../theme/ATAXTheme';
 import {
+  getSpriteIconPack,
+  resolveNodeSpriteState,
+  type SpriteRoleKey,
+} from '../utils/spriteIcons';
+import {
   DEFAULT_VISION_SIMILARITY_WEIGHTS,
   DOMAIN_SPACE_PROJECTION_VERSION,
   DOMAIN_SPACE_WORLD_RADIUS,
-  SpatialGrid3D,
+  autocompleteDomainSpace,
   canonicalizeDomainTag,
-  computeAutoVisionGroups,
   computeVisionSimilarity,
   projectDomainTagsTo3D,
   resolveVisionTagEntries,
-  searchDomainSpace,
   suggestCapabilitiesForVision,
+  type AutocompleteNodeCandidate,
+  type AutocompleteNodeSuggestion,
+  type AutocompleteTagSuggestion,
 } from '../utils/domainSpace';
 import type {
   AttachedCapabilityItem,
   CapabilityRecord,
   CapabilitySuggestionItem,
   DomainCoordinate3D,
-  DomainSpaceSearchHit,
+  GoalGraphNodeData,
   GroupingBoxItem,
+  TaskGraphNodeData,
   VisionGoalTaskEdge,
   VisionGraphNodeData,
   VisionSimilarityBreakdown,
   VisionSimilarityWeights,
 } from '../types/substrate';
 
+export type SpaceHierarchyScope =
+  | { level: 'root' }
+  | { level: 'vision'; visionId: string }
+  | { level: 'goal'; visionId: string | null; goalId: string };
+
 interface VisionsDomainSpace3DProps {
+  scope: SpaceHierarchyScope;
   visions: VisionGraphNodeData[];
+  goals: GoalGraphNodeData[];
+  tasks: TaskGraphNodeData[];
   edges: VisionGoalTaskEdge[];
   groupBoxes: GroupingBoxItem[];
   capabilities: CapabilityRecord[];
   attachedCapabilities: AttachedCapabilityItem[];
-  selectedVisionId: string | null;
-  onSelectVision: (visionId: string | null) => void;
-  onDrillDownVision: (vision: VisionGraphNodeData) => void;
-  onPersistAutoGroups: (nextGroupBoxes: GroupingBoxItem[]) => Promise<void> | void;
+  selectedNodeId: string | null;
+  onSelectNode: (nodeId: string | null) => void;
+  onScopeChange: (nextScope: SpaceHierarchyScope) => void;
   onAttachCapability?: (vision: VisionGraphNodeData, suggestion: CapabilitySuggestionItem) => Promise<void> | void;
-  onUpdateVisionTags?: (visionId: string, tags: string[]) => Promise<void> | void;
+  onUpdateNodeTags?: (level: 'vision' | 'goal' | 'task', nodeId: string, tags: string[]) => Promise<void> | void;
 }
 
-interface ProjectedNode {
-  vision: VisionGraphNodeData;
+interface SpaceEntityItem {
+  id: string;
+  level: 'vision' | 'goal' | 'task';
+  readableKey: string;
+  title: string;
+  description: string;
+  status: string;
+  spriteRole: SpriteRoleKey;
+  bodyRole: string;
+  childCountLabel: string | null;
+  domainTags: string[];
   coord: DomainCoordinate3D;
+  vision?: VisionGraphNodeData;
+  goal?: GoalGraphNodeData;
+  task?: TaskGraphNodeData;
+}
+
+interface ProjectedBillboard {
+  item: SpaceEntityItem;
   screenX: number;
   screenY: number;
   depth: number;
-  radiusPx: number;
+  cardW: number;
+  cardH: number;
+  spriteSize: number;
   visible: boolean;
   lod: 0 | 1 | 2;
-  colorHex: string;
 }
 
-interface CameraState {
+interface FirstPersonCamera {
+  x: number;
+  y: number;
+  z: number;
   yaw: number;
   pitch: number;
-  distance: number;
-  targetX: number;
-  targetY: number;
-  targetZ: number;
 }
 
-const DEFAULT_CAMERA: CameraState = {
-  yaw: 0.65,
-  pitch: 0.36,
-  distance: 980,
-  targetX: 0,
-  targetY: 0,
-  targetZ: 0,
+interface StarParticle {
+  x: number;
+  y: number;
+  z: number;
+  size: number;
+  phase: number;
+  speed: number;
+}
+
+const DEFAULT_FP_CAMERA: FirstPersonCamera = {
+  x: 0,
+  y: 120,
+  z: 760,
+  yaw: 0,
+  pitch: -0.14,
 };
 
-function hexToRgbNormalized(hex: string): [number, number, number] {
-  const clean = (hex || '#10B981').replace('#', '').trim();
-  const full = clean.length === 3
-    ? clean.split('').map((c) => c + c).join('')
-    : clean.padEnd(6, '0').slice(0, 6);
-  const num = parseInt(full, 16);
-  if (!Number.isFinite(num)) return [0.06, 0.72, 0.5];
-  return [((num >> 16) & 255) / 255, ((num >> 8) & 255) / 255, (num & 255) / 255];
-}
+const STAR_FIELD_RADIUS = 1600;
 
-function createMat4Perspective(fovRad: number, aspect: number, near: number, far: number): Float32Array {
-  const f = 1.0 / Math.tan(fovRad / 2);
-  const nf = 1 / (near - far);
-  const out = new Float32Array(16);
-  out[0] = f / Math.max(0.01, aspect);
-  out[5] = f;
-  out[10] = (far + near) * nf;
-  out[11] = -1;
-  out[14] = 2 * far * near * nf;
-  return out;
-}
-
-function createMat4LookAt(
-  eye: [number, number, number],
-  center: [number, number, number],
-  up: [number, number, number],
-): Float32Array {
-  let zx = eye[0] - center[0];
-  let zy = eye[1] - center[1];
-  let zz = eye[2] - center[2];
-  let len = Math.hypot(zx, zy, zz) || 1;
-  zx /= len;
-  zy /= len;
-  zz /= len;
-
-  let xx = up[1] * zz - up[2] * zy;
-  let xy = up[2] * zx - up[0] * zz;
-  let xz = up[0] * zy - up[1] * zx;
-  len = Math.hypot(xx, xy, xz) || 1;
-  xx /= len;
-  xy /= len;
-  xz /= len;
-
-  const yx = zy * xz - zz * xy;
-  const yy = zz * xx - zx * xz;
-  const yz = zx * xy - zy * xx;
-
-  const out = new Float32Array(16);
-  out[0] = xx;
-  out[1] = yx;
-  out[2] = zx;
-  out[3] = 0;
-  out[4] = xy;
-  out[5] = yy;
-  out[6] = zy;
-  out[7] = 0;
-  out[8] = xz;
-  out[9] = yz;
-  out[10] = zz;
-  out[11] = 0;
-  out[12] = -(xx * eye[0] + xy * eye[1] + xz * eye[2]);
-  out[13] = -(yx * eye[0] + yy * eye[1] + yz * eye[2]);
-  out[14] = -(zx * eye[0] + zy * eye[1] + zz * eye[2]);
-  out[15] = 1;
-  return out;
-}
-
-function multiplyMat4(a: Float32Array, b: Float32Array): Float32Array {
-  const out = new Float32Array(16);
-  for (let col = 0; col < 4; col += 1) {
-    for (let row = 0; row < 4; row += 1) {
-      out[col * 4 + row] =
-        a[0 * 4 + row] * b[col * 4 + 0] +
-        a[1 * 4 + row] * b[col * 4 + 1] +
-        a[2 * 4 + row] * b[col * 4 + 2] +
-        a[3 * 4 + row] * b[col * 4 + 3];
-    }
+function buildStarfield(count: number): StarParticle[] {
+  const stars: StarParticle[] = [];
+  let seed = 0x5f3759df;
+  const nextRand = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 0xffffffff;
+  };
+  for (let i = 0; i < count; i += 1) {
+    const u = nextRand() * 2 - 1;
+    const theta = nextRand() * Math.PI * 2;
+    const r = STAR_FIELD_RADIUS * (0.45 + 0.55 * Math.cbrt(nextRand()));
+    const s = Math.sqrt(Math.max(0, 1 - u * u));
+    stars.push({
+      x: r * s * Math.cos(theta),
+      y: r * u,
+      z: r * s * Math.sin(theta),
+      size: 0.8 + nextRand() * 1.8,
+      phase: nextRand() * Math.PI * 2,
+      speed: 0.4 + nextRand() * 1.1,
+    });
   }
-  return out;
+  return stars;
 }
 
-function projectPoint(
-  mvp: Float32Array,
-  x: number,
-  y: number,
-  z: number,
+function getCameraBasis(cam: FirstPersonCamera) {
+  const cosPitch = Math.cos(cam.pitch);
+  const sinPitch = Math.sin(cam.pitch);
+  const sinYaw = Math.sin(cam.yaw);
+  const cosYaw = Math.cos(cam.yaw);
+  // Forward looks along -Z when yaw=0, pitch=0
+  const fx = -sinYaw * cosPitch;
+  const fy = sinPitch;
+  const fz = -cosYaw * cosPitch;
+  // Right vector
+  const rx = cosYaw;
+  const ry = 0;
+  const rz = -sinYaw;
+  // Up = right x forward
+  const ux = ry * fz - rz * fy;
+  const uy = rz * fx - rx * fz;
+  const uz = rx * fy - ry * fx;
+  return { fx, fy, fz, rx, ry, rz, ux, uy, uz };
+}
+
+function projectToScreen(
+  cam: FirstPersonCamera,
+  basis: ReturnType<typeof getCameraBasis>,
+  wx: number,
+  wy: number,
+  wz: number,
   width: number,
   height: number,
-): { sx: number; sy: number; ndcZ: number; w: number; inFrustum: boolean } {
-  const cx = mvp[0] * x + mvp[4] * y + mvp[8] * z + mvp[12];
-  const cy = mvp[1] * x + mvp[5] * y + mvp[9] * z + mvp[13];
-  const cz = mvp[2] * x + mvp[6] * y + mvp[10] * z + mvp[14];
-  const cw = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
-  if (cw <= 0.001) {
-    return { sx: -9999, sy: -9999, ndcZ: 2, w: cw, inFrustum: false };
+  focal: number,
+): { sx: number; sy: number; depth: number; visible: boolean } {
+  const dx = wx - cam.x;
+  const dy = wy - cam.y;
+  const dz = wz - cam.z;
+  const camZ = dx * basis.fx + dy * basis.fy + dz * basis.fz;
+  if (camZ <= 24) {
+    return { sx: -9999, sy: -9999, depth: camZ, visible: false };
   }
-  const ndcX = cx / cw;
-  const ndcY = cy / cw;
-  const ndcZ = cz / cw;
-  const inFrustum = ndcX >= -1.15 && ndcX <= 1.15 && ndcY >= -1.15 && ndcY <= 1.15 && ndcZ >= -1 && ndcZ <= 1;
+  const camX = dx * basis.rx + dy * basis.ry + dz * basis.rz;
+  const camY = dx * basis.ux + dy * basis.uy + dz * basis.uz;
+  const scale = focal / camZ;
+  const sx = width * 0.5 + camX * scale;
+  const sy = height * 0.5 - camY * scale;
+  const visible = sx >= -180 && sx <= width + 180 && sy >= -140 && sy <= height + 140 && camZ < 4200;
+  return { sx, sy, depth: camZ, visible };
+}
+
+function deterministicFallbackCoord(id: string, index: number, total: number): DomainCoordinate3D {
+  const angle = (index / Math.max(1, total)) * Math.PI * 2;
+  const ring = 170 + (index % 3) * 85;
+  const y = ((index % 5) - 2) * 55;
   return {
-    sx: (ndcX * 0.5 + 0.5) * width,
-    sy: (1 - (ndcY * 0.5 + 0.5)) * height,
-    ndcZ,
-    w: cw,
-    inFrustum,
+    x: Number((Math.cos(angle) * ring).toFixed(2)),
+    y,
+    z: Number((Math.sin(angle) * ring).toFixed(2)),
+    projectionVersion: DOMAIN_SPACE_PROJECTION_VERSION,
+    tagSignature: `layout:${id}`,
+    tagCount: 0,
   };
 }
 
-const NODE_VERT_SRC = `#version 300 es
-precision highp float;
-layout(location = 0) in vec2 aQuad;
-layout(location = 1) in vec3 aCenter;
-layout(location = 2) in float aRadius;
-layout(location = 3) in vec4 aColor;
-layout(location = 4) in float aHighlight;
-
-uniform mat4 uViewProj;
-uniform vec2 uViewport;
-
-out vec2 vUv;
-out vec4 vColor;
-out float vHighlight;
-
-void main() {
-  vec4 clip = uViewProj * vec4(aCenter, 1.0);
-  float pixelScale = clamp((aRadius * 480.0) / max(clip.w, 1.0), 5.0, 44.0);
-  vec2 offsetNdc = (aQuad * pixelScale * 2.0) / max(uViewport, vec2(1.0));
-  gl_Position = clip + vec4(offsetNdc * clip.w, 0.0, 0.0);
-  vUv = aQuad;
-  vColor = aColor;
-  vHighlight = aHighlight;
-}
-`;
-
-const NODE_FRAG_SRC = `#version 300 es
-precision highp float;
-in vec2 vUv;
-in vec4 vColor;
-in float vHighlight;
-out vec4 outColor;
-
-void main() {
-  float r = length(vUv);
-  if (r > 1.0) discard;
-  float core = smoothstep(0.76, 0.12, r);
-  float rim = smoothstep(0.95, 0.62, r) - smoothstep(0.62, 0.42, r);
-  vec2 lightDir = normalize(vec2(-0.4, 0.55));
-  float spec = pow(max(dot(normalize(vec3(vUv, sqrt(max(0.0, 1.0 - r * r)))), normalize(vec3(lightDir, 0.72))), 0.0), 12.0) * 0.45;
-  vec3 col = vColor.rgb * (0.45 + 0.55 * core) + vec3(spec) + vec3(0.35, 0.82, 1.0) * rim * (0.35 + vHighlight * 0.85);
-  float alpha = smoothstep(1.0, 0.72, r) * vColor.a;
-  outColor = vec4(col, alpha);
-}
-`;
-
-const LINE_VERT_SRC = `#version 300 es
-precision highp float;
-layout(location = 0) in vec3 aPos;
-layout(location = 1) in vec4 aColor;
-uniform mat4 uViewProj;
-out vec4 vColor;
-void main() {
-  gl_Position = uViewProj * vec4(aPos, 1.0);
-  vColor = aColor;
-}
-`;
-
-const LINE_FRAG_SRC = `#version 300 es
-precision highp float;
-in vec4 vColor;
-out vec4 outColor;
-void main() {
-  outColor = vColor;
-}
-`;
-
-function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader | null {
-  const shader = gl.createShader(type);
-  if (!shader) return null;
-  gl.shaderSource(shader, src);
-  gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    gl.deleteShader(shader);
-    return null;
-  }
-  return shader;
-}
-
-function linkProgram(gl: WebGL2RenderingContext, vertSrc: string, fragSrc: string): WebGLProgram | null {
-  const vs = compileShader(gl, gl.VERTEX_SHADER, vertSrc);
-  const fs = compileShader(gl, gl.FRAGMENT_SHADER, fragSrc);
-  if (!vs || !fs) return null;
-  const prog = gl.createProgram();
-  if (!prog) return null;
-  gl.attachShader(prog, vs);
-  gl.attachShader(prog, fs);
-  gl.linkProgram(prog);
-  gl.deleteShader(vs);
-  gl.deleteShader(fs);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    gl.deleteProgram(prog);
-    return null;
-  }
-  return prog;
-}
-
 export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
+  scope,
   visions,
+  goals,
+  tasks,
   edges,
   groupBoxes,
   capabilities,
   attachedCapabilities,
-  selectedVisionId,
-  onSelectVision,
-  onDrillDownVision,
-  onPersistAutoGroups,
+  selectedNodeId,
+  onSelectNode,
+  onScopeChange,
   onAttachCapability,
-  onUpdateVisionTags,
+  onUpdateNodeTags,
 }) => {
   const { theme } = useATAXTheme();
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const webglCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const minimapRef = useRef<HTMLCanvasElement | null>(null);
 
-  const [camera, setCamera] = useState<CameraState>(DEFAULT_CAMERA);
-  const [hoveredVisionId, setHoveredVisionId] = useState<string | null>(null);
-  const [showEdges, setShowEdges] = useState(true);
-  const [showAutoGroups, setShowAutoGroups] = useState(true);
+  const cameraRef = useRef<FirstPersonCamera>({ ...DEFAULT_FP_CAMERA });
+  const flyTargetRef = useRef<FirstPersonCamera | null>(null);
+  const keysRef = useRef<Set<string>>(new Set());
+  const projectedRef = useRef<ProjectedBillboard[]>([]);
+  const imageCacheRef = useRef<Map<string, HTMLImageElement | 'loading' | 'error'>>(new Map());
+  const dragRef = useRef<{
+    active: boolean;
+    mode: 'look' | 'pan';
+    startX: number;
+    startY: number;
+    startCam: FirstPersonCamera;
+    moved: boolean;
+  } | null>(null);
+  const minimapDragRef = useRef(false);
+
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchHits, setSearchHits] = useState<DomainSpaceSearchHit[]>([]);
-  const [searchLoading, setSearchLoading] = useState(false);
-  const [autoGroupThreshold, setAutoGroupThreshold] = useState(0.62);
-  const [autoGroupingBusy, setAutoGroupingBusy] = useState(false);
-  const [autoGroupMessage, setAutoGroupMessage] = useState<string | null>(null);
+  const [searchFocused, setSearchFocused] = useState(false);
+  const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(0);
+  const [tagBeacon, setTagBeacon] = useState<{ slug: string; label: string; coord: DomainCoordinate3D } | null>(null);
   const [weights, setWeights] = useState<VisionSimilarityWeights>(DEFAULT_VISION_SIMILARITY_WEIGHTS);
   const [newTagInput, setNewTagInput] = useState('');
   const [savingTags, setSavingTags] = useState(false);
   const [suggestions, setSuggestions] = useState<CapabilitySuggestionItem[]>([]);
-  const [loadingSuggestions, setLoadingSuggestions] = useState(false);
-  const [renderMode, setRenderMode] = useState<'webgl2' | 'canvas2d'>('webgl2');
-  const [perfStats, setPerfStats] = useState<{ frameMs: number; visible: number; total: number }>({
-    frameMs: 0,
-    visible: 0,
-    total: 0,
-  });
+  const [catalogTags, setCatalogTags] = useState<string[]>([]);
+  const [imageVersion, setImageVersion] = useState(0);
 
-  const projectedRef = useRef<ProjectedNode[]>([]);
-  const dragRef = useRef<{
-    active: boolean;
-    mode: 'orbit' | 'pan';
-    startX: number;
-    startY: number;
-    startCamera: CameraState;
-    moved: boolean;
-  } | null>(null);
-
-  // Memoize coordinates & 3D spatial grid outside render loops
-  const visionCoords = useMemo(() => {
-    const map = new Map<string, DomainCoordinate3D>();
-    const grid = new SpatialGrid3D<VisionGraphNodeData>(180);
-    for (const v of visions) {
-      const coord = v.domainCoordinate || projectDomainTagsTo3D(resolveVisionTagEntries(v));
-      map.set(v.id, coord);
-      grid.upsert({ id: v.id, x: coord.x, y: coord.y, z: coord.z, payload: v });
-    }
-    return { map, grid };
-  }, [visions]);
-
-  const autoGroups = useMemo(
-    () => groupBoxes.filter((g) => g.scopeKey === 'visions:root' && g.autoGenerated),
-    [groupBoxes],
-  );
-
-  const selectedVision = useMemo(
-    () => visions.find((v) => v.id === selectedVisionId) || null,
-    [visions, selectedVisionId],
-  );
-
-  const selectedAttachedCaps = useMemo(() => {
-    if (!selectedVision) return [];
-    const scope = `visions:vision:${selectedVision.id}`;
-    return attachedCapabilities.filter(
-      (a) => a.scopeKey === scope || a.scopeKey === 'visions:root',
-    );
-  }, [attachedCapabilities, selectedVision]);
-
-  const similarityList = useMemo<VisionSimilarityBreakdown[]>(() => {
-    if (!selectedVision) return [];
-    return visions
-      .filter((v) => v.id !== selectedVision.id)
-      .map((other) => computeVisionSimilarity(selectedVision, other, weights))
-      .sort((a, b) => b.aggregate - a.aggregate)
-      .slice(0, 6);
-  }, [selectedVision, visions, weights]);
-
-  // Capability autocomplete when a selected vision has an empty capabilities handle
+  // Fetch canonical domain tags once for richer autocomplete
   useEffect(() => {
-    if (!selectedVision) {
-      setSuggestions([]);
-      return;
-    }
-    const attachedIds = selectedAttachedCaps.map((a) => a.targetId);
     let cancelled = false;
-    setLoadingSuggestions(true);
-    const localSuggestions = suggestCapabilitiesForVision(selectedVision, capabilities, {
-      attachedCapabilityIds: attachedIds,
-      limit: 5,
-      minScore: 0.08,
-    });
-    setSuggestions(localSuggestions);
-
-    fetch('/api/domain-space/visions/autocomplete-capabilities', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        visionId: selectedVision.id,
-        vision: selectedVision,
-        attachedCapabilityIds: attachedIds,
-        limit: 5,
-      }),
-    })
-      .then((res) => (res.ok ? res.json() : null))
+    fetch('/api/domain-space/tags')
+      .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
-        if (!cancelled && data && Array.isArray(data.suggestions) && data.suggestions.length > 0) {
-          setSuggestions(data.suggestions);
+        if (!cancelled && Array.isArray(data?.tags)) {
+          setCatalogTags(data.tags.map((t: { slug?: string }) => String(t?.slug || '')).filter(Boolean));
         }
       })
-      .catch(() => {
-        // Local domain-similarity suggestions already populated
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingSuggestions(false);
-      });
-
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [selectedVision, selectedAttachedCaps, capabilities]);
+  }, []);
 
-  const searchHitMap = useMemo(() => {
-    const m = new Map<string, DomainSpaceSearchHit>();
-    for (const hit of searchHits) m.set(hit.entityId, hit);
+  const stars = useMemo(
+    () => buildStarfield(Math.min(180, theme.spaceBackdrop?.starCount ?? 160)),
+    [theme.spaceBackdrop?.starCount],
+  );
+
+  // Active breadcrumb context
+  const activeVision = useMemo(
+    () =>
+      scope.level === 'vision'
+        ? visions.find((v) => v.id === scope.visionId) || null
+        : scope.level === 'goal' && scope.visionId
+          ? visions.find((v) => v.id === scope.visionId) || null
+          : null,
+    [scope, visions],
+  );
+  const activeGoal = useMemo(
+    () => (scope.level === 'goal' ? goals.find((g) => g.id === scope.goalId) || null : null),
+    [scope, goals],
+  );
+
+  // Build current-level 3D entities (preserving strict Vision -> Goal -> Task nesting)
+  const spaceEntities = useMemo<SpaceEntityItem[]>(() => {
+    if (scope.level === 'root') {
+      return visions.map((v, idx) => {
+        const entries = resolveVisionTagEntries(v);
+        const computed = v.domainCoordinate || projectDomainTagsTo3D(entries);
+        const coord = computed.tagCount > 0 ? computed : deterministicFallbackCoord(v.id, idx, visions.length);
+        return {
+          id: v.id,
+          level: 'vision',
+          readableKey: v.readableKey,
+          title: v.title,
+          description: v.description || '',
+          status: v.status,
+          spriteRole: 'vision',
+          bodyRole: 'vision',
+          childCountLabel: `${v.goalsCount} ${v.goalsCount === 1 ? 'goal' : 'goals'}`,
+          domainTags: entries.map((t) => t.slug),
+          coord,
+          vision: v,
+        };
+      });
+    }
+
+    if (scope.level === 'vision') {
+      const scopedGoals = goals.filter((g) => g.visionId === scope.visionId);
+      return scopedGoals.map((g, idx) => {
+        const tags = g.domainTags || [];
+        const projected = projectDomainTagsTo3D(tags);
+        const coord = projected.tagCount > 0 ? projected : deterministicFallbackCoord(g.id, idx, scopedGoals.length);
+        return {
+          id: g.id,
+          level: 'goal',
+          readableKey: g.readableKey,
+          title: g.title,
+          description: g.description || '',
+          status: g.status,
+          spriteRole: 'goal',
+          bodyRole: 'goal',
+          childCountLabel: `${g.tasksCount} ${g.tasksCount === 1 ? 'task' : 'tasks'}`,
+          domainTags: tags,
+          coord,
+          goal: g,
+        };
+      });
+    }
+
+    const scopedTasks = tasks.filter((t) => t.goalId === scope.goalId);
+    return scopedTasks.map((t, idx) => {
+      const tags = t.domainTags || [];
+      const projected = projectDomainTagsTo3D(tags);
+      const coord = projected.tagCount > 0 ? projected : deterministicFallbackCoord(t.id, idx, scopedTasks.length);
+      const isHuman = t.executionActorType === 'human';
+      return {
+        id: t.id,
+        level: 'task',
+        readableKey: t.readableKey,
+        title: t.title,
+        description: t.description || '',
+        status: t.status,
+        spriteRole: isHuman ? 'human_task' : 'agent_task',
+        bodyRole: isHuman ? 'human_task' : 'agent_task',
+        childCountLabel: isHuman ? 'human' : 'agent',
+        domainTags: tags,
+        coord,
+        task: t,
+      };
+    });
+  }, [scope, visions, goals, tasks]);
+
+  const entityById = useMemo(() => {
+    const m = new Map<string, SpaceEntityItem>();
+    for (const e of spaceEntities) m.set(e.id, e);
     return m;
-  }, [searchHits]);
+  }, [spaceEntities]);
 
-  // WebGL2 persistent resources
-  const glStateRef = useRef<{
-    gl: WebGL2RenderingContext;
-    nodeProg: WebGLProgram;
-    lineProg: WebGLProgram;
-    quadVbo: WebGLBuffer;
-    instanceVbo: WebGLBuffer;
-    lineVbo: WebGLBuffer;
-    nodeVao: WebGLVertexArrayObject;
-    lineVao: WebGLVertexArrayObject;
-  } | null>(null);
+  const selectedEntity = useMemo(
+    () => (selectedNodeId ? entityById.get(selectedNodeId) || null : null),
+    [entityById, selectedNodeId],
+  );
+
+  // Level-scoped fuzzy + semantic autocomplete (zero external NLP dependencies)
+  const autocompleteResults = useMemo(() => {
+    const candidates: AutocompleteNodeCandidate[] = spaceEntities.map((e) => ({
+      id: e.id,
+      level: e.level,
+      readableKey: e.readableKey,
+      title: e.title,
+      description: e.description,
+      status: e.status,
+      domainTags: e.domainTags,
+      coordinate: e.coord,
+    }));
+    return autocompleteDomainSpace(searchQuery, candidates, catalogTags, {
+      maxTags: 5,
+      maxNodes: 6,
+    });
+  }, [searchQuery, spaceEntities, catalogTags]);
+
+  const flatSuggestions = useMemo<Array<AutocompleteTagSuggestion | AutocompleteNodeSuggestion>>(
+    () => [...autocompleteResults.tags, ...autocompleteResults.nodes],
+    [autocompleteResults],
+  );
 
   useEffect(() => {
-    const canvas = webglCanvasRef.current;
-    if (!canvas) return;
-    const gl = canvas.getContext('webgl2', { antialias: true, alpha: true, powerPreference: 'high-performance' });
-    if (!gl) {
-      setRenderMode('canvas2d');
+    setActiveSuggestionIdx(0);
+  }, [searchQuery, scope]);
+
+  // Reset camera smoothly when changing hierarchy level
+  useEffect(() => {
+    flyTargetRef.current = { ...DEFAULT_FP_CAMERA };
+    setTagBeacon(null);
+  }, [scope]);
+
+  // Similarity breakdown for selected Vision
+  const similarityList = useMemo<VisionSimilarityBreakdown[]>(() => {
+    if (!selectedEntity?.vision) return [];
+    return visions
+      .filter((v) => v.id !== selectedEntity.vision!.id)
+      .map((other) => computeVisionSimilarity(selectedEntity.vision!, other, weights))
+      .sort((a, b) => b.aggregate - a.aggregate)
+      .slice(0, 5);
+  }, [selectedEntity, visions, weights]);
+
+  // Capability autocomplete when a Vision is selected
+  useEffect(() => {
+    const v = selectedEntity?.vision;
+    if (!v) {
+      setSuggestions([]);
       return;
     }
-    const nodeProg = linkProgram(gl, NODE_VERT_SRC, NODE_FRAG_SRC);
-    const lineProg = linkProgram(gl, LINE_VERT_SRC, LINE_FRAG_SRC);
-    if (!nodeProg || !lineProg) {
-      setRenderMode('canvas2d');
-      return;
+    const attachedIds = attachedCapabilities
+      .filter((a) => a.scopeKey === `visions:vision:${v.id}` || a.scopeKey === 'visions:root')
+      .map((a) => a.targetId);
+    setSuggestions(
+      suggestCapabilitiesForVision(v, capabilities, {
+        attachedCapabilityIds: attachedIds,
+        limit: 5,
+        minScore: 0.08,
+      }),
+    );
+  }, [selectedEntity, attachedCapabilities, capabilities]);
+
+  // Cached image loader for theme backdrop, 2D node bodies, and 2D pixel-art spritesheets
+  const getCachedImage = useCallback((url?: string | null): HTMLImageElement | null => {
+    if (!url) return null;
+    const cached = imageCacheRef.current.get(url);
+    if (cached instanceof HTMLImageElement) return cached;
+    if (cached === 'loading' || cached === 'error') return null;
+    imageCacheRef.current.set(url, 'loading');
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      imageCacheRef.current.set(url, img);
+      setImageVersion((v) => v + 1);
+    };
+    img.onerror = () => {
+      imageCacheRef.current.set(url, 'error');
+    };
+    img.src = url;
+    return null;
+  }, []);
+
+  // Preload active theme space backdrop, node bodies, and pixel sprites
+  useEffect(() => {
+    getCachedImage(theme.assetUrls?.['ui:space_backdrop']);
+    getCachedImage(theme.assetUrls?.['node-body:vision']);
+    getCachedImage(theme.assetUrls?.['node-body:goal']);
+    getCachedImage(theme.assetUrls?.['node-body:agent_task']);
+    getCachedImage(theme.assetUrls?.['node-body:human_task']);
+    for (const role of ['vision', 'goal', 'agent_task', 'human_task'] as SpriteRoleKey[]) {
+      const pack = getSpriteIconPack(theme.spriteIcons?.[role], role);
+      getCachedImage(pack.sheetUrl);
     }
+  }, [theme, getCachedImage]);
 
-    const quadData = new Float32Array([
-      -1, -1, 1, -1, -1, 1,
-      -1, 1, 1, -1, 1, 1,
-    ]);
-    const quadVbo = gl.createBuffer()!;
-    gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
-    gl.bufferData(gl.ARRAY_BUFFER, quadData, gl.STATIC_DRAW);
-
-    const instanceVbo = gl.createBuffer()!;
-    const nodeVao = gl.createVertexArray()!;
-    gl.bindVertexArray(nodeVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-
-    // Instance stride: 9 floats (3 pos, 1 radius, 4 color, 1 highlight) = 36 bytes
-    gl.bindBuffer(gl.ARRAY_BUFFER, instanceVbo);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 36, 0);
-    gl.vertexAttribDivisor(1, 1);
-    gl.enableVertexAttribArray(2);
-    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 36, 12);
-    gl.vertexAttribDivisor(2, 1);
-    gl.enableVertexAttribArray(3);
-    gl.vertexAttribPointer(3, 4, gl.FLOAT, false, 36, 16);
-    gl.vertexAttribDivisor(3, 1);
-    gl.enableVertexAttribArray(4);
-    gl.vertexAttribPointer(4, 1, gl.FLOAT, false, 36, 32);
-    gl.vertexAttribDivisor(4, 1);
-
-    const lineVbo = gl.createBuffer()!;
-    const lineVao = gl.createVertexArray()!;
-    gl.bindVertexArray(lineVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, lineVbo);
-    gl.enableVertexAttribArray(0);
-    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
-    gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 12);
-    gl.bindVertexArray(null);
-
-    glStateRef.current = { gl, nodeProg, lineProg, quadVbo, instanceVbo, lineVbo, nodeVao, lineVao };
-    setRenderMode('webgl2');
-
-    return () => {
-      gl.deleteBuffer(quadVbo);
-      gl.deleteBuffer(instanceVbo);
-      gl.deleteBuffer(lineVbo);
-      gl.deleteVertexArray(nodeVao);
-      gl.deleteVertexArray(lineVao);
-      gl.deleteProgram(nodeProg);
-      gl.deleteProgram(lineProg);
-      glStateRef.current = null;
+  const flyToCoordinate = useCallback((coord: { x: number; y: number; z: number }, distance = 360) => {
+    const cam = cameraRef.current;
+    const dx = coord.x - cam.x;
+    const dz = coord.z - cam.z;
+    const distXZ = Math.hypot(dx, dz);
+    const desiredYaw = distXZ > 10 ? Math.atan2(-dx, -dz) : cam.yaw;
+    flyTargetRef.current = {
+      x: coord.x + Math.sin(desiredYaw) * distance,
+      y: coord.y + 38,
+      z: coord.z + Math.cos(desiredYaw) * distance,
+      yaw: desiredYaw,
+      pitch: -0.09,
     };
   }, []);
 
-  // Demand-driven render function (zero idle rAF loop)
-  const renderFrame = useCallback(() => {
-    const t0 = performance.now();
-    const container = containerRef.current;
-    const glCanvas = webglCanvasRef.current;
-    const overlayCanvas = overlayCanvasRef.current;
-    if (!container || !overlayCanvas) return;
-
-    const rect = container.getBoundingClientRect();
-    const width = Math.max(320, Math.floor(rect.width));
-    const height = Math.max(280, Math.floor(rect.height));
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-
-    if (overlayCanvas.width !== Math.floor(width * dpr) || overlayCanvas.height !== Math.floor(height * dpr)) {
-      overlayCanvas.width = Math.floor(width * dpr);
-      overlayCanvas.height = Math.floor(height * dpr);
-    }
-    if (glCanvas && (glCanvas.width !== Math.floor(width * dpr) || glCanvas.height !== Math.floor(height * dpr))) {
-      glCanvas.width = Math.floor(width * dpr);
-      glCanvas.height = Math.floor(height * dpr);
-    }
-
-    const cosPitch = Math.cos(camera.pitch);
-    const eye: [number, number, number] = [
-      camera.targetX + camera.distance * cosPitch * Math.sin(camera.yaw),
-      camera.targetY + camera.distance * Math.sin(camera.pitch),
-      camera.targetZ + camera.distance * cosPitch * Math.cos(camera.yaw),
-    ];
-    const center: [number, number, number] = [camera.targetX, camera.targetY, camera.targetZ];
-    const proj = createMat4Perspective((48 * Math.PI) / 180, width / height, 5, 5000);
-    const view = createMat4LookAt(eye, center, [0, 1, 0]);
-    const viewProj = multiplyMat4(proj, view);
-
-    // Project & frustum-cull visions + compute 3-tier LOD
-    const projected: ProjectedNode[] = [];
-    let visibleCount = 0;
-    const accentHex = theme.tokens.accent || '#10B981';
-
-    for (const v of visions) {
-      const coord = visionCoords.map.get(v.id) || {
-        x: 0,
-        y: 0,
-        z: 0,
-        projectionVersion: DOMAIN_SPACE_PROJECTION_VERSION,
-        tagSignature: 'empty',
-        tagCount: 0,
-      };
-      const p = projectPoint(viewProj, coord.x, coord.y, coord.z, width, height);
-      const isSelected = v.id === selectedVisionId;
-      const isHovered = v.id === hoveredVisionId;
-      const isHit = searchHitMap.has(v.id);
-      const baseRadius = 15 + Math.min(12, v.goalsCount * 2.2);
-      const radiusPx = Math.max(6, Math.min(42, (baseRadius * 480) / Math.max(p.w, 1)));
-      const lod: 0 | 1 | 2 =
-        isSelected || isHovered || isHit
-          ? 0
-          : p.w < 780 && visions.length <= 180
-            ? 0
-            : p.w < 1450 && visions.length <= 360
-              ? 1
-              : 2;
-
-      const colorHex =
-        v.status === 'blocked'
-          ? '#EF4444'
-          : v.status === 'completed'
-            ? '#22C55E'
-            : v.status === 'active'
-              ? accentHex
-              : '#38BDF8';
-
-      if (p.inFrustum) visibleCount += 1;
-      projected.push({
-        vision: v,
-        coord,
-        screenX: p.sx,
-        screenY: p.sy,
-        depth: p.w,
-        radiusPx,
-        visible: p.inFrustum,
-        lod,
-        colorHex,
-      });
-    }
-    projected.sort((a, b) => b.depth - a.depth);
-    projectedRef.current = projected;
-
-    // 1. WebGL2 GPU-backed instanced pass
-    const glState = glStateRef.current;
-    if (glState && glCanvas) {
-      const { gl, nodeProg, lineProg, instanceVbo, lineVbo, nodeVao, lineVao } = glState;
-      gl.viewport(0, 0, glCanvas.width, glCanvas.height);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.enable(gl.DEPTH_TEST);
-
-      // Build line vertices: subtle 3D spatial reference axes + vision edges
-      const lineFloats: number[] = [];
-      const pushLine = (
-        x1: number, y1: number, z1: number,
-        x2: number, y2: number, z2: number,
-        r: number, g: number, b: number, a: number,
-      ) => {
-        lineFloats.push(x1, y1, z1, r, g, b, a, x2, y2, z2, r, g, b, a);
-      };
-
-      // Subtle reference grid on Y=0 plane
-      const gridHalf = DOMAIN_SPACE_WORLD_RADIUS;
-      const step = 140;
-      for (let g = -gridHalf; g <= gridHalf; g += step) {
-        pushLine(-gridHalf, 0, g, gridHalf, 0, g, 0.45, 0.55, 0.7, 0.14);
-        pushLine(g, 0, -gridHalf, g, 0, gridHalf, 0.45, 0.55, 0.7, 0.14);
+  const handleSelectSuggestion = useCallback(
+    (entry: AutocompleteTagSuggestion | AutocompleteNodeSuggestion) => {
+      if (entry.kind === 'domain_tag') {
+        setTagBeacon({ slug: entry.slug, label: entry.label, coord: entry.coordinate });
+        onSelectNode(null);
+        flyToCoordinate(entry.coordinate, 380);
+        setSearchQuery(`#${entry.slug}`);
+      } else {
+        setTagBeacon(null);
+        onSelectNode(entry.id);
+        flyToCoordinate(entry.coordinate, 320);
+        setSearchQuery(entry.title);
       }
-      // Subtle axis guides (pure geometric reference, no semantic categories)
-      pushLine(-gridHalf, 0, 0, gridHalf, 0, 0, 0.55, 0.65, 0.85, 0.28);
-      pushLine(0, -gridHalf, 0, 0, gridHalf, 0, 0.55, 0.65, 0.85, 0.28);
-      pushLine(0, 0, -gridHalf, 0, 0, gridHalf, 0.55, 0.65, 0.85, 0.28);
+      setSearchFocused(false);
+    },
+    [flyToCoordinate, onSelectNode],
+  );
 
-      if (showEdges) {
-        for (const edge of edges) {
-          const src = visionCoords.map.get(edge.source);
-          const dst = visionCoords.map.get(edge.target);
-          if (!src || !dst) continue;
-          pushLine(src.x, src.y, src.z, dst.x, dst.y, dst.z, 0.35, 0.8, 0.95, 0.55);
-        }
+  // First-person WASD keyboard listener (auto-paused when typing in inputs)
+  useEffect(() => {
+    const isTypingTarget = (el: EventTarget | null) => {
+      if (!(el instanceof HTMLElement)) return false;
+      const tag = el.tagName;
+      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isTypingTarget(e.target)) return;
+      const key = e.key.toLowerCase();
+      if (['w', 'a', 's', 'd', 'q', 'e', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' ', 'shift'].includes(key)) {
+        keysRef.current.add(key);
+        flyTargetRef.current = null;
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      keysRef.current.delete(e.key.toLowerCase());
+    };
+    const onBlur = () => keysRef.current.clear();
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  // Main ultra-lightweight Canvas 2D 2.5D billboard + starry sky render loop
+  // Throttled to ~18fps when idle (gentle space drift) and 60fps during WASD/drag/fly-to for old Mac Mini safety
+  useEffect(() => {
+    let rafId = 0;
+    let lastTime = performance.now();
+    let lastDrawTime = 0;
+
+    const drawMinimap = (cam: FirstPersonCamera, basis: ReturnType<typeof getCameraBasis>) => {
+      const mini = minimapRef.current;
+      if (!mini) return;
+      const ctx = mini.getContext('2d');
+      if (!ctx) return;
+      const w = mini.width;
+      const h = mini.height;
+      const half = DOMAIN_SPACE_WORLD_RADIUS * 1.45;
+      const toMiniX = (wx: number) => ((wx + half) / (half * 2)) * w;
+      const toMiniY = (wz: number) => ((wz + half) / (half * 2)) * h;
+
+      ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = theme.mode === 'light' ? 'rgba(241,238,231,0.88)' : 'rgba(6,10,18,0.86)';
+      ctx.fillRect(0, 0, w, h);
+
+      // Subtle radar ring (not a ground grid)
+      ctx.strokeStyle = theme.mode === 'light' ? 'rgba(60,60,70,0.16)' : 'rgba(148,163,184,0.16)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(w * 0.5, h * 0.5, w * 0.36, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Tag beacon
+      if (tagBeacon) {
+        const bx = toMiniX(tagBeacon.coord.x);
+        const by = toMiniY(tagBeacon.coord.z);
+        ctx.beginPath();
+        ctx.arc(bx, by, 6, 0, Math.PI * 2);
+        ctx.strokeStyle = '#38BDF8';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
       }
 
-      // Draw similarity links for selected vision
-      if (selectedVision) {
-        const src = visionCoords.map.get(selectedVision.id);
-        if (src) {
-          for (const sim of similarityList.slice(0, 4)) {
-            if (sim.aggregate < 0.2) continue;
-            const dst = visionCoords.map.get(sim.rightVisionId);
-            if (!dst) continue;
-            pushLine(src.x, src.y, src.z, dst.x, dst.y, dst.z, 0.96, 0.68, 0.22, 0.35 + sim.aggregate * 0.5);
-          }
-        }
+      // Nodes
+      for (const entity of spaceEntities) {
+        const nx = toMiniX(entity.coord.x);
+        const ny = toMiniY(entity.coord.z);
+        const isSel = entity.id === selectedNodeId;
+        ctx.beginPath();
+        ctx.arc(nx, ny, isSel ? 4.2 : 2.8, 0, Math.PI * 2);
+        ctx.fillStyle = isSel
+          ? '#F59E0B'
+          : entity.status === 'blocked'
+            ? '#EF4444'
+            : entity.status === 'completed'
+              ? '#22C55E'
+              : theme.tokens.accent || '#38BDF8';
+        ctx.fill();
       }
 
-      if (lineFloats.length > 0) {
-        gl.useProgram(lineProg);
-        gl.uniformMatrix4fv(gl.getUniformLocation(lineProg, 'uViewProj'), false, viewProj);
-        gl.bindVertexArray(lineVao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, lineVbo);
-        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(lineFloats), gl.DYNAMIC_DRAW);
-        gl.drawArrays(gl.LINES, 0, lineFloats.length / 7);
+      // Camera position + view cone
+      const cx = Math.max(6, Math.min(w - 6, toMiniX(cam.x)));
+      const cy = Math.max(6, Math.min(h - 6, toMiniY(cam.z)));
+      const dirAngle = Math.atan2(basis.fz, basis.fx);
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, 18, dirAngle - 0.42, dirAngle + 0.42);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.22)';
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, 3.5, 0, Math.PI * 2);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fill();
+    };
+
+    const drawScene = (now: number) => {
+      const container = containerRef.current;
+      const canvas = canvasRef.current;
+      if (!container || !canvas) return;
+
+      const rect = container.getBoundingClientRect();
+      const width = Math.max(320, Math.floor(rect.width));
+      const height = Math.max(280, Math.floor(rect.height));
+      // Cap DPR at 1.5 to keep old Mac Mini fill-rate ultra fast and crash-free
+      const dpr = Math.min(1.5, window.devicePixelRatio || 1);
+      const targetW = Math.floor(width * dpr);
+      const targetH = Math.floor(height * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        canvas.width = targetW;
+        canvas.height = targetH;
       }
 
-      // Build instanced vision orb buffer (only frustum-visible visions)
-      const visibleNodes = projected.filter((n) => n.visible);
-      if (visibleNodes.length > 0) {
-        const instData = new Float32Array(visibleNodes.length * 9);
-        for (let i = 0; i < visibleNodes.length; i += 1) {
-          const n = visibleNodes[i];
-          const [r, g, b] = hexToRgbNormalized(n.colorHex);
-          const isSelected = n.vision.id === selectedVisionId;
-          const isHovered = n.vision.id === hoveredVisionId;
-          const isHit = searchHitMap.has(n.vision.id);
-          const off = i * 9;
-          instData[off + 0] = n.coord.x;
-          instData[off + 1] = n.coord.y;
-          instData[off + 2] = n.coord.z;
-          instData[off + 3] = 15 + Math.min(12, n.vision.goalsCount * 2.2) + (isSelected ? 6 : isHit ? 4 : 0);
-          instData[off + 4] = r;
-          instData[off + 5] = g;
-          instData[off + 6] = b;
-          instData[off + 7] = searchHitMap.size > 0 && !isHit && !isSelected ? 0.32 : 0.95;
-          instData[off + 8] = isSelected ? 1.0 : isHovered || isHit ? 0.75 : 0.0;
-        }
-        gl.depthMask(false);
-        gl.useProgram(nodeProg);
-        gl.uniformMatrix4fv(gl.getUniformLocation(nodeProg, 'uViewProj'), false, viewProj);
-        gl.uniform2f(gl.getUniformLocation(nodeProg, 'uViewport'), width, height);
-        gl.bindVertexArray(nodeVao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, instanceVbo);
-        gl.bufferData(gl.ARRAY_BUFFER, instData, gl.DYNAMIC_DRAW);
-        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, visibleNodes.length);
-        gl.depthMask(true);
-      }
-      gl.bindVertexArray(null);
-    }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
 
-    // 2. 2D Overlay pass: auto-group hulls, Canvas2D fallback orbs, and LOD labels
-    const ctx = overlayCanvas.getContext('2d');
-    if (ctx) {
+      const cam = cameraRef.current;
+      const basis = getCameraBasis(cam);
+      const focal = Math.min(width, height) * 0.92;
+
       ctx.save();
       ctx.scale(dpr, dpr);
-      ctx.clearRect(0, 0, width, height);
 
-      // Translucent 3D auto-group hulls
-      if (showAutoGroups && autoGroups.length > 0) {
+      // 1. Native Theme Space Backdrop (sky/space asset)
+      const backdropImg = getCachedImage(theme.assetUrls?.['ui:space_backdrop']);
+      if (backdropImg) {
+        ctx.drawImage(backdropImg, 0, 0, width, height);
+      } else {
+        const grad = ctx.createLinearGradient(0, 0, 0, height);
+        grad.addColorStop(0, theme.spaceBackdrop?.skyTop || '#040711');
+        grad.addColorStop(1, theme.spaceBackdrop?.skyBottom || theme.tokens.canvas || '#0B101B');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, width, height);
+      }
+
+      // 2. Dynamic Starry Sky (lightweight 3D parallax starfield, no ground grid)
+      const starColor = theme.spaceBackdrop?.starColor || '#E2E8F0';
+      const driftSec = now * 0.00018;
+      ctx.fillStyle = starColor;
+      for (let i = 0; i < stars.length; i += 1) {
+        const s = stars[i];
+        // Infinite wrap around camera so stars surround you as you travel through space
+        const rx = (((s.x - cam.x * 0.35 + STAR_FIELD_RADIUS) % (STAR_FIELD_RADIUS * 2)) + STAR_FIELD_RADIUS * 2) % (STAR_FIELD_RADIUS * 2) - STAR_FIELD_RADIUS;
+        const ry = (((s.y - cam.y * 0.35 + STAR_FIELD_RADIUS) % (STAR_FIELD_RADIUS * 2)) + STAR_FIELD_RADIUS * 2) % (STAR_FIELD_RADIUS * 2) - STAR_FIELD_RADIUS;
+        const rz = (((s.z - cam.z * 0.35 + driftSec * 140 * s.speed + STAR_FIELD_RADIUS) % (STAR_FIELD_RADIUS * 2)) + STAR_FIELD_RADIUS * 2) % (STAR_FIELD_RADIUS * 2) - STAR_FIELD_RADIUS;
+
+        const cz = rx * basis.fx + ry * basis.fy + rz * basis.fz;
+        if (cz <= 40) continue;
+        const cx = rx * basis.rx + ry * basis.ry + rz * basis.rz;
+        const cy = rx * basis.ux + ry * basis.uy + rz * basis.uz;
+        const sc = focal / cz;
+        const sx = width * 0.5 + cx * sc;
+        const sy = height * 0.5 - cy * sc;
+        if (sx < -4 || sx > width + 4 || sy < -4 || sy > height + 4) continue;
+
+        const twinkle = 0.42 + 0.52 * Math.sin(now * 0.0018 * s.speed + s.phase);
+        ctx.globalAlpha = Math.max(0.15, Math.min(0.95, twinkle * (1 - cz / (STAR_FIELD_RADIUS * 2.2))));
+        const sz = Math.max(1, s.size * (680 / Math.max(220, cz)));
+        ctx.fillRect(sx, sy, sz, sz);
+      }
+      ctx.globalAlpha = 1;
+
+      // 3. Project current-level entities + frustum culling + 3-tier distance LOD
+      const billboards: ProjectedBillboard[] = [];
+      for (const item of spaceEntities) {
+        const p = projectToScreen(cam, basis, item.coord.x, item.coord.y, item.coord.z, width, height, focal);
+        const perspective = Math.max(0.28, Math.min(1.55, 580 / Math.max(120, p.depth)));
+        const isSelected = item.id === selectedNodeId;
+        const isHovered = item.id === hoveredId;
+        const cardW = Math.round(168 * perspective);
+        const cardH = Math.round(76 * perspective);
+        const spriteSize = Math.round(40 * perspective);
+        const lod: 0 | 1 | 2 =
+          isSelected || isHovered
+            ? 0
+            : p.depth < 920
+              ? 0
+              : p.depth < 1750
+                ? 1
+                : 2;
+
+        billboards.push({
+          item,
+          screenX: p.sx,
+          screenY: p.sy,
+          depth: p.depth,
+          cardW,
+          cardH,
+          spriteSize,
+          visible: p.visible,
+          lod,
+        });
+      }
+      // Painter's algorithm: far-to-near
+      billboards.sort((a, b) => b.depth - a.depth);
+      projectedRef.current = billboards;
+
+      // 4. Subtle edges between visible entities at the current level
+      if (edges.length > 0) {
+        const byIdProj = new Map(billboards.map((b) => [b.item.id, b]));
+        ctx.lineWidth = 1.25;
+        ctx.strokeStyle = `${theme.tokens.edge || '#64748B'}66`;
+        ctx.beginPath();
+        for (const edge of edges) {
+          const src = byIdProj.get(edge.source);
+          const dst = byIdProj.get(edge.target);
+          if (!src?.visible || !dst?.visible) continue;
+          ctx.moveTo(src.screenX, src.screenY);
+          ctx.lineTo(dst.screenX, dst.screenY);
+        }
+        ctx.stroke();
+      }
+
+      // 5. Auto-group translucent space regions (at Visions root)
+      if (scope.level === 'root') {
+        const autoGroups = groupBoxes.filter((g) => g.scopeKey === 'visions:root' && g.autoGenerated);
+        const byIdProj = new Map(billboards.map((b) => [b.item.id, b]));
         for (const grp of autoGroups) {
-          const memberIds = grp.memberVisionIds || [];
-          const memberPts = memberIds
-            .map((id) => projected.find((p) => p.vision.id === id))
-            .filter((p): p is ProjectedNode => Boolean(p && p.visible));
-          if (memberPts.length < 2) continue;
-
-          const cx = memberPts.reduce((s, p) => s + p.screenX, 0) / memberPts.length;
-          const cy = memberPts.reduce((s, p) => s + p.screenY, 0) / memberPts.length;
-          let maxR = 46;
-          for (const p of memberPts) {
-            const d = Math.hypot(p.screenX - cx, p.screenY - cy) + p.radiusPx + 22;
+          const members = (grp.memberVisionIds || [])
+            .map((id) => byIdProj.get(id))
+            .filter((b): b is ProjectedBillboard => Boolean(b?.visible));
+          if (members.length < 2) continue;
+          const cx = members.reduce((s, m) => s + m.screenX, 0) / members.length;
+          const cy = members.reduce((s, m) => s + m.screenY, 0) / members.length;
+          let maxR = 64;
+          for (const m of members) {
+            const d = Math.hypot(m.screenX - cx, m.screenY - cy) + m.cardW * 0.55;
             if (d > maxR) maxR = d;
           }
           ctx.beginPath();
           ctx.arc(cx, cy, maxR, 0, Math.PI * 2);
-          ctx.fillStyle = `${grp.color}18`;
+          ctx.fillStyle = `${grp.color}14`;
           ctx.fill();
-          ctx.strokeStyle = `${grp.color}88`;
-          ctx.lineWidth = 1.5;
-          ctx.setLineDash([6, 4]);
+          ctx.strokeStyle = `${grp.color}66`;
+          ctx.lineWidth = 1.2;
+          ctx.setLineDash([6, 5]);
           ctx.stroke();
           ctx.setLineDash([]);
-
-          ctx.font = '600 11px Inter, system-ui, sans-serif';
-          ctx.fillStyle = grp.color;
-          ctx.textAlign = 'center';
-          ctx.fillText(
-            `${grp.title} (${memberIds.length})`,
-            cx,
-            cy - maxR - 8,
-          );
         }
       }
 
-      // Canvas 2D software fallback orbs if WebGL2 unavailable
-      if (!glState) {
-        for (const n of projected) {
-          if (!n.visible) continue;
+      // 6. Domain Tag spatial beacon (when user selected a tag from autocomplete)
+      if (tagBeacon) {
+        const bp = projectToScreen(cam, basis, tagBeacon.coord.x, tagBeacon.coord.y, tagBeacon.coord.z, width, height, focal);
+        if (bp.visible) {
           ctx.beginPath();
-          ctx.arc(n.screenX, n.screenY, n.radiusPx, 0, Math.PI * 2);
-          ctx.fillStyle = n.colorHex;
-          ctx.globalAlpha = searchHitMap.size > 0 && !searchHitMap.has(n.vision.id) ? 0.35 : 0.9;
-          ctx.fill();
-          ctx.globalAlpha = 1;
-        }
-      }
-
-      // LOD labels (only Tier 0 and Tier 1 to keep large graphs fast and legible)
-      let labelBudget = 60;
-      for (let i = projected.length - 1; i >= 0 && labelBudget > 0; i -= 1) {
-        const n = projected[i];
-        if (!n.visible || n.lod === 2) continue;
-        labelBudget -= 1;
-        const isSelected = n.vision.id === selectedVisionId;
-        const isHit = searchHitMap.has(n.vision.id);
-
-        if (isSelected || isHit) {
-          ctx.beginPath();
-          ctx.arc(n.screenX, n.screenY, n.radiusPx + 5, 0, Math.PI * 2);
-          ctx.strokeStyle = isSelected ? '#F59E0B' : '#38BDF8';
+          ctx.arc(bp.sx, bp.sy, 22, 0, Math.PI * 2);
+          ctx.strokeStyle = '#38BDF8';
           ctx.lineWidth = 2;
+          ctx.setLineDash([4, 4]);
           ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.font = '600 11px ui-monospace, monospace';
+          ctx.fillStyle = '#38BDF8';
+          ctx.textAlign = 'center';
+          ctx.fillText(`#${tagBeacon.slug}`, bp.sx, bp.sy - 28);
+        }
+      }
+
+      // 7. Render 2.5D Camera-Facing Pixel-Art Sprite Billboards
+      for (const b of billboards) {
+        if (!b.visible) continue;
+        const isSelected = b.item.id === selectedNodeId;
+        const isHovered = b.item.id === hoveredId;
+
+        const pack = getSpriteIconPack(theme.spriteIcons?.[b.item.spriteRole], b.item.spriteRole);
+        const spriteState = resolveNodeSpriteState({ status: b.item.status });
+        const spriteRow = pack.rowsByState[spriteState] ?? 0;
+        const spriteCol =
+          spriteState === 'active'
+            ? Math.floor((now / 1000) * Math.min(6, pack.fps)) % pack.cols
+            : 0;
+        const spriteImg = getCachedImage(pack.sheetUrl);
+        const bodyImg = getCachedImage(theme.assetUrls?.[`node-body:${b.item.bodyRole}`]);
+
+        // LOD 2 (far): crisp pixel-art sprite billboard only
+        if (b.lod === 2) {
+          const sz = Math.max(18, b.spriteSize);
+          if (spriteImg) {
+            ctx.imageSmoothingEnabled = !pack.pixelated;
+            ctx.drawImage(
+              spriteImg,
+              spriteCol * pack.frameSize,
+              spriteRow * pack.frameSize,
+              pack.frameSize,
+              pack.frameSize,
+              b.screenX - sz * 0.5,
+              b.screenY - sz * 0.5,
+              sz,
+              sz,
+            );
+            ctx.imageSmoothingEnabled = true;
+          } else {
+            ctx.beginPath();
+            ctx.arc(b.screenX, b.screenY, sz * 0.35, 0, Math.PI * 2);
+            ctx.fillStyle = theme.tokens.accent || '#38BDF8';
+            ctx.fill();
+          }
+          continue;
         }
 
-        const labelY = n.screenY + n.radiusPx + 14;
-        ctx.font = isSelected ? '600 12px Inter, system-ui, sans-serif' : '500 11px Inter, system-ui, sans-serif';
-        ctx.textAlign = 'center';
-        const title = n.vision.title.length > 34 ? `${n.vision.title.slice(0, 33)}…` : n.vision.title;
-        const textW = ctx.measureText(title).width;
-        ctx.fillStyle = theme.mode === 'light' ? 'rgba(255,255,255,0.85)' : 'rgba(10,14,22,0.82)';
-        ctx.fillRect(n.screenX - textW / 2 - 6, labelY - 11, textW + 12, 16);
-        ctx.fillStyle = theme.tokens.text || '#F8FAFC';
-        ctx.fillText(title, n.screenX, labelY);
+        // LOD 0 & 1: Full 2.5D camera-facing themed node banner + crisp 2D pixel-art sprite
+        const x = b.screenX - b.cardW * 0.5;
+        const y = b.screenY - b.cardH * 0.5;
 
-        if (n.lod === 0 && (n.vision.domainTags?.length || 0) > 0) {
-          const tagsPreview = (n.vision.domainTags || []).slice(0, 2).join(' · ');
-          ctx.font = '500 10px Inter, system-ui, sans-serif';
-          ctx.fillStyle = theme.tokens.textMuted || '#94A3B8';
-          ctx.fillText(tagsPreview, n.screenX, labelY + 13);
+        if (isSelected || isHovered) {
+          ctx.save();
+          ctx.strokeStyle = isSelected ? '#F59E0B' : theme.tokens.nodeBorderSelected || '#38BDF8';
+          ctx.lineWidth = isSelected ? 2.5 : 1.6;
+          ctx.strokeRect(x - 3, y - 3, b.cardW + 6, b.cardH + 6);
+          ctx.restore();
+        }
+
+        if (bodyImg) {
+          ctx.drawImage(bodyImg, x, y, b.cardW, b.cardH);
+        } else {
+          ctx.fillStyle = theme.tokens.canvasPanel || '#141923';
+          ctx.strokeStyle = theme.tokens.nodeBorder || '#475569';
+          ctx.lineWidth = 1.4;
+          ctx.fillRect(x, y, b.cardW, b.cardH);
+          ctx.strokeRect(x, y, b.cardW, b.cardH);
+        }
+
+        // Draw crisp 2D pixel-art sprite anchored on the left of the billboard
+        const spSize = Math.max(24, Math.min(b.cardH - 14, b.spriteSize));
+        const spX = x + 10;
+        const spY = b.screenY - spSize * 0.5;
+        if (spriteImg) {
+          ctx.imageSmoothingEnabled = !pack.pixelated;
+          ctx.drawImage(
+            spriteImg,
+            spriteCol * pack.frameSize,
+            spriteRow * pack.frameSize,
+            pack.frameSize,
+            pack.frameSize,
+            spX,
+            spY,
+            spSize,
+            spSize,
+          );
+          ctx.imageSmoothingEnabled = true;
+        }
+
+        // Billboard text banner (always facing camera like game HUD banners)
+        const textX = spX + spSize + 8;
+        const maxTextW = Math.max(40, b.cardW - (spSize + 24));
+        ctx.textAlign = 'left';
+        ctx.fillStyle = theme.tokens.nodeText || '#F8FAFC';
+        const titleFontPx = Math.max(10, Math.min(13, Math.round(b.cardH * 0.175)));
+        ctx.font = `600 ${titleFontPx}px Inter, system-ui, sans-serif`;
+        const maxChars = Math.max(8, Math.floor(maxTextW / (titleFontPx * 0.56)));
+        const title =
+          b.item.title.length > maxChars
+            ? `${b.item.title.slice(0, maxChars - 1)}…`
+            : b.item.title;
+        ctx.fillText(title, textX, b.screenY - (b.lod === 0 ? 4 : 0));
+
+        if (b.lod === 0) {
+          const subFontPx = Math.max(9, Math.min(10, titleFontPx - 2));
+          ctx.font = `500 ${subFontPx}px ui-monospace, monospace`;
+          ctx.fillStyle = theme.tokens.nodeMuted || '#94A3B8';
+          const metaText = b.item.childCountLabel
+            ? `${b.item.status} · ${b.item.childCountLabel}`
+            : b.item.status;
+          ctx.fillText(metaText.slice(0, maxChars + 4), textX, b.screenY + subFontPx + 4);
         }
       }
 
       ctx.restore();
-    }
+      drawMinimap(cam, basis);
+    };
 
-    const elapsed = performance.now() - t0;
-    setPerfStats({ frameMs: Number(elapsed.toFixed(2)), visible: visibleCount, total: visions.length });
+    const tick = (now: number) => {
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+
+      const cam = cameraRef.current;
+      const keys = keysRef.current;
+      let activeMotion = Boolean(dragRef.current?.active);
+
+      // 1. First-person WASD flight
+      if (keys.size > 0) {
+        activeMotion = true;
+        const basis = getCameraBasis(cam);
+        const speed = 380 * dt;
+        if (keys.has('w') || keys.has('arrowup')) {
+          cam.x += basis.fx * speed;
+          cam.y += basis.fy * speed;
+          cam.z += basis.fz * speed;
+        }
+        if (keys.has('s') || keys.has('arrowdown')) {
+          cam.x -= basis.fx * speed;
+          cam.y -= basis.fy * speed;
+          cam.z -= basis.fz * speed;
+        }
+        if (keys.has('d') || keys.has('arrowright')) {
+          cam.x += basis.rx * speed;
+          cam.z += basis.rz * speed;
+        }
+        if (keys.has('a') || keys.has('arrowleft')) {
+          cam.x -= basis.rx * speed;
+          cam.z -= basis.rz * speed;
+        }
+        if (keys.has('e') || keys.has(' ')) {
+          cam.y += speed * 0.85;
+        }
+        if (keys.has('q') || keys.has('shift')) {
+          cam.y -= speed * 0.85;
+        }
+      }
+
+      // 2. Smooth fly-to camera interpolation (from autocomplete or minimap click)
+      const target = flyTargetRef.current;
+      if (target) {
+        activeMotion = true;
+        const lerp = 1 - Math.exp(-7.5 * dt);
+        cam.x += (target.x - cam.x) * lerp;
+        cam.y += (target.y - cam.y) * lerp;
+        cam.z += (target.z - cam.z) * lerp;
+        cam.yaw += (target.yaw - cam.yaw) * lerp;
+        cam.pitch += (target.pitch - cam.pitch) * lerp;
+        if (
+          Math.hypot(target.x - cam.x, target.y - cam.y, target.z - cam.z) < 2 &&
+          Math.abs(target.yaw - cam.yaw) < 0.01 &&
+          Math.abs(target.pitch - cam.pitch) < 0.01
+        ) {
+          cameraRef.current = { ...target };
+          flyTargetRef.current = null;
+        }
+      }
+
+      // 60fps when actively moving/flying, ~18fps gentle star drift when idle (old Mac Mini friendly)
+      const minInterval = activeMotion ? 16 : 55;
+      if (now - lastDrawTime >= minInterval) {
+        lastDrawTime = now;
+        drawScene(now);
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
   }, [
-    autoGroups,
-    camera,
     edges,
-    hoveredVisionId,
-    searchHitMap,
-    selectedVision,
-    selectedVisionId,
-    showAutoGroups,
-    showEdges,
-    similarityList,
+    getCachedImage,
+    groupBoxes,
+    hoveredId,
+    imageVersion,
+    scope,
+    selectedNodeId,
+    spaceEntities,
+    stars,
+    tagBeacon,
     theme,
-    visionCoords,
-    visions,
   ]);
 
-  useEffect(() => {
-    const raf = window.requestAnimationFrame(renderFrame);
-    return () => window.cancelAnimationFrame(raf);
-  }, [renderFrame]);
-
-  useEffect(() => {
-    const onResize = () => window.requestAnimationFrame(renderFrame);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, [renderFrame]);
-
-  const pickVisionAt = useCallback((clientX: number, clientY: number): VisionGraphNodeData | null => {
-    const canvas = overlayCanvasRef.current;
+  const pickEntityAt = useCallback((clientX: number, clientY: number): SpaceEntityItem | null => {
+    const canvas = canvasRef.current;
     if (!canvas) return null;
     const rect = canvas.getBoundingClientRect();
     const x = clientX - rect.left;
     const y = clientY - rect.top;
-    // Iterate front-to-back
-    const nodes = projectedRef.current;
-    for (let i = nodes.length - 1; i >= 0; i -= 1) {
-      const n = nodes[i];
-      if (!n.visible) continue;
-      const dist = Math.hypot(x - n.screenX, y - n.screenY);
-      if (dist <= Math.max(14, n.radiusPx + 6)) {
-        return n.vision;
+    const list = projectedRef.current;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const b = list[i];
+      if (!b.visible) continue;
+      const halfW = b.lod === 2 ? Math.max(16, b.spriteSize * 0.6) : b.cardW * 0.5;
+      const halfH = b.lod === 2 ? Math.max(16, b.spriteSize * 0.6) : b.cardH * 0.5;
+      if (x >= b.screenX - halfW && x <= b.screenX + halfW && y >= b.screenY - halfH && y <= b.screenY + halfH) {
+        return b.item;
       }
     }
     return null;
@@ -840,12 +982,13 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
+    flyTargetRef.current = null;
     dragRef.current = {
       active: true,
-      mode: e.shiftKey || e.button === 2 ? 'pan' : 'orbit',
+      mode: e.shiftKey || e.button === 2 ? 'pan' : 'look',
       startX: e.clientX,
       startY: e.clientY,
-      startCamera: camera,
+      startCam: { ...cameraRef.current },
       moved: false,
     };
   };
@@ -856,165 +999,102 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
       const dx = e.clientX - drag.startX;
       const dy = e.clientY - drag.startY;
       if (Math.hypot(dx, dy) > 3) drag.moved = true;
-      if (drag.mode === 'orbit') {
-        setCamera({
-          ...drag.startCamera,
-          yaw: drag.startCamera.yaw - dx * 0.007,
-          pitch: Math.max(-1.42, Math.min(1.42, drag.startCamera.pitch + dy * 0.007)),
-        });
+      if (drag.mode === 'look') {
+        cameraRef.current = {
+          ...drag.startCam,
+          yaw: drag.startCam.yaw - dx * 0.0055,
+          pitch: Math.max(-1.35, Math.min(1.35, drag.startCam.pitch - dy * 0.0055)),
+        };
       } else {
-        const panScale = drag.startCamera.distance * 0.0014;
-        const cosYaw = Math.cos(drag.startCamera.yaw);
-        const sinYaw = Math.sin(drag.startCamera.yaw);
-        setCamera({
-          ...drag.startCamera,
-          targetX: drag.startCamera.targetX - dx * cosYaw * panScale,
-          targetZ: drag.startCamera.targetZ + dx * sinYaw * panScale,
-          targetY: drag.startCamera.targetY + dy * panScale,
-        });
+        const basis = getCameraBasis(drag.startCam);
+        const scale = 1.2;
+        cameraRef.current = {
+          ...drag.startCam,
+          x: drag.startCam.x - basis.rx * dx * scale,
+          z: drag.startCam.z - basis.rz * dx * scale,
+          y: drag.startCam.y + dy * scale,
+        };
       }
       return;
     }
-
-    const hit = pickVisionAt(e.clientX, e.clientY);
-    setHoveredVisionId(hit ? hit.id : null);
+    const hit = pickEntityAt(e.clientX, e.clientY);
+    setHoveredId(hit ? hit.id : null);
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const drag = dragRef.current;
     dragRef.current = null;
     if (drag && !drag.moved) {
-      const hit = pickVisionAt(e.clientX, e.clientY);
-      onSelectVision(hit ? hit.id : null);
+      const hit = pickEntityAt(e.clientX, e.clientY);
+      onSelectNode(hit ? hit.id : null);
     }
   };
 
   const handleDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const hit = pickVisionAt(e.clientX, e.clientY);
-    if (hit) {
-      onDrillDownVision(hit);
+    const hit = pickEntityAt(e.clientX, e.clientY);
+    if (!hit) return;
+    if (hit.level === 'vision') {
+      onSelectNode(null);
+      onScopeChange({ level: 'vision', visionId: hit.id });
+    } else if (hit.level === 'goal') {
+      onSelectNode(null);
+      onScopeChange({
+        level: 'goal',
+        visionId: scope.level === 'vision' ? scope.visionId : hit.goal?.visionId ?? null,
+        goalId: hit.id,
+      });
     }
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
     e.preventDefault();
-    setCamera((prev) => ({
-      ...prev,
-      distance: Math.max(220, Math.min(2600, prev.distance * (e.deltaY > 0 ? 1.1 : 0.91))),
-    }));
+    flyTargetRef.current = null;
+    const cam = cameraRef.current;
+    const basis = getCameraBasis(cam);
+    const step = e.deltaY > 0 ? -90 : 90;
+    cam.x += basis.fx * step;
+    cam.y += basis.fy * step;
+    cam.z += basis.fz * step;
   };
 
-  const focusOnVision = (visionId: string) => {
-    const coord = visionCoords.map.get(visionId);
-    if (!coord) return;
-    onSelectVision(visionId);
-    setCamera((prev) => ({
-      ...prev,
-      targetX: coord.x,
-      targetY: coord.y,
-      targetZ: coord.z,
-      distance: Math.min(prev.distance, 620),
-    }));
-  };
-
-  const handleSpatialSearch = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    const q = searchQuery.trim();
-    if (!q) {
-      setSearchHits([]);
-      return;
-    }
-    setSearchLoading(true);
-    const explicitTags = q
-      .split(/[,\s]+/)
-      .filter((tok) => tok.startsWith('#'))
-      .map((tok) => tok.slice(1));
-
-    // Immediate local spatial search for zero-latency feedback
-    const localRes = searchDomainSpace(
-      visions.map((v) => ({
-        entityType: 'vision' as const,
-        entityId: v.id,
-        readableKey: v.readableKey,
-        title: v.title,
-        description: v.description,
-        tags: resolveVisionTagEntries(v),
-        coordinate: visionCoords.map.get(v.id),
-      })),
-      { query: q, tags: explicitTags, entityTypes: ['vision'], limit: 12 },
-    );
-    setSearchHits(localRes.hits);
-    if (localRes.hits[0]) {
-      focusOnVision(localRes.hits[0].entityId);
-    }
-
-    try {
-      const res = await fetch('/api/domain-space/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: q, tags: explicitTags, entityTypes: ['vision'], limit: 12 }),
-      });
-      if (res.ok) {
-        const remote = await res.json();
-        if (Array.isArray(remote?.hits)) {
-          setSearchHits(remote.hits);
-          if (remote.hits[0]) focusOnVision(remote.hits[0].entityId);
-        }
-      }
-    } catch {
-      // Keep local spatial results
-    } finally {
-      setSearchLoading(false);
-    }
-  };
-
-  const handleRunAutoGroups = async () => {
-    setAutoGroupingBusy(true);
-    setAutoGroupMessage(null);
-    try {
-      const result = computeAutoVisionGroups(visions, {
-        scopeKey: 'visions:root',
-        enterThreshold: autoGroupThreshold,
-        exitThreshold: Math.max(0.4, autoGroupThreshold - 0.12),
-        minMembers: 2,
-        maxGroupsPerVision: 2,
-        weights,
-        existingGroupBoxes: groupBoxes,
-      });
-      await onPersistAutoGroups(result.groupBoxes);
-      setAutoGroupMessage(
-        `${result.autoGroups.length} cluster(s) · +${result.createdCount} new, ${result.updatedCount} updated, ${result.unchangedCount} stable`,
-      );
-    } catch (err) {
-      setAutoGroupMessage(err instanceof Error ? err.message : 'Auto-grouping failed');
-    } finally {
-      setAutoGroupingBusy(false);
-    }
+  // Click / drag on minimap to travel to that point in 3D space
+  const navigateFromMinimap = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const mini = minimapRef.current;
+    if (!mini) return;
+    const rect = mini.getBoundingClientRect();
+    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const nz = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+    const half = DOMAIN_SPACE_WORLD_RADIUS * 1.45;
+    const wx = nx * half * 2 - half;
+    const wz = nz * half * 2 - half;
+    flyTargetRef.current = {
+      ...cameraRef.current,
+      x: wx,
+      y: Math.max(-180, Math.min(260, cameraRef.current.y)),
+      z: wz + 140,
+    };
   };
 
   const handleAddExplicitTag = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedVision) return;
+    if (!selectedEntity) return;
     const slug = canonicalizeDomainTag(newTagInput);
     if (!slug) return;
-    const existingExplicit = resolveVisionTagEntries(selectedVision)
-      .filter((t) => t.provenance === 'explicit')
-      .map((t) => t.slug);
-    const nextTags = Array.from(new Set([...existingExplicit, slug]));
+    const nextTags = Array.from(new Set([...selectedEntity.domainTags, slug]));
     setSavingTags(true);
     try {
       await fetch('/api/domain-space/entity-tags', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          entityType: 'vision',
-          entityId: selectedVision.id,
+          entityType: selectedEntity.level,
+          entityId: selectedEntity.id,
           provenance: 'explicit',
           tags: nextTags,
         }),
       }).catch(() => undefined);
-      if (onUpdateVisionTags) {
-        await onUpdateVisionTags(selectedVision.id, nextTags);
+      if (onUpdateNodeTags) {
+        await onUpdateNodeTags(selectedEntity.level, selectedEntity.id, nextTags);
       }
       setNewTagInput('');
     } finally {
@@ -1022,21 +1102,18 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
     }
   };
 
-  const selectedCoord = selectedVision ? visionCoords.map.get(selectedVision.id) : null;
-  const selectedTagEntries = selectedVision ? resolveVisionTagEntries(selectedVision) : [];
+  const levelLabel =
+    scope.level === 'root' ? 'Visions' : scope.level === 'vision' ? 'Goals' : 'Tasks';
 
   return (
     <div
       ref={containerRef}
       className="relative w-full h-full overflow-hidden select-none"
-      style={{ background: theme.tokens.canvas || '#070B12' }}
+      style={{ background: theme.spaceBackdrop?.skyTop || theme.tokens.canvas || '#040711' }}
+      data-testid="visions-domain-space-3d"
     >
       <canvas
-        ref={webglCanvasRef}
-        className="absolute inset-0 w-full h-full pointer-events-none"
-      />
-      <canvas
-        ref={overlayCanvasRef}
+        ref={canvasRef}
         className="absolute inset-0 w-full h-full cursor-grab active:cursor-grabbing"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -1046,171 +1123,207 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
         onContextMenu={(e) => e.preventDefault()}
       />
 
-      {/* Top Spatial Search & Auto-Group Controls */}
-      <div
-        className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-2 p-2 rounded-xl border backdrop-blur-md"
-        style={{
-          background: `${theme.tokens.canvasPanel || '#0F172A'}E6`,
-          borderColor: theme.tokens.nodeBorder || 'rgba(148,163,184,0.2)',
-          color: theme.tokens.text || '#F8FAFC',
-        }}
-      >
-        <form onSubmit={handleSpatialSearch} className="flex items-center gap-1.5">
-          <Search className="w-3.5 h-3.5 opacity-70" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Spatial search (text or #domain-tag)…"
-            className="bg-transparent text-xs outline-none w-56 placeholder:opacity-50"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => {
-                setSearchQuery('');
-                setSearchHits([]);
-              }}
-              className="p-0.5 rounded hover:bg-white/10"
-              title="Clear search"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
+      {/* Minimal Floating Search & Autocomplete Input (NO top toolbar) */}
+      <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 w-[min(520px,calc(100%-24px))]">
+        {scope.level !== 'root' && (
           <button
-            type="submit"
-            disabled={searchLoading}
-            className="px-2 py-1 text-[11px] font-medium rounded-md border border-white/15 hover:bg-white/10"
+            type="button"
+            onClick={() => {
+              onSelectNode(null);
+              if (scope.level === 'goal' && scope.visionId) {
+                onScopeChange({ level: 'vision', visionId: scope.visionId });
+              } else {
+                onScopeChange({ level: 'root' });
+              }
+            }}
+            className="shrink-0 inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border text-xs font-mono backdrop-blur-md hover:bg-white/10"
+            style={{
+              background: `${theme.tokens.canvasPanel || '#0F172A'}E6`,
+              borderColor: theme.tokens.nodeBorder || 'rgba(148,163,184,0.25)',
+              color: theme.tokens.text || '#F8FAFC',
+            }}
+            title="Go up one hierarchy level"
           >
-            {searchLoading ? '…' : 'Lookup'}
+            <ChevronLeft className="w-3.5 h-3.5" />
+            <span>{scope.level === 'goal' ? activeVision?.readableKey || 'Vision' : 'Visions'}</span>
           </button>
-        </form>
+        )}
 
-        <div className="h-4 w-px bg-white/15" />
-
-        <button
-          type="button"
-          onClick={handleRunAutoGroups}
-          disabled={autoGroupingBusy || visions.length < 2}
-          className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium rounded-md border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25 disabled:opacity-40"
-          title="Create or update idempotent GroupBox clusters for similar visions"
-        >
-          <FolderKanban className="w-3.5 h-3.5" />
-          {autoGroupingBusy ? 'Grouping…' : `Auto-Group (${Math.round(autoGroupThreshold * 100)}%)`}
-        </button>
-
-        <input
-          type="range"
-          min={0.4}
-          max={0.9}
-          step={0.02}
-          value={autoGroupThreshold}
-          onChange={(e) => setAutoGroupThreshold(Number(e.target.value))}
-          className="w-20 accent-cyan-400"
-          title="Auto-group similarity enter threshold"
-        />
-
-        <button
-          type="button"
-          onClick={() => setShowEdges((v) => !v)}
-          className={`px-2 py-1 text-[11px] rounded-md border ${showEdges ? 'border-emerald-500/40 bg-emerald-500/15' : 'border-white/15 opacity-60'}`}
-        >
-          Edges
-        </button>
-        <button
-          type="button"
-          onClick={() => setShowAutoGroups((v) => !v)}
-          className={`px-2 py-1 text-[11px] rounded-md border ${showAutoGroups ? 'border-violet-500/40 bg-violet-500/15' : 'border-white/15 opacity-60'}`}
-        >
-          Groups ({autoGroups.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setCamera(DEFAULT_CAMERA)}
-          className="p-1.5 rounded-md border border-white/15 hover:bg-white/10"
-          title="Reset 3D camera"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-        </button>
-      </div>
-
-      {/* Auto-group status toast */}
-      {autoGroupMessage && (
-        <div
-          className="absolute top-16 left-3 z-20 px-3 py-1.5 rounded-lg text-[11px] border backdrop-blur-md"
-          style={{
-            background: `${theme.tokens.canvasPanel || '#0F172A'}E6`,
-            borderColor: 'rgba(6,182,212,0.45)',
-            color: theme.tokens.text || '#F8FAFC',
-          }}
-        >
-          {autoGroupMessage}
-        </div>
-      )}
-
-      {/* Search Results Drawer */}
-      {searchHits.length > 0 && (
-        <div
-          className="absolute top-16 left-3 z-20 w-72 max-h-64 overflow-y-auto rounded-xl border p-2 space-y-1 backdrop-blur-md"
-          style={{
-            background: `${theme.tokens.canvasPanel || '#0F172A'}F0`,
-            borderColor: theme.tokens.nodeBorder || 'rgba(148,163,184,0.2)',
-            color: theme.tokens.text || '#F8FAFC',
-          }}
-        >
-          <div className="flex items-center justify-between text-[11px] font-semibold opacity-75 px-1">
-            <span>Spatial Matches ({searchHits.length})</span>
-            <button type="button" onClick={() => setSearchHits([])}>
-              <X className="w-3 h-3" />
-            </button>
+        <div className="relative flex-1">
+          <div
+            className="flex items-center gap-2 px-3 py-2 rounded-lg border backdrop-blur-md shadow-lg"
+            style={{
+              background: `${theme.tokens.canvasPanel || '#0F172A'}EA`,
+              borderColor: searchFocused
+                ? theme.tokens.nodeBorderSelected || '#38BDF8'
+                : theme.tokens.nodeBorder || 'rgba(148,163,184,0.25)',
+              color: theme.tokens.text || '#F8FAFC',
+            }}
+          >
+            <Search className="w-4 h-4 opacity-65 shrink-0" />
+            <input
+              type="text"
+              value={searchQuery}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setTimeout(() => setSearchFocused(false), 160)}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setActiveSuggestionIdx((idx) => Math.min(flatSuggestions.length - 1, idx + 1));
+                } else if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setActiveSuggestionIdx((idx) => Math.max(0, idx - 1));
+                } else if (e.key === 'Enter' && flatSuggestions[activeSuggestionIdx]) {
+                  e.preventDefault();
+                  handleSelectSuggestion(flatSuggestions[activeSuggestionIdx]);
+                } else if (e.key === 'Escape') {
+                  setSearchFocused(false);
+                  (e.target as HTMLInputElement).blur();
+                }
+              }}
+              placeholder={`Search domain tags or ${levelLabel.toLowerCase()}…`}
+              aria-label={`Search domain tags or ${levelLabel}`}
+              className="w-full bg-transparent text-xs outline-none placeholder:opacity-55"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setTagBeacon(null);
+                }}
+                className="p-0.5 rounded hover:bg-white/10"
+                aria-label="Clear search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
-          {searchHits.map((hit) => (
-            <button
-              key={hit.entityId}
-              type="button"
-              onClick={() => focusOnVision(hit.entityId)}
-              className="w-full text-left p-1.5 rounded-lg hover:bg-white/10 transition-colors"
+
+          {/* Live Autocomplete Dropdown: Domain Tags + Current-Level Nodes */}
+          {searchFocused && flatSuggestions.length > 0 && (
+            <div
+              className="absolute left-0 right-0 mt-1.5 rounded-lg border shadow-2xl overflow-hidden backdrop-blur-md max-h-72 overflow-y-auto"
+              style={{
+                background: `${theme.tokens.canvasPanel || '#0F172A'}F5`,
+                borderColor: theme.tokens.nodeBorder || 'rgba(148,163,184,0.25)',
+                color: theme.tokens.text || '#F8FAFC',
+              }}
             >
-              <div className="flex items-center justify-between gap-2 text-xs font-medium">
-                <span className="truncate">{hit.title}</span>
-                <span className="text-[10px] font-mono text-cyan-400">
-                  {Math.round(hit.score * 100)}%
-                </span>
-              </div>
-              {hit.matchedTags.length > 0 && (
-                <div className="text-[10px] opacity-70 truncate mt-0.5">
-                  Tags: {hit.matchedTags.slice(0, 3).join(', ')}
+              {autocompleteResults.tags.length > 0 && (
+                <div className="p-1.5">
+                  <div className="px-2 py-1 text-[10px] font-mono uppercase tracking-wider opacity-60">
+                    Domain Tags (Jump to 3D Region)
+                  </div>
+                  {autocompleteResults.tags.map((tag, idx) => {
+                    const isActive = idx === activeSuggestionIdx;
+                    return (
+                      <button
+                        key={`tag:${tag.slug}`}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          handleSelectSuggestion(tag);
+                        }}
+                        className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-left text-xs ${
+                          isActive ? 'bg-white/15' : 'hover:bg-white/10'
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5 truncate">
+                          <Tag className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                          <span className="font-mono">#{tag.slug}</span>
+                          <span className="opacity-60 truncate">{tag.label}</span>
+                        </span>
+                        <span className="text-[10px] font-mono opacity-65 shrink-0">
+                          {tag.matchingNodeCount} {levelLabel.toLowerCase()}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
-            </button>
-          ))}
-        </div>
-      )}
 
-      {/* Bottom-left Telemetry & Controls Legend */}
-      <div
-        className="absolute bottom-3 left-3 z-20 flex items-center gap-3 px-3 py-1.5 rounded-lg border text-[11px] backdrop-blur-md"
-        style={{
-          background: `${theme.tokens.canvasPanel || '#0F172A'}DD`,
-          borderColor: theme.tokens.nodeBorder || 'rgba(148,163,184,0.2)',
-          color: theme.tokens.textMuted || '#94A3B8',
-        }}
-      >
-        <span className="flex items-center gap-1 font-medium">
-          <Compass className="w-3.5 h-3.5 text-cyan-400" />
-          {renderMode === 'webgl2' ? 'WebGL2 Instanced' : 'Canvas 2D'}
-        </span>
-        <span>{perfStats.visible}/{perfStats.total} visible</span>
-        <span>{perfStats.frameMs} ms</span>
-        <span className="hidden md:inline opacity-75">
-          Drag: orbit · Shift+drag: pan · Scroll: zoom · Double-click: open Goals
-        </span>
+              {autocompleteResults.nodes.length > 0 && (
+                <div className="p-1.5 border-t border-white/10">
+                  <div className="px-2 py-1 text-[10px] font-mono uppercase tracking-wider opacity-60">
+                    {levelLabel} {activeGoal ? `in ${activeGoal.title}` : activeVision ? `in ${activeVision.title}` : ''}
+                  </div>
+                  {autocompleteResults.nodes.map((node, i) => {
+                    const flatIdx = autocompleteResults.tags.length + i;
+                    const isActive = flatIdx === activeSuggestionIdx;
+                    return (
+                      <button
+                        key={`node:${node.id}`}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          handleSelectSuggestion(node);
+                        }}
+                        className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded text-left text-xs ${
+                          isActive ? 'bg-white/15' : 'hover:bg-white/10'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-medium truncate">{node.title}</div>
+                          {node.matchedTags.length > 0 && (
+                            <div className="text-[10px] opacity-60 truncate">
+                              {node.matchedTags.join(' · ')}
+                            </div>
+                          )}
+                        </div>
+                        <span className="text-[10px] font-mono text-emerald-400 shrink-0">
+                          {Math.round(node.score * 100)}%
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* Right-Hand Vision Domain-Space Inspector */}
-      {selectedVision && selectedCoord && (
+      {/* Clickable 3D Minimap (Bottom-Right) */}
+      <div
+        className="absolute bottom-3 right-3 z-20 rounded-lg border overflow-hidden shadow-xl backdrop-blur-md"
+        style={{
+          borderColor: theme.tokens.nodeBorder || 'rgba(148,163,184,0.3)',
+          background: `${theme.tokens.canvasPanel || '#0F172A'}CC`,
+        }}
+        title="Click or drag on minimap to fly to any point in 3D space"
+      >
+        <canvas
+          ref={minimapRef}
+          width={156}
+          height={156}
+          className="block w-[156px] h-[156px] cursor-crosshair"
+          onPointerDown={(e) => {
+            e.currentTarget.setPointerCapture(e.pointerId);
+            minimapDragRef.current = true;
+            navigateFromMinimap(e);
+          }}
+          onPointerMove={(e) => {
+            if (minimapDragRef.current) navigateFromMinimap(e);
+          }}
+          onPointerUp={() => {
+            minimapDragRef.current = false;
+          }}
+        />
         <div
-          className="absolute top-3 right-3 bottom-3 z-20 w-80 overflow-y-auto rounded-xl border p-3.5 space-y-3.5 backdrop-blur-md"
+          className="px-2 py-1 text-[9px] font-mono flex items-center justify-between border-t border-white/10"
+          style={{ color: theme.tokens.textMuted || '#94A3B8' }}
+        >
+          <span>{levelLabel} ({spaceEntities.length})</span>
+          <span>WASD · Drag · Click map</span>
+        </div>
+      </div>
+
+      {/* Compact Node Inspector (only shown when a node is selected) */}
+      {selectedEntity && (
+        <div
+          className="absolute top-16 right-3 bottom-48 z-20 w-76 overflow-y-auto rounded-xl border p-3 space-y-3 backdrop-blur-md shadow-2xl"
           style={{
             background: `${theme.tokens.canvasPanel || '#0F172A'}F2`,
             borderColor: theme.tokens.nodeBorder || 'rgba(148,163,184,0.25)',
@@ -1220,74 +1333,95 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="text-[10px] font-mono uppercase tracking-wider opacity-65">
-                {selectedVision.readableKey} · {selectedVision.goalsCount} Goals
+                {selectedEntity.level} · {selectedEntity.readableKey}
               </div>
-              <h3 className="text-sm font-semibold leading-snug truncate">{selectedVision.title}</h3>
+              <h3 className="text-sm font-semibold leading-snug truncate">{selectedEntity.title}</h3>
             </div>
             <button
               type="button"
-              onClick={() => onSelectVision(null)}
+              onClick={() => onSelectNode(null)}
               className="p-1 rounded hover:bg-white/10"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onDrillDownVision(selectedVision)}
-            className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-medium bg-emerald-500/20 border border-emerald-500/40 hover:bg-emerald-500/30"
-          >
-            <Layers className="w-3.5 h-3.5" />
-            Open Goals &amp; Tasks Hierarchy
-          </button>
+          {selectedEntity.level === 'vision' && (
+            <button
+              type="button"
+              onClick={() => {
+                onSelectNode(null);
+                onScopeChange({ level: 'vision', visionId: selectedEntity.id });
+              }}
+              className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-medium bg-emerald-500/20 border border-emerald-500/40 hover:bg-emerald-500/30"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Enter Goals ({selectedEntity.vision?.goalsCount ?? 0})
+            </button>
+          )}
+
+          {selectedEntity.level === 'goal' && (
+            <button
+              type="button"
+              onClick={() => {
+                onSelectNode(null);
+                onScopeChange({
+                  level: 'goal',
+                  visionId: scope.level === 'vision' ? scope.visionId : selectedEntity.goal?.visionId ?? null,
+                  goalId: selectedEntity.id,
+                });
+              }}
+              className="w-full flex items-center justify-center gap-1.5 py-1.5 px-3 rounded-lg text-xs font-medium bg-emerald-500/20 border border-emerald-500/40 hover:bg-emerald-500/30"
+            >
+              <Layers className="w-3.5 h-3.5" />
+              Enter Tasks ({selectedEntity.goal?.tasksCount ?? 0})
+            </button>
+          )}
 
           {/* 3D Coordinates */}
-          <div className="rounded-lg border border-white/10 p-2.5 space-y-1 bg-black/20">
-            <div className="flex items-center justify-between text-[11px] font-medium">
+          <div className="rounded-lg border border-white/10 p-2 bg-black/20 space-y-1">
+            <div className="flex items-center justify-between text-[10px] font-mono opacity-70">
               <span className="flex items-center gap-1">
-                <Crosshair className="w-3.5 h-3.5 text-cyan-400" />
-                3D Domain Coordinates
+                <Crosshair className="w-3 h-3 text-cyan-400" />
+                3D Position
               </span>
-              <span className="text-[10px] font-mono opacity-65">{selectedCoord.projectionVersion}</span>
+              <span>{selectedEntity.coord.projectionVersion}</span>
             </div>
-            <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono">
-              <div className="px-2 py-1 rounded bg-white/5">X: {selectedCoord.x.toFixed(1)}</div>
-              <div className="px-2 py-1 rounded bg-white/5">Y: {selectedCoord.y.toFixed(1)}</div>
-              <div className="px-2 py-1 rounded bg-white/5">Z: {selectedCoord.z.toFixed(1)}</div>
+            <div className="grid grid-cols-3 gap-1 text-[10px] font-mono">
+              <div className="px-1.5 py-0.5 rounded bg-white/5">X {selectedEntity.coord.x.toFixed(0)}</div>
+              <div className="px-1.5 py-0.5 rounded bg-white/5">Y {selectedEntity.coord.y.toFixed(0)}</div>
+              <div className="px-1.5 py-0.5 rounded bg-white/5">Z {selectedEntity.coord.z.toFixed(0)}</div>
             </div>
           </div>
 
-          {/* Domain Tags with Provenance */}
+          {/* Domain Tags */}
           <div className="space-y-1.5">
             <div className="flex items-center gap-1 text-[11px] font-semibold">
               <Tag className="w-3.5 h-3.5 text-amber-400" />
-              Domain Tags ({selectedTagEntries.length})
+              Domain Tags ({selectedEntity.domainTags.length})
             </div>
             <div className="flex flex-wrap gap-1">
-              {selectedTagEntries.map((t) => (
-                <span
-                  key={t.slug}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] border ${
-                    t.provenance === 'explicit'
-                      ? 'border-emerald-500/40 bg-emerald-500/15'
-                      : 'border-sky-500/35 bg-sky-500/10'
-                  }`}
-                  title={`Provenance: ${t.provenance} (confidence ${Math.round(t.confidence * 100)}%)`}
+              {selectedEntity.domainTags.map((slug) => (
+                <button
+                  key={slug}
+                  type="button"
+                  onClick={() => {
+                    const c = projectDomainTagsTo3D([slug]);
+                    setTagBeacon({ slug, label: slug, coord: c });
+                    flyToCoordinate(c, 360);
+                  }}
+                  className="px-2 py-0.5 rounded-full text-[10px] border border-cyan-500/35 bg-cyan-500/10 hover:bg-cyan-500/20"
                 >
-                  <span>{t.slug}</span>
-                  <span className="opacity-60 text-[9px]">
-                    {t.provenance === 'explicit' ? 'exp' : 'ctx'}
-                  </span>
-                </span>
+                  #{slug}
+                </button>
               ))}
             </div>
-            <form onSubmit={handleAddExplicitTag} className="flex items-center gap-1 pt-1">
+            <form onSubmit={handleAddExplicitTag} className="flex items-center gap-1">
               <input
                 type="text"
                 value={newTagInput}
                 onChange={(e) => setNewTagInput(e.target.value)}
-                placeholder="Add explicit domain tag…"
+                placeholder="Add domain tag…"
                 className="flex-1 px-2 py-1 text-[11px] rounded border border-white/15 bg-black/25 outline-none"
               />
               <button
@@ -1300,126 +1434,99 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
             </form>
           </div>
 
-          {/* 3-Dimension Similarity Breakdown */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-[11px] font-semibold">
-              <span className="flex items-center gap-1">
-                <Sparkles className="w-3.5 h-3.5 text-violet-400" />
-                Nearest Visions (3D Similarity)
-              </span>
-            </div>
-            <div className="grid grid-cols-3 gap-1 text-[10px] opacity-80">
-              <label className="flex flex-col">
-                In ({Math.round(weights.input * 100)}%)
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={weights.input}
-                  onChange={(e) => setWeights((w) => ({ ...w, input: Number(e.target.value) }))}
-                />
-              </label>
-              <label className="flex flex-col">
-                Out ({Math.round(weights.output * 100)}%)
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={weights.output}
-                  onChange={(e) => setWeights((w) => ({ ...w, output: Number(e.target.value) }))}
-                />
-              </label>
-              <label className="flex flex-col">
-                Dom ({Math.round(weights.domain * 100)}%)
-                <input
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={weights.domain}
-                  onChange={(e) => setWeights((w) => ({ ...w, domain: Number(e.target.value) }))}
-                />
-              </label>
-            </div>
+          {/* Nearest Visions Similarity Breakdown */}
+          {selectedEntity.vision && similarityList.length > 0 && (
             <div className="space-y-1.5">
+              <div className="flex items-center gap-1 text-[11px] font-semibold">
+                <Sparkles className="w-3.5 h-3.5 text-violet-400" />
+                Nearest Visions
+              </div>
+              <div className="grid grid-cols-3 gap-1 text-[9px] opacity-75">
+                <label className="flex flex-col">
+                  In {Math.round(weights.input * 100)}%
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={weights.input}
+                    onChange={(e) => setWeights((w) => ({ ...w, input: Number(e.target.value) }))}
+                  />
+                </label>
+                <label className="flex flex-col">
+                  Out {Math.round(weights.output * 100)}%
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={weights.output}
+                    onChange={(e) => setWeights((w) => ({ ...w, output: Number(e.target.value) }))}
+                  />
+                </label>
+                <label className="flex flex-col">
+                  Dom {Math.round(weights.domain * 100)}%
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={weights.domain}
+                    onChange={(e) => setWeights((w) => ({ ...w, domain: Number(e.target.value) }))}
+                  />
+                </label>
+              </div>
               {similarityList.map((sim) => {
-                const other = visions.find((v) => v.id === sim.rightVisionId);
+                const other = entityById.get(sim.rightVisionId);
                 if (!other) return null;
                 return (
                   <button
                     key={sim.rightVisionId}
                     type="button"
-                    onClick={() => focusOnVision(other.id)}
-                    className="w-full text-left p-2 rounded-lg border border-white/10 hover:bg-white/10 space-y-1"
+                    onClick={() => {
+                      onSelectNode(other.id);
+                      flyToCoordinate(other.coord, 320);
+                    }}
+                    className="w-full text-left p-1.5 rounded border border-white/10 hover:bg-white/10 text-[11px]"
                   >
-                    <div className="flex items-center justify-between text-[11px] font-medium">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="truncate">{other.title}</span>
-                      <span className="font-mono text-emerald-400">
-                        {Math.round(sim.aggregate * 100)}%
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 text-[10px] font-mono opacity-75">
-                      <span>In:{sim.inputSimilarity !== null ? `${Math.round(sim.inputSimilarity * 100)}%` : 'n/a'}</span>
-                      <span>Out:{sim.outputSimilarity !== null ? `${Math.round(sim.outputSimilarity * 100)}%` : 'n/a'}</span>
-                      <span>Dom:{sim.domainSimilarity !== null ? `${Math.round(sim.domainSimilarity * 100)}%` : 'n/a'}</span>
+                      <span className="font-mono text-emerald-400">{Math.round(sim.aggregate * 100)}%</span>
                     </div>
                   </button>
                 );
               })}
-              {similarityList.length === 0 && (
-                <div className="text-[11px] opacity-60">Add another vision to compare similarity.</div>
-              )}
             </div>
-          </div>
+          )}
 
-          {/* Capability Autocomplete (when capabilities handle is empty) */}
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-[11px] font-semibold">
-              <span className="flex items-center gap-1">
+          {/* Capability Autocomplete for Visions */}
+          {selectedEntity.vision && suggestions.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1 text-[11px] font-semibold">
                 <Wand2 className="w-3.5 h-3.5 text-cyan-400" />
-                Capability Suggestions
-              </span>
-              <span className="text-[10px] opacity-65">
-                {selectedAttachedCaps.length === 0 ? 'Empty handle' : `${selectedAttachedCaps.length} attached`}
-              </span>
-            </div>
-            {loadingSuggestions && suggestions.length === 0 ? (
-              <div className="text-[11px] opacity-60">Ranking capabilities by domain similarity…</div>
-            ) : suggestions.length > 0 ? (
-              <div className="space-y-1.5">
-                {suggestions.map((sug) => (
-                  <div
-                    key={sug.capabilityId}
-                    className="p-2 rounded-lg border border-white/10 bg-black/20 space-y-1"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[11px] font-medium truncate">{sug.capabilityName}</span>
-                      <span className="text-[10px] font-mono text-cyan-400">
-                        {Math.round(sug.score * 100)}%
-                      </span>
-                    </div>
-                    <div className="text-[10px] opacity-70 leading-snug">{sug.explanation}</div>
-                    {onAttachCapability && (
-                      <button
-                        type="button"
-                        onClick={() => onAttachCapability(selectedVision, sug)}
-                        className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-medium rounded border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25"
-                      >
-                        <Plus className="w-3 h-3" />
-                        Attach Capability
-                      </button>
-                    )}
+                Suggested Capabilities
+              </div>
+              {suggestions.map((sug) => (
+                <div key={sug.capabilityId} className="p-1.5 rounded border border-white/10 bg-black/20 space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="truncate font-medium">{sug.capabilityName}</span>
+                    <span className="font-mono text-[10px] text-cyan-400">{Math.round(sug.score * 100)}%</span>
                   </div>
-                ))}
-              </div>
-            ) : (
-              <div className="text-[11px] opacity-60">
-                No matching capabilities found yet. Add domain tags to improve suggestions.
-              </div>
-            )}
-          </div>
+                  <div className="text-[10px] opacity-65">{sug.explanation}</div>
+                  {onAttachCapability && (
+                    <button
+                      type="button"
+                      onClick={() => onAttachCapability(selectedEntity.vision!, sug)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] rounded border border-cyan-500/40 bg-cyan-500/15 hover:bg-cyan-500/25"
+                    >
+                      <Plus className="w-3 h-3" />
+                      Attach
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>
