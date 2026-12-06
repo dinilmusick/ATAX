@@ -192,7 +192,7 @@ function safeAccounts(env,principal){
       account_id:entry.accountId??null,
       enabled:entry.enabled!==false,
       verified_identity:entry.verifiedIdentity??null,
-      identity:scrubSecretFields(normalizeAccountIdentity(entry.identityProfile,entry)),
+      identity:scrubSecretFields(entry.identity||normalizeAccountIdentity(entry.identityProfile,entry)),
       last_probe_ok:entry.lastProbeOk??null,
       last_probe_at:entry.lastProbeAt??null,
     }));
