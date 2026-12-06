@@ -546,7 +546,7 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
     // Project & frustum-cull visions + compute 3-tier LOD
     const projected: ProjectedNode[] = [];
     let visibleCount = 0;
-    const accentHex = theme.colors.accent || '#10B981';
+    const accentHex = theme.tokens.accent || '#10B981';
 
     for (const v of visions) {
       const coord = visionCoords.map.get(v.id) || {
@@ -776,13 +776,13 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
         const textW = ctx.measureText(title).width;
         ctx.fillStyle = theme.mode === 'light' ? 'rgba(255,255,255,0.85)' : 'rgba(10,14,22,0.82)';
         ctx.fillRect(n.screenX - textW / 2 - 6, labelY - 11, textW + 12, 16);
-        ctx.fillStyle = theme.colors.textPrimary || '#F8FAFC';
+        ctx.fillStyle = theme.tokens.text || '#F8FAFC';
         ctx.fillText(title, n.screenX, labelY);
 
         if (n.lod === 0 && (n.vision.domainTags?.length || 0) > 0) {
           const tagsPreview = (n.vision.domainTags || []).slice(0, 2).join(' · ');
           ctx.font = '500 10px Inter, system-ui, sans-serif';
-          ctx.fillStyle = theme.colors.textSecondary || '#94A3B8';
+          ctx.fillStyle = theme.tokens.textMuted || '#94A3B8';
           ctx.fillText(tagsPreview, n.screenX, labelY + 13);
         }
       }
@@ -1029,7 +1029,7 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
     <div
       ref={containerRef}
       className="relative w-full h-full overflow-hidden select-none"
-      style={{ background: theme.colors.canvasBackground || '#070B12' }}
+      style={{ background: theme.tokens.canvas || '#070B12' }}
     >
       <canvas
         ref={webglCanvasRef}
@@ -1050,9 +1050,9 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
       <div
         className="absolute top-3 left-3 z-20 flex flex-wrap items-center gap-2 p-2 rounded-xl border backdrop-blur-md"
         style={{
-          background: `${theme.colors.surface || '#0F172A'}E6`,
-          borderColor: theme.colors.border || 'rgba(148,163,184,0.2)',
-          color: theme.colors.textPrimary || '#F8FAFC',
+          background: `${theme.tokens.canvasPanel || '#0F172A'}E6`,
+          borderColor: theme.tokens.nodeBorder || 'rgba(148,163,184,0.2)',
+          color: theme.tokens.text || '#F8FAFC',
         }}
       >
         <form onSubmit={handleSpatialSearch} className="flex items-center gap-1.5">
@@ -1139,9 +1139,9 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
         <div
           className="absolute top-16 left-3 z-20 px-3 py-1.5 rounded-lg text-[11px] border backdrop-blur-md"
           style={{
-            background: `${theme.colors.surface || '#0F172A'}E6`,
+            background: `${theme.tokens.canvasPanel || '#0F172A'}E6`,
             borderColor: 'rgba(6,182,212,0.45)',
-            color: theme.colors.textPrimary || '#F8FAFC',
+            color: theme.tokens.text || '#F8FAFC',
           }}
         >
           {autoGroupMessage}
@@ -1153,9 +1153,9 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
         <div
           className="absolute top-16 left-3 z-20 w-72 max-h-64 overflow-y-auto rounded-xl border p-2 space-y-1 backdrop-blur-md"
           style={{
-            background: `${theme.colors.surface || '#0F172A'}F0`,
-            borderColor: theme.colors.border || 'rgba(148,163,184,0.2)',
-            color: theme.colors.textPrimary || '#F8FAFC',
+            background: `${theme.tokens.canvasPanel || '#0F172A'}F0`,
+            borderColor: theme.tokens.nodeBorder || 'rgba(148,163,184,0.2)',
+            color: theme.tokens.text || '#F8FAFC',
           }}
         >
           <div className="flex items-center justify-between text-[11px] font-semibold opacity-75 px-1">
@@ -1191,9 +1191,9 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
       <div
         className="absolute bottom-3 left-3 z-20 flex items-center gap-3 px-3 py-1.5 rounded-lg border text-[11px] backdrop-blur-md"
         style={{
-          background: `${theme.colors.surface || '#0F172A'}DD`,
-          borderColor: theme.colors.border || 'rgba(148,163,184,0.2)',
-          color: theme.colors.textSecondary || '#94A3B8',
+          background: `${theme.tokens.canvasPanel || '#0F172A'}DD`,
+          borderColor: theme.tokens.nodeBorder || 'rgba(148,163,184,0.2)',
+          color: theme.tokens.textMuted || '#94A3B8',
         }}
       >
         <span className="flex items-center gap-1 font-medium">
@@ -1212,9 +1212,9 @@ export const VisionsDomainSpace3D: React.FC<VisionsDomainSpace3DProps> = ({
         <div
           className="absolute top-3 right-3 bottom-3 z-20 w-80 overflow-y-auto rounded-xl border p-3.5 space-y-3.5 backdrop-blur-md"
           style={{
-            background: `${theme.colors.surface || '#0F172A'}F2`,
-            borderColor: theme.colors.border || 'rgba(148,163,184,0.25)',
-            color: theme.colors.textPrimary || '#F8FAFC',
+            background: `${theme.tokens.canvasPanel || '#0F172A'}F2`,
+            borderColor: theme.tokens.nodeBorder || 'rgba(148,163,184,0.25)',
+            color: theme.tokens.text || '#F8FAFC',
           }}
         >
           <div className="flex items-start justify-between gap-2">
