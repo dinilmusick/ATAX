@@ -30,7 +30,6 @@ export async function loadMcpRuntimeConfig(bootstrapEnv,open=openLedger) {
     resolved[key]=value;
   }
   const used=new Set();
-  const accountIdentities={};
   for(const account of config.accounts){
     if(!obj(account)||typeof account.provider!=='string'||
        !/^[a-z][a-z0-9_-]{1,63}$/.test(account.provider)||
@@ -62,30 +61,7 @@ export async function loadMcpRuntimeConfig(bootstrapEnv,open=openLedger) {
         resolved['SUPABASE_ORG_SLUG_'+account.alias]=account.accountId;
       }
     }
-    accountIdentities[name]={
-      id:typeof account.id==='string'?account.id:null,
-      provider:account.provider,
-      alias:account.alias,
-      accountId:account.accountId??null,
-      enabled:account.enabled!==false,
-      metadata:obj(account.metadata)?account.metadata:{},
-      policyConstraints:obj(account.policyConstraints)?account.policyConstraints:{},
-      verifiedIdentity:typeof account.verifiedIdentity==='string'?account.verifiedIdentity:null,
-      canonicalUsername:typeof account.canonicalUsername==='string'?account.canonicalUsername:null,
-      displayName:typeof account.displayName==='string'?account.displayName:null,
-      accountName:typeof account.accountName==='string'?account.accountName:null,
-      primaryEmail:typeof account.primaryEmail==='string'?account.primaryEmail:null,
-      organizationName:typeof account.organizationName==='string'?account.organizationName:null,
-      verificationStatus:typeof account.verificationStatus==='string'?account.verificationStatus:null,
-      verifiedAt:typeof account.verifiedAt==='string'?account.verifiedAt:null,
-      identityProfile:obj(account.identityProfile)?account.identityProfile:{},
-      lastProbeOk:typeof account.lastProbeOk==='boolean'?account.lastProbeOk:null,
-      lastProbeStatus:typeof account.lastProbeStatus==='number'?account.lastProbeStatus:null,
-      lastProbeSummary:typeof account.lastProbeSummary==='string'?account.lastProbeSummary:null,
-      lastProbeAt:typeof account.lastProbeAt==='string'?account.lastProbeAt:null,
-    };
   }
-  resolved.__accountIdentities=accountIdentities;
   return resolved;
 }
 

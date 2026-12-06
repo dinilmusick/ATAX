@@ -15,6 +15,10 @@ export interface NormalizedUsageSnapshot {
   hard_limit: number | null;
   soft_limit: number | null;
   concurrency_remaining: number | null;
+  rate_limit_remaining: number | null;
+  rate_limit_limit: number | null;
+  rate_limit_reset_at: string | null;
+  rate_limit_reset_elapsed: boolean;
   health_state: 'healthy' | 'degraded' | 'unhealthy';
   consecutive_errors: number;
   note: string | null;
@@ -40,15 +44,18 @@ export interface ComputeRequestContract {
   region?: string;
   visibility?: 'public' | 'private';
   sourceProvider?: string;
+  repository?: string;
   requiresExternalRepoIntegration?: boolean;
   preferredProviders?: string[];
   explicitAccount?: { provider: string; alias: string };
+  fmrlAccount?: { provider: string; alias: string };
   securityConstraints?: { requireIsolatedRunner?: boolean; [k: string]: unknown };
   localRuntimeAvailable?: boolean;
   localRuntimeAuthorized?: boolean;
   localRuntimeSufficient?: boolean;
   requireRemoteEvidence?: boolean;
   allowDirectPrivateGithubActions?: boolean;
+  useFmrlForGithubPrivate?: boolean;
   forceFmrl?: boolean;
   mode?: string;
 }
@@ -72,8 +79,16 @@ export interface RoutingCandidateResult {
   reset_at: string | null;
   confidence: string;
   health_state: string;
+  dispatch_count?: number;
   contract: Record<string, unknown> | null;
   usage: NormalizedUsageSnapshot | null;
+}
+
+export interface FmrlWorkspaceAccountRef {
+  provider: string;
+  alias: string;
+  identity: string | null;
+  account_id: string | null;
 }
 
 export function normalizeUsageSnapshot(
@@ -121,7 +136,10 @@ export function routeCicdExecution(
 ): {
   tier: string;
   execution_mode: string;
+  ci_execution_provider: string;
+  fmrl_workspace_account: FmrlWorkspaceAccountRef | null;
   selected: Partial<RoutingCandidateResult> | null;
+  ranked_candidates: Array<RoutingCandidateResult & { tier: string; execution_mode: string }>;
   candidates: RoutingCandidateResult[];
   fmrl_used: boolean;
   reason: string;
