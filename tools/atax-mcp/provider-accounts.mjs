@@ -1,4 +1,10 @@
 import {resolveAccountCapabilities,getProviderManifest} from './provider-manifests.mjs';
+import {
+  groupAccountsByCanonicalIdentity,
+  normalizeAccountIdentity,
+  resolveAccountIdentity,
+  scrubSecretFields,
+} from './account-identity.mjs';
 
 /** Named provider credentials for one ATAX Worker. Tokens never leave this module. */
 const PREFIX = Object.freeze({
@@ -28,7 +34,7 @@ const PAGES_NAME = /^[a-z0-9][a-z0-9-]{0,56}[a-z0-9]$/;
 const REPO_FULL = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/;
 const tool = (name,description,scope,inputSchema,invoke)=>({name,description,scope,inputSchema,invoke});
 const schema = (properties={},required=[])=>({type:'object',properties,required,additionalProperties:false});
-const accountArg = {type:'string',maxLength:48,description:'Optional named account alias (GH_KEY_<ALIAS> or CF_KEY_<ALIAS>); required when multiple accounts are configured'};
+const accountArg = {type:'string',maxLength:128,description:'Optional named account alias, username, email, display name, or provider account ID; required when multiple distinct accounts are configured'};
 const accountSchema = (other={},required=[])=>schema({account:accountArg,...other},required);
 
 /** A single configured owner may use provider credentials; OAuth subjects are verified by the gateway. */
@@ -139,6 +145,7 @@ export function resolveProviderAccount(env,principal,provider,requested) {
   if(!alias && names.length>1)throw new Error('Specify an account alias when multiple accounts are configured');
   throw new Error('Provider account unavailable or not authorized');
 }
+
 function safeAccounts(env,principal){
   const standard=Object.keys(PREFIX).map(provider=>({provider,aliases:availableAccounts(env,principal,provider),kind:'provider'}));
   const computeProviders=new Set();
@@ -175,30 +182,109 @@ function safeAccounts(env,principal){
     provider,
     aliases:[...set].sort(),
   }));
+
+  const unifiedEntries=isOwnerPrincipal(env,principal)?[...collectAllUnifiedEntries(env).values()]:[];
+  const identities=unifiedEntries
+    .sort((a,b)=>a.provider.localeCompare(b.provider)||a.alias.localeCompare(b.alias))
+    .map(entry=>({
+      provider:entry.provider,
+      alias:entry.alias,
+      account_id:entry.accountId??null,
+      enabled:entry.enabled!==false,
+      verified_identity:entry.verifiedIdentity??null,
+      identity:scrubSecretFields(normalizeAccountIdentity(entry.identityProfile,entry)),
+      last_probe_ok:entry.lastProbeOk??null,
+      last_probe_at:entry.lastProbeAt??null,
+    }));
+  const canonical_identities=groupAccountsByCanonicalIdentity(unifiedEntries).map(g=>({
+    canonical_key:g.canonicalKey,
+    provider:g.provider,
+    aliases:g.entries.map(x=>x.entry.alias).sort(),
+    identity:scrubSecretFields(g.identity),
+  }));
+
   return {
     accounts:[...standard,{provider:'compute',kind:'compute',providers:[...computeProviders].sort().map(provider=>({provider,aliases:availableComputeAccounts(env,principal,provider)}))}],
     inference,
+    identities,
+    canonical_identities,
   };
 }
 
 function collectAllUnifiedEntries(env) {
   const byKey=new Map();
+  const persistedByKey=env?.__accountIdentities&&typeof env.__accountIdentities==='object'?env.__accountIdentities:{};
   const upsert=(entry)=>{
     if(!entry||!PROVIDER_ID.test(entry.provider)||!ALIAS.test(entry.alias)||typeof entry.token!=='string'||!entry.token.trim())return;
     const k=`${entry.provider}:${entry.alias}`;
     const prev=byKey.get(k)||{};
+    const persisted=persistedByKey[k]||{};
+    const mergedIdentityProfile={
+      ...(prev.identityProfile||{}),
+      ...(persisted.identityProfile||{}),
+      ...(entry.identityProfile||{}),
+    };
+    const mergedMetadata={...(prev.metadata||{}),...(persisted.metadata||{}),...(entry.metadata||{})};
+    const mergedPolicy={...(prev.policyConstraints||{}),...(persisted.policyConstraints||{}),...(entry.policyConstraints||{})};
+    const accountId=entry.accountId??prev.accountId??persisted.accountId??null;
+    const verifiedIdentity=entry.verifiedIdentity??prev.verifiedIdentity??persisted.verifiedIdentity??null;
+    const lastProbeOk=entry.lastProbeOk??prev.lastProbeOk??persisted.lastProbeOk??null;
+    const lastProbeAt=entry.lastProbeAt??prev.lastProbeAt??persisted.lastProbeAt??null;
+    const lastProbeStatus=entry.lastProbeStatus??prev.lastProbeStatus??persisted.lastProbeStatus??null;
+    const lastProbeSummary=entry.lastProbeSummary??prev.lastProbeSummary??persisted.lastProbeSummary??null;
+    const canonicalUsername=entry.canonicalUsername??prev.canonicalUsername??persisted.canonicalUsername??null;
+    const displayName=entry.displayName??prev.displayName??persisted.displayName??null;
+    const accountName=entry.accountName??prev.accountName??persisted.accountName??null;
+    const primaryEmail=entry.primaryEmail??prev.primaryEmail??persisted.primaryEmail??null;
+    const organizationName=entry.organizationName??prev.organizationName??persisted.organizationName??null;
+    const verificationStatus=entry.verificationStatus??prev.verificationStatus??persisted.verificationStatus??null;
+    const verifiedAt=entry.verifiedAt??prev.verifiedAt??persisted.verifiedAt??null;
+    const identity=normalizeAccountIdentity(
+      {
+        ...mergedIdentityProfile,
+        ...(canonicalUsername?{canonical_username:canonicalUsername}:{}),
+        ...(displayName?{display_name:displayName}:{}),
+        ...(accountName?{account_name:accountName}:{}),
+        ...(primaryEmail?{primary_email:primaryEmail}:{}),
+        ...(organizationName?{organization_name:organizationName}:{}),
+        ...(verificationStatus?{verification_status:verificationStatus}:{}),
+        ...(verifiedAt?{verified_at:verifiedAt}:{}),
+      },
+      {
+        provider:entry.provider,
+        alias:entry.alias,
+        accountId,
+        verifiedIdentity,
+        metadata:mergedMetadata,
+        lastProbeOk,
+        lastProbeStatus,
+        lastProbeAt,
+      }
+    );
+
     byKey.set(k,{
-      id:entry.id??prev.id??null,
+      id:entry.id??prev.id??persisted.id??null,
       provider:entry.provider,
       alias:entry.alias,
       token:entry.token,
-      accountId:entry.accountId??prev.accountId??null,
-      metadata:{...(prev.metadata||{}),...(entry.metadata||{})},
-      policyConstraints:{...(prev.policyConstraints||{}),...(entry.policyConstraints||{})},
-      verifiedIdentity:entry.verifiedIdentity??prev.verifiedIdentity??null,
-      lastProbeOk:entry.lastProbeOk??prev.lastProbeOk??null,
-      lastProbeAt:entry.lastProbeAt??prev.lastProbeAt??null,
-      enabled:entry.enabled!==false,
+      accountId:accountId??identity.provider_account_id??null,
+      metadata:mergedMetadata,
+      policyConstraints:mergedPolicy,
+      verifiedIdentity:verifiedIdentity??identity.verified_identity??null,
+      canonicalUsername:identity.canonical_username,
+      displayName:identity.display_name,
+      accountName:identity.account_name,
+      primaryEmail:identity.primary_email,
+      organizationName:identity.organization_name,
+      verificationStatus:identity.verification_status,
+      verifiedAt:identity.verified_at,
+      identityProfile:mergedIdentityProfile,
+      identity,
+      lastProbeOk,
+      lastProbeStatus,
+      lastProbeSummary,
+      lastProbeAt,
+      enabled:entry.enabled!==undefined?entry.enabled!==false:persisted.enabled!==undefined?persisted.enabled!==false:true,
     });
   };
   for(const [provider,prefixes] of Object.entries({...PREFIX,...EXTRA_PREFIX})) {
@@ -272,7 +358,10 @@ export function buildUnifiedAccounts(env,principal,usageRows=[]) {
         metadata:entry.metadata||{},
         policyConstraints:entry.policyConstraints||{},
         verifiedIdentity:entry.verifiedIdentity||null,
+        identity:scrubSecretFields(entry.identity),
         lastProbeOk:entry.lastProbeOk??null,
+        lastProbeStatus:entry.lastProbeStatus??null,
+        lastProbeSummary:entry.lastProbeSummary??null,
         lastProbeAt:entry.lastProbeAt??null,
         capabilities,
         usageSnapshots:usageMap,
@@ -295,6 +384,48 @@ export function resolveUnifiedCredential(env,principal,providerRaw,requestedAlia
   if(!alias&&entries.length>1)throw new Error('Specify an account alias when multiple accounts are configured');
   throw new Error('Provider account unavailable or not authorized');
 }
+
+export async function resolveUnifiedCredentialAsync(env,principal,providerRaw,requestedIdentifier=null,options={}) {
+  if(!isOwnerPrincipal(env,principal))throw new Error('Provider account unavailable or not authorized');
+  const provider=String(providerRaw||'').trim().toLowerCase();
+  if(!PROVIDER_ID.test(provider))throw new Error('Invalid provider identifier');
+  const entries=[...collectAllUnifiedEntries(env).values()].filter(e=>e.provider===provider);
+  const resolution=await resolveAccountIdentity({
+    entries,
+    provider,
+    identifier:requestedIdentifier??null,
+    identifierType:options.identifierType||'auto',
+    refresh:options.refresh!==false,
+    requireFresh:options.requireFresh===true,
+    maxAgeSeconds:options.maxAgeSeconds,
+    nowMs:options.nowMs,
+    fetcher:options.fetcher||fetch,
+    db:options.db||env?.__ledgerDb||null,
+    actorSubject:principal?.id||null,
+    probeFn:options.probeFn,
+  });
+  if(!resolution.ok) {
+    const err=new Error(resolution.error||'Provider account unavailable or not authorized');
+    err.code=resolution.status;
+    err.resolution=resolution;
+    throw err;
+  }
+  const found=entries.find(e=>e.alias===resolution.selected_alias);
+  if(!found)throw new Error('Provider account unavailable or not authorized');
+  return {...found,identity:resolution.identity,resolution};
+}
+
+export async function resolveProviderAccountAsync(env,principal,providerRaw,requestedIdentifier=null,options={}) {
+  const entry=await resolveUnifiedCredentialAsync(env,principal,providerRaw,requestedIdentifier,options);
+  return {
+    alias:entry.alias,
+    token:entry.token,
+    accountId:entry.accountId??null,
+    identity:entry.identity,
+    resolution:entry.resolution,
+  };
+}
+
 async function providerGet(fetcher,url,token) {
   const res=await fetcher(url,{method:'GET',redirect:'manual',headers:{
     authorization:'Bearer '+token,accept:'application/json','user-agent':'atax-mcp-control-plane'
@@ -648,7 +779,7 @@ async function cloudflarePagesGet(a,_db,p,ctx) {
   };
 }
 export const providerTools=[
-  tool('atax_provider_accounts_list','List configured owner-only GitHub, Cloudflare, Neon, Vercel, Supabase, compute, and AI inference aliases, never credentials.','atax:read',schema(),(_a,_db,p,ctx)=>safeAccounts(ctx.env,p)),
+  tool('atax_provider_accounts_list','List configured owner-only GitHub, Cloudflare, Neon, Vercel, Supabase, compute, and AI inference aliases along with normalized provider identities, never credentials.','atax:read',schema(),(_a,_db,p,ctx)=>safeAccounts(ctx.env,p)),
   tool('atax_cloudflare_accounts_list','Read Cloudflare accounts accessible to a selected owner secret.','atax:cloudflare:read',accountSchema(),cloudflareAccounts),
   tool('atax_cloudflare_workers_list','List Cloudflare Worker scripts with selected owner secret and account ID.','atax:cloudflare:read',accountSchema({account_id:{type:'string',maxLength:128}}),cloudflareWorkers),
   tool('atax_cloudflare_worker_inspect','Inspect a Cloudflare Worker active deployments, recent versions, and workers.dev subdomain status.','atax:cloudflare:read',accountSchema({account_id:{type:'string',maxLength:128},script_id:{type:'string',maxLength:128},version_limit:{type:'integer',minimum:1,maximum:20}},['script_id']),cloudflareWorkerInspect),
