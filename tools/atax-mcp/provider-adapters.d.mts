@@ -1,3 +1,13 @@
+import type { NormalizedProviderIdentity } from './provider-identity.mjs';
+
+export {
+  discoverProviderIdentity,
+  evaluateIdentityFreshness,
+  markIdentityStale,
+  refreshProviderIdentity,
+  areSameProviderIdentity,
+} from './provider-identity.mjs';
+
 export function probeProviderAccount(
   args: {
     provider: string;
@@ -19,6 +29,7 @@ export function probeProviderAccount(
   verifiedIdentity: string | null;
   computeSupported: boolean;
   inferenceSupported: boolean;
+  identity: NormalizedProviderIdentity;
 }>;
 
 export function fetchProviderUsageSnapshot(
