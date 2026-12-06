@@ -43,6 +43,11 @@ import {
   updateWorkflow,
 } from './tools/atax-mcp/visual-store.mjs';
 import { createSkillService } from './server/skills.ts';
+import {
+  comparePrimitiveTypeFields,
+  comparePrimitiveTypeVectors,
+  primitiveFieldsToVector,
+} from './server/primitiveTypeVector.ts';
 import { downloadThemeAsset } from './server/themeAssets.ts';
 import { createNodeOrchestrator } from './server/nodeOrchestrator.ts';
 import { spawnAndRoamAgents } from './server/ataxInferenceTrickle.ts';
@@ -168,6 +173,33 @@ async function handleSettings(req: express.Request, res: express.Response) {
 
 app.use('/api/settings', (req, res) => {
   void handleSettings(req, res);
+});
+
+app.post('/api/data-types/vectorize', (req, res) => {
+  try {
+    const vector = primitiveFieldsToVector(req.body?.fields);
+    res.json({ axes: ['number', 'boolean', 'string'], vector });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid primitive fields.' });
+  }
+});
+
+app.post('/api/data-types/distance', (req, res) => {
+  try {
+    const result = comparePrimitiveTypeVectors(req.body?.left, req.body?.right);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid primitive vectors.' });
+  }
+});
+
+app.post('/api/data-types/compare', (req, res) => {
+  try {
+    const result = comparePrimitiveTypeFields(req.body?.leftFields, req.body?.rightFields);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid primitive field sets.' });
+  }
 });
 
 app.get('/oauth/consent', (_req, res) => {
