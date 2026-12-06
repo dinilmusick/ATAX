@@ -124,7 +124,7 @@ id = "generic-api-key"
   description = "WorkSocket claim-generation SQL test uses a tokenizer identifier string, not a credential"
   condition = "AND"
   regexTarget = "match"
-  paths = ['''supabase/tests/worksocket-claim-generation\.integration\\.sql$''']
+  paths = ['''supabase/tests/worksocket-claim-generation\.integration\.sql$''']
   regexes = ['''utf8-byte-upper-bound-v1''']
 
   [[rules.allowlists]]
