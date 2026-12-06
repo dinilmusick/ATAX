@@ -67,7 +67,7 @@ const TOOLS = [...computeTools, ...inferenceTools, ...unifiedTools,
     status: { type: 'string', enum: ['draft', 'decomposing', 'ready', 'in_progress', 'completed', 'blocked', 'failed'] },
     autoDecompose: S.bool('Automatically enqueue/dispatch internal agent decomposition for vision/goal nodes (default true)'),
     metadata: { type: 'object', description: 'Optional structured metadata' },
-  }, ['level']), (a, db, p, ctx) => getOrchestrator(db, ctx?.env).upsertNode(a, p.id)),
+  }, ['level']), (a, db, p, ctx) => getOrchestrator(db, ctx?.env).upsertNode({...a, autoDecompose:false}, p.id)),
 
   tool('atax_query_graph', 'Query the unified WorkNode tree, available work sockets, and rolled-up bottom-level implementation metrics.', 'atax:read', one('query graph', {
     rootId: S.text('Optional root WorkNode UUID to scope subtree', 36),
