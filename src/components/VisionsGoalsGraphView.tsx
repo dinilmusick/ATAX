@@ -232,6 +232,7 @@ import {
 } from '../utils/graphSpawn';
 import { computeNodeTitleLayout, getNodeTitleWrapStyle } from '../utils/nodeTypography';
 import { useGraphInteraction } from '../hooks/useGraphInteraction';
+import { useSubstrateEvents } from '../hooks/useSubstrateEvents';
 import { IconButton } from './IconButton';
 import { Button } from './ui/Button';
 import { SelectInput, TextAreaInput, TextInput } from './ui/Surface';
@@ -982,30 +983,48 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     fetchData();
   }, [fetchData, refreshTick]);
 
-  // Smoothly animate roaming UnboundAgents and poll live agent state while agents are active
-  useEffect(() => {
-    const hasLiveAgents = activeAgents.some((a) =>
-      ['unbound', 'bound', 'hydrated', 'attached', 'running'].includes(a.status)
-    );
-    if (!hasLiveAgents) return undefined;
-    const roamTimer = window.setInterval(() => {
-      setRoamTick((t) => t + 1);
-    }, 1400);
-    const pollTimer = window.setInterval(() => {
-      void fetch('/api/substrate/agents')
-        .then((r) => (r.ok ? (r.json() as Promise<ActiveAgentsSubstrateResponse>) : null))
-        .then((payload) => {
-          if (payload && Array.isArray(payload.agents)) {
-            setActiveAgents(payload.agents);
+  // Event-driven live updates from Supabase Realtime (zero polling)
+  useSubstrateEvents({
+    tables: ['atax_agent_instances', 'atax_work_sockets', 'visions', 'goals', 'tasks', 'work_nodes'],
+    onEvent: (event) => {
+      if (event.table === 'atax_agent_instances') {
+        setRoamTick((t) => t + 1);
+        const rec = event.record;
+        const oldRec = event.oldRecord;
+        if (event.eventType === 'DELETE') {
+          const deletedId = String(oldRec?.agent_id || rec?.agent_id || '');
+          if (deletedId) {
+            setActiveAgents((prev) => prev.filter((a) => a.agentId !== deletedId));
           }
-        })
-        .catch(() => undefined);
-    }, 4000);
-    return () => {
-      window.clearInterval(roamTimer);
-      window.clearInterval(pollTimer);
-    };
-  }, [activeAgents]);
+          return;
+        }
+        if (rec && rec.agent_id) {
+          const mapped: AgentInstanceRecord = {
+            agentId: String(rec.agent_id),
+            modelId: String(rec.model_id || ''),
+            providerId: rec.provider_id ? String(rec.provider_id) : null,
+            status: String(rec.status || 'unbound'),
+            socketType: rec.socket_type ? String(rec.socket_type) : null,
+            socketId: rec.socket_id ? String(rec.socket_id) : null,
+            cyclesCompleted: Number(rec.cycles_completed ?? 0),
+            lastClosingMessage: rec.last_closing_message ? String(rec.last_closing_message) : null,
+            updatedAt: String(rec.updated_at || new Date().toISOString()),
+          };
+          setActiveAgents((prev) => {
+            const idx = prev.findIndex((a) => a.agentId === mapped.agentId);
+            if (idx >= 0) {
+              const next = [...prev];
+              next[idx] = mapped;
+              return next;
+            }
+            return [mapped, ...prev];
+          });
+        }
+        return;
+      }
+      void fetchData();
+    },
+  });
 
   const handleTriggerAgentSpawn = useCallback(async () => {
     if (spawningAgents) return;

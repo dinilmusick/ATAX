@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Activity, AlertTriangle, CheckCircle2, Clock, ExternalLink, PauseCircle, Server } from 'lucide-react';
 import type { ActiveWorkerFleetRecord, ActiveWorkersSubstrateResponse } from '../types/substrate';
+import { useSubstrateEvents } from '../hooks/useSubstrateEvents';
 
 interface ActiveWorkersViewProps {
   refreshTick: number;
@@ -40,7 +41,6 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
   const [data, setData] = useState<ActiveWorkersSubstrateResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<'all' | 'active' | 'stale' | 'draining' | 'disabled'>('all');
-  const [autoRefresh, setAutoRefresh] = useState(true);
 
   const loadWorkers = useCallback(async () => {
     onLoadingChange?.(true);
@@ -73,13 +73,12 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
     void loadWorkers();
   }, [loadWorkers, refreshTick]);
 
-  useEffect(() => {
-    if (!autoRefresh) return;
-    const timer = setInterval(() => {
+  const { connected: realtimeConnected } = useSubstrateEvents({
+    tables: ['atax_workers', 'atax_work_triggers'],
+    onEvent: () => {
       void loadWorkers();
-    }, 10_000);
-    return () => clearInterval(timer);
-  }, [autoRefresh, loadWorkers]);
+    },
+  });
 
   const workers = data?.workers ?? [];
   const triggers = data?.recentTriggers ?? [];
@@ -118,15 +117,14 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
             {data?.staleThresholdSeconds ?? 90}s.
           </p>
         </div>
-        <label className="flex items-center gap-2 text-xs text-[var(--atax-theme-text)]/80 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={autoRefresh}
-            onChange={(e) => setAutoRefresh(e.target.checked)}
-            className="accent-[var(--atax-theme-accent)]"
+        <span className="inline-flex items-center gap-2 text-xs text-[var(--atax-theme-text)]/80 font-mono">
+          <span
+            className={`w-2 h-2 rounded-full ${
+              realtimeConnected ? 'bg-emerald-400' : 'bg-amber-400'
+            }`}
           />
-          Auto-refresh (10s)
-        </label>
+          {realtimeConnected ? 'Realtime live stream' : 'Connecting stream…'}
+        </span>
       </div>
 
       {error && (

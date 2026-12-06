@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSettingsControlPlane, dispatchSettingsRequest } from './server/settingsControlPlane.ts';
 import { createSubstrateService } from './server/supabaseSubstrate.ts';
+import { createSubstrateEventsResponse } from './server/supabaseRealtimeBridge.ts';
 import {
   createHumanTaskWorkspaceService,
   dispatchHumanTaskRequest,
@@ -352,6 +353,39 @@ app.get('/api/substrate/agents', (_req, res) => {
     () => substrateService.getActiveAgents(),
     'Unable to query active agents from Supabase.'
   );
+});
+
+app.get('/api/substrate/events', (req, res) => {
+  const ac = new AbortController();
+  req.on('close', () => ac.abort());
+  const webRequest = new Request('http://localhost/api/substrate/events', {
+    method: 'GET',
+    signal: ac.signal,
+  });
+  const response = createSubstrateEventsResponse(
+    webRequest,
+    process.env as Record<string, string | undefined>
+  );
+  res.status(response.status);
+  response.headers.forEach((v, k) => res.setHeader(k, v));
+  if (!response.body) {
+    res.end();
+    return;
+  }
+  const reader = response.body.getReader();
+  void (async () => {
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) res.write(Buffer.from(value));
+      }
+    } catch {
+      // client closed or stream aborted
+    } finally {
+      res.end();
+    }
+  })();
 });
 
 app.post('/api/substrate/agents/spawn', async (req, res) => {
