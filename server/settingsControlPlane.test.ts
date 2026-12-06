@@ -127,7 +127,11 @@ test('valid passkey creates durable opaque cookie session; plaintext passkey nev
   assert.match(parsed.atax_settings_session,/^[0-9a-f]{64}$/);
   assert.equal(state.createdSessionHash?.length,64);
   assert.notEqual(state.createdSessionHash,parsed.atax_settings_session);
-  assert.match(cookie!,/HttpOnly/);\n  assert.match(cookie!,/Secure/);\n  assert.match(cookie!,/SameSite=None/);\n  assert.match(cookie!,/Partitioned/);\n});
+  assert.match(cookie!,/HttpOnly/);
+  assert.match(cookie!,/Secure/);
+  assert.match(cookie!,/SameSite=None/);
+  assert.match(cookie!,/Partitioned/);
+});
 
 test('proxy x-forwarded-host and x-forwarded-proto allow same-origin unlock and emit partitioned iframe cookie', async () => {
   const {controller} = makeFixture();
