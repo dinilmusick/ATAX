@@ -124,8 +124,9 @@ export function stemWord(raw) {
   let w = String(raw || '').toLowerCase().replace(/[^a-z0-9]/g, '');
   if (w.length < 4) return w;
   const rules = [
-    [/ization$/, 'ize'],
+    [/izations?$/, 'ize'],
     [/ational$/, 'ate'],
+    [/ators?$/, 'ate'],
     [/fulness$/, 'ful'],
     [/ousness$/, 'ous'],
     [/iveness$/, 'ive'],
@@ -148,6 +149,8 @@ export function stemWord(raw) {
     [/ied$/, 'y'],
     [/ers$/, ''],
     [/er$/, ''],
+    [/ors$/, ''],
+    [/or$/, ''],
     [/ed$/, ''],
     [/es$/, ''],
     [/s$/, ''],
