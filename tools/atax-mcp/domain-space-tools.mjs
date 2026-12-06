@@ -546,8 +546,10 @@ export const domainSpaceTools = [
     ),
     async (args) => {
       const explicitTags = (args.domain_tags || []).map(normalizeSlug).filter(Boolean);
-      const autoTags = extractTagsFromText(`${args.name || ''} ${args.text}`, 6);
-      const domainTags = Array.from(new Set([...explicitTags, ...autoTags])).slice(0, 12);
+      const domainTags =
+        explicitTags.length > 0
+          ? Array.from(new Set(explicitTags)).slice(0, 12)
+          : extractTagsFromText(`${args.name || ''} ${args.text}`, 6);
       const coord = projectTagsTo3D(domainTags);
 
       // Scan existing memories in the same 3D neighborhood for overlap / potential contradiction
