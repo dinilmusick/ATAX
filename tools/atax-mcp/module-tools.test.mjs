@@ -42,16 +42,47 @@ test('state.get is built into every module and reports source availability', asy
   assert.deepEqual(state.data.atax_query_graph.data, { nodes: [] });
 });
 
-test('agent spawning and autonomous sweep are excluded from every module', () => {
+test('agent spawning and autonomous sweep are excluded from every module', async () => {
   assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_agents_spawn'));
   assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_admin_sweep'));
   const generated = createModuleTools({
-    tools: [tool('atax_agents_spawn'), tool('atax_admin_sweep')],
+    tools: [tool('atax_agents_spawn'), tool('atax_admin_sweep'), tool('atax_visual_state_get')],
     invokeTool: async () => ({}),
     canUseScope: () => true,
   });
   for (const entry of generated) {
-    assert.deepEqual(entry.invoke({ operation: 'operations.list' }, {}, {}, {}).then
-      ? true : true, true);
+    const result = await entry.invoke({ operation: 'operations.list' }, {}, {}, {});
+    const names = result.operations.map((operation) => operation.name);
+    assert.ok(!names.includes('atax_agents_spawn'));
+    assert.ok(!names.includes('atax_admin_sweep'));
   }
+});
+
+test('module dispatch enforces operation-level scopes and rejects unknown operations', async () => {
+  const generated = createModuleTools({
+    tools: [tool('atax_visual_sticky_note_create', 'atax:write')],
+    invokeTool: async () => ({ content: [{ type: 'text', text: 'should not run' }] }),
+    canUseScope: (_principal, scope) => scope === 'atax:read',
+  });
+  const systems = generated.find((entry) => entry.name === 'atax_module_systems');
+  const listed = await systems.invoke({ operation: 'operations.list' }, {}, {}, {});
+  assert.ok(!listed.operations.some((operation) => operation.name === 'atax_visual_sticky_note_create'));
+  const denied = await systems.invoke({ operation: 'atax_visual_sticky_note_create' }, {}, {}, {});
+  assert.equal(denied.isError, true);
+  const unknown = await systems.invoke({ operation: 'not_registered' }, {}, {}, {});
+  assert.equal(unknown.isError, true);
+});
+
+test('vision upsert cannot trigger autonomous decomposition', async () => {
+  let received;
+  const generated = createModuleTools({
+    tools: [tool('atax_upsert_node', 'atax:write')],
+    invokeTool: async (_name, input) => { received = input; return { ok: true }; },
+    canUseScope: () => true,
+  });
+  const visions = generated.find((entry) => entry.name === 'atax_module_visions');
+  const denied = await visions.invoke({ operation: 'atax_upsert_node', input: { autoDecompose: true } }, {}, {}, {});
+  assert.equal(denied.isError, true);
+  await visions.invoke({ operation: 'atax_upsert_node', input: { level: 'task' } }, {}, {}, {});
+  assert.equal(received.autoDecompose, false);
 });
