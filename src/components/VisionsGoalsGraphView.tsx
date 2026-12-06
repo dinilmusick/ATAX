@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Loader2, RefreshCw } from 'lucide-react';
 import type {
+  AgentAttentionBeacon,
   AttachedCapabilityItem,
   CapabilityRecord,
   CapabilitySuggestionItem,
   GroupingBoxItem,
+  StickyNoteItem,
   VisionGraphNodeData,
   VisionsGoalsSubstrateResponse,
 } from '../types/substrate';
@@ -12,6 +14,7 @@ import {
   pullVisualStateFromServer,
   loadAttachedCapabilities,
   loadGroupingBoxes,
+  loadStickyNotes,
   saveAttachedCapabilities,
   syncVisualStateToServer,
 } from '../utils/graphAnnotations';
@@ -34,6 +37,8 @@ export function VisionsGoalsGraphView({
   const [substrate, setSubstrate] = useState<VisionsGoalsSubstrateResponse | null>(null);
   const [capabilities, setCapabilities] = useState<CapabilityRecord[]>([]);
   const [groupBoxes, setGroupBoxes] = useState<GroupingBoxItem[]>(() => loadGroupingBoxes());
+  const [stickyNotes, setStickyNotes] = useState<StickyNoteItem[]>(() => loadStickyNotes());
+  const [agentAttention, setAgentAttention] = useState<AgentAttentionBeacon | null>(null);
   const [attachedCapabilities, setAttachedCapabilities] = useState<AttachedCapabilityItem[]>(() =>
     loadAttachedCapabilities(),
   );
@@ -45,9 +50,10 @@ export function VisionsGoalsGraphView({
     onLoadingChange?.(true);
     setError(null);
     try {
-      const [graphRes, capsRes] = await Promise.all([
+      const [graphRes, capsRes, visualRes] = await Promise.all([
         fetch('/api/substrate/visions-goals', { cache: 'no-store' }),
         fetch('/api/substrate/capabilities', { cache: 'no-store' }).catch(() => null),
+        fetch('/api/substrate/visual-state', { cache: 'no-store' }).catch(() => null),
         pullVisualStateFromServer().catch(() => null),
       ]);
       if (!graphRes.ok) {
@@ -61,6 +67,17 @@ export function VisionsGoalsGraphView({
         if (Array.isArray(capsData?.capabilities)) {
           setCapabilities(capsData.capabilities as CapabilityRecord[]);
         }
+      }
+      if (visualRes && visualRes.ok) {
+        const vData = await visualRes.json().catch(() => ({}));
+        if (Array.isArray(vData?.stickyNotes)) {
+          setStickyNotes(vData.stickyNotes as StickyNoteItem[]);
+        } else {
+          setStickyNotes(loadStickyNotes());
+        }
+        setAgentAttention((vData?.agentAttention as AgentAttentionBeacon | null) ?? null);
+      } else {
+        setStickyNotes(loadStickyNotes());
       }
       setGroupBoxes(loadGroupingBoxes());
       setAttachedCapabilities(loadAttachedCapabilities());
@@ -163,6 +180,8 @@ export function VisionsGoalsGraphView({
           tasks={substrate?.tasks ?? []}
           edges={substrate?.edges ?? []}
           groupBoxes={groupBoxes}
+          stickyNotes={stickyNotes}
+          agentAttention={agentAttention}
           capabilities={capabilities}
           attachedCapabilities={attachedCapabilities}
           selectedNodeId={selectedNodeId}
