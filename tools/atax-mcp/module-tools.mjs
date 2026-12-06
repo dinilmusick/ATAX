@@ -96,7 +96,10 @@ export function createModuleTools({ tools, invokeTool, canUseScope }) {
         if (args.operation === 'atax_upsert_node' && input.autoDecompose === true) {
           return { isError: true, content: [{ type: 'text', text: 'ATAX does not spawn or schedule agents; autoDecompose must be false.' }] };
         }
-        return invokeTool(entry.name, input, principal, context.env, context.fetcher);
+        const safeInput = args.operation === 'atax_upsert_node'
+          ? { ...input, autoDecompose: false }
+          : input;
+        return invokeTool(entry.name, safeInput, principal, context.env, context.fetcher);
       },
     };
   });
