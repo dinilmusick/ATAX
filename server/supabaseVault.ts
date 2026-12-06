@@ -1071,7 +1071,8 @@ export function createVaultService(
       let finalRemaining = cicdEval.selected.remaining_native_quota ?? null;
       let finalReason = cicdEval.reason;
       let finalCiExecutionProvider = cicdEval.ci_execution_provider;
-      let finalFmrlAccount = cicdEval.fmrl_workspace_account ?? null;
+      let finalFmrlAccount: Record<string, unknown> | null =
+        (cicdEval.fmrl_workspace_account as Record<string, unknown> | null) ?? null;
       let attempts: unknown[] = [];
       let failoverUsed = false;
 
