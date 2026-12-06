@@ -128,11 +128,11 @@ id = "generic-api-key"
   regexes = ['''utf8-byte-upper-bound-v1''']
 
   [[rules.allowlists]]
-  description = "Unified platform tests use deterministic non-secret CircleCI and Bitbucket fixture tokens"
+  description = "Unified platform tests use deterministic non-secret CircleCI, Bitbucket, and GitLab fixture tokens"
   condition = "AND"
   regexTarget = "match"
   paths = ['''tools/atax-mcp/unified-platform\.test\.mjs$''']
-  regexes = ['''(?:CCIPAT_verysecret_circle_123456|bb_secret_987654)''']
+  regexes = ['''(?:CCIPAT_verysecret_circle_123456|CCIPAT_circle_secret_token_33333|bb_secret_987654|glpat-alpha-secret-token-11111|glpat-beta-secret-token-22222|glpat-verysecret-gitlab-123456)''']
 
 [[rules]]
 id = "gitlab-pat"
@@ -142,7 +142,7 @@ id = "gitlab-pat"
   condition = "AND"
   regexTarget = "match"
   paths = ['''tools/atax-mcp/unified-platform\.test\.mjs$''']
-  regexes = ['''glpat-(?:alpha-secret-token|beta-secret-token|verysecret-gitlab)''']
+  regexes = ['''glpat-(?:alpha-secret-token-11111|beta-secret-token-22222|alpha-secret-token|beta-secret-token|verysecret-gitlab-123456|verysecret-gitlab)''']
 
 [[rules]]
 id = "jwt"
