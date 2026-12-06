@@ -1,21 +1,54 @@
 #!/usr/bin/env python3
-"""Provision a disposable FMRL public bridge for private CI (ATAX is control-plane only).
+"""Provision, reuse, lease, and retire disposable FMRL public bridges for private CI.
 
-The private source is never copied into the public repository. The bridge
-contains only a workflow, stores a least-privilege token as an Actions secret,
-clones the private target at runtime, executes its workflow with act, and
-removes the checkout before the job ends.
+ATAX is control-plane only. Private source is never copied into the public
+repository. The bridge contains only a static workflow (and optional static
+writeback helpers), stores least-privilege tokens and target metadata as
+encrypted Actions secrets, clones the private target at runtime at an exact
+40-character commit SHA, executes checks, removes the checkout before the job
+ends, and enforces configurable retention, concurrency isolation, and
+independent 404 deletion verification.
 """
 from __future__ import annotations
-import argparse, base64, json, os, re, shutil, subprocess, sys, time, uuid
+
+import argparse
+import base64
+from datetime import datetime, timedelta, timezone
+import fcntl
+import hashlib
+import json
+import math
+import os
 from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+from typing import Any, Callable, Mapping
 from urllib import error, request
+import uuid
 
 API_ROOT = "https://api.github.com"
 HEADERS = {
     "Accept": "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
     "User-Agent": "atax-disposable-github-workspace",
+}
+
+DEFAULT_RETENTION_HOURS = 48.0
+MAX_RETENTION_HOURS = 720.0
+DEFAULT_LEASE_TTL_SECONDS = 3600
+ALIAS_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,47}$")
+REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+FMRL_NAME_RE = re.compile(r"^FMRL-[A-Za-z0-9-]+$")
+PURPOSE_BY_MODE = {
+    "direct": "ci",
+    "act": "ci",
+    "repair": "repair",
+    "artifact": "artifact",
+    "skill": "skill",
 }
 
 WORKFLOW = """name: Disposable FMRL Private CI
@@ -640,11 +673,129 @@ jobs:
           test ! -e target
 """
 
+WORKFLOW_SHA256 = hashlib.sha256(WORKFLOW.encode("utf-8")).hexdigest()
+
+
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def parse_iso(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    normalized = value.strip()
+    if normalized.endswith("Z"):
+        normalized = normalized[:-1] + "+00:00"
+    dt = datetime.fromisoformat(normalized)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def format_iso(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).isoformat()
+
+
+def resolve_retention_hours(
+    requested: float | None = None,
+    env: Mapping[str, str] | None = None,
+) -> float:
+    """Resolve configurable workspace retention interval in hours (0 = single-use)."""
+    environ = os.environ if env is None else env
+    raw = requested
+    if raw is None:
+        raw_str = environ.get("FMRL_RETENTION_HOURS") or environ.get("FMRL_POOL_TTL_HOURS")
+        if raw_str is None or not str(raw_str).strip():
+            return DEFAULT_RETENTION_HOURS
+        try:
+            raw = float(str(raw_str).strip())
+        except ValueError as exc:
+            raise SystemExit(f"Invalid FMRL_RETENTION_HOURS: {raw_str!r}") from exc
+    if not math.isfinite(raw) or raw < 0 or raw > MAX_RETENTION_HOURS:
+        raise SystemExit(
+            f"Retention hours must be between 0 and {int(MAX_RETENTION_HOURS)}."
+        )
+    return float(raw)
+
+
+def list_configured_github_accounts(env: Mapping[str, str] | None = None) -> list[str]:
+    """Discover configured GitHub account aliases across GH_KEY_*, GH_TOKEN_*, and CODING_REPO_TOKEN_*."""
+    environ = os.environ if env is None else env
+    aliases: set[str] = set()
+    for key, val in environ.items():
+        if not isinstance(val, str) or not val.strip():
+            continue
+        for prefix in ("GH_KEY_", "GH_TOKEN_", "CODING_REPO_TOKEN_"):
+            if key.startswith(prefix):
+                alias = key[len(prefix):]
+                if ALIAS_RE.fullmatch(alias):
+                    aliases.add(alias)
+    return sorted(aliases)
+
+
+def resolve_account_tokens(
+    account: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """Resolve management, secrets, private-clone, and independent-read tokens for an account."""
+    environ = os.environ if env is None else env
+    requested = (account or environ.get("FMRL_GITHUB_ACCOUNT") or "").strip().upper() or None
+    if requested is not None:
+        if not ALIAS_RE.fullmatch(requested):
+            raise SystemExit("Invalid GitHub account alias.")
+        mgmt = (
+            environ.get(f"CODING_REPO_TOKEN_{requested}")
+            or environ.get(f"GH_KEY_{requested}")
+            or environ.get(f"GH_TOKEN_{requested}")
+            or ""
+        ).strip()
+        if not mgmt:
+            raise SystemExit(f"Configured GitHub account {requested} is unavailable.")
+        return {
+            "alias": requested,
+            "management_token": mgmt,
+            "secrets_token": (
+                environ.get(f"FMRL_SECRETS_TOKEN_{requested}")
+                or environ.get("FMRL_SECRETS_TOKEN")
+                or ""
+            ).strip(),
+            "private_repo_token": (
+                environ.get(f"PRIVATE_REPO_TOKEN_{requested}")
+                or environ.get("PRIVATE_REPO_TOKEN")
+                or ""
+            ).strip(),
+            "independent_read_token": (
+                environ.get(f"GITHUB_INDEPENDENT_READ_TOKEN_{requested}")
+                or environ.get("GITHUB_INDEPENDENT_READ_TOKEN")
+                or ""
+            ).strip(),
+        }
+
+    default_mgmt = (environ.get("CODING_REPO_TOKEN") or "").strip()
+    aliases = list_configured_github_accounts(environ)
+    if default_mgmt:
+        alias = aliases[0] if len(aliases) == 1 else "DEFAULT"
+        return {
+            "alias": alias,
+            "management_token": default_mgmt,
+            "secrets_token": (environ.get("FMRL_SECRETS_TOKEN") or "").strip(),
+            "private_repo_token": (environ.get("PRIVATE_REPO_TOKEN") or "").strip(),
+            "independent_read_token": (environ.get("GITHUB_INDEPENDENT_READ_TOKEN") or "").strip(),
+        }
+
+    if len(aliases) == 1:
+        return resolve_account_tokens(aliases[0], environ)
+    if len(aliases) > 1:
+        raise SystemExit("Specify --account when multiple GitHub accounts are configured.")
+    raise SystemExit("Missing CODING_REPO_TOKEN for repository provisioning.")
+
+
 def token() -> str:
     value = os.environ.get("CODING_REPO_TOKEN")
     if not value:
         raise SystemExit("Missing CODING_REPO_TOKEN for repository provisioning.")
     return value
+
 
 def secrets_token() -> str:
     """Use a separate Secrets:write credential; never fall back to the provisioning token."""
@@ -653,7 +804,8 @@ def secrets_token() -> str:
         raise SystemExit("Missing FMRL_SECRETS_TOKEN for disposable repository Actions secret creation.")
     return value
 
-def api(path: str, bearer: str, method: str = "GET", payload=None):
+
+def api(path: str, bearer: str, method: str = "GET", payload: Any = None) -> Any:
     body = None if payload is None else json.dumps(payload).encode()
     req = request.Request(
         API_ROOT + path,
@@ -667,11 +819,14 @@ def api(path: str, bearer: str, method: str = "GET", payload=None):
                 return None
             return json.load(response)
     except error.HTTPError as exc:
-        # The source repository path or API error body can contain private
-        # target metadata. Never print it into public ATAX workflow logs.
         raise RuntimeError(f"GitHub API {method} operation failed (HTTP {exc.code}); target redacted") from None
 
-def verify_deleted_public_bridge(repository: str) -> None:
+
+def verify_deleted_public_bridge(
+    repository: str,
+    independent_token: str | None = None,
+    pre_deleted_confirmed: bool = False,
+) -> None:
     """Check public repository absence without reusing the provisioning token."""
     req = request.Request(API_ROOT + f"/repos/{repository}", headers=HEADERS)
     for attempt in range(5):
@@ -681,15 +836,513 @@ def verify_deleted_public_bridge(repository: str) -> None:
         except error.HTTPError as exc:
             if exc.code == 404:
                 return
+            if exc.code in (403, 429) and pre_deleted_confirmed and independent_token:
+                try:
+                    api(f"/repos/{repository}", independent_token)
+                except RuntimeError as second:
+                    if "HTTP 404" in str(second):
+                        return
+                raise RuntimeError(f"Independent authenticated FMRL deletion check failed for {repository}") from None
             raise RuntimeError(f"Independent FMRL deletion check failed: HTTP {exc.code}") from None
         if attempt < 4:
             time.sleep(2)
     raise RuntimeError(f"FMRL deletion not confirmed by anonymous GitHub GET: {repository}")
 
 
+def delete_and_verify_workspace(
+    repository: str,
+    bearer: str,
+    independent_token: str | None = None,
+) -> dict[str, Any]:
+    """Delete an FMRL repository and independently verify its absence (404)."""
+    if repository.lower() == "dinilmusick/atax":
+        raise RuntimeError("Refusing to delete ATAX control-plane repository.")
+    name = repository.split("/")[-1]
+    if not FMRL_NAME_RE.fullmatch(name):
+        raise RuntimeError(f"Refusing to delete non-FMRL repository: {repository}")
+
+    pre_deleted_confirmed = False
+    if independent_token and independent_token != bearer:
+        before = api(f"/repos/{repository}", independent_token)
+        if not before or str(before.get("full_name", "")).lower() != repository.lower():
+            raise RuntimeError(f"Independent reader did not confirm repository before deletion: {repository}")
+        pre_deleted_confirmed = True
+
+    try:
+        api(f"/repos/{repository}", bearer, "DELETE")
+    except RuntimeError as exc:
+        if "HTTP 404" not in str(exc):
+            raise
+
+    try:
+        api(f"/repos/{repository}", bearer)
+    except RuntimeError as exc:
+        if "HTTP 404" not in str(exc):
+            raise
+    else:
+        raise RuntimeError(f"FMRL delete verification failed: repository still exists via authenticated API: {repository}")
+
+    verify_deleted_public_bridge(
+        repository,
+        independent_token=independent_token,
+        pre_deleted_confirmed=pre_deleted_confirmed,
+    )
+    return {"repository": repository, "deleted": True, "cleanup_verified": True}
+
+
+def default_state_path(env: Mapping[str, str] | None = None) -> Path:
+    environ = os.environ if env is None else env
+    configured = environ.get("FMRL_STATE_PATH", "").strip()
+    if configured:
+        return Path(configured)
+    return Path.home() / ".cache" / "atax" / "fmrl-workspaces.json"
+
+
+class WorkspaceRegistry:
+    """Concurrency-safe file-locked registry for FMRL reusable workspaces."""
+
+    def __init__(self, path: Path | str | None = None) -> None:
+        self.path = Path(path) if path is not None else default_state_path()
+        self.lock_path = self.path.with_suffix(self.path.suffix + ".lock")
+
+    def _read_unlocked(self) -> dict[str, Any]:
+        if not self.path.exists():
+            return {"version": 1, "workspaces": {}}
+        data = json.loads(self.path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("workspaces"), dict):
+            return {"version": 1, "workspaces": {}}
+        return data
+
+    def _write_unlocked(self, data: dict[str, Any]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(f".tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
+        tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, self.path)
+
+    def transaction(self, fn: Callable[[dict[str, Any]], Any]) -> Any:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.lock_path, "a+", encoding="utf-8") as lock_fh:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
+            try:
+                state = self._read_unlocked()
+                result = fn(state)
+                self._write_unlocked(state)
+                return result
+            finally:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+
+    def snapshot(self) -> dict[str, Any]:
+        return self.transaction(lambda s: json.loads(json.dumps(s)))
+
+
+def purpose_for_mode(mode: str) -> str:
+    return PURPOSE_BY_MODE.get(mode, mode)
+
+
+def is_workspace_compatible(
+    record: Mapping[str, Any],
+    *,
+    owner: str,
+    account_alias: str,
+    source_repository: str,
+    purpose: str,
+    security_config_hash: str = WORKFLOW_SHA256,
+    now: datetime | None = None,
+) -> bool:
+    """Return True only if ownership, account, source, purpose, security, and lifecycle state match."""
+    current = now or utc_now()
+    if str(record.get("owner") or "").lower() != owner.lower():
+        return False
+    if str(record.get("account_alias") or "").upper() != account_alias.upper():
+        return False
+    if str(record.get("source_repository") or "").lower() != source_repository.lower():
+        return False
+    if str(record.get("purpose") or "") != purpose:
+        return False
+    if str(record.get("security_config_hash") or "") != security_config_hash:
+        return False
+    if record.get("public") is not True or record.get("secret_scope_isolated") is not True:
+        return False
+    if record.get("lifecycle_state") != "active":
+        return False
+    if record.get("active_run_id"):
+        return False
+    expires_at = parse_iso(record.get("expires_at"))
+    if expires_at is None or current >= expires_at:
+        return False
+    return True
+
+
+def verify_live_workspace_for_reuse(
+    workspace_repo: str,
+    *,
+    owner: str,
+    bearer: str,
+    expected_workflow_sha256: str = WORKFLOW_SHA256,
+) -> bool:
+    """Independently verify live GitHub visibility, owner, and static bridge workflow digest."""
+    try:
+        repo_meta = api(f"/repos/{workspace_repo}", bearer)
+    except RuntimeError:
+        return False
+    if not isinstance(repo_meta, dict):
+        return False
+    if str(repo_meta.get("full_name") or "").lower() != workspace_repo.lower():
+        return False
+    if repo_meta.get("private") is not False:
+        return False
+    live_owner = ((repo_meta.get("owner") or {}).get("login") or "").lower()
+    if live_owner and live_owner != owner.lower():
+        return False
+    try:
+        wf_meta = api(
+            f"/repos/{workspace_repo}/contents/.github/workflows/atax-private-ci.yml?ref=main",
+            bearer,
+        )
+    except RuntimeError:
+        return False
+    if not isinstance(wf_meta, dict) or wf_meta.get("encoding") != "base64":
+        return False
+    try:
+        decoded = base64.b64decode(wf_meta.get("content", "")).decode("utf-8")
+    except Exception:
+        return False
+    return hashlib.sha256(decoded.encode("utf-8")).hexdigest() == expected_workflow_sha256
+
+
+def _set_workspace_secrets(
+    *,
+    target: str,
+    secret_writer: str,
+    bearer: str,
+    clone_token: str,
+    source_repo: str,
+    source_is_private: bool,
+    target_ref: str,
+    event: str,
+    workflow: str,
+    mode: str,
+    branch: str = "",
+    command: str = "",
+    install: str = "",
+    working_directory: str = "",
+    output_path: str = "",
+) -> None:
+    if shutil.which("gh") is None:
+        raise SystemExit("GitHub CLI (gh) is required to configure the encrypted Actions secret.")
+
+    env = os.environ.copy()
+    for credential in ("CODING_REPO_TOKEN", "PRIVATE_REPO_TOKEN", "FMRL_SECRETS_TOKEN", "GITHUB_TOKEN"):
+        env.pop(credential, None)
+    env["GH_TOKEN"] = secret_writer
+
+    repair_secrets = (
+        (("FMRL_TARGET_BRANCH", branch), ("FMRL_REPAIR_WRITE_TOKEN", bearer))
+        if mode in ("repair", "artifact")
+        else ()
+    )
+    secret_items = (
+        ("PRIVATE_REPO_TOKEN", clone_token or ""),
+        ("FMRL_SOURCE_VISIBILITY", "private" if source_is_private else "public"),
+        ("FMRL_SKILL_COMMAND", command if mode == "skill" else ""),
+        ("FMRL_SKILL_INSTALL", install if mode == "skill" else ""),
+        ("FMRL_SKILL_WORKDIR", working_directory if mode == "skill" else ""),
+        ("FMRL_SKILL_OUTPUT", output_path if mode == "skill" else ""),
+        ("FMRL_TARGET_REPOSITORY", source_repo),
+        ("FMRL_TARGET_REF", target_ref),
+        ("FMRL_TARGET_EVENT", event),
+        ("FMRL_TARGET_WORKFLOW", workflow or "-"),
+        ("FMRL_EXECUTION_MODE", mode),
+    ) + repair_secrets
+
+    for secret_name, secret_value in secret_items:
+        for attempt in range(4):
+            try:
+                subprocess.run(
+                    ["gh", "secret", "set", secret_name, "--repo", target],
+                    input=secret_value,
+                    text=True,
+                    env=env,
+                    capture_output=True,
+                    check=True,
+                )
+                break
+            except subprocess.CalledProcessError as exc:
+                diagnostic = exc.stderr or "GitHub CLI returned a nonzero status"
+                for private_value in (clone_token, bearer, secret_writer, source_repo, target_ref, workflow):
+                    if private_value:
+                        diagnostic = diagnostic.replace(private_value, "[redacted]")
+                if "Resource not accessible by personal access token" in diagnostic:
+                    raise RuntimeError(
+                        "FMRL requires FMRL_SECRETS_TOKEN with repository Secrets: write "
+                        "access to newly created disposable repositories (GitHub HTTP 403). "
+                        "Reauthorize its scope; never expose clone credentials in public workflow inputs."
+                    ) from None
+                if attempt == 3:
+                    raise RuntimeError(
+                        "Cannot install required encrypted FMRL binding after 4 attempts: " + diagnostic[:500]
+                    ) from None
+                time.sleep(3 * (attempt + 1))
+
+
+def discover_workspaces(
+    bearer: str,
+    account_alias: str,
+    registry: WorkspaceRegistry | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Discover all FMRL-* workspaces on GitHub and classify lifecycle state against registry."""
+    current = now or utc_now()
+    user_info = api("/user", bearer) or {}
+    owner_login = str(user_info.get("login") or "")
+    remote_repos: list[dict[str, Any]] = []
+    page = 1
+    while True:
+        batch = api(f"/user/repos?affiliation=owner&per_page=100&page={page}", bearer)
+        if not isinstance(batch, list) or not batch:
+            break
+        for repo in batch:
+            name = str(repo.get("name") or "")
+            if name.startswith("FMRL-"):
+                remote_repos.append(repo)
+        if len(batch) < 100:
+            break
+        page += 1
+
+    state = registry.snapshot() if registry is not None else {"workspaces": {}}
+    records = state.get("workspaces", {})
+    seen: set[str] = set()
+    classified: list[dict[str, Any]] = []
+
+    for repo in remote_repos:
+        full_name = str(repo.get("full_name") or "")
+        seen.add(full_name.lower())
+        rec = records.get(full_name)
+        if rec is None:
+            classified.append({
+                "repository": full_name,
+                "owner": (repo.get("owner") or {}).get("login") or owner_login,
+                "account_alias": account_alias,
+                "lifecycle_state": "abandoned",
+                "reason": "untracked_remote_fmrl_repository",
+                "public": not bool(repo.get("private", False)),
+            })
+            continue
+        lifecycle = rec.get("lifecycle_state", "active")
+        expires_at = parse_iso(rec.get("expires_at"))
+        lease_expires_at = parse_iso(rec.get("lease_expires_at"))
+        if lifecycle == "in_use" and lease_expires_at is not None and current >= lease_expires_at:
+            lifecycle = "abandoned"
+        elif lifecycle == "active" and (expires_at is None or current >= expires_at):
+            lifecycle = "expired"
+        elif lifecycle == "retired":
+            lifecycle = "abandoned"
+        classified.append({**rec, "lifecycle_state": lifecycle})
+
+    for full_name, rec in records.items():
+        if full_name.lower() in seen:
+            continue
+        if str(rec.get("account_alias") or "").upper() != account_alias.upper():
+            continue
+        if rec.get("lifecycle_state") in ("retired", "cleanup_failed"):
+            continue
+        classified.append({**rec, "lifecycle_state": "abandoned", "reason": "missing_on_github"})
+
+    counts: dict[str, int] = {}
+    for item in classified:
+        st = str(item.get("lifecycle_state") or "unknown")
+        counts[st] = counts.get(st, 0) + 1
+    return {
+        "owner": owner_login,
+        "account_alias": account_alias,
+        "workspaces": classified,
+        "counts": counts,
+    }
+
+
+def cleanup_expired_and_abandoned(
+    bearer: str,
+    account_alias: str,
+    registry: WorkspaceRegistry,
+    *,
+    independent_token: str | None = None,
+    include_abandoned: bool = True,
+    include_failed: bool = True,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Delete expired, failed, and abandoned workspaces with independent 404 verification."""
+    current = now or utc_now()
+    discovered = discover_workspaces(bearer, account_alias, registry=registry, now=current)
+    target_states = {"expired", "retiring"}
+    if include_abandoned:
+        target_states.add("abandoned")
+    if include_failed:
+        target_states.add("failed")
+
+    deleted: list[str] = []
+    failed: list[dict[str, str]] = []
+    for item in discovered["workspaces"]:
+        if item.get("lifecycle_state") not in target_states:
+            continue
+        repo_name = item["repository"]
+        if item.get("reason") == "missing_on_github":
+            try:
+                verify_deleted_public_bridge(repo_name, independent_token=independent_token)
+                def _mark_missing_retired(state: dict[str, Any], rn: str = repo_name) -> None:
+                    if rn in state["workspaces"]:
+                        state["workspaces"][rn]["lifecycle_state"] = "retired"
+                        state["workspaces"][rn]["cleanup_verified"] = True
+                        state["workspaces"][rn]["active_run_id"] = None
+                registry.transaction(_mark_missing_retired)
+                deleted.append(repo_name)
+            except Exception as exc:
+                failed.append({"repository": repo_name, "error": str(exc)})
+            continue
+
+        try:
+            delete_and_verify_workspace(repo_name, bearer, independent_token=independent_token)
+            def _mark_retired(state: dict[str, Any], rn: str = repo_name) -> None:
+                entry = state["workspaces"].setdefault(rn, {"repository": rn, "account_alias": account_alias})
+                entry["lifecycle_state"] = "retired"
+                entry["cleanup_verified"] = True
+                entry["active_run_id"] = None
+                entry["retired_at"] = format_iso(current)
+            registry.transaction(_mark_retired)
+            deleted.append(repo_name)
+        except Exception as exc:
+            def _mark_failed(state: dict[str, Any], rn: str = repo_name) -> None:
+                entry = state["workspaces"].setdefault(rn, {"repository": rn, "account_alias": account_alias})
+                entry["lifecycle_state"] = "cleanup_failed"
+                entry["cleanup_verified"] = False
+            registry.transaction(_mark_failed)
+            failed.append({"repository": repo_name, "error": str(exc)})
+
+    result = {"deleted": deleted, "failed": failed}
+    if failed:
+        raise RuntimeError(
+            "FMRL cleanup verification failed for workspace(s): "
+            + ", ".join(f"{item['repository']} ({item['error']})" for item in failed)
+        )
+    return result
+
+
+def release_workspace(
+    workspace_repo: str,
+    *,
+    run_id: str,
+    bearer: str,
+    registry: WorkspaceRegistry,
+    outcome: str = "success",
+    checkout_cleaned: bool = True,
+    independent_token: str | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Release an active workspace lease; delete and verify 404 if failed, dirty, or expired."""
+    current = now or utc_now()
+
+    def _inspect_and_transition(state: dict[str, Any]) -> dict[str, Any]:
+        rec = state["workspaces"].get(workspace_repo)
+        if not rec:
+            return {"action": "delete", "reason": "unregistered"}
+        if rec.get("active_run_id") and rec["active_run_id"] != run_id:
+            raise RuntimeError(
+                f"Lease ownership mismatch for {workspace_repo}: active={rec['active_run_id']}, requested={run_id}"
+            )
+        expires_at = parse_iso(rec.get("expires_at"))
+        retention_hours = float(rec.get("retention_hours") or 0)
+        should_retire = (
+            outcome != "success"
+            or not checkout_cleaned
+            or retention_hours <= 0
+            or expires_at is None
+            or current >= expires_at
+        )
+        rec["active_run_id"] = None
+        rec["lease_expires_at"] = None
+        rec["last_outcome"] = outcome
+        rec["last_used_at"] = format_iso(current)
+        if should_retire:
+            rec["lifecycle_state"] = "retiring"
+            return {"action": "delete", "reason": "failed_or_expired_or_single_use"}
+        rec["lifecycle_state"] = "active"
+        return {"action": "retained", "expires_at": rec["expires_at"]}
+
+    decision = registry.transaction(_inspect_and_transition)
+    if decision["action"] == "retained":
+        return {
+            "repository": workspace_repo,
+            "released": True,
+            "retained": True,
+            "lifecycle_state": "active",
+            "expires_at": decision["expires_at"],
+        }
+
+    delete_and_verify_workspace(workspace_repo, bearer, independent_token=independent_token)
+
+    def _finalize_retired(state: dict[str, Any]) -> None:
+        if workspace_repo in state["workspaces"]:
+            state["workspaces"][workspace_repo]["lifecycle_state"] = "retired"
+            state["workspaces"][workspace_repo]["cleanup_verified"] = True
+            state["workspaces"][workspace_repo]["retired_at"] = format_iso(current)
+
+    registry.transaction(_finalize_retired)
+    return {
+        "repository": workspace_repo,
+        "released": True,
+        "retained": False,
+        "deleted": True,
+        "cleanup_verified": True,
+        "lifecycle_state": "retired",
+    }
+
+
+def _select_reusable_candidate(
+    registry: WorkspaceRegistry,
+    *,
+    owner: str,
+    account_alias: str,
+    source_repository: str,
+    purpose: str,
+    run_id: str,
+    lease_ttl_seconds: int,
+    now: datetime,
+) -> dict[str, Any] | None:
+    def _claim(state: dict[str, Any]) -> dict[str, Any] | None:
+        for repo_name, rec in state["workspaces"].items():
+            if is_workspace_compatible(
+                rec,
+                owner=owner,
+                account_alias=account_alias,
+                source_repository=source_repository,
+                purpose=purpose,
+                security_config_hash=WORKFLOW_SHA256,
+                now=now,
+            ):
+                rec["lifecycle_state"] = "in_use"
+                rec["active_run_id"] = run_id
+                rec["lease_expires_at"] = format_iso(now + timedelta(seconds=lease_ttl_seconds))
+                rec["last_used_at"] = format_iso(now)
+                return dict(rec)
+        return None
+
+    return registry.transaction(_claim)
+
+
+def _unclaim_candidate(registry: WorkspaceRegistry, workspace_repo: str, run_id: str, new_state: str = "failed") -> None:
+    def _release(state: dict[str, Any]) -> None:
+        rec = state["workspaces"].get(workspace_repo)
+        if rec and rec.get("active_run_id") == run_id:
+            rec["active_run_id"] = None
+            rec["lease_expires_at"] = None
+            rec["lifecycle_state"] = new_state
+
+    registry.transaction(_release)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--source", required=True, help="Private source owner/name.")
+    parser.add_argument("--action", choices=("provision", "release", "cleanup", "discover"), default="provision")
+    parser.add_argument("--source", default="", help="Private source owner/name.")
     parser.add_argument("--target", default=None, help="FMRL-prefixed temporary public repo name.")
     parser.add_argument("--ref", default="", help="Exact target SHA or safe branch/tag to test.")
     parser.add_argument("--event", default="push", choices=("push", "pull_request", "workflow_dispatch"))
@@ -700,14 +1353,60 @@ def main() -> int:
     parser.add_argument("--working-directory", default="", help="Executable skill working directory.")
     parser.add_argument("--output-path", default="", help="Executable skill output artifact path.")
     parser.add_argument("--branch", default="", help="Exact private PR branch for lockfile or artifact repair.")
+    parser.add_argument("--account", default=None, help="Named GitHub account alias (GH_KEY_<ALIAS>).")
+    parser.add_argument("--retention-hours", type=float, default=None, help="Workspace retention interval in hours (0 = single-use).")
+    parser.add_argument("--reuse", action="store_true", help="Reuse an eligible compatible workspace if available.")
+    parser.add_argument("--run-id", default=None, help="Correlation run ID for exclusive workspace leasing.")
+    parser.add_argument("--outcome", default="success", choices=("success", "failure"), help="Execution outcome when releasing a workspace.")
+    parser.add_argument("--checkout-cleaned", action="store_true", default=True, help="Whether runner checkout cleanup succeeded.")
+    parser.add_argument("--no-checkout-cleaned", dest="checkout_cleaned", action="store_false")
+    parser.add_argument("--state-file", default=None, help="Optional workspace lifecycle state file path.")
     args = parser.parse_args()
 
+    registry = WorkspaceRegistry(args.state_file)
+
+    if args.action == "discover":
+        creds = resolve_account_tokens(args.account)
+        print(json.dumps(discover_workspaces(creds["management_token"], creds["alias"], registry=registry), indent=2))
+        return 0
+
+    if args.action == "cleanup":
+        creds = resolve_account_tokens(args.account)
+        res = cleanup_expired_and_abandoned(
+            creds["management_token"],
+            creds["alias"],
+            registry,
+            independent_token=creds["independent_read_token"] or creds["secrets_token"] or None,
+        )
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if args.action == "release":
+        if not args.target:
+            raise SystemExit("--target is required for release.")
+        if not args.run_id:
+            raise SystemExit("--run-id is required for release.")
+        creds = resolve_account_tokens(args.account)
+        res = release_workspace(
+            args.target,
+            run_id=args.run_id,
+            bearer=creds["management_token"],
+            registry=registry,
+            outcome=args.outcome,
+            checkout_cleaned=args.checkout_cleaned,
+            independent_token=creds["independent_read_token"] or creds["secrets_token"] or None,
+        )
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if not args.source:
+        raise SystemExit("--source is required.")
     if args.source.count("/") != 1 or any(not p for p in args.source.split("/")):
         raise SystemExit("--source must be owner/name.")
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", args.source):
+    if not REPO_RE.fullmatch(args.source):
         raise SystemExit("--source must be a safe owner/name.")
     target_name = args.target or ("FMRL-" + uuid.uuid4().hex[:12])
-    if not re.fullmatch(r"FMRL-[A-Za-z0-9-]+", target_name):
+    if not FMRL_NAME_RE.fullmatch(target_name):
         raise SystemExit("--target must be an FMRL-prefixed repository name.")
     if args.source.lower() == "dinilmusick/atax":
         raise SystemExit("ATAX is control plane, never target checkout or runner.")
@@ -731,114 +1430,169 @@ def main() -> int:
     if args.workflow and not re.fullmatch(r"[A-Za-z0-9_.-]+\.ya?ml", args.workflow):
         raise SystemExit("Unsafe workflow file.")
 
-    bearer = token()
-    clone_token = os.environ.get("PRIVATE_REPO_TOKEN")
-    secret_writer = secrets_token()
+    if args.account or args.reuse or args.retention_hours is not None:
+        creds = resolve_account_tokens(args.account)
+        bearer = creds["management_token"]
+        secret_writer = creds["secrets_token"]
+        if not secret_writer:
+            raise SystemExit("Missing FMRL_SECRETS_TOKEN for disposable repository Actions secret creation.")
+        clone_token = creds["private_repo_token"]
+        account_alias = creds["alias"]
+        independent_token = creds["independent_read_token"] or secret_writer
+    else:
+        bearer = token()
+        clone_token = os.environ.get("PRIVATE_REPO_TOKEN") or ""
+        secret_writer = secrets_token()
+        account_alias = "DEFAULT"
+        independent_token = os.environ.get("GITHUB_INDEPENDENT_READ_TOKEN") or secret_writer
+
+    retention_hours = resolve_retention_hours(args.retention_hours)
+    run_id = args.run_id or uuid.uuid4().hex
+    purpose = purpose_for_mode(args.mode)
+    now = utc_now()
+
     source_reader = clone_token or bearer
     source = api(f"/repos/{args.source}", source_reader)
+    if not isinstance(source, dict) or not source.get("default_branch"):
+        raise SystemExit("Unable to verify source repository metadata.")
+    canonical_source = str(source.get("full_name") or args.source)
+    if canonical_source.lower() != args.source.lower():
+        raise RuntimeError(f"Source repository identity mismatch: requested {args.source}, canonical {canonical_source}")
     if not re.fullmatch(r"[A-Za-z0-9_./-]+", source["default_branch"]):
         raise SystemExit("Unsafe source default branch.")
     target_ref = args.ref
-    if not re.fullmatch(r"[0-9a-f]{40}", target_ref):
+    if not SHA40_RE.fullmatch(target_ref):
         raise SystemExit("Exact 40-character commit SHA is required for every private execution.")
     source_is_private = bool(source.get("private", False))
     if source_is_private and not clone_token:
         raise SystemExit("Private skill execution requires PRIVATE_REPO_TOKEN.")
     if not source_is_private:
-        # Public targets carry no private-source exposure risk; allow the same
-        # disposable-bridge exact-SHA execution in direct and repair modes.
-        # Fixed-format stderr receipt only; no secrets or private metadata.
         print("FMRL public-target execution: mode=" + args.mode, file=sys.stderr)
 
-    created = api("/user/repos", bearer, "POST", {
-        "name": target_name,
-        "description": "Ephemeral FMRL public CI bridge, no source code.",
-        "private": False,
-        "auto_init": True,
-    })
-    target = created["full_name"]
+    user_info = api("/user", bearer)
+    verified_owner = str(user_info.get("login") or "") if isinstance(user_info, dict) and user_info.get("login") else ""
+
+    reused_workspace = False
+    target = ""
+    if args.reuse and retention_hours > 0 and verified_owner:
+        candidate = _select_reusable_candidate(
+            registry,
+            owner=verified_owner,
+            account_alias=account_alias,
+            source_repository=canonical_source,
+            purpose=purpose,
+            run_id=run_id,
+            lease_ttl_seconds=DEFAULT_LEASE_TTL_SECONDS,
+            now=now,
+        )
+        if candidate is not None:
+            cand_repo = candidate["repository"]
+            if verify_live_workspace_for_reuse(cand_repo, owner=verified_owner, bearer=bearer):
+                target = cand_repo
+                reused_workspace = True
+            else:
+                _unclaim_candidate(registry, cand_repo, run_id, new_state="retiring")
+                try:
+                    delete_and_verify_workspace(cand_repo, bearer, independent_token=independent_token)
+                    def _mark_ret(state: dict[str, Any], rn: str = cand_repo) -> None:
+                        if rn in state["workspaces"]:
+                            state["workspaces"][rn]["lifecycle_state"] = "retired"
+                            state["workspaces"][rn]["cleanup_verified"] = True
+                    registry.transaction(_mark_ret)
+                except Exception:
+                    _unclaim_candidate(registry, cand_repo, run_id, new_state="cleanup_failed")
+
+    if not reused_workspace:
+        created = api("/user/repos", bearer, "POST", {
+            "name": target_name,
+            "description": "Ephemeral FMRL public CI bridge, no source code.",
+            "private": False,
+            "auto_init": True,
+        })
+        target = created["full_name"]
+        if verified_owner and target.split("/")[0].lower() != verified_owner.lower():
+            raise RuntimeError(f"Created workspace owner mismatch: expected {verified_owner}, got {target}")
 
     try:
-        api(f"/repos/{target}/contents/.github/workflows/atax-private-ci.yml", bearer, "PUT", {
-            "message": "chore: add ATAX private CI bridge",
-            "content": base64.b64encode(WORKFLOW.encode()).decode(),
-            "branch": "main",
-        })
-
-        if args.mode in ("repair", "artifact"):
-            writer = Path(__file__).with_name("fmrl_lock_writer.py" if args.mode == "repair" else "fmrl_artifact_writer.py").read_bytes()
-            api(f"/repos/{target}/contents/tools/github/{'fmrl_lock_writer.py' if args.mode == 'repair' else 'fmrl_artifact_writer.py'}", bearer, "PUT", {
-                "message": "chore: add static lockfile writeback helper",
-                "content": base64.b64encode(writer).decode(),
+        if not reused_workspace:
+            api(f"/repos/{target}/contents/.github/workflows/atax-private-ci.yml", bearer, "PUT", {
+                "message": "chore: add ATAX private CI bridge",
+                "content": base64.b64encode(WORKFLOW.encode()).decode(),
                 "branch": "main",
             })
 
-        if shutil.which("gh") is None:
-            raise SystemExit("GitHub CLI (gh) is required to configure the encrypted Actions secret.")
-
-        env = os.environ.copy()
-        # The gh subprocess needs only its secret-writer token; source access is passed via stdin.
-        for credential in ("CODING_REPO_TOKEN", "PRIVATE_REPO_TOKEN", "FMRL_SECRETS_TOKEN", "GITHUB_TOKEN"):
-            env.pop(credential, None)
-        env["GH_TOKEN"] = secret_writer
-        # Private repository name, exact SHA, and clone credential remain
-        # encrypted runtime secrets, never public Git commit content.
-        repair_secrets = (
-            (("FMRL_TARGET_BRANCH", args.branch),
-             ("FMRL_REPAIR_WRITE_TOKEN", bearer)) if args.mode in ("repair", "artifact") else ()
-        )
-        for secret_name, secret_value in (
-            ("PRIVATE_REPO_TOKEN", clone_token or ""),
-            ("FMRL_SOURCE_VISIBILITY", "private" if source_is_private else "public"),
-            ("FMRL_SKILL_COMMAND", args.command if args.mode == "skill" else ""),
-            ("FMRL_SKILL_INSTALL", args.install if args.mode == "skill" else ""),
-            ("FMRL_SKILL_WORKDIR", args.working_directory if args.mode == "skill" else ""),
-            ("FMRL_SKILL_OUTPUT", args.output_path if args.mode == "skill" else ""),
-            ("FMRL_TARGET_REPOSITORY", args.source),
-            ("FMRL_TARGET_REF", target_ref),
-            ("FMRL_TARGET_EVENT", args.event),
-            ("FMRL_TARGET_WORKFLOW", args.workflow or "-"),
-            ("FMRL_EXECUTION_MODE", args.mode),
-        ) + repair_secrets:
-          for attempt in range(4):
-            try:
-                subprocess.run(
-                    ["gh", "secret", "set", secret_name, "--repo", target],
-                    input=secret_value,
-                    text=True,
-                    env=env,
-                    capture_output=True,
-                    check=True,
+            if args.mode in ("repair", "artifact"):
+                writer = Path(__file__).with_name(
+                    "fmrl_lock_writer.py" if args.mode == "repair" else "fmrl_artifact_writer.py"
+                ).read_bytes()
+                api(
+                    f"/repos/{target}/contents/tools/github/{'fmrl_lock_writer.py' if args.mode == 'repair' else 'fmrl_artifact_writer.py'}",
+                    bearer,
+                    "PUT",
+                    {
+                        "message": "chore: add static lockfile writeback helper",
+                        "content": base64.b64encode(writer).decode(),
+                        "branch": "main",
+                    },
                 )
-                break
-            except subprocess.CalledProcessError as exc:
-                # A newly provisioned repo may not yet expose its Actions
-                # encryption public key. Surface the actual failure safely.
-                diagnostic = (exc.stderr or "GitHub CLI returned a nonzero status")
-                for private_value in (clone_token, bearer, secret_writer, args.source, target_ref, args.workflow):
-                    if private_value:
-                        diagnostic = diagnostic.replace(private_value, "[redacted]")
-                if "Resource not accessible by personal access token" in diagnostic:
-                    raise RuntimeError(
-                        "FMRL requires FMRL_SECRETS_TOKEN with repository Secrets: write "
-                        "access to newly created disposable repositories (GitHub HTTP 403). "
-                        "Reauthorize its scope; never expose clone credentials in public workflow inputs."
-                    ) from None
-                if attempt == 3:
-                    raise RuntimeError(
-                        "Cannot install required encrypted FMRL binding after 4 attempts: " + diagnostic[:500]
-                    ) from None
-                time.sleep(3 * (attempt + 1))
+
+        _set_workspace_secrets(
+            target=target,
+            secret_writer=secret_writer,
+            bearer=bearer,
+            clone_token=clone_token,
+            source_repo=args.source,
+            source_is_private=source_is_private,
+            target_ref=target_ref,
+            event=args.event,
+            workflow=args.workflow,
+            mode=args.mode,
+            branch=args.branch,
+            command=args.command,
+            install=args.install,
+            working_directory=args.working_directory,
+            output_path=args.output_path,
+        )
 
         verified = api(f"/repos/{target}", bearer)
         if verified.get("private") is not False:
             raise SystemExit("Public workspace verification failed.")
+
+        expires_at = format_iso(now + timedelta(hours=retention_hours))
+        if not reused_workspace and (args.reuse or args.state_file or args.retention_hours is not None):
+            owner_name = verified_owner or target.split("/")[0]
+            def _register_new(state: dict[str, Any]) -> None:
+                state["workspaces"][target] = {
+                    "repository": target,
+                    "owner": owner_name,
+                    "account_alias": account_alias,
+                    "source_repository": canonical_source,
+                    "purpose": purpose,
+                    "mode": args.mode,
+                    "public": True,
+                    "security_config_hash": WORKFLOW_SHA256,
+                    "secret_scope_isolated": True,
+                    "lifecycle_state": "in_use",
+                    "created_at": format_iso(now),
+                    "expires_at": expires_at,
+                    "last_used_at": format_iso(now),
+                    "retention_hours": retention_hours,
+                    "active_run_id": run_id,
+                    "lease_expires_at": format_iso(now + timedelta(seconds=DEFAULT_LEASE_TTL_SECONDS)),
+                    "last_outcome": None,
+                    "cleanup_verified": False,
+                }
+            registry.transaction(_register_new)
 
         print(json.dumps({
             "source": args.source,
             "disposable_repository": target,
             "url": verified["html_url"],
             "public": True,
+            "reused": reused_workspace,
+            "account_alias": account_alias,
+            "run_id": run_id,
+            "retention_hours": retention_hours,
             "private_source_published": False,
             "private_target_metadata_published": False,
             "default_ref": source["default_branch"],
@@ -846,14 +1600,18 @@ def main() -> int:
             "push_fallback_path": ".fmrl/execute",
             "workflow": "atax-private-ci.yml",
             "execution_mode": args.mode,
-            "coverage": ("lockfile-only repair and frozen install" if args.mode == "repair" else
-                         "bounded Worker artifact repair and verified atomic writeback" if args.mode == "artifact" else
-                         "portable scripts only; not full workflow parity" if args.mode == "direct" else "nested act"),
+            "coverage": (
+                "lockfile-only repair and frozen install" if args.mode == "repair" else
+                "bounded Worker artifact repair and verified atomic writeback" if args.mode == "artifact" else
+                "portable scripts only; not full workflow parity" if args.mode == "direct" else "nested act"
+            ),
             "run": f"gh workflow run atax-private-ci.yml --repo {target}",
             "cleanup": f"python3 tools/github/repository_lifecycle.py delete --repository {target}",
         }, indent=2))
         return 0
     except Exception:
+        if reused_workspace:
+            _unclaim_candidate(registry, target, run_id, new_state="failed")
         try:
             api(f"/repos/{target}", bearer, "DELETE")
             verify_deleted_public_bridge(target)
@@ -862,6 +1620,7 @@ def main() -> int:
                 f"FMRL provisioning failed and cleanup is unverified for {target}: {cleanup_error}"
             ) from None
         raise
+
 
 if __name__ == "__main__":
     raise SystemExit(main())
