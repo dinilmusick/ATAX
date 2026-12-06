@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import {
   DOMAIN_SPACE_PROJECTION_VERSION,
   SpatialGrid3D,
+  autocompleteDomainSpace,
   canonicalizeDomainTag,
   computeAutoVisionGroups,
   computeDomainTagSimilarity,
   computeHandleSimilarity,
+  computeTextSimilarity,
   computeVisionSimilarity,
   euclideanDistance3D,
   extractContextDomainTags,
@@ -15,7 +17,9 @@ import {
   projectDomainTagsTo3D,
   searchDomainSpace,
   suggestCapabilitiesForVision,
+  trigramSimilarity,
 } from '../src/utils/domainSpace';
+import { THEME_PACK_SPEC } from './themeAssets.ts';
 import { dispatchDomainSpaceRequest } from './domainSpaceService.ts';
 import {
   getVisualState,
@@ -412,3 +416,86 @@ test('Performance benchmark: 100 / 500 / 1,000 / 2,000-vision projection, Spatia
     assert.ok(searchMs < 800, `${count}-vision spatial search took ${searchMs.toFixed(1)}ms`);
   }
 });
+
+test('Zero-dependency trigram/text similarity, level-scoped 3D autocomplete, and required space_backdrop theme role', () => {
+  // 1. Trigram & lightweight semantic text similarity (Cloudflare-Workers-safe, zero NLP deps)
+  assert.equal(trigramSimilarity('database', 'database'), 1);
+  assert.ok(
+    trigramSimilarity('databse', 'database') > 0.45,
+    'typo-tolerant trigram similarity should match closely',
+  );
+  assert.ok(
+    trigramSimilarity('audio-music', 'database') < 0.2,
+    'unrelated words should have low trigram similarity',
+  );
+
+  const exactScore = computeTextSimilarity('machine learning', 'Machine Learning Pipeline', ['machine-learning']);
+  const typoScore = computeTextSimilarity('machin lerning', 'Machine Learning Pipeline', ['machine-learning']);
+  const unrelatedScore = computeTextSimilarity('machin lerning', 'Audio MIDI Synthesizer', ['audio-music']);
+  assert.ok(exactScore > typoScore && typoScore > unrelatedScore);
+  assert.ok(typoScore > 0.35);
+
+  // 2. Autocomplete returns domain tags (with deterministic 3D coordinates) + level-scoped nodes
+  const visionItems = [
+    {
+      id: 'v-1',
+      nodeType: 'vision' as const,
+      title: 'Semantic 3D Domain Space',
+      description: 'Navigate visions in 3D space',
+      domainTags: ['3d-graphics', 'graph-systems'],
+      coordinate: projectDomainTagsTo3D(['3d-graphics', 'graph-systems']),
+    },
+    {
+      id: 'v-2',
+      nodeType: 'vision' as const,
+      title: 'Supabase Postgres Security',
+      description: 'Row-level security policies and migrations',
+      domainTags: ['database', 'security'],
+      coordinate: projectDomainTagsTo3D(['database', 'security']),
+    },
+  ];
+
+  const acVision = autocompleteDomainSpace('databse', visionItems, {
+    nodeLevel: 'vision',
+    tagLimit: 6,
+    nodeLimit: 6,
+  });
+  assert.ok(acVision.tags.length >= 1, 'should suggest matching domain tags');
+  assert.equal(acVision.tags[0].tag, 'database');
+  assert.equal(typeof acVision.tags[0].coordinate.x, 'number');
+  assert.equal(typeof acVision.tags[0].coordinate.y, 'number');
+  assert.equal(typeof acVision.tags[0].coordinate.z, 'number');
+  assert.ok(acVision.nodes.length >= 1, 'should suggest matching visions at vision level');
+  assert.equal(acVision.nodes[0].id, 'v-2');
+  assert.equal(acVision.nodes[0].nodeType, 'vision');
+
+  // Goal-level scoping only returns goals
+  const goalItems = [
+    {
+      id: 'g-1',
+      nodeType: 'goal' as const,
+      title: 'Build Starfield Backdrop Asset',
+      description: 'Native theme sky backdrop for 3D space',
+      domainTags: ['3d-graphics', 'frontend-ui'],
+      coordinate: projectDomainTagsTo3D(['3d-graphics', 'frontend-ui']),
+    },
+  ];
+  const acGoal = autocompleteDomainSpace('starfield', goalItems, {
+    nodeLevel: 'goal',
+    tagLimit: 5,
+    nodeLimit: 5,
+  });
+  assert.equal(acGoal.nodes[0]?.id, 'g-1');
+  assert.equal(acGoal.nodes[0]?.nodeType, 'goal');
+
+  // 3. Theme pack spec requires native ui:space_backdrop asset for every theme
+  assert.ok(
+    THEME_PACK_SPEC.roles.ui.includes('space_backdrop'),
+    'THEME_PACK_SPEC.roles.ui must include space_backdrop',
+  );
+  assert.ok(
+    THEME_PACK_SPEC.requiredRoles.ui.includes('space_backdrop'),
+    'THEME_PACK_SPEC.requiredRoles.ui must require space_backdrop',
+  );
+});
+
