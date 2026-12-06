@@ -302,13 +302,16 @@ async function loadBrainSubstrate(db) {
   for (const n of nodes) {
     if (!n || !n.id) continue;
     const level = n.level || 'vision';
-    const metaTags = Array.isArray(n.metadata?.domainTags)
+    const metaTags = (Array.isArray(n.metadata?.domainTags)
       ? n.metadata.domainTags
       : Array.isArray(n.domain_tags)
         ? n.domain_tags
-        : [];
-    const derived = extractTagsFromText(`${n.title || ''} ${n.description || ''}`, 6);
-    const domainTags = Array.from(new Set([...metaTags.map(normalizeSlug), ...derived].filter(Boolean)));
+        : []
+    ).map(normalizeSlug).filter(Boolean);
+    const domainTags =
+      metaTags.length > 0
+        ? Array.from(new Set(metaTags))
+        : extractTagsFromText(`${n.title || ''} ${n.description || ''}`, 6);
     const coordinate = projectTagsTo3D(domainTags);
     entities.push({
       entityType: level,
@@ -325,9 +328,13 @@ async function loadBrainSubstrate(db) {
 
   // Normalize Capabilities
   const capEntities = mergedCaps.map((cap) => {
-    const explicit = Array.isArray(cap.metadata?.domainTags) ? cap.metadata.domainTags : [];
-    const derived = extractTagsFromText(`${cap.name || ''} ${cap.slug || ''} ${cap.description || ''}`, 8);
-    const domainTags = Array.from(new Set([...explicit.map(normalizeSlug), ...derived].filter(Boolean)));
+    const explicit = (Array.isArray(cap.metadata?.domainTags) ? cap.metadata.domainTags : [])
+      .map(normalizeSlug)
+      .filter(Boolean);
+    const domainTags =
+      explicit.length > 0
+        ? Array.from(new Set(explicit))
+        : extractTagsFromText(`${cap.name || ''} ${cap.slug || ''} ${cap.description || ''}`, 8);
     return {
       entityType: 'capability',
       id: String(cap.id || cap.slug),
