@@ -1,6 +1,7 @@
 /**
  * Pure Capacity Gravity Router, CI/CD Router (external CI before FMRL),
  * Compute Router, and Native-Unit Usage Normalization.
+ * Private source is routed only through isolated FMRL execution, never public CI.
  */
 import { getProviderManifest, resolveAccountCapabilities } from './provider-manifests.mjs';
 
