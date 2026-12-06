@@ -238,13 +238,28 @@ valid_model_tags AS (
   SELECT DISTINCT entity_id, slug
   FROM raw_model_tags
   WHERE slug ~ '^[a-z0-9][a-z0-9._:-]{0,79}$'
+)
+INSERT INTO public.domain_tags (slug, label)
+SELECT DISTINCT slug, initcap(replace(slug, '-', ' '))
+FROM valid_model_tags
+ON CONFLICT (slug) DO NOTHING;
+
+WITH raw_model_tags AS (
+  SELECT
+    m.model_id AS entity_id,
+    regexp_replace(
+      regexp_replace(lower(trim(tag)), '[^a-z0-9._:-]+', '-', 'g'),
+      '^-+|-+$',
+      '',
+      'g'
+    ) AS slug
+  FROM public.atax_intelligence_models m
+  CROSS JOIN LATERAL unnest(coalesce(m.domain_tags, '{}'::text[])) AS tag
 ),
-inserted_tags AS (
-  INSERT INTO public.domain_tags (slug, label)
-  SELECT DISTINCT slug, initcap(replace(slug, '-', ' '))
-  FROM valid_model_tags
-  ON CONFLICT (slug) DO NOTHING
-  RETURNING id, slug
+valid_model_tags AS (
+  SELECT DISTINCT entity_id, slug
+  FROM raw_model_tags
+  WHERE slug ~ '^[a-z0-9][a-z0-9._:-]{0,79}$'
 )
 INSERT INTO public.entity_domain_tags (entity_type, entity_id, tag_id, provenance, confidence, metadata)
 SELECT
@@ -279,13 +294,32 @@ valid_ws_tags AS (
   SELECT DISTINCT entity_type, entity_id, slug
   FROM raw_ws_tags
   WHERE slug ~ '^[a-z0-9][a-z0-9._:-]{0,79}$'
+)
+INSERT INTO public.domain_tags (slug, label)
+SELECT DISTINCT slug, initcap(replace(slug, '-', ' '))
+FROM valid_ws_tags
+ON CONFLICT (slug) DO NOTHING;
+
+WITH raw_ws_tags AS (
+  SELECT
+    lower(ws.socket_type) AS entity_type,
+    ws.socket_id AS entity_id,
+    regexp_replace(
+      regexp_replace(lower(trim(tag_text)), '[^a-z0-9._:-]+', '-', 'g'),
+      '^-+|-+$',
+      '',
+      'g'
+    ) AS slug
+  FROM public.atax_work_sockets ws
+  CROSS JOIN LATERAL jsonb_array_elements_text(
+    coalesce(ws.intelligence_requirement->'domainTags', '[]'::jsonb)
+  ) AS tag_text
+  WHERE lower(ws.socket_type) IN ('vision', 'goal', 'task')
 ),
-inserted_ws_tags AS (
-  INSERT INTO public.domain_tags (slug, label)
-  SELECT DISTINCT slug, initcap(replace(slug, '-', ' '))
-  FROM valid_ws_tags
-  ON CONFLICT (slug) DO NOTHING
-  RETURNING id, slug
+valid_ws_tags AS (
+  SELECT DISTINCT entity_type, entity_id, slug
+  FROM raw_ws_tags
+  WHERE slug ~ '^[a-z0-9][a-z0-9._:-]{0,79}$'
 )
 INSERT INTO public.entity_domain_tags (entity_type, entity_id, tag_id, provenance, confidence, metadata)
 SELECT
