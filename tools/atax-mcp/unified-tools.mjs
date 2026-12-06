@@ -636,6 +636,7 @@ export const unifiedTools = [
       force_fmrl: { type: 'boolean' },
       preferred_providers: { type: 'array', items: { type: 'string', maxLength: 64 }, maxItems: 20 },
       fmrl_account: { type: 'string', maxLength: 48 },
+      resolve_identities: { type: 'boolean' },
       explicit_account: {
         type: 'object',
         properties: {
@@ -649,7 +650,7 @@ export const unifiedTools = [
     async (a, db, p, ctx) => {
       const usageRows = await safeLoadUsageRows(db, p);
       let accounts = buildUnifiedAccounts(ctx.env, p, usageRows);
-      if (ctx.fetcher) {
+      if (a.resolve_identities && ctx.fetcher) {
         accounts = await resolveCiAccountIdentities(accounts, {
           fetcher: ctx.fetcher,
           resolveCredentialFn: (prov, alias) => resolveUnifiedCredential(ctx.env, p, prov, alias),
