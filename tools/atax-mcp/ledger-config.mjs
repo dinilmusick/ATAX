@@ -1,6 +1,7 @@
 import {openLedger} from './data-api-ledger.mjs';
 
-/** Database-held server policy and Vault secrets, never deployment env vars. */\nconst ALIAS=/^[A-Z][A-Z0-9_]{0,47}$/;
+/** Database-held server policy and Vault secrets, never deployment env vars. */
+const ALIAS=/^[A-Z][A-Z0-9_]{0,47}$/;
 const INFERENCE_PROVIDERS=new Set([
   'google','groq','cerebras','together','nvidia','openrouter','huggingface','anthropic','openai'
 ]);
