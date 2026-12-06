@@ -328,7 +328,7 @@ const MODULE_TOOLS = createModuleTools({
   invokeTool: runCall,
   canUseScope: (principal, scope) => allowedScope(principal, scope),
 });
-const MODULE_TOOL_NAMES = new Set(MODULE_TOOLS.map((entry) => entry.name));
+for (const moduleTool of MODULE_TOOLS) byName.set(moduleTool.name, moduleTool);
 function activePublicTools(env) {
   if (env?.MCP_TOOL_SURFACE === 'legacy') {
     return TOOLS.filter((entry) => !['atax_agents_spawn', 'atax_admin_sweep'].includes(entry.name));
