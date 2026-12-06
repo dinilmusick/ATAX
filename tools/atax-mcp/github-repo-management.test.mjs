@@ -505,6 +505,7 @@ test('MCP worker exposes new GitHub management tools with proper scope gating an
     ...baseEnv,
     MCP_SHARED_TOKEN_SHA256: mcpSha,
     MCP_SHARED_SCOPES: 'atax:read atax:github:read',
+    MCP_TOOL_SURFACE: 'legacy',
   };
   const fetcher = async (url, opts = {}) => {
     const auth = opts.headers?.authorization || '';
