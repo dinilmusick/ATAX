@@ -24,7 +24,18 @@ import {
 import {
   buildUnifiedAccounts,
   resolveUnifiedCredential,
+  resolveUnifiedCredentialAsync,
 } from './provider-accounts.mjs';
+import {
+  IDENTIFIER_TYPES,
+  groupAccountsByCanonicalIdentity,
+  isIdentityStale,
+  normalizeAccountIdentity,
+  persistAccountIdentity,
+  refreshAccountIdentity,
+  resolveAccountIdentity,
+  scrubSecretFields,
+} from './account-identity.mjs';
 import { normalizeProviderManifestToServices } from './service-environment-adapter.mjs';
 
 const tool = (name, description, scope, inputSchema, invoke) => ({
@@ -186,30 +197,11 @@ export const unifiedTools = [
     schema({
       provider: { type: 'string', maxLength: 64 },
       capability: { type: 'string', maxLength: 64 },
+      refresh: { type: 'boolean' },
     }),
     async (a, db, p, ctx) => {
       const usageRows = await safeLoadUsageRows(db, p);
       let accounts = buildUnifiedAccounts(ctx.env, p, usageRows);
-      const needsRefresh = accounts.filter((acc) => {
-        if (!acc.enabled) return false;
-        const snaps = Object.values(acc.usageSnapshots || {});
-        return snaps.length === 0 || snaps.every((s) => s?.confidence === 'unavailable');
-      });
-      if (needsRefresh.length > 0 && ctx.fetcher) {
-        await Promise.allSettled(
-          needsRefresh.map(async (acc) => {
-            try {
-              const entry = resolveUnifiedCredential(ctx.env, p, acc.provider, acc.alias);
-              const cap = getProviderManifest(acc.provider)?.capabilities?.[0] || 'usage';
-              const live = await fetchProviderUsageSnapshot({ ...entry, capability: cap }, ctx.fetcher);
-              acc.usageSnapshots[cap] = live;
-              await safePersistUsage(db, p, acc.provider, acc.alias, live.capability || cap, live);
-            } catch {
-              // Keep unavailable snapshot when live probe cannot run
-            }
-          })
-        );
-      }
       if (a.provider) {
         const prov = String(a.provider).trim().toLowerCase();
         accounts = accounts.filter((acc) => acc.provider === prov);
@@ -218,8 +210,76 @@ export const unifiedTools = [
         const cap = String(a.capability).trim().toLowerCase();
         accounts = accounts.filter((acc) => Boolean(acc.capabilities?.[cap]));
       }
+
+      const needsUsageRefresh = accounts.filter((acc) => {
+        if (!acc.enabled) return false;
+        const snaps = Object.values(acc.usageSnapshots || {});
+        return snaps.length === 0 || snaps.every((s) => s?.confidence === 'unavailable');
+      });
+      const needsIdentityRefresh = accounts.filter(
+        (acc) => acc.enabled && (a.refresh === true || isIdentityStale(acc.identity))
+      );
+
+      if ((needsUsageRefresh.length > 0 || (a.refresh !== false && needsIdentityRefresh.length > 0)) && ctx.fetcher) {
+        const usageSet = new Set(needsUsageRefresh.map((x) => `${x.provider}:${x.alias}`));
+        const identitySet = new Set(needsIdentityRefresh.map((x) => `${x.provider}:${x.alias}`));
+        await Promise.allSettled(
+          accounts.map(async (acc) => {
+            const key = `${acc.provider}:${acc.alias}`;
+            if (!acc.enabled) return;
+            let entry;
+            try {
+              entry = resolveUnifiedCredential(ctx.env, p, acc.provider, acc.alias);
+            } catch {
+              return;
+            }
+            if (usageSet.has(key)) {
+              try {
+                const cap = getProviderManifest(acc.provider)?.capabilities?.[0] || 'usage';
+                const live = await fetchProviderUsageSnapshot({ ...entry, capability: cap }, ctx.fetcher);
+                acc.usageSnapshots[cap] = live;
+                await safePersistUsage(db, p, acc.provider, acc.alias, live.capability || cap, live);
+              } catch {
+                // Keep unavailable snapshot when live probe cannot run
+              }
+            }
+            if (a.refresh !== false && identitySet.has(key)) {
+              try {
+                const idRes = await refreshAccountIdentity(entry, {
+                  fetcher: ctx.fetcher,
+                  db,
+                  actorSubject: p.id,
+                });
+                if (idRes.identity) {
+                  acc.identity = idRes.identity;
+                  acc.verifiedIdentity = idRes.identity.verified_identity ?? acc.verifiedIdentity;
+                  acc.accountId = idRes.identity.provider_account_id ?? acc.accountId;
+                }
+                if (idRes.probe) {
+                  acc.lastProbeOk = Boolean(idRes.probe.ok);
+                  acc.lastProbeStatus = idRes.probe.statusCode ?? acc.lastProbeStatus;
+                  acc.lastProbeSummary = idRes.probe.summary ?? acc.lastProbeSummary;
+                  acc.lastProbeAt = idRes.probe.checkedAt ?? acc.lastProbeAt;
+                }
+              } catch {
+                // Keep existing identity snapshot when live probe cannot run
+              }
+            }
+          })
+        );
+      }
+
+      const canonicalIdentities = groupAccountsByCanonicalIdentity(accounts).map((g) => ({
+        canonical_key: g.canonicalKey,
+        provider: g.provider,
+        aliases: g.entries.map((x) => x.entry.alias).sort(),
+        identity: scrubSecretFields(g.identity),
+      }));
+
       return {
         count: accounts.length,
+        canonical_count: canonicalIdentities.length,
+        canonical_identities: canonicalIdentities,
         accounts: accounts.map((acc) => {
           const manifest = getProviderManifest(acc.provider);
           const capSummary = {};
@@ -242,7 +302,10 @@ export const unifiedTools = [
             account_id: acc.accountId,
             enabled: acc.enabled,
             verified_identity: acc.verifiedIdentity,
+            identity: scrubSecretFields(acc.identity || normalizeAccountIdentity(null, acc)),
             last_probe_ok: acc.lastProbeOk,
+            last_probe_status: acc.lastProbeStatus ?? null,
+            last_probe_summary: acc.lastProbeSummary ?? null,
             last_probe_at: acc.lastProbeAt,
             metadata: acc.metadata,
             capabilities: Object.keys(acc.capabilities || {}),
@@ -250,6 +313,51 @@ export const unifiedTools = [
           };
         }),
       };
+    }
+  ),
+
+  tool(
+    'atax_account_resolve',
+    'Resolve a configured provider account using any supported identifier (alias, canonical username, primary email, display/account name, immutable provider account ID, or organization/team). Refreshes stale/missing identities and returns explicit ambiguity when multiple distinct identities match. Never returns credentials.',
+    'atax:read',
+    schema(
+      {
+        provider: { type: 'string', minLength: 2, maxLength: 64 },
+        identifier: { type: 'string', maxLength: 200 },
+        identifier_type: {
+          type: 'string',
+          enum: IDENTIFIER_TYPES,
+        },
+        refresh: { type: 'boolean' },
+        require_fresh: { type: 'boolean' },
+      },
+      ['provider']
+    ),
+    async (a, db, p, ctx) => {
+      const accounts = buildUnifiedAccounts(ctx.env, p);
+      const entries = accounts
+        .filter((acc) => acc.provider === String(a.provider).trim().toLowerCase())
+        .map((acc) => {
+          let token = null;
+          try {
+            token = resolveUnifiedCredential(ctx.env, p, acc.provider, acc.alias).token;
+          } catch {}
+          return { ...acc, token };
+        });
+
+      const result = await resolveAccountIdentity({
+        entries,
+        provider: a.provider,
+        identifier: a.identifier ?? null,
+        identifierType: a.identifier_type || 'auto',
+        refresh: a.refresh !== false,
+        requireFresh: a.require_fresh === true,
+        fetcher: ctx.fetcher || fetch,
+        db,
+        actorSubject: p.id,
+      });
+
+      return scrubSecretFields(result);
     }
   ),
 
@@ -323,37 +431,41 @@ export const unifiedTools = [
     schema(
       {
         provider: { type: 'string', minLength: 2, maxLength: 64 },
-        account: { type: 'string', maxLength: 48 },
+        account: { type: 'string', maxLength: 128 },
       },
       ['provider']
     ),
     async (a, db, p, ctx) => {
-      const entry = resolveUnifiedCredential(ctx.env, p, a.provider, a.alias ?? a.account);
-      const result = await probeProviderAccount(entry, ctx.fetcher);
-      if (db && typeof db.rpc === 'function') {
-        try {
-          await db.rpc('atax_mcp_audit_provider_test_v2', {
-            provider_in: entry.provider,
-            alias_in: entry.alias,
-            ok_in: result.ok,
-            status_code_in: result.statusCode,
-            actor_subject_in: p.id,
-            verified_identity_in: result.verifiedIdentity,
-            summary_in: result.summary,
-          });
-        } catch {
-          try {
-            await db.rpc('atax_mcp_audit_provider_test_v1', {
-              provider_in: entry.provider,
-              alias_in: entry.alias,
-              ok_in: result.ok,
-              status_code_in: result.statusCode,
-              actor_subject_in: p.id,
-            });
-          } catch {}
-        }
+      const identifier = a.alias ?? a.account ?? null;
+      let entry;
+      try {
+        entry = resolveUnifiedCredential(ctx.env, p, a.provider, identifier);
+      } catch {
+        entry = await resolveUnifiedCredentialAsync(ctx.env, p, a.provider, identifier, {
+          fetcher: ctx.fetcher || fetch,
+          db,
+        });
       }
-      return result;
+      const result = await probeProviderAccount(entry, ctx.fetcher);
+      const normalizedIdentity = normalizeAccountIdentity(
+        {
+          ...(result.identity && typeof result.identity === 'object' ? result.identity : {}),
+          provider: entry.provider,
+          alias: entry.alias,
+          verified: Boolean(result.ok),
+          verified_at: result.ok ? result.checkedAt : null,
+          verified_identity: result.verifiedIdentity ?? result.identity?.verified_identity ?? null,
+          statusCode: result.statusCode,
+          ok: result.ok,
+          summary: result.summary,
+        },
+        entry
+      );
+      await persistAccountIdentity(db, p.id, entry.provider, entry.alias, normalizedIdentity, result);
+      return {
+        ...result,
+        identity: scrubSecretFields(normalizedIdentity),
+      };
     }
   ),
 

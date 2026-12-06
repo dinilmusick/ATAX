@@ -999,26 +999,15 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           return;
         }
         if (rec && rec.agent_id) {
-          const profileObj = rec.intelligence_profile && typeof rec.intelligence_profile === 'object' && !Array.isArray(rec.intelligence_profile)
-            ? (rec.intelligence_profile as Record<string, unknown>)
-            : null;
           const mapped: AgentInstanceRecord = {
             agentId: String(rec.agent_id),
             modelId: String(rec.model_id || ''),
-            providerId: rec.provider_id ? String(rec.provider_id) : '',
-            accountAlias: rec.account_alias ? String(rec.account_alias) : null,
+            providerId: rec.provider_id ? String(rec.provider_id) : null,
             status: String(rec.status || 'unbound'),
             socketType: rec.socket_type ? String(rec.socket_type) : null,
             socketId: rec.socket_id ? String(rec.socket_id) : null,
-            intelligenceScore: Number(rec.intelligence_score ?? profileObj?.intelligence_score ?? 0),
-            dimensions: profileObj?.dimensions && typeof profileObj.dimensions === 'object' && !Array.isArray(profileObj.dimensions)
-              ? (profileObj.dimensions as Record<string, number>)
-              : {},
-            domainTags: Array.isArray(profileObj?.domainTags) ? profileObj.domainTags.map(String) : [],
             cyclesCompleted: Number(rec.cycles_completed ?? 0),
             lastClosingMessage: rec.last_closing_message ? String(rec.last_closing_message) : null,
-            attachedAt: rec.attached_at ? String(rec.attached_at) : null,
-            expiresAt: rec.expires_at ? String(rec.expires_at) : null,
             updatedAt: String(rec.updated_at || new Date().toISOString()),
           };
           setActiveAgents((prev) => {

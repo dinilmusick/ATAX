@@ -6,21 +6,6 @@
  */
 import { getProviderManifest, INFERENCE_PROVIDER_IDS } from './provider-manifests.mjs';
 import { normalizeUsageSnapshot } from './gravity-router.mjs';
-import {
-  discoverProviderIdentity,
-  evaluateIdentityFreshness,
-  markIdentityStale,
-  refreshProviderIdentity,
-  areSameProviderIdentity,
-} from './provider-identity.mjs';
-
-export {
-  discoverProviderIdentity,
-  evaluateIdentityFreshness,
-  markIdentityStale,
-  refreshProviderIdentity,
-  areSameProviderIdentity,
-};
 
 const REQUEST_TIMEOUT_MS = 9000;
 
@@ -83,7 +68,214 @@ export async function probeProviderAccount(
   { provider, alias, token, accountId = null, metadata = {} },
   fetcher = fetch
 ) {
-  return discoverProviderIdentity({ provider, alias, token, accountId, metadata }, fetcher);
+  const checkedAt = new Date().toISOString();
+  const manifest = getProviderManifest(provider);
+  const computeSupported = Boolean(
+    manifest && (manifest.capabilities.includes('compute') || manifest.capabilities.includes('ci_cd'))
+  );
+  const inferenceSupported = INFERENCE_PROVIDER_IDS.has(provider);
+
+  if (!manifest) {
+    return {
+      ok: false,
+      provider,
+      alias,
+      statusCode: 501,
+      summary: 'No canonical manifest or live probe is registered for this provider.',
+      checkedAt,
+      apiReachable: false,
+      authVerified: false,
+      verifiedIdentity: null,
+      computeSupported,
+      inferenceSupported,
+    };
+  }
+
+  const headers = providerAuthHeaders(provider, token, metadata);
+  const meta = metadata && typeof metadata === 'object' ? metadata : {};
+
+  // Build exact upstream endpoint per provider
+  let url = manifest.account_health_probe?.url || '';
+  let method = manifest.account_health_probe?.method || 'GET';
+  let body = undefined;
+
+  if (provider === 'gitlab') {
+    const base = String(meta.base_url || 'https://gitlab.com').replace(/\/+$/, '');
+    url = `${base}/api/v4/user`;
+  } else if (provider === 'azure_devops') {
+    const org = String(meta.org || accountId || '').trim();
+    url = org
+      ? `https://dev.azure.com/${encodeURIComponent(org)}/_apis/projects?api-version=7.1&$top=5`
+      : 'https://app.vssps.visualstudio.com/_apis/profile/profiles/me?api-version=7.1';
+  } else if (provider === 'bitbucket') {
+    const ws = String(meta.workspace || accountId || '').trim();
+    if (!meta.username && ws) {
+      url = `https://api.bitbucket.org/2.0/workspaces/${encodeURIComponent(ws)}`;
+    }
+  } else if (provider === 'railway') {
+    method = 'POST';
+    body = JSON.stringify({ query: 'query{me{id name}}' });
+    headers['Content-Type'] = 'application/json';
+  }
+
+  const { res, data, networkError } = await fetchJsonWithTimeout(fetcher, url, {
+    method,
+    headers,
+    ...(body ? { body } : {}),
+  });
+
+  if (networkError || !res) {
+    return {
+      ok: false,
+      provider,
+      alias,
+      statusCode: 502,
+      summary: 'Upstream provider probe timed out or could not be reached.',
+      checkedAt,
+      apiReachable: false,
+      authVerified: false,
+      verifiedIdentity: null,
+      computeSupported,
+      inferenceSupported,
+    };
+  }
+
+  const providerMsg =
+    data && typeof data.message === 'string'
+      ? data.message.replace(/\s+/g, ' ').trim().slice(0, 160)
+      : '';
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      provider,
+      alias,
+      statusCode: res.status,
+      summary: `Provider rejected credential (HTTP ${res.status})${providerMsg ? `: ${providerMsg}` : '.'}`,
+      checkedAt,
+      apiReachable: true,
+      authVerified: false,
+      verifiedIdentity: null,
+      computeSupported,
+      inferenceSupported,
+    };
+  }
+
+  // Parse provider-specific verified identity cleanly
+  let verifiedIdentity = null;
+  let ok = false;
+  let summary = '';
+
+  if (provider === 'github' && typeof data?.login === 'string') {
+    ok = true;
+    verifiedIdentity = `@${data.login}`;
+    summary = `Verified GitHub account ${verifiedIdentity}`;
+  } else if (provider === 'gitlab' && (typeof data?.username === 'string' || typeof data?.id === 'number')) {
+    ok = true;
+    verifiedIdentity = `@${data.username || data.id}`;
+    summary = `Verified GitLab account ${verifiedIdentity} (${String(meta.plan_tier || 'free')} tier)`;
+  } else if (provider === 'circleci' && (typeof data?.login === 'string' || typeof data?.id === 'string')) {
+    ok = true;
+    verifiedIdentity = String(data.login || data.name || data.id);
+    summary = `Verified CircleCI user ${verifiedIdentity}`;
+  } else if (provider === 'azure_devops' && (typeof data?.emailAddress === 'string' || typeof data?.displayName === 'string' || Array.isArray(data?.value))) {
+    ok = true;
+    if (Array.isArray(data?.value)) {
+      const org = String(meta.org || accountId || '');
+      verifiedIdentity = `org:${org} (${data.value.length} project(s))`;
+      summary = `Verified Azure DevOps ${verifiedIdentity}`;
+    } else {
+      verifiedIdentity = String(data.emailAddress || data.displayName || data.id);
+      summary = `Verified Azure DevOps profile ${verifiedIdentity}`;
+    }
+  } else if (provider === 'bitbucket' && (typeof data?.username === 'string' || typeof data?.slug === 'string' || typeof data?.account_id === 'string')) {
+    ok = true;
+    verifiedIdentity = String(data.username || data.slug || data.account_id);
+    summary = `Verified Bitbucket identity ${verifiedIdentity}`;
+  } else if (provider === 'google_cloud' && data && typeof data.name === 'string') {
+    ok = true;
+    verifiedIdentity = String(meta.project_id || accountId || data.name);
+    summary = `Verified Google Cloud Shell environment (${data.state || 'READY'}) for ${verifiedIdentity}`;
+  } else if (provider === 'cloudflare' && data?.success === true) {
+    const cfAccounts = Array.isArray(data.result) ? data.result : [];
+    ok = cfAccounts.length > 0;
+    verifiedIdentity = cfAccounts[0]?.name || cfAccounts[0]?.id || null;
+    summary = ok
+      ? `Verified Cloudflare credential (${cfAccounts.length} account(s) accessible).`
+      : 'Cloudflare credential accepted, but no accounts are accessible to it.';
+  } else if (provider === 'neon' && (typeof data?.id === 'string' || typeof data?.email === 'string')) {
+    ok = true;
+    verifiedIdentity = String(data.email || data.login || data.id);
+    summary = `Verified Neon account (${verifiedIdentity}).`;
+  } else if (provider === 'vercel' && (data?.user?.username || data?.user?.email || data?.username)) {
+    const u = data.user ?? data;
+    ok = true;
+    verifiedIdentity = `@${String(u.username || u.email || u.id)}`;
+    summary = `Verified Vercel account ${verifiedIdentity}.`;
+  } else if (provider === 'supabase' && Array.isArray(data)) {
+    ok = true;
+    verifiedIdentity = data[0]?.slug || data[0]?.name || `${data.length} orgs`;
+    summary = `Verified Supabase account (${data.length} organization(s) accessible).`;
+  } else if (provider === 'fly' && Array.isArray(data?.apps)) {
+    ok = true;
+    verifiedIdentity = `fly:${data.apps.length}_apps`;
+    summary = `Verified Fly.io credential (${data.apps.length} apps accessible).`;
+  } else if (provider === 'northflank' && Array.isArray(data?.data?.projects ?? data?.data)) {
+    const projects = data?.data?.projects ?? data?.data ?? [];
+    ok = true;
+    verifiedIdentity = `northflank:${projects.length}_projects`;
+    summary = `Verified Northflank credential (${projects.length} projects accessible).`;
+  } else if (provider === 'koyeb' && Array.isArray(data?.apps)) {
+    ok = true;
+    verifiedIdentity = `koyeb:${data.apps.length}_apps`;
+    summary = `Verified Koyeb credential (${data.apps.length} apps accessible; compute jobs unsupported).`;
+  } else if (provider === 'render' && Array.isArray(data)) {
+    ok = true;
+    verifiedIdentity = `render:${data.length}_services`;
+    summary = `Verified Render credential (${data.length} services sampled).`;
+  } else if (provider === 'railway' && !Array.isArray(data?.errors) && typeof data?.data?.me?.id === 'string') {
+    ok = true;
+    verifiedIdentity = String(data.data.me.name || data.data.me.id);
+    summary = `Verified Railway credential (${verifiedIdentity}).`;
+  } else if (provider === 'google' && Array.isArray(data?.models)) {
+    ok = true;
+    verifiedIdentity = `gemini:${data.models.length}_models`;
+    summary = `Verified Google AI Studio key (${data.models.length} models listed).`;
+  } else if (['groq', 'cerebras', 'nvidia', 'anthropic', 'openai'].includes(provider) && Array.isArray(data?.data)) {
+    ok = true;
+    verifiedIdentity = `${provider}:${data.data.length}_models`;
+    summary = `Verified ${manifest.label} API key (${data.data.length} models accessible).`;
+  } else if (provider === 'together' && (Array.isArray(data) || Array.isArray(data?.data))) {
+    const count = Array.isArray(data) ? data.length : data.data.length;
+    ok = true;
+    verifiedIdentity = `together:${count}_models`;
+    summary = `Verified Together AI key (${count} models accessible).`;
+  } else if (provider === 'openrouter' && data?.data && typeof data.data === 'object') {
+    ok = true;
+    verifiedIdentity = String(data.data.label || 'openrouter_key');
+    summary = `Verified OpenRouter API key (${verifiedIdentity}).`;
+  } else if (provider === 'huggingface' && (typeof data?.name === 'string' || typeof data?.id === 'string')) {
+    ok = true;
+    verifiedIdentity = String(data.name || data.id);
+    summary = `Verified Hugging Face token (${verifiedIdentity}).`;
+  } else {
+    ok = false;
+    summary = 'Provider API returned an unexpected or unauthenticated response payload.';
+  }
+
+  return {
+    ok,
+    provider,
+    alias,
+    statusCode: ok ? res.status : 502,
+    summary,
+    checkedAt,
+    apiReachable: true,
+    authVerified: ok,
+    verifiedIdentity,
+    computeSupported: provider === 'koyeb' ? false : computeSupported,
+    inferenceSupported,
+  };
 }
 
 /**

@@ -104,11 +104,10 @@ export function intelligenceFit(requirement, profile) {
     if (required > 0) {
       specifiedDims += 1;
       const diff = Math.abs(score - required);
-      const deficit = Math.max(0, required - score);
       distance += diff * req.weights[key];
-      scores[key] = Math.max(0, 1 - deficit / 100);
-      weighted += Math.max(0, 100 - deficit) * req.weights[key];
-      if (deficit > tolerance) outOfRangeDimensions.push(key);
+      scores[key] = Math.max(0, 1 - diff / 100);
+      weighted += Math.max(0, 100 - diff) * req.weights[key];
+      if (diff > tolerance) outOfRangeDimensions.push(key);
     } else {
       scores[key] = 1;
     }
@@ -117,15 +116,14 @@ export function intelligenceFit(requirement, profile) {
   const weightedMax = specifiedDims > 0
     ? SCORE_DIMENSIONS.reduce((sum, key) => sum + (Number(req.dimensions[key] ?? 0) > 0 ? 100 * req.weights[key] : 0), 0)
     : 100;
-  const minimumDeficit = Math.max(0, req.minimum - avgScore);
   const fit = specifiedDims > 0 && weightedMax > 0
     ? weighted / weightedMax
     : req.minimum > 0
-      ? Math.max(0, 1 - minimumDeficit / 100)
+      ? Math.max(0, 1 - Math.abs(avgScore - req.minimum) / 100)
       : 1;
   if (specifiedDims === 0 && req.minimum > 0) {
     distance = Math.abs(avgScore - req.minimum);
-    if (minimumDeficit > tolerance) outOfRangeDimensions.push('minimum');
+    if (distance > tolerance) outOfRangeDimensions.push('minimum');
   }
   const minimumScore = Math.min(...SCORE_DIMENSIONS.map(k => Number(p.dimensions[k] ?? 0)));
   const profileDomains = new Set(p.domainTags);

@@ -883,7 +883,7 @@ async function handleMcp(req: express.Request, res: express.Response) {
       ...(process.env as Record<string, unknown>),
       __spawnAndRoamAgents: (opts: { maxAgents?: number; maxCyclesPerAgent?: number } = {}) =>
         spawnAndRoamAgents(process.env as Record<string, unknown>, opts),
-    } as unknown as Record<string, string>);
+    } as Record<string, string>);
     const afterUpdatedAt = getVisualState().updatedAt;
     if (afterUpdatedAt !== beforeUpdatedAt) {
       await persistVisualStateToSupabase(process.env as Record<string, string | undefined>);

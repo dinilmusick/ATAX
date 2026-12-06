@@ -160,6 +160,7 @@ export const INSTANCE_CONTROL_PLANE_RPCS = Object.freeze(new Set([
   'atax_mcp_set_provider_enabled_v1',
   'atax_mcp_delete_provider_v1',
   'atax_mcp_audit_provider_test_v1',
+  'atax_mcp_provider_identity_upsert_v1',
   'atax_mcp_set_settings_v1',
   'task_ledger_claim_human',
   'task_ledger_submit_human_result',
@@ -476,7 +477,7 @@ export async function mapPostgrestError(response, rpcName = null, apiKey = null,
       return new LedgerError('Agent identity is required', 'AGENT_IDENTITY_REQUIRED', 400, rpcName);
     }
 
-    if (/^[a-zA-Z0-9_\- ,.:;!?'\"]{1,200}$/.test(sanitized)) {
+    if (/^[a-zA-Z0-9_\- ,.:;!?'"]{1,200}$/.test(sanitized)) {
       return new LedgerError(sanitized, 'LEDGER_RULE_VIOLATION', 400, rpcName);
     }
     return new LedgerError('Canonical operation rejected by ledger constraint', 'LEDGER_RULE_VIOLATION', 400, rpcName);
@@ -509,7 +510,7 @@ export async function mapPostgrestError(response, rpcName = null, apiKey = null,
   }
 
   // 6. Plpgsql exception or 400 without P0001 code
-  if (status === 400 && sanitized && /^[a-zA-Z0-9_\- ,.:;!?'\"]{1,200}$/.test(sanitized)) {
+  if (status === 400 && sanitized && /^[a-zA-Z0-9_\- ,.:;!?'"]{1,200}$/.test(sanitized)) {
     return new LedgerError(sanitized, 'LEDGER_RULE_VIOLATION', 400, rpcName);
   }
 
