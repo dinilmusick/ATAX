@@ -9,10 +9,14 @@ import { probeProviderAccount } from './provider-adapters.mjs';
 
 export const VERIFICATION_STATUSES = Object.freeze([
   'verified',
+  'partial',
   'unverified',
   'stale',
   'unavailable',
   'permission_denied',
+  'insufficient_scope',
+  'invalid_credentials',
+  'api_failure',
   'unsupported',
   'ambiguous',
 ]);
@@ -88,12 +92,26 @@ function collectOrgsAndTeams(raw, meta) {
   const orgs = new Set();
   const teams = new Set();
   const addOrg = (v) => {
-    const s = cleanStr(typeof v === 'string' ? v : v?.slug || v?.name || v?.login || v?.id);
-    if (s) orgs.add(s);
+    if (typeof v === 'string') {
+      const s = cleanStr(v);
+      if (s) orgs.add(s);
+    } else if (isObj(v)) {
+      for (const k of ['slug', 'name', 'login', 'id']) {
+        const s = cleanStr(typeof v[k] === 'number' ? String(v[k]) : v[k]);
+        if (s) orgs.add(s);
+      }
+    }
   };
   const addTeam = (v) => {
-    const s = cleanStr(typeof v === 'string' ? v : v?.slug || v?.name || v?.id);
-    if (s) teams.add(s);
+    if (typeof v === 'string') {
+      const s = cleanStr(v);
+      if (s) teams.add(s);
+    } else if (isObj(v)) {
+      for (const k of ['slug', 'name', 'id']) {
+        const s = cleanStr(typeof v[k] === 'number' ? String(v[k]) : v[k]);
+        if (s) teams.add(s);
+      }
+    }
   };
   if (cleanStr(raw?.organization_name)) orgs.add(raw.organization_name.trim());
   if (cleanStr(raw?.organizationName)) orgs.add(raw.organizationName.trim());
@@ -198,7 +216,7 @@ export function normalizeAccountIdentity(raw = null, defaults = {}) {
       ? src.verified
       : typeof profile.verified === 'boolean'
         ? profile.verified
-        : verificationStatus === 'verified';
+        : verificationStatus === 'verified' || verificationStatus === 'partial';
 
   const verifiedIdentity =
     legacyVerified ||
@@ -407,7 +425,13 @@ export async function refreshAccountIdentity(
 
   let errorCode = null;
   if (!probe.ok) {
-    if (probe.statusCode === 401 || probe.statusCode === 403 || normalized.verification_status === 'permission_denied') {
+    if (
+      probe.statusCode === 401 ||
+      probe.statusCode === 403 ||
+      normalized.verification_status === 'permission_denied' ||
+      normalized.verification_status === 'insufficient_scope' ||
+      normalized.verification_status === 'invalid_credentials'
+    ) {
       errorCode = 'provider_auth_failed';
     } else {
       errorCode = 'unavailable';
