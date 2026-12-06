@@ -13,6 +13,7 @@ const env={
   MCP_SHARED_SUBJECT:'test-external-agent',
   MCP_SHARED_SCOPES:'atax:read atax:write atax:verify',
   MCP_ALLOWED_ORIGINS:'https://client.example',
+  MCP_TOOL_SURFACE:'legacy',
 };
 const requests=[];
 const upstream=async (url, options={})=>{
