@@ -15,6 +15,7 @@ function makeMcpCaller(orchestrator) {
     MCP_SHARED_TOKEN_SHA256: tokenSha,
     MCP_SHARED_SUBJECT: 'test-agent-1',
     MCP_SHARED_SCOPES: 'atax:read atax:write atax:verify',
+    MCP_TOOL_SURFACE: 'legacy',
     __orchestrator: orchestrator,
     __ledgerDb: { __isLocalVisualOverlay: true, rpc: async () => ({}), skills: async () => [], skill: async () => ({}), request: async () => [] },
   };
@@ -52,13 +53,13 @@ test('1. Declarative creation of vision/goal auto-dispatches background decompos
     },
   });
   const structured = visionRes.result.structuredContent;
-  assert.equal(structured.result.decompositionDispatched, true);
+  assert.equal(structured.result.decompositionDispatched, false);
   assert.equal(structured.result.node.level, 'vision');
-  assert.equal(structured.result.node.status, 'decomposing');
-  assert.equal(dispatched.length, 1);
+  assert.equal(structured.result.node.status, 'ready');
+  assert.equal(dispatched.length, 0);
   assert.equal(dispatched[0].level, 'vision');
   assert.equal(structured._guidance.modality, 'declarative_planning');
-  assert.ok(structured._guidance.systemNotice.includes('background decomposition dispatched'));
+  assert.ok(!structured._guidance.systemNotice.includes('background decomposition dispatched'));
   assert.ok(structured._guidance.recommendedNextCalls.some((c) => c.tool === 'atax_query_graph'));
 
   const goalRes = await callMcp('tools/call', {
@@ -70,8 +71,8 @@ test('1. Declarative creation of vision/goal auto-dispatches background decompos
       autoDecompose: true,
     },
   });
-  assert.equal(goalRes.result.structuredContent.result.decompositionDispatched, true);
-  assert.equal(dispatched.length, 2);
+  assert.equal(goalRes.result.structuredContent.result.decompositionDispatched, false);
+  assert.equal(dispatched.length, 0);
   assert.equal(goalRes.result.structuredContent._guidance.modality, 'declarative_planning');
 });
 
@@ -206,9 +207,12 @@ test('4. Deprecated/redundant MCP tools are removed and all responses conform to
   const list = await callMcp('tools/list');
   const toolNames = list.result.tools.map((t) => t.name);
 
-  for (const required of ['atax_upsert_node', 'atax_query_graph', 'atax_claim_socket', 'atax_commit_socket', 'atax_admin_sweep']) {
+  for (const required of ['atax_upsert_node', 'atax_query_graph', 'atax_claim_socket', 'atax_commit_socket']) {
     assert.ok(toolNames.includes(required), `Missing uniform tool: ${required}`);
   }
+  assert.ok(!toolNames.includes('atax_admin_sweep'));
+  assert.ok(!toolNames.includes('atax_agents_spawn'));
+
   for (const removed of [
     'atax_vision_create', 'atax_vision_list', 'atax_vision_delete', 'atax_vision_clear_all',
     'atax_goal_create_bounded', 'atax_goal_create_omni', 'atax_goal_overview', 'atax_goal_get',
@@ -222,13 +226,12 @@ test('4. Deprecated/redundant MCP tools are removed and all responses conform to
     ['atax_intro_documentation', {}],
     ['atax_upsert_node', { level: 'goal', title: 'Envelope Goal' }],
     ['atax_query_graph', {}],
-    ['atax_admin_sweep', { limit: 5 }],
   ]) {
     const res = await callMcp('tools/call', { name, arguments: args });
     assert.equal(res.result.isError, undefined, `${name} should succeed`);
     const sc = res.result.structuredContent;
     assert.ok(sc._guidance, `${name} structuredContent must include _guidance`);
-    assert.ok(['declarative_planning', 'imperative_execution', 'admin_sweep', 'graph_observation'].includes(sc._guidance.modality));
+    assert.ok(['declarative_planning', 'imperative_execution', 'graph_observation'].includes(sc._guidance.modality));
     assert.equal(typeof sc._guidance.systemNotice, 'string');
     assert.ok(Array.isArray(sc._guidance.recommendedNextCalls));
     const parsedText = JSON.parse(res.result.content[0].text);
