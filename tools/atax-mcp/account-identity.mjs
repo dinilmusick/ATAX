@@ -4,6 +4,7 @@
  * duplicating upstream provider API calls or introducing a separate identity schema.
  *
  * Pure ES module (zero external npm dependencies). Never returns credentials or secrets.
+ * Raw credentials are resolved only through the explicit private resolver path.
  */
 import { probeProviderAccount } from './provider-adapters.mjs';
 
