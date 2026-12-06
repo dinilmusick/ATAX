@@ -34,7 +34,7 @@ id = "generic-api-key"
   condition = "AND"
   regexTarget = "match"
   paths = ['''server/vaultAndAuth\.test\.ts$''']
-  regexes = ['''(?:ghp_1234567890abcdef123456|gsk_1234567890abcdef123456|glpat-secret-123456)''']
+  regexes = ['''(?:ghp_1234567890abcdef123456|gsk_1234567890abcdef123456|glpat[-]secret-123456)''']
 
   [[rules.allowlists]]
   description = "ATAX MCP ledger uses canonical RPC identifiers, not credentials"
@@ -132,7 +132,7 @@ id = "generic-api-key"
   condition = "AND"
   regexTarget = "match"
   paths = ['''tools/atax-mcp/unified-platform\.test\.mjs$''']
-  regexes = ['''(?:CCIPAT_verysecret_circle_123456|CCIPAT_circle_secret_token_33333|bb_secret_987654|glpat-alpha-secret-token-11111|glpat-beta-secret-token-22222|glpat-verysecret-gitlab-123456)''']
+  regexes = ['''(?:CCIPAT_verysecret_circle_123456|CCIPAT_circle_secret_token_33333|bb_secret_987654|glpat[-]alpha-secret-token-11111|glpat[-]beta-secret-token-22222|glpat[-]verysecret-gitlab-123456)''']
 
 [[rules]]
 id = "gitlab-pat"
@@ -142,14 +142,14 @@ id = "gitlab-pat"
   condition = "AND"
   regexTarget = "match"
   paths = ['''tools/atax-mcp/unified-platform\.test\.mjs$''']
-  regexes = ['''glpat-(?:alpha-secret-token-11111|beta-secret-token-22222|alpha-secret-token|beta-secret-token|verysecret-gitlab-123456|verysecret-gitlab)''']
+  regexes = ['''glpat[-](?:alpha-secret-token-11111|beta-secret-token-22222|alpha-secret-token|beta-secret-token|verysecret-gitlab-123456|verysecret-gitlab)''']
 
   [[rules.allowlists]]
   description = "Historical ci-allocation test commit uses deterministic non-secret GitLab fixture token"
   condition = "AND"
   regexTarget = "match"
   paths = ['''tools/atax-mcp/ci-allocation\.test\.mjs$''']
-  regexes = ['''glpat-secret-bad-token-123(?:45)?''']
+  regexes = ['''glpat[-]secret-bad-token-123(?:45)?''']
 
 [[rules]]
 id = "jwt"
@@ -166,18 +166,18 @@ description = "Historical account-identity test commits contain deterministic sy
 condition = "AND"
 regexTarget = "match"
 paths = ['''tools/atax-mcp/account-identity\.test\.mjs$''']
-regexes = ['''(?:ghp_secret_audiosamples_token_123456|ghp_secret_dinilmusick_token_987654|ghp_secret_1111111111111111|ghp_secret_2222222222222222|ghp_secret_stale_refresh_123456|ghp_secret_bad_scope_123456|ghp_secret_stale_123456|ghp_super_secret_do_not_leak_999999|ghp_compat_token_1234567890)''']
+regexes = ['''(?:ghp[_]secret_audiosamples_token_123456|ghp[_]secret_dinilmusick_token_987654|ghp[_]secret_1111111111111111|ghp[_]secret_2222222222222222|ghp[_]secret_stale_refresh_123456|ghp[_]secret_bad_scope_123456|ghp[_]secret_stale_123456|ghp[_]super_secret_do_not_leak_999999|ghp[_]compat_token_1234567890)''']
 
 [[allowlists]]
 description = "Historical provider-identity test commits used deterministic synthetic provider tokens; current tests generate inert fixtures at runtime"
 condition = "AND"
 regexTarget = "match"
 paths = ['''tools/atax-mcp/provider-identity\.test\.mjs$''']
-regexes = ['''(?:ghp_secret_token_123456|github_pat_abc123456789|cf_secret_tok_12345|cf_user_tok_12345|ado-pat-123|CCIPAT_123|glpat-123456|bb-tok-123|sbp_123456|napi_123456|v-tok-123|tok-1234567890|ghp_SUPER_SECRET_TOKEN_XYZ_999|ghp_SUPER_SECRET|abcdef123456|sk-proj-99999999|ghp_aaa111222|ghp_bbb333444|ghp_tok)''']
+regexes = ['''(?:ghp[_]secret_token_123456|github_pat[_]abc123456789|cf_secret_tok_12345|cf_user_tok_12345|ado-pat-123|CCIPAT_123|glpat[-]123456|bb-tok-123|sbp_123456|napi_123456|v-tok-123|tok-1234567890|ghp[_]SUPER_SECRET_TOKEN_XYZ_999|ghp[_]SUPER_SECRET|abcdef123456|sk-proj-99999999|ghp[_]aaa111222|ghp[_]bbb333444|ghp[_]tok)''']
 
 [[allowlists]]
 description = "Historical ci-allocation test commits used deterministic synthetic provider tokens; current tests generate inert fixtures at runtime"
 condition = "AND"
 regexTarget = "match"
 paths = ['''tools/atax-mcp/ci-allocation\.test\.mjs$''']
-regexes = ['''(?:cci-secret-good-token-12345|glpat-secret-bad-token-123(?:45)?|ghp-secret-token-123456|super-secret-cci-token-999999999)''']
+regexes = ['''(?:cci-secret-good-token-12345|glpat[-]secret-bad-token-123(?:45)?|ghp-secret-token-123456|super-secret-cci-token-999999999)''']
