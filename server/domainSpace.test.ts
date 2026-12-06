@@ -429,9 +429,9 @@ test('Zero-dependency trigram/text similarity, level-scoped 3D autocomplete, and
     'unrelated words should have low trigram similarity',
   );
 
-  const exactScore = computeTextSimilarity('machine learning', 'Machine Learning Pipeline', ['machine-learning']);
-  const typoScore = computeTextSimilarity('machin lerning', 'Machine Learning Pipeline', ['machine-learning']);
-  const unrelatedScore = computeTextSimilarity('machin lerning', 'Audio MIDI Synthesizer', ['audio-music']);
+  const exactScore = computeTextSimilarity('machine learning', 'Machine Learning Pipeline');
+  const typoScore = computeTextSimilarity('machin lerning', 'Machine Learning Pipeline');
+  const unrelatedScore = computeTextSimilarity('machin lerning', 'Audio MIDI Synthesizer');
   assert.ok(exactScore > typoScore && typoScore > unrelatedScore);
   assert.ok(typoScore > 0.35);
 
@@ -439,54 +439,58 @@ test('Zero-dependency trigram/text similarity, level-scoped 3D autocomplete, and
   const visionItems = [
     {
       id: 'v-1',
-      nodeType: 'vision' as const,
+      level: 'vision' as const,
+      readableKey: 'VIS-1',
       title: 'Semantic 3D Domain Space',
       description: 'Navigate visions in 3D space',
+      status: 'active',
       domainTags: ['3d-graphics', 'graph-systems'],
       coordinate: projectDomainTagsTo3D(['3d-graphics', 'graph-systems']),
     },
     {
       id: 'v-2',
-      nodeType: 'vision' as const,
+      level: 'vision' as const,
+      readableKey: 'VIS-2',
       title: 'Supabase Postgres Security',
       description: 'Row-level security policies and migrations',
+      status: 'active',
       domainTags: ['database', 'security'],
       coordinate: projectDomainTagsTo3D(['database', 'security']),
     },
   ];
 
-  const acVision = autocompleteDomainSpace('databse', visionItems, {
-    nodeLevel: 'vision',
-    tagLimit: 6,
-    nodeLimit: 6,
+  const acVision = autocompleteDomainSpace('databse', visionItems, [], {
+    maxTags: 6,
+    maxNodes: 6,
   });
   assert.ok(acVision.tags.length >= 1, 'should suggest matching domain tags');
-  assert.equal(acVision.tags[0].tag, 'database');
+  assert.equal(acVision.tags[0].slug, 'database');
   assert.equal(typeof acVision.tags[0].coordinate.x, 'number');
   assert.equal(typeof acVision.tags[0].coordinate.y, 'number');
   assert.equal(typeof acVision.tags[0].coordinate.z, 'number');
   assert.ok(acVision.nodes.length >= 1, 'should suggest matching visions at vision level');
   assert.equal(acVision.nodes[0].id, 'v-2');
-  assert.equal(acVision.nodes[0].nodeType, 'vision');
+  assert.equal(acVision.nodes[0].level, 'vision');
 
   // Goal-level scoping only returns goals
   const goalItems = [
     {
       id: 'g-1',
-      nodeType: 'goal' as const,
+      level: 'goal' as const,
+      readableKey: 'GOAL-1',
       title: 'Build Starfield Backdrop Asset',
       description: 'Native theme sky backdrop for 3D space',
+      status: 'in_progress',
       domainTags: ['3d-graphics', 'frontend-ui'],
       coordinate: projectDomainTagsTo3D(['3d-graphics', 'frontend-ui']),
     },
   ];
-  const acGoal = autocompleteDomainSpace('starfield', goalItems, {
-    nodeLevel: 'goal',
-    tagLimit: 5,
-    nodeLimit: 5,
+  const acGoal = autocompleteDomainSpace('starfield', goalItems, [], {
+    maxTags: 5,
+    maxNodes: 5,
   });
   assert.equal(acGoal.nodes[0]?.id, 'g-1');
-  assert.equal(acGoal.nodes[0]?.nodeType, 'goal');
+  assert.equal(acGoal.nodes[0]?.level, 'goal');
 
   // 3. Theme pack spec requires native ui:space_backdrop asset for every theme
   assert.ok(
