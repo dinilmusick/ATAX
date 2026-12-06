@@ -57,6 +57,7 @@ const config={
   MCP_AUTH_AUDIENCE:resource,
   MCP_ATAX_OWNER_JWT_SUBJECT:'owner-uuid-1234',
   MCP_AUTH_OWNER_SCOPES:'atax:read atax:write',
+  MCP_TOOL_SURFACE:'legacy',
 };
 
 const b64 = data => Buffer.from(data).toString('base64url');

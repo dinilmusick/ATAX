@@ -14,7 +14,12 @@
 | Tool | Scope | Purpose |
 | --- | --- | --- |
 | `atax_github_workflows_guide` | `atax:read` | Discover workflow choice and strict safety boundaries. |
-| `atax_github_repository_inspect` | `atax:github:read` | Verify owner, URL, visibility and default branch. |
+| `atax_github_repositories_list` | `atax:github:read` | List repositories accessible to a configured GitHub account with pagination and full metadata. |
+| `atax_github_repository_inspect` | `atax:github:read` | Verify owner, owner ID, repository ID, URL, visibility, default branch, archived/fork status, and permissions. |
+| `atax_github_repository_branches_list` | `atax:github:read` | Enumerate repository branches and repository configuration. |
+| `atax_github_migration_readiness_report` | `atax:github:read` | Generate a migration-readiness report distinguishing GitHub-preserved settings from items requiring manual recreation/verification. |
+| `atax_github_repository_transfer` | `atax:github:create` | Transfer an allowlisted repository from an explicit source account to an explicit destination account with identity, permission, org-policy, and idempotency checks. |
+| `atax_github_repository_transfer_verify` | `atax:github:read` | Accept any pending transfer invitation and independently verify repository ownership, ID, and visibility via the destination account. |
 | `atax_github_repository_create` | `atax:github:create` | Create a **permanent** GitHub repository, private by default, initialized by default; reject reserved `FMRL-*` and `ATAX`. |
 | `atax_fmrl_create_run_dispose` | `atax:fmrl:execute` | Dispatch current canonical FMRL controller for an allowlisted private target at an exact SHA. Returns *dispatch acknowledgement*, **not** completion. |
 | `atax_fmrl_get_status` | `atax:fmrl:execute` | Retrieve a specific controller run by correlation ID (or ID+run ID); check terminal CI status, successful bridge provision/cleanup steps, and independent public 404. |
