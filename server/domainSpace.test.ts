@@ -8,6 +8,7 @@ import {
   computeAutoVisionGroups,
   computeDomainTagSimilarity,
   computeHandleSimilarity,
+  computeResponsiveMinimapSize,
   computeTextSimilarity,
   computeVisionSimilarity,
   euclideanDistance3D,
@@ -501,5 +502,13 @@ test('Zero-dependency trigram/text similarity, level-scoped 3D autocomplete, and
     THEME_PACK_SPEC.requiredRoles.ui.includes('space_backdrop'),
     'THEME_PACK_SPEC.requiredRoles.ui must require space_backdrop',
   );
+
+  // 4. Responsive minimap shrinks cleanly for phone viewports and scales with rendered screen size
+  const phoneMini = computeResponsiveMinimapSize(390, 740, true);
+  const laptopMini = computeResponsiveMinimapSize(1024, 620, false);
+  const desktopMini = computeResponsiveMinimapSize(1920, 1080, false);
+  assert.ok(phoneMini >= 72 && phoneMini <= 84, `expected compact phone minimap, got ${phoneMini}`);
+  assert.ok(laptopMini > phoneMini && laptopMini <= 112, `expected medium laptop minimap, got ${laptopMini}`);
+  assert.ok(desktopMini >= laptopMini && desktopMini <= 124, `expected capped desktop minimap, got ${desktopMini}`);
 });
 
