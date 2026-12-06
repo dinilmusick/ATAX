@@ -537,7 +537,7 @@ export async function discoverProviderIdentity(
   // 2. Cloudflare
   // -------------------------------------------------------------------------
   if (provider === 'cloudflare') {
-    const accountsUrl = 'https://api.cloudflare.com/client/v4/accounts?page=1&per_page=50';
+    const accountsUrl = 'https://api.cloudflare.com/client/v4/accounts?per_page=5';
     const userUrl = 'https://api.cloudflare.com/client/v4/user';
 
     const [acctCall, userCall] = await Promise.all([
