@@ -557,37 +557,37 @@ BEGIN
     WHERE parent_task_id=nested_c1 AND ordinal=1;
   SELECT child_task_id INTO c2 FROM public.socket_atomization_children
     WHERE parent_task_id=nested_c1 AND ordinal=2;
-  claim:=public.socket_claim_child(c1,inv_exec.id,inv_exec.secret);
-  PERFORM public.task_ledger_record_loop_iteration(c1,inv_exec.agent_id,claim.claim_token,
+  claim:=public.socket_claim_child(c1,inv_unrelated_worker.id,inv_unrelated_worker.secret);
+  PERFORM public.task_ledger_record_loop_iteration(c1,inv_unrelated_worker.agent_id,claim.claim_token,
     1,'{}'::jsonb,'{}'::jsonb,'{}'::jsonb,
     jsonb_build_array(jsonb_build_object('status','satisfied')),
     '{}'::jsonb,'[]'::jsonb,jsonb_build_array('nested-first-work'),
     'pass','Nested first ready');
-  PERFORM pg_temp.socket_fixture_pass_checkpoints(c1,inv_exec.agent_id,claim.claim_token);
-  PERFORM public.task_ledger_submit_result(c1,inv_exec.agent_id,claim.claim_token,
+  PERFORM pg_temp.socket_fixture_pass_checkpoints(c1,inv_unrelated_worker.agent_id,claim.claim_token);
+  PERFORM public.task_ledger_submit_result(c1,inv_unrelated_worker.agent_id,claim.claim_token,
     '{}'::jsonb,'Nested first complete','[]'::jsonb,
     jsonb_build_array('nested-first-evidence'),'completed');
-  verification:=public.socket_claim_child_verification(c1,inv_exec.id,inv_exec.secret);
-  PERFORM public.socket_verify_child(c1,inv_exec.id,inv_exec.secret,
+  verification:=public.socket_claim_child_verification(c1,inv_ver.id,inv_ver.secret);
+  PERFORM public.socket_verify_child(c1,inv_ver.id,inv_ver.secret,
     verification.verification_claim_token,true,
     jsonb_build_object('evidence',jsonb_build_array('nested first verified')));
-  claim:=public.socket_claim_child(c2,inv_exec.id,inv_exec.secret);
-  PERFORM public.task_ledger_record_loop_iteration(c2,inv_exec.agent_id,claim.claim_token,
+  claim:=public.socket_claim_child(c2,inv_unrelated_worker.id,inv_unrelated_worker.secret);
+  PERFORM public.task_ledger_record_loop_iteration(c2,inv_unrelated_worker.agent_id,claim.claim_token,
     1,'{}'::jsonb,'{}'::jsonb,'{}'::jsonb,
     jsonb_build_array(jsonb_build_object('status','satisfied')),
     '{}'::jsonb,'[]'::jsonb,jsonb_build_array('nested-second-work'),
     'pass','Nested second ready');
-  PERFORM pg_temp.socket_fixture_pass_checkpoints(c2,inv_exec.agent_id,claim.claim_token);
-  PERFORM public.task_ledger_submit_result(c2,inv_exec.agent_id,claim.claim_token,
+  PERFORM pg_temp.socket_fixture_pass_checkpoints(c2,inv_unrelated_worker.agent_id,claim.claim_token);
+  PERFORM public.task_ledger_submit_result(c2,inv_unrelated_worker.agent_id,claim.claim_token,
     '{}'::jsonb,'Nested second complete','[]'::jsonb,
     jsonb_build_array('nested-second-evidence'),'completed');
-  verification:=public.socket_claim_child_verification(c2,inv_exec.id,inv_exec.secret);
-  PERFORM public.socket_verify_child(c2,inv_exec.id,inv_exec.secret,
+  verification:=public.socket_claim_child_verification(c2,inv_ver.id,inv_ver.secret);
+  PERFORM public.socket_verify_child(c2,inv_ver.id,inv_ver.secret,
     verification.verification_claim_token,true,
     jsonb_build_object('evidence',jsonb_build_array('nested second verified')));
-  -- The same caller that atomised and executed both descendants may finalize
+  -- An independent verifier may finalize
   -- the parent once every descendant has passed evidence verification.
-  child:=public.socket_finalize_parent(nested_c1,inv_exec.id,inv_exec.secret,
+  child:=public.socket_finalize_parent(nested_c1,inv_ver.id,inv_ver.secret,
     jsonb_build_object('evidence',jsonb_build_array('grandchildren verified by same principal')));
   IF child.status<>'completed' OR child.verification_status<>'verified' THEN
     RAISE EXCEPTION 'FAIL: nested parent failed verified finalization';
