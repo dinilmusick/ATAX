@@ -1,0 +1,1053 @@
+/**
+ * tools/atax-mcp/domain-space-tools.mjs
+ * MCP Virtual Brain operations for the ATAX 3D Semantic Domain Space.
+ *
+ * All operations are registered under `atax_domain_space_*` and automatically
+ * routed inside `atax_module_visions` (preserving the permanent 8-endpoint MCP surface).
+ *
+ * Zero external dependencies; Cloudflare Workers & Node.js compatible;
+ * bit-for-bit identical deterministic 3D projection (`domain-space-proj-v1`) as src/utils/domainSpace.ts.
+ */
+
+import {
+  addStickyNote,
+  getAgentAttention,
+  getVisualState,
+  mergeCapabilitiesWithStore,
+  parseRuleSetText,
+  setAgentAttention,
+  updateStickyNote,
+} from './visual-store.mjs';
+
+export const DOMAIN_SPACE_PROJECTION_VERSION = 'domain-space-proj-v1';
+export const DOMAIN_SPACE_WORLD_RADIUS = 420;
+
+const BUILTIN_ALIASES = Object.freeze({
+  ai: 'artificial-intelligence',
+  ml: 'machine-learning',
+  dl: 'deep-learning',
+  llm: 'large-language-models',
+  llms: 'large-language-models',
+  nlp: 'natural-language-processing',
+  ts: 'typescript',
+  js: 'javascript',
+  k8s: 'kubernetes',
+  db: 'database',
+  sql: 'database',
+  postgres: 'database',
+  postgresql: 'database',
+  supabase: 'database',
+  ui: 'frontend-ui',
+  ux: 'frontend-ui',
+  frontend: 'frontend-ui',
+  api: 'backend-api',
+  rest: 'backend-api',
+  graphql: 'backend-api',
+  devops: 'infrastructure',
+  infra: 'infrastructure',
+  sec: 'security',
+  auth: 'authentication',
+  authn: 'authentication',
+  authz: 'authorization',
+  viz: 'visualization',
+  '3d': '3d-graphics',
+  webgl: '3d-graphics',
+  webgl2: '3d-graphics',
+  ci: 'ci-cd',
+  cd: 'ci-cd',
+  qa: 'testing',
+  test: 'testing',
+  tests: 'testing',
+  perf: 'performance',
+  obs: 'observability',
+  docs: 'documentation',
+  doc: 'documentation',
+  graph: 'graph-systems',
+  graphs: 'graph-systems',
+  agent: 'agent-orchestration',
+  agents: 'agent-orchestration',
+  mcp: 'mcp-tools',
+  workflow: 'workflow-automation',
+  workflows: 'workflow-automation',
+});
+
+const STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'onto', 'over',
+  'under', 'about', 'after', 'before', 'between', 'through', 'during', 'without',
+  'within', 'across', 'using', 'used', 'make', 'build', 'create', 'update',
+  'implement', 'system', 'feature', 'support', 'enable', 'ensure', 'provide',
+  'allow', 'should', 'must', 'will', 'have', 'has', 'been', 'being', 'more',
+  'less', 'most', 'some', 'such', 'only', 'also', 'than', 'then', 'when',
+  'where', 'what', 'which', 'while', 'their', 'there', 'these', 'those', 'your',
+  'new', 'existing', 'current', 'future', 'data', 'item', 'node', 'nodes',
+  'value', 'state', 'based', 'level', 'work', 'works', 'always', 'never',
+]);
+
+const PHRASE_RULES = [
+  { pattern: /\b(machine learning|ml model|training pipeline|neural net)/i, slug: 'machine-learning' },
+  { pattern: /\b(large language model|llm|prompt engineering|ai model|inference routing)/i, slug: 'large-language-models' },
+  { pattern: /\b(semantic|embedding|vector space|domain space|similarity)/i, slug: 'semantic-space' },
+  { pattern: /\b(3d|webgl|spatial|projection|rendering|shader|instancing|billboard|starfield)/i, slug: '3d-graphics' },
+  { pattern: /\b(graph|dag|hierarchy|parent-child|react flow|topology)/i, slug: 'graph-systems' },
+  { pattern: /\b(database|postgres|supabase|migration|rls|schema|sql)/i, slug: 'database' },
+  { pattern: /\b(github|pull request|branch|commit|repository|git)/i, slug: 'github-vcs' },
+  { pattern: /\b(ci\/cd|ci-cd|pipeline|github actions|deployment|cloudflare|worker)/i, slug: 'ci-cd' },
+  { pattern: /\b(security|authentication|authorization|oauth|jwt|encryption|audit)/i, slug: 'security' },
+  { pattern: /\b(benchmark|latency|throughput|performance|culling|lod|cache|mac mini)/i, slug: 'performance' },
+  { pattern: /\b(frontend|react|theme|canvas|dashboard|ui|ux|component|mobile|phone)/i, slug: 'frontend-ui' },
+  { pattern: /\b(backend|endpoint|rest api|http|server|service|rpc)/i, slug: 'backend-api' },
+  { pattern: /\b(workflow|automation|orchestration|agent|worksocket|scheduler)/i, slug: 'workflow-automation' },
+  { pattern: /\b(capability|skill|mcp|tool|autocomplete|plugin)/i, slug: 'mcp-tools' },
+  { pattern: /\b(test|testing|verification|unit test|integration test|playwright)/i, slug: 'testing' },
+  { pattern: /\b(finance|billing|payment|invoice|revenue|accounting|trading)/i, slug: 'finance' },
+  { pattern: /\b(music|audio|midi|synthesizer|daw|sound|track)/i, slug: 'audio-music' },
+  { pattern: /\b(search|lookup|retrieval|indexing|query|ranking)/i, slug: 'search-retrieval' },
+  { pattern: /\b(analytics|metrics|telemetry|observability|logging|monitoring)/i, slug: 'observability' },
+  { pattern: /\b(memory|sticky note|remember|salience|recall|consolidation)/i, slug: 'memory-systems' },
+];
+
+export function normalizeSlug(raw) {
+  if (typeof raw !== 'string') return '';
+  const slug = raw
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._:-]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+  if (!slug || !/^[a-z0-9][a-z0-9._:-]{0,79}$/.test(slug)) return '';
+  return BUILTIN_ALIASES[slug] || slug;
+}
+
+export function extractTagsFromText(text, maxTags = 8) {
+  const clean = typeof text === 'string' ? text.trim() : '';
+  if (!clean) return [];
+  const scores = new Map();
+  for (const rule of PHRASE_RULES) {
+    if (rule.pattern.test(clean)) {
+      const slug = normalizeSlug(rule.slug);
+      if (slug) scores.set(slug, Math.max(scores.get(slug) ?? 0, 0.85));
+    }
+  }
+  const tokens = clean
+    .toLowerCase()
+    .replace(/[^a-z0-9._:-]+/g, ' ')
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 3 && !STOP_WORDS.has(tok) && !/^\d+$/.test(tok));
+  const freq = new Map();
+  for (const tok of tokens) {
+    const slug = normalizeSlug(tok);
+    if (!slug || STOP_WORDS.has(slug)) continue;
+    freq.set(slug, (freq.get(slug) ?? 0) + 1);
+  }
+  for (const [slug, count] of freq.entries()) {
+    const score = Math.min(0.74, 0.54 + Math.min(4, count - 1) * 0.05);
+    scores.set(slug, Math.max(scores.get(slug) ?? 0, score));
+  }
+  return [...scores.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, maxTags)
+    .map(([slug]) => slug);
+}
+
+function fnv1a32(input, seed = 0x811c9dc5) {
+  let hash = seed >>> 0;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+function featureKeyToUnitSphere3D(featureKey, versionSeed) {
+  const h1 = fnv1a32(featureKey, versionSeed ^ 0x811c9dc5);
+  const h2 = fnv1a32(featureKey, versionSeed ^ 0x9e3779b9);
+  const u = (h1 >>> 0) / 0xffffffff;
+  const v = (h2 >>> 0) / 0xffffffff;
+  const z = 2 * u - 1;
+  const r = Math.sqrt(Math.max(0, 1 - z * z));
+  const phi = 2 * Math.PI * v;
+  return [r * Math.cos(phi), r * Math.sin(phi), z];
+}
+
+function buildFeatureMap(tags) {
+  const features = new Map();
+  for (const raw of tags) {
+    const slug = normalizeSlug(typeof raw === 'string' ? raw : raw?.slug);
+    if (!slug) continue;
+    features.set(`tag:${slug}`, Math.max(features.get(`tag:${slug}`) ?? 0, 1.0));
+    const parts = slug.split(/[-_:]+/).filter((p) => p.length >= 3);
+    if (parts.length > 1) {
+      for (const part of parts) {
+        const key = `sub:${part}`;
+        features.set(key, (features.get(key) ?? 0) + 0.35);
+      }
+    }
+  }
+  return features;
+}
+
+export function projectTagsTo3D(rawTags, projectionVersion = DOMAIN_SPACE_PROJECTION_VERSION) {
+  const tags = Array.from(new Set((Array.isArray(rawTags) ? rawTags : []).map(normalizeSlug).filter(Boolean))).sort();
+  if (tags.length === 0) {
+    return { x: 0, y: 0, z: 0, projectionVersion, tagSignature: 'empty', tagCount: 0 };
+  }
+  const canonical = tags.map((slug) => `${slug}:explicit:1.00`).join('|');
+  const sig =
+    fnv1a32(canonical, 0x811c9dc5).toString(16).padStart(8, '0') +
+    fnv1a32(canonical, 0x9e3779b9).toString(16).padStart(8, '0');
+  const versionSeed = fnv1a32(projectionVersion);
+  const features = buildFeatureMap(tags);
+  let px = 0;
+  let py = 0;
+  let pz = 0;
+  for (const [featureKey, weight] of features.entries()) {
+    const [ux, uy, uz] = featureKeyToUnitSphere3D(featureKey, versionSeed);
+    px += ux * weight;
+    py += uy * weight;
+    pz += uz * weight;
+  }
+  const rawMag = Math.sqrt(px * px + py * py + pz * pz);
+  const targetRadius = DOMAIN_SPACE_WORLD_RADIUS * (0.58 + 0.36 * (1 - Math.exp(-tags.length * 0.45)));
+  const scale = rawMag > 1e-9 ? targetRadius / rawMag : 0;
+  return {
+    x: Number((px * scale).toFixed(3)),
+    y: Number((py * scale).toFixed(3)),
+    z: Number((pz * scale).toFixed(3)),
+    projectionVersion,
+    tagSignature: sig,
+    tagCount: tags.length,
+  };
+}
+
+export function distance3D(a, b) {
+  return Math.hypot((a.x || 0) - (b.x || 0), (a.y || 0) - (b.y || 0), (a.z || 0) - (b.z || 0));
+}
+
+export function tagSimilarity(leftTags, rightTags) {
+  const left = Array.from(new Set((leftTags || []).map(normalizeSlug).filter(Boolean)));
+  const right = Array.from(new Set((rightTags || []).map(normalizeSlug).filter(Boolean)));
+  if (left.length === 0 || right.length === 0) {
+    return { similarity: 0, sharedTags: [] };
+  }
+  const rightSet = new Set(right);
+  const sharedTags = left.filter((t) => rightSet.has(t)).sort();
+  const lf = buildFeatureMap(left);
+  const rf = buildFeatureMap(right);
+  let dot = 0;
+  let nl = 0;
+  let nr = 0;
+  for (const [k, v] of lf.entries()) {
+    nl += v * v;
+    const rv = rf.get(k);
+    if (rv !== undefined) dot += v * rv;
+  }
+  for (const v of rf.values()) nr += v * v;
+  const denom = Math.sqrt(nl) * Math.sqrt(nr);
+  return {
+    similarity: denom > 1e-12 ? Number(Math.max(0, Math.min(1, dot / denom)).toFixed(4)) : 0,
+    sharedTags,
+  };
+}
+
+export function computeEffectiveSalience(note, nowMs = Date.now()) {
+  const base = Number.isFinite(Number(note?.salience)) ? Number(note.salience) : 1.0;
+  const recalls = Number.isFinite(Number(note?.recallCount)) ? Number(note.recallCount) : 0;
+  const refIso = note?.lastRecalledAt || note?.createdAt;
+  const refMs = refIso ? Date.parse(refIso) : nowMs;
+  const ageDays = Number.isFinite(refMs) ? Math.max(0, (nowMs - refMs) / (1000 * 60 * 60 * 24)) : 0;
+  // Gentle half-life (~30 days), reinforced by recallCount
+  const decay = Math.exp(-ageDays / 43);
+  const recallBoost = 1 + Math.min(1.5, Math.log1p(recalls) * 0.35);
+  return Number(Math.max(0.05, Math.min(5, base * decay * recallBoost)).toFixed(3));
+}
+
+async function loadBrainSubstrate(db) {
+  const visual = getVisualState();
+  let nodes = [];
+  let capabilities = [];
+
+  if (db && typeof db.rpc === 'function') {
+    try {
+      const graph = await db.rpc('atax_worknode_query_v1', {
+        root_id_in: null,
+        level_in: null,
+        include_sockets_in: false,
+      });
+      if (Array.isArray(graph?.nodes)) {
+        nodes = graph.nodes;
+      }
+    } catch {
+      nodes = [];
+    }
+  }
+
+  if (db && typeof db.request === 'function') {
+    try {
+      const rows = await db.request('capabilities?select=id,slug,name,description,status,metadata&limit=200');
+      if (Array.isArray(rows)) {
+        capabilities = rows;
+      }
+    } catch {
+      capabilities = [];
+    }
+  }
+
+  const mergedCaps = mergeCapabilitiesWithStore(capabilities);
+
+  // Normalize WorkNodes (Visions, Goals, Tasks)
+  const entities = [];
+  for (const n of nodes) {
+    if (!n || !n.id) continue;
+    const level = n.level || 'vision';
+    const metaTags = Array.isArray(n.metadata?.domainTags)
+      ? n.metadata.domainTags
+      : Array.isArray(n.domain_tags)
+        ? n.domain_tags
+        : [];
+    const derived = extractTagsFromText(`${n.title || ''} ${n.description || ''}`, 6);
+    const domainTags = Array.from(new Set([...metaTags.map(normalizeSlug), ...derived].filter(Boolean)));
+    const coordinate = projectTagsTo3D(domainTags);
+    entities.push({
+      entityType: level,
+      id: String(n.id),
+      readableKey: String(n.node_key || n.nodeKey || n.id),
+      title: String(n.title || n.node_key || n.id),
+      description: String(n.description || ''),
+      status: String(n.status || 'active'),
+      parentId: n.parent_id || n.parentId || null,
+      domainTags,
+      coordinate,
+    });
+  }
+
+  // Normalize Capabilities
+  const capEntities = mergedCaps.map((cap) => {
+    const explicit = Array.isArray(cap.metadata?.domainTags) ? cap.metadata.domainTags : [];
+    const derived = extractTagsFromText(`${cap.name || ''} ${cap.slug || ''} ${cap.description || ''}`, 8);
+    const domainTags = Array.from(new Set([...explicit.map(normalizeSlug), ...derived].filter(Boolean)));
+    return {
+      entityType: 'capability',
+      id: String(cap.id || cap.slug),
+      readableKey: String(cap.slug || cap.id),
+      title: String(cap.name || cap.slug),
+      description: String(cap.description || ''),
+      status: String(cap.status || 'active'),
+      domainTags,
+      coordinate: projectTagsTo3D(domainTags),
+    };
+  });
+
+  // Normalize Memory / Context / Rule Sticky Notes
+  const stickyNotes = Array.isArray(visual.stickyNotes) ? visual.stickyNotes : [];
+  const noteEntities = stickyNotes.map((note) => {
+    const explicit = Array.isArray(note.domainTags) ? note.domainTags : [];
+    const derived = explicit.length > 0 ? [] : extractTagsFromText(`${note.name || ''} ${note.text || ''}`, 6);
+    const domainTags = Array.from(new Set([...explicit.map(normalizeSlug), ...derived].filter(Boolean)));
+    const coordinate =
+      note.domainCoordinate && typeof note.domainCoordinate.x === 'number'
+        ? note.domainCoordinate
+        : projectTagsTo3D(domainTags);
+    return {
+      entityType: note.noteType === 'rule_set' ? 'rule_set' : 'memory',
+      noteType: note.noteType || 'context',
+      id: String(note.id),
+      scopeKey: String(note.scopeKey || 'visions:root'),
+      title: String(note.name || (note.noteType === 'rule_set' ? 'Rule Set' : 'Memory Note')),
+      text: String(note.text || ''),
+      rules: Array.isArray(note.rules) ? note.rules : note.noteType === 'rule_set' ? parseRuleSetText(note.text || '') : [],
+      domainTags,
+      coordinate,
+      sourceRef: note.sourceRef || null,
+      salience: computeEffectiveSalience(note),
+      recallCount: Number(note.recallCount || 0),
+      lastRecalledAt: note.lastRecalledAt || null,
+      createdAt: note.createdAt || null,
+      supersededBy: note.supersededBy || null,
+      archived: Boolean(note.archived),
+    };
+  });
+
+  return { entities, capEntities, noteEntities };
+}
+
+const tool = (name, description, scope, inputSchema, invoke) => ({ name, description, scope, inputSchema, invoke });
+const schema = (properties = {}, required = []) => ({
+  type: 'object',
+  properties,
+  required,
+  additionalProperties: false,
+});
+
+export const domainSpaceTools = [
+  tool(
+    'atax_domain_space_roam',
+    'Roam or query the 3D semantic domain space by domain_tags, free-text query, entity_id, or (x, y, z) + radius. Returns bounded top-k Visions, Goals, Tasks, Capabilities, salience-ranked Memory Sticky Notes, and applicable regional rule_set constraints; reinforces recalled memories and broadcasts live agent attention.',
+    'atax:read',
+    schema({
+      query: { type: 'string', maxLength: 500, description: 'Natural-language topic or prompt to jump to' },
+      domain_tags: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 80 }, description: 'Domain tags defining the target semantic region' },
+      entity_id: { type: 'string', maxLength: 120, description: 'Optional Vision/Goal/Task/Memory ID to center roam around' },
+      x: { type: 'number', description: 'Optional explicit 3D X coordinate' },
+      y: { type: 'number', description: 'Optional explicit 3D Y coordinate' },
+      z: { type: 'number', description: 'Optional explicit 3D Z coordinate' },
+      radius: { type: 'number', minimum: 20, maximum: 1500, description: 'Spatial neighborhood radius (default 420)' },
+      entity_types: {
+        type: 'array',
+        maxItems: 8,
+        items: { type: 'string', enum: ['vision', 'goal', 'task', 'capability', 'memory', 'rule_set'] },
+        description: 'Optional filter for returned entity types',
+      },
+      limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Max items per category (default 10)' },
+      include_archived: { type: 'boolean', description: 'Include archived or superseded memories (default false)' },
+      reinforce: { type: 'boolean', description: 'Reinforce salience & recall_count on recalled memories (default true)' },
+      label: { type: 'string', maxLength: 120, description: 'Optional label for live agent attention cursor' },
+    }),
+    async (args, db, principal) => {
+      const { entities, capEntities, noteEntities } = await loadBrainSubstrate(db);
+      const allKnown = [...entities, ...capEntities, ...noteEntities];
+
+      const explicitTags = (args.domain_tags || []).map(normalizeSlug).filter(Boolean);
+      const queryTags = args.query ? extractTagsFromText(args.query, 8) : [];
+      let centerTags = Array.from(new Set([...explicitTags, ...queryTags]));
+      let centerCoord = null;
+
+      if (args.entity_id) {
+        const anchor = allKnown.find((e) => e.id === args.entity_id || e.readableKey === args.entity_id);
+        if (anchor) {
+          centerCoord = anchor.coordinate;
+          centerTags = Array.from(new Set([...centerTags, ...anchor.domainTags]));
+        }
+      }
+      if (!centerCoord && typeof args.x === 'number' && typeof args.y === 'number' && typeof args.z === 'number') {
+        centerCoord = {
+          x: args.x,
+          y: args.y,
+          z: args.z,
+          projectionVersion: DOMAIN_SPACE_PROJECTION_VERSION,
+          tagSignature: 'explicit-coord',
+          tagCount: centerTags.length,
+        };
+      }
+      if (!centerCoord) {
+        centerCoord = projectTagsTo3D(centerTags);
+      }
+
+      const radius = Number.isFinite(Number(args.radius)) ? Number(args.radius) : 420;
+      const limit = Number.isFinite(Number(args.limit)) ? Number(args.limit) : 10;
+      const includeArchived = args.include_archived === true;
+      const reinforce = args.reinforce !== false;
+      const allowedTypes = Array.isArray(args.entity_types) && args.entity_types.length > 0 ? new Set(args.entity_types) : null;
+      const queryLower = (args.query || '').trim().toLowerCase();
+
+      const scoreItem = (item) => {
+        const dist = distance3D(centerCoord, item.coordinate);
+        const spatial = Math.exp(-dist / Math.max(120, radius * 0.75));
+        const tagCmp = tagSimilarity(centerTags, item.domainTags);
+        let lexical = 0;
+        if (queryLower) {
+          const hay = `${item.title || ''} ${item.description || ''} ${item.text || ''} ${(item.domainTags || []).join(' ')}`.toLowerCase();
+          const toks = queryLower.split(/\s+/).filter((t) => t.length >= 2);
+          if (toks.length > 0) {
+            lexical = toks.filter((t) => hay.includes(t)).length / toks.length;
+          }
+        }
+        const salienceFactor = item.salience ? Math.min(1.25, 0.85 + item.salience * 0.15) : 1.0;
+        const score = Number(
+          Math.min(1, (tagCmp.similarity * 0.5 + spatial * 0.3 + lexical * 0.2) * salienceFactor).toFixed(4),
+        );
+        return {
+          ...item,
+          score,
+          euclideanDistance3D: Number(dist.toFixed(2)),
+          sharedTags: tagCmp.sharedTags,
+        };
+      };
+
+      const filterAndRank = (list) =>
+        list
+          .filter((item) => !allowedTypes || allowedTypes.has(item.entityType))
+          .filter((item) => includeArchived || (!item.archived && !item.supersededBy))
+          .map(scoreItem)
+          .filter((item) => item.euclideanDistance3D <= radius || item.score >= 0.22)
+          .sort((a, b) => b.score - a.score || a.euclideanDistance3D - b.euclideanDistance3D)
+          .slice(0, limit);
+
+      const visions = filterAndRank(entities.filter((e) => e.entityType === 'vision'));
+      const goals = filterAndRank(entities.filter((e) => e.entityType === 'goal'));
+      const tasks = filterAndRank(entities.filter((e) => e.entityType === 'task'));
+      const capabilities = filterAndRank(capEntities);
+      const memories = filterAndRank(noteEntities.filter((n) => n.entityType === 'memory'));
+      const applicableRules = filterAndRank(noteEntities.filter((n) => n.entityType === 'rule_set'));
+
+      // Reinforce recalled memories (salience & recallCount)
+      if (reinforce && memories.length > 0) {
+        const nowIso = new Date().toISOString();
+        for (const mem of memories.slice(0, 5)) {
+          try {
+            updateStickyNote(mem.id, {
+              recallCount: (mem.recallCount || 0) + 1,
+              lastRecalledAt: nowIso,
+              salience: Math.min(5, Number(((mem.salience || 1) + 0.12).toFixed(3))),
+            });
+          } catch {
+            // ignore if note removed concurrently
+          }
+        }
+      }
+
+      // Update live agent attention beacon for 3D UI
+      const attention = setAgentAttention({
+        actorId: principal?.id || 'mcp-agent',
+        label: args.label || (centerTags.length > 0 ? `Roaming #${centerTags.slice(0, 2).join(' #')}` : args.query || 'Roaming 3D Space'),
+        x: centerCoord.x,
+        y: centerCoord.y,
+        z: centerCoord.z,
+        radius,
+        domainTags: centerTags,
+        query: args.query || '',
+      });
+
+      return {
+        operation: 'atax_domain_space_roam',
+        focus: { coordinate: centerCoord, domainTags: centerTags, radius },
+        attention,
+        visions,
+        goals,
+        tasks,
+        capabilities,
+        memories,
+        applicableRules,
+      };
+    },
+  ),
+
+  tool(
+    'atax_domain_space_memory_store',
+    'Store a memory, context note, or rule_set as a sticky note positioned automatically in 3D space via its domain_tags (or auto-extracted tags from text). Checks for overlapping/conflicting memories in the same 3D neighborhood and supports provenance (source_ref) and superseding older notes.',
+    'atax:write',
+    schema(
+      {
+        text: { type: 'string', minLength: 1, maxLength: 4000, description: 'Memory content or numbered rules' },
+        name: { type: 'string', maxLength: 120, description: 'Short title for the memory sticky note' },
+        note_type: { type: 'string', enum: ['memory', 'context', 'rule_set'], description: 'Note type (default memory)' },
+        domain_tags: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 80 }, description: 'Explicit domain tags; auto-extracted from text if omitted' },
+        rules: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 500 }, description: 'Structured rules when note_type is rule_set' },
+        scope_key: { type: 'string', maxLength: 120, description: 'Scope key (default visions:root)' },
+        source_ref: { type: 'string', maxLength: 512, description: 'Provenance reference (commit SHA, PR URL, WorkNode ID)' },
+        confidence: { type: 'number', minimum: 0, maximum: 1, description: 'Confidence score 0..1 (default 0.9)' },
+        salience: { type: 'number', minimum: 0.1, maximum: 5, description: 'Initial salience weight (default 1.0)' },
+        supersedes_id: { type: 'string', maxLength: 120, description: 'Optional existing sticky note ID superseded by this memory' },
+        color: { type: 'string', maxLength: 32, description: 'Optional sticky note hex color' },
+      },
+      ['text'],
+    ),
+    async (args) => {
+      const explicitTags = (args.domain_tags || []).map(normalizeSlug).filter(Boolean);
+      const autoTags = extractTagsFromText(`${args.name || ''} ${args.text}`, 6);
+      const domainTags = Array.from(new Set([...explicitTags, ...autoTags])).slice(0, 12);
+      const coord = projectTagsTo3D(domainTags);
+
+      // Scan existing memories in the same 3D neighborhood for overlap / potential contradiction
+      const existingNotes = (getVisualState().stickyNotes || []).filter(
+        (n) => !n.archived && !n.supersededBy && n.id !== args.supersedes_id,
+      );
+      const nearbyRelatedMemories = existingNotes
+        .map((n) => {
+          const nTags = Array.isArray(n.domainTags) && n.domainTags.length > 0
+            ? n.domainTags
+            : extractTagsFromText(`${n.name || ''} ${n.text || ''}`, 6);
+          const cmp = tagSimilarity(domainTags, nTags);
+          const nCoord = n.domainCoordinate || projectTagsTo3D(nTags);
+          return {
+            id: n.id,
+            name: n.name || 'Memory Note',
+            noteType: n.noteType || 'context',
+            textPreview: String(n.text || '').slice(0, 180),
+            domainTags: nTags,
+            similarity: cmp.similarity,
+            sharedTags: cmp.sharedTags,
+            euclideanDistance3D: Number(distance3D(coord, nCoord).toFixed(2)),
+          };
+        })
+        .filter((item) => item.similarity >= 0.45 || item.euclideanDistance3D <= 180)
+        .sort((a, b) => b.similarity - a.similarity)
+        .slice(0, 5);
+
+      const noteType = args.note_type || 'memory';
+      const created = addStickyNote({
+        scopeKey: args.scope_key || 'visions:root',
+        noteType,
+        name: args.name || (noteType === 'rule_set' ? 'Semantic Rule Set' : 'Semantic Memory'),
+        text: args.text,
+        ...(Array.isArray(args.rules) ? { rules: args.rules } : {}),
+        ...(args.color ? { color: args.color } : {}),
+        x: Math.round(coord.x),
+        y: Math.round(coord.z),
+        domainTags,
+        domainCoordinate: coord,
+        sourceRef: args.source_ref || null,
+        confidence: args.confidence ?? 0.9,
+        salience: args.salience ?? 1.0,
+        recallCount: 0,
+      });
+
+      let supersededNote = null;
+      if (args.supersedes_id) {
+        try {
+          supersededNote = updateStickyNote(args.supersedes_id, {
+            supersededBy: created.id,
+            archived: true,
+          });
+        } catch {
+          supersededNote = null;
+        }
+      }
+
+      return {
+        operation: 'atax_domain_space_memory_store',
+        memory: created,
+        coordinate: coord,
+        domainTags,
+        superseded: supersededNote ? { id: supersededNote.id, supersededBy: created.id } : null,
+        nearbyRelatedMemories,
+        conflictCheckNotice:
+          nearbyRelatedMemories.length > 0
+            ? `Found ${nearbyRelatedMemories.length} overlapping memory/rule note(s) in this 3D neighborhood. Review for contradictions or pass supersedes_id to replace an outdated note.`
+            : 'No conflicting notes detected in this 3D semantic neighborhood.',
+      };
+    },
+  ),
+
+  tool(
+    'atax_domain_space_suggest_capabilities',
+    'Find and rank ATAX Capabilities that semantically fit a Vision, domain_tags, or natural-language prompt using domain-tag similarity and lexical overlap.',
+    'atax:read',
+    schema({
+      vision_id: { type: 'string', maxLength: 120, description: 'Optional Vision UUID or readable key' },
+      query: { type: 'string', maxLength: 500, description: 'Optional prompt or goal description' },
+      domain_tags: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 80 }, description: 'Optional domain tags to match capabilities against' },
+      limit: { type: 'integer', minimum: 1, maximum: 25, description: 'Maximum capability suggestions (default 6)' },
+      min_score: { type: 'number', minimum: 0, maximum: 1, description: 'Minimum match score (default 0.1)' },
+    }),
+    async (args, db) => {
+      const { entities, capEntities } = await loadBrainSubstrate(db);
+      let targetTags = (args.domain_tags || []).map(normalizeSlug).filter(Boolean);
+      let corpusText = args.query || '';
+      let matchedVision = null;
+
+      if (args.vision_id) {
+        matchedVision = entities.find(
+          (e) => e.id === args.vision_id || e.readableKey === args.vision_id,
+        );
+        if (matchedVision) {
+          targetTags = Array.from(new Set([...targetTags, ...matchedVision.domainTags]));
+          corpusText = `${matchedVision.title} ${matchedVision.description} ${corpusText}`.trim();
+        }
+      }
+      if (corpusText) {
+        targetTags = Array.from(new Set([...targetTags, ...extractTagsFromText(corpusText, 8)]));
+      }
+
+      const limit = Number.isFinite(Number(args.limit)) ? Number(args.limit) : 6;
+      const minScore = Number.isFinite(Number(args.min_score)) ? Number(args.min_score) : 0.1;
+      const queryTokens = new Set(
+        corpusText
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, ' ')
+          .split(/\s+/)
+          .filter((t) => t.length >= 3 && !STOP_WORDS.has(t)),
+      );
+
+      const suggestions = capEntities
+        .map((cap) => {
+          const cmp = tagSimilarity(targetTags, cap.domainTags);
+          const capTokens = new Set(
+            `${cap.title} ${cap.readableKey} ${cap.description}`
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, ' ')
+              .split(/\s+/)
+              .filter((t) => t.length >= 3 && !STOP_WORDS.has(t)),
+          );
+          const matchedTerms = [...queryTokens].filter((t) => capTokens.has(t)).sort();
+          const score = Number(Math.min(1, cmp.similarity * 0.82 + Math.min(0.25, matchedTerms.length * 0.08)).toFixed(4));
+          return {
+            capabilityId: cap.id,
+            capabilitySlug: cap.readableKey,
+            capabilityName: cap.title,
+            description: cap.description,
+            score,
+            domainSimilarity: cmp.similarity,
+            sharedTags: cmp.sharedTags,
+            matchedTerms,
+            capabilityTags: cap.domainTags,
+            coordinate: cap.coordinate,
+            explanation:
+              cmp.sharedTags.length > 0
+                ? `Matches domain tags: ${cmp.sharedTags.slice(0, 4).join(', ')}`
+                : matchedTerms.length > 0
+                  ? `Shared terms: ${matchedTerms.slice(0, 4).join(', ')}`
+                  : `Semantic similarity ${Math.round(cmp.similarity * 100)}%`,
+          };
+        })
+        .filter((s) => s.score >= minScore)
+        .sort((a, b) => b.score - a.score || a.capabilityName.localeCompare(b.capabilityName))
+        .slice(0, limit);
+
+      return {
+        operation: 'atax_domain_space_suggest_capabilities',
+        visionId: matchedVision?.id || args.vision_id || null,
+        targetTags,
+        suggestions,
+      };
+    },
+  ),
+
+  tool(
+    'atax_domain_space_tags_set',
+    'Set explicit domain_tags on a Memory sticky note, Vision, Goal, or Task and immediately recompute its deterministic 3D semantic coordinate.',
+    'atax:write',
+    schema(
+      {
+        entity_type: { type: 'string', enum: ['memory', 'rule_set', 'vision', 'goal', 'task'], description: 'Target entity type' },
+        entity_id: { type: 'string', minLength: 1, maxLength: 120, description: 'Target entity ID' },
+        domain_tags: { type: 'array', minItems: 1, maxItems: 24, items: { type: 'string', maxLength: 80 }, description: 'Canonical domain tags' },
+      },
+      ['entity_type', 'entity_id', 'domain_tags'],
+    ),
+    async (args, db) => {
+      const domainTags = Array.from(new Set((args.domain_tags || []).map(normalizeSlug).filter(Boolean)));
+      const coordinate = projectTagsTo3D(domainTags);
+
+      if (args.entity_type === 'memory' || args.entity_type === 'rule_set') {
+        const updated = updateStickyNote(args.entity_id, {
+          domainTags,
+          domainCoordinate: coordinate,
+          x: Math.round(coordinate.x),
+          y: Math.round(coordinate.z),
+        });
+        return {
+          operation: 'atax_domain_space_tags_set',
+          entityType: args.entity_type,
+          entityId: args.entity_id,
+          domainTags,
+          coordinate,
+          updated,
+        };
+      }
+
+      // Persist explicit domain tags for WorkNodes via canonical Supabase RPC when available
+      const receipts = [];
+      if (db && typeof db.rpc === 'function') {
+        for (const slug of domainTags) {
+          try {
+            const r = await db.rpc('atax_upsert_entity_domain_tag_v1', {
+              entity_type_in: args.entity_type,
+              entity_id_in: args.entity_id,
+              tag_slug_in: slug,
+              tag_label_in: slug,
+              provenance_in: 'explicit',
+              confidence_in: 1.0,
+              context_source_id_in: null,
+              extraction_revision_in: null,
+              metadata_in: {},
+            });
+            receipts.push(r);
+          } catch {
+            // graceful fallback if RPC unavailable in unit fixture
+          }
+        }
+      }
+
+      return {
+        operation: 'atax_domain_space_tags_set',
+        entityType: args.entity_type,
+        entityId: args.entity_id,
+        domainTags,
+        coordinate,
+        receiptsCount: receipts.length,
+      };
+    },
+  ),
+
+  tool(
+    'atax_domain_space_bridge',
+    'Discover cross-domain bridge nodes (Visions, Capabilities, Memories) positioned semantically between two distant domains or entities.',
+    'atax:read',
+    schema(
+      {
+        from_tags: { type: 'array', maxItems: 12, items: { type: 'string', maxLength: 80 }, description: 'Source domain tags' },
+        to_tags: { type: 'array', maxItems: 12, items: { type: 'string', maxLength: 80 }, description: 'Target domain tags' },
+        from_query: { type: 'string', maxLength: 240, description: 'Optional source text query' },
+        to_query: { type: 'string', maxLength: 240, description: 'Optional target text query' },
+        limit: { type: 'integer', minimum: 1, maximum: 20, description: 'Maximum bridge nodes to return (default 8)' },
+      },
+      [],
+    ),
+    async (args, db) => {
+      const fromTags = Array.from(
+        new Set([...(args.from_tags || []).map(normalizeSlug), ...extractTagsFromText(args.from_query || '', 6)].filter(Boolean)),
+      );
+      const toTags = Array.from(
+        new Set([...(args.to_tags || []).map(normalizeSlug), ...extractTagsFromText(args.to_query || '', 6)].filter(Boolean)),
+      );
+      if (fromTags.length === 0 || toTags.length === 0) {
+        throw new Error('Provide non-empty from_tags/from_query and to_tags/to_query to compute semantic bridges.');
+      }
+      const fromCoord = projectTagsTo3D(fromTags);
+      const toCoord = projectTagsTo3D(toTags);
+      const midpoint = {
+        x: Number(((fromCoord.x + toCoord.x) * 0.5).toFixed(3)),
+        y: Number(((fromCoord.y + toCoord.y) * 0.5).toFixed(3)),
+        z: Number(((fromCoord.z + toCoord.z) * 0.5).toFixed(3)),
+      };
+      const spanDist = Math.max(1, distance3D(fromCoord, toCoord));
+      const { entities, capEntities, noteEntities } = await loadBrainSubstrate(db);
+      const pool = [...entities, ...capEntities, ...noteEntities.filter((n) => !n.archived && !n.supersededBy)];
+      const limit = Number.isFinite(Number(args.limit)) ? Number(args.limit) : 8;
+
+      const bridges = pool
+        .map((item) => {
+          const simFrom = tagSimilarity(fromTags, item.domainTags);
+          const simTo = tagSimilarity(toTags, item.domainTags);
+          const distMid = distance3D(midpoint, item.coordinate);
+          const midProximity = Math.exp(-distMid / Math.max(180, spanDist * 0.75));
+          // Harmonic-like dual affinity rewards nodes connecting BOTH domains
+          const dualAffinity = Math.sqrt(simFrom.similarity * simTo.similarity);
+          const bridgeScore = Number((dualAffinity * 0.6 + midProximity * 0.25 + (simFrom.similarity + simTo.similarity) * 0.075).toFixed(4));
+          return {
+            entityType: item.entityType,
+            id: item.id,
+            title: item.title,
+            domainTags: item.domainTags,
+            coordinate: item.coordinate,
+            bridgeScore,
+            fromSimilarity: simFrom.similarity,
+            toSimilarity: simTo.similarity,
+            sharedFromTags: simFrom.sharedTags,
+            sharedToTags: simTo.sharedTags,
+            distanceToMidpoint: Number(distMid.toFixed(2)),
+          };
+        })
+        .filter((b) => b.bridgeScore >= 0.15)
+        .sort((a, b) => b.bridgeScore - a.bridgeScore)
+        .slice(0, limit);
+
+      return {
+        operation: 'atax_domain_space_bridge',
+        from: { domainTags: fromTags, coordinate: fromCoord },
+        to: { domainTags: toTags, coordinate: toCoord },
+        midpoint,
+        spanDistance3D: Number(spanDist.toFixed(2)),
+        bridges,
+      };
+    },
+  ),
+
+  tool(
+    'atax_domain_space_capability_gaps',
+    'Capability Gap Radar: scan Visions and Goals in 3D space against registered Capabilities and flag semantic regions with weak or missing capability coverage.',
+    'atax:read',
+    schema({
+      min_coverage_score: { type: 'number', minimum: 0.05, maximum: 0.95, description: 'Coverage threshold below which a Vision is flagged as a gap (default 0.35)' },
+      limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Maximum gaps to return (default 15)' },
+    }),
+    async (args, db) => {
+      const { entities, capEntities } = await loadBrainSubstrate(db);
+      const minCoverage = Number.isFinite(Number(args.min_coverage_score)) ? Number(args.min_coverage_score) : 0.35;
+      const limit = Number.isFinite(Number(args.limit)) ? Number(args.limit) : 15;
+      const targets = entities.filter((e) => e.entityType === 'vision' || e.entityType === 'goal');
+
+      const gaps = [];
+      for (const node of targets) {
+        let bestCap = null;
+        let bestScore = 0;
+        for (const cap of capEntities) {
+          const cmp = tagSimilarity(node.domainTags, cap.domainTags);
+          if (cmp.similarity > bestScore) {
+            bestScore = cmp.similarity;
+            bestCap = { id: cap.id, slug: cap.readableKey, name: cap.title, sharedTags: cmp.sharedTags };
+          }
+        }
+        if (bestScore < minCoverage) {
+          gaps.push({
+            entityType: node.entityType,
+            id: node.id,
+            readableKey: node.readableKey,
+            title: node.title,
+            domainTags: node.domainTags,
+            coordinate: node.coordinate,
+            bestCapabilityScore: Number(bestScore.toFixed(4)),
+            bestCapability: bestCap,
+            missingCoverageDelta: Number((minCoverage - bestScore).toFixed(4)),
+          });
+        }
+      }
+
+      gaps.sort((a, b) => a.bestCapabilityScore - b.bestCapabilityScore || a.title.localeCompare(b.title));
+      return {
+        operation: 'atax_domain_space_capability_gaps',
+        minCoverageScore: minCoverage,
+        totalEvaluated: targets.length,
+        capabilitiesEvaluated: capEntities.length,
+        gapCount: gaps.length,
+        gaps: gaps.slice(0, limit),
+      };
+    },
+  ),
+
+  tool(
+    'atax_domain_space_consolidate',
+    'Sleep-cycle memory consolidation: distill a cluster of raw memory sticky notes in a 3D semantic region into a single canonical rule_set sticky note at the cluster centroid and archive the raw source notes.',
+    'atax:write',
+    schema({
+      memory_ids: { type: 'array', minItems: 2, maxItems: 30, items: { type: 'string', maxLength: 120 }, description: 'Specific memory sticky note IDs to consolidate; omit to auto-detect densest cluster' },
+      synthesized_title: { type: 'string', maxLength: 120, description: 'Title for the consolidated canonical rule_set' },
+      synthesized_rules: { type: 'array', minItems: 1, maxItems: 30, items: { type: 'string', maxLength: 500 }, description: 'Distilled rule statements; auto-synthesized from source memories if omitted' },
+      min_cluster_size: { type: 'integer', minimum: 2, maximum: 20, description: 'Minimum memories to auto-cluster when memory_ids omitted (default 3)' },
+      dry_run: { type: 'boolean', description: 'Preview cluster without mutating sticky notes (default false)' },
+    }),
+    async (args) => {
+      const activeMemories = (getVisualState().stickyNotes || []).filter(
+        (n) => (n.noteType === 'memory' || n.noteType === 'context') && !n.archived && !n.supersededBy,
+      );
+
+      let chosen = [];
+      if (Array.isArray(args.memory_ids) && args.memory_ids.length >= 2) {
+        const wanted = new Set(args.memory_ids);
+        chosen = activeMemories.filter((n) => wanted.has(n.id));
+      } else {
+        const minSize = Number.isFinite(Number(args.min_cluster_size)) ? Number(args.min_cluster_size) : 3;
+        // Find densest semantic cluster within radius 220
+        let bestCluster = [];
+        for (const seed of activeMemories) {
+          const seedTags = Array.isArray(seed.domainTags) && seed.domainTags.length > 0
+            ? seed.domainTags
+            : extractTagsFromText(`${seed.name || ''} ${seed.text || ''}`, 6);
+          const seedCoord = seed.domainCoordinate || projectTagsTo3D(seedTags);
+          const members = activeMemories.filter((cand) => {
+            const cTags = Array.isArray(cand.domainTags) && cand.domainTags.length > 0
+              ? cand.domainTags
+              : extractTagsFromText(`${cand.name || ''} ${cand.text || ''}`, 6);
+            const cCoord = cand.domainCoordinate || projectTagsTo3D(cTags);
+            return distance3D(seedCoord, cCoord) <= 220 || tagSimilarity(seedTags, cTags).similarity >= 0.5;
+          });
+          if (members.length >= minSize && members.length > bestCluster.length) {
+            bestCluster = members;
+          }
+        }
+        chosen = bestCluster;
+      }
+
+      if (chosen.length < 2) {
+        return {
+          operation: 'atax_domain_space_consolidate',
+          consolidated: false,
+          reason: 'No qualifying memory cluster found to consolidate.',
+          activeMemoryCount: activeMemories.length,
+        };
+      }
+
+      const tagCounts = new Map();
+      for (const m of chosen) {
+        const tags = Array.isArray(m.domainTags) && m.domainTags.length > 0
+          ? m.domainTags
+          : extractTagsFromText(`${m.name || ''} ${m.text || ''}`, 6);
+        for (const t of tags) tagCounts.set(t, (tagCounts.get(t) ?? 0) + 1);
+      }
+      const mergedTags = [...tagCounts.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .slice(0, 8)
+        .map(([slug]) => slug);
+      const centroid = projectTagsTo3D(mergedTags);
+      const rules =
+        Array.isArray(args.synthesized_rules) && args.synthesized_rules.length > 0
+          ? args.synthesized_rules
+          : chosen.map((m) => String(m.text || m.name || '').trim().slice(0, 240)).filter(Boolean);
+      const title =
+        args.synthesized_title ||
+        `Consolidated Rules: ${mergedTags.slice(0, 2).join(' / ') || 'Semantic Cluster'}`;
+
+      if (args.dry_run === true) {
+        return {
+          operation: 'atax_domain_space_consolidate',
+          dryRun: true,
+          candidateCount: chosen.length,
+          sourceMemoryIds: chosen.map((m) => m.id),
+          mergedTags,
+          centroid,
+          previewTitle: title,
+          previewRules: rules,
+        };
+      }
+
+      const createdRuleSet = addStickyNote({
+        scopeKey: chosen[0]?.scopeKey || 'visions:root',
+        noteType: 'rule_set',
+        name: title,
+        text: rules.map((r, i) => `${i + 1}. ${r}`).join('\n'),
+        rules,
+        x: Math.round(centroid.x),
+        y: Math.round(centroid.z),
+        domainTags: mergedTags,
+        domainCoordinate: centroid,
+        sourceRef: `consolidated:${chosen.map((m) => m.id).join(',')}`,
+        salience: 1.5,
+        confidence: 0.95,
+      });
+
+      const archivedIds = [];
+      for (const m of chosen) {
+        updateStickyNote(m.id, { archived: true, supersededBy: createdRuleSet.id });
+        archivedIds.push(m.id);
+      }
+
+      return {
+        operation: 'atax_domain_space_consolidate',
+        consolidated: true,
+        ruleSet: createdRuleSet,
+        archivedMemoryIds: archivedIds,
+        mergedTags,
+        centroid,
+      };
+    },
+  ),
+
+  tool(
+    'atax_domain_space_attention_get',
+    'Inspect the live 3D agent attention beacon and memory salience/decay telemetry across the semantic space.',
+    'atax:read',
+    schema({
+      stale_salience_threshold: { type: 'number', minimum: 0.05, maximum: 2, description: 'Threshold below which memories are flagged stale (default 0.35)' },
+    }),
+    async (args) => {
+      const attention = getAgentAttention();
+      const staleThreshold = Number.isFinite(Number(args.stale_salience_threshold))
+        ? Number(args.stale_salience_threshold)
+        : 0.35;
+      const notes = getVisualState().stickyNotes || [];
+      const activeMemories = notes.filter((n) => !n.archived && !n.supersededBy);
+      const scored = activeMemories.map((n) => ({
+        id: n.id,
+        name: n.name || 'Note',
+        noteType: n.noteType || 'context',
+        domainTags: n.domainTags || [],
+        effectiveSalience: computeEffectiveSalience(n),
+        recallCount: Number(n.recallCount || 0),
+        lastRecalledAt: n.lastRecalledAt || null,
+      }));
+      scored.sort((a, b) => b.effectiveSalience - a.effectiveSalience);
+      return {
+        operation: 'atax_domain_space_attention_get',
+        attention,
+        totalStickyNotes: notes.length,
+        activeMemoryCount: activeMemories.length,
+        archivedMemoryCount: notes.length - activeMemories.length,
+        topSalientMemories: scored.slice(0, 8),
+        staleMemories: scored.filter((m) => m.effectiveSalience < staleThreshold),
+      };
+    },
+  ),
+];
