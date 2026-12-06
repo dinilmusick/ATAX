@@ -345,8 +345,6 @@ export function extractContextDomainTags(
 
 // ---------------- B. DETERMINISTIC VERSIONED 3D SEMANTIC PROJECTION ----------------
 
-const FEATURE_DIM = 48;
-
 function fnv1a32(input: string, seed = 0x811c9dc5): number {
   let hash = seed >>> 0;
   for (let i = 0; i < input.length; i += 1) {
@@ -356,63 +354,22 @@ function fnv1a32(input: string, seed = 0x811c9dc5): number {
   return hash >>> 0;
 }
 
-function seededUnitGaussian(seedA: number, seedB: number): number {
-  let x = (seedA ^ Math.imul(seedB, 0x9e3779b1)) >>> 0;
-  x ^= x >>> 16;
-  x = Math.imul(x, 0x85ebca6b) >>> 0;
-  x ^= x >>> 13;
-  x = Math.imul(x, 0xc2b2ae35) >>> 0;
-  x ^= x >>> 16;
-  const u1 = Math.max(1e-7, (x >>> 0) / 0xffffffff);
-
-  let y = (seedB ^ Math.imul(seedA + 0x7f4a7c15, 0x27d4eb2d)) >>> 0;
-  y ^= y >>> 15;
-  y = Math.imul(y, 0x165667b1) >>> 0;
-  y ^= y >>> 16;
-  const u2 = (y >>> 0) / 0xffffffff;
-
-  return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
-}
-
 /**
- * Deterministic, Gram-Schmidt orthonormalized 3 x FEATURE_DIM projection matrix.
- * No axis is assigned to any hardcoded semantic category; distances and inner products
- * between semantic feature vectors are preserved smoothly across 3D space.
+ * Deterministic uniform unit vector on S^2 for a semantic feature key.
+ * No axis is assigned to any hardcoded semantic category; shared tags and
+ * shared sub-tokens directly reinforce the same 3D vector components,
+ * preserving neighborhood locality in O(|tags|) time without global recomputation.
  */
-const PROJECTION_MATRIX_V1: readonly [Float64Array, Float64Array, Float64Array] = (() => {
-  const versionSeed = fnv1a32(DOMAIN_SPACE_PROJECTION_VERSION);
-  const rows: [Float64Array, Float64Array, Float64Array] = [
-    new Float64Array(FEATURE_DIM),
-    new Float64Array(FEATURE_DIM),
-    new Float64Array(FEATURE_DIM),
-  ];
-
-  for (let r = 0; r < 3; r += 1) {
-    for (let c = 0; c < FEATURE_DIM; c += 1) {
-      rows[r][c] = seededUnitGaussian(versionSeed + r * 9973, c * 7919 + 17);
-    }
-    // Gram-Schmidt orthogonalization against previous rows
-    for (let prev = 0; prev < r; prev += 1) {
-      let dot = 0;
-      for (let c = 0; c < FEATURE_DIM; c += 1) {
-        dot += rows[r][c] * rows[prev][c];
-      }
-      for (let c = 0; c < FEATURE_DIM; c += 1) {
-        rows[r][c] -= dot * rows[prev][c];
-      }
-    }
-    // Normalize row to unit L2 norm
-    let normSq = 0;
-    for (let c = 0; c < FEATURE_DIM; c += 1) {
-      normSq += rows[r][c] * rows[r][c];
-    }
-    const norm = Math.sqrt(normSq) || 1;
-    for (let c = 0; c < FEATURE_DIM; c += 1) {
-      rows[r][c] /= norm;
-    }
-  }
-  return rows;
-})();
+function featureKeyToUnitSphere3D(featureKey: string, versionSeed: number): [number, number, number] {
+  const h1 = fnv1a32(featureKey, versionSeed ^ 0x811c9dc5);
+  const h2 = fnv1a32(featureKey, versionSeed ^ 0x9e3779b9);
+  const u = (h1 >>> 0) / 0xffffffff; // [0, 1]
+  const v = (h2 >>> 0) / 0xffffffff; // [0, 1]
+  const z = 2 * u - 1; // uniform in [-1, 1]
+  const r = Math.sqrt(Math.max(0, 1 - z * z));
+  const phi = 2 * Math.PI * v;
+  return [r * Math.cos(phi), r * Math.sin(phi), z];
+}
 
 function buildTagSemanticFeatureMap(
   entries: ReadonlyArray<EntityDomainTagEntry>,
@@ -433,35 +390,6 @@ function buildTagSemanticFeatureMap(
     }
   }
   return features;
-}
-
-function buildFeatureVector48(entries: ReadonlyArray<EntityDomainTagEntry>): Float64Array {
-  const vec = new Float64Array(FEATURE_DIM);
-  const features = buildTagSemanticFeatureMap(entries);
-  if (features.size === 0) return vec;
-
-  for (const [featureKey, weight] of features.entries()) {
-    const h1 = fnv1a32(featureKey, 0x811c9dc5);
-    const h2 = fnv1a32(featureKey, 0x9e3779b9);
-    // Project each feature into 4 sparse signed coordinates for low-collision hashing
-    for (let k = 0; k < 4; k += 1) {
-      const idx = ((h1 + Math.imul(k, h2 | 1)) >>> 0) % FEATURE_DIM;
-      const sign = (((h2 >>> k) & 1) === 0 ? 1 : -1);
-      vec[idx] += sign * weight * (k === 0 ? 1.0 : 0.72);
-    }
-  }
-
-  let normSq = 0;
-  for (let i = 0; i < FEATURE_DIM; i += 1) {
-    normSq += vec[i] * vec[i];
-  }
-  const norm = Math.sqrt(normSq);
-  if (norm > 1e-12) {
-    for (let i = 0; i < FEATURE_DIM; i += 1) {
-      vec[i] /= norm;
-    }
-  }
-  return vec;
 }
 
 export function computeDomainTagSignature(
@@ -504,17 +432,17 @@ export function projectDomainTagsTo3D(
   }
 
   const worldRadius = options?.worldRadius ?? DOMAIN_SPACE_WORLD_RADIUS;
-  const vec48 = buildFeatureVector48(normalized);
+  const versionSeed = fnv1a32(projectionVersion);
+  const features = buildTagSemanticFeatureMap(normalized);
 
   let px = 0;
   let py = 0;
   let pz = 0;
-  for (let c = 0; c < FEATURE_DIM; c += 1) {
-    const val = vec48[c];
-    if (val === 0) continue;
-    px += PROJECTION_MATRIX_V1[0][c] * val;
-    py += PROJECTION_MATRIX_V1[1][c] * val;
-    pz += PROJECTION_MATRIX_V1[2][c] * val;
+  for (const [featureKey, weight] of features.entries()) {
+    const [ux, uy, uz] = featureKeyToUnitSphere3D(featureKey, versionSeed);
+    px += ux * weight;
+    py += uy * weight;
+    pz += uz * weight;
   }
 
   // Smooth radial scaling by tag richness while preserving angular direction
@@ -972,7 +900,7 @@ export function computeAutoVisionGroups(
     }
   }
 
-  // Gather candidate pairs: full pairs for <= 80 visions, spatial grid neighborhood for > 80
+  // Gather candidate pairs: full pairs for <= 80 visions, bounded spatial k-NN for > 80
   const candidatePairs: Array<[VisionGraphNodeData, VisionGraphNodeData]> = [];
   if (visions.length <= 80) {
     for (let i = 0; i < visions.length; i += 1) {
@@ -981,9 +909,18 @@ export function computeAutoVisionGroups(
       }
     }
   } else {
-    const spatialPairs = grid.queryCandidatePairs(DOMAIN_SPACE_WORLD_RADIUS * 1.15);
-    for (const [a, b] of spatialPairs) {
-      candidatePairs.push([a.payload, b.payload]);
+    const seenPairs = new Set<string>();
+    const maxRadius = DOMAIN_SPACE_WORLD_RADIUS * 0.6;
+    for (const v of visions) {
+      const coord = coordById.get(v.id)!;
+      const neighbors = grid.queryKNearest(coord, 24, maxRadius);
+      for (const n of neighbors) {
+        if (n.entry.id === v.id) continue;
+        const pairKey = v.id < n.entry.id ? `${v.id}::${n.entry.id}` : `${n.entry.id}::${v.id}`;
+        if (seenPairs.has(pairKey)) continue;
+        seenPairs.add(pairKey);
+        candidatePairs.push(v.id < n.entry.id ? [v, n.entry.payload] : [n.entry.payload, v]);
+      }
     }
   }
 
