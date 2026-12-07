@@ -74,12 +74,14 @@ import type {
   FieldPieceSpec,
   GoalGraphNodeData,
   GroupingBoxItem,
+  LinkedRepoSpec,
   NodeColorPreferences,
   NodeDeadlineOverride,
   NodeIconPreferences,
   NodeTypeKey,
   ObjectVariableItem,
   PortDataType,
+  RepoTopology,
   SavedNodePositionsMap,
   ScriptNodeItem,
   StickyNoteItem,
@@ -130,10 +132,16 @@ import {
   projectSemanticMemoryTo2D,
   GOAL_NODE_SIZE,
   normalizeVisionsHierarchy,
+  SUBSYSTEM_NODE_SIZE,
+  SYSTEM_NODE_SIZE,
   TASK_NODE_SIZE,
   VISION_NODE_SIZE,
   type VisionsGoalsScope,
 } from '../utils/graphData';
+import {
+  convertVisionHierarchyToSystem,
+  slugifySegment,
+} from '../../shared/vision-to-system.mjs';
 import {
   autocompleteDomainSpace,
   computeAutoVisionGroups,
@@ -287,11 +295,19 @@ type SelectedGraphItem =
   | { kind: 'vision'; data: VisionGraphNodeData; isCustom?: boolean }
   | { kind: 'goal'; data: GoalGraphNodeData; isCustom?: boolean }
   | { kind: 'task'; data: TaskGraphNodeData; isCustom?: boolean }
+  | { kind: 'system'; data: CustomDomainNodeItem }
+  | { kind: 'subsystem'; data: CustomDomainNodeItem }
   | { kind: 'branching'; data: BranchingNodeItem }
   | { kind: 'object_variable'; data: ObjectVariableItem }
   | { kind: 'field_break'; data: FieldBreakNodeItem }
   | { kind: 'eval_node'; data: EvalNodeItem }
   | { kind: 'edge'; data: CustomEdgeItem };
+
+type EnrichedSystemDomainNodeData = CustomDomainNodeItem & {
+  customBodyColor?: string;
+  customIconId?: string;
+  deadlineOverride?: NodeDeadlineOverride;
+};
 
 type EnrichedVisionNodeData = VisionGraphNodeData & {
   customBodyColor?: string;
@@ -823,10 +839,199 @@ const FaultZoneNode = React.memo(function FaultZoneNode({ data }: NodeProps) {
   );
 });
 
+/**
+ * SYSTEM NODE — Converted Vision Application Node (300 x 124).
+ * Retains ONLY typed Input (`in-typed:<type>`) and typed Output (`out-typed:<type>`).
+ * Owns its capabilities natively inside its linked repository (no `in-cap` or `in-ctx` handles).
+ */
+const SystemNode = React.memo(function SystemNode({ data, selected }: NodeProps) {
+  const { theme } = useATAXTheme();
+  const sys = data as unknown as EnrichedSystemDomainNodeData;
+  const titleColor = theme.tokens.nodeText;
+  const stroke = selected
+    ? 'var(--atax-theme-node-border-selected)'
+    : 'var(--atax-theme-node-border)';
+  const inputType = sys.inputType || 'string';
+  const outputType = sys.outputType || 'string';
+  const titleLayout = computeNodeTitleLayout({
+    title: sys.title,
+    widthPx: Math.floor((SYSTEM_NODE_SIZE.width - 48) * 0.54),
+    heightPx: SYSTEM_NODE_SIZE.height - 32,
+    compact: true,
+  });
+  const repoLabel = sys.linkedRepo?.repository
+    ? `${sys.linkedRepo.topology === 'polyrepo' ? 'poly' : 'mono'} · ${sys.linkedRepo.repository}`
+    : null;
+
+  return (
+    <div
+      data-node-id={sys.id}
+      data-node-kind="system"
+      data-node-shape="system-chassis"
+      style={{
+        boxShadow: selected ? `0 0 0 2.5px ${stroke}, var(--atax-theme-shadow)` : undefined,
+      }}
+      className="group relative w-full h-full cursor-grab active:cursor-grabbing select-none"
+    >
+      <Handle
+        id={`in-typed:${inputType}`}
+        type="target"
+        position={Position.Left}
+        title={`Typed Input (${inputType}, single-in)`}
+        style={{
+          top: '50%',
+          backgroundColor: getHandleColor({ handleId: `in-typed:${inputType}`, dataType: inputType }),
+          borderColor: 'var(--atax-theme-handle-border)',
+        }}
+        className="!w-3.5 !h-3.5 !border-2 !rounded-none cursor-crosshair"
+      />
+
+      <div className="relative z-10 w-full h-full flex flex-col justify-between px-5 py-2.5">
+        <div className="flex-1 min-h-0 flex flex-row items-center gap-2">
+          <div className="w-[46%] h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden">
+            <SpriteIcon
+              packId={sys.customIconId}
+              fallbackRole="system"
+              state={resolveNodeSpriteState({ status: sys.status })}
+              size={76}
+            />
+          </div>
+          <div className="w-[54%] h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden px-1">
+            <h3
+              className="atax-text-node-title w-full text-center m-0"
+              style={getNodeTitleWrapStyle(titleColor, titleLayout)}
+              title={sys.title}
+            >
+              {sys.title}
+            </h3>
+          </div>
+        </div>
+        {repoLabel && (
+          <div
+            data-testid={`system-repo-badge-${sys.id}`}
+            className="mx-auto max-w-full px-2 py-0.5 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)]/90 font-mono text-[9px] text-[var(--atax-theme-text-muted)] truncate"
+            title={repoLabel}
+          >
+            {repoLabel}
+          </div>
+        )}
+      </div>
+
+      <Handle
+        id={`out-typed:${outputType}`}
+        type="source"
+        position={Position.Right}
+        title={`Typed Output (${outputType})`}
+        style={{
+          top: '50%',
+          backgroundColor: getHandleColor({ handleId: `out-typed:${outputType}`, dataType: outputType }),
+          borderColor: 'var(--atax-theme-handle-border)',
+        }}
+        className="!w-3.5 !h-3.5 !border-2 !rounded-full cursor-crosshair"
+      />
+    </div>
+  );
+});
+
+/**
+ * SUBSYSTEM NODE — Microservice / Internal Module Node inside a System or Subsystem (268 x 90).
+ * Retains ONLY typed Input (`in-typed:<type>`) and typed Output (`out-typed:<type>`).
+ */
+const SubsystemNode = React.memo(function SubsystemNode({ data, selected }: NodeProps) {
+  const { theme } = useATAXTheme();
+  const sub = data as unknown as EnrichedSystemDomainNodeData;
+  const titleColor = theme.tokens.nodeText;
+  const stroke = selected
+    ? 'var(--atax-theme-node-border-selected)'
+    : 'var(--atax-theme-node-border)';
+  const inputType = sub.inputType || 'string';
+  const outputType = sub.outputType || 'string';
+  const titleLayout = computeNodeTitleLayout({
+    title: sub.title,
+    widthPx: Math.floor((SUBSYSTEM_NODE_SIZE.width - 44) * 0.58),
+    heightPx: SUBSYSTEM_NODE_SIZE.height - 26,
+    compact: true,
+  });
+  const repoTarget = sub.linkedRepo?.path
+    ? `${sub.linkedRepo.repository}:${sub.linkedRepo.path}`
+    : sub.linkedRepo?.repository || null;
+
+  return (
+    <div
+      data-node-id={sub.id}
+      data-node-kind="subsystem"
+      data-node-shape="subsystem-module"
+      style={{
+        boxShadow: selected ? `0 0 0 2.5px ${stroke}, var(--atax-theme-shadow)` : undefined,
+      }}
+      className="group relative w-full h-full cursor-grab active:cursor-grabbing select-none"
+    >
+      <Handle
+        id={`in-typed:${inputType}`}
+        type="target"
+        position={Position.Left}
+        title={`Typed Input (${inputType}, single-in)`}
+        style={{
+          top: '50%',
+          backgroundColor: getHandleColor({ handleId: `in-typed:${inputType}`, dataType: inputType }),
+          borderColor: 'var(--atax-theme-handle-border)',
+        }}
+        className="!w-3 !h-3 !border-2 !rounded-none cursor-crosshair"
+      />
+
+      <div className="relative z-10 w-full h-full flex flex-col justify-between px-4 py-1.5">
+        <div className="flex-1 min-h-0 flex flex-row items-center gap-2">
+          <div className="w-[40%] h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden">
+            <SpriteIcon
+              packId={sub.customIconId}
+              fallbackRole="subsystem"
+              state={resolveNodeSpriteState({ status: sub.status })}
+              size={58}
+            />
+          </div>
+          <div className="w-[60%] h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden px-1">
+            <h3
+              className="atax-text-node-title w-full text-center m-0"
+              style={getNodeTitleWrapStyle(titleColor, titleLayout)}
+              title={sub.title}
+            >
+              {sub.title}
+            </h3>
+          </div>
+        </div>
+        {repoTarget && (
+          <div
+            data-testid={`subsystem-repo-badge-${sub.id}`}
+            className="mx-auto max-w-full px-1.5 py-px rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)]/90 font-mono text-[8px] text-[var(--atax-theme-text-muted)] truncate"
+            title={repoTarget}
+          >
+            {repoTarget}
+          </div>
+        )}
+      </div>
+
+      <Handle
+        id={`out-typed:${outputType}`}
+        type="source"
+        position={Position.Right}
+        title={`Typed Output (${outputType})`}
+        style={{
+          top: '50%',
+          backgroundColor: getHandleColor({ handleId: `out-typed:${outputType}`, dataType: outputType }),
+          borderColor: 'var(--atax-theme-handle-border)',
+        }}
+        className="!w-3 !h-3 !border-2 !rounded-full cursor-crosshair"
+      />
+    </div>
+  );
+});
+
 const nodeTypes = {
   visionNode: VisionNode,
   goalNode: GoalNode,
   taskNode: TaskNode,
+  systemNode: SystemNode,
+  subsystemNode: SubsystemNode,
   agentRoamNode: AgentRoamNode,
   taskChecklistNode: TaskChecklistNode,
   scriptNode: ScriptNode,
@@ -855,6 +1060,10 @@ function getScopeKey(scope: VisionsGoalsScope): string {
       return `visions:goal:${scope.goalId}`;
     case 'task':
       return `visions:task:${scope.taskId}`;
+    case 'system':
+      return `visions:system:${scope.systemId}`;
+    case 'subsystem':
+      return `visions:subsystem:${scope.subsystemId}`;
     default:
       return 'visions:root';
   }
@@ -923,7 +1132,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   const [loadingTaskWorkspace, setLoadingTaskWorkspace] = useState(false);
   const [taskWorkspaceError, setTaskWorkspaceError] = useState<string | null>(null);
   const [domainCreateDialog, setDomainCreateDialog] = useState<{
-    domainKind: 'vision' | 'goal' | 'task';
+    domainKind: 'vision' | 'goal' | 'task' | 'system' | 'subsystem';
     actorType?: TaskExecutionActorType;
     flowX: number;
     flowY: number;
@@ -932,6 +1141,15 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     inputType: PortDataType;
     outputType: PortDataType;
     connectFrom?: { origin: HandleDragOrigin; option: CompatibleSpawnOption };
+  } | null>(null);
+  const [convertVisionDialog, setConvertVisionDialog] = useState<{
+    vision: VisionGraphNodeData;
+    repository: string;
+    branch: string;
+    topology: RepoTopology;
+    path: string;
+    subsystemRepoOverrides: Record<string, string>;
+    error: string | null;
   } | null>(null);
   const [varCreateDialog, setVarCreateDialog] = useState<{
     ownerScope: VariableScopeLevel;
@@ -1127,6 +1345,16 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
   const customDomainIds = useMemo(
     () => new Set(customDomainNodes.map((n) => n.id)),
+    [customDomainNodes]
+  );
+
+  const convertedVisionIds = useMemo(
+    () =>
+      new Set(
+        customDomainNodes
+          .filter((n) => n.domainKind === 'system' && n.convertedFromVisionId)
+          .map((n) => n.convertedFromVisionId as string)
+      ),
     [customDomainNodes]
   );
 
@@ -1876,7 +2104,16 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
       const substrateNodes: Node[] = isTaskInternalScope
         ? []
-        : baseSubstrateGraph.nodes.map((node) => {
+        : baseSubstrateGraph.nodes
+            .filter(
+              (node) =>
+                !(
+                  targetScopeKey === 'visions:root' &&
+                  node.type === 'visionNode' &&
+                  convertedVisionIds.has(node.id)
+                )
+            )
+            .map((node) => {
             const rawData = node.data as Record<string, unknown>;
             const actor = (rawData as { executionActorType?: string })?.executionActorType;
             const nodeType: NodeTypeKey =
@@ -1904,7 +2141,16 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           });
 
       const scopedCustomDomain: Node[] = customDomainNodes
-        .filter((cn) => cn.scopeKey === targetScopeKey && !(isTaskInternalScope && cn.domainKind === 'task'))
+        .filter(
+          (cn) =>
+            cn.scopeKey === targetScopeKey &&
+            !(isTaskInternalScope && cn.domainKind === 'task') &&
+            !(
+              targetScopeKey === 'visions:root' &&
+              cn.domainKind === 'vision' &&
+              convertedVisionIds.has(cn.id)
+            )
+        )
         .map((cn) => {
           const saved = scopedSavedPos[cn.id];
           const pos = saved ? { x: saved.x, y: saved.y } : { x: cn.x, y: cn.y };
@@ -1913,6 +2159,30 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           const resolvedOutputType = schemaOverride?.outputType ?? cn.outputType ?? 'string';
           const resolvedInputFields = schemaOverride?.inputFields ?? cn.inputFields ?? [];
           const resolvedOutputFields = schemaOverride?.outputFields ?? cn.outputFields ?? [];
+          if (cn.domainKind === 'system' || cn.domainKind === 'subsystem') {
+            const isSystem = cn.domainKind === 'system';
+            const size = isSystem ? SYSTEM_NODE_SIZE : SUBSYSTEM_NODE_SIZE;
+            const sysData: CustomDomainNodeItem = {
+              ...cn,
+              inputType: resolvedInputType,
+              outputType: resolvedOutputType,
+              inputFields: resolvedInputFields,
+              outputFields: resolvedOutputFields,
+            };
+            return {
+              id: cn.id,
+              type: isSystem ? 'systemNode' : 'subsystemNode',
+              position: pos,
+              width: size.width,
+              height: size.height,
+              style: { width: size.width, height: size.height },
+              data: decorateNodeData(
+                isSystem ? 'system' : 'subsystem',
+                cn.id,
+                sysData as unknown as Record<string, unknown>
+              ),
+            };
+          }
           if (cn.domainKind === 'vision') {
             const vData: VisionGraphNodeData = {
               id: cn.id,
@@ -2671,6 +2941,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       savedPositions,
       groupBoxes,
       baseSubstrateGraph.nodes,
+      convertedVisionIds,
       nodePortSchemas,
       customDomainNodes,
       attachedCapabilities,
@@ -3044,7 +3315,16 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     (connection: Connection) => {
       if (navScope.level === 'task') return;
       const scopedExistingEdges = customEdges.filter((ce) => ce.scopeKey === scopeKey);
-      const validation = validateVisionsGraphConnection(connection, scopedExistingEdges);
+      const sourceNode = nodes.find((n) => n.id === connection.source);
+      const targetNode = nodes.find((n) => n.id === connection.target);
+      const validation = validateVisionsGraphConnection(
+        {
+          ...connection,
+          sourceNodeType: sourceNode?.type ?? null,
+          targetNodeType: targetNode?.type ?? null,
+        },
+        scopedExistingEdges
+      );
       if (!validation.valid) {
         if (validation.reason) setConnectionWarning(validation.reason);
         return;
@@ -3067,7 +3347,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         return next;
       });
     },
-    [customEdges, navScope.level, scopeKey]
+    [customEdges, navScope.level, nodes, scopeKey]
   );
 
   const handleEdgesDelete = useCallback((deleted: Edge[]) => {
@@ -3125,6 +3405,26 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         height: TASK_NODE_SIZE.height,
       };
     }
+    if (navScope.level === 'system') {
+      return {
+        label: 'Add Subsystem',
+        kind: 'subsystem' as const,
+        mode: 'single' as const,
+        parentId: navScope.systemId,
+        width: SUBSYSTEM_NODE_SIZE.width,
+        height: SUBSYSTEM_NODE_SIZE.height,
+      };
+    }
+    if (navScope.level === 'subsystem') {
+      return {
+        label: 'Add Internal Subsystem',
+        kind: 'subsystem' as const,
+        mode: 'single' as const,
+        parentId: navScope.subsystemId,
+        width: SUBSYSTEM_NODE_SIZE.width,
+        height: SUBSYSTEM_NODE_SIZE.height,
+      };
+    }
     return {
       label: 'Add Vision',
       kind: 'vision' as const,
@@ -3137,7 +3437,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
   const openDomainCreateDialog = useCallback(
     (
-      domainKind: 'vision' | 'goal' | 'task',
+      domainKind: 'vision' | 'goal' | 'task' | 'system' | 'subsystem',
       flowX: number,
       flowY: number,
       opts?: {
@@ -3159,9 +3459,13 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           ? `Custom Vision ${count}`
           : domainKind === 'goal'
             ? `Custom Goal ${count}`
-            : opts?.actorType === 'human'
-              ? `Human Task ${count}`
-              : `Agent Task ${count}`;
+            : domainKind === 'system'
+              ? `Custom System ${count}`
+              : domainKind === 'subsystem'
+                ? `Custom Subsystem ${count}`
+                : opts?.actorType === 'human'
+                  ? `Human Task ${count}`
+                  : `Agent Task ${count}`;
       setDomainCreateDialog({
         domainKind,
         actorType: opts?.actorType,
@@ -3186,13 +3490,21 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         ? VISION_NODE_SIZE.width
         : domainKind === 'goal'
           ? GOAL_NODE_SIZE.width
-          : TASK_NODE_SIZE.width;
+          : domainKind === 'system'
+            ? SYSTEM_NODE_SIZE.width
+            : domainKind === 'subsystem'
+              ? SUBSYSTEM_NODE_SIZE.width
+              : TASK_NODE_SIZE.width;
     const height =
       domainKind === 'vision'
         ? VISION_NODE_SIZE.height
         : domainKind === 'goal'
           ? GOAL_NODE_SIZE.height
-          : TASK_NODE_SIZE.height;
+          : domainKind === 'system'
+            ? SYSTEM_NODE_SIZE.height
+            : domainKind === 'subsystem'
+              ? SUBSYSTEM_NODE_SIZE.height
+              : TASK_NODE_SIZE.height;
     const parentId =
       domainKind === 'goal' && navScope.level === 'vision'
         ? navScope.visionId
@@ -3200,7 +3512,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           ? navScope.goalId
           : domainKind === 'task' && navScope.level === 'task'
             ? navScope.taskId
-            : domainAddConfig.parentId;
+            : domainKind === 'subsystem' && navScope.level === 'system'
+              ? navScope.systemId
+              : domainKind === 'subsystem' && navScope.level === 'subsystem'
+                ? navScope.subsystemId
+                : domainAddConfig.parentId;
 
     const count =
       customDomainNodes.filter((n) => n.scopeKey === scopeKey && n.domainKind === domainKind).length + 1;
