@@ -20,3 +20,9 @@ binding = "AI"
 # Heartbeat only. Work Trigger dispatch is centralized in Supabase and is never a per-worker cron.
 [triggers]
 crons = ["0 */4 * * *"]
+
+# Cloudflare Workers Builds preview configuration (required by `wrangler preview` on non-production branches)
+[previews]
+
+[previews.ai]
+binding = "AI"
