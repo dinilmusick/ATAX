@@ -224,7 +224,7 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
         </div>
 
         <div className="nodrag flex items-center gap-1.5 shrink-0">
-          {item.onRunTaskWorkflow && (
+          {isHuman && item.onRunTaskWorkflow && (
             <Button
               variant="success"
               size="xs"
@@ -238,6 +238,22 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
               <Play className="w-2.5 h-2.5 fill-current" />
               {item.isWorkflowRunning ? 'Running…' : 'Run Flow'}
             </Button>
+          )}
+          {!isHuman && (
+            <span
+              data-testid="checklist-agent-driven-badge"
+              title="Agent task workflows are executed automatically by MCP clients or periodic ATAX agents"
+              style={{
+                borderColor: palette.dividerColor,
+                backgroundColor: palette.trackBg,
+                color: palette.mutedColor,
+              }}
+              className="px-2 py-0.5 rounded-xs border font-mono text-[9px] uppercase tracking-wider"
+            >
+              {item.lastWorkflowRun
+                ? `Agent · ${item.lastWorkflowRun.status}`
+                : 'Agent-Driven'}
+            </span>
           )}
           {item.onToggleCompiledCode && (
             <Button
@@ -422,7 +438,7 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                           {step.completedBy ? ` · ${step.completedBy}` : ''}
                         </span>
                       )}
-                      {item.onRunStepWorkflow && (
+                      {isHuman && item.onRunStepWorkflow && (
                         <Button
                           variant="ghost"
                           size="icon2xs"
