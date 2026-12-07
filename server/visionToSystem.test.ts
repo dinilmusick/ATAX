@@ -5,6 +5,7 @@ import {
   normalizeLinkedRepo,
 } from '../shared/vision-to-system.mjs';
 import { validateVisionsGraphConnection } from '../src/utils/executionProjection.ts';
+// @ts-expect-error visual-store.mjs is a runtime ESM module without ambient .d.mts declarations
 import {
   addAttachedCapability,
   addCustomDomainNode,
