@@ -49,7 +49,7 @@ export const HANDLE_ROLE_COLORS = {
   scriptOut: hslToHex(132, 32, 64),
   attachedCapability: hslToHex(168, 34, 63),
   attachedWorkflow: hslToHex(254, 32, 68),
-  execPin: '#FACC15',
+  execPin: hslToHex(52, 34, 68),
 } as const;
 
 export function getPortTypeHandleColor(dataType?: string | null): string {
