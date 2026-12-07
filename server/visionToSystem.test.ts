@@ -5,15 +5,6 @@ import {
   normalizeLinkedRepo,
 } from '../shared/vision-to-system.mjs';
 import { validateVisionsGraphConnection } from '../src/utils/executionProjection.ts';
-// @ts-expect-error visual-store.mjs is a runtime ESM module without ambient .d.mts declarations
-import {
-  addAttachedCapability,
-  addCustomDomainNode,
-  addCustomEdge,
-  convertVisionToSystemInStore,
-  getVisualState,
-  resetVisualState,
-} from '../tools/atax-mcp/visual-store.mjs';
 
 test('normalizeLinkedRepo requires a non-empty base repository and normalizes fields', () => {
   assert.throws(() => normalizeLinkedRepo(''), /base repository/i);
@@ -314,7 +305,16 @@ test('validateVisionsGraphConnection rejects in-cap and in-ctx on System/Subsyst
   assert.equal(typedAllowed.targetType, 'json');
 });
 
-test('convertVisionToSystemInStore persists converted System/Subsystems, remaps edges, and removes transferred attached capabilities', () => {
+test('convertVisionToSystemInStore persists converted System/Subsystems, remaps edges, and removes transferred attached capabilities', async () => {
+  const {
+    addAttachedCapability,
+    addCustomDomainNode,
+    addCustomEdge,
+    convertVisionToSystemInStore,
+    getVisualState,
+    resetVisualState,
+  } = (await import('../tools/atax-mcp/visual-store.mjs')) as Record<string, (...args: any[]) => any>;
+
   resetVisualState('all');
 
   const vision = addCustomDomainNode({
