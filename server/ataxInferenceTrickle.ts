@@ -1,11 +1,33 @@
 import { openControlPlaneLedger } from '../tools/atax-mcp/data-api-ledger.mjs';
-import {
-  isOwnerPrincipal,
-  buildUnifiedAccounts,
-  resolveUnifiedCredential,
-} from '../tools/atax-mcp/provider-accounts.mjs';
+import * as providerAccounts from '../tools/atax-mcp/provider-accounts.mjs';
 import { getProviderManifest } from '../tools/atax-mcp/provider-manifests.mjs';
 import { normalizeUsageSnapshot } from '../tools/atax-mcp/gravity-router.mjs';
+
+const { isOwnerPrincipal } = providerAccounts;
+const buildUnifiedAccountsFn = (
+  providerAccounts as unknown as {
+    buildUnifiedAccounts: (
+      env: Record<string, unknown>,
+      principal: { authMethod: 'jwt'; id: string },
+      usageRows: Array<Record<string, unknown>>,
+    ) => Array<{
+      provider: string;
+      alias: string;
+      enabled?: boolean;
+      usageSnapshots?: Record<string, Record<string, unknown>>;
+    }>;
+  }
+).buildUnifiedAccounts;
+const resolveUnifiedCredentialFn = (
+  providerAccounts as unknown as {
+    resolveUnifiedCredential: (
+      env: Record<string, unknown>,
+      principal: { authMethod: 'jwt'; id: string },
+      provider: string,
+      alias: string,
+    ) => Record<string, unknown>;
+  }
+).resolveUnifiedCredential;
 import { loadMcpRuntimeConfig } from '../tools/atax-mcp/ledger-config.mjs';
 import { INFERENCE_PROVIDER_IDS, configuredInferenceAccounts, executeWeightedInference } from '../tools/atax-mcp/inference-tools.mjs';
 import { listInferenceModels, fetchProviderUsageSnapshot } from '../tools/atax-mcp/provider-adapters.mjs';
@@ -213,12 +235,7 @@ export async function refreshProviderQuotasForWorker(
     usageRows = [];
   }
 
-  const accounts = buildUnifiedAccounts(resolvedEnv, principal, usageRows) as Array<{
-    provider: string;
-    alias: string;
-    enabled?: boolean;
-    usageSnapshots?: Record<string, Record<string, unknown>>;
-  }>;
+  const accounts = buildUnifiedAccountsFn(resolvedEnv, principal, usageRows);
 
   let refreshedCount = 0;
   let skippedFreshCount = 0;
@@ -234,7 +251,7 @@ export async function refreshProviderQuotasForWorker(
       if (staleOnly && existing) {
         const normalized = normalizeUsageSnapshot(
           { ...existing, capability: cap, max_age_seconds: maxAgeSeconds },
-          manifest,
+          (manifest as unknown as Record<string, unknown> | null) ?? null,
           nowMs,
         );
         if (normalized.confidence === 'fresh') {
@@ -243,8 +260,8 @@ export async function refreshProviderQuotasForWorker(
         }
       }
       try {
-        const entry = resolveUnifiedCredential(resolvedEnv, principal, acc.provider, acc.alias);
-        const live = await fetchProviderUsageSnapshot({ ...entry, capability: cap }, fetcher);
+        const entry = resolveUnifiedCredentialFn(resolvedEnv, principal, acc.provider, acc.alias);
+        const live = await fetchProviderUsageSnapshot({ ...(entry as Record<string, unknown>), capability: cap } as Parameters<typeof fetchProviderUsageSnapshot>[0], fetcher);
         await db.rpc('atax_mcp_upsert_capability_usage_v1', {
           owner_subject_in: principal.id,
           provider_in: acc.provider,
