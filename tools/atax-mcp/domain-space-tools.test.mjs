@@ -5,6 +5,7 @@ import { createHandler as createRuntimeHandler } from './worker.mjs';
 import { resetVisualState } from './visual-store.mjs';
 import { distance3D, projectTagsTo3D, tagSimilarity } from './domain-space-tools.mjs';
 import {
+  analyzeSemanticDistortion,
   clearNeuralTagVectorCache,
   resolveWorkersAINeuralVectors,
 } from '../../shared/semantic-nlp-kernel.mjs';
@@ -257,4 +258,55 @@ test('Hybrid CF-native NLP pulls unmapped synonyms & morphological variants toge
   assert.equal(aiCalls.length, 1, 'cached tags must never consume additional Workers AI Neurons');
 
   clearNeuralTagVectorCache();
+});
+
+test('Undistorted high-D context_pack and distortion_audit work inside the 8-endpoint MCP surface', async () => {
+  resetVisualState('all');
+  const handler = createTestHandler();
+
+  // Public surface MUST stay strictly at 8 endpoints
+  const listed = await rpc(handler, 'tools/list');
+  assert.equal(listed.result.tools.length, 8);
+
+  // 1. One-shot undistorted high-D context_pack
+  const pack = await visionsOp(handler, 'atax_domain_space_context_pack', {
+    domain_tags: ['3d-graphics', 'performance'],
+  });
+  assert.equal(pack.spaceMode, 'high_dimensional_undistorted');
+  assert.ok(pack.visions.some((v) => v.id === 'vis-3d-space'));
+  assert.ok(pack.capabilities.some((c) => c.readableKey === 'canvas-3d-billboard-engine'));
+
+  // 2. Distortion audit operation runs cleanly inside atax_module_visions
+  const audit = await visionsOp(handler, 'atax_domain_space_distortion_audit', {
+    portal_min_similarity: 0.25,
+    portal_min_distance_2d: 150,
+    fault_max_distance_2d: 2000,
+    fault_max_similarity: 0.4,
+  });
+  assert.equal(audit.operation, 'atax_domain_space_distortion_audit');
+  assert.equal(audit.evaluatedNodes, 3);
+  assert.ok(Array.isArray(audit.portals));
+  assert.ok(Array.isArray(audit.faultZones));
+
+  // 3. Direct distortion analyzer detects both torn-neighbor Portals and false-neighbor Fault Zones with ×N multiplier
+  const synthetic = analyzeSemanticDistortion([
+    { id: 'n-fin-1', title: 'Billing', x: 0, y: 0, domainTags: ['fintech', 'payments'] },
+    { id: 'n-fin-2', title: 'Payroll', x: 1400, y: 0, domainTags: ['fintech', 'payments'] }, // torn neighbor (far in 2D, identical in high-D)
+    { id: 'n-audio', title: 'Synth', x: 180, y: 40, domainTags: ['synth', 'midi'] }, // false neighbor (close in 2D, unrelated in high-D)
+  ]);
+  assert.ok(
+    synthetic.portals.some((p) => p.sourceId === 'n-fin-1' && p.targetId === 'n-fin-2'),
+    'should detect torn-neighbor Wormhole Portal between far-apart identical-domain nodes',
+  );
+  const fault = synthetic.faultZones.find(
+    (f) =>
+      (f.sourceId === 'n-fin-1' && f.targetId === 'n-audio') ||
+      (f.sourceId === 'n-audio' && f.targetId === 'n-fin-1'),
+  );
+  assert.ok(fault, 'should detect false-neighbor Fault Zone between close unrelated nodes');
+  assert.ok(fault.distanceMultiplier >= 2.0, `expected multiplier >= 2.0x, got ${fault.distanceMultiplier}`);
+  assert.equal(fault.midX, 90);
+  assert.equal(fault.midY, 20);
+
+  resetVisualState('all');
 });
