@@ -14,14 +14,16 @@ import type {
   TaskChecklistStepItem,
   TaskWorkflowRunResult,
 } from '../src/types/substrate.ts';
-import {
-  getVisualState,
-  recordTaskWorkflowRunInStore,
-} from '../tools/atax-mcp/visual-store.mjs';
+import * as visualStoreMod from '../tools/atax-mcp/visual-store.mjs';
 import {
   hydrateVisualStateFromSupabase,
   persistVisualStateToSupabase,
 } from './visualStateSync.ts';
+
+const visualStore = visualStoreMod as unknown as {
+  getVisualState: () => Record<string, unknown>;
+  recordTaskWorkflowRunInStore: (runResult: TaskWorkflowRunResult, actorLabel?: string) => unknown;
+};
 
 export interface StoredTaskWorkflowExecutionParams {
   taskId: string;
@@ -65,15 +67,15 @@ export function hasStoredTaskWorkflow(taskId: string): boolean {
   const cleanId = String(taskId || '').trim();
   if (!cleanId) return false;
   const scopeKey = `visions:task:${cleanId}`;
-  const state = getVisualState();
-  const steps = (state.taskSteps || []).filter(
+  const state = visualStore.getVisualState() as Record<string, unknown[]>;
+  const steps = ((state.taskSteps || []) as TaskChecklistStepItem[]).filter(
     (s: TaskChecklistStepItem) => s.scopeKey === scopeKey && s.taskId === cleanId
   );
   if (steps.length === 0) return false;
-  const edges = (state.customEdges || []).filter(
+  const edges = ((state.customEdges || []) as CustomEdgeItem[]).filter(
     (e: CustomEdgeItem) => e.scopeKey === scopeKey
   );
-  const scripts = (state.scriptNodes || []).filter(
+  const scripts = ((state.scriptNodes || []) as ScriptNodeItem[]).filter(
     (sn: ScriptNodeItem) => sn.scopeKey === scopeKey
   );
   return edges.length > 0 || scripts.length > 0;
@@ -102,30 +104,30 @@ export async function executeStoredTaskWorkflow(
     await hydrateVisualStateFromSupabase(env).catch(() => undefined);
   }
 
-  const state = getVisualState();
-  const steps: TaskChecklistStepItem[] = (state.taskSteps || [])
+  const state = visualStore.getVisualState() as Record<string, unknown[]>;
+  const steps: TaskChecklistStepItem[] = ((state.taskSteps || []) as TaskChecklistStepItem[])
     .filter((s: TaskChecklistStepItem) => s.scopeKey === scopeKey && s.taskId === taskId)
     .sort((a: TaskChecklistStepItem, b: TaskChecklistStepItem) => a.order - b.order);
 
-  const scriptNodes: ScriptNodeItem[] = (state.scriptNodes || []).filter(
+  const scriptNodes: ScriptNodeItem[] = ((state.scriptNodes || []) as ScriptNodeItem[]).filter(
     (sn: ScriptNodeItem) => sn.scopeKey === scopeKey
   );
-  const attachedCapabilities: AttachedCapabilityItem[] = (state.attachedCapabilities || []).filter(
+  const attachedCapabilities: AttachedCapabilityItem[] = ((state.attachedCapabilities || []) as AttachedCapabilityItem[]).filter(
     (ac: AttachedCapabilityItem) => ac.scopeKey === scopeKey
   );
-  const objectVariables: ObjectVariableItem[] = (state.objectVariables || []).filter(
+  const objectVariables: ObjectVariableItem[] = ((state.objectVariables || []) as ObjectVariableItem[]).filter(
     (ov: ObjectVariableItem) => ov.scopeKey === scopeKey && ov.operation !== 'definition'
   );
-  const fieldBreakNodes: FieldBreakNodeItem[] = (state.fieldBreakNodes || []).filter(
+  const fieldBreakNodes: FieldBreakNodeItem[] = ((state.fieldBreakNodes || []) as FieldBreakNodeItem[]).filter(
     (fb: FieldBreakNodeItem) => fb.scopeKey === scopeKey
   );
-  const storedEvals: EvalNodeItem[] = (state.evalNodes || []).filter(
+  const storedEvals: EvalNodeItem[] = ((state.evalNodes || []) as EvalNodeItem[]).filter(
     (en: EvalNodeItem) => en.scopeKey === scopeKey
   );
-  const branchingNodes: BranchingNodeItem[] = (state.branchingNodes || []).filter(
+  const branchingNodes: BranchingNodeItem[] = ((state.branchingNodes || []) as BranchingNodeItem[]).filter(
     (bn: BranchingNodeItem) => bn.scopeKey === scopeKey
   );
-  const edges: CustomEdgeItem[] = (state.customEdges || []).filter(
+  const edges: CustomEdgeItem[] = ((state.customEdges || []) as CustomEdgeItem[]).filter(
     (ce: CustomEdgeItem) => ce.scopeKey === scopeKey
   );
 
@@ -172,7 +174,7 @@ export async function executeStoredTaskWorkflow(
     timeoutMs: params.timeoutMs,
   });
 
-  recordTaskWorkflowRunInStore(runResult, params.actorLabel || 'agent-workflow-runner');
+  visualStore.recordTaskWorkflowRunInStore(runResult, params.actorLabel || 'agent-workflow-runner');
   if (!params.skipRemoteSync) {
     await persistVisualStateToSupabase(env).catch(() => undefined);
   }
