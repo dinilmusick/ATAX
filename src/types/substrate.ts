@@ -1,5 +1,4 @@
 export type ActiveTab =
-  | 'systems'
   | 'visions'
   | 'worksockets'
   | 'workers'
@@ -297,6 +296,33 @@ export interface AttachedCapabilityItem {
   isActive?: boolean;
 }
 
+export type RepoTopology = 'monorepo' | 'polyrepo';
+
+export interface LinkedRepoSpec {
+  repository: string;
+  branch?: string;
+  topology: RepoTopology;
+  path?: string;
+}
+
+export interface NativeCapabilityTransferAsset {
+  id: string;
+  capabilityId: string;
+  capabilitySlug: string;
+  title: string;
+  description?: string;
+  kind: 'capability' | 'workflow';
+  sourceNodeId: string;
+  targetRepo: string;
+  targetPath: string;
+  transferStatus: 'manifest_ready' | 'transferred';
+  assets?: {
+    scripts?: Array<{ name: string; path: string; runtime?: string | null }>;
+    repos?: Array<{ repository: string; branch?: string; path?: string | null }>;
+    endpoints?: Array<{ name: string; method: string; urlTemplate: string }>;
+  };
+}
+
 export interface CustomDomainNodeItem {
   id: string;
   scopeKey: string;
@@ -314,6 +340,12 @@ export interface CustomDomainNodeItem {
   subtitle: string;
   x: number;
   y: number;
+  linkedRepo?: LinkedRepoSpec;
+  convertedFromVisionId?: string | null;
+  convertedFromKind?: 'vision' | 'goal' | 'task' | null;
+  subsystemRole?: 'service' | 'internal_subsystem';
+  transferredCapabilities?: NativeCapabilityTransferAsset[];
+  domainTags?: string[];
 }
 
 export interface CustomEdgeItem {
