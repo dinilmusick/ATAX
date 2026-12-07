@@ -34,6 +34,7 @@ import {
   Code2,
   Compass,
   Cpu,
+  FileCode2,
   Flag,
   FolderOpen,
   GitBranch,
@@ -44,6 +45,7 @@ import {
   Maximize2,
   MousePointer2,
   Palette,
+  Play,
   Plus,
   RefreshCw,
   RotateCcw,
@@ -88,6 +90,7 @@ import type {
   TaskExecutionActorType,
   TaskGraphNodeData,
   TaskOccupancyInfo,
+  TaskWorkflowRunResult,
   VariableScopeLevel,
   VisionGraphNodeData,
   VisionsGoalsSubstrateResponse,
@@ -107,6 +110,11 @@ import {
 import { TaskChecklistNode } from './TaskChecklistNode';
 import { SCRIPT_NODE_SIZE, ScriptNode } from './ScriptNode';
 import { executeSandboxedScript } from '../utils/scriptEngine';
+import {
+  compileTaskWorkflowToJS,
+  executeTaskWorkflow,
+  isExecutionEdge,
+} from '../utils/taskWorkflowRunner';
 import { StatusLed } from './StatusLed';
 import {
   EVAL_NODE_SIZE,
@@ -970,6 +978,13 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   const [roamTick, setRoamTick] = useState(0);
   const [spawningAgents, setSpawningAgents] = useState(false);
   const [spawnNotice, setSpawnNotice] = useState<string | null>(null);
+  const [taskWorkflowRuns, setTaskWorkflowRuns] = useState<Record<string, TaskWorkflowRunResult>>({});
+  const [runningTaskWorkflow, setRunningTaskWorkflow] = useState(false);
+  const [compiledCodeModal, setCompiledCodeModal] = useState<{
+    title: string;
+    code: string;
+    run: TaskWorkflowRunResult | null;
+  } | null>(null);
 
   const connectOriginRef = useRef<HandleDragOrigin | null>(null);
   const pendingNodeClickTimerRef = useRef<number | null>(null);
@@ -1711,9 +1726,217 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         saveTaskSteps(next);
         return next;
       });
+      if (cl) {
+        const execEdge = createCustomEdge(
+          scopeKey,
+          cl.id,
+          scriptId,
+          `exec-step:${stepId}`,
+          'exec-in',
+          'exec'
+        );
+        if (execEdge) {
+          setCustomEdges((prev) => {
+            const next = appendUniqueCustomEdge(prev, execEdge);
+            saveCustomEdges(next);
+            return next;
+          });
+        }
+      }
     },
     [handleAddScriptNodeAt, scopeKey, taskInternalProjection]
   );
+
+  const handleRunTaskWorkflow = useCallback(
+    async (onlyStepId?: string) => {
+      if (navScope.level !== 'task' || !focusedTaskForInternals || !taskInternalProjection) return;
+      if (runningTaskWorkflow) return;
+      setRunningTaskWorkflow(true);
+      const taskId = focusedTaskForInternals.id;
+      const taskScopeKey = `visions:task:${taskId}`;
+      try {
+        const stepsForTask = taskSteps
+          .filter((s) => s.scopeKey === taskScopeKey && s.taskId === taskId)
+          .sort((a, b) => a.order - b.order);
+        const scopedScripts = scriptNodesRef.current.filter((sn) => sn.scopeKey === taskScopeKey);
+        const allCapsForTask = [
+          ...taskInternalProjection.attachedCapabilities,
+          ...attachedCapabilities.filter((ac) => ac.scopeKey === taskScopeKey),
+        ];
+        const allVarsForTask = [
+          ...taskInternalProjection.objectVariables,
+          ...objectVariables.filter((ov) => ov.scopeKey === taskScopeKey && ov.operation !== 'definition'),
+        ];
+        const allEvalsForTask = [
+          ...taskInternalProjection.evalNodes,
+          ...evalNodes.filter((en) => en.scopeKey === taskScopeKey),
+        ];
+        const scopedFieldBreaks = fieldBreakNodes.filter((fb) => fb.scopeKey === taskScopeKey);
+        const scopedBranches = branchingNodes.filter((bn) => bn.scopeKey === taskScopeKey);
+
+        const runResult = await executeTaskWorkflow({
+          task: focusedTaskForInternals,
+          scopeKey: taskScopeKey,
+          checklistNodeId: taskInternalProjection.checklistNode.id,
+          steps: stepsForTask,
+          scriptNodes: scopedScripts,
+          attachedCapabilities: allCapsForTask,
+          objectVariables: allVarsForTask,
+          fieldBreakNodes: scopedFieldBreaks,
+          evalNodes: allEvalsForTask,
+          branchingNodes: scopedBranches,
+          edges: customEdges,
+          onlyStepId: onlyStepId ?? null,
+        });
+
+        setTaskWorkflowRuns((prev) => ({ ...prev, [taskId]: runResult }));
+
+        // Persist node execution results back to ScriptNodes
+        setScriptNodes((prev) => {
+          let changed = false;
+          const next = prev.map((sn) => {
+            const trace = runResult.nodeTraces[sn.id];
+            if (!trace) return sn;
+            changed = true;
+            return {
+              ...sn,
+              runCount: (sn.runCount || 0) + 1,
+              lastRunAt: trace.executedAt,
+              lastOutput: trace.serializedOutput ?? null,
+              lastLogs: trace.logs,
+              lastError: trace.error ?? null,
+              lastDurationMs: trace.durationMs,
+            };
+          });
+          if (changed) saveScriptNodes(next);
+          return changed ? next : prev;
+        });
+
+        // Persist intra-task & task-level Eval Gate verdicts
+        setEvalNodes((prev) => {
+          let changed = false;
+          const next = prev.map((en) => {
+            const trace = runResult.nodeTraces[en.id];
+            if (!trace) return en;
+            changed = true;
+            return {
+              ...en,
+              lastStatus: trace.status === 'success' ? ('pass' as const) : ('fail' as const),
+              lastEvaluatedAt: trace.executedAt,
+              lastReason: trace.error || trace.logs[0] || null,
+            };
+          });
+          if (changed) saveEvalNodes(next);
+          return changed ? next : prev;
+        });
+
+        // Persist per-step execution status & output on TaskChecklistSteps
+        setTaskSteps((prev) => {
+          const byStepId = new Map(runResult.stepResults.map((sr) => [sr.stepId, sr]));
+          let changed = false;
+          const next = prev.map((st) => {
+            const sr = byStepId.get(st.id);
+            if (!sr) return st;
+            changed = true;
+            const passed = sr.status === 'passed';
+            return {
+              ...st,
+              completed: passed ? true : st.completed,
+              completedAt: passed ? st.completedAt || runResult.completedAt : st.completedAt,
+              completedBy: passed ? st.completedBy || 'workflow-runner' : st.completedBy,
+              lastRunStatus: sr.status === 'skipped' ? 'idle' : sr.status,
+              lastOutput: sr.serializedOutput ?? null,
+              lastError: sr.error ?? null,
+              lastRunAt: runResult.completedAt,
+            };
+          });
+          if (changed) saveTaskSteps(next);
+          return changed ? next : prev;
+        });
+
+        // Persist wire last-passed payload on CustomEdges for click-to-inspect debugging
+        setCustomEdges((prev) => {
+          let changed = false;
+          const next = prev.map((ce) => {
+            const wt = runResult.wireTraces[ce.id];
+            if (!wt) return ce;
+            changed = true;
+            return {
+              ...ce,
+              lastPayload: wt.serializedValue,
+              lastPassedAt: wt.passedAt,
+              lastStatus: wt.status,
+            };
+          });
+          if (changed) saveCustomEdges(next);
+          return changed ? next : prev;
+        });
+      } finally {
+        setRunningTaskWorkflow(false);
+      }
+    },
+    [
+      attachedCapabilities,
+      branchingNodes,
+      customEdges,
+      evalNodes,
+      fieldBreakNodes,
+      focusedTaskForInternals,
+      navScope.level,
+      objectVariables,
+      runningTaskWorkflow,
+      taskInternalProjection,
+      taskSteps,
+    ]
+  );
+
+  const handleOpenCompiledTaskCode = useCallback(() => {
+    if (navScope.level !== 'task' || !focusedTaskForInternals || !taskInternalProjection) return;
+    const taskId = focusedTaskForInternals.id;
+    const taskScopeKey = `visions:task:${taskId}`;
+    const existingRun = taskWorkflowRuns[taskId] || null;
+    const code =
+      existingRun?.compiledJs ||
+      compileTaskWorkflowToJS({
+        task: focusedTaskForInternals,
+        scopeKey: taskScopeKey,
+        checklistNodeId: taskInternalProjection.checklistNode.id,
+        steps: taskSteps.filter((s) => s.scopeKey === taskScopeKey && s.taskId === taskId),
+        scriptNodes: scriptNodesRef.current.filter((sn) => sn.scopeKey === taskScopeKey),
+        attachedCapabilities: [
+          ...taskInternalProjection.attachedCapabilities,
+          ...attachedCapabilities.filter((ac) => ac.scopeKey === taskScopeKey),
+        ],
+        objectVariables: [
+          ...taskInternalProjection.objectVariables,
+          ...objectVariables.filter((ov) => ov.scopeKey === taskScopeKey && ov.operation !== 'definition'),
+        ],
+        fieldBreakNodes: fieldBreakNodes.filter((fb) => fb.scopeKey === taskScopeKey),
+        evalNodes: [
+          ...taskInternalProjection.evalNodes,
+          ...evalNodes.filter((en) => en.scopeKey === taskScopeKey),
+        ],
+        branchingNodes: branchingNodes.filter((bn) => bn.scopeKey === taskScopeKey),
+        edges: customEdges,
+      });
+    setCompiledCodeModal({
+      title: `${focusedTaskForInternals.readableKey} — Compiled JS Workflow`,
+      code,
+      run: existingRun,
+    });
+  }, [
+    attachedCapabilities,
+    branchingNodes,
+    customEdges,
+    evalNodes,
+    fieldBreakNodes,
+    focusedTaskForInternals,
+    navScope.level,
+    objectVariables,
+    taskInternalProjection,
+    taskSteps,
+    taskWorkflowRuns,
+  ]);
 
   const decorateNodeData = useCallback(
     (nodeType: NodeTypeKey, nodeId: string, baseData: Record<string, unknown>) => ({
@@ -2023,11 +2246,17 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           };
         });
 
+      const activeTaskRun =
+        isTaskInternalScope && focusedTaskForInternals
+          ? taskWorkflowRuns[focusedTaskForInternals.id] || null
+          : null;
+
       const projectedAttachedCaps: Node[] =
         isTaskInternalScope && taskInternalProjection
           ? taskInternalProjection.attachedCapabilities.map((ac) => {
               const saved = scopedSavedPos[ac.id];
               const pos = saved ? { x: saved.x, y: saved.y } : { x: ac.x, y: ac.y };
+              const nodeTrace = activeTaskRun?.nodeTraces[ac.id];
               return {
                 id: ac.id,
                 type: 'attachedCapabilityNode',
@@ -2040,7 +2269,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 },
                 data: decorateNodeData('attached_capability', ac.id, {
                   ...ac,
-                  hideHandles: isTaskInternalScope,
+                  hideHandles: false,
+                  workflowStatus: nodeTrace?.status,
+                  lastOutputPreview: nodeTrace?.serializedOutput ?? null,
+                  lastError: nodeTrace?.error ?? null,
                 }),
               };
             })
@@ -2057,6 +2289,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               isTaskInternalScope && focusedTaskForInternals
                 ? resolveCapabilityTelemetry(focusedTaskForInternals, ac)
                 : null;
+            const nodeTrace = activeTaskRun?.nodeTraces[ac.id];
             return {
               id: ac.id,
               type: 'attachedCapabilityNode',
@@ -2069,9 +2302,12 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               },
               data: decorateNodeData('attached_capability', ac.id, {
                 ...ac,
-                hideHandles: isTaskInternalScope,
+                hideHandles: false,
                 usageCount: Math.max(ac.usageCount ?? 0, tel?.usageCount ?? 0),
                 isActive: Boolean(ac.isActive || tel?.isActive),
+                workflowStatus: nodeTrace?.status,
+                lastOutputPreview: nodeTrace?.serializedOutput ?? null,
+                lastError: nodeTrace?.error ?? null,
                 onDelete: handleDeleteNode,
               }),
             };
@@ -2092,7 +2328,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             style: { width: BRANCHING_NODE_SIZE.width, height: BRANCHING_NODE_SIZE.height },
             data: decorateNodeData(bn.kind, bn.id, {
               ...(bn as unknown as Record<string, unknown>),
-              hideHandles: isTaskInternalScope,
+              hideHandles: false,
             }),
           };
         });
@@ -2168,7 +2404,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               heartbeatAt: n.heartbeatAt,
               activeContext: isActive,
               usageCount,
-              hideHandles: isTaskInternalScope,
+              hideHandles: false,
               disableFloat: true,
               onUpdateNoteType: handleUpdateNoteType,
               onUpdateRules: handleUpdateNoteRules,
@@ -2331,7 +2567,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               valueType: liveType,
               schemaFields: resolveLiveVariableSchema(ov),
               upstreamPreviewValue,
-              hideHandles: isTaskInternalScope,
+              hideHandles: false,
               onUpdateValue: handleUpdateObjectValue,
             }),
           };
@@ -2369,7 +2605,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 ...fb,
                 upstreamWholeValue,
                 extractedValues,
-                hideHandles: isTaskInternalScope,
+                hideHandles: false,
               }),
             };
           }
@@ -2397,7 +2633,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               ...fb,
               fieldValues,
               assembledValue,
-              hideHandles: isTaskInternalScope,
+              hideHandles: false,
             }),
           };
         });
@@ -2436,7 +2672,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             data: decorateNodeData('eval_node', en.id, {
               ...en,
               upstreamValue,
-              hideHandles: isTaskInternalScope,
+              hideHandles: false,
               ...(upstreamExpected !== undefined ? { upstreamExpected } : {}),
             }),
           };
@@ -2475,7 +2711,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   valueType: liveType,
                   schemaFields: resolveLiveVariableSchema(ov),
                   upstreamPreviewValue,
-                  hideHandles: isTaskInternalScope,
+                  hideHandles: false,
                   onUpdateValue: () => {},
                 }),
               };
@@ -2505,6 +2741,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               const upstreamExpected = incomingExpectedEdge
                 ? resolveUpstreamValue(incomingExpectedEdge.source, incomingExpectedEdge.sourceHandle)
                 : undefined;
+              const evalTrace = activeTaskRun?.nodeTraces[en.id];
               return {
                 id: en.id,
                 type: 'evalFlowNode',
@@ -2514,8 +2751,14 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 style: { width: EVAL_NODE_SIZE.width, height: EVAL_NODE_SIZE.height },
                 data: decorateNodeData('eval_node', en.id, {
                   ...en,
+                  lastStatus: evalTrace
+                    ? evalTrace.status === 'success'
+                      ? 'pass'
+                      : 'fail'
+                    : en.lastStatus,
+                  lastReason: evalTrace?.error || evalTrace?.logs[0] || en.lastReason,
                   upstreamValue,
-                  hideHandles: isTaskInternalScope,
+                  hideHandles: false,
                   ...(upstreamExpected !== undefined ? { upstreamExpected } : {}),
                 }),
               };
@@ -2537,7 +2780,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           style: { width: w, height: h },
           data: decorateNodeData('script_node', sn.id, {
             ...sn,
-            hideHandles: isTaskInternalScope,
+            hideHandles: false,
             onUpdateTitle: handleUpdateScriptTitle,
             onUpdateCode: handleUpdateScriptCode,
             onRunScript: handleRunScriptNode,
@@ -2602,6 +2845,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     onDeleteStep: handleDeleteChecklistStep,
                     onRunScript: handleRunScriptNode,
                     onCreateScriptForStep: handleCreateScriptForChecklistStep,
+                    onRunTaskWorkflow: () => void handleRunTaskWorkflow(),
+                    onRunStepWorkflow: (stepId: string) => void handleRunTaskWorkflow(stepId),
+                    onToggleCompiledCode: handleOpenCompiledTaskCode,
+                    isWorkflowRunning: runningTaskWorkflow,
+                    lastWorkflowRun: activeTaskRun,
                   }),
                 },
               ];
@@ -2713,6 +2961,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       handleToggleChecklistStep,
       handleDeleteChecklistStep,
       handleCreateScriptForChecklistStep,
+      handleRunTaskWorkflow,
+      handleOpenCompiledTaskCode,
+      runningTaskWorkflow,
+      taskWorkflowRuns,
     ]
   );
 
@@ -2738,28 +2990,50 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     (targetScopeKey: string): Edge[] => {
       const isTaskInternalScope =
         navScope.level === 'task' && targetScopeKey === `visions:task:${navScope.taskId}`;
-      if (isTaskInternalScope) {
-        return [];
-      }
+      const activeRun =
+        isTaskInternalScope && focusedTaskForInternals
+          ? taskWorkflowRuns[focusedTaskForInternals.id] || null
+          : null;
       const dismissedSet = new Set(dismissedEdgeIds);
-      const visibleSubstrate = baseSubstrateGraph.edges
-        .filter((e) => !dismissedSet.has(e.id))
-        .map((e) => ({
-          ...e,
-          data: { ...(e.data || {}), onDeleteEdge: handleDeleteCustomEdge },
-        }));
+      const visibleSubstrate = isTaskInternalScope
+        ? []
+        : baseSubstrateGraph.edges
+            .filter((e) => !dismissedSet.has(e.id))
+            .map((e) => ({
+              ...e,
+              data: { ...(e.data || {}), onDeleteEdge: handleDeleteCustomEdge },
+            }));
       const scopedCustom = customEdges
         .filter((ce) => ce.scopeKey === targetScopeKey)
         .map((ce) => {
           const edge = toCustomFlowEdge(ce);
+          const wireTrace = activeRun?.wireTraces[ce.id] || null;
           return {
             ...edge,
-            data: { ...(edge.data || {}), onDeleteEdge: handleDeleteCustomEdge },
+            animated: isExecutionEdge(ce) && runningTaskWorkflow,
+            data: {
+              ...(edge.data || {}),
+              onDeleteEdge: handleDeleteCustomEdge,
+              wireTrace,
+              lastPayload: ce.lastPayload ?? null,
+              lastPassedAt: ce.lastPassedAt ?? null,
+              lastStatus: ce.lastStatus ?? null,
+              isExecWire: isExecutionEdge(ce),
+            },
           };
         });
       return [...visibleSubstrate, ...scopedCustom];
     },
-    [baseSubstrateGraph.edges, customEdges, dismissedEdgeIds, handleDeleteCustomEdge, navScope]
+    [
+      baseSubstrateGraph.edges,
+      customEdges,
+      dismissedEdgeIds,
+      focusedTaskForInternals,
+      handleDeleteCustomEdge,
+      navScope,
+      runningTaskWorkflow,
+      taskWorkflowRuns,
+    ]
   );
 
   const handleAttachCapabilityAt = useCallback(
@@ -3042,7 +3316,6 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   // Connect nodes by dragging from any handle to any handle, enforcing structured port rules
   const handleConnect = useCallback(
     (connection: Connection) => {
-      if (navScope.level === 'task') return;
       const scopedExistingEdges = customEdges.filter((ce) => ce.scopeKey === scopeKey);
       const validation = validateVisionsGraphConnection(connection, scopedExistingEdges);
       if (!validation.valid) {
@@ -3067,7 +3340,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         return next;
       });
     },
-    [customEdges, navScope.level, scopeKey]
+    [customEdges, scopeKey]
   );
 
   const handleEdgesDelete = useCallback((deleted: Edge[]) => {
@@ -4279,7 +4552,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
   const handleConnectStart: OnConnectStart = useCallback(
     (_, params) => {
-      if (navScope.level === 'task' || !params.nodeId) {
+      if (!params.nodeId) {
         connectOriginRef.current = null;
         return;
       }
@@ -4292,14 +4565,14 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         handleType: params.handleType === 'target' ? 'target' : 'source',
       };
     },
-    [navScope.level, nodes]
+    [nodes]
   );
 
   const handleConnectEnd: OnConnectEnd = useCallback(
     (event) => {
       const origin = connectOriginRef.current;
       connectOriginRef.current = null;
-      if (navScope.level === 'task' || !origin) return;
+      if (!origin) return;
 
       const targetEl = event.target as HTMLElement | null;
       if (targetEl && targetEl.closest('.react-flow__handle')) {
@@ -4322,6 +4595,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         navLevel: navScope.level,
         availableVariables: allAvailableSpawnVars,
         allVariables: objectVariables,
+        capabilities,
+        workflows,
       });
       if (options.length === 0) return;
 
@@ -4335,7 +4610,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         options,
       });
     },
-    [allAvailableSpawnVars, navScope.level, objectVariables, screenToFlowPosition]
+    [allAvailableSpawnVars, capabilities, navScope.level, objectVariables, screenToFlowPosition, workflows]
   );
 
   const commitFieldBreakDialog = useCallback(() => {
@@ -4538,6 +4813,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         spawnedId = handleAddStickyNoteAt(flowX, flowY);
       } else if (option.actionType === 'spawn_eval') {
         spawnedId = handleAddEvalNodeAt(flowX, flowY, option.variableType || 'string');
+      } else if (option.actionType === 'spawn_script') {
+        spawnedId = handleAddScriptNodeAt(flowX, flowY);
       } else if (option.actionType === 'spawn_attached_capability') {
         const created = createAttachedCapability(
           scopeKey,
@@ -4611,6 +4888,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       allAvailableSpawnVars,
       handleAddBranchingNodeAt,
       handleAddEvalNodeAt,
+      handleAddScriptNodeAt,
       handleAddStickyNoteAt,
       handleSpawnScopedVariableAt,
       objectVariables,
@@ -5613,7 +5891,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             onlyRenderVisibleElements
             connectionMode={ConnectionMode.Loose}
             nodesDraggable
-            nodesConnectable={navScope.level !== 'task'}
+            nodesConnectable
             edgesFocusable
             selectionOnDrag={interactionTool === 'select'}
             panOnDrag={interactionTool === 'pan' ? true : [1, 2]}
@@ -5979,6 +6257,36 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
             <span aria-hidden="true" className="w-px h-5 bg-[#433129] mx-0.5 shrink-0" />
 
+            <Button
+              variant="success"
+              size="xs"
+              themeSurface={false}
+              data-testid="dock-run-task-workflow"
+              aria-label="Run task node workflow"
+              title="Run Task Node Workflow (Code Mode)"
+              disabled={runningTaskWorkflow}
+              onClick={() => void handleRunTaskWorkflow()}
+              className="gap-1.5 px-2.5 py-1.5 text-[11px] font-mono font-bold uppercase shrink-0 whitespace-nowrap"
+            >
+              <Play className="w-3 h-3 fill-current" />
+              <span>{runningTaskWorkflow ? 'Running…' : 'Run Flow'}</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="xs"
+              themeSurface={false}
+              data-testid="dock-view-compiled-js"
+              aria-label="View compiled JS workflow"
+              title="Inspect Compiled Code Mode JavaScript"
+              onClick={handleOpenCompiledTaskCode}
+              className="gap-1.5 px-2 py-1.5 text-[11px] font-normal text-[var(--atax-theme-text)] shrink-0 whitespace-nowrap"
+            >
+              <FileCode2 className="w-3.5 h-3.5 text-[#34D399]" />
+              <span>JS</span>
+            </Button>
+
+            <span aria-hidden="true" className="w-px h-5 bg-[#433129] mx-0.5 shrink-0" />
+
             <IconButton
               label="Fit task workspace to screen"
               title="Fit View"
@@ -6138,6 +6446,54 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   }}
                   className="w-full px-2.5 py-1.5 rounded-xs font-mono text-xs"
                 />
+                {(() => {
+                  const liveTrace =
+                    focusedTaskForInternals
+                      ? taskWorkflowRuns[focusedTaskForInternals.id]?.wireTraces[activeSelectedItem.data.id]
+                      : null;
+                  const payload = liveTrace?.serializedValue ?? activeSelectedItem.data.lastPayload ?? null;
+                  const status = liveTrace?.status ?? activeSelectedItem.data.lastStatus ?? null;
+                  const passedAt = liveTrace?.passedAt ?? activeSelectedItem.data.lastPassedAt ?? null;
+                  return (
+                    <div
+                      data-testid="edge-inspector-wire-data"
+                      className="space-y-1.5 pt-2 border-t border-[var(--atax-theme-node-border)] font-mono"
+                    >
+                      <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
+                        <span>Last Passed Wire Data</span>
+                        {status && (
+                          <span
+                            className={`px-1.5 py-px rounded-xs text-[9px] font-bold ${
+                              status === 'ok'
+                                ? 'bg-[#064E3B] text-[#6EE7B7]'
+                                : 'bg-[#7F1D1D] text-[#FECACA]'
+                            }`}
+                          >
+                            {status}
+                          </span>
+                        )}
+                      </div>
+                      {passedAt && (
+                        <div className="text-[10px] text-[var(--atax-theme-text-muted)]">
+                          Captured: {new Date(passedAt).toLocaleString()}
+                        </div>
+                      )}
+                      {liveTrace?.error ? (
+                        <div className="p-2 rounded-xs bg-[#2A0E0E] border border-[#F87171]/40 text-[#FCA5A5] text-[10px] break-words">
+                          {liveTrace.error}
+                        </div>
+                      ) : payload !== null ? (
+                        <pre className="p-2.5 rounded-xs bg-[#090F0D] border border-white/10 text-[#6EE7B7] text-[10px] max-h-48 overflow-auto whitespace-pre-wrap break-all select-text">
+                          {payload}
+                        </pre>
+                      ) : (
+                        <div className="p-2 rounded-xs bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] text-[10px] text-[var(--atax-theme-text-muted)] italic">
+                          No data passed on this wire yet. Run the task workflow to inspect live payloads.
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 <Button
                   variant="danger"
                   size="sm"
