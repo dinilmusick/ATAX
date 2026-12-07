@@ -1,4 +1,8 @@
 import { MarkerType, type Edge, type Node } from '@xyflow/react';
+import {
+  projectDomainTagsTo3D,
+  resolveVisionTagEntries,
+} from './domainSpace';
 import type {
   GoalGraphNodeData,
   SkillRecord,
@@ -9,6 +13,134 @@ import type {
   VisionGoalTaskEdge,
   VisionGraphNodeData,
 } from '../types/substrate';
+
+export const SEMANTIC_2D_SCALE = 3.2;
+
+export function projectSemanticCoordinateTo2D(coord: {
+  x: number;
+  y: number;
+  z: number;
+}): { x: number; y: number } {
+  return {
+    x: Math.round(coord.x * SEMANTIC_2D_SCALE),
+    y: Math.round(coord.z * SEMANTIC_2D_SCALE),
+  };
+}
+
+export function projectSemanticMemoryTo2D(
+  tags: ReadonlyArray<string>,
+  fallback: { x: number; y: number } = { x: 40, y: 40 }
+): { x: number; y: number } {
+  const cleanTags = Array.isArray(tags) ? tags.filter(Boolean) : [];
+  if (cleanTags.length === 0) return fallback;
+  const coord = projectDomainTagsTo3D(cleanTags);
+  if (coord.tagCount === 0) return fallback;
+  const base = projectSemanticCoordinateTo2D(coord);
+  return {
+    x: base.x + 28,
+    y: base.y + VISION_NODE_SIZE.height + 34,
+  };
+}
+
+export function layoutVisionsBySemanticVectorSpace(
+  visions: VisionGraphNodeData[],
+  size: { width: number; height: number } = VISION_NODE_SIZE
+): Map<string, { x: number; y: number }> {
+  const positions = new Map<string, { x: number; y: number }>();
+  if (visions.length === 0) return positions;
+
+  const tagged: Array<{
+    vision: VisionGraphNodeData;
+    x: number;
+    y: number;
+    anchorX: number;
+    anchorY: number;
+  }> = [];
+  const untagged: VisionGraphNodeData[] = [];
+
+  for (const vision of visions) {
+    const entries = resolveVisionTagEntries(vision);
+    const coord =
+      vision.domainCoordinate && vision.domainCoordinate.tagCount > 0
+        ? vision.domainCoordinate
+        : projectDomainTagsTo3D(entries);
+    if (entries.length > 0 || coord.tagCount > 0) {
+      const p = projectSemanticCoordinateTo2D(coord);
+      tagged.push({
+        vision,
+        x: p.x,
+        y: p.y,
+        anchorX: p.x,
+        anchorY: p.y,
+      });
+    } else {
+      untagged.push(vision);
+    }
+  }
+
+  // Deterministic collision resolution preserving semantic neighborhoods
+  const minGapX = size.width + 72;
+  const minGapY = size.height + 64;
+  if (tagged.length > 1) {
+    for (let iter = 0; iter < 48; iter += 1) {
+      let moved = false;
+      for (let i = 0; i < tagged.length; i += 1) {
+        for (let j = i + 1; j < tagged.length; j += 1) {
+          const a = tagged[i];
+          const b = tagged[j];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const overlapX = minGapX - Math.abs(dx);
+          const overlapY = minGapY - Math.abs(dy);
+          if (overlapX > 0 && overlapY > 0) {
+            moved = true;
+            if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) {
+              // Deterministic golden-angle offset for identical tag coordinates
+              const angle = ((i * 7 + j * 13) % 360) * (Math.PI / 180);
+              const pushX = Math.cos(angle) * (minGapX * 0.55);
+              const pushY = Math.sin(angle) * (minGapY * 0.55);
+              a.x -= pushX;
+              a.y -= pushY;
+              b.x += pushX;
+              b.y += pushY;
+            } else if (overlapX < overlapY) {
+              const shift = (overlapX / 2 + 2) * (dx >= 0 ? 1 : -1);
+              a.x -= shift;
+              b.x += shift;
+            } else {
+              const shift = (overlapY / 2 + 2) * (dy >= 0 ? 1 : -1);
+              a.y -= shift;
+              b.y += shift;
+            }
+          }
+        }
+      }
+      if (!moved) break;
+    }
+  }
+
+  let maxBottom = 24;
+  let minLeft = 24;
+  for (const item of tagged) {
+    const rx = Math.round(item.x);
+    const ry = Math.round(item.y);
+    positions.set(item.vision.id, { x: rx, y: ry });
+    maxBottom = Math.max(maxBottom, ry + size.height);
+    minLeft = Math.min(minLeft, rx);
+  }
+
+  if (untagged.length > 0) {
+    const cols = Math.min(4, Math.max(1, Math.ceil(Math.sqrt(untagged.length * 1.25))));
+    const startY = tagged.length > 0 ? maxBottom + 112 : 24;
+    const startX = tagged.length > 0 ? minLeft : 24;
+    const fallbackGrid = layoutGridPositions(untagged, size, startX, startY, 92, 68, cols);
+    for (const [id, pos] of fallbackGrid.positions.entries()) {
+      positions.set(id, pos);
+    }
+  }
+
+  return positions;
+}
 
 export function formatContextUsage(limit: TaskContextLimit): {
   percent: number;
@@ -547,25 +679,38 @@ export function buildVisionsGoalsGraph(
     }
   }
 
-  const visionCols = visions.length >= 16 ? 6 : visions.length >= 7 ? 4 : 3;
-  const positions = layoutLayeredOrGrid(
-    visions,
-    visionEdges,
-    VISION_NODE_SIZE,
-    92,
-    68,
-    visionCols
+  const hasSemanticTags = visions.some(
+    (v) =>
+      resolveVisionTagEntries(v).length > 0 ||
+      (v.domainCoordinate?.tagCount ?? 0) > 0
   );
+  const visionCols = visions.length >= 16 ? 6 : visions.length >= 7 ? 4 : 3;
+  const positions = hasSemanticTags
+    ? layoutVisionsBySemanticVectorSpace(visions, VISION_NODE_SIZE)
+    : layoutLayeredOrGrid(
+        visions,
+        visionEdges,
+        VISION_NODE_SIZE,
+        92,
+        68,
+        visionCols
+      );
 
-  const nodes: Node[] = visions.map((vision) => ({
-    id: vision.id,
-    type: 'visionNode',
-    position: positions.get(vision.id) ?? { x: 24, y: 24 },
-    width: VISION_NODE_SIZE.width,
-    height: VISION_NODE_SIZE.height,
-    style: { width: VISION_NODE_SIZE.width, height: VISION_NODE_SIZE.height },
-    data: { ...vision },
-  }));
+  const nodes: Node[] = visions.map((vision) => {
+    const domainCoordinate =
+      vision.domainCoordinate && vision.domainCoordinate.tagCount > 0
+        ? vision.domainCoordinate
+        : projectDomainTagsTo3D(resolveVisionTagEntries(vision));
+    return {
+      id: vision.id,
+      type: 'visionNode',
+      position: positions.get(vision.id) ?? { x: 24, y: 24 },
+      width: VISION_NODE_SIZE.width,
+      height: VISION_NODE_SIZE.height,
+      style: { width: VISION_NODE_SIZE.width, height: VISION_NODE_SIZE.height },
+      data: { ...vision, domainCoordinate },
+    };
+  });
 
   const visibleIds = new Set(nodes.map((n) => n.id));
   return { nodes, edges: buildStyledEdges(visionEdges, visibleIds) };
