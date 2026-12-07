@@ -2766,6 +2766,82 @@ export function deleteCustomEdge(id) {
   return { success: true, id: cleanId, deleted: storeState.customEdges.length < before };
 }
 
+export function recordTaskWorkflowRunInStore(runResult, actorLabel = 'agent-workflow-runner') {
+  if (!runResult || typeof runResult !== 'object') return null;
+  let changed = false;
+  const wireTraces = runResult.wireTraces && typeof runResult.wireTraces === 'object' ? runResult.wireTraces : {};
+  const nodeTraces = runResult.nodeTraces && typeof runResult.nodeTraces === 'object' ? runResult.nodeTraces : {};
+  const stepResults = Array.isArray(runResult.stepResults) ? runResult.stepResults : [];
+
+  if (Object.keys(wireTraces).length > 0) {
+    storeState.customEdges = (storeState.customEdges || []).map((ce) => {
+      const wt = wireTraces[ce.id];
+      if (!wt) return ce;
+      changed = true;
+      return {
+        ...ce,
+        lastPayload: wt.serializedValue ?? null,
+        lastPassedAt: wt.passedAt ?? runResult.completedAt ?? new Date().toISOString(),
+        lastStatus: wt.status ?? 'ok',
+      };
+    });
+  }
+
+  if (Object.keys(nodeTraces).length > 0) {
+    storeState.scriptNodes = (storeState.scriptNodes || []).map((sn) => {
+      const trace = nodeTraces[sn.id];
+      if (!trace) return sn;
+      changed = true;
+      return {
+        ...sn,
+        runCount: (sn.runCount || 0) + 1,
+        lastRunAt: trace.executedAt ?? runResult.completedAt ?? new Date().toISOString(),
+        lastOutput: trace.serializedOutput ?? null,
+        lastLogs: Array.isArray(trace.logs) ? trace.logs : [],
+        lastError: trace.error ?? null,
+        lastDurationMs: typeof trace.durationMs === 'number' ? trace.durationMs : null,
+      };
+    });
+
+    storeState.evalNodes = (storeState.evalNodes || []).map((en) => {
+      const trace = nodeTraces[en.id];
+      if (!trace) return en;
+      changed = true;
+      return {
+        ...en,
+        lastStatus: trace.status === 'success' ? 'pass' : 'fail',
+        lastEvaluatedAt: trace.executedAt ?? runResult.completedAt ?? new Date().toISOString(),
+        lastReason: trace.error || (Array.isArray(trace.logs) ? trace.logs[0] : null) || null,
+      };
+    });
+  }
+
+  if (stepResults.length > 0) {
+    const byStepId = new Map(stepResults.map((sr) => [sr.stepId, sr]));
+    storeState.taskSteps = (storeState.taskSteps || []).map((st) => {
+      const sr = byStepId.get(st.id);
+      if (!sr) return st;
+      changed = true;
+      const passed = sr.status === 'passed';
+      return {
+        ...st,
+        completed: passed ? true : st.completed,
+        completedAt: passed ? st.completedAt || runResult.completedAt || new Date().toISOString() : st.completedAt,
+        completedBy: passed ? st.completedBy || actorLabel : st.completedBy,
+        lastRunStatus: sr.status === 'skipped' ? 'idle' : sr.status,
+        lastOutput: sr.serializedOutput ?? null,
+        lastError: sr.error ?? null,
+        lastRunAt: runResult.completedAt || new Date().toISOString(),
+      };
+    });
+  }
+
+  if (changed) {
+    saveStoreToDisk();
+  }
+  return { updated: changed, updatedAt: storeState.updatedAt };
+}
+
 export function listCustomEdges(scopeKey) {
   if (!scopeKey) return [...storeState.customEdges];
   return storeState.customEdges.filter((e) => e.scopeKey === scopeKey);
