@@ -708,6 +708,102 @@ export function formatRuleSetText(rules) {
   return clean.map((rule, idx) => `${idx + 1}. ${rule}`).join('\n');
 }
 
+export function normalizeGlobalHighlights(highlights, text) {
+  if (!Array.isArray(highlights) || highlights.length === 0) return [];
+  const source = typeof text === 'string' ? text : '';
+  if (!source) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of highlights) {
+    if (!raw || typeof raw !== 'object') continue;
+    let start = Number.isInteger(raw.start) ? raw.start : -1;
+    let end = Number.isInteger(raw.end) ? raw.end : -1;
+    let excerpt = typeof raw.excerpt === 'string' ? raw.excerpt.trim().slice(0, 1000) : '';
+
+    if (excerpt) {
+      if (start >= 0 && end > start && end <= source.length && source.slice(start, end).trim() === excerpt) {
+        // Offsets still match verbatim
+      } else {
+        const idx = source.indexOf(excerpt);
+        if (idx >= 0) {
+          start = idx;
+          end = idx + excerpt.length;
+        } else {
+          const lowerIdx = source.toLowerCase().indexOf(excerpt.toLowerCase());
+          if (lowerIdx >= 0) {
+            start = lowerIdx;
+            end = lowerIdx + excerpt.length;
+            excerpt = source.slice(start, end);
+          } else if (start >= 0 && end > start && end <= source.length) {
+            excerpt = source.slice(start, end).trim().slice(0, 1000);
+          } else {
+            continue;
+          }
+        }
+      }
+    } else if (start >= 0 && end > start && end <= source.length) {
+      excerpt = source.slice(start, end).trim().slice(0, 1000);
+    } else {
+      continue;
+    }
+
+    if (!excerpt) continue;
+    const dedupeKey = `${start}:${end}:${excerpt.toLowerCase()}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    out.push({
+      id:
+        typeof raw.id === 'string' && raw.id.trim()
+          ? assertSafeKey(raw.id, 'highlight id')
+          : `ghl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      start,
+      end,
+      excerpt,
+      ...(typeof raw.label === 'string' && raw.label.trim() ? { label: raw.label.trim().slice(0, 120) } : {}),
+      promotedAt: typeof raw.promotedAt === 'string' && raw.promotedAt.trim() ? raw.promotedAt : new Date().toISOString(),
+    });
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
+export function normalizeGlobalRuleHighlights(ruleHighlights, rules) {
+  if (!Array.isArray(ruleHighlights) || ruleHighlights.length === 0) return [];
+  const cleanRules = Array.isArray(rules) ? rules.map((r) => String(r || '').trim()).filter(Boolean) : [];
+  if (cleanRules.length === 0) return [];
+  const out = [];
+  const seenIndices = new Set();
+  for (const raw of ruleHighlights) {
+    if (!raw || typeof raw !== 'object') continue;
+    let idx = Number.isInteger(raw.ruleIndex) ? raw.ruleIndex : -1;
+    const rawText = typeof raw.ruleText === 'string' ? raw.ruleText.trim() : '';
+
+    if (idx >= 0 && idx < cleanRules.length) {
+      if (rawText && cleanRules[idx].toLowerCase() !== rawText.toLowerCase()) {
+        const relocated = cleanRules.findIndex((r) => r.toLowerCase() === rawText.toLowerCase());
+        if (relocated >= 0) idx = relocated;
+      }
+    } else if (rawText) {
+      idx = cleanRules.findIndex((r) => r.toLowerCase() === rawText.toLowerCase());
+    }
+
+    if (idx < 0 || idx >= cleanRules.length || seenIndices.has(idx)) continue;
+    seenIndices.add(idx);
+    out.push({
+      id:
+        typeof raw.id === 'string' && raw.id.trim()
+          ? assertSafeKey(raw.id, 'rule highlight id')
+          : `grl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      ruleIndex: idx,
+      ruleText: cleanRules[idx],
+      ...(typeof raw.label === 'string' && raw.label.trim() ? { label: raw.label.trim().slice(0, 120) } : {}),
+      promotedAt: typeof raw.promotedAt === 'string' && raw.promotedAt.trim() ? raw.promotedAt : new Date().toISOString(),
+    });
+    if (out.length >= 30) break;
+  }
+  return out.sort((a, b) => a.ruleIndex - b.ruleIndex);
+}
+
 export function addStickyNote(item) {
   const id = item.id || `sticky-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const noteType =
@@ -734,6 +830,12 @@ export function addStickyNote(item) {
   const domainTags = Array.isArray(item.domainTags)
     ? Array.from(new Set(item.domainTags.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean))).slice(0, 24)
     : undefined;
+  const globalHighlights = !isRuleLike
+    ? normalizeGlobalHighlights(item.globalHighlights, resolvedText)
+    : [];
+  const globalRuleHighlights = isRuleLike
+    ? normalizeGlobalRuleHighlights(item.globalRuleHighlights, rawRules || [])
+    : [];
   const record = {
     id,
     scopeKey: item.scopeKey || 'root',
@@ -741,6 +843,8 @@ export function addStickyNote(item) {
     ...(item.name !== undefined ? { name: String(item.name) } : {}),
     text: resolvedText,
     ...(isRuleLike ? { rules: rawRules || [] } : {}),
+    ...(globalHighlights.length > 0 ? { globalHighlights } : {}),
+    ...(globalRuleHighlights.length > 0 ? { globalRuleHighlights } : {}),
     color:
       item.color ||
       (noteType === 'guardrail' ? '#FECDD3' : noteType === 'rule_set' ? '#FED7AA' : noteType === 'memory' ? '#DDD6FE' : '#FEF08A'),
@@ -791,14 +895,18 @@ export function updateStickyNote(id, patch) {
   if (idx < 0) throw new Error(`Sticky note not found: ${id}`);
   const existing = storeState.stickyNotes[idx];
   const nextType =
-    patch.noteType === 'rule_set' || patch.noteType === 'context' || patch.noteType === 'memory'
+    patch.noteType === 'rule_set' ||
+    patch.noteType === 'guardrail' ||
+    patch.noteType === 'context' ||
+    patch.noteType === 'memory'
       ? patch.noteType
       : existing.noteType || 'context';
+  const isRuleLike = nextType === 'rule_set' || nextType === 'guardrail';
 
   let nextRules = existing.rules;
   let nextText = patch.text !== undefined ? String(patch.text) : existing.text;
 
-  if (nextType === 'rule_set') {
+  if (isRuleLike) {
     if (Array.isArray(patch.rules)) {
       nextRules = patch.rules.map((r) => String(r || '').trim()).filter(Boolean);
       nextText = formatRuleSetText(nextRules);
@@ -811,12 +919,27 @@ export function updateStickyNote(id, patch) {
     }
   }
 
+  const nextGlobalHighlights = !isRuleLike
+    ? normalizeGlobalHighlights(
+        patch.globalHighlights !== undefined ? patch.globalHighlights : existing.globalHighlights,
+        nextText
+      )
+    : [];
+  const nextGlobalRuleHighlights = isRuleLike
+    ? normalizeGlobalRuleHighlights(
+        patch.globalRuleHighlights !== undefined ? patch.globalRuleHighlights : existing.globalRuleHighlights,
+        nextRules || []
+      )
+    : [];
+
   const updated = {
     ...existing,
     noteType: nextType,
     ...(patch.name !== undefined ? { name: String(patch.name) } : {}),
     text: nextText,
-    ...(nextType === 'rule_set' ? { rules: nextRules || [] } : {}),
+    ...(isRuleLike ? { rules: nextRules || [] } : {}),
+    ...(nextGlobalHighlights.length > 0 ? { globalHighlights: nextGlobalHighlights } : {}),
+    ...(nextGlobalRuleHighlights.length > 0 ? { globalRuleHighlights: nextGlobalRuleHighlights } : {}),
     ...(patch.color ? { color: String(patch.color) } : {}),
     ...(patch.x !== undefined ? { x: Math.round(patch.x) } : {}),
     ...(patch.y !== undefined ? { y: Math.round(patch.y) } : {}),
@@ -846,12 +969,248 @@ export function updateStickyNote(id, patch) {
     ...(patch.supersededBy !== undefined ? { supersededBy: patch.supersededBy } : {}),
     ...(patch.archived !== undefined ? { archived: Boolean(patch.archived) } : {}),
   };
-  if (nextType !== 'rule_set' && 'rules' in updated) {
+  if (!isRuleLike && 'rules' in updated) {
     delete updated.rules;
+  }
+  if (nextGlobalHighlights.length === 0 && 'globalHighlights' in updated) {
+    delete updated.globalHighlights;
+  }
+  if (nextGlobalRuleHighlights.length === 0 && 'globalRuleHighlights' in updated) {
+    delete updated.globalRuleHighlights;
   }
   storeState.stickyNotes[idx] = updated;
   saveStoreToDisk();
   return updated;
+}
+
+export function promoteStickyNoteGlobalHighlight(noteId, { excerpt, start, end, label } = {}) {
+  const cleanId = assertSafeKey(String(noteId || ''), 'noteId');
+  const existing = (storeState.stickyNotes || []).find((n) => n.id === cleanId);
+  if (!existing) throw new Error(`Sticky note not found: ${cleanId}`);
+  if (existing.archived || existing.supersededBy) {
+    throw new Error(`Cannot promote highlight from archived or superseded note: ${cleanId}`);
+  }
+  const nt = existing.noteType || 'context';
+  if (nt === 'rule_set' || nt === 'guardrail') {
+    throw new Error(`Note ${cleanId} is a ${nt}; promote individual rules via rule promotion instead.`);
+  }
+  const sourceText = String(existing.text || '');
+  if (!sourceText.trim()) {
+    throw new Error(`Sticky note ${cleanId} has no text to highlight.`);
+  }
+
+  let resolvedStart = -1;
+  let resolvedEnd = -1;
+  let resolvedExcerpt = '';
+
+  if (typeof excerpt === 'string' && excerpt.trim()) {
+    const cleanExcerpt = excerpt.trim();
+    const exactIdx = sourceText.indexOf(cleanExcerpt);
+    if (exactIdx >= 0) {
+      resolvedStart = exactIdx;
+      resolvedEnd = exactIdx + cleanExcerpt.length;
+      resolvedExcerpt = cleanExcerpt;
+    } else {
+      const ciIdx = sourceText.toLowerCase().indexOf(cleanExcerpt.toLowerCase());
+      if (ciIdx >= 0) {
+        resolvedStart = ciIdx;
+        resolvedEnd = ciIdx + cleanExcerpt.length;
+        resolvedExcerpt = sourceText.slice(resolvedStart, resolvedEnd);
+      } else {
+        throw new Error(`Highlighted excerpt not found inside note ${cleanId}.`);
+      }
+    }
+  } else if (Number.isInteger(start) && Number.isInteger(end) && start >= 0 && end > start && end <= sourceText.length) {
+    resolvedStart = start;
+    resolvedEnd = end;
+    resolvedExcerpt = sourceText.slice(start, end).trim();
+    if (!resolvedExcerpt) throw new Error('Highlighted span contains only whitespace.');
+  } else {
+    throw new Error('Provide either a matching excerpt substring or valid start/end offsets within the note text.');
+  }
+
+  const current = normalizeGlobalHighlights(existing.globalHighlights, sourceText);
+  const duplicate = current.find(
+    (h) =>
+      (h.start === resolvedStart && h.end === resolvedEnd) ||
+      h.excerpt.toLowerCase() === resolvedExcerpt.toLowerCase()
+  );
+  if (duplicate) {
+    return { note: existing, highlight: duplicate, alreadyPromoted: true };
+  }
+
+  const entry = {
+    id: `ghl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    start: resolvedStart,
+    end: resolvedEnd,
+    excerpt: resolvedExcerpt.slice(0, 1000),
+    ...(typeof label === 'string' && label.trim() ? { label: label.trim().slice(0, 120) } : {}),
+    promotedAt: new Date().toISOString(),
+  };
+  const updated = updateStickyNote(cleanId, {
+    globalHighlights: [...current, entry],
+  });
+  const saved = (updated.globalHighlights || []).find((h) => h.id === entry.id) || entry;
+  return { note: updated, highlight: saved, alreadyPromoted: false };
+}
+
+export function unpromoteStickyNoteGlobalHighlight(noteId, { highlightId, excerpt, all } = {}) {
+  const cleanId = assertSafeKey(String(noteId || ''), 'noteId');
+  const existing = (storeState.stickyNotes || []).find((n) => n.id === cleanId);
+  if (!existing) throw new Error(`Sticky note not found: ${cleanId}`);
+  const current = normalizeGlobalHighlights(existing.globalHighlights, existing.text || '');
+  let next = current;
+  if (all === true) {
+    next = [];
+  } else if (highlightId) {
+    next = current.filter((h) => h.id !== highlightId);
+  } else if (typeof excerpt === 'string' && excerpt.trim()) {
+    const needle = excerpt.trim().toLowerCase();
+    next = current.filter((h) => h.excerpt.toLowerCase() !== needle);
+  } else {
+    throw new Error('Specify highlightId, excerpt, or all=true to unpromote a global context highlight.');
+  }
+  const removedCount = current.length - next.length;
+  const updated = updateStickyNote(cleanId, { globalHighlights: next });
+  return { note: updated, removedCount };
+}
+
+export function promoteStickyNoteGlobalRule(noteId, { ruleIndex, ruleNumber, ruleText, label } = {}) {
+  const cleanId = assertSafeKey(String(noteId || ''), 'noteId');
+  const existing = (storeState.stickyNotes || []).find((n) => n.id === cleanId);
+  if (!existing) throw new Error(`Sticky note not found: ${cleanId}`);
+  if (existing.archived || existing.supersededBy) {
+    throw new Error(`Cannot promote rule from archived or superseded note: ${cleanId}`);
+  }
+  const nt = existing.noteType || 'context';
+  if (nt !== 'rule_set' && nt !== 'guardrail') {
+    throw new Error(`Note ${cleanId} is a ${nt}; rule promotion requires a rule_set or guardrail note.`);
+  }
+  const rules =
+    Array.isArray(existing.rules) && existing.rules.length > 0
+      ? existing.rules.map((r) => String(r || '').trim()).filter(Boolean)
+      : parseRuleSetText(existing.text || '');
+  if (rules.length === 0) {
+    throw new Error(`Rule set ${cleanId} has no rules to promote.`);
+  }
+
+  let resolvedIdx = -1;
+  if (Number.isInteger(ruleIndex) && ruleIndex >= 0 && ruleIndex < rules.length) {
+    resolvedIdx = ruleIndex;
+  } else if (Number.isInteger(ruleNumber) && ruleNumber >= 1 && ruleNumber <= rules.length) {
+    resolvedIdx = ruleNumber - 1;
+  } else if (typeof ruleText === 'string' && ruleText.trim()) {
+    const needle = ruleText.trim().toLowerCase();
+    resolvedIdx = rules.findIndex((r) => r.toLowerCase() === needle);
+    if (resolvedIdx < 0) {
+      resolvedIdx = rules.findIndex((r) => r.toLowerCase().includes(needle));
+    }
+  }
+  if (resolvedIdx < 0) {
+    throw new Error(`Target rule not found in rule_set ${cleanId} (available rules: 1..${rules.length}).`);
+  }
+
+  const current = normalizeGlobalRuleHighlights(existing.globalRuleHighlights, rules);
+  const duplicate = current.find((r) => r.ruleIndex === resolvedIdx);
+  if (duplicate) {
+    return { note: existing, ruleHighlight: duplicate, alreadyPromoted: true };
+  }
+
+  const entry = {
+    id: `grl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    ruleIndex: resolvedIdx,
+    ruleText: rules[resolvedIdx],
+    ...(typeof label === 'string' && label.trim() ? { label: label.trim().slice(0, 120) } : {}),
+    promotedAt: new Date().toISOString(),
+  };
+  const updated = updateStickyNote(cleanId, {
+    rules,
+    globalRuleHighlights: [...current, entry],
+  });
+  const saved = (updated.globalRuleHighlights || []).find((r) => r.id === entry.id) || entry;
+  return { note: updated, ruleHighlight: saved, alreadyPromoted: false };
+}
+
+export function unpromoteStickyNoteGlobalRule(noteId, { highlightId, ruleIndex, ruleNumber, ruleText, all } = {}) {
+  const cleanId = assertSafeKey(String(noteId || ''), 'noteId');
+  const existing = (storeState.stickyNotes || []).find((n) => n.id === cleanId);
+  if (!existing) throw new Error(`Sticky note not found: ${cleanId}`);
+  const rules =
+    Array.isArray(existing.rules) && existing.rules.length > 0
+      ? existing.rules
+      : parseRuleSetText(existing.text || '');
+  const current = normalizeGlobalRuleHighlights(existing.globalRuleHighlights, rules);
+  let next = current;
+  if (all === true) {
+    next = [];
+  } else if (highlightId) {
+    next = current.filter((r) => r.id !== highlightId);
+  } else if (Number.isInteger(ruleIndex)) {
+    next = current.filter((r) => r.ruleIndex !== ruleIndex);
+  } else if (Number.isInteger(ruleNumber)) {
+    next = current.filter((r) => r.ruleIndex !== ruleNumber - 1);
+  } else if (typeof ruleText === 'string' && ruleText.trim()) {
+    const needle = ruleText.trim().toLowerCase();
+    next = current.filter((r) => r.ruleText.toLowerCase() !== needle);
+  } else {
+    throw new Error('Specify highlightId, ruleIndex, ruleNumber, ruleText, or all=true to unpromote a global rule.');
+  }
+  const removedCount = current.length - next.length;
+  const updated = updateStickyNote(cleanId, { globalRuleHighlights: next });
+  return { note: updated, removedCount };
+}
+
+export function collectGlobalPromotions() {
+  const notes = Array.isArray(storeState.stickyNotes) ? storeState.stickyNotes : [];
+  const globalContext = [];
+  const globalRules = [];
+  for (const note of notes) {
+    if (!note || note.archived || note.supersededBy || note.isHeartbeat) continue;
+    const nt = note.noteType || 'context';
+    const isRuleLike = nt === 'rule_set' || nt === 'guardrail';
+    const domainTags = Array.isArray(note.domainTags) ? note.domainTags : [];
+    if (!isRuleLike && Array.isArray(note.globalHighlights) && note.globalHighlights.length > 0) {
+      const synced = normalizeGlobalHighlights(note.globalHighlights, note.text || '');
+      for (const hl of synced) {
+        globalContext.push({
+          id: hl.id,
+          sourceNoteId: note.id,
+          sourceNoteName: note.name || 'Context Note',
+          sourceNoteType: nt,
+          scopeKey: note.scopeKey || 'visions:root',
+          domainTags,
+          start: hl.start,
+          end: hl.end,
+          excerpt: hl.excerpt,
+          ...(hl.label ? { label: hl.label } : {}),
+          promotedAt: hl.promotedAt,
+        });
+      }
+    }
+    if (isRuleLike && Array.isArray(note.globalRuleHighlights) && note.globalRuleHighlights.length > 0) {
+      const rules =
+        Array.isArray(note.rules) && note.rules.length > 0
+          ? note.rules
+          : parseRuleSetText(note.text || '');
+      const synced = normalizeGlobalRuleHighlights(note.globalRuleHighlights, rules);
+      for (const rl of synced) {
+        globalRules.push({
+          id: rl.id,
+          sourceNoteId: note.id,
+          sourceNoteName: note.name || (nt === 'guardrail' ? 'Guardrail' : 'Rule Set'),
+          sourceNoteType: nt,
+          scopeKey: note.scopeKey || 'visions:root',
+          domainTags,
+          ruleIndex: rl.ruleIndex,
+          ruleNumber: rl.ruleIndex + 1,
+          ruleText: rl.ruleText,
+          ...(rl.label ? { label: rl.label } : {}),
+          promotedAt: rl.promotedAt,
+        });
+      }
+    }
+  }
+  return { globalContext, globalRules };
 }
 
 export function getAgentAttention() {

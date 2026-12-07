@@ -287,3 +287,107 @@ test('Unified Capability Intent Resolver, Multi-Cloud FMRL Plan, and FMRL CLI Ru
 
   resetVisualState('all');
 });
+
+test('Global Context & Global Rule inline promotion: single source of truth, unconditional wake recall, and conflict/redundancy audit', async () => {
+  resetVisualState('all');
+  const handler = createTestHandler();
+
+  // Strictly 8 public MCP module tools preserved
+  const listed = await rpc(handler, 'tools/list');
+  assert.equal(listed.result.tools.length, 8);
+
+  // 1. Store a normal context note and promote ONLY one highlighted section to Global Context
+  const ctxNote = await callModule(handler, 'atax_module_visions', 'atax_domain_space_memory_store', {
+    name: 'Deployment Architecture Notes',
+    note_type: 'context',
+    text: 'Background draft notes. All production Workers deploy automatically from dinilmusick/ATAX main. Local scratchpad text.',
+    domain_tags: ['ci-cd', 'deploy'],
+  });
+  const promoCtx = await callModule(handler, 'atax_module_visions', 'atax_domain_space_global_promote', {
+    note_id: ctxNote.memory.id,
+    excerpt: 'All production Workers deploy automatically from dinilmusick/ATAX main.',
+    label: 'Prod Deploy Source',
+  });
+  assert.equal(promoCtx.kind, 'context');
+  assert.equal(promoCtx.alreadyPromoted, false);
+  assert.equal(promoCtx.highlight.excerpt, 'All production Workers deploy automatically from dinilmusick/ATAX main.');
+  assert.equal(promoCtx.globalAudit.status, 'clean');
+
+  // 2. Store a rule_set note with 2 rules and promote ONLY rule #1 to Global Rules
+  const rs1 = await callModule(handler, 'atax_module_visions', 'atax_domain_space_memory_store', {
+    name: 'CI Policy Rules',
+    note_type: 'rule_set',
+    text: '1. Always use external CI runners for private repository builds.\n2. Prefer squash merge for feature branches.',
+    rules: [
+      'Always use external CI runners for private repository builds.',
+      'Prefer squash merge for feature branches.',
+    ],
+    domain_tags: ['ci-cd', 'github-vcs'],
+  });
+  const promoRule1 = await callModule(handler, 'atax_module_visions', 'atax_domain_space_global_promote', {
+    note_id: rs1.memory.id,
+    rule_number: 1,
+    label: 'Private CI Policy',
+  });
+  assert.equal(promoRule1.kind, 'rule');
+  assert.equal(promoRule1.ruleHighlight.ruleIndex, 0);
+  assert.equal(promoRule1.ruleHighlight.ruleText, 'Always use external CI runners for private repository builds.');
+
+  // 3. Wake with a completely unrelated query -> globalContext & globalRules STILL surface unconditionally!
+  const unrelatedWake = await callModule(handler, 'atax_module_visions', 'atax_domain_space_wake', {
+    query: 'quantum chemistry protein folding',
+    record_hebbian_edges: false,
+  });
+  assert.equal(unrelatedWake.workingContext.visions.length, 0);
+  assert.equal(unrelatedWake.globalContext.length, 1);
+  assert.equal(unrelatedWake.globalContext[0].sourceNoteId, ctxNote.memory.id);
+  assert.equal(unrelatedWake.globalRules.length, 1);
+  assert.equal(unrelatedWake.globalRules[0].ruleText, 'Always use external CI runners for private repository builds.');
+  assert.equal(unrelatedWake.globalAuditSummary.status, 'clean');
+
+  // 4. Promote a conflicting rule from a second rule_set -> inspect must flag contradiction
+  const rs2 = await callModule(handler, 'atax_module_visions', 'atax_domain_space_memory_store', {
+    name: 'Legacy CI Override',
+    note_type: 'rule_set',
+    text: '1. Never use external CI runners for private repository builds.',
+    rules: ['Never use external CI runners for private repository builds.'],
+    domain_tags: ['ci-cd', 'github-vcs'],
+  });
+  const promoConflict = await callModule(handler, 'atax_module_visions', 'atax_domain_space_global_promote', {
+    note_id: rs2.memory.id,
+    rule_number: 1,
+  });
+  assert.equal(promoConflict.globalAudit.status, 'conflicts_detected');
+  assert.ok(promoConflict.globalAudit.conflictCount >= 1);
+  assert.equal(promoConflict.globalAudit.conflicts[0].reason, 'opposite_directive_polarity');
+
+  // 5. Inspect global state directly
+  const inspect = await callModule(handler, 'atax_module_visions', 'atax_domain_space_global_inspect', {});
+  assert.equal(inspect.globalContext.length, 1);
+  assert.equal(inspect.globalRules.length, 2);
+  assert.equal(inspect.audit.status, 'conflicts_detected');
+
+  // 6. Unpromote the conflicting rule -> audit returns to clean
+  const unpromo = await callModule(handler, 'atax_module_visions', 'atax_domain_space_global_promote', {
+    note_id: rs2.memory.id,
+    action: 'unpromote',
+    rule_number: 1,
+  });
+  assert.equal(unpromo.removedCount, 1);
+  assert.equal(unpromo.globalAudit.status, 'clean');
+  assert.equal(unpromo.globalAudit.conflictCount, 0);
+
+  // 7. Single source of truth: superseding the context note removes its global highlight automatically
+  await callModule(handler, 'atax_module_visions', 'atax_domain_space_memory_store', {
+    name: 'Deployment Architecture Notes v2',
+    note_type: 'context',
+    text: 'Updated architecture notes.',
+    domain_tags: ['ci-cd', 'deploy'],
+    supersedes_id: ctxNote.memory.id,
+  });
+  const inspectAfterSupersede = await callModule(handler, 'atax_module_visions', 'atax_domain_space_global_inspect', {});
+  assert.equal(inspectAfterSupersede.globalContext.length, 0, 'superseded source note must not leak stale global highlights');
+  assert.equal(inspectAfterSupersede.globalRules.length, 1);
+
+  resetVisualState('all');
+});

@@ -11,13 +11,18 @@
 
 import {
   addStickyNote,
+  collectGlobalPromotions,
   getAgentAttention,
   getCoRecallEdges,
   getVisualState,
   mergeCapabilitiesWithStore,
   parseRuleSetText,
+  promoteStickyNoteGlobalHighlight,
+  promoteStickyNoteGlobalRule,
   recordCoRecall,
   setAgentAttention,
+  unpromoteStickyNoteGlobalHighlight,
+  unpromoteStickyNoteGlobalRule,
   updateCustomDomainNode,
   updateStickyNote,
 } from './visual-store.mjs';
@@ -437,6 +442,227 @@ async function loadBrainSubstrate(db) {
   const coRecallEdges = Array.isArray(visual.coRecallEdges) ? visual.coRecallEdges : [];
 
   return { entities, capEntities, noteEntities, customEdges, coRecallEdges };
+}
+
+const NEGATIVE_DIRECTIVE_RE =
+  /\b(?:never|do\s+not|don't|must\s+not|mustn't|should\s+not|shouldn't|cannot|can't|forbid|forbidden|prohibit|prohibited|ban|banned|avoid|disallow|disallowed|block|blocked|disable|disabled|without|no\s+longer|stop\s+using|refuse)\b/i;
+const POSITIVE_DIRECTIVE_RE =
+  /\b(?:always|must|require|required|enforce|enforced|ensure|prefer|allow|allowed|enable|enabled|use|keep|maintain|retain|include|verify|mandate|mandatory)\b/i;
+const DIRECTIVE_TOKENS = new Set([
+  'always', 'never', 'must', 'should', 'cannot', 'cant', 'dont', 'not',
+  'forbid', 'forbidden', 'prohibit', 'prohibited', 'ban', 'banned', 'avoid',
+  'disallow', 'disallowed', 'block', 'blocked', 'disable', 'disabled',
+  'require', 'required', 'enforce', 'enforced', 'ensure', 'prefer', 'allow',
+  'allowed', 'enable', 'enabled', 'use', 'using', 'keep', 'maintain', 'retain',
+  'include', 'verify', 'mandate', 'mandatory', 'refuse', 'stop', 'without',
+]);
+const MUTUALLY_EXCLUSIVE_PAIRS = [
+  ['public', 'private'],
+  ['local', 'remote'],
+  ['enable', 'disable'],
+  ['enabled', 'disabled'],
+  ['allow', 'deny'],
+  ['allow', 'block'],
+  ['allow', 'forbid'],
+  ['strict', 'permissive'],
+  ['sync', 'async'],
+  ['auto', 'manual'],
+  ['automatic', 'manual'],
+  ['single', 'multi'],
+  ['read-only', 'write'],
+];
+
+function extractSubjectTokens(text) {
+  const tokens = String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 3 && !STOP_WORDS.has(t) && !DIRECTIVE_TOKENS.has(t) && !/^\d+$/.test(t));
+  return new Set(tokens);
+}
+
+function classifyDirectivePolarity(text) {
+  const s = String(text || '');
+  const hasNeg = NEGATIVE_DIRECTIVE_RE.test(s);
+  const hasPos = POSITIVE_DIRECTIVE_RE.test(s);
+  if (hasNeg && !hasPos) return 'negative';
+  if (hasNeg && hasPos) {
+    // Clauses like "must never" / "always avoid" / "must not" are negative constraints
+    if (/\b(?:must\s+not|must\s+never|always\s+avoid|should\s+not|do\s+not|never)\b/i.test(s)) {
+      return 'negative';
+    }
+    return 'mixed';
+  }
+  if (hasPos) return 'positive';
+  return 'neutral';
+}
+
+function jaccardSet(a, b) {
+  if (!a || !b || a.size === 0 || b.size === 0) return { score: 0, shared: [] };
+  const shared = [];
+  for (const tok of a) {
+    if (b.has(tok)) shared.push(tok);
+  }
+  const unionSize = a.size + b.size - shared.length;
+  return {
+    score: unionSize > 0 ? Number((shared.length / unionSize).toFixed(4)) : 0,
+    shared: shared.sort(),
+  };
+}
+
+function findMutuallyExclusiveTerms(textA, textB) {
+  const lowA = String(textA || '').toLowerCase();
+  const lowB = String(textB || '').toLowerCase();
+  const hits = [];
+  for (const [left, right] of MUTUALLY_EXCLUSIVE_PAIRS) {
+    const reLeft = new RegExp(`\\b${left}\\b`, 'i');
+    const reRight = new RegExp(`\\b${right}\\b`, 'i');
+    const aHasLeft = reLeft.test(lowA);
+    const aHasRight = reRight.test(lowA);
+    const bHasLeft = reLeft.test(lowB);
+    const bHasRight = reRight.test(lowB);
+    if ((aHasLeft && !aHasRight && bHasRight && !bHasLeft) || (aHasRight && !aHasLeft && bHasLeft && !bHasRight)) {
+      hits.push([left, right]);
+    }
+  }
+  return hits;
+}
+
+export function auditGlobalPromotions(globalContext = [], globalRules = [], options = {}) {
+  const maxGlobalChars = Number.isFinite(Number(options.maxGlobalChars)) ? Number(options.maxGlobalChars) : 2500;
+  const maxGlobalRules = Number.isFinite(Number(options.maxGlobalRules)) ? Number(options.maxGlobalRules) : 15;
+
+  const entries = [
+    ...(Array.isArray(globalRules) ? globalRules : []).map((r) => ({
+      kind: 'global_rule',
+      id: r.id,
+      sourceNoteId: r.sourceNoteId,
+      sourceNoteName: r.sourceNoteName,
+      text: r.ruleText,
+      tokens: extractSubjectTokens(r.ruleText),
+      polarity: classifyDirectivePolarity(r.ruleText),
+    })),
+    ...(Array.isArray(globalContext) ? globalContext : []).map((c) => ({
+      kind: 'global_context',
+      id: c.id,
+      sourceNoteId: c.sourceNoteId,
+      sourceNoteName: c.sourceNoteName,
+      text: c.excerpt,
+      tokens: extractSubjectTokens(c.excerpt),
+      polarity: classifyDirectivePolarity(c.excerpt),
+    })),
+  ];
+
+  const conflicts = [];
+  const redundancies = [];
+
+  for (let i = 0; i < entries.length; i += 1) {
+    for (let j = i + 1; j < entries.length; j += 1) {
+      const a = entries[i];
+      const b = entries[j];
+      const overlap = jaccardSet(a.tokens, b.tokens);
+      const exclusivePairs = findMutuallyExclusiveTerms(a.text, b.text);
+      const hasTopicOverlap = overlap.shared.length >= 2 || overlap.score >= 0.25;
+      const oppositePolarity =
+        (a.polarity === 'positive' && b.polarity === 'negative') ||
+        (a.polarity === 'negative' && b.polarity === 'positive');
+
+      if (hasTopicOverlap && oppositePolarity) {
+        conflicts.push({
+          severity: 'high',
+          reason: 'opposite_directive_polarity',
+          sharedTerms: overlap.shared.slice(0, 8),
+          topicOverlap: overlap.score,
+          itemA: { id: a.id, kind: a.kind, sourceNoteId: a.sourceNoteId, sourceNoteName: a.sourceNoteName, polarity: a.polarity, text: a.text },
+          itemB: { id: b.id, kind: b.kind, sourceNoteId: b.sourceNoteId, sourceNoteName: b.sourceNoteName, polarity: b.polarity, text: b.text },
+          recommendation: 'Review both promoted items and unpromote or refine one so global directives do not contradict.',
+        });
+        continue;
+      }
+
+      if (exclusivePairs.length > 0 && (overlap.shared.length >= 1 || overlap.score >= 0.15)) {
+        conflicts.push({
+          severity: 'high',
+          reason: 'mutually_exclusive_terms',
+          exclusiveTerms: exclusivePairs,
+          sharedTerms: overlap.shared.slice(0, 8),
+          topicOverlap: overlap.score,
+          itemA: { id: a.id, kind: a.kind, sourceNoteId: a.sourceNoteId, sourceNoteName: a.sourceNoteName, polarity: a.polarity, text: a.text },
+          itemB: { id: b.id, kind: b.kind, sourceNoteId: b.sourceNoteId, sourceNoteName: b.sourceNoteName, polarity: b.polarity, text: b.text },
+          recommendation: 'Clarify scope or unpromote one of the conflicting global items.',
+        });
+        continue;
+      }
+
+      if (a.kind === b.kind && overlap.score >= 0.65 && overlap.shared.length >= 2) {
+        redundancies.push({
+          severity: 'medium',
+          reason: 'near_duplicate_global_promotion',
+          sharedTerms: overlap.shared.slice(0, 8),
+          topicOverlap: overlap.score,
+          itemA: { id: a.id, kind: a.kind, sourceNoteId: a.sourceNoteId, sourceNoteName: a.sourceNoteName, text: a.text },
+          itemB: { id: b.id, kind: b.kind, sourceNoteId: b.sourceNoteId, sourceNoteName: b.sourceNoteName, text: b.text },
+          recommendation: 'Consider unpromoting one duplicate to keep global context minimal.',
+        });
+      }
+    }
+  }
+
+  const totalGlobalContextChars = (Array.isArray(globalContext) ? globalContext : []).reduce(
+    (sum, item) => sum + String(item?.excerpt || '').length,
+    0,
+  );
+  const totalGlobalRules = Array.isArray(globalRules) ? globalRules.length : 0;
+  const totalGlobalContextItems = Array.isArray(globalContext) ? globalContext.length : 0;
+  const uniqueSourceNotes = new Set([
+    ...(Array.isArray(globalContext) ? globalContext.map((c) => c.sourceNoteId) : []),
+    ...(Array.isArray(globalRules) ? globalRules.map((r) => r.sourceNoteId) : []),
+  ]).size;
+
+  const bloatWarnings = [];
+  if (totalGlobalContextChars > maxGlobalChars) {
+    bloatWarnings.push({
+      severity: 'medium',
+      reason: 'global_context_char_budget_exceeded',
+      current: totalGlobalContextChars,
+      threshold: maxGlobalChars,
+      recommendation: `Trim or unpromote low-priority global context highlights to stay under ${maxGlobalChars} chars.`,
+    });
+  }
+  if (totalGlobalRules > maxGlobalRules) {
+    bloatWarnings.push({
+      severity: 'medium',
+      reason: 'global_rules_count_budget_exceeded',
+      current: totalGlobalRules,
+      threshold: maxGlobalRules,
+      recommendation: `Keep only non-negotiable rules promoted globally (<= ${maxGlobalRules} rules).`,
+    });
+  }
+
+  const status =
+    conflicts.length > 0
+      ? 'conflicts_detected'
+      : redundancies.length > 0 || bloatWarnings.length > 0
+        ? 'warnings'
+        : 'clean';
+
+  return {
+    status,
+    conflictCount: conflicts.length,
+    redundancyCount: redundancies.length,
+    bloatWarningCount: bloatWarnings.length,
+    conflicts,
+    redundancies,
+    bloatWarnings,
+    metrics: {
+      totalGlobalContextItems,
+      totalGlobalContextChars,
+      totalGlobalRules,
+      uniqueSourceNotes,
+      maxGlobalChars,
+      maxGlobalRules,
+    },
+  };
 }
 
 function getDirectConnectionBoost(anchorId, candidateId, edges, coRecallEdges = null) {
@@ -1600,11 +1826,24 @@ export const domainSpaceTools = [
         hebbianEdgesUpdated = recordCoRecall(coIds, nowIso).length;
       }
 
+      const { globalContext, globalRules } = collectGlobalPromotions();
+      const globalAudit = auditGlobalPromotions(globalContext, globalRules);
+
       return {
         operation: 'atax_domain_space_wake',
         projectionVersion: DOMAIN_SPACE_PROJECTION_VERSION,
         pipelineTelemetry: getSemanticPipelineTelemetry(targetTags),
         targetTags,
+        globalContext,
+        globalRules,
+        globalAuditSummary: {
+          status: globalAudit.status,
+          conflictCount: globalAudit.conflictCount,
+          redundancyCount: globalAudit.redundancyCount,
+          bloatWarningCount: globalAudit.bloatWarningCount,
+          totalGlobalContextChars: globalAudit.metrics.totalGlobalContextChars,
+          totalGlobalRules: globalAudit.metrics.totalGlobalRules,
+        },
         guardrails,
         diagnostics,
         workingContext: {
@@ -1615,6 +1854,133 @@ export const domainSpaceTools = [
         },
         suggestedCapabilities,
         hebbianEdgesUpdated,
+      };
+    },
+  ),
+
+  tool(
+    'atax_domain_space_global_promote',
+    'Promote or unpromote an inline highlighted text section from any context/memory sticky note into Global Context, or individual rule(s) from any rule_set/guardrail sticky note into Global Rules — single source of truth with zero duplication and automatic conflict/redundancy check.',
+    'atax:write',
+    schema(
+      {
+        note_id: { type: 'string', minLength: 1, maxLength: 120, description: 'Source sticky note ID in semantic space' },
+        action: { type: 'string', enum: ['promote', 'unpromote'], description: 'Promote to global or remove global promotion (default promote)' },
+        kind: { type: 'string', enum: ['context', 'rule'], description: 'Optional explicit kind; auto-inferred from noteType when omitted' },
+        excerpt: { type: 'string', minLength: 1, maxLength: 1000, description: 'Exact text section inside a context/memory note to promote or unpromote' },
+        start: { type: 'integer', minimum: 0, maximum: 4000, description: 'Optional start character offset inside note.text' },
+        end: { type: 'integer', minimum: 1, maximum: 4000, description: 'Optional end character offset inside note.text' },
+        rule_number: { type: 'integer', minimum: 1, maximum: 100, description: '1-based rule number inside a rule_set/guardrail note' },
+        rule_numbers: { type: 'array', minItems: 1, maxItems: 30, items: { type: 'integer', minimum: 1, maximum: 100 }, description: 'Multiple 1-based rule numbers to promote or unpromote in one call' },
+        rule_index: { type: 'integer', minimum: 0, maximum: 99, description: '0-based rule index inside a rule_set/guardrail note' },
+        rule_text: { type: 'string', minLength: 1, maxLength: 500, description: 'Exact or substring match of a rule inside a rule_set/guardrail note' },
+        highlight_id: { type: 'string', minLength: 1, maxLength: 120, description: 'Existing global highlight ID (ghl-* or grl-*) when unpromoting' },
+        all: { type: 'boolean', description: 'When action=unpromote, clear all global promotions on this note' },
+        label: { type: 'string', maxLength: 120, description: 'Optional short label for the global promotion' },
+      },
+      ['note_id'],
+    ),
+    async (args) => {
+      const action = args.action === 'unpromote' ? 'unpromote' : 'promote';
+      const note = (getVisualState().stickyNotes || []).find((n) => n.id === args.note_id);
+      if (!note) throw new Error(`Sticky note not found: ${args.note_id}`);
+      const isRuleLike = note.noteType === 'rule_set' || note.noteType === 'guardrail';
+      const kind = args.kind || (isRuleLike ? 'rule' : 'context');
+
+      let mutation;
+      if (kind === 'rule') {
+        if (action === 'promote') {
+          if (Array.isArray(args.rule_numbers) && args.rule_numbers.length > 0) {
+            const promoted = [];
+            let latestNote = note;
+            for (const num of args.rule_numbers) {
+              const res = promoteStickyNoteGlobalRule(args.note_id, { ruleNumber: num, label: args.label });
+              latestNote = res.note;
+              promoted.push({ ...res.ruleHighlight, alreadyPromoted: res.alreadyPromoted });
+            }
+            mutation = { promotedRules: promoted, note: latestNote };
+          } else {
+            const res = promoteStickyNoteGlobalRule(args.note_id, {
+              ruleIndex: args.rule_index,
+              ruleNumber: args.rule_number,
+              ruleText: args.rule_text,
+              label: args.label,
+            });
+            mutation = { ruleHighlight: res.ruleHighlight, alreadyPromoted: res.alreadyPromoted, note: res.note };
+          }
+        } else {
+          if (Array.isArray(args.rule_numbers) && args.rule_numbers.length > 0) {
+            let totalRemoved = 0;
+            let latestNote = note;
+            for (const num of args.rule_numbers) {
+              const res = unpromoteStickyNoteGlobalRule(args.note_id, { ruleNumber: num });
+              totalRemoved += res.removedCount;
+              latestNote = res.note;
+            }
+            mutation = { removedCount: totalRemoved, note: latestNote };
+          } else {
+            const res = unpromoteStickyNoteGlobalRule(args.note_id, {
+              highlightId: args.highlight_id,
+              ruleIndex: args.rule_index,
+              ruleNumber: args.rule_number,
+              ruleText: args.rule_text,
+              all: args.all,
+            });
+            mutation = { removedCount: res.removedCount, note: res.note };
+          }
+        }
+      } else if (action === 'promote') {
+        const res = promoteStickyNoteGlobalHighlight(args.note_id, {
+          excerpt: args.excerpt,
+          start: args.start,
+          end: args.end,
+          label: args.label,
+        });
+        mutation = { highlight: res.highlight, alreadyPromoted: res.alreadyPromoted, note: res.note };
+      } else {
+        const res = unpromoteStickyNoteGlobalHighlight(args.note_id, {
+          highlightId: args.highlight_id,
+          excerpt: args.excerpt,
+          all: args.all,
+        });
+        mutation = { removedCount: res.removedCount, note: res.note };
+      }
+
+      const { globalContext, globalRules } = collectGlobalPromotions();
+      const audit = auditGlobalPromotions(globalContext, globalRules);
+
+      return {
+        operation: 'atax_domain_space_global_promote',
+        action,
+        kind,
+        noteId: args.note_id,
+        ...mutation,
+        globalAudit: audit,
+      };
+    },
+  ),
+
+  tool(
+    'atax_domain_space_global_inspect',
+    'Inspect all active promoted Global Context highlights and Global Rules (derived live from their source notes with zero duplication) and run a conflict, redundancy, and bloat audit to keep global state minimal and contradiction-free.',
+    'atax:read',
+    schema({
+      include_context: { type: 'boolean', description: 'Include promoted global context highlights (default true)' },
+      include_rules: { type: 'boolean', description: 'Include promoted global rules (default true)' },
+      max_global_chars: { type: 'integer', minimum: 200, maximum: 20000, description: 'Optional char budget threshold for global context bloat check (default 2500)' },
+      max_global_rules: { type: 'integer', minimum: 1, maximum: 100, description: 'Optional rule count threshold for global rules bloat check (default 15)' },
+    }),
+    async (args) => {
+      const { globalContext, globalRules } = collectGlobalPromotions();
+      const audit = auditGlobalPromotions(globalContext, globalRules, {
+        maxGlobalChars: args.max_global_chars,
+        maxGlobalRules: args.max_global_rules,
+      });
+      return {
+        operation: 'atax_domain_space_global_inspect',
+        globalContext: args.include_context === false ? [] : globalContext,
+        globalRules: args.include_rules === false ? [] : globalRules,
+        audit,
       };
     },
   ),
