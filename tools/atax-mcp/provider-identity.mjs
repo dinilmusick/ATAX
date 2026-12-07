@@ -1653,6 +1653,126 @@ export async function discoverProviderIdentity(
   }
 
   // -------------------------------------------------------------------------
+  // 15b. Google Gmail
+  // -------------------------------------------------------------------------
+  if (provider === 'gmail') {
+    let bearerToken = token.trim();
+    let parsedTokenJson = null;
+    if (bearerToken.startsWith('{')) {
+      try {
+        parsedTokenJson = JSON.parse(bearerToken);
+      } catch {
+        parsedTokenJson = null;
+      }
+    }
+    const refreshToken =
+      nonEmptyStr(parsedTokenJson?.refresh_token) ||
+      (bearerToken.startsWith('1//') || meta.token_type === 'refresh_token' ? bearerToken : null);
+    const clientId = nonEmptyStr(parsedTokenJson?.client_id || meta.client_id);
+    const clientSecret = nonEmptyStr(parsedTokenJson?.client_secret || meta.client_secret);
+
+    if (refreshToken && clientId && clientSecret) {
+      const tokenUrl = 'https://oauth2.googleapis.com/token';
+      const body = new URLSearchParams({
+        grant_type: 'refresh_token',
+        refresh_token: refreshToken,
+        client_id: clientId,
+        client_secret: clientSecret,
+      });
+      const refreshCall = await fetchJson(fetcher, tokenUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Accept: 'application/json',
+          'User-Agent': 'atax-control-plane',
+        },
+        body: body.toString(),
+      });
+      if (refreshCall.networkError || !refreshCall.res) {
+        return failResult(502, 'Google OAuth2 token refresh timed out or could not be reached.', {
+          apiReachable: false,
+          statusCategory: 'api_failure',
+        });
+      }
+      if (!refreshCall.res.ok || !nonEmptyStr(refreshCall.data?.access_token)) {
+        const msg =
+          nonEmptyStr(refreshCall.data?.error_description) ||
+          providerErrorMessage(refreshCall.data, builder.secrets);
+        return failResult(
+          refreshCall.res.status || 401,
+          `Google OAuth2 refresh failed (HTTP ${refreshCall.res.status})${msg ? `: ${msg}` : '.'}`,
+          { apiReachable: true, statusCategory: 'invalid_credentials' }
+        );
+      }
+      bearerToken = refreshCall.data.access_token.trim();
+      builder.secrets.push(bearerToken);
+    } else if (nonEmptyStr(parsedTokenJson?.access_token)) {
+      bearerToken = parsedTokenJson.access_token.trim();
+      builder.secrets.push(bearerToken);
+    }
+
+    const gmailHeaders = {
+      Accept: 'application/json',
+      'User-Agent': 'atax-control-plane',
+      Authorization: `Bearer ${bearerToken}`,
+    };
+    const profileUrl = 'https://gmail.googleapis.com/gmail/v1/users/me/profile';
+    const profCall = await fetchJson(fetcher, profileUrl, { method: 'GET', headers: gmailHeaders });
+    if (profCall.networkError || !profCall.res) {
+      return failResult(502, 'Upstream Gmail API probe timed out or could not be reached.', {
+        apiReachable: false,
+        statusCategory: 'api_failure',
+      });
+    }
+    if (!profCall.res.ok) {
+      const msg = providerErrorMessage(profCall.data, builder.secrets);
+      return failResult(
+        profCall.res.status,
+        `Provider rejected credential (HTTP ${profCall.res.status})${msg ? `: ${msg}` : '.'}`,
+        { apiReachable: true, statusCategory: classifyHttpFailure(profCall.res.status) }
+      );
+    }
+    const p = profCall.data;
+    if (!p || typeof p.emailAddress !== 'string') {
+      return failResult(502, 'Gmail API returned an unexpected profile response payload.', {
+        apiReachable: true,
+        statusCategory: 'api_failure',
+      });
+    }
+
+    builder.setField('primary_email', p.emailAddress, { endpoint: profileUrl, scope: 'gmail.readonly' });
+    builder.setField('account_name', p.emailAddress, { endpoint: profileUrl, scope: 'gmail.readonly' });
+    builder.setField('provider_account_id', p.emailAddress, { endpoint: profileUrl, scope: 'gmail.readonly' });
+    builder.setUnavailable('canonical_username', 'unsupported', 'Gmail API profile identifies mailboxes by email address.', {
+      endpoint: profileUrl,
+    });
+    builder.setUnavailable('display_name', 'unsupported', 'Gmail users.getProfile returns email address and mailbox counts only.', {
+      endpoint: profileUrl,
+    });
+    builder.setUnavailable('organization_name', 'unsupported', 'Gmail users.getProfile does not expose Google Workspace organization metadata.', {
+      endpoint: profileUrl,
+    });
+
+    const verifiedIdentity = p.emailAddress;
+    const msgCount = Number.isFinite(p.messagesTotal) ? p.messagesTotal : 0;
+    const threadCount = Number.isFinite(p.threadsTotal) ? p.threadsTotal : 0;
+    return {
+      ok: true,
+      provider,
+      alias,
+      statusCode: profCall.res.status,
+      summary: `Verified Gmail mailbox ${verifiedIdentity} (${msgCount} messages, ${threadCount} threads).`,
+      checkedAt,
+      apiReachable: true,
+      authVerified: true,
+      verifiedIdentity,
+      computeSupported: false,
+      inferenceSupported: false,
+      identity: builder.build('verified'),
+    };
+  }
+
+  // -------------------------------------------------------------------------
   // 16. Hugging Face
   // -------------------------------------------------------------------------
   if (provider === 'huggingface') {
