@@ -15,13 +15,18 @@ import {
   executeStoredTaskWorkflow,
   hasStoredTaskWorkflow,
 } from './taskWorkflowService.ts';
-import {
-  addCustomEdge,
-  addScriptNode,
-  addTaskStep,
-  getVisualState,
-  resetVisualState,
-} from '../tools/atax-mcp/visual-store.mjs';
+import * as visualStoreMod from '../tools/atax-mcp/visual-store.mjs';
+
+const visualStore = visualStoreMod as unknown as {
+  addCustomEdge: (edge: Record<string, unknown>) => { id: string };
+  addScriptNode: (item: Record<string, unknown>) => { id: string };
+  addTaskStep: (item: Record<string, unknown>) => { id: string };
+  getVisualState: () => {
+    customEdges: Array<{ id: string; lastStatus?: string; lastPayload?: string }>;
+    taskSteps: Array<{ id: string; completed?: boolean; completedBy?: string }>;
+  };
+  resetVisualState: (target?: string) => unknown;
+};
 
 function makeSampleTask(overrides: Partial<TaskGraphNodeData> = {}): TaskGraphNodeData {
   return {
@@ -365,18 +370,18 @@ test('executeTaskWorkflow halts and pinpoints exact failed step when intra-task 
 test('executeStoredTaskWorkflow runs persisted task graph for MCP/periodic agents and writes wire traces to visual-store', async () => {
   const taskId = 'task-agent-stored-1';
   const scopeKey = `visions:task:${taskId}`;
-  resetVisualState('all');
+  visualStore.resetVisualState('all');
 
   assert.equal(hasStoredTaskWorkflow(taskId), false);
 
-  const step = addTaskStep({
+  const step = visualStore.addTaskStep({
     id: 'step-stored-1',
     taskId,
     scopeKey,
     title: 'Compute summary metric',
     order: 0,
   });
-  const script = addScriptNode({
+  const script = visualStore.addScriptNode({
     id: 'script-stored-1',
     scopeKey,
     title: 'Compute 42',
@@ -384,7 +389,7 @@ test('executeStoredTaskWorkflow runs persisted task graph for MCP/periodic agent
     x: 400,
     y: 120,
   });
-  const edge = addCustomEdge({
+  const edge = visualStore.addCustomEdge({
     id: 'edge-stored-exec',
     scopeKey,
     source: `task-checklist:${taskId}`,
@@ -411,13 +416,13 @@ test('executeStoredTaskWorkflow runs persisted task graph for MCP/periodic agent
   assert.equal(summary.taskEvalResult?.status, 'pass');
   assert.equal(summary.wireTraceCount, 1);
 
-  const persisted = getVisualState();
-  const persistedEdge = persisted.customEdges.find((e: { id: string }) => e.id === edge.id);
+  const persisted = visualStore.getVisualState();
+  const persistedEdge = persisted.customEdges.find((e) => e.id === edge.id);
   assert.equal(persistedEdge?.lastStatus, 'ok');
   assert.ok(persistedEdge?.lastPayload);
-  const persistedStep = persisted.taskSteps.find((s: { id: string }) => s.id === step.id);
+  const persistedStep = persisted.taskSteps.find((s) => s.id === step.id);
   assert.equal(persistedStep?.completed, true);
   assert.equal(persistedStep?.completedBy, 'mcp:test-agent');
 
-  resetVisualState('all');
+  visualStore.resetVisualState('all');
 });
