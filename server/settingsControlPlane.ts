@@ -313,9 +313,18 @@ export function createSettingsControlPlane(
     try {
       return { body: { themes: await discoverThemePacks(env, fetcher) }, status: 200 };
     } catch (err) {
+      if (err instanceof VaultError && err.statusCode < 500) {
+        return {
+          body: { error: err.message, themes: [] },
+          status: err.statusCode,
+        };
+      }
       return {
-        body: { error: err instanceof Error ? err.message : 'Theme registry unavailable.' },
-        status: err instanceof VaultError ? err.statusCode : 502,
+        body: {
+          themes: [],
+          warning: err instanceof Error ? err.message : 'Remote theme storage unavailable; using bundled themes.',
+        },
+        status: 200,
       };
     }
   }
