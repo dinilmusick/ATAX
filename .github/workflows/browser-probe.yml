@@ -1,0 +1,229 @@
+name: Browser UI Debug Probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_url:
+        description: Public HTTPS URL to inspect in headless Chromium
+        required: true
+        type: string
+      wait_for_selector:
+        description: Optional CSS selector to wait for
+        required: false
+        default: ''
+        type: string
+      assert_text:
+        description: Optional text substring expected in rendered page body
+        required: false
+        default: ''
+        type: string
+      check_console_errors:
+        description: Fail if uncaught pageerror or console.error occurs
+        required: false
+        default: 'true'
+        type: string
+      viewport:
+        description: Viewport WxH (e.g. 1280x720)
+        required: false
+        default: '1280x720'
+        type: string
+      wait_ms:
+        description: Extra settle time in ms after networkidle
+        required: false
+        default: '4000'
+        type: string
+      click_selector:
+        description: Optional CSS selector to click after initial load
+        required: false
+        default: ''
+        type: string
+      request_id:
+        description: Correlation request ID from ATAX MCP
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Playwright Chromium
+        run: |
+          npm init -y >/dev/null 2>&1
+          npm install --no-save playwright
+          npx playwright install chromium
+
+      - name: Run Browser UI Debug Probe
+        env:
+          TARGET_URL: ${{ inputs.target_url }}
+          WAIT_FOR_SELECTOR: ${{ inputs.wait_for_selector }}
+          ASSERT_TEXT: ${{ inputs.assert_text }}
+          CHECK_CONSOLE_ERRORS: ${{ inputs.check_console_errors }}
+          VIEWPORT: ${{ inputs.viewport }}
+          WAIT_MS: ${{ inputs.wait_ms }}
+          CLICK_SELECTOR: ${{ inputs.click_selector }}
+          REQUEST_ID: ${{ inputs.request_id }}
+        run: |
+          node --input-type=module - << 'EOF'
+          import { chromium } from 'playwright';
+          import { writeFileSync } from 'node:fs';
+
+          const targetUrl = process.env.TARGET_URL;
+          const waitForSelector = (process.env.WAIT_FOR_SELECTOR || '').trim();
+          const assertText = (process.env.ASSERT_TEXT || '').trim();
+          const checkConsoleErrors = (process.env.CHECK_CONSOLE_ERRORS || 'true') !== 'false';
+          const waitMs = Math.min(20000, Math.max(0, Number(process.env.WAIT_MS || 4000) || 4000));
+          const clickSelector = (process.env.CLICK_SELECTOR || '').trim();
+          const requestId = process.env.REQUEST_ID || '';
+          const [vw, vh] = (process.env.VIEWPORT || '1280x720').split('x').map((n) => Number(n) || 0);
+
+          const consoleMessages = [];
+          const pageErrors = [];
+          const failedRequests = [];
+          const httpErrors = [];
+
+          const browser = await chromium.launch({ headless: true });
+          const context = await browser.newContext({
+            viewport: { width: vw || 1280, height: vh || 720 },
+          });
+          const page = await context.newPage();
+
+          page.on('console', (msg) => {
+            consoleMessages.push({
+              type: msg.type(),
+              text: msg.text().slice(0, 1000),
+              location: msg.location(),
+            });
+          });
+          page.on('pageerror', (err) => {
+            pageErrors.push({
+              name: err.name,
+              message: err.message,
+              stack: String(err.stack || '').slice(0, 2000),
+            });
+          });
+          page.on('requestfailed', (req) => {
+            failedRequests.push({
+              url: req.url(),
+              method: req.method(),
+              resourceType: req.resourceType(),
+              failure: req.failure()?.errorText || 'unknown',
+            });
+          });
+          page.on('response', async (res) => {
+            if (res.status() >= 400) {
+              let bodyPreview = '';
+              try {
+                bodyPreview = (await res.text()).slice(0, 400);
+              } catch {}
+              httpErrors.push({
+                url: res.url(),
+                status: res.status(),
+                statusText: res.statusText(),
+                bodyPreview,
+              });
+            }
+          });
+
+          let navStatus = null;
+          let navError = null;
+          try {
+            const resp = await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+            navStatus = resp ? resp.status() : null;
+            await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+            if (waitMs > 0) await page.waitForTimeout(waitMs);
+            if (clickSelector) {
+              await page.locator(clickSelector).first().click({ timeout: 10000 });
+              await page.waitForTimeout(1500);
+            }
+            if (waitForSelector) {
+              await page.waitForSelector(waitForSelector, { state: 'visible', timeout: 10000 });
+            }
+          } catch (err) {
+            navError = err instanceof Error ? err.message : String(err);
+          }
+
+          const domReport = await page.evaluate(() => {
+            const root = document.getElementById('root') || document.body;
+            const bodyStyle = window.getComputedStyle(document.body);
+            const rootRect = root ? root.getBoundingClientRect() : null;
+            const header = document.querySelector('header');
+            const main = document.querySelector('main');
+            const reactFlow = document.querySelector('.react-flow');
+            const bodyText = (document.body?.innerText || '').trim();
+            return {
+              title: document.title,
+              url: window.location.href,
+              bodyBackground: bodyStyle.backgroundColor,
+              bodyColor: bodyStyle.color,
+              rootChildCount: root ? root.children.length : 0,
+              rootHtmlLength: root ? root.innerHTML.length : 0,
+              rootRect: rootRect ? { width: Math.round(rootRect.width), height: Math.round(rootRect.height) } : null,
+              hasHeader: Boolean(header),
+              headerHeight: header ? Math.round(header.getBoundingClientRect().height) : 0,
+              hasMain: Boolean(main),
+              mainHeight: main ? Math.round(main.getBoundingClientRect().height) : 0,
+              hasReactFlow: Boolean(reactFlow),
+              reactFlowRect: reactFlow
+                ? {
+                    width: Math.round(reactFlow.getBoundingClientRect().width),
+                    height: Math.round(reactFlow.getBoundingClientRect().height),
+                  }
+                : null,
+              bodyTextLength: bodyText.length,
+              bodyTextPreview: bodyText.slice(0, 1200),
+            };
+          });
+
+          await page.screenshot({ path: 'probe-screenshot.png', fullPage: true }).catch(() => {});
+          await browser.close();
+
+          const consoleErrors = consoleMessages.filter((m) => m.type === 'error');
+          const report = {
+            request_id: requestId,
+            target_url: targetUrl,
+            nav_status: navStatus,
+            nav_error: navError,
+            dom: domReport,
+            page_errors: pageErrors,
+            console_error_count: consoleErrors.length,
+            console_errors: consoleErrors.slice(0, 30),
+            console_warnings: consoleMessages.filter((m) => m.type === 'warning').slice(0, 20),
+            failed_requests: failedRequests.slice(0, 30),
+            http_errors: httpErrors.slice(0, 30),
+          };
+          writeFileSync('probe-report.json', JSON.stringify(report, null, 2));
+          console.log('=== ATAX_BROWSER_PROBE_REPORT_START ===');
+          console.log(JSON.stringify(report, null, 2));
+          console.log('=== ATAX_BROWSER_PROBE_REPORT_END ===');
+
+          let failed = false;
+          if (navError) failed = true;
+          if (assertText && !domReport.bodyTextPreview.includes(assertText)) {
+            console.error(`ASSERT_TEXT failed: "${assertText}" not found in page text.`);
+            failed = true;
+          }
+          if (checkConsoleErrors && (pageErrors.length > 0 || consoleErrors.length > 0)) {
+            failed = true;
+          }
+          if (failed) process.exit(1);
+          EOF
+
+      - name: Upload Probe Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-probe-artifacts
+          path: |
+            probe-report.json
+            probe-screenshot.png
+          if-no-files-found: ignore
