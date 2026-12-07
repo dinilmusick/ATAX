@@ -317,6 +317,7 @@ test('Global Context & Global Rule inline promotion: single source of truth, unc
   const rs1 = await callModule(handler, 'atax_module_visions', 'atax_domain_space_memory_store', {
     name: 'CI Policy Rules',
     note_type: 'rule_set',
+    text: '1. Always use external CI runners for private repository builds.\n2. Prefer squash merge for feature branches.',
     rules: [
       'Always use external CI runners for private repository builds.',
       'Prefer squash merge for feature branches.',
@@ -348,6 +349,7 @@ test('Global Context & Global Rule inline promotion: single source of truth, unc
   const rs2 = await callModule(handler, 'atax_module_visions', 'atax_domain_space_memory_store', {
     name: 'Legacy CI Override',
     note_type: 'rule_set',
+    text: '1. Never use external CI runners for private repository builds.',
     rules: ['Never use external CI runners for private repository builds.'],
     domain_tags: ['ci-cd', 'github-vcs'],
   });
