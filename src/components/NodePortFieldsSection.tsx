@@ -67,7 +67,7 @@ export interface NodeFieldDialogState {
 interface NodePortFieldsSectionProps {
   nodeId: string;
   nodeTitle: string;
-  scopeLevel: VariableScopeLevel;
+  scopeLevel: VariableScopeLevel | 'system' | 'subsystem';
   inputType: PortDataType;
   outputType: PortDataType;
   inputFields: FieldPieceSpec[];
@@ -100,7 +100,15 @@ export function NodePortFieldsSection({
     const accentText = 'text-[var(--atax-theme-accent)]';
     const dashedBorder = 'border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)]';
     const scopeLabel =
-      scopeLevel === 'vision' ? 'Vision' : scopeLevel === 'goal' ? 'Goal' : 'Task';
+      scopeLevel === 'vision'
+        ? 'Vision'
+        : scopeLevel === 'goal'
+          ? 'Goal'
+          : scopeLevel === 'system'
+            ? 'System'
+            : scopeLevel === 'subsystem'
+              ? 'Subsystem'
+              : 'Task';
     const spawnLabel = isInput ? 'Spawn Get Input Node' : 'Spawn Set Output Node';
     const addLabel = isInput ? 'Add Input Field' : 'Add Output Field';
 

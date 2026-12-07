@@ -2,9 +2,8 @@
 
 ## Decision
 
-The authenticated dashboard and remote MCP gateway share `shared/atax-module-registry.mjs`. The registry currently contains the eight first-class tabs already present in `src/App.tsx`:
+The authenticated dashboard and remote MCP gateway share `shared/atax-module-registry.mjs`. The registry currently contains the seven first-class tabs present in `src/App.tsx` (Systems are converted from and managed directly inside the Visions graph):
 
-- Systems (`systems`)
 - Visions (`visions`)
 - WorkSocket Operations (`worksockets`)
 - Active Workers (`workers`)

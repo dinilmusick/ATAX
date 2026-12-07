@@ -413,7 +413,9 @@ export type VisionsGoalsScope =
   | { level: 'root' }
   | { level: 'vision'; visionId: string }
   | { level: 'goal'; goalId: string }
-  | { level: 'task'; taskId: string };
+  | { level: 'task'; taskId: string }
+  | { level: 'system'; systemId: string }
+  | { level: 'subsystem'; subsystemId: string; systemId: string; trail?: string[] };
 
 export interface VisionsGoalsBuildOptions {
   visions: VisionGraphNodeData[];
@@ -737,6 +739,11 @@ export function buildVisionsGoalsGraph(
       ],
       edges: [],
     };
+  }
+
+  // Converted System / Subsystem scopes render customDomainNodes in VisionsGoalsGraphView
+  if (scope.level === 'system' || scope.level === 'subsystem') {
+    return { nodes: [], edges: [] };
   }
 
   // Level 1 (Root): ONLY show Vision nodes! Goals are always contained inside Visions.

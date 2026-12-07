@@ -92,7 +92,7 @@ test('module surface exposes one tool per first-class dashboard tab', async()=>{
   const listed=await post('tools/list',{}, {env:moduleEnv});
   const names=(await listed.json()).result.tools.map((entry)=>entry.name);
   assert.deepEqual(names,[
-    'atax_module_systems','atax_module_visions','atax_module_worksockets',
+    'atax_module_visions','atax_module_worksockets',
     'atax_module_workers','atax_module_intelligence','atax_module_skills',
     'atax_module_workflows','atax_module_settings',
   ]);

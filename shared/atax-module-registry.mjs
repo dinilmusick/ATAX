@@ -1,18 +1,8 @@
 export const ATAX_MODULES = Object.freeze([
   {
-    id: 'systems',
-    label: 'Systems',
-    description: 'Systems and universe graph, relationships, annotations, and visual state.',
-    toolName: 'atax_module_systems',
-    toolPrefixes: ['atax_visual_'],
-    toolNames: ['atax_query_graph'],
-    stateTools: ['atax_query_graph', 'atax_visual_state_get'],
-    frontendStatePath: '/api/substrate/systems',
-  },
-  {
     id: 'visions',
     label: 'Visions',
-    description: 'Vision, goal, task, 3D semantic domain space, spatial memory, and graph state and operations.',
+    description: 'Vision, system, goal, task, 3D semantic domain space, spatial memory, and graph state and operations.',
     toolName: 'atax_module_visions',
     toolPrefixes: ['atax_visual_', 'atax_domain_space_'],
     toolNames: ['atax_query_graph', 'atax_upsert_node'],
