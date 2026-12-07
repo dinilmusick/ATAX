@@ -2845,8 +2845,14 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     onDeleteStep: handleDeleteChecklistStep,
                     onRunScript: handleRunScriptNode,
                     onCreateScriptForStep: handleCreateScriptForChecklistStep,
-                    onRunTaskWorkflow: () => void handleRunTaskWorkflow(),
-                    onRunStepWorkflow: (stepId: string) => void handleRunTaskWorkflow(stepId),
+                    onRunTaskWorkflow:
+                      cl.task.executionActorType === 'human'
+                        ? () => void handleRunTaskWorkflow()
+                        : undefined,
+                    onRunStepWorkflow:
+                      cl.task.executionActorType === 'human'
+                        ? (stepId: string) => void handleRunTaskWorkflow(stepId)
+                        : undefined,
                     onToggleCompiledCode: handleOpenCompiledTaskCode,
                     isWorkflowRunning: runningTaskWorkflow,
                     lastWorkflowRun: activeTaskRun,
@@ -6257,20 +6263,22 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
             <span aria-hidden="true" className="w-px h-5 bg-[#433129] mx-0.5 shrink-0" />
 
-            <Button
-              variant="success"
-              size="xs"
-              themeSurface={false}
-              data-testid="dock-run-task-workflow"
-              aria-label="Run task node workflow"
-              title="Run Task Node Workflow (Code Mode)"
-              disabled={runningTaskWorkflow}
-              onClick={() => void handleRunTaskWorkflow()}
-              className="gap-1.5 px-2.5 py-1.5 text-[11px] font-mono font-bold uppercase shrink-0 whitespace-nowrap"
-            >
-              <Play className="w-3 h-3 fill-current" />
-              <span>{runningTaskWorkflow ? 'Running…' : 'Run Flow'}</span>
-            </Button>
+            {focusedTaskForInternals?.executionActorType === 'human' && (
+              <Button
+                variant="success"
+                size="xs"
+                themeSurface={false}
+                data-testid="dock-run-task-workflow"
+                aria-label="Run task node workflow"
+                title="Run Human Task Node Workflow (Code Mode)"
+                disabled={runningTaskWorkflow}
+                onClick={() => void handleRunTaskWorkflow()}
+                className="gap-1.5 px-2.5 py-1.5 text-[11px] font-mono font-bold uppercase shrink-0 whitespace-nowrap"
+              >
+                <Play className="w-3 h-3 fill-current" />
+                <span>{runningTaskWorkflow ? 'Running…' : 'Run Flow'}</span>
+              </Button>
+            )}
             <Button
               variant="ghost"
               size="xs"
@@ -8253,21 +8261,23 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   )}
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
-                  <Button
-                    variant="success"
-                    size="xs"
-                    themeSurface={false}
-                    disabled={runningTaskWorkflow}
-                    onClick={() => {
-                      void handleRunTaskWorkflow().then(() => {
-                        setCompiledCodeModal(null);
-                      });
-                    }}
-                    className="gap-1 px-2 py-1 text-[10px] font-bold uppercase"
-                  >
-                    <Play className="w-3 h-3 fill-current" />
-                    <span>{runningTaskWorkflow ? 'Running…' : 'Run Flow'}</span>
-                  </Button>
+                  {focusedTaskForInternals?.executionActorType === 'human' && (
+                    <Button
+                      variant="success"
+                      size="xs"
+                      themeSurface={false}
+                      disabled={runningTaskWorkflow}
+                      onClick={() => {
+                        void handleRunTaskWorkflow().then(() => {
+                          setCompiledCodeModal(null);
+                        });
+                      }}
+                      className="gap-1 px-2 py-1 text-[10px] font-bold uppercase"
+                    >
+                      <Play className="w-3 h-3 fill-current" />
+                      <span>{runningTaskWorkflow ? 'Running…' : 'Run Flow'}</span>
+                    </Button>
+                  )}
                   <IconButton
                     label="Close compiled workflow modal"
                     size="icon2xs"
