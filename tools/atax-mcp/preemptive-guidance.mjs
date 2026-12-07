@@ -9,6 +9,7 @@ export const DUAL_MODALITY_INSTRUCTIONS =
   '1) Declarative Planning: When the user discusses plans, architecture, or objectives, write only top-level `vision` and `goal` nodes via `atax_upsert_node` (with `autoDecompose: true`) and let Atax internal agents decompose and execute the tasks. Use `atax_query_graph` to inspect progress rollup. ' +
   '2) Imperative Execution: When the user asks to execute tasks or clear Atax work, loop through `atax_claim_socket` and `atax_commit_socket` to subdivide `decompose` sockets into child nodes or complete leaf `execute` sockets with results and evidence. ' +
   '3) Admin Sweep: Call `atax_admin_sweep` to trigger an immediate internal agent inference sweep outside the 4-hour cron schedule. ' +
+  '4) High-D Semantic Context: Inside `atax_module_visions`, use `atax_domain_space_context_pack` or `atax_domain_space_roam` to pull undistorted high-D Visions, Goals, Tasks, Memories, Rules, and Capabilities for any topic or parent node. ' +
   'Every tool response includes a dynamic `_guidance` object (`modality`, `systemNotice`, `recommendedNextCalls`) reflecting the live graph and work-socket queue.';
 
 function safeQueueStats(queueState = {}) {
