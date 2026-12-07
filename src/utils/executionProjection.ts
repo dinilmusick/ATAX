@@ -688,6 +688,8 @@ export function validateVisionsGraphConnection(
     target?: string | null;
     sourceHandle?: string | null;
     targetHandle?: string | null;
+    sourceNodeType?: string | null;
+    targetNodeType?: string | null;
   },
   existingEdges: Array<{
     source: string;
@@ -708,6 +710,25 @@ export function validateVisionsGraphConnection(
 
   const srcPort = parseTypedHandle(connection.sourceHandle);
   const tgtPort = parseTypedHandle(connection.targetHandle);
+
+  const isTargetSystemOrSubsystem =
+    connection.targetNodeType === 'systemNode' ||
+    connection.targetNodeType === 'subsystemNode' ||
+    connection.targetNodeType === 'system' ||
+    connection.targetNodeType === 'subsystem';
+
+  if (isTargetSystemOrSubsystem && (tgtPort.role === 'in-cap' || tgtPort.role === 'in-ctx')) {
+    return {
+      valid: false,
+      reason:
+        tgtPort.role === 'in-cap'
+          ? 'System and Subsystem nodes own capabilities natively and do not accept runtime capability inputs.'
+          : 'System and Subsystem nodes do not accept runtime context inputs.',
+      sourceType: srcPort.dataType,
+      targetType: 'any',
+      label: tgtPort.role === 'in-cap' ? 'capabilities' : 'context',
+    };
+  }
 
   // Context input accepts Sticky Notes (out-ctx), branching outputs (out-*), or generic 'any'
   if (tgtPort.role === 'in-ctx') {
