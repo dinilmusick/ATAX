@@ -32,6 +32,10 @@ import {
   executeCiWithFailover,
 } from './ci-allocator.mjs';
 import { normalizeProviderManifestToServices } from './service-environment-adapter.mjs';
+import { selectRotatedAccount } from './account-rotator.mjs';
+import { buildFmrlCloudWorkspacePlan } from './fmrl-orchestrator.mjs';
+import { getVisualState, mergeCapabilitiesWithStore } from './visual-store.mjs';
+import { extractTagsFromText, tagSimilarity } from './domain-space-tools.mjs';
 
 const tool = (name, description, scope, inputSchema, invoke) => ({
   name,
@@ -873,6 +877,208 @@ export const unifiedTools = [
         candidates: decision.candidates.map(summarizeCandidate),
         evaluated_at: decision.evaluatedAt,
       };
+    }
+  ),
+
+  tool(
+    'atax_account_rotate_select',
+    'Select the optimal quota-rotated provider account and ordered failover chain for a capability (inference, ci_cd, compute, deploy, cloud_shell, storage, repository) with operate/provision eligibility and resource-to-account affinity.',
+    'atax:read',
+    schema(
+      {
+        capability: { type: 'string', minLength: 2, maxLength: 64, description: 'Canonical capability (e.g. inference, ci_cd, compute, deploy, cloud_shell, storage, repository)' },
+        provider: { type: 'string', maxLength: 64, description: 'Optional single provider filter (e.g. google, cloudflare, github, groq)' },
+        allowed_providers: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 64 }, description: 'Optional provider pool allowlist' },
+        preferred_providers: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 64 }, description: 'Optional provider preference order' },
+        operation_class: { type: 'string', enum: ['operate', 'provision'], description: 'Use operate for normal API/SQL/read/invoke calls; provision for creating new projects/instances (default operate)' },
+        resource_key: { type: 'string', maxLength: 240, description: 'Optional owned resource identifier (e.g. dinilmusick/ATAX or worker:atax) for affinity pinning' },
+      },
+      ['capability'],
+    ),
+    async (a, db, p, ctx) => {
+      const usageRows = await safeLoadUsageRows(db, p);
+      const accounts = buildUnifiedAccounts(ctx.env, p, usageRows);
+      const plan = selectRotatedAccount(accounts, String(a.capability).trim().toLowerCase(), {
+        provider: a.provider || null,
+        allowedProviders: a.allowed_providers || null,
+        preferredProviders: a.preferred_providers || null,
+        operationClass: a.operation_class || 'operate',
+        resourceKey: a.resource_key || null,
+      });
+      return {
+        capability: plan.capability,
+        operation_class: plan.operationClass,
+        affinity_hit: plan.affinityHit,
+        selected: summarizeCandidate(plan.selected),
+        failover_chain: plan.failoverChain.slice(0, 8).map(summarizeCandidate),
+        ineligible_accounts: plan.ineligibleAccounts,
+        evaluated_at: plan.evaluatedAt,
+      };
+    }
+  ),
+
+  tool(
+    'atax_capability_intent_resolve',
+    'One-shot semantic capability resolver across ALL capability layers (DB capabilities, 13 canonical platform capabilities, canvas attached capabilities, and FMRL Cloud Dev). Ranks matches in high-D semantic space and attaches the quota-rotated best provider account and failover chain.',
+    'atax:read',
+    schema(
+      {
+        intent: { type: 'string', minLength: 2, maxLength: 500, description: 'Natural-language task intent or capability query' },
+        domain_tags: { type: 'array', maxItems: 16, items: { type: 'string', maxLength: 80 }, description: 'Optional explicit domain tags' },
+        operation_class: { type: 'string', enum: ['operate', 'provision'], description: 'Operation class for account rotation (default operate)' },
+        limit: { type: 'integer', minimum: 1, maximum: 15, description: 'Max capability matches (default 5)' },
+      },
+      ['intent'],
+    ),
+    async (a, db, p, ctx) => {
+      const usageRows = await safeLoadUsageRows(db, p);
+      const accounts = buildUnifiedAccounts(ctx.env, p, usageRows);
+      const queryTags = Array.from(
+        new Set([...(a.domain_tags || []), ...extractTagsFromText(a.intent, 8)].filter(Boolean)),
+      );
+      const limit = Number.isFinite(Number(a.limit)) ? Number(a.limit) : 5;
+      const opClass = a.operation_class || 'operate';
+
+      // 1. Canonical platform capabilities (13)
+      const catalog = CANONICAL_CAPABILITIES.map((capId) => {
+        const label = CAPABILITY_LABELS[capId] || capId;
+        const providers = listProviderManifests(capId).map((m) => m.provider_id);
+        const tags = extractTagsFromText(`${capId} ${label} ${providers.join(' ')}`, 8);
+        return {
+          source: 'platform_capability',
+          id: capId,
+          slug: capId,
+          name: label,
+          description: `Platform routing capability across providers: ${providers.join(', ')}`,
+          routingCapability: capId,
+          providers,
+          domainTags: Array.from(new Set([capId.replace(/_/g, '-'), ...tags])),
+        };
+      });
+
+      // 2. Built-in FMRL multi-cloud capability
+      catalog.push({
+        source: 'fmrl_cloud_dev',
+        id: 'fmrl-cloud-dev',
+        slug: 'fmrl-cloud-dev',
+        name: 'FMRL Zero-Local-Machine Cloud Development',
+        description: 'Multi-cloud remote CI (CircleCI, GitLab, Azure, Bitbucket, GitHub FMRL), preview deploy (Cloudflare, Vercel, Fly, Render), cloud shell & headless browser debugging, and rotated AI repair.',
+        routingCapability: 'ci_cd',
+        providers: ['circleci', 'gitlab', 'azure_devops', 'bitbucket', 'github', 'cloudflare', 'vercel', 'google_cloud', 'fly', 'render'],
+        domainTags: ['ci-cd', 'github-vcs', 'deploy', 'cloud-shell', 'browser-debug', 'fmrl', 'testing', 'mcp-tools'],
+      });
+
+      // 3. DB & store capabilities + attached capabilities
+      let dbCaps = [];
+      if (db && typeof db.request === 'function') {
+        try {
+          const rows = await db.request('capabilities?select=id,slug,name,description,status,metadata&limit=200');
+          if (Array.isArray(rows)) dbCaps = rows;
+        } catch {}
+      }
+      const seen = new Set(catalog.map((c) => c.slug));
+      for (const cap of mergeCapabilitiesWithStore(dbCaps)) {
+        const slug = String(cap.slug || cap.id);
+        if (seen.has(slug)) continue;
+        seen.add(slug);
+        catalog.push({
+          source: 'registry_capability',
+          id: String(cap.id || slug),
+          slug,
+          name: String(cap.name || slug),
+          description: String(cap.description || ''),
+          routingCapability: slug === 'ci' ? 'ci_cd' : 'compute',
+          providers: [],
+          domainTags: extractTagsFromText(`${cap.name || ''} ${slug} ${cap.description || ''}`, 8),
+        });
+      }
+      for (const ac of getVisualState().attachedCapabilities || []) {
+        if (!ac || ac.kind !== 'capability') continue;
+        const slug = String(ac.targetSlug || ac.targetId || '');
+        if (!slug || seen.has(slug)) continue;
+        seen.add(slug);
+        catalog.push({
+          source: 'attached_capability',
+          id: String(ac.targetId || ac.id),
+          slug,
+          name: String(ac.title || slug),
+          description: String(ac.description || ''),
+          routingCapability: 'compute',
+          providers: [],
+          domainTags: extractTagsFromText(`${ac.title || ''} ${slug} ${ac.description || ''}`, 8),
+        });
+      }
+
+      const intentLower = String(a.intent || '').toLowerCase();
+      const intentTokens = intentLower.replace(/[^a-z0-9]+/g, ' ').split(/\s+/).filter((t) => t.length >= 2);
+      const ranked = catalog
+        .map((item) => {
+          const cmp = tagSimilarity(queryTags, item.domainTags);
+          const hay = `${item.name} ${item.slug} ${item.description} ${item.domainTags.join(' ')}`.toLowerCase();
+          const lexical = intentTokens.length > 0
+            ? intentTokens.filter((t) => hay.includes(t)).length / intentTokens.length
+            : 0;
+          const score = Number(Math.min(1, cmp.similarity * 0.65 + lexical * 0.35).toFixed(4));
+          const rotation = selectRotatedAccount(accounts, item.routingCapability, { operationClass: opClass });
+          return {
+            source: item.source,
+            id: item.id,
+            slug: item.slug,
+            name: item.name,
+            description: item.description,
+            score,
+            domainSimilarity: cmp.similarity,
+            sharedTags: cmp.sharedTags,
+            routingCapability: item.routingCapability,
+            routedAccount: summarizeCandidate(rotation.selected),
+            failoverCount: Math.max(0, rotation.failoverChain.length - 1),
+          };
+        })
+        .filter((x) => x.score >= 0.12)
+        .sort((x, y) => y.score - x.score || x.name.localeCompare(y.name))
+        .slice(0, limit);
+
+      return {
+        operation: 'atax_capability_intent_resolve',
+        intent: a.intent,
+        queryTags,
+        totalCatalogEvaluated: catalog.length,
+        matches: ranked,
+      };
+    }
+  ),
+
+  tool(
+    'atax_capability_fmrl_plan',
+    'Build a complete zero-local-machine multi-cloud FMRL development workspace plan across CI/Test (CircleCI/GitLab/Azure/Bitbucket/GitHub), Preview Deploy (Cloudflare/Vercel/Fly/Render), Cloud Shell & Headless Browser Debug (Google Cloud Shell/Cloudflare Browser Rendering), and AI Repair (rotated inference accounts).',
+    'atax:read',
+    schema({
+      repository: { type: 'string', maxLength: 256, description: 'Target repository owner/name (e.g. dinilmusick/ATAX)' },
+      branch: { type: 'string', maxLength: 120, description: 'Target branch name (default main)' },
+      ref: { type: 'string', maxLength: 64, description: 'Optional exact commit SHA' },
+      visibility: { type: 'string', enum: ['public', 'private'], description: 'Repository visibility (default private)' },
+      source_provider: { type: 'string', maxLength: 64, description: 'VCS source provider (default github)' },
+      preview_url: { type: 'string', maxLength: 2048, description: 'Optional deployed preview URL for headless browser debugging' },
+      preferred_ci_providers: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 64 } },
+      preferred_preview_providers: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 64 } },
+      preferred_debug_providers: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 64 } },
+      preferred_inference_providers: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 64 } },
+    }),
+    async (a, db, p, ctx) => {
+      const usageRows = await safeLoadUsageRows(db, p);
+      const accounts = buildUnifiedAccounts(ctx.env, p, usageRows);
+      return buildFmrlCloudWorkspacePlan(accounts, {
+        repository: a.repository || null,
+        branch: a.branch || 'main',
+        ref: a.ref || null,
+        visibility: a.visibility || 'private',
+        sourceProvider: a.source_provider || 'github',
+        previewUrl: a.preview_url || null,
+        ...(Array.isArray(a.preferred_ci_providers) ? { preferredCiProviders: a.preferred_ci_providers } : {}),
+        ...(Array.isArray(a.preferred_preview_providers) ? { preferredPreviewProviders: a.preferred_preview_providers } : {}),
+        ...(Array.isArray(a.preferred_debug_providers) ? { preferredDebugProviders: a.preferred_debug_providers } : {}),
+        ...(Array.isArray(a.preferred_inference_providers) ? { preferredInferenceProviders: a.preferred_inference_providers } : {}),
+      });
     }
   ),
 ];
