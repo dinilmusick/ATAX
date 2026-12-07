@@ -85,7 +85,7 @@ const mockCaps = [
 function createTestHandler() {
   const ledger = {
     rpc: async (name) => {
-      if (name === 'atax_worknode_query_v1') return { nodes: mockNodes, sockets: [], metrics: {} };
+      if (name === 'atax_work_node_query_graph_v1') return { nodes: mockNodes, sockets: [], metrics: {} };
       return { ok: true, rpc: name };
     },
     request: async (path) => {
