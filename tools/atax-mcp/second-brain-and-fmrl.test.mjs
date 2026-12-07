@@ -18,22 +18,20 @@ const tokenSha = createHash('sha256').update(token).digest('hex');
 
 const env = {
   SUPABASE_URL: 'https://vcaerawuwffziufvpbvw.supabase.co',
-  SUPABASE_SERVICE_ROLE_KEY: 'dummy-service-role-jwt',
+  SUPABASE_SERVICE_ROLE_KEY: 'test-fixture-value',
   MCP_SHARED_TOKEN_SHA256: tokenSha,
   MCP_SHARED_SUBJECT: 'second-brain-tester',
   MCP_SHARED_SCOPES: 'atax:read atax:write atax:github:read atax:cloudflare:read',
-  GH_KEY_ALPHA: 'ghp_alpha_dummy_secret_value_12345',
-  GH_KEY_BETA: 'ghp_beta_dummy_secret_value_12345',
-  CIRCLECI_KEY_MAIN: 'circleci_dummy_secret_value_12345',
-  CF_KEY_CF1: 'cf_token_dummy_secret_value_12345',
-  CF_KEY_CF2: 'cf_token_dummy_secret_value_67890',
-  VERCEL_KEY_V1: 'vercel_dummy_secret_value_12345',
-  GOOGLE_CLOUD_KEY_GCP1: 'gcp_dummy_secret_value_12345',
-  AI_INFERENCE_ACCOUNTS_JSON: JSON.stringify([
-    { provider: 'google', alias: 'G1', token: 'g_key_1_dummy_secret_12345' },
-    { provider: 'google', alias: 'G2', token: 'g_key_2_dummy_secret_12345' },
-    { provider: 'groq', alias: 'Q1', token: 'q_key_1_dummy_secret_12345' },
-  ]),
+  GH_KEY_ALPHA: 'test-fixture-gh-a',
+  GH_KEY_BETA: 'test-fixture-gh-b',
+  CIRCLECI_KEY_MAIN: 'test-fixture-ci',
+  CF_KEY_CF1: 'test-fixture-cf-a',
+  CF_KEY_CF2: 'test-fixture-cf-b',
+  VERCEL_KEY_V1: 'test-fixture-vc',
+  GOOGLE_CLOUD_KEY_GCP1: 'test-fixture-gcp',
+  AI_KEY_google__G1: 'test-fixture-ai-a',
+  AI_KEY_google__G2: 'test-fixture-ai-b',
+  AI_KEY_groq__Q1: 'test-fixture-ai-c',
 };
 
 function createTestHandler() {
