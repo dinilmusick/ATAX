@@ -3347,7 +3347,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         return next;
       });
     },
-    [customEdges, navScope.level, nodes, scopeKey]
+    [customEdges, scopeKey]
   );
 
   const handleEdgesDelete = useCallback((deleted: Edge[]) => {
