@@ -1,5 +1,9 @@
 import { MarkerType, type Edge, type Node } from '@xyflow/react';
 import {
+  applyConnectionSemanticWarp,
+  projectNestedSemanticTagsTo3D,
+} from '../../shared/semantic-nlp-kernel.mjs';
+import {
   projectDomainTagsTo3D,
   resolveVisionTagEntries,
 } from './domainSpace';
@@ -42,19 +46,62 @@ export function projectSemanticMemoryTo2D(
   };
 }
 
+function resolve2DCollisions(
+  items: Array<{ id: string; x: number; y: number }>,
+  size: { width: number; height: number }
+): void {
+  const minGapX = size.width + 72;
+  const minGapY = size.height + 64;
+  if (items.length <= 1) return;
+  for (let iter = 0; iter < 48; iter += 1) {
+    let moved = false;
+    for (let i = 0; i < items.length; i += 1) {
+      for (let j = i + 1; j < items.length; j += 1) {
+        const a = items[i];
+        const b = items[j];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const overlapX = minGapX - Math.abs(dx);
+        const overlapY = minGapY - Math.abs(dy);
+        if (overlapX > 0 && overlapY > 0) {
+          moved = true;
+          if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) {
+            const angle = ((i * 7 + j * 13) % 360) * (Math.PI / 180);
+            const pushX = Math.cos(angle) * (minGapX * 0.55);
+            const pushY = Math.sin(angle) * (minGapY * 0.55);
+            a.x -= pushX;
+            a.y -= pushY;
+            b.x += pushX;
+            b.y += pushY;
+          } else if (overlapX < overlapY) {
+            const shift = (overlapX / 2 + 2) * (dx >= 0 ? 1 : -1);
+            a.x -= shift;
+            b.x += shift;
+          } else {
+            const shift = (overlapY / 2 + 2) * (dy >= 0 ? 1 : -1);
+            a.y -= shift;
+            b.y += shift;
+          }
+        }
+      }
+    }
+    if (!moved) break;
+  }
+}
+
 export function layoutVisionsBySemanticVectorSpace(
   visions: VisionGraphNodeData[],
-  size: { width: number; height: number } = VISION_NODE_SIZE
+  size: { width: number; height: number } = VISION_NODE_SIZE,
+  edges: ReadonlyArray<{ source: string; target: string }> = []
 ): Map<string, { x: number; y: number }> {
   const positions = new Map<string, { x: number; y: number }>();
   if (visions.length === 0) return positions;
 
   const tagged: Array<{
+    id: string;
     vision: VisionGraphNodeData;
     x: number;
     y: number;
-    anchorX: number;
-    anchorY: number;
   }> = [];
   const untagged: VisionGraphNodeData[] = [];
 
@@ -66,65 +113,35 @@ export function layoutVisionsBySemanticVectorSpace(
         : projectDomainTagsTo3D(entries);
     if (entries.length > 0 || coord.tagCount > 0) {
       const p = projectSemanticCoordinateTo2D(coord);
-      tagged.push({
-        vision,
-        x: p.x,
-        y: p.y,
-        anchorX: p.x,
-        anchorY: p.y,
-      });
+      tagged.push({ id: vision.id, vision, x: p.x, y: p.y });
     } else {
       untagged.push(vision);
     }
   }
 
-  // Deterministic collision resolution preserving semantic neighborhoods
-  const minGapX = size.width + 72;
-  const minGapY = size.height + 64;
-  if (tagged.length > 1) {
-    for (let iter = 0; iter < 48; iter += 1) {
-      let moved = false;
-      for (let i = 0; i < tagged.length; i += 1) {
-        for (let j = i + 1; j < tagged.length; j += 1) {
-          const a = tagged[i];
-          const b = tagged[j];
-          const dx = b.x - a.x;
-          const dy = b.y - a.y;
-          const overlapX = minGapX - Math.abs(dx);
-          const overlapY = minGapY - Math.abs(dy);
-          if (overlapX > 0 && overlapY > 0) {
-            moved = true;
-            if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) {
-              // Deterministic golden-angle offset for identical tag coordinates
-              const angle = ((i * 7 + j * 13) % 360) * (Math.PI / 180);
-              const pushX = Math.cos(angle) * (minGapX * 0.55);
-              const pushY = Math.sin(angle) * (minGapY * 0.55);
-              a.x -= pushX;
-              a.y -= pushY;
-              b.x += pushX;
-              b.y += pushY;
-            } else if (overlapX < overlapY) {
-              const shift = (overlapX / 2 + 2) * (dx >= 0 ? 1 : -1);
-              a.x -= shift;
-              b.x += shift;
-            } else {
-              const shift = (overlapY / 2 + 2) * (dy >= 0 ? 1 : -1);
-              a.y -= shift;
-              b.y += shift;
-            }
-          }
-        }
+  // Apply connection-induced semantic distortion (edge gravity) before collision separation
+  if (tagged.length > 1 && edges.length > 0) {
+    const warped = applyConnectionSemanticWarp(tagged, edges, {
+      couplingStrength: 0.34,
+      iterations: 2,
+    });
+    for (const item of tagged) {
+      const next = warped.positionsById.get(item.id);
+      if (next) {
+        item.x = next.x;
+        item.y = next.y;
       }
-      if (!moved) break;
     }
   }
+
+  resolve2DCollisions(tagged, size);
 
   let maxBottom = 24;
   let minLeft = 24;
   for (const item of tagged) {
     const rx = Math.round(item.x);
     const ry = Math.round(item.y);
-    positions.set(item.vision.id, { x: rx, y: ry });
+    positions.set(item.id, { x: rx, y: ry });
     maxBottom = Math.max(maxBottom, ry + size.height);
     minLeft = Math.min(minLeft, rx);
   }
@@ -139,6 +156,48 @@ export function layoutVisionsBySemanticVectorSpace(
     }
   }
 
+  return positions;
+}
+
+export function layoutNestedNodesBySemanticVectorSpace<
+  T extends { id: string; domainTags?: string[] }
+>(
+  items: T[],
+  parentTags: ReadonlyArray<string>,
+  edges: ReadonlyArray<{ source: string; target: string }>,
+  size: { width: number; height: number }
+): Map<string, { x: number; y: number }> {
+  const positions = new Map<string, { x: number; y: number }>();
+  if (items.length === 0) return positions;
+
+  const placed = items.map((item) => {
+    const coord = projectNestedSemanticTagsTo3D(item.domainTags || [], parentTags, {
+      nodeSeed: item.id,
+    });
+    const p = projectSemanticCoordinateTo2D(coord);
+    return { id: item.id, x: p.x, y: p.y };
+  });
+
+  // Apply connection-induced semantic distortion between connected Goals or Tasks
+  if (placed.length > 1 && edges.length > 0) {
+    const warped = applyConnectionSemanticWarp(placed, edges, {
+      couplingStrength: 0.34,
+      iterations: 2,
+    });
+    for (const item of placed) {
+      const next = warped.positionsById.get(item.id);
+      if (next) {
+        item.x = next.x;
+        item.y = next.y;
+      }
+    }
+  }
+
+  resolve2DCollisions(placed, size);
+
+  for (const item of placed) {
+    positions.set(item.id, { x: Math.round(item.x), y: Math.round(item.y) });
+  }
   return positions;
 }
 
@@ -361,6 +420,7 @@ export interface VisionsGoalsBuildOptions {
   goals: GoalGraphNodeData[];
   tasks: TaskGraphNodeData[];
   edges: VisionGoalTaskEdge[];
+  customEdges?: ReadonlyArray<{ source: string; target: string }>;
   scope?: VisionsGoalsScope;
 }
 
@@ -564,24 +624,38 @@ export function buildVisionsGoalsGraph(
   nodes: Node[];
   edges: Edge[];
 } {
-  const { scope = { level: 'root' }, tasks, edges: rawEdges } = options;
+  const { scope = { level: 'root' }, tasks, edges: rawEdges, customEdges = [] } = options;
   const { visions, goals } = normalizeVisionsHierarchy(options.visions, options.goals);
 
-  // Level 2: Inside a Vision -> show its Goals cleanly
+  // Level 2: Inside a Vision -> show its Goals in parent-tag-anchored nested semantic space (with edge warp)
   if (scope.level === 'vision') {
     const childGoals = goals.filter((g) => g.visionId === scope.visionId);
     if (childGoals.length === 0) {
       return { nodes: [], edges: [] };
     }
+    const parentVision = visions.find((v) => v.id === scope.visionId);
+    const parentTags = parentVision
+      ? resolveVisionTagEntries(parentVision).map((t) => t.slug)
+      : [];
+    const hasNestedSemanticTags =
+      parentTags.length > 0 ||
+      childGoals.some((g) => Array.isArray(g.domainTags) && g.domainTags.length > 0);
     const goalCols = childGoals.length >= 16 ? 5 : childGoals.length >= 7 ? 4 : 3;
-    const positions = layoutLayeredOrGrid(
-      childGoals,
-      rawEdges,
-      GOAL_NODE_SIZE,
-      88,
-      64,
-      goalCols
-    );
+    const positions = hasNestedSemanticTags
+      ? layoutNestedNodesBySemanticVectorSpace(
+          childGoals,
+          parentTags,
+          [...rawEdges, ...customEdges],
+          GOAL_NODE_SIZE
+        )
+      : layoutLayeredOrGrid(
+          childGoals,
+          rawEdges,
+          GOAL_NODE_SIZE,
+          88,
+          64,
+          goalCols
+        );
     const nodes: Node[] = childGoals.map((goal) => ({
       id: goal.id,
       type: 'goalNode',
@@ -595,21 +669,41 @@ export function buildVisionsGoalsGraph(
     return { nodes, edges: buildStyledEdges(rawEdges, visibleIds) };
   }
 
-  // Level 3: Inside a Goal -> show its Tasks cleanly
+  // Level 3: Inside a Goal -> show its Tasks in parent-tag-anchored nested semantic space (with edge warp)
   if (scope.level === 'goal') {
     const childTasks = tasks.filter((t) => t.goalId === scope.goalId);
     if (childTasks.length === 0) {
       return { nodes: [], edges: [] };
     }
-    const taskCols = childTasks.length >= 16 ? 5 : childTasks.length >= 7 ? 4 : 3;
-    const positions = layoutLayeredOrGrid(
-      childTasks,
-      rawEdges,
-      TASK_NODE_SIZE,
-      84,
-      52,
-      taskCols
+    const parentGoal = goals.find((g) => g.id === scope.goalId);
+    const parentVision = parentGoal?.visionId
+      ? visions.find((v) => v.id === parentGoal.visionId)
+      : undefined;
+    const parentTags = Array.from(
+      new Set([
+        ...(parentVision ? resolveVisionTagEntries(parentVision).map((t) => t.slug) : []),
+        ...(Array.isArray(parentGoal?.domainTags) ? parentGoal.domainTags : []),
+      ])
     );
+    const hasNestedSemanticTags =
+      parentTags.length > 0 ||
+      childTasks.some((t) => Array.isArray(t.domainTags) && t.domainTags.length > 0);
+    const taskCols = childTasks.length >= 16 ? 5 : childTasks.length >= 7 ? 4 : 3;
+    const positions = hasNestedSemanticTags
+      ? layoutNestedNodesBySemanticVectorSpace(
+          childTasks,
+          parentTags,
+          [...rawEdges, ...customEdges],
+          TASK_NODE_SIZE
+        )
+      : layoutLayeredOrGrid(
+          childTasks,
+          rawEdges,
+          TASK_NODE_SIZE,
+          84,
+          52,
+          taskCols
+        );
     const nodes: Node[] = childTasks.map((task) => ({
       id: task.id,
       type: 'taskNode',
@@ -686,7 +780,7 @@ export function buildVisionsGoalsGraph(
   );
   const visionCols = visions.length >= 16 ? 6 : visions.length >= 7 ? 4 : 3;
   const positions = hasSemanticTags
-    ? layoutVisionsBySemanticVectorSpace(visions, VISION_NODE_SIZE)
+    ? layoutVisionsBySemanticVectorSpace(visions, VISION_NODE_SIZE, [...visionEdges, ...customEdges])
     : layoutLayeredOrGrid(
         visions,
         visionEdges,

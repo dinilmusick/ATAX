@@ -106,3 +106,32 @@ export function analyzeSemanticDistortion(
     referenceSpan2D?: number;
   },
 ): SemanticDistortionAnalysis;
+
+export interface NestedSemanticCoordinate3D extends SemanticCoordinate3D {
+  parentAlignment: number;
+  nested: true;
+}
+
+export function projectNestedSemanticTagsTo3D(
+  childRawTags: ReadonlyArray<string | { slug?: string; weight?: number }>,
+  parentRawTags: ReadonlyArray<string | { slug?: string; weight?: number }>,
+  options?: {
+    worldRadius?: number;
+    projectionVersion?: string;
+    neuralVectors?: Record<string, [number, number, number]>;
+    nodeSeed?: string;
+  },
+): NestedSemanticCoordinate3D;
+
+export function applyConnectionSemanticWarp(
+  nodes: ReadonlyArray<{ id: string; x: number; y: number; z?: number }>,
+  edges: ReadonlyArray<{ source: string; target: string; weight?: number }>,
+  options?: {
+    couplingStrength?: number;
+    iterations?: number;
+  },
+): {
+  positionsById: Map<string, { id: string; x: number; y: number; z: number }>;
+  edgePairsCount: number;
+  edgeAffinityBoosts: Map<string, number>;
+};
