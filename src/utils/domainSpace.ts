@@ -138,26 +138,26 @@ const CONTEXT_STOP_WORDS = new Set([
 ]);
 
 const DOMAIN_PHRASE_PATTERNS: ReadonlyArray<{ pattern: RegExp; slug: string; confidence: number }> = [
-  { pattern: /\b(machine learning|ml model|training pipeline|neural net)/i, slug: 'machine-learning', confidence: 0.84 },
-  { pattern: /\b(large language model|llm|prompt engineering|ai model|inference routing)/i, slug: 'large-language-models', confidence: 0.84 },
-  { pattern: /\b(semantic|embedding|vector space|domain space|similarity)/i, slug: 'semantic-space', confidence: 0.82 },
-  { pattern: /\b(3d|webgl|spatial|projection|rendering|shader|instancing)/i, slug: '3d-graphics', confidence: 0.82 },
-  { pattern: /\b(graph|dag|hierarchy|parent-child|react flow|topology)/i, slug: 'graph-systems', confidence: 0.80 },
-  { pattern: /\b(database|postgres|supabase|migration|rls|schema|sql)/i, slug: 'database', confidence: 0.82 },
-  { pattern: /\b(github|pull request|branch|commit|repository|git)/i, slug: 'github-vcs', confidence: 0.80 },
-  { pattern: /\b(ci\/cd|ci-cd|pipeline|github actions|deployment|cloudflare|worker)/i, slug: 'ci-cd', confidence: 0.80 },
-  { pattern: /\b(security|authentication|authorization|oauth|jwt|encryption|audit)/i, slug: 'security', confidence: 0.82 },
-  { pattern: /\b(benchmark|latency|throughput|performance|culling|lod|cache)/i, slug: 'performance', confidence: 0.80 },
-  { pattern: /\b(frontend|react|theme|canvas|dashboard|ui|ux|component)/i, slug: 'frontend-ui', confidence: 0.78 },
-  { pattern: /\b(backend|endpoint|rest api|http|server|service|rpc)/i, slug: 'backend-api', confidence: 0.78 },
-  { pattern: /\b(workflow|automation|orchestration|agent|worksocket|scheduler)/i, slug: 'workflow-automation', confidence: 0.80 },
-  { pattern: /\b(capability|skill|mcp|tool|autocomplete|plugin)/i, slug: 'mcp-tools', confidence: 0.78 },
-  { pattern: /\b(test|testing|verification|unit test|integration test|playwright)/i, slug: 'testing', confidence: 0.78 },
-  { pattern: /\b(finance|billing|payment|invoice|revenue|accounting|trading)/i, slug: 'finance', confidence: 0.80 },
-  { pattern: /\b(music|audio|midi|synthesizer|daw|sound|track)/i, slug: 'audio-music', confidence: 0.82 },
-  { pattern: /\b(video|media|image|photo|rendering|animation|vision)/i, slug: 'media-visual', confidence: 0.72 },
-  { pattern: /\b(search|lookup|retrieval|indexing|query|ranking)/i, slug: 'search-retrieval', confidence: 0.80 },
-  { pattern: /\b(analytics|metrics|telemetry|observability|logging|monitoring)/i, slug: 'observability', confidence: 0.80 },
+  { pattern: /\b(machine learning|ml model|training pipeline|neural net)\b/i, slug: 'machine-learning', confidence: 0.84 },
+  { pattern: /\b(large language model|llm|prompt engineering|ai model|inference routing)\b/i, slug: 'large-language-models', confidence: 0.84 },
+  { pattern: /\b(semantic|embedding|vector space|domain space|similarity)\b/i, slug: 'semantic-space', confidence: 0.82 },
+  { pattern: /\b(3d|webgl|webgl2|webgpu|spatial projection|3d projection|shader|instancing)\b/i, slug: '3d-graphics', confidence: 0.82 },
+  { pattern: /\b(graph|dag|hierarchy|parent-child|react flow|topology)\b/i, slug: 'graph-systems', confidence: 0.80 },
+  { pattern: /\b(database|postgres|postgresql|supabase|db migration|schema migration|sql migration|rls|schema|sql)\b/i, slug: 'database', confidence: 0.82 },
+  { pattern: /\b(github|pull request|branch|commit|repository|git)\b/i, slug: 'github-vcs', confidence: 0.80 },
+  { pattern: /\b(ci\/cd|ci-cd|pipeline|github actions|deployment|cloudflare|worker)\b/i, slug: 'ci-cd', confidence: 0.80 },
+  { pattern: /\b(security|authentication|authorization|oauth|jwt|encryption|audit)\b/i, slug: 'security', confidence: 0.82 },
+  { pattern: /\b(benchmark|latency|throughput|performance|culling|lod|cache)\b/i, slug: 'performance', confidence: 0.80 },
+  { pattern: /\b(frontend|react|theme|canvas|dashboard|ui|ux|component)\b/i, slug: 'frontend-ui', confidence: 0.78 },
+  { pattern: /\b(backend|endpoint|rest api|http|server|service|rpc)\b/i, slug: 'backend-api', confidence: 0.78 },
+  { pattern: /\b(workflow|automation|orchestration|agent|worksocket|scheduler)\b/i, slug: 'workflow-automation', confidence: 0.80 },
+  { pattern: /\b(capability|skill|mcp|tool|autocomplete|plugin)\b/i, slug: 'mcp-tools', confidence: 0.78 },
+  { pattern: /\b(test|testing|verification|unit test|integration test|playwright)\b/i, slug: 'testing', confidence: 0.78 },
+  { pattern: /\b(finance|fintech|billing|payment|payments|invoice|revenue|accounting|trading)\b/i, slug: 'finance', confidence: 0.80 },
+  { pattern: /\b(music|audio|midi|synthesizer|daw|sound|track)\b/i, slug: 'audio-music', confidence: 0.82 },
+  { pattern: /\b(video|media|image|photo|animation)\b/i, slug: 'media-visual', confidence: 0.72 },
+  { pattern: /\b(search|lookup|retrieval|indexing|query|ranking)\b/i, slug: 'search-retrieval', confidence: 0.80 },
+  { pattern: /\b(analytics|metrics|telemetry|observability|logging|monitoring)\b/i, slug: 'observability', confidence: 0.80 },
 ];
 
 const AUTO_GROUP_PALETTE = [
@@ -182,7 +182,7 @@ export function normalizeDomainTagSlug(raw: string): string {
     .toLowerCase()
     .replace(/[^a-z0-9._:-]+/g, '-')
     .replace(/-{2,}/g, '-')
-    .replace(/^-+|-+$/g, '')
+    .replace(/^[-._:]+|[-._:]+$/g, '')
     .slice(0, 80);
   if (!slug || !/^[a-z0-9][a-z0-9._:-]{0,79}$/.test(slug)) {
     return '';
