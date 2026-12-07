@@ -524,3 +524,95 @@ test('buildVisionsGoalsGraph arranges tagged visions by semantic vector space wi
   const memPos = projectSemanticMemoryTo2D(['database', 'postgresql']);
   assert.ok(Number.isFinite(memPos.x) && Number.isFinite(memPos.y));
 });
+
+test('connecting two distant Visions or Goals warps them closer in semantic 2D space, and nested Goals anchor on parent Vision tags', () => {
+  const vFinance: VisionGraphNodeData = {
+    ...FIXTURE_VISIONS[0],
+    id: 'v-fin',
+    title: 'Billing Ledger',
+    domainTags: ['fintech', 'payments', 'invoice'],
+  };
+  const vAudio: VisionGraphNodeData = {
+    ...FIXTURE_VISIONS[1],
+    id: 'v-aud',
+    title: 'Synth Audio',
+    domainTags: ['audio-music', 'synthesizer', 'midi'],
+  };
+
+  const unconnected = buildVisionsGoalsGraph({
+    visions: [vFinance, vAudio],
+    goals: [],
+    tasks: [],
+    edges: [],
+    scope: { level: 'root' },
+  });
+  const connected = buildVisionsGoalsGraph({
+    visions: [vFinance, vAudio],
+    goals: [],
+    tasks: [],
+    edges: [],
+    customEdges: [{ source: 'v-fin', target: 'v-aud' }],
+    scope: { level: 'root' },
+  });
+
+  const uFin = unconnected.nodes.find((n) => n.id === 'v-fin')!;
+  const uAud = unconnected.nodes.find((n) => n.id === 'v-aud')!;
+  const cFin = connected.nodes.find((n) => n.id === 'v-fin')!;
+  const cAud = connected.nodes.find((n) => n.id === 'v-aud')!;
+  const distBefore = Math.hypot(uFin.position.x - uAud.position.x, uFin.position.y - uAud.position.y);
+  const distAfter = Math.hypot(cFin.position.x - cAud.position.x, cFin.position.y - cAud.position.y);
+  assert.ok(
+    distAfter < distBefore,
+    `Expected connected Visions (${distAfter.toFixed(1)}) to warp closer than unconnected (${distBefore.toFixed(1)})`
+  );
+
+  // Nested Vision -> Goals anchored on parent Vision tags
+  const gCore: GoalGraphNodeData = {
+    ...FIXTURE_GOALS[0],
+    id: 'g-core',
+    visionId: 'v-fin',
+    title: 'Invoice Engine',
+    domainTags: ['fintech', 'payments', 'invoice'],
+  };
+  const gDivergent: GoalGraphNodeData = {
+    ...FIXTURE_GOALS[1],
+    id: 'g-div',
+    visionId: 'v-fin',
+    title: 'Audio Alert Chimes',
+    domainTags: ['audio-music', 'midi'],
+  };
+
+  const nestedUnconnected = buildVisionsGoalsGraph({
+    visions: [vFinance],
+    goals: [gCore, gDivergent],
+    tasks: [],
+    edges: [],
+    scope: { level: 'vision', visionId: 'v-fin' },
+  });
+  const coreNode = nestedUnconnected.nodes.find((n) => n.id === 'g-core')!;
+  const divNode = nestedUnconnected.nodes.find((n) => n.id === 'g-div')!;
+  const coreRadius = Math.hypot(coreNode.position.x, coreNode.position.y);
+  const divRadius = Math.hypot(divNode.position.x, divNode.position.y);
+  assert.ok(
+    coreRadius < divRadius,
+    `Expected parent-aligned Goal (${coreRadius.toFixed(1)}) closer to nested origin than divergent Goal (${divRadius.toFixed(1)})`
+  );
+
+  // Connecting the two Goals warps them closer inside the nested semantic space
+  const nestedConnected = buildVisionsGoalsGraph({
+    visions: [vFinance],
+    goals: [gCore, gDivergent],
+    tasks: [],
+    edges: [],
+    customEdges: [{ source: 'g-core', target: 'g-div' }],
+    scope: { level: 'vision', visionId: 'v-fin' },
+  });
+  const cCore = nestedConnected.nodes.find((n) => n.id === 'g-core')!;
+  const cDiv = nestedConnected.nodes.find((n) => n.id === 'g-div')!;
+  const goalDistBefore = Math.hypot(coreNode.position.x - divNode.position.x, coreNode.position.y - divNode.position.y);
+  const goalDistAfter = Math.hypot(cCore.position.x - cDiv.position.x, cCore.position.y - cDiv.position.y);
+  assert.ok(
+    goalDistAfter < goalDistBefore,
+    `Expected connected Goals (${goalDistAfter.toFixed(1)}) to warp closer than unconnected (${goalDistBefore.toFixed(1)})`
+  );
+});
