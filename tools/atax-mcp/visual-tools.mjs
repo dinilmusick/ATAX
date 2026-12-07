@@ -1562,6 +1562,33 @@ export const visualTools = [
     async (args) => deleteTaskStep(args.id)
   ),
 
+  // 27d. Execute Task Code-Mode Node Workflow (for MCP client agents; returns final output & eval verdict without raw intermediate tool dumps)
+  tool(
+    'atax_visual_task_workflow_execute',
+    'Execute a task visual Code-Mode node workflow inside ATAX Cloudflare-compatible AST sandbox, persisting wire traces and evaluator verdicts while returning only the final task output, step pass/fail summary, and exact failing node on error',
+    'atax:write',
+    one('execute task node workflow', {
+      task_id: S.text('Target Task ID whose node workflow should be executed', 120),
+      step_id: S.optText('Optional single checklist step ID to execute in isolation', 120),
+      task_title: S.optText('Optional task title for compiled JS header', 200),
+      eval_script: S.optText('Optional core task evaluator predicate override (e.g. nonempty, gte:100, js: return ...)', 1000),
+    }, ['task_id']),
+    async (args, db, principal, ctx) => {
+      if (typeof ctx?.env?.__executeTaskWorkflow === 'function') {
+        const summary = await ctx.env.__executeTaskWorkflow({
+          taskId: args.task_id,
+          onlyStepId: args.step_id || null,
+          taskTitle: args.task_title,
+          evalScript: args.eval_script,
+          actorLabel: principal?.id ? `mcp:${principal.id}` : 'mcp-agent',
+        });
+        await persistVisualStateToSupabase(db);
+        return summary;
+      }
+      throw new Error('Task workflow execution engine is not bound in this runtime.');
+    }
+  ),
+
   // 28. Full visual state retrieve
   tool(
     'atax_visual_state_get',
