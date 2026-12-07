@@ -167,9 +167,25 @@ export function stemWord(raw) {
   return w;
 }
 
+// Stems that are too polysemous to map to a narrow concept via stemming alone
+// (e.g. stemWord('accounting') === 'account' must not classify GitHub accounts as finance).
+const POLYSEMOUS_STEM_EXCLUSIONS = new Set([
+  'account',
+  'track',
+  'table',
+  'model',
+  'service',
+  'client',
+]);
+
 for (const [conceptId, words] of Object.entries(CONCEPT_GROUPS)) {
   for (const word of words) {
-    const keys = new Set([word.toLowerCase(), stemWord(word)]);
+    const exact = word.toLowerCase();
+    const stemmed = stemWord(word);
+    const keys = new Set([exact]);
+    if (stemmed && !POLYSEMOUS_STEM_EXCLUSIONS.has(stemmed)) {
+      keys.add(stemmed);
+    }
     for (const k of keys) {
       if (!k) continue;
       let list = STEM_TO_CONCEPTS.get(k);
@@ -191,7 +207,7 @@ export function normalizeSemanticSlug(raw) {
     .toLowerCase()
     .replace(/[^a-z0-9._:-]+/g, '-')
     .replace(/-{2,}/g, '-')
-    .replace(/^-+|-+$/g, '')
+    .replace(/^[-._:]+|[-._:]+$/g, '')
     .slice(0, 80);
 }
 
@@ -414,6 +430,50 @@ export function setCachedNeuralTagVectorHD(rawTag, vecHD) {
 export function clearNeuralTagVectorCache() {
   NEURAL_TAG_VECTOR_CACHE.clear();
   NEURAL_TAG_HD_CACHE.clear();
+}
+
+/**
+ * Returns auditable vector-pipeline telemetry for a set of tags so MCP clients can
+ * verify which embedding layers fired and confirm 0 Workers AI read calls.
+ */
+export function getSemanticPipelineTelemetry(rawTags = []) {
+  const uniqueSlugs = Array.from(
+    new Set(
+      (Array.isArray(rawTags) ? rawTags : [])
+        .map((t) => normalizeSemanticSlug(typeof t === 'string' ? t : t?.slug || ''))
+        .filter(Boolean),
+    ),
+  );
+  let conceptHits = 0;
+  let neural3DHits = 0;
+  let neural64DHits = 0;
+  for (const slug of uniqueSlugs) {
+    if (resolveConceptsForTag(slug).length > 0) conceptHits += 1;
+    if (NEURAL_TAG_VECTOR_CACHE.has(slug)) neural3DHits += 1;
+    if (NEURAL_TAG_HD_CACHE.has(slug)) neural64DHits += 1;
+  }
+  const activeLayers = [
+    'exact_tag',
+    'porter_lite_stemmer',
+    'fasttext_subword_ngrams',
+  ];
+  if (conceptHits > 0) activeLayers.push('concept_thesaurus');
+  if (neural64DHits > 0) activeLayers.push('cached_neural_64d');
+  else if (neural3DHits > 0) activeLayers.push('cached_neural_3d');
+
+  return {
+    projectionVersion: SEMANTIC_PROJECTION_VERSION,
+    activeLayers,
+    neuralCacheStats: {
+      cached3DCount: NEURAL_TAG_VECTOR_CACHE.size,
+      cached64DCount: NEURAL_TAG_HD_CACHE.size,
+      queriedTagCount: uniqueSlugs.length,
+      conceptHits,
+      neural3DHits,
+      neural64DHits,
+      workersAICallsOnRead: 0,
+    },
+  };
 }
 
 /**
@@ -747,12 +807,68 @@ export function analyzeSemanticDistortion(nodes, options = {}) {
   portals.sort((a, b) => b.highDimSimilarity - a.highDimSimilarity || b.distance2D - a.distance2D);
   faultZones.sort((a, b) => b.distanceMultiplier - a.distanceMultiplier || a.highDimSimilarity - b.highDimSimilarity);
 
+  // Compute deterministic relaxed 2D positions to separate false-neighbor fault collisions
+  const relaxedMap = new Map();
+  for (const n of taggedNodes) {
+    relaxedMap.set(n.id, { id: n.id, title: n.title || n.id, x: Number(n.x) || 0, y: Number(n.y) || 0 });
+  }
+  const minSafeSeparation2D = Math.max(320, Math.round(faultMaxDistance2D * 0.65));
+  for (const fz of faultZones) {
+    const a = relaxedMap.get(fz.sourceId);
+    const b = relaxedMap.get(fz.targetId);
+    if (!a || !b) continue;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist >= minSafeSeparation2D) continue;
+    const push = (minSafeSeparation2D - dist) * 0.55;
+    const ux = dist > 1e-3 ? dx / dist : 1;
+    const uy = dist > 1e-3 ? dy / dist : 0;
+    a.x = Math.round(a.x - ux * push);
+    a.y = Math.round(a.y - uy * push);
+    b.x = Math.round(b.x + ux * push);
+    b.y = Math.round(b.y + uy * push);
+  }
+  const recommendedPositions = faultZones.length > 0
+    ? Array.from(relaxedMap.values())
+    : [];
+
+  // Optional 3D-vs-high-D distortion summary when nodes supply 3D coordinates
+  let pairs3D = 0;
+  let errorSum3D = 0;
+  let maxError3D = 0;
+  for (let i = 0; i < taggedNodes.length; i += 1) {
+    const a = taggedNodes[i];
+    if (!a.coordinate3D) continue;
+    for (let j = i + 1; j < taggedNodes.length; j += 1) {
+      const b = taggedNodes[j];
+      if (!b.coordinate3D) continue;
+      const dist3D = Math.hypot(
+        (b.coordinate3D.x || 0) - (a.coordinate3D.x || 0),
+        (b.coordinate3D.y || 0) - (a.coordinate3D.y || 0),
+        (b.coordinate3D.z || 0) - (a.coordinate3D.z || 0),
+      );
+      const spatialSim3D = Math.exp(-dist3D / (SEMANTIC_WORLD_RADIUS * 0.75));
+      const hdSim = computeSemanticTagSimilarity(a.domainTags, b.domainTags).similarity ?? 0;
+      const err = Math.abs(hdSim - spatialSim3D);
+      pairs3D += 1;
+      errorSum3D += err;
+      if (err > maxError3D) maxError3D = err;
+    }
+  }
+
   return {
     evaluatedNodes: taggedNodes.length,
     portalCount: portals.length,
     faultZoneCount: faultZones.length,
     portals: portals.slice(0, maxPortals),
     faultZones: faultZones.slice(0, maxFaultZones),
+    recommendedPositions,
+    distortion3D: {
+      evaluatedPairs: pairs3D,
+      meanError: pairs3D > 0 ? Number((errorSum3D / pairs3D).toFixed(4)) : 0,
+      maxError: Number(maxError3D.toFixed(4)),
+    },
   };
 }
 

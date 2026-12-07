@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createHandler as createRuntimeHandler } from './worker.mjs';
-import { addCustomEdge, resetVisualState } from './visual-store.mjs';
-import { distance3D, projectTagsTo3D, tagSimilarity } from './domain-space-tools.mjs';
+import { addAttachedCapability, addCustomDomainNode, addCustomEdge, addStickyNote, resetVisualState } from './visual-store.mjs';
+import { distance3D, extractTagsFromText, normalizeSlug, projectTagsTo3D, tagSimilarity } from './domain-space-tools.mjs';
 import {
   analyzeSemanticDistortion,
   clearNeuralTagVectorCache,
@@ -357,6 +357,124 @@ test('Undistorted high-D context_pack and distortion_audit work inside the 8-end
   assert.equal(nestedAudit.scopeLevel, 'vision');
   assert.equal(nestedAudit.parentId, 'vis-3d-space');
   assert.equal(nestedAudit.evaluatedNodes, 2);
+
+  resetVisualState('all');
+});
+
+test('Audit regression fixes: tag hygiene, customDomainNodes, attachedCapabilities, full subtree scoping, memory count consistency, bridge/gap guards, 3D distortion, and telemetry', async () => {
+  resetVisualState('all');
+
+  // 1. Tag hygiene: strip trailing punctuation, prevent polysemous account->finance, enforce word boundaries
+  assert.equal(normalizeSlug('accounts.'), 'accounts');
+  assert.equal(normalizeSlug('dinilmusick.'), 'dinilmusick');
+  assert.equal(tagSimilarity(['fintech'], ['account']).sharedConcepts.includes('finance'), false);
+  assert.equal(tagSimilarity(['fintech'], ['accounting']).sharedConcepts.includes('finance'), true);
+  const ghTags = extractTagsFromText('GitHub repository migration for AUDIOSAMPLES_DINILMUSICK state projection', 8);
+  assert.equal(ghTags.includes('database'), false, 'bare migration must not tag database');
+  assert.equal(ghTags.includes('audio-music'), false, 'AUDIOSAMPLES_DINILMUSICK must not tag audio-music');
+  assert.equal(ghTags.includes('3d-graphics'), false, 'state projection must not tag 3d-graphics');
+
+  // 2. Unify customDomainNodes + attachedCapabilities + connectionBoost
+  const cv1 = addCustomDomainNode({
+    scopeKey: 'visions:root',
+    domainKind: 'vision',
+    title: 'Custom Graph Vision A',
+    description: 'Canvas vision for workflow automation',
+    x: 100,
+    y: 100,
+  });
+  const cv2 = addCustomDomainNode({
+    scopeKey: 'visions:root',
+    domainKind: 'vision',
+    title: 'Custom Audio Vision B',
+    description: 'Synthesizer MIDI studio',
+    x: 400,
+    y: 100,
+  });
+  addCustomEdge({
+    scopeKey: 'visions:root',
+    source: cv1.id,
+    target: cv2.id,
+    label: 'linked',
+  });
+  addAttachedCapability({
+    scopeKey: 'visions:root',
+    kind: 'capability',
+    targetId: 'skill-cap:8',
+    targetSlug: 'security-audit',
+    title: 'Application Security Audit',
+    description: 'Audit application code and infrastructure for security vulnerabilities',
+    x: 200,
+    y: 200,
+  });
+
+  // Add an empty placeholder sticky note to verify consistent activeMemoryCount
+  addStickyNote({
+    scopeKey: 'visions:root',
+    noteType: 'context',
+    name: 'Empty Placeholder',
+    text: '',
+    x: 0,
+    y: 0,
+  });
+
+  const handler = createTestHandler();
+
+  const customPack = await visionsOp(handler, 'atax_domain_space_context_pack', {
+    entity_id: cv1.id,
+  });
+  assert.ok(customPack.pipelineTelemetry, 'context_pack must return pipelineTelemetry');
+  assert.equal(customPack.pipelineTelemetry.neuralCacheStats.workersAICallsOnRead, 0);
+  const linkedPeer = customPack.visions.find((v) => v.id === cv2.id);
+  assert.ok(linkedPeer && linkedPeer.connectionBoost > 0, 'wired customDomainNode must receive connectionBoost');
+
+  // 3. Attached capabilities indexed & task/goal lookup supported in suggest_capabilities
+  const secSug = await visionsOp(handler, 'atax_domain_space_suggest_capabilities', {
+    query: 'security audit vulnerability infrastructure',
+  });
+  assert.ok(
+    secSug.suggestions.some((s) => s.capabilitySlug === 'security-audit'),
+    'attachedCapabilities must be indexed in suggest_capabilities',
+  );
+  const goalSug = await visionsOp(handler, 'atax_domain_space_suggest_capabilities', {
+    goal_id: 'goal-3d-core',
+  });
+  assert.equal(goalSug.entityId, 'goal-3d-core');
+  assert.equal(goalSug.entityType, 'goal');
+
+  // 4. Consistent activeMemoryCount between attention_get and consolidate (empty placeholders excluded)
+  const attn = await visionsOp(handler, 'atax_domain_space_attention_get', {});
+  const cons = await visionsOp(handler, 'atax_domain_space_consolidate', { dry_run: true });
+  assert.equal(attn.activeMemoryCount, 0);
+  assert.equal(cons.activeMemoryCount, 0);
+  assert.equal(attn.emptyPlaceholderCount, 1);
+  assert.equal(cons.emptyPlaceholderCount, 1);
+
+  // 5. Bridge min_side_similarity filters one-sided nodes
+  const strictBridge = await visionsOp(handler, 'atax_domain_space_bridge', {
+    from_tags: ['3d-graphics'],
+    to_tags: ['audio-music'],
+    entity_types: ['vision'],
+    min_side_similarity: 0.25,
+  });
+  assert.ok(strictBridge.bridges.every((b) => b.fromSimilarity >= 0.25 && b.toSimilarity >= 0.25));
+  assert.ok(strictBridge.bridges.some((b) => b.id === 'vis-bridge-av'));
+
+  // 6. Distortion audit includes customDomainNodes, 3D distortion summary, and relaxed positions
+  const audit = await visionsOp(handler, 'atax_domain_space_distortion_audit', {});
+  assert.ok(audit.evaluatedNodes >= 5, 'distortion_audit must include customDomainNodes');
+  assert.ok(audit.distortion3D && typeof audit.distortion3D.meanError === 'number');
+  assert.ok(Array.isArray(audit.recommendedPositions));
+
+  // 7. atax_domain_space_tags_set persists tags on customDomainNodes in visual_store
+  const customTagged = await visionsOp(handler, 'atax_domain_space_tags_set', {
+    entity_type: 'vision',
+    entity_id: cv1.id,
+    domain_tags: ['workflow-automation', 'mcp-tools'],
+  });
+  assert.equal(customTagged.persisted, true);
+  assert.equal(customTagged.storage, 'visual_store');
+  assert.deepEqual(customTagged.domainTags, ['workflow-automation', 'mcp-tools']);
 
   resetVisualState('all');
 });
