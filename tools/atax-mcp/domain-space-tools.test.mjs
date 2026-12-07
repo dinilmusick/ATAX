@@ -466,5 +466,15 @@ test('Audit regression fixes: tag hygiene, customDomainNodes, attachedCapabiliti
   assert.ok(audit.distortion3D && typeof audit.distortion3D.meanError === 'number');
   assert.ok(Array.isArray(audit.recommendedPositions));
 
+  // 7. atax_domain_space_tags_set persists tags on customDomainNodes in visual_store
+  const customTagged = await visionsOp(handler, 'atax_domain_space_tags_set', {
+    entity_type: 'vision',
+    entity_id: cv1.id,
+    domain_tags: ['workflow-automation', 'mcp-tools'],
+  });
+  assert.equal(customTagged.persisted, true);
+  assert.equal(customTagged.storage, 'visual_store');
+  assert.deepEqual(customTagged.domainTags, ['workflow-automation', 'mcp-tools']);
+
   resetVisualState('all');
 });
