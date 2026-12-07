@@ -33,7 +33,7 @@ import {
 } from './ci-allocator.mjs';
 import { normalizeProviderManifestToServices } from './service-environment-adapter.mjs';
 import { selectRotatedAccount } from './account-rotator.mjs';
-import { buildFmrlCloudWorkspacePlan } from './fmrl-orchestrator.mjs';
+import { buildFmrlCloudWorkspacePlan, executeFmrlClosedLoop } from './fmrl-orchestrator.mjs';
 import { getVisualState, mergeCapabilitiesWithStore } from './visual-store.mjs';
 import { extractTagsFromText, tagSimilarity } from './domain-space-tools.mjs';
 
@@ -197,6 +197,7 @@ export const unifiedTools = [
     schema({
       provider: { type: 'string', maxLength: 64 },
       capability: { type: 'string', maxLength: 64 },
+      refresh_stale: { type: 'boolean', description: 'When true, also refreshes stale cached usage snapshots in parallel.' },
     }),
     async (a, db, p, ctx) => {
       const usageRows = await safeLoadUsageRows(db, p);
@@ -204,7 +205,11 @@ export const unifiedTools = [
       const needsRefresh = accounts.filter((acc) => {
         if (!acc.enabled) return false;
         const snaps = Object.values(acc.usageSnapshots || {});
-        return snaps.length === 0 || snaps.every((s) => s?.confidence === 'unavailable');
+        if (snaps.length === 0) return true;
+        if (a.refresh_stale) {
+          return snaps.every((s) => s?.confidence === 'unavailable' || s?.confidence === 'stale');
+        }
+        return snaps.every((s) => s?.confidence === 'unavailable');
       });
       if (needsRefresh.length > 0 && ctx.fetcher) {
         await Promise.allSettled(
@@ -370,13 +375,15 @@ export const unifiedTools = [
 
   tool(
     'atax_capacity_usage',
-    'Query live or cached native-unit quota and capacity usage without fabricating unknown totals or converting units artificially.',
+    'Query live or cached native-unit quota and capacity usage without fabricating unknown totals or converting units artificially. Supports parallel stale-only batch refresh.',
     'atax:read',
     schema({
       provider: { type: 'string', maxLength: 64 },
       account: { type: 'string', maxLength: 48 },
       capability: { type: 'string', maxLength: 64 },
       refresh: { type: 'boolean' },
+      stale_only: { type: 'boolean', description: 'When refresh=true, only probe accounts whose snapshots are stale or unavailable.' },
+      max_age_seconds: { type: 'integer', minimum: 60, maximum: 86400, description: 'Optional staleness threshold in seconds (default 900).' },
     }),
     async (a, db, p, ctx) => {
       if (a.provider) {
@@ -396,30 +403,50 @@ export const unifiedTools = [
       }
       const usageRows = await safeLoadUsageRows(db, p);
       const accounts = buildUnifiedAccounts(ctx.env, p, usageRows);
-      const snapshots = [];
-      for (const acc of accounts) {
+      const maxAgeSec = typeof a.max_age_seconds === 'number' ? a.max_age_seconds : 900;
+      const nowMs = Date.now();
+      const targets = accounts.filter((acc) => {
         const manifest = getProviderManifest(acc.provider);
         const cap = a.capability || manifest?.capabilities?.[0] || 'compute';
-        if (a.capability && !acc.capabilities?.[cap]) continue;
-        if (a.refresh) {
-          try {
-            const entry = resolveUnifiedCredential(ctx.env, p, acc.provider, acc.alias);
-            const live = await fetchProviderUsageSnapshot({ ...entry, capability: cap }, ctx.fetcher);
-            await safePersistUsage(db, p, acc.provider, acc.alias, live.capability || cap, live);
-            snapshots.push({ provider: acc.provider, alias: acc.alias, snapshot: live });
-            continue;
-          } catch {
-            // Fall through to cached/normalized snapshot
+        return !a.capability || Boolean(acc.capabilities?.[cap]);
+      });
+
+      let refreshedCount = 0;
+      const snapshots = await Promise.all(
+        targets.map(async (acc) => {
+          const manifest = getProviderManifest(acc.provider);
+          const cap = a.capability || manifest?.capabilities?.[0] || 'compute';
+          const existing = acc.usageSnapshots?.[cap] || Object.values(acc.usageSnapshots || {})[0];
+          const normalizedExisting = normalizeUsageSnapshot(
+            existing ? { ...existing, capability: cap, max_age_seconds: maxAgeSec } : { capability: cap, max_age_seconds: maxAgeSec },
+            manifest,
+            nowMs
+          );
+          const shouldRefresh =
+            Boolean(a.refresh) &&
+            acc.enabled !== false &&
+            (!a.stale_only || normalizedExisting.confidence === 'unavailable' || normalizedExisting.confidence === 'stale');
+
+          if (shouldRefresh && ctx.fetcher) {
+            try {
+              const entry = resolveUnifiedCredential(ctx.env, p, acc.provider, acc.alias);
+              const live = await fetchProviderUsageSnapshot({ ...entry, capability: cap }, ctx.fetcher);
+              await safePersistUsage(db, p, acc.provider, acc.alias, live.capability || cap, live);
+              refreshedCount += 1;
+              return { provider: acc.provider, alias: acc.alias, refreshed: true, snapshot: live };
+            } catch {
+              // Fall through to cached/normalized snapshot
+            }
           }
-        }
-        const existing = acc.usageSnapshots?.[cap] || Object.values(acc.usageSnapshots || {})[0];
-        snapshots.push({
-          provider: acc.provider,
-          alias: acc.alias,
-          snapshot: normalizeUsageSnapshot(existing ? { ...existing, capability: cap } : { capability: cap }, manifest),
-        });
-      }
-      return { count: snapshots.length, snapshots };
+          return {
+            provider: acc.provider,
+            alias: acc.alias,
+            refreshed: false,
+            snapshot: normalizedExisting,
+          };
+        })
+      );
+      return { count: snapshots.length, refreshed_count: refreshedCount, snapshots };
     }
   ),
 
@@ -1050,7 +1077,7 @@ export const unifiedTools = [
 
   tool(
     'atax_capability_fmrl_plan',
-    'Build a complete zero-local-machine multi-cloud FMRL development workspace plan across CI/Test (CircleCI/GitLab/Azure/Bitbucket/GitHub), Preview Deploy (Cloudflare/Vercel/Fly/Render), Cloud Shell & Headless Browser Debug (Google Cloud Shell/Cloudflare Browser Rendering), and AI Repair (rotated inference accounts).',
+    'Build a complete zero-local-machine multi-cloud FMRL development workspace plan across CI/Test (CircleCI/GitLab/Azure/Bitbucket/GitHub + push-mirror bridges), Preview Deploy (Cloudflare/Vercel/Fly/Render/Northflank/Railway), Preview Database (Neon/Supabase branching), Cloud Shell & Ephemeral Dev Containers + Headless Browser Debug, and AI Repair (rotated inference accounts).',
     'atax:read',
     schema({
       repository: { type: 'string', maxLength: 256, description: 'Target repository owner/name (e.g. dinilmusick/ATAX)' },
@@ -1059,8 +1086,11 @@ export const unifiedTools = [
       visibility: { type: 'string', enum: ['public', 'private'], description: 'Repository visibility (default private)' },
       source_provider: { type: 'string', maxLength: 64, description: 'VCS source provider (default github)' },
       preview_url: { type: 'string', maxLength: 2048, description: 'Optional deployed preview URL for headless browser debugging' },
+      required_secret_keys: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 120 }, description: 'Optional non-secret env var keys to include in account-agnostic failover sync contract' },
       preferred_ci_providers: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 64 } },
       preferred_preview_providers: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 64 } },
+      preferred_db_providers: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 64 } },
+      preferred_workspace_providers: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 64 } },
       preferred_debug_providers: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 64 } },
       preferred_inference_providers: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 64 } },
     }),
@@ -1074,10 +1104,62 @@ export const unifiedTools = [
         visibility: a.visibility || 'private',
         sourceProvider: a.source_provider || 'github',
         previewUrl: a.preview_url || null,
+        ...(Array.isArray(a.required_secret_keys) ? { requiredSecretKeys: a.required_secret_keys } : {}),
         ...(Array.isArray(a.preferred_ci_providers) ? { preferredCiProviders: a.preferred_ci_providers } : {}),
         ...(Array.isArray(a.preferred_preview_providers) ? { preferredPreviewProviders: a.preferred_preview_providers } : {}),
+        ...(Array.isArray(a.preferred_db_providers) ? { preferredDbProviders: a.preferred_db_providers } : {}),
+        ...(Array.isArray(a.preferred_workspace_providers) ? { preferredWorkspaceProviders: a.preferred_workspace_providers } : {}),
         ...(Array.isArray(a.preferred_debug_providers) ? { preferredDebugProviders: a.preferred_debug_providers } : {}),
         ...(Array.isArray(a.preferred_inference_providers) ? { preferredInferenceProviders: a.preferred_inference_providers } : {}),
+      });
+    }
+  ),
+
+  tool(
+    'atax_capability_fmrl_orchestrate',
+    'Execute a closed-loop zero-local-machine FMRL development cycle: build the 5-plane plan, optionally refresh stale/unavailable provider quotas in parallel, and optionally dispatch CI with automatic failover.',
+    'atax:write',
+    schema({
+      mode: { type: 'string', enum: ['plan', 'preflight_refresh', 'dispatch_ci'], description: 'Orchestration mode (default plan)' },
+      repository: { type: 'string', maxLength: 256, description: 'Target repository owner/name (e.g. dinilmusick/ATAX)' },
+      branch: { type: 'string', maxLength: 120, description: 'Target branch name (default main)' },
+      ref: { type: 'string', maxLength: 64, description: 'Optional exact commit SHA' },
+      visibility: { type: 'string', enum: ['public', 'private'], description: 'Repository visibility (default private)' },
+      source_provider: { type: 'string', maxLength: 64, description: 'VCS source provider (default github)' },
+      workflow: { type: 'string', maxLength: 160, description: 'Optional CI workflow filename' },
+      preview_url: { type: 'string', maxLength: 2048, description: 'Optional preview URL for headless browser verification' },
+      required_secret_keys: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 120 } },
+      refresh_stale_quotas: { type: 'boolean', description: 'Refresh stale/unavailable quota snapshots before routing' },
+    }),
+    async (a, db, p, ctx) => {
+      const usageRows = await safeLoadUsageRows(db, p);
+      const accounts = buildUnifiedAccounts(ctx.env, p, usageRows);
+      const mode = a.mode || 'plan';
+      return executeFmrlClosedLoop({
+        accounts,
+        mode,
+        repository: a.repository || null,
+        branch: a.branch || 'main',
+        ref: a.ref || null,
+        visibility: a.visibility || 'private',
+        sourceProvider: a.source_provider || 'github',
+        workflow: a.workflow || null,
+        previewUrl: a.preview_url || null,
+        requiredSecretKeys: Array.isArray(a.required_secret_keys) ? a.required_secret_keys : [],
+        refreshStaleQuotas: a.refresh_stale_quotas ?? mode === 'preflight_refresh',
+        refreshUsageFn: ctx.fetcher
+          ? async (acc) => {
+              const entry = resolveUnifiedCredential(ctx.env, p, acc.provider, acc.alias);
+              const cap = getProviderManifest(acc.provider)?.capabilities?.[0] || 'usage';
+              const live = await fetchProviderUsageSnapshot({ ...entry, capability: cap }, ctx.fetcher);
+              await safePersistUsage(db, p, acc.provider, acc.alias, live.capability || cap, live);
+              return live;
+            }
+          : null,
+        resolveCredential: (prov, alias) => resolveUnifiedCredential(ctx.env, p, prov, alias),
+        fetcher: ctx.fetcher,
+        db,
+        owner: ctx.env?.MCP_GITHUB_OWNER || null,
       });
     }
   ),

@@ -20,6 +20,18 @@ function accountKey(provider, alias) {
   return `${String(provider || '').trim().toLowerCase()}:${String(alias || '').trim().toUpperCase()}`;
 }
 
+function currentCycleKey(nowMs = Date.now(), scope = 'monthly') {
+  const iso = new Date(nowMs).toISOString();
+  if (scope === 'daily') return iso.slice(0, 10);
+  if (scope === 'weekly') {
+    const d = new Date(nowMs);
+    const startOfYear = Date.UTC(d.getUTCFullYear(), 0, 1);
+    const week = Math.floor((nowMs - startOfYear) / (7 * 86_400_000)) + 1;
+    return `${d.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
+  }
+  return iso.slice(0, 7);
+}
+
 function resourceAffinityKey(provider, resourceKey) {
   return `${String(provider || '').trim().toLowerCase()}::${String(resourceKey || '').trim().toLowerCase()}`;
 }
@@ -49,6 +61,8 @@ export function getAccountRotationRecord(state = defaultAccountRotatorState, pro
     activeCount: 0,
     requestsUsed: 0,
     tokensUsed: 0,
+    estimatedUnitsUsed: 0,
+    cycleKey: currentCycleKey(),
     consecutiveErrors: 0,
     healthState: 'healthy',
     rateLimitRemaining: null,
@@ -88,6 +102,67 @@ export function getResourceAccountAffinity(state = defaultAccountRotatorState, p
   if (!state?.resourceAffinity || !provider || !resourceKey) return null;
   const hit = state.resourceAffinity.get(resourceAffinityKey(provider, resourceKey));
   return hit ? { ...hit } : null;
+}
+
+export function acquireAccountLease(
+  state = defaultAccountRotatorState,
+  provider,
+  alias,
+  nowMs = Date.now(),
+) {
+  if (!state?.accounts || !provider || !alias) return null;
+  const k = accountKey(provider, alias);
+  const prev = getAccountRotationRecord(state, provider, alias);
+  const next = {
+    ...prev,
+    activeCount: Math.max(0, Number(prev.activeCount || 0)) + 1,
+    lastUsedAt: new Date(nowMs).toISOString(),
+  };
+  state.accounts.set(k, next);
+  return { ...next };
+}
+
+export function releaseAccountLease(
+  state = defaultAccountRotatorState,
+  provider,
+  alias,
+) {
+  if (!state?.accounts || !provider || !alias) return null;
+  const k = accountKey(provider, alias);
+  const prev = getAccountRotationRecord(state, provider, alias);
+  const next = {
+    ...prev,
+    activeCount: Math.max(0, Number(prev.activeCount || 0) - 1),
+  };
+  state.accounts.set(k, next);
+  return { ...next };
+}
+
+/**
+ * Records estimated native-unit consumption for providers without a live GET balance endpoint
+ * (e.g. GitHub personal Actions minutes, CircleCI credits, AI Studio RPM, Render instance-hours).
+ * Automatically resets when the billing cycle rolls over.
+ */
+export function recordEstimatedBurn(
+  state = defaultAccountRotatorState,
+  provider,
+  alias,
+  { units = 1, scope = 'monthly', nowMs = Date.now() } = {},
+) {
+  if (!state?.accounts || !provider || !alias) return null;
+  const k = accountKey(provider, alias);
+  const prev = getAccountRotationRecord(state, provider, alias);
+  const cycleKey = currentCycleKey(nowMs, scope);
+  const rolledOver = prev.cycleKey && prev.cycleKey !== cycleKey;
+  const delta = typeof units === 'number' && Number.isFinite(units) && units > 0 ? units : 0;
+  const next = {
+    ...prev,
+    cycleKey,
+    estimatedUnitsUsed: Number(((rolledOver ? 0 : Number(prev.estimatedUnitsUsed || 0)) + delta).toFixed(4)),
+    lastUsedAt: new Date(nowMs).toISOString(),
+  };
+  state.accounts.set(k, next);
+  return { ...next };
 }
 
 function readHeader(headers, ...names) {
@@ -284,6 +359,33 @@ export function applyRotatorStateToAccounts(
         observed_at: rec.lastUsedAt || baseSnap.observed_at || new Date(nowMs).toISOString(),
         confidence: 'fresh',
       };
+    } else if (capability && rec.estimatedUnitsUsed > 0) {
+      const baseSnap = nextSnapshots[capability] || Object.values(nextSnapshots)[0] || { capability };
+      const hasFreshLive = baseSnap.confidence === 'fresh' && typeof baseSnap.quota_remaining === 'number';
+      if (!hasFreshLive) {
+        const baselineTotal =
+          typeof baseSnap.quota_total === 'number' && baseSnap.quota_total > 0
+            ? baseSnap.quota_total
+            : typeof acc.capabilities?.[capability]?.default_monthly_quota === 'number'
+              ? acc.capabilities[capability].default_monthly_quota
+              : typeof acc.capabilities?.[capability]?.default_weekly_quota === 'number'
+                ? acc.capabilities[capability].default_weekly_quota
+                : null;
+        if (baselineTotal !== null && baselineTotal > 0) {
+          const priorUsed = typeof baseSnap.quota_used === 'number' && Number.isFinite(baseSnap.quota_used) ? baseSnap.quota_used : 0;
+          const totalUsed = Number((priorUsed + rec.estimatedUnitsUsed).toFixed(4));
+          nextSnapshots[capability] = {
+            ...baseSnap,
+            capability,
+            quota_total: baselineTotal,
+            quota_used: totalUsed,
+            quota_remaining: Math.max(0, Number((baselineTotal - totalUsed).toFixed(4))),
+            observed_at: rec.lastUsedAt || new Date(nowMs).toISOString(),
+            source: baseSnap.source && baseSnap.source !== 'unavailable' ? `${baseSnap.source}+burn_ledger` : 'rotator_burn_ledger',
+            confidence: 'estimated_from_observed',
+          };
+        }
+      }
     }
 
     return {
@@ -402,6 +504,7 @@ export async function executeWithAccountRotation({
       continue;
     }
 
+    acquireAccountLease(state, candidate.provider, candidate.alias, nowMs);
     try {
       const response = await invokeFn(candidate, cred);
       const statusCode = typeof response?.statusCode === 'number' ? response.statusCode : 200;
@@ -410,6 +513,17 @@ export async function executeWithAccountRotation({
         statusCode,
         tokensConsumed: response?.tokensConsumed || 0,
         requestsConsumed: response?.requestsConsumed || 1,
+        nowMs,
+      });
+      const unitsConsumed =
+        typeof response?.unitsConsumed === 'number' && response.unitsConsumed > 0
+          ? response.unitsConsumed
+          : typeof response?.requestsConsumed === 'number' && response.requestsConsumed > 0
+            ? response.requestsConsumed
+            : 1;
+      recordEstimatedBurn(state, candidate.provider, candidate.alias, {
+        units: unitsConsumed,
+        scope: candidate.provider === 'cloudflare' ? 'daily' : candidate.provider === 'google_cloud' ? 'weekly' : 'monthly',
         nowMs,
       });
       if (request.resourceKey) {
@@ -452,6 +566,8 @@ export async function executeWithAccountRotation({
         error: msg,
       });
       lastError = msg;
+    } finally {
+      releaseAccountLease(state, candidate.provider, candidate.alias);
     }
   }
 
