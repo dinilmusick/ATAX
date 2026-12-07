@@ -1183,6 +1183,16 @@ export function addCustomDomainNode(item) {
           : 'flow',
     x: Math.round(item.x ?? 300),
     y: Math.round(item.y ?? 300),
+    ...(Array.isArray(item.domainTags)
+      ? {
+          domainTags: Array.from(
+            new Set(item.domainTags.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean))
+          ).slice(0, 24),
+        }
+      : {}),
+    ...(item.domainCoordinate && typeof item.domainCoordinate === 'object'
+      ? { domainCoordinate: item.domainCoordinate }
+      : {}),
   };
   storeState.customDomainNodes = [
     ...storeState.customDomainNodes.filter((n) => n.id !== id),
@@ -1226,6 +1236,16 @@ export function updateCustomDomainNode(id, patch) {
       : {}),
     ...(patch.x !== undefined ? { x: Math.round(patch.x) } : {}),
     ...(patch.y !== undefined ? { y: Math.round(patch.y) } : {}),
+    ...(Array.isArray(patch.domainTags)
+      ? {
+          domainTags: Array.from(
+            new Set(patch.domainTags.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean))
+          ).slice(0, 24),
+        }
+      : {}),
+    ...(patch.domainCoordinate && typeof patch.domainCoordinate === 'object'
+      ? { domainCoordinate: patch.domainCoordinate }
+      : {}),
   };
   storeState.customDomainNodes[idx] = updated;
   saveStoreToDisk();
