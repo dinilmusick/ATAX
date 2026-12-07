@@ -263,8 +263,8 @@ async function browserProbeReport(a, _db, p, ctx) {
   if (!logsRes.ok) throw new Error(`GitHub job logs fetch failed (HTTP ${logsRes.status})`);
   const rawLogs = await logsRes.text();
   const lines = rawLogs.split(/\r?\n/).map(stripTimestampPrefix);
-  const startIdx = lines.findIndex(l => l.includes('=== ATAX_BROWSER_PROBE_REPORT_START ==='));
-  const endIdx = lines.findIndex((l, idx) => idx > startIdx && l.includes('=== ATAX_BROWSER_PROBE_REPORT_END ==='));
+  const startIdx = lines.findIndex(l => l.trim() === '=== ATAX_BROWSER_PROBE_REPORT_START ===');
+  const endIdx = lines.findIndex((l, idx) => idx > startIdx && l.trim() === '=== ATAX_BROWSER_PROBE_REPORT_END ===');
   let parsedReport = null;
   if (startIdx >= 0 && endIdx > startIdx) {
     const jsonBlock = lines.slice(startIdx + 1, endIdx).join('\n');
