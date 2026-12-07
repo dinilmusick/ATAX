@@ -49,6 +49,7 @@ export const HANDLE_ROLE_COLORS = {
   scriptOut: hslToHex(132, 32, 64),
   attachedCapability: hslToHex(168, 34, 63),
   attachedWorkflow: hslToHex(254, 32, 68),
+  execPin: hslToHex(52, 34, 68),
 } as const;
 
 export function getPortTypeHandleColor(dataType?: string | null): string {
@@ -65,6 +66,9 @@ export function getHandleColor(params: {
   const id = (params.handleId || '').trim();
   const role = (params.role || '').trim();
 
+  if (id === 'exec-in' || id === 'exec-out' || id.startsWith('exec-step:') || id.startsWith('exec-out-')) {
+    return HANDLE_ROLE_COLORS.execPin;
+  }
   if (id === 'in-cap:capabilities' || role === 'in-cap' || id === 'out-cap:capabilities') {
     return HANDLE_ROLE_COLORS.capabilities;
   }

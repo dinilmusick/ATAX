@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import type { NodeProps } from '@xyflow/react';
+import { Handle, Position, type NodeProps } from '@xyflow/react';
 import {
   CheckSquare,
   Clock3,
   Code2,
   Cpu,
   ExternalLink,
+  FileCode2,
   ListChecks,
   Lock,
   Play,
@@ -15,7 +16,9 @@ import {
   Square,
   Trash2,
   Unlock,
+  Zap,
 } from 'lucide-react';
+import { HANDLE_ROLE_COLORS } from '../utils/handleColors';
 import type { TaskChecklistStepLink } from '../types/substrate';
 import type { TaskChecklistNodeData } from '../utils/taskGraphInternals';
 import { useATAXTheme } from '../theme/ATAXTheme';
@@ -201,7 +204,7 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
           ? '0 0 0 2px var(--atax-theme-node-border-selected), 0 12px 28px rgba(0,0,0,0.35)'
           : '0 8px 24px rgba(0,0,0,0.22)',
       }}
-      className="relative w-full h-full rounded-sm border-2 flex flex-col overflow-hidden select-none"
+      className="relative w-full h-full rounded-sm border-2 flex flex-col overflow-visible select-none"
     >
       {/* Header (Drag Handle) */}
       <div
@@ -212,7 +215,7 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
           <ListChecks className="w-4 h-4 shrink-0" style={{ color: accent }} />
           <div className="min-w-0">
             <div className="font-mono text-[9px] uppercase tracking-wider truncate" style={{ color: palette.mutedColor }}>
-              {task.readableKey} · Atomic Execution Frontier
+              {task.readableKey} · Code-Mode Action Frontier
             </div>
             <h3 className="font-display text-sm font-bold leading-tight truncate" style={{ color: palette.titleColor }}>
               Plan & Execution Steps
@@ -220,7 +223,57 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
           </div>
         </div>
 
-        <div className="nodrag flex items-center gap-2 shrink-0">
+        <div className="nodrag flex items-center gap-1.5 shrink-0">
+          {isHuman && item.onRunTaskWorkflow && (
+            <Button
+              variant="success"
+              size="xs"
+              data-testid="checklist-run-flow-btn"
+              aria-label="Run task node workflow"
+              title="Execute all numbered action workflows in order"
+              disabled={Boolean(item.isWorkflowRunning)}
+              onClick={() => item.onRunTaskWorkflow?.()}
+              className="px-2 py-0.5 uppercase font-mono text-[10px] font-bold gap-1"
+            >
+              <Play className="w-2.5 h-2.5 fill-current" />
+              {item.isWorkflowRunning ? 'Running…' : 'Run Flow'}
+            </Button>
+          )}
+          {!isHuman && (
+            <span
+              data-testid="checklist-agent-driven-badge"
+              title="Agent task workflows are executed automatically by MCP clients or periodic ATAX agents"
+              style={{
+                borderColor: palette.dividerColor,
+                backgroundColor: palette.trackBg,
+                color: palette.mutedColor,
+              }}
+              className="px-2 py-0.5 rounded-xs border font-mono text-[9px] uppercase tracking-wider"
+            >
+              {item.lastWorkflowRun
+                ? `Agent · ${item.lastWorkflowRun.status}`
+                : 'Agent-Driven'}
+            </span>
+          )}
+          {item.onToggleCompiledCode && (
+            <Button
+              variant="secondary"
+              size="iconXs"
+              themeSurface={false}
+              data-testid="checklist-view-code-btn"
+              aria-label="View compiled Code Mode JS"
+              title="Inspect compiled JavaScript workflow"
+              onClick={() => item.onToggleCompiledCode?.()}
+              style={{
+                borderColor: palette.dividerColor,
+                backgroundColor: palette.trackBg,
+                color: palette.titleColor,
+              }}
+              className="hover:opacity-90"
+            >
+              <FileCode2 className="w-3.5 h-3.5" />
+            </Button>
+          )}
           <span
             data-testid="checklist-progress-badge"
             style={{
@@ -230,7 +283,7 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
             }}
             className="px-2 py-0.5 rounded-xs border font-mono text-[10px] font-bold tabular-nums"
           >
-            {completedCount}/{steps.length} done
+            {completedCount}/{steps.length}
           </span>
           {item.onRefreshWorkspace && (
             <Button
@@ -281,7 +334,7 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
       </form>
 
       {/* Scrollable Steps List */}
-      <div className="nodrag nowheel flex-1 min-h-0 overflow-y-auto px-3.5 py-2 space-y-2">
+      <div className="nodrag nowheel flex-1 min-h-0 overflow-y-auto overflow-x-visible px-3.5 py-2 space-y-2">
         {steps.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-4 py-6 text-[#89776B] space-y-1.5">
             <ListChecks className="w-7 h-7 opacity-45" />
@@ -289,7 +342,7 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
               No atomic steps planned yet.
             </p>
             <p className="font-sans text-[11px] max-w-[340px]">
-              Add line-by-line steps above and attach capabilities, JS script nodes, or external links to build the execution plan & audit history.
+              Add numbered actions above, then wire each action&apos;s ⚡ execution pin to capabilities, JS scripts, and intra-task eval gates.
             </p>
           </div>
         ) : (
@@ -297,21 +350,51 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
             const linkedScripts = (step.scriptNodeIds || [])
               .map((sid) => item.availableScripts.find((sc) => sc.id === sid))
               .filter((sc): sc is NonNullable<typeof sc> => Boolean(sc));
+            const liveStepResult = item.lastWorkflowRun?.stepResults.find((sr) => sr.stepId === step.id);
+            const runStatus = liveStepResult?.status || step.lastRunStatus || null;
+            const runOutput = liveStepResult?.serializedOutput ?? step.lastOutput ?? null;
+            const runError = liveStepResult?.error ?? step.lastError ?? null;
 
             return (
               <div
                 key={step.id}
                 data-testid={`checklist-step-${step.id}`}
                 data-completed={step.completed ? 'true' : 'false'}
+                data-run-status={runStatus || 'idle'}
                 style={
-                  step.completed
+                  runStatus === 'failed'
                     ? undefined
-                    : { backgroundColor: palette.trackBg, borderColor: palette.dividerColor }
+                    : step.completed
+                      ? undefined
+                      : { backgroundColor: palette.trackBg, borderColor: palette.dividerColor }
                 }
-                className={`p-2 rounded-xs border transition-colors ${
-                  step.completed ? 'bg-[#081A14]/75 border-[#10B981]/45 text-[#ECFDF5]' : ''
+                className={`relative p-2 pr-5 rounded-xs border transition-colors ${
+                  runStatus === 'failed'
+                    ? 'bg-[#2A0E0E]/85 border-[#F87171]/60 text-[#FECACA]'
+                    : step.completed
+                      ? 'bg-[#081A14]/75 border-[#10B981]/45 text-[#ECFDF5]'
+                      : ''
                 }`}
               >
+                {/* Per-action Execution Pin (⚡) — starts a node workflow from this numbered action */}
+                <Handle
+                  id={`exec-step:${step.id}`}
+                  type="source"
+                  position={Position.Right}
+                  title={`Action #${index + 1} Execution Pin (⚡) — drag to connect capability, script, or eval workflow`}
+                  style={{
+                    top: '50%',
+                    right: '-18px',
+                    backgroundColor:
+                      runStatus === 'failed'
+                        ? '#F87171'
+                        : runStatus === 'passed'
+                          ? '#34D399'
+                          : HANDLE_ROLE_COLORS.execPin,
+                    borderColor: 'var(--atax-theme-handle-border)',
+                  }}
+                  className="!w-3.5 !h-3.5 !border-2 !rounded-xs cursor-crosshair"
+                />
                 <div className="flex items-start gap-2">
                   <Button
                     variant="ghost"
@@ -355,6 +438,19 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                           {step.completedBy ? ` · ${step.completedBy}` : ''}
                         </span>
                       )}
+                      {isHuman && item.onRunStepWorkflow && (
+                        <Button
+                          variant="ghost"
+                          size="icon2xs"
+                          data-testid={`checklist-run-step-${step.id}`}
+                          aria-label={`Run step ${index + 1} workflow`}
+                          title={`Run Action #${index + 1} workflow`}
+                          onClick={() => item.onRunStepWorkflow?.(step.id)}
+                          className="text-[#FACC15] hover:text-[#FEF08A] hover:bg-transparent shrink-0"
+                        >
+                          <Zap className="w-3.5 h-3.5" />
+                        </Button>
+                      )}
                       <Button
                         variant="ghost"
                         size="icon2xs"
@@ -366,6 +462,18 @@ export const TaskChecklistNode = React.memo(function TaskChecklistNode({
                         <Trash2 className="w-3.5 h-3.5" />
                       </Button>
                     </div>
+
+                    {(runError || runOutput) && (
+                      <div
+                        data-testid={`checklist-step-trace-${step.id}`}
+                        className={`pl-4 font-mono text-[10px] truncate ${
+                          runError ? 'text-[#FCA5A5]' : 'text-[#6EE7B7]'
+                        }`}
+                        title={runError || runOutput || ''}
+                      >
+                        {runError ? `✕ ${runError}` : `= ${runOutput}`}
+                      </div>
+                    )}
 
                     {/* Linked Capabilities, ScriptNodes, and External URLs */}
                     <div className="flex flex-wrap items-center gap-1.5 pl-4">

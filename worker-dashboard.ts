@@ -8,6 +8,7 @@ import { createSubstrateService } from './server/supabaseSubstrate.ts';
 import { createSubstrateEventsResponse } from './server/supabaseRealtimeBridge.ts';
 import { canonicalizeAppUrl, createAtaxWorkerRegistry } from './server/ataxWorkerRegistry';
 import { executeAtaxWorkTrigger, spawnAndRoamAgents, syncInferenceCapacity } from './server/ataxInferenceTrickle';
+import { executeStoredTaskWorkflow } from './server/taskWorkflowService.ts';
 import { inspectSupabaseConnection } from './server/supabaseVault.ts';
 import { handleConsentApi, renderConsentPage } from './server/oauthConsent.ts';
 import {
@@ -191,6 +192,13 @@ export function createDashboardWorker(
           ...env,
           __spawnAndRoamAgents: (opts: { maxAgents?: number; maxCyclesPerAgent?: number } = {}) =>
             spawnAndRoamAgents(env, opts),
+          __executeTaskWorkflow: (opts: {
+            taskId: string;
+            onlyStepId?: string | null;
+            taskTitle?: string;
+            evalScript?: string;
+            actorLabel?: string;
+          }) => executeStoredTaskWorkflow(typedEnv, opts),
         };
         const response = await mcpHandler(request, mcpEnv, ctx);
         if (url.pathname === '/mcp' && getVisualState().updatedAt !== beforeUpdatedAt) {
