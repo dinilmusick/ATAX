@@ -144,6 +144,10 @@ import {
   type AutocompleteNodeCandidate,
 } from '../utils/domainSpace';
 import {
+  analyzeSemanticDistortion,
+  type SemanticFaultZone,
+} from '../../shared/semantic-nlp-kernel.mjs';
+import {
   computeDeadlineHighlight,
   getContrastTextPalette,
 } from '../utils/deadlineHighlight';
@@ -789,6 +793,35 @@ const AgentRoamNode = React.memo(function AgentRoamNode({ data }: NodeProps) {
   );
 });
 
+const FaultZoneNode = React.memo(function FaultZoneNode({ data }: NodeProps) {
+  const fz = data as unknown as SemanticFaultZone;
+  const simPct = Math.round((fz.highDimSimilarity ?? 0) * 100);
+  const title = `False neighbor barrier: ${fz.sourceTitle} ↔ ${fz.targetTitle} appear close in 2D (${fz.distance2D}px), but are ${fz.distanceMultiplier}× farther apart in true high-D semantic space (${simPct}% similarity).`;
+  return (
+    <div
+      className="relative flex items-center justify-center pointer-events-none select-none"
+      style={{ width: 140, height: 48 }}
+      data-testid="semantic-fault-zone-node"
+    >
+      <div
+        aria-hidden="true"
+        className="absolute w-32 h-3 rounded-full border border-dashed border-amber-400/70 bg-amber-500/15"
+        style={{
+          transform: `rotate(${fz.bisectorAngleDeg}deg)`,
+          backgroundImage:
+            'repeating-linear-gradient(45deg, rgba(245,158,11,0.22) 0px, rgba(245,158,11,0.22) 4px, transparent 4px, transparent 8px)',
+        }}
+      />
+      <div
+        title={title}
+        className="relative z-10 pointer-events-auto px-2 py-0.5 rounded-full border border-amber-400/80 bg-[#1B120F]/95 text-amber-300 font-mono text-[10px] font-semibold shadow-md whitespace-nowrap"
+      >
+        ×{fz.distanceMultiplier} warp
+      </div>
+    </div>
+  );
+});
+
 const nodeTypes = {
   visionNode: VisionNode,
   goalNode: GoalNode,
@@ -805,6 +838,7 @@ const nodeTypes = {
   evalFlowNode: EvalFlowNode,
   stickyNoteNode: StickyNoteNode,
   groupBoxNode: GroupBoxNode,
+  faultZoneNode: FaultZoneNode,
 };
 
 const edgeTypes = {
@@ -930,6 +964,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   const [semanticSearchQuery, setSemanticSearchQuery] = useState('');
   const [semanticSearchOpen, setSemanticSearchOpen] = useState(false);
   const [semanticActionNotice, setSemanticActionNotice] = useState<string | null>(null);
+  const [showWarpOverlay, setShowWarpOverlay] = useState(false);
   const [activeAgents, setActiveAgents] = useState<AgentInstanceRecord[]>([]);
   const [roamTick, setRoamTick] = useState(0);
   const [spawningAgents, setSpawningAgents] = useState(false);
@@ -5123,6 +5158,102 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     );
   };
 
+  const semanticDistortion = useMemo(() => {
+    if (navScope.level !== 'root' || !substrateData?.visions?.length) {
+      return { evaluatedNodes: 0, portalCount: 0, faultZoneCount: 0, portals: [], faultZones: [] };
+    }
+    const posById = new Map(nodes.map((n) => [n.id, n.position]));
+    const visionItems = substrateData.visions.map((v) => {
+      const p = posById.get(v.id) ?? v.position ?? { x: 0, y: 0 };
+      const tags = resolveVisionTagEntries(v).map((t) => t.slug);
+      return {
+        id: v.id,
+        title: v.title,
+        x: p.x + VISION_NODE_SIZE.width / 2,
+        y: p.y + VISION_NODE_SIZE.height / 2,
+        domainTags: tags,
+      };
+    });
+    return analyzeSemanticDistortion(visionItems, {
+      portalMinSim: 0.55,
+      portalMinDistance2D: 620,
+      faultMaxDistance2D: 740,
+      faultMaxSim: 0.25,
+      maxPortals: 18,
+      maxFaultZones: 18,
+    });
+  }, [navScope.level, substrateData, nodes]);
+
+  const selectedVisionId =
+    activeSelectedItem?.kind === 'vision' ? activeSelectedItem.data.id : null;
+
+  const activePortals = useMemo(() => {
+    if (navScope.level !== 'root') return [];
+    if (showWarpOverlay) return semanticDistortion.portals;
+    if (!selectedVisionId) return [];
+    return semanticDistortion.portals.filter(
+      (p) => p.sourceId === selectedVisionId || p.targetId === selectedVisionId
+    );
+  }, [navScope.level, showWarpOverlay, selectedVisionId, semanticDistortion.portals]);
+
+  const activeFaultZones = useMemo(() => {
+    if (navScope.level !== 'root') return [];
+    if (showWarpOverlay) return semanticDistortion.faultZones;
+    if (!selectedVisionId) return [];
+    return semanticDistortion.faultZones.filter(
+      (f) => f.sourceId === selectedVisionId || f.targetId === selectedVisionId
+    );
+  }, [navScope.level, showWarpOverlay, selectedVisionId, semanticDistortion.faultZones]);
+
+  const renderedNodes = useMemo(() => {
+    if (activeFaultZones.length === 0) return nodes;
+    const faultNodes: Node[] = activeFaultZones.map((fz) => ({
+      id: fz.id,
+      type: 'faultZoneNode',
+      position: { x: fz.midX - 70, y: fz.midY - 24 },
+      draggable: false,
+      selectable: false,
+      connectable: false,
+      zIndex: 6,
+      style: { width: 140, height: 48, pointerEvents: 'none' },
+      data: { ...fz, disableFloat: true },
+    }));
+    return [...nodes, ...faultNodes];
+  }, [nodes, activeFaultZones]);
+
+  const renderedEdges = useMemo(() => {
+    if (activePortals.length === 0) return edges;
+    const portalEdges: Edge[] = activePortals.map((p) => ({
+      id: p.id,
+      source: p.sourceId,
+      target: p.targetId,
+      type: 'default',
+      animated: true,
+      selectable: false,
+      focusable: false,
+      zIndex: 18,
+      label: `◉ ${Math.round(p.highDimSimilarity * 100)}% portal`,
+      style: {
+        stroke: '#06B6D4',
+        strokeWidth: 2,
+        strokeDasharray: '6 4',
+        opacity: 0.85,
+      },
+      labelStyle: {
+        fill: '#67E8F9',
+        fontSize: 10,
+        fontFamily: 'JetBrains Mono, ui-monospace, monospace',
+        fontWeight: 600,
+      },
+      labelBgStyle: {
+        fill: '#0F172A',
+        fillOpacity: 0.92,
+      },
+      labelBgPadding: [6, 3] as [number, number],
+    }));
+    return [...edges, ...portalEdges];
+  }, [edges, activePortals]);
+
   const hasVisibleNodes = nodes.some(
     (n) => n.type !== 'stickyNoteNode' && n.type !== 'groupBoxNode'
   );
@@ -5276,6 +5407,26 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                 <Sparkles className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
                 <span className="hidden md:inline">Auto-Group</span>
               </Button>
+              <Button
+                variant="ghost"
+                size="xs"
+                active={showWarpOverlay}
+                themeSurface={false}
+                data-testid="semantic-warp-toggle-btn"
+                title="Toggle 2D Distortion Overlay (Wormhole Portals & ×N Distance-Warp Fault Zones)"
+                aria-label="Toggle 2D distortion warp and portals overlay"
+                onClick={() => setShowWarpOverlay((prev) => !prev)}
+                className={`gap-1 px-2 py-1 text-[11px] font-mono shrink-0 ${
+                  showWarpOverlay
+                    ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/50'
+                    : 'text-[var(--atax-theme-text)] hover:bg-white/10'
+                }`}
+              >
+                <GitMerge className="w-3.5 h-3.5 text-cyan-400" />
+                <span className="hidden md:inline">
+                  Warp{semanticDistortion.portalCount + semanticDistortion.faultZoneCount > 0 ? ` (${semanticDistortion.portalCount}P/${semanticDistortion.faultZoneCount}×)` : ''}
+                </span>
+              </Button>
             </>
           )}
         </div>
@@ -5358,8 +5509,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         )}
         <div className="absolute inset-0 w-full h-full" data-testid="visions-goals-react-flow">
           <ReactFlow
-            nodes={nodes}
-            edges={edges}
+            nodes={renderedNodes}
+            edges={renderedEdges}
             onNodesChange={onNodesChange}
             onEdgesChange={onEdgesChange}
             onConnect={handleConnect}
@@ -6467,11 +6618,88 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                     attachedCapabilityIds: attachedIds,
                     limit: 4,
                   });
+                  const visionPortals = semanticDistortion.portals.filter(
+                    (p) => p.sourceId === currentVision.id || p.targetId === currentVision.id
+                  );
+                  const visionFaults = semanticDistortion.faultZones.filter(
+                    (f) => f.sourceId === currentVision.id || f.targetId === currentVision.id
+                  );
                   return (
                     <div
                       className="pt-2 border-t border-[var(--atax-theme-node-border)] space-y-3 font-mono"
                       data-testid="vision-semantic-vector-panel"
                     >
+                      {visionPortals.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[10px] uppercase tracking-wider text-cyan-400">
+                            Wormhole Portals (Close in High-D, Far in 2D)
+                          </div>
+                          <div className="space-y-1">
+                            {visionPortals.slice(0, 4).map((portal) => {
+                              const peerId =
+                                portal.sourceId === currentVision.id
+                                  ? portal.targetId
+                                  : portal.sourceId;
+                              const peerTitle =
+                                portal.sourceId === currentVision.id
+                                  ? portal.targetTitle
+                                  : portal.sourceTitle;
+                              return (
+                                <button
+                                  key={portal.id}
+                                  type="button"
+                                  onClick={() =>
+                                    handleJumpToSemantic2D({ x: 0, y: 0, nodeId: peerId })
+                                  }
+                                  className="w-full text-left px-2 py-1.5 rounded-xs border border-cyan-500/50 bg-cyan-950/30 hover:border-cyan-300 transition-colors"
+                                >
+                                  <div className="flex items-center justify-between gap-2 text-[11px] text-cyan-200">
+                                    <span className="truncate">◉ {peerTitle}</span>
+                                    <span className="shrink-0">
+                                      {Math.round(portal.highDimSimilarity * 100)}%
+                                    </span>
+                                  </div>
+                                  <div className="text-[9px] text-cyan-300/75">
+                                    Teleport across {portal.distance2D}px · {portal.compressionRatio}× shortcut
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      {visionFaults.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[10px] uppercase tracking-wider text-amber-400">
+                            Distance-Warp Faults (Close in 2D, Far in High-D)
+                          </div>
+                          <div className="space-y-1">
+                            {visionFaults.slice(0, 4).map((fz) => {
+                              const peerTitle =
+                                fz.sourceId === currentVision.id
+                                  ? fz.targetTitle
+                                  : fz.sourceTitle;
+                              return (
+                                <div
+                                  key={fz.id}
+                                  className="px-2 py-1 rounded-xs border border-amber-500/40 bg-amber-950/25 text-[10px]"
+                                >
+                                  <div className="flex items-center justify-between gap-2 text-amber-200">
+                                    <span className="truncate">{peerTitle}</span>
+                                    <span className="font-semibold text-amber-300 shrink-0">
+                                      ×{fz.distanceMultiplier} farther
+                                    </span>
+                                  </div>
+                                  <div className="text-[9px] text-amber-300/75">
+                                    2D {fz.distance2D}px · True high-D sim {Math.round(fz.highDimSimilarity * 100)}%
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
                           <span>Vector Coordinates</span>

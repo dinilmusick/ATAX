@@ -21,6 +21,7 @@ import {
 import {
   SEMANTIC_PROJECTION_VERSION,
   SEMANTIC_WORLD_RADIUS,
+  analyzeSemanticDistortion,
   computeSemanticTagSimilarity,
   projectSemanticTagsTo3D,
   resolveWorkersAINeuralVectors,
@@ -376,6 +377,13 @@ export const domainSpaceTools = [
       const allowedTypes = Array.isArray(args.entity_types) && args.entity_types.length > 0 ? new Set(args.entity_types) : null;
       const queryLower = (args.query || '').trim().toLowerCase();
 
+      const isPureCoordRoam =
+        centerTags.length === 0 &&
+        !queryLower &&
+        typeof args.x === 'number' &&
+        typeof args.y === 'number' &&
+        typeof args.z === 'number';
+
       const scoreItem = (item) => {
         const dist = distance3D(centerCoord, item.coordinate);
         const spatial = Math.exp(-dist / Math.max(120, radius * 0.75));
@@ -389,14 +397,22 @@ export const domainSpaceTools = [
           }
         }
         const salienceFactor = item.salience ? Math.min(1.25, 0.85 + item.salience * 0.15) : 1.0;
-        const score = Number(
-          Math.min(1, (tagCmp.similarity * 0.5 + spatial * 0.3 + lexical * 0.2) * salienceFactor).toFixed(4),
-        );
+        // Functional MCP retrieval uses UNDISTORTED high-D semantic similarity (zero 2D/3D projection distortion)
+        const baseScore = isPureCoordRoam
+          ? spatial
+          : queryLower
+            ? tagCmp.similarity * 0.72 + lexical * 0.28
+            : tagCmp.similarity;
+        const score = Number(Math.min(1, baseScore * salienceFactor).toFixed(4));
+        const projectionDistortion = Number(Math.abs(tagCmp.similarity - spatial).toFixed(4));
         return {
           ...item,
           score,
+          highDimSimilarity: tagCmp.similarity,
+          projectionDistortion,
           euclideanDistance3D: Number(dist.toFixed(2)),
           sharedTags: tagCmp.sharedTags,
+          sharedConcepts: tagCmp.sharedConcepts,
         };
       };
 
@@ -405,8 +421,12 @@ export const domainSpaceTools = [
           .filter((item) => !allowedTypes || allowedTypes.has(item.entityType))
           .filter((item) => includeArchived || (!item.archived && !item.supersededBy))
           .map(scoreItem)
-          .filter((item) => item.euclideanDistance3D <= radius || item.score >= 0.22)
-          .sort((a, b) => b.score - a.score || a.euclideanDistance3D - b.euclideanDistance3D)
+          .filter((item) =>
+            isPureCoordRoam
+              ? item.euclideanDistance3D <= radius
+              : item.highDimSimilarity >= 0.18 || item.score >= 0.22,
+          )
+          .sort((a, b) => b.score - a.score || b.highDimSimilarity - a.highDimSimilarity)
           .slice(0, limit);
 
       const visions = filterAndRank(entities.filter((e) => e.entityType === 'vision'));
@@ -752,10 +772,11 @@ export const domainSpaceTools = [
           const simFrom = tagSimilarity(fromTags, item.domainTags);
           const simTo = tagSimilarity(toTags, item.domainTags);
           const distMid = distance3D(midpoint, item.coordinate);
-          const midProximity = Math.exp(-distMid / Math.max(180, spanDist * 0.75));
-          // Harmonic-like dual affinity rewards nodes connecting BOTH domains
+          // Undistorted high-D dual affinity rewards nodes connecting BOTH domains
           const dualAffinity = Math.sqrt(simFrom.similarity * simTo.similarity);
-          const bridgeScore = Number((dualAffinity * 0.6 + midProximity * 0.25 + (simFrom.similarity + simTo.similarity) * 0.075).toFixed(4));
+          const bridgeScore = Number(
+            Math.min(1, dualAffinity * 0.8 + (simFrom.similarity + simTo.similarity) * 0.1).toFixed(4),
+          );
           return {
             entityType: item.entityType,
             id: item.id,
@@ -986,6 +1007,132 @@ export const domainSpaceTools = [
         archivedMemoryCount: notes.length - activeMemories.length,
         topSalientMemories: scored.slice(0, 8),
         staleMemories: scored.filter((m) => m.effectiveSalience < staleThreshold),
+      };
+    },
+  ),
+
+  tool(
+    'atax_domain_space_context_pack',
+    'One-shot undistorted high-D working-memory bundle: given a query, domain_tags, or entity_id, retrieves the highest-similarity Visions, Goals, Tasks, Memories, applicable rule_set constraints, and Capabilities strictly in high-dimensional semantic space (zero 2D/3D projection distortion).',
+    'atax:read',
+    schema({
+      query: { type: 'string', maxLength: 500, description: 'Natural-language task or topic' },
+      domain_tags: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 80 }, description: 'Explicit domain tags' },
+      entity_id: { type: 'string', maxLength: 120, description: 'Optional Vision/Goal/Task/Memory anchor ID' },
+      limit_per_type: { type: 'integer', minimum: 1, maximum: 20, description: 'Max items per category (default 6)' },
+      min_similarity: { type: 'number', minimum: 0.05, maximum: 0.95, description: 'Minimum high-D similarity threshold (default 0.16)' },
+    }),
+    async (args, db) => {
+      const { entities, capEntities, noteEntities } = await loadBrainSubstrate(db);
+      const allKnown = [...entities, ...capEntities, ...noteEntities];
+      let targetTags = Array.from(
+        new Set([
+          ...(args.domain_tags || []).map(normalizeSlug),
+          ...(args.query ? extractTagsFromText(args.query, 8) : []),
+        ].filter(Boolean)),
+      );
+      if (args.entity_id) {
+        const anchor = allKnown.find((e) => e.id === args.entity_id || e.readableKey === args.entity_id);
+        if (anchor) {
+          targetTags = Array.from(new Set([...targetTags, ...anchor.domainTags]));
+        }
+      }
+      const limit = Number.isFinite(Number(args.limit_per_type)) ? Number(args.limit_per_type) : 6;
+      const minSim = Number.isFinite(Number(args.min_similarity)) ? Number(args.min_similarity) : 0.16;
+      const queryLower = (args.query || '').trim().toLowerCase();
+
+      const rankHD = (list) =>
+        list
+          .filter((item) => !item.archived && !item.supersededBy)
+          .map((item) => {
+            const cmp = tagSimilarity(targetTags, item.domainTags);
+            let lexical = 0;
+            if (queryLower) {
+              const hay = `${item.title || ''} ${item.description || ''} ${item.text || ''} ${(item.domainTags || []).join(' ')}`.toLowerCase();
+              const toks = queryLower.split(/\s+/).filter((t) => t.length >= 2);
+              if (toks.length > 0) lexical = toks.filter((t) => hay.includes(t)).length / toks.length;
+            }
+            const score = Number(Math.min(1, queryLower ? cmp.similarity * 0.78 + lexical * 0.22 : cmp.similarity).toFixed(4));
+            return {
+              id: item.id,
+              entityType: item.entityType,
+              readableKey: item.readableKey || item.id,
+              title: item.title,
+              domainTags: item.domainTags,
+              highDimSimilarity: cmp.similarity,
+              score,
+              sharedTags: cmp.sharedTags,
+              sharedConcepts: cmp.sharedConcepts,
+              ...(item.text ? { textPreview: String(item.text).slice(0, 260) } : {}),
+              ...(Array.isArray(item.rules) && item.rules.length > 0 ? { rules: item.rules } : {}),
+            };
+          })
+          .filter((item) => item.score >= minSim)
+          .sort((a, b) => b.score - a.score || b.highDimSimilarity - a.highDimSimilarity)
+          .slice(0, limit);
+
+      return {
+        operation: 'atax_domain_space_context_pack',
+        spaceMode: 'high_dimensional_undistorted',
+        projectionVersion: DOMAIN_SPACE_PROJECTION_VERSION,
+        targetTags,
+        visions: rankHD(entities.filter((e) => e.entityType === 'vision')),
+        goals: rankHD(entities.filter((e) => e.entityType === 'goal')),
+        tasks: rankHD(entities.filter((e) => e.entityType === 'task')),
+        capabilities: rankHD(capEntities),
+        memories: rankHD(noteEntities.filter((n) => n.entityType === 'memory')),
+        applicableRules: rankHD(noteEntities.filter((n) => n.entityType === 'rule_set')),
+      };
+    },
+  ),
+
+  tool(
+    'atax_domain_space_distortion_audit',
+    'Audit 2D visual projection distortion against true high-dimensional semantic similarity. Surfaces Wormhole Portals (torn neighbors: far in 2D, close in high-D) and Distance-Warp Fault Zones (false neighbors: close in 2D, far in high-D with exact distanceMultiplier).',
+    'atax:read',
+    schema({
+      include_memories: { type: 'boolean', description: 'Include memory sticky notes alongside Visions (default false)' },
+      portal_min_similarity: { type: 'number', minimum: 0.2, maximum: 0.95, description: 'Min high-D similarity for torn-neighbor portals (default 0.55)' },
+      portal_min_distance_2d: { type: 'number', minimum: 150, maximum: 3000, description: 'Min 2D pixel distance for portals (default 620)' },
+      fault_max_distance_2d: { type: 'number', minimum: 100, maximum: 2000, description: 'Max 2D pixel distance for false-neighbor fault zones (default 720)' },
+      fault_max_similarity: { type: 'number', minimum: 0.05, maximum: 0.6, description: 'Max high-D similarity for false neighbors (default 0.25)' },
+    }),
+    async (args, db) => {
+      const { entities, noteEntities } = await loadBrainSubstrate(db);
+      const scale2D = 3.2;
+      const visionNodes = entities
+        .filter((e) => e.entityType === 'vision')
+        .map((v) => ({
+          id: v.id,
+          title: v.title,
+          x: Math.round((v.coordinate?.x || 0) * scale2D),
+          y: Math.round((v.coordinate?.z || 0) * scale2D),
+          domainTags: v.domainTags,
+        }));
+      const memoryNodes =
+        args.include_memories === true
+          ? noteEntities
+              .filter((n) => !n.archived && !n.supersededBy)
+              .map((n) => ({
+                id: n.id,
+                title: n.title,
+                x: Math.round((n.coordinate?.x || 0) * scale2D),
+                y: Math.round((n.coordinate?.z || 0) * scale2D),
+                domainTags: n.domainTags,
+              }))
+          : [];
+
+      const analysis = analyzeSemanticDistortion([...visionNodes, ...memoryNodes], {
+        portalMinSim: args.portal_min_similarity,
+        portalMinDistance2D: args.portal_min_distance_2d,
+        faultMaxDistance2D: args.fault_max_distance_2d,
+        faultMaxSim: args.fault_max_similarity,
+      });
+
+      return {
+        operation: 'atax_domain_space_distortion_audit',
+        projectionVersion: DOMAIN_SPACE_PROJECTION_VERSION,
+        ...analysis,
       };
     },
   ),

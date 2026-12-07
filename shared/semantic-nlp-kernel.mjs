@@ -333,12 +333,62 @@ export function projectEmbeddingToUnit3D(embedding) {
   ];
 }
 
-// Per-isolate LRU cache for Workers AI neural 3D tag vectors (keeps quota near zero).
+// Per-isolate LRU caches for Workers AI neural vectors (keeps quota near zero).
+// - 3D vectors power 2D/3D visual projection
+// - 64-D vectors preserve true high-dimensional angular geometry for undistorted MCP similarity
 const NEURAL_TAG_VECTOR_CACHE = new Map();
+const NEURAL_TAG_HD_CACHE = new Map();
+
+export function projectEmbeddingToUnitHD(embedding, dims = 64) {
+  if (!Array.isArray(embedding) || embedding.length === 0) return null;
+  const targetDims = Math.max(8, Math.min(128, Math.round(dims)));
+  if (embedding.length <= targetDims) {
+    let magSq = 0;
+    const copy = new Array(embedding.length);
+    for (let i = 0; i < embedding.length; i += 1) {
+      const v = Number(embedding[i]);
+      const safe = Number.isFinite(v) ? v : 0;
+      copy[i] = safe;
+      magSq += safe * safe;
+    }
+    const mag = Math.sqrt(magSq);
+    if (mag <= 1e-12) return null;
+    return copy.map((v) => Number((v / mag).toFixed(5)));
+  }
+
+  // Deterministic fixed-seed sparse Johnson-Lindenstrauss projection into targetDims
+  const out = new Array(targetDims).fill(0);
+  let state = 0x517cc1b7;
+  const nextU32 = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state;
+  };
+  for (let i = 0; i < embedding.length; i += 1) {
+    const val = Number(embedding[i]);
+    if (!Number.isFinite(val) || val === 0) continue;
+    // 2 sparse signed projections per input dimension (O(D) time, <0.08ms for 384-D)
+    const idx1 = nextU32() % targetDims;
+    const sign1 = (nextU32() & 1) === 0 ? 1 : -1;
+    const idx2 = nextU32() % targetDims;
+    const sign2 = (nextU32() & 1) === 0 ? 1 : -1;
+    out[idx1] += val * sign1;
+    out[idx2] += val * sign2;
+  }
+  let magSq = 0;
+  for (let d = 0; d < targetDims; d += 1) magSq += out[d] * out[d];
+  const mag = Math.sqrt(magSq);
+  if (mag <= 1e-12) return null;
+  return out.map((v) => Number((v / mag).toFixed(5)));
+}
 
 export function getCachedNeuralTagVector(rawTag) {
   const slug = normalizeSemanticSlug(rawTag);
   return slug ? NEURAL_TAG_VECTOR_CACHE.get(slug) || null : null;
+}
+
+export function getCachedNeuralTagVectorHD(rawTag) {
+  const slug = normalizeSemanticSlug(rawTag);
+  return slug ? NEURAL_TAG_HD_CACHE.get(slug) || null : null;
 }
 
 export function setCachedNeuralTagVector(rawTag, vec3) {
@@ -351,8 +401,19 @@ export function setCachedNeuralTagVector(rawTag, vec3) {
   NEURAL_TAG_VECTOR_CACHE.set(slug, vec3);
 }
 
+export function setCachedNeuralTagVectorHD(rawTag, vecHD) {
+  const slug = normalizeSemanticSlug(rawTag);
+  if (!slug || !Array.isArray(vecHD) || vecHD.length < 4) return;
+  if (NEURAL_TAG_HD_CACHE.size >= MAX_NEURAL_CACHE_ENTRIES) {
+    const oldest = NEURAL_TAG_HD_CACHE.keys().next().value;
+    if (oldest) NEURAL_TAG_HD_CACHE.delete(oldest);
+  }
+  NEURAL_TAG_HD_CACHE.set(slug, vecHD);
+}
+
 export function clearNeuralTagVectorCache() {
   NEURAL_TAG_VECTOR_CACHE.clear();
+  NEURAL_TAG_HD_CACHE.clear();
 }
 
 /**
@@ -396,6 +457,10 @@ export async function resolveWorkersAINeuralVectors(rawTags, options = {}) {
     const vectors = Array.isArray(response?.data) ? response.data : [];
     for (let i = 0; i < toEmbed.length && i < vectors.length; i += 1) {
       const vec3 = projectEmbeddingToUnit3D(vectors[i]);
+      const vecHD = projectEmbeddingToUnitHD(vectors[i], 64);
+      if (vecHD) {
+        setCachedNeuralTagVectorHD(toEmbed[i], vecHD);
+      }
       if (vec3) {
         setCachedNeuralTagVector(toEmbed[i], vec3);
         result[toEmbed[i]] = vec3;
@@ -542,28 +607,151 @@ export function computeSemanticTagSimilarity(leftRaw, rightRaw, options = {}) {
   const denom = Math.sqrt(nl) * Math.sqrt(nr);
   let symSim = denom > 1e-12 ? Math.max(0, Math.min(1, dot / denom)) : 0;
 
-  // Optional neural cosine boost when both sides have cached Workers AI 3D vectors
-  const avgVec = (slugs) => {
-    let x = 0, y = 0, z = 0, c = 0;
+  // Prefer undistorted high-D neural cosine when cached 64-D embeddings exist; fallback to 3D neural if passed
+  const avgVecHD = (slugs) => {
+    let acc = null;
+    let count = 0;
     for (const s of slugs) {
-      const nv = neuralVectors[s] || getCachedNeuralTagVector(s);
-      if (Array.isArray(nv) && nv.length === 3) {
-        x += nv[0]; y += nv[1]; z += nv[2]; c += 1;
-      }
+      const hd = getCachedNeuralTagVectorHD(s);
+      if (!Array.isArray(hd) || hd.length < 4) continue;
+      if (!acc) acc = new Array(hd.length).fill(0);
+      if (hd.length !== acc.length) continue;
+      for (let i = 0; i < hd.length; i += 1) acc[i] += hd[i];
+      count += 1;
     }
-    const m = Math.hypot(x, y, z);
-    return c > 0 && m > 1e-9 ? [x / m, y / m, z / m] : null;
+    if (!acc || count === 0) return null;
+    let magSq = 0;
+    for (let i = 0; i < acc.length; i += 1) magSq += acc[i] * acc[i];
+    const mag = Math.sqrt(magSq);
+    return mag > 1e-9 ? acc.map((v) => v / mag) : null;
   };
-  const lv = avgVec(leftSlugs);
-  const rv = avgVec(rightSlugs);
-  if (lv && rv) {
-    const neuralCos = Math.max(0, Math.min(1, (lv[0] * rv[0] + lv[1] * rv[1] + lv[2] * rv[2] + 1) * 0.5));
-    symSim = symSim * 0.45 + neuralCos * 0.55;
+  const lhd = avgVecHD(leftSlugs);
+  const rhd = avgVecHD(rightSlugs);
+  if (lhd && rhd && lhd.length === rhd.length) {
+    let dotHD = 0;
+    for (let i = 0; i < lhd.length; i += 1) dotHD += lhd[i] * rhd[i];
+    const neuralCosHD = Math.max(0, Math.min(1, (dotHD + 1) * 0.5));
+    symSim = symSim * 0.35 + neuralCosHD * 0.65;
+  } else {
+    const avgVec = (slugs) => {
+      let x = 0, y = 0, z = 0, c = 0;
+      for (const s of slugs) {
+        const nv = neuralVectors[s] || getCachedNeuralTagVector(s);
+        if (Array.isArray(nv) && nv.length === 3) {
+          x += nv[0]; y += nv[1]; z += nv[2]; c += 1;
+        }
+      }
+      const m = Math.hypot(x, y, z);
+      return c > 0 && m > 1e-9 ? [x / m, y / m, z / m] : null;
+    };
+    const lv = avgVec(leftSlugs);
+    const rv = avgVec(rightSlugs);
+    if (lv && rv) {
+      const neuralCos = Math.max(0, Math.min(1, (lv[0] * rv[0] + lv[1] * rv[1] + lv[2] * rv[2] + 1) * 0.5));
+      symSim = symSim * 0.45 + neuralCos * 0.55;
+    }
   }
 
   return {
     similarity: Number(Math.max(0, Math.min(1, symSim)).toFixed(4)),
     sharedTags,
     sharedConcepts,
+  };
+}
+
+/**
+ * Analyzes 2D projection distortion against true high-dimensional semantic similarity:
+ * - Portals (Torn Neighbors): visually far on the 2D canvas, but close in high-D semantic space.
+ * - Fault Zones (False Neighbors): visually close on the 2D canvas, but unrelated in high-D space,
+ *   annotated with a distance multiplier (e.g. 4.6x) and perpendicular bisector midpoint.
+ */
+export function analyzeSemanticDistortion(nodes, options = {}) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  const portalMinSim = Number.isFinite(options.portalMinSim) ? options.portalMinSim : 0.55;
+  const portalMinDistance2D = Number.isFinite(options.portalMinDistance2D) ? options.portalMinDistance2D : 620;
+  const faultMaxDistance2D = Number.isFinite(options.faultMaxDistance2D) ? options.faultMaxDistance2D : 720;
+  const faultMaxSim = Number.isFinite(options.faultMaxSim) ? options.faultMaxSim : 0.25;
+  const maxPortals = Number.isFinite(options.maxPortals) ? options.maxPortals : 24;
+  const maxFaultZones = Number.isFinite(options.maxFaultZones) ? options.maxFaultZones : 24;
+  const referenceSpan2D = Number.isFinite(options.referenceSpan2D) ? options.referenceSpan2D : 1600;
+
+  const taggedNodes = list.filter(
+    (n) => n && n.id && Array.isArray(n.domainTags) && n.domainTags.length > 0,
+  );
+
+  const portals = [];
+  const faultZones = [];
+
+  for (let i = 0; i < taggedNodes.length; i += 1) {
+    const a = taggedNodes[i];
+    const ax = Number(a.x) || 0;
+    const ay = Number(a.y) || 0;
+    for (let j = i + 1; j < taggedNodes.length; j += 1) {
+      const b = taggedNodes[j];
+      const bx = Number(b.x) || 0;
+      const by = Number(b.y) || 0;
+      const dx = bx - ax;
+      const dy = by - ay;
+      const dist2D = Math.hypot(dx, dy);
+      const cmp = computeSemanticTagSimilarity(a.domainTags, b.domainTags);
+      const highDimSim = cmp.similarity ?? 0;
+
+      // 1. Torn Neighbor -> Wormhole Portal
+      if (highDimSim >= portalMinSim && dist2D >= portalMinDistance2D) {
+        const expectedDist2D = Math.max(180, (1 - highDimSim) * referenceSpan2D);
+        const compressionRatio = Number(Math.max(1.5, Math.min(12, dist2D / expectedDist2D)).toFixed(1));
+        portals.push({
+          id: `portal:${a.id}:${b.id}`,
+          sourceId: a.id,
+          sourceTitle: a.title || a.id,
+          targetId: b.id,
+          targetTitle: b.title || b.id,
+          highDimSimilarity: highDimSim,
+          distance2D: Math.round(dist2D),
+          compressionRatio,
+          sharedTags: cmp.sharedTags,
+          sharedConcepts: cmp.sharedConcepts,
+        });
+      }
+
+      // 2. False Neighbor -> Distance-Warp Fault Zone (×N multiplier)
+      if (dist2D <= faultMaxDistance2D && highDimSim <= faultMaxSim) {
+        const trueSemanticDist = 1 - highDimSim; // [0.75, 1.0]
+        const norm2DDist = Math.max(0.08, dist2D / referenceSpan2D);
+        const distanceMultiplier = Number(
+          Math.max(1.8, Math.min(12, trueSemanticDist / norm2DDist)).toFixed(1),
+        );
+        const midX = Math.round((ax + bx) * 0.5);
+        const midY = Math.round((ay + by) * 0.5);
+        // Perpendicular bisector angle so the fault seam cleanly separates the two nodes
+        const bisectorAngleDeg = Number(
+          (((Math.atan2(dy, dx) * 180) / Math.PI + 90 + 360) % 180).toFixed(1),
+        );
+        faultZones.push({
+          id: `fault:${a.id}:${b.id}`,
+          sourceId: a.id,
+          sourceTitle: a.title || a.id,
+          targetId: b.id,
+          targetTitle: b.title || b.id,
+          highDimSimilarity: highDimSim,
+          distance2D: Math.round(dist2D),
+          distanceMultiplier,
+          midX,
+          midY,
+          bisectorAngleDeg,
+        });
+      }
+    }
+  }
+
+  portals.sort((a, b) => b.highDimSimilarity - a.highDimSimilarity || b.distance2D - a.distance2D);
+  faultZones.sort((a, b) => b.distanceMultiplier - a.distanceMultiplier || a.highDimSimilarity - b.highDimSimilarity);
+
+  return {
+    evaluatedNodes: taggedNodes.length,
+    portalCount: portals.length,
+    faultZoneCount: faultZones.length,
+    portals: portals.slice(0, maxPortals),
+    faultZones: faultZones.slice(0, maxFaultZones),
   };
 }
