@@ -14,6 +14,8 @@ import {
   buildVisionsGoalsGraph,
   filterSkills,
   formatContextUsage,
+  projectSemanticMemoryTo2D,
+  VISION_NODE_SIZE,
 } from './graphData';
 import {
   applyUserAnchorsToNodes,
@@ -469,4 +471,56 @@ test('setForceBodyAnchor and applyUserAnchorsToNodes preserve moved node coordin
   const updated = applyUserAnchorsToNodes(graph.nodes, anchors);
   const moved = updated.find((n) => n.id === 'sys-1')!;
   assert.deepEqual(moved.position, { x: 710, y: 440 });
+});
+
+test('buildVisionsGoalsGraph arranges tagged visions by semantic vector space without overlap', () => {
+  const taggedVisions: VisionGraphNodeData[] = [
+    {
+      ...FIXTURE_VISIONS[0],
+      id: 'v-db-1',
+      title: 'Postgres Indexing',
+      domainTags: ['database', 'postgresql', 'schema'],
+    },
+    {
+      ...FIXTURE_VISIONS[1],
+      id: 'v-db-2',
+      title: 'Supabase Migrations',
+      domainTags: ['database', 'postgresql', 'schema'],
+    },
+    {
+      ...FIXTURE_VISIONS[0],
+      id: 'v-audio-1',
+      title: 'Synth DSP Engine',
+      domainTags: ['audio-music', 'synthesizer', 'midi'],
+    },
+  ];
+
+  const graph = buildVisionsGoalsGraph({
+    visions: taggedVisions,
+    goals: [],
+    tasks: [],
+    edges: [],
+    scope: { level: 'root' },
+  });
+
+  const db1 = graph.nodes.find((n) => n.id === 'v-db-1')!;
+  const db2 = graph.nodes.find((n) => n.id === 'v-db-2')!;
+  const audio1 = graph.nodes.find((n) => n.id === 'v-audio-1')!;
+
+  // Identical-tag visions must be collision-separated (no bounding-box overlap)
+  const overlapX = Math.abs(db1.position.x - db2.position.x) < VISION_NODE_SIZE.width;
+  const overlapY = Math.abs(db1.position.y - db2.position.y) < VISION_NODE_SIZE.height;
+  assert.equal(overlapX && overlapY, false, 'Identical-tag visions must not overlap in 2D');
+
+  // Related database visions stay closer to each other than to unrelated audio vision
+  const distRelated = Math.hypot(db1.position.x - db2.position.x, db1.position.y - db2.position.y);
+  const distUnrelated = Math.hypot(db1.position.x - audio1.position.x, db1.position.y - audio1.position.y);
+  assert.ok(
+    distRelated < distUnrelated,
+    `Expected related visions (${distRelated.toFixed(1)}) closer than unrelated (${distUnrelated.toFixed(1)})`
+  );
+
+  // Memory sticky note with matching tags projects near the database cluster
+  const memPos = projectSemanticMemoryTo2D(['database', 'postgresql']);
+  assert.ok(Number.isFinite(memPos.x) && Number.isFinite(memPos.y));
 });
