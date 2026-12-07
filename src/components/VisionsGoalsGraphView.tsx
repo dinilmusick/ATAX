@@ -145,6 +145,7 @@ import {
 } from '../utils/domainSpace';
 import {
   analyzeSemanticDistortion,
+  projectNestedSemanticTagsTo3D,
   type SemanticFaultZone,
 } from '../../shared/semantic-nlp-kernel.mjs';
 import {
@@ -1257,18 +1258,23 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     };
   }, [rawSubstrate, customDomainNodes, nodePortSchemas]);
 
-  // Base layout computed ONLY from rawSubstrate + navScope so adding custom nodes never shifts existing ones
+  // Base layout computed from rawSubstrate + navScope + scoped customEdges (enabling edge-induced semantic warp & nested parent-anchored space)
   const baseSubstrateGraph = useMemo(() => {
     if (!rawSubstrate) return { nodes: [], edges: [] };
     const normalized = normalizeVisionsHierarchy(rawSubstrate.visions, rawSubstrate.goals);
+    const currentScopeKey = getScopeKey(navScope);
+    const scopedFlowEdges = customEdges
+      .filter((ce) => ce.scopeKey === currentScopeKey)
+      .map((ce) => ({ source: ce.source, target: ce.target }));
     return buildVisionsGoalsGraph({
       visions: normalized.visions,
       goals: normalized.goals,
       tasks: rawSubstrate.tasks,
       edges: rawSubstrate.edges,
+      customEdges: scopedFlowEdges,
       scope: navScope,
     });
-  }, [rawSubstrate, navScope]);
+  }, [rawSubstrate, navScope, customEdges]);
 
   const loadTaskInternalsWorkspace = useCallback(
     async (taskId: string, actorType?: TaskExecutionActorType) => {
@@ -3599,26 +3605,43 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   );
 
   const handleArrangeBySemanticSpace = useCallback(() => {
+    const currentScopeKey = getScopeKey(navScope);
     setSavedPositions((prev) => {
-      const rootSaved = { ...(prev['visions:root'] || {}) };
-      for (const v of substrateData?.visions || []) {
-        delete rootSaved[v.id];
-      }
-      for (const note of stickyNotes) {
-        if (note.scopeKey === 'visions:root' && note.noteType === 'memory') {
-          delete rootSaved[note.id];
+      const scopedSaved = { ...(prev[currentScopeKey] || {}) };
+      if (navScope.level === 'root') {
+        for (const v of substrateData?.visions || []) {
+          delete scopedSaved[v.id];
+        }
+        for (const note of stickyNotes) {
+          if (note.scopeKey === 'visions:root' && note.noteType === 'memory') {
+            delete scopedSaved[note.id];
+          }
+        }
+      } else if (navScope.level === 'vision') {
+        for (const g of substrateData?.goals || []) {
+          if (g.visionId === navScope.visionId) delete scopedSaved[g.id];
+        }
+      } else if (navScope.level === 'goal') {
+        for (const t of substrateData?.tasks || []) {
+          if (t.goalId === navScope.goalId) delete scopedSaved[t.id];
         }
       }
-      const next = { ...prev, 'visions:root': rootSaved };
+      const next = { ...prev, [currentScopeKey]: scopedSaved };
       saveSavedNodePositions(next);
       return next;
     });
-    setSemanticActionNotice('Arranged Visions by semantic vector space');
+    setSemanticActionNotice(
+      navScope.level === 'root'
+        ? 'Arranged Visions by semantic vector space + edge warp'
+        : navScope.level === 'vision'
+          ? 'Arranged Goals in parent-anchored nested semantic space'
+          : 'Arranged Tasks in parent-anchored nested semantic space'
+    );
     window.setTimeout(() => {
       fitView({ padding: 0.18, duration: 280, maxZoom: 1.05 });
     }, 60);
     window.setTimeout(() => setSemanticActionNotice(null), 2600);
-  }, [substrateData, stickyNotes, fitView]);
+  }, [navScope, substrateData, stickyNotes, fitView]);
 
   const handleAutoGroupVisions = useCallback(() => {
     const visions = substrateData?.visions || [];
@@ -5158,23 +5181,74 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     );
   };
 
+  const nestedParentTags = useMemo(() => {
+    if (!substrateData) return [];
+    if (navScope.level === 'vision') {
+      const parentVision = substrateData.visions.find((v) => v.id === navScope.visionId);
+      return parentVision ? resolveVisionTagEntries(parentVision).map((t) => t.slug) : [];
+    }
+    if (navScope.level === 'goal') {
+      const parentGoal = substrateData.goals.find((g) => g.id === navScope.goalId);
+      const parentVision = parentGoal?.visionId
+        ? substrateData.visions.find((v) => v.id === parentGoal.visionId)
+        : undefined;
+      return Array.from(
+        new Set([
+          ...(parentVision ? resolveVisionTagEntries(parentVision).map((t) => t.slug) : []),
+          ...(Array.isArray(parentGoal?.domainTags) ? parentGoal.domainTags : []),
+        ])
+      );
+    }
+    return [];
+  }, [navScope, substrateData]);
+
   const semanticDistortion = useMemo(() => {
-    if (navScope.level !== 'root' || !substrateData?.visions?.length) {
+    if (!substrateData || navScope.level === 'task') {
       return { evaluatedNodes: 0, portalCount: 0, faultZoneCount: 0, portals: [], faultZones: [] };
     }
     const posById = new Map(nodes.map((n) => [n.id, n.position]));
-    const visionItems = substrateData.visions.map((v) => {
-      const p = posById.get(v.id) ?? v.position ?? { x: 0, y: 0 };
-      const tags = resolveVisionTagEntries(v).map((t) => t.slug);
-      return {
-        id: v.id,
-        title: v.title,
-        x: p.x + VISION_NODE_SIZE.width / 2,
-        y: p.y + VISION_NODE_SIZE.height / 2,
-        domainTags: tags,
-      };
-    });
-    return analyzeSemanticDistortion(visionItems, {
+    let scopeItems: Array<{ id: string; title: string; x: number; y: number; domainTags: string[] }> = [];
+
+    if (navScope.level === 'root') {
+      scopeItems = substrateData.visions.map((v) => {
+        const p = posById.get(v.id) ?? v.position ?? { x: 0, y: 0 };
+        return {
+          id: v.id,
+          title: v.title,
+          x: p.x + VISION_NODE_SIZE.width / 2,
+          y: p.y + VISION_NODE_SIZE.height / 2,
+          domainTags: resolveVisionTagEntries(v).map((t) => t.slug),
+        };
+      });
+    } else if (navScope.level === 'vision') {
+      scopeItems = substrateData.goals
+        .filter((g) => g.visionId === navScope.visionId)
+        .map((g) => {
+          const p = posById.get(g.id) ?? g.position ?? { x: 0, y: 0 };
+          return {
+            id: g.id,
+            title: g.title,
+            x: p.x + GOAL_NODE_SIZE.width / 2,
+            y: p.y + GOAL_NODE_SIZE.height / 2,
+            domainTags: Array.isArray(g.domainTags) && g.domainTags.length > 0 ? g.domainTags : nestedParentTags,
+          };
+        });
+    } else if (navScope.level === 'goal') {
+      scopeItems = substrateData.tasks
+        .filter((t) => t.goalId === navScope.goalId)
+        .map((t) => {
+          const p = posById.get(t.id) ?? t.position ?? { x: 0, y: 0 };
+          return {
+            id: t.id,
+            title: t.title,
+            x: p.x + TASK_NODE_SIZE.width / 2,
+            y: p.y + TASK_NODE_SIZE.height / 2,
+            domainTags: Array.isArray(t.domainTags) && t.domainTags.length > 0 ? t.domainTags : nestedParentTags,
+          };
+        });
+    }
+
+    return analyzeSemanticDistortion(scopeItems, {
       portalMinSim: 0.55,
       portalMinDistance2D: 620,
       faultMaxDistance2D: 740,
@@ -5182,28 +5256,33 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       maxPortals: 18,
       maxFaultZones: 18,
     });
-  }, [navScope.level, substrateData, nodes]);
+  }, [navScope, substrateData, nodes, nestedParentTags]);
 
-  const selectedVisionId =
-    activeSelectedItem?.kind === 'vision' ? activeSelectedItem.data.id : null;
+  const selectedSemanticNodeId =
+    activeSelectedItem &&
+    (activeSelectedItem.kind === 'vision' ||
+      activeSelectedItem.kind === 'goal' ||
+      activeSelectedItem.kind === 'task')
+      ? activeSelectedItem.data.id
+      : null;
 
   const activePortals = useMemo(() => {
-    if (navScope.level !== 'root') return [];
+    if (navScope.level === 'task') return [];
     if (showWarpOverlay) return semanticDistortion.portals;
-    if (!selectedVisionId) return [];
+    if (!selectedSemanticNodeId) return [];
     return semanticDistortion.portals.filter(
-      (p) => p.sourceId === selectedVisionId || p.targetId === selectedVisionId
+      (p) => p.sourceId === selectedSemanticNodeId || p.targetId === selectedSemanticNodeId
     );
-  }, [navScope.level, showWarpOverlay, selectedVisionId, semanticDistortion.portals]);
+  }, [navScope.level, showWarpOverlay, selectedSemanticNodeId, semanticDistortion.portals]);
 
   const activeFaultZones = useMemo(() => {
-    if (navScope.level !== 'root') return [];
+    if (navScope.level === 'task') return [];
     if (showWarpOverlay) return semanticDistortion.faultZones;
-    if (!selectedVisionId) return [];
+    if (!selectedSemanticNodeId) return [];
     return semanticDistortion.faultZones.filter(
-      (f) => f.sourceId === selectedVisionId || f.targetId === selectedVisionId
+      (f) => f.sourceId === selectedSemanticNodeId || f.targetId === selectedSemanticNodeId
     );
-  }, [navScope.level, showWarpOverlay, selectedVisionId, semanticDistortion.faultZones]);
+  }, [navScope.level, showWarpOverlay, selectedSemanticNodeId, semanticDistortion.faultZones]);
 
   const renderedNodes = useMemo(() => {
     if (activeFaultZones.length === 0) return nodes;
@@ -5379,34 +5458,45 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               )}
           </div>
 
-          {navScope.level === 'root' && (
+          {navScope.level !== 'task' && (
             <>
+              {nestedParentTags.length > 0 && (
+                <span
+                  data-testid="nested-parent-anchor-badge"
+                  title={`Nested semantic space anchored on parent tags: ${nestedParentTags.join(', ')}`}
+                  className="hidden lg:inline-flex items-center px-2 py-0.5 rounded-xs border border-cyan-500/40 bg-cyan-950/30 font-mono text-[10px] text-cyan-200 max-w-[180px] truncate"
+                >
+                  ⚓ #{nestedParentTags.slice(0, 2).join(' #')}
+                </span>
+              )}
               <Button
                 variant="ghost"
                 size="xs"
                 themeSurface={false}
                 data-testid="semantic-arrange-btn"
-                title="Arrange Visions by Semantic Vector Space"
-                aria-label="Arrange Visions by Semantic Vector Space"
+                title="Arrange by Semantic Vector Space (with edge warp & parent anchor)"
+                aria-label="Arrange by Semantic Vector Space"
                 onClick={handleArrangeBySemanticSpace}
                 className="gap-1 px-2 py-1 text-[11px] font-mono text-[var(--atax-theme-text)] hover:bg-white/10 shrink-0"
               >
                 <Compass className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
                 <span className="hidden md:inline">Semantic Layout</span>
               </Button>
-              <Button
-                variant="ghost"
-                size="xs"
-                themeSurface={false}
-                data-testid="semantic-autogroup-btn"
-                title="Auto-Group Similar Visions"
-                aria-label="Auto-Group Similar Visions"
-                onClick={handleAutoGroupVisions}
-                className="gap-1 px-2 py-1 text-[11px] font-mono text-[var(--atax-theme-text)] hover:bg-white/10 shrink-0"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
-                <span className="hidden md:inline">Auto-Group</span>
-              </Button>
+              {navScope.level === 'root' && (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  themeSurface={false}
+                  data-testid="semantic-autogroup-btn"
+                  title="Auto-Group Similar Visions"
+                  aria-label="Auto-Group Similar Visions"
+                  onClick={handleAutoGroupVisions}
+                  className="gap-1 px-2 py-1 text-[11px] font-mono text-[var(--atax-theme-text)] hover:bg-white/10 shrink-0"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
+                  <span className="hidden md:inline">Auto-Group</span>
+                </Button>
+              )}
               <Button
                 variant="ghost"
                 size="xs"
@@ -6942,6 +7032,111 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   activeSelectedItem.data.visionId ? 'vision' : null,
                   activeSelectedItem.data.visionId ?? null
                 )}
+                {(() => {
+                  const currentGoal = activeSelectedItem.data;
+                  const nestedCoord = projectNestedSemanticTagsTo3D(
+                    currentGoal.domainTags || [],
+                    nestedParentTags,
+                    { nodeSeed: currentGoal.id }
+                  );
+                  const pos2d = projectSemanticCoordinateTo2D(nestedCoord);
+                  const goalPortals = semanticDistortion.portals.filter(
+                    (p) => p.sourceId === currentGoal.id || p.targetId === currentGoal.id
+                  );
+                  const goalFaults = semanticDistortion.faultZones.filter(
+                    (f) => f.sourceId === currentGoal.id || f.targetId === currentGoal.id
+                  );
+                  return (
+                    <div
+                      className="pt-2 border-t border-[var(--atax-theme-node-border)] space-y-2.5 font-mono"
+                      data-testid="goal-nested-semantic-panel"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
+                          <span>Nested Semantic Space</span>
+                          <span className="text-cyan-300">
+                            {Math.round(nestedCoord.parentAlignment * 100)}% parent align
+                          </span>
+                        </div>
+                        {nestedParentTags.length > 0 && (
+                          <div className="text-[9px] text-cyan-300/80 truncate">
+                            Anchor: #{nestedParentTags.join(' #')}
+                          </div>
+                        )}
+                        <div className="grid grid-cols-3 gap-1 text-[10px]">
+                          <div className="px-1.5 py-1 rounded-xs bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-node-border)]">
+                            X {nestedCoord.x.toFixed(1)}
+                          </div>
+                          <div className="px-1.5 py-1 rounded-xs bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-node-border)]">
+                            Y {nestedCoord.y.toFixed(1)}
+                          </div>
+                          <div className="px-1.5 py-1 rounded-xs bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-node-border)]">
+                            Z {nestedCoord.z.toFixed(1)}
+                          </div>
+                        </div>
+                        <div className="text-[9px] text-[var(--atax-theme-text-muted)]">
+                          Nested 2D Projection: ({pos2d.x}, {pos2d.y})
+                        </div>
+                      </div>
+
+                      {goalPortals.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[10px] uppercase tracking-wider text-cyan-400">
+                            Nested Wormhole Portals
+                          </div>
+                          {goalPortals.slice(0, 3).map((portal) => {
+                            const peerId =
+                              portal.sourceId === currentGoal.id
+                                ? portal.targetId
+                                : portal.sourceId;
+                            const peerTitle =
+                              portal.sourceId === currentGoal.id
+                                ? portal.targetTitle
+                                : portal.sourceTitle;
+                            return (
+                              <button
+                                key={portal.id}
+                                type="button"
+                                onClick={() =>
+                                  handleJumpToSemantic2D({ x: 0, y: 0, nodeId: peerId })
+                                }
+                                className="w-full text-left px-2 py-1 rounded-xs border border-cyan-500/50 bg-cyan-950/30 hover:border-cyan-300 text-[10px] text-cyan-200 flex items-center justify-between gap-2"
+                              >
+                                <span className="truncate">◉ {peerTitle}</span>
+                                <span className="shrink-0">
+                                  {Math.round(portal.highDimSimilarity * 100)}%
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {goalFaults.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[10px] uppercase tracking-wider text-amber-400">
+                            Nested Distance-Warp Faults
+                          </div>
+                          {goalFaults.slice(0, 3).map((fz) => {
+                            const peerTitle =
+                              fz.sourceId === currentGoal.id ? fz.targetTitle : fz.sourceTitle;
+                            return (
+                              <div
+                                key={fz.id}
+                                className="px-2 py-1 rounded-xs border border-amber-500/40 bg-amber-950/25 text-[10px] flex items-center justify-between gap-2 text-amber-200"
+                              >
+                                <span className="truncate">{peerTitle}</span>
+                                <span className="font-semibold text-amber-300 shrink-0">
+                                  ×{fz.distanceMultiplier}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 {renderSidebarAppearanceAndDeadline(activeSelectedItem.data.id, 'goal', {
                   defaultStart: activeSelectedItem.data.createdAt,
                   defaultDeadline: activeSelectedItem.data.deadlineAt,
