@@ -2749,6 +2749,9 @@ export function addCustomEdge(edge) {
     ...(edge.targetType ? { targetType: normalizePortType(edge.targetType, 'string') } : {}),
     ...(edge.typed ? { typed: Boolean(edge.typed) } : {}),
     label: edge.label?.trim() || 'flow',
+    ...(edge.lastPayload !== undefined ? { lastPayload: edge.lastPayload } : {}),
+    ...(edge.lastPassedAt !== undefined ? { lastPassedAt: edge.lastPassedAt } : {}),
+    ...(edge.lastStatus !== undefined ? { lastStatus: edge.lastStatus } : {}),
   };
   storeState.customEdges = [...storeState.customEdges, record];
   saveStoreToDisk();
