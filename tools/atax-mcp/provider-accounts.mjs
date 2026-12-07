@@ -14,6 +14,7 @@ const EXTRA_PREFIX = Object.freeze({
   azure_devops: ['AZURE_DEVOPS_KEY_', 'AZURE_DEVOPS_TOKEN_'],
   bitbucket: ['BITBUCKET_KEY_', 'BITBUCKET_TOKEN_'],
   google_cloud: ['GOOGLE_CLOUD_KEY_', 'GOOGLE_CLOUD_TOKEN_'],
+  gmail: ['GMAIL_KEY_', 'GMAIL_TOKEN_'],
 });
 const COMPUTE_PREFIX='FRNES_KEY_';
 const COMPUTE_JSON='FRNES_COMPUTE_ACCOUNTS_JSON';
@@ -211,6 +212,7 @@ function collectAllUnifiedEntries(env) {
       else if(provider==='neon')accountId=env['NEON_ORG_ID_'+alias]||null;
       else if(provider==='vercel')accountId=env['VERCEL_TEAM_ID_'+alias]||null;
       else if(provider==='supabase')accountId=env['SUPABASE_ORG_SLUG_'+alias]||null;
+      else if(provider==='gmail')accountId=env['GMAIL_EMAIL_'+alias]||null;
       upsert({provider,alias,token:env[key],accountId});
     }
   }

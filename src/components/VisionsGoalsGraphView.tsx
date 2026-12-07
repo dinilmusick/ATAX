@@ -5564,6 +5564,158 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     }
   }, [navScope.level, scopedSubsystem, scopedSystem, scopedTask, scopedGoal, scopedVision, customDomainIds]);
 
+  const nestedParentTags = useMemo(() => {
+    if (!substrateData) return [];
+    if (navScope.level === 'vision') {
+      const parentVision = substrateData.visions.find((v) => v.id === navScope.visionId);
+      return parentVision ? resolveVisionTagEntries(parentVision).map((t) => t.slug) : [];
+    }
+    if (navScope.level === 'goal') {
+      const parentGoal = substrateData.goals.find((g) => g.id === navScope.goalId);
+      const parentVision = parentGoal?.visionId
+        ? substrateData.visions.find((v) => v.id === parentGoal.visionId)
+        : undefined;
+      return Array.from(
+        new Set([
+          ...(parentVision ? resolveVisionTagEntries(parentVision).map((t) => t.slug) : []),
+          ...(Array.isArray(parentGoal?.domainTags) ? parentGoal.domainTags : []),
+        ])
+      );
+    }
+    return [];
+  }, [navScope, substrateData]);
+
+  const semanticDistortion = useMemo(() => {
+    if (!substrateData || navScope.level === 'task') {
+      return { evaluatedNodes: 0, portalCount: 0, faultZoneCount: 0, portals: [], faultZones: [] };
+    }
+    const posById = new Map(nodes.map((n) => [n.id, n.position]));
+    let scopeItems: Array<{ id: string; title: string; x: number; y: number; domainTags: string[] }> = [];
+
+    if (navScope.level === 'root') {
+      scopeItems = substrateData.visions.map((v) => {
+        const p = posById.get(v.id) ?? v.position ?? { x: 0, y: 0 };
+        return {
+          id: v.id,
+          title: v.title,
+          x: p.x + VISION_NODE_SIZE.width / 2,
+          y: p.y + VISION_NODE_SIZE.height / 2,
+          domainTags: resolveVisionTagEntries(v).map((t) => t.slug),
+        };
+      });
+    } else if (navScope.level === 'vision') {
+      scopeItems = substrateData.goals
+        .filter((g) => g.visionId === navScope.visionId)
+        .map((g) => {
+          const p = posById.get(g.id) ?? g.position ?? { x: 0, y: 0 };
+          return {
+            id: g.id,
+            title: g.title,
+            x: p.x + GOAL_NODE_SIZE.width / 2,
+            y: p.y + GOAL_NODE_SIZE.height / 2,
+            domainTags: Array.isArray(g.domainTags) && g.domainTags.length > 0 ? g.domainTags : nestedParentTags,
+          };
+        });
+    } else if (navScope.level === 'goal') {
+      scopeItems = substrateData.tasks
+        .filter((t) => t.goalId === navScope.goalId)
+        .map((t) => {
+          const p = posById.get(t.id) ?? t.position ?? { x: 0, y: 0 };
+          return {
+            id: t.id,
+            title: t.title,
+            x: p.x + TASK_NODE_SIZE.width / 2,
+            y: p.y + TASK_NODE_SIZE.height / 2,
+            domainTags: Array.isArray(t.domainTags) && t.domainTags.length > 0 ? t.domainTags : nestedParentTags,
+          };
+        });
+    }
+
+    return analyzeSemanticDistortion(scopeItems, {
+      portalMinSim: 0.55,
+      portalMinDistance2D: 620,
+      faultMaxDistance2D: 740,
+      faultMaxSim: 0.25,
+      maxPortals: 18,
+      maxFaultZones: 18,
+    });
+  }, [navScope, substrateData, nodes, nestedParentTags]);
+
+  const selectedSemanticNodeId =
+    activeSelectedItem &&
+    (activeSelectedItem.kind === 'vision' ||
+      activeSelectedItem.kind === 'goal' ||
+      activeSelectedItem.kind === 'task')
+      ? activeSelectedItem.data.id
+      : null;
+
+  const activePortals = useMemo(() => {
+    if (navScope.level === 'task') return [];
+    if (showWarpOverlay) return semanticDistortion.portals;
+    if (!selectedSemanticNodeId) return [];
+    return semanticDistortion.portals.filter(
+      (p) => p.sourceId === selectedSemanticNodeId || p.targetId === selectedSemanticNodeId
+    );
+  }, [navScope.level, showWarpOverlay, selectedSemanticNodeId, semanticDistortion.portals]);
+
+  const activeFaultZones = useMemo(() => {
+    if (navScope.level === 'task') return [];
+    if (showWarpOverlay) return semanticDistortion.faultZones;
+    if (!selectedSemanticNodeId) return [];
+    return semanticDistortion.faultZones.filter(
+      (f) => f.sourceId === selectedSemanticNodeId || f.targetId === selectedSemanticNodeId
+    );
+  }, [navScope.level, showWarpOverlay, selectedSemanticNodeId, semanticDistortion.faultZones]);
+
+  const renderedNodes = useMemo(() => {
+    if (activeFaultZones.length === 0) return nodes;
+    const faultNodes: Node[] = activeFaultZones.map((fz) => ({
+      id: fz.id,
+      type: 'faultZoneNode',
+      position: { x: fz.midX - 70, y: fz.midY - 24 },
+      draggable: false,
+      selectable: false,
+      connectable: false,
+      zIndex: 6,
+      style: { width: 140, height: 48, pointerEvents: 'none' },
+      data: { ...fz, disableFloat: true },
+    }));
+    return [...nodes, ...faultNodes];
+  }, [nodes, activeFaultZones]);
+
+  const renderedEdges = useMemo(() => {
+    if (activePortals.length === 0) return edges;
+    const portalEdges: Edge[] = activePortals.map((p) => ({
+      id: p.id,
+      source: p.sourceId,
+      target: p.targetId,
+      type: 'default',
+      animated: true,
+      selectable: false,
+      focusable: false,
+      zIndex: 18,
+      label: `◉ ${Math.round(p.highDimSimilarity * 100)}% portal`,
+      style: {
+        stroke: '#06B6D4',
+        strokeWidth: 2,
+        strokeDasharray: '6 4',
+        opacity: 0.85,
+      },
+      labelStyle: {
+        fill: '#67E8F9',
+        fontSize: 10,
+        fontFamily: 'JetBrains Mono, ui-monospace, monospace',
+        fontWeight: 600,
+      },
+      labelBgStyle: {
+        fill: '#0F172A',
+        fillOpacity: 0.92,
+      },
+      labelBgPadding: [6, 3] as [number, number],
+    }));
+    return [...edges, ...portalEdges];
+  }, [edges, activePortals]);
+
   if (loading && !substrateData) {
     return (
       <div className="flex flex-col items-center justify-center w-full h-[calc(100vh-112px)] min-h-[680px] bg-[#140D0B] text-[#D8CFC2]">
@@ -6024,158 +6176,6 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       </div>
     );
   };
-
-  const nestedParentTags = useMemo(() => {
-    if (!substrateData) return [];
-    if (navScope.level === 'vision') {
-      const parentVision = substrateData.visions.find((v) => v.id === navScope.visionId);
-      return parentVision ? resolveVisionTagEntries(parentVision).map((t) => t.slug) : [];
-    }
-    if (navScope.level === 'goal') {
-      const parentGoal = substrateData.goals.find((g) => g.id === navScope.goalId);
-      const parentVision = parentGoal?.visionId
-        ? substrateData.visions.find((v) => v.id === parentGoal.visionId)
-        : undefined;
-      return Array.from(
-        new Set([
-          ...(parentVision ? resolveVisionTagEntries(parentVision).map((t) => t.slug) : []),
-          ...(Array.isArray(parentGoal?.domainTags) ? parentGoal.domainTags : []),
-        ])
-      );
-    }
-    return [];
-  }, [navScope, substrateData]);
-
-  const semanticDistortion = useMemo(() => {
-    if (!substrateData || navScope.level === 'task') {
-      return { evaluatedNodes: 0, portalCount: 0, faultZoneCount: 0, portals: [], faultZones: [] };
-    }
-    const posById = new Map(nodes.map((n) => [n.id, n.position]));
-    let scopeItems: Array<{ id: string; title: string; x: number; y: number; domainTags: string[] }> = [];
-
-    if (navScope.level === 'root') {
-      scopeItems = substrateData.visions.map((v) => {
-        const p = posById.get(v.id) ?? v.position ?? { x: 0, y: 0 };
-        return {
-          id: v.id,
-          title: v.title,
-          x: p.x + VISION_NODE_SIZE.width / 2,
-          y: p.y + VISION_NODE_SIZE.height / 2,
-          domainTags: resolveVisionTagEntries(v).map((t) => t.slug),
-        };
-      });
-    } else if (navScope.level === 'vision') {
-      scopeItems = substrateData.goals
-        .filter((g) => g.visionId === navScope.visionId)
-        .map((g) => {
-          const p = posById.get(g.id) ?? g.position ?? { x: 0, y: 0 };
-          return {
-            id: g.id,
-            title: g.title,
-            x: p.x + GOAL_NODE_SIZE.width / 2,
-            y: p.y + GOAL_NODE_SIZE.height / 2,
-            domainTags: Array.isArray(g.domainTags) && g.domainTags.length > 0 ? g.domainTags : nestedParentTags,
-          };
-        });
-    } else if (navScope.level === 'goal') {
-      scopeItems = substrateData.tasks
-        .filter((t) => t.goalId === navScope.goalId)
-        .map((t) => {
-          const p = posById.get(t.id) ?? t.position ?? { x: 0, y: 0 };
-          return {
-            id: t.id,
-            title: t.title,
-            x: p.x + TASK_NODE_SIZE.width / 2,
-            y: p.y + TASK_NODE_SIZE.height / 2,
-            domainTags: Array.isArray(t.domainTags) && t.domainTags.length > 0 ? t.domainTags : nestedParentTags,
-          };
-        });
-    }
-
-    return analyzeSemanticDistortion(scopeItems, {
-      portalMinSim: 0.55,
-      portalMinDistance2D: 620,
-      faultMaxDistance2D: 740,
-      faultMaxSim: 0.25,
-      maxPortals: 18,
-      maxFaultZones: 18,
-    });
-  }, [navScope, substrateData, nodes, nestedParentTags]);
-
-  const selectedSemanticNodeId =
-    activeSelectedItem &&
-    (activeSelectedItem.kind === 'vision' ||
-      activeSelectedItem.kind === 'goal' ||
-      activeSelectedItem.kind === 'task')
-      ? activeSelectedItem.data.id
-      : null;
-
-  const activePortals = useMemo(() => {
-    if (navScope.level === 'task') return [];
-    if (showWarpOverlay) return semanticDistortion.portals;
-    if (!selectedSemanticNodeId) return [];
-    return semanticDistortion.portals.filter(
-      (p) => p.sourceId === selectedSemanticNodeId || p.targetId === selectedSemanticNodeId
-    );
-  }, [navScope.level, showWarpOverlay, selectedSemanticNodeId, semanticDistortion.portals]);
-
-  const activeFaultZones = useMemo(() => {
-    if (navScope.level === 'task') return [];
-    if (showWarpOverlay) return semanticDistortion.faultZones;
-    if (!selectedSemanticNodeId) return [];
-    return semanticDistortion.faultZones.filter(
-      (f) => f.sourceId === selectedSemanticNodeId || f.targetId === selectedSemanticNodeId
-    );
-  }, [navScope.level, showWarpOverlay, selectedSemanticNodeId, semanticDistortion.faultZones]);
-
-  const renderedNodes = useMemo(() => {
-    if (activeFaultZones.length === 0) return nodes;
-    const faultNodes: Node[] = activeFaultZones.map((fz) => ({
-      id: fz.id,
-      type: 'faultZoneNode',
-      position: { x: fz.midX - 70, y: fz.midY - 24 },
-      draggable: false,
-      selectable: false,
-      connectable: false,
-      zIndex: 6,
-      style: { width: 140, height: 48, pointerEvents: 'none' },
-      data: { ...fz, disableFloat: true },
-    }));
-    return [...nodes, ...faultNodes];
-  }, [nodes, activeFaultZones]);
-
-  const renderedEdges = useMemo(() => {
-    if (activePortals.length === 0) return edges;
-    const portalEdges: Edge[] = activePortals.map((p) => ({
-      id: p.id,
-      source: p.sourceId,
-      target: p.targetId,
-      type: 'default',
-      animated: true,
-      selectable: false,
-      focusable: false,
-      zIndex: 18,
-      label: `◉ ${Math.round(p.highDimSimilarity * 100)}% portal`,
-      style: {
-        stroke: '#06B6D4',
-        strokeWidth: 2,
-        strokeDasharray: '6 4',
-        opacity: 0.85,
-      },
-      labelStyle: {
-        fill: '#67E8F9',
-        fontSize: 10,
-        fontFamily: 'JetBrains Mono, ui-monospace, monospace',
-        fontWeight: 600,
-      },
-      labelBgStyle: {
-        fill: '#0F172A',
-        fillOpacity: 0.92,
-      },
-      labelBgPadding: [6, 3] as [number, number],
-    }));
-    return [...edges, ...portalEdges];
-  }, [edges, activePortals]);
 
   const hasVisibleNodes = nodes.some(
     (n) => n.type !== 'stickyNoteNode' && n.type !== 'groupBoxNode'

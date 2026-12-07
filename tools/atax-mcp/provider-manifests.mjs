@@ -14,6 +14,7 @@ export const CANONICAL_CAPABILITIES = Object.freeze([
   'artifacts_packages',
   'usage',
   'inference',
+  'email',
 ]);
 
 export const CAPABILITY_LABELS = Object.freeze({
@@ -30,6 +31,7 @@ export const CAPABILITY_LABELS = Object.freeze({
   artifacts_packages: 'Artifacts / Packages',
   usage: 'Usage Telemetry',
   inference: 'AI Inference',
+  email: 'Email / Messaging',
 });
 
 /** Canonical manifests keyed by provider_id. */
@@ -886,6 +888,63 @@ export const PROVIDER_MANIFESTS = Object.freeze({
       tokenPlaceholder: 'Koyeb API token...',
       hint: 'Serverless microVM app deployments (probe operational; generic compute jobs not enabled).',
       freeTierNote: 'Free starter nano web service',
+    },
+  },
+
+  gmail: {
+    provider_id: 'gmail',
+    label: 'Google Gmail',
+    account_types: ['google_account', 'google_workspace'],
+    auth_method: 'OAuth 2.0 Bearer Access Token (ya29...) or Refresh Token with Client ID/Secret',
+    capabilities: ['email'],
+    capability_contracts: {
+      repository: { supported: false, canonical_source_eligible: false },
+      backup_mirror: { supported: false },
+      email: {
+        supported: true,
+        provider_api: 'gmail_rest_v1',
+        operations: ['profile', 'labels', 'list', 'search', 'read', 'thread', 'draft', 'send', 'modify', 'trash', 'delete'],
+      },
+    },
+    repository_model: 'none',
+    source_integrations: [],
+    ci_cd_execution_model: 'none',
+    compute_runtime_environments: ['gmail_rest_v1'],
+    os_runtime_resource_classes: ['hosted-api'],
+    concurrency: { daily_quota_units: 1000000000 },
+    quota_unit: 'quota_units',
+    quota_scope: 'google_account_daily',
+    quota_reset_semantics: 'daily_pacific_time',
+    usage_api_source: 'GET https://gmail.googleapis.com/gmail/v1/users/me/profile',
+    artifact_storage_behavior: 'Gmail mailbox messages, drafts, and labels',
+    deployment_targets: [],
+    network_storage_limits: { max_send_per_day_consumer: 500, max_send_per_day_workspace: 2000 },
+    timeout_job_limits: { request_timeout_seconds: 30 },
+    required_billing_payment_state: 'none_for_standard_gmail_api_quota',
+    public_private_restrictions: 'Email automation via official Gmail REST API v1; requires OAuth 2.0 scopes for mailbox read/modify/send/delete',
+    credential_scopes: [
+      'https://www.googleapis.com/auth/gmail.modify',
+      'https://www.googleapis.com/auth/gmail.compose',
+      'https://www.googleapis.com/auth/gmail.send',
+      'https://mail.google.com/',
+    ],
+    unsupported_operations: ['native_git_repository_hosting', 'ci_cd_execution'],
+    account_health_probe: { method: 'GET', url: 'https://gmail.googleapis.com/gmail/v1/users/me/profile' },
+    usage_freshness_rule: { max_age_seconds: 900, unknown_policy: 'unavailable_honest' },
+    routing_policy_constraints: { never_select_as_repository: true },
+    ui: {
+      apiKeyUrl: 'https://console.cloud.google.com/apis/credentials',
+      apiKeyLinkLabel: 'Google Cloud OAuth Credentials',
+      accountIdLabel: 'Gmail Address (optional)',
+      accountIdPlaceholder: 'you@gmail.com',
+      tokenPlaceholder: 'ya29.... (access token) or 1//... (refresh token)',
+      hint: 'Full Gmail email automation: search, read threads, create drafts, send/reply, label/archive, and trash/delete emails.',
+      freeTierNote: 'Gmail API v1 · 1B quota units/day · Supports OAuth refresh tokens',
+      metadataFields: [
+        { key: 'client_id', label: 'OAuth Client ID (required for refresh token)', type: 'text', placeholder: '1234567890-xxx.apps.googleusercontent.com' },
+        { key: 'client_secret', label: 'OAuth Client Secret (required for refresh token)', type: 'text', placeholder: 'GOCSPX-...' },
+        { key: 'user_email', label: 'Mailbox Email (optional, defaults to me)', type: 'text', placeholder: 'you@gmail.com' },
+      ],
     },
   },
 });
