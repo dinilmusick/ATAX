@@ -1,0 +1,27 @@
+name: Restore Pre-3D 2D VisionsGoalsGraphView
+on:
+  push:
+    branches:
+      - feat/2d-graph-semantic-vector-space
+    paths:
+      - .github/workflows/restore-2d-file.yml
+
+permissions:
+  contents: write
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/2d-graph-semantic-vector-space
+          fetch-depth: 0
+      - name: Restore exact pre-3D VisionsGoalsGraphView.tsx and clean up workflow
+        run: |
+          git config user.name "ATAX Bot"
+          git config user.email "atax-bot@users.noreply.github.com"
+          git checkout 8c94f04bf662921d9fa73deac21089394d17b7c8 -- src/components/VisionsGoalsGraphView.tsx
+          git rm -f .github/workflows/restore-2d-file.yml
+          git commit -m "chore(2d-graph): restore exact pre-3D VisionsGoalsGraphView.tsx from 8c94f04bf"
+          git push origin HEAD:feat/2d-graph-semantic-vector-space
