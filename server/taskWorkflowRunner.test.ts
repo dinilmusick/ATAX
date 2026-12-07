@@ -11,6 +11,17 @@ import {
 } from '../src/utils/executionProjection.ts';
 import { buildTaskInternalProjection } from '../src/utils/taskGraphInternals.ts';
 import type { TaskGraphNodeData } from '../src/types/substrate.ts';
+import {
+  executeStoredTaskWorkflow,
+  hasStoredTaskWorkflow,
+} from './taskWorkflowService.ts';
+import {
+  addCustomEdge,
+  addScriptNode,
+  addTaskStep,
+  getVisualState,
+  resetVisualState,
+} from '../tools/atax-mcp/visual-store.mjs';
 
 function makeSampleTask(overrides: Partial<TaskGraphNodeData> = {}): TaskGraphNodeData {
   return {
@@ -349,4 +360,64 @@ test('executeTaskWorkflow halts and pinpoints exact failed step when intra-task 
     edges: [],
   });
   assert.match(compiled, /runTaskWorkflow/);
+});
+
+test('executeStoredTaskWorkflow runs persisted task graph for MCP/periodic agents and writes wire traces to visual-store', async () => {
+  const taskId = 'task-agent-stored-1';
+  const scopeKey = `visions:task:${taskId}`;
+  resetVisualState('all');
+
+  assert.equal(hasStoredTaskWorkflow(taskId), false);
+
+  const step = addTaskStep({
+    id: 'step-stored-1',
+    taskId,
+    scopeKey,
+    title: 'Compute summary metric',
+    order: 0,
+  });
+  const script = addScriptNode({
+    id: 'script-stored-1',
+    scopeKey,
+    title: 'Compute 42',
+    code: 'return { answer: 42 };',
+    x: 400,
+    y: 120,
+  });
+  const edge = addCustomEdge({
+    id: 'edge-stored-exec',
+    scopeKey,
+    source: `task-checklist:${taskId}`,
+    target: script.id,
+    sourceHandle: `exec-step:${step.id}`,
+    targetHandle: 'exec-in',
+    label: 'exec',
+  });
+
+  assert.equal(hasStoredTaskWorkflow(taskId), true);
+
+  const summary = await executeStoredTaskWorkflow(
+    {},
+    {
+      taskId,
+      taskTitle: 'Agent Stored Workflow Task',
+      actorLabel: 'mcp:test-agent',
+      skipRemoteSync: true,
+    }
+  );
+
+  assert.equal(summary.status, 'passed');
+  assert.deepEqual(summary.finalOutput, { answer: 42 });
+  assert.equal(summary.taskEvalResult?.status, 'pass');
+  assert.equal(summary.wireTraceCount, 1);
+
+  const persisted = getVisualState();
+  const persistedEdge = persisted.customEdges.find((e: { id: string }) => e.id === edge.id);
+  assert.equal(persistedEdge?.lastStatus, 'ok');
+  assert.ok(persistedEdge?.lastPayload);
+  const persistedStep = persisted.taskSteps.find((s: { id: string }) => s.id === step.id);
+  assert.equal(persistedStep?.completed, true);
+  assert.equal(persistedStep?.completedBy, 'mcp:test-agent');
+
+  resetVisualState('all');
 });
