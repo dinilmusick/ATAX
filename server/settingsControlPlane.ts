@@ -310,6 +310,13 @@ export function createSettingsControlPlane(
   }
 
   async function listThemes(_request: Request) {
+    const inspection = inspectSupabaseConnection(env);
+    if (!inspection.configured) {
+      return {
+        body: { error: inspection.error || 'Supabase backend is not configured.', themes: [] },
+        status: 503,
+      };
+    }
     try {
       return { body: { themes: await discoverThemePacks(env, fetcher) }, status: 200 };
     } catch (err) {
