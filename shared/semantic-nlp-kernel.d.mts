@@ -49,6 +49,10 @@ export function computeSemanticTagSimilarity(
   },
 ): {
   similarity: number | null;
+  sharedTags: string[];
+  sharedConcepts: string[];
+};
+
 export interface SemanticPortalLink {
   id: string;
   sourceId: string;
