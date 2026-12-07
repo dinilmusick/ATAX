@@ -255,35 +255,37 @@ test('Unified Capability Intent Resolver, Multi-Cloud FMRL Plan, and FMRL CLI Ru
   assert.ok(rot.selected && ['google', 'groq'].includes(rot.selected.provider));
   assert.ok(rot.failover_chain.length >= 2);
 
-  // 3. Full 4-plane FMRL Zero-Local-Machine Cloud Workspace Plan inside atax_module_skills
+  // 3. Full 5-plane FMRL Zero-Local-Machine Cloud Workspace Plan inside atax_module_skills
   const plan = await callModule(handler, 'atax_module_skills', 'atax_capability_fmrl_plan', {
     repository: 'dinilmusick/ATAX',
     branch: 'main',
     visibility: 'private',
   });
   assert.equal(plan.capability, 'fmrl-cloud-dev');
-  assert.equal(plan.stages.length, 4);
+  assert.equal(plan.stages.length, 5);
   assert.equal(plan.zeroLocalMachineReady, true);
   // CircleCI is configured in env -> Plane 1 selects external CI ahead of FMRL bridge!
   assert.equal(plan.stages[0].tier, 'B_EXTERNAL_CI');
   assert.equal(plan.stages[0].selectedAccount.provider, 'circleci');
   // Plane 2 selects Cloudflare/Vercel preview deploy
   assert.ok(['cloudflare', 'vercel'].includes(plan.stages[1].selectedAccount.provider));
-  // Plane 3 selects Google Cloud Shell + Cloudflare Browser Rendering
-  assert.equal(plan.stages[2].cloudShellAccount.provider, 'google_cloud');
-  assert.equal(plan.stages[2].browserDebugAccount.provider, 'cloudflare');
-  // Plane 4 rotates inference accounts
-  assert.ok(plan.stages[3].totalEligibleInferenceAccounts >= 3);
+  // Plane 3 is Ephemeral Preview Database
+  assert.equal(plan.stages[2].stage, '3_preview_database');
+  // Plane 4 selects Google Cloud Shell + Cloudflare Browser Rendering
+  assert.equal(plan.stages[3].cloudShellAccount.provider, 'google_cloud');
+  assert.equal(plan.stages[3].browserDebugAccount.provider, 'cloudflare');
+  // Plane 5 rotates inference accounts
+  assert.ok(plan.stages[4].totalEligibleInferenceAccounts >= 3);
 
   // 4. Standalone fmrl/scripts/fmrl-runner.mjs CLI works with zero external deps
   const cliOut = runFmrlCli(['plan', '--repo', 'dinilmusick/ATAX', '--branch', 'main'], env);
   assert.equal(cliOut.command, 'plan');
   assert.equal(cliOut.result.capability, 'fmrl-cloud-dev');
-  assert.equal(cliOut.result.stages.length, 4);
+  assert.equal(cliOut.result.stages.length, 5);
 
   // Direct unit check of buildFmrlCloudWorkspacePlan
   const direct = buildFmrlCloudWorkspacePlan([], { repository: 'dinilmusick/ATAX' });
-  assert.equal(direct.stages.length, 4);
+  assert.equal(direct.stages.length, 5);
 
   resetVisualState('all');
 });
