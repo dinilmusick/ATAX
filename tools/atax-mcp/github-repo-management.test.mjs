@@ -773,3 +773,42 @@ test('MCP fork tool requires github:create, exposes read-only verification, and 
   assert.equal(createdResult.result.structuredContent.result.parent.full_name, 'upstream-owner/alpha');
   assert.ok(!JSON.stringify(createdResult).includes('secret-dest-token'));
 });
+
+
+test('forkRepository waits when the fork repository is visible before its default branch propagates', async () => {
+  let forkCreated = false;
+  let forkBranchChecks = 0;
+  const fetcher = async (url, opts = {}) => {
+    const method = opts.method || 'GET';
+    if (url === 'https://api.github.com/user') return jsonRes({ login: 'dest-user', id: 202, type: 'User' });
+    if (url === 'https://api.github.com/repos/upstream-owner/alpha') return jsonRes(forkSourceData());
+    if (url === 'https://api.github.com/repos/dest-user/alpha' && method === 'GET') {
+      return forkCreated ? jsonRes(forkTargetData()) : jsonRes({ message: 'Not Found' }, 404);
+    }
+    if (url === 'https://api.github.com/repos/upstream-owner/alpha/forks' && method === 'POST') {
+      forkCreated = true;
+      return jsonRes({ full_name: 'dest-user/alpha' }, 202);
+    }
+    if (url === 'https://api.github.com/repos/upstream-owner/alpha/branches/main') {
+      return jsonRes({ commit: { sha: 'e'.repeat(40) } });
+    }
+    if (url === 'https://api.github.com/repos/dest-user/alpha/branches/main') {
+      forkBranchChecks += 1;
+      if (forkBranchChecks === 1) return jsonRes({ message: 'Branch not ready' }, 404);
+      return jsonRes({ commit: { sha: 'e'.repeat(40) } });
+    }
+    throw new Error(`Unexpected ${method} ${url}`);
+  };
+
+  const result = await forkRepository(
+    { repository: 'upstream-owner/alpha', account: 'DEST_ACCT', wait_seconds: 2 },
+    null,
+    owner,
+    { env: baseEnv, fetcher }
+  );
+
+  assert.equal(result.status, 'forked');
+  assert.equal(result.verified, true);
+  assert.equal(forkBranchChecks, 2);
+  assert.equal(result.fork_network_verified, true);
+});
