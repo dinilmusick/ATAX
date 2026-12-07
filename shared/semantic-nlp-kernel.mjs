@@ -755,3 +755,209 @@ export function analyzeSemanticDistortion(nodes, options = {}) {
     faultZones: faultZones.slice(0, maxFaultZones),
   };
 }
+
+/**
+ * Projects a child node's tags into a parent-tag-anchored nested 3D semantic coordinate frame.
+ * - Parent tags act as the local gravitational origin/baseline of the nested space.
+ * - Child nodes tightly aligned with the parent's core tags stay near the nested center.
+ * - Child nodes with specialized or cross-domain tags warp outward along their residual semantic vectors.
+ */
+export function projectNestedSemanticTagsTo3D(childRawTags, parentRawTags, options = {}) {
+  const projectionVersion = options.projectionVersion || SEMANTIC_PROJECTION_VERSION;
+  const worldRadius = options.worldRadius ?? SEMANTIC_WORLD_RADIUS;
+  const neuralVectors = options.neuralVectors || {};
+
+  const childSlugs = Array.from(
+    new Set(
+      (Array.isArray(childRawTags) ? childRawTags : [])
+        .map((t) => normalizeSemanticSlug(typeof t === 'string' ? t : t?.slug || ''))
+        .filter(Boolean),
+    ),
+  ).sort();
+  const parentSlugs = Array.from(
+    new Set(
+      (Array.isArray(parentRawTags) ? parentRawTags : [])
+        .map((t) => normalizeSemanticSlug(typeof t === 'string' ? t : t?.slug || ''))
+        .filter(Boolean),
+    ),
+  ).sort();
+
+  if (childSlugs.length === 0 && parentSlugs.length === 0) {
+    return {
+      x: 0,
+      y: 0,
+      z: 0,
+      projectionVersion,
+      tagSignature: 'empty',
+      tagCount: 0,
+      parentAlignment: 0,
+      nested: true,
+    };
+  }
+
+  // If parent has no tags, fall back cleanly to standard projection
+  if (parentSlugs.length === 0) {
+    const base = projectSemanticTagsTo3D(childSlugs, { projectionVersion, worldRadius, neuralVectors });
+    return { ...base, parentAlignment: 0, nested: true };
+  }
+
+  // If child has no explicit tags of its own, anchor it near the parent core using optional nodeSeed
+  if (childSlugs.length === 0) {
+    const seedKey = `nested-core:${options.nodeSeed || 'child'}:${parentSlugs.join('|')}`;
+    const [ux, uy, uz] = featureKeyToUnitSphere3D(seedKey, fnv1a32(projectionVersion));
+    const coreRadius = worldRadius * 0.22;
+    return {
+      x: Number((ux * coreRadius).toFixed(3)),
+      y: Number((uy * coreRadius).toFixed(3)),
+      z: Number((uz * coreRadius).toFixed(3)),
+      projectionVersion,
+      tagSignature: fnv1a32(seedKey).toString(16).padStart(8, '0'),
+      tagCount: 0,
+      parentAlignment: 0.5,
+      nested: true,
+    };
+  }
+
+  const alignCmp = computeSemanticTagSimilarity(childSlugs, parentSlugs, { neuralVectors });
+  const parentAlignment = Number((alignCmp.similarity ?? 0).toFixed(4));
+
+  const parentFeatures = buildSemanticFeatureMap(parentSlugs);
+  const childFeatures = buildSemanticFeatureMap(childSlugs);
+  const versionSeed = fnv1a32(`${projectionVersion}:nested`);
+
+  // Residual feature vector: attenuate features already owned by the parent, amplify child-specific specialization
+  let rx = 0;
+  let ry = 0;
+  let rz = 0;
+  for (const [key, childWeight] of childFeatures.entries()) {
+    const parentWeight = parentFeatures.get(key) ?? 0;
+    const effectiveWeight =
+      parentWeight > 0
+        ? Math.max(0.15, childWeight - parentWeight * 0.55)
+        : childWeight * 1.25;
+    const [ux, uy, uz] = featureKeyToUnitSphere3D(key, versionSeed);
+    rx += ux * effectiveWeight;
+    ry += uy * effectiveWeight;
+    rz += uz * effectiveWeight;
+  }
+
+  const rMag = Math.hypot(rx, ry, rz);
+  if (rMag > 1e-9) {
+    rx /= rMag;
+    ry /= rMag;
+    rz /= rMag;
+  }
+
+  // Parent-aligned children sit closer to the nested core; divergent/specialized children warp outward
+  const radialFactor = Math.max(0.24, Math.min(0.98, 0.94 - parentAlignment * 0.62));
+  const targetRadius = worldRadius * radialFactor;
+
+  const canonical = `${parentSlugs.join(',')}=>${childSlugs.join(',')}`;
+  const sig =
+    fnv1a32(canonical, 0x811c9dc5).toString(16).padStart(8, '0') +
+    fnv1a32(canonical, 0x9e3779b9).toString(16).padStart(8, '0');
+
+  return {
+    x: Number((rx * targetRadius).toFixed(3)),
+    y: Number((ry * targetRadius).toFixed(3)),
+    z: Number((rz * targetRadius).toFixed(3)),
+    projectionVersion,
+    tagSignature: sig,
+    tagCount: childSlugs.length,
+    parentAlignment,
+    nested: true,
+  };
+}
+
+/**
+ * Applies deterministic connection-induced semantic distortion (edge gravity) across
+ * connected Vision<->Vision, Goal<->Goal, or Task<->Task nodes.
+ * - Pulls connected nodes closer in the projected space without erasing their base semantic identity.
+ * - Produces an edgeAffinityBoost map so high-D MCP retrieval also reflects explicit user connections.
+ */
+export function applyConnectionSemanticWarp(nodes, edges, options = {}) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  const edgeList = Array.isArray(edges) ? edges : [];
+  const couplingStrength = Math.max(
+    0.05,
+    Math.min(0.65, Number.isFinite(options.couplingStrength) ? options.couplingStrength : 0.34),
+  );
+  const iterations = Math.max(1, Math.min(6, Number.isFinite(options.iterations) ? options.iterations : 2));
+
+  const stateById = new Map();
+  for (const n of list) {
+    if (!n || !n.id) continue;
+    stateById.set(n.id, {
+      id: n.id,
+      x: Number(n.x) || 0,
+      y: Number(n.y) || 0,
+      z: Number(n.z) || 0,
+    });
+  }
+
+  const neighbors = new Map();
+  const edgeAffinityBoosts = new Map();
+  let validEdgePairs = 0;
+
+  for (const e of edgeList) {
+    if (!e || !e.source || !e.target || e.source === e.target) continue;
+    if (!stateById.has(e.source) || !stateById.has(e.target)) continue;
+    const pairKey = e.source < e.target ? `${e.source}::${e.target}` : `${e.target}::${e.source}`;
+    const weight = Number.isFinite(Number(e.weight)) ? Math.max(0.2, Math.min(1, Number(e.weight))) : 1.0;
+    if (!edgeAffinityBoosts.has(pairKey)) {
+      validEdgePairs += 1;
+      edgeAffinityBoosts.set(pairKey, Number((0.28 * weight).toFixed(4)));
+    }
+    if (!neighbors.has(e.source)) neighbors.set(e.source, []);
+    if (!neighbors.has(e.target)) neighbors.set(e.target, []);
+    neighbors.get(e.source).push({ id: e.target, weight });
+    neighbors.get(e.target).push({ id: e.source, weight });
+  }
+
+  if (validEdgePairs > 0) {
+    for (let iter = 0; iter < iterations; iter += 1) {
+      const nextCoords = new Map();
+      for (const [id, cur] of stateById.entries()) {
+        const adj = neighbors.get(id);
+        if (!adj || adj.length === 0) {
+          nextCoords.set(id, cur);
+          continue;
+        }
+        let sumX = 0;
+        let sumY = 0;
+        let sumZ = 0;
+        let sumW = 0;
+        for (const nb of adj) {
+          const peer = stateById.get(nb.id);
+          if (!peer) continue;
+          sumX += peer.x * nb.weight;
+          sumY += peer.y * nb.weight;
+          sumZ += peer.z * nb.weight;
+          sumW += nb.weight;
+        }
+        if (sumW > 0) {
+          const avgX = sumX / sumW;
+          const avgY = sumY / sumW;
+          const avgZ = sumZ / sumW;
+          nextCoords.set(id, {
+            id,
+            x: Number((cur.x * (1 - couplingStrength) + avgX * couplingStrength).toFixed(3)),
+            y: Number((cur.y * (1 - couplingStrength) + avgY * couplingStrength).toFixed(3)),
+            z: Number((cur.z * (1 - couplingStrength) + avgZ * couplingStrength).toFixed(3)),
+          });
+        } else {
+          nextCoords.set(id, cur);
+        }
+      }
+      for (const [id, val] of nextCoords.entries()) {
+        stateById.set(id, val);
+      }
+    }
+  }
+
+  return {
+    positionsById: stateById,
+    edgePairsCount: validEdgePairs,
+    edgeAffinityBoosts,
+  };
+}
