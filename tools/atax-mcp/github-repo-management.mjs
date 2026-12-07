@@ -858,3 +858,192 @@ export async function transferRepository(a, db, principal, ctx) {
     },
   };
 }
+
+
+async function readForkPair(sourceRepo, selected, ctx) {
+  const sourceRes = await githubApi(ctx.fetcher, `/repos/${sourceRepo}`, selected.token);
+  if (!sourceRes.ok) throw classifyForkApiError(sourceRes, `GitHub source repository lookup for ${sourceRepo}`);
+
+  const sourceData = sourceRes.data || {};
+  const sourceFullName = String(sourceData.full_name || '').trim();
+  if (!FULL_NAME.test(sourceFullName) || sourceFullName.toLowerCase() !== sourceRepo.toLowerCase()) {
+    throw new GithubManagementError('SOURCE_IDENTITY_MISMATCH', 'GitHub returned a different source repository identity');
+  }
+
+  const sourceDetails = normalizeRepoDetails(sourceData, sourceFullName);
+  const targetName = String(sourceData.name || sourceFullName.split('/')[1] || '').trim();
+  if (!OWNER_NAME.test(targetName)) throw new GithubManagementError('INVALID_INPUT', 'GitHub source repository has an invalid repository name');
+
+  const targetFullName = `${selected.identity.login}/${targetName}`;
+  if (sourceFullName.toLowerCase() === targetFullName.toLowerCase()) {
+    throw new GithubManagementError('FORK_NOT_REQUIRED', 'The authenticated account already owns the source repository; GitHub cannot fork a repository into its own owner');
+  }
+
+  const targetRes = await githubApi(ctx.fetcher, `/repos/${targetFullName}`, selected.token);
+  if (targetRes.status === 404) return { ready: false, source: sourceDetails, sourceData, targetFullName };
+  if (!targetRes.ok) throw classifyForkApiError(targetRes, `GitHub fork lookup for ${targetFullName}`);
+
+  const targetData = targetRes.data || {};
+  const targetFullNameReturned = String(targetData.full_name || '').trim();
+  const targetOwner = String(targetData.owner?.login || '').trim();
+  const parentFullName = String(targetData.parent?.full_name || targetData.source?.full_name || '').trim();
+  if (
+    targetFullNameReturned.toLowerCase() !== targetFullName.toLowerCase() ||
+    targetOwner.toLowerCase() !== selected.identity.login.toLowerCase()
+  ) {
+    throw new GithubManagementError('FORK_WRONG_OWNER', 'The repository with the expected name is not owned by the authenticated GitHub account');
+  }
+  if (targetData.fork !== true || parentFullName.toLowerCase() !== sourceFullName.toLowerCase()) {
+    throw new GithubManagementError('FORK_CONFLICT', `${targetFullName} already exists but is not a fork of ${sourceFullName}`);
+  }
+  if (sourceData.id && targetData.parent?.id && Number(sourceData.id) !== Number(targetData.parent.id)) {
+    throw new GithubManagementError('FORK_PARENT_MISMATCH', 'GitHub fork parent repository ID does not match the requested source');
+  }
+
+  const targetDetails = normalizeRepoDetails(targetData, targetFullName);
+  if (targetDetails.visibility !== sourceDetails.visibility) {
+    throw new GithubManagementError('FORK_VISIBILITY_MISMATCH', 'Fork visibility does not match the source repository visibility');
+  }
+  const sourceBranch = String(sourceData.default_branch || '').trim();
+  const forkBranch = String(targetData.default_branch || '').trim();
+  if (!sourceBranch || !forkBranch || sourceBranch !== forkBranch) {
+    throw new GithubManagementError('FORK_DEFAULT_BRANCH_MISMATCH', 'Fork default branch does not match the source repository default branch');
+  }
+
+  const [sourceBranchRes, forkBranchRes] = await Promise.all([
+    githubApi(ctx.fetcher, `/repos/${sourceFullName}/branches/${encodeURIComponent(sourceBranch)}`, selected.token),
+    githubApi(ctx.fetcher, `/repos/${targetFullName}/branches/${encodeURIComponent(forkBranch)}`, selected.token),
+  ]);
+  if (!sourceBranchRes.ok) throw classifyForkApiError(sourceBranchRes, 'GitHub source default-branch lookup');
+  if (!forkBranchRes.ok) {
+    if (forkBranchRes.status === 404 || forkBranchRes.status === 409) {
+      return {
+        ready: false,
+        reason: 'fork_default_branch_propagating',
+        source: sourceDetails,
+        sourceData,
+        repository: targetDetails,
+        parent: { full_name: parentFullName, id: targetData.parent?.id ?? null },
+        targetFullName,
+      };
+    }
+    throw classifyForkApiError(forkBranchRes, 'GitHub fork default-branch lookup');
+  }
+
+  const sourceHeadSha = String(sourceBranchRes.data?.commit?.sha || '');
+  const forkHeadSha = String(forkBranchRes.data?.commit?.sha || '');
+  if (!/^[0-9a-f]{40}$/i.test(sourceHeadSha) || !/^[0-9a-f]{40}$/i.test(forkHeadSha)) {
+    throw new GithubManagementError('FORK_HEAD_UNAVAILABLE', 'GitHub did not return a valid source and fork default-branch commit SHA');
+  }
+
+  return {
+    ready: true,
+    source: sourceDetails,
+    repository: targetDetails,
+    parent: { full_name: parentFullName, id: targetData.parent?.id ?? null },
+    source_head_sha: sourceHeadSha,
+    fork_head_sha: forkHeadSha,
+    same_head_as_source: sourceHeadSha.toLowerCase() === forkHeadSha.toLowerCase(),
+    account_owner: selected.identity.login,
+  };
+}
+
+function classifyForkApiError(res, context) {
+  const message = res.message ? `: ${res.message}` : '';
+  if (res.status === 401 || res.status === 403) {
+    return new GithubManagementError('PERMISSION_DENIED', `${context} failed due to insufficient permissions (HTTP ${res.status}${message})`, { statusCode: res.status });
+  }
+  if (res.status === 404) {
+    return new GithubManagementError('NOT_FOUND', `${context} not found (HTTP 404${message})`, { statusCode: 404 });
+  }
+  return new GithubManagementError('FORK_FAILED', `${context} failed (HTTP ${res.status}${message})`, { statusCode: res.status });
+}
+
+function formatVerifiedFork(state, selected, status) {
+  return {
+    operation: 'repository_fork',
+    status,
+    verified: true,
+    account: selected.alias,
+    destination_owner: selected.identity.login,
+    source_repository: state.source,
+    repository: state.repository,
+    parent: state.parent,
+    source_head_sha: state.source_head_sha,
+    fork_head_sha: state.fork_head_sha,
+    same_head_as_source: state.same_head_as_source,
+    fork_network_verified: true,
+  };
+}
+
+export async function verifyRepositoryFork(a, _db, principal, ctx) {
+  const sourceRepo = String(a.repository || '').trim();
+  if (!FULL_NAME.test(sourceRepo)) throw new GithubManagementError('INVALID_INPUT', 'Invalid GitHub source repository owner/name');
+  const selected = await resolveGithubAccountIdentity(ctx.env, principal, a.account, ctx.fetcher);
+  if (selected.identity.type !== 'User') {
+    throw new GithubManagementError('INVALID_DESTINATION', 'Repository forks from this operation must be created under the authenticated personal GitHub user account');
+  }
+  const state = await readForkPair(sourceRepo, selected, ctx);
+  if (!state.ready) {
+    return {
+      operation: 'repository_fork_verify',
+      status: 'pending',
+      verified: false,
+      account: selected.alias,
+      destination_owner: selected.identity.login,
+      source_repository: state.source,
+      expected_repository: state.targetFullName,
+      next_step: 'Retry atax_github_repository_fork_verify after GitHub finishes creating the fork.',
+    };
+  }
+  return formatVerifiedFork(state, selected, 'verified');
+}
+
+export async function forkRepository(a, _db, principal, ctx) {
+  const sourceRepo = String(a.repository || '').trim();
+  if (!FULL_NAME.test(sourceRepo)) throw new GithubManagementError('INVALID_INPUT', 'Invalid GitHub source repository owner/name');
+  const selected = await resolveGithubAccountIdentity(ctx.env, principal, a.account, ctx.fetcher);
+  if (selected.identity.type !== 'User') {
+    throw new GithubManagementError('INVALID_DESTINATION', 'Repository forks from this operation must be created under the authenticated personal GitHub user account');
+  }
+
+  const existing = await readForkPair(sourceRepo, selected, ctx);
+  if (existing.ready) return formatVerifiedFork(existing, selected, 'already_forked');
+
+  const forkRes = await githubApi(ctx.fetcher, `/repos/${sourceRepo}/forks`, selected.token, { method: 'POST', body: {} });
+  if (!forkRes.ok) {
+    if (forkRes.status === 409 || forkRes.status === 422) {
+      const raced = await readForkPair(sourceRepo, selected, ctx);
+      if (raced.ready) return formatVerifiedFork(raced, selected, 'already_forked');
+      throw new GithubManagementError('FORK_CONFLICT', `GitHub rejected fork creation (HTTP ${forkRes.status}${forkRes.message ? `: ${forkRes.message}` : ''})`, {
+        statusCode: forkRes.status,
+      });
+    }
+    throw classifyForkApiError(forkRes, `GitHub fork creation for ${sourceRepo}`);
+  }
+
+  const waitSeconds = Math.min(Math.max(Number.isInteger(a.wait_seconds) ? a.wait_seconds : 30, 1), 60);
+  const deadline = Date.now() + waitSeconds * 1000;
+  let delayMs = 250;
+  while (true) {
+    const state = await readForkPair(sourceRepo, selected, ctx);
+    if (state.ready) return formatVerifiedFork(state, selected, 'forked');
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      return {
+        operation: 'repository_fork',
+        status: 'pending',
+        verified: false,
+        account: selected.alias,
+        destination_owner: selected.identity.login,
+        source_repository: state.source,
+        expected_repository: state.targetFullName,
+        request_status: forkRes.status,
+        next_tool: 'atax_github_repository_fork_verify',
+        next_step: 'GitHub accepted the fork request but the repository is not visible yet. Poll the verification operation; do not treat this response as a completed fork.',
+      };
+    }
+    await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, remaining)));
+    delayMs = Math.min(delayMs * 2, 2000);
+  }
+}

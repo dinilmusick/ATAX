@@ -9,6 +9,8 @@ import {
   generateMigrationReadinessReport,
   transferRepository,
   verifyRepositoryTransfer,
+  forkRepository,
+  verifyRepositoryFork,
 } from './github-repo-management.mjs';
 
 const owner = { id: 'owner-1', authMethod: 'shared' };
@@ -547,4 +549,266 @@ test('MCP worker exposes new GitHub management tools with proper scope gating an
     arguments: { repository: 'source-user/alpha', source_account: 'SOURCE_ACCT', destination_account: 'DEST_ACCT', allowlist: ['source-user/alpha'] },
   });
   assert.equal(deniedTransfer.result.isError, true);
+});
+
+
+function forkSourceData() {
+  return {
+    id: 7101,
+    name: 'alpha',
+    full_name: 'upstream-owner/alpha',
+    owner: { login: 'upstream-owner', id: 701, type: 'User' },
+    private: false,
+    visibility: 'public',
+    default_branch: 'main',
+    fork: false,
+    html_url: 'https://github.com/upstream-owner/alpha',
+  };
+}
+
+function forkTargetData() {
+  const source = forkSourceData();
+  return {
+    id: 7202,
+    name: 'alpha',
+    full_name: 'dest-user/alpha',
+    owner: { login: 'dest-user', id: 202, type: 'User' },
+    private: false,
+    visibility: 'public',
+    default_branch: 'main',
+    fork: true,
+    parent: source,
+    source,
+    html_url: 'https://github.com/dest-user/alpha',
+  };
+}
+
+test('forkRepository creates a native fork, polls the asynchronous result, and verifies fork network and head SHAs', async () => {
+  let created = false;
+  const seen = [];
+  const fetcher = async (url, opts = {}) => {
+    const method = opts.method || 'GET';
+    const auth = opts.headers?.authorization || '';
+    seen.push({ url, method, auth });
+    if (url === 'https://api.github.com/user') {
+      assert.equal(auth, 'Bearer secret-dest-token-222222222222');
+      return jsonRes({ login: 'dest-user', id: 202, type: 'User' });
+    }
+    if (url === 'https://api.github.com/repos/upstream-owner/alpha') {
+      return jsonRes(forkSourceData());
+    }
+    if (url === 'https://api.github.com/repos/dest-user/alpha' && method === 'GET') {
+      return created ? jsonRes(forkTargetData()) : jsonRes({ message: 'Not Found' }, 404);
+    }
+    if (url === 'https://api.github.com/repos/upstream-owner/alpha/forks' && method === 'POST') {
+      assert.equal(auth, 'Bearer secret-dest-token-222222222222');
+      assert.deepEqual(JSON.parse(opts.body), {});
+      created = true;
+      return jsonRes({ full_name: 'dest-user/alpha' }, 202);
+    }
+    if (url === 'https://api.github.com/repos/upstream-owner/alpha/branches/main') {
+      return jsonRes({ name: 'main', commit: { sha: 'a'.repeat(40) } });
+    }
+    if (url === 'https://api.github.com/repos/dest-user/alpha/branches/main') {
+      return jsonRes({ name: 'main', commit: { sha: 'a'.repeat(40) } });
+    }
+    throw new Error(`Unexpected ${method} ${url}`);
+  };
+
+  const result = await forkRepository(
+    { repository: 'upstream-owner/alpha', account: 'DEST_ACCT', wait_seconds: 1 },
+    null,
+    owner,
+    { env: baseEnv, fetcher }
+  );
+
+  assert.equal(result.operation, 'repository_fork');
+  assert.equal(result.status, 'forked');
+  assert.equal(result.verified, true);
+  assert.equal(result.repository.full_name, 'dest-user/alpha');
+  assert.equal(result.repository.id, 7202);
+  assert.equal(result.parent.full_name, 'upstream-owner/alpha');
+  assert.equal(result.fork_network_verified, true);
+  assert.equal(result.source_head_sha, 'a'.repeat(40));
+  assert.equal(result.fork_head_sha, 'a'.repeat(40));
+  assert.equal(result.same_head_as_source, true);
+  assert.equal(seen.filter((x) => x.url.endsWith('/forks') && x.method === 'POST').length, 1);
+  assert.ok(seen.every((x) => x.auth === 'Bearer secret-dest-token-222222222222'));
+  assert.ok(!JSON.stringify(result).includes('secret-dest-token'));
+});
+
+test('forkRepository is idempotent for the correct existing fork and rejects a name collision', async () => {
+  const alreadyForked = async (url, opts = {}) => {
+    const auth = opts.headers?.authorization || '';
+    if (url === 'https://api.github.com/user') return jsonRes({ login: 'dest-user', id: 202, type: 'User' });
+    if (url === 'https://api.github.com/repos/upstream-owner/alpha') return jsonRes(forkSourceData());
+    if (url === 'https://api.github.com/repos/dest-user/alpha') return jsonRes(forkTargetData());
+    if (url.endsWith('/branches/main')) return jsonRes({ commit: { sha: 'b'.repeat(40) } });
+    throw new Error('Unexpected URL: ' + url + ' ' + auth);
+  };
+
+  const result = await forkRepository(
+    { repository: 'upstream-owner/alpha', account: 'DEST_ACCT' },
+    null,
+    owner,
+    { env: baseEnv, fetcher: alreadyForked }
+  );
+  assert.equal(result.status, 'already_forked');
+  assert.equal(result.verified, true);
+
+  const collisionFetcher = async (url) => {
+    if (url === 'https://api.github.com/user') return jsonRes({ login: 'dest-user', id: 202, type: 'User' });
+    if (url === 'https://api.github.com/repos/upstream-owner/alpha') return jsonRes(forkSourceData());
+    if (url === 'https://api.github.com/repos/dest-user/alpha') {
+      const collision = forkTargetData();
+      collision.fork = false;
+      delete collision.parent;
+      delete collision.source;
+      return jsonRes(collision);
+    }
+    throw new Error('Unexpected URL: ' + url);
+  };
+
+  await assert.rejects(
+    forkRepository({ repository: 'upstream-owner/alpha', account: 'DEST_ACCT' }, null, owner, {
+      env: baseEnv,
+      fetcher: collisionFetcher,
+    }),
+    (err) => err instanceof GithubManagementError && err.code === 'FORK_CONFLICT'
+  );
+});
+
+test('verifyRepositoryFork returns pending until GitHub exposes the fork and then verifies its parent', async () => {
+  let visible = false;
+  const fetcher = async (url) => {
+    if (url === 'https://api.github.com/user') return jsonRes({ login: 'dest-user', id: 202, type: 'User' });
+    if (url === 'https://api.github.com/repos/upstream-owner/alpha') return jsonRes(forkSourceData());
+    if (url === 'https://api.github.com/repos/dest-user/alpha') {
+      return visible ? jsonRes(forkTargetData()) : jsonRes({ message: 'Not Found' }, 404);
+    }
+    if (url.endsWith('/branches/main')) return jsonRes({ commit: { sha: 'c'.repeat(40) } });
+    throw new Error('Unexpected URL: ' + url);
+  };
+
+  const pending = await verifyRepositoryFork(
+    { repository: 'upstream-owner/alpha', account: 'DEST_ACCT' },
+    null,
+    owner,
+    { env: baseEnv, fetcher }
+  );
+  assert.equal(pending.status, 'pending');
+  assert.equal(pending.verified, false);
+  assert.equal(pending.expected_repository, 'dest-user/alpha');
+
+  visible = true;
+  const verified = await verifyRepositoryFork(
+    { repository: 'upstream-owner/alpha', account: 'DEST_ACCT' },
+    null,
+    owner,
+    { env: baseEnv, fetcher }
+  );
+  assert.equal(verified.status, 'verified');
+  assert.equal(verified.fork_network_verified, true);
+  assert.equal(verified.parent.full_name, 'upstream-owner/alpha');
+});
+
+test('MCP fork tool requires github:create, exposes read-only verification, and scrubs account tokens', async () => {
+  const mcpToken = 'mcp-fork-test-token-888888888888';
+  const mcpSha = createHash('sha256').update(mcpToken).digest('hex');
+  const mcpEnv = {
+    ...baseEnv,
+    MCP_SHARED_TOKEN_SHA256: mcpSha,
+    MCP_SHARED_SCOPES: 'atax:read atax:github:read',
+    MCP_TOOL_SURFACE: 'legacy',
+  };
+  let created = false;
+  const fetcher = async (url, opts = {}) => {
+    const method = opts.method || 'GET';
+    const auth = opts.headers?.authorization || '';
+    if (url === 'https://api.github.com/user') {
+      assert.equal(auth, 'Bearer secret-dest-token-222222222222');
+      return jsonRes({ login: 'dest-user', id: 202, type: 'User' });
+    }
+    if (url === 'https://api.github.com/repos/upstream-owner/alpha') return jsonRes(forkSourceData());
+    if (url === 'https://api.github.com/repos/dest-user/alpha' && method === 'GET') {
+      return created ? jsonRes(forkTargetData()) : jsonRes({ message: 'Not Found' }, 404);
+    }
+    if (url === 'https://api.github.com/repos/upstream-owner/alpha/forks' && method === 'POST') {
+      created = true;
+      return jsonRes({ full_name: 'dest-user/alpha' }, 202);
+    }
+    if (url.endsWith('/branches/main')) return jsonRes({ commit: { sha: 'd'.repeat(40) } });
+    throw new Error(`Unexpected ${method} ${url}`);
+  };
+  const handler = createRuntimeHandler(fetcher, async (e) => ({ ...e, __ledgerDb: { rpc: async () => ({}) } }));
+  const rpc = async (method, params, scopes = mcpEnv.MCP_SHARED_SCOPES) => {
+    const req = new Request('https://atax.example/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${mcpToken}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    });
+    const res = await handler(req, { ...mcpEnv, MCP_SHARED_SCOPES: scopes });
+    return res.json();
+  };
+
+  const readTools = (await rpc('tools/list', {})).result.tools.map((t) => t.name);
+  assert.ok(readTools.includes('atax_github_repository_fork_verify'));
+  assert.ok(!readTools.includes('atax_github_repository_fork'));
+
+  const denied = await rpc('tools/call', {
+    name: 'atax_github_repository_fork',
+    arguments: { repository: 'upstream-owner/alpha', account: 'DEST_ACCT', wait_seconds: 1 },
+  });
+  assert.equal(denied.result.isError, true);
+
+  const createScopes = 'atax:read atax:github:read atax:github:create';
+  const writeTools = (await rpc('tools/list', {}, createScopes)).result.tools.map((t) => t.name);
+  assert.ok(writeTools.includes('atax_github_repository_fork'));
+
+  const createdResult = await rpc('tools/call', {
+    name: 'atax_github_repository_fork',
+    arguments: { repository: 'upstream-owner/alpha', account: 'DEST_ACCT', wait_seconds: 1 },
+  }, createScopes);
+  assert.equal(createdResult.result.structuredContent.result.verified, true);
+  assert.equal(createdResult.result.structuredContent.result.parent.full_name, 'upstream-owner/alpha');
+  assert.ok(!JSON.stringify(createdResult).includes('secret-dest-token'));
+});
+
+
+test('forkRepository waits when the fork repository is visible before its default branch propagates', async () => {
+  let forkCreated = false;
+  let forkBranchChecks = 0;
+  const fetcher = async (url, opts = {}) => {
+    const method = opts.method || 'GET';
+    if (url === 'https://api.github.com/user') return jsonRes({ login: 'dest-user', id: 202, type: 'User' });
+    if (url === 'https://api.github.com/repos/upstream-owner/alpha') return jsonRes(forkSourceData());
+    if (url === 'https://api.github.com/repos/dest-user/alpha' && method === 'GET') {
+      return forkCreated ? jsonRes(forkTargetData()) : jsonRes({ message: 'Not Found' }, 404);
+    }
+    if (url === 'https://api.github.com/repos/upstream-owner/alpha/forks' && method === 'POST') {
+      forkCreated = true;
+      return jsonRes({ full_name: 'dest-user/alpha' }, 202);
+    }
+    if (url === 'https://api.github.com/repos/upstream-owner/alpha/branches/main') {
+      return jsonRes({ commit: { sha: 'e'.repeat(40) } });
+    }
+    if (url === 'https://api.github.com/repos/dest-user/alpha/branches/main') {
+      forkBranchChecks += 1;
+      if (forkBranchChecks === 1) return jsonRes({ message: 'Branch not ready' }, 404);
+      return jsonRes({ commit: { sha: 'e'.repeat(40) } });
+    }
+    throw new Error(`Unexpected ${method} ${url}`);
+  };
+
+  const result = await forkRepository(
+    { repository: 'upstream-owner/alpha', account: 'DEST_ACCT', wait_seconds: 2 },
+    null,
+    owner,
+    { env: baseEnv, fetcher }
+  );
+
+  assert.equal(result.status, 'forked');
+  assert.equal(result.verified, true);
+  assert.equal(forkBranchChecks, 2);
+  assert.equal(result.fork_network_verified, true);
 });
