@@ -20,8 +20,11 @@ export function buildSemanticFeatureMap(
   rawTags: ReadonlyArray<string | { slug?: string; weight?: number }>,
 ): Map<string, number>;
 export function projectEmbeddingToUnit3D(embedding: ReadonlyArray<number>): [number, number, number] | null;
+export function projectEmbeddingToUnitHD(embedding: ReadonlyArray<number>, dims?: number): number[] | null;
 export function getCachedNeuralTagVector(rawTag: string): [number, number, number] | null;
+export function getCachedNeuralTagVectorHD(rawTag: string): number[] | null;
 export function setCachedNeuralTagVector(rawTag: string, vec3: [number, number, number]): void;
+export function setCachedNeuralTagVectorHD(rawTag: string, vecHD: ReadonlyArray<number>): void;
 export function clearNeuralTagVectorCache(): void;
 export function resolveWorkersAINeuralVectors(
   rawTags: ReadonlyArray<string>,
@@ -46,6 +49,56 @@ export function computeSemanticTagSimilarity(
   },
 ): {
   similarity: number | null;
+export interface SemanticPortalLink {
+  id: string;
+  sourceId: string;
+  sourceTitle: string;
+  targetId: string;
+  targetTitle: string;
+  highDimSimilarity: number;
+  distance2D: number;
+  compressionRatio: number;
   sharedTags: string[];
   sharedConcepts: string[];
-};
+}
+
+export interface SemanticFaultZone {
+  id: string;
+  sourceId: string;
+  sourceTitle: string;
+  targetId: string;
+  targetTitle: string;
+  highDimSimilarity: number;
+  distance2D: number;
+  distanceMultiplier: number;
+  midX: number;
+  midY: number;
+  bisectorAngleDeg: number;
+}
+
+export interface SemanticDistortionAnalysis {
+  evaluatedNodes: number;
+  portalCount: number;
+  faultZoneCount: number;
+  portals: SemanticPortalLink[];
+  faultZones: SemanticFaultZone[];
+}
+
+export function analyzeSemanticDistortion(
+  nodes: ReadonlyArray<{
+    id: string;
+    title?: string;
+    x: number;
+    y: number;
+    domainTags?: ReadonlyArray<string>;
+  }>,
+  options?: {
+    portalMinSim?: number;
+    portalMinDistance2D?: number;
+    faultMaxDistance2D?: number;
+    faultMaxSim?: number;
+    maxPortals?: number;
+    maxFaultZones?: number;
+    referenceSpan2D?: number;
+  },
+): SemanticDistortionAnalysis;
