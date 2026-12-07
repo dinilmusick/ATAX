@@ -47,6 +47,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   ShieldCheck,
   Sparkles,
   Split,
@@ -64,6 +65,7 @@ import type {
   BranchingNodeItem,
   BranchingNodeKind,
   CapabilityRecord,
+  CapabilitySuggestionItem,
   CustomDomainNodeItem,
   CustomEdgeItem,
   EvalNodeItem,
@@ -124,12 +126,23 @@ import {
 import {
   buildVisionsGoalsGraph,
   formatContextUsage,
+  projectSemanticCoordinateTo2D,
+  projectSemanticMemoryTo2D,
   GOAL_NODE_SIZE,
   normalizeVisionsHierarchy,
   TASK_NODE_SIZE,
   VISION_NODE_SIZE,
   type VisionsGoalsScope,
 } from '../utils/graphData';
+import {
+  autocompleteDomainSpace,
+  computeAutoVisionGroups,
+  computeVisionSimilarity,
+  projectDomainTagsTo3D,
+  resolveVisionTagEntries,
+  suggestCapabilitiesForVision,
+  type AutocompleteNodeCandidate,
+} from '../utils/domainSpace';
 import {
   computeDeadlineHighlight,
   getContrastTextPalette,
@@ -914,6 +927,9 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   const [domainTagInput, setDomainTagInput] = useState('');
   const [domainTagSaving, setDomainTagSaving] = useState(false);
   const [domainTagError, setDomainTagError] = useState<string | null>(null);
+  const [semanticSearchQuery, setSemanticSearchQuery] = useState('');
+  const [semanticSearchOpen, setSemanticSearchOpen] = useState(false);
+  const [semanticActionNotice, setSemanticActionNotice] = useState<string | null>(null);
   const [activeAgents, setActiveAgents] = useState<AgentInstanceRecord[]>([]);
   const [roamTick, setRoamTick] = useState(0);
   const [spawningAgents, setSpawningAgents] = useState(false);
@@ -921,7 +937,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
   const connectOriginRef = useRef<HandleDragOrigin | null>(null);
   const pendingNodeClickTimerRef = useRef<number | null>(null);
-  const { fitView, getViewport, setViewport, screenToFlowPosition } = useReactFlow();
+  const { fitView, getViewport, setViewport, setCenter, screenToFlowPosition } = useReactFlow();
   const canvasWrapperRef = useRef<HTMLDivElement | null>(null);
 
   const scopeKey = useMemo(() => getScopeKey(navScope), [navScope]);
@@ -1362,6 +1378,12 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             noteType: 'rule_set' as const,
             rules,
             text: formatRuleSetText(rules),
+          };
+        }
+        if (noteType === 'memory') {
+          return {
+            ...n,
+            noteType: 'memory' as const,
           };
         }
         return {
@@ -2062,7 +2084,17 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
 
         return resolved.map((n) => {
           const saved = scopedSavedPos[n.id];
-          const pos = saved ? { x: saved.x, y: saved.y } : { x: n.x, y: n.y };
+          const semanticMemoryPos =
+            !saved &&
+            targetScopeKey === 'visions:root' &&
+            n.noteType === 'memory' &&
+            Array.isArray(n.domainTags) &&
+            n.domainTags.length > 0
+              ? projectSemanticMemoryTo2D(n.domainTags, { x: n.x, y: n.y })
+              : null;
+          const pos = saved
+            ? { x: saved.x, y: saved.y }
+            : semanticMemoryPos ?? { x: n.x, y: n.y };
           const stableId = n.sourceNoteId || n.id;
           const tel =
             isTaskInternalScope && focusedTaskForInternals
@@ -3417,10 +3449,13 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       setRawSubstrate((prev) => {
         if (!prev) return prev;
         if (socketType === 'vision') {
+          const nextCoord = projectDomainTagsTo3D(normalized);
           return {
             ...prev,
             visions: prev.visions.map((v) =>
-              v.id === socketId ? { ...v, domainTags: normalized } : v
+              v.id === socketId
+                ? { ...v, domainTags: normalized, domainCoordinate: nextCoord }
+                : v
             ),
           };
         }
@@ -3464,6 +3499,148 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       }
     },
     []
+  );
+
+  const semanticAutocompleteCandidates = useMemo<AutocompleteNodeCandidate[]>(() => {
+    if (!substrateData) return [];
+    const list: AutocompleteNodeCandidate[] = [];
+    for (const v of substrateData.visions) {
+      const entries = resolveVisionTagEntries(v);
+      const coord =
+        v.domainCoordinate && v.domainCoordinate.tagCount > 0
+          ? v.domainCoordinate
+          : projectDomainTagsTo3D(entries);
+      list.push({
+        id: v.id,
+        level: 'vision',
+        readableKey: v.readableKey,
+        title: v.title,
+        description: v.description,
+        status: v.status,
+        domainTags: entries.map((e) => e.slug),
+        coordinate: coord,
+      });
+    }
+    if (navScope.level === 'vision') {
+      for (const g of substrateData.goals.filter((item) => item.visionId === navScope.visionId)) {
+        const tags = Array.isArray(g.domainTags) ? g.domainTags : [];
+        list.push({
+          id: g.id,
+          level: 'goal',
+          readableKey: g.readableKey,
+          title: g.title,
+          description: g.description,
+          status: g.status,
+          domainTags: tags,
+          coordinate: projectDomainTagsTo3D(tags),
+        });
+      }
+    }
+    if (navScope.level === 'goal') {
+      for (const t of substrateData.tasks.filter((item) => item.goalId === navScope.goalId)) {
+        const tags = Array.isArray(t.domainTags) ? t.domainTags : [];
+        list.push({
+          id: t.id,
+          level: 'task',
+          readableKey: t.readableKey,
+          title: t.title,
+          description: t.description,
+          status: t.status,
+          domainTags: tags,
+          coordinate: projectDomainTagsTo3D(tags),
+        });
+      }
+    }
+    return list;
+  }, [substrateData, navScope]);
+
+  const semanticAutocomplete = useMemo(
+    () =>
+      autocompleteDomainSpace(semanticSearchQuery, semanticAutocompleteCandidates, [], {
+        maxTags: 5,
+        maxNodes: 6,
+      }),
+    [semanticSearchQuery, semanticAutocompleteCandidates]
+  );
+
+  const handleArrangeBySemanticSpace = useCallback(() => {
+    setSavedPositions((prev) => {
+      const rootSaved = { ...(prev['visions:root'] || {}) };
+      for (const v of substrateData?.visions || []) {
+        delete rootSaved[v.id];
+      }
+      for (const note of stickyNotes) {
+        if (note.scopeKey === 'visions:root' && note.noteType === 'memory') {
+          delete rootSaved[note.id];
+        }
+      }
+      const next = { ...prev, 'visions:root': rootSaved };
+      saveSavedNodePositions(next);
+      return next;
+    });
+    setSemanticActionNotice('Arranged Visions by semantic vector space');
+    window.setTimeout(() => {
+      fitView({ padding: 0.18, duration: 280, maxZoom: 1.05 });
+    }, 60);
+    window.setTimeout(() => setSemanticActionNotice(null), 2600);
+  }, [substrateData, stickyNotes, fitView]);
+
+  const handleAutoGroupVisions = useCallback(() => {
+    const visions = substrateData?.visions || [];
+    if (visions.length < 2) {
+      setSemanticActionNotice('Need at least 2 Visions to auto-group');
+      window.setTimeout(() => setSemanticActionNotice(null), 2400);
+      return;
+    }
+    const posById = new Map(nodes.map((n) => [n.id, n.position]));
+    const visionsWithPos: VisionGraphNodeData[] = visions.map((v) => ({
+      ...v,
+      position: posById.get(v.id) ?? v.position,
+    }));
+    const result = computeAutoVisionGroups(visionsWithPos, {
+      scopeKey: 'visions:root',
+      existingGroupBoxes: groupBoxes,
+    });
+    setGroupBoxes(result.groupBoxes);
+    saveGroupingBoxes(result.groupBoxes);
+    setSemanticActionNotice(
+      result.autoGroups.length > 0
+        ? `Auto-grouped ${result.autoGroups.length} semantic cluster${result.autoGroups.length === 1 ? '' : 's'}`
+        : 'No Vision pairs exceeded similarity threshold'
+    );
+    window.setTimeout(() => setSemanticActionNotice(null), 2800);
+  }, [substrateData, nodes, groupBoxes]);
+
+  const handleAttachSuggestedCapabilityToVision = useCallback(
+    (visionId: string, suggestion: CapabilitySuggestionItem) => {
+      const targetScope = `visions:vision:${visionId}`;
+      const existingInScope = attachedCapabilities.filter((a) => a.scopeKey === targetScope);
+      if (
+        existingInScope.some(
+          (a) => a.targetId === suggestion.capabilityId || a.targetSlug === suggestion.capabilitySlug
+        )
+      ) {
+        return;
+      }
+      const item = createAttachedCapability(
+        targetScope,
+        'capability',
+        suggestion.capabilityId,
+        suggestion.capabilityName,
+        320 + existingInScope.length * 44,
+        240 + existingInScope.length * 36,
+        suggestion.capabilitySlug,
+        suggestion.description
+      );
+      setAttachedCapabilities((prev) => {
+        const next = [...prev, item];
+        saveAttachedCapabilities(next);
+        return next;
+      });
+      setSemanticActionNotice(`Attached ${suggestion.capabilityName}`);
+      window.setTimeout(() => setSemanticActionNotice(null), 2200);
+    },
+    [attachedCapabilities]
   );
 
   const updateCustomDomainField = useCallback(
@@ -3838,6 +4015,30 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       substrateData,
       customDomainIds,
     ]
+  );
+
+  const handleJumpToSemantic2D = useCallback(
+    (target: { x: number; y: number; nodeId?: string }) => {
+      setSemanticSearchOpen(false);
+      if (target.nodeId) {
+        const existingNode = nodes.find((n) => n.id === target.nodeId);
+        if (existingNode) {
+          const w = Number(existingNode.width ?? existingNode.style?.width ?? VISION_NODE_SIZE.width);
+          const h = Number(existingNode.height ?? existingNode.style?.height ?? VISION_NODE_SIZE.height);
+          setCenter(existingNode.position.x + w / 2, existingNode.position.y + h / 2, {
+            zoom: 0.92,
+            duration: 320,
+          });
+          selectNodeById(target.nodeId);
+          return;
+        }
+      }
+      setCenter(target.x + VISION_NODE_SIZE.width / 2, target.y + VISION_NODE_SIZE.height / 2, {
+        zoom: 0.88,
+        duration: 320,
+      });
+    },
+    [nodes, setCenter, selectNodeById]
   );
 
   const handleNodeClick = useCallback(
@@ -4933,6 +5134,161 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
         className="relative flex-1 hayate-contour-bg"
         data-graph-bg="visions"
       >
+        {/* Semantic Vector-Space Search & Controls (2D React Flow Canvas) */}
+        <div
+          data-testid="semantic-vector-space-bar"
+          data-theme-surface="panel"
+          className="absolute top-3 right-3 z-20 flex items-center gap-1.5 px-2 py-1.5 rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)]/95 shadow-lg"
+        >
+          <div className="relative">
+            <div className="flex items-center gap-1.5 px-2 py-1 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)]">
+              <Search className="w-3.5 h-3.5 text-[var(--atax-theme-text-muted)] shrink-0" />
+              <input
+                type="text"
+                aria-label="Search semantic vector space"
+                placeholder="Jump to domain or vision…"
+                value={semanticSearchQuery}
+                onFocus={() => setSemanticSearchOpen(true)}
+                onBlur={() => window.setTimeout(() => setSemanticSearchOpen(false), 160)}
+                onChange={(e) => {
+                  setSemanticSearchQuery(e.target.value);
+                  setSemanticSearchOpen(true);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setSemanticSearchOpen(false);
+                  } else if (e.key === 'Enter') {
+                    const firstNode = semanticAutocomplete.nodes[0];
+                    const firstTag = semanticAutocomplete.tags[0];
+                    if (firstNode) {
+                      const p = projectSemanticCoordinateTo2D(firstNode.coordinate);
+                      handleJumpToSemantic2D({ x: p.x, y: p.y, nodeId: firstNode.id });
+                    } else if (firstTag) {
+                      const p = projectSemanticCoordinateTo2D(firstTag.coordinate);
+                      handleJumpToSemantic2D({ x: p.x, y: p.y });
+                    }
+                  }
+                }}
+                className="w-40 sm:w-48 bg-transparent font-mono text-[11px] text-[var(--atax-theme-text)] placeholder:text-[var(--atax-theme-text-muted)] focus:outline-none"
+              />
+              {semanticSearchQuery && (
+                <button
+                  type="button"
+                  aria-label="Clear semantic search"
+                  onClick={() => setSemanticSearchQuery('')}
+                  className="text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-text)]"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+            {semanticSearchOpen &&
+              (semanticAutocomplete.tags.length > 0 || semanticAutocomplete.nodes.length > 0) && (
+                <div
+                  role="listbox"
+                  aria-label="Semantic vector space suggestions"
+                  className="absolute right-0 mt-1.5 w-72 max-h-72 overflow-y-auto rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)] shadow-2xl p-1.5 space-y-1 z-30"
+                >
+                  {semanticAutocomplete.tags.length > 0 && (
+                    <div className="space-y-0.5">
+                      <div className="px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
+                        Domain Regions
+                      </div>
+                      {semanticAutocomplete.tags.map((tag) => {
+                        const p = projectSemanticCoordinateTo2D(tag.coordinate);
+                        return (
+                          <button
+                            key={tag.slug}
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => handleJumpToSemantic2D({ x: p.x, y: p.y })}
+                            className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-xs text-left font-mono text-[11px] text-[var(--atax-theme-text)] hover:bg-white/10"
+                          >
+                            <span className="truncate">#{tag.slug}</span>
+                            <span className="text-[9px] text-[var(--atax-theme-text-muted)] shrink-0">
+                              {tag.matchingNodeCount} · ({Math.round(tag.coordinate.x)},{Math.round(tag.coordinate.z)})
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  {semanticAutocomplete.nodes.length > 0 && (
+                    <div className="space-y-0.5 pt-1 border-t border-[var(--atax-theme-node-border)]">
+                      <div className="px-2 py-0.5 font-mono text-[9px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
+                        Nodes
+                      </div>
+                      {semanticAutocomplete.nodes.map((hit) => {
+                        const p = projectSemanticCoordinateTo2D(hit.coordinate);
+                        return (
+                          <button
+                            key={hit.id}
+                            type="button"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() =>
+                              handleJumpToSemantic2D({ x: p.x, y: p.y, nodeId: hit.id })
+                            }
+                            className="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-xs text-left font-mono text-[11px] text-[var(--atax-theme-text)] hover:bg-white/10"
+                          >
+                            <span className="truncate">
+                              <span className="text-[var(--atax-theme-accent)] mr-1">
+                                {hit.readableKey}
+                              </span>
+                              {hit.title}
+                            </span>
+                            <span className="text-[9px] text-[var(--atax-theme-text-muted)] shrink-0">
+                              {Math.round(hit.score * 100)}%
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+          </div>
+
+          {navScope.level === 'root' && (
+            <>
+              <Button
+                variant="ghost"
+                size="xs"
+                themeSurface={false}
+                data-testid="semantic-arrange-btn"
+                title="Arrange Visions by Semantic Vector Space"
+                aria-label="Arrange Visions by Semantic Vector Space"
+                onClick={handleArrangeBySemanticSpace}
+                className="gap-1 px-2 py-1 text-[11px] font-mono text-[var(--atax-theme-text)] hover:bg-white/10 shrink-0"
+              >
+                <Compass className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
+                <span className="hidden md:inline">Semantic Layout</span>
+              </Button>
+              <Button
+                variant="ghost"
+                size="xs"
+                themeSurface={false}
+                data-testid="semantic-autogroup-btn"
+                title="Auto-Group Similar Visions"
+                aria-label="Auto-Group Similar Visions"
+                onClick={handleAutoGroupVisions}
+                className="gap-1 px-2 py-1 text-[11px] font-mono text-[var(--atax-theme-text)] hover:bg-white/10 shrink-0"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
+                <span className="hidden md:inline">Auto-Group</span>
+              </Button>
+            </>
+          )}
+        </div>
+
+        {semanticActionNotice && (
+          <div
+            role="status"
+            className="absolute top-14 right-3 z-20 px-2.5 py-1 rounded-xs border border-[var(--atax-theme-accent)]/60 bg-[var(--atax-theme-canvas-panel-strong)]/95 font-mono text-[10px] text-[var(--atax-theme-text)] shadow-lg"
+          >
+            {semanticActionNotice}
+          </div>
+        )}
+
         {navScope.level !== 'root' && (
           <nav
             aria-label="Visions nesting hierarchy"
@@ -6091,6 +6447,127 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   activeSelectedItem.data.id,
                   activeSelectedItem.data.domainTags
                 )}
+                {(() => {
+                  const currentVision = activeSelectedItem.data;
+                  const coord = projectDomainTagsTo3D(resolveVisionTagEntries(currentVision));
+                  const pos2d = projectSemanticCoordinateTo2D(coord);
+                  const peers = (substrateData?.visions || [])
+                    .filter((v) => v.id !== currentVision.id)
+                    .map((peer) => ({
+                      peer,
+                      sim: computeVisionSimilarity(currentVision, peer),
+                    }))
+                    .filter((entry) => entry.sim.aggregate > 0.05)
+                    .sort((a, b) => b.sim.aggregate - a.sim.aggregate)
+                    .slice(0, 4);
+                  const attachedIds = attachedCapabilities
+                    .filter((a) => a.scopeKey === `visions:vision:${currentVision.id}`)
+                    .map((a) => a.targetId);
+                  const capSuggestions = suggestCapabilitiesForVision(currentVision, capabilities, {
+                    attachedCapabilityIds: attachedIds,
+                    limit: 4,
+                  });
+                  return (
+                    <div
+                      className="pt-2 border-t border-[var(--atax-theme-node-border)] space-y-3 font-mono"
+                      data-testid="vision-semantic-vector-panel"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
+                          <span>Vector Coordinates</span>
+                          <span className="text-[9px]">{coord.projectionVersion}</span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1 text-[10px]">
+                          <div className="px-1.5 py-1 rounded-xs bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-node-border)]">
+                            X {coord.x.toFixed(1)}
+                          </div>
+                          <div className="px-1.5 py-1 rounded-xs bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-node-border)]">
+                            Y {coord.y.toFixed(1)}
+                          </div>
+                          <div className="px-1.5 py-1 rounded-xs bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-node-border)]">
+                            Z {coord.z.toFixed(1)}
+                          </div>
+                        </div>
+                        <div className="text-[9px] text-[var(--atax-theme-text-muted)]">
+                          2D Projection: ({pos2d.x}, {pos2d.y})
+                        </div>
+                      </div>
+
+                      {peers.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
+                            Nearest Visions (3D Similarity)
+                          </div>
+                          <div className="space-y-1">
+                            {peers.map(({ peer, sim }) => (
+                              <button
+                                key={peer.id}
+                                type="button"
+                                onClick={() => {
+                                  const p = projectSemanticCoordinateTo2D(
+                                    projectDomainTagsTo3D(resolveVisionTagEntries(peer))
+                                  );
+                                  handleJumpToSemantic2D({ x: p.x, y: p.y, nodeId: peer.id });
+                                }}
+                                className="w-full text-left px-2 py-1.5 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)] hover:border-[var(--atax-theme-accent)] transition-colors"
+                              >
+                                <div className="flex items-center justify-between gap-2 text-[11px]">
+                                  <span className="truncate font-medium text-[var(--atax-theme-text)]">
+                                    {peer.title}
+                                  </span>
+                                  <span className="text-[var(--atax-theme-accent)] shrink-0">
+                                    {Math.round(sim.aggregate * 100)}%
+                                  </span>
+                                </div>
+                                <div className="text-[9px] text-[var(--atax-theme-text-muted)]">
+                                  In {sim.inputSimilarity !== null ? `${Math.round(sim.inputSimilarity * 100)}%` : '—'} · Out{' '}
+                                  {sim.outputSimilarity !== null ? `${Math.round(sim.outputSimilarity * 100)}%` : '—'} · Dom{' '}
+                                  {sim.domainSimilarity !== null ? `${Math.round(sim.domainSimilarity * 100)}%` : '—'}
+                                </div>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {capSuggestions.length > 0 && (
+                        <div className="space-y-1">
+                          <div className="text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
+                            Suggested Capabilities
+                          </div>
+                          <div className="space-y-1">
+                            {capSuggestions.map((sug) => (
+                              <div
+                                key={sug.capabilityId}
+                                className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)]"
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-[11px] truncate text-[var(--atax-theme-text)]">
+                                    {sug.capabilityName}
+                                  </div>
+                                  <div className="text-[9px] truncate text-[var(--atax-theme-text-muted)]">
+                                    {Math.round(sug.score * 100)}% · {sug.explanation}
+                                  </div>
+                                </div>
+                                <Button
+                                  variant="secondary"
+                                  size="xs"
+                                  themeSurface={false}
+                                  onClick={() =>
+                                    handleAttachSuggestedCapabilityToVision(currentVision.id, sug)
+                                  }
+                                  className="px-2 py-0.5 text-[10px] shrink-0"
+                                >
+                                  Attach
+                                </Button>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 {renderSidebarAppearanceAndDeadline(activeSelectedItem.data.id, 'vision', {
                   defaultStart: activeSelectedItem.data.createdAt,
                   defaultDeadline: activeSelectedItem.data.deadlineAt,
