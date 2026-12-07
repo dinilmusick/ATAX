@@ -73,6 +73,74 @@ export function getCiAccountRuntimeState(state = defaultCiAllocationState, provi
   };
 }
 
+export function acquireCiAccountLease(state = defaultCiAllocationState, provider, alias, nowMs = Date.now()) {
+  if (!state?.accounts || !provider || !alias) return null;
+  const k = keyFor(provider, alias);
+  const prev = getCiAccountRuntimeState(state, provider, alias);
+  const next = {
+    ...prev,
+    activeCount: Math.max(0, Number(prev.activeCount || 0)) + 1,
+    lastDispatchedAt: nowMs,
+  };
+  state.accounts.set(k, next);
+  return { ...next };
+}
+
+export function releaseCiAccountLease(state = defaultCiAllocationState, provider, alias) {
+  if (!state?.accounts || !provider || !alias) return null;
+  const k = keyFor(provider, alias);
+  const prev = getCiAccountRuntimeState(state, provider, alias);
+  const next = {
+    ...prev,
+    activeCount: Math.max(0, Number(prev.activeCount || 0) - 1),
+  };
+  state.accounts.set(k, next);
+  return { ...next };
+}
+
+/**
+ * Detects configured GitLab/Bitbucket accounts that can run CI for an external GitHub repo
+ * via push-mirror sync (unlocking free GitLab 400 min/mo and Bitbucket 50 min/mo without paid pull-mirroring).
+ */
+export function detectPushMirrorCiBridge(accounts = [], { sourceProvider = 'github', repository = null } = {}) {
+  const src = String(sourceProvider || 'github').trim().toLowerCase();
+  const candidates = (Array.isArray(accounts) ? accounts : [])
+    .filter((acc) => {
+      if (!acc || acc.enabled === false) return false;
+      if (acc.provider !== 'gitlab' && acc.provider !== 'bitbucket') return false;
+      return acc.provider !== src;
+    })
+    .map((acc) => ({
+      provider: acc.provider,
+      alias: acc.alias,
+      accountId: acc.accountId ?? null,
+      quotaUnit: acc.provider === 'gitlab' ? 'compute_minutes' : 'build_minutes',
+      freeMonthlyBaseline: acc.provider === 'gitlab' ? 400 : 50,
+      mirrorWorkflow: [
+        {
+          step: '1_push_mirror_sync',
+          operation: 'atax_backup_sync',
+          note: `Push-mirror target commit from ${src}${repository ? ` (${repository})` : ''} to private ${acc.provider} mirror under ${acc.alias}.`,
+        },
+        {
+          step: '2_dispatch_native_ci',
+          operation: 'atax_ci_run',
+          input: {
+            source_provider: acc.provider,
+            explicit_account: { provider: acc.provider, alias: acc.alias },
+          },
+        },
+      ],
+    }));
+
+  return {
+    available: candidates.length > 0,
+    sourceProvider: src,
+    repository,
+    bridgeTargets: candidates,
+  };
+}
+
 export function recordCiAllocationOutcome(
   state = defaultCiAllocationState,
   provider,
@@ -634,6 +702,7 @@ export async function executeCiWithFailover({
       continue;
     }
 
+    acquireCiAccountLease(allocationState, candidate.provider, candidate.alias, nowMs);
     try {
       const dispatchResult = await dispatchFn(candidateDecision, cred, request, fetcher);
       recordCiAllocationOutcome(
@@ -686,6 +755,8 @@ export async function executeCiWithFailover({
         error: classified.error,
       });
       lastError = classified.error;
+    } finally {
+      releaseCiAccountLease(allocationState, candidate.provider, candidate.alias);
     }
   }
 
