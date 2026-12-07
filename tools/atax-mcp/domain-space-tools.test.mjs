@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createHandler as createRuntimeHandler } from './worker.mjs';
-import { resetVisualState } from './visual-store.mjs';
+import { addCustomEdge, resetVisualState } from './visual-store.mjs';
 import { distance3D, projectTagsTo3D, tagSimilarity } from './domain-space-tools.mjs';
 import {
   analyzeSemanticDistortion,
@@ -48,6 +48,26 @@ const mockNodes = [
     description: 'Real-time 3D shader graphics driven by live audio MIDI streams',
     status: 'active',
     metadata: { domainTags: ['3d-graphics', 'audio-music', 'performance'] },
+  },
+  {
+    id: 'goal-3d-core',
+    node_key: 'GOAL-3D-CORE',
+    level: 'goal',
+    parent_id: 'vis-3d-space',
+    title: 'Billboard Renderer Core',
+    description: 'Core 3D graphics graph renderer',
+    status: 'active',
+    metadata: { domainTags: ['3d-graphics', 'graph-systems'] },
+  },
+  {
+    id: 'goal-3d-billing',
+    node_key: 'GOAL-3D-BILLING',
+    level: 'goal',
+    parent_id: 'vis-3d-space',
+    title: 'Subscription Billing Integration',
+    description: 'Stripe invoice checkout for pro 3D themes',
+    status: 'active',
+    metadata: { domainTags: ['fintech', 'payments', 'invoice'] },
   },
 ];
 
@@ -307,6 +327,36 @@ test('Undistorted high-D context_pack and distortion_audit work inside the 8-end
   assert.ok(fault.distanceMultiplier >= 2.0, `expected multiplier >= 2.0x, got ${fault.distanceMultiplier}`);
   assert.equal(fault.midX, 90);
   assert.equal(fault.midY, 20);
+
+  // 4. Connection-induced semantic warp: connecting vis-3d-space <-> vis-audio-synth boosts high-D affinity in context_pack & roam
+  addCustomEdge({
+    scopeKey: 'visions:root',
+    source: 'vis-3d-space',
+    target: 'vis-audio-synth',
+    label: 'sync',
+  });
+  const connectedPack = await visionsOp(handler, 'atax_domain_space_context_pack', {
+    entity_id: 'vis-3d-space',
+  });
+  const boostedAudio = connectedPack.visions.find((v) => v.id === 'vis-audio-synth');
+  assert.ok(boostedAudio && boostedAudio.connectionBoost > 0, 'connected Vision must receive edge-warp connectionBoost');
+
+  // 5. Nested parent-tag-anchored semantic space: context_pack + distortion_audit scoped to parent Vision
+  const nestedPack = await visionsOp(handler, 'atax_domain_space_context_pack', {
+    parent_id: 'vis-3d-space',
+  });
+  assert.equal(nestedPack.spaceMode, 'nested_parent_anchored_high_d');
+  assert.equal(nestedPack.parentContext.id, 'vis-3d-space');
+  const coreGoal = nestedPack.goals.find((g) => g.id === 'goal-3d-core');
+  assert.ok(coreGoal && coreGoal.parentAlignment > 0.4, 'parent-aligned Goal must have strong parentAlignment');
+
+  const nestedAudit = await visionsOp(handler, 'atax_domain_space_distortion_audit', {
+    scope_level: 'vision',
+    parent_id: 'vis-3d-space',
+  });
+  assert.equal(nestedAudit.scopeLevel, 'vision');
+  assert.equal(nestedAudit.parentId, 'vis-3d-space');
+  assert.equal(nestedAudit.evaluatedNodes, 2);
 
   resetVisualState('all');
 });
