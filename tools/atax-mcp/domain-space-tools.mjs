@@ -22,7 +22,9 @@ import {
   SEMANTIC_PROJECTION_VERSION,
   SEMANTIC_WORLD_RADIUS,
   analyzeSemanticDistortion,
+  applyConnectionSemanticWarp,
   computeSemanticTagSimilarity,
+  projectNestedSemanticTagsTo3D,
   projectSemanticTagsTo3D,
   resolveWorkersAINeuralVectors,
 } from '../../shared/semantic-nlp-kernel.mjs';
@@ -305,7 +307,23 @@ async function loadBrainSubstrate(db) {
     };
   });
 
-  return { entities, capEntities, noteEntities };
+  const customEdges = Array.isArray(visual.customEdges) ? visual.customEdges : [];
+
+  return { entities, capEntities, noteEntities, customEdges };
+}
+
+function getDirectConnectionBoost(anchorId, candidateId, edges) {
+  if (!anchorId || !candidateId || anchorId === candidateId || !Array.isArray(edges)) return 0;
+  for (const e of edges) {
+    if (!e) continue;
+    if (
+      (e.source === anchorId && e.target === candidateId) ||
+      (e.source === candidateId && e.target === anchorId)
+    ) {
+      return 0.28;
+    }
+  }
+  return 0;
 }
 
 const tool = (name, description, scope, inputSchema, invoke) => ({ name, description, scope, inputSchema, invoke });
@@ -324,7 +342,8 @@ export const domainSpaceTools = [
     schema({
       query: { type: 'string', maxLength: 500, description: 'Natural-language topic or prompt to jump to' },
       domain_tags: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 80 }, description: 'Domain tags defining the target semantic region' },
-      entity_id: { type: 'string', maxLength: 120, description: 'Optional Vision/Goal/Task/Memory ID to center roam around' },
+      entity_id: { type: 'string', maxLength: 120, description: 'Optional Vision/Goal/Task/Memory ID to center roam around (applies edge-connection warp)' },
+      parent_id: { type: 'string', maxLength: 120, description: 'Optional parent Vision or Goal ID to roam inside its nested parent-tag-anchored semantic space' },
       x: { type: 'number', description: 'Optional explicit 3D X coordinate' },
       y: { type: 'number', description: 'Optional explicit 3D Y coordinate' },
       z: { type: 'number', description: 'Optional explicit 3D Z coordinate' },
@@ -341,17 +360,23 @@ export const domainSpaceTools = [
       label: { type: 'string', maxLength: 120, description: 'Optional label for live agent attention cursor' },
     }),
     async (args, db, principal) => {
-      const { entities, capEntities, noteEntities } = await loadBrainSubstrate(db);
+      const { entities, capEntities, noteEntities, customEdges } = await loadBrainSubstrate(db);
       const allKnown = [...entities, ...capEntities, ...noteEntities];
+      const parentAnchor = args.parent_id
+        ? entities.find((e) => e.id === args.parent_id || e.readableKey === args.parent_id) || null
+        : null;
+      const parentTags = parentAnchor ? parentAnchor.domainTags : [];
 
       const explicitTags = (args.domain_tags || []).map(normalizeSlug).filter(Boolean);
       const queryTags = args.query ? extractTagsFromText(args.query, 8) : [];
-      let centerTags = Array.from(new Set([...explicitTags, ...queryTags]));
+      let centerTags = Array.from(new Set([...explicitTags, ...queryTags, ...parentTags]));
       let centerCoord = null;
+      let anchorEntityId = null;
 
       if (args.entity_id) {
         const anchor = allKnown.find((e) => e.id === args.entity_id || e.readableKey === args.entity_id);
         if (anchor) {
+          anchorEntityId = anchor.id;
           centerCoord = anchor.coordinate;
           centerTags = Array.from(new Set([...centerTags, ...anchor.domainTags]));
         }
@@ -397,18 +422,26 @@ export const domainSpaceTools = [
           }
         }
         const salienceFactor = item.salience ? Math.min(1.25, 0.85 + item.salience * 0.15) : 1.0;
-        // Functional MCP retrieval uses UNDISTORTED high-D semantic similarity (zero 2D/3D projection distortion)
+        const connectionBoost = getDirectConnectionBoost(anchorEntityId, item.id, customEdges);
+        const warpedHighDimSim = Number(Math.min(1, tagCmp.similarity + connectionBoost).toFixed(4));
+        const nestedCoord =
+          parentAnchor && item.parentId === parentAnchor.id
+            ? projectNestedSemanticTagsTo3D(item.domainTags, parentTags, { nodeSeed: item.id })
+            : null;
+        // Functional MCP retrieval uses UNDISTORTED high-D semantic similarity + edge-connection warp
         const baseScore = isPureCoordRoam
           ? spatial
           : queryLower
-            ? tagCmp.similarity * 0.72 + lexical * 0.28
-            : tagCmp.similarity;
+            ? warpedHighDimSim * 0.72 + lexical * 0.28
+            : warpedHighDimSim;
         const score = Number(Math.min(1, baseScore * salienceFactor).toFixed(4));
-        const projectionDistortion = Number(Math.abs(tagCmp.similarity - spatial).toFixed(4));
+        const projectionDistortion = Number(Math.abs(warpedHighDimSim - spatial).toFixed(4));
         return {
           ...item,
           score,
-          highDimSimilarity: tagCmp.similarity,
+          highDimSimilarity: warpedHighDimSim,
+          connectionBoost,
+          ...(nestedCoord ? { nestedCoordinate: nestedCoord, parentAlignment: nestedCoord.parentAlignment } : {}),
           projectionDistortion,
           euclideanDistance3D: Number(dist.toFixed(2)),
           sharedTags: tagCmp.sharedTags,
@@ -1018,22 +1051,30 @@ export const domainSpaceTools = [
     schema({
       query: { type: 'string', maxLength: 500, description: 'Natural-language task or topic' },
       domain_tags: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 80 }, description: 'Explicit domain tags' },
-      entity_id: { type: 'string', maxLength: 120, description: 'Optional Vision/Goal/Task/Memory anchor ID' },
+      entity_id: { type: 'string', maxLength: 120, description: 'Optional Vision/Goal/Task/Memory anchor ID (applies edge-connection warp)' },
+      parent_id: { type: 'string', maxLength: 120, description: 'Optional parent Vision or Goal ID for nested parent-tag-anchored context' },
       limit_per_type: { type: 'integer', minimum: 1, maximum: 20, description: 'Max items per category (default 6)' },
       min_similarity: { type: 'number', minimum: 0.05, maximum: 0.95, description: 'Minimum high-D similarity threshold (default 0.16)' },
     }),
     async (args, db) => {
-      const { entities, capEntities, noteEntities } = await loadBrainSubstrate(db);
+      const { entities, capEntities, noteEntities, customEdges } = await loadBrainSubstrate(db);
       const allKnown = [...entities, ...capEntities, ...noteEntities];
+      const parentAnchor = args.parent_id
+        ? entities.find((e) => e.id === args.parent_id || e.readableKey === args.parent_id) || null
+        : null;
+      const parentTags = parentAnchor ? parentAnchor.domainTags : [];
+      let anchorEntityId = null;
       let targetTags = Array.from(
         new Set([
           ...(args.domain_tags || []).map(normalizeSlug),
           ...(args.query ? extractTagsFromText(args.query, 8) : []),
+          ...parentTags,
         ].filter(Boolean)),
       );
       if (args.entity_id) {
         const anchor = allKnown.find((e) => e.id === args.entity_id || e.readableKey === args.entity_id);
         if (anchor) {
+          anchorEntityId = anchor.id;
           targetTags = Array.from(new Set([...targetTags, ...anchor.domainTags]));
         }
       }
@@ -1046,20 +1087,28 @@ export const domainSpaceTools = [
           .filter((item) => !item.archived && !item.supersededBy)
           .map((item) => {
             const cmp = tagSimilarity(targetTags, item.domainTags);
+            const connectionBoost = getDirectConnectionBoost(anchorEntityId, item.id, customEdges);
+            const warpedSim = Number(Math.min(1, cmp.similarity + connectionBoost).toFixed(4));
             let lexical = 0;
             if (queryLower) {
               const hay = `${item.title || ''} ${item.description || ''} ${item.text || ''} ${(item.domainTags || []).join(' ')}`.toLowerCase();
               const toks = queryLower.split(/\s+/).filter((t) => t.length >= 2);
               if (toks.length > 0) lexical = toks.filter((t) => hay.includes(t)).length / toks.length;
             }
-            const score = Number(Math.min(1, queryLower ? cmp.similarity * 0.78 + lexical * 0.22 : cmp.similarity).toFixed(4));
+            const score = Number(Math.min(1, queryLower ? warpedSim * 0.78 + lexical * 0.22 : warpedSim).toFixed(4));
+            const nestedCoord =
+              parentAnchor && item.parentId === parentAnchor.id
+                ? projectNestedSemanticTagsTo3D(item.domainTags, parentTags, { nodeSeed: item.id })
+                : null;
             return {
               id: item.id,
               entityType: item.entityType,
               readableKey: item.readableKey || item.id,
               title: item.title,
               domainTags: item.domainTags,
-              highDimSimilarity: cmp.similarity,
+              highDimSimilarity: warpedSim,
+              connectionBoost,
+              ...(nestedCoord ? { parentAlignment: nestedCoord.parentAlignment, nestedCoordinate: nestedCoord } : {}),
               score,
               sharedTags: cmp.sharedTags,
               sharedConcepts: cmp.sharedConcepts,
@@ -1073,12 +1122,17 @@ export const domainSpaceTools = [
 
       return {
         operation: 'atax_domain_space_context_pack',
-        spaceMode: 'high_dimensional_undistorted',
+        spaceMode: parentAnchor ? 'nested_parent_anchored_high_d' : 'high_dimensional_undistorted',
+        parentContext: parentAnchor ? { id: parentAnchor.id, title: parentAnchor.title, domainTags: parentTags } : null,
         projectionVersion: DOMAIN_SPACE_PROJECTION_VERSION,
         targetTags,
         visions: rankHD(entities.filter((e) => e.entityType === 'vision')),
-        goals: rankHD(entities.filter((e) => e.entityType === 'goal')),
-        tasks: rankHD(entities.filter((e) => e.entityType === 'task')),
+        goals: rankHD(
+          entities.filter((e) => e.entityType === 'goal' && (!parentAnchor || parentAnchor.entityType !== 'vision' || e.parentId === parentAnchor.id)),
+        ),
+        tasks: rankHD(
+          entities.filter((e) => e.entityType === 'task' && (!parentAnchor || parentAnchor.entityType !== 'goal' || e.parentId === parentAnchor.id)),
+        ),
         capabilities: rankHD(capEntities),
         memories: rankHD(noteEntities.filter((n) => n.entityType === 'memory')),
         applicableRules: rankHD(noteEntities.filter((n) => n.entityType === 'rule_set')),
@@ -1091,6 +1145,8 @@ export const domainSpaceTools = [
     'Audit 2D visual projection distortion against true high-dimensional semantic similarity. Surfaces Wormhole Portals (torn neighbors: far in 2D, close in high-D) and Distance-Warp Fault Zones (false neighbors: close in 2D, far in high-D with exact distanceMultiplier).',
     'atax:read',
     schema({
+      scope_level: { type: 'string', enum: ['root', 'vision', 'goal'], description: 'Scope to audit (default root Visions; pass vision or goal with parent_id for nested spaces)' },
+      parent_id: { type: 'string', maxLength: 120, description: 'Parent Vision or Goal ID when auditing a nested semantic space' },
       include_memories: { type: 'boolean', description: 'Include memory sticky notes alongside Visions (default false)' },
       portal_min_similarity: { type: 'number', minimum: 0.2, maximum: 0.95, description: 'Min high-D similarity for torn-neighbor portals (default 0.55)' },
       portal_min_distance_2d: { type: 'number', minimum: 150, maximum: 3000, description: 'Min 2D pixel distance for portals (default 620)' },
@@ -1098,19 +1154,49 @@ export const domainSpaceTools = [
       fault_max_similarity: { type: 'number', minimum: 0.05, maximum: 0.6, description: 'Max high-D similarity for false neighbors (default 0.25)' },
     }),
     async (args, db) => {
-      const { entities, noteEntities } = await loadBrainSubstrate(db);
+      const { entities, noteEntities, customEdges } = await loadBrainSubstrate(db);
       const scale2D = 3.2;
-      const visionNodes = entities
-        .filter((e) => e.entityType === 'vision')
-        .map((v) => ({
-          id: v.id,
-          title: v.title,
-          x: Math.round((v.coordinate?.x || 0) * scale2D),
-          y: Math.round((v.coordinate?.z || 0) * scale2D),
-          domainTags: v.domainTags,
-        }));
+      const scopeLevel = args.scope_level || (args.parent_id ? 'vision' : 'root');
+      const parentAnchor = args.parent_id
+        ? entities.find((e) => e.id === args.parent_id || e.readableKey === args.parent_id) || null
+        : null;
+      const parentTags = parentAnchor ? parentAnchor.domainTags : [];
+
+      let targetEntities = [];
+      if (scopeLevel === 'vision' && parentAnchor) {
+        targetEntities = entities.filter((e) => e.entityType === 'goal' && e.parentId === parentAnchor.id);
+      } else if (scopeLevel === 'goal' && parentAnchor) {
+        targetEntities = entities.filter((e) => e.entityType === 'task' && e.parentId === parentAnchor.id);
+      } else {
+        targetEntities = entities.filter((e) => e.entityType === 'vision');
+      }
+
+      const rawNodes = targetEntities.map((item) => {
+        const coord =
+          scopeLevel !== 'root' && parentAnchor
+            ? projectNestedSemanticTagsTo3D(item.domainTags, parentTags, { nodeSeed: item.id })
+            : item.coordinate;
+        return {
+          id: item.id,
+          title: item.title,
+          x: Math.round((coord?.x || 0) * scale2D),
+          y: Math.round((coord?.z || 0) * scale2D),
+          domainTags: item.domainTags,
+        };
+      });
+
+      // Apply connection-induced semantic warp from customEdges
+      const warped = applyConnectionSemanticWarp(rawNodes, customEdges, {
+        couplingStrength: 0.34,
+        iterations: 2,
+      });
+      const positionedNodes = rawNodes.map((n) => {
+        const w = warped.positionsById.get(n.id);
+        return w ? { ...n, x: Math.round(w.x), y: Math.round(w.y) } : n;
+      });
+
       const memoryNodes =
-        args.include_memories === true
+        scopeLevel === 'root' && args.include_memories === true
           ? noteEntities
               .filter((n) => !n.archived && !n.supersededBy)
               .map((n) => ({
@@ -1122,7 +1208,7 @@ export const domainSpaceTools = [
               }))
           : [];
 
-      const analysis = analyzeSemanticDistortion([...visionNodes, ...memoryNodes], {
+      const analysis = analyzeSemanticDistortion([...positionedNodes, ...memoryNodes], {
         portalMinSim: args.portal_min_similarity,
         portalMinDistance2D: args.portal_min_distance_2d,
         faultMaxDistance2D: args.fault_max_distance_2d,
@@ -1131,6 +1217,9 @@ export const domainSpaceTools = [
 
       return {
         operation: 'atax_domain_space_distortion_audit',
+        scopeLevel,
+        parentId: parentAnchor?.id || null,
+        edgeWarpedPairsCount: warped.edgePairsCount,
         projectionVersion: DOMAIN_SPACE_PROJECTION_VERSION,
         ...analysis,
       };
