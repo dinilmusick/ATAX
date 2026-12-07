@@ -115,6 +115,7 @@ function defaultState() {
     capabilityOverrides: {},
     deletedCapabilityIds: [],
     agentAttention: null,
+    coRecallEdges: [],
   };
 }
 
@@ -264,6 +265,7 @@ function normalizeFullState(parsed) {
       parsed.agentAttention && typeof parsed.agentAttention === 'object' && !Array.isArray(parsed.agentAttention)
         ? parsed.agentAttention
         : null,
+    coRecallEdges: Array.isArray(parsed.coRecallEdges) ? parsed.coRecallEdges : base.coRecallEdges,
   };
 }
 
@@ -358,6 +360,7 @@ export function setVisualState(incoming) {
     deadlineOverrides: incoming.deadlineOverrides && typeof incoming.deadlineOverrides === 'object' ? incoming.deadlineOverrides : storeState.deadlineOverrides,
     nodePortSchemas: incoming.nodePortSchemas && typeof incoming.nodePortSchemas === 'object' && !Array.isArray(incoming.nodePortSchemas) ? incoming.nodePortSchemas : storeState.nodePortSchemas,
     agentAttention: incoming.agentAttention !== undefined ? incoming.agentAttention : storeState.agentAttention,
+    coRecallEdges: Array.isArray(incoming.coRecallEdges) ? incoming.coRecallEdges : storeState.coRecallEdges,
     updatedAt: new Date().toISOString(),
   };
   saveStoreToDisk();
@@ -710,16 +713,19 @@ export function addStickyNote(item) {
   const noteType =
     item.noteType === 'rule_set'
       ? 'rule_set'
-      : item.noteType === 'memory'
-        ? 'memory'
-        : 'context';
+      : item.noteType === 'guardrail'
+        ? 'guardrail'
+        : item.noteType === 'memory'
+          ? 'memory'
+          : 'context';
+  const isRuleLike = noteType === 'rule_set' || noteType === 'guardrail';
   const rawRules = Array.isArray(item.rules)
     ? item.rules.map((r) => String(r || '').trim()).filter(Boolean)
-    : noteType === 'rule_set'
+    : isRuleLike
       ? parseRuleSetText(item.text || '')
       : undefined;
   const resolvedText =
-    noteType === 'rule_set'
+    isRuleLike
       ? rawRules && rawRules.length > 0
         ? formatRuleSetText(rawRules)
         : String(item.text || '')
@@ -734,14 +740,14 @@ export function addStickyNote(item) {
     noteType,
     ...(item.name !== undefined ? { name: String(item.name) } : {}),
     text: resolvedText,
-    ...(noteType === 'rule_set' ? { rules: rawRules || [] } : {}),
+    ...(isRuleLike ? { rules: rawRules || [] } : {}),
     color:
       item.color ||
-      (noteType === 'rule_set' ? '#FED7AA' : noteType === 'memory' ? '#DDD6FE' : '#FEF08A'),
+      (noteType === 'guardrail' ? '#FECDD3' : noteType === 'rule_set' ? '#FED7AA' : noteType === 'memory' ? '#DDD6FE' : '#FEF08A'),
     x: Math.round(item.x ?? 200),
     y: Math.round(item.y ?? 200),
-    width: Math.round(item.width ?? (noteType === 'rule_set' ? 260 : 220)),
-    height: Math.round(item.height ?? (noteType === 'rule_set' ? 200 : 164)),
+    width: Math.round(item.width ?? (isRuleLike ? 260 : 220)),
+    height: Math.round(item.height ?? (isRuleLike ? 200 : 164)),
     ...(domainTags ? { domainTags } : {}),
     ...(item.domainCoordinate && typeof item.domainCoordinate === 'object'
       ? { domainCoordinate: item.domainCoordinate }
@@ -850,6 +856,45 @@ export function updateStickyNote(id, patch) {
 
 export function getAgentAttention() {
   return storeState.agentAttention ? { ...storeState.agentAttention } : null;
+}
+
+export function getCoRecallEdges() {
+  return Array.isArray(storeState.coRecallEdges) ? [...storeState.coRecallEdges] : [];
+}
+
+/**
+ * Hebbian co-recall learning: strengthens implicit associative edges between entities
+ * retrieved and used together in the same session (bounded to 500 edges).
+ */
+export function recordCoRecall(entityIds = [], nowIso = new Date().toISOString()) {
+  const unique = Array.from(new Set((Array.isArray(entityIds) ? entityIds : []).map((id) => String(id || '').trim()).filter(Boolean))).slice(0, 8);
+  if (unique.length < 2) return [];
+  const existing = Array.isArray(storeState.coRecallEdges) ? [...storeState.coRecallEdges] : [];
+  const byPair = new Map();
+  for (const edge of existing) {
+    if (!edge?.source || !edge?.target) continue;
+    const key = edge.source < edge.target ? `${edge.source}::${edge.target}` : `${edge.target}::${edge.source}`;
+    byPair.set(key, edge);
+  }
+  const touched = [];
+  for (let i = 0; i < unique.length; i += 1) {
+    for (let j = i + 1; j < unique.length; j += 1) {
+      const a = unique[i] < unique[j] ? unique[i] : unique[j];
+      const b = unique[i] < unique[j] ? unique[j] : unique[i];
+      const key = `${a}::${b}`;
+      const prev = byPair.get(key);
+      const count = (prev?.count || 0) + 1;
+      const weight = Number(Math.min(1, 0.25 + Math.log1p(count) * 0.28).toFixed(4));
+      const next = { source: a, target: b, count, weight, updatedAt: nowIso };
+      byPair.set(key, next);
+      touched.push(next);
+    }
+  }
+  storeState.coRecallEdges = Array.from(byPair.values())
+    .sort((x, y) => y.weight - x.weight || String(y.updatedAt).localeCompare(String(x.updatedAt)))
+    .slice(0, 500);
+  saveStoreToDisk();
+  return touched;
 }
 
 export function setAgentAttention(attention) {
