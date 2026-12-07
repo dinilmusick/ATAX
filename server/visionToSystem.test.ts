@@ -313,7 +313,7 @@ test('convertVisionToSystemInStore persists converted System/Subsystems, remaps 
     convertVisionToSystemInStore,
     getVisualState,
     resetVisualState,
-  } = (await import('../tools/atax-mcp/visual-store.mjs')) as Record<string, (...args: any[]) => any>;
+  } = (await import('../tools/atax-mcp/visual-store.mjs')) as unknown as Record<string, (...args: any[]) => any>;
 
   resetVisualState('all');
 
