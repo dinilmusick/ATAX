@@ -16,6 +16,7 @@ import {
   mergeCapabilitiesWithStore,
   parseRuleSetText,
   setAgentAttention,
+  updateCustomDomainNode,
   updateStickyNote,
 } from './visual-store.mjs';
 import {
@@ -853,12 +854,33 @@ export const domainSpaceTools = [
           entityId: args.entity_id,
           domainTags,
           coordinate,
+          persisted: true,
+          updated,
+        };
+      }
+
+      // If targeting a customDomainNode on the visual canvas, persist tags directly into visual-store
+      const visualCustom = (getVisualState().customDomainNodes || []).find((n) => n.id === args.entity_id);
+      if (visualCustom) {
+        const updated = updateCustomDomainNode(args.entity_id, {
+          domainTags,
+          domainCoordinate: coordinate,
+        });
+        return {
+          operation: 'atax_domain_space_tags_set',
+          entityType: args.entity_type,
+          entityId: args.entity_id,
+          domainTags,
+          coordinate,
+          persisted: true,
+          storage: 'visual_store',
           updated,
         };
       }
 
       // Persist explicit domain tags for WorkNodes via canonical Supabase RPC when available
       const receipts = [];
+      const rpcErrors = [];
       if (db && typeof db.rpc === 'function') {
         for (const slug of domainTags) {
           try {
@@ -874,10 +896,12 @@ export const domainSpaceTools = [
               metadata_in: {},
             });
             receipts.push(r);
-          } catch {
-            // graceful fallback if RPC unavailable in unit fixture
+          } catch (err) {
+            rpcErrors.push({ slug, error: err instanceof Error ? err.message : String(err) });
           }
         }
+      } else {
+        rpcErrors.push({ slug: '*', error: 'Database RPC client unavailable in current execution context.' });
       }
 
       return {
@@ -886,7 +910,9 @@ export const domainSpaceTools = [
         entityId: args.entity_id,
         domainTags,
         coordinate,
+        persisted: receipts.length > 0 && rpcErrors.length === 0,
         receiptsCount: receipts.length,
+        ...(rpcErrors.length > 0 ? { rpcErrors } : {}),
       };
     },
   ),
