@@ -175,13 +175,14 @@ export function evaluateCapabilityEligibility(account, capability, request = {},
   }
 
   // Exhaustion / hard limit / concurrency / rate-limit checks
-  if (usage.quota_remaining !== null && usage.quota_remaining <= 0) {
+  const isOperateOnly = request.operationClass === 'operate';
+  if (usage.quota_remaining !== null && usage.quota_remaining <= 0 && !usage.reset_elapsed) {
     reasons.push('quota_exhausted');
   }
-  if (usage.hard_limit !== null && usage.quota_used !== null && usage.quota_used >= usage.hard_limit) {
+  if (usage.hard_limit !== null && usage.quota_used !== null && usage.quota_used >= usage.hard_limit && !usage.reset_elapsed) {
     reasons.push('hard_limit_reached');
   }
-  if (usage.concurrency_remaining !== null && usage.concurrency_remaining <= 0) {
+  if (!isOperateOnly && usage.concurrency_remaining !== null && usage.concurrency_remaining <= 0) {
     reasons.push('no_concurrency_remaining');
   }
   if (usage.rate_limit_remaining !== null && usage.rate_limit_remaining <= 0 && !usage.rate_limit_reset_elapsed) {
@@ -357,10 +358,13 @@ export function computeCapabilityWeight(account, capability, eligibility, reques
   if (!eligibility || !eligibility.eligible) return 0;
 
   const usage = eligibility.usage;
-  if (usage && usage.quota_remaining !== null && usage.quota_remaining <= 0) return 0;
+  if (usage && usage.quota_remaining !== null && usage.quota_remaining <= 0 && !usage.reset_elapsed) return 0;
 
   let capacityFactor;
-  if (usage && usage.quota_remaining !== null && usage.quota_total && usage.quota_total > 0) {
+  if (usage && usage.reset_elapsed && usage.quota_total && usage.quota_total > 0) {
+    // Periodic quota window has elapsed; assume conservative post-reset headroom until next live probe
+    capacityFactor = 0.85;
+  } else if (usage && usage.quota_remaining !== null && usage.quota_total && usage.quota_total > 0) {
     const ratio = Math.max(0, Math.min(1, usage.quota_remaining / usage.quota_total));
     capacityFactor = 0.2 + 0.8 * ratio;
   } else if (usage && usage.quota_remaining !== null && usage.quota_remaining > 0) {
