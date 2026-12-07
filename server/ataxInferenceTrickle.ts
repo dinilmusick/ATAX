@@ -1,5 +1,11 @@
 import { openControlPlaneLedger } from '../tools/atax-mcp/data-api-ledger.mjs';
-import { isOwnerPrincipal } from '../tools/atax-mcp/provider-accounts.mjs';
+import {
+  isOwnerPrincipal,
+  buildUnifiedAccounts,
+  resolveUnifiedCredential,
+} from '../tools/atax-mcp/provider-accounts.mjs';
+import { getProviderManifest } from '../tools/atax-mcp/provider-manifests.mjs';
+import { normalizeUsageSnapshot } from '../tools/atax-mcp/gravity-router.mjs';
 import { loadMcpRuntimeConfig } from '../tools/atax-mcp/ledger-config.mjs';
 import { INFERENCE_PROVIDER_IDS, configuredInferenceAccounts, executeWeightedInference } from '../tools/atax-mcp/inference-tools.mjs';
 import { listInferenceModels, fetchProviderUsageSnapshot } from '../tools/atax-mcp/provider-adapters.mjs';
@@ -172,6 +178,107 @@ export async function syncInferenceCapacity(env: Record<string, unknown>) {
   return syncLiveInferenceState(env);
 }
 
+/**
+ * Refresh native-unit provider quotas across all configured accounts for a single claimed
+ * quota.refresh work trigger and persist fresh snapshots to Supabase.
+ */
+export async function refreshProviderQuotasForWorker(
+  resolvedEnv: Record<string, unknown>,
+  db: { rpc: (fn: string, args: Record<string, unknown>) => Promise<unknown> },
+  principal: { authMethod: 'jwt'; id: string },
+  options: {
+    staleOnly?: boolean;
+    maxAgeSeconds?: number;
+    refreshInferenceCapacity?: boolean;
+    fetcher?: typeof fetch;
+  } = {},
+) {
+  if (!isOwnerPrincipal(resolvedEnv, principal)) {
+    throw new Error('Quota refresh synchronization is not authorized.');
+  }
+  const fetcher = options.fetcher ?? fetch;
+  const maxAgeSeconds =
+    typeof options.maxAgeSeconds === 'number' && options.maxAgeSeconds > 0
+      ? options.maxAgeSeconds
+      : 21600;
+  const staleOnly = options.staleOnly === true;
+
+  let usageRows: Array<Record<string, unknown>> = [];
+  try {
+    const raw = await db.rpc('atax_mcp_capability_usage_list_v1', {
+      owner_subject_in: principal.id,
+    });
+    if (Array.isArray(raw)) usageRows = raw as Array<Record<string, unknown>>;
+  } catch {
+    usageRows = [];
+  }
+
+  const accounts = buildUnifiedAccounts(resolvedEnv, principal, usageRows) as Array<{
+    provider: string;
+    alias: string;
+    enabled?: boolean;
+    usageSnapshots?: Record<string, Record<string, unknown>>;
+  }>;
+
+  let refreshedCount = 0;
+  let skippedFreshCount = 0;
+  let failedCount = 0;
+  const nowMs = Date.now();
+
+  await Promise.allSettled(
+    accounts.map(async (acc) => {
+      if (acc.enabled === false) return;
+      const manifest = getProviderManifest(acc.provider);
+      const cap = manifest?.capabilities?.[0] || 'usage';
+      const existing = acc.usageSnapshots?.[cap] || Object.values(acc.usageSnapshots || {})[0];
+      if (staleOnly && existing) {
+        const normalized = normalizeUsageSnapshot(
+          { ...existing, capability: cap, max_age_seconds: maxAgeSeconds },
+          manifest,
+          nowMs,
+        );
+        if (normalized.confidence === 'fresh') {
+          skippedFreshCount += 1;
+          return;
+        }
+      }
+      try {
+        const entry = resolveUnifiedCredential(resolvedEnv, principal, acc.provider, acc.alias);
+        const live = await fetchProviderUsageSnapshot({ ...entry, capability: cap }, fetcher);
+        await db.rpc('atax_mcp_upsert_capability_usage_v1', {
+          owner_subject_in: principal.id,
+          provider_in: acc.provider,
+          alias_in: acc.alias,
+          capability_in: live.capability || cap,
+          snapshot_in: live,
+        });
+        refreshedCount += 1;
+      } catch {
+        failedCount += 1;
+      }
+    }),
+  );
+
+  let inferenceSynced = false;
+  if (options.refreshInferenceCapacity !== false) {
+    try {
+      await syncLiveInferenceState(resolvedEnv);
+      inferenceSynced = true;
+    } catch {
+      inferenceSynced = false;
+    }
+  }
+
+  return {
+    totalAccounts: accounts.length,
+    refreshedCount,
+    skippedFreshCount,
+    failedCount,
+    inferenceSynced,
+    refreshedAt: new Date().toISOString(),
+  };
+}
+
 export async function executeAtaxWorkTrigger(
   env: Record<string, unknown>,
   trigger: Record<string, unknown>,
@@ -184,6 +291,52 @@ export async function executeAtaxWorkTrigger(
     ? trigger.payload as Record<string, unknown> : {};
   const triggerId = String(trigger.trigger_id || '');
   const triggerType = String(trigger.trigger_type || 'inference.execute');
+
+  if (triggerType === 'quota.refresh') {
+    if (!triggerId) {
+      return { ok: false, triggerId, error: 'Missing trigger_id for quota.refresh' };
+    }
+    const principal = ownerPrincipal(resolvedEnv);
+    try {
+      await db.rpc('atax_work_trigger_start_v1', {
+        trigger_id_in: triggerId,
+        worker_id_in: workerId,
+      });
+
+      const refreshResult = await refreshProviderQuotasForWorker(resolvedEnv, db, principal, {
+        staleOnly: payload.staleOnly === true,
+        maxAgeSeconds: typeof payload.maxAgeSeconds === 'number' ? payload.maxAgeSeconds : 21600,
+        refreshInferenceCapacity: payload.refreshInferenceCapacity !== false,
+        fetcher,
+      });
+
+      await db.rpc('atax_work_trigger_finish_v1', {
+        trigger_id_in: triggerId,
+        worker_id_in: workerId,
+        success_in: true,
+        metadata_in: {
+          triggerType,
+          ...refreshResult,
+        },
+      });
+      return {
+        ok: true,
+        triggerId,
+        completion: JSON.stringify(refreshResult),
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Quota refresh trigger failed';
+      await db.rpc('atax_work_trigger_finish_v1', {
+        trigger_id_in: triggerId,
+        worker_id_in: workerId,
+        success_in: false,
+        error_in: { message },
+        metadata_in: { triggerType },
+      }).catch(() => undefined);
+      return { ok: false, triggerId, error: message };
+    }
+  }
+
   const providerId = String(payload.providerId || '');
   const accountAlias = String(payload.accountAlias || '');
   const modelId = String(payload.modelId || '');
