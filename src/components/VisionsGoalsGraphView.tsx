@@ -8225,6 +8225,155 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
           );
         })()}
 
+        {compiledCodeModal && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B0705]/85 p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Compiled Task Workflow JavaScript"
+            data-testid="compiled-task-js-modal"
+          >
+            <div className="w-full max-w-3xl max-h-[85vh] flex flex-col bg-[#140E0C] border border-[#34D399]/60 rounded-sm shadow-2xl text-[#F7F3EC] font-mono text-xs overflow-hidden">
+              <div className="px-4 py-3 border-b border-[#382821] bg-[#1B120F] flex items-center justify-between gap-3">
+                <div className="min-w-0 flex items-center gap-2">
+                  <FileCode2 className="w-4 h-4 text-[#34D399] shrink-0" />
+                  <span className="font-bold text-xs text-[#A7F3D0] truncate">
+                    {compiledCodeModal.title}
+                  </span>
+                  {compiledCodeModal.run && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded-xs text-[9px] font-bold uppercase shrink-0 ${
+                        compiledCodeModal.run.status === 'passed'
+                          ? 'bg-[#064E3B] text-[#6EE7B7]'
+                          : 'bg-[#7F1D1D] text-[#FECACA]'
+                      }`}
+                    >
+                      {compiledCodeModal.run.status} · {compiledCodeModal.run.durationMs}ms
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <Button
+                    variant="success"
+                    size="xs"
+                    themeSurface={false}
+                    disabled={runningTaskWorkflow}
+                    onClick={() => {
+                      void handleRunTaskWorkflow().then(() => {
+                        setCompiledCodeModal(null);
+                      });
+                    }}
+                    className="gap-1 px-2 py-1 text-[10px] font-bold uppercase"
+                  >
+                    <Play className="w-3 h-3 fill-current" />
+                    <span>{runningTaskWorkflow ? 'Running…' : 'Run Flow'}</span>
+                  </Button>
+                  <IconButton
+                    label="Close compiled workflow modal"
+                    size="icon2xs"
+                    variant="ghost"
+                    onClick={() => setCompiledCodeModal(null)}
+                    className="text-[#B9AA9D] hover:text-white hover:bg-transparent"
+                  >
+                    <X className="w-4 h-4" />
+                  </IconButton>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-4 space-y-3">
+                {compiledCodeModal.run && (
+                  <div className="space-y-2.5 p-3 rounded-xs bg-[#1B120F] border border-[#382821]">
+                    <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-[#B9AA9D]">
+                      <span>Execution Trace &amp; Evaluators</span>
+                      <span>
+                        {Object.keys(compiledCodeModal.run.wireTraces).length} wire trace(s)
+                      </span>
+                    </div>
+
+                    {compiledCodeModal.run.stepResults.length > 0 && (
+                      <div className="space-y-1">
+                        {compiledCodeModal.run.stepResults.map((sr) => (
+                          <div
+                            key={sr.stepId}
+                            className="flex items-start justify-between gap-2 px-2 py-1.5 rounded-xs bg-[#120C0A] border border-white/5 text-[10px]"
+                          >
+                            <div className="min-w-0">
+                              <span className="text-[#FACC15] mr-1.5">#{sr.stepIndex + 1}</span>
+                              <span className="text-[#F7F3EC]">{sr.title}</span>
+                              {sr.error && (
+                                <div className="text-[#FCA5A5] mt-0.5 break-words">
+                                  {sr.failedNodeId ? `[${sr.failedNodeId}] ` : ''}
+                                  {sr.error}
+                                </div>
+                              )}
+                              {!sr.error && sr.serializedOutput && (
+                                <div className="text-[#6EE7B7] mt-0.5 truncate">
+                                  → {sr.serializedOutput}
+                                </div>
+                              )}
+                            </div>
+                            <span
+                              className={`px-1.5 py-px rounded-xs text-[9px] font-bold uppercase shrink-0 ${
+                                sr.status === 'passed'
+                                  ? 'bg-[#064E3B] text-[#6EE7B7]'
+                                  : sr.status === 'failed'
+                                    ? 'bg-[#7F1D1D] text-[#FECACA]'
+                                    : 'bg-white/10 text-[#B9AA9D]'
+                              }`}
+                            >
+                              {sr.status}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {compiledCodeModal.run.taskEvalResult && (
+                      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xs bg-[#120C0A] border border-white/10 text-[10px]">
+                        <span className="text-[#B9AA9D]">
+                          Core Task Evaluator:{' '}
+                          <strong className="text-[#F7F3EC]">
+                            {compiledCodeModal.run.taskEvalResult.reason}
+                          </strong>
+                        </span>
+                        <span
+                          className={`px-1.5 py-px rounded-xs text-[9px] font-bold uppercase shrink-0 ${
+                            compiledCodeModal.run.taskEvalResult.status === 'pass'
+                              ? 'bg-[#064E3B] text-[#6EE7B7]'
+                              : 'bg-[#7F1D1D] text-[#FECACA]'
+                          }`}
+                        >
+                          {compiledCodeModal.run.taskEvalResult.status}
+                        </span>
+                      </div>
+                    )}
+
+                    {compiledCodeModal.run.serializedFinalOutput !== null && (
+                      <div className="space-y-1">
+                        <div className="text-[10px] uppercase tracking-wider text-[#B9AA9D]">
+                          Task Output
+                        </div>
+                        <pre className="p-2 rounded-xs bg-[#090F0D] border border-[#34D399]/30 text-[#6EE7B7] text-[10px] max-h-32 overflow-auto whitespace-pre-wrap break-all select-text">
+                          {compiledCodeModal.run.serializedFinalOutput}
+                        </pre>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="space-y-1">
+                  <div className="text-[10px] uppercase tracking-wider text-[#B9AA9D]">
+                    Generated Code Mode JavaScript (Cloudflare AST-Sandboxed)
+                  </div>
+                  <pre className="p-3 rounded-xs bg-[#0A0807] border border-white/10 text-[#E2E8F0] text-[11px] leading-relaxed overflow-x-auto whitespace-pre select-text">
+                    {compiledCodeModal.code}
+                  </pre>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
       </div>
     </div>
   );
