@@ -10,6 +10,8 @@ const tool = (name, scope = 'atax:read') => ({
 });
 
 test('one stable public module tool is generated for every first-class UI tab', () => {
+  assert.equal(ATAX_MODULES.length, 7);
+  assert.ok(!ATAX_MODULES.some((entry) => entry.id === 'systems'));
   const generated = createModuleTools({ tools: [], invokeTool: async () => ({}), canUseScope: () => true });
   assert.deepEqual(generated.map((entry) => entry.name), ATAX_MODULES.map((entry) => entry.toolName));
   assert.equal(new Set(generated.map((entry) => entry.name)).size, ATAX_MODULES.length);
@@ -19,8 +21,8 @@ test('adding internal operations does not increase the public module tool count'
   const tools = [tool('atax_visual_sticky_note_create', 'atax:write'), tool('atax_visual_sticky_note_delete', 'atax:write')];
   const generated = createModuleTools({ tools, invokeTool: async () => ({}), canUseScope: () => true });
   assert.equal(generated.length, ATAX_MODULES.length);
-  const systems = generated.find((entry) => entry.name === 'atax_module_systems');
-  return systems.invoke({ operation: 'operations.list' }, {}, { scopes: new Set(['atax:read', 'atax:write']) }).then((result) => {
+  const visions = generated.find((entry) => entry.name === 'atax_module_visions');
+  return visions.invoke({ operation: 'operations.list' }, {}, { scopes: new Set(['atax:read', 'atax:write']) }).then((result) => {
     assert.ok(result.operations.some((entry) => entry.name === 'atax_visual_sticky_note_create'));
     assert.ok(result.operations.some((entry) => entry.name === 'atax_visual_sticky_note_delete'));
   });
@@ -64,12 +66,12 @@ test('module dispatch enforces operation-level scopes and rejects unknown operat
     invokeTool: async () => ({ content: [{ type: 'text', text: 'should not run' }] }),
     canUseScope: (_principal, scope) => scope === 'atax:read',
   });
-  const systems = generated.find((entry) => entry.name === 'atax_module_systems');
-  const listed = await systems.invoke({ operation: 'operations.list' }, {}, {}, {});
+  const visions = generated.find((entry) => entry.name === 'atax_module_visions');
+  const listed = await visions.invoke({ operation: 'operations.list' }, {}, {}, {});
   assert.ok(!listed.operations.some((operation) => operation.name === 'atax_visual_sticky_note_create'));
-  const denied = await systems.invoke({ operation: 'atax_visual_sticky_note_create' }, {}, {}, {});
+  const denied = await visions.invoke({ operation: 'atax_visual_sticky_note_create' }, {}, {}, {});
   assert.equal(denied.isError, true);
-  const unknown = await systems.invoke({ operation: 'not_registered' }, {}, {}, {});
+  const unknown = await visions.invoke({ operation: 'not_registered' }, {}, {}, {});
   assert.equal(unknown.isError, true);
 });
 

@@ -66,22 +66,48 @@ export const ScriptNode = React.memo(function ScriptNode({
       {!item.hideHandles && (
         <>
           <Handle
+            id="exec-in"
+            type="target"
+            position={Position.Left}
+            title="Execution Input (⚡)"
+            style={{
+              top: '28%',
+              backgroundColor: HANDLE_ROLE_COLORS.execPin,
+              borderColor: 'var(--atax-theme-handle-border)',
+            }}
+            className="!w-3.5 !h-3.5 !border-2 !rounded-xs"
+          />
+          <Handle
             id="in-script:any"
             type="target"
             position={Position.Left}
+            title="Script Data Input (inputs)"
             style={{
-              top: '50%',
+              top: '62%',
               backgroundColor: HANDLE_ROLE_COLORS.scriptIn,
               borderColor: 'var(--atax-theme-handle-border)',
             }}
             className="!w-3.5 !h-3.5 !border-2 !rounded-full"
           />
           <Handle
+            id="exec-out"
+            type="source"
+            position={Position.Right}
+            title="Execution Output (⚡)"
+            style={{
+              top: '28%',
+              backgroundColor: HANDLE_ROLE_COLORS.execPin,
+              borderColor: 'var(--atax-theme-handle-border)',
+            }}
+            className="!w-3.5 !h-3.5 !border-2 !rounded-xs"
+          />
+          <Handle
             id="out-script:any"
             type="source"
             position={Position.Right}
+            title="Script Return Value Output"
             style={{
-              top: '50%',
+              top: '62%',
               backgroundColor: HANDLE_ROLE_COLORS.scriptOut,
               borderColor: 'var(--atax-theme-handle-border)',
             }}

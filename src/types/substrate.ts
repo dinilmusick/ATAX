@@ -1,5 +1,4 @@
 export type ActiveTab =
-  | 'systems'
   | 'visions'
   | 'worksockets'
   | 'workers'
@@ -146,6 +145,8 @@ export interface EvalNodeItem {
   evaluatorScript: string;
   lastStatus?: EvalStatus;
   lastEvaluatedAt?: string | null;
+  lastReason?: string | null;
+  lastSourceValue?: string | null;
   x: number;
   y: number;
   usageCount?: number;
@@ -297,6 +298,33 @@ export interface AttachedCapabilityItem {
   isActive?: boolean;
 }
 
+export type RepoTopology = 'monorepo' | 'polyrepo';
+
+export interface LinkedRepoSpec {
+  repository: string;
+  branch?: string;
+  topology: RepoTopology;
+  path?: string;
+}
+
+export interface NativeCapabilityTransferAsset {
+  id: string;
+  capabilityId: string;
+  capabilitySlug: string;
+  title: string;
+  description?: string;
+  kind: 'capability' | 'workflow';
+  sourceNodeId: string;
+  targetRepo: string;
+  targetPath: string;
+  transferStatus: 'manifest_ready' | 'transferred';
+  assets?: {
+    scripts?: Array<{ name: string; path: string; runtime?: string | null }>;
+    repos?: Array<{ repository: string; branch?: string; path?: string | null }>;
+    endpoints?: Array<{ name: string; method: string; urlTemplate: string }>;
+  };
+}
+
 export interface CustomDomainNodeItem {
   id: string;
   scopeKey: string;
@@ -314,6 +342,12 @@ export interface CustomDomainNodeItem {
   subtitle: string;
   x: number;
   y: number;
+  linkedRepo?: LinkedRepoSpec;
+  convertedFromVisionId?: string | null;
+  convertedFromKind?: 'vision' | 'goal' | 'task' | null;
+  subsystemRole?: 'service' | 'internal_subsystem';
+  transferredCapabilities?: NativeCapabilityTransferAsset[];
+  domainTags?: string[];
 }
 
 export interface CustomEdgeItem {
@@ -327,6 +361,74 @@ export interface CustomEdgeItem {
   targetType?: PortDataType;
   typed?: boolean;
   label?: string;
+  lastPayload?: string | null;
+  lastPassedAt?: string | null;
+  lastStatus?: 'ok' | 'error' | 'blocked' | null;
+}
+
+export interface WireTraceRecord {
+  edgeId: string;
+  sourceNodeId: string;
+  targetNodeId: string;
+  sourceHandle?: string | null;
+  targetHandle?: string | null;
+  value: unknown;
+  serializedValue: string;
+  valueType: string;
+  passedAt: string;
+  status: 'ok' | 'error' | 'blocked';
+  error?: string | null;
+  durationMs?: number | null;
+}
+
+export interface TaskNodeExecutionTrace {
+  nodeId: string;
+  nodeKind: string;
+  status: 'idle' | 'running' | 'success' | 'error' | 'blocked_eval';
+  input?: unknown;
+  output?: unknown;
+  serializedOutput?: string | null;
+  logs: string[];
+  error?: string | null;
+  durationMs: number;
+  executedAt: string;
+}
+
+export interface TaskStepExecutionResult {
+  stepId: string;
+  stepIndex: number;
+  title: string;
+  status: 'idle' | 'running' | 'passed' | 'failed' | 'skipped';
+  output?: unknown;
+  serializedOutput?: string | null;
+  evalStatus?: EvalStatus | null;
+  failedNodeId?: string | null;
+  error?: string | null;
+  durationMs: number;
+  executedNodeIds: string[];
+}
+
+export interface TaskWorkflowRunResult {
+  runId: string;
+  taskId: string;
+  scopeKey: string;
+  startedAt: string;
+  completedAt: string;
+  durationMs: number;
+  status: 'passed' | 'failed' | 'eval_failed';
+  stepResults: TaskStepExecutionResult[];
+  nodeTraces: Record<string, TaskNodeExecutionTrace>;
+  wireTraces: Record<string, WireTraceRecord>;
+  finalOutput: unknown;
+  serializedFinalOutput: string | null;
+  taskEvalResult: {
+    evalNodeId?: string | null;
+    status: EvalStatus;
+    outputReleased: boolean;
+    reason: string;
+  } | null;
+  compiledJs: string;
+  error?: string | null;
 }
 
 export type SavedNodePositionsMap = Record<string, Record<string, { x: number; y: number }>>;
@@ -1159,6 +1261,10 @@ export interface TaskChecklistStepItem {
   links: TaskChecklistStepLink[];
   createdAt: string;
   order: number;
+  lastRunStatus?: 'idle' | 'running' | 'passed' | 'failed' | null;
+  lastOutput?: string | null;
+  lastError?: string | null;
+  lastRunAt?: string | null;
 }
 
 export interface ScriptNodeItem {

@@ -1,5 +1,5 @@
 export interface AtaxModuleDefinition {
-  id: 'systems' | 'visions' | 'worksockets' | 'workers' | 'intelligence' | 'skills' | 'workflows' | 'settings';
+  id: 'visions' | 'worksockets' | 'workers' | 'intelligence' | 'skills' | 'workflows' | 'settings';
   label: string;
   description: string;
   toolName: string;

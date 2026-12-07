@@ -101,13 +101,13 @@ async function callModule(handler, moduleTool, operation, input = {}) {
   return res.result.structuredContent.result;
 }
 
-test('Second-Brain Cortex: wake, guardrails, error-triggered failure memory, and Hebbian co-recall stay inside 8-endpoint surface', async () => {
+test('Second-Brain Cortex: wake, guardrails, error-triggered failure memory, and Hebbian co-recall stay inside 7-endpoint surface', async () => {
   resetVisualState('all');
   const handler = createTestHandler();
 
-  // Strictly 8 public MCP module tools preserved
+  // Strictly 7 public MCP module tools preserved
   const listed = await rpc(handler, 'tools/list');
-  assert.equal(listed.result.tools.length, 8);
+  assert.equal(listed.result.tools.length, 7);
 
   // Store a guardrail note
   const guard = await callModule(handler, 'atax_module_visions', 'atax_domain_space_memory_store', {
@@ -292,9 +292,9 @@ test('Global Context & Global Rule inline promotion: single source of truth, unc
   resetVisualState('all');
   const handler = createTestHandler();
 
-  // Strictly 8 public MCP module tools preserved
+  // Strictly 7 public MCP module tools preserved
   const listed = await rpc(handler, 'tools/list');
-  assert.equal(listed.result.tools.length, 8);
+  assert.equal(listed.result.tools.length, 7);
 
   // 1. Store a normal context note and promote ONLY one highlighted section to Global Context
   const ctxNote = await callModule(handler, 'atax_module_visions', 'atax_domain_space_memory_store', {

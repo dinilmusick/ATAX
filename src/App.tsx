@@ -2,7 +2,6 @@ import React, { useCallback, useState } from 'react';
 import {
   Activity,
   BookOpen,
-  Cpu,
   Gauge,
   GitBranch,
   RefreshCw,
@@ -13,7 +12,6 @@ import {
 import type { ActiveTab } from './types/substrate';
 import { ATAX_MODULES } from '../shared/atax-module-registry.mjs';
 import { IconButton } from './components/IconButton';
-import { SystemsGraphView } from './components/SystemsGraphView';
 import { VisionsGoalsGraphView } from './components/VisionsGoalsGraphView';
 import { SkillCatalogView } from './components/SkillCatalogView';
 import { WorkflowsView } from './components/WorkflowsView';
@@ -24,7 +22,6 @@ import { SettingsView } from './components/SettingsView';
 import { ATAXThemeProvider } from './theme/ATAXTheme';
 
 const TAB_ICONS = {
-  systems: Cpu,
   visions: GitBranch,
   worksockets: Activity,
   workers: Server,
@@ -109,9 +106,6 @@ function AppContent() {
 
       {/* Main Content */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 flex flex-col">
-        {activeTab === 'systems' && (
-          <SystemsGraphView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
-        )}
         {activeTab === 'visions' && (
           <VisionsGoalsGraphView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}

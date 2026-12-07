@@ -13,6 +13,10 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import {
+  convertVisionHierarchyToSystem,
+  normalizeLinkedRepo,
+} from '../../shared/vision-to-system.mjs';
 
 export const DEFAULT_NODE_BODY_COLORS = Object.freeze({
   vision: '#0A2920',
@@ -1597,6 +1601,23 @@ export function addCustomDomainNode(item) {
     ...(item.domainCoordinate && typeof item.domainCoordinate === 'object'
       ? { domainCoordinate: item.domainCoordinate }
       : {}),
+    ...(item.linkedRepo && typeof item.linkedRepo === 'object' && item.linkedRepo.repository
+      ? { linkedRepo: normalizeLinkedRepo(item.linkedRepo) }
+      : {}),
+    ...(typeof item.convertedFromVisionId === 'string' && item.convertedFromVisionId.trim()
+      ? { convertedFromVisionId: item.convertedFromVisionId.trim() }
+      : {}),
+    ...(item.convertedFromKind === 'vision' ||
+    item.convertedFromKind === 'goal' ||
+    item.convertedFromKind === 'task'
+      ? { convertedFromKind: item.convertedFromKind }
+      : {}),
+    ...(item.subsystemRole === 'service' || item.subsystemRole === 'internal_subsystem'
+      ? { subsystemRole: item.subsystemRole }
+      : {}),
+    ...(Array.isArray(item.transferredCapabilities)
+      ? { transferredCapabilities: item.transferredCapabilities }
+      : {}),
   };
   storeState.customDomainNodes = [
     ...storeState.customDomainNodes.filter((n) => n.id !== id),
@@ -1650,6 +1671,35 @@ export function updateCustomDomainNode(id, patch) {
     ...(patch.domainCoordinate && typeof patch.domainCoordinate === 'object'
       ? { domainCoordinate: patch.domainCoordinate }
       : {}),
+    ...(patch.linkedRepo !== undefined
+      ? patch.linkedRepo && typeof patch.linkedRepo === 'object' && patch.linkedRepo.repository
+        ? { linkedRepo: normalizeLinkedRepo(patch.linkedRepo) }
+        : { linkedRepo: undefined }
+      : {}),
+    ...(patch.convertedFromVisionId !== undefined
+      ? { convertedFromVisionId: patch.convertedFromVisionId ? String(patch.convertedFromVisionId).trim() : null }
+      : {}),
+    ...(patch.convertedFromKind !== undefined
+      ? {
+          convertedFromKind:
+            patch.convertedFromKind === 'vision' ||
+            patch.convertedFromKind === 'goal' ||
+            patch.convertedFromKind === 'task'
+              ? patch.convertedFromKind
+              : null,
+        }
+      : {}),
+    ...(patch.subsystemRole !== undefined
+      ? {
+          subsystemRole:
+            patch.subsystemRole === 'service' || patch.subsystemRole === 'internal_subsystem'
+              ? patch.subsystemRole
+              : undefined,
+        }
+      : {}),
+    ...(Array.isArray(patch.transferredCapabilities)
+      ? { transferredCapabilities: patch.transferredCapabilities }
+      : {}),
   };
   storeState.customDomainNodes[idx] = updated;
   saveStoreToDisk();
@@ -1691,6 +1741,82 @@ export function deleteCustomDomainNode(id) {
     deleted: storeState.customDomainNodes.length < beforeNodes,
     removedEdgesCount: beforeEdges - storeState.customEdges.length,
   };
+}
+
+export function convertVisionToSystemInStore(visionId, options = {}) {
+  const cleanVisionId = assertSafeKey(String(visionId || options.vision?.id || ''), 'visionId');
+  const existingCustomNodes = Array.isArray(storeState.customDomainNodes)
+    ? storeState.customDomainNodes
+    : [];
+  const vision =
+    options.vision ||
+    existingCustomNodes.find((n) => n.id === cleanVisionId && n.domainKind === 'vision');
+  if (!vision) {
+    throw new Error(`Vision not found: ${cleanVisionId}`);
+  }
+
+  const goals = Array.isArray(options.goals)
+    ? options.goals
+    : existingCustomNodes
+        .filter((n) => n.domainKind === 'goal' && n.parentId === cleanVisionId)
+        .map((g) => ({ ...g, visionId: g.parentId }));
+
+  const tasks = Array.isArray(options.tasks)
+    ? options.tasks
+    : existingCustomNodes
+        .filter((n) => n.domainKind === 'task')
+        .map((t) => ({ ...t, goalId: t.parentId }));
+
+  const attachedCapabilities = Array.isArray(options.attachedCapabilities)
+    ? options.attachedCapabilities
+    : Array.isArray(storeState.attachedCapabilities)
+      ? storeState.attachedCapabilities
+      : [];
+
+  const customEdges = Array.isArray(options.customEdges)
+    ? options.customEdges
+    : Array.isArray(storeState.customEdges)
+      ? storeState.customEdges
+      : [];
+
+  const capabilitiesCatalog = Array.isArray(options.capabilitiesCatalog)
+    ? options.capabilitiesCatalog
+    : mergeCapabilitiesWithStore([]);
+
+  const result = convertVisionHierarchyToSystem({
+    vision,
+    goals,
+    tasks,
+    attachedCapabilities,
+    customEdges,
+    capabilitiesCatalog,
+    linkedRepo: options.linkedRepo,
+    subsystemRepoOverrides: options.subsystemRepoOverrides || {},
+    idPrefix: options.idPrefix,
+  });
+
+  const convertedOriginalIds = new Set(Object.keys(result.idMap || {}));
+  const removedEdgeIdSet = new Set(result.removedEdgeIds || []);
+  const removedAttachedIdSet = new Set(result.removedAttachedCapabilityIds || []);
+
+  storeState.customDomainNodes = [
+    ...existingCustomNodes.filter(
+      (n) => !convertedOriginalIds.has(n.id) && n.convertedFromVisionId !== vision.id
+    ),
+    ...result.allNodes,
+  ];
+  storeState.customEdges = [
+    ...(Array.isArray(storeState.customEdges) ? storeState.customEdges : []).filter(
+      (e) => !removedEdgeIdSet.has(e.id)
+    ),
+    ...result.remappedEdges,
+  ];
+  storeState.attachedCapabilities = (
+    Array.isArray(storeState.attachedCapabilities) ? storeState.attachedCapabilities : []
+  ).filter((ac) => !removedAttachedIdSet.has(ac.id));
+
+  saveStoreToDisk();
+  return result;
 }
 
 // ---------------- NODE PORT SCHEMAS ----------------
@@ -2749,6 +2875,9 @@ export function addCustomEdge(edge) {
     ...(edge.targetType ? { targetType: normalizePortType(edge.targetType, 'string') } : {}),
     ...(edge.typed ? { typed: Boolean(edge.typed) } : {}),
     label: edge.label?.trim() || 'flow',
+    ...(edge.lastPayload !== undefined ? { lastPayload: edge.lastPayload } : {}),
+    ...(edge.lastPassedAt !== undefined ? { lastPassedAt: edge.lastPassedAt } : {}),
+    ...(edge.lastStatus !== undefined ? { lastStatus: edge.lastStatus } : {}),
   };
   storeState.customEdges = [...storeState.customEdges, record];
   saveStoreToDisk();
@@ -2761,6 +2890,82 @@ export function deleteCustomEdge(id) {
   storeState.customEdges = storeState.customEdges.filter((e) => e.id !== cleanId);
   saveStoreToDisk();
   return { success: true, id: cleanId, deleted: storeState.customEdges.length < before };
+}
+
+export function recordTaskWorkflowRunInStore(runResult, actorLabel = 'agent-workflow-runner') {
+  if (!runResult || typeof runResult !== 'object') return null;
+  let changed = false;
+  const wireTraces = runResult.wireTraces && typeof runResult.wireTraces === 'object' ? runResult.wireTraces : {};
+  const nodeTraces = runResult.nodeTraces && typeof runResult.nodeTraces === 'object' ? runResult.nodeTraces : {};
+  const stepResults = Array.isArray(runResult.stepResults) ? runResult.stepResults : [];
+
+  if (Object.keys(wireTraces).length > 0) {
+    storeState.customEdges = (storeState.customEdges || []).map((ce) => {
+      const wt = wireTraces[ce.id];
+      if (!wt) return ce;
+      changed = true;
+      return {
+        ...ce,
+        lastPayload: wt.serializedValue ?? null,
+        lastPassedAt: wt.passedAt ?? runResult.completedAt ?? new Date().toISOString(),
+        lastStatus: wt.status ?? 'ok',
+      };
+    });
+  }
+
+  if (Object.keys(nodeTraces).length > 0) {
+    storeState.scriptNodes = (storeState.scriptNodes || []).map((sn) => {
+      const trace = nodeTraces[sn.id];
+      if (!trace) return sn;
+      changed = true;
+      return {
+        ...sn,
+        runCount: (sn.runCount || 0) + 1,
+        lastRunAt: trace.executedAt ?? runResult.completedAt ?? new Date().toISOString(),
+        lastOutput: trace.serializedOutput ?? null,
+        lastLogs: Array.isArray(trace.logs) ? trace.logs : [],
+        lastError: trace.error ?? null,
+        lastDurationMs: typeof trace.durationMs === 'number' ? trace.durationMs : null,
+      };
+    });
+
+    storeState.evalNodes = (storeState.evalNodes || []).map((en) => {
+      const trace = nodeTraces[en.id];
+      if (!trace) return en;
+      changed = true;
+      return {
+        ...en,
+        lastStatus: trace.status === 'success' ? 'pass' : 'fail',
+        lastEvaluatedAt: trace.executedAt ?? runResult.completedAt ?? new Date().toISOString(),
+        lastReason: trace.error || (Array.isArray(trace.logs) ? trace.logs[0] : null) || null,
+      };
+    });
+  }
+
+  if (stepResults.length > 0) {
+    const byStepId = new Map(stepResults.map((sr) => [sr.stepId, sr]));
+    storeState.taskSteps = (storeState.taskSteps || []).map((st) => {
+      const sr = byStepId.get(st.id);
+      if (!sr) return st;
+      changed = true;
+      const passed = sr.status === 'passed';
+      return {
+        ...st,
+        completed: passed ? true : st.completed,
+        completedAt: passed ? st.completedAt || runResult.completedAt || new Date().toISOString() : st.completedAt,
+        completedBy: passed ? st.completedBy || actorLabel : st.completedBy,
+        lastRunStatus: sr.status === 'skipped' ? 'idle' : sr.status,
+        lastOutput: sr.serializedOutput ?? null,
+        lastError: sr.error ?? null,
+        lastRunAt: runResult.completedAt || new Date().toISOString(),
+      };
+    });
+  }
+
+  if (changed) {
+    saveStoreToDisk();
+  }
+  return { updated: changed, updatedAt: storeState.updatedAt };
 }
 
 export function listCustomEdges(scopeKey) {

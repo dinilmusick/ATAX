@@ -32,6 +32,7 @@ export type CompatibleSpawnActionType =
   | 'break_var_output'
   | 'break_var_input'
   | 'spawn_eval'
+  | 'spawn_script'
   | 'spawn_branching'
   | 'spawn_sticky'
   | 'spawn_system'
@@ -330,6 +331,54 @@ export function getCompatibleSpawnOptions(params: {
 
   // Visions / Goals / Tasks graph
   const parsed = parseTypedHandle(origin.handleId);
+
+  // Execution flow pin dragging (exec-step:<stepId> or exec-out* -> spawn Script, Eval Gate, or Capability wired via exec-in)
+  const isExecOrigin =
+    parsed.role === 'exec-step' ||
+    parsed.role === 'exec-out' ||
+    parsed.role.startsWith('exec-out-');
+  if (origin.handleType === 'source' && isExecOrigin) {
+    const execOptions: CompatibleSpawnOption[] = [
+      {
+        id: 'exec-spawn-script',
+        category: 'workflow',
+        actionType: 'spawn_script',
+        label: 'Script Node (JS)',
+        subtitle: 'Run sandboxed JavaScript action',
+        accentColor: '#34D399',
+        newNodeHandleId: 'exec-in',
+        edgeLabel: 'exec',
+      },
+      {
+        id: 'exec-spawn-eval',
+        category: 'eval',
+        actionType: 'spawn_eval',
+        label: 'Intra-Task Eval Gate',
+        subtitle: 'Verify step output before continuing',
+        accentColor: '#A855F7',
+        variableType: 'any',
+        newNodeHandleId: 'exec-in',
+        edgeLabel: 'exec',
+      },
+    ];
+    for (const cap of capabilities.slice(0, 8)) {
+      execOptions.push({
+        id: `exec-cap-${cap.id || cap.slug}`,
+        category: 'capability',
+        actionType: 'spawn_attached_capability',
+        label: cap.name || cap.slug,
+        subtitle: cap.description
+          ? (cap.description.length > 48 ? `${cap.description.slice(0, 46)}...` : cap.description)
+          : `Invoke capability: ${cap.slug}`,
+        accentColor: '#DF6B3B',
+        capabilityId: cap.id,
+        capabilitySlug: cap.slug,
+        newNodeHandleId: 'exec-in',
+        edgeLabel: 'exec',
+      });
+    }
+    return execOptions;
+  }
 
   // Target: Context multi-in
   if (origin.handleType === 'target' && parsed.role === 'in-ctx') {

@@ -11,6 +11,7 @@ import type {
   TaskChecklistStepItem,
   TaskCheckpointSummary,
   TaskGraphNodeData,
+  TaskWorkflowRunResult,
 } from '../types/substrate';
 import type { HumanTaskWorkspaceView } from './humanTaskWorkspace';
 
@@ -39,6 +40,11 @@ export interface TaskChecklistNodeData extends Record<string, unknown> {
   onDeleteStep?: (stepId: string) => void;
   onRunScript?: (scriptId: string) => void;
   onCreateScriptForStep?: (stepId: string, stepTitle: string) => void;
+  onRunTaskWorkflow?: () => void;
+  onRunStepWorkflow?: (stepId: string) => void;
+  onToggleCompiledCode?: () => void;
+  isWorkflowRunning?: boolean;
+  lastWorkflowRun?: TaskWorkflowRunResult | null;
   customBodyColor?: string;
 }
 
@@ -488,15 +494,16 @@ export function buildTaskInternalProjection(
       });
       rightY += 170;
     });
-  } else if (task.evalScript && task.evalScript.trim()) {
+  } else {
+    // Always project a core Task Evaluator gate so every task is evaluatable & debuggable
     const evalId = `${prefix}:eval:script`;
     evalNodes.push({
       id: evalId,
       scopeKey,
-      title: 'Acceptance Eval Gate',
+      title: 'Task Evaluator Gate',
       sourceType: outputType,
       expectedValue: task.humanWorkspace?.resultPrompt || 'verified output',
-      evaluatorScript: task.evalScript,
+      evaluatorScript: task.evalScript && task.evalScript.trim() ? task.evalScript : 'nonempty',
       lastStatus:
         task.verificationStatus === 'passed'
           ? 'pass'

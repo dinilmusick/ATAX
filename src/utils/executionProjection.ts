@@ -11,6 +11,7 @@ import type {
   TaskGraphNodeData,
   VisionGraphNodeData,
 } from '../types/substrate';
+import { executeSandboxedScript } from './scriptEngine';
 
 export interface ActivityVisualToken {
   state: ActivityState;
@@ -688,6 +689,8 @@ export function validateVisionsGraphConnection(
     target?: string | null;
     sourceHandle?: string | null;
     targetHandle?: string | null;
+    sourceNodeType?: string | null;
+    targetNodeType?: string | null;
   },
   existingEdges: Array<{
     source: string;
@@ -708,6 +711,49 @@ export function validateVisionsGraphConnection(
 
   const srcPort = parseTypedHandle(connection.sourceHandle);
   const tgtPort = parseTypedHandle(connection.targetHandle);
+
+  // Execution flow pins: exec-step:<stepId> / exec-out* -> exec-in
+  const isSrcExec =
+    srcPort.role === 'exec-out' ||
+    srcPort.role === 'exec-step' ||
+    srcPort.role.startsWith('exec-out-');
+  const isTgtExec = tgtPort.role === 'exec-in';
+  if (isSrcExec || isTgtExec) {
+    if (isSrcExec && isTgtExec) {
+      return {
+        valid: true,
+        sourceType: 'any',
+        targetType: 'any',
+        label: 'exec',
+      };
+    }
+    return {
+      valid: false,
+      reason: 'Execution pins (⚡) can only connect to execution input pins (exec-in).',
+      sourceType: srcPort.dataType,
+      targetType: tgtPort.dataType,
+      label: 'exec',
+    };
+  }
+
+  const isTargetSystemOrSubsystem =
+    connection.targetNodeType === 'systemNode' ||
+    connection.targetNodeType === 'subsystemNode' ||
+    connection.targetNodeType === 'system' ||
+    connection.targetNodeType === 'subsystem';
+
+  if (isTargetSystemOrSubsystem && (tgtPort.role === 'in-cap' || tgtPort.role === 'in-ctx')) {
+    return {
+      valid: false,
+      reason:
+        tgtPort.role === 'in-cap'
+          ? 'System and Subsystem nodes own capabilities natively and do not accept runtime capability inputs.'
+          : 'System and Subsystem nodes do not accept runtime context inputs.',
+      sourceType: srcPort.dataType,
+      targetType: 'any',
+      label: tgtPort.role === 'in-cap' ? 'capabilities' : 'context',
+    };
+  }
 
   // Context input accepts Sticky Notes (out-ctx), branching outputs (out-*), or generic 'any'
   if (tgtPort.role === 'in-ctx') {
@@ -870,6 +916,47 @@ export function evaluateEvalNode(input: {
     const num = Number(source);
     passed = Number.isFinite(num) && Number.isFinite(threshold) && num >= threshold;
     reason = passed ? `${num} >= ${threshold}.` : `${source} is not >= ${threshold}.`;
+  } else if (lowerScript.startsWith('js:') || /\breturn\b/.test(script)) {
+    const jsBody = lowerScript.startsWith('js:') ? script.slice(3).trim() : script;
+    let parsedValue: unknown = rawSource;
+    if (typeof rawSource === 'string') {
+      const trimmed = rawSource.trim();
+      if (
+        (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+        (trimmed.startsWith('[') && trimmed.endsWith(']'))
+      ) {
+        try {
+          parsedValue = JSON.parse(trimmed);
+        } catch {
+          parsedValue = rawSource;
+        }
+      } else if (trimmed === 'true') {
+        parsedValue = true;
+      } else if (trimmed === 'false') {
+        parsedValue = false;
+      } else if (trimmed !== '' && Number.isFinite(Number(trimmed))) {
+        parsedValue = Number(trimmed);
+      }
+    }
+    const execRes = executeSandboxedScript(jsBody, {
+      timeoutMs: 150,
+      maxSteps: 10_000,
+      context: {
+        value: parsedValue,
+        source,
+        rawSource,
+        expected,
+      },
+    });
+    if (!execRes.ok) {
+      passed = false;
+      reason = `Evaluator JS error: ${execRes.error || 'execution failed'}`;
+    } else {
+      passed = Boolean(execRes.value);
+      reason = passed
+        ? 'JS evaluator predicate passed.'
+        : `JS evaluator predicate returned ${String(execRes.value)}.`;
+    }
   } else {
     passed = expected ? source === expected : source.length > 0;
     reason = passed ? 'Predicate passed.' : 'Predicate did not pass.';

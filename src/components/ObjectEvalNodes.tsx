@@ -407,11 +407,23 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
       {!evalNode.hideHandles && (
         <>
           <Handle
+            id="exec-in"
+            type="target"
+            position={Position.Left}
+            title="Execution Input (⚡) — evaluate intra-task step"
+            style={{
+              top: '18%',
+              backgroundColor: HANDLE_ROLE_COLORS.execPin,
+              borderColor: 'var(--atax-theme-handle-border)',
+            }}
+            className="!w-3 !h-3 !border-2 !rounded-xs"
+          />
+          <Handle
             id={`source-in:${evalNode.sourceType}`}
             type="target"
             position={Position.Left}
             style={{
-              top: '36%',
+              top: '46%',
               backgroundColor: HANDLE_ROLE_COLORS.evalSourceIn,
               borderColor: 'var(--atax-theme-handle-border)',
             }}
@@ -419,7 +431,7 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
           />
           <span
             className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase"
-            style={{ top: '36%', color: HANDLE_ROLE_COLORS.evalSourceIn }}
+            style={{ top: '46%', color: HANDLE_ROLE_COLORS.evalSourceIn }}
           >
             Src
           </span>
@@ -429,7 +441,7 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
             type="target"
             position={Position.Left}
             style={{
-              top: '68%',
+              top: '76%',
               backgroundColor: HANDLE_ROLE_COLORS.evalExpectedIn,
               borderColor: 'var(--atax-theme-handle-border)',
             }}
@@ -437,7 +449,7 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
           />
           <span
             className="pointer-events-none absolute left-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase"
-            style={{ top: '68%', color: HANDLE_ROLE_COLORS.evalExpectedIn }}
+            style={{ top: '76%', color: HANDLE_ROLE_COLORS.evalExpectedIn }}
           >
             Exp
           </span>
@@ -469,9 +481,21 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
 
       {!evalNode.hideHandles && (
         <>
+          <Handle
+            id="exec-out"
+            type="source"
+            position={Position.Right}
+            title="Execution Output (⚡) — fires only when Eval passes"
+            style={{
+              top: '18%',
+              backgroundColor: HANDLE_ROLE_COLORS.execPin,
+              borderColor: 'var(--atax-theme-handle-border)',
+            }}
+            className="!w-3 !h-3 !border-2 !rounded-xs"
+          />
           <span
             className="pointer-events-none absolute right-2.5 -translate-y-1/2 font-mono text-[8px] font-bold uppercase"
-            style={{ top: '50%', color: outHandleColor }}
+            style={{ top: '56%', color: outHandleColor }}
           >
             Out
           </span>
@@ -480,7 +504,7 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
             type="source"
             position={Position.Right}
             style={{
-              top: '50%',
+              top: '56%',
               backgroundColor: outHandleColor,
               borderColor: 'var(--atax-theme-handle-border)',
             }}
@@ -488,6 +512,20 @@ export const EvalFlowNode = React.memo(function EvalFlowNode({
           />
         </>
       )}
+
+      <span
+        data-testid={`eval-status-pill-${evalNode.id}`}
+        title={evalNode.lastReason || evaluation.reason}
+        className={`absolute bottom-1.5 left-1/2 -translate-x-1/2 z-20 px-1.5 py-0.5 rounded-xs font-mono text-[8px] font-bold uppercase border ${
+          effectiveStatus === 'pass'
+            ? 'bg-[#064E3B]/90 border-[#34D399]/60 text-[#A7F3D0]'
+            : effectiveStatus === 'fail'
+              ? 'bg-[#7F1D1D]/90 border-[#F87171]/60 text-[#FECACA]'
+              : 'bg-black/50 border-white/15 text-[#CBD5E1]'
+        }`}
+      >
+        {effectiveStatus === 'pass' ? '✓ Pass' : effectiveStatus === 'fail' ? '✕ Fail' : 'Pending'}
+      </span>
     </div>
   );
 });
