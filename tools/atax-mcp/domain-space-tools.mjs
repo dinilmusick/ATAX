@@ -24,6 +24,7 @@ import {
   analyzeSemanticDistortion,
   applyConnectionSemanticWarp,
   computeSemanticTagSimilarity,
+  getSemanticPipelineTelemetry,
   projectNestedSemanticTagsTo3D,
   projectSemanticTagsTo3D,
   resolveWorkersAINeuralVectors,
@@ -94,26 +95,26 @@ const STOP_WORDS = new Set([
 ]);
 
 const PHRASE_RULES = [
-  { pattern: /\b(machine learning|ml model|training pipeline|neural net)/i, slug: 'machine-learning' },
-  { pattern: /\b(large language model|llm|prompt engineering|ai model|inference routing)/i, slug: 'large-language-models' },
-  { pattern: /\b(semantic|embedding|vector space|domain space|similarity)/i, slug: 'semantic-space' },
-  { pattern: /\b(3d|webgl|spatial|projection|rendering|shader|instancing|billboard|starfield)/i, slug: '3d-graphics' },
-  { pattern: /\b(graph|dag|hierarchy|parent-child|react flow|topology)/i, slug: 'graph-systems' },
-  { pattern: /\b(database|postgres|supabase|migration|rls|schema|sql)/i, slug: 'database' },
-  { pattern: /\b(github|pull request|branch|commit|repository|git)/i, slug: 'github-vcs' },
-  { pattern: /\b(ci\/cd|ci-cd|pipeline|github actions|deployment|cloudflare|worker)/i, slug: 'ci-cd' },
-  { pattern: /\b(security|authentication|authorization|oauth|jwt|encryption|audit)/i, slug: 'security' },
-  { pattern: /\b(benchmark|latency|throughput|performance|culling|lod|cache|mac mini)/i, slug: 'performance' },
-  { pattern: /\b(frontend|react|theme|canvas|dashboard|ui|ux|component|mobile|phone)/i, slug: 'frontend-ui' },
-  { pattern: /\b(backend|endpoint|rest api|http|server|service|rpc)/i, slug: 'backend-api' },
-  { pattern: /\b(workflow|automation|orchestration|agent|worksocket|scheduler)/i, slug: 'workflow-automation' },
-  { pattern: /\b(capability|skill|mcp|tool|autocomplete|plugin)/i, slug: 'mcp-tools' },
-  { pattern: /\b(test|testing|verification|unit test|integration test|playwright)/i, slug: 'testing' },
-  { pattern: /\b(finance|billing|payment|invoice|revenue|accounting|trading)/i, slug: 'finance' },
-  { pattern: /\b(music|audio|midi|synthesizer|daw|sound|track)/i, slug: 'audio-music' },
-  { pattern: /\b(search|lookup|retrieval|indexing|query|ranking)/i, slug: 'search-retrieval' },
-  { pattern: /\b(analytics|metrics|telemetry|observability|logging|monitoring)/i, slug: 'observability' },
-  { pattern: /\b(memory|sticky note|remember|salience|recall|consolidation)/i, slug: 'memory-systems' },
+  { pattern: /\b(machine learning|ml model|training pipeline|neural net)\b/i, slug: 'machine-learning' },
+  { pattern: /\b(large language model|llm|prompt engineering|ai model|inference routing)\b/i, slug: 'large-language-models' },
+  { pattern: /\b(semantic|embedding|vector space|domain space|similarity)\b/i, slug: 'semantic-space' },
+  { pattern: /\b(3d|webgl|webgl2|webgpu|spatial projection|3d projection|shader|instancing|billboard|starfield)\b/i, slug: '3d-graphics' },
+  { pattern: /\b(graph|dag|hierarchy|parent-child|react flow|topology)\b/i, slug: 'graph-systems' },
+  { pattern: /\b(database|postgres|postgresql|supabase|db migration|schema migration|sql migration|rls|schema|sql)\b/i, slug: 'database' },
+  { pattern: /\b(github|pull request|branch|commit|repository|git)\b/i, slug: 'github-vcs' },
+  { pattern: /\b(ci\/cd|ci-cd|pipeline|github actions|deployment|cloudflare|worker)\b/i, slug: 'ci-cd' },
+  { pattern: /\b(security|authentication|authorization|oauth|jwt|encryption|audit)\b/i, slug: 'security' },
+  { pattern: /\b(benchmark|latency|throughput|performance|culling|lod|cache|mac mini)\b/i, slug: 'performance' },
+  { pattern: /\b(frontend|react|theme|canvas|dashboard|ui|ux|component|mobile|phone)\b/i, slug: 'frontend-ui' },
+  { pattern: /\b(backend|endpoint|rest api|http|server|service|rpc)\b/i, slug: 'backend-api' },
+  { pattern: /\b(workflow|automation|orchestration|agent|worksocket|scheduler)\b/i, slug: 'workflow-automation' },
+  { pattern: /\b(capability|skill|mcp|tool|autocomplete|plugin)\b/i, slug: 'mcp-tools' },
+  { pattern: /\b(test|testing|verification|unit test|integration test|playwright)\b/i, slug: 'testing' },
+  { pattern: /\b(finance|fintech|billing|payment|payments|invoice|revenue|accounting|trading)\b/i, slug: 'finance' },
+  { pattern: /\b(music|audio|midi|synthesizer|daw|sound|track)\b/i, slug: 'audio-music' },
+  { pattern: /\b(search|lookup|retrieval|indexing|query|ranking)\b/i, slug: 'search-retrieval' },
+  { pattern: /\b(analytics|metrics|telemetry|observability|logging|monitoring)\b/i, slug: 'observability' },
+  { pattern: /\b(memory|sticky note|remember|salience|recall|consolidation)\b/i, slug: 'memory-systems' },
 ];
 
 export function normalizeSlug(raw) {
@@ -125,10 +126,30 @@ export function normalizeSlug(raw) {
     .toLowerCase()
     .replace(/[^a-z0-9._:-]+/g, '-')
     .replace(/-{2,}/g, '-')
-    .replace(/^-+|-+$/g, '')
+    .replace(/^[-._:]+|[-._:]+$/g, '')
     .slice(0, 80);
   if (!slug || !/^[a-z0-9][a-z0-9._:-]{0,79}$/.test(slug)) return '';
   return BUILTIN_ALIASES[slug] || slug;
+}
+
+function isEmptyPlaceholderNote(note) {
+  const hasText = String(note?.text || '').trim().length > 0;
+  const hasRules = Array.isArray(note?.rules) && note.rules.length > 0;
+  const hasTags = Array.isArray(note?.domainTags) && note.domainTags.length > 0;
+  return !hasText && !hasRules && !hasTags;
+}
+
+function isSubstantiveActiveMemory(note) {
+  if (!note || note.archived || note.supersededBy) return false;
+  const nt = note.noteType || 'context';
+  if (nt !== 'memory' && nt !== 'context') return false;
+  return !isEmptyPlaceholderNote(note);
+}
+
+function isSubstantiveActiveRuleSet(note) {
+  if (!note || note.archived || note.supersededBy) return false;
+  if (note.noteType !== 'rule_set') return false;
+  return !isEmptyPlaceholderNote(note);
 }
 
 export function extractTagsFromText(text, maxTags = 8) {
@@ -260,8 +281,11 @@ async function loadBrainSubstrate(db) {
 
   // Normalize WorkNodes (Visions, Goals, Tasks)
   const entities = [];
+  const seenEntityIds = new Set();
   for (const n of nodes) {
     if (!n || !n.id) continue;
+    const idStr = String(n.id);
+    seenEntityIds.add(idStr);
     const level = n.level || 'vision';
     const metaTags = (Array.isArray(n.metadata?.domainTags)
       ? n.metadata.domainTags
@@ -269,8 +293,8 @@ async function loadBrainSubstrate(db) {
         ? n.domain_tags
         : []
     ).map(normalizeSlug).filter(Boolean);
-    const tableTags = dbTagsByEntity.has(String(n.id))
-      ? Array.from(dbTagsByEntity.get(String(n.id)))
+    const tableTags = dbTagsByEntity.has(idStr)
+      ? Array.from(dbTagsByEntity.get(idStr))
       : [];
     const combinedExplicit = Array.from(new Set([...tableTags, ...metaTags]));
     const domainTags =
@@ -280,7 +304,7 @@ async function loadBrainSubstrate(db) {
     const coordinate = projectTagsTo3D(domainTags);
     entities.push({
       entityType: level,
-      id: String(n.id),
+      id: idStr,
       readableKey: String(n.node_key || n.nodeKey || n.id),
       title: String(n.title || n.node_key || n.id),
       description: String(n.description || ''),
@@ -291,8 +315,48 @@ async function loadBrainSubstrate(db) {
     });
   }
 
-  // Normalize Capabilities
-  const capEntities = mergedCaps.map((cap) => {
+  // Unify customDomainNodes from the 2D/3D canvas so custom Visions/Goals/Tasks & their edges participate in semantic space
+  const customDomainNodes = Array.isArray(visual.customDomainNodes) ? visual.customDomainNodes : [];
+  for (const cn of customDomainNodes) {
+    if (!cn || !cn.id) continue;
+    const idStr = String(cn.id);
+    if (seenEntityIds.has(idStr)) continue;
+    const kind = String(cn.domainKind || '').toLowerCase();
+    if (kind !== 'vision' && kind !== 'goal' && kind !== 'task') continue;
+    seenEntityIds.add(idStr);
+    const explicitTags = (Array.isArray(cn.domainTags) ? cn.domainTags : [])
+      .map(normalizeSlug)
+      .filter(Boolean);
+    const tableTags = dbTagsByEntity.has(idStr) ? Array.from(dbTagsByEntity.get(idStr)) : [];
+    const combinedExplicit = Array.from(new Set([...tableTags, ...explicitTags]));
+    const domainTags =
+      combinedExplicit.length > 0
+        ? combinedExplicit
+        : extractTagsFromText(`${cn.title || ''} ${cn.description || ''}`, 6);
+    const coordinate = projectTagsTo3D(domainTags);
+    entities.push({
+      entityType: kind,
+      id: idStr,
+      readableKey: String(cn.readableKey || idStr),
+      title: String(cn.title || cn.readableKey || idStr),
+      description: String(cn.description || ''),
+      status: String(cn.status || 'active'),
+      parentId: cn.parentId || null,
+      isCustomNode: true,
+      canvasPosition: typeof cn.x === 'number' && typeof cn.y === 'number' ? { x: cn.x, y: cn.y } : null,
+      domainTags,
+      coordinate,
+    });
+  }
+
+  // Normalize Capabilities (DB + store + canvas-attached capabilities deduplicated by id/slug)
+  const capEntities = [];
+  const seenCapKeys = new Set();
+  for (const cap of mergedCaps) {
+    const idStr = String(cap.id || cap.slug);
+    const slugStr = String(cap.slug || cap.id);
+    seenCapKeys.add(idStr);
+    seenCapKeys.add(slugStr);
     const explicit = (Array.isArray(cap.metadata?.domainTags) ? cap.metadata.domainTags : [])
       .map(normalizeSlug)
       .filter(Boolean);
@@ -300,17 +364,38 @@ async function loadBrainSubstrate(db) {
       explicit.length > 0
         ? Array.from(new Set(explicit))
         : extractTagsFromText(`${cap.name || ''} ${cap.slug || ''} ${cap.description || ''}`, 8);
-    return {
+    capEntities.push({
       entityType: 'capability',
-      id: String(cap.id || cap.slug),
-      readableKey: String(cap.slug || cap.id),
+      id: idStr,
+      readableKey: slugStr,
       title: String(cap.name || cap.slug),
       description: String(cap.description || ''),
       status: String(cap.status || 'active'),
       domainTags,
       coordinate: projectTagsTo3D(domainTags),
-    };
-  });
+    });
+  }
+  const attachedCaps = Array.isArray(visual.attachedCapabilities) ? visual.attachedCapabilities : [];
+  for (const ac of attachedCaps) {
+    if (!ac || ac.kind !== 'capability') continue;
+    const idStr = String(ac.targetId || ac.id || '');
+    const slugStr = String(ac.targetSlug || idStr);
+    if (!idStr || seenCapKeys.has(idStr) || seenCapKeys.has(slugStr)) continue;
+    seenCapKeys.add(idStr);
+    seenCapKeys.add(slugStr);
+    const domainTags = extractTagsFromText(`${ac.title || ''} ${slugStr} ${ac.description || ''}`, 8);
+    capEntities.push({
+      entityType: 'capability',
+      id: idStr,
+      readableKey: slugStr,
+      title: String(ac.title || slugStr),
+      description: String(ac.description || ''),
+      status: 'active',
+      source: 'attached_capability',
+      domainTags,
+      coordinate: projectTagsTo3D(domainTags),
+    });
+  }
 
   // Normalize Memory / Context / Rule Sticky Notes
   const stickyNotes = Array.isArray(visual.stickyNotes) ? visual.stickyNotes : [];
@@ -535,6 +620,7 @@ export const domainSpaceTools = [
       return {
         operation: 'atax_domain_space_roam',
         focus: { coordinate: centerCoord, domainTags: centerTags, radius },
+        pipelineTelemetry: getSemanticPipelineTelemetry(centerTags),
         attention,
         visions,
         goals,
@@ -649,10 +735,13 @@ export const domainSpaceTools = [
 
   tool(
     'atax_domain_space_suggest_capabilities',
-    'Find and rank ATAX Capabilities that semantically fit a Vision, domain_tags, or natural-language prompt using domain-tag similarity and lexical overlap.',
+    'Find and rank ATAX Capabilities that semantically fit a Vision, Goal, Task, domain_tags, or natural-language prompt using domain-tag similarity and lexical overlap.',
     'atax:read',
     schema({
       vision_id: { type: 'string', maxLength: 120, description: 'Optional Vision UUID or readable key' },
+      goal_id: { type: 'string', maxLength: 120, description: 'Optional Goal UUID or readable key' },
+      task_id: { type: 'string', maxLength: 120, description: 'Optional Task UUID or readable key' },
+      entity_id: { type: 'string', maxLength: 120, description: 'Optional Vision, Goal, or Task UUID or readable key' },
       query: { type: 'string', maxLength: 500, description: 'Optional prompt or goal description' },
       domain_tags: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 80 }, description: 'Optional domain tags to match capabilities against' },
       limit: { type: 'integer', minimum: 1, maximum: 25, description: 'Maximum capability suggestions (default 6)' },
@@ -662,15 +751,16 @@ export const domainSpaceTools = [
       const { entities, capEntities } = await loadBrainSubstrate(db);
       let targetTags = (args.domain_tags || []).map(normalizeSlug).filter(Boolean);
       let corpusText = args.query || '';
-      let matchedVision = null;
+      const lookupId = args.entity_id || args.task_id || args.goal_id || args.vision_id || null;
+      let matchedEntity = null;
 
-      if (args.vision_id) {
-        matchedVision = entities.find(
-          (e) => e.id === args.vision_id || e.readableKey === args.vision_id,
+      if (lookupId) {
+        matchedEntity = entities.find(
+          (e) => e.id === lookupId || e.readableKey === lookupId,
         );
-        if (matchedVision) {
-          targetTags = Array.from(new Set([...targetTags, ...matchedVision.domainTags]));
-          corpusText = `${matchedVision.title} ${matchedVision.description} ${corpusText}`.trim();
+        if (matchedEntity) {
+          targetTags = Array.from(new Set([...targetTags, ...matchedEntity.domainTags]));
+          corpusText = `${matchedEntity.title} ${matchedEntity.description} ${corpusText}`.trim();
         }
       }
       if (corpusText) {
@@ -724,7 +814,9 @@ export const domainSpaceTools = [
 
       return {
         operation: 'atax_domain_space_suggest_capabilities',
-        visionId: matchedVision?.id || args.vision_id || null,
+        visionId: matchedEntity?.entityType === 'vision' ? matchedEntity.id : args.vision_id || null,
+        entityId: matchedEntity?.id || lookupId,
+        entityType: matchedEntity?.entityType || null,
         targetTags,
         suggestions,
       };
@@ -801,7 +893,7 @@ export const domainSpaceTools = [
 
   tool(
     'atax_domain_space_bridge',
-    'Discover cross-domain bridge nodes (Visions, Capabilities, Memories) positioned semantically between two distant domains or entities.',
+    'Discover cross-domain bridge nodes (Visions, Goals, Tasks, Capabilities, Memories) positioned semantically between two distant domains or entities.',
     'atax:read',
     schema(
       {
@@ -809,6 +901,13 @@ export const domainSpaceTools = [
         to_tags: { type: 'array', maxItems: 12, items: { type: 'string', maxLength: 80 }, description: 'Target domain tags' },
         from_query: { type: 'string', maxLength: 240, description: 'Optional source text query' },
         to_query: { type: 'string', maxLength: 240, description: 'Optional target text query' },
+        entity_types: {
+          type: 'array',
+          maxItems: 8,
+          items: { type: 'string', enum: ['vision', 'goal', 'task', 'capability', 'memory', 'rule_set'] },
+          description: 'Optional filter for returned bridge entity types',
+        },
+        min_side_similarity: { type: 'number', minimum: 0.05, maximum: 0.8, description: 'Minimum similarity required on BOTH from and to sides to prevent one-sided bridges (default 0.18)' },
         limit: { type: 'integer', minimum: 1, maximum: 20, description: 'Maximum bridge nodes to return (default 8)' },
       },
       [],
@@ -832,7 +931,15 @@ export const domainSpaceTools = [
       };
       const spanDist = Math.max(1, distance3D(fromCoord, toCoord));
       const { entities, capEntities, noteEntities } = await loadBrainSubstrate(db);
-      const pool = [...entities, ...capEntities, ...noteEntities.filter((n) => !n.archived && !n.supersededBy)];
+      const allowedTypes =
+        Array.isArray(args.entity_types) && args.entity_types.length > 0
+          ? new Set(args.entity_types)
+          : null;
+      const minSideSim = Number.isFinite(Number(args.min_side_similarity))
+        ? Number(args.min_side_similarity)
+        : 0.18;
+      const pool = [...entities, ...capEntities, ...noteEntities.filter((n) => !n.archived && !n.supersededBy)]
+        .filter((item) => !allowedTypes || allowedTypes.has(item.entityType));
       const limit = Number.isFinite(Number(args.limit)) ? Number(args.limit) : 8;
 
       const bridges = pool
@@ -859,7 +966,7 @@ export const domainSpaceTools = [
             distanceToMidpoint: Number(distMid.toFixed(2)),
           };
         })
-        .filter((b) => b.bridgeScore >= 0.15)
+        .filter((b) => b.bridgeScore >= 0.15 && b.fromSimilarity >= minSideSim && b.toSimilarity >= minSideSim)
         .sort((a, b) => b.bridgeScore - a.bridgeScore)
         .slice(0, limit);
 
@@ -868,6 +975,7 @@ export const domainSpaceTools = [
         from: { domainTags: fromTags, coordinate: fromCoord },
         to: { domainTags: toTags, coordinate: toCoord },
         midpoint,
+        minSideSimilarity: minSideSim,
         spanDistance3D: Number(spanDist.toFixed(2)),
         bridges,
       };
@@ -876,17 +984,43 @@ export const domainSpaceTools = [
 
   tool(
     'atax_domain_space_capability_gaps',
-    'Capability Gap Radar: scan Visions and Goals in 3D space against registered Capabilities and flag semantic regions with weak or missing capability coverage.',
+    'Capability Gap Radar: scan Visions, Goals (and optionally Tasks) in 3D space against registered Capabilities and flag semantic regions with weak capability coverage or blocked execution dependencies.',
     'atax:read',
     schema({
       min_coverage_score: { type: 'number', minimum: 0.05, maximum: 0.95, description: 'Coverage threshold below which a Vision is flagged as a gap (default 0.35)' },
+      include_tasks: { type: 'boolean', description: 'Also evaluate Task nodes for capability gaps (default false)' },
       limit: { type: 'integer', minimum: 1, maximum: 50, description: 'Maximum gaps to return (default 15)' },
     }),
     async (args, db) => {
       const { entities, capEntities } = await loadBrainSubstrate(db);
       const minCoverage = Number.isFinite(Number(args.min_coverage_score)) ? Number(args.min_coverage_score) : 0.35;
+      const includeTasks = args.include_tasks === true;
       const limit = Number.isFinite(Number(args.limit)) ? Number(args.limit) : 15;
-      const targets = entities.filter((e) => e.entityType === 'vision' || e.entityType === 'goal');
+      const targets = entities.filter(
+        (e) => e.entityType === 'vision' || e.entityType === 'goal' || (includeTasks && e.entityType === 'task'),
+      );
+
+      // Count blocked descendant tasks per Vision/Goal to surface real execution gaps
+      const goalsByVision = new Map();
+      const blockedTasksByParent = new Map();
+      for (const e of entities) {
+        if (e.entityType === 'goal' && e.parentId) {
+          if (!goalsByVision.has(e.parentId)) goalsByVision.set(e.parentId, []);
+          goalsByVision.get(e.parentId).push(e.id);
+        }
+        if (e.entityType === 'task' && e.status === 'blocked' && e.parentId) {
+          blockedTasksByParent.set(e.parentId, (blockedTasksByParent.get(e.parentId) || 0) + 1);
+        }
+      }
+      const getBlockedTaskCount = (node) => {
+        if (node.entityType === 'task') return node.status === 'blocked' ? 1 : 0;
+        if (node.entityType === 'goal') return blockedTasksByParent.get(node.id) || 0;
+        let total = blockedTasksByParent.get(node.id) || 0;
+        for (const gid of goalsByVision.get(node.id) || []) {
+          total += blockedTasksByParent.get(gid) || 0;
+        }
+        return total;
+      };
 
       const gaps = [];
       for (const node of targets) {
@@ -899,7 +1033,9 @@ export const domainSpaceTools = [
             bestCap = { id: cap.id, slug: cap.readableKey, name: cap.title, sharedTags: cmp.sharedTags };
           }
         }
-        if (bestScore < minCoverage) {
+        const blockedTaskCount = getBlockedTaskCount(node);
+        const semanticGap = bestScore < minCoverage;
+        if (semanticGap || blockedTaskCount > 0) {
           gaps.push({
             entityType: node.entityType,
             id: node.id,
@@ -909,15 +1045,22 @@ export const domainSpaceTools = [
             coordinate: node.coordinate,
             bestCapabilityScore: Number(bestScore.toFixed(4)),
             bestCapability: bestCap,
-            missingCoverageDelta: Number((minCoverage - bestScore).toFixed(4)),
+            missingCoverageDelta: semanticGap ? Number((minCoverage - bestScore).toFixed(4)) : 0,
+            blockedTaskCount,
+            gapKind: semanticGap && blockedTaskCount > 0
+              ? 'semantic_and_execution_blocker'
+              : semanticGap
+                ? 'weak_semantic_coverage'
+                : 'blocked_execution_tasks',
           });
         }
       }
 
-      gaps.sort((a, b) => a.bestCapabilityScore - b.bestCapabilityScore || a.title.localeCompare(b.title));
+      gaps.sort((a, b) => a.bestCapabilityScore - b.bestCapabilityScore || b.blockedTaskCount - a.blockedTaskCount || a.title.localeCompare(b.title));
       return {
         operation: 'atax_domain_space_capability_gaps',
         minCoverageScore: minCoverage,
+        includeTasks,
         totalEvaluated: targets.length,
         capabilitiesEvaluated: capEntities.length,
         gapCount: gaps.length,
@@ -938,9 +1081,10 @@ export const domainSpaceTools = [
       dry_run: { type: 'boolean', description: 'Preview cluster without mutating sticky notes (default false)' },
     }),
     async (args) => {
-      const activeMemories = (getVisualState().stickyNotes || []).filter(
-        (n) => (n.noteType === 'memory' || n.noteType === 'context') && !n.archived && !n.supersededBy,
-      );
+      const allNotes = getVisualState().stickyNotes || [];
+      const activeMemories = allNotes.filter(isSubstantiveActiveMemory);
+      const activeRuleSetCount = allNotes.filter(isSubstantiveActiveRuleSet).length;
+      const emptyPlaceholderCount = allNotes.filter((n) => !n.archived && !n.supersededBy && isEmptyPlaceholderNote(n)).length;
 
       let chosen = [];
       if (Array.isArray(args.memory_ids) && args.memory_ids.length >= 2) {
@@ -975,6 +1119,8 @@ export const domainSpaceTools = [
           consolidated: false,
           reason: 'No qualifying memory cluster found to consolidate.',
           activeMemoryCount: activeMemories.length,
+          activeRuleSetCount,
+          emptyPlaceholderCount,
         };
       }
 
@@ -1056,8 +1202,11 @@ export const domainSpaceTools = [
         ? Number(args.stale_salience_threshold)
         : 0.35;
       const notes = getVisualState().stickyNotes || [];
-      const activeMemories = notes.filter((n) => !n.archived && !n.supersededBy);
-      const scored = activeMemories.map((n) => ({
+      const activeMemories = notes.filter(isSubstantiveActiveMemory);
+      const activeRuleSets = notes.filter(isSubstantiveActiveRuleSet);
+      const emptyPlaceholderCount = notes.filter((n) => !n.archived && !n.supersededBy && isEmptyPlaceholderNote(n)).length;
+      const archivedCount = notes.filter((n) => n.archived || n.supersededBy).length;
+      const scored = [...activeMemories, ...activeRuleSets].map((n) => ({
         id: n.id,
         name: n.name || 'Note',
         noteType: n.noteType || 'context',
@@ -1072,7 +1221,9 @@ export const domainSpaceTools = [
         attention,
         totalStickyNotes: notes.length,
         activeMemoryCount: activeMemories.length,
-        archivedMemoryCount: notes.length - activeMemories.length,
+        activeRuleSetCount: activeRuleSets.length,
+        emptyPlaceholderCount,
+        archivedMemoryCount: archivedCount,
         topSalientMemories: scored.slice(0, 8),
         staleMemories: scored.filter((m) => m.effectiveSalience < staleThreshold),
       };
@@ -1117,6 +1268,20 @@ export const domainSpaceTools = [
       const minSim = Number.isFinite(Number(args.min_similarity)) ? Number(args.min_similarity) : 0.16;
       const queryLower = (args.query || '').trim().toLowerCase();
 
+      // Precompute full subtree membership when parent_id is provided so nested context never leaks unrelated descendants
+      const childGoalIds =
+        parentAnchor && parentAnchor.entityType === 'vision'
+          ? new Set(entities.filter((e) => e.entityType === 'goal' && e.parentId === parentAnchor.id).map((e) => e.id))
+          : null;
+      const isDescendantOfParent = (item) => {
+        if (!parentAnchor) return false;
+        if (item.parentId === parentAnchor.id) return true;
+        if (childGoalIds && item.entityType === 'task' && item.parentId && childGoalIds.has(item.parentId)) {
+          return true;
+        }
+        return false;
+      };
+
       const rankHD = (list) =>
         list
           .filter((item) => !item.archived && !item.supersededBy)
@@ -1131,10 +1296,9 @@ export const domainSpaceTools = [
               if (toks.length > 0) lexical = toks.filter((t) => hay.includes(t)).length / toks.length;
             }
             const score = Number(Math.min(1, queryLower ? warpedSim * 0.78 + lexical * 0.22 : warpedSim).toFixed(4));
-            const nestedCoord =
-              parentAnchor && item.parentId === parentAnchor.id
-                ? projectNestedSemanticTagsTo3D(item.domainTags, parentTags, { nodeSeed: item.id })
-                : null;
+            const nestedCoord = isDescendantOfParent(item)
+              ? projectNestedSemanticTagsTo3D(item.domainTags, parentTags, { nodeSeed: item.id })
+              : null;
             return {
               id: item.id,
               entityType: item.entityType,
@@ -1160,13 +1324,34 @@ export const domainSpaceTools = [
         spaceMode: parentAnchor ? 'nested_parent_anchored_high_d' : 'high_dimensional_undistorted',
         parentContext: parentAnchor ? { id: parentAnchor.id, title: parentAnchor.title, domainTags: parentTags } : null,
         projectionVersion: DOMAIN_SPACE_PROJECTION_VERSION,
+        pipelineTelemetry: getSemanticPipelineTelemetry(targetTags),
         targetTags,
-        visions: rankHD(entities.filter((e) => e.entityType === 'vision')),
+        visions: rankHD(
+          entities.filter((e) => {
+            if (e.entityType !== 'vision') return false;
+            if (!parentAnchor) return true;
+            if (parentAnchor.entityType === 'vision') return e.id === parentAnchor.id;
+            if (parentAnchor.entityType === 'goal') return !parentAnchor.parentId || e.id === parentAnchor.parentId;
+            return true;
+          }),
+        ),
         goals: rankHD(
-          entities.filter((e) => e.entityType === 'goal' && (!parentAnchor || parentAnchor.entityType !== 'vision' || e.parentId === parentAnchor.id)),
+          entities.filter((e) => {
+            if (e.entityType !== 'goal') return false;
+            if (!parentAnchor) return true;
+            if (parentAnchor.entityType === 'vision') return e.parentId === parentAnchor.id;
+            if (parentAnchor.entityType === 'goal') return e.id === parentAnchor.id;
+            return true;
+          }),
         ),
         tasks: rankHD(
-          entities.filter((e) => e.entityType === 'task' && (!parentAnchor || parentAnchor.entityType !== 'goal' || e.parentId === parentAnchor.id)),
+          entities.filter((e) => {
+            if (e.entityType !== 'task') return false;
+            if (!parentAnchor) return true;
+            if (parentAnchor.entityType === 'vision') return e.parentId === parentAnchor.id || Boolean(childGoalIds?.has(e.parentId));
+            if (parentAnchor.entityType === 'goal') return e.parentId === parentAnchor.id;
+            return true;
+          }),
         ),
         capabilities: rankHD(capEntities),
         memories: rankHD(noteEntities.filter((n) => n.entityType === 'memory')),
@@ -1216,6 +1401,7 @@ export const domainSpaceTools = [
           title: item.title,
           x: Math.round((coord?.x || 0) * scale2D),
           y: Math.round((coord?.z || 0) * scale2D),
+          coordinate3D: coord,
           domainTags: item.domainTags,
         };
       });
