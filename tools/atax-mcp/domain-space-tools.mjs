@@ -12,9 +12,11 @@
 import {
   addStickyNote,
   getAgentAttention,
+  getCoRecallEdges,
   getVisualState,
   mergeCapabilitiesWithStore,
   parseRuleSetText,
+  recordCoRecall,
   setAgentAttention,
   updateCustomDomainNode,
   updateStickyNote,
@@ -149,7 +151,7 @@ function isSubstantiveActiveMemory(note) {
 
 function isSubstantiveActiveRuleSet(note) {
   if (!note || note.archived || note.supersededBy) return false;
-  if (note.noteType !== 'rule_set') return false;
+  if (note.noteType !== 'rule_set' && note.noteType !== 'guardrail') return false;
   return !isEmptyPlaceholderNote(note);
 }
 
@@ -408,14 +410,17 @@ async function loadBrainSubstrate(db) {
       note.domainCoordinate && typeof note.domainCoordinate.x === 'number'
         ? note.domainCoordinate
         : projectTagsTo3D(domainTags);
+    const isRuleLike = note.noteType === 'rule_set' || note.noteType === 'guardrail';
     return {
-      entityType: note.noteType === 'rule_set' ? 'rule_set' : 'memory',
+      entityType: isRuleLike ? 'rule_set' : 'memory',
       noteType: note.noteType || 'context',
+      isGuardrail: note.noteType === 'guardrail',
+      isDiagnostic: Boolean(note.sourceRef && String(note.sourceRef).startsWith('failure:')),
       id: String(note.id),
       scopeKey: String(note.scopeKey || 'visions:root'),
-      title: String(note.name || (note.noteType === 'rule_set' ? 'Rule Set' : 'Memory Note')),
+      title: String(note.name || (note.noteType === 'guardrail' ? 'Guardrail' : note.noteType === 'rule_set' ? 'Rule Set' : 'Memory Note')),
       text: String(note.text || ''),
-      rules: Array.isArray(note.rules) ? note.rules : note.noteType === 'rule_set' ? parseRuleSetText(note.text || '') : [],
+      rules: Array.isArray(note.rules) ? note.rules : isRuleLike ? parseRuleSetText(note.text || '') : [],
       domainTags,
       coordinate,
       sourceRef: note.sourceRef || null,
@@ -429,19 +434,32 @@ async function loadBrainSubstrate(db) {
   });
 
   const customEdges = Array.isArray(visual.customEdges) ? visual.customEdges : [];
+  const coRecallEdges = Array.isArray(visual.coRecallEdges) ? visual.coRecallEdges : [];
 
-  return { entities, capEntities, noteEntities, customEdges };
+  return { entities, capEntities, noteEntities, customEdges, coRecallEdges };
 }
 
-function getDirectConnectionBoost(anchorId, candidateId, edges) {
-  if (!anchorId || !candidateId || anchorId === candidateId || !Array.isArray(edges)) return 0;
-  for (const e of edges) {
-    if (!e) continue;
+function getDirectConnectionBoost(anchorId, candidateId, edges, coRecallEdges = null) {
+  if (!anchorId || !candidateId || anchorId === candidateId) return 0;
+  if (Array.isArray(edges)) {
+    for (const e of edges) {
+      if (!e) continue;
+      if (
+        (e.source === anchorId && e.target === candidateId) ||
+        (e.source === candidateId && e.target === anchorId)
+      ) {
+        return 0.28;
+      }
+    }
+  }
+  const hebbian = Array.isArray(coRecallEdges) ? coRecallEdges : getCoRecallEdges();
+  for (const ce of hebbian) {
+    if (!ce) continue;
     if (
-      (e.source === anchorId && e.target === candidateId) ||
-      (e.source === candidateId && e.target === anchorId)
+      (ce.source === anchorId && ce.target === candidateId) ||
+      (ce.source === candidateId && ce.target === anchorId)
     ) {
-      return 0.28;
+      return Number(Math.min(0.18, (Number(ce.weight) || 0.25) * 0.18).toFixed(4));
     }
   }
   return 0;
@@ -641,7 +659,7 @@ export const domainSpaceTools = [
       {
         text: { type: 'string', minLength: 1, maxLength: 4000, description: 'Memory content or numbered rules' },
         name: { type: 'string', maxLength: 120, description: 'Short title for the memory sticky note' },
-        note_type: { type: 'string', enum: ['memory', 'context', 'rule_set'], description: 'Note type (default memory)' },
+        note_type: { type: 'string', enum: ['memory', 'context', 'rule_set', 'guardrail'], description: 'Note type (default memory; use guardrail for high-priority pre-flight constraints)' },
         domain_tags: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 80 }, description: 'Explicit domain tags; auto-extracted from text if omitted' },
         rules: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 500 }, description: 'Structured rules when note_type is rule_set' },
         scope_key: { type: 'string', maxLength: 120, description: 'Scope key (default visions:root)' },
@@ -1469,6 +1487,201 @@ export const domainSpaceTools = [
         edgeWarpedPairsCount: warped.edgePairsCount,
         projectionVersion: DOMAIN_SPACE_PROJECTION_VERSION,
         ...analysis,
+      };
+    },
+  ),
+
+  tool(
+    'atax_domain_space_wake',
+    'Second-Brain Pre-Flight Cortex: given a topic, query, domain_tags, or entity_id, returns non-negotiable guardrails & rule_sets, recent diagnostic failure memories, open/blocked tasks, top-similarity Visions/Goals/Memories, and matching Capabilities in one undistorted high-D call; reinforces recalled memories and updates Hebbian co-recall edges.',
+    'atax:read',
+    schema({
+      query: { type: 'string', maxLength: 500, description: 'Current user prompt or task intent' },
+      domain_tags: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 80 }, description: 'Explicit domain tags' },
+      entity_id: { type: 'string', maxLength: 120, description: 'Optional Vision/Goal/Task anchor ID' },
+      parent_id: { type: 'string', maxLength: 120, description: 'Optional parent Vision or Goal ID for subtree focus' },
+      limit_per_type: { type: 'integer', minimum: 1, maximum: 15, description: 'Max items per category (default 5)' },
+      record_hebbian_edges: { type: 'boolean', description: 'Strengthen Hebbian co-recall edges among retrieved items (default true)' },
+    }),
+    async (args, db) => {
+      const { entities, capEntities, noteEntities, customEdges, coRecallEdges } = await loadBrainSubstrate(db);
+      const allKnown = [...entities, ...capEntities, ...noteEntities];
+      const parentAnchor = args.parent_id
+        ? entities.find((e) => e.id === args.parent_id || e.readableKey === args.parent_id) || null
+        : null;
+      const parentTags = parentAnchor ? parentAnchor.domainTags : [];
+      let anchorEntityId = null;
+      let targetTags = Array.from(
+        new Set([
+          ...(args.domain_tags || []).map(normalizeSlug),
+          ...(args.query ? extractTagsFromText(args.query, 8) : []),
+          ...parentTags,
+        ].filter(Boolean)),
+      );
+      if (args.entity_id) {
+        const anchor = allKnown.find((e) => e.id === args.entity_id || e.readableKey === args.entity_id);
+        if (anchor) {
+          anchorEntityId = anchor.id;
+          targetTags = Array.from(new Set([...targetTags, ...anchor.domainTags]));
+        }
+      }
+      const limit = Number.isFinite(Number(args.limit_per_type)) ? Number(args.limit_per_type) : 5;
+      const queryLower = (args.query || '').trim().toLowerCase();
+
+      const rank = (list, floor = 0.14) =>
+        list
+          .filter((item) => !item.archived && !item.supersededBy)
+          .map((item) => {
+            const cmp = tagSimilarity(targetTags, item.domainTags);
+            const connectionBoost = getDirectConnectionBoost(anchorEntityId, item.id, customEdges, coRecallEdges);
+            const warpedSim = Number(Math.min(1, cmp.similarity + connectionBoost).toFixed(4));
+            let lexical = 0;
+            if (queryLower) {
+              const hay = `${item.title || ''} ${item.description || ''} ${item.text || ''} ${(item.domainTags || []).join(' ')}`.toLowerCase();
+              const toks = queryLower.split(/\s+/).filter((t) => t.length >= 2);
+              if (toks.length > 0) lexical = toks.filter((t) => hay.includes(t)).length / toks.length;
+            }
+            const score = Number(Math.min(1, queryLower ? warpedSim * 0.78 + lexical * 0.22 : warpedSim).toFixed(4));
+            return {
+              id: item.id,
+              entityType: item.entityType,
+              noteType: item.noteType || null,
+              isGuardrail: Boolean(item.isGuardrail),
+              isDiagnostic: Boolean(item.isDiagnostic),
+              status: item.status || null,
+              readableKey: item.readableKey || item.id,
+              title: item.title,
+              domainTags: item.domainTags,
+              highDimSimilarity: warpedSim,
+              connectionBoost,
+              score,
+              sharedTags: cmp.sharedTags,
+              ...(item.text ? { textPreview: String(item.text).slice(0, 260) } : {}),
+              ...(Array.isArray(item.rules) && item.rules.length > 0 ? { rules: item.rules } : {}),
+              ...(item.sourceRef ? { sourceRef: item.sourceRef } : {}),
+            };
+          })
+          .filter((item) => item.score >= floor)
+          .sort((a, b) => (b.isGuardrail ? 1 : 0) - (a.isGuardrail ? 1 : 0) || b.score - a.score)
+          .slice(0, limit);
+
+      const guardrails = rank(noteEntities.filter((n) => n.entityType === 'rule_set'), 0.12);
+      const diagnostics = rank(noteEntities.filter((n) => n.isDiagnostic), 0.12);
+      const memories = rank(noteEntities.filter((n) => n.entityType === 'memory' && !n.isDiagnostic), 0.14);
+      const visions = rank(entities.filter((e) => e.entityType === 'vision'), 0.14);
+      const goals = rank(entities.filter((e) => e.entityType === 'goal'), 0.14);
+      const openOrBlockedTasks = rank(
+        entities.filter((e) => e.entityType === 'task' && e.status !== 'completed'),
+        0.14,
+      );
+      const suggestedCapabilities = rank(capEntities, 0.14);
+
+      // Reinforce recalled memories
+      const nowIso = new Date().toISOString();
+      for (const mem of [...memories, ...diagnostics].slice(0, 5)) {
+        try {
+          updateStickyNote(mem.id, {
+            recallCount: (mem.recallCount || 0) + 1,
+            lastRecalledAt: nowIso,
+          });
+        } catch {}
+      }
+
+      // Hebbian co-recall learning across retrieved top items
+      let hebbianEdgesUpdated = 0;
+      if (args.record_hebbian_edges !== false) {
+        const coIds = [
+          ...(anchorEntityId ? [anchorEntityId] : []),
+          ...visions.slice(0, 2).map((v) => v.id),
+          ...goals.slice(0, 2).map((g) => g.id),
+          ...suggestedCapabilities.slice(0, 2).map((c) => c.id),
+          ...guardrails.slice(0, 1).map((r) => r.id),
+        ];
+        hebbianEdgesUpdated = recordCoRecall(coIds, nowIso).length;
+      }
+
+      return {
+        operation: 'atax_domain_space_wake',
+        projectionVersion: DOMAIN_SPACE_PROJECTION_VERSION,
+        pipelineTelemetry: getSemanticPipelineTelemetry(targetTags),
+        targetTags,
+        guardrails,
+        diagnostics,
+        workingContext: {
+          visions,
+          goals,
+          openOrBlockedTasks,
+          memories,
+        },
+        suggestedCapabilities,
+        hebbianEdgesUpdated,
+      };
+    },
+  ),
+
+  tool(
+    'atax_domain_space_record_failure',
+    'Record an error-triggered episodic diagnostic memory (e.g. HTTP 401/403/429, missing scope, or broken RPC) positioned in 3D semantic space and automatically superseding prior failures for the same provider + operation + account so future sessions avoid repeating known dead ends.',
+    'atax:write',
+    schema(
+      {
+        provider: { type: 'string', minLength: 1, maxLength: 64, description: 'Provider ID (e.g. cloudflare, github, supabase)' },
+        operation: { type: 'string', minLength: 1, maxLength: 120, description: 'Failed operation name' },
+        error_summary: { type: 'string', minLength: 1, maxLength: 1000, description: 'Concise diagnostic summary (never include secrets)' },
+        account_alias: { type: 'string', maxLength: 64, description: 'Optional account alias that failed' },
+        status_code: { type: 'integer', minimum: 100, maximum: 599, description: 'Optional HTTP status code' },
+        domain_tags: { type: 'array', maxItems: 16, items: { type: 'string', maxLength: 80 }, description: 'Optional extra domain tags' },
+      },
+      ['provider', 'operation', 'error_summary'],
+    ),
+    async (args) => {
+      const prov = normalizeSlug(args.provider) || String(args.provider).toLowerCase();
+      const op = normalizeSlug(args.operation) || String(args.operation).toLowerCase();
+      const alias = args.account_alias ? String(args.account_alias).trim().toUpperCase() : 'ANY';
+      const sourceRef = `failure:${prov}:${op}:${alias}`;
+      const tags = Array.from(
+        new Set([
+          prov,
+          'diagnostics',
+          ...(args.status_code ? [`http-${args.status_code}`] : []),
+          ...(args.domain_tags || []).map(normalizeSlug),
+          ...extractTagsFromText(`${args.provider} ${args.operation} ${args.error_summary}`, 5),
+        ].filter(Boolean)),
+      ).slice(0, 12);
+      const coord = projectTagsTo3D(tags);
+
+      const prior = (getVisualState().stickyNotes || []).find(
+        (n) => !n.archived && !n.supersededBy && n.sourceRef === sourceRef,
+      );
+      const created = addStickyNote({
+        scopeKey: 'visions:root',
+        noteType: 'memory',
+        name: `Diagnostic: ${prov}/${args.operation}${args.status_code ? ` (${args.status_code})` : ''}`,
+        text: `[${new Date().toISOString()}] provider=${prov} account=${alias} op=${args.operation}${args.status_code ? ` status=${args.status_code}` : ''}: ${args.error_summary}`,
+        color: '#FECDD3',
+        x: Math.round(coord.x),
+        y: Math.round(coord.z),
+        domainTags: tags,
+        domainCoordinate: coord,
+        sourceRef,
+        salience: 1.4,
+        confidence: 0.95,
+        recallCount: 0,
+      });
+
+      let supersededId = null;
+      if (prior) {
+        updateStickyNote(prior.id, { archived: true, supersededBy: created.id });
+        supersededId = prior.id;
+      }
+
+      return {
+        operation: 'atax_domain_space_record_failure',
+        diagnostic: created,
+        sourceRef,
+        domainTags: tags,
+        coordinate: coord,
+        supersededId,
       };
     },
   ),
