@@ -201,7 +201,7 @@ async function loadBrainSubstrate(db) {
 
   if (db && typeof db.rpc === 'function') {
     try {
-      const graph = await db.rpc('atax_worknode_query_v1', {
+      const graph = await db.rpc('atax_work_node_query_graph_v1', {
         root_id_in: null,
         level_in: null,
         include_sockets_in: false,
@@ -210,15 +210,46 @@ async function loadBrainSubstrate(db) {
         nodes = graph.nodes;
       }
     } catch {
-      nodes = [];
+      // Fallback for legacy mocks if canonical RPC is absent
+      try {
+        const legacy = await db.rpc('atax_worknode_query_v1', {
+          root_id_in: null,
+          level_in: null,
+          include_sockets_in: false,
+        });
+        if (Array.isArray(legacy?.nodes)) {
+          nodes = legacy.nodes;
+        }
+      } catch {
+        nodes = [];
+      }
     }
   }
 
+  // Load explicit domain tags stored in canonical entity_domain_tags table when available
+  const dbTagsByEntity = new Map();
   if (db && typeof db.request === 'function') {
     try {
-      const rows = await db.request('capabilities?select=id,slug,name,description,status,metadata&limit=200');
-      if (Array.isArray(rows)) {
-        capabilities = rows;
+      const [capRows, tagRows] = await Promise.all([
+        db.request('capabilities?select=id,slug,name,description,status,metadata&limit=200').catch(() => []),
+        db.request('entity_domain_tags?select=entity_type,entity_id,domain_tags(slug)&limit=1000').catch(() => []),
+      ]);
+      if (Array.isArray(capRows)) {
+        capabilities = capRows;
+      }
+      if (Array.isArray(tagRows)) {
+        for (const row of tagRows) {
+          const eid = row?.entity_id ? String(row.entity_id) : '';
+          const rawSlug = row?.domain_tags?.slug || row?.tag_slug || '';
+          const slug = normalizeSlug(rawSlug);
+          if (!eid || !slug) continue;
+          let set = dbTagsByEntity.get(eid);
+          if (!set) {
+            set = new Set();
+            dbTagsByEntity.set(eid, set);
+          }
+          set.add(slug);
+        }
       }
     } catch {
       capabilities = [];
@@ -238,9 +269,13 @@ async function loadBrainSubstrate(db) {
         ? n.domain_tags
         : []
     ).map(normalizeSlug).filter(Boolean);
+    const tableTags = dbTagsByEntity.has(String(n.id))
+      ? Array.from(dbTagsByEntity.get(String(n.id)))
+      : [];
+    const combinedExplicit = Array.from(new Set([...tableTags, ...metaTags]));
     const domainTags =
-      metaTags.length > 0
-        ? Array.from(new Set(metaTags))
+      combinedExplicit.length > 0
+        ? combinedExplicit
         : extractTagsFromText(`${n.title || ''} ${n.description || ''}`, 6);
     const coordinate = projectTagsTo3D(domainTags);
     entities.push({
