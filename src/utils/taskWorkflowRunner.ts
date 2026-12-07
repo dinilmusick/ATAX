@@ -753,7 +753,7 @@ export async function executeTaskWorkflow(
       );
       executedNodeIds.push(current.nodeId);
 
-      if (current.viaEdge) {
+      if (current.viaEdge && isExecutionEdge(current.viaEdge)) {
         recordWire(
           current.viaEdge,
           res.ok ? (res.value ?? { step: step.title, triggered: true }) : null,
