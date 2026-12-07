@@ -915,7 +915,20 @@ async function readForkPair(sourceRepo, selected, ctx) {
     githubApi(ctx.fetcher, `/repos/${targetFullName}/branches/${encodeURIComponent(forkBranch)}`, selected.token),
   ]);
   if (!sourceBranchRes.ok) throw classifyForkApiError(sourceBranchRes, 'GitHub source default-branch lookup');
-  if (!forkBranchRes.ok) throw classifyForkApiError(forkBranchRes, 'GitHub fork default-branch lookup');
+  if (!forkBranchRes.ok) {
+    if (forkBranchRes.status === 404 || forkBranchRes.status === 409) {
+      return {
+        ready: false,
+        reason: 'fork_default_branch_propagating',
+        source: sourceDetails,
+        sourceData,
+        repository: targetDetails,
+        parent: { full_name: parentFullName, id: targetData.parent?.id ?? null },
+        targetFullName,
+      };
+    }
+    throw classifyForkApiError(forkBranchRes, 'GitHub fork default-branch lookup');
+  }
 
   const sourceHeadSha = String(sourceBranchRes.data?.commit?.sha || '');
   const forkHeadSha = String(forkBranchRes.data?.commit?.sha || '');
