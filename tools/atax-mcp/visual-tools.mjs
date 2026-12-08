@@ -68,6 +68,16 @@ import {
   createBrain,
   updateBrain,
   deleteBrain,
+  getBrainDefinition,
+  getWorkingBrain,
+  mountBrainIntoWorking,
+  unmountBrainFromWorking,
+  ejectWorkingBrain,
+  promoteWorkingBrainToLongTerm,
+  listWorkingBrainHistory,
+  restoreWorkingBrainFromHistory,
+  upsertWorkingBrainMask,
+  deleteWorkingBrainMask,
   resolveBrainScopeKey,
   getNodeAnimationSeeds,
   computeScopeFabricAndGhostWires,
@@ -1743,6 +1753,130 @@ export const visualTools = [
       const deleted = deleteBrain(args.id);
       if (!deleted) throw new Error(`Brain not found: ${args.id}`);
       return { deleted: true, id: args.id, brains: listBrains() };
+    }
+  ),
+  tool(
+    'atax_visual_brain_definition_get',
+    'Get the singular modular BrainDefinition (layout, mounts, and sparse 64D distortion delta) for any long-term, working, or episodic Brain',
+    'atax:read',
+    one('get brain definition', { id: S.text('Brain ID, scopeKey, or "working"', 120) }, ['id']),
+    async (args) => {
+      const definition = getBrainDefinition(args.id);
+      if (!definition) throw new Error(`Brain not found: ${args.id}`);
+      return { definition };
+    }
+  ),
+  tool(
+    'atax_visual_brain_working_get',
+    'Get the active temporary Working Brain with its mounted long-term Brain distortions (add/subtract) and 30-day episodic history',
+    'atax:read',
+    one('get working brain', {}, []),
+    async () => ({
+      workingBrain: getWorkingBrain(),
+      history: listWorkingBrainHistory(),
+    })
+  ),
+  tool(
+    'atax_visual_brain_working_mount',
+    'Mount a long-term Brain into the Working Brain to add (+weight) or subtract (-weight) its 64D semantic distortion',
+    'atax:write',
+    one('mount brain into working brain', {
+      brain_id: S.text('Long-term Brain ID to mount', 120),
+      op: { type: 'string', enum: ['add', 'subtract'], description: 'Combine distortion ("add") or remove/oppose it ("subtract")' },
+      weight: { type: 'number', minimum: 0.1, maximum: 2.0, description: 'Distortion blend weight (default 1.0)' },
+    }, ['brain_id']),
+    async (args) => ({
+      mounted: true,
+      workingBrain: mountBrainIntoWorking({ brainId: args.brain_id, op: args.op || 'add', weight: args.weight ?? 1.0 }),
+    })
+  ),
+  tool(
+    'atax_visual_brain_working_unmount',
+    'Unmount a previously mounted long-term Brain from the Working Brain',
+    'atax:write',
+    one('unmount brain from working brain', { brain_id: S.text('Mounted Brain ID to remove', 120) }, ['brain_id']),
+    async (args) => ({
+      unmounted: true,
+      workingBrain: unmountBrainFromWorking(args.brain_id),
+    })
+  ),
+  tool(
+    'atax_visual_brain_working_eject',
+    'Eject/scrap the active Working Brain into 30-day episodic history and initialize a clean Working Brain',
+    'atax:write',
+    one('eject working brain', {
+      archive_name: S.optText('Optional episodic archive title', 120),
+      next_name: S.optText('Optional name for the fresh Working Brain', 120),
+    }, []),
+    async (args) => ejectWorkingBrain({ archiveName: args.archive_name, nextName: args.next_name })
+  ),
+  tool(
+    'atax_visual_brain_working_promote',
+    'Save the current Working Brain (including its composed layout and mount lineage) as a permanent long-term Brain preset',
+    'atax:write',
+    one('promote working brain', {
+      name: S.text('Name for the new long-term Brain', 120),
+      description: S.optText('Optional description', 512),
+      color: S.optText('Optional hex accent color', 32),
+      tags: { type: 'array', maxItems: 16, items: { type: 'string', maxLength: 80 }, description: 'Optional tags' },
+    }, ['name']),
+    async (args) => promoteWorkingBrainToLongTerm({ name: args.name, description: args.description, color: args.color, tags: args.tags })
+  ),
+  tool(
+    'atax_visual_brain_history_list',
+    'List ejected Working Brains stored in the rolling 30-day episodic memory history',
+    'atax:read',
+    one('list episodic brain history', {}, []),
+    async () => {
+      const history = listWorkingBrainHistory();
+      return { count: history.length, retentionDays: 30, history };
+    }
+  ),
+  tool(
+    'atax_visual_brain_history_restore',
+    'Restore an archived episodic Working Brain from the 30-day history back into the active Working Brain',
+    'atax:write',
+    one('restore episodic brain', { id: S.text('Episodic archive Brain ID', 120) }, ['id']),
+    async (args) => {
+      const res = restoreWorkingBrainFromHistory(args.id);
+      if (!res) throw new Error(`Episodic brain not found: ${args.id}`);
+      return res;
+    }
+  ),
+  tool(
+    'atax_visual_brain_working_mask_upsert',
+    'Create or update a Semantic Zone Mask in the Working Brain to amplify (>1.0), attenuate (<1.0), or mute (0.0) distortion intensity around specific anchor tags (globally or for one mounted Brain)',
+    'atax:write',
+    one('upsert working brain semantic zone mask', {
+      id: S.optText('Optional existing mask ID to update', 120),
+      name: S.optText('Human-readable mask label', 120),
+      anchor_tags: { type: 'array', minItems: 1, maxItems: 16, items: { type: 'string', maxLength: 80 }, description: 'Tags defining the 64D semantic zone center' },
+      intensity: { type: 'number', minimum: 0.0, maximum: 2.5, description: 'Intensity multiplier in zone (0.0=mute, 1.0=neutral, 2.5=max boost)' },
+      radius: { type: 'number', minimum: 0.1, maximum: 1.0, description: 'Semantic falloff radius in 64D space (default 0.45)' },
+      invert: { type: 'boolean', description: 'When true, apply mask outside the zone instead of inside' },
+      target_brain_id: S.optText('Optional mounted Brain ID to target (omit for global mask)', 120),
+      enabled: { type: 'boolean', description: 'Whether the mask is active (default true)' },
+    }, ['anchor_tags']),
+    async (args) => upsertWorkingBrainMask({
+      id: args.id,
+      name: args.name,
+      anchorTags: args.anchor_tags,
+      intensity: args.intensity ?? 1.5,
+      radius: args.radius ?? 0.45,
+      invert: Boolean(args.invert),
+      targetBrainId: args.target_brain_id || null,
+      enabled: args.enabled !== false,
+    })
+  ),
+  tool(
+    'atax_visual_brain_working_mask_delete',
+    'Delete a Semantic Zone Mask from the Working Brain by mask ID',
+    'atax:write',
+    one('delete working brain mask', { mask_id: S.text('Mask ID to delete', 120) }, ['mask_id']),
+    async (args) => {
+      const res = deleteWorkingBrainMask(args.mask_id);
+      if (!res) throw new Error(`Mask not found: ${args.mask_id}`);
+      return res;
     }
   ),
 ];
