@@ -687,3 +687,141 @@ test('createVaultService scrubs secrets and URLs from upstream PostgREST errors'
   assert.equal(scrubbed.includes('abc.supabase.co'), false);
   assert.equal(scrubbed.includes('abc.def.ghi'), false);
 });
+
+test('updateAccount edits metadata and Cloudflare user_token without re-entering credential, redacts secrets, and supports provider/alias switching', async () => {
+  const secretKey = 'sb_secret_test_key_0123456789abcdef';
+  const stored: Array<{
+    id: string;
+    provider: string;
+    alias: string;
+    token: string;
+    accountId: string | null;
+    enabled: boolean;
+    metadata: Record<string, unknown>;
+    policyConstraints: Record<string, unknown>;
+  }> = [
+    {
+      id: 'cf-1',
+      provider: 'cloudflare',
+      alias: 'MAIN',
+      token: 'synthetic-cf-account-token-0123456789',
+      accountId: '3ced7a0e0996deafca4c82c62d10a1ea',
+      enabled: true,
+      metadata: { plan_tier: 'free' },
+      policyConstraints: {},
+    },
+  ];
+  const deleted: Array<{ provider: string; alias: string }> = [];
+
+  const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    if (url.endsWith('/rest/v1/rpc/atax_mcp_instance_owner_subject_v1')) {
+      return Response.json('dinilmusick');
+    }
+    if (url.endsWith('/rest/v1/rpc/atax_mcp_provider_summary_v1')) {
+      return Response.json(
+        stored.map((s) => ({
+          id: s.id,
+          provider: s.provider,
+          alias: s.alias,
+          accountId: s.accountId,
+          enabled: s.enabled,
+          metadata: s.metadata,
+          policyConstraints: s.policyConstraints,
+          createdAt: '2026-12-08T00:00:00Z',
+          updatedAt: '2026-12-08T00:00:00Z',
+        }))
+      );
+    }
+    if (url.endsWith('/rest/v1/rpc/atax_mcp_runtime_config_v1')) {
+      return Response.json({
+        settings: { MCP_OWNER_SUBJECT: 'dinilmusick' },
+        accounts: stored.filter((s) => s.enabled),
+      });
+    }
+    if (
+      url.endsWith('/rest/v1/rpc/atax_mcp_upsert_provider_v1') ||
+      url.endsWith('/rest/v1/rpc/atax_mcp_upsert_provider_v2')
+    ) {
+      const idx = stored.findIndex(
+        (s) => s.provider === body.provider_in && s.alias === body.alias_in
+      );
+      const record = {
+        id: idx >= 0 ? stored[idx].id : `id-${stored.length + 1}`,
+        provider: String(body.provider_in),
+        alias: String(body.alias_in),
+        token: String(body.credential_in),
+        accountId: body.account_id_in ?? null,
+        enabled: body.enabled_in !== false,
+        metadata: body.metadata_in ?? {},
+        policyConstraints: body.policy_constraints_in ?? {},
+      };
+      if (idx >= 0) stored[idx] = record;
+      else stored.push(record);
+      return Response.json(record.id);
+    }
+    if (url.endsWith('/rest/v1/rpc/atax_mcp_delete_provider_v1')) {
+      deleted.push({ provider: String(body.provider_in), alias: String(body.alias_in) });
+      const idx = stored.findIndex(
+        (s) => s.provider === body.provider_in && s.alias === body.alias_in
+      );
+      if (idx >= 0) stored.splice(idx, 1);
+      return Response.json(null);
+    }
+    return new Response('Not found', { status: 404 });
+  }) as typeof fetch;
+
+  const vault = createVaultService(
+    { ATAX_SUPABASE_URL: 'https://abc.supabase.co', ATAX_SUPABASE_SECRET_KEY: secretKey },
+    fakeFetch
+  );
+
+  const addedUserToken = await vault.updateAccount({
+    ownerSubject: 'dinilmusick',
+    originalProvider: 'cloudflare',
+    originalAlias: 'MAIN',
+    metadata: {
+      plan_tier: 'free',
+      user_token: 'synthetic-cf-user-token-0123456789',
+    },
+  });
+  assert.equal(addedUserToken.renamed, false);
+  assert.equal(stored[0].token, 'synthetic-cf-account-token-0123456789');
+  assert.equal(stored[0].metadata.user_token, 'synthetic-cf-user-token-0123456789');
+  assert.equal(addedUserToken.metadata?.user_token, undefined);
+  assert.equal(addedUserToken.metadata?.user_token_configured, true);
+
+  const listed = await vault.listAccounts('dinilmusick');
+  assert.equal(listed[0].metadata?.user_token, undefined);
+  assert.equal(listed[0].metadata?.user_token_configured, true);
+  assert.equal(JSON.stringify(listed).includes('synthetic-cf-user-token-0123456789'), false);
+
+  await vault.updateAccount({
+    ownerSubject: 'dinilmusick',
+    originalProvider: 'cloudflare',
+    originalAlias: 'MAIN',
+    metadata: { plan_tier: 'paid' },
+  });
+  assert.equal(stored[0].metadata.plan_tier, 'paid');
+  assert.equal(stored[0].metadata.user_token, 'synthetic-cf-user-token-0123456789');
+
+  const switched = await vault.updateAccount({
+    ownerSubject: 'dinilmusick',
+    originalProvider: 'cloudflare',
+    originalAlias: 'MAIN',
+    provider: 'github',
+    alias: 'SWITCHED_GH',
+    accountId: 'dinilmusick',
+    credential: 'synthetic-new-github-token-0123456789',
+    metadata: { plan_tier: 'free' },
+  });
+  assert.equal(switched.renamed, true);
+  assert.equal(switched.provider, 'github');
+  assert.equal(switched.alias, 'SWITCHED_GH');
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0].provider, 'github');
+  assert.equal(stored[0].alias, 'SWITCHED_GH');
+  assert.equal(stored[0].metadata.user_token, undefined);
+  assert.deepEqual(deleted, [{ provider: 'cloudflare', alias: 'MAIN' }]);
+});
