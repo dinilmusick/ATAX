@@ -75,6 +75,20 @@ export interface UpsertSecretInput {
   policyConstraints?: Record<string, unknown>;
 }
 
+export interface UpdateAccountInput {
+  ownerSubject?: string;
+  originalProvider: string;
+  originalAlias: string;
+  provider?: string;
+  alias?: string;
+  credential?: string | null;
+  actorSubject?: string;
+  accountId?: string | null;
+  enabled?: boolean;
+  metadata?: Record<string, unknown>;
+  policyConstraints?: Record<string, unknown>;
+}
+
 export interface ValidatedUpsertInput {
   provider: ProviderType;
   alias: string;
@@ -151,6 +165,23 @@ const SUBJECT_REGEX = /^[\w.@:-]{3,200}$/;
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
+}
+
+const SECRET_METADATA_KEY_RE = /(token|secret|password)/i;
+
+export function redactSecretMetadata(metadata: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(metadata || {})) {
+    if (k.startsWith('clear_')) continue;
+    if (SECRET_METADATA_KEY_RE.test(k) && !k.endsWith('_configured')) {
+      if (typeof v === 'string' && v.trim().length > 0) {
+        out[`${k}_configured`] = true;
+      }
+      continue;
+    }
+    out[k] = v;
+  }
+  return out;
 }
 
 function assertValidProviderId(raw: unknown): ProviderType {
@@ -371,7 +402,7 @@ export function createVaultService(
           alias: String(item.alias || ''),
           accountId,
           enabled: item.enabled !== false,
-          metadata,
+          metadata: redactSecretMetadata(metadata),
           policyConstraints,
           verifiedIdentity: typeof item.verifiedIdentity === 'string' ? item.verifiedIdentity : null,
           lastProbeOk: typeof item.lastProbeOk === 'boolean' ? item.lastProbeOk : null,
@@ -403,7 +434,10 @@ export function createVaultService(
     }
 
     const hasExtendedFields =
-      Object.keys(valid.metadata).length > 0 || Object.keys(valid.policyConstraints).length > 0;
+      input.metadata !== undefined ||
+      input.policyConstraints !== undefined ||
+      Object.keys(valid.metadata).length > 0 ||
+      Object.keys(valid.policyConstraints).length > 0;
 
     let idRaw: unknown = null;
     if (hasExtendedFields) {
@@ -451,7 +485,7 @@ export function createVaultService(
       accountId: valid.accountId,
       enabled: valid.enabled,
       ...(hasExtendedFields
-        ? { metadata: valid.metadata, policyConstraints: valid.policyConstraints }
+        ? { metadata: redactSecretMetadata(valid.metadata), policyConstraints: valid.policyConstraints }
         : {}),
     };
   }
@@ -496,6 +530,127 @@ export function createVaultService(
       alias_in: alias,
       actor_subject_in: owner,
     });
+  }
+
+  async function updateAccount(input: UpdateAccountInput): Promise<{
+    id: string;
+    provider: ProviderType;
+    alias: string;
+    accountId: string | null;
+    enabled: boolean;
+    metadata?: Record<string, unknown>;
+    policyConstraints?: Record<string, unknown>;
+    renamed: boolean;
+  }> {
+    const original = validateProviderKey(input.originalProvider, input.originalAlias);
+    const target = validateProviderKey(
+      input.provider ?? original.provider,
+      input.alias ?? original.alias
+    );
+    const db = await open();
+    const owner = await ownerSubject(db, input.ownerSubject);
+    const actor = input.actorSubject || owner;
+    if (actor !== owner) {
+      throw new VaultError('ATAX provider actor authorization failed.', 403);
+    }
+
+    const summaries = await listAccounts(owner);
+    const existing = summaries.find(
+      (a) => a.provider === original.provider && a.alias === original.alias
+    );
+    if (!existing) {
+      throw new VaultError('Provider account not found.', 404);
+    }
+
+    const { accounts: runtimeAccounts, ownerMismatch } = await loadRuntimeConfigValidated(db, owner);
+    if (ownerMismatch) {
+      throw new VaultError('Configured Vault owner does not match the instance owner.', 403);
+    }
+    const runtimeMatch = runtimeAccounts.find(
+      (a) =>
+        String(a.provider || '').toLowerCase() === original.provider &&
+        String(a.alias || '').toUpperCase() === original.alias
+    );
+
+    const suppliedCred = typeof input.credential === 'string' ? input.credential.trim() : '';
+    let credentialToStore = suppliedCred;
+    if (!credentialToStore) {
+      if (runtimeMatch?.token) {
+        credentialToStore = runtimeMatch.token;
+      } else {
+        throw new VaultError(
+          'Enter a credential to update this account (disabled accounts cannot reuse stored credentials).',
+          400
+        );
+      }
+    }
+
+    const rawRuntimeMeta = isPlainObject(runtimeMatch?.metadata) ? runtimeMatch!.metadata! : {};
+    const incomingMeta = isPlainObject(input.metadata) ? input.metadata : undefined;
+    const mergedMeta: Record<string, unknown> = {};
+
+    if (incomingMeta !== undefined) {
+      for (const [k, v] of Object.entries(incomingMeta)) {
+        if (k.startsWith('clear_') || k.endsWith('_configured')) continue;
+        if (SECRET_METADATA_KEY_RE.test(k)) {
+          if (incomingMeta[`clear_${k}`] === true) continue;
+          if (typeof v === 'string' && v.trim().length > 0) {
+            mergedMeta[k] = v.trim();
+          } else if (
+            target.provider === original.provider &&
+            typeof rawRuntimeMeta[k] === 'string' &&
+            String(rawRuntimeMeta[k]).trim().length > 0
+          ) {
+            mergedMeta[k] = String(rawRuntimeMeta[k]).trim();
+          }
+          continue;
+        }
+        if (v !== '' && v !== undefined && v !== null) {
+          mergedMeta[k] = v;
+        }
+      }
+      if (target.provider === original.provider) {
+        for (const [k, v] of Object.entries(rawRuntimeMeta)) {
+          if (
+            SECRET_METADATA_KEY_RE.test(k) &&
+            !k.endsWith('_configured') &&
+            !(k in mergedMeta) &&
+            incomingMeta[`clear_${k}`] !== true &&
+            typeof v === 'string' &&
+            v.trim().length > 0
+          ) {
+            mergedMeta[k] = v.trim();
+          }
+        }
+      }
+    } else if (target.provider === original.provider) {
+      Object.assign(mergedMeta, rawRuntimeMeta);
+    }
+
+    const saved = await upsertSecret({
+      ownerSubject: owner,
+      actorSubject: actor,
+      provider: target.provider,
+      alias: target.alias,
+      credential: credentialToStore,
+      accountId: input.accountId !== undefined ? input.accountId : existing.accountId,
+      enabled: input.enabled !== undefined ? input.enabled : existing.enabled,
+      metadata: mergedMeta,
+      policyConstraints:
+        input.policyConstraints !== undefined
+          ? input.policyConstraints
+          : existing.policyConstraints ?? {},
+    });
+
+    const renamed = target.provider !== original.provider || target.alias !== original.alias;
+    if (renamed) {
+      await deleteAccount(owner, original.provider, original.alias, actor);
+    }
+
+    return {
+      ...saved,
+      renamed,
+    };
   }
 
   async function loadRuntimeConfigValidated(
@@ -561,7 +716,10 @@ export function createVaultService(
         credential: runtime.token,
         accountId: summary.accountId ?? runtime.accountId ?? null,
         enabled: summary.enabled,
-        metadata: summary.metadata ?? runtime.metadata ?? {},
+        metadata:
+          isPlainObject(runtime.metadata) && Object.keys(runtime.metadata).length > 0
+            ? runtime.metadata
+            : summary.metadata ?? {},
         policyConstraints: summary.policyConstraints ?? runtime.policyConstraints ?? {},
       });
     }
@@ -1268,6 +1426,7 @@ export function createVaultService(
     getCapabilityUsage,
     getComputeAccountUsage,
     upsertSecret,
+    updateAccount,
     exportCredentials,
     importCredentials,
     setAccountEnabled,
