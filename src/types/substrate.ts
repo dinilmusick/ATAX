@@ -1122,11 +1122,19 @@ export interface CapabilityRepoRecord {
   operations?: CapabilityRepoOperationRecord[];
 }
 
+export type CapabilityEndpointRole = 'definition' | 'action';
+export type CapabilityExecutionKind = 'none' | 'script' | 'repo' | 'api' | 'mcp';
+
 export interface CapabilityEndpointRecord {
   id: string;
   slug: string;
   name: string;
   description: string;
+  endpointRole?: CapabilityEndpointRole;
+  skillMd?: string;
+  rulesMd?: string | null;
+  executionKind?: CapabilityExecutionKind;
+  executionTarget?: Record<string, unknown>;
   method: string;
   urlTemplate: string;
   inputSchema?: Record<string, unknown>;
@@ -1171,8 +1179,8 @@ export interface CapabilityRecord {
   name: string;
   description: string;
   status: string;
-  isBuiltin?: boolean;
   isSkillBacked?: boolean;
+  definitionEndpoint?: CapabilityEndpointRecord;
   skills: CapabilitySkillAttachment[];
   services?: CapabilityServiceRecord[];
   scripts: CapabilityScriptRecord[];
