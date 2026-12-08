@@ -30,6 +30,16 @@ import {
   resolveBrainScopeKey,
   setVisualState,
   updateBrain,
+  getBrainDefinition,
+  getWorkingBrain,
+  mountBrainIntoWorking,
+  unmountBrainFromWorking,
+  ejectWorkingBrain,
+  promoteWorkingBrainToLongTerm,
+  listWorkingBrainHistory,
+  restoreWorkingBrainFromHistory,
+  upsertWorkingBrainMask,
+  deleteWorkingBrainMask,
 } from '../tools/atax-mcp/visual-store.mjs';
 import {
   DOMAIN_ENTITY_TYPES,
@@ -166,7 +176,122 @@ export async function dispatchDomainSpaceRequest(
   if (url.pathname === '/api/domain-space/brains' && method === 'GET') {
     await hydrateVisualStateFromSupabase(env).catch(() => undefined);
     const brains = listBrains();
-    return { status: 200, body: { brains, count: brains.length } };
+    const workingBrain = getWorkingBrain();
+    const history = listWorkingBrainHistory();
+    return { status: 200, body: { brains, count: brains.length, workingBrain, history } };
+  }
+
+  // 1b-2. GET /api/domain-space/brains/working
+  if (url.pathname === '/api/domain-space/brains/working' && method === 'GET') {
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    return { status: 200, body: { workingBrain: getWorkingBrain(), history: listWorkingBrainHistory() } };
+  }
+
+  // 1b-3. POST /api/domain-space/brains/working/mount
+  if (url.pathname === '/api/domain-space/brains/working/mount' && method === 'POST') {
+    let payload: Record<string, unknown> = {};
+    try { payload = (await request.json()) as Record<string, unknown>; } catch { return { status: 400, body: { error: 'Invalid JSON payload.' } }; }
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    try {
+      const workingBrain = mountBrainIntoWorking(payload);
+      await persistVisualStateToSupabase(env).catch(() => undefined);
+      return { status: 200, body: { mounted: true, workingBrain } };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Unable to mount brain.' } };
+    }
+  }
+
+  // 1b-4. POST /api/domain-space/brains/working/unmount
+  if (url.pathname === '/api/domain-space/brains/working/unmount' && method === 'POST') {
+    let payload: Record<string, unknown> = {};
+    try { payload = (await request.json()) as Record<string, unknown>; } catch { return { status: 400, body: { error: 'Invalid JSON payload.' } }; }
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    const brainId = String(payload.brainId || payload.id || '').trim();
+    if (!brainId) return { status: 400, body: { error: 'brainId is required.' } };
+    const workingBrain = unmountBrainFromWorking(brainId);
+    await persistVisualStateToSupabase(env).catch(() => undefined);
+    return { status: 200, body: { unmounted: true, workingBrain } };
+  }
+
+  // 1b-4b. POST /api/domain-space/brains/working/masks
+  if (url.pathname === '/api/domain-space/brains/working/masks' && method === 'POST') {
+    let payload: Record<string, unknown> = {};
+    try { payload = (await request.json()) as Record<string, unknown>; } catch { return { status: 400, body: { error: 'Invalid JSON payload.' } }; }
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    try {
+      const result = upsertWorkingBrainMask(payload);
+      await persistVisualStateToSupabase(env).catch(() => undefined);
+      return { status: 200, body: result };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Unable to save semantic zone mask.' } };
+    }
+  }
+
+  // 1b-4c. DELETE /api/domain-space/brains/working/masks/:maskId
+  if (url.pathname.startsWith('/api/domain-space/brains/working/masks/') && method === 'DELETE') {
+    const maskId = decodeURIComponent(url.pathname.slice('/api/domain-space/brains/working/masks/'.length)).trim();
+    if (!maskId) return { status: 400, body: { error: 'Mask ID is required.' } };
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    const result = deleteWorkingBrainMask(maskId);
+    if (!result) return { status: 404, body: { error: `Mask not found: ${maskId}` } };
+    await persistVisualStateToSupabase(env).catch(() => undefined);
+    return { status: 200, body: result };
+  }
+
+  // 1b-5. POST /api/domain-space/brains/working/eject
+  if (url.pathname === '/api/domain-space/brains/working/eject' && method === 'POST') {
+    let payload: Record<string, unknown> = {};
+    try { payload = (await request.json()) as Record<string, unknown>; } catch { payload = {}; }
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    const result = ejectWorkingBrain(payload);
+    await persistVisualStateToSupabase(env).catch(() => undefined);
+    return { status: 200, body: result };
+  }
+
+  // 1b-6. POST /api/domain-space/brains/working/promote
+  if (url.pathname === '/api/domain-space/brains/working/promote' && method === 'POST') {
+    let payload: Record<string, unknown> = {};
+    try { payload = (await request.json()) as Record<string, unknown>; } catch { payload = {}; }
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    try {
+      const result = promoteWorkingBrainToLongTerm(payload);
+      await persistVisualStateToSupabase(env).catch(() => undefined);
+      return { status: 201, body: result };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Unable to promote working brain.' } };
+    }
+  }
+
+  // 1b-7. GET /api/domain-space/brains/history
+  if (url.pathname === '/api/domain-space/brains/history' && method === 'GET') {
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    const history = listWorkingBrainHistory();
+    return { status: 200, body: { history, count: history.length, retentionDays: 30 } };
+  }
+
+  // 1b-8. POST /api/domain-space/brains/history/:id/restore
+  if (url.pathname.startsWith('/api/domain-space/brains/history/') && url.pathname.endsWith('/restore') && method === 'POST') {
+    const historyId = decodeURIComponent(
+      url.pathname.slice('/api/domain-space/brains/history/'.length, -'/restore'.length),
+    ).trim();
+    if (!historyId) return { status: 400, body: { error: 'History ID is required.' } };
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    const result = restoreWorkingBrainFromHistory(historyId);
+    if (!result) return { status: 404, body: { error: `Episodic brain not found: ${historyId}` } };
+    await persistVisualStateToSupabase(env).catch(() => undefined);
+    return { status: 200, body: result };
+  }
+
+  // 1b-9. GET /api/domain-space/brains/:id/definition
+  if (url.pathname.startsWith('/api/domain-space/brains/') && url.pathname.endsWith('/definition') && method === 'GET') {
+    const brainId = decodeURIComponent(
+      url.pathname.slice('/api/domain-space/brains/'.length, -'/definition'.length),
+    ).trim();
+    if (!brainId) return { status: 400, body: { error: 'Brain ID is required.' } };
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    const definition = getBrainDefinition(brainId);
+    if (!definition) return { status: 404, body: { error: `Brain not found: ${brainId}` } };
+    return { status: 200, body: { definition } };
   }
 
   // 1c. DELETE /api/domain-space/brains/:id
