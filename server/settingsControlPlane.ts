@@ -567,6 +567,52 @@ export function createSettingsControlPlane(
     }
   }
 
+  async function updateProvider(
+    request: Request,
+    originalProvider: string,
+    originalAlias: string,
+    body: Record<string, unknown>
+  ) {
+    if (!sameOriginRequest(request)) {
+      return { body: { error: 'Cross-origin mutation rejected.' }, status: 403 };
+    }
+    const auth = await requireOwnerSession(request);
+    if (!auth.ok) return { body: { error: auth.error }, status: auth.status };
+    if (!vault.updateAccount) {
+      return { body: { error: 'Account update is unavailable.' }, status: 501 };
+    }
+    try {
+      const metadata =
+        body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata)
+          ? (body.metadata as Record<string, unknown>)
+          : undefined;
+      const policyConstraints =
+        body.policyConstraints && typeof body.policyConstraints === 'object' && !Array.isArray(body.policyConstraints)
+          ? (body.policyConstraints as Record<string, unknown>)
+          : undefined;
+      const updated = await vault.updateAccount({
+        ownerSubject: auth.ownerSubject,
+        originalProvider,
+        originalAlias,
+        ...(typeof body.provider === 'string' && body.provider.trim() ? { provider: body.provider } : {}),
+        ...(typeof body.alias === 'string' && body.alias.trim() ? { alias: body.alias } : {}),
+        ...(typeof body.credential === 'string' ? { credential: body.credential } : {}),
+        ...(body.accountId !== undefined
+          ? { accountId: typeof body.accountId === 'string' ? body.accountId : null }
+          : {}),
+        ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+        ...(metadata !== undefined ? { metadata } : {}),
+        ...(policyConstraints !== undefined ? { policyConstraints } : {}),
+      });
+      return { body: { account: updated }, status: 200 };
+    } catch (err) {
+      return {
+        body: { error: err instanceof Error ? err.message : 'Failed to update provider account.' },
+        status: err instanceof VaultError ? err.statusCode : 502,
+      };
+    }
+  }
+
   async function setEnabled(request: Request, provider: string, alias: string, enabled: unknown) {
     if (!sameOriginRequest(request)) {
       return { body: { error: 'Cross-origin mutation rejected.' }, status: 403 };
@@ -792,6 +838,7 @@ export function createSettingsControlPlane(
     importCredentials,
     capabilityOverview,
     upsertProvider,
+    updateProvider,
     setEnabled,
     deleteProvider,
     testProvider,
@@ -982,6 +1029,22 @@ export async function dispatchSettingsRequest(
         decodeURIComponent(enabledMatch[1]),
         decodeURIComponent(enabledMatch[2]),
         body.enabled
+      );
+      return { status: result.status, body: result.body };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Invalid request.' } };
+    }
+  }
+
+  const updateMatch = path.match(/^\/api\/settings\/providers\/([^/]+)\/([^/]+)$/);
+  if (updateMatch && request.method === 'PATCH') {
+    try {
+      const body = await readJson();
+      const result = await controller.updateProvider(
+        request,
+        decodeURIComponent(updateMatch[1]),
+        decodeURIComponent(updateMatch[2]),
+        body
       );
       return { status: result.status, body: result.body };
     } catch (err) {
