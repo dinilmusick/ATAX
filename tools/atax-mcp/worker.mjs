@@ -20,7 +20,7 @@ import {codeExecutionTools} from './code-execution-tools.mjs';
 import {themeTools, THEME_PACK_GUIDE} from './theme-tools.mjs';
 import {domainSpaceTools} from './domain-space-tools.mjs';
 import {createModuleTools} from './module-tools.mjs';
-import {getVisualState} from './visual-store.mjs';
+import {getVisualState, getWorkingBrain, listBrains, listWorkingBrainHistory} from './visual-store.mjs';
 import {createNodeOrchestrator} from './node-orchestrator.mjs';
 import {DUAL_MODALITY_INSTRUCTIONS, withPreemptiveGuidance} from './preemptive-guidance.mjs';
 /** ATAX MCP adapter: stateless JSON-RPC 2.0 / Streamable HTTP, no resident agents. */
@@ -313,12 +313,29 @@ async function runCall(name,args,principal,env,fetcher){
         }
       }
     }
-    const wrapped = withPreemptiveGuidance(name, args, result, { queueState });
+    const effectiveToolName = (name.startsWith('atax_module_') && typeof args?.operation === 'string' && args.operation.trim())
+      ? args.operation.trim()
+      : name;
+    const effectiveArgs = (name.startsWith('atax_module_') && isObj(args?.input)) ? args.input : args;
+    let cortexState = null;
+    try {
+      cortexState = {
+        workingBrain: getWorkingBrain(),
+        brains: listBrains(),
+        episodicHistoryCount: listWorkingBrainHistory().length,
+      };
+    } catch {
+      cortexState = null;
+    }
+    const wrapped = withPreemptiveGuidance(effectiveToolName, effectiveArgs, result, { queueState, cortexState });
     const rawText=JSON.stringify(wrapped.payload);
     const safeText=scrubSecrets(rawText,env);
     const safePayload=safeText===rawText?wrapped.payload:JSON.parse(safeText);
-    const {_guidance: safeGuidance, ...safeResult} = safePayload;
-    return {content:[{type:'text',text:safeText}],structuredContent:{result:safeResult,_guidance:safeGuidance}};
+    const {_guidance: safeGuidance, _cortex: safeCortex, ...safeResult} = safePayload;
+    return {
+      content:[{type:'text',text:safeText}],
+      structuredContent:{result:safeResult,_guidance:safeGuidance,...(safeCortex?{_cortex:safeCortex}:{})},
+    };
   }
   catch(err){
     const rawMessage=err instanceof Error?err.message:String(err||'Canonical operation denied or unavailable');
