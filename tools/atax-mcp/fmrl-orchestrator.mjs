@@ -23,6 +23,50 @@ import {
   defaultAccountRotatorState,
   applyRotatorStateToAccounts,
 } from './account-rotator.mjs';
+import { CODESPACES_FREE_TIER_QUOTA, estimateCoreHoursPerHour } from './github-codespaces.mjs';
+import { CODESPACE_LIFECYCLE_STAGES } from './github-codespaces-lifecycle.mjs';
+
+/**
+ * Explicit separation of GitHub execution planes inside FMRL.
+ * Never combine these into a single generic GitHub execution provider.
+ */
+export const GITHUB_EXECUTION_PLANES = Object.freeze({
+  github_actions: {
+    id: 'github_actions',
+    label: 'GitHub Actions',
+    capability: 'ci_cd',
+    role: 'automated_ci',
+    description: 'Automated CI, linting, testing, and release workflows on hosted runners (public repos free; private repos metered).',
+    operations: ['atax_ci_run', 'atax_github_workflow_dispatch', 'atax_github_workflow_runs', 'atax_github_check_runs'],
+  },
+  github_codespaces: {
+    id: 'github_codespaces',
+    label: 'GitHub Codespaces',
+    capability: 'codespaces',
+    role: 'interactive_cloud_development',
+    description: 'Independently provisioned Linux development computers with remote SSH/bridge execution, file editing, dependency installation, local servers, port forwarding, and mandatory DELETE + HTTP 404 cleanup.',
+    freeTierAllowance: CODESPACES_FREE_TIER_QUOTA,
+    operations: [
+      'atax_github_codespace_create',
+      'atax_github_codespace_list',
+      'atax_github_codespace_inspect',
+      'atax_github_codespace_start',
+      'atax_github_codespace_stop',
+      'atax_github_codespace_delete',
+      'atax_github_codespace_publish',
+      'atax_github_codespace_exec',
+      'atax_github_codespace_reconcile',
+    ],
+  },
+  github_fmrl: {
+    id: 'github_fmrl',
+    label: 'GitHub Disposable FMRL Bridge',
+    capability: 'ci_cd',
+    role: 'disposable_private_ci_bridge',
+    description: 'Last-resort disposable public FMRL-* bridge for private-repository CI verification with mandatory 404 teardown; never an interactive development computer.',
+    operations: ['atax_fmrl_create_run_dispose', 'atax_fmrl_get_status'],
+  },
+});
 
 export const FMRL_PLANES = Object.freeze({
   ci_test: {
@@ -162,6 +206,100 @@ function buildScalingDiagnostics(accounts = [], ciInventory = null, nowMs = Date
             input: { refresh: true, stale_only: true },
           }
         : null,
+  };
+}
+
+/**
+ * Build a dedicated GitHub Codespaces interactive development-workspace plan
+ * strictly separated from github_actions and github_fmrl.
+ */
+export function buildCodespacesWorkspacePlan(
+  accounts = [],
+  {
+    repository = null,
+    branch = 'main',
+    ref = null,
+    machine = 'basicLinux32gb',
+    idleTimeoutMinutes = CODESPACES_FREE_TIER_QUOTA.default_idle_timeout_minutes,
+    rotatorState = defaultAccountRotatorState,
+    nowMs = Date.now(),
+  } = {},
+) {
+  const selection = selectRotatedAccount(
+    accounts,
+    'codespaces',
+    {
+      operationClass: 'provision',
+      allowedProviders: ['github'],
+      preferredProviders: ['github'],
+      resourceKey: repository ? `codespace:${repository}` : null,
+    },
+    { state: rotatorState, nowMs },
+  );
+  const coreHoursPerActiveHour = estimateCoreHoursPerHour(machine);
+  const approxMonthlyHours = Number(
+    (CODESPACES_FREE_TIER_QUOTA.compute_core_hours_monthly / coreHoursPerActiveHour).toFixed(1),
+  );
+  return {
+    executionPlane: 'github_codespaces',
+    distinctFrom: ['github_actions', 'github_fmrl'],
+    selectedAccount: summarizeSelection(selection.selected),
+    failoverChain: selection.failoverChain.slice(1, 5).map(summarizeSelection),
+    machine,
+    coreHoursPerActiveHour,
+    approxFreeTierMonthlyHours: approxMonthlyHours,
+    idleTimeoutMinutes,
+    freeTierAllowance: CODESPACES_FREE_TIER_QUOTA,
+    remoteTransport: {
+      required: true,
+      mechanism: 'ssh_bridge_or_gh_codespace_ssh',
+      note: 'Codespaces REST API manages lifecycle only; shell/file/port execution runs over the SSH execution bridge or gh codespace ssh.',
+    },
+    cleanupPolicy: {
+      strategy: 'delete_not_stop',
+      requireIndependent404Verification: true,
+      reason: 'Stopped Codespaces still consume 15 GB-month storage quota.',
+    },
+    lifecycleStages: CODESPACE_LIFECYCLE_STAGES,
+    mcpInvocations: selection.selected
+      ? {
+          create: {
+            module: 'atax_module_settings',
+            operation: 'atax_github_codespace_create',
+            input: {
+              account: selection.selected.alias,
+              ...(repository ? { repository } : {}),
+              ...(ref ? { ref } : { ref: branch }),
+              machine,
+              idle_timeout_minutes: idleTimeoutMinutes,
+            },
+          },
+          exec: {
+            module: 'atax_module_settings',
+            operation: 'atax_github_codespace_exec',
+            input: {
+              account: selection.selected.alias,
+              action: 'exec',
+            },
+          },
+          deleteAndVerify: {
+            module: 'atax_module_settings',
+            operation: 'atax_github_codespace_delete',
+            input: {
+              account: selection.selected.alias,
+              verify_deletion: true,
+            },
+          },
+          reconcileOrphans: {
+            module: 'atax_module_settings',
+            operation: 'atax_github_codespace_reconcile',
+            input: {
+              account: selection.selected.alias,
+              ...(repository ? { repository } : {}),
+            },
+          },
+        }
+      : null,
   };
 }
 
@@ -495,6 +633,13 @@ export function buildFmrlCloudWorkspacePlan(
   ];
 
   const scalingDiagnostics = buildScalingDiagnostics(accounts, ciInventory, nowMs);
+  const developmentWorkspace = buildCodespacesWorkspacePlan(accounts, {
+    repository,
+    branch,
+    ref,
+    rotatorState,
+    nowMs,
+  });
 
   return {
     capability: 'fmrl-cloud-dev',
@@ -502,6 +647,8 @@ export function buildFmrlCloudWorkspacePlan(
     readyPlanesCount: readyPlanes,
     totalPlanesCount: stages.length,
     target: { repository, branch, ref, visibility, sourceProvider, previewUrl },
+    githubExecutionPlanes: GITHUB_EXECUTION_PLANES,
+    developmentWorkspace,
     stages,
     closedLoopPipeline,
     scalingDiagnostics,
