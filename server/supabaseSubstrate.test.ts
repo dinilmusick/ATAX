@@ -501,11 +501,219 @@ test('getWorkSockets falls back to base tasks columns when optional human-actor 
 
   const svc = createSubstrateService(makeEnv(), mockFetcher);
   const res = await svc.getWorkSockets();
-  assert.equal(res.tasks.length, 1);
-  assert.equal(res.tasks[0].id, 't-ws-fallback');
-  assert.equal(res.tasks[0].executionActorType, 'agent');
-  assert.equal(res.tasks[0].goalKey, 'G-1');
-  assert.equal(res.tasks[0].systemKey, 'atax');
+  assert.equal(res.tasks.length, 2);
+  const taskSocket = res.tasks.find((item) => item.id === 't-ws-fallback');
+  const goalSocket = res.tasks.find((item) => item.id === 'g1');
+  assert.ok(taskSocket, 'expected fallback task WorkSocket');
+  assert.ok(goalSocket, 'expected goal WorkSocket');
+  assert.equal(taskSocket.socketType, 'task');
+  assert.equal(taskSocket.executionActorType, 'agent');
+  assert.equal(taskSocket.goalKey, 'G-1');
+  assert.equal(taskSocket.systemKey, 'atax');
+  assert.equal(goalSocket.socketType, 'goal');
+  assert.equal(goalSocket.taskKey, 'G-1');
+});
+
+test('getWorkSockets surfaces Visions, Goals, plain queued Tasks, registered atax_work_sockets, and live agent instance leases', async () => {
+  const futureExpiry = new Date(Date.now() + 600_000).toISOString();
+  const mockFetcher = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/rest/v1/visions?')) {
+      return Response.json([
+        {
+          id: 'v-1',
+          vision_key: 'VIS-1',
+          title: 'Autonomous Product Delivery',
+          description: 'End-to-end product vision',
+          target: 'product',
+          status: 'active',
+          metadata: {},
+          created_at: '2026-12-01T00:00:00.000Z',
+          updated_at: '2026-12-08T00:00:00.000Z',
+        },
+      ]);
+    }
+    if (url.includes('/rest/v1/vision_targets?')) {
+      return Response.json([{ id: 'vt-1', vision_id: 'v-1', label: 'Primary' }]);
+    }
+    if (url.includes('/rest/v1/vision_target_goals?')) {
+      return Response.json([{ vision_target_id: 'vt-1', goal_id: 'g-1' }]);
+    }
+    if (url.includes('/rest/v1/goals?')) {
+      return Response.json([
+        {
+          id: 'g-1',
+          goal_key: 'GOAL-1',
+          name: 'Ship WorkSocket Sync',
+          description: 'Ensure all valid WorkSockets appear',
+          status: 'active',
+          goal_type: 'delivery',
+          system_id: 'sys-1',
+          deadline_at: null,
+          metadata: {},
+          updated_at: '2026-12-08T01:00:00.000Z',
+        },
+      ]);
+    }
+    if (url.includes('/rest/v1/tasks?')) {
+      return Response.json([
+        {
+          id: 't-plain-1',
+          task_key: 'TASK-1',
+          goal_id: 'g-1',
+          parent_task_id: null,
+          task_name: 'Plain Queued Task',
+          description: 'No socket_task_budgets row and legacy execution_model',
+          status: 'queued',
+          verification_status: 'not_started',
+          execution_actor_type: 'agent',
+          task_role: 'execution',
+          execution_model: 'legacy',
+          loop_script_status: 'missing',
+          claimed_by_agent_id: null,
+          claimed_by_agent_name: null,
+          claimed_by_human_subject: null,
+          claimed_session_id: null,
+          claimed_at: null,
+          heartbeat_at: null,
+          claim_expires_at: null,
+          current_step: null,
+          blocker: null,
+          required_capabilities: [],
+          due_at: null,
+          updated_at: '2026-12-08T02:00:00.000Z',
+        },
+      ]);
+    }
+    if (url.includes('/rest/v1/systems?')) {
+      return Response.json([{ id: 'sys-1', system_key: 'atax', name: 'ATAX' }]);
+    }
+    if (url.includes('/rest/v1/atax_work_sockets?')) {
+      return Response.json([
+        {
+          socket_type: 'vision',
+          socket_id: 'v-1',
+          parent_socket_type: null,
+          parent_socket_id: null,
+          status: 'ready',
+          deadline_at: null,
+          intelligence_requirement: { domainTags: ['platform', 'ops'] },
+          metadata: {},
+          updated_at: '2026-12-08T02:10:00.000Z',
+        },
+        {
+          socket_type: 'system',
+          socket_id: 'sys-custom-1',
+          parent_socket_type: null,
+          parent_socket_id: null,
+          status: 'ready',
+          deadline_at: null,
+          intelligence_requirement: { domains: ['infra'] },
+          metadata: { title: 'Core Infra System' },
+          updated_at: '2026-12-08T02:05:00.000Z',
+        },
+      ]);
+    }
+    if (url.includes('/rest/v1/work_nodes?')) {
+      return Response.json([
+        {
+          id: 'wn-vis-1',
+          node_key: 'wn-vision-key',
+          level: 'vision',
+          parent_id: null,
+          system_key: 'atax',
+          title: 'WorkNode Vision',
+          description: 'Dual-modality WorkNode vision',
+          status: 'in_progress',
+          progress: 0.5,
+          leaf_total: 2,
+          leaf_completed: 1,
+          is_leaf: false,
+          socket_kind: 'decompose',
+          claimed_by: null,
+          claimed_at: null,
+          claim_expires_at: null,
+          metadata: {},
+          updated_at: '2026-12-08T02:20:00.000Z',
+        },
+        {
+          id: 'wn-task-1',
+          node_key: 'wn-task-key',
+          level: 'task',
+          parent_id: 'wn-vis-1',
+          system_key: 'atax',
+          title: 'WorkNode Claimed Task',
+          description: 'Active claimed work_node task',
+          status: 'in_progress',
+          progress: 0,
+          leaf_total: 1,
+          leaf_completed: 0,
+          is_leaf: true,
+          socket_kind: 'execute',
+          claimed_by: 'agent-wn-1',
+          claimed_at: '2026-12-08T02:00:00.000Z',
+          claim_expires_at: futureExpiry,
+          metadata: {},
+          updated_at: '2026-12-08T02:25:00.000Z',
+        },
+      ]);
+    }
+    if (url.includes('/rest/v1/atax_agent_instances?')) {
+      return Response.json([
+        {
+          agent_id: 'inst-1',
+          provider_id: 'google',
+          model_id: 'gemini-3.1-flash-lite',
+          account_alias: 'primary',
+          socket_type: 'goal',
+          socket_id: 'g-1',
+          status: 'running',
+          intelligence_score: 79,
+          attached_at: '2026-12-08T02:00:00.000Z',
+          expires_at: futureExpiry,
+          completed_at: null,
+          updated_at: '2026-12-08T02:15:00.000Z',
+        },
+      ]);
+    }
+    return Response.json([]);
+  }) as typeof fetch;
+
+  const svc = createSubstrateService(makeEnv(), mockFetcher);
+  const res = await svc.getWorkSockets();
+
+  assert.equal(res.tasks.length, 6);
+  const wnVision = res.tasks.find((s) => s.id === 'wn-vis-1');
+  const wnTask = res.tasks.find((s) => s.id === 'wn-task-1');
+  assert.ok(wnVision && wnVision.socketType === 'vision' && wnVision.childCount === 1);
+  assert.ok(wnTask && wnTask.socketType === 'task' && wnTask.occupancy.leaseState === 'lease_valid' && wnTask.status === 'running');
+  const vision = res.tasks.find((s) => s.id === 'v-1');
+  const goal = res.tasks.find((s) => s.id === 'g-1');
+  const task = res.tasks.find((s) => s.id === 't-plain-1');
+  const system = res.tasks.find((s) => s.id === 'sys-custom-1');
+
+  assert.ok(vision && vision.socketType === 'vision');
+  assert.deepEqual(vision.domainTags, ['platform', 'ops']);
+  assert.equal(vision.childCount, 1);
+
+  assert.ok(goal && goal.socketType === 'goal');
+  assert.equal(goal.status, 'running');
+  assert.equal(goal.occupancy.leaseState, 'lease_valid');
+  assert.equal(goal.visionId, 'v-1');
+  assert.equal(goal.childCount, 1);
+
+  assert.ok(task && task.socketType === 'task');
+  assert.equal(task.status, 'queued');
+  assert.equal(task.visionId, 'v-1');
+  assert.equal(task.goalId, 'g-1');
+
+  assert.ok(system && system.socketType === 'system');
+  assert.equal(system.name, 'Core Infra System');
+  assert.deepEqual(system.domainTags, ['infra']);
+
+  assert.equal(res.workers.length, 1);
+  assert.equal(res.workers[0].source, 'agent_instance');
+  assert.equal(res.workers[0].enabled, true);
 });
 
 test('createSubstrateService rejects unconfigured env with Data API instructions', async () => {
