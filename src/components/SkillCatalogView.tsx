@@ -109,7 +109,7 @@ interface SkillCatalogViewProps {
   onLoadingChange?: (loading: boolean) => void;
 }
 
-type AspectFilter = 'all' | 'skills' | 'services' | 'api' | 'mcp' | 'scripts' | 'repos';
+type AspectFilter = 'all' | 'none' | 'api' | 'mcp' | 'script' | 'repo';
 
 function resolveUnifiedServices(cap: CapabilityRecord): CapabilityServiceRecord[] {
   if (Array.isArray(cap.services) && cap.services.length > 0) {
@@ -203,41 +203,33 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
     return () => controller.abort();
   }, [fetchCapabilitiesAndSkills, refreshTick]);
 
+  const hasEndpointKind = (cap: CapabilityRecord, kind: 'none' | 'api' | 'mcp' | 'script' | 'repo') => {
+    const eps = cap.endpoints || [];
+    if (eps.some((ep) => (ep.executionKind || (ep.urlTemplate ? 'api' : 'none')) === kind)) {
+      return true;
+    }
+    if (kind === 'api') return resolveUnifiedServices(cap).some((s) => s.serviceType === 'api');
+    if (kind === 'mcp') return cap.mcpServers.length > 0 || resolveUnifiedServices(cap).some((s) => s.serviceType === 'mcp');
+    if (kind === 'script') return cap.scripts.length > 0;
+    if (kind === 'repo') return cap.repos.length > 0;
+    return cap.skills.length > 0 || Boolean(cap.definitionEndpoint);
+  };
+
   const aspectCounts = useMemo(() => {
     return {
       all: capabilities.length,
-      skills: capabilities.filter((c) => c.skills.length > 0).length,
-      services: capabilities.filter((c) => resolveUnifiedServices(c).length > 0).length,
-      api: capabilities.filter(
-        (c) =>
-          c.endpoints.length > 0 ||
-          resolveUnifiedServices(c).some((s) => s.serviceType === 'api')
-      ).length,
-      mcp: capabilities.filter(
-        (c) =>
-          c.mcpServers.length > 0 ||
-          resolveUnifiedServices(c).some((s) => s.serviceType === 'mcp')
-      ).length,
-      scripts: capabilities.filter((c) => c.scripts.length > 0).length,
-      repos: capabilities.filter((c) => c.repos.length > 0).length,
+      none: capabilities.filter((c) => hasEndpointKind(c, 'none')).length,
+      api: capabilities.filter((c) => hasEndpointKind(c, 'api')).length,
+      mcp: capabilities.filter((c) => hasEndpointKind(c, 'mcp')).length,
+      script: capabilities.filter((c) => hasEndpointKind(c, 'script')).length,
+      repo: capabilities.filter((c) => hasEndpointKind(c, 'repo')).length,
     };
   }, [capabilities]);
 
   const filteredCapabilities = useMemo(() => {
     const q = query.trim().toLowerCase();
     return capabilities.filter((cap) => {
-      const unifiedServices = resolveUnifiedServices(cap);
-      const hasApiService =
-        cap.endpoints.length > 0 || unifiedServices.some((s) => s.serviceType === 'api');
-      const hasMcpService =
-        cap.mcpServers.length > 0 || unifiedServices.some((s) => s.serviceType === 'mcp');
-
-      if (aspectFilter === 'skills' && cap.skills.length === 0) return false;
-      if (aspectFilter === 'services' && unifiedServices.length === 0) return false;
-      if (aspectFilter === 'api' && !hasApiService) return false;
-      if (aspectFilter === 'mcp' && !hasMcpService) return false;
-      if (aspectFilter === 'scripts' && cap.scripts.length === 0) return false;
-      if (aspectFilter === 'repos' && cap.repos.length === 0) return false;
+      if (aspectFilter !== 'all' && !hasEndpointKind(cap, aspectFilter)) return false;
 
       if (!q) return true;
       if (
@@ -248,16 +240,15 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
         return true;
       }
       if (
-        unifiedServices.some(
-          (svc) =>
-            svc.name.toLowerCase().includes(q) ||
-            svc.slug.toLowerCase().includes(q) ||
-            svc.serviceType.toLowerCase().includes(q)
+        cap.endpoints.some(
+          (e) =>
+            e.name.toLowerCase().includes(q) ||
+            e.slug.toLowerCase().includes(q) ||
+            (e.skillMd || '').toLowerCase().includes(q) ||
+            (e.rulesMd || '').toLowerCase().includes(q) ||
+            (e.urlTemplate || '').toLowerCase().includes(q)
         )
       ) {
-        return true;
-      }
-      if (cap.skills.some((s) => s.name.toLowerCase().includes(q) || s.slug.toLowerCase().includes(q))) {
         return true;
       }
       if (cap.scripts.some((sc) => sc.name.toLowerCase().includes(q) || sc.path.toLowerCase().includes(q))) {
@@ -266,21 +257,17 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
       if (cap.repos.some((r) => r.repository.toLowerCase().includes(q))) {
         return true;
       }
-      if (cap.endpoints.some((e) => e.name.toLowerCase().includes(q) || e.urlTemplate.toLowerCase().includes(q))) {
-        return true;
-      }
       return cap.mcpServers.some((srv) => srv.name.toLowerCase().includes(q));
     });
   }, [capabilities, query, aspectFilter]);
 
   const filterChips: Array<{ key: AspectFilter; label: string; count: number }> = [
     { key: 'all', label: 'All Capabilities', count: aspectCounts.all },
-    { key: 'skills', label: 'Skills', count: aspectCounts.skills },
-    { key: 'services', label: 'Services', count: aspectCounts.services },
-    { key: 'api', label: 'API Services', count: aspectCounts.api },
-    { key: 'mcp', label: 'MCP Services', count: aspectCounts.mcp },
-    { key: 'scripts', label: 'Scripts', count: aspectCounts.scripts },
-    { key: 'repos', label: 'Repositories', count: aspectCounts.repos },
+    { key: 'none', label: 'Skill-Only Endpoints', count: aspectCounts.none },
+    { key: 'api', label: 'API Endpoints', count: aspectCounts.api },
+    { key: 'mcp', label: 'MCP Endpoints', count: aspectCounts.mcp },
+    { key: 'script', label: 'Script Endpoints', count: aspectCounts.script },
+    { key: 'repo', label: 'Repo Endpoints', count: aspectCounts.repo },
   ];
 
   return (
