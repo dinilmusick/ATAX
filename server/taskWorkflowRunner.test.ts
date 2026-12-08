@@ -426,3 +426,206 @@ test('executeStoredTaskWorkflow runs persisted task graph for MCP/periodic agent
 
   visualStore.resetVisualState('all');
 });
+
+test('Code-Mode ScriptNode invokes wired capability endpoints and capability workflows via in-cap:capabilities without leaking raw intermediates', async () => {
+  const task = makeSampleTask({
+    id: 'task-code-mode-1',
+    readableKey: 'TASK-CM-1',
+    evalScript: 'gte:2',
+    outputType: 'number',
+  });
+  const scopeKey = `visions:task:${task.id}`;
+  const checklistId = `task-checklist:${task.id}`;
+  const capCalls: Array<{ capabilitySlug: string; endpointSlug?: string; input: unknown }> = [];
+  const wfCalls: Array<{ workflowSlug: string; input: unknown }> = [];
+
+  const result = await executeTaskWorkflow({
+    task,
+    scopeKey,
+    checklistNodeId: checklistId,
+    steps: [
+      {
+        id: 'step-cm-1',
+        scopeKey,
+        taskId: task.id,
+        title: 'Orchestrate GitHub endpoints and release workflow in Code-Mode JS',
+        completed: false,
+        capabilitySlugs: ['github'],
+        scriptNodeIds: ['script-cm-1'],
+        links: [],
+        createdAt: '2026-12-08T00:00:00.000Z',
+        order: 0,
+      },
+    ],
+    attachedCapabilities: [
+      {
+        id: 'cap-gh',
+        scopeKey,
+        kind: 'capability',
+        targetId: 'github',
+        targetSlug: 'github',
+        title: 'GitHub',
+        x: 200,
+        y: 260,
+      },
+      {
+        id: 'wf-rel',
+        scopeKey,
+        kind: 'workflow',
+        targetId: 'wf-release-1',
+        targetSlug: 'release-pipeline',
+        title: 'Release Pipeline',
+        x: 200,
+        y: 380,
+      },
+    ],
+    scriptNodes: [
+      {
+        id: 'script-cm-1',
+        scopeKey,
+        title: 'Code-Mode Orchestrator',
+        inputType: 'json',
+        outputType: 'number',
+        code: [
+          'const prs = await capabilities["github"].call("list-prs", { repo: input.repo });',
+          'const checks = await capabilities["github"]["get-checks"]({ prCount: prs.items.length });',
+          'const deploy = await workflows["release-pipeline"]({ passed: checks.passed });',
+          'return deploy.mergedCount;',
+        ].join('\n'),
+        x: 520,
+        y: 120,
+      },
+    ],
+    objectVariables: [
+      {
+        id: 'var-in-cm',
+        scopeKey,
+        ownerScope: 'task',
+        ownerId: task.id,
+        operation: 'get',
+        portBinding: 'input',
+        name: 'Task Input',
+        valueType: 'json',
+        value: '{"repo":"dinilmusick/ATAX"}',
+        x: 200,
+        y: 120,
+      },
+      {
+        id: 'var-out-cm',
+        scopeKey,
+        ownerScope: 'task',
+        ownerId: task.id,
+        operation: 'set',
+        portBinding: 'output',
+        name: 'Task Output',
+        valueType: 'number',
+        value: '',
+        x: 1080,
+        y: 120,
+      },
+    ],
+    fieldBreakNodes: [],
+    evalNodes: [
+      {
+        id: `task-internal:${task.id}:eval:script`,
+        scopeKey,
+        title: 'Merged Count Check',
+        sourceType: 'number',
+        expectedValue: '2',
+        evaluatorScript: 'gte:2',
+        lastStatus: 'pending',
+        x: 820,
+        y: 120,
+      },
+    ],
+    branchingNodes: [],
+    edges: [
+      {
+        id: 'e-cm-exec',
+        scopeKey,
+        source: checklistId,
+        target: 'script-cm-1',
+        sourceHandle: 'exec-step:step-cm-1',
+        targetHandle: 'exec-in',
+        label: 'exec',
+      },
+      {
+        id: 'e-cm-in',
+        scopeKey,
+        source: 'var-in-cm',
+        target: 'script-cm-1',
+        sourceHandle: 'get:json',
+        targetHandle: 'in-script:json',
+        label: 'payload',
+      },
+      {
+        id: 'e-cm-cap',
+        scopeKey,
+        source: 'cap-gh',
+        target: 'script-cm-1',
+        sourceHandle: 'out-cap:capabilities',
+        targetHandle: 'in-cap:capabilities',
+        label: 'capabilities',
+      },
+      {
+        id: 'e-cm-wf',
+        scopeKey,
+        source: 'wf-rel',
+        target: 'script-cm-1',
+        sourceHandle: 'out-cap:capabilities',
+        targetHandle: 'in-cap:capabilities',
+        label: 'capabilities',
+      },
+      {
+        id: 'e-cm-eval',
+        scopeKey,
+        source: 'script-cm-1',
+        target: `task-internal:${task.id}:eval:script`,
+        sourceHandle: 'out-script:number',
+        targetHandle: 'source-in:number',
+        label: 'mergedCount',
+      },
+      {
+        id: 'e-cm-out',
+        scopeKey,
+        source: `task-internal:${task.id}:eval:script`,
+        target: 'var-out-cm',
+        sourceHandle: 'gated-out:number',
+        targetHandle: 'set:number',
+        label: 'final',
+      },
+    ],
+    capabilityEndpointsBySlug: {
+      github: ['list-prs', 'get-checks'],
+    },
+    capabilityExecutor: async (ctx) => {
+      capCalls.push({
+        capabilitySlug: ctx.capabilitySlug,
+        endpointSlug: ctx.endpointSlug,
+        input: ctx.input,
+      });
+      if (ctx.endpointSlug === 'list-prs') {
+        return { items: [{ number: 1915 }, { number: 1916 }, { number: 1917 }] };
+      }
+      if (ctx.endpointSlug === 'get-checks') {
+        return { passed: 3 };
+      }
+      throw new Error(`Unexpected endpoint: ${ctx.endpointSlug}`);
+    },
+    workflowExecutor: async (ctx) => {
+      wfCalls.push({ workflowSlug: ctx.workflowSlug, input: ctx.input });
+      return { mergedCount: (ctx.input as { passed: number }).passed };
+    },
+  });
+
+  assert.equal(result.status, 'passed', result.error || 'workflow failed');
+  assert.equal(result.finalOutput, 3);
+  assert.equal(result.serializedFinalOutput, '3');
+  assert.equal(capCalls.length, 2);
+  assert.equal(capCalls[0].endpointSlug, 'list-prs');
+  assert.equal(capCalls[1].endpointSlug, 'get-checks');
+  assert.equal(wfCalls.length, 1);
+  assert.equal(wfCalls[0].workflowSlug, 'release-pipeline');
+  assert.equal(result.wireTraces['e-cm-cap']?.serializedValue, 'bound:capability:github');
+  assert.equal(result.wireTraces['e-cm-wf']?.serializedValue, 'bound:workflow:release-pipeline');
+});
