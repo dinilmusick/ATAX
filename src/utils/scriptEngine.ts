@@ -115,6 +115,7 @@ export function validateScriptConstraints(code: string): ScriptConstraintCheck {
       ecmaVersion: 2022,
       sourceType: 'script',
       allowReturnOutsideFunction: true,
+      allowAwaitOutsideFunction: true,
     }) as unknown as AstNode;
     const importError = findDisallowedImportInAst(ast);
     if (importError) {
@@ -179,6 +180,20 @@ class SandboxThrow {
   constructor(value: unknown) {
     this.value = value;
   }
+}
+
+class AwaitSuspendSignal {
+  readonly promise: Promise<unknown>;
+  readonly slotId: number;
+  constructor(promise: Promise<unknown>, slotId: number) {
+    this.promise = promise;
+    this.slotId = slotId;
+  }
+}
+
+interface AsyncReplayState {
+  nextSlot: number;
+  resolved: Map<number, { ok: boolean; value: unknown }>;
 }
 
 interface BindingSlot {
@@ -278,10 +293,11 @@ function assertSafeProperty(prop: unknown): string | number | symbol {
   return typeof prop === 'symbol' || typeof prop === 'number' ? prop : key;
 }
 
-export function executeSandboxedScript(
+function executeSandboxedScriptInternal(
   code: string,
-  options: ScriptExecutionOptions = {}
-): ScriptExecutionResult {
+  options: ScriptExecutionOptions = {},
+  asyncState?: AsyncReplayState
+): ScriptExecutionResult | { suspended: AwaitSuspendSignal } {
   const start = Date.now();
   const timeoutMs = options.timeoutMs ?? 250;
   const maxSteps = options.maxSteps ?? 20_000;
@@ -316,6 +332,7 @@ export function executeSandboxedScript(
       ecmaVersion: 2022,
       sourceType: 'script',
       allowReturnOutsideFunction: true,
+      allowAwaitOutsideFunction: true,
     }) as unknown as AstNode;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -855,6 +872,27 @@ export function executeSandboxedScript(
         }
         return Reflect.construct(ctor as new (...a: unknown[]) => unknown, callArgs);
       }
+      case 'AwaitExpression': {
+        if (!asyncState) {
+          return evalExpr(node.argument as AstNode, env, thisVal);
+        }
+        const slotId = asyncState.nextSlot++;
+        if (asyncState.resolved.has(slotId)) {
+          const entry = asyncState.resolved.get(slotId)!;
+          if (entry.ok) return entry.value;
+          throw new SandboxThrow(entry.value);
+        }
+        const awaited = evalExpr(node.argument as AstNode, env, thisVal);
+        if (
+          awaited &&
+          (typeof awaited === 'object' || typeof awaited === 'function') &&
+          typeof (awaited as PromiseLike<unknown>).then === 'function'
+        ) {
+          throw new AwaitSuspendSignal(Promise.resolve(awaited), slotId);
+        }
+        asyncState.resolved.set(slotId, { ok: true, value: awaited });
+        return awaited;
+      }
       default:
         throw new Error(`Unsupported script expression: ${node.type}`);
     }
@@ -928,7 +966,8 @@ export function executeSandboxedScript(
           if (
             err instanceof ReturnSignal ||
             err instanceof BreakSignal ||
-            err instanceof ContinueSignal
+            err instanceof ContinueSignal ||
+            err instanceof AwaitSuspendSignal
           ) {
             throw err;
           }
@@ -1087,6 +1126,9 @@ export function executeSandboxedScript(
       durationMs: Date.now() - start,
     };
   } catch (err) {
+    if (err instanceof AwaitSuspendSignal) {
+      return { suspended: err };
+    }
     if (err instanceof ReturnSignal) {
       return {
         ok: true,
@@ -1107,4 +1149,52 @@ export function executeSandboxedScript(
       durationMs: Date.now() - start,
     };
   }
+}
+
+export function executeSandboxedScript(
+  code: string,
+  options: ScriptExecutionOptions = {}
+): ScriptExecutionResult {
+  const res = executeSandboxedScriptInternal(code, options);
+  if ('suspended' in res) {
+    return {
+      ok: false,
+      output: null,
+      logs: [],
+      error: 'Async await requires executeSandboxedScriptAsync.',
+      durationMs: 0,
+    };
+  }
+  return res;
+}
+
+export async function executeSandboxedScriptAsync(
+  code: string,
+  options: ScriptExecutionOptions = {}
+): Promise<ScriptExecutionResult> {
+  const start = Date.now();
+  const resolved = new Map<number, { ok: boolean; value: unknown }>();
+  const maxAwaits = 64;
+  for (let i = 0; i <= maxAwaits; i++) {
+    const res = executeSandboxedScriptInternal(code, options, {
+      nextSlot: 0,
+      resolved,
+    });
+    if (!('suspended' in res)) {
+      return { ...res, durationMs: Date.now() - start };
+    }
+    try {
+      const value = await res.suspended.promise;
+      resolved.set(res.suspended.slotId, { ok: true, value });
+    } catch (err) {
+      resolved.set(res.suspended.slotId, { ok: false, value: err });
+    }
+  }
+  return {
+    ok: false,
+    output: null,
+    logs: [],
+    error: `Script exceeded maximum ${maxAwaits} async await operations.`,
+    durationMs: Date.now() - start,
+  };
 }
