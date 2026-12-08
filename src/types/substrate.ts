@@ -934,9 +934,15 @@ export interface WorkSocketAuthoritySummary {
   authorityVersion: number;
 }
 
+export type WorkSocketType = 'vision' | 'goal' | 'task' | 'system' | 'subsystem';
+
 export interface WorkSocketTaskRecord {
   id: string;
+  socketType?: WorkSocketType;
   taskKey: string;
+  visionId?: string | null;
+  visionKey?: string | null;
+  visionTitle?: string | null;
   goalId: string | null;
   goalKey: string | null;
   goalName: string | null;
@@ -952,6 +958,10 @@ export interface WorkSocketTaskRecord {
   loopScriptStatus: string;
   verificationStatus: string;
   requiredCapabilities: string[];
+  domainTags?: string[];
+  deadlineAt?: string | null;
+  socketRegistered?: boolean;
+  source?: 'supabase' | 'custom_domain';
   occupancy: TaskOccupancyInfo;
   budget: WorkSocketBudgetSummary | null;
   authority: WorkSocketAuthoritySummary | null;
@@ -970,7 +980,7 @@ export interface WorkSocketWorkerRecord {
   capabilities: string[];
   lastSeenAt: string | null;
   expiresAt: string | null;
-  source: 'agent_registry' | 'socket_invocation' | 'intelligence_profile';
+  source: 'agent_registry' | 'socket_invocation' | 'intelligence_profile' | 'agent_instance';
   domainAffinities?: Record<string, number>;
   toolFamiliarity?: string[];
   resourceCapacity?: Record<string, unknown>;

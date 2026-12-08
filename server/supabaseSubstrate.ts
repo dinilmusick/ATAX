@@ -60,6 +60,7 @@ import type {
   WorkSocketPredicateReceipt,
   WorkSocketSubstrateResponse,
   WorkSocketTaskRecord,
+  WorkSocketType,
   WorkSocketWorkerRecord,
 } from '../src/types/substrate.ts';
 
@@ -1311,8 +1312,14 @@ export function createSubstrateService(
     const nowMs = Date.now();
     const [
       tasksRes,
+      visionsRes,
+      visionTargetsRes,
+      visionTargetGoalsRes,
       goalsRes,
       systemsRes,
+      workSocketsRes,
+      workNodesRes,
+      agentInstancesRes,
       budgetsRes,
       authorityRes,
       cursorsRes,
@@ -1324,10 +1331,26 @@ export function createSubstrateService(
       profilesRes,
     ] = await Promise.all([
       api.selectAll(
-        'tasks?select=id,task_key,goal_id,parent_task_id,task_name,description,status,verification_status,execution_actor_type,task_role,execution_model,loop_script_status,claimed_by_agent_id,claimed_by_agent_name,claimed_by_human_subject,claimed_session_id,claimed_at,heartbeat_at,claim_expires_at,current_step,blocker,required_capabilities,updated_at&status=not.in.(cancelled,abandoned)&order=updated_at.desc&limit=3000'
+        'tasks?select=id,task_key,goal_id,parent_task_id,task_name,description,status,verification_status,execution_actor_type,task_role,execution_model,loop_script_status,claimed_by_agent_id,claimed_by_agent_name,claimed_by_human_subject,claimed_session_id,claimed_at,heartbeat_at,claim_expires_at,current_step,blocker,required_capabilities,due_at,updated_at&status=not.in.(cancelled,abandoned)&order=updated_at.desc&limit=3000'
       ),
-      api.selectAll('goals?select=id,goal_key,name,system_id'),
-      api.selectAll('systems?select=id,system_key'),
+      api.selectAll(
+        'visions?select=id,vision_key,title,description,target,status,metadata,created_at,updated_at&status=neq.archived&order=updated_at.desc&limit=1000'
+      ),
+      api.selectAll('vision_targets?select=id,vision_id,label'),
+      api.selectAll('vision_target_goals?select=vision_target_id,goal_id'),
+      api.selectAll(
+        'goals?select=id,goal_key,name,description,status,goal_type,system_id,deadline_at,metadata,updated_at&status=not.in.(archived,cancelled)&order=updated_at.desc&limit=2000'
+      ),
+      api.selectAll('systems?select=id,system_key,name'),
+      api.selectAll(
+        'atax_work_sockets?select=socket_type,socket_id,parent_socket_type,parent_socket_id,status,deadline_at,intelligence_requirement,metadata,updated_at&order=updated_at.desc&limit=3000'
+      ),
+      api.selectAll(
+        'work_nodes?select=id,node_key,level,parent_id,system_key,title,description,status,progress,leaf_total,leaf_completed,is_leaf,socket_kind,claimed_by,claimed_at,claim_expires_at,metadata,updated_at&order=updated_at.desc&limit=3000'
+      ),
+      api.selectAll(
+        'atax_agent_instances?select=agent_id,provider_id,model_id,account_alias,socket_type,socket_id,status,intelligence_score,attached_at,expires_at,completed_at,updated_at&order=updated_at.desc&limit=500'
+      ),
       api.selectAll(
         'socket_task_budgets?select=task_id,max_input,max_output,max_total,input_used,output_used'
       ),
@@ -1360,15 +1383,46 @@ export function createSubstrateService(
       );
     }
 
-    if (!resolvedTasksRes.ok) {
-      throw new Error(resolvedTasksRes.error || 'Unable to read WorkSocket tasks from Supabase.');
+    let resolvedGoalsRes = goalsRes;
+    if (!resolvedGoalsRes.ok) {
+      resolvedGoalsRes = await api.selectAll('goals?select=id,goal_key,name,system_id');
+    }
+
+    let resolvedSystemsRes = systemsRes;
+    if (!resolvedSystemsRes.ok) {
+      resolvedSystemsRes = await api.selectAll('systems?select=id,system_key');
+    }
+
+    if (!resolvedTasksRes.ok && !visionsRes.ok && !resolvedGoalsRes.ok && !workSocketsRes.ok && !workNodesRes.ok) {
+      throw new Error(resolvedTasksRes.error || 'Unable to read WorkSocket state from Supabase.');
+    }
+
+    const visionById = new Map<string, Record<string, unknown>>(
+      (visionsRes.ok ? visionsRes.rows : []).map((row) => [String(row.id), row])
+    );
+    const targetVisionById = new Map<string, string>();
+    if (visionTargetsRes.ok) {
+      for (const row of visionTargetsRes.rows) {
+        if (row.id && row.vision_id) {
+          targetVisionById.set(String(row.id), String(row.vision_id));
+        }
+      }
+    }
+    const goalToVisionId = new Map<string, string>();
+    if (visionTargetGoalsRes.ok) {
+      for (const row of visionTargetGoalsRes.rows) {
+        const visionId = targetVisionById.get(String(row.vision_target_id || ''));
+        if (row.goal_id && visionId) {
+          goalToVisionId.set(String(row.goal_id), visionId);
+        }
+      }
     }
 
     const goalById = new Map<string, Record<string, unknown>>(
-      (goalsRes.ok ? goalsRes.rows : []).map((row) => [String(row.id), row])
+      (resolvedGoalsRes.ok ? resolvedGoalsRes.rows : []).map((row) => [String(row.id), row])
     );
     const systemKeyById = new Map<string, string>(
-      (systemsRes.ok ? systemsRes.rows : []).map((row) => [String(row.id), String(row.system_key || '')])
+      (resolvedSystemsRes.ok ? resolvedSystemsRes.rows : []).map((row) => [String(row.id), String(row.system_key || '')])
     );
     const budgetByTask = new Map<string, Record<string, unknown>>(
       (budgetsRes.ok ? budgetsRes.rows : []).map((row) => [String(row.task_id), row])
@@ -1386,6 +1440,112 @@ export function createSubstrateService(
         if (parentId) childCountByParent.set(parentId, (childCountByParent.get(parentId) || 0) + 1);
       }
     }
+
+    const workSocketByKey = new Map<string, Record<string, unknown>>();
+    const socketChildCountByKey = new Map<string, number>();
+    if (workSocketsRes.ok) {
+      for (const row of workSocketsRes.rows) {
+        const st = String(row.socket_type || '').toLowerCase();
+        const sid = String(row.socket_id || '');
+        if (!st || !sid) continue;
+        workSocketByKey.set(`${st}:${sid}`, row);
+        const pst = row.parent_socket_type ? String(row.parent_socket_type).toLowerCase() : '';
+        const psid = row.parent_socket_id ? String(row.parent_socket_id) : '';
+        if (pst && psid) {
+          const pKey = `${pst}:${psid}`;
+          socketChildCountByKey.set(pKey, (socketChildCountByKey.get(pKey) || 0) + 1);
+        }
+      }
+    }
+
+    const activeAgentBySocketKey = new Map<string, Record<string, unknown>>();
+    if (agentInstancesRes.ok) {
+      for (const row of agentInstancesRes.rows) {
+        const st = String(row.socket_type || '').toLowerCase();
+        const sid = String(row.socket_id || '');
+        if (!st || !sid) continue;
+        const key = `${st}:${sid}`;
+        const status = String(row.status || '').toLowerCase();
+        const existing = activeAgentBySocketKey.get(key);
+        const isLive = status === 'running' || status === 'attached';
+        if (!existing || (isLive && String(existing.status || '').toLowerCase() !== 'running')) {
+          activeAgentBySocketKey.set(key, row);
+        }
+      }
+    }
+
+    const extractDomainTags = (wsRow: Record<string, unknown> | undefined): string[] => {
+      if (!wsRow) return [];
+      const req = asRecord(wsRow.intelligence_requirement);
+      return [
+        ...new Set(
+          asArray(req.domainTags ?? req.domains)
+            .map(String)
+            .map((v) => v.trim().toLowerCase())
+            .filter(Boolean)
+        ),
+      ];
+    };
+
+    const deriveAgentInstanceOccupancy = (
+      agentRow: Record<string, unknown> | undefined
+    ): TaskOccupancyInfo => {
+      if (!agentRow) {
+        return {
+          agentDisplayLabel: null,
+          claimedAt: null,
+          heartbeatAt: null,
+          claimExpiresAt: null,
+          leaseState: 'no_claim',
+          currentStep: null,
+          blocker: null,
+        };
+      }
+      const status = String(agentRow.status || '').toLowerCase();
+      const expiresAt = typeof agentRow.expires_at === 'string' ? agentRow.expires_at : null;
+      const expiresMs = expiresAt ? Date.parse(expiresAt) : Number.NaN;
+      const isLiveStatus = status === 'running' || status === 'attached';
+      let leaseState: TaskOccupancyInfo['leaseState'] = 'no_claim';
+      if (isLiveStatus) {
+        if (Number.isFinite(expiresMs)) {
+          leaseState = expiresMs > nowMs ? 'lease_valid' : 'lease_expired';
+        } else {
+          leaseState = 'lease_valid';
+        }
+      } else if (status === 'expired') {
+        leaseState = 'lease_expired';
+      }
+      const modelLabel = [agentRow.provider_id, agentRow.model_id]
+        .filter((v) => typeof v === 'string' && v.trim())
+        .join('/');
+      const agentDisplayLabel =
+        buildOpaqueAgentLabel(agentRow.agent_id, modelLabel || null, agentRow.updated_at) ||
+        modelLabel ||
+        null;
+      return {
+        agentDisplayLabel,
+        claimedAt: typeof agentRow.attached_at === 'string' ? agentRow.attached_at : null,
+        heartbeatAt: typeof agentRow.updated_at === 'string' ? agentRow.updated_at : null,
+        claimExpiresAt: expiresAt,
+        leaseState,
+        currentStep: isLiveStatus ? `${status} (${modelLabel || 'agent'})` : null,
+        blocker: null,
+      };
+    };
+
+    const normalizeSocketStatus = (
+      rawStatus: unknown,
+      wsRow: Record<string, unknown> | undefined,
+      agentRow: Record<string, unknown> | undefined,
+      defaultStatus = 'queued'
+    ): string => {
+      const agentStatus = String(agentRow?.status || '').toLowerCase();
+      if (agentStatus === 'running') return 'running';
+      const candidate = String(wsRow?.status || rawStatus || defaultStatus).toLowerCase();
+      if (candidate === 'in_progress') return 'running';
+      if (candidate === 'ready' || candidate === 'active' || candidate === 'pending') return 'queued';
+      return candidate || defaultStatus;
+    };
 
     const predicatesByTask = new Map<string, WorkSocketPredicateReceipt[]>();
     if (predicatesRes.ok) {
@@ -1425,88 +1585,430 @@ export function createSubstrateService(
       }
     }
 
-    const tasks: WorkSocketTaskRecord[] = resolvedTasksRes.rows
-      .filter((row) => {
-        const id = String(row.id || '');
-        return Boolean(
-          budgetByTask.has(id) ||
-          row.execution_model === 'bounded-v2' ||
-          row.parent_task_id ||
-          row.claimed_session_id ||
-          row.status === 'running' ||
-          row.task_role === 'loop_authoring' ||
-          row.loop_script_status === 'ready'
-        );
-      })
-      .map((row) => {
-        const id = String(row.id || '');
-        const goal = row.goal_id ? goalById.get(String(row.goal_id)) : undefined;
-        const budget = budgetByTask.get(id);
-        const requiredCapabilities = asArray(row.required_capabilities).map(String);
-        const occupancy = deriveOccupancy(row, nowMs);
-        const executionActorType: 'human' | 'agent' =
-          row.execution_actor_type === 'human' ? 'human' : 'agent';
-        const activityState = deriveTaskActivityState({
-          status: String(row.status || 'queued'),
-          blocker: occupancy.blocker,
-          executionActorType,
-          leaseState: occupancy.leaseState,
-          claimedByHumanSubject:
-            typeof row.claimed_by_human_subject === 'string' ? row.claimed_by_human_subject : null,
-          claimedByAgentId:
-            typeof row.claimed_by_agent_id === 'string' ? row.claimed_by_agent_id : null,
-        });
-        return {
-          id,
-          taskKey: String(row.task_key || id),
-          goalId: row.goal_id ? String(row.goal_id) : null,
-          goalKey: goal ? String(goal.goal_key || '') || null : null,
-          goalName: goal ? String(goal.name || '') || null : null,
-          systemKey: goal?.system_id
-            ? systemKeyById.get(String(goal.system_id)) || null
-            : null,
-          parentTaskId: row.parent_task_id ? String(row.parent_task_id) : null,
-          name: String(row.task_name || row.task_key || 'Untitled task'),
-          description: String(row.description || ''),
-          status: String(row.status || 'queued'),
-          executionActorType,
-          activityState,
-          executionModel: String(row.execution_model || 'legacy'),
-          taskRole: String(row.task_role || 'execution'),
-          loopScriptStatus: String(row.loop_script_status || 'missing'),
-          verificationStatus: String(row.verification_status || 'not_started'),
-          requiredCapabilities,
-          occupancy,
-          budget: budget ? {
-            maxInput: Number(budget.max_input || 0),
-            maxOutput: Number(budget.max_output || 0),
-            maxTotal: Number(budget.max_total || 0),
-            inputUsed: Number(budget.input_used || 0),
-            outputUsed: Number(budget.output_used || 0),
-          } : null,
-          authority: authorityByTask.has(id) ? (() => {
-            const authority = authorityByTask.get(id)!;
-            return {
-              parentTaskId: authority.parent_task_id ? String(authority.parent_task_id) : null,
-              allowedSocketCapabilities: asArray(authority.allowed_socket_capabilities).map(String),
-              allowedToolScopes: asArray(authority.allowed_tool_scopes).map(String),
-              repositoryScope: asArray(authority.repository_scope).map(String),
-              resourceScope: asRecord(authority.resource_scope),
-              authorityVersion: Number(authority.authority_version || 1),
-            };
-          })() : null,
-          nextContextOffset: cursorByTask.get(id) || 0,
-          childCount: childCountByParent.get(id) || 0,
-          predicates: predicatesByTask.get(id) || [],
-          events: eventsByTask.get(id) || [],
-          updatedAt: typeof row.updated_at === 'string' ? row.updated_at : null,
-        };
-      })
-      .sort((a, b) => {
-        const priority = (s: string) => s === 'running' ? 0 : s === 'waiting' ? 1 : s === 'queued' ? 2 : 3;
-        return priority(a.status) - priority(b.status) ||
-          String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+    const taskCountByGoal = new Map<string, number>();
+    const rawTasksRows = resolvedTasksRes.ok ? resolvedTasksRes.rows : [];
+    for (const row of rawTasksRows) {
+      if (row.goal_id) {
+        const gid = String(row.goal_id);
+        taskCountByGoal.set(gid, (taskCountByGoal.get(gid) || 0) + 1);
+      }
+    }
+
+    const goalCountByVision = new Map<string, number>();
+    for (const [, vid] of goalToVisionId.entries()) {
+      goalCountByVision.set(vid, (goalCountByVision.get(vid) || 0) + 1);
+    }
+
+    const emittedKeys = new Set<string>();
+    const tasks: WorkSocketTaskRecord[] = [];
+
+    // 1. Canonical Task WorkSockets (all non-cancelled/non-abandoned tasks are valid WorkSockets)
+    for (const row of rawTasksRows) {
+      const id = String(row.id || '');
+      if (!id) continue;
+      const socketKey = `task:${id}`;
+      emittedKeys.add(socketKey);
+      const wsRow = workSocketByKey.get(socketKey);
+      const agentRow = activeAgentBySocketKey.get(socketKey);
+      const goal = row.goal_id ? goalById.get(String(row.goal_id)) : undefined;
+      const visionId = row.goal_id ? goalToVisionId.get(String(row.goal_id)) || null : null;
+      const vision = visionId ? visionById.get(visionId) : undefined;
+      const budget = budgetByTask.get(id);
+      const requiredCapabilities = asArray(row.required_capabilities).map(String);
+      const taskOccupancy = deriveOccupancy(row, nowMs);
+      const occupancy =
+        taskOccupancy.leaseState === 'no_claim' && agentRow
+          ? deriveAgentInstanceOccupancy(agentRow)
+          : taskOccupancy;
+      const executionActorType: 'human' | 'agent' =
+        row.execution_actor_type === 'human' ? 'human' : 'agent';
+      const resolvedStatus = normalizeSocketStatus(row.status, wsRow, agentRow, 'queued');
+      const activityState = deriveTaskActivityState({
+        status: resolvedStatus,
+        blocker: occupancy.blocker,
+        executionActorType,
+        leaseState: occupancy.leaseState,
+        claimedByHumanSubject:
+          typeof row.claimed_by_human_subject === 'string' ? row.claimed_by_human_subject : null,
+        claimedByAgentId:
+          typeof row.claimed_by_agent_id === 'string' ? row.claimed_by_agent_id : null,
       });
+      tasks.push({
+        id,
+        socketType: 'task',
+        taskKey: String(row.task_key || id),
+        visionId,
+        visionKey: vision ? String(vision.vision_key || '') || null : null,
+        visionTitle: vision ? String(vision.title || '') || null : null,
+        goalId: row.goal_id ? String(row.goal_id) : null,
+        goalKey: goal ? String(goal.goal_key || '') || null : null,
+        goalName: goal ? String(goal.name || '') || null : null,
+        systemKey: goal?.system_id
+          ? systemKeyById.get(String(goal.system_id)) || null
+          : null,
+        parentTaskId: row.parent_task_id ? String(row.parent_task_id) : null,
+        name: String(row.task_name || row.task_key || 'Untitled task'),
+        description: String(row.description || ''),
+        status: resolvedStatus,
+        executionActorType,
+        activityState,
+        executionModel: String(row.execution_model || (wsRow ? 'worksocket-v2' : 'legacy')),
+        taskRole: String(row.task_role || 'execution'),
+        loopScriptStatus: String(row.loop_script_status || 'missing'),
+        verificationStatus: String(row.verification_status || 'not_started'),
+        requiredCapabilities,
+        domainTags: extractDomainTags(wsRow),
+        deadlineAt:
+          typeof wsRow?.deadline_at === 'string'
+            ? wsRow.deadline_at
+            : typeof row.due_at === 'string'
+              ? row.due_at
+              : null,
+        socketRegistered: Boolean(wsRow),
+        source: 'supabase',
+        occupancy,
+        budget: budget ? {
+          maxInput: Number(budget.max_input || 0),
+          maxOutput: Number(budget.max_output || 0),
+          maxTotal: Number(budget.max_total || 0),
+          inputUsed: Number(budget.input_used || 0),
+          outputUsed: Number(budget.output_used || 0),
+        } : null,
+        authority: authorityByTask.has(id) ? (() => {
+          const authority = authorityByTask.get(id)!;
+          return {
+            parentTaskId: authority.parent_task_id ? String(authority.parent_task_id) : null,
+            allowedSocketCapabilities: asArray(authority.allowed_socket_capabilities).map(String),
+            allowedToolScopes: asArray(authority.allowed_tool_scopes).map(String),
+            repositoryScope: asArray(authority.repository_scope).map(String),
+            resourceScope: asRecord(authority.resource_scope),
+            authorityVersion: Number(authority.authority_version || 1),
+          };
+        })() : null,
+        nextContextOffset: cursorByTask.get(id) || 0,
+        childCount: (childCountByParent.get(id) || 0) + (socketChildCountByKey.get(socketKey) || 0),
+        predicates: predicatesByTask.get(id) || [],
+        events: eventsByTask.get(id) || [],
+        updatedAt: typeof row.updated_at === 'string' ? row.updated_at : null,
+      });
+    }
+
+    // 2. Canonical Vision WorkSockets
+    if (visionsRes.ok) {
+      for (const v of visionsRes.rows) {
+        const id = String(v.id || '');
+        if (!id) continue;
+        const socketKey = `vision:${id}`;
+        emittedKeys.add(socketKey);
+        const wsRow = workSocketByKey.get(socketKey);
+        const agentRow = activeAgentBySocketKey.get(socketKey);
+        const occupancy = deriveAgentInstanceOccupancy(agentRow);
+        const resolvedStatus = normalizeSocketStatus(v.status, wsRow, agentRow, 'queued');
+        const activityState = deriveTaskActivityState({
+          status: resolvedStatus,
+          blocker: occupancy.blocker,
+          executionActorType: 'agent',
+          leaseState: occupancy.leaseState,
+          claimedByHumanSubject: null,
+          claimedByAgentId: agentRow?.agent_id ? String(agentRow.agent_id) : null,
+        });
+        tasks.push({
+          id,
+          socketType: 'vision',
+          taskKey: String(v.vision_key || id),
+          visionId: id,
+          visionKey: String(v.vision_key || '') || null,
+          visionTitle: String(v.title || '') || null,
+          goalId: null,
+          goalKey: null,
+          goalName: null,
+          systemKey: null,
+          parentTaskId: null,
+          name: String(v.title || v.vision_key || 'Untitled vision'),
+          description: String(v.description || ''),
+          status: resolvedStatus,
+          executionActorType: 'agent',
+          activityState,
+          executionModel: wsRow ? 'worksocket-v2' : 'vision-substrate',
+          taskRole: 'vision_coordinator',
+          loopScriptStatus: 'n/a',
+          verificationStatus: 'not_started',
+          requiredCapabilities: [],
+          domainTags: extractDomainTags(wsRow),
+          deadlineAt: typeof wsRow?.deadline_at === 'string' ? wsRow.deadline_at : null,
+          socketRegistered: Boolean(wsRow),
+          source: 'supabase',
+          occupancy,
+          budget: null,
+          authority: null,
+          nextContextOffset: 0,
+          childCount: Math.max(goalCountByVision.get(id) || 0, socketChildCountByKey.get(socketKey) || 0),
+          predicates: [],
+          events: [],
+          updatedAt:
+            typeof wsRow?.updated_at === 'string'
+              ? wsRow.updated_at
+              : typeof v.updated_at === 'string'
+                ? v.updated_at
+                : null,
+        });
+      }
+    }
+
+    // 3. Canonical Goal WorkSockets
+    if (resolvedGoalsRes.ok) {
+      for (const g of resolvedGoalsRes.rows) {
+        const id = String(g.id || '');
+        if (!id) continue;
+        const socketKey = `goal:${id}`;
+        emittedKeys.add(socketKey);
+        const wsRow = workSocketByKey.get(socketKey);
+        const agentRow = activeAgentBySocketKey.get(socketKey);
+        const visionId = goalToVisionId.get(id) || (wsRow?.parent_socket_type === 'vision' && wsRow.parent_socket_id ? String(wsRow.parent_socket_id) : null);
+        const vision = visionId ? visionById.get(visionId) : undefined;
+        const occupancy = deriveAgentInstanceOccupancy(agentRow);
+        const resolvedStatus = normalizeSocketStatus(g.status, wsRow, agentRow, 'queued');
+        const activityState = deriveTaskActivityState({
+          status: resolvedStatus,
+          blocker: occupancy.blocker,
+          executionActorType: 'agent',
+          leaseState: occupancy.leaseState,
+          claimedByHumanSubject: null,
+          claimedByAgentId: agentRow?.agent_id ? String(agentRow.agent_id) : null,
+        });
+        tasks.push({
+          id,
+          socketType: 'goal',
+          taskKey: String(g.goal_key || id),
+          visionId,
+          visionKey: vision ? String(vision.vision_key || '') || null : null,
+          visionTitle: vision ? String(vision.title || '') || null : null,
+          goalId: id,
+          goalKey: String(g.goal_key || '') || null,
+          goalName: String(g.name || '') || null,
+          systemKey: g.system_id ? systemKeyById.get(String(g.system_id)) || null : null,
+          parentTaskId: visionId,
+          name: String(g.name || g.goal_key || 'Untitled goal'),
+          description: String(g.description || ''),
+          status: resolvedStatus,
+          executionActorType: 'agent',
+          activityState,
+          executionModel: wsRow ? 'worksocket-v2' : 'vision-substrate',
+          taskRole: 'goal_coordinator',
+          loopScriptStatus: 'n/a',
+          verificationStatus: 'not_started',
+          requiredCapabilities: [],
+          domainTags: extractDomainTags(wsRow),
+          deadlineAt:
+            typeof wsRow?.deadline_at === 'string'
+              ? wsRow.deadline_at
+              : typeof g.deadline_at === 'string'
+                ? g.deadline_at
+                : null,
+          socketRegistered: Boolean(wsRow),
+          source: 'supabase',
+          occupancy,
+          budget: null,
+          authority: null,
+          nextContextOffset: 0,
+          childCount: Math.max(taskCountByGoal.get(id) || 0, socketChildCountByKey.get(socketKey) || 0),
+          predicates: [],
+          events: [],
+          updatedAt:
+            typeof wsRow?.updated_at === 'string'
+              ? wsRow.updated_at
+              : typeof g.updated_at === 'string'
+                ? g.updated_at
+                : null,
+        });
+      }
+    }
+
+    // 3b. Unified Dual-Modality WorkNodes (public.work_nodes: vision / goal / task)
+    if (workNodesRes.ok) {
+      const workNodeById = new Map<string, Record<string, unknown>>(
+        workNodesRes.rows.map((row) => [String(row.id || ''), row])
+      );
+      const workNodeChildCount = new Map<string, number>();
+      for (const row of workNodesRes.rows) {
+        const pid = row.parent_id ? String(row.parent_id) : '';
+        if (pid) workNodeChildCount.set(pid, (workNodeChildCount.get(pid) || 0) + 1);
+      }
+
+      for (const wn of workNodesRes.rows) {
+        const id = String(wn.id || '');
+        const level = String(wn.level || '').toLowerCase();
+        if (!id || !['vision', 'goal', 'task'].includes(level)) continue;
+        const socketType = level as WorkSocketType;
+        const socketKey = `${socketType}:${id}`;
+        if (emittedKeys.has(socketKey)) continue;
+        emittedKeys.add(socketKey);
+
+        const wsRow = workSocketByKey.get(socketKey);
+        const agentRow = activeAgentBySocketKey.get(socketKey);
+        const parentNode = wn.parent_id ? workNodeById.get(String(wn.parent_id)) : undefined;
+        const grandParentNode = parentNode?.parent_id ? workNodeById.get(String(parentNode.parent_id)) : undefined;
+        const visionNode =
+          socketType === 'vision'
+            ? wn
+            : String(parentNode?.level || '') === 'vision'
+              ? parentNode
+              : String(grandParentNode?.level || '') === 'vision'
+                ? grandParentNode
+                : undefined;
+        const goalNode =
+          socketType === 'goal'
+            ? wn
+            : String(parentNode?.level || '') === 'goal'
+              ? parentNode
+              : undefined;
+
+        const rawWnStatus = String(wn.status || 'ready').toLowerCase();
+        const mappedWnStatus =
+          rawWnStatus === 'decomposing'
+            ? 'waiting'
+            : rawWnStatus === 'draft'
+              ? 'queued'
+              : rawWnStatus;
+        const resolvedStatus = normalizeSocketStatus(mappedWnStatus, wsRow, agentRow, 'queued');
+
+        const wnOccupancy = deriveOccupancy(
+          {
+            status: resolvedStatus,
+            claimed_by_agent_id: wn.claimed_by ?? null,
+            claimed_by_agent_name: null,
+            claimed_at: wn.claimed_at ?? null,
+            heartbeat_at: wn.updated_at ?? null,
+            claim_expires_at: wn.claim_expires_at ?? null,
+            current_step: wn.socket_kind ? `${String(wn.socket_kind)} socket` : null,
+            blocker: null,
+          },
+          nowMs
+        );
+        const occupancy =
+          wnOccupancy.leaseState === 'no_claim' && agentRow
+            ? deriveAgentInstanceOccupancy(agentRow)
+            : wnOccupancy;
+        const activityState = deriveTaskActivityState({
+          status: resolvedStatus,
+          blocker: occupancy.blocker,
+          executionActorType: 'agent',
+          leaseState: occupancy.leaseState,
+          claimedByHumanSubject: null,
+          claimedByAgentId: wn.claimed_by ? String(wn.claimed_by) : agentRow?.agent_id ? String(agentRow.agent_id) : null,
+        });
+
+        tasks.push({
+          id,
+          socketType,
+          taskKey: String(wn.node_key || id),
+          visionId: visionNode ? String(visionNode.id || '') || null : null,
+          visionKey: visionNode ? String(visionNode.node_key || '') || null : null,
+          visionTitle: visionNode ? String(visionNode.title || '') || null : null,
+          goalId: goalNode ? String(goalNode.id || '') || null : null,
+          goalKey: goalNode ? String(goalNode.node_key || '') || null : null,
+          goalName: goalNode ? String(goalNode.title || '') || null : null,
+          systemKey: wn.system_key ? String(wn.system_key) : null,
+          parentTaskId: wn.parent_id ? String(wn.parent_id) : null,
+          name: String(wn.title || wn.node_key || `Untitled ${socketType}`),
+          description: String(wn.description || ''),
+          status: resolvedStatus,
+          executionActorType: 'agent',
+          activityState,
+          executionModel: 'work-nodes-v2',
+          taskRole: wn.socket_kind === 'decompose' ? `${socketType}_decompose` : 'execution',
+          loopScriptStatus: 'n/a',
+          verificationStatus: resolvedStatus === 'completed' ? 'verified' : 'not_started',
+          requiredCapabilities: [],
+          domainTags: extractDomainTags(wsRow),
+          deadlineAt: typeof wsRow?.deadline_at === 'string' ? wsRow.deadline_at : null,
+          socketRegistered: Boolean(wsRow) || true,
+          source: 'supabase',
+          occupancy,
+          budget: null,
+          authority: null,
+          nextContextOffset: 0,
+          childCount: Math.max(workNodeChildCount.get(id) || 0, socketChildCountByKey.get(socketKey) || 0),
+          predicates: [],
+          events: [],
+          updatedAt: typeof wn.updated_at === 'string' ? wn.updated_at : null,
+        });
+      }
+    }
+
+    // 4. Any additional registered WorkSockets from atax_work_sockets (systems, subsystems, or custom registered sockets)
+    if (workSocketsRes.ok) {
+      for (const wsRow of workSocketsRes.rows) {
+        const rawType = String(wsRow.socket_type || '').toLowerCase();
+        const id = String(wsRow.socket_id || '');
+        if (!id || !['vision', 'goal', 'task', 'system', 'subsystem'].includes(rawType)) continue;
+        const socketType = rawType as WorkSocketType;
+        const socketKey = `${socketType}:${id}`;
+        if (emittedKeys.has(socketKey)) continue;
+        emittedKeys.add(socketKey);
+        const meta = asRecord(wsRow.metadata);
+        const agentRow = activeAgentBySocketKey.get(socketKey);
+        const occupancy = deriveAgentInstanceOccupancy(agentRow);
+        const resolvedStatus = normalizeSocketStatus(wsRow.status, wsRow, agentRow, 'queued');
+        const activityState = deriveTaskActivityState({
+          status: resolvedStatus,
+          blocker: occupancy.blocker,
+          executionActorType: 'agent',
+          leaseState: occupancy.leaseState,
+          claimedByHumanSubject: null,
+          claimedByAgentId: agentRow?.agent_id ? String(agentRow.agent_id) : null,
+        });
+        const label =
+          (typeof meta.title === 'string' && meta.title.trim()) ||
+          (typeof meta.name === 'string' && meta.name.trim()) ||
+          `${socketType}:${id}`;
+        tasks.push({
+          id,
+          socketType,
+          taskKey: (typeof meta.readableKey === 'string' && meta.readableKey.trim()) || `${socketType.toUpperCase()}-${id.slice(0, 8)}`,
+          visionId: wsRow.parent_socket_type === 'vision' && wsRow.parent_socket_id ? String(wsRow.parent_socket_id) : null,
+          visionKey: null,
+          visionTitle: null,
+          goalId: wsRow.parent_socket_type === 'goal' && wsRow.parent_socket_id ? String(wsRow.parent_socket_id) : null,
+          goalKey: null,
+          goalName: null,
+          systemKey: socketType === 'system' ? id : null,
+          parentTaskId: wsRow.parent_socket_id ? String(wsRow.parent_socket_id) : null,
+          name: label,
+          description: typeof meta.description === 'string' ? meta.description : '',
+          status: resolvedStatus,
+          executionActorType: 'agent',
+          activityState,
+          executionModel: 'worksocket-v2',
+          taskRole: `${socketType}_socket`,
+          loopScriptStatus: 'n/a',
+          verificationStatus: 'not_started',
+          requiredCapabilities: [],
+          domainTags: extractDomainTags(wsRow),
+          deadlineAt: typeof wsRow.deadline_at === 'string' ? wsRow.deadline_at : null,
+          socketRegistered: true,
+          source: 'supabase',
+          occupancy,
+          budget: null,
+          authority: null,
+          nextContextOffset: 0,
+          childCount: socketChildCountByKey.get(socketKey) || 0,
+          predicates: [],
+          events: [],
+          updatedAt: typeof wsRow.updated_at === 'string' ? wsRow.updated_at : null,
+        });
+      }
+    }
+
+    const statusPriority = (s: string) =>
+      s === 'running' ? 0 : s === 'waiting' ? 1 : s === 'queued' ? 2 : s === 'blocked' ? 3 : 4;
+    const typePriority = (t?: WorkSocketType) =>
+      t === 'vision' ? 0 : t === 'goal' ? 1 : t === 'task' ? 2 : t === 'system' ? 3 : 4;
+    tasks.sort((a, b) =>
+      statusPriority(a.status) - statusPriority(b.status) ||
+      typePriority(a.socketType) - typePriority(b.socketType) ||
+      String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''))
+    );
 
     const workers: WorkSocketWorkerRecord[] = [];
     if (agentsRes.ok) {
@@ -1520,6 +2022,31 @@ export function createSubstrateService(
           lastSeenAt: typeof row.last_seen_at === 'string' ? row.last_seen_at : null,
           expiresAt: null,
           source: 'agent_registry',
+        });
+      }
+    }
+    if (agentInstancesRes.ok) {
+      for (const row of agentInstancesRes.rows) {
+        const status = String(row.status || '').toLowerCase();
+        const expiresAt = typeof row.expires_at === 'string' ? row.expires_at : null;
+        const notExpired = !expiresAt || Date.parse(expiresAt) > nowMs;
+        const enabled = ['hydrated', 'attached', 'running'].includes(status) && notExpired;
+        const provider = String(row.provider_id || 'agent');
+        const target = row.socket_type ? ` → ${String(row.socket_type)}` : '';
+        workers.push({
+          label: buildOpaqueAgentLabel(row.agent_id, row.model_id, row.updated_at) || 'Agent instance',
+          name: String(row.model_id || 'Transient agent'),
+          role: `${provider} (${status}${target})`,
+          enabled,
+          capabilities: [],
+          lastSeenAt:
+            typeof row.updated_at === 'string'
+              ? row.updated_at
+              : typeof row.attached_at === 'string'
+                ? row.attached_at
+                : null,
+          expiresAt,
+          source: 'agent_instance',
         });
       }
     }

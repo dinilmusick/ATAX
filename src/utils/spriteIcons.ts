@@ -391,7 +391,11 @@ export function resolveNodeSpriteState(input: ResolveNodeSpriteStateInput): Icon
   return 'idle';
 }
 
-export function resolveWorkSocketTaskRole(task: Pick<WorkSocketTaskRecord, 'taskRole' | 'executionActorType' | 'childCount'>): SpriteRoleKey {
+export function resolveWorkSocketTaskRole(task: Pick<WorkSocketTaskRecord, 'socketType' | 'taskRole' | 'executionActorType' | 'childCount'>): SpriteRoleKey {
+  if (task.socketType === 'vision') return 'vision';
+  if (task.socketType === 'goal') return 'goal';
+  if (task.socketType === 'system') return 'system';
+  if (task.socketType === 'subsystem') return 'subsystem';
   const roleLower = (task.taskRole || '').toLowerCase();
   if (task.executionActorType === 'human' || roleLower.includes('human')) {
     return 'worksocket_human_task';
