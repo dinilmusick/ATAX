@@ -86,6 +86,7 @@ export function ProvidersAccountsView({
   const [credentialInput, setCredentialInput] = useState('');
   const [showCredential, setShowCredential] = useState(false);
   const [metadataInput, setMetadataInput] = useState<Record<string, unknown>>({});
+  const [visibleSecretFields, setVisibleSecretFields] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; message: string } | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
@@ -300,7 +301,7 @@ export function ProvidersAccountsView({
 
               <div className="text-xs text-[#B9AA9D]">
                 <label>
-                  Credential
+                  {activeEntry.tokenLabel || 'Credential'}
                   <div className="relative mt-1">
                     <TextInput
                       type={showCredential ? 'text' : 'password'}
@@ -335,6 +336,43 @@ export function ProvidersAccountsView({
 
               {(activeEntry.metadataFields || []).map((field) => {
                 const rawVal = metadataInput[field.key] ?? field.defaultValue ?? '';
+                if (field.type === 'password') {
+                  const isVisible = Boolean(visibleSecretFields[field.key]);
+                  return (
+                    <div key={field.key} className="text-xs text-[#B9AA9D]">
+                      <label>
+                        {field.label}
+                        <div className="relative mt-1">
+                          <TextInput
+                            type={isVisible ? 'text' : 'password'}
+                            autoComplete="new-password"
+                            value={String(rawVal)}
+                            onChange={(e) =>
+                              setMetadataInput((prev) => ({ ...prev, [field.key]: e.target.value }))
+                            }
+                            placeholder={field.placeholder}
+                            className="w-full pr-9 border-[#4A362D] bg-[#160E0C] text-[#F7F3EC] font-mono"
+                          />
+                          <Button
+                            variant="ghost"
+                            size="iconXs"
+                            themeSurface={false}
+                            aria-label={`Toggle ${field.label} visibility`}
+                            onClick={() =>
+                              setVisibleSecretFields((prev) => ({
+                                ...prev,
+                                [field.key]: !prev[field.key],
+                              }))
+                            }
+                            className="absolute right-2 top-2 text-[#8F7B70] hover:text-[#F7F3EC] hover:bg-transparent"
+                          >
+                            {isVisible ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </Button>
+                        </div>
+                      </label>
+                    </div>
+                  );
+                }
                 if (field.type === 'boolean') {
                   return (
                     <label
