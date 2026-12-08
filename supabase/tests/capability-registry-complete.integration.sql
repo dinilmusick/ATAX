@@ -266,8 +266,8 @@ begin
   perform public.atax_mcp_task_set_capabilities_v1(task_uuid, array['edge-deploy']);
 
   res := public.atax_mcp_task_hydrate_v1(task_uuid);
-  if jsonb_array_length(res->'hydrated'->'endpoints') <> 2 then
-    raise exception 'task hydration expected 2 endpoints, got %', res;
+  if jsonb_array_length(res->'hydrated'->'endpoints') <> 3 then
+    raise exception 'task hydration expected 3 endpoints, got %', res;
   end if;
 
   -- 7. Authorization Boundaries
