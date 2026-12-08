@@ -181,3 +181,10 @@ condition = "AND"
 regexTarget = "match"
 paths = ['''tools/atax-mcp/ci-allocation\.test\.mjs$''']
 regexes = ['''(?:cci-secret-good-token-12345|glpat[-]secret-bad-token-123(?:45)?|ghp-secret-token-123456|super-secret-cci-token-999999999)''']
+
+[[allowlists]]
+description = "Historical github-codespaces test commit used deterministic synthetic token fixtures; current tests generate inert fixtures at runtime"
+condition = "AND"
+regexTarget = "match"
+paths = ['''tools/atax-mcp/github-codespaces\.test\.mjs$''']
+regexes = ['''(?:ghp[_]1234567890abcdefghijklmno|ghp[_]testtoken123456789012|ghp[_]supersecrettoken123456|ghp[_]lifecycle_token_1234567890|ghp[_]secret_codespaces_test_token_1234567890|bridge-secret-token-999999|bridge_super_secret_token_1234567890)''']
