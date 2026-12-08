@@ -115,6 +115,8 @@ function defaultState() {
     fieldBreakNodes: [],
     evalNodes: [],
     customEdges: [],
+    brokenProximityEdges: [],
+    autoConnectProximity: true,
     workflows: [],
     workflowCapabilityNodes: [],
     workflowAspectNodes: [],
@@ -179,6 +181,7 @@ export function hasMeaningfulVisualState(candidate = storeState) {
     'fieldBreakNodes',
     'evalNodes',
     'customEdges',
+    'brokenProximityEdges',
     'workflows',
     'workflowCapabilityNodes',
     'workflowAspectNodes',
@@ -242,6 +245,8 @@ function normalizeFullState(parsed) {
     fieldBreakNodes: Array.isArray(parsed.fieldBreakNodes) ? parsed.fieldBreakNodes : base.fieldBreakNodes,
     evalNodes: Array.isArray(parsed.evalNodes) ? parsed.evalNodes : base.evalNodes,
     customEdges: Array.isArray(parsed.customEdges) ? parsed.customEdges : base.customEdges,
+    brokenProximityEdges: Array.isArray(parsed.brokenProximityEdges) ? parsed.brokenProximityEdges : base.brokenProximityEdges,
+    autoConnectProximity: typeof parsed.autoConnectProximity === 'boolean' ? parsed.autoConnectProximity : base.autoConnectProximity,
     workflows: Array.isArray(parsed.workflows) ? parsed.workflows : base.workflows,
     workflowCapabilityNodes: Array.isArray(parsed.workflowCapabilityNodes)
       ? parsed.workflowCapabilityNodes
@@ -367,6 +372,8 @@ export function setVisualState(incoming) {
     fieldBreakNodes: Array.isArray(incoming.fieldBreakNodes) ? incoming.fieldBreakNodes : storeState.fieldBreakNodes,
     evalNodes: Array.isArray(incoming.evalNodes) ? incoming.evalNodes : storeState.evalNodes,
     customEdges: Array.isArray(incoming.customEdges) ? incoming.customEdges : storeState.customEdges,
+    brokenProximityEdges: Array.isArray(incoming.brokenProximityEdges) ? incoming.brokenProximityEdges : storeState.brokenProximityEdges,
+    autoConnectProximity: typeof incoming.autoConnectProximity === 'boolean' ? incoming.autoConnectProximity : storeState.autoConnectProximity,
     workflows: Array.isArray(incoming.workflows) ? incoming.workflows : storeState.workflows,
     workflowCapabilityNodes: Array.isArray(incoming.workflowCapabilityNodes)
       ? incoming.workflowCapabilityNodes
@@ -2986,10 +2993,159 @@ export function addCustomEdge(edge) {
 
 export function deleteCustomEdge(id) {
   const cleanId = assertSafeKey(id, 'edge id');
+  const existing = storeState.customEdges.find((e) => e.id === cleanId) || null;
   const before = storeState.customEdges.length;
   storeState.customEdges = storeState.customEdges.filter((e) => e.id !== cleanId);
+  let suppressedProximity = false;
+  if (cleanId.startsWith('auto-prox:') || cleanId.startsWith('auto-prox-cap:')) {
+    const isCap = cleanId.startsWith('auto-prox-cap:');
+    const prefix = isCap ? 'auto-prox-cap:' : 'auto-prox:';
+    const pair = cleanId.slice(prefix.length).split('->');
+    const source = existing?.source || pair[0] || '';
+    const target = existing?.target || pair[1] || '';
+    const scopeKey = existing?.scopeKey || 'visions:root';
+    if (source && target) {
+      const current = Array.isArray(storeState.brokenProximityEdges) ? storeState.brokenProximityEdges : [];
+      if (!current.some((b) => b.id === cleanId)) {
+        storeState.brokenProximityEdges = [
+          ...current,
+          {
+            id: cleanId,
+            scopeKey,
+            source,
+            target,
+            kind: isCap ? 'capability' : 'sticky_note',
+            brokenBy: 'mcp',
+            brokenAt: new Date().toISOString(),
+          },
+        ];
+      }
+      suppressedProximity = true;
+    }
+  }
   saveStoreToDisk();
-  return { success: true, id: cleanId, deleted: storeState.customEdges.length < before };
+  return {
+    success: true,
+    id: cleanId,
+    deleted: storeState.customEdges.length < before,
+    suppressedProximity,
+  };
+}
+
+export function getAutoConnectProximity() {
+  return storeState.autoConnectProximity !== false;
+}
+
+export function setAutoConnectProximity(enabled) {
+  storeState.autoConnectProximity = Boolean(enabled);
+  saveStoreToDisk();
+  return { success: true, autoConnectProximity: storeState.autoConnectProximity };
+}
+
+export function listBrokenProximityEdges(scopeKey) {
+  const list = Array.isArray(storeState.brokenProximityEdges) ? storeState.brokenProximityEdges : [];
+  if (!scopeKey) return [...list];
+  return list.filter((item) => item.scopeKey === scopeKey);
+}
+
+export function breakProximityEdge(input = {}) {
+  const rawId = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : '';
+  let source = typeof input.source === 'string' && input.source.trim() ? input.source.trim() : '';
+  let target = typeof input.target === 'string' && input.target.trim() ? input.target.trim() : '';
+  let scopeKey = typeof input.scopeKey === 'string' && input.scopeKey.trim() ? input.scopeKey.trim() : 'visions:root';
+  let kind = input.kind === 'capability' ? 'capability' : input.kind === 'sticky_note' ? 'sticky_note' : null;
+
+  if (rawId) {
+    const existingEdge = storeState.customEdges.find((e) => e.id === rawId);
+    if (existingEdge) {
+      source = source || existingEdge.source;
+      target = target || existingEdge.target;
+      scopeKey = input.scopeKey?.trim() || existingEdge.scopeKey || scopeKey;
+    }
+    if (rawId.startsWith('auto-prox-cap:')) {
+      kind = kind || 'capability';
+      const pair = rawId.slice('auto-prox-cap:'.length).split('->');
+      source = source || pair[0] || '';
+      target = target || pair[1] || '';
+    } else if (rawId.startsWith('auto-prox:')) {
+      kind = kind || 'sticky_note';
+      const pair = rawId.slice('auto-prox:'.length).split('->');
+      source = source || pair[0] || '';
+      target = target || pair[1] || '';
+    }
+  }
+
+  if (!source || !target) {
+    throw new Error('breakProximityEdge requires either a valid auto-prox edge id or both source and target node IDs');
+  }
+
+  const resolvedKind = kind || (source.startsWith('semantic-cap:') || source.startsWith('auto-cap:') ? 'capability' : 'sticky_note');
+  const resolvedId = rawId || `${resolvedKind === 'capability' ? 'auto-prox-cap:' : 'auto-prox:'}${source}->${target}`;
+  const cleanScope = assertSafeKey(scopeKey, 'scopeKey');
+
+  const record = {
+    id: resolvedId,
+    scopeKey: cleanScope,
+    source: assertSafeKey(source, 'source'),
+    target: assertSafeKey(target, 'target'),
+    kind: resolvedKind,
+    ...(typeof input.reason === 'string' && input.reason.trim() ? { reason: input.reason.trim().slice(0, 300) } : {}),
+    brokenBy: input.brokenBy === 'ui' ? 'ui' : 'mcp',
+    brokenAt: new Date().toISOString(),
+  };
+
+  const current = Array.isArray(storeState.brokenProximityEdges) ? storeState.brokenProximityEdges : [];
+  const filtered = current.filter(
+    (b) => !(b.id === record.id || (b.scopeKey === record.scopeKey && b.source === record.source && b.target === record.target))
+  );
+  storeState.brokenProximityEdges = [...filtered, record];
+
+  const beforeEdges = storeState.customEdges.length;
+  storeState.customEdges = storeState.customEdges.filter(
+    (e) =>
+      !(
+        e.id === record.id ||
+        (e.scopeKey === record.scopeKey &&
+          e.source === record.source &&
+          e.target === record.target &&
+          (e.id.startsWith('auto-prox:') || e.id.startsWith('auto-prox-cap:')))
+      )
+  );
+  saveStoreToDisk();
+  return {
+    success: true,
+    brokenEdge: record,
+    removedActiveEdge: storeState.customEdges.length < beforeEdges,
+  };
+}
+
+export function restoreProximityEdge(input = {}) {
+  const rawId = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : '';
+  const source = typeof input.source === 'string' && input.source.trim() ? input.source.trim() : '';
+  const target = typeof input.target === 'string' && input.target.trim() ? input.target.trim() : '';
+  const scopeKey = typeof input.scopeKey === 'string' && input.scopeKey.trim() ? input.scopeKey.trim() : '';
+
+  if (!rawId && !(source && target)) {
+    throw new Error('restoreProximityEdge requires either edge id or source and target node IDs');
+  }
+
+  const current = Array.isArray(storeState.brokenProximityEdges) ? storeState.brokenProximityEdges : [];
+  const next = current.filter((b) => {
+    if (rawId && b.id === rawId) return false;
+    if (source && target && b.source === source && b.target === target && (!scopeKey || b.scopeKey === scopeKey)) {
+      return false;
+    }
+    return true;
+  });
+  const restoredCount = current.length - next.length;
+  storeState.brokenProximityEdges = next;
+  saveStoreToDisk();
+  return {
+    success: true,
+    restored: restoredCount > 0,
+    restoredCount,
+    remainingBrokenCount: next.length,
+  };
 }
 
 export function recordTaskWorkflowRunInStore(runResult, actorLabel = 'agent-workflow-runner') {
