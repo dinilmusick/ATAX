@@ -19,6 +19,11 @@ import {
 import {
   SEMANTIC_PROJECTION_VERSION,
   computeSemanticTagSimilarity,
+  computeSemanticFabricDistortion,
+  computeDistortedFabricSimilarity,
+  computeProximityGhostWires,
+  type SemanticFabricDistortion,
+  type ProximityGhostWire,
   projectSemanticTagsTo3D,
 } from '../../shared/semantic-nlp-kernel.mjs';
 import type {
@@ -1610,4 +1615,147 @@ export function computeResponsiveMinimapSize(
   const minPx = isPhoneOrTouch ? 72 : 84;
   const maxPx = isPhoneOrTouch ? 104 : 124;
   return Math.round(Math.max(minPx, Math.min(maxPx, minEdge * ratio)));
+}
+
+export {
+  computeSemanticFabricDistortion,
+  computeDistortedFabricSimilarity,
+  computeProximityGhostWires,
+  type SemanticFabricDistortion,
+  type ProximityGhostWire,
+};
+
+export interface WorkflowSuggestionTarget {
+  id: string;
+  name: string;
+  description?: string;
+  tags?: string[];
+  capabilitySlugs?: string[];
+}
+
+export function deriveWorkflowDomainTags(
+  workflow: WorkflowSuggestionTarget,
+  capabilityTagsBySlug?: Readonly<Record<string, ReadonlyArray<string>>>,
+): EntityDomainTagEntry[] {
+  const corpusParts = [
+    workflow.name || '',
+    workflow.description || '',
+    ...(workflow.tags || []),
+    ...(workflow.capabilitySlugs || []),
+  ];
+  const explicit: string[] = [...(workflow.tags || [])];
+  for (const slug of workflow.capabilitySlugs || []) {
+    const capTags = capabilityTagsBySlug?.[slug];
+    if (Array.isArray(capTags)) explicit.push(...capTags);
+  }
+  const derived = extractContextDomainTags(corpusParts.join(' '), {
+    contextSourceId: `workflow:${workflow.id}`,
+    maxTags: 10,
+  });
+  return mergeEntityDomainTags(explicit, derived, 'context_derived');
+}
+
+export interface FabricSuggestionItem {
+  id: string;
+  kind: 'capability' | 'workflow';
+  targetId: string;
+  slug: string;
+  name: string;
+  description: string;
+  score: number;
+  baseScore: number;
+  fabricBoost: number;
+  matchedTags: string[];
+  fabricMatchedTags: string[];
+  candidateTags: string[];
+  reason: string;
+}
+
+export function suggestCapabilitiesAndWorkflowsInFabric(
+  targetNode: { id: string; title?: string; description?: string; domainTags?: ReadonlyArray<string> },
+  capabilities: ReadonlyArray<CapabilityRecord>,
+  workflows: ReadonlyArray<WorkflowSuggestionTarget>,
+  fabric?: SemanticFabricDistortion | null,
+  options?: { attachedIds?: ReadonlyArray<string>; limit?: number; minScore?: number; includeWorkflows?: boolean },
+): FabricSuggestionItem[] {
+  const limit = Math.max(1, Math.min(24, options?.limit ?? 8));
+  const minScore = Math.max(0, Math.min(1, options?.minScore ?? 0.08));
+  const includeWorkflows = options?.includeWorkflows !== false;
+  const attachedSet = new Set(options?.attachedIds || []);
+
+  const baseTags =
+    Array.isArray(targetNode.domainTags) && targetNode.domainTags.length > 0
+      ? targetNode.domainTags
+      : extractContextDomainTags(`${targetNode.title || ''} ${targetNode.description || ''}`, {
+          contextSourceId: `node:${targetNode.id}`,
+          maxTags: 8,
+        }).map((t) => t.slug);
+
+  const targetPayload = { nodeId: targetNode.id, domainTags: baseTags };
+  const results: FabricSuggestionItem[] = [];
+  const capTagsBySlug: Record<string, string[]> = {};
+
+  for (const cap of capabilities) {
+    if (!cap) continue;
+    const capTags = deriveCapabilityDomainTags(cap).map((t) => t.slug);
+    capTagsBySlug[cap.slug] = capTags;
+    capTagsBySlug[cap.id] = capTags;
+    if (attachedSet.has(cap.id) || attachedSet.has(cap.slug)) continue;
+
+    const cmp = computeDistortedFabricSimilarity(targetPayload, capTags, fabric);
+    if (cmp.similarity < minScore) continue;
+    const parts: string[] = [];
+    if (cmp.fabricMatchedTags.length > 0) parts.push(`Fabric-warped tags: ${cmp.fabricMatchedTags.slice(0, 3).join(', ')}`);
+    if (cmp.matchedTags.length > 0) parts.push(`Matched: ${cmp.matchedTags.slice(0, 3).join(', ')}`);
+    if (parts.length === 0) parts.push(`64D fabric resonance ${(cmp.similarity * 100).toFixed(0)}%`);
+
+    results.push({
+      id: `suggest:capability:${cap.id}`,
+      kind: 'capability',
+      targetId: cap.id,
+      slug: cap.slug,
+      name: cap.name,
+      description: cap.description || '',
+      score: cmp.similarity,
+      baseScore: cmp.baseSimilarity,
+      fabricBoost: cmp.fabricBoost,
+      matchedTags: cmp.matchedTags,
+      fabricMatchedTags: cmp.fabricMatchedTags,
+      candidateTags: capTags,
+      reason: parts.join(' · '),
+    });
+  }
+
+  if (includeWorkflows) {
+    for (const wf of workflows) {
+      if (!wf || attachedSet.has(wf.id)) continue;
+      const wfTags = deriveWorkflowDomainTags(wf, capTagsBySlug).map((t) => t.slug);
+      const cmp = computeDistortedFabricSimilarity(targetPayload, wfTags, fabric);
+      if (cmp.similarity < minScore) continue;
+      const parts: string[] = [];
+      if (cmp.fabricMatchedTags.length > 0) parts.push(`Fabric-warped tags: ${cmp.fabricMatchedTags.slice(0, 3).join(', ')}`);
+      if (cmp.matchedTags.length > 0) parts.push(`Matched: ${cmp.matchedTags.slice(0, 3).join(', ')}`);
+      if (parts.length === 0) parts.push(`64D workflow resonance ${(cmp.similarity * 100).toFixed(0)}%`);
+
+      results.push({
+        id: `suggest:workflow:${wf.id}`,
+        kind: 'workflow',
+        targetId: wf.id,
+        slug: wf.id,
+        name: wf.name,
+        description: wf.description || '',
+        score: cmp.similarity,
+        baseScore: cmp.baseSimilarity,
+        fabricBoost: cmp.fabricBoost,
+        matchedTags: cmp.matchedTags,
+        fabricMatchedTags: cmp.fabricMatchedTags,
+        candidateTags: wfTags,
+        reason: parts.join(' · '),
+      });
+    }
+  }
+
+  return results
+    .sort((a, b) => b.score - a.score || b.fabricBoost - a.fabricBoost || a.name.localeCompare(b.name))
+    .slice(0, limit);
 }
