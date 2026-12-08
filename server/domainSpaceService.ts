@@ -19,9 +19,17 @@ import {
   persistVisualStateToSupabase,
 } from './visualStateSync.ts';
 import {
+  computeScopeFabricAndGhostWires,
+  createBrain,
+  deleteBrain,
+  ensureNodeAnimationSeeds,
   getVisualState,
+  listBrains,
+  listWorkflows,
   mergeCapabilitiesWithStore,
+  resolveBrainScopeKey,
   setVisualState,
+  updateBrain,
 } from '../tools/atax-mcp/visual-store.mjs';
 import {
   DOMAIN_ENTITY_TYPES,
@@ -37,6 +45,9 @@ import {
   resolveVisionTagEntries,
   searchDomainSpace,
   suggestCapabilitiesForVision,
+  suggestCapabilitiesAndWorkflowsInFabric,
+  computeSemanticFabricDistortion,
+  computeProximityGhostWires,
   type SearchableDomainEntity,
 } from '../src/utils/domainSpace';
 import type {
@@ -150,6 +161,28 @@ export async function dispatchDomainSpaceRequest(
   }
 
   const method = request.method.toUpperCase();
+
+  // 1b. GET /api/domain-space/brains
+  if (url.pathname === '/api/domain-space/brains' && method === 'GET') {
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    const brains = listBrains();
+    return { status: 200, body: { brains, count: brains.length } };
+  }
+
+  // 1c. DELETE /api/domain-space/brains/:id
+  if (url.pathname.startsWith('/api/domain-space/brains/') && method === 'DELETE') {
+    const brainId = decodeURIComponent(url.pathname.slice('/api/domain-space/brains/'.length)).trim();
+    if (!brainId) return { status: 400, body: { error: 'Brain ID is required.' } };
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    try {
+      const deleted = deleteBrain(brainId);
+      if (!deleted) return { status: 404, body: { error: `Brain not found: ${brainId}` } };
+      await persistVisualStateToSupabase(env).catch(() => undefined);
+      return { status: 200, body: { deleted: true, id: brainId, brains: listBrains() } };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Unable to delete brain.' } };
+    }
+  }
 
   // 1. GET /api/domain-space/tags
   if (url.pathname === '/api/domain-space/tags' && method === 'GET') {
@@ -567,12 +600,81 @@ export async function dispatchDomainSpaceRequest(
       minScore,
     });
 
+    const scopeKey =
+      typeof body.scopeKey === 'string' && body.scopeKey.trim()
+        ? body.scopeKey.trim()
+        : resolveBrainScopeKey(typeof body.brainId === 'string' ? body.brainId : undefined);
+    const includeWorkflows = body.includeWorkflows !== false;
+    const rawWorkflows = Array.isArray(body.workflows) ? body.workflows : listWorkflows();
+    const visualState = getVisualState();
+    const wfCapNodes = Array.isArray(visualState.workflowCapabilityNodes)
+      ? visualState.workflowCapabilityNodes
+      : [];
+    const workflowTargets = rawWorkflows.map((wf: Record<string, unknown>) => ({
+      id: String(wf.id || ''),
+      name: String(wf.name || wf.id || ''),
+      description: typeof wf.description === 'string' ? wf.description : '',
+      tags: Array.isArray(wf.tags) ? wf.tags.map(String) : [],
+      capabilitySlugs: wfCapNodes
+        .filter((n: Record<string, unknown>) => n.workflowId === wf.id)
+        .map((n: Record<string, unknown>) => String(n.capabilitySlug || n.capabilityId || ''))
+        .filter(Boolean),
+    }));
+
+    const externalNodes = Array.isArray(body.scopeNodes)
+      ? (body.scopeNodes as Array<Record<string, unknown>>)
+      : [
+          {
+            id: targetVision.id,
+            kind: 'vision',
+            title: targetVision.title,
+            x: targetVision.domainCoordinate?.x ?? 0,
+            y: targetVision.domainCoordinate?.y ?? 0,
+            domainTags: resolveVisionTagEntries(targetVision).map((t) => t.slug),
+          },
+        ];
+    const scopeSummary = computeScopeFabricAndGhostWires(scopeKey, externalNodes, {
+      focusNodeId: targetVision.id,
+    });
+    const fabricSuggestions = suggestCapabilitiesAndWorkflowsInFabric(
+      {
+        id: targetVision.id,
+        title: targetVision.title,
+        description: targetVision.description,
+        domainTags: resolveVisionTagEntries(targetVision).map((t) => t.slug),
+      },
+      capabilities,
+      workflowTargets,
+      scopeSummary.fabric,
+      {
+        attachedIds: attachedCapabilityIds,
+        limit: Math.max(limit, 8),
+        minScore: Math.min(minScore, 0.08),
+        includeWorkflows,
+      },
+    );
+    const workflowSuggestions = fabricSuggestions.filter((item) => item.kind === 'workflow');
+    const nodeFabricState = scopeSummary.fabric?.nodeStatesById?.[targetVision.id] || null;
+
     return {
       status: 200,
       body: {
         visionId: targetVision.id,
+        scopeKey,
         emptyCapabilitiesHandle: attachedCapabilityIds.length === 0,
         suggestions,
+        workflowSuggestions,
+        fabricSuggestions,
+        fabricDistortion: {
+          enabled: scopeSummary.fabricEnabled,
+          dims: 64,
+          distortedTagCount: scopeSummary.fabric?.distortedTagCount ?? 0,
+          pairPullCount: scopeSummary.fabric?.pairPullCount ?? 0,
+          nodeDistortionMagnitude: nodeFabricState?.distortionMagnitude ?? 0,
+          effectiveTags: nodeFabricState?.effectiveTags ?? [],
+          pulledBy: nodeFabricState?.pulledBy ?? [],
+        },
+        ghostWires: scopeSummary.ghostWires,
         autoAttach: false,
       },
     };
@@ -651,6 +753,81 @@ export async function dispatchDomainSpaceRequest(
         persisted: persist,
       },
     };
+  }
+
+  // 7. POST /api/domain-space/brains
+  if (url.pathname === '/api/domain-space/brains' && method === 'POST') {
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    try {
+      const brain = createBrain({
+        name: typeof body.name === 'string' ? body.name : undefined,
+        description: typeof body.description === 'string' ? body.description : undefined,
+        color: typeof body.color === 'string' ? body.color : undefined,
+        tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
+      });
+      await persistVisualStateToSupabase(env).catch(() => undefined);
+      return { status: 201, body: { brain, brains: listBrains() } };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Unable to create brain.' } };
+    }
+  }
+
+  // 8. PATCH /api/domain-space/brains/:id
+  if (url.pathname.startsWith('/api/domain-space/brains/') && (method === 'PATCH' || method === 'PUT')) {
+    const brainId = decodeURIComponent(url.pathname.slice('/api/domain-space/brains/'.length)).trim();
+    if (!brainId) return { status: 400, body: { error: 'Brain ID is required.' } };
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    const updated = updateBrain(brainId, {
+      name: typeof body.name === 'string' ? body.name : undefined,
+      description: typeof body.description === 'string' ? body.description : undefined,
+      color: typeof body.color === 'string' ? body.color : undefined,
+      tags: Array.isArray(body.tags) ? body.tags.map(String) : undefined,
+    });
+    if (!updated) return { status: 404, body: { error: `Brain not found: ${brainId}` } };
+    await persistVisualStateToSupabase(env).catch(() => undefined);
+    return { status: 200, body: { brain: updated, brains: listBrains() } };
+  }
+
+  // 9. POST /api/domain-space/node-seeds
+  if (url.pathname === '/api/domain-space/node-seeds' && method === 'POST') {
+    const nodeIds = Array.isArray(body.nodeIds) ? body.nodeIds.map(String) : [];
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    const seeds = ensureNodeAnimationSeeds(nodeIds);
+    await persistVisualStateToSupabase(env).catch(() => undefined);
+    return { status: 200, body: { seeds } };
+  }
+
+  // 10. POST /api/domain-space/fabric-distortion
+  if (url.pathname === '/api/domain-space/fabric-distortion' && method === 'POST') {
+    const scopeKey =
+      typeof body.scopeKey === 'string' && body.scopeKey.trim()
+        ? body.scopeKey.trim()
+        : resolveBrainScopeKey(typeof body.brainId === 'string' ? body.brainId : undefined);
+    const nodes = Array.isArray(body.nodes) ? (body.nodes as Array<Record<string, unknown>>) : [];
+    const edges = Array.isArray(body.edges) ? (body.edges as Array<{ source: string; target: string; weight?: number }>) : [];
+    const focusNodeId = typeof body.focusNodeId === 'string' ? body.focusNodeId : null;
+    if (nodes.length > 0) {
+      const fabric = computeSemanticFabricDistortion(nodes as any, edges);
+      const ghostWires = computeProximityGhostWires(nodes as any, edges, { focusNodeId });
+      return {
+        status: 200,
+        body: {
+          scopeKey,
+          fabricEnabled: true,
+          fabric: {
+            dims: fabric.dims,
+            distortedTagCount: fabric.distortedTagCount,
+            pairPullCount: fabric.pairPullCount,
+            warpedTagPairs: fabric.warpedTagPairs,
+            nodeStatesById: fabric.nodeStatesById,
+          },
+          ghostWires,
+        },
+      };
+    }
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    const computed = computeScopeFabricAndGhostWires(scopeKey, [], { focusNodeId });
+    return { status: 200, body: computed };
   }
 
   return { status: 404, body: { error: 'Domain space route not found.' } };
