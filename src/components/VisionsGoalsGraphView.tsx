@@ -5749,11 +5749,235 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
     return [...edges, ...portalEdges];
   }, [edges, activePortals]);
 
+  useEffect(() => {
+    const ids = renderedNodes.map((n) => n.id).filter((id) => !nodeSeeds[id]);
+    if (ids.length === 0) return;
+    let cancelled = false;
+    fetch('/api/domain-space/node-seeds', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeIds: ids }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.seeds && typeof data.seeds === 'object') {
+          setNodeSeeds((prev) => ({ ...prev, ...data.seeds }));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setNodeSeeds((prev) => {
+            const next = { ...prev };
+            for (const id of ids) {
+              if (!next[id]) {
+                let h = 2166136261;
+                for (let i = 0; i < id.length; i += 1) {
+                  h ^= id.charCodeAt(i);
+                  h = Math.imul(h, 16777619) >>> 0;
+                }
+                next[id] = (h % 999983) + 1;
+              }
+            }
+            return next;
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [renderedNodes, nodeSeeds]);
+
+  const fabricNodesInput = useMemo(() => {
+    return renderedNodes
+      .filter((n) => n.type === 'visionNode' || n.type === 'goalNode' || n.type === 'taskNode' || n.type === 'stickyNoteNode')
+      .map((n) => {
+        const d = (n.data || {}) as Record<string, unknown>;
+        const kind =
+          n.type === 'stickyNoteNode'
+            ? 'sticky_note'
+            : n.type === 'visionNode'
+              ? 'vision'
+              : n.type === 'goalNode'
+                ? 'goal'
+                : 'task';
+        const tags = Array.isArray(d.domainTags) ? (d.domainTags as string[]) : [];
+        return {
+          id: n.id,
+          kind,
+          noteType: typeof d.noteType === 'string' ? d.noteType : undefined,
+          title: String(d.title || d.name || n.id),
+          x: n.position.x,
+          y: n.position.y,
+          width: typeof n.width === 'number' ? n.width : 240,
+          height: typeof n.height === 'number' ? n.height : 140,
+          domainTags: tags,
+        };
+      });
+  }, [renderedNodes]);
+
+  const activeScopeEdges = useMemo(
+    () => customEdges.filter((e) => e.scopeKey === scopeKey),
+    [customEdges, scopeKey],
+  );
+
+  const isFabricScope = navScope.level === 'root' || navScope.level === 'vision';
+
+  const activeSemanticFabric = useMemo(() => {
+    if (!isFabricScope || fabricNodesInput.length === 0) return null;
+    return computeSemanticFabricDistortion(fabricNodesInput, activeScopeEdges);
+  }, [isFabricScope, fabricNodesInput, activeScopeEdges]);
+
+  const proximityGhostWires = useMemo(() => {
+    if (fabricNodesInput.length < 2) return [];
+    return computeProximityGhostWires(fabricNodesInput, activeScopeEdges, {
+      magneticRadius: 340,
+      maxWires: 8,
+    });
+  }, [fabricNodesInput, activeScopeEdges]);
+
+  const selectedNodeAnchor = useMemo(() => {
+    if (!selectedItem || (selectedItem.kind !== 'vision' && selectedItem.kind !== 'goal')) {
+      return null;
+    }
+    const found = renderedNodes.find((n) => n.id === selectedItem.data.id);
+    if (!found) return null;
+    return {
+      id: found.id,
+      title: selectedItem.data.title,
+      kind: selectedItem.kind,
+      x: found.position.x,
+      y: found.position.y,
+      width: typeof found.width === 'number' ? found.width : 260,
+      height: typeof found.height === 'number' ? found.height : 140,
+    };
+  }, [selectedItem, renderedNodes]);
+
+  useEffect(() => {
+    if (!selectedNodeAnchor && predictiveActive) {
+      setPredictiveActive(false);
+      setPredictiveScenarioIndex(0);
+    }
+  }, [selectedNodeAnchor, predictiveActive]);
+
+  const predictiveSuggestions = useMemo<PredictiveCapabilitySuggestion[]>(() => {
+    if (!selectedItem || (selectedItem.kind !== 'vision' && selectedItem.kind !== 'goal')) {
+      return [];
+    }
+    const attachedIds = attachedCapabilities
+      .filter((a) => a.scopeKey === scopeKey)
+      .map((a) => a.targetId);
+    const workflowTargets = workflows.map((wf) => ({
+      id: wf.id,
+      name: wf.name,
+      description: wf.description || '',
+      tags: [],
+      capabilitySlugs: [],
+    }));
+    const raw = suggestCapabilitiesAndWorkflowsInFabric(
+      {
+        id: selectedItem.data.id,
+        title: selectedItem.data.title,
+        description: selectedItem.data.description,
+        domainTags: selectedItem.data.domainTags || [],
+      },
+      capabilities,
+      workflowTargets,
+      activeSemanticFabric,
+      { attachedIds, limit: 12, minScore: 0.06, includeWorkflows: true },
+    );
+    return raw.map((item) => ({
+      id: item.id,
+      kind: item.kind,
+      targetId: item.targetId,
+      slug: item.slug,
+      name: item.name,
+      description: item.description,
+      score: item.score,
+      baseScore: item.baseScore,
+      fabricBoost: item.fabricBoost,
+      matchedTags: item.matchedTags,
+      fabricMatchedTags: item.fabricMatchedTags,
+      reason: item.reason,
+    }));
+  }, [selectedItem, capabilities, workflows, attachedCapabilities, scopeKey, activeSemanticFabric]);
+
+  const handleSolidifyGhostWire = useCallback(
+    (wire: { source: string; target: string; sourceHandle: string; targetHandle: string; label: string }) => {
+      const edgeId = `edge-ghost-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const nextEdge: CustomEdgeItem = {
+        id: edgeId,
+        scopeKey,
+        source: wire.source,
+        target: wire.target,
+        sourceHandle: wire.sourceHandle,
+        targetHandle: wire.targetHandle,
+        label: wire.label,
+      };
+      setCustomEdges((prev) => {
+        if (prev.some((e) => e.scopeKey === scopeKey && e.source === wire.source && e.target === wire.target)) {
+          return prev;
+        }
+        const next = [...prev, nextEdge];
+        saveCustomEdges(next);
+        return next;
+      });
+    },
+    [scopeKey],
+  );
+
+  const handleSolidifySuggestion = useCallback(
+    (suggestion: PredictiveCapabilitySuggestion) => {
+      if (!selectedNodeAnchor) return;
+      const attachId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const x = Math.round(selectedNodeAnchor.x + (selectedNodeAnchor.width ?? 260) + 120);
+      const y = Math.round(selectedNodeAnchor.y + (Math.random() * 80 - 40));
+      const newAttachment: AttachedCapabilityItem = {
+        id: attachId,
+        scopeKey,
+        kind: suggestion.kind,
+        targetId: suggestion.targetId,
+        targetSlug: suggestion.slug,
+        title: suggestion.name,
+        description: suggestion.description || '',
+        x,
+        y,
+      };
+      setAttachedCapabilities((prev) => {
+        const next = [...prev, newAttachment];
+        saveAttachedCapabilities(next);
+        return next;
+      });
+      const newEdge: CustomEdgeItem = {
+        id: `edge-cap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        scopeKey,
+        source: attachId,
+        target: selectedNodeAnchor.id,
+        sourceHandle: 'out',
+        targetHandle: 'in-cap:capabilities',
+        label: suggestion.kind === 'workflow' ? 'workflow' : 'capability',
+      };
+      setCustomEdges((prev) => {
+        const next = [...prev, newEdge];
+        saveCustomEdges(next);
+        return next;
+      });
+    },
+    [selectedNodeAnchor, scopeKey],
+  );
+
+  const handleSolidifyAllSuggestions = useCallback(
+    (visible: PredictiveCapabilitySuggestion[]) => {
+      for (const s of visible) handleSolidifySuggestion(s);
+      setPredictiveActive(false);
+    },
+    [handleSolidifySuggestion],
+  );
+
   if (loading && !substrateData) {
     return (
       <div className="flex flex-col items-center justify-center w-full h-[calc(100vh-112px)] min-h-[680px] bg-[#140D0B] text-[#D8CFC2]">
         <Loader2 className="w-8 h-8 text-[#DF6B3B] animate-spin mb-3" />
-        <p className="font-mono text-xs tracking-wider">Loading Visions Substrate...</p>
+        <p className="font-mono text-xs tracking-wider">Loading Brain Substrate...</p>
       </div>
     );
   }
@@ -6209,230 +6433,6 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
       </div>
     );
   };
-
-  useEffect(() => {
-    const ids = renderedNodes.map((n) => n.id).filter((id) => !nodeSeeds[id]);
-    if (ids.length === 0) return;
-    let cancelled = false;
-    fetch('/api/domain-space/node-seeds', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nodeIds: ids }),
-    })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!cancelled && data?.seeds && typeof data.seeds === 'object') {
-          setNodeSeeds((prev) => ({ ...prev, ...data.seeds }));
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setNodeSeeds((prev) => {
-            const next = { ...prev };
-            for (const id of ids) {
-              if (!next[id]) {
-                let h = 2166136261;
-                for (let i = 0; i < id.length; i += 1) {
-                  h ^= id.charCodeAt(i);
-                  h = Math.imul(h, 16777619) >>> 0;
-                }
-                next[id] = (h % 999983) + 1;
-              }
-            }
-            return next;
-          });
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [renderedNodes, nodeSeeds]);
-
-  const fabricNodesInput = useMemo(() => {
-    return renderedNodes
-      .filter((n) => n.type === 'visionNode' || n.type === 'goalNode' || n.type === 'taskNode' || n.type === 'stickyNoteNode')
-      .map((n) => {
-        const d = (n.data || {}) as Record<string, unknown>;
-        const kind =
-          n.type === 'stickyNoteNode'
-            ? 'sticky_note'
-            : n.type === 'visionNode'
-              ? 'vision'
-              : n.type === 'goalNode'
-                ? 'goal'
-                : 'task';
-        const tags = Array.isArray(d.domainTags) ? (d.domainTags as string[]) : [];
-        return {
-          id: n.id,
-          kind,
-          noteType: typeof d.noteType === 'string' ? d.noteType : undefined,
-          title: String(d.title || d.name || n.id),
-          x: n.position.x,
-          y: n.position.y,
-          width: typeof n.width === 'number' ? n.width : 240,
-          height: typeof n.height === 'number' ? n.height : 140,
-          domainTags: tags,
-        };
-      });
-  }, [renderedNodes]);
-
-  const activeScopeEdges = useMemo(
-    () => customEdges.filter((e) => e.scopeKey === scopeKey),
-    [customEdges, scopeKey],
-  );
-
-  const isFabricScope = navScope.level === 'root' || navScope.level === 'vision';
-
-  const activeSemanticFabric = useMemo(() => {
-    if (!isFabricScope || fabricNodesInput.length === 0) return null;
-    return computeSemanticFabricDistortion(fabricNodesInput, activeScopeEdges);
-  }, [isFabricScope, fabricNodesInput, activeScopeEdges]);
-
-  const proximityGhostWires = useMemo(() => {
-    if (fabricNodesInput.length < 2) return [];
-    return computeProximityGhostWires(fabricNodesInput, activeScopeEdges, {
-      magneticRadius: 340,
-      maxWires: 8,
-    });
-  }, [fabricNodesInput, activeScopeEdges]);
-
-  const selectedNodeAnchor = useMemo(() => {
-    if (!selectedItem || (selectedItem.kind !== 'vision' && selectedItem.kind !== 'goal')) {
-      return null;
-    }
-    const found = renderedNodes.find((n) => n.id === selectedItem.data.id);
-    if (!found) return null;
-    return {
-      id: found.id,
-      title: selectedItem.data.title,
-      kind: selectedItem.kind,
-      x: found.position.x,
-      y: found.position.y,
-      width: typeof found.width === 'number' ? found.width : 260,
-      height: typeof found.height === 'number' ? found.height : 140,
-    };
-  }, [selectedItem, renderedNodes]);
-
-  useEffect(() => {
-    if (!selectedNodeAnchor && predictiveActive) {
-      setPredictiveActive(false);
-      setPredictiveScenarioIndex(0);
-    }
-  }, [selectedNodeAnchor, predictiveActive]);
-
-  const predictiveSuggestions = useMemo<PredictiveCapabilitySuggestion[]>(() => {
-    if (!selectedItem || (selectedItem.kind !== 'vision' && selectedItem.kind !== 'goal')) {
-      return [];
-    }
-    const attachedIds = attachedCapabilities
-      .filter((a) => a.scopeKey === scopeKey)
-      .map((a) => a.targetId);
-    const workflowTargets = workflows.map((wf) => ({
-      id: wf.id,
-      name: wf.name,
-      description: wf.description || '',
-      tags: [],
-      capabilitySlugs: [],
-    }));
-    const raw = suggestCapabilitiesAndWorkflowsInFabric(
-      {
-        id: selectedItem.data.id,
-        title: selectedItem.data.title,
-        description: selectedItem.data.description,
-        domainTags: selectedItem.data.domainTags || [],
-      },
-      capabilities,
-      workflowTargets,
-      activeSemanticFabric,
-      { attachedIds, limit: 12, minScore: 0.06, includeWorkflows: true },
-    );
-    return raw.map((item) => ({
-      id: item.id,
-      kind: item.kind,
-      targetId: item.targetId,
-      slug: item.slug,
-      name: item.name,
-      description: item.description,
-      score: item.score,
-      baseScore: item.baseScore,
-      fabricBoost: item.fabricBoost,
-      matchedTags: item.matchedTags,
-      fabricMatchedTags: item.fabricMatchedTags,
-      reason: item.reason,
-    }));
-  }, [selectedItem, capabilities, workflows, attachedCapabilities, scopeKey, activeSemanticFabric]);
-
-  const handleSolidifyGhostWire = useCallback(
-    (wire: { source: string; target: string; sourceHandle: string; targetHandle: string; label: string }) => {
-      const edgeId = `edge-ghost-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const nextEdge: CustomEdgeItem = {
-        id: edgeId,
-        scopeKey,
-        source: wire.source,
-        target: wire.target,
-        sourceHandle: wire.sourceHandle,
-        targetHandle: wire.targetHandle,
-        label: wire.label,
-      };
-      setCustomEdges((prev) => {
-        if (prev.some((e) => e.scopeKey === scopeKey && e.source === wire.source && e.target === wire.target)) {
-          return prev;
-        }
-        const next = [...prev, nextEdge];
-        saveCustomEdges(next);
-        return next;
-      });
-    },
-    [scopeKey],
-  );
-
-  const handleSolidifySuggestion = useCallback(
-    (suggestion: PredictiveCapabilitySuggestion) => {
-      if (!selectedNodeAnchor) return;
-      const attachId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const x = Math.round(selectedNodeAnchor.x + (selectedNodeAnchor.width ?? 260) + 120);
-      const y = Math.round(selectedNodeAnchor.y + (Math.random() * 80 - 40));
-      const newAttachment: AttachedCapabilityItem = {
-        id: attachId,
-        scopeKey,
-        kind: suggestion.kind,
-        targetId: suggestion.targetId,
-        targetSlug: suggestion.slug,
-        title: suggestion.name,
-        description: suggestion.description || '',
-        x,
-        y,
-      };
-      setAttachedCapabilities((prev) => {
-        const next = [...prev, newAttachment];
-        saveAttachedCapabilities(next);
-        return next;
-      });
-      const newEdge: CustomEdgeItem = {
-        id: `edge-cap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        scopeKey,
-        source: attachId,
-        target: selectedNodeAnchor.id,
-        sourceHandle: 'out',
-        targetHandle: 'in-cap:capabilities',
-        label: suggestion.kind === 'workflow' ? 'workflow' : 'capability',
-      };
-      setCustomEdges((prev) => {
-        const next = [...prev, newEdge];
-        saveCustomEdges(next);
-        return next;
-      });
-    },
-    [selectedNodeAnchor, scopeKey],
-  );
-
-  const handleSolidifyAllSuggestions = useCallback(
-    (visible: PredictiveCapabilitySuggestion[]) => {
-      for (const s of visible) handleSolidifySuggestion(s);
-      setPredictiveActive(false);
-    },
-    [handleSolidifySuggestion],
-  );
 
   const hasVisibleNodes = nodes.some(
     (n) => n.type !== 'stickyNoteNode' && n.type !== 'groupBoxNode'

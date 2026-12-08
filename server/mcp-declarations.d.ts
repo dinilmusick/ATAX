@@ -51,4 +51,14 @@ declare module '*.mjs' {
   export const addCustomDomainNode: (item: any) => any;
   export const deleteCustomDomainNode: (id: string) => boolean;
   export const computeScopeFabricAndGhostWires: (scopeKey: string, externalNodes?: any[], options?: any) => any;
+  export const getBrainDefinition: (idOrScopeKey: string) => any;
+  export const getWorkingBrain: () => any;
+  export const mountBrainIntoWorking: (input: any) => any;
+  export const unmountBrainFromWorking: (brainId: string) => any;
+  export const ejectWorkingBrain: (options?: any) => any;
+  export const promoteWorkingBrainToLongTerm: (input?: any) => any;
+  export const listWorkingBrainHistory: () => any[];
+  export const restoreWorkingBrainFromHistory: (historyId: string) => any;
+  export const upsertWorkingBrainMask: (input: any) => any;
+  export const deleteWorkingBrainMask: (maskId: string) => any;
 }

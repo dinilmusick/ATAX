@@ -1392,16 +1392,57 @@ export interface ActiveAgentsSubstrateResponse {
   fetchedAt: string;
 }
 
+export type BrainKind = 'long_term' | 'working' | 'episodic';
+export type BrainMountOp = 'add' | 'subtract';
+
+export interface BrainMountRecord {
+  brainId: string;
+  name: string;
+  color?: string;
+  op: BrainMountOp;
+  weight: number;
+  mountedAt: string;
+}
+
+export interface BrainDistortionMask {
+  id: string;
+  name: string;
+  anchorTags: string[];
+  intensity: number;
+  radius: number;
+  invert: boolean;
+  targetBrainId: string | null;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BrainDistortionDeltaSummary {
+  dims: number;
+  pinnedTagCount: number;
+  pinnedTags: string[];
+  tagDeltas64: Record<string, number[]>;
+  warpPairs: Array<{ tagA: string; tagB: string; strength: number; source: 'proximity' | 'edge' }>;
+  versionHash: string;
+}
+
 export interface BrainGraphRecord {
   id: string;
   name: string;
   description: string;
+  kind?: BrainKind;
   scopeKey: string;
   color: string;
   tags: string[];
   isDefault?: boolean;
+  mounts?: BrainMountRecord[];
+  masks?: BrainDistortionMask[];
+  distortion?: BrainDistortionDeltaSummary;
+  pinnedTagCount?: number;
   createdAt: string;
   updatedAt: string;
+  archivedAt?: string;
+  expiresAt?: string;
 }
 
 export interface PredictiveCapabilitySuggestion {

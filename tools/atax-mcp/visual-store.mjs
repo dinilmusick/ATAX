@@ -22,6 +22,17 @@ import {
   computeProximityGhostWires,
 } from '../../shared/semantic-nlp-kernel.mjs';
 import {
+  EPISODIC_RETENTION_DAYS,
+  EPISODIC_RETENTION_MS,
+  WORKING_BRAIN_SCOPE_PREFIX,
+  buildBrainDefinition,
+  composeBrainDistortions,
+  extractSparseDistortionDelta,
+  normalizeBrainMount,
+  normalizeBrainMask,
+  pruneEpisodicHistory,
+} from '../../shared/brain-definition.mjs';
+import {
   normalizeCapabilityEndpoints,
   validateCapabilityEndpoint,
 } from '../../shared/capability-endpoints.mjs';
@@ -129,6 +140,8 @@ function defaultState() {
     agentAttention: null,
     coRecallEdges: [],
     brains: [],
+    workingBrain: null,
+    workingBrainHistory: [],
     nodeSeeds: {},
   };
 }
@@ -176,6 +189,7 @@ export function hasMeaningfulVisualState(candidate = storeState) {
     'customCapabilities',
     'deletedCapabilityIds',
     'brains',
+    'workingBrainHistory',
   ];
   for (const key of arrayFields) {
     if (Array.isArray(candidate[key]) && candidate[key].length > 0) return true;
@@ -283,6 +297,8 @@ function normalizeFullState(parsed) {
         : null,
     coRecallEdges: Array.isArray(parsed.coRecallEdges) ? parsed.coRecallEdges : base.coRecallEdges,
     brains: Array.isArray(parsed.brains) ? parsed.brains : base.brains,
+    workingBrain: parsed.workingBrain && typeof parsed.workingBrain === 'object' && !Array.isArray(parsed.workingBrain) ? parsed.workingBrain : null,
+    workingBrainHistory: pruneEpisodicHistory(Array.isArray(parsed.workingBrainHistory) ? parsed.workingBrainHistory : []),
     nodeSeeds:
       parsed.nodeSeeds && typeof parsed.nodeSeeds === 'object' && !Array.isArray(parsed.nodeSeeds)
         ? { ...parsed.nodeSeeds }
@@ -383,6 +399,10 @@ export function setVisualState(incoming) {
     agentAttention: incoming.agentAttention !== undefined ? incoming.agentAttention : storeState.agentAttention,
     coRecallEdges: Array.isArray(incoming.coRecallEdges) ? incoming.coRecallEdges : storeState.coRecallEdges,
     brains: Array.isArray(incoming.brains) ? incoming.brains : storeState.brains,
+    workingBrain: incoming.workingBrain !== undefined ? incoming.workingBrain : storeState.workingBrain,
+    workingBrainHistory: Array.isArray(incoming.workingBrainHistory)
+      ? pruneEpisodicHistory(incoming.workingBrainHistory)
+      : storeState.workingBrainHistory,
     nodeSeeds:
       incoming.nodeSeeds && typeof incoming.nodeSeeds === 'object' && !Array.isArray(incoming.nodeSeeds)
         ? { ...storeState.nodeSeeds, ...incoming.nodeSeeds }
@@ -3492,9 +3512,429 @@ export function computeScopeFabricAndGhostWires(scopeKey, externalNodes = [], op
 
   const allNodes = Array.from(byId.values());
   const fabricEnabled = isSemanticFabricScope(key);
-  const fabric = fabricEnabled
+  const localFabric = fabricEnabled
     ? computeSemanticFabricDistortion(allNodes, edges, { proximityRadius: options.proximityRadius, edgeBoost: options.edgeBoost })
     : null;
+
+  let fabric = localFabric;
+  const wb = storeState.workingBrain;
+  const isWorkingScope = Boolean(wb && wb.scopeKey === key);
+  const matchingLongTerm = !isWorkingScope
+    ? (storeState.brains || []).find((b) => b.scopeKey === key)
+    : null;
+  const activeMounts = isWorkingScope
+    ? (Array.isArray(wb.mounts) ? wb.mounts : [])
+    : (Array.isArray(matchingLongTerm?.mounts) ? matchingLongTerm.mounts : []);
+  const activeMasks = isWorkingScope
+    ? (Array.isArray(wb.masks) ? wb.masks : [])
+    : (Array.isArray(matchingLongTerm?.masks) ? matchingLongTerm.masks : []);
+
+  if (fabricEnabled && (activeMounts.length > 0 || activeMasks.length > 0)) {
+    const mountedItems = activeMounts
+      .map((m) => {
+        if (m.brainId === matchingLongTerm?.id) return null;
+        const def = getBrainDefinition(m.brainId);
+        if (!def) return null;
+        return {
+          brainId: m.brainId,
+          name: def.name || m.name,
+          op: m.op,
+          weight: m.weight,
+          distortion: def.distortion,
+        };
+      })
+      .filter(Boolean);
+    fabric = composeBrainDistortions(localFabric, mountedItems, activeMasks);
+  }
+
   const ghostWires = computeProximityGhostWires(allNodes, edges, { magneticRadius: options.magneticRadius, focusNodeId: options.focusNodeId, maxWires: options.maxWires });
   return { scopeKey: key, fabricEnabled, nodeCount: allNodes.length, fabric, ghostWires };
+}
+
+function collectGraphSliceForScope(scopeKey) {
+  const key = String(scopeKey || DEFAULT_BRAIN_SCOPE_KEY);
+  const scopePos = storeState.savedPositions?.[key] || {};
+  const nodeLayouts = {};
+  for (const [nodeId, pos] of Object.entries(scopePos)) {
+    if (!pos || typeof pos !== 'object') continue;
+    const entry = { x: Number(pos.x) || 0, y: Number(pos.y) || 0 };
+    if (storeState.nodeSeeds?.[nodeId]) entry.seed = storeState.nodeSeeds[nodeId];
+    nodeLayouts[nodeId] = entry;
+  }
+  return {
+    viewport: storeState.savedViewports?.[key] || null,
+    nodeLayouts,
+    customNodes: (storeState.customDomainNodes || []).filter((n) => n.scopeKey === key),
+    stickyNotes: (storeState.stickyNotes || []).filter((n) => n.scopeKey === key && !n.archived),
+    edges: (storeState.customEdges || []).filter((e) => e.scopeKey === key),
+    attachedCapabilities: (storeState.attachedCapabilities || []).filter((c) => c.scopeKey === key),
+    groupBoxes: (storeState.groupBoxes || []).filter((g) => g.scopeKey === key),
+    branchingNodes: (storeState.branchingNodes || []).filter((b) => b.scopeKey === key),
+  };
+}
+
+function clearScopeGraphData(scopeKey) {
+  const key = String(scopeKey || '');
+  if (!key || key === DEFAULT_BRAIN_SCOPE_KEY) return;
+  storeState.stickyNotes = (storeState.stickyNotes || []).filter((n) => n.scopeKey !== key);
+  storeState.groupBoxes = (storeState.groupBoxes || []).filter((g) => g.scopeKey !== key);
+  storeState.branchingNodes = (storeState.branchingNodes || []).filter((b) => b.scopeKey !== key);
+  storeState.customDomainNodes = (storeState.customDomainNodes || []).filter((n) => n.scopeKey !== key);
+  storeState.attachedCapabilities = (storeState.attachedCapabilities || []).filter((c) => c.scopeKey !== key);
+  storeState.customEdges = (storeState.customEdges || []).filter((e) => e.scopeKey !== key);
+  if (storeState.savedPositions?.[key]) delete storeState.savedPositions[key];
+  if (storeState.savedViewports?.[key]) delete storeState.savedViewports[key];
+}
+
+function hydrateScopeGraphData(targetScopeKey, graphSlice = {}) {
+  const key = String(targetScopeKey || '');
+  if (!key) return;
+  clearScopeGraphData(key);
+  if (graphSlice.viewport) {
+    if (!storeState.savedViewports) storeState.savedViewports = {};
+    storeState.savedViewports[key] = { ...graphSlice.viewport };
+  }
+  if (graphSlice.nodeLayouts && typeof graphSlice.nodeLayouts === 'object') {
+    if (!storeState.savedPositions) storeState.savedPositions = {};
+    storeState.savedPositions[key] = {};
+    for (const [nodeId, layout] of Object.entries(graphSlice.nodeLayouts)) {
+      if (!layout || typeof layout !== 'object') continue;
+      storeState.savedPositions[key][nodeId] = { x: Number(layout.x) || 0, y: Number(layout.y) || 0 };
+      if (Number.isFinite(Number(layout.seed))) {
+        if (!storeState.nodeSeeds) storeState.nodeSeeds = {};
+        storeState.nodeSeeds[nodeId] = Number(layout.seed);
+      }
+    }
+  }
+  const cloneScoped = (arr) =>
+    (Array.isArray(arr) ? arr : []).map((item) => ({ ...item, scopeKey: key }));
+  if (Array.isArray(graphSlice.customNodes) && graphSlice.customNodes.length > 0) {
+    storeState.customDomainNodes = [...(storeState.customDomainNodes || []), ...cloneScoped(graphSlice.customNodes)];
+  }
+  if (Array.isArray(graphSlice.stickyNotes) && graphSlice.stickyNotes.length > 0) {
+    storeState.stickyNotes = [...(storeState.stickyNotes || []), ...cloneScoped(graphSlice.stickyNotes)];
+  }
+  if (Array.isArray(graphSlice.edges) && graphSlice.edges.length > 0) {
+    storeState.customEdges = [...(storeState.customEdges || []), ...cloneScoped(graphSlice.edges)];
+  }
+  if (Array.isArray(graphSlice.attachedCapabilities) && graphSlice.attachedCapabilities.length > 0) {
+    storeState.attachedCapabilities = [...(storeState.attachedCapabilities || []), ...cloneScoped(graphSlice.attachedCapabilities)];
+  }
+  if (Array.isArray(graphSlice.groupBoxes) && graphSlice.groupBoxes.length > 0) {
+    storeState.groupBoxes = [...(storeState.groupBoxes || []), ...cloneScoped(graphSlice.groupBoxes)];
+  }
+  if (Array.isArray(graphSlice.branchingNodes) && graphSlice.branchingNodes.length > 0) {
+    storeState.branchingNodes = [...(storeState.branchingNodes || []), ...cloneScoped(graphSlice.branchingNodes)];
+  }
+}
+
+function createFreshWorkingBrainRecord(overrides = {}) {
+  const now = new Date().toISOString();
+  const id = overrides.id || randomShortId('working');
+  return {
+    id,
+    name: typeof overrides.name === 'string' && overrides.name.trim() ? overrides.name.trim().slice(0, 120) : 'Working Brain',
+    description: typeof overrides.description === 'string'
+      ? overrides.description.trim().slice(0, 512)
+      : 'Temporary short-term workspace composing mounted long-term Brain distortions.',
+    kind: 'working',
+    scopeKey: `${WORKING_BRAIN_SCOPE_PREFIX}${id}`,
+    color: typeof overrides.color === 'string' && overrides.color.trim() ? overrides.color.trim().slice(0, 32) : '#38BDF8',
+    tags: Array.isArray(overrides.tags) ? overrides.tags : [],
+    isDefault: false,
+    mounts: Array.isArray(overrides.mounts) ? overrides.mounts.map(normalizeBrainMount).filter(Boolean) : [],
+    masks: Array.isArray(overrides.masks) ? overrides.masks.map(normalizeBrainMask).filter(Boolean) : [],
+    createdAt: overrides.createdAt || now,
+    updatedAt: now,
+  };
+}
+
+function ensureWorkingBrainRecord() {
+  if (!storeState.workingBrain || typeof storeState.workingBrain !== 'object' || !storeState.workingBrain.id) {
+    storeState.workingBrain = createFreshWorkingBrainRecord();
+  }
+  if (!Array.isArray(storeState.workingBrain.mounts)) {
+    storeState.workingBrain.mounts = [];
+  }
+  if (!Array.isArray(storeState.workingBrain.masks)) {
+    storeState.workingBrain.masks = [];
+  }
+  return storeState.workingBrain;
+}
+
+export function getBrainDefinition(idOrScopeKey) {
+  const key = String(idOrScopeKey || '').trim();
+  if (!key) return null;
+
+  const wb = storeState.workingBrain;
+  if (wb && (wb.id === key || wb.scopeKey === key || key === 'working')) {
+    const graphSlice = collectGraphSliceForScope(wb.scopeKey);
+    const { fabric } = computeScopeFabricAndGhostWires(wb.scopeKey);
+    const distortion = extractSparseDistortionDelta(fabric);
+    return buildBrainDefinition({ ...wb, kind: 'working', distortion }, graphSlice, fabric);
+  }
+
+  const hist = pruneEpisodicHistory(storeState.workingBrainHistory || []);
+  const archived = hist.find((h) => h.id === key || h.scopeKey === key);
+  if (archived) {
+    return buildBrainDefinition({ ...archived, kind: 'episodic' }, archived.graph || {}, null);
+  }
+
+  const longTerm = getBrain(key);
+  if (!longTerm) return null;
+  const scopeKey = longTerm.scopeKey || DEFAULT_BRAIN_SCOPE_KEY;
+  const graphSlice = collectGraphSliceForScope(scopeKey);
+  const { fabric } = computeScopeFabricAndGhostWires(scopeKey);
+  return buildBrainDefinition({ ...longTerm, kind: 'long_term' }, graphSlice, fabric);
+}
+
+export function getWorkingBrain() {
+  const wb = ensureWorkingBrainRecord();
+  const def = getBrainDefinition(wb.id);
+  const summary = buildBrainSummary(wb);
+  return {
+    ...summary,
+    kind: 'working',
+    mounts: wb.mounts || [],
+    masks: wb.masks || [],
+    distortion: def?.distortion || extractSparseDistortionDelta(null),
+    definition: def,
+  };
+}
+
+export function mountBrainIntoWorking(input = {}) {
+  const wb = ensureWorkingBrainRecord();
+  const brainId = String(input.brainId || input.id || '').trim();
+  if (!brainId) throw new Error('brainId is required to mount into Working Brain.');
+  const target = getBrain(brainId);
+  if (!target) throw new Error(`Long-term Brain not found: ${brainId}`);
+
+  const mount = normalizeBrainMount({
+    brainId: target.id,
+    name: target.name,
+    color: target.color,
+    op: input.op === 'subtract' ? 'subtract' : 'add',
+    weight: input.weight ?? 1.0,
+    mountedAt: new Date().toISOString(),
+  });
+
+  const existingIdx = wb.mounts.findIndex((m) => m.brainId === target.id);
+  if (existingIdx >= 0) {
+    wb.mounts[existingIdx] = mount;
+  } else {
+    wb.mounts.push(mount);
+  }
+  wb.updatedAt = new Date().toISOString();
+  saveStoreToDisk();
+  return getWorkingBrain();
+}
+
+export function unmountBrainFromWorking(brainId) {
+  const wb = ensureWorkingBrainRecord();
+  const cleanId = String(brainId || '').trim();
+  const before = wb.mounts.length;
+  wb.mounts = wb.mounts.filter((m) => m.brainId !== cleanId);
+  if (wb.mounts.length !== before) {
+    wb.updatedAt = new Date().toISOString();
+    saveStoreToDisk();
+  }
+  return getWorkingBrain();
+}
+
+export function upsertWorkingBrainMask(input = {}) {
+  const wb = ensureWorkingBrainRecord();
+  const mask = normalizeBrainMask(input);
+  if (!mask || mask.anchorTags.length === 0) {
+    throw new Error('At least one anchor tag is required to define a semantic zone mask.');
+  }
+  const idx = wb.masks.findIndex((m) => m.id === mask.id);
+  if (idx >= 0) {
+    wb.masks[idx] = { ...wb.masks[idx], ...mask, createdAt: wb.masks[idx].createdAt || mask.createdAt, updatedAt: new Date().toISOString() };
+  } else {
+    wb.masks.push(mask);
+  }
+  wb.updatedAt = new Date().toISOString();
+  saveStoreToDisk();
+  return { mask: wb.masks.find((m) => m.id === mask.id), workingBrain: getWorkingBrain() };
+}
+
+export function deleteWorkingBrainMask(maskId) {
+  const wb = ensureWorkingBrainRecord();
+  const cleanId = String(maskId || '').trim();
+  const before = wb.masks.length;
+  wb.masks = wb.masks.filter((m) => m.id !== cleanId);
+  if (wb.masks.length === before) return null;
+  wb.updatedAt = new Date().toISOString();
+  saveStoreToDisk();
+  return { deleted: true, id: cleanId, workingBrain: getWorkingBrain() };
+}
+
+export function listWorkingBrainHistory() {
+  const pruned = pruneEpisodicHistory(storeState.workingBrainHistory || []);
+  if (pruned.length !== (storeState.workingBrainHistory || []).length) {
+    storeState.workingBrainHistory = pruned;
+    saveStoreToDisk();
+  }
+  return pruned.map((entry) => ({
+    id: entry.id,
+    name: entry.name,
+    description: entry.description,
+    kind: 'episodic',
+    scopeKey: entry.scopeKey,
+    color: entry.color,
+    tags: entry.tags || [],
+    mounts: entry.mounts || [],
+    masks: entry.masks || [],
+    pinnedTagCount: entry.distortion?.pinnedTagCount ?? 0,
+    customVisionCount: (entry.graph?.customNodes || []).filter((n) => n.domainKind === 'vision').length,
+    stickyNoteCount: (entry.graph?.stickyNotes || []).length,
+    edgeCount: (entry.graph?.edges || []).length,
+    createdAt: entry.createdAt,
+    updatedAt: entry.updatedAt,
+    archivedAt: entry.archivedAt,
+    expiresAt: entry.expiresAt,
+  }));
+}
+
+export function ejectWorkingBrain(options = {}) {
+  const current = ensureWorkingBrainRecord();
+  const def = getBrainDefinition(current.id);
+  const nowMs = Date.now();
+  const archivedAt = new Date(nowMs).toISOString();
+  const expiresAt = new Date(nowMs + EPISODIC_RETENTION_MS).toISOString();
+
+  const hasContent =
+    (current.mounts && current.mounts.length > 0) ||
+    (current.masks && current.masks.length > 0) ||
+    (def?.graph?.customNodes?.length || 0) > 0 ||
+    (def?.graph?.stickyNotes?.length || 0) > 0 ||
+    (def?.graph?.edges?.length || 0) > 0 ||
+    (def?.distortion?.pinnedTagCount || 0) > 0;
+
+  let archivedEntry = null;
+  if (hasContent && options.skipArchive !== true) {
+    archivedEntry = {
+      ...def,
+      kind: 'episodic',
+      name: typeof options.archiveName === 'string' && options.archiveName.trim()
+        ? options.archiveName.trim().slice(0, 120)
+        : current.name,
+      archivedAt,
+      expiresAt,
+    };
+    storeState.workingBrainHistory = pruneEpisodicHistory([
+      archivedEntry,
+      ...(storeState.workingBrainHistory || []),
+    ], nowMs, EPISODIC_RETENTION_DAYS);
+  }
+
+  clearScopeGraphData(current.scopeKey);
+  storeState.workingBrain = createFreshWorkingBrainRecord({
+    name: options.nextName || 'Working Brain',
+    description: options.nextDescription,
+  });
+  saveStoreToDisk();
+
+  return {
+    ejected: true,
+    archived: archivedEntry,
+    workingBrain: getWorkingBrain(),
+    history: listWorkingBrainHistory(),
+  };
+}
+
+export function promoteWorkingBrainToLongTerm(input = {}) {
+  const wb = ensureWorkingBrainRecord();
+  const def = getBrainDefinition(wb.id);
+  const name = typeof input.name === 'string' && input.name.trim()
+    ? input.name.trim().slice(0, 120)
+    : `${wb.name} Snapshot`;
+  const description = typeof input.description === 'string' && input.description.trim()
+    ? input.description.trim().slice(0, 512)
+    : wb.description || 'Promoted from Working Brain.';
+  const tags = Array.isArray(input.tags) && input.tags.length > 0
+    ? input.tags
+    : Array.from(new Set([...(wb.tags || []), ...(def?.distortion?.pinnedTags || [])])).slice(0, 16);
+
+  const created = createBrain({
+    name,
+    description,
+    color: input.color || wb.color || '#10B981',
+    tags,
+  });
+
+  // Preserve the Working Brain's graph slice inside the newly created Long-Term Brain
+  if (def?.graph) {
+    hydrateScopeGraphData(created.scopeKey, def.graph);
+  }
+  // Record mount lineage (with weights) and semantic zone masks on the stored Long-Term Brain record
+  const idx = (storeState.brains || []).findIndex((b) => b.id === created.id);
+  if (idx >= 0 && ((Array.isArray(wb.mounts) && wb.mounts.length > 0) || (Array.isArray(wb.masks) && wb.masks.length > 0))) {
+    storeState.brains[idx] = {
+      ...storeState.brains[idx],
+      mounts: (wb.mounts || []).map((m) => ({ ...m })),
+      masks: (wb.masks || []).map((m) => ({ ...m })),
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  saveStoreToDisk();
+
+  return {
+    promoted: true,
+    brain: getBrain(created.id),
+    definition: getBrainDefinition(created.id),
+    brains: listBrains(),
+  };
+}
+
+export function restoreWorkingBrainFromHistory(historyId) {
+  const cleanId = String(historyId || '').trim();
+  const pruned = pruneEpisodicHistory(storeState.workingBrainHistory || []);
+  const target = pruned.find((h) => h.id === cleanId);
+  if (!target) return null;
+
+  // Archive current working brain if it has content
+  const current = ensureWorkingBrainRecord();
+  const currentDef = getBrainDefinition(current.id);
+  const currentHasContent =
+    (current.mounts && current.mounts.length > 0) ||
+    (currentDef?.graph?.customNodes?.length || 0) > 0 ||
+    (currentDef?.graph?.stickyNotes?.length || 0) > 0 ||
+    (currentDef?.graph?.edges?.length || 0) > 0;
+
+  let nextHistory = pruned.filter((h) => h.id !== cleanId);
+  if (currentHasContent) {
+    const nowMs = Date.now();
+    nextHistory = pruneEpisodicHistory([
+      {
+        ...currentDef,
+        kind: 'episodic',
+        archivedAt: new Date(nowMs).toISOString(),
+        expiresAt: new Date(nowMs + EPISODIC_RETENTION_MS).toISOString(),
+      },
+      ...nextHistory,
+    ], nowMs, EPISODIC_RETENTION_DAYS);
+  }
+
+  clearScopeGraphData(current.scopeKey);
+  const restored = createFreshWorkingBrainRecord({
+    name: target.name || 'Working Brain',
+    description: target.description || '',
+    color: target.color || '#38BDF8',
+    tags: target.tags || [],
+    mounts: target.mounts || [],
+    masks: target.masks || [],
+  });
+  storeState.workingBrain = restored;
+  storeState.workingBrainHistory = nextHistory;
+  if (target.graph) {
+    hydrateScopeGraphData(restored.scopeKey, target.graph);
+  }
+  saveStoreToDisk();
+
+  return {
+    restored: true,
+    workingBrain: getWorkingBrain(),
+    history: listWorkingBrainHistory(),
+  };
 }

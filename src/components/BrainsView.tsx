@@ -1,8 +1,22 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Brain, Plus, Trash2, Sparkles, ArrowRight, Layers, StickyNote, GitCommitHorizontal } from 'lucide-react';
+import {
+  Brain,
+  Plus,
+  Minus,
+  Trash2,
+  Sparkles,
+  History,
+  LogOut,
+  BookmarkPlus,
+  RotateCcw,
+  X,
+  Cpu,
+  Sliders,
+} from 'lucide-react';
 import { DndTileGrid, SortableTile } from './DndTileGrid';
 import { VisionsGoalsGraphView } from './VisionsGoalsGraphView';
-import type { BrainGraphRecord } from '../types/substrate';
+import { WorkingBrainMixerPanel } from './WorkingBrainMixerPanel';
+import type { BrainDistortionMask, BrainGraphRecord, BrainMountOp } from '../types/substrate';
 import { Button } from './ui/Button';
 
 interface BrainSummaryRecord extends BrainGraphRecord {
@@ -18,10 +32,25 @@ const FALLBACK_DEFAULT_BRAIN: BrainSummaryRecord = {
   id: 'brain-default',
   name: 'Primary Brain',
   description: 'Default semantic vision graph and 64D spatial memory substrate.',
+  kind: 'long_term',
   scopeKey: 'visions:root',
   color: '#E04819',
   tags: [],
   isDefault: true,
+  createdAt: new Date(0).toISOString(),
+  updatedAt: new Date(0).toISOString(),
+};
+
+const FALLBACK_WORKING_BRAIN: BrainSummaryRecord = {
+  id: 'working-default',
+  name: 'Working Brain',
+  description: 'Temporary short-term workspace composing mounted long-term Brain distortions.',
+  kind: 'working',
+  scopeKey: 'visions:working:working-default',
+  color: '#38BDF8',
+  tags: [],
+  mounts: [],
+  isDefault: false,
   createdAt: new Date(0).toISOString(),
   updatedAt: new Date(0).toISOString(),
 };
@@ -33,8 +62,15 @@ export interface BrainsViewProps {
 
 export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps) {
   const [brains, setBrains] = useState<BrainSummaryRecord[]>([FALLBACK_DEFAULT_BRAIN]);
+  const [workingBrain, setWorkingBrain] = useState<BrainSummaryRecord>(FALLBACK_WORKING_BRAIN);
+  const [history, setHistory] = useState<BrainSummaryRecord[]>([]);
+  const [showHistory, setShowHistory] = useState(false);
+  const [showMixer, setShowMixer] = useState(false);
   const [activeBrain, setActiveBrain] = useState<BrainSummaryRecord | null>(null);
   const [isCreating, setIsCreating] = useState(false);
+  const [isPromoting, setIsPromoting] = useState(false);
+  const [promoteName, setPromoteName] = useState('');
+  const [promoteDesc, setPromoteDesc] = useState('');
   const [newName, setNewName] = useState('');
   const [newDescription, setNewDescription] = useState('');
   const [newTags, setNewTags] = useState('');
@@ -52,6 +88,12 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
         setBrains(data.brains);
       } else {
         setBrains([FALLBACK_DEFAULT_BRAIN]);
+      }
+      if (data?.workingBrain) {
+        setWorkingBrain(data.workingBrain);
+      }
+      if (Array.isArray(data?.history)) {
+        setHistory(data.history);
       }
     } catch {
       setBrains((prev) => (prev.length > 0 ? prev : [FALLBACK_DEFAULT_BRAIN]));
@@ -123,6 +165,133 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
     }
   };
 
+  const handleMountIntoWorking = async (
+    e: React.MouseEvent,
+    brainId: string,
+    op: BrainMountOp,
+    weight = 1.0,
+  ) => {
+    e.stopPropagation();
+    setError(null);
+    try {
+      const res = await fetch('/api/domain-space/brains/working/mount', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ brainId, op, weight }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Failed to mount Brain');
+      if (data?.workingBrain) setWorkingBrain(data.workingBrain);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to mount Brain');
+    }
+  };
+
+  const handleUnmountFromWorking = async (e: React.MouseEvent, brainId: string) => {
+    e.stopPropagation();
+    setError(null);
+    try {
+      const res = await fetch('/api/domain-space/brains/working/unmount', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ brainId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Failed to unmount Brain');
+      if (data?.workingBrain) setWorkingBrain(data.workingBrain);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to unmount Brain');
+    }
+  };
+
+  const handleUpsertMask = async (mask: Partial<BrainDistortionMask> & { anchorTags: string[] }) => {
+    setError(null);
+    try {
+      const res = await fetch('/api/domain-space/brains/working/masks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(mask),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Failed to save mask');
+      if (data?.workingBrain) setWorkingBrain(data.workingBrain);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save semantic zone mask');
+    }
+  };
+
+  const handleDeleteMask = async (maskId: string) => {
+    setError(null);
+    try {
+      const res = await fetch(`/api/domain-space/brains/working/masks/${encodeURIComponent(maskId)}`, {
+        method: 'DELETE',
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Failed to delete mask');
+      if (data?.workingBrain) setWorkingBrain(data.workingBrain);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to delete semantic zone mask');
+    }
+  };
+
+  const handleEjectWorking = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setError(null);
+    try {
+      const res = await fetch('/api/domain-space/brains/working/eject', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Failed to eject Working Brain');
+      if (data?.workingBrain) setWorkingBrain(data.workingBrain);
+      if (Array.isArray(data?.history)) setHistory(data.history);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to eject Working Brain');
+    }
+  };
+
+  const handlePromoteWorking = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = promoteName.trim();
+    if (!trimmed) return;
+    setError(null);
+    try {
+      const res = await fetch('/api/domain-space/brains/working/promote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: trimmed,
+          description: promoteDesc.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Failed to promote Working Brain');
+      if (Array.isArray(data?.brains)) setBrains(data.brains);
+      setPromoteName('');
+      setPromoteDesc('');
+      setIsPromoting(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save as Long-Term Brain');
+    }
+  };
+
+  const handleRestoreEpisodic = async (historyId: string) => {
+    setError(null);
+    try {
+      const res = await fetch(`/api/domain-space/brains/history/${encodeURIComponent(historyId)}/restore`, {
+        method: 'POST',
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Failed to restore episodic Brain');
+      if (data?.workingBrain) setWorkingBrain(data.workingBrain);
+      if (Array.isArray(data?.history)) setHistory(data.history);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to restore episodic Brain');
+    }
+  };
+
   if (activeBrain) {
     return (
       <VisionsGoalsGraphView
@@ -139,6 +308,8 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
     );
   }
 
+  const mountedList = workingBrain.mounts || [];
+
   return (
     <div className="flex-1 flex flex-col gap-4" data-testid="brains-tile-menu">
       <div className="flex flex-wrap items-center justify-between gap-3 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] px-4 py-3 rounded-sm">
@@ -146,19 +317,23 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
           <div className="w-9 h-9 rounded-sm border border-[var(--atax-theme-accent)]/50 bg-[var(--atax-theme-accent-soft)] flex items-center justify-center text-[var(--atax-theme-accent)]">
             <Brain className="w-5 h-5" />
           </div>
-          <div>
-            <h1 className="font-display text-base font-bold uppercase tracking-[0.12em] text-[var(--atax-theme-node-text)]">
-              Brains
-            </h1>
-            <p className="font-mono text-[11px] text-[var(--atax-theme-text-muted)]">
-              Double-click any Brain tile to enter its 64D semantic vision graph
-            </p>
-          </div>
+          <h1 className="font-display text-base font-bold uppercase tracking-[0.12em] text-[var(--atax-theme-node-text)]">
+            Brains
+          </h1>
         </div>
 
         <div className="flex items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setShowHistory((v) => !v)}
+            className="gap-1.5 font-mono text-xs uppercase tracking-wider"
+          >
+            <History className="w-3.5 h-3.5" />
+            30d History ({history.length})
+          </Button>
           <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)] px-2 py-1 border border-[var(--atax-theme-node-border)] rounded-xs">
-            {brains.length} {brains.length === 1 ? 'Brain' : 'Brains'}
+            {brains.length} Long-Term
           </span>
           <Button
             variant="accent"
@@ -178,6 +353,211 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
         </div>
       )}
 
+      {/* Working Brain (Short-Term Composable Workspace) */}
+      <div
+        data-testid="working-brain-deck"
+        onDoubleClick={() => setActiveBrain(workingBrain)}
+        className="border border-sky-500/45 bg-[var(--atax-theme-canvas-panel)] rounded-sm p-3.5 flex flex-col gap-3 cursor-pointer hover:border-sky-400 transition-colors"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-sm border border-sky-400/50 bg-sky-500/15 flex items-center justify-center text-sky-400 shrink-0">
+              <Cpu className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="font-display text-sm font-bold uppercase tracking-wider text-[var(--atax-theme-node-text)] truncate">
+                  {workingBrain.name}
+                </span>
+                <span className="font-mono text-[9px] uppercase px-1.5 py-0.5 rounded-xs border border-sky-400/40 bg-sky-500/10 text-sky-300">
+                  Short-Term
+                </span>
+                {(workingBrain.distortion?.pinnedTagCount ?? 0) > 0 && (
+                  <span className="font-mono text-[9px] uppercase text-[var(--atax-theme-text-muted)]">
+                    {workingBrain.distortion?.pinnedTagCount} warped tags
+                  </span>
+                )}
+              </div>
+              <p className="font-mono text-[10px] text-[var(--atax-theme-text-muted)] truncate">
+                {workingBrain.description}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setActiveBrain(workingBrain)}
+              className="font-mono text-[11px] uppercase"
+            >
+              Open
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setShowMixer(true)}
+              title="Open Working Brain Weight Mixer & Semantic Zone Masks"
+              className="gap-1 font-mono text-[11px] uppercase text-sky-300"
+            >
+              <Sliders className="w-3.5 h-3.5" />
+              Mixer &amp; Masks ({(workingBrain.masks || []).filter((m) => m.enabled).length})
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                setPromoteName(mountedList.length > 0 ? mountedList.map((m) => m.name).join(' + ') : 'Custom Brain');
+                setPromoteDesc(workingBrain.description || '');
+                setIsPromoting((v) => !v);
+              }}
+              title="Save Working Brain as a permanent Long-Term Brain"
+              className="gap-1 font-mono text-[11px] uppercase"
+            >
+              <BookmarkPlus className="w-3.5 h-3.5" />
+              Save Long-Term
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={(e) => void handleEjectWorking(e)}
+              title="Eject Working Brain into 30-day episodic history and start fresh"
+              className="gap-1 font-mono text-[11px] uppercase"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Eject
+            </Button>
+          </div>
+        </div>
+
+        {/* Mounted Long-Term Brain Distortions (Add / Subtract Algebra) */}
+        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[var(--atax-theme-node-border)]" onClick={(e) => e.stopPropagation()}>
+          <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)] mr-1">
+            Mounted Distortions:
+          </span>
+          {mountedList.length === 0 ? (
+            <span className="font-mono text-[10px] text-[var(--atax-theme-text-muted)]/80">
+              None — use + or − on any Long-Term Brain tile below to compose context
+            </span>
+          ) : (
+            mountedList.map((m) => {
+              const isSub = m.op === 'subtract';
+              return (
+                <span
+                  key={m.brainId}
+                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-xs border font-mono text-[10px] ${
+                    isSub
+                      ? 'border-rose-500/50 bg-rose-500/10 text-rose-200'
+                      : 'border-emerald-500/50 bg-emerald-500/10 text-emerald-200'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    title={isSub ? 'Switch to Add (+)' : 'Switch to Subtract (−)'}
+                    onClick={(e) => void handleMountIntoWorking(e, m.brainId, isSub ? 'add' : 'subtract', m.weight)}
+                    className="font-bold cursor-pointer hover:underline"
+                  >
+                    {isSub ? '−' : '+'}
+                  </button>
+                  <span>{m.name}</span>
+                  <span className="opacity-75">{m.weight.toFixed(1)}x</span>
+                  <button
+                    type="button"
+                    aria-label={`Unmount ${m.name}`}
+                    onClick={(e) => void handleUnmountFromWorking(e, m.brainId)}
+                    className="opacity-70 hover:opacity-100 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      {isPromoting && (
+        <form
+          onSubmit={handlePromoteWorking}
+          className="border border-emerald-500/50 bg-[var(--atax-theme-canvas-panel)] p-3.5 rounded-sm flex flex-wrap items-center gap-2.5"
+        >
+          <input
+            type="text"
+            required
+            value={promoteName}
+            onChange={(e) => setPromoteName(e.target.value)}
+            placeholder="Long-Term Brain name..."
+            className="flex-1 min-w-[180px] px-3 py-1.5 text-xs font-mono rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-node-text)]"
+          />
+          <input
+            type="text"
+            value={promoteDesc}
+            onChange={(e) => setPromoteDesc(e.target.value)}
+            placeholder="Description..."
+            className="flex-1 min-w-[200px] px-3 py-1.5 text-xs font-mono rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-node-text)]"
+          />
+          <Button type="submit" variant="accent" size="sm" className="font-mono text-xs uppercase">
+            Save Preset
+          </Button>
+          <Button type="button" variant="secondary" size="sm" onClick={() => setIsPromoting(false)} className="font-mono text-xs uppercase">
+            Cancel
+          </Button>
+        </form>
+      )}
+
+      {showHistory && (
+        <div
+          data-testid="episodic-history-panel"
+          className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-3.5 flex flex-col gap-2"
+        >
+          <div className="flex items-center justify-between">
+            <span className="font-display text-xs font-bold uppercase tracking-wider text-[var(--atax-theme-node-text)] flex items-center gap-1.5">
+              <History className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
+              Episodic Working Brain History (Last 30 Days)
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowHistory(false)}
+              className="font-mono text-[10px] uppercase text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)] cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+          {history.length === 0 ? (
+            <p className="font-mono text-[11px] text-[var(--atax-theme-text-muted)]">
+              No ejected Working Brains in the last 30 days.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {history.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] rounded-xs p-2.5 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="font-display text-xs font-semibold text-[var(--atax-theme-node-text)] truncate">
+                      {entry.name}
+                    </div>
+                    <div className="font-mono text-[10px] text-[var(--atax-theme-text-muted)] truncate">
+                      {(entry.mounts || []).length} mounted · {entry.archivedAt ? new Date(entry.archivedAt).toLocaleDateString() : ''}
+                    </div>
+                  </div>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => void handleRestoreEpisodic(entry.id)}
+                    className="gap-1 font-mono text-[10px] uppercase shrink-0"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Load
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {isCreating && (
         <form
           onSubmit={handleCreateBrain}
@@ -186,7 +566,7 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
           <div className="flex items-center justify-between">
             <span className="font-display text-xs font-bold uppercase tracking-wider text-[var(--atax-theme-accent)] flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5" />
-              Create New Semantic Brain
+              Create New Long-Term Brain
             </span>
             <button
               type="button"
@@ -245,112 +625,116 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
         </form>
       )}
 
+      {/* Long-Term Brains Grid (Standard DND-Kit Two-Half Tiles) */}
       <div className="flex-1 border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)]/50 rounded-sm overflow-y-auto">
         <DndTileGrid
           items={brains}
-          ariaLabel="Brains tile menu"
-          gridClassName="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 p-4"
+          ariaLabel="Long-term Brains tile menu"
           onReorder={(reorderedIds) => {
             setBrains((prev) => {
               const map = new Map(prev.map((b) => [b.id, b]));
               return reorderedIds.map((id) => map.get(id)).filter(Boolean) as BrainSummaryRecord[];
             });
           }}
+          trailingSlot={
+            <Button
+              variant="tile"
+              size="tile"
+              data-add-brain-tile="true"
+              onClick={() => setIsCreating(true)}
+              aria-label="New Brain"
+              title="New Brain"
+              className="border-dashed text-[var(--atax-theme-accent)] items-center justify-center"
+            >
+              <Plus className="w-7 h-7" />
+            </Button>
+          }
           renderTile={(brain) => {
-            const tags = Array.from(new Set([...(brain.tags || []), ...(brain.topTags || [])])).slice(0, 4);
+            const mounted = mountedList.find((m) => m.brainId === brain.id);
             return (
               <SortableTile
                 key={brain.id}
                 id={brain.id}
-                title={`Double-click to enter ${brain.name}`}
+                title={brain.name}
                 ariaLabel={`Brain tile ${brain.name}`}
                 onDoubleClick={() => setActiveBrain(brain)}
                 dataAttributes={{ 'data-brain-id': brain.id }}
-                className="!h-48 !p-3.5 !items-stretch !justify-between text-left border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)] transition-colors"
-                header={
-                  <div className="flex items-center justify-between w-full gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: brain.color || '#E04819' }}
-                      />
-                      <span className="font-display text-sm font-bold text-[var(--atax-theme-node-text)] truncate">
-                        {brain.name}
-                      </span>
-                    </div>
-                    {!brain.isDefault && (
+                className={`bg-[var(--atax-theme-canvas-panel-strong)] transition-colors ${
+                  mounted
+                    ? mounted.op === 'subtract'
+                      ? 'border-rose-500/70'
+                      : 'border-emerald-500/70'
+                    : 'border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)]'
+                }`}
+                body={
+                  <div className="relative h-full w-full flex flex-row items-center gap-2">
+                    <div className="absolute top-0 right-0 z-10 flex items-center gap-0.5 opacity-80 group-hover:opacity-100">
                       <span
                         role="button"
                         tabIndex={0}
-                        title={`Delete ${brain.name}`}
-                        onClick={(e) => void handleDeleteBrain(e, brain)}
+                        aria-label={`Add ${brain.name} to Working Brain`}
+                        title={`Add ${brain.name} distortion to Working Brain`}
+                        onClick={(e) => void handleMountIntoWorking(e, brain.id, 'add')}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter') void handleDeleteBrain(e as unknown as React.MouseEvent, brain);
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            void handleMountIntoWorking(e as unknown as React.MouseEvent, brain.id, 'add');
+                          }
                         }}
-                        className="p-1 rounded-xs text-[var(--atax-theme-text-muted)] hover:text-red-400 hover:bg-red-500/10"
+                        className="p-0.5 rounded-xs text-[var(--atax-theme-text-muted)] hover:text-emerald-400 cursor-pointer"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Plus className="w-3 h-3" />
                       </span>
-                    )}
-                  </div>
-                }
-                body={
-                  <div className="flex flex-col justify-between h-full py-1.5 gap-2">
-                    <p className="font-mono text-[11px] text-[var(--atax-theme-text-muted)] line-clamp-2">
-                      {brain.description || '64D semantic vision graph'}
-                    </p>
-                    <div className="flex flex-wrap gap-1">
-                      {tags.length > 0 ? (
-                        tags.map((tag) => (
-                          <span
-                            key={tag}
-                            className="px-1.5 py-0.5 rounded-xs bg-[var(--atax-theme-accent-soft)] text-[var(--atax-theme-accent)] font-mono text-[9px] uppercase"
-                          >
-                            #{tag}
-                          </span>
-                        ))
-                      ) : (
-                        <span className="font-mono text-[9px] uppercase text-[var(--atax-theme-text-muted)]/70">
-                          64D Semantic Fabric Ready
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Subtract ${brain.name} from Working Brain`}
+                        title={`Subtract ${brain.name} distortion from Working Brain`}
+                        onClick={(e) => void handleMountIntoWorking(e, brain.id, 'subtract')}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            void handleMountIntoWorking(e as unknown as React.MouseEvent, brain.id, 'subtract');
+                          }
+                        }}
+                        className="p-0.5 rounded-xs text-[var(--atax-theme-text-muted)] hover:text-rose-400 cursor-pointer"
+                      >
+                        <Minus className="w-3 h-3" />
+                      </span>
+                      {!brain.isDefault && (
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          aria-label={`Delete ${brain.name}`}
+                          title={`Delete ${brain.name}`}
+                          onClick={(e) => void handleDeleteBrain(e, brain)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              void handleDeleteBrain(e as unknown as React.MouseEvent, brain);
+                            }
+                          }}
+                          className="p-0.5 text-[var(--atax-theme-text-muted)] hover:text-[#B91C1C] cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
                         </span>
                       )}
                     </div>
-                  </div>
-                }
-                footer={
-                  <div className="flex items-center justify-between w-full font-mono text-[10px] text-[var(--atax-theme-text-muted)]">
-                    <div className="flex items-center gap-2.5">
-                      <span className="inline-flex items-center gap-1" title="Custom Visions">
-                        <Layers className="w-3 h-3" />
-                        {brain.customVisionCount ?? 0}
-                      </span>
-                      <span className="inline-flex items-center gap-1" title="Sticky Notes">
-                        <StickyNote className="w-3 h-3" />
-                        {brain.stickyNoteCount ?? 0}
-                      </span>
-                      <span className="inline-flex items-center gap-1" title="Connections">
-                        <GitCommitHorizontal className="w-3 h-3" />
-                        {brain.edgeCount ?? 0}
-                      </span>
+                    <div className="w-1/2 h-full flex items-center justify-center shrink-0 overflow-hidden">
+                      <Brain
+                        className="w-10 h-10 shrink-0"
+                        style={{ color: brain.color || 'var(--atax-theme-accent)' }}
+                        aria-hidden="true"
+                      />
                     </div>
-                    <span
-                      role="button"
-                      tabIndex={0}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setActiveBrain(brain);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.stopPropagation();
-                          setActiveBrain(brain);
-                        }
-                      }}
-                      className="inline-flex items-center gap-1 text-[var(--atax-theme-accent)] font-bold uppercase hover:underline"
-                    >
-                      Open
-                      <ArrowRight className="w-3 h-3" />
-                    </span>
+                    <div className="w-1/2 h-full flex flex-col justify-center min-w-0 overflow-hidden pr-1 text-left gap-1">
+                      <div
+                        className="atax-text-node-title font-semibold text-xs leading-tight text-[var(--atax-theme-node-text)] truncate"
+                        title={brain.name}
+                      >
+                        {brain.name}
+                      </div>
+                      <p className="font-mono text-[10px] leading-snug text-[var(--atax-theme-text-muted)] line-clamp-3">
+                        {brain.description || '64D semantic brain'}
+                      </p>
+                    </div>
                   </div>
                 }
               />
@@ -358,6 +742,35 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
           }}
         />
       </div>
+
+      {showMixer && (
+        <WorkingBrainMixerPanel
+          workingBrain={workingBrain}
+          longTermBrains={brains}
+          onClose={() => setShowMixer(false)}
+          onMountOrUpdate={async (brainId, op, weight) => {
+            await handleMountIntoWorking(
+              { stopPropagation: () => undefined } as unknown as React.MouseEvent,
+              brainId,
+              op,
+              weight,
+            );
+          }}
+          onUnmount={async (brainId) => {
+            await handleUnmountFromWorking(
+              { stopPropagation: () => undefined } as unknown as React.MouseEvent,
+              brainId,
+            );
+          }}
+          onUpsertMask={handleUpsertMask}
+          onDeleteMask={handleDeleteMask}
+          onOpenPromote={() => {
+            setPromoteName(mountedList.length > 0 ? mountedList.map((m) => m.name).join(' + ') : 'Custom Brain');
+            setPromoteDesc(workingBrain.description || '');
+            setIsPromoting(true);
+          }}
+        />
+      )}
     </div>
   );
 }
