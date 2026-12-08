@@ -14,7 +14,10 @@ import {
   releaseCiAccountLease,
   detectPushMirrorCiBridge,
   allocateCiExecution,
+  buildCiQuotaMap,
+  executeCiWithFailover,
 } from './ci-allocator.mjs';
+import { fetchProviderUsageSnapshot } from './provider-adapters.mjs';
 import {
   FMRL_PLANES,
   buildFmrlCloudWorkspacePlan,
@@ -268,4 +271,95 @@ test('executeFmrlClosedLoop supports preflight stale quota refresh and CI dispat
   assert.equal(dispatched.ciExecution.ok, true);
   assert.equal(dispatched.ciExecution.provider, 'circleci');
   assert.equal(dispatched.ciExecution.execution.execution_id, 'pipe-123');
+});
+
+test('fetchProviderUsageSnapshot auto-discovers GitLab namespace minutes, CircleCI org insights credits, and GitHub rate limits', async () => {
+  const gitlabFetcher = async (url, init) => {
+    if (String(url).endsWith('/api/v4/user')) {
+      return new Response(JSON.stringify({ id: 42, username: 'dinilmusick' }), { status: 200 });
+    }
+    const body = JSON.parse(String(init?.body || '{}'));
+    if (String(body.query).includes('namespace(fullPath:')) {
+      return new Response(JSON.stringify({ data: { namespace: { id: 'gid://gitlab/Namespaces::UserNamespace/42' } } }), { status: 200 });
+    }
+    return new Response(
+      JSON.stringify({ data: { ciMinutesUsage: { months: [{ month: '2026-12', nodes: [{ minutes: 35, sharedRunnersDuration: 2100 }] }] } } }),
+      { status: 200 },
+    );
+  };
+  const glSnap = await fetchProviderUsageSnapshot(
+    { provider: 'gitlab', alias: 'TODADJP', token: 'gl-tok', capability: 'ci_cd' },
+    gitlabFetcher,
+  );
+  assert.equal(glSnap.confidence, 'fresh');
+  assert.equal(glSnap.quota_total, 400);
+  assert.equal(glSnap.quota_used, 35);
+  assert.equal(glSnap.quota_remaining, 365);
+
+  const circleFetcher = async (url) => {
+    if (String(url).includes('/me/collaborations')) {
+      return new Response(JSON.stringify([{ slug: 'gh/dinilmusick' }]), { status: 200 });
+    }
+    return new Response(
+      JSON.stringify({ org_data: { metrics: { total_credits_used: 4200 } } }),
+      { status: 200 },
+    );
+  };
+  const cciSnap = await fetchProviderUsageSnapshot(
+    { provider: 'circleci', alias: 'TODADJP', token: 'cci-tok', capability: 'ci_cd' },
+    circleFetcher,
+  );
+  assert.equal(cciSnap.confidence, 'estimated_from_observed');
+  assert.equal(cciSnap.quota_total, 30000);
+  assert.equal(cciSnap.quota_used, 4200);
+  assert.equal(cciSnap.quota_remaining, 25800);
+
+  const ghFetcher = async () =>
+    new Response(
+      JSON.stringify({ resources: { core: { limit: 5000, remaining: 4820, reset: 1800000000 } } }),
+      { status: 200 },
+    );
+  const ghSnap = await fetchProviderUsageSnapshot(
+    { provider: 'github', alias: 'DINILMUSICK', token: 'gh-tok', capability: 'ci_cd' },
+    ghFetcher,
+  );
+  assert.equal(ghSnap.rate_limit_remaining, 4820);
+  assert.equal(ghSnap.rate_limit_limit, 5000);
+});
+
+test('buildCiQuotaMap and executeCiWithFailover balance consecutive dispatches across GitHub accounts and track remaining quota', async () => {
+  const ciState = createCiAllocationState();
+  const rotState = createAccountRotatorState();
+  const nowMs = Date.parse('2026-12-08T06:00:00Z');
+  const accounts = [
+    makeAccount('github', 'ACCT_1', {
+      usageSnapshots: { ci_cd: { capability: 'ci_cd', quota_total: 2000, quota_used: null, quota_remaining: null, unit: 'minutes', confidence: 'unavailable' } },
+    }),
+    makeAccount('github', 'ACCT_2', {
+      usageSnapshots: { ci_cd: { capability: 'ci_cd', quota_total: 2000, quota_used: null, quota_remaining: null, unit: 'minutes', confidence: 'unavailable' } },
+    }),
+    makeAccount('circleci', 'TODADJP', {
+      usageSnapshots: { ci_cd: { capability: 'ci_cd', quota_total: 30000, quota_used: 1500, quota_remaining: 28500, unit: 'credits', confidence: 'estimated_from_observed', observed_at: '2026-12-08T05:55:00Z' } },
+    }),
+  ];
+
+  const first = await executeCiWithFailover({
+    accounts,
+    request: { capability: 'ci_cd', visibility: 'public', sourceProvider: 'github', repository: 'dinilmusick/ATAX', preferredProviders: ['github'], localRuntimeAvailable: false, forceFmrl: false },
+    resolveCredential: (provider, alias) => ({ provider, alias, token: 'tok' }),
+    dispatchFn: async (dec) => ({ execution_id: `run-${dec.selected.alias}`, status: 'dispatched', estimated_units_burned: 100 }),
+    allocationState: ciState,
+    rotatorState: rotState,
+    nowMs,
+  });
+  assert.equal(first.ok, true);
+
+  const map = buildCiQuotaMap(
+    accounts,
+    { visibility: 'public', sourceProvider: 'github' },
+    { allocationState: ciState, rotatorState: rotState, nowMs },
+  );
+  assert.equal(map.accounts.length, 3);
+  assert.equal(map.balancing_summary.weights_differentiated, true);
+  assert.ok(map.by_provider.some((p) => p.provider === 'circleci' && p.known_remaining_quota === 28400));
 });
