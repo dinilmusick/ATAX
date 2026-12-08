@@ -103,6 +103,7 @@ const STORAGE_KEYS = {
   evalNodes: 'atax.evalNodes.v1',
   customEdges: 'atax.customEdges.v1',
   dismissedEdges: 'atax.dismissedEdges.v1',
+  dismissedAutoCaps: 'atax.dismissedAutoCaps.v1',
   savedPositions: 'atax.nodePositions.v1',
   workflows: 'atax.workflows.v1',
   workflowCapabilityNodes: 'atax.workflowCapabilityNodes.v1',
@@ -1018,6 +1019,7 @@ export function createCustomDomainNode(
     outputFields?: FieldPieceSpec[];
     title?: string;
     description?: string;
+    domainTags?: string[];
   }
 ): CustomDomainNodeItem {
   const actorType = domainKind === 'task' ? opts?.executionActorType || 'agent' : undefined;
@@ -1047,6 +1049,15 @@ export function createCustomDomainNode(
     opts?.outputFields && opts.outputFields.length > 0
       ? opts.outputFields
       : createDefaultPortFields('output', resolvedOutputType);
+  const normalizedTags = Array.isArray(opts?.domainTags)
+    ? Array.from(
+        new Set(
+          opts.domainTags
+            .map((t) => String(t || '').trim().toLowerCase())
+            .filter(Boolean)
+        )
+      )
+    : [];
 
   return {
     id: `custom-${domainKind}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -1072,6 +1083,7 @@ export function createCustomDomainNode(
         : actorType === 'human'
           ? 'human_review'
           : 'flow',
+    ...(normalizedTags.length > 0 ? { domainTags: normalizedTags } : {}),
     x: Math.round(x),
     y: Math.round(y),
   };
@@ -1239,6 +1251,20 @@ export function saveDismissedEdgeIds(ids: string[]): void {
   if (!canUseStorage()) return;
   try {
     window.localStorage.setItem(STORAGE_KEYS.dismissedEdges, JSON.stringify(Array.from(new Set(ids))));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function loadDismissedAutoCapKeys(): string[] {
+  const parsed = readJsonFromStorage<unknown>(STORAGE_KEYS.dismissedAutoCaps, []);
+  return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+}
+
+export function saveDismissedAutoCapKeys(keys: string[]): void {
+  if (!canUseStorage()) return;
+  try {
+    window.localStorage.setItem(STORAGE_KEYS.dismissedAutoCaps, JSON.stringify(Array.from(new Set(keys))));
   } catch {
     // ignore storage errors
   }

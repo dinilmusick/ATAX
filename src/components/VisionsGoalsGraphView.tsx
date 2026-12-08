@@ -64,6 +64,7 @@ import type {
   ActiveAgentsSubstrateResponse,
   AgentInstanceRecord,
   AttachedCapabilityItem,
+  BrainGraphRecord,
   BranchingNodeItem,
   BranchingNodeKind,
   CapabilityRecord,
@@ -155,19 +156,27 @@ import {
   autocompleteDomainSpace,
   computeAutoVisionGroups,
   computeVisionSimilarity,
+  computeDefaultFabricCapabilityConnections,
+  computeProximityAutoEdges,
+  computeSemanticFabricLayout2D,
+  deriveCapabilityDomainTags,
   projectDomainTagsTo3D,
   resolveVisionTagEntries,
-  suggestCapabilitiesForVision,
   suggestCapabilitiesAndWorkflowsInFabric,
   computeSemanticFabricDistortion,
   computeProximityGhostWires,
   type AutocompleteNodeCandidate,
+  type FabricSuggestionItem,
 } from '../utils/domainSpace';
 import {
   analyzeSemanticDistortion,
   projectNestedSemanticTagsTo3D,
   type SemanticFaultZone,
 } from '../../shared/semantic-nlp-kernel.mjs';
+import {
+  composeBrainDistortions,
+  extractSparseDistortionDelta,
+} from '../../shared/brain-definition.mjs';
 import {
   computeDeadlineHighlight,
   getContrastTextPalette,
@@ -196,6 +205,7 @@ import {
   loadCustomDomainNodes,
   loadCustomEdges,
   loadDeadlineOverrides,
+  loadDismissedAutoCapKeys,
   loadDismissedEdgeIds,
   loadEvalNodes,
   loadFieldBreakNodes,
@@ -220,6 +230,7 @@ import {
   saveCustomDomainNodes,
   saveCustomEdges,
   saveDeadlineOverrides,
+  saveDismissedAutoCapKeys,
   saveDismissedEdgeIds,
   saveEvalNodes,
   saveFieldBreakNodes,
@@ -306,6 +317,8 @@ interface VisionsGoalsGraphViewProps {
   brainId?: string;
   brainName?: string;
   brainScopeKey?: string;
+  activeBrain?: BrainGraphRecord;
+  allBrains?: BrainGraphRecord[];
   onBackToBrains?: () => void;
 }
 
@@ -313,6 +326,7 @@ type SelectedGraphItem =
   | { kind: 'vision'; data: VisionGraphNodeData; isCustom?: boolean }
   | { kind: 'goal'; data: GoalGraphNodeData; isCustom?: boolean }
   | { kind: 'task'; data: TaskGraphNodeData; isCustom?: boolean }
+  | { kind: 'sticky_note'; data: StickyNoteItem }
   | { kind: 'system'; data: CustomDomainNodeItem }
   | { kind: 'subsystem'; data: CustomDomainNodeItem }
   | { kind: 'branching'; data: BranchingNodeItem }
@@ -434,8 +448,16 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
             ? `0 0 0 2px ${stroke}`
             : undefined,
       }}
-      className="group relative w-full h-full cursor-grab active:cursor-grabbing select-none"
+      className="group relative w-full h-full cursor-default select-none"
     >
+      <OrbitingTagGlobes
+        tags={vision.domainTags}
+        tagAnglesRad={vision.tagAnglesRad}
+        animationSeed={(vision as unknown as { animationSeed?: number }).animationSeed}
+        accentColor={vision.customBodyColor || 'var(--atax-theme-accent)'}
+        radiusX={Math.round(VISION_NODE_SIZE.width * 0.5 + 22)}
+        radiusY={Math.round(VISION_NODE_SIZE.height * 0.5 + 22)}
+      />
       {/* Structured Left Inputs: Capabilities (multi), Context (multi), Typed Input (single) */}
       <Handle
         id="in-cap:capabilities"
@@ -485,13 +507,6 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
       {/* Node Body: 50% Left Icon (full height) + 50% Right Wrapped Centered Title */}
       <div className="relative z-10 w-full h-full flex flex-row items-center px-6 pt-3 pb-2 gap-2">
         <div className="w-[64%] h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden">
-          <OrbitingTagGlobes
-            tags={vision.domainTags}
-            animationSeed={(vision as unknown as { animationSeed?: number }).animationSeed}
-            accentColor={vision.customBodyColor || 'var(--atax-theme-accent)'}
-            radiusX={158}
-            radiusY={86}
-          />
           <SpriteIcon
             packId={vision.customIconId}
             fallbackRole="vision"
@@ -572,8 +587,16 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
             ? `0 0 0 2px ${stroke}`
             : undefined,
       }}
-      className="group relative w-full h-full cursor-grab active:cursor-grabbing select-none"
+      className="group relative w-full h-full cursor-default select-none"
     >
+      <OrbitingTagGlobes
+        tags={goal.domainTags}
+        tagAnglesRad={goal.tagAnglesRad}
+        animationSeed={(goal as unknown as { animationSeed?: number }).animationSeed}
+        accentColor={goal.customBodyColor || 'var(--atax-theme-accent)'}
+        radiusX={Math.round(GOAL_NODE_SIZE.width * 0.5 + 22)}
+        radiusY={Math.round(GOAL_NODE_SIZE.height * 0.5 + 22)}
+      />
       <Handle
         id="in-cap:capabilities"
         type="target"
@@ -622,13 +645,6 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
       {/* Node Body: 50% Left Icon (full height) + 50% Right Wrapped Centered Title */}
       <div className="relative z-10 w-full h-full flex flex-row items-center px-7 py-2 gap-2">
         <div className="w-[64%] h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden">
-          <OrbitingTagGlobes
-            tags={goal.domainTags}
-            animationSeed={(goal as unknown as { animationSeed?: number }).animationSeed}
-            accentColor={goal.customBodyColor || 'var(--atax-theme-accent)'}
-            radiusX={152}
-            radiusY={82}
-          />
           <SpriteIcon
             packId={goal.customIconId}
             fallbackRole="goal"
@@ -1115,11 +1131,21 @@ function branchingNodeTypeFromKind(kind: BranchingNodeKind): string {
   }
 }
 
-function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, brainScopeKey = 'visions:root', onBackToBrains }: VisionsGoalsGraphViewProps) {
+function VisionsGoalsGraphCanvas({
+  refreshTick = 0,
+  onLoadingChange,
+  brainId,
+  brainName,
+  brainScopeKey = 'visions:root',
+  activeBrain: propActiveBrain,
+  allBrains: propAllBrains,
+  onBackToBrains,
+}: VisionsGoalsGraphViewProps) {
   const { theme } = useATAXTheme();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [rawSubstrate, setRawSubstrate] = useState<VisionsGoalsSubstrateResponse | null>(null);
+  const [fetchedBrains, setFetchedBrains] = useState<BrainGraphRecord[]>([]);
 
   const [navScope, setNavScope] = useState<VisionsGoalsScope>({ level: 'root' });
   const [selectedItem, setSelectedItem] = useState<SelectedGraphItem | null>(null);
@@ -1148,6 +1174,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
   const [taskSteps, setTaskSteps] = useState<TaskChecklistStepItem[]>(() => loadTaskSteps());
   const [customEdges, setCustomEdges] = useState<CustomEdgeItem[]>(() => loadCustomEdges());
   const [dismissedEdgeIds, setDismissedEdgeIds] = useState<string[]>(() => loadDismissedEdgeIds());
+  const [dismissedAutoCaps, setDismissedAutoCaps] = useState<string[]>(() => loadDismissedAutoCapKeys());
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>(() => loadWorkflows());
   const [capabilities, setCapabilities] = useState<CapabilityRecord[]>([]);
   const [attachedCapabilities, setAttachedCapabilities] = useState<AttachedCapabilityItem[]>(() =>
@@ -1173,6 +1200,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
     flowY: number;
     title: string;
     description: string;
+    domainTagsText: string;
     inputType: PortDataType;
     outputType: PortDataType;
     connectFrom?: { origin: HandleDragOrigin; option: CompatibleSpawnOption };
@@ -1258,6 +1286,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
       setTaskSteps(loadTaskSteps());
       setCustomEdges(loadCustomEdges());
       setDismissedEdgeIds(loadDismissedEdgeIds());
+      setDismissedAutoCaps(loadDismissedAutoCapKeys());
       setWorkflows(loadWorkflows());
       setAttachedCapabilities(loadAttachedCapabilities());
       setSavedPositions(loadSavedNodePositions());
@@ -1266,13 +1295,16 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
       setDeadlineOverrides(loadDeadlineOverrides());
       setNodePortSchemas(loadNodePortSchemas());
 
-      const [res, capPayload, agentsPayload] = await Promise.all([
+      const [res, capPayload, agentsPayload, brainsPayload] = await Promise.all([
         fetch('/api/substrate/visions-goals'),
         fetch('/api/substrate/capabilities')
           .then((r) => (r.ok ? r.json() : null))
           .catch(() => null),
         fetch('/api/substrate/agents')
           .then((r) => (r.ok ? (r.json() as Promise<ActiveAgentsSubstrateResponse>) : null))
+          .catch(() => null),
+        fetch('/api/domain-space/brains')
+          .then((r) => (r.ok ? r.json() : null))
           .catch(() => null),
       ]);
       if (!res.ok) {
@@ -1285,6 +1317,14 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
       }
       if (agentsPayload && Array.isArray(agentsPayload.agents)) {
         setActiveAgents(agentsPayload.agents);
+      }
+      if (brainsPayload && typeof brainsPayload === 'object') {
+        const bp = brainsPayload as { brains?: BrainGraphRecord[]; workingBrain?: BrainGraphRecord };
+        const list: BrainGraphRecord[] = [
+          ...(Array.isArray(bp.brains) ? bp.brains : []),
+          ...(bp.workingBrain ? [bp.workingBrain] : []),
+        ];
+        if (list.length > 0) setFetchedBrains(list);
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1409,24 +1449,29 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
 
     const customVisions: VisionGraphNodeData[] = customDomainNodes
       .filter((n) => n.domainKind === 'vision')
-      .map((n) => ({
-        id: n.id,
-        readableKey: n.readableKey,
-        title: n.title,
-        description: n.description,
-        targetType: 'custom',
-        targetLabel: n.subtitle || 'flow',
-        status: n.status || 'active',
-        inputType: nodePortSchemas[n.id]?.inputType ?? n.inputType ?? 'any',
-        outputType: nodePortSchemas[n.id]?.outputType ?? n.outputType ?? 'any',
-        inputFields: nodePortSchemas[n.id]?.inputFields ?? n.inputFields ?? [],
-        outputFields: nodePortSchemas[n.id]?.outputFields ?? n.outputFields ?? [],
-        goalsCount: customDomainNodes.filter((g) => g.domainKind === 'goal' && g.parentId === n.id)
-          .length,
-        createdAt: null,
-        deadlineAt: null,
-        position: { x: n.x, y: n.y },
-      }));
+      .map((n) => {
+        const tags = Array.isArray(n.domainTags) ? n.domainTags : [];
+        return {
+          id: n.id,
+          readableKey: n.readableKey,
+          title: n.title,
+          description: n.description,
+          targetType: 'custom',
+          targetLabel: n.subtitle || 'flow',
+          status: n.status || 'active',
+          inputType: nodePortSchemas[n.id]?.inputType ?? n.inputType ?? 'any',
+          outputType: nodePortSchemas[n.id]?.outputType ?? n.outputType ?? 'any',
+          inputFields: nodePortSchemas[n.id]?.inputFields ?? n.inputFields ?? [],
+          outputFields: nodePortSchemas[n.id]?.outputFields ?? n.outputFields ?? [],
+          goalsCount: customDomainNodes.filter((g) => g.domainKind === 'goal' && g.parentId === n.id)
+            .length,
+          createdAt: null,
+          deadlineAt: null,
+          domainTags: tags,
+          domainCoordinate: tags.length > 0 ? projectDomainTagsTo3D(tags) : null,
+          position: { x: n.x, y: n.y },
+        };
+      });
 
     const customGoals: GoalGraphNodeData[] = customDomainNodes
       .filter((n) => n.domainKind === 'goal')
@@ -1451,6 +1496,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
           .length,
         createdAt: null,
         deadlineAt: null,
+        domainTags: Array.isArray(n.domainTags) ? n.domainTags : [],
         position: { x: n.x, y: n.y },
       }));
 
@@ -1488,6 +1534,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
           blocker: null,
         },
         blockerNotoriety: 0,
+        domainTags: Array.isArray(n.domainTags) ? n.domainTags : [],
         position: { x: n.x, y: n.y },
       }));
 
@@ -1535,9 +1582,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
   const baseSubstrateGraph = useMemo(() => {
     if (!rawSubstrate) return { nodes: [], edges: [] };
     const normalized = normalizeVisionsHierarchy(rawSubstrate.visions, rawSubstrate.goals);
-    const currentScopeKey = getScopeKey(navScope);
     const scopedFlowEdges = customEdges
-      .filter((ce) => ce.scopeKey === currentScopeKey)
+      .filter((ce) => ce.scopeKey === scopeKey)
       .map((ce) => ({ source: ce.source, target: ce.target }));
     return buildVisionsGoalsGraph({
       visions: normalized.visions,
@@ -1547,7 +1593,235 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
       customEdges: scopedFlowEdges,
       scope: navScope,
     });
-  }, [rawSubstrate, navScope, customEdges]);
+  }, [rawSubstrate, navScope, customEdges, scopeKey]);
+
+  const resolvedBrains = useMemo(
+    () => (propAllBrains && propAllBrains.length > 0 ? propAllBrains : fetchedBrains),
+    [propAllBrains, fetchedBrains]
+  );
+
+  const resolvedActiveBrain = useMemo(() => {
+    if (propActiveBrain) return propActiveBrain;
+    return (
+      resolvedBrains.find((b) =>
+        brainId ? b.id === brainId : b.scopeKey === brainScopeKey
+      ) || null
+    );
+  }, [propActiveBrain, resolvedBrains, brainId, brainScopeKey]);
+
+  const capabilityCandidateTags = useMemo(() => {
+    const slugs = new Set<string>();
+    for (const cap of capabilities) {
+      for (const entry of deriveCapabilityDomainTags(cap)) {
+        if (entry.slug) slugs.add(entry.slug);
+      }
+    }
+    return Array.from(slugs);
+  }, [capabilities]);
+
+  const composeBrainFabricFn = useMemo(() => {
+    if (!resolvedActiveBrain) return undefined;
+    const mounts = Array.isArray(resolvedActiveBrain.mounts) ? resolvedActiveBrain.mounts : [];
+    const masks = Array.isArray(resolvedActiveBrain.masks) ? resolvedActiveBrain.masks : [];
+    if (mounts.length === 0 && masks.length === 0) return undefined;
+
+    type ComposeMountItem = NonNullable<Parameters<typeof composeBrainDistortions>[1]>[number];
+    type BrainWithOptionalGraph = BrainGraphRecord & {
+      graph?: {
+        customNodes?: Array<Record<string, unknown>>;
+        stickyNotes?: Array<Record<string, unknown>>;
+        edges?: Array<{ source?: string; target?: string }>;
+      };
+    };
+
+    const mountedItems: ComposeMountItem[] = mounts.map((m) => {
+      const targetBrain = resolvedBrains.find((b) => b.id === m.brainId) as
+        | BrainWithOptionalGraph
+        | undefined;
+      let distortion: ComposeMountItem['distortion'] =
+        (targetBrain?.distortion as ComposeMountItem['distortion']) ?? null;
+      if (!distortion && targetBrain?.graph) {
+        const gCustom = Array.isArray(targetBrain.graph.customNodes)
+          ? targetBrain.graph.customNodes
+          : [];
+        const gNotes = Array.isArray(targetBrain.graph.stickyNotes)
+          ? targetBrain.graph.stickyNotes
+          : [];
+        const gEdges = Array.isArray(targetBrain.graph.edges) ? targetBrain.graph.edges : [];
+        const localInputs = [
+          ...gCustom.map((cn: Record<string, unknown>) => ({
+            id: String(cn.id || ''),
+            kind: String(cn.domainKind || 'vision'),
+            title: String(cn.title || cn.id || ''),
+            x: Number(cn.x) || 0,
+            y: Number(cn.y) || 0,
+            domainTags: Array.isArray(cn.domainTags) ? (cn.domainTags as string[]) : [],
+          })),
+          ...gNotes.map((sn: Record<string, unknown>) => ({
+            id: String(sn.id || ''),
+            kind: 'sticky_note',
+            title: String(sn.name || sn.id || ''),
+            x: Number(sn.x) || 0,
+            y: Number(sn.y) || 0,
+            domainTags: Array.isArray(sn.domainTags) ? (sn.domainTags as string[]) : [],
+          })),
+        ].filter((item) => item.id && item.domainTags.length > 0);
+        if (localInputs.length > 0) {
+          const validEdges = gEdges
+            .filter((e): e is { source: string; target: string } => Boolean(e?.source && e?.target));
+          distortion = extractSparseDistortionDelta(
+            computeSemanticFabricDistortion(localInputs, validEdges)
+          );
+        }
+      }
+      return {
+        brainId: m.brainId,
+        name: m.name,
+        op: m.op,
+        weight: m.weight,
+        distortion,
+      };
+    });
+
+    return (localFabric: ReturnType<typeof computeSemanticFabricDistortion>) =>
+      composeBrainDistortions(
+        localFabric,
+        mountedItems,
+        masks as unknown as Parameters<typeof composeBrainDistortions>[2]
+      ) as unknown as ReturnType<typeof computeSemanticFabricDistortion>;
+  }, [resolvedActiveBrain, resolvedBrains]);
+
+  const isSemanticLayoutScope =
+    navScope.level === 'root' || navScope.level === 'vision' || navScope.level === 'goal';
+
+  const semanticLayoutState = useMemo(() => {
+    if (!isSemanticLayoutScope) return null;
+    const semanticNodes: Array<{
+      id: string;
+      kind: string;
+      noteType?: string;
+      isHeartbeat?: boolean;
+      isProxy?: boolean;
+      title: string;
+      width: number;
+      height: number;
+      domainTags: string[];
+    }> = [];
+
+    for (const node of baseSubstrateGraph.nodes) {
+      if (
+        scopeKey === 'visions:root' &&
+        node.type === 'visionNode' &&
+        convertedVisionIds.has(node.id)
+      ) {
+        continue;
+      }
+      const rawData = node.data as Record<string, unknown>;
+      if (node.type === 'visionNode') {
+        const visionObj = rawData as unknown as VisionGraphNodeData;
+        const explicitTags = Array.isArray(visionObj.domainTags) ? visionObj.domainTags : [];
+        const tags =
+          explicitTags.length > 0
+            ? explicitTags
+            : resolveVisionTagEntries(visionObj).map((t) => t.slug);
+        semanticNodes.push({
+          id: node.id,
+          kind: 'vision',
+          title: String(rawData.title || node.id),
+          width: VISION_NODE_SIZE.width,
+          height: VISION_NODE_SIZE.height,
+          domainTags: tags,
+        });
+      } else if (node.type === 'goalNode') {
+        const rawTags = Array.isArray(rawData.domainTags) ? (rawData.domainTags as string[]) : [];
+        semanticNodes.push({
+          id: node.id,
+          kind: 'goal',
+          title: String(rawData.title || node.id),
+          width: GOAL_NODE_SIZE.width,
+          height: GOAL_NODE_SIZE.height,
+          domainTags: rawTags,
+        });
+      }
+    }
+
+    for (const cn of customDomainNodes) {
+      if (cn.scopeKey !== scopeKey) continue;
+      if (cn.domainKind === 'vision' && !(scopeKey === 'visions:root' && convertedVisionIds.has(cn.id))) {
+        semanticNodes.push({
+          id: cn.id,
+          kind: 'vision',
+          title: cn.title,
+          width: VISION_NODE_SIZE.width,
+          height: VISION_NODE_SIZE.height,
+          domainTags: Array.isArray(cn.domainTags) ? cn.domainTags : [],
+        });
+      } else if (cn.domainKind === 'goal') {
+        semanticNodes.push({
+          id: cn.id,
+          kind: 'goal',
+          title: cn.title,
+          width: GOAL_NODE_SIZE.width,
+          height: GOAL_NODE_SIZE.height,
+          domainTags: Array.isArray(cn.domainTags) ? cn.domainTags : [],
+        });
+      }
+    }
+
+    const parentScopes: string[] = [];
+    if (navScope.level === 'goal') {
+      const goalObj = substrateData?.goals.find((g) => g.id === navScope.goalId);
+      if (goalObj?.visionId) parentScopes.push(`visions:vision:${goalObj.visionId}`);
+    }
+    const resolvedNotes = resolveScopedContextNotes(stickyNotes, scopeKey, parentScopes);
+    for (const n of resolvedNotes) {
+      semanticNodes.push({
+        id: n.id,
+        kind: 'sticky_note',
+        noteType: n.noteType || 'context',
+        isHeartbeat: Boolean(n.isHeartbeat),
+        isProxy: Boolean(n.isProxy),
+        title: n.name || n.text || n.id,
+        width: n.width || 220,
+        height: n.height || 164,
+        domainTags: Array.isArray(n.domainTags) ? n.domainTags : [],
+      });
+    }
+
+    const dismissedSet = new Set(dismissedEdgeIds);
+    const activeEdgesForLayout = [
+      ...baseSubstrateGraph.edges
+        .filter((e) => !dismissedSet.has(e.id))
+        .map((e) => ({ source: e.source, target: e.target })),
+      ...customEdges
+        .filter((ce) => ce.scopeKey === scopeKey && !ce.id.startsWith('auto-prox:'))
+        .map((ce) => ({ source: ce.source, target: ce.target })),
+    ];
+
+    const layout = computeSemanticFabricLayout2D(semanticNodes, activeEdgesForLayout, {
+      composeFabric: composeBrainFabricFn,
+      extraCandidateTags: capabilityCandidateTags,
+    });
+
+    return {
+      ...layout,
+      semanticNodes,
+    };
+  }, [
+    isSemanticLayoutScope,
+    baseSubstrateGraph.nodes,
+    baseSubstrateGraph.edges,
+    scopeKey,
+    convertedVisionIds,
+    customDomainNodes,
+    navScope,
+    substrateData,
+    stickyNotes,
+    dismissedEdgeIds,
+    customEdges,
+    composeBrainFabricFn,
+    capabilityCandidateTags,
+  ]);
 
   const loadTaskInternalsWorkspace = useCallback(
     async (taskId: string, actorType?: TaskExecutionActorType) => {
@@ -2253,8 +2527,21 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
         return next;
       });
       setAttachedCapabilities((prev) => {
+        const deletedItem = prev.find((ac) => ac.id === nodeId);
         const next = prev.filter((ac) => ac.id !== nodeId);
         if (next.length !== prev.length) saveAttachedCapabilities(next);
+        if (deletedItem && deletedItem.id.startsWith('auto-cap:')) {
+          const parts = deletedItem.id.split(':');
+          const targetId = parts[1];
+          const slug = deletedItem.targetSlug || deletedItem.targetId;
+          if (targetId && slug) {
+            setDismissedAutoCaps((dPrev) => {
+              const nextKeys = Array.from(new Set([...dPrev, `${targetId}::${slug}`]));
+              saveDismissedAutoCapKeys(nextKeys);
+              return nextKeys;
+            });
+          }
+        }
         return next;
       });
       setCustomEdges((prev) => {
@@ -2356,6 +2643,29 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
           })),
       ];
 
+      const computeNodeTagAngles = (
+        nodeId: string,
+        tags: ReadonlyArray<string> | undefined,
+      ): Record<string, number> | undefined => {
+        if (!semanticLayoutState || !Array.isArray(tags) || tags.length === 0) return undefined;
+        const nodePos = semanticLayoutState.positionsById[nodeId];
+        if (!nodePos) return undefined;
+        const cx = nodePos.cx;
+        const cy = nodePos.cy;
+        const out: Record<string, number> = {};
+        let hasAngle = false;
+        for (const rawTag of tags) {
+          const slug = String(rawTag || '').trim().toLowerCase();
+          if (!slug) continue;
+          const tp = semanticLayoutState.tagPositions2D[slug];
+          if (tp && Math.hypot(tp.x - cx, tp.y - cy) > 1.5) {
+            out[slug] = Math.atan2(tp.y - cy, tp.x - cx);
+            hasAngle = true;
+          }
+        }
+        return hasAngle ? out : undefined;
+      };
+
       const substrateNodes: Node[] = isTaskInternalScope
         ? []
         : baseSubstrateGraph.nodes
@@ -2378,10 +2688,20 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
                   : actor === 'human'
                     ? 'human_task'
                     : 'agent_task';
-            const saved = scopedSavedPos[node.id];
+            const isSemanticLockedNode =
+              isSemanticLayoutScope && (node.type === 'visionNode' || node.type === 'goalNode');
+            const semanticPos = isSemanticLockedNode
+              ? semanticLayoutState?.positionsById[node.id]
+              : undefined;
+            const saved = isSemanticLockedNode ? undefined : scopedSavedPos[node.id];
+            const rawTags = Array.isArray(rawData.domainTags) ? (rawData.domainTags as string[]) : [];
+            const tagAnglesRad = isSemanticLockedNode
+              ? computeNodeTagAngles(node.id, rawTags)
+              : undefined;
             const schemaOverride = nodePortSchemas[node.id];
             const mergedData: Record<string, unknown> = {
               ...rawData,
+              ...(tagAnglesRad ? { tagAnglesRad } : {}),
               ...(schemaOverride?.inputType ? { inputType: schemaOverride.inputType } : {}),
               ...(schemaOverride?.outputType ? { outputType: schemaOverride.outputType } : {}),
               ...(schemaOverride?.inputFields ? { inputFields: schemaOverride.inputFields } : {}),
@@ -2389,7 +2709,12 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
             };
             return {
               ...node,
-              position: saved ? { x: saved.x, y: saved.y } : node.position,
+              draggable: isSemanticLockedNode ? false : node.draggable,
+              position: semanticPos
+                ? { x: semanticPos.x, y: semanticPos.y }
+                : saved
+                  ? { x: saved.x, y: saved.y }
+                  : node.position,
               data: decorateNodeData(nodeType, node.id, mergedData),
             };
           });
@@ -2406,13 +2731,23 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
             )
         )
         .map((cn) => {
-          const saved = scopedSavedPos[cn.id];
-          const pos = saved ? { x: saved.x, y: saved.y } : { x: cn.x, y: cn.y };
+          const isSemanticLocked =
+            isSemanticLayoutScope && (cn.domainKind === 'vision' || cn.domainKind === 'goal');
+          const semanticPos = isSemanticLocked
+            ? semanticLayoutState?.positionsById[cn.id]
+            : undefined;
+          const saved = isSemanticLocked ? undefined : scopedSavedPos[cn.id];
+          const pos = semanticPos
+            ? { x: semanticPos.x, y: semanticPos.y }
+            : saved
+              ? { x: saved.x, y: saved.y }
+              : { x: cn.x, y: cn.y };
           const schemaOverride = nodePortSchemas[cn.id];
           const resolvedInputType = schemaOverride?.inputType ?? cn.inputType ?? 'string';
           const resolvedOutputType = schemaOverride?.outputType ?? cn.outputType ?? 'string';
           const resolvedInputFields = schemaOverride?.inputFields ?? cn.inputFields ?? [];
           const resolvedOutputFields = schemaOverride?.outputFields ?? cn.outputFields ?? [];
+          const cnTags = Array.isArray(cn.domainTags) ? cn.domainTags : [];
           if (cn.domainKind === 'system' || cn.domainKind === 'subsystem') {
             const isSystem = cn.domainKind === 'system';
             const size = isSystem ? SYSTEM_NODE_SIZE : SUBSYSTEM_NODE_SIZE;
@@ -2438,6 +2773,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
             };
           }
           if (cn.domainKind === 'vision') {
+            const tagAnglesRad = isSemanticLocked ? computeNodeTagAngles(cn.id, cnTags) : undefined;
             const vData: VisionGraphNodeData = {
               id: cn.id,
               readableKey: cn.readableKey,
@@ -2450,6 +2786,9 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
               outputType: resolvedOutputType,
               inputFields: resolvedInputFields,
               outputFields: resolvedOutputFields,
+              domainTags: cnTags,
+              domainCoordinate: cnTags.length > 0 ? projectDomainTagsTo3D(cnTags) : null,
+              tagAnglesRad,
               goalsCount: customDomainNodes.filter(
                 (g) => g.domainKind === 'goal' && g.parentId === cn.id
               ).length,
@@ -2458,6 +2797,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
             return {
               id: cn.id,
               type: 'visionNode',
+              draggable: isSemanticLocked ? false : undefined,
               position: pos,
               width: VISION_NODE_SIZE.width,
               height: VISION_NODE_SIZE.height,
@@ -2466,6 +2806,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
             };
           }
           if (cn.domainKind === 'goal') {
+            const tagAnglesRad = isSemanticLocked ? computeNodeTagAngles(cn.id, cnTags) : undefined;
             const gData: GoalGraphNodeData = {
               id: cn.id,
               readableKey: cn.readableKey,
@@ -2479,6 +2820,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
               outputType: resolvedOutputType,
               inputFields: resolvedInputFields,
               outputFields: resolvedOutputFields,
+              domainTags: cnTags,
+              tagAnglesRad,
               blockerNotoriety: 0,
               progress: 0,
               maxIterations: 0,
@@ -2491,6 +2834,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
             return {
               id: cn.id,
               type: 'goalNode',
+              draggable: isSemanticLocked ? false : undefined,
               position: pos,
               width: GOAL_NODE_SIZE.width,
               height: GOAL_NODE_SIZE.height,
@@ -2661,8 +3005,13 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
         );
 
         return resolved.map((n) => {
-          const saved = scopedSavedPos[n.id];
+          const isSemanticLockedNote = isSemanticLayoutScope;
+          const semanticPos = isSemanticLockedNote
+            ? semanticLayoutState?.positionsById[n.id]
+            : undefined;
+          const saved = isSemanticLockedNote ? undefined : scopedSavedPos[n.id];
           const semanticMemoryPos =
+            !semanticPos &&
             !saved &&
             targetScopeKey === 'visions:root' &&
             n.noteType === 'memory' &&
@@ -2670,9 +3019,14 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
             n.domainTags.length > 0
               ? projectSemanticMemoryTo2D(n.domainTags, { x: n.x, y: n.y })
               : null;
-          const pos = saved
-            ? { x: saved.x, y: saved.y }
-            : semanticMemoryPos ?? { x: n.x, y: n.y };
+          const pos = semanticPos
+            ? { x: semanticPos.x, y: semanticPos.y }
+            : saved
+              ? { x: saved.x, y: saved.y }
+              : semanticMemoryPos ?? { x: n.x, y: n.y };
+          const tagAnglesRad = isSemanticLockedNote
+            ? computeNodeTagAngles(n.id, n.domainTags)
+            : undefined;
           const stableId = n.sourceNoteId || n.id;
           const tel =
             isTaskInternalScope && focusedTaskForInternals
@@ -2686,6 +3040,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
           return {
             id: n.id,
             type: 'stickyNoteNode',
+            draggable: isSemanticLockedNote ? false : undefined,
             position: pos,
             width: n.width,
             height: n.height,
@@ -2706,6 +3061,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
               activeContext: isActive,
               usageCount,
               domainTags: n.domainTags,
+              tagAnglesRad,
               animationSeed: n.animationSeed ?? nodeSeeds[n.id],
               hideHandles: false,
               disableFloat: true,
@@ -3275,12 +3631,36 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
       handleOpenCompiledTaskCode,
       runningTaskWorkflow,
       taskWorkflowRuns,
+      isSemanticLayoutScope,
+      semanticLayoutState,
+      nodeSeeds,
     ]
   );
 
   const handleDeleteCustomEdge = useCallback((edgeId: string) => {
     setCustomEdges((prev) => {
-      if (prev.some((e) => e.id === edgeId)) {
+      const targetEdge = prev.find((e) => e.id === edgeId);
+      if (targetEdge && targetEdge.id.startsWith('auto-cap-edge:')) {
+        const parts = targetEdge.id.split(':');
+        const targetNodeId = parts[1];
+        const capSlug = parts.slice(2).join(':');
+        if (targetNodeId && capSlug) {
+          setDismissedAutoCaps((dPrev) => {
+            const nextKeys = Array.from(new Set([...dPrev, `${targetNodeId}::${capSlug}`]));
+            saveDismissedAutoCapKeys(nextKeys);
+            return nextKeys;
+          });
+        }
+      }
+      if (targetEdge && targetEdge.id.startsWith('auto-prox:')) {
+        setDismissedEdgeIds((dPrev) => {
+          if (dPrev.includes(edgeId)) return dPrev;
+          const dNext = [...dPrev, edgeId];
+          saveDismissedEdgeIds(dNext);
+          return dNext;
+        });
+      }
+      if (targetEdge) {
         const next = prev.filter((e) => e.id !== edgeId);
         saveCustomEdges(next);
         return next;
@@ -3418,37 +3798,50 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
     [navScope.level, nodes.length, savedPositions, scopeKey, screenToFlowPosition, taskInternalProjection]
   );
 
-  const handleAnnotationDragStop = useCallback((node: Node) => {
-    if (node.type === 'stickyNoteNode') {
-      setStickyNotes((prev) => {
-        const next = prev.map((n) =>
-          n.id === node.id
-            ? { ...n, x: Math.round(node.position.x), y: Math.round(node.position.y) }
-            : n
-        );
-        saveStickyNotes(next);
-        return next;
-      });
-    } else if (node.type === 'groupBoxNode') {
-      setGroupBoxes((prev) => {
-        const next = prev.map((g) =>
-          g.id === node.id
-            ? { ...g, x: Math.round(node.position.x), y: Math.round(node.position.y) }
-            : g
-        );
-        saveGroupingBoxes(next);
-        return next;
-      });
-    }
-  }, []);
+  const handleAnnotationDragStop = useCallback(
+    (node: Node) => {
+      if (node.type === 'stickyNoteNode') {
+        if (isSemanticLayoutScope || node.draggable === false) return;
+        setStickyNotes((prev) => {
+          const next = prev.map((n) =>
+            n.id === node.id
+              ? { ...n, x: Math.round(node.position.x), y: Math.round(node.position.y) }
+              : n
+          );
+          saveStickyNotes(next);
+          return next;
+        });
+      } else if (node.type === 'groupBoxNode') {
+        setGroupBoxes((prev) => {
+          const next = prev.map((g) =>
+            g.id === node.id
+              ? { ...g, x: Math.round(node.position.x), y: Math.round(node.position.y) }
+              : g
+          );
+          saveGroupingBoxes(next);
+          return next;
+        });
+      }
+    },
+    [isSemanticLayoutScope]
+  );
 
   const handlePositionsCommit = useCallback(
     (updates: Array<{ id: string; x: number; y: number; nodeType?: string }>) => {
-      if (updates.length === 0) return;
+      const filtered = updates.filter(
+        (u) =>
+          !(
+            isSemanticLayoutScope &&
+            (u.nodeType === 'visionNode' ||
+              u.nodeType === 'goalNode' ||
+              u.nodeType === 'stickyNoteNode')
+          )
+      );
+      if (filtered.length === 0) return;
 
       setSavedPositions((prev) => {
         const scopeMap = { ...(prev[scopeKey] || {}) };
-        for (const u of updates) {
+        for (const u of filtered) {
           scopeMap[u.id] = { x: u.x, y: u.y };
         }
         const next = { ...prev, [scopeKey]: scopeMap };
@@ -3456,7 +3849,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
         return next;
       });
 
-      const updateMap = new Map(updates.map((u) => [u.id, u]));
+      const updateMap = new Map(filtered.map((u) => [u.id, u]));
       setCustomDomainNodes((prev) => {
         let changed = false;
         const next = prev.map((n) => {
@@ -3589,7 +3982,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [getViewport, scopeKey, setViewport]);
 
-  // Reconcile custom nodes, branching nodes, annotations, colors, deadlines, and custom edges without resetting dragged positions or camera
+  // Reconcile custom nodes, branching nodes, annotations, colors, deadlines, and semantic positions without resetting camera
   useEffect(() => {
     const targetNodes = buildAllScopedNodes(scopeKey);
     const targetMap = new Map(targetNodes.map((n) => [n.id, n]));
@@ -3603,7 +3996,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
           existing
             ? {
                 ...fresh,
-                position: existing.position,
+                position: fresh.draggable === false ? fresh.position : existing.position,
                 selected: existing.selected,
               }
             : fresh
@@ -3785,6 +4178,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
         flowY,
         title: defaultTitle,
         description: '',
+        domainTagsText: '',
         inputType: opts?.inputType && opts.inputType !== 'any' ? opts.inputType : 'string',
         outputType: opts?.outputType && opts.outputType !== 'any' ? opts.outputType : 'string',
         connectFrom: opts?.connectFrom,
@@ -3795,8 +4189,18 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
 
   const commitDomainCreateDialog = useCallback(() => {
     if (!domainCreateDialog) return;
-    const { domainKind, actorType, flowX, flowY, title, description, inputType, outputType, connectFrom } =
-      domainCreateDialog;
+    const {
+      domainKind,
+      actorType,
+      flowX,
+      flowY,
+      title,
+      description,
+      domainTagsText,
+      inputType,
+      outputType,
+      connectFrom,
+    } = domainCreateDialog;
     const width =
       domainKind === 'vision'
         ? VISION_NODE_SIZE.width
@@ -3830,6 +4234,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
                 ? navScope.subsystemId
                 : domainAddConfig.parentId;
 
+    const parsedTags = String(domainTagsText || '')
+      .split(',')
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
+
     const count =
       customDomainNodes.filter((n) => n.scopeKey === scopeKey && n.domainKind === domainKind).length + 1;
     const item = createCustomDomainNode(
@@ -3845,6 +4254,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
         outputType,
         title,
         description: description || undefined,
+        domainTags: parsedTags,
       }
     );
     setCustomDomainNodes((prev) => {
@@ -4098,6 +4508,30 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
     []
   );
 
+  const handleUpdateNoteDomainTags = useCallback((noteId: string, nextTags: string[]) => {
+    const normalized = Array.from(
+      new Set(
+        nextTags
+          .map((t) => String(t || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    );
+    setStickyNotes((prev) => {
+      const next = prev.map((n) =>
+        n.id === noteId
+          ? {
+              ...n,
+              domainTags: normalized,
+              domainCoordinate: normalized.length > 0 ? projectDomainTagsTo3D(normalized) : null,
+            }
+          : n
+      );
+      saveStickyNotes(next);
+      return next;
+    });
+    syncVisualStateToServer();
+  }, []);
+
   const handleSaveWorkSocketDomainTags = useCallback(
     async (
       socketType: 'vision' | 'goal' | 'task',
@@ -4113,8 +4547,20 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
             .filter(Boolean)
         ),
       ];
-      setDomainTagSaving(true);
       setDomainTagError(null);
+      if (customDomainIds.has(socketId)) {
+        setCustomDomainNodes((prev) => {
+          const next = prev.map((cn) =>
+            cn.id === socketId ? { ...cn, domainTags: normalized } : cn
+          );
+          saveCustomDomainNodes(next);
+          return next;
+        });
+        syncVisualStateToServer();
+        return;
+      }
+
+      setDomainTagSaving(true);
       setRawSubstrate((prev) => {
         if (!prev) return prev;
         if (socketType === 'vision') {
@@ -4156,7 +4602,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
           }),
         });
         const body = await res.json().catch(() => null);
-        if (!res.ok) {
+        if (!res.ok && res.status !== 503) {
           throw new Error(body?.error || `HTTP ${res.status}`);
         }
       } catch (err) {
@@ -4167,7 +4613,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
         setDomainTagSaving(false);
       }
     },
-    []
+    [customDomainIds]
   );
 
   const semanticAutocompleteCandidates = useMemo<AutocompleteNodeCandidate[]>(() => {
@@ -4298,35 +4744,57 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
   }, [substrateData, nodes, groupBoxes]);
 
   const handleAttachSuggestedCapabilityToVision = useCallback(
-    (visionId: string, suggestion: CapabilitySuggestionItem) => {
-      const targetScope = `visions:vision:${visionId}`;
-      const existingInScope = attachedCapabilities.filter((a) => a.scopeKey === targetScope);
-      if (
-        existingInScope.some(
-          (a) => a.targetId === suggestion.capabilityId || a.targetSlug === suggestion.capabilitySlug
-        )
-      ) {
-        return;
-      }
-      const item = createAttachedCapability(
-        targetScope,
-        'capability',
-        suggestion.capabilityId,
-        suggestion.capabilityName,
-        320 + existingInScope.length * 44,
-        240 + existingInScope.length * 36,
-        suggestion.capabilitySlug,
-        suggestion.description
+    (
+      targetNodeId: string,
+      suggestion: CapabilitySuggestionItem | FabricSuggestionItem
+    ) => {
+      const capId = 'capabilityId' in suggestion ? suggestion.capabilityId : suggestion.targetId;
+      const capSlug = 'capabilitySlug' in suggestion ? suggestion.capabilitySlug : suggestion.slug;
+      const capName = 'capabilityName' in suggestion ? suggestion.capabilityName : suggestion.name;
+      const existingInScope = attachedCapabilities.filter((a) => a.scopeKey === scopeKey);
+      let attachment = existingInScope.find(
+        (a) => a.targetId === capId || a.targetSlug === capSlug
       );
-      setAttachedCapabilities((prev) => {
-        const next = [...prev, item];
-        saveAttachedCapabilities(next);
-        return next;
-      });
-      setSemanticActionNotice(`Attached ${suggestion.capabilityName}`);
+      if (!attachment) {
+        const targetNodePos =
+          semanticLayoutState?.positionsById[targetNodeId] ||
+          nodes.find((n) => n.id === targetNodeId)?.position ||
+          { x: 320, y: 240 };
+        attachment = createAttachedCapability(
+          scopeKey,
+          'capability',
+          capId,
+          capName,
+          targetNodePos.x - 250,
+          targetNodePos.y + existingInScope.length * 104,
+          capSlug,
+          suggestion.description
+        );
+        setAttachedCapabilities((prev) => {
+          const next = [...prev, attachment!];
+          saveAttachedCapabilities(next);
+          return next;
+        });
+      }
+      const createdEdge = createCustomEdge(
+        scopeKey,
+        attachment.id,
+        targetNodeId,
+        'out-cap:capabilities',
+        'in-cap:capabilities',
+        'semantic'
+      );
+      if (createdEdge) {
+        setCustomEdges((prev) => {
+          const next = appendUniqueCustomEdge(prev, createdEdge);
+          if (next !== prev) saveCustomEdges(next);
+          return next;
+        });
+      }
+      setSemanticActionNotice(`Connected ${capName}`);
       window.setTimeout(() => setSemanticActionNotice(null), 2200);
     },
-    [attachedCapabilities]
+    [attachedCapabilities, nodes, scopeKey, semanticLayoutState]
   );
 
   const updateCustomDomainField = useCallback(
@@ -4723,11 +5191,17 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
   const selectNodeById = useCallback(
     (nodeId: string, nodeType?: string) => {
       if (
-        nodeType === 'stickyNoteNode' ||
         nodeType === 'groupBoxNode' ||
         nodeType === 'scriptNode' ||
         nodeType === 'taskChecklistNode'
       ) {
+        return;
+      }
+      const noteHit = stickyNotes.find((sn) => sn.id === nodeId);
+      if (noteHit || nodeType === 'stickyNoteNode') {
+        if (noteHit) {
+          setSelectedItem({ kind: 'sticky_note', data: noteHit });
+        }
         return;
       }
       if (navScope.level === 'task' && nodeId === getTaskChecklistNodeId(navScope.taskId)) {
@@ -4791,6 +5265,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
     },
     [
       navScope,
+      stickyNotes,
       focusedTaskForInternals,
       branchingNodes,
       objectVariables,
@@ -4920,6 +5395,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
   // Keep selected item live in sync with edits
   const activeSelectedItem = useMemo((): SelectedGraphItem | null => {
     if (!selectedItem) return null;
+    if (selectedItem.kind === 'sticky_note') {
+      const latest = stickyNotes.find((n) => n.id === selectedItem.data.id);
+      return latest ? { kind: 'sticky_note', data: latest } : null;
+    }
     if (selectedItem.kind === 'branching') {
       const latest = branchingNodes.find((b) => b.id === selectedItem.data.id);
       return latest ? { kind: 'branching', data: latest } : null;
@@ -4974,6 +5453,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
     return latest ? { kind: 'task', data: latest, isCustom: selectedItem.isCustom } : null;
   }, [
     selectedItem,
+    stickyNotes,
     branchingNodes,
     objectVariables,
     fieldBreakNodes,
@@ -5823,9 +6303,140 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
   const isFabricScope = navScope.level === 'root' || navScope.level === 'vision';
 
   const activeSemanticFabric = useMemo(() => {
+    if (semanticLayoutState?.fabric) return semanticLayoutState.fabric;
     if (!isFabricScope || fabricNodesInput.length === 0) return null;
-    return computeSemanticFabricDistortion(fabricNodesInput, activeScopeEdges);
-  }, [isFabricScope, fabricNodesInput, activeScopeEdges]);
+    const local = computeSemanticFabricDistortion(fabricNodesInput, activeScopeEdges, {
+      extraCandidateTags: capabilityCandidateTags,
+    });
+    return composeBrainFabricFn ? composeBrainFabricFn(local) || local : local;
+  }, [
+    semanticLayoutState,
+    isFabricScope,
+    fabricNodesInput,
+    activeScopeEdges,
+    capabilityCandidateTags,
+    composeBrainFabricFn,
+  ]);
+
+  // Synchronize direct proximity sticky-note-to-node auto-connections and default distortion-ranked capability attachments
+  useEffect(() => {
+    if (!semanticLayoutState || !isSemanticLayoutScope) return;
+
+    const laidOutNodes = semanticLayoutState.semanticNodes.map((sn) => {
+      const pos = semanticLayoutState.positionsById[sn.id] || { x: 0, y: 0 };
+      return {
+        id: sn.id,
+        kind: sn.kind,
+        noteType: sn.noteType,
+        isHeartbeat: sn.isHeartbeat,
+        isProxy: sn.isProxy,
+        x: pos.x,
+        y: pos.y,
+        width: sn.width,
+        height: sn.height,
+        domainTags: sn.domainTags,
+      };
+    });
+
+    const scopedEdges = customEdges.filter((e) => e.scopeKey === scopeKey);
+    const desiredProx = computeProximityAutoEdges(laidOutNodes, scopedEdges, dismissedEdgeIds, {
+      scopeKey,
+    });
+
+    let desiredAutoCapAttachments: AttachedCapabilityItem[] = [];
+    let desiredAutoCapEdges: CustomEdgeItem[] = [];
+    if (capabilities.length > 0 && (navScope.level === 'root' || navScope.level === 'vision')) {
+      const targetNodes = laidOutNodes
+        .filter((n) => (n.kind === 'vision' || n.kind === 'goal') && n.domainTags.length > 0)
+        .map((n) => {
+          const matchedNode =
+            substrateData?.visions.find((v) => v.id === n.id) ||
+            substrateData?.goals.find((g) => g.id === n.id);
+          return {
+            id: n.id,
+            title: matchedNode?.title,
+            description: matchedNode?.description || undefined,
+            domainTags: n.domainTags,
+            position: { x: n.x, y: n.y },
+          };
+        });
+      const autoRes = computeDefaultFabricCapabilityConnections(
+        targetNodes,
+        capabilities,
+        semanticLayoutState.fabric,
+        attachedCapabilities,
+        scopedEdges,
+        dismissedAutoCaps,
+        scopeKey
+      );
+      desiredAutoCapAttachments = autoRes.attachments;
+      desiredAutoCapEdges = autoRes.edges;
+    }
+
+    const existingCapIds = new Set(attachedCapabilities.map((ac) => ac.id));
+    const missingAttachments = desiredAutoCapAttachments.filter((ac) => !existingCapIds.has(ac.id));
+    if (missingAttachments.length > 0) {
+      setAttachedCapabilities((prev) => {
+        const seen = new Set(prev.map((a) => a.id));
+        const additions = missingAttachments.filter((a) => !seen.has(a.id));
+        if (additions.length === 0) return prev;
+        const next = [...prev, ...additions];
+        saveAttachedCapabilities(next);
+        return next;
+      });
+    }
+
+    // Reconcile proximity auto-edges + default capability wires in one idempotent pass
+    const currentProxSig = scopedEdges
+      .filter((e) => e.id.startsWith('auto-prox:'))
+      .map((e) => `${e.id}:${e.label || ''}`)
+      .sort()
+      .join('|');
+    const desiredProxSig = desiredProx
+      .map((e) => `${e.id}:${e.label || ''}`)
+      .sort()
+      .join('|');
+
+    const existingEdgeIds = new Set(customEdges.map((e) => e.id));
+    const missingCapEdges = desiredAutoCapEdges.filter((e) => !existingEdgeIds.has(e.id));
+    const hasLegacyOutCapHandle = scopedEdges.some(
+      (e) => e.id.startsWith('auto-cap-edge:') && e.sourceHandle === 'out'
+    );
+
+    if (currentProxSig !== desiredProxSig || missingCapEdges.length > 0 || hasLegacyOutCapHandle) {
+      setCustomEdges((prev) => {
+        const kept = prev
+          .filter((e) => !(e.scopeKey === scopeKey && e.id.startsWith('auto-prox:')))
+          .map((e) =>
+            e.scopeKey === scopeKey &&
+            e.id.startsWith('auto-cap-edge:') &&
+            e.sourceHandle === 'out'
+              ? { ...e, sourceHandle: 'out-cap:capabilities' }
+              : e
+          );
+        const nextMap = new Map<string, CustomEdgeItem>();
+        for (const e of kept) nextMap.set(e.id, e);
+        for (const p of desiredProx) nextMap.set(p.id, p);
+        for (const c of missingCapEdges) {
+          if (!nextMap.has(c.id)) nextMap.set(c.id, c);
+        }
+        const next = Array.from(nextMap.values());
+        saveCustomEdges(next);
+        return next;
+      });
+    }
+  }, [
+    semanticLayoutState,
+    isSemanticLayoutScope,
+    scopeKey,
+    navScope.level,
+    customEdges,
+    dismissedEdgeIds,
+    dismissedAutoCaps,
+    capabilities,
+    attachedCapabilities,
+    substrateData,
+  ]);
 
   const proximityGhostWires = useMemo(() => {
     if (fabricNodesInput.length < 2) return [];
@@ -5952,7 +6563,7 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
         scopeKey,
         source: attachId,
         target: selectedNodeAnchor.id,
-        sourceHandle: 'out',
+        sourceHandle: 'out-cap:capabilities',
         targetHandle: 'in-cap:capabilities',
         label: suggestion.kind === 'workflow' ? 'workflow' : 'capability',
       };
@@ -6011,14 +6622,16 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
   ) => {
     const tags = Array.isArray(currentTags) ? currentTags : [];
     const addTag = () => {
-      const candidate = domainTagInput.trim().toLowerCase();
-      if (!candidate) return;
+      const additions = domainTagInput
+        .split(',')
+        .map((t) => t.trim().toLowerCase())
+        .filter((t) => Boolean(t) && !tags.includes(t));
       setDomainTagInput('');
-      if (tags.includes(candidate)) return;
+      if (additions.length === 0) return;
       void handleSaveWorkSocketDomainTags(
         socketType,
         socketId,
-        [...tags, candidate],
+        [...tags, ...additions],
         parentSocketType,
         parentSocketId
       );
@@ -7297,9 +7910,11 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
                 <h2 className="atax-text-h2 text-lg tracking-tight text-[var(--atax-theme-text)] truncate">
                   {activeSelectedItem.kind === 'edge'
                     ? activeSelectedItem.data.label || 'Flow Edge'
-                    : activeSelectedItem.kind === 'object_variable'
-                    ? activeSelectedItem.data.name
-                    : activeSelectedItem.data.title}
+                    : activeSelectedItem.kind === 'sticky_note'
+                      ? activeSelectedItem.data.name || 'Sticky Note'
+                      : activeSelectedItem.kind === 'object_variable'
+                        ? activeSelectedItem.data.name
+                        : activeSelectedItem.data.title}
                 </h2>
               </div>
               <IconButton
@@ -7310,6 +7925,111 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
                 <X className="w-4 h-4" />
               </IconButton>
             </div>
+
+            {activeSelectedItem.kind === 'sticky_note' && (
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs font-mono text-[var(--atax-theme-text)]">
+                <label className="flex flex-col gap-1">
+                  <span className="text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
+                    Note Name
+                  </span>
+                  <TextInput
+                    type="text"
+                    aria-label="Sticky note inspector name"
+                    value={activeSelectedItem.data.name || ''}
+                    disabled={Boolean(activeSelectedItem.data.readOnly || activeSelectedItem.data.isProxy || activeSelectedItem.data.isHeartbeat)}
+                    onChange={(e) => handleUpdateNoteName(activeSelectedItem.data.id, e.target.value)}
+                    className="px-2.5 py-1.5 rounded-xs text-xs"
+                  />
+                </label>
+
+                <div
+                  className="pt-2 border-t border-[var(--atax-theme-node-border)] space-y-2"
+                  data-testid={`sticky-domain-tags-${activeSelectedItem.data.id}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
+                      Domain Tags (Positions &amp; Distorts 64D Fabric)
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(activeSelectedItem.data.domainTags || []).map((tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() =>
+                          handleUpdateNoteDomainTags(
+                            activeSelectedItem.data.id,
+                            (activeSelectedItem.data.domainTags || []).filter((t) => t !== tag)
+                          )
+                        }
+                        title={`Remove domain tag ${tag}`}
+                        className="rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)] px-2 py-0.5 font-mono text-[10px] text-[var(--atax-theme-text)] hover:border-[var(--atax-theme-accent)]"
+                      >
+                        {tag} ×
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <TextInput
+                      type="text"
+                      aria-label="sticky domain tag"
+                      placeholder="dog, cat, security…"
+                      value={domainTagInput}
+                      onChange={(e) => setDomainTagInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const existing = activeSelectedItem.data.domainTags || [];
+                          const additions = domainTagInput
+                            .split(',')
+                            .map((t) => t.trim().toLowerCase())
+                            .filter((t) => Boolean(t) && !existing.includes(t));
+                          setDomainTagInput('');
+                          if (additions.length > 0) {
+                            handleUpdateNoteDomainTags(activeSelectedItem.data.id, [...existing, ...additions]);
+                          }
+                        }
+                      }}
+                      className="min-w-0 flex-1 px-2 py-1 rounded-xs font-mono text-[11px]"
+                    />
+                    <Button
+                      variant="secondary"
+                      size="xs"
+                      themeSurface={false}
+                      onClick={() => {
+                        const existing = activeSelectedItem.data.domainTags || [];
+                        const additions = domainTagInput
+                          .split(',')
+                          .map((t) => t.trim().toLowerCase())
+                          .filter((t) => Boolean(t) && !existing.includes(t));
+                        setDomainTagInput('');
+                        if (additions.length > 0) {
+                          handleUpdateNoteDomainTags(activeSelectedItem.data.id, [...existing, ...additions]);
+                        }
+                      }}
+                      className="px-2 py-1 font-mono text-[10px] shrink-0"
+                    >
+                      + Add
+                    </Button>
+                  </div>
+                </div>
+
+                {!activeSelectedItem.data.readOnly && !activeSelectedItem.data.isProxy && !activeSelectedItem.data.isHeartbeat && (
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    fullWidth
+                    themeSurface={false}
+                    aria-label="Delete selected sticky note"
+                    title="Delete sticky note"
+                    onClick={() => handleDeleteNote(activeSelectedItem.data.id)}
+                    className="p-2 bg-[#B91C1C] hover:bg-[#991B1B] border-transparent text-[#FEF2F2]"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </Button>
+                )}
+              </div>
+            )}
 
             {activeSelectedItem.kind === 'edge' && (
               <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs">
@@ -7968,13 +8688,36 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
                     .filter((entry) => entry.sim.aggregate > 0.05)
                     .sort((a, b) => b.sim.aggregate - a.sim.aggregate)
                     .slice(0, 4);
-                  const attachedIds = attachedCapabilities
-                    .filter((a) => a.scopeKey === `visions:vision:${currentVision.id}`)
-                    .map((a) => a.targetId);
-                  const capSuggestions = suggestCapabilitiesForVision(currentVision, capabilities, {
-                    attachedCapabilityIds: attachedIds,
-                    limit: 4,
-                  });
+                  const attachedIds = [
+                    ...attachedCapabilities
+                      .filter((a) => a.scopeKey === scopeKey)
+                      .filter((a) =>
+                        customEdges.some(
+                          (ce) => ce.scopeKey === scopeKey && ce.source === a.id && ce.target === currentVision.id
+                        )
+                      )
+                      .map((a) => a.targetId),
+                  ];
+                  const fabricSuggestions = suggestCapabilitiesAndWorkflowsInFabric(
+                    currentVision,
+                    capabilities,
+                    [],
+                    activeSemanticFabric,
+                    { attachedIds, includeWorkflows: false, minScore: 0.08, limit: 5 }
+                  );
+                  const capSuggestions = fabricSuggestions.map((item) => ({
+                    capabilityId: item.targetId,
+                    capabilitySlug: item.slug,
+                    capabilityName: item.name,
+                    description: item.description,
+                    score: item.score,
+                    domainSimilarity: item.baseScore,
+                    sharedTags: item.matchedTags,
+                    matchedTerms: item.fabricMatchedTags,
+                    capabilityTags: item.candidateTags,
+                    explanation: item.reason,
+                    autoAttach: false as const,
+                  }));
                   const visionPortals = semanticDistortion.portals.filter(
                     (p) => p.sourceId === currentVision.id || p.targetId === currentVision.id
                   );
@@ -8401,6 +9144,60 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
                           })}
                         </div>
                       )}
+
+                      {(() => {
+                        const attachedGoalIds = attachedCapabilities
+                          .filter((a) => a.scopeKey === scopeKey)
+                          .filter((a) =>
+                            customEdges.some(
+                              (ce) => ce.scopeKey === scopeKey && ce.source === a.id && ce.target === currentGoal.id
+                            )
+                          )
+                          .map((a) => a.targetId);
+                        const goalCapSuggestions = suggestCapabilitiesAndWorkflowsInFabric(
+                          currentGoal,
+                          capabilities,
+                          [],
+                          activeSemanticFabric,
+                          { attachedIds: attachedGoalIds, includeWorkflows: false, minScore: 0.08, limit: 5 }
+                        );
+                        if (goalCapSuggestions.length === 0) return null;
+                        return (
+                          <div className="space-y-1">
+                            <div className="text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
+                              Suggested Capabilities (64D Fabric)
+                            </div>
+                            <div className="space-y-1">
+                              {goalCapSuggestions.map((sug) => (
+                                <div
+                                  key={sug.targetId}
+                                  className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel-strong)]"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="text-[11px] truncate text-[var(--atax-theme-text)]">
+                                      {sug.name}
+                                    </div>
+                                    <div className="text-[9px] truncate text-[var(--atax-theme-text-muted)]">
+                                      {Math.round(sug.score * 100)}% · {sug.reason}
+                                    </div>
+                                  </div>
+                                  <Button
+                                    variant="secondary"
+                                    size="xs"
+                                    themeSurface={false}
+                                    onClick={() =>
+                                      handleAttachSuggestedCapabilityToVision(currentGoal.id, sug)
+                                    }
+                                    className="px-2 py-0.5 text-[10px] shrink-0"
+                                  >
+                                    Attach
+                                  </Button>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })()}
@@ -8982,6 +9779,24 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, 
                   </SelectInput>
                 </label>
               </div>
+
+              <label className="flex flex-col gap-1">
+                <span className="text-[10px] uppercase text-[#B9AA9D]">
+                  Domain Tags (Comma-Separated — Positions Node in 64D Space)
+                </span>
+                <TextInput
+                  type="text"
+                  aria-label="New node domain tags"
+                  placeholder="dog, cat"
+                  value={domainCreateDialog.domainTagsText}
+                  onChange={(e) =>
+                    setDomainCreateDialog((prev) =>
+                      prev ? { ...prev, domainTagsText: e.target.value } : null
+                    )
+                  }
+                  className="bg-[#120C0A] border-[#433129] px-2.5 py-1.5 rounded-xs text-xs text-[#F7F3EC] focus:border-[#DF6B3B]"
+                />
+              </label>
 
               <label className="flex flex-col gap-1">
                 <span className="text-[10px] uppercase text-[#B9AA9D]">

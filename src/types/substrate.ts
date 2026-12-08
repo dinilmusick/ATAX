@@ -717,6 +717,7 @@ export interface VisionGraphNodeData {
   domainTags?: string[];
   domainTagEntries?: EntityDomainTagEntry[];
   domainCoordinate?: DomainCoordinate3D | null;
+  tagAnglesRad?: Record<string, number>;
   isDerived?: boolean;
   position: { x: number; y: number };
 }
@@ -745,6 +746,7 @@ export interface GoalGraphNodeData {
   createdAt?: string | null;
   deadlineAt?: string | null;
   domainTags?: string[];
+  tagAnglesRad?: Record<string, number>;
   position: { x: number; y: number };
 }
 

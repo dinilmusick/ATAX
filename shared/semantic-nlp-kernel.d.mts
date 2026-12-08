@@ -137,6 +137,7 @@ export function applyConnectionSemanticWarp(
 };
 
 export const SEMANTIC_FABRIC_DIMS: number;
+export const SEMANTIC_FABRIC_2D_SCALE: number;
 
 export interface SemanticFabricNodePull {
   nodeId: string;
@@ -153,9 +154,11 @@ export interface SemanticFabricNodeState {
   kind: string;
   baseTags: string[];
   effectiveTags: Array<{ slug: string; weight: number }>;
+  emergentTags?: Array<{ slug: string; similarity: number }>;
   pulledBy: SemanticFabricNodePull[];
   distortionMagnitude: number;
   distortedVector64: number[] | null;
+  semanticPosition2D?: { x: number; y: number } | null;
 }
 
 export interface SemanticFabricDistortion {
@@ -163,8 +166,11 @@ export interface SemanticFabricDistortion {
   proximityRadius: number;
   distortedTagCount: number;
   pairPullCount: number;
+  coOccurrencePullCount?: number;
   tagVectors64: Record<string, number[]>;
   baseTagVectors64: Record<string, number[]>;
+  tagPositions2D?: Record<string, { x: number; y: number }>;
+  baseTagPositions2D?: Record<string, { x: number; y: number }>;
   nodeStatesById: Record<string, SemanticFabricNodeState>;
   warpedTagPairs: Array<{
     tagA: string;
@@ -172,6 +178,13 @@ export interface SemanticFabricDistortion {
     pullWeight: number;
     distance: number;
     viaEdge: boolean;
+    viaCoOccurrence?: boolean;
+  }>;
+  warpPairs?: Array<{
+    tagA: string;
+    tagB: string;
+    strength: number;
+    source: string;
   }>;
 }
 
@@ -192,6 +205,10 @@ export interface ProximityGhostWire {
   reason: string;
 }
 
+export function projectVector64To2D(
+  vec64: ReadonlyArray<number> | null | undefined,
+  options?: { scale?: number },
+): { x: number; y: number };
 export function buildTagVector64(rawTag: string | { slug?: string }): number[] | null;
 export function computeSemanticFabricDistortion(
   nodes: ReadonlyArray<{
@@ -207,9 +224,38 @@ export function computeSemanticFabricDistortion(
   options?: {
     proximityRadius?: number;
     edgeBoost?: number;
+    coOccurrenceBoost?: number;
     maxWarpAlpha?: number;
+    extraCandidateTags?: ReadonlyArray<string | { slug?: string }>;
   },
 ): SemanticFabricDistortion;
+export function computeSemanticFabricLayout2D(
+  nodes: ReadonlyArray<{
+    id: string;
+    kind?: string;
+    title?: string;
+    name?: string;
+    width?: number;
+    height?: number;
+    domainTags?: ReadonlyArray<string | { slug?: string }>;
+  }>,
+  edges?: ReadonlyArray<{ source: string; target: string; weight?: number }>,
+  options?: {
+    proximityRadius?: number;
+    edgeBoost?: number;
+    coOccurrenceBoost?: number;
+    maxWarpAlpha?: number;
+    composeFabric?: (localFabric: SemanticFabricDistortion) => SemanticFabricDistortion | null | undefined;
+    resolveCollisions?: boolean;
+    minGap?: number;
+    extraCandidateTags?: ReadonlyArray<string | { slug?: string }>;
+  },
+): {
+  positionsById: Record<string, { x: number; y: number; cx: number; cy: number }>;
+  semanticCentersById: Record<string, { x: number; y: number }>;
+  tagPositions2D: Record<string, { x: number; y: number }>;
+  fabric: SemanticFabricDistortion;
+};
 export function computeDistortedFabricSimilarity(
   target:
     | ReadonlyArray<string | { slug?: string }>

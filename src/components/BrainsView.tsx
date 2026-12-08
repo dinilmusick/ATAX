@@ -300,6 +300,8 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
         brainId={activeBrain.id}
         brainName={activeBrain.name}
         brainScopeKey={activeBrain.scopeKey}
+        activeBrain={activeBrain}
+        allBrains={[...brains, workingBrain]}
         onBackToBrains={() => {
           setActiveBrain(null);
           void loadBrains();

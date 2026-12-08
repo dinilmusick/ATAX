@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 
 export interface OrbitingTagGlobesProps {
   tags?: ReadonlyArray<string>;
+  tagAnglesRad?: Readonly<Record<string, number>>;
   animationSeed?: number;
   accentColor?: string;
   radiusX?: number;
@@ -10,25 +11,83 @@ export interface OrbitingTagGlobesProps {
   compact?: boolean;
 }
 
-function hashSeed(seed: number, salt: number): number {
-  let x = ((seed | 0) ^ (salt * 2654435761)) >>> 0;
-  x = Math.imul(x ^ (x >>> 16), 0x45d9f3b) >>> 0;
-  x = (x ^ (x >>> 16)) >>> 0;
-  return x;
+function hashTagSlug(slug: string, seed: number): number {
+  let h = (seed | 0) ^ 2166136261;
+  for (let i = 0; i < slug.length; i += 1) {
+    h ^= slug.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function normalizeAngleRad(rad: number): number {
+  const twoPi = Math.PI * 2;
+  let a = rad % twoPi;
+  if (a < 0) a += twoPi;
+  return a;
 }
 
 /**
- * Renders tags on Vision, Goal, and Sticky Note nodes as miniature glowing
- * globes orbiting around the node. Every node uses its backend-persisted
- * `animationSeed` so orbital phases and speeds are uniquely offset per node.
+ * Computes evenly separated static pin angles around a node perimeter, honoring
+ * each tag's true radial angle toward its distorted 64D semantic fabric anchor when available.
  */
-export const OrbitingTagGlobes = React.memo(function OrbitingTagGlobes({
+function resolveDeclusteredAngles(
+  tags: string[],
+  tagAnglesRad: Readonly<Record<string, number>> | undefined,
+  baseSeed: number,
+): number[] {
+  const count = tags.length;
+  if (count === 0) return [];
+  const startAngle = ((hashTagSlug('seed-offset', baseSeed) % 360) * Math.PI) / 180;
+  const rawAngles = tags.map((tag, idx) => {
+    const key = tag.toLowerCase();
+    const explicit = tagAnglesRad?.[key] ?? tagAnglesRad?.[tag];
+    if (typeof explicit === 'number' && Number.isFinite(explicit)) {
+      return normalizeAngleRad(explicit);
+    }
+    return normalizeAngleRad(startAngle + (idx * Math.PI * 2) / count);
+  });
+
+  if (count === 1) return rawAngles;
+
+  // Enforce >= 0.58 rad (~33 deg) separation along the ring without losing relative order
+  const minSep = Math.min(0.58, (Math.PI * 2) / (count + 0.5));
+  const indexed = rawAngles.map((angle, idx) => ({ idx, angle })).sort((a, b) => a.angle - b.angle);
+  for (let pass = 0; pass < 3; pass += 1) {
+    for (let i = 0; i < count; i += 1) {
+      const nextIdx = (i + 1) % count;
+      const cur = indexed[i].angle;
+      const nxt = indexed[nextIdx].angle;
+      const diff = nextIdx === 0 ? nxt + Math.PI * 2 - cur : nxt - cur;
+      if (diff < minSep) {
+        const push = (minSep - diff) * 0.5;
+        indexed[i].angle = normalizeAngleRad(cur - push);
+        indexed[nextIdx].angle = normalizeAngleRad(nxt + push);
+      }
+    }
+    indexed.sort((a, b) => a.angle - b.angle);
+  }
+
+  const resolved = new Array<number>(count);
+  for (const item of indexed) {
+    resolved[item.idx] = item.angle;
+  }
+  return resolved;
+}
+
+/**
+ * Renders tags on Vision, Goal, and Sticky Note nodes as static glowing pin globes
+ * anchored to the distorted 64D semantic fabric surrounding the node.
+ * Tag words remain hidden until the mouse hovers (or focuses) a pin globe.
+ */
+export const SemanticTagPinGlobes = React.memo(function SemanticTagPinGlobes({
   tags,
+  tagAnglesRad,
   animationSeed = 1337,
   accentColor = 'var(--atax-theme-accent)',
   radiusX = 152,
   radiusY = 86,
-  maxGlobes = 6,
+  maxGlobes = 8,
   compact = false,
 }: OrbitingTagGlobesProps) {
   const cleanTags = useMemo(() => {
@@ -45,55 +104,73 @@ export const OrbitingTagGlobes = React.memo(function OrbitingTagGlobes({
     return out;
   }, [tags, maxGlobes]);
 
+  const baseSeed =
+    Number.isFinite(Number(animationSeed)) && Number(animationSeed) > 0
+      ? Number(animationSeed)
+      : 1337;
+
+  const angles = useMemo(
+    () => resolveDeclusteredAngles(cleanTags, tagAnglesRad, baseSeed),
+    [cleanTags, tagAnglesRad, baseSeed],
+  );
+
   if (cleanTags.length === 0) return null;
 
-  const baseSeed = Number.isFinite(Number(animationSeed)) && Number(animationSeed) > 0
-    ? Number(animationSeed)
-    : 1337;
-  const baseDurationSec = 15 + (hashSeed(baseSeed, 1) % 900) / 100; // 15.0s .. 24.0s
-  const startPhaseFrac = (hashSeed(baseSeed, 2) % 1000) / 1000;
-  const direction = hashSeed(baseSeed, 3) % 2 === 0 ? 1 : -1;
+  const rxBase = compact ? Math.max(124, radiusX) : Math.max(172, radiusX);
+  const ryBase = compact ? Math.max(92, radiusY) : Math.max(92, radiusY);
 
   return (
     <div
-      aria-label="Orbiting semantic tag globes"
+      aria-label="Semantic fabric tag pins"
       data-orbit-seed={baseSeed}
-      className="pointer-events-none absolute inset-0 overflow-visible z-20"
+      className="pointer-events-none absolute inset-0 overflow-visible z-30"
     >
       {cleanTags.map((tag, idx) => {
-        const slotFrac = (startPhaseFrac + idx / cleanTags.length) % 1;
-        const durationSec = Number((baseDurationSec + (idx % 2 === 0 ? 0 : 1.6)).toFixed(2));
-        const delaySec = Number((-slotFrac * durationSec).toFixed(2));
-        const rx = radiusX + (idx % 2 === 0 ? 0 : 10);
-        const ry = radiusY + (idx % 2 === 0 ? 0 : 8);
-        const shortLabel = tag.length > 14 ? `${tag.slice(0, 13)}…` : tag;
+        const theta = angles[idx] ?? 0;
+        const c = Math.cos(theta);
+        const s = Math.sin(theta);
+        const norm = Math.pow(
+          Math.pow(Math.abs(c) / rxBase, 6) + Math.pow(Math.abs(s) / ryBase, 6),
+          1 / 6,
+        );
+        const r = norm > 1e-6 ? 1 / norm : rxBase;
+        const px = Math.round(c * r);
+        const py = Math.round(s * r);
+        // Tether points from globe inward back toward node center
+        const inwardDeg = Math.round((Math.atan2(-py, -px) * 180) / Math.PI);
+        const tetherLen = compact ? 14 : 18;
+        const shortLabel = tag.length > 18 ? `${tag.slice(0, 17)}…` : tag;
 
         const style = {
-          '--orbit-rx': `${rx}px`,
-          '--orbit-ry': `${ry}px`,
-          '--orbit-duration': `${durationSec}s`,
-          '--orbit-delay': `${delaySec}s`,
-          '--orbit-dir': direction === 1 ? 'normal' : 'reverse',
-          '--orbit-accent': accentColor,
+          '--pin-x': `${px}px`,
+          '--pin-y': `${py}px`,
+          '--pin-tether-deg': `${inwardDeg}deg`,
+          '--pin-tether-len': `${tetherLen}px`,
+          '--pin-accent': accentColor,
         } as React.CSSProperties;
 
         return (
-          <div
+          <span
             key={`${tag}-${idx}`}
+            tabIndex={0}
+            role="img"
+            aria-label={`Tag pin: #${tag}`}
+            data-orbit-tag={tag}
+            data-pin-tag={tag}
+            data-pin-angle-deg={Math.round((theta * 180) / Math.PI)}
             style={style}
-            className="atax-orbit-carrier"
+            className="atax-tag-pin nodrag nopan"
           >
-            <span
-              title={`Tag pin: #${tag}`}
-              data-orbit-tag={tag}
-              className={`atax-orbit-globe ${compact ? 'atax-orbit-globe--compact' : ''}`}
-            >
-              <span className="atax-orbit-globe__dot" aria-hidden="true" />
-              <span className="atax-orbit-globe__label">{shortLabel}</span>
+            <span className="atax-tag-pin__tether" aria-hidden="true" />
+            <span className="atax-tag-pin__globe" aria-hidden="true" />
+            <span className="atax-tag-pin__label" data-pin-label={tag}>
+              #{shortLabel}
             </span>
-          </div>
+          </span>
         );
       })}
     </div>
   );
 });
+
+export const OrbitingTagGlobes = SemanticTagPinGlobes;

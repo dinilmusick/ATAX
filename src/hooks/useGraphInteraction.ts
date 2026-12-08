@@ -60,7 +60,7 @@ export function useGraphInteraction({
           const childIds = groupDragRef.current.childIds;
           setNodes((prev) =>
             prev.map((n) =>
-              childIds.has(n.id)
+              childIds.has(n.id) && n.draggable !== false
                 ? { ...n, position: { x: n.position.x + dx, y: n.position.y + dy } }
                 : n
             )
@@ -79,7 +79,7 @@ export function useGraphInteraction({
         const movedChildren: Array<{ id: string; x: number; y: number; nodeType?: string }> = [];
         for (const cid of childIds) {
           const found = snapshotNodes.find((n) => n.id === cid);
-          if (found) {
+          if (found && found.draggable !== false) {
             movedChildren.push({
               id: cid,
               x: Math.round(found.position.x),
@@ -93,6 +93,10 @@ export function useGraphInteraction({
         if (movedChildren.length > 0) {
           onPositionsCommit?.(movedChildren);
         }
+        return;
+      }
+
+      if (node.draggable === false) {
         return;
       }
 

@@ -22,13 +22,17 @@ import {
   computeSemanticFabricDistortion,
   computeDistortedFabricSimilarity,
   computeProximityGhostWires,
+  projectVector64To2D,
+  computeSemanticFabricLayout2D,
   type SemanticFabricDistortion,
   type ProximityGhostWire,
   projectSemanticTagsTo3D,
 } from '../../shared/semantic-nlp-kernel.mjs';
 import type {
+  AttachedCapabilityItem,
   CapabilityRecord,
   CapabilitySuggestionItem,
+  CustomEdgeItem,
   DomainCoordinate3D,
   DomainEntityType,
   DomainSpaceSearchHit,
@@ -1621,6 +1625,8 @@ export {
   computeSemanticFabricDistortion,
   computeDistortedFabricSimilarity,
   computeProximityGhostWires,
+  projectVector64To2D,
+  computeSemanticFabricLayout2D,
   type SemanticFabricDistortion,
   type ProximityGhostWire,
 };
@@ -1759,3 +1765,230 @@ export function suggestCapabilitiesAndWorkflowsInFabric(
     .sort((a, b) => b.score - a.score || b.fabricBoost - a.fabricBoost || a.name.localeCompare(b.name))
     .slice(0, limit);
 }
+
+export interface ProximityAutoEdgeNodeInput {
+  id: string;
+  kind: 'vision' | 'goal' | 'task' | 'sticky_note' | string;
+  noteType?: string;
+  isHeartbeat?: boolean;
+  isProxy?: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Computes deterministic direct proximity connections (`auto-prox:...`) between
+ * Sticky Notes (context / rule_set) and nearby Vision/Goal nodes in the semantic canvas.
+ * Only triggers when edge-to-edge gap <= maxEdgeGap OR center-to-center <= maxCenterDistance.
+ */
+export function computeProximityAutoEdges(
+  nodes: ReadonlyArray<ProximityAutoEdgeNodeInput>,
+  existingEdges: ReadonlyArray<Pick<CustomEdgeItem, 'id' | 'source' | 'target'>>,
+  dismissedEdgeIds: ReadonlyArray<string>,
+  options?: { scopeKey?: string; maxEdgeGap?: number; maxCenterDistance?: number; maxTargetsPerNote?: number },
+): CustomEdgeItem[] {
+  const scopeKey = options?.scopeKey || 'visions:root';
+  const maxEdgeGap = Number.isFinite(options?.maxEdgeGap) ? Number(options?.maxEdgeGap) : 200;
+  const maxCenterDistance = Number.isFinite(options?.maxCenterDistance) ? Number(options?.maxCenterDistance) : 420;
+  const maxTargetsPerNote = Math.max(1, Math.min(6, Number(options?.maxTargetsPerNote) || 2));
+
+  const dismissedSet = new Set(dismissedEdgeIds);
+  const manualPairSet = new Set<string>();
+  for (const e of existingEdges) {
+    if (!e || !e.source || !e.target) continue;
+    if (String(e.id || '').startsWith('auto-prox:')) continue;
+    manualPairSet.add(`${e.source}->${e.target}`);
+    manualPairSet.add(`${e.target}->${e.source}`);
+  }
+
+  const notes = nodes.filter(
+    (n) =>
+      n &&
+      n.id &&
+      n.kind === 'sticky_note' &&
+      !n.isHeartbeat &&
+      !n.isProxy
+  );
+  const targets = nodes.filter(
+    (n) => n && n.id && (n.kind === 'vision' || n.kind === 'goal')
+  );
+
+  const desired: CustomEdgeItem[] = [];
+
+  for (const note of notes) {
+    const nW = Number.isFinite(note.width) ? note.width : 220;
+    const nH = Number.isFinite(note.height) ? note.height : 164;
+    const nCx = note.x + nW * 0.5;
+    const nCy = note.y + nH * 0.5;
+
+    const candidates: Array<{ target: ProximityAutoEdgeNodeInput; dist: number }> = [];
+    for (const target of targets) {
+      const edgeId = `auto-prox:${note.id}->${target.id}`;
+      if (dismissedSet.has(edgeId)) continue;
+      if (manualPairSet.has(`${note.id}->${target.id}`)) continue;
+
+      const tW = Number.isFinite(target.width) ? target.width : 300;
+      const tH = Number.isFinite(target.height) ? target.height : 140;
+      const tCx = target.x + tW * 0.5;
+      const tCy = target.y + tH * 0.5;
+
+      const centerDist = Math.hypot(nCx - tCx, nCy - tCy);
+      const gapX = Math.max(0, Math.abs(nCx - tCx) - (nW + tW) * 0.5);
+      const gapY = Math.max(0, Math.abs(nCy - tCy) - (nH + tH) * 0.5);
+      const edgeGap = Math.hypot(gapX, gapY);
+
+      if (edgeGap <= maxEdgeGap || centerDist <= maxCenterDistance) {
+        candidates.push({ target, dist: centerDist });
+      }
+    }
+
+    candidates.sort((a, b) => a.dist - b.dist || a.target.id.localeCompare(b.target.id));
+    for (const { target } of candidates.slice(0, maxTargetsPerNote)) {
+      desired.push({
+        id: `auto-prox:${note.id}->${target.id}`,
+        scopeKey,
+        source: note.id,
+        target: target.id,
+        sourceHandle: 'out-ctx:context',
+        targetHandle: 'in-ctx:context',
+        label: note.noteType === 'rule_set' ? 'rule_set' : 'context',
+      });
+    }
+  }
+
+  return desired;
+}
+
+export interface DefaultCapabilityTargetInput {
+  id: string;
+  title?: string;
+  description?: string;
+  domainTags?: ReadonlyArray<string>;
+  position: { x: number; y: number };
+}
+
+/**
+ * Computes default capability attachments + wires (`auto-cap:...` / `auto-cap-edge:...`)
+ * on the active canvas for tagged Vision & Goal nodes ranked by distorted 64D semantic
+ * fabric similarity (capturing both explicit and emergent distortion-matched tags).
+ */
+export function computeDefaultFabricCapabilityConnections(
+  targetNodes: ReadonlyArray<DefaultCapabilityTargetInput>,
+  capabilities: ReadonlyArray<CapabilityRecord>,
+  fabric: SemanticFabricDistortion | null | undefined,
+  existingAttached: ReadonlyArray<AttachedCapabilityItem>,
+  existingEdges: ReadonlyArray<CustomEdgeItem>,
+  dismissedKeys: ReadonlyArray<string>,
+  scopeKey: string,
+  options?: { maxPerNode?: number; minScore?: number; emergentScore?: number; emergentBoost?: number },
+): {
+  attachments: AttachedCapabilityItem[];
+  edges: CustomEdgeItem[];
+} {
+  if (!Array.isArray(capabilities) || capabilities.length === 0) {
+    return { attachments: [], edges: [] };
+  }
+
+  const maxPerNode = Math.max(1, Math.min(4, Number(options?.maxPerNode) || 2));
+  const minScore = Number.isFinite(options?.minScore) ? Number(options?.minScore) : 0.42;
+  const emergentScore = Number.isFinite(options?.emergentScore) ? Number(options?.emergentScore) : 0.30;
+  const emergentBoost = Number.isFinite(options?.emergentBoost) ? Number(options?.emergentBoost) : 0.12;
+
+  const dismissedSet = new Set(dismissedKeys);
+  const existingCapMap = new Map<string, AttachedCapabilityItem>();
+  for (const ac of existingAttached) {
+    if (ac.scopeKey === scopeKey) {
+      existingCapMap.set(ac.id, ac);
+    }
+  }
+
+  const connectedTargetSlugs = new Map<string, Set<string>>();
+  for (const e of existingEdges) {
+    if (e.scopeKey !== scopeKey) continue;
+    const cap = existingCapMap.get(e.source);
+    if (!cap) continue;
+    const slug = cap.targetSlug || cap.targetId;
+    if (!slug) continue;
+    let set = connectedTargetSlugs.get(e.target);
+    if (!set) {
+      set = new Set<string>();
+      connectedTargetSlugs.set(e.target, set);
+    }
+    set.add(slug);
+    set.add(cap.targetId);
+  }
+
+  const attachments: AttachedCapabilityItem[] = [];
+  const edges: CustomEdgeItem[] = [];
+
+  for (const node of targetNodes) {
+    const tags = Array.isArray(node.domainTags) ? node.domainTags.filter(Boolean) : [];
+    if (tags.length === 0) continue;
+
+    const alreadySlugs = connectedTargetSlugs.get(node.id);
+    const ranked = suggestCapabilitiesAndWorkflowsInFabric(
+      {
+        id: node.id,
+        title: node.title,
+        description: node.description,
+        domainTags: tags,
+      },
+      capabilities,
+      [],
+      fabric,
+      { includeWorkflows: false, minScore: 0.25, limit: 8 },
+    );
+
+    const qualified = ranked.filter(
+      (item) =>
+        item.score >= minScore ||
+        (item.fabricBoost >= emergentBoost && item.score >= emergentScore)
+    );
+
+    let slot = 0;
+    for (const match of qualified) {
+      if (slot >= maxPerNode) break;
+      const dismissKey = `${node.id}::${match.slug}`;
+      if (dismissedSet.has(dismissKey) || dismissedSet.has(`${node.id}::${match.targetId}`)) {
+        continue;
+      }
+      if (alreadySlugs?.has(match.slug) || alreadySlugs?.has(match.targetId)) {
+        slot += 1;
+        continue;
+      }
+
+      const attachId = `auto-cap:${node.id}:${match.slug}`;
+      const edgeId = `auto-cap-edge:${node.id}:${match.slug}`;
+      if (dismissedSet.has(edgeId)) continue;
+
+      attachments.push({
+        id: attachId,
+        scopeKey,
+        kind: 'capability',
+        targetId: match.targetId,
+        targetSlug: match.slug,
+        title: match.name,
+        description: match.description || match.reason || '',
+        x: Math.round(node.position.x - 250),
+        y: Math.round(node.position.y + slot * 112),
+      });
+
+      edges.push({
+        id: edgeId,
+        scopeKey,
+        source: attachId,
+        target: node.id,
+        sourceHandle: 'out-cap:capabilities',
+        targetHandle: 'in-cap:capabilities',
+        label: 'semantic',
+      });
+
+      slot += 1;
+    }
+  }
+
+  return { attachments, edges };
+}
+

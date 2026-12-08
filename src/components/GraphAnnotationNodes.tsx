@@ -26,6 +26,7 @@ export interface StickyNoteNodeData extends Record<string, unknown> {
   activeContext?: boolean;
   usageCount?: number;
   domainTags?: string[];
+  tagAnglesRad?: Record<string, number>;
   animationSeed?: number;
   disableFloat?: boolean;
   hideHandles?: boolean;
@@ -61,8 +62,30 @@ export const StickyNoteNode = React.memo(function StickyNoteNode({
     }
   };
 
+  const outerRef = React.useRef<HTMLDivElement | null>(null);
+  const [boxSize, setBoxSize] = React.useState<{ width: number; height: number }>({
+    width: 220,
+    height: 164,
+  });
+
+  React.useLayoutEffect(() => {
+    const el = outerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = Math.max(170, Math.round(el.offsetWidth || 220));
+      const h = Math.max(130, Math.round(el.offsetHeight || 164));
+      setBoxSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [resolvedRules.length, isRuleSet]);
+
   return (
     <div
+      ref={outerRef}
       data-node-id={note.id}
       data-testid={`sticky-note-${note.id}`}
       data-note-type={isRuleSet ? 'rule_set' : 'context'}
@@ -75,10 +98,11 @@ export const StickyNoteNode = React.memo(function StickyNoteNode({
       {Array.isArray(note.domainTags) && note.domainTags.length > 0 && (
         <OrbitingTagGlobes
           tags={note.domainTags}
+          tagAnglesRad={note.tagAnglesRad}
           animationSeed={note.animationSeed}
           accentColor={bg}
-          radiusX={128}
-          radiusY={88}
+          radiusX={Math.round(boxSize.width * 0.5 + 18)}
+          radiusY={Math.round(boxSize.height * 0.5 + 18)}
           compact
         />
       )}
@@ -123,7 +147,7 @@ export const StickyNoteNode = React.memo(function StickyNoteNode({
         />
 
         {/* Header */}
-        <div className="flex items-center justify-between gap-1.5 px-2.5 pt-2 pb-1.5 pr-6 border-b border-[var(--atax-theme-canvas)]/15 cursor-grab active:cursor-grabbing">
+        <div className="flex items-center justify-between gap-1.5 px-2.5 pt-2 pb-1.5 pr-6 border-b border-[var(--atax-theme-canvas)]/15 cursor-default">
           <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase tracking-wider text-[#2C221D] min-w-0 flex-1">
             {note.isHeartbeat ? (
               <Activity className="w-3 h-3 shrink-0 text-[#166534]" />

@@ -1083,6 +1083,7 @@ export function applyConnectionSemanticWarp(nodes, edges, options = {}) {
 // ============================================================================
 
 export const SEMANTIC_FABRIC_DIMS = 64;
+export const SEMANTIC_FABRIC_2D_SCALE = 2600;
 
 function normalizeVecHD(vec) {
   let magSq = 0;
@@ -1099,6 +1100,35 @@ function dotVecHD(a, b) {
   let sum = 0;
   for (let i = 0; i < len; i += 1) sum += a[i] * b[i];
   return sum;
+}
+
+const FABRIC_BASIS_2D = (() => {
+  const bxRaw = new Array(SEMANTIC_FABRIC_DIMS).fill(0);
+  const byRaw = new Array(SEMANTIC_FABRIC_DIMS).fill(0);
+  for (let d = 0; d < SEMANTIC_FABRIC_DIMS; d += 1) {
+    const theta = ((d + 0.5) / SEMANTIC_FABRIC_DIMS) * Math.PI * 2;
+    bxRaw[d] = Math.cos(theta) + 0.35 * Math.cos(3 * theta + 0.4);
+    byRaw[d] = Math.sin(theta) + 0.35 * Math.sin(3 * theta - 0.3);
+  }
+  const bx = normalizeVecHD(bxRaw);
+  // Gram-Schmidt orthogonalize by against bx
+  const proj = dotVecHD(byRaw, bx);
+  const byOrth = byRaw.map((v, idx) => v - proj * bx[idx]);
+  const by = normalizeVecHD(byOrth);
+  return { bx, by };
+})();
+
+export function projectVector64To2D(vec64, options = {}) {
+  const scale = Number.isFinite(Number(options.scale)) ? Number(options.scale) : SEMANTIC_FABRIC_2D_SCALE;
+  if (!Array.isArray(vec64) || vec64.length === 0) {
+    return { x: 0, y: 0 };
+  }
+  const px = dotVecHD(vec64, FABRIC_BASIS_2D.bx) * scale;
+  const py = dotVecHD(vec64, FABRIC_BASIS_2D.by) * scale;
+  return {
+    x: Math.round(px),
+    y: Math.round(py),
+  };
 }
 
 export function buildTagVector64(rawTag) {
@@ -1128,8 +1158,10 @@ export function computeSemanticFabricDistortion(nodes, edges = [], options = {})
   const list = Array.isArray(nodes) ? nodes : [];
   const edgeList = Array.isArray(edges) ? edges : [];
   const proximityRadius = Math.max(80, Math.min(2000, Number.isFinite(options.proximityRadius) ? options.proximityRadius : 440));
-  const edgeBoost = Math.max(0, Math.min(1, Number.isFinite(options.edgeBoost) ? options.edgeBoost : 0.65));
-  const maxWarpAlpha = Math.max(0.05, Math.min(0.75, Number.isFinite(options.maxWarpAlpha) ? options.maxWarpAlpha : 0.55));
+  const edgeBoost = Math.max(0, Math.min(1, Number.isFinite(options.edgeBoost) ? options.edgeBoost : 0.78));
+  const coOccurrenceBoost = Math.max(0, Math.min(1, Number.isFinite(options.coOccurrenceBoost) ? options.coOccurrenceBoost : 0.72));
+  const maxWarpAlpha = Math.max(0.05, Math.min(0.85, Number.isFinite(options.maxWarpAlpha) ? options.maxWarpAlpha : 0.62));
+  const extraCandidateTags = Array.isArray(options.extraCandidateTags) ? options.extraCandidateTags : [];
 
   const normalizedNodes = [];
   const baseTagVectors64 = {};
@@ -1155,6 +1187,10 @@ export function computeSemanticFabricDistortion(nodes, edges = [], options = {})
       tags: slugs,
     });
   }
+  for (const extra of extraCandidateTags) {
+    const slug = normalizeSemanticSlug(typeof extra === 'string' ? extra : extra?.slug || '');
+    if (slug) ensureTagVec(slug);
+  }
 
   const edgeWeights = new Map();
   for (const e of edgeList) {
@@ -1167,7 +1203,9 @@ export function computeSemanticFabricDistortion(nodes, edges = [], options = {})
   const tagPullAcc = new Map();
   const nodePulledBy = new Map();
   const warpedTagPairs = [];
+  const warpPairAgg = new Map();
   let pairPullCount = 0;
+  let coOccurrencePullCount = 0;
 
   const addTagPull = (targetSlug, sourceSlug, weight) => {
     if (targetSlug === sourceSlug || weight <= 0) return;
@@ -1182,6 +1220,44 @@ export function computeSemanticFabricDistortion(nodes, edges = [], options = {})
     entry.weightSum += weight;
   };
 
+  const recordWarpPair = (ta, tb, strength, source) => {
+    const [lo, hi] = ta < tb ? [ta, tb] : [tb, ta];
+    const key = `${lo}::${hi}`;
+    const prev = warpPairAgg.get(key) || { tagA: lo, tagB: hi, strength: 0, source };
+    prev.strength = Math.max(prev.strength, Math.min(1, strength));
+    if (source === 'edge') prev.source = 'edge';
+    warpPairAgg.set(key, prev);
+  };
+
+  // 1. Intra-node co-occurrence pull: tags placed on the same node pull closer in 64D space
+  if (coOccurrenceBoost > 0) {
+    for (const node of normalizedNodes) {
+      if (node.tags.length < 2) continue;
+      for (let i = 0; i < node.tags.length; i += 1) {
+        const ta = node.tags[i];
+        for (let j = i + 1; j < node.tags.length; j += 1) {
+          const tb = node.tags[j];
+          if (ta === tb) continue;
+          addTagPull(ta, tb, coOccurrenceBoost);
+          addTagPull(tb, ta, coOccurrenceBoost);
+          coOccurrencePullCount += 1;
+          recordWarpPair(ta, tb, coOccurrenceBoost, 'proximity');
+          if (warpedTagPairs.length < 64) {
+            warpedTagPairs.push({
+              tagA: ta,
+              tagB: tb,
+              pullWeight: Number(coOccurrenceBoost.toFixed(4)),
+              distance: 0,
+              viaEdge: false,
+              viaCoOccurrence: true,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Inter-node spatial proximity & connected-wire distortion
   for (let i = 0; i < normalizedNodes.length; i += 1) {
     const a = normalizedNodes[i];
     if (a.tags.length === 0) continue;
@@ -1201,8 +1277,16 @@ export function computeSemanticFabricDistortion(nodes, edges = [], options = {})
           if (ta === tb) continue;
           addTagPull(ta, tb, totalPull);
           addTagPull(tb, ta, totalPull);
-          if (warpedTagPairs.length < 48) {
-            warpedTagPairs.push({ tagA: ta, tagB: tb, pullWeight: Number(totalPull.toFixed(4)), distance: Math.round(dist), viaEdge: eWeight > 0 });
+          recordWarpPair(ta, tb, totalPull, eWeight > 0 ? 'edge' : 'proximity');
+          if (warpedTagPairs.length < 64) {
+            warpedTagPairs.push({
+              tagA: ta,
+              tagB: tb,
+              pullWeight: Number(totalPull.toFixed(4)),
+              distance: Math.round(dist),
+              viaEdge: eWeight > 0,
+              viaCoOccurrence: false,
+            });
           }
         }
       }
@@ -1215,25 +1299,33 @@ export function computeSemanticFabricDistortion(nodes, edges = [], options = {})
   }
 
   const tagVectors64 = {};
+  const tagPositions2D = {};
+  const baseTagPositions2D = {};
   let distortedTagCount = 0;
+
   for (const [slug, baseVec] of Object.entries(baseTagVectors64)) {
+    baseTagPositions2D[slug] = projectVector64To2D(baseVec);
     const pull = tagPullAcc.get(slug);
     if (!pull || pull.weightSum <= 1e-6) {
       tagVectors64[slug] = baseVec.slice();
+      tagPositions2D[slug] = baseTagPositions2D[slug];
       continue;
     }
     const meanPull = normalizeVecHD(pull.sumVec);
     if (!meanPull) {
       tagVectors64[slug] = baseVec.slice();
+      tagPositions2D[slug] = baseTagPositions2D[slug];
       continue;
     }
-    const alpha = Math.min(maxWarpAlpha, 0.16 + (maxWarpAlpha - 0.16) * Math.tanh(pull.weightSum / 2.0));
+    const alpha = Math.min(maxWarpAlpha, 0.18 + (maxWarpAlpha - 0.18) * Math.tanh(pull.weightSum / 1.8));
     const blended = new Array(SEMANTIC_FABRIC_DIMS);
     for (let d = 0; d < SEMANTIC_FABRIC_DIMS; d += 1) blended[d] = baseVec[d] * (1 - alpha) + meanPull[d] * alpha;
     tagVectors64[slug] = normalizeVecHD(blended) || baseVec.slice();
+    tagPositions2D[slug] = projectVector64To2D(tagVectors64[slug]);
     distortedTagCount += 1;
   }
 
+  const allKnownTagSlugs = Object.keys(tagVectors64);
   const nodeStatesById = {};
   for (const node of normalizedNodes) {
     const baseAcc = new Array(SEMANTIC_FABRIC_DIMS).fill(0);
@@ -1269,22 +1361,78 @@ export function computeSemanticFabricDistortion(nodes, edges = [], options = {})
     const baseVector64 = count > 0 ? normalizeVecHD(baseAcc) : null;
     const distortedVector64 = count > 0 ? normalizeVecHD(warpedAcc) : null;
     const distortionMagnitude = baseVector64 && distortedVector64 ? Number(Math.max(0, Math.min(1, 1 - dotVecHD(baseVector64, distortedVector64))).toFixed(4)) : 0;
+
+    // Discover emergent tags: tags pulled close to this node in distorted 64D space that were not explicitly tagged on it
+    const nodeBaseSet = new Set(node.tags);
+    const emergentTags = [];
+    if (distortedVector64 && baseVector64) {
+      for (const candSlug of allKnownTagSlugs) {
+        if (nodeBaseSet.has(candSlug)) continue;
+        const candVec = tagVectors64[candSlug];
+        if (!candVec) continue;
+        const distSim = dotVecHD(distortedVector64, candVec);
+        const baseSim = dotVecHD(baseVector64, candVec);
+        if (distSim >= 0.24 && distSim > baseSim + 0.04) {
+          effectiveTagWeights.set(candSlug, Math.max(effectiveTagWeights.get(candSlug) || 0, Number((distSim * 0.85).toFixed(4))));
+          emergentTags.push({ slug: candSlug, similarity: Number(distSim.toFixed(4)) });
+        }
+      }
+      emergentTags.sort((a, b) => b.similarity - a.similarity || a.slug.localeCompare(b.slug));
+    }
+
     const effectiveTags = Array.from(effectiveTagWeights.entries())
       .map(([slug, weight]) => ({ slug, weight: Number(weight.toFixed(4)) }))
       .sort((a, b) => b.weight - a.weight || a.slug.localeCompare(b.slug));
+
+    let semanticPosition2D = null;
+    if (node.tags.length > 0) {
+      let sx = 0;
+      let sy = 0;
+      let sCount = 0;
+      for (const slug of node.tags) {
+        const tp = tagPositions2D[slug];
+        if (tp) {
+          sx += tp.x;
+          sy += tp.y;
+          sCount += 1;
+        }
+      }
+      if (sCount > 0) {
+        semanticPosition2D = { x: Math.round(sx / sCount), y: Math.round(sy / sCount) };
+      }
+    }
 
     nodeStatesById[node.id] = {
       id: node.id,
       kind: node.kind,
       baseTags: node.tags,
       effectiveTags,
+      emergentTags: emergentTags.slice(0, 8),
       pulledBy: pulls.slice(0, 8),
       distortionMagnitude,
       distortedVector64,
+      semanticPosition2D,
     };
   }
 
-  return { dims: SEMANTIC_FABRIC_DIMS, proximityRadius, distortedTagCount, pairPullCount, tagVectors64, baseTagVectors64, nodeStatesById, warpedTagPairs };
+  const warpPairs = Array.from(warpPairAgg.values())
+    .sort((a, b) => b.strength - a.strength || a.tagA.localeCompare(b.tagA))
+    .slice(0, 64);
+
+  return {
+    dims: SEMANTIC_FABRIC_DIMS,
+    proximityRadius,
+    distortedTagCount,
+    pairPullCount,
+    coOccurrencePullCount,
+    tagVectors64,
+    baseTagVectors64,
+    tagPositions2D,
+    baseTagPositions2D,
+    nodeStatesById,
+    warpedTagPairs,
+    warpPairs,
+  };
 }
 
 export function computeDistortedFabricSimilarity(target, candidateRawTags, fabric = null) {
@@ -1303,7 +1451,20 @@ export function computeDistortedFabricSimilarity(target, candidateRawTags, fabri
   const effSim = effectiveRes.similarity ?? 0;
 
   let hdSim = effSim;
+  const newlyCloseBy64D = [];
   if (nodeState?.distortedVector64) {
+    const baseAcc = new Array(SEMANTIC_FABRIC_DIMS).fill(0);
+    let baseVecCount = 0;
+    for (const rawB of baseTags) {
+      const slug = normalizeSemanticSlug(typeof rawB === 'string' ? rawB : rawB?.slug || '');
+      const bv = slug ? (fabric?.baseTagVectors64?.[slug] || buildTagVector64(slug)) : null;
+      if (bv) {
+        for (let d = 0; d < SEMANTIC_FABRIC_DIMS; d += 1) baseAcc[d] += bv[d];
+        baseVecCount += 1;
+      }
+    }
+    const baseVec = baseVecCount > 0 ? normalizeVecHD(baseAcc) : null;
+
     const candAcc = new Array(SEMANTIC_FABRIC_DIMS).fill(0);
     let candCount = 0;
     for (const slug of candidateSlugs) {
@@ -1311,25 +1472,242 @@ export function computeDistortedFabricSimilarity(target, candidateRawTags, fabri
       if (!vec) continue;
       for (let d = 0; d < SEMANTIC_FABRIC_DIMS; d += 1) candAcc[d] += vec[d];
       candCount += 1;
+      const distTagCos = dotVecHD(nodeState.distortedVector64, vec);
+      const baseTagCos = baseVec ? dotVecHD(baseVec, vec) : 0;
+      if (distTagCos >= 0.24 && distTagCos > baseTagCos + 0.04) {
+        newlyCloseBy64D.push(slug);
+      }
     }
     const candVec = candCount > 0 ? normalizeVecHD(candAcc) : null;
     if (candVec) {
-      const cos = dotVecHD(nodeState.distortedVector64, candVec);
-      hdSim = Math.max(0, Math.min(1, (cos + 1) * 0.5));
+      const cos = Math.max(0, dotVecHD(nodeState.distortedVector64, candVec));
+      hdSim = Math.max(0, Math.min(1, Math.pow(cos, 0.78)));
     }
   }
 
-  const combined = Math.max(baseSim, effSim * 0.65 + hdSim * 0.35);
+  const combined = Math.max(baseSim, effSim * 0.72 + hdSim * 0.28, hdSim * 0.85);
   const fabricBoost = Math.max(0, Number((combined - baseSim).toFixed(4)));
   const baseTagSet = new Set(baseRes.sharedTags);
-  const fabricMatchedTags = effectiveRes.sharedTags.filter((t) => !baseTagSet.has(t));
+  const allMatched = Array.from(new Set([...effectiveRes.sharedTags, ...newlyCloseBy64D]));
+  const fabricMatchedTags = allMatched.filter((t) => !baseTagSet.has(t));
 
   return {
     similarity: Number(Math.max(0, Math.min(1, combined)).toFixed(4)),
     baseSimilarity: Number(baseSim.toFixed(4)),
     fabricBoost,
-    matchedTags: effectiveRes.sharedTags,
+    matchedTags: allMatched,
     fabricMatchedTags,
+  };
+}
+
+/**
+ * Pure semantic 2D placement engine driven strictly by node tags & 64D semantic fabric distortion.
+ * Users cannot arbitrarily drag semantic nodes; positions are derived from distorted 64D tag vectors
+ * (projected to 2D), so a node with tags ['dog', 'cat'] sits equidistant from dog & cat fabric pins,
+ * while co-occurring tags and wired nodes warp tag vectors closer and draw nodes together organically.
+ */
+export function computeSemanticFabricLayout2D(nodes, edges = [], options = {}) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  const edgeList = Array.isArray(edges) ? edges : [];
+  const proximityRadius = Number.isFinite(options.proximityRadius) ? options.proximityRadius : 440;
+  const edgeBoost = Number.isFinite(options.edgeBoost) ? options.edgeBoost : 0.78;
+  const coOccurrenceBoost = Number.isFinite(options.coOccurrenceBoost) ? options.coOccurrenceBoost : 0.72;
+  const maxWarpAlpha = Number.isFinite(options.maxWarpAlpha) ? options.maxWarpAlpha : 0.62;
+  const composeFabricFn = typeof options.composeFabric === 'function' ? options.composeFabric : null;
+  const resolveCollisions = options.resolveCollisions !== false;
+  const minGap = Number.isFinite(options.minGap) ? options.minGap : 48;
+
+  const normalized = list
+    .filter((n) => n && n.id)
+    .map((n) => {
+      const rawTags = Array.isArray(n.domainTags) ? n.domainTags : [];
+      const tags = Array.from(
+        new Set(rawTags.map((t) => normalizeSemanticSlug(typeof t === 'string' ? t : t?.slug || '')).filter(Boolean)),
+      );
+      const w = Number.isFinite(Number(n.width)) ? Number(n.width) : 300;
+      const h = Number.isFinite(Number(n.height)) ? Number(n.height) : 150;
+      return {
+        id: String(n.id),
+        kind: String(n.kind || 'vision'),
+        title: String(n.title || n.name || n.id),
+        tags,
+        width: w,
+        height: h,
+      };
+    });
+
+  // Pass 1: seed strictly from undistorted base 64D -> 2D centroids (no manual coordinates used)
+  const baseTagPos2D = {};
+  for (const n of normalized) {
+    for (const slug of n.tags) {
+      if (!baseTagPos2D[slug]) {
+        const vec = buildTagVector64(slug);
+        baseTagPos2D[slug] = vec ? projectVector64To2D(vec) : { x: 0, y: 0 };
+      }
+    }
+  }
+
+  const pass1Nodes = normalized.map((n) => {
+    if (n.tags.length === 0) {
+      return { id: n.id, kind: n.kind, title: n.title, domainTags: n.tags, x: 0, y: 0 };
+    }
+    let sx = 0;
+    let sy = 0;
+    for (const slug of n.tags) {
+      sx += baseTagPos2D[slug].x;
+      sy += baseTagPos2D[slug].y;
+    }
+    return {
+      id: n.id,
+      kind: n.kind,
+      title: n.title,
+      domainTags: n.tags,
+      x: Math.round(sx / n.tags.length),
+      y: Math.round(sy / n.tags.length),
+    };
+  });
+
+  // Pass 2: compute 64D fabric distortion from base positions, co-occurring tags, and wired edges
+  const localFabric = computeSemanticFabricDistortion(pass1Nodes, edgeList, {
+    proximityRadius,
+    edgeBoost,
+    coOccurrenceBoost,
+    maxWarpAlpha,
+    extraCandidateTags: options.extraCandidateTags,
+  });
+  const activeFabric = composeFabricFn ? composeFabricFn(localFabric) || localFabric : localFabric;
+
+  // Ensure tagPositions2D reflects composed tagVectors64 (in case Working Brain mounts/masks shifted vectors)
+  const tagPositions2D = {};
+  const vectors64 = activeFabric.tagVectors64 || localFabric.tagVectors64 || {};
+  for (const [slug, vec] of Object.entries(vectors64)) {
+    tagPositions2D[slug] = projectVector64To2D(vec);
+  }
+
+  // Place each tagged node's center at the exact centroid of its distorted fabric tag pins
+  const placedCenters = [];
+  const untagged = [];
+  for (const n of normalized) {
+    if (n.tags.length > 0) {
+      let sx = 0;
+      let sy = 0;
+      let cnt = 0;
+      for (const slug of n.tags) {
+        const p = tagPositions2D[slug];
+        if (p) {
+          sx += p.x;
+          sy += p.y;
+          cnt += 1;
+        }
+      }
+      const cx = cnt > 0 ? Math.round(sx / cnt) : 0;
+      const cy = cnt > 0 ? Math.round(sy / cnt) : 0;
+      placedCenters.push({ id: n.id, cx, cy, semanticCx: cx, semanticCy: cy, width: n.width, height: n.height, tags: n.tags });
+    } else {
+      untagged.push(n);
+    }
+  }
+
+  // Save semantic centers before minimal overlap separation
+  const semanticCentersById = {};
+  for (const item of placedCenters) {
+    semanticCentersById[item.id] = { x: item.semanticCx, y: item.semanticCy };
+  }
+
+  // Resolve ONLY actual bounding-box overlaps so co-located nodes don't hide each other
+  if (resolveCollisions && placedCenters.length > 1) {
+    for (let iter = 0; iter < 56; iter += 1) {
+      let moved = false;
+      for (let i = 0; i < placedCenters.length; i += 1) {
+        for (let j = i + 1; j < placedCenters.length; j += 1) {
+          const a = placedCenters[i];
+          const b = placedCenters[j];
+          const minDx = (a.width + b.width) * 0.5 + minGap;
+          const minDy = (a.height + b.height) * 0.5 + minGap;
+          const dx = b.cx - a.cx;
+          const dy = b.cy - a.cy;
+          const overlapX = minDx - Math.abs(dx);
+          const overlapY = minDy - Math.abs(dy);
+          if (overlapX > 0 && overlapY > 0) {
+            moved = true;
+            if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) {
+              const angle = (((i * 7 + j * 13) % 360) * Math.PI) / 180;
+              a.cx -= Math.cos(angle) * minDx * 0.52;
+              a.cy -= Math.sin(angle) * minDy * 0.52;
+              b.cx += Math.cos(angle) * minDx * 0.52;
+              b.cy += Math.sin(angle) * minDy * 0.52;
+            } else if (overlapX < overlapY) {
+              const push = (overlapX * 0.5 + 2) * (dx >= 0 ? 1 : -1);
+              a.cx -= push;
+              b.cx += push;
+            } else {
+              const push = (overlapY * 0.5 + 2) * (dy >= 0 ? 1 : -1);
+              a.cy -= push;
+              b.cy += push;
+            }
+          }
+        }
+      }
+      if (!moved) break;
+    }
+  }
+
+  const positionsById = {};
+  let maxBottomY = 40;
+  let minLeftX = -320;
+  for (const item of placedCenters) {
+    const x = Math.round(item.cx - item.width * 0.5);
+    const y = Math.round(item.cy - item.height * 0.5);
+    positionsById[item.id] = { x, y, cx: Math.round(item.cx), cy: Math.round(item.cy) };
+    maxBottomY = Math.max(maxBottomY, y + item.height);
+    minLeftX = Math.min(minLeftX, x);
+  }
+
+  // Deterministic clean staging row/grid for untagged semantic nodes
+  if (untagged.length > 0) {
+    const cols = Math.min(4, Math.max(1, Math.ceil(Math.sqrt(untagged.length * 1.4))));
+    const startY = placedCenters.length > 0 ? maxBottomY + 96 : 40;
+    const startX = placedCenters.length > 0 ? minLeftX : 40;
+    const cellW = 396;
+    const cellH = 210;
+    for (let idx = 0; idx < untagged.length; idx += 1) {
+      const n = untagged[idx];
+      const col = idx % cols;
+      const row = Math.floor(idx / cols);
+      const x = Math.round(startX + col * cellW);
+      const y = Math.round(startY + row * cellH);
+      positionsById[n.id] = { x, y, cx: Math.round(x + n.width * 0.5), cy: Math.round(y + n.height * 0.5) };
+    }
+  }
+
+  // Compute finalized distortion state at settled 2D positions
+  const finalDistortionNodes = normalized.map((n) => ({
+    id: n.id,
+    kind: n.kind,
+    title: n.title,
+    domainTags: n.tags,
+    x: positionsById[n.id]?.cx ?? 0,
+    y: positionsById[n.id]?.cy ?? 0,
+  }));
+  const finalLocalFabric = computeSemanticFabricDistortion(finalDistortionNodes, edgeList, {
+    proximityRadius,
+    edgeBoost,
+    coOccurrenceBoost,
+    maxWarpAlpha,
+    extraCandidateTags: options.extraCandidateTags,
+  });
+  const finalFabric = composeFabricFn ? composeFabricFn(finalLocalFabric) || finalLocalFabric : finalLocalFabric;
+  const finalTagPositions2D = {};
+  for (const [slug, vec] of Object.entries(finalFabric.tagVectors64 || {})) {
+    finalTagPositions2D[slug] = projectVector64To2D(vec);
+  }
+  finalFabric.tagPositions2D = finalTagPositions2D;
+
+  return {
+    positionsById,
+    semanticCentersById,
+    tagPositions2D: finalTagPositions2D,
+    fabric: finalFabric,
   };
 }
 

@@ -2,8 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeSemanticFabricDistortion,
+  computeSemanticFabricLayout2D,
   computeDistortedFabricSimilarity,
   computeProximityGhostWires,
+  computeProximityAutoEdges,
+  computeDefaultFabricCapabilityConnections,
   suggestCapabilitiesAndWorkflowsInFabric,
 } from '../src/utils/domainSpace.ts';
 import {
@@ -48,7 +51,7 @@ test('64D spatial semantic fabric distorts when a tagged sticky note or vision m
 
   assert.equal(farFabric.dims, 64);
   assert.equal(farFabric.pairPullCount, 0);
-  assert.equal(farFabric.distortedTagCount, 0);
+  assert.ok((farFabric.coOccurrencePullCount ?? 0) >= 4);
 
   assert.ok(nearFabric.pairPullCount >= 1);
   assert.ok(nearFabric.distortedTagCount >= 4);
@@ -135,6 +138,179 @@ test('Proximity magnetic ghost wires detect nearby sticky notes & visions and cl
 
   const wiresAfter = computeProximityGhostWires(nodes, [{ source: 'sn-1', target: 'v-1' }], { magneticRadius: 340 });
   assert.equal(wiresAfter.length, 0);
+});
+
+test('64D semantic layout places dog+cat node equidistant from both tags and co-occurrence + wires pull tags & nodes closer', () => {
+  const baselineLayout = computeSemanticFabricLayout2D(
+    [
+      { id: 'pet-hub', kind: 'vision', title: 'Pet Hub', domainTags: ['dog', 'cat'], width: 300, height: 140 },
+    ],
+    [],
+    { coOccurrenceBoost: 0 },
+  );
+  const coTaggedLayout = computeSemanticFabricLayout2D(
+    [
+      { id: 'pet-hub', kind: 'vision', title: 'Pet Hub', domainTags: ['dog', 'cat'], width: 300, height: 140 },
+    ],
+    [],
+  );
+
+  const dogPin = coTaggedLayout.tagPositions2D['dog'];
+  const catPin = coTaggedLayout.tagPositions2D['cat'];
+  const petCenter = coTaggedLayout.semanticCentersById['pet-hub'];
+  assert.ok(dogPin && catPin && petCenter);
+
+  const dDog = Math.hypot(petCenter.x - dogPin.x, petCenter.y - dogPin.y);
+  const dCat = Math.hypot(petCenter.x - catPin.x, petCenter.y - catPin.y);
+  assert.ok(
+    Math.abs(dDog - dCat) <= 2.5,
+    `Expected ['dog','cat'] node to sit equidistant from both pins (dDog=${dDog}, dCat=${dCat})`,
+  );
+
+  const baseTagDist = Math.hypot(
+    baselineLayout.tagPositions2D['dog'].x - baselineLayout.tagPositions2D['cat'].x,
+    baselineLayout.tagPositions2D['dog'].y - baselineLayout.tagPositions2D['cat'].y,
+  );
+  const warpedTagDist = Math.hypot(dogPin.x - catPin.x, dogPin.y - catPin.y);
+  assert.ok(
+    warpedTagDist < baseTagDist,
+    `Expected co-occurring tags in one node to pull pins closer (${warpedTagDist} < ${baseTagDist})`,
+  );
+
+  // Separate nodes wired together pull both their distinct tags and their 2D positions closer
+  const twoNodes = [
+    { id: 'n-dog', kind: 'vision', title: 'Canine', domainTags: ['dog'], width: 300, height: 140 },
+    { id: 'n-quantum', kind: 'sticky_note', title: 'Quantum', domainTags: ['quantum'], width: 220, height: 164 },
+  ];
+  const unwired = computeSemanticFabricLayout2D(twoNodes, [], { resolveCollisions: false });
+  const wired = computeSemanticFabricLayout2D(
+    twoNodes,
+    [{ source: 'n-dog', target: 'n-quantum' }],
+    { resolveCollisions: false },
+  );
+
+  const nodeDistUnwired = Math.hypot(
+    unwired.semanticCentersById['n-dog'].x - unwired.semanticCentersById['n-quantum'].x,
+    unwired.semanticCentersById['n-dog'].y - unwired.semanticCentersById['n-quantum'].y,
+  );
+  const nodeDistWired = Math.hypot(
+    wired.semanticCentersById['n-dog'].x - wired.semanticCentersById['n-quantum'].x,
+    wired.semanticCentersById['n-dog'].y - wired.semanticCentersById['n-quantum'].y,
+  );
+  assert.ok(
+    nodeDistWired < nodeDistUnwired,
+    `Expected wiring nodes together to contract semantic distance (${nodeDistWired} < ${nodeDistUnwired})`,
+  );
+  assert.ok(
+    Array.isArray(wired.fabric.nodeStatesById['n-dog']?.emergentTags),
+  );
+  assert.ok(
+    wired.fabric.nodeStatesById['n-dog'].distortionMagnitude >
+      unwired.fabric.nodeStatesById['n-dog'].distortionMagnitude,
+  );
+});
+
+test('Default capability auto-wiring attaches & respects dismissals, and sticky notes auto-wire by proximity', () => {
+  const layout = computeSemanticFabricLayout2D(
+    [
+      { id: 'v-dog', kind: 'vision', title: 'Canine Care', domainTags: ['dog'], width: 300, height: 140 },
+      { id: 'n-vet', kind: 'sticky_note', title: 'Vet Notes', domainTags: ['dog', 'veterinary'], width: 220, height: 164 },
+      { id: 'n-far', kind: 'sticky_note', title: 'Space Probe', domainTags: ['orbital', 'telemetry'], width: 220, height: 164 },
+    ],
+    [{ source: 'v-dog', target: 'n-vet' }],
+  );
+
+  const caps = [
+    {
+      id: 'cap-dog',
+      slug: 'dog-groomer',
+      name: 'Dog Care Tool',
+      description: 'dog veterinary grooming and canine health monitoring',
+      status: 'active' as const,
+      skills: [],
+      endpoints: [],
+      mcpServers: [],
+      mcpExports: [],
+    },
+    {
+      id: 'cap-unrelated',
+      slug: 'crypto-ledger',
+      name: 'Crypto Ledger',
+      description: 'blockchain invoice auditing',
+      status: 'active' as const,
+      skills: [],
+      endpoints: [],
+      mcpServers: [],
+      mcpExports: [],
+    },
+  ];
+
+  const capResult = computeDefaultFabricCapabilityConnections(
+    [{ id: 'v-dog', title: 'Canine Care', domainTags: ['dog'], position: layout.positionsById['v-dog'] }],
+    caps as any,
+    layout.fabric,
+    [],
+    [],
+    [],
+    'visions:root',
+  );
+  assert.equal(capResult.attachments.length, 1);
+  assert.equal(capResult.attachments[0].targetSlug, 'dog-groomer');
+  assert.equal(capResult.edges.length, 1);
+  assert.equal(capResult.edges[0].target, 'v-dog');
+  assert.equal(capResult.edges[0].sourceHandle, 'out-cap:capabilities');
+  assert.equal(capResult.edges[0].targetHandle, 'in-cap:capabilities');
+
+  const dismissedCapResult = computeDefaultFabricCapabilityConnections(
+    [{ id: 'v-dog', title: 'Canine Care', domainTags: ['dog'], position: layout.positionsById['v-dog'] }],
+    caps as any,
+    layout.fabric,
+    [],
+    [],
+    ['v-dog::dog-groomer'],
+    'visions:root',
+  );
+  assert.equal(dismissedCapResult.attachments.length, 0);
+  assert.equal(dismissedCapResult.edges.length, 0);
+
+  // Sticky proximity auto-wiring: near note connects, far note does not, dismissed edge is skipped
+  const proxEdges = computeProximityAutoEdges(
+    [
+      { id: 'v-1', kind: 'vision', x: 0, y: 0, width: 300, height: 140 },
+      { id: 'sn-near', kind: 'sticky_note', noteType: 'rule_set', x: 240, y: 10, width: 220, height: 164 },
+      { id: 'sn-far', kind: 'sticky_note', noteType: 'context', x: 1600, y: 1200, width: 220, height: 164 },
+    ],
+    [],
+    [],
+    { scopeKey: 'visions:root' },
+  );
+  assert.equal(proxEdges.length, 1);
+  assert.equal(proxEdges[0].id, 'auto-prox:sn-near->v-1');
+  assert.equal(proxEdges[0].sourceHandle, 'out-ctx:context');
+  assert.equal(proxEdges[0].targetHandle, 'in-ctx:context');
+  assert.equal(proxEdges[0].label, 'rule_set');
+
+  const separated = computeProximityAutoEdges(
+    [
+      { id: 'v-1', kind: 'vision', x: 0, y: 0, width: 300, height: 140 },
+      { id: 'sn-near', kind: 'sticky_note', noteType: 'rule_set', x: 1200, y: 900, width: 220, height: 164 },
+    ],
+    proxEdges,
+    [],
+    { scopeKey: 'visions:root' },
+  );
+  assert.equal(separated.length, 0);
+
+  const dismissedProx = computeProximityAutoEdges(
+    [
+      { id: 'v-1', kind: 'vision', x: 0, y: 0, width: 300, height: 140 },
+      { id: 'sn-near', kind: 'sticky_note', noteType: 'rule_set', x: 240, y: 10, width: 220, height: 164 },
+    ],
+    [],
+    ['auto-prox:sn-near->v-1'],
+    { scopeKey: 'visions:root' },
+  );
+  assert.equal(dismissedProx.length, 0);
 });
 
 test('Multi-Brain CRUD, Goal-vs-Task fabric scoping, and backend-persisted node animationSeeds', async () => {
