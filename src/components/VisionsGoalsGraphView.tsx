@@ -71,6 +71,7 @@ import type {
   PredictiveCapabilitySuggestion,
   CapabilitySuggestionItem,
   CustomDomainNodeItem,
+  BrokenProximityEdgeRecord,
   CustomEdgeItem,
   EvalNodeItem,
   FieldBreakDirection,
@@ -156,7 +157,7 @@ import {
   autocompleteDomainSpace,
   computeAutoVisionGroups,
   computeVisionSimilarity,
-  computeDefaultFabricCapabilityConnections,
+  buildAmbientSemanticCapabilityNodes,
   computeProximityAutoEdges,
   computeSemanticFabricLayout2D,
   deriveCapabilityDomainTags,
@@ -205,6 +206,8 @@ import {
   loadCustomDomainNodes,
   loadCustomEdges,
   loadDeadlineOverrides,
+  loadAutoConnectProximity,
+  loadBrokenProximityEdges,
   loadDismissedAutoCapKeys,
   loadDismissedEdgeIds,
   loadEvalNodes,
@@ -230,6 +233,8 @@ import {
   saveCustomDomainNodes,
   saveCustomEdges,
   saveDeadlineOverrides,
+  saveAutoConnectProximity,
+  saveBrokenProximityEdges,
   saveDismissedAutoCapKeys,
   saveDismissedEdgeIds,
   saveEvalNodes,
@@ -1175,6 +1180,12 @@ function VisionsGoalsGraphCanvas({
   const [customEdges, setCustomEdges] = useState<CustomEdgeItem[]>(() => loadCustomEdges());
   const [dismissedEdgeIds, setDismissedEdgeIds] = useState<string[]>(() => loadDismissedEdgeIds());
   const [dismissedAutoCaps, setDismissedAutoCaps] = useState<string[]>(() => loadDismissedAutoCapKeys());
+  const [brokenProximityEdges, setBrokenProximityEdges] = useState<BrokenProximityEdgeRecord[]>(() =>
+    loadBrokenProximityEdges()
+  );
+  const [autoConnectProximity, setAutoConnectProximity] = useState<boolean>(() =>
+    loadAutoConnectProximity()
+  );
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>(() => loadWorkflows());
   const [capabilities, setCapabilities] = useState<CapabilityRecord[]>([]);
   const [attachedCapabilities, setAttachedCapabilities] = useState<AttachedCapabilityItem[]>(() =>
@@ -1287,6 +1298,8 @@ function VisionsGoalsGraphCanvas({
       setCustomEdges(loadCustomEdges());
       setDismissedEdgeIds(loadDismissedEdgeIds());
       setDismissedAutoCaps(loadDismissedAutoCapKeys());
+      setBrokenProximityEdges(loadBrokenProximityEdges());
+      setAutoConnectProximity(loadAutoConnectProximity());
       setWorkflows(loadWorkflows());
       setAttachedCapabilities(loadAttachedCapabilities());
       setSavedPositions(loadSavedNodePositions());
@@ -1788,13 +1801,37 @@ function VisionsGoalsGraphCanvas({
       });
     }
 
+    // Capabilities inherently exist in Vision & Goal semantic spaces the moment they are added to the app
+    const ambientCapabilities =
+      navScope.level === 'root' || navScope.level === 'vision'
+        ? buildAmbientSemanticCapabilityNodes(capabilities, {
+            width: ATTACHED_CAPABILITY_NODE_SIZE.width,
+            height: ATTACHED_CAPABILITY_NODE_SIZE.height,
+          })
+        : [];
+    for (const ac of ambientCapabilities) {
+      semanticNodes.push({
+        id: ac.id,
+        kind: 'capability',
+        title: ac.title,
+        width: ac.width,
+        height: ac.height,
+        domainTags: ac.domainTags,
+      });
+    }
+
     const dismissedSet = new Set(dismissedEdgeIds);
     const activeEdgesForLayout = [
       ...baseSubstrateGraph.edges
         .filter((e) => !dismissedSet.has(e.id))
         .map((e) => ({ source: e.source, target: e.target })),
       ...customEdges
-        .filter((ce) => ce.scopeKey === scopeKey && !ce.id.startsWith('auto-prox:'))
+        .filter(
+          (ce) =>
+            ce.scopeKey === scopeKey &&
+            !ce.id.startsWith('auto-prox:') &&
+            !ce.id.startsWith('auto-prox-cap:')
+        )
         .map((ce) => ({ source: ce.source, target: ce.target })),
     ];
 
@@ -1821,6 +1858,7 @@ function VisionsGoalsGraphCanvas({
     customEdges,
     composeBrainFabricFn,
     capabilityCandidateTags,
+    capabilities,
   ]);
 
   const loadTaskInternalsWorkspace = useCallback(
@@ -2923,10 +2961,55 @@ function VisionsGoalsGraphCanvas({
             })
           : [];
 
+      const ambientSemanticCapNodes: Node[] =
+        (navScope.level === 'root' || navScope.level === 'vision') &&
+        isSemanticLayoutScope &&
+        capabilities.length > 0
+          ? buildAmbientSemanticCapabilityNodes(capabilities, {
+              width: ATTACHED_CAPABILITY_NODE_SIZE.width,
+              height: ATTACHED_CAPABILITY_NODE_SIZE.height,
+            }).map((capNode) => {
+              const semanticPos = semanticLayoutState?.positionsById[capNode.id];
+              const pos = semanticPos ? { x: semanticPos.x, y: semanticPos.y } : { x: 0, y: 0 };
+              const tagAnglesRad = computeNodeTagAngles(capNode.id, capNode.domainTags);
+              return {
+                id: capNode.id,
+                type: 'attachedCapabilityNode',
+                draggable: false,
+                position: pos,
+                width: ATTACHED_CAPABILITY_NODE_SIZE.width,
+                height: ATTACHED_CAPABILITY_NODE_SIZE.height,
+                style: {
+                  width: ATTACHED_CAPABILITY_NODE_SIZE.width,
+                  height: ATTACHED_CAPABILITY_NODE_SIZE.height,
+                },
+                data: decorateNodeData('attached_capability', capNode.id, {
+                  id: capNode.id,
+                  scopeKey: targetScopeKey,
+                  kind: 'capability',
+                  targetId: capNode.capabilityId,
+                  targetSlug: capNode.slug,
+                  title: capNode.title,
+                  description: capNode.description,
+                  domainTags: capNode.domainTags,
+                  tagAnglesRad,
+                  animationSeed: nodeSeeds[capNode.id],
+                  isAmbientSemantic: true,
+                  hideHandles: false,
+                }),
+              };
+            })
+          : [];
+
       const scopedAttachedCaps: Node[] = [
+        ...ambientSemanticCapNodes,
         ...projectedAttachedCaps,
         ...attachedCapabilities
-          .filter((ac) => ac.scopeKey === targetScopeKey)
+          .filter(
+            (ac) =>
+              ac.scopeKey === targetScopeKey &&
+              !(isSemanticLayoutScope && ac.id.startsWith('auto-cap:'))
+          )
           .map((ac) => {
             const saved = scopedSavedPos[ac.id];
             const pos = saved ? { x: saved.x, y: saved.y } : { x: ac.x, y: ac.y };
@@ -3652,7 +3735,36 @@ function VisionsGoalsGraphCanvas({
           });
         }
       }
-      if (targetEdge && targetEdge.id.startsWith('auto-prox:')) {
+      if (
+        targetEdge &&
+        (targetEdge.id.startsWith('auto-prox:') || targetEdge.id.startsWith('auto-prox-cap:'))
+      ) {
+        const isCap = targetEdge.id.startsWith('auto-prox-cap:');
+        setBrokenProximityEdges((bPrev) => {
+          const filtered = bPrev.filter(
+            (b) =>
+              !(
+                b.id === edgeId ||
+                (b.scopeKey === targetEdge.scopeKey &&
+                  b.source === targetEdge.source &&
+                  b.target === targetEdge.target)
+              )
+          );
+          const nextBroken: BrokenProximityEdgeRecord[] = [
+            ...filtered,
+            {
+              id: edgeId,
+              scopeKey: targetEdge.scopeKey,
+              source: targetEdge.source,
+              target: targetEdge.target,
+              kind: isCap ? 'capability' : 'sticky_note',
+              brokenBy: 'ui',
+              brokenAt: new Date().toISOString(),
+            },
+          ];
+          saveBrokenProximityEdges(nextBroken);
+          return nextBroken;
+        });
         setDismissedEdgeIds((dPrev) => {
           if (dPrev.includes(edgeId)) return dPrev;
           const dNext = [...dPrev, edgeId];
@@ -4051,6 +4163,21 @@ function VisionsGoalsGraphCanvas({
         saveCustomEdges(next);
         return next;
       });
+      // If user explicitly reconnects a previously broken proximity pair, clear its suppression
+      setBrokenProximityEdges((bPrev) => {
+        const next = bPrev.filter(
+          (b) =>
+            !(
+              b.scopeKey === scopeKey &&
+              ((b.source === connection.source && b.target === connection.target) ||
+                (b.source === connection.target && b.target === connection.source))
+            )
+        );
+        if (next.length !== bPrev.length) {
+          saveBrokenProximityEdges(next);
+        }
+        return next;
+      });
     },
     [customEdges, nodes, scopeKey]
   );
@@ -4059,6 +4186,31 @@ function VisionsGoalsGraphCanvas({
     if (deleted.length === 0) return;
     const deletedIds = new Set(deleted.map((e) => e.id));
     setCustomEdges((prev) => {
+      const removedProx = prev.filter(
+        (e) =>
+          deletedIds.has(e.id) &&
+          (e.id.startsWith('auto-prox:') || e.id.startsWith('auto-prox-cap:'))
+      );
+      if (removedProx.length > 0) {
+        setBrokenProximityEdges((bPrev) => {
+          const nextMap = new Map<string, BrokenProximityEdgeRecord>();
+          for (const b of bPrev) nextMap.set(b.id, b);
+          for (const rp of removedProx) {
+            nextMap.set(rp.id, {
+              id: rp.id,
+              scopeKey: rp.scopeKey,
+              source: rp.source,
+              target: rp.target,
+              kind: rp.id.startsWith('auto-prox-cap:') ? 'capability' : 'sticky_note',
+              brokenBy: 'ui',
+              brokenAt: new Date().toISOString(),
+            });
+          }
+          const next = Array.from(nextMap.values());
+          saveBrokenProximityEdges(next);
+          return next;
+        });
+      }
       const remaining = prev.filter((e) => !deletedIds.has(e.id));
       if (remaining.length !== prev.length) {
         saveCustomEdges(remaining);
@@ -6318,77 +6470,46 @@ function VisionsGoalsGraphCanvas({
     composeBrainFabricFn,
   ]);
 
-  // Synchronize direct proximity sticky-note-to-node auto-connections and default distortion-ranked capability attachments
+  // Synchronize proximity-driven connections (making AND breaking) for Sticky Notes & Ambient Capabilities.
+  // Vision-to-Vision, Goal-to-Goal, and Flow Control nodes remain strictly voluntary.
   useEffect(() => {
     if (!semanticLayoutState || !isSemanticLayoutScope) return;
 
-    const laidOutNodes = semanticLayoutState.semanticNodes.map((sn) => {
-      const pos = semanticLayoutState.positionsById[sn.id] || { x: 0, y: 0 };
-      return {
-        id: sn.id,
-        kind: sn.kind,
-        noteType: sn.noteType,
-        isHeartbeat: sn.isHeartbeat,
-        isProxy: sn.isProxy,
-        x: pos.x,
-        y: pos.y,
-        width: sn.width,
-        height: sn.height,
-        domainTags: sn.domainTags,
-      };
-    });
-
     const scopedEdges = customEdges.filter((e) => e.scopeKey === scopeKey);
-    const desiredProx = computeProximityAutoEdges(laidOutNodes, scopedEdges, dismissedEdgeIds, {
-      scopeKey,
-    });
+    const isProxEdge = (e: CustomEdgeItem) =>
+      e.id.startsWith('auto-prox:') || e.id.startsWith('auto-prox-cap:');
 
-    let desiredAutoCapAttachments: AttachedCapabilityItem[] = [];
-    let desiredAutoCapEdges: CustomEdgeItem[] = [];
-    if (capabilities.length > 0 && (navScope.level === 'root' || navScope.level === 'vision')) {
-      const targetNodes = laidOutNodes
-        .filter((n) => (n.kind === 'vision' || n.kind === 'goal') && n.domainTags.length > 0)
-        .map((n) => {
-          const matchedNode =
-            substrateData?.visions.find((v) => v.id === n.id) ||
-            substrateData?.goals.find((g) => g.id === n.id);
-          return {
-            id: n.id,
-            title: matchedNode?.title,
-            description: matchedNode?.description || undefined,
-            domainTags: n.domainTags,
-            position: { x: n.x, y: n.y },
-          };
-        });
-      const autoRes = computeDefaultFabricCapabilityConnections(
-        targetNodes,
-        capabilities,
-        semanticLayoutState.fabric,
-        attachedCapabilities,
-        scopedEdges,
-        dismissedAutoCaps,
-        scopeKey
-      );
-      desiredAutoCapAttachments = autoRes.attachments;
-      desiredAutoCapEdges = autoRes.edges;
-    }
+    const desiredProx: CustomEdgeItem[] = autoConnectProximity
+      ? computeProximityAutoEdges(
+          semanticLayoutState.semanticNodes.map((sn) => {
+            const pos = semanticLayoutState.positionsById[sn.id] || { x: 0, y: 0 };
+            return {
+              id: sn.id,
+              kind: sn.kind,
+              noteType: sn.noteType,
+              isHeartbeat: sn.isHeartbeat,
+              isProxy: sn.isProxy,
+              x: pos.x,
+              y: pos.y,
+              width: sn.width,
+              height: sn.height,
+              domainTags: sn.domainTags,
+            };
+          }),
+          scopedEdges,
+          dismissedEdgeIds,
+          {
+            scopeKey,
+            brokenEdges: brokenProximityEdges,
+            fabric: semanticLayoutState.fabric,
+          }
+        )
+      : [];
 
-    const existingCapIds = new Set(attachedCapabilities.map((ac) => ac.id));
-    const missingAttachments = desiredAutoCapAttachments.filter((ac) => !existingCapIds.has(ac.id));
-    if (missingAttachments.length > 0) {
-      setAttachedCapabilities((prev) => {
-        const seen = new Set(prev.map((a) => a.id));
-        const additions = missingAttachments.filter((a) => !seen.has(a.id));
-        if (additions.length === 0) return prev;
-        const next = [...prev, ...additions];
-        saveAttachedCapabilities(next);
-        return next;
-      });
-    }
-
-    // Reconcile proximity auto-edges + default capability wires in one idempotent pass
+    // Reconcile both sticky-note (auto-prox:) and ambient capability (auto-prox-cap:) proximity edges:
+    // newly in-proximity pairs connect; out-of-proximity pairs break automatically; voluntary edges untouched.
     const currentProxSig = scopedEdges
-      .filter((e) => e.id.startsWith('auto-prox:'))
+      .filter(isProxEdge)
       .map((e) => `${e.id}:${e.label || ''}`)
       .sort()
       .join('|');
@@ -6397,29 +6518,20 @@ function VisionsGoalsGraphCanvas({
       .sort()
       .join('|');
 
-    const existingEdgeIds = new Set(customEdges.map((e) => e.id));
-    const missingCapEdges = desiredAutoCapEdges.filter((e) => !existingEdgeIds.has(e.id));
-    const hasLegacyOutCapHandle = scopedEdges.some(
-      (e) => e.id.startsWith('auto-cap-edge:') && e.sourceHandle === 'out'
-    );
+    const hasLegacyAutoCapEdges = scopedEdges.some((e) => e.id.startsWith('auto-cap-edge:'));
 
-    if (currentProxSig !== desiredProxSig || missingCapEdges.length > 0 || hasLegacyOutCapHandle) {
+    if (currentProxSig !== desiredProxSig || hasLegacyAutoCapEdges) {
       setCustomEdges((prev) => {
-        const kept = prev
-          .filter((e) => !(e.scopeKey === scopeKey && e.id.startsWith('auto-prox:')))
-          .map((e) =>
-            e.scopeKey === scopeKey &&
-            e.id.startsWith('auto-cap-edge:') &&
-            e.sourceHandle === 'out'
-              ? { ...e, sourceHandle: 'out-cap:capabilities' }
-              : e
-          );
+        const kept = prev.filter(
+          (e) =>
+            !(
+              e.scopeKey === scopeKey &&
+              (isProxEdge(e) || e.id.startsWith('auto-cap-edge:'))
+            )
+        );
         const nextMap = new Map<string, CustomEdgeItem>();
         for (const e of kept) nextMap.set(e.id, e);
         for (const p of desiredProx) nextMap.set(p.id, p);
-        for (const c of missingCapEdges) {
-          if (!nextMap.has(c.id)) nextMap.set(c.id, c);
-        }
         const next = Array.from(nextMap.values());
         saveCustomEdges(next);
         return next;
@@ -6428,14 +6540,11 @@ function VisionsGoalsGraphCanvas({
   }, [
     semanticLayoutState,
     isSemanticLayoutScope,
+    autoConnectProximity,
     scopeKey,
-    navScope.level,
     customEdges,
     dismissedEdgeIds,
-    dismissedAutoCaps,
-    capabilities,
-    attachedCapabilities,
-    substrateData,
+    brokenProximityEdges,
   ]);
 
   const proximityGhostWires = useMemo(() => {
@@ -7272,6 +7381,50 @@ function VisionsGoalsGraphCanvas({
               >
                 64D Fabric · {activeSemanticFabric.distortedTagCount} pins warped
               </span>
+            )}
+            <button
+              type="button"
+              data-testid="auto-connect-proximity-toggle"
+              aria-pressed={autoConnectProximity}
+              title="Proximity Auto-Connect (Sticky Notes & Capabilities connect/break automatically by proximity; Vision-Vision, Goal-Goal & Flow Control are voluntary)"
+              onClick={() => {
+                setAutoConnectProximity((prev) => {
+                  const next = !prev;
+                  saveAutoConnectProximity(next);
+                  return next;
+                });
+              }}
+              className={`px-1.5 py-0.5 rounded-xs border font-mono text-[9px] font-bold uppercase transition-colors cursor-pointer ${
+                autoConnectProximity
+                  ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200 hover:bg-emerald-500/25'
+                  : 'bg-zinc-500/15 border-zinc-400/30 text-zinc-300 hover:bg-zinc-500/25'
+              }`}
+            >
+              Auto-Connect: {autoConnectProximity ? 'ON' : 'OFF'}
+            </button>
+            {brokenProximityEdges.some((b) => b.scopeKey === scopeKey) && (
+              <button
+                type="button"
+                data-testid="restore-broken-proximity-btn"
+                title="Restore all manually broken proximity connections in this Brain"
+                onClick={() => {
+                  setBrokenProximityEdges((prev) => {
+                    const next = prev.filter((b) => b.scopeKey !== scopeKey);
+                    saveBrokenProximityEdges(next);
+                    return next;
+                  });
+                  setDismissedEdgeIds((prev) => {
+                    const next = prev.filter(
+                      (id) => !(id.startsWith('auto-prox:') || id.startsWith('auto-prox-cap:'))
+                    );
+                    saveDismissedEdgeIds(next);
+                    return next;
+                  });
+                }}
+                className="px-1.5 py-0.5 rounded-xs bg-rose-500/15 border border-rose-400/35 font-mono text-[9px] font-bold uppercase text-rose-200 hover:bg-rose-500/25 cursor-pointer"
+              >
+                {brokenProximityEdges.filter((b) => b.scopeKey === scopeKey).length} broken · Restore
+              </button>
             )}
             {selectedNodeAnchor && (
               <span className="hidden sm:inline px-1.5 py-0.5 rounded-xs bg-sky-500/15 border border-sky-400/30 font-mono text-[9px] uppercase text-sky-200">
