@@ -63,6 +63,14 @@ import {
   updateObjectVariable,
   updateScriptNode,
   updateStickyNote,
+  listBrains,
+  getBrain,
+  createBrain,
+  updateBrain,
+  deleteBrain,
+  resolveBrainScopeKey,
+  getNodeAnimationSeeds,
+  computeScopeFabricAndGhostWires,
   updateTaskStep,
   updateWorkflow,
 } from './visual-store.mjs';
@@ -220,10 +228,11 @@ export const visualTools = [
     'Inspect visual canvas elements, layout coordinates, deadline highlights, branching nodes, variables, field breaks, eval gates, attached capabilities, workflows, and custom connections for a given scope (e.g. root, visions:root, systems, vision:<uuid>, goal:<uuid>, workflow:<id>)',
     'atax:read',
     one('inspect scope', {
-      scope_key: S.text('Canvas scope: "root", "visions:root", "systems", "vision:<id>", "goal:<id>", or "workflow:<id>"', 120),
-    }, ['scope_key']),
+      scope_key: S.optText('Canvas scope: "root", "visions:root", "visions:brain:<id>", "systems", "vision:<id>", "goal:<id>", or "workflow:<id>"', 120),
+      brain_id: S.optText('Optional Brain ID (resolves scope_key automatically when scope_key is omitted)', 120),
+    }, []),
     async (args, db) => {
-      const scopeKey = args.scope_key;
+      const scopeKey = args.scope_key || resolveBrainScopeKey(args.brain_id);
       if (scopeKey.startsWith('workflow:')) {
         await hydrateWorkflowsFromSupabase(db);
       }
@@ -432,6 +441,30 @@ export const visualTools = [
         customEdges: scopeEdges,
         savedPositions: scopePositions,
         nodeColorPreferences: state.nodeColors,
+        nodeSeeds: getNodeAnimationSeeds(),
+        brains: listBrains(),
+        activeBrain: getBrain(args.brain_id || (scopeKey.startsWith('visions:brain:') ? scopeKey.slice('visions:brain:'.length) : 'brain-default')),
+        ...(() => {
+          const extNodes = domainNodes.map((n) => ({
+            id: n.id,
+            kind: n.kind || 'vision',
+            title: n.title,
+            x: n.position?.x ?? 0,
+            y: n.position?.y ?? 0,
+            domainTags: Array.isArray(n.domainTags) ? n.domainTags : [],
+          }));
+          const fabricSummary = computeScopeFabricAndGhostWires(scopeKey, extNodes);
+          return {
+            fabricDistortion: {
+              enabled: fabricSummary.fabricEnabled,
+              dims: 64,
+              distortedTagCount: fabricSummary.fabric?.distortedTagCount ?? 0,
+              pairPullCount: fabricSummary.fabric?.pairPullCount ?? 0,
+              warpedTagPairs: fabricSummary.fabric?.warpedTagPairs ?? [],
+            },
+            ghostWireCandidates: fabricSummary.ghostWires,
+          };
+        })(),
         counts: {
           domainNodes: domainNodes.length + scopeCustomNodes.length,
           branchingNodes: scopeBranching.length,
@@ -770,7 +803,19 @@ export const visualTools = [
       y: S.int('Canvas Y coordinate', -100000, 100000),
     }, ['scope_key', 'node_id', 'x', 'y']),
     async (args) => {
-      return setNodePosition(args.scope_key, args.node_id, { x: args.x, y: args.y });
+      const result = setNodePosition(args.scope_key, args.node_id, { x: args.x, y: args.y });
+      const fabricSummary = computeScopeFabricAndGhostWires(args.scope_key, [], { focusNodeId: args.node_id });
+      return {
+        ...result,
+        fabricDistortion: {
+          enabled: fabricSummary.fabricEnabled,
+          dims: 64,
+          distortedTagCount: fabricSummary.fabric?.distortedTagCount ?? 0,
+          pairPullCount: fabricSummary.fabric?.pairPullCount ?? 0,
+          nodeState: fabricSummary.fabric?.nodeStatesById?.[args.node_id] || null,
+        },
+        ghostWireCandidates: fabricSummary.ghostWires,
+      };
     }
   ),
 
@@ -1643,6 +1688,61 @@ export const visualTools = [
       }
       await persistVisualStateToSupabase(db);
       return result;
+    }
+  ),
+
+  // Multi-Brain Graph CRUD (inside atax_module_visions; zero new top-level MCP endpoints)
+  tool(
+    'atax_visual_brain_list',
+    'List all Brains (vision node graphs) with their scopeKey, node counts, and top semantic tags',
+    'atax:read',
+    one('list brains', {}, []),
+    async () => {
+      const brains = listBrains();
+      return { count: brains.length, brains };
+    }
+  ),
+  tool(
+    'atax_visual_brain_create',
+    'Create a new Brain (isolated Vision node graph and 64D semantic space)',
+    'atax:write',
+    one('create brain', {
+      name: S.text('Brain display name', 120),
+      description: S.optText('Optional Brain description', 512),
+      color: S.optText('Optional hex accent color', 32),
+      tags: { type: 'array', maxItems: 16, items: { type: 'string', maxLength: 80 }, description: 'Optional Brain tags' },
+    }, ['name']),
+    async (args) => {
+      const brain = createBrain({ name: args.name, description: args.description, color: args.color, tags: args.tags });
+      return { created: true, brain, brains: listBrains() };
+    }
+  ),
+  tool(
+    'atax_visual_brain_update',
+    'Update an existing Brain name, description, color, or tags',
+    'atax:write',
+    one('update brain', {
+      id: S.text('Brain ID (e.g. brain-default or brain-xxxx)', 120),
+      name: S.optText('Updated Brain name', 120),
+      description: S.optText('Updated Brain description', 512),
+      color: S.optText('Updated hex accent color', 32),
+      tags: { type: 'array', maxItems: 16, items: { type: 'string', maxLength: 80 }, description: 'Updated Brain tags' },
+    }, ['id']),
+    async (args) => {
+      const brain = updateBrain(args.id, { name: args.name, description: args.description, color: args.color, tags: args.tags });
+      if (!brain) throw new Error(`Brain not found: ${args.id}`);
+      return { updated: true, brain };
+    }
+  ),
+  tool(
+    'atax_visual_brain_delete',
+    'Delete a custom Brain and cascade all scoped nodes, sticky notes, and custom edges (cannot delete default Primary Brain)',
+    'atax:write',
+    one('delete brain', { id: S.text('Custom Brain ID to delete', 120) }, ['id']),
+    async (args) => {
+      const deleted = deleteBrain(args.id);
+      if (!deleted) throw new Error(`Brain not found: ${args.id}`);
+      return { deleted: true, id: args.id, brains: listBrains() };
     }
   ),
 ];
