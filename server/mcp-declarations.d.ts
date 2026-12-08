@@ -37,4 +37,18 @@ declare module '*.mjs' {
   export const NodeOrchestrator: any;
   export const createNodeOrchestrator: any;
   export const buildNodeTree: any;
+  export const listBrains: () => any[];
+  export const getBrain: (id: string) => any;
+  export const createBrain: (payload?: any) => any;
+  export const updateBrain: (id: string, patch?: any) => any;
+  export const deleteBrain: (id: string) => boolean;
+  export const resolveBrainScopeKey: (brainId?: string) => string;
+  export const ensureNodeAnimationSeed: (nodeId: string, options?: any) => number;
+  export const ensureNodeAnimationSeeds: (nodeIds?: string[]) => Record<string, number>;
+  export const isSemanticFabricScope: (scopeKey?: string) => boolean;
+  export const addStickyNote: (item: any) => any;
+  export const deleteStickyNote: (id: string) => boolean;
+  export const addCustomDomainNode: (item: any) => any;
+  export const deleteCustomDomainNode: (id: string) => boolean;
+  export const computeScopeFabricAndGhostWires: (scopeKey: string, externalNodes?: any[], options?: any) => any;
 }
