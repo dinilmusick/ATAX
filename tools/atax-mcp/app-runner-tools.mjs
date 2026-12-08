@@ -1,0 +1,327 @@
+/**
+ * Native FRNES-pattern App Runner MCP tools for ATAX.
+ * Runs non-Worker apps (Node.js servers, web APIs, Docker containers, ephemeral microVMs)
+ * directly on configured Render and Fly.io accounts with weighted rotation and verified cleanup.
+ * Registered under atax_module_workers via the `atax_compute_` prefix.
+ */
+import { listAllComputeAccounts, resolveComputeAccount } from './provider-accounts.mjs';
+import { getAccountUsage, recordAccountUsage, selectWeightedAccount } from './weighted-rotation.mjs';
+import {
+  flyControlMachine,
+  flyDestroyMachine,
+  flyGetMachineStatus,
+  flyListApps,
+  flyRunMachine,
+  renderControlService,
+  renderCreateAndDeployService,
+  renderDeleteService,
+  renderGetServiceStatus,
+  renderListServices,
+} from './app-runner-adapters.mjs';
+
+const APP_RUNNER_PROVIDERS = ['render', 'fly'];
+
+const schema = (properties, required = []) => ({
+  type: 'object',
+  properties,
+  required,
+  additionalProperties: false,
+});
+
+const tool = (name, description, scope, inputSchema, invoke) => ({
+  name,
+  description,
+  scope,
+  inputSchema,
+  invoke,
+});
+
+function pickAppRunnerAccount(env, principal, { provider, alias, repo, image } = {}) {
+  const targetProvider = provider && provider !== 'auto'
+    ? String(provider).toLowerCase()
+    : image
+      ? 'fly'
+      : repo
+        ? 'render'
+        : null;
+
+  if (targetProvider && !APP_RUNNER_PROVIDERS.includes(targetProvider)) {
+    throw new Error(`Unsupported app runner provider "${targetProvider}". Use "render" or "fly".`);
+  }
+
+  if (targetProvider && alias) {
+    const resolved = resolveComputeAccount(env, principal, targetProvider, alias);
+    return { providerId: targetProvider, alias: resolved.alias, token: resolved.token };
+  }
+
+  const filter = targetProvider ? [targetProvider] : APP_RUNNER_PROVIDERS;
+  const candidates = listAllComputeAccounts(env, principal, filter);
+  if (!candidates.length) {
+    throw new Error(
+      targetProvider
+        ? `No configured "${targetProvider}" compute account found`
+        : 'No configured Render or Fly.io app-runner compute accounts found'
+    );
+  }
+  const chosen = candidates.length === 1 ? candidates[0] : selectWeightedAccount(candidates);
+  return { providerId: chosen.providerId, alias: chosen.alias, token: chosen.token };
+}
+
+async function runWithUsageTracking(account, fn) {
+  const started = Date.now();
+  try {
+    const result = await fn();
+    recordAccountUsage(account.providerId, account.alias, {
+      ok: true,
+      durationMs: Date.now() - started,
+    });
+    return result;
+  } catch (err) {
+    recordAccountUsage(account.providerId, account.alias, {
+      ok: false,
+      durationMs: Date.now() - started,
+    });
+    throw err;
+  }
+}
+
+export const appRunnerTools = [
+  tool(
+    'atax_compute_app_providers',
+    'List configured native app-runner accounts (Render for persistent Node/Python/Docker web services; Fly.io for on-demand container microVMs) with routing weights and usage stats. Never exposes credentials.',
+    'atax:read',
+    schema({
+      provider: { type: 'string', enum: ['render', 'fly'], description: 'Optional provider filter' },
+    }),
+    async (a, _db, p, ctx) => {
+      const filter = a.provider ? [a.provider] : APP_RUNNER_PROVIDERS;
+      const accounts = listAllComputeAccounts(ctx.env, p, filter);
+      return {
+        providers: accounts.map((acc) => ({
+          provider: acc.providerId,
+          alias: acc.alias,
+          weight: acc.weight ?? 1,
+          remainingFraction: acc.remainingFraction ?? null,
+          routingUsage: getAccountUsage(acc.providerId, acc.alias),
+          strengths: acc.providerId === 'render'
+            ? 'Git-deployed Node/Python/Go/Docker web services & background workers (750 free instance-hours/mo)'
+            : 'Fast on-demand Docker/Node microVM machines & HTTP apps on fly.dev',
+        })),
+        count: accounts.length,
+        fetchedAt: new Date().toISOString(),
+      };
+    }
+  ),
+
+  tool(
+    'atax_compute_app_list',
+    'List currently deployed/running non-Worker apps and services across configured Render and/or Fly.io accounts.',
+    'atax:read',
+    schema({
+      provider: { type: 'string', enum: ['render', 'fly'], description: 'Optional provider filter' },
+      alias: { type: 'string', minLength: 1, maxLength: 48, description: 'Optional account alias' },
+      name: { type: 'string', minLength: 1, maxLength: 120, description: 'Optional Render service name filter' },
+      orgSlug: { type: 'string', minLength: 1, maxLength: 120, description: 'Optional Fly.io org slug' },
+      limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Max items per Render account (default 20)' },
+    }),
+    async (a, _db, p, ctx) => {
+      const fetcher = ctx.fetcher || fetch;
+      const targets = a.provider && a.alias
+        ? [pickAppRunnerAccount(ctx.env, p, { provider: a.provider, alias: a.alias })]
+        : listAllComputeAccounts(ctx.env, p, a.provider ? [a.provider] : APP_RUNNER_PROVIDERS);
+
+      const apps = [];
+      const errors = [];
+      for (const acc of targets) {
+        try {
+          const items = await runWithUsageTracking(acc, () =>
+            acc.providerId === 'render'
+              ? renderListServices(acc.token, fetcher, { name: a.name, limit: a.limit })
+              : flyListApps(acc.token, fetcher, { orgSlug: a.orgSlug })
+          );
+          for (const item of items) {
+            apps.push({ ...item, account: acc.alias });
+          }
+        } catch (err) {
+          errors.push({
+            provider: acc.providerId,
+            account: acc.alias,
+            error: err instanceof Error ? err.message : 'Unable to list apps',
+          });
+        }
+      }
+      return { apps, count: apps.length, errors, fetchedAt: new Date().toISOString() };
+    }
+  ),
+
+  tool(
+    'atax_compute_app_run',
+    'Deploy and run a non-Worker app (Node.js server, web API, Docker container, or ephemeral microVM) on Render or Fly.io using FRNES-pattern weighted account selection. Auto-selects Render for GitHub repos and Fly.io for container images.',
+    'atax:write',
+    schema({
+      name: { type: 'string', minLength: 2, maxLength: 63, description: 'App or service name' },
+      provider: { type: 'string', enum: ['auto', 'render', 'fly'], description: 'Target provider (default auto: render for repo, fly for image)' },
+      alias: { type: 'string', minLength: 1, maxLength: 48, description: 'Optional compute account alias' },
+      // Render (Git-backed Node/Python/Docker) fields
+      repo: { type: 'string', minLength: 3, maxLength: 256, description: 'GitHub/GitLab repo URL or owner/repo (for Render)' },
+      branch: { type: 'string', minLength: 1, maxLength: 120, description: 'Git branch (default main)' },
+      runtime: { type: 'string', enum: ['node', 'python', 'docker', 'go', 'rust'], description: 'Render runtime (default node)' },
+      serviceType: { type: 'string', enum: ['web_service', 'background_worker'], description: 'Render service type (default web_service)' },
+      rootDir: { type: 'string', maxLength: 256, description: 'Optional subdirectory inside repo' },
+      buildCommand: { type: 'string', maxLength: 512, description: 'Render build command (default npm install)' },
+      startCommand: { type: 'string', maxLength: 512, description: 'Render start command (default npm start)' },
+      dockerfilePath: { type: 'string', maxLength: 256, description: 'Optional Dockerfile path when runtime=docker' },
+      dockerContext: { type: 'string', maxLength: 256, description: 'Optional Docker build context path' },
+      healthCheckPath: { type: 'string', maxLength: 256, description: 'Optional HTTP health check path (e.g. /health)' },
+      plan: { type: 'string', maxLength: 64, description: 'Render instance plan (default free)' },
+      ownerId: { type: 'string', maxLength: 128, description: 'Optional explicit Render ownerId' },
+      autoDeploy: { type: 'boolean', description: 'Auto-deploy on git push for Render (default true)' },
+      // Fly.io (Container / microVM) fields
+      image: { type: 'string', minLength: 2, maxLength: 256, description: 'Container image (for Fly.io, e.g. node:22-alpine)' },
+      cmd: { type: 'array', items: { type: 'string', maxLength: 512 }, maxItems: 32, description: 'Optional container command argv (for Fly.io)' },
+      internalPort: { type: 'integer', minimum: 1, maximum: 65535, description: 'Expose HTTP/HTTPS on fly.dev forwarding to this port (for Fly.io)' },
+      orgSlug: { type: 'string', maxLength: 120, description: 'Optional Fly.io org slug (default auto/personal)' },
+      machineName: { type: 'string', maxLength: 80, description: 'Optional Fly.io machine name' },
+      cpus: { type: 'integer', minimum: 1, maximum: 8, description: 'Fly.io vCPU count (default 1)' },
+      memoryMb: { type: 'integer', minimum: 256, maximum: 16384, description: 'Fly.io RAM in MB (default 256)' },
+      cpuKind: { type: 'string', enum: ['shared', 'performance'], description: 'Fly.io CPU tier (default shared)' },
+      autoDestroy: { type: 'boolean', description: 'Auto-destroy Fly.io machine when command exits (default false)' },
+      autoStop: { type: 'boolean', description: 'Auto-stop idle Fly.io HTTP machine (default true)' },
+      // Shared fields
+      region: { type: 'string', maxLength: 64, description: 'Optional target region (e.g. oregon for Render, sin/iad for Fly.io)' },
+      envVars: {
+        type: 'array',
+        maxItems: 50,
+        items: {
+          type: 'object',
+          properties: {
+            key: { type: 'string', minLength: 1, maxLength: 128 },
+            value: { type: 'string', maxLength: 4096 },
+          },
+          required: ['key', 'value'],
+          additionalProperties: false,
+        },
+        description: 'Optional environment variables for the app',
+      },
+    }, ['name']),
+    async (a, _db, p, ctx) => {
+      const fetcher = ctx.fetcher || fetch;
+      const account = pickAppRunnerAccount(ctx.env, p, {
+        provider: a.provider,
+        alias: a.alias,
+        repo: a.repo,
+        image: a.image,
+      });
+
+      const result = await runWithUsageTracking(account, () => {
+        if (account.providerId === 'render') {
+          return renderCreateAndDeployService(account.token, fetcher, a);
+        }
+        return flyRunMachine(account.token, fetcher, {
+          ...a,
+          appName: a.name,
+        });
+      });
+
+      return {
+        ...result,
+        account: account.alias,
+        startedAt: new Date().toISOString(),
+      };
+    }
+  ),
+
+  tool(
+    'atax_compute_app_status',
+    'Inspect live status, deploy progress, and public URL of a running Render service or Fly.io machine.',
+    'atax:read',
+    schema({
+      provider: { type: 'string', enum: ['render', 'fly'], description: 'Target provider' },
+      alias: { type: 'string', minLength: 1, maxLength: 48, description: 'Optional compute account alias' },
+      serviceId: { type: 'string', minLength: 1, maxLength: 128, description: 'Render service ID (required when provider=render)' },
+      appName: { type: 'string', minLength: 2, maxLength: 63, description: 'Fly.io app name (required when provider=fly)' },
+      machineId: { type: 'string', minLength: 1, maxLength: 128, description: 'Fly.io machine ID (required when provider=fly)' },
+    }, ['provider']),
+    async (a, _db, p, ctx) => {
+      const fetcher = ctx.fetcher || fetch;
+      const account = pickAppRunnerAccount(ctx.env, p, { provider: a.provider, alias: a.alias });
+      const result = await runWithUsageTracking(account, () => {
+        if (account.providerId === 'render') {
+          if (!a.serviceId) throw new Error('serviceId is required for Render status');
+          return renderGetServiceStatus(account.token, fetcher, a.serviceId);
+        }
+        if (!a.appName || !a.machineId) throw new Error('appName and machineId are required for Fly.io status');
+        return flyGetMachineStatus(account.token, fetcher, { appName: a.appName, machineId: a.machineId });
+      });
+      return { ...result, account: account.alias, checkedAt: new Date().toISOString() };
+    }
+  ),
+
+  tool(
+    'atax_compute_app_control',
+    'Start, stop/suspend, resume, restart, or trigger a redeploy for a running Render service or Fly.io machine.',
+    'atax:write',
+    schema({
+      provider: { type: 'string', enum: ['render', 'fly'], description: 'Target provider' },
+      action: { type: 'string', enum: ['start', 'stop', 'suspend', 'resume', 'restart', 'redeploy'], description: 'Lifecycle control action' },
+      alias: { type: 'string', minLength: 1, maxLength: 48, description: 'Optional compute account alias' },
+      serviceId: { type: 'string', minLength: 1, maxLength: 128, description: 'Render service ID (required when provider=render)' },
+      clearCache: { type: 'boolean', description: 'Clear build cache on Render redeploy (default false)' },
+      appName: { type: 'string', minLength: 2, maxLength: 63, description: 'Fly.io app name (required when provider=fly)' },
+      machineId: { type: 'string', minLength: 1, maxLength: 128, description: 'Fly.io machine ID (required when provider=fly)' },
+    }, ['provider', 'action']),
+    async (a, _db, p, ctx) => {
+      const fetcher = ctx.fetcher || fetch;
+      const account = pickAppRunnerAccount(ctx.env, p, { provider: a.provider, alias: a.alias });
+      const result = await runWithUsageTracking(account, () => {
+        if (account.providerId === 'render') {
+          if (!a.serviceId) throw new Error('serviceId is required for Render control');
+          return renderControlService(account.token, fetcher, a.serviceId, a.action, {
+            clearCache: Boolean(a.clearCache),
+          });
+        }
+        if (!a.appName || !a.machineId) throw new Error('appName and machineId are required for Fly.io control');
+        const flyAction = a.action === 'suspend' ? 'stop' : a.action === 'resume' ? 'start' : a.action;
+        return flyControlMachine(account.token, fetcher, {
+          appName: a.appName,
+          machineId: a.machineId,
+          action: flyAction,
+        });
+      });
+      return { ...result, account: account.alias, executedAt: new Date().toISOString() };
+    }
+  ),
+
+  tool(
+    'atax_compute_app_destroy',
+    'Delete a Render service or destroy a Fly.io machine (and optionally its app) with independent deletion verification.',
+    'atax:write',
+    schema({
+      provider: { type: 'string', enum: ['render', 'fly'], description: 'Target provider' },
+      alias: { type: 'string', minLength: 1, maxLength: 48, description: 'Optional compute account alias' },
+      serviceId: { type: 'string', minLength: 1, maxLength: 128, description: 'Render service ID (required when provider=render)' },
+      appName: { type: 'string', minLength: 2, maxLength: 63, description: 'Fly.io app name (required when provider=fly)' },
+      machineId: { type: 'string', minLength: 1, maxLength: 128, description: 'Fly.io machine ID' },
+      force: { type: 'boolean', description: 'Force destroy running Fly.io machine (default true)' },
+      deleteApp: { type: 'boolean', description: 'Also delete the parent Fly.io app (default false)' },
+    }, ['provider']),
+    async (a, _db, p, ctx) => {
+      const fetcher = ctx.fetcher || fetch;
+      const account = pickAppRunnerAccount(ctx.env, p, { provider: a.provider, alias: a.alias });
+      const result = await runWithUsageTracking(account, () => {
+        if (account.providerId === 'render') {
+          if (!a.serviceId) throw new Error('serviceId is required for Render destroy');
+          return renderDeleteService(account.token, fetcher, a.serviceId);
+        }
+        if (!a.appName) throw new Error('appName is required for Fly.io destroy');
+        return flyDestroyMachine(account.token, fetcher, {
+          appName: a.appName,
+          machineId: a.machineId,
+          force: a.force !== false,
+          deleteApp: Boolean(a.deleteApp),
+        });
+      });
+      return { ...result, account: account.alias, destroyedAt: new Date().toISOString() };
+    }
+  ),
+];
