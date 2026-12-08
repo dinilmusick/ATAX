@@ -31,6 +31,22 @@ const RUNTIME_ALIASES = Object.freeze({
   go: { os: 'linux', arch: 'x64', runtimes: ['go'] },
   node: { os: 'linux', arch: 'x64', runtimes: ['node', 'javascript', 'typescript'] },
   rust: { os: 'linux', arch: 'x64', runtimes: ['rust'] },
+  local_macos_intel: {
+    os: 'macos',
+    arch: 'x64',
+    runtimes: ['node', 'typescript', 'javascript', 'bash', 'python', 'git', 'pnpm', 'npm', 'bun'],
+    persistenceSupported: true,
+    timeoutSeconds: 900,
+    kind: 'compute',
+  },
+  local_ubuntu_linux: {
+    os: 'linux',
+    arch: 'x64',
+    runtimes: ['node', 'typescript', 'javascript', 'bash', 'python', 'git', 'pnpm', 'npm', 'bun', 'docker'],
+    persistenceSupported: true,
+    timeoutSeconds: 900,
+    kind: 'compute',
+  },
   cloud_shell_debian: {
     os: 'linux',
     arch: 'x64',

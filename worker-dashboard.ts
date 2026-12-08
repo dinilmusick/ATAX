@@ -177,6 +177,8 @@ export function createDashboardWorker(
       if (
         url.pathname === '/mcp' ||
         url.pathname === '/socket' ||
+        url.pathname === '/api/local-workers' ||
+        url.pathname.startsWith('/api/local-workers/') ||
         url.pathname === '/.well-known/oauth-protected-resource' ||
         url.pathname === '/.well-known/oauth-protected-resource/mcp' ||
         url.pathname === '/.well-known/oauth-authorization-server' ||

@@ -9,6 +9,8 @@ import {browserTools} from './browser-tools.mjs';
 import {gmailTools} from './gmail-tools.mjs';
 import {verificationTools} from './verification-tools.mjs';
 import {computeTools} from './compute-tools.mjs';
+import {localWorkerTools} from './local-worker-tools.mjs';
+import {handleLocalWorkerRequest} from './local-worker-routes.mjs';
 import {appRunnerTools} from './app-runner-tools.mjs';
 import {inferenceTools} from './inference-tools.mjs';
 import {createConfiguredSocketWorker} from './socket-worker.mjs';
@@ -57,7 +59,7 @@ const ATAX_INTRO_DOCUMENTATION = {
   privateCi: 'CI/CD routing order: (A) authorized local container runtime -> (B) eligible external CI (CircleCI, Azure Pipelines, GitLab, Bitbucket) via atax_ci_run -> (C) GitHub Actions where permitted -> (D) disposable ATAX FMRL-* as LAST RESORT, always polled to terminal state and independently 404-verified on cleanup. Never execute private target code in ATAX Actions.',
 };
 
-const TOOLS = [...computeTools, ...appRunnerTools, ...inferenceTools, ...unifiedTools,
+const TOOLS = [...computeTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...unifiedTools,
 
   tool('atax_intro_documentation', 'Read the concise ATAX Dual-Modality operating manual for agents.', 'atax:read', one('intro', {}), () => ATAX_INTRO_DOCUMENTATION),
   tool('atax_upsert_node', 'Create or update any WorkNode (vision, goal, or task). Visions and goals with autoDecompose=true immediately dispatch background decomposition.', 'atax:write', one('upsert node', {
@@ -491,6 +493,9 @@ export function createHandler(fetcher=(u,i)=>fetch(u,i),configLoader=loadMcpRunt
         return json({error:'Authorization server discovery unavailable'},502);
       }catch{return json({error:'Authorization server discovery failed'},502);}
     }
+    if(url.pathname==='/api/local-workers'||url.pathname.startsWith('/api/local-workers/')){
+      return handleLocalWorkerRequest(req,env,fetcher,authenticate,jwksCache);
+    }
     if(url.pathname==='/socket'){
       if(req.method==='OPTIONS')return new Response(null,{status:204,headers:{...safeHeaders,allow:'POST, OPTIONS'}});
       if(!allowedOrigin(req,env))return json({error:'Origin forbidden'},403);
@@ -518,7 +523,7 @@ export function createHandler(fetcher=(u,i)=>fetch(u,i),configLoader=loadMcpRunt
   return async (req,bootstrapEnv={})=>{
     const path=new URL(req.url).pathname;
     let env={};
-    if(path==='/mcp'||path==='/socket'||path==='/.well-known/oauth-protected-resource'||
+    if(path==='/mcp'||path==='/socket'||path==='/api/local-workers'||path.startsWith('/api/local-workers/')||path==='/.well-known/oauth-protected-resource'||
        path==='/.well-known/oauth-protected-resource/mcp'||path==='/.well-known/oauth-authorization-server'||
        path==='/.well-known/oauth-authorization-server/mcp'||path==='/.well-known/openid-configuration'){
       try{env=await configLoader(bootstrapEnv);if(typeof bootstrapEnv?.__spawnAndRoamAgents==='function')env.__spawnAndRoamAgents=bootstrapEnv.__spawnAndRoamAgents;if(typeof bootstrapEnv?.__executeTaskWorkflow==='function')env.__executeTaskWorkflow=bootstrapEnv.__executeTaskWorkflow;}
