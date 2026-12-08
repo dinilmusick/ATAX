@@ -1766,39 +1766,137 @@ export function suggestCapabilitiesAndWorkflowsInFabric(
     .slice(0, limit);
 }
 
+export const SEMANTIC_CAPABILITY_NODE_PREFIX = 'semantic-cap:';
+
+export function makeSemanticCapabilityNodeId(
+  cap: Pick<CapabilityRecord, 'id' | 'slug'> | string,
+): string {
+  const raw = typeof cap === 'string' ? cap : cap.slug || cap.id;
+  return `${SEMANTIC_CAPABILITY_NODE_PREFIX}${String(raw || '').trim()}`;
+}
+
+export interface AmbientSemanticCapabilityNode {
+  id: string;
+  kind: 'capability';
+  capabilityId: string;
+  slug: string;
+  title: string;
+  description: string;
+  domainTags: string[];
+  width: number;
+  height: number;
+}
+
+/**
+ * Materializes all active app Capabilities as ambient nodes that inherently exist
+ * inside semantic spaces (no manual spawning required), positioned strictly by their
+ * 64D semantic tags.
+ */
+export function buildAmbientSemanticCapabilityNodes(
+  capabilities: ReadonlyArray<CapabilityRecord>,
+  options?: { width?: number; height?: number },
+): AmbientSemanticCapabilityNode[] {
+  if (!Array.isArray(capabilities) || capabilities.length === 0) return [];
+  const width = Number.isFinite(options?.width) ? Number(options?.width) : 210;
+  const height = Number.isFinite(options?.height) ? Number(options?.height) : 108;
+  const seen = new Set<string>();
+  const out: AmbientSemanticCapabilityNode[] = [];
+
+  for (const cap of capabilities) {
+    if (!cap || cap.status === 'disabled' || cap.status === 'deprecated') continue;
+    const id = makeSemanticCapabilityNodeId(cap);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const derivedTags = deriveCapabilityDomainTags(cap).map((t) => t.slug);
+    out.push({
+      id,
+      kind: 'capability',
+      capabilityId: cap.id || cap.slug,
+      slug: cap.slug || cap.id,
+      title: cap.name || cap.slug || cap.id,
+      description: cap.description || '',
+      domainTags: derivedTags,
+      width,
+      height,
+    });
+  }
+  return out;
+}
+
 export interface ProximityAutoEdgeNodeInput {
   id: string;
-  kind: 'vision' | 'goal' | 'task' | 'sticky_note' | string;
+  kind: 'vision' | 'goal' | 'task' | 'sticky_note' | 'capability' | string;
   noteType?: string;
   isHeartbeat?: boolean;
   isProxy?: boolean;
+  domainTags?: ReadonlyArray<string>;
   x: number;
   y: number;
   width: number;
   height: number;
 }
 
+export interface BrokenProximityRef {
+  id?: string;
+  scopeKey?: string;
+  source?: string;
+  target?: string;
+}
+
 /**
- * Computes deterministic direct proximity connections (`auto-prox:...`) between
- * Sticky Notes (context / rule_set) and nearby Vision/Goal nodes in the semantic canvas.
- * Only triggers when edge-to-edge gap <= maxEdgeGap OR center-to-center <= maxCenterDistance.
+ * Computes deterministic proximity-driven connections exclusively for:
+ * - Sticky Notes (`auto-prox:<noteId>-><targetId>`) -> Vision / Goal
+ * - Ambient Capabilities (`auto-prox-cap:<capNodeId>-><targetId>`) -> Vision / Goal
+ *
+ * Making AND breaking are handled purely by proximity: pairs within proximity connect,
+ * pairs that drift out of proximity drop out (break automatically), and pairs explicitly
+ * broken by the user (UI) or MCP client (`brokenEdges` / `dismissedEdgeIds`) stay suppressed.
+ *
+ * Vision-to-Vision, Goal-to-Goal, and Flow Control nodes are strictly voluntary and NEVER
+ * auto-connected here.
  */
 export function computeProximityAutoEdges(
   nodes: ReadonlyArray<ProximityAutoEdgeNodeInput>,
   existingEdges: ReadonlyArray<Pick<CustomEdgeItem, 'id' | 'source' | 'target'>>,
   dismissedEdgeIds: ReadonlyArray<string>,
-  options?: { scopeKey?: string; maxEdgeGap?: number; maxCenterDistance?: number; maxTargetsPerNote?: number },
+  options?: {
+    scopeKey?: string;
+    maxEdgeGap?: number;
+    maxCenterDistance?: number;
+    maxTargetsPerNote?: number;
+    maxTargetsPerCapability?: number;
+    brokenEdges?: ReadonlyArray<BrokenProximityRef>;
+    fabric?: SemanticFabricDistortion | null;
+    minFabricSimilarity?: number;
+    emergentFabricSimilarity?: number;
+    emergentFabricBoost?: number;
+  },
 ): CustomEdgeItem[] {
   const scopeKey = options?.scopeKey || 'visions:root';
   const maxEdgeGap = Number.isFinite(options?.maxEdgeGap) ? Number(options?.maxEdgeGap) : 200;
   const maxCenterDistance = Number.isFinite(options?.maxCenterDistance) ? Number(options?.maxCenterDistance) : 420;
-  const maxTargetsPerNote = Math.max(1, Math.min(6, Number(options?.maxTargetsPerNote) || 2));
+  const maxTargetsPerNote = Math.max(1, Math.min(8, Number(options?.maxTargetsPerNote) || 4));
+  const maxTargetsPerCapability = Math.max(1, Math.min(8, Number(options?.maxTargetsPerCapability) || 4));
+  const minFabricSimilarity = Number.isFinite(options?.minFabricSimilarity) ? Number(options?.minFabricSimilarity) : 0.44;
+  const emergentFabricSimilarity = Number.isFinite(options?.emergentFabricSimilarity) ? Number(options?.emergentFabricSimilarity) : 0.30;
+  const emergentFabricBoost = Number.isFinite(options?.emergentFabricBoost) ? Number(options?.emergentFabricBoost) : 0.12;
 
   const dismissedSet = new Set(dismissedEdgeIds);
+  const brokenPairSet = new Set<string>();
+  for (const br of options?.brokenEdges || []) {
+    if (!br) continue;
+    if (br.scopeKey && br.scopeKey !== scopeKey) continue;
+    if (br.id) dismissedSet.add(br.id);
+    if (br.source && br.target) {
+      brokenPairSet.add(`${br.source}->${br.target}`);
+    }
+  }
+
   const manualPairSet = new Set<string>();
   for (const e of existingEdges) {
     if (!e || !e.source || !e.target) continue;
-    if (String(e.id || '').startsWith('auto-prox:')) continue;
+    const eid = String(e.id || '');
+    if (eid.startsWith('auto-prox:') || eid.startsWith('auto-prox-cap:')) continue;
     manualPairSet.add(`${e.source}->${e.target}`);
     manualPairSet.add(`${e.target}->${e.source}`);
   }
@@ -1811,12 +1909,16 @@ export function computeProximityAutoEdges(
       !n.isHeartbeat &&
       !n.isProxy
   );
+  const capabilityNodes = nodes.filter(
+    (n) => n && n.id && n.kind === 'capability'
+  );
   const targets = nodes.filter(
     (n) => n && n.id && (n.kind === 'vision' || n.kind === 'goal')
   );
 
   const desired: CustomEdgeItem[] = [];
 
+  // 1. Sticky Notes -> Visions / Goals by proximity
   for (const note of notes) {
     const nW = Number.isFinite(note.width) ? note.width : 220;
     const nH = Number.isFinite(note.height) ? note.height : 164;
@@ -1826,7 +1928,7 @@ export function computeProximityAutoEdges(
     const candidates: Array<{ target: ProximityAutoEdgeNodeInput; dist: number }> = [];
     for (const target of targets) {
       const edgeId = `auto-prox:${note.id}->${target.id}`;
-      if (dismissedSet.has(edgeId)) continue;
+      if (dismissedSet.has(edgeId) || brokenPairSet.has(`${note.id}->${target.id}`)) continue;
       if (manualPairSet.has(`${note.id}->${target.id}`)) continue;
 
       const tW = Number.isFinite(target.width) ? target.width : 300;
@@ -1854,6 +1956,70 @@ export function computeProximityAutoEdges(
         sourceHandle: 'out-ctx:context',
         targetHandle: 'in-ctx:context',
         label: note.noteType === 'rule_set' ? 'rule_set' : 'context',
+      });
+    }
+  }
+
+  // 2. Ambient Capabilities -> Visions / Goals by proximity (2D fabric proximity OR distorted 64D proximity)
+  for (const cap of capabilityNodes) {
+    const cW = Number.isFinite(cap.width) ? cap.width : 210;
+    const cH = Number.isFinite(cap.height) ? cap.height : 108;
+    const cCx = cap.x + cW * 0.5;
+    const cCy = cap.y + cH * 0.5;
+    const capTags = Array.isArray(cap.domainTags) ? cap.domainTags.filter(Boolean) : [];
+
+    const candidates: Array<{ target: ProximityAutoEdgeNodeInput; dist: number; score: number }> = [];
+    for (const target of targets) {
+      const edgeId = `auto-prox-cap:${cap.id}->${target.id}`;
+      if (dismissedSet.has(edgeId) || brokenPairSet.has(`${cap.id}->${target.id}`)) continue;
+      if (manualPairSet.has(`${cap.id}->${target.id}`)) continue;
+
+      const tW = Number.isFinite(target.width) ? target.width : 300;
+      const tH = Number.isFinite(target.height) ? target.height : 140;
+      const tCx = target.x + tW * 0.5;
+      const tCy = target.y + tH * 0.5;
+
+      const centerDist = Math.hypot(cCx - tCx, cCy - tCy);
+      const gapX = Math.max(0, Math.abs(cCx - tCx) - (cW + tW) * 0.5);
+      const gapY = Math.max(0, Math.abs(cCy - tCy) - (cH + tH) * 0.5);
+      const edgeGap = Math.hypot(gapX, gapY);
+
+      const spatialClose = edgeGap <= maxEdgeGap || centerDist <= maxCenterDistance;
+
+      let fabricSim = 0;
+      let fabricClose = false;
+      const targetTags = Array.isArray(target.domainTags) ? target.domainTags.filter(Boolean) : [];
+      if (options?.fabric && capTags.length > 0 && targetTags.length > 0) {
+        const cmp = computeDistortedFabricSimilarity(
+          { nodeId: target.id, domainTags: targetTags },
+          capTags,
+          options.fabric,
+        );
+        fabricSim = cmp.similarity;
+        fabricClose =
+          cmp.similarity >= minFabricSimilarity ||
+          (cmp.fabricBoost >= emergentFabricBoost && cmp.similarity >= emergentFabricSimilarity);
+      }
+
+      const hasSemanticMismatch =
+        Boolean(options?.fabric) && capTags.length > 0 && targetTags.length > 0 && fabricSim < 0.18;
+      if (fabricClose || (spatialClose && !hasSemanticMismatch)) {
+        candidates.push({ target, dist: centerDist, score: fabricSim });
+      }
+    }
+
+    candidates.sort(
+      (a, b) => a.dist - b.dist || b.score - a.score || a.target.id.localeCompare(b.target.id),
+    );
+    for (const { target } of candidates.slice(0, maxTargetsPerCapability)) {
+      desired.push({
+        id: `auto-prox-cap:${cap.id}->${target.id}`,
+        scopeKey,
+        source: cap.id,
+        target: target.id,
+        sourceHandle: 'out-cap:capabilities',
+        targetHandle: 'in-cap:capabilities',
+        label: 'proximity',
       });
     }
   }
