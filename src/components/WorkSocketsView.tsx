@@ -15,15 +15,18 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  CustomDomainNodeItem,
   NodeIconPreferences,
   WorkSocketSubstrateResponse,
   WorkSocketSuitabilityResponse,
   WorkSocketTaskRecord,
+  WorkSocketType,
   WorkSocketWorkerRecord,
 } from '../types/substrate';
 import { getActivityToken } from '../utils/executionProjection';
 import { useSubstrateEvents } from '../hooks/useSubstrateEvents';
 import {
+  loadCustomDomainNodes,
   loadNodeIconPreferences,
   pullVisualStateFromServer,
   saveNodeIconPreferences,
@@ -60,6 +63,106 @@ function formatTokens(value: number): string {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}m`;
   if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
   return String(value);
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function socketTypeLabel(socketType?: WorkSocketType): string {
+  if (socketType === 'vision') return 'VISION';
+  if (socketType === 'goal') return 'GOAL';
+  if (socketType === 'system') return 'SYSTEM';
+  if (socketType === 'subsystem') return 'SUBSYSTEM';
+  return 'TASK';
+}
+
+function normalizeCustomDomainStatus(raw?: string): string {
+  const s = String(raw || '').toLowerCase();
+  if (s === 'in_progress') return 'running';
+  if (s === 'active' || s === 'ready' || s === 'pending' || !s) return 'queued';
+  return s;
+}
+
+function mapCustomDomainNodesToWorkSockets(
+  customNodes: CustomDomainNodeItem[],
+  canonicalSockets: WorkSocketTaskRecord[]
+): WorkSocketTaskRecord[] {
+  const existingIds = new Set(canonicalSockets.map((t) => `${t.socketType || 'task'}:${t.id}`));
+  const existingRawIds = new Set(canonicalSockets.map((t) => t.id));
+  const convertedVisionIds = new Set(
+    customNodes
+      .filter((n) => n.domainKind === 'system' && n.convertedFromVisionId)
+      .map((n) => n.convertedFromVisionId as string)
+  );
+  const byId = new Map(customNodes.map((n) => [n.id, n]));
+  const result: WorkSocketTaskRecord[] = [];
+
+  for (const node of customNodes) {
+    const kind = node.domainKind as WorkSocketType;
+    if (!['vision', 'goal', 'task', 'system', 'subsystem'].includes(kind)) continue;
+    if (kind === 'vision' && convertedVisionIds.has(node.id)) continue;
+    if (existingIds.has(`${kind}:${node.id}`) || existingRawIds.has(node.id)) continue;
+
+    const parent = node.parentId ? byId.get(node.parentId) : undefined;
+    const grandParent = parent?.parentId ? byId.get(parent.parentId) : undefined;
+    const visionNode =
+      kind === 'vision'
+        ? node
+        : parent?.domainKind === 'vision'
+          ? parent
+          : grandParent?.domainKind === 'vision'
+            ? grandParent
+            : undefined;
+    const goalNode =
+      kind === 'goal' ? node : parent?.domainKind === 'goal' ? parent : undefined;
+    const childCount = customNodes.filter((c) => c.parentId === node.id).length;
+    const status = normalizeCustomDomainStatus(node.status);
+
+    result.push({
+      id: node.id,
+      socketType: kind,
+      taskKey: node.readableKey || `${kind.toUpperCase()}-${node.id.slice(0, 8)}`,
+      visionId: visionNode?.id || null,
+      visionKey: visionNode?.readableKey || null,
+      visionTitle: visionNode?.title || null,
+      goalId: goalNode?.id || null,
+      goalKey: goalNode?.readableKey || null,
+      goalName: goalNode?.title || null,
+      systemKey: kind === 'system' ? node.readableKey || node.id : null,
+      parentTaskId: node.parentId || null,
+      name: node.title || node.readableKey || `Untitled ${kind}`,
+      description: node.description || '',
+      status,
+      executionActorType: node.executionActorType || 'agent',
+      activityState: status === 'running' ? (node.executionActorType === 'human' ? 'human_active' : 'agent_active') : status === 'blocked' || status === 'failed' ? 'blocked_error' : 'idle',
+      executionModel: 'vision-substrate',
+      taskRole: kind === 'task' ? 'execution' : `${kind}_coordinator`,
+      loopScriptStatus: 'n/a',
+      verificationStatus: 'not_started',
+      requiredCapabilities: [],
+      domainTags: node.domainTags || [],
+      deadlineAt: null,
+      socketRegistered: false,
+      source: 'custom_domain',
+      occupancy: {
+        agentDisplayLabel: null,
+        claimedAt: null,
+        heartbeatAt: null,
+        claimExpiresAt: null,
+        leaseState: 'no_claim',
+        currentStep: null,
+        blocker: null,
+      },
+      budget: null,
+      authority: null,
+      nextContextOffset: 0,
+      childCount,
+      predicates: [],
+      events: [],
+      updatedAt: null,
+    });
+  }
+
+  return result;
 }
 
 function leaseLabel(task: WorkSocketTaskRecord): string {
@@ -135,12 +238,19 @@ function TaskDetails({ task }: { task: WorkSocketTaskRecord }) {
   return (
     <div className="grid grid-cols-1 xl:grid-cols-3 gap-4 border-t border-[#382821] bg-[#170F0D] p-4">
       <section className="space-y-2">
-        <h4 className="text-[10px] font-mono uppercase tracking-wider text-[#DF6B3B]">Task authority & hierarchy</h4>
+        <h4 className="text-[10px] font-mono uppercase tracking-wider text-[#DF6B3B]">Socket authority & hierarchy</h4>
         <div className="text-[11px] text-[#CBBFB2] space-y-1.5">
-          <div>Task: <span className="font-mono text-[#F7F3EC]">{task.id}</span></div>
-          <div>Parent: <span className="font-mono text-[#F7F3EC]">{task.parentTaskId || 'Root task'}</span></div>
-          <div>Goal: <span className="font-mono text-[#F7F3EC]">{task.goalKey || task.goalName || task.goalId || '—'}</span></div>
+          <div>Type: <span className="font-mono text-[#DF6B3B]">{socketTypeLabel(task.socketType)}</span></div>
+          <div>Socket ID: <span className="font-mono text-[#F7F3EC]">{task.id}</span></div>
+          <div>Parent: <span className="font-mono text-[#F7F3EC]">{task.parentTaskId || 'Root socket'}</span></div>
+          <div>Vision: <span className="font-mono text-[#F7F3EC]">{task.visionTitle || task.visionKey || task.visionId || '—'}</span></div>
+          <div>Goal: <span className="font-mono text-[#F7F3EC]">{task.goalName || task.goalKey || task.goalId || '—'}</span></div>
           <div>System: <span className="font-mono text-[#F7F3EC]">{task.systemKey || '—'}</span></div>
+          {task.domainTags && task.domainTags.length > 0 && (
+            <div>Domain tags: {task.domainTags.map((tag) => (
+              <span key={tag} className="inline-block mr-1 mb-1 rounded-sm border border-[#4A362D] px-1.5 py-0.5 font-mono text-[10px]">{tag}</span>
+            ))}</div>
+          )}
           <div>Required capabilities: {task.requiredCapabilities.length
             ? task.requiredCapabilities.map((cap) => (
                 <span key={cap} className="inline-block mr-1 mb-1 rounded-sm border border-[#4A362D] px-1.5 py-0.5 font-mono text-[10px]">{cap}</span>
@@ -220,9 +330,11 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState('all');
+  const [typeFilter, setTypeFilter] = useState<'all' | WorkSocketType>('all');
   const [query, setQuery] = useState('');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [selectedWorkerKey, setSelectedWorkerKey] = useState<string | null>(null);
+  const [customDomainNodes, setCustomDomainNodes] = useState<CustomDomainNodeItem[]>(() => loadCustomDomainNodes());
   const [iconPrefs, setIconPrefs] = useState<NodeIconPreferences>(() => loadNodeIconPreferences());
   const [suitabilityTaskId, setSuitabilityTaskId] = useState<string | null>(null);
   const [suitability, setSuitability] = useState<WorkSocketSuitabilityResponse | null>(null);
@@ -255,6 +367,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
         workers: Array.isArray(payload.workers) ? payload.workers : [],
         fetchedAt: payload.fetchedAt || new Date().toISOString(),
       });
+      setCustomDomainNodes(loadCustomDomainNodes());
       setIconPrefs(loadNodeIconPreferences());
     } catch (err) {
       if ((err as { name?: string })?.name === 'AbortError') return;
@@ -291,7 +404,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
   }, [fetchWorkSockets, refreshTick]);
 
   useSubstrateEvents({
-    tables: ['atax_work_sockets', 'tasks', 'atax_workers', 'atax_agent_instances'],
+    tables: ['atax_work_sockets', 'work_nodes', 'visions', 'goals', 'tasks', 'atax_workers', 'atax_agent_instances'],
     onEvent: () => {
       void fetchWorkSockets();
     },
@@ -318,7 +431,11 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
     }
   }, []);
 
-  const tasks = snapshot?.tasks || [];
+  const tasks = useMemo(() => {
+    const canonical = snapshot?.tasks || [];
+    const customSockets = mapCustomDomainNodesToWorkSockets(customDomainNodes, canonical);
+    return canonical.concat(customSockets);
+  }, [snapshot?.tasks, customDomainNodes]);
   const workers = snapshot?.workers || [];
   const activeCount = tasks.filter((task) => task.status === 'running').length;
   const waitingCount = tasks.filter((task) => task.status === 'waiting').length;
@@ -328,14 +445,18 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
   const filteredTasks = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return tasks.filter((task) => {
+      const socketType = task.socketType || 'task';
+      const typeMatch = typeFilter === 'all' || socketType === typeFilter;
       const statusMatch = statusFilter === 'all' || task.status === statusFilter;
       const searchMatch = !needle || [
-        task.name, task.taskKey, task.goalKey, task.goalName, task.systemKey,
+        task.name, task.taskKey, task.socketType, task.visionKey, task.visionTitle,
+        task.goalKey, task.goalName, task.systemKey,
         task.id, task.parentTaskId, task.occupancy.agentDisplayLabel,
+        ...(task.domainTags || []),
       ].filter(Boolean).join(' ').toLowerCase().includes(needle);
-      return statusMatch && searchMatch;
+      return typeMatch && statusMatch && searchMatch;
     });
-  }, [tasks, statusFilter, query]);
+  }, [tasks, typeFilter, statusFilter, query]);
 
   const selectedTask = useMemo(
     () => tasks.find((t) => t.id === selectedTaskId) || null,
@@ -369,6 +490,19 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
               className="w-64 bg-[#1D1411] border-[#4A362D] atax-text-body text-[#F2EBE1] placeholder-[#7C695D] pl-9 pr-3 focus:border-[#C83214]"
             />
           </div>
+          <SelectInput
+            aria-label="Filter WorkSockets by type"
+            value={typeFilter}
+            onChange={(event) => setTypeFilter(event.target.value as 'all' | WorkSocketType)}
+            className="bg-[#1D1411] border-[#4A362D] atax-text-body text-[#F2EBE1] focus:border-[#C83214]"
+          >
+            <option value="all">All types</option>
+            <option value="vision">Visions</option>
+            <option value="goal">Goals</option>
+            <option value="task">Tasks</option>
+            <option value="system">Systems</option>
+            <option value="subsystem">Subsystems</option>
+          </SelectInput>
           <SelectInput
             aria-label="Filter WorkSockets by status"
             value={statusFilter}
@@ -424,7 +558,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
         <section data-theme-surface="section" className="border border-[#3B2A23] bg-[#1B120F] rounded-sm overflow-hidden">
           <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[#382821]">
             <div>
-              <h3 className="atax-text-h3 text-[#F7F3EC]">Task sockets</h3>
+              <h3 className="atax-text-h3 text-[#F7F3EC]">WorkSockets</h3>
               <p className="atax-text-small font-mono text-[#89776B] mt-0.5">
                 {filteredTasks.length} tiles · {formatTokens(totalBudgetUsed)} tokens used · Click tile to inspect
               </p>
@@ -467,6 +601,9 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                         : 'bg-[#211613] border-[#433129] hover:border-[#DF6B3B] hover:bg-[#291B17]'
                     }`}
                   >
+                    <span className="absolute top-1 left-1.5 font-mono text-[8px] uppercase tracking-wider text-[#B9AA9D] opacity-80">
+                      {socketTypeLabel(task.socketType)}
+                    </span>
                     <span className="absolute top-1.5 right-1.5">
                       <StatusLed status={task.status} leaseState={task.occupancy.leaseState} size="sm" />
                     </span>
@@ -496,6 +633,9 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
                 <div className="min-w-0 flex-1 space-y-1">
                   <div className="flex items-center flex-wrap gap-2">
                     <StatusLed status={selectedTask.status} leaseState={selectedTask.occupancy.leaseState} size="sm" />
+                    <span className="text-[9px] font-mono uppercase tracking-wider text-[#E8CDB7] border border-[#684331] bg-[#241814] px-1.5 py-0.5 rounded-sm">
+                      {socketTypeLabel(selectedTask.socketType)}
+                    </span>
                     <span className="font-mono text-[11px] font-semibold text-[#DF6B3B]">
                       {selectedTask.taskKey}
                     </span>
@@ -536,19 +676,21 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
 
                 <div className="flex items-center gap-3 shrink-0">
                   <BudgetMeter task={selectedTask} />
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    themeSurface={false}
-                    onClick={() => void fetchSuitability(selectedTask.id)}
-                    disabled={suitabilityLoading && suitabilityTaskId === selectedTask.id}
-                    className="gap-2 border-[#684331] bg-[#241814] hover:bg-[#332019] text-[#E8CDB7] text-[10px] rounded-sm"
-                  >
-                    {suitabilityLoading && suitabilityTaskId === selectedTask.id
-                      ? <Loader2 className="w-3 h-3 animate-spin" />
-                      : <Cpu className="w-3 h-3" />}
-                    Assess suitability
-                  </Button>
+                  {(selectedTask.socketType || 'task') === 'task' && UUID_RE.test(selectedTask.id) && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      themeSurface={false}
+                      onClick={() => void fetchSuitability(selectedTask.id)}
+                      disabled={suitabilityLoading && suitabilityTaskId === selectedTask.id}
+                      className="gap-2 border-[#684331] bg-[#241814] hover:bg-[#332019] text-[#E8CDB7] text-[10px] rounded-sm"
+                    >
+                      {suitabilityLoading && suitabilityTaskId === selectedTask.id
+                        ? <Loader2 className="w-3 h-3 animate-spin" />
+                        : <Cpu className="w-3 h-3" />}
+                      Assess suitability
+                    </Button>
+                  )}
                   <Button
                     variant="ghost"
                     size="iconSm"
