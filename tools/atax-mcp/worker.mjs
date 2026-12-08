@@ -1,5 +1,6 @@
 import {loadMcpRuntimeConfig} from './ledger-config.mjs';
 import {githubTools, githubGuide} from './github-tools.mjs';
+import {githubCodespacesTools} from './github-codespaces-tools.mjs';
 import {providerTools,isOwnerPrincipal} from './provider-accounts.mjs';
 import {neonTools} from './neon-tools.mjs';
 import {vercelTools} from './vercel-tools.mjs';
@@ -121,7 +122,7 @@ const TOOLS = [...computeTools, ...inferenceTools, ...unifiedTools,
   tool('atax_skills_search', 'Search live canonical skill registry by term', 'atax:read', one('find skills',{query:S.text('Skill name or slug',120)}, ['query']), (a,db) => db.skills(a.query)),
   tool('atax_skill_get', 'Fetch the current published canonical instructions of a skill', 'atax:read', one('read skill',{slug:S.text('Skill slug',120)}, ['slug']), (a,db) => db.skill(a.slug)),
 ];
-TOOLS.push(...githubTools,...providerTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...gmailTools,...verificationTools,...visualTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools);
+TOOLS.push(...githubTools,...githubCodespacesTools,...providerTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...gmailTools,...verificationTools,...visualTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools);
 const byName = new Map(TOOLS.map(t=>[t.name,t]));
 const resourceDefs = [
   {uri:'atax://documentation/intro',name:'ATAX agent introduction',mimeType:'application/json',description:'Concise strategy-first operating manual for agents'},
@@ -195,6 +196,7 @@ function scrubSecrets(text, env){
        key.startsWith('GOOGLE_CLOUD_KEY_')||key.startsWith('GOOGLE_CLOUD_TOKEN_')||
        key.startsWith('GMAIL_KEY_')||key.startsWith('GMAIL_TOKEN_')||
        key.startsWith('CAPABILITY_AUTH_')||
+       key==='CODESPACES_EXEC_BRIDGE_TOKEN'||
        key.startsWith('FRNES_KEY_')||key.startsWith('AI_KEY_')||key==='FRNES_SERVICE_TOKEN'||
        key==='ATAX_SUPABASE_SECRET_KEY'||key==='SUPABASE_SERVICE_ROLE_KEY'||key==='SUPABASE_SECRET_KEY'||key==='MCP_SHARED_TOKEN_SHA256'){
       clean=clean.split(val).join('[REDACTED]');
