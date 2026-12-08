@@ -10,6 +10,7 @@ export const CANONICAL_CAPABILITIES = Object.freeze([
   'containers',
   'vm',
   'cloud_shell',
+  'codespaces',
   'storage',
   'artifacts_packages',
   'usage',
@@ -27,6 +28,7 @@ export const CAPABILITY_LABELS = Object.freeze({
   containers: 'Containers',
   vm: 'Virtual Machines',
   cloud_shell: 'Cloud Shell',
+  codespaces: 'GitHub Codespaces',
   storage: 'Storage',
   artifacts_packages: 'Artifacts / Packages',
   usage: 'Usage Telemetry',
@@ -45,6 +47,7 @@ export const PROVIDER_MANIFESTS = Object.freeze({
       'repository',
       'backup_mirror',
       'ci_cd',
+      'codespaces',
       'deploy',
       'artifacts_packages',
       'storage',
@@ -59,6 +62,32 @@ export const PROVIDER_MANIFESTS = Object.freeze({
         public_standard_runners_free: true,
         private_consumes_included_quota: true,
         supports_fmrl_controller: true,
+      },
+      codespaces: {
+        supported: true,
+        execution_plane: 'github_codespaces',
+        quota_unit: 'core_hours',
+        free_monthly_core_hours: 120,
+        free_storage_gb_month: 15,
+        default_idle_timeout_minutes: 30,
+        payment_card_required: false,
+        separate_from_github_actions: true,
+        remote_execution_transport: 'ssh_bridge',
+        cleanup_policy: 'delete_and_verify_404',
+        required_permissions: [
+          'Codespaces: write',
+          'Codespaces lifecycle admin: write',
+          'Repository access',
+        ],
+        endpoints: [
+          'POST /repos/{owner}/{repo}/codespaces',
+          'GET /user/codespaces',
+          'GET /user/codespaces/{name}',
+          'POST /user/codespaces/{name}/start',
+          'POST /user/codespaces/{name}/stop',
+          'DELETE /user/codespaces/{name}',
+          'POST /user/codespaces/{name}/publish',
+        ],
       },
       deploy: { supported: true, targets: ['github_pages', 'environments'] },
       artifacts_packages: { supported: true, targets: ['actions_artifacts', 'ghcr'] },
@@ -77,11 +106,20 @@ export const PROVIDER_MANIFESTS = Object.freeze({
     usage_api_source: 'GET /orgs/{org}/settings/billing/usage (2022-11-28)',
     artifact_storage_behavior: 'Actions artifacts & GitHub Packages retained up to 90 days',
     deployment_targets: ['github_pages', 'github_releases', 'ghcr'],
-    network_storage_limits: { free_private_storage_mb: 500, max_job_log_bytes: 32768 },
-    timeout_job_limits: { max_job_minutes: 360, max_workflow_run_days: 35 },
+    network_storage_limits: {
+      free_private_storage_mb: 500,
+      max_job_log_bytes: 32768,
+      codespaces_free_monthly_core_hours: 120,
+      codespaces_free_storage_gb_month: 15,
+    },
+    timeout_job_limits: {
+      max_job_minutes: 360,
+      max_workflow_run_days: 35,
+      codespaces_default_idle_timeout_minutes: 30,
+    },
     required_billing_payment_state: 'none_for_free_included_quota',
-    public_private_restrictions: 'Public standard runners are unlimited free; private repos consume included account/org Actions minutes',
-    credential_scopes: ['repo', 'workflow', 'delete_repo (for FMRL cleanup)', 'read:org'],
+    public_private_restrictions: 'Public standard runners are unlimited free; private repos consume included account/org Actions minutes; Codespaces personal Free tier includes 120 core-hours/mo and 15 GB-month storage (separate from Actions)',
+    credential_scopes: ['repo', 'workflow', 'delete_repo (for FMRL cleanup)', 'read:org', 'codespaces', 'codespaces_lifecycle_admin'],
     unsupported_operations: ['direct_private_atax_runner_execution'],
     account_health_probe: { method: 'GET', url: 'https://api.github.com/user' },
     usage_freshness_rule: { max_age_seconds: 900, unknown_policy: 'degraded_weight' },
@@ -1042,7 +1080,19 @@ export function resolveAccountCapabilities(providerId, account = {}) {
   }
 
   // Provider + plan specific contractual adjustments:
-  if (providerId === 'gitlab') {
+  if (providerId === 'github') {
+    const tier = String(meta.plan_tier || 'free').toLowerCase();
+    if (resolved.codespaces) {
+      resolved.codespaces = {
+        ...resolved.codespaces,
+        plan_tier: tier,
+        default_monthly_core_hours: tier === 'pro' ? 180 : 120,
+        default_storage_gb_month: tier === 'pro' ? 20 : 15,
+        default_idle_timeout_minutes: 30,
+        quota_unit: 'core_hours',
+      };
+    }
+  } else if (providerId === 'gitlab') {
     const tier = String(meta.plan_tier || 'free').toLowerCase();
     const isPaid = tier === 'premium' || tier === 'ultimate';
     const hasSelfHosted = Boolean(meta.self_hosted_runners);

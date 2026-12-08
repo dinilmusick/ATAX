@@ -1,11 +1,26 @@
 ---
 name: fmrl-cloud-dev
-description: Zero-local-machine multi-cloud development capability using quota-rotated CI (CircleCI, GitLab, Azure DevOps, Bitbucket, GitHub FMRL), preview deploys (Cloudflare, Vercel, Fly.io, Render), Cloud Shell & headless Chromium debugging, and rotated AI repair.
+description: Zero-local-machine multi-cloud development capability using GitHub Codespaces interactive dev workspaces, quota-rotated CI (CircleCI, GitLab, Azure DevOps, Bitbucket, GitHub Actions, GitHub FMRL), preview deploys (Cloudflare, Vercel, Fly.io, Render), Cloud Shell & headless Chromium debugging, and rotated AI repair.
 ---
 
 # FMRL Cloud Development Capability (`fmrl-cloud-dev`)
 
 Build, test, deploy previews, debug in headless Chromium / Cloud Shell, and repair applications **entirely in the cloud with zero local machine required**, automatically rotating across all configured provider accounts by remaining quota headroom.
+
+## Distinct GitHub Execution Planes (Never Combine)
+
+ATAX strictly separates GitHub into three independent execution planes:
+
+- **`github_actions`** — Automated CI, linting, testing, and release workflows (`atax_ci_run`, `atax_github_workflow_dispatch`).
+- **`github_codespaces`** — Independently provisioned Linux development computers for interactive repository editing, dependency installation, builds, debugging, local dev servers, and port forwarding (`atax_github_codespace_*`). Personal Free allowance: **120 core-hours/month** (~60 active hours on a 2-core machine), **15 GB-month storage**, **30-minute default idle timeout**, separate from GitHub Actions. Remote command/file execution runs over the SSH execution bridge (`CODESPACES_EXEC_BRIDGE_URL`) or `gh codespace ssh` because the Codespaces REST API manages lifecycle only.
+- **`github_fmrl`** — Last-resort disposable public `FMRL-*` CI bridge for private repositories (`atax_fmrl_create_run_dispose`, `atax_fmrl_get_status`), never an interactive development workspace.
+
+## Disposable Codespace Lifecycle & Mandatory Cleanup
+
+1. Claim task → `atax_github_codespace_create` → wait for `Available`.
+2. Connect via SSH execution bridge (`atax_github_codespace_exec`) or `gh codespace ssh` to edit files, install dependencies, build/lint/test, and debug.
+3. Commit/push/open PR, run CI via existing CI allocator, deploy preview, and persist execution evidence in Supabase.
+4. **Always delete (never stop-only)** via `atax_github_codespace_delete` (`verify_deletion: true`) and independently verify HTTP 404 — stopped Codespaces still consume the 15 GB-month storage quota. Use `atax_github_codespace_reconcile` to reap orphaned workspaces after interrupted runs.
 
 ## Execution Planes & Rotation Order
 
