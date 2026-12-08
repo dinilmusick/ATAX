@@ -1,4 +1,5 @@
 import {resolveProviderAccount} from './provider-accounts.mjs';
+import {hasPrVerificationReceipt} from './pr-preview-verify.mjs';
 import {ensureGithubFmrlPool,configureGithubFmrlRun,releaseGithubFmrlPool} from './fmrl-pool.mjs';
 import {
   normalizeRepoDetails,
@@ -603,6 +604,14 @@ async function mergePullRequest(a,_db,p,ctx){
   const repo=String(a.repository||'');
   if(!FULL_NAME.test(repo))throw new Error('Invalid GitHub repository owner/name');
   if(!Number.isInteger(a.pull_number)||a.pull_number<1)throw new Error('Valid pull_number is required');
+  if(a.require_functional_verification){
+    const prMeta=requireOk(await githubRequest(ctx.fetcher,`${API}/repos/${repo}/pulls/${a.pull_number}`,selected.token),'GitHub pull request lookup');
+    const headSha=a.sha?String(a.sha).trim():String(prMeta.head?.sha||'').trim();
+    const check=await hasPrVerificationReceipt(ctx.fetcher,selected.token,repo,a.pull_number,headSha);
+    if(!check.verified){
+      throw new Error(`Merge blocked by PR functional verification gate: ${check.reason}`);
+    }
+  }
   const merge_method=a.merge_method||'squash';
   const body={
     merge_method,
@@ -702,7 +711,7 @@ export const githubTools=[
     'atax:github:read',one('List pull requests on GitHub',{repository:s('GitHub owner/name repository',205),state:{type:'string',enum:['open','closed','all'],description:'PR state filter (default open)'},account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential'}},['repository']),listPullRequests),
   tool('atax_github_pull_request_merge',
     'Merge an open Pull Request on GitHub using squash, merge, or rebase (falls back to branch merge when PAT lacks Pull requests: write).',
-    'atax:github:create',one('Merge pull request on GitHub',{repository:s('GitHub owner/name repository',205),pull_number:{type:'integer',minimum:1,maximum:9007199254740991,description:'Pull request number'},merge_method:{type:'string',enum:['squash','merge','rebase'],description:'Merge method (default squash)'},commit_title:s('Optional merge commit title',300),sha:s('Optional expected head SHA for safe merge',40),account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential'}},['repository','pull_number']),mergePullRequest),
+    'atax:github:create',one('Merge pull request on GitHub',{repository:s('GitHub owner/name repository',205),pull_number:{type:'integer',minimum:1,maximum:9007199254740991,description:'Pull request number'},merge_method:{type:'string',enum:['squash','merge','rebase'],description:'Merge method (default squash)'},commit_title:s('Optional merge commit title',300),sha:s('Optional expected head SHA for safe merge',40),require_functional_verification:{type:'boolean',description:'When true, blocks merge unless the current PR head SHA has a passing ATAX PR Functional Verification receipt'},account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential'}},['repository','pull_number']),mergePullRequest),
   tool('atax_github_repositories_list',
     'List repositories accessible to a configured GitHub account with pagination and full repository metadata.',
     'atax:github:read',one('List accessible GitHub repositories',{account:s('Explicit GH_KEY_<ALIAS> account alias',48),page:{type:'integer',minimum:1,maximum:1000,description:'Page number (default 1)'},per_page:{type:'integer',minimum:1,maximum:100,description:'Items per page (default 30, max 100)'},all_pages:{type:'boolean',description:'Follow Link rel="next" pagination automatically (default false)'},affiliation:s('Comma-separated affiliation filter (default owner,collaborator,organization_member)',120),visibility:{type:'string',enum:['all','public','private'],description:'Visibility filter (default all)'},sort:{type:'string',enum:['updated','created','pushed','full_name'],description:'Sort order (default updated)'}},['account']),listRepositories),
