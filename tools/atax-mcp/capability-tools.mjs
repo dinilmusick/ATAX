@@ -14,7 +14,15 @@ import {
   removeCapabilityRepoInStore,
   removeCapabilityScriptInStore,
   updateCapabilityInStore,
+  upsertCapabilityEndpointInStore,
 } from './visual-store.mjs';
+import {
+  compressToCavemanSkillMd,
+  DEFINITION_ENDPOINT_SLUG,
+  ENDPOINT_ROLES,
+  EXECUTION_KINDS,
+  validateCapabilityEndpoint,
+} from '../../shared/capability-endpoints.mjs';
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const tool = (name, description, scope, inputSchema, invoke) => ({ name, description, scope, inputSchema, invoke });
@@ -63,6 +71,26 @@ async function capabilityResolve(a, db) {
 
 async function capabilityUpsert(a, db) {
   assertSlug(a.slug);
+  const definitionSkillMd =
+    typeof a.definition_skill_md === 'string' && a.definition_skill_md.trim()
+      ? a.definition_skill_md.trim()
+      : compressToCavemanSkillMd(a.name || a.slug, a.description ?? '');
+  const definitionRulesMd =
+    typeof a.definition_rules_md === 'string' && a.definition_rules_md.trim()
+      ? a.definition_rules_md.trim()
+      : null;
+
+  // Validate default definition endpoint contract (<= 150 words, execution_kind = 'none')
+  const validatedDefinition = validateCapabilityEndpoint({
+    slug: DEFINITION_ENDPOINT_SLUG,
+    name: `${a.name || a.slug} Definition`,
+    endpoint_role: 'definition',
+    skill_md: definitionSkillMd,
+    rules_md: definitionRulesMd,
+    execution_kind: 'none',
+    execution_target: {},
+  });
+
   if (db?.__isLocalVisualOverlay) {
     if (a.update === true) {
       return {
@@ -71,6 +99,9 @@ async function capabilityUpsert(a, db) {
           ...(a.name !== undefined ? { name: a.name } : {}),
           ...(a.description !== undefined ? { description: a.description } : {}),
           ...(a.status !== undefined ? { status: a.status } : {}),
+          ...(a.definition_skill_md !== undefined || a.definition_rules_md !== undefined
+            ? { definitionEndpoint: validatedDefinition }
+            : {}),
         }),
       };
     }
@@ -81,6 +112,8 @@ async function capabilityUpsert(a, db) {
         name: a.name,
         description: a.description ?? '',
         status: a.status ?? 'active',
+        definitionEndpoint: validatedDefinition,
+        endpoints: [validatedDefinition],
       }),
     };
   }
@@ -94,6 +127,21 @@ async function capabilityUpsert(a, db) {
         ...(a.metadata !== undefined ? { metadata: a.metadata } : {}),
       },
     });
+    if (a.definition_skill_md !== undefined || a.definition_rules_md !== undefined) {
+      await db.rpc('atax_mcp_capability_endpoint_upsert_v1', {
+        capability_in: a.slug,
+        payload: {
+          endpoint_role: 'definition',
+          slug: DEFINITION_ENDPOINT_SLUG,
+          name: validatedDefinition.name,
+          description: validatedDefinition.description,
+          skill_md: validatedDefinition.skillMd,
+          rules_md: validatedDefinition.rulesMd,
+          execution_kind: 'none',
+          execution_target: {},
+        },
+      });
+    }
     clearCapabilityOverlayForKey(a.slug, updated?.id, updated?.capability?.id);
     return updated;
   }
@@ -104,6 +152,8 @@ async function capabilityUpsert(a, db) {
       description: a.description ?? '',
       status: a.status ?? 'active',
       metadata: a.metadata ?? {},
+      definition_skill_md: validatedDefinition.skillMd,
+      ...(validatedDefinition.rulesMd ? { definition_rules_md: validatedDefinition.rulesMd } : {}),
     },
   });
   clearCapabilityOverlayForKey(a.slug, created?.id, created?.capability?.id);
@@ -131,22 +181,59 @@ async function capabilitySkillAttach(a, db) {
 }
 
 async function capabilityEndpointRegister(a, db) {
-  assertSlug(a.slug, 'endpoint slug');
+  const endpointRole = String(a.endpoint_role || 'action').trim().toLowerCase();
+  const slug = endpointRole === 'definition' ? DEFINITION_ENDPOINT_SLUG : a.slug;
+  assertSlug(slug, 'endpoint slug');
+  const validated = validateCapabilityEndpoint({
+    slug,
+    name: a.name,
+    description: a.description ?? '',
+    endpoint_role: endpointRole,
+    skill_md: a.skill_md,
+    rules_md: a.rules_md ?? null,
+    execution_kind: a.execution_kind,
+    execution_target: a.execution_target,
+    script: a.script,
+    repo: a.repo,
+    api: a.api,
+    mcp: a.mcp,
+    method: a.method,
+    url_template: a.url_template,
+    input_schema: a.input_schema ?? {},
+    output_schema: a.output_schema ?? {},
+    auth_reference: a.auth_reference ?? null,
+    side_effect: a.side_effect ?? 'read',
+    idempotent: a.idempotent ?? false,
+    mcp_exposed: a.mcp_exposed ?? false,
+    confirmation_required: a.confirmation_required ?? false,
+  });
+
+  if (db?.__isLocalVisualOverlay) {
+    const saved = upsertCapabilityEndpointInStore(String(a.capability ?? ''), validated);
+    return { status: 'ok', endpoint: saved.endpoint };
+  }
+
   return db.rpc('atax_mcp_capability_endpoint_upsert_v1', {
     capability_in: String(a.capability ?? ''),
     payload: {
-      slug: a.slug,
-      name: a.name,
-      description: a.description ?? '',
-      method: a.method ?? 'GET',
-      url_template: a.url_template,
-      input_schema: a.input_schema ?? {},
-      output_schema: a.output_schema ?? {},
-      auth_reference: a.auth_reference ?? null,
-      side_effect: a.side_effect ?? 'read',
-      idempotent: a.idempotent ?? false,
-      mcp_exposed: a.mcp_exposed ?? false,
-      confirmation_required: a.confirmation_required ?? false,
+      slug: validated.slug,
+      name: validated.name,
+      description: validated.description,
+      endpoint_role: validated.endpointRole,
+      skill_md: validated.skillMd,
+      rules_md: validated.rulesMd,
+      execution_kind: validated.executionKind,
+      execution_target: validated.executionTarget,
+      ...(validated.executionKind === 'api'
+        ? { method: validated.method, url_template: validated.urlTemplate }
+        : {}),
+      input_schema: validated.inputSchema,
+      output_schema: validated.outputSchema,
+      auth_reference: validated.authReference,
+      side_effect: validated.sideEffect,
+      idempotent: validated.idempotent,
+      mcp_exposed: validated.mcpExposed,
+      confirmation_required: validated.confirmationRequired,
       metadata: a.metadata ?? {},
     },
   });
@@ -383,13 +470,15 @@ export const capabilityTools = [
   ),
   tool(
     'atax_capability_upsert',
-    'Create or update a semantic capability in the ATAX capability registry.',
+    'Create or update a standardized capability in the Supabase ledger with its default definition endpoint (compressed SKILL.md <= 150 words).',
     'atax:write',
     schema(
       {
         slug: text('Capability slug (lowercase kebab)', 120),
         name: text('Capability display name', 200),
         description: text('Description', 4000),
+        definition_skill_md: text('Compressed pseudo-code / caveman SKILL.md for default definition endpoint (<= 150 words)', 2000),
+        definition_rules_md: text('Optional RULES.md for default definition endpoint (<= 150 words)', 2000),
         status: { type: 'string', enum: ['active', 'disabled', 'deprecated'] },
         metadata: { type: 'object', description: 'Non-secret metadata object' },
         update: { type: 'boolean', description: 'Set true to update an existing capability' },
@@ -423,16 +512,25 @@ export const capabilityTools = [
   ),
   tool(
     'atax_capability_endpoint_register',
-    'Register or update an API endpoint on a capability with schema, auth_reference, and safety metadata.',
+    'Register or update a standardized capability endpoint: mandatory SKILL.md (<= 150 words), optional RULES.md (<= 150 words), and at most one mutually exclusive execution binding (none | script | repo | api | mcp).',
     'atax:write',
     schema(
       {
         capability: text('Capability slug or UUID', 120),
-        slug: text('Endpoint slug', 120),
+        endpoint_role: { type: 'string', enum: [...ENDPOINT_ROLES], description: 'definition (default capability summary, execution_kind=none) or action' },
+        slug: text('Endpoint slug (forced to "definition" when endpoint_role=definition)', 120),
         name: text('Endpoint name', 200),
-        description: text('Natural-language description', 2000),
+        description: text('Short summary', 2000),
+        skill_md: text('Mandatory SKILL.md instructions (<= 150 words, compressed pseudo-code / caveman style)', 2000),
+        rules_md: text('Optional RULES.md constraints (<= 150 words)', 2000),
+        execution_kind: { type: 'string', enum: [...EXECUTION_KINDS], description: 'Mutually exclusive execution binding kind: none, script, repo, api, or mcp' },
+        execution_target: { type: 'object', description: 'Single execution binding payload matching execution_kind (empty for none)' },
+        script: { type: 'object', description: 'Shorthand for single Script call binding (mutually exclusive with repo/api/mcp)' },
+        repo: { type: 'object', description: 'Shorthand for single Full Repo call binding (mutually exclusive with script/api/mcp)' },
+        api: { type: 'object', description: 'Shorthand for single API endpoint call binding (mutually exclusive with script/repo/mcp)' },
+        mcp: { type: 'object', description: 'Shorthand for single MCP endpoint call binding (mutually exclusive with script/repo/api)' },
         method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] },
-        url_template: text('HTTPS URL template without embedded credentials', 2048),
+        url_template: text('HTTPS URL template when execution_kind=api (no embedded credentials)', 2048),
         input_schema: { type: 'object' },
         output_schema: { type: 'object' },
         auth_reference: text('Vault/provider credential reference (never a raw secret)', 160),
@@ -442,7 +540,7 @@ export const capabilityTools = [
         confirmation_required: { type: 'boolean' },
         metadata: { type: 'object' },
       },
-      ['capability', 'slug', 'name', 'url_template']
+      ['capability', 'slug', 'name', 'skill_md']
     ),
     capabilityEndpointRegister
   ),
