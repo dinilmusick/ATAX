@@ -17,6 +17,10 @@ import {
   convertVisionHierarchyToSystem,
   normalizeLinkedRepo,
 } from '../../shared/vision-to-system.mjs';
+import {
+  normalizeCapabilityEndpoints,
+  validateCapabilityEndpoint,
+} from '../../shared/capability-endpoints.mjs';
 
 export const DEFAULT_NODE_BODY_COLORS = Object.freeze({
   vision: '#0A2920',
@@ -386,19 +390,28 @@ function normalizeCapPayload(input, fallbackId) {
   const name = String(input?.name || input?.slug || 'Untitled Capability').trim();
   const slug = slugifyCap(input?.slug || name);
   const id = String(input?.id || fallbackId || `custom-cap-${slug}-${Date.now().toString(36)}`).trim();
+  const description = typeof input?.description === 'string' ? input.description : '';
+  const { definitionEndpoint, endpoints } = normalizeCapabilityEndpoints({
+    id,
+    slug,
+    name,
+    description,
+    definitionEndpoint: input?.definitionEndpoint ?? input?.definition_endpoint,
+    endpoints: Array.isArray(input?.endpoints) ? input.endpoints : [],
+  });
   return {
     id,
     slug,
     name,
-    description: typeof input?.description === 'string' ? input.description : '',
+    description,
     status: typeof input?.status === 'string' && input.status.trim() ? input.status.trim() : 'active',
-    isBuiltin: Boolean(input?.isBuiltin),
     isSkillBacked: Boolean(input?.isSkillBacked),
+    definitionEndpoint,
     skills: Array.isArray(input?.skills) ? input.skills : [],
     services: Array.isArray(input?.services) ? input.services : [],
     scripts: Array.isArray(input?.scripts) ? input.scripts : [],
     repos: Array.isArray(input?.repos) ? input.repos : [],
-    endpoints: Array.isArray(input?.endpoints) ? input.endpoints : [],
+    endpoints,
     mcpServers: Array.isArray(input?.mcpServers) ? input.mcpServers : [],
     mcpExports: Array.isArray(input?.mcpExports) ? input.mcpExports : [],
   };
@@ -417,8 +430,6 @@ export function getCapabilityOverlayState() {
   };
 }
 
-export const BUILTIN_NATIVE_CAPABILITIES = Object.freeze([]);
-
 export function mergeCapabilitiesWithStore(baseCapabilities = []) {
   const overlay = getCapabilityOverlayState();
   const deleted = new Set(overlay.deletedCapabilityIds);
@@ -426,29 +437,30 @@ export function mergeCapabilitiesWithStore(baseCapabilities = []) {
   const resultMap = new Map();
 
   const applyOverride = (cap, override) => {
-    if (!override) return cap;
+    const mergedRaw = !override
+      ? cap
+      : {
+          ...cap,
+          ...(override.name !== undefined ? { name: override.name } : {}),
+          ...(override.slug !== undefined ? { slug: override.slug } : {}),
+          ...(override.description !== undefined ? { description: override.description } : {}),
+          ...(override.status !== undefined ? { status: override.status } : {}),
+          ...(override.definitionEndpoint !== undefined ? { definitionEndpoint: override.definitionEndpoint } : {}),
+          ...(override.skills !== undefined ? { skills: override.skills } : {}),
+          ...(override.services !== undefined ? { services: override.services } : {}),
+          ...(override.scripts !== undefined ? { scripts: override.scripts } : {}),
+          ...(override.repos !== undefined ? { repos: override.repos } : {}),
+          ...(override.endpoints !== undefined ? { endpoints: override.endpoints } : {}),
+          ...(override.mcpServers !== undefined ? { mcpServers: override.mcpServers } : {}),
+          ...(override.mcpExports !== undefined ? { mcpExports: override.mcpExports } : {}),
+        };
+    const { definitionEndpoint, endpoints } = normalizeCapabilityEndpoints(mergedRaw);
     return {
-      ...cap,
-      ...(override.name !== undefined ? { name: override.name } : {}),
-      ...(override.slug !== undefined ? { slug: override.slug } : {}),
-      ...(override.description !== undefined ? { description: override.description } : {}),
-      ...(override.status !== undefined ? { status: override.status } : {}),
-      ...(override.skills !== undefined ? { skills: override.skills } : {}),
-      ...(override.services !== undefined ? { services: override.services } : {}),
-      ...(override.scripts !== undefined ? { scripts: override.scripts } : {}),
-      ...(override.repos !== undefined ? { repos: override.repos } : {}),
-      ...(override.endpoints !== undefined ? { endpoints: override.endpoints } : {}),
-      ...(override.mcpServers !== undefined ? { mcpServers: override.mcpServers } : {}),
-      ...(override.mcpExports !== undefined ? { mcpExports: override.mcpExports } : {}),
+      ...mergedRaw,
+      definitionEndpoint,
+      endpoints,
     };
   };
-
-  for (const builtin of BUILTIN_NATIVE_CAPABILITIES) {
-    if (!builtin || deleted.has(builtin.id) || deleted.has(builtin.slug)) continue;
-    const override = overrides[builtin.id] || overrides[builtin.slug];
-    const merged = applyOverride(builtin, override);
-    resultMap.set(merged.id, merged);
-  }
 
   for (const base of baseCapabilities) {
     if (!base || deleted.has(base.id) || deleted.has(base.slug)) continue;
@@ -480,6 +492,52 @@ export function createCapabilityInStore(input) {
   ];
   saveStoreToDisk();
   return record;
+}
+
+export function upsertCapabilityEndpointInStore(capabilityKey, endpointInput) {
+  const normalized = validateCapabilityEndpoint(endpointInput);
+  const key = String(capabilityKey || '').trim();
+  const customIdx = (storeState.customCapabilities || []).findIndex(
+    (c) => c.id === key || c.slug === key
+  );
+  if (customIdx >= 0) {
+    const existing = storeState.customCapabilities[customIdx];
+    const nextEndpoints = [
+      ...(Array.isArray(existing.endpoints) ? existing.endpoints : []).filter(
+        (e) => e.slug !== normalized.slug
+      ),
+      normalized,
+    ];
+    const updated = normalizeCapPayload(
+      {
+        ...existing,
+        ...(normalized.endpointRole === 'definition' ? { definitionEndpoint: normalized } : {}),
+        endpoints: nextEndpoints,
+      },
+      existing.id
+    );
+    storeState.customCapabilities[customIdx] = updated;
+    saveStoreToDisk();
+    return { capability: updated, endpoint: normalized };
+  }
+
+  const existingOverride = storeState.capabilityOverrides?.[key] || {};
+  const nextEndpoints = [
+    ...(Array.isArray(existingOverride.endpoints) ? existingOverride.endpoints : []).filter(
+      (e) => e.slug !== normalized.slug
+    ),
+    normalized,
+  ];
+  storeState.capabilityOverrides = {
+    ...(storeState.capabilityOverrides || {}),
+    [key]: {
+      ...existingOverride,
+      ...(normalized.endpointRole === 'definition' ? { definitionEndpoint: normalized } : {}),
+      endpoints: nextEndpoints,
+    },
+  };
+  saveStoreToDisk();
+  return { capabilityId: key, endpoint: normalized };
 }
 
 export function updateCapabilityInStore(idOrSlug, patch) {
