@@ -9,6 +9,7 @@ import {browserTools} from './browser-tools.mjs';
 import {gmailTools} from './gmail-tools.mjs';
 import {verificationTools} from './verification-tools.mjs';
 import {computeTools} from './compute-tools.mjs';
+import {appRunnerTools} from './app-runner-tools.mjs';
 import {inferenceTools} from './inference-tools.mjs';
 import {createConfiguredSocketWorker} from './socket-worker.mjs';
 import {visualTools, visualResourceDefs} from './visual-tools.mjs';
@@ -56,7 +57,7 @@ const ATAX_INTRO_DOCUMENTATION = {
   privateCi: 'CI/CD routing order: (A) authorized local container runtime -> (B) eligible external CI (CircleCI, Azure Pipelines, GitLab, Bitbucket) via atax_ci_run -> (C) GitHub Actions where permitted -> (D) disposable ATAX FMRL-* as LAST RESORT, always polled to terminal state and independently 404-verified on cleanup. Never execute private target code in ATAX Actions.',
 };
 
-const TOOLS = [...computeTools, ...inferenceTools, ...unifiedTools,
+const TOOLS = [...computeTools, ...appRunnerTools, ...inferenceTools, ...unifiedTools,
 
   tool('atax_intro_documentation', 'Read the concise ATAX Dual-Modality operating manual for agents.', 'atax:read', one('intro', {}), () => ATAX_INTRO_DOCUMENTATION),
   tool('atax_upsert_node', 'Create or update any WorkNode (vision, goal, or task). Visions and goals with autoDecompose=true immediately dispatch background decomposition.', 'atax:write', one('upsert node', {
