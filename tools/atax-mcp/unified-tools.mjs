@@ -946,7 +946,7 @@ export const unifiedTools = [
 
   tool(
     'atax_capability_intent_resolve',
-    'One-shot semantic capability resolver across ALL capability layers (DB capabilities, 13 canonical platform capabilities, canvas attached capabilities, and FMRL Cloud Dev). Ranks matches in high-D semantic space and attaches the quota-rotated best provider account and failover chain.',
+    'One-shot semantic capability resolver across Supabase ledger capabilities (standardized capability endpoints) and canvas attached capabilities. Ranks matches in high-D semantic space and attaches the quota-rotated best provider account and failover chain.',
     'atax:read',
     schema(
       {
@@ -966,57 +966,64 @@ export const unifiedTools = [
       const limit = Number.isFinite(Number(a.limit)) ? Number(a.limit) : 5;
       const opClass = a.operation_class || 'operate';
 
-      // 1. Canonical platform capabilities (13)
-      const catalog = CANONICAL_CAPABILITIES.map((capId) => {
-        const label = CAPABILITY_LABELS[capId] || capId;
-        const providers = listProviderManifests(capId).map((m) => m.provider_id);
-        const tags = extractTagsFromText(`${capId} ${label} ${providers.join(' ')}`, 8);
-        return {
-          source: 'platform_capability',
-          id: capId,
-          slug: capId,
-          name: label,
-          description: `Platform routing capability across providers: ${providers.join(', ')}`,
-          routingCapability: capId,
-          providers,
-          domainTags: Array.from(new Set([capId.replace(/_/g, '-'), ...tags])),
-        };
-      });
-
-      // 2. Built-in FMRL multi-cloud capability
-      catalog.push({
-        source: 'fmrl_cloud_dev',
-        id: 'fmrl-cloud-dev',
-        slug: 'fmrl-cloud-dev',
-        name: 'FMRL Zero-Local-Machine Cloud Development',
-        description: 'Multi-cloud remote CI (CircleCI, GitLab, Azure, Bitbucket, GitHub FMRL), preview deploy (Cloudflare, Vercel, Fly, Render), cloud shell & headless browser debugging, and rotated AI repair.',
-        routingCapability: 'ci_cd',
-        providers: ['circleci', 'gitlab', 'azure_devops', 'bitbucket', 'github', 'cloudflare', 'vercel', 'google_cloud', 'fly', 'render'],
-        domainTags: ['ci-cd', 'github-vcs', 'deploy', 'cloud-shell', 'browser-debug', 'fmrl', 'testing', 'mcp-tools'],
-      });
-
-      // 3. DB & store capabilities + attached capabilities
+      // Load all capabilities exclusively from the Supabase ledger (zero hardcoded capabilities)
+      const catalog = [];
       let dbCaps = [];
+      let dbEndpoints = [];
       if (db && typeof db.request === 'function') {
         try {
-          const rows = await db.request('capabilities?select=id,slug,name,description,status,metadata&limit=200');
+          const rows = await db.request('capabilities?select=id,slug,name,description,status,metadata&limit=500');
           if (Array.isArray(rows)) dbCaps = rows;
         } catch {}
+        try {
+          const epRows = await db.request(
+            'capability_endpoints?select=id,capability_id,slug,name,endpoint_role,skill_md,rules_md,execution_kind,execution_target&limit=2000'
+          );
+          if (Array.isArray(epRows)) dbEndpoints = epRows;
+        } catch {}
       }
-      const seen = new Set(catalog.map((c) => c.slug));
+      const endpointsByCapId = new Map();
+      for (const ep of dbEndpoints) {
+        const cid = String(ep.capability_id || '');
+        if (!cid) continue;
+        const list = endpointsByCapId.get(cid) || [];
+        list.push(ep);
+        endpointsByCapId.set(cid, list);
+      }
+      const seen = new Set();
       for (const cap of mergeCapabilitiesWithStore(dbCaps)) {
         const slug = String(cap.slug || cap.id);
-        if (seen.has(slug)) continue;
+        if (!slug || seen.has(slug)) continue;
         seen.add(slug);
+        const capMeta = cap.metadata && typeof cap.metadata === 'object' ? cap.metadata : {};
+        const capEps = endpointsByCapId.get(String(cap.id || '')) || cap.endpoints || [];
+        const defEp = capEps.find((e) => e.endpoint_role === 'definition' || e.endpointRole === 'definition' || e.slug === 'definition');
+        const skillText = String(defEp?.skill_md || defEp?.skillMd || cap.description || '');
+        const providers = Array.isArray(capMeta.providers) ? capMeta.providers.map(String) : [];
+        const routingCap =
+          typeof capMeta.routing_capability === 'string' && capMeta.routing_capability.trim()
+            ? capMeta.routing_capability.trim()
+            : slug === 'ci' || slug === 'ci-cd' || slug === 'fmrl-cloud-dev'
+              ? 'ci_cd'
+              : CANONICAL_CAPABILITIES.includes(slug.replace(/-/g, '_'))
+                ? slug.replace(/-/g, '_')
+                : 'compute';
         catalog.push({
-          source: 'registry_capability',
+          source: 'supabase_ledger',
           id: String(cap.id || slug),
           slug,
           name: String(cap.name || slug),
-          description: String(cap.description || ''),
-          routingCapability: slug === 'ci' ? 'ci_cd' : 'compute',
-          providers: [],
-          domainTags: extractTagsFromText(`${cap.name || ''} ${slug} ${cap.description || ''}`, 8),
+          description: skillText,
+          routingCapability: routingCap,
+          providers,
+          endpointCount: capEps.length,
+          domainTags: Array.from(
+            new Set([
+              slug,
+              routingCap.replace(/_/g, '-'),
+              ...extractTagsFromText(`${cap.name || ''} ${slug} ${skillText} ${providers.join(' ')}`, 10),
+            ])
+          ),
         });
       }
       for (const ac of getVisualState().attachedCapabilities || []) {

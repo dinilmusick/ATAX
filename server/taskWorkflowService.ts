@@ -1,6 +1,7 @@
 import {
   executeTaskWorkflow,
   type CapabilityExecutorFn,
+  type WorkflowExecutorFn,
 } from '../src/utils/taskWorkflowRunner.ts';
 import { getTaskChecklistNodeId } from '../src/utils/taskGraphInternals.ts';
 import type {
@@ -33,6 +34,8 @@ export interface StoredTaskWorkflowExecutionParams {
   onlyStepId?: string | null;
   actorLabel?: string;
   capabilityExecutor?: CapabilityExecutorFn;
+  workflowExecutor?: WorkflowExecutorFn;
+  capabilityEndpointsBySlug?: Record<string, string[]>;
   timeoutMs?: number;
   skipRemoteSync?: boolean;
 }
@@ -171,6 +174,8 @@ export async function executeStoredTaskWorkflow(
     edges,
     onlyStepId: params.onlyStepId ?? null,
     capabilityExecutor: params.capabilityExecutor,
+    workflowExecutor: params.workflowExecutor,
+    capabilityEndpointsBySlug: params.capabilityEndpointsBySlug,
     timeoutMs: params.timeoutMs,
   });
 

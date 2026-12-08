@@ -1,14 +1,31 @@
 /**
- * Canonical ATAX Capability domain model.
+ * Standardized ATAX Capability domain model.
  *
- * Capability is the top-level ATAX ontology:
+ * Every Capability is composed of uniform Capability Endpoints:
  *   CAPABILITY
- *   ├── SKILLS
- *   ├── SERVICES (api | mcp)
- *   └── CODE (Scripts | Repositories)
+ *   ├── definition endpoint (default: compressed SKILL.md <= 150w, optional RULES.md <= 150w, executionKind = 'none')
+ *   └── action endpoints[]
+ *       ├── SKILL.md (mandatory, <= 150 words)
+ *       ├── RULES.md (optional, <= 150 words)
+ *       └── execution binding (optional, mutually exclusive: none | script | repo | api | mcp)
  *
  * Provider manifests are compatibility infrastructure and must not redefine this boundary.
  */
+
+export type CapabilityEndpointRole = 'definition' | 'action';
+export type CapabilityExecutionKind = 'none' | 'script' | 'repo' | 'api' | 'mcp';
+
+export interface CapabilityEndpoint {
+  id: string;
+  slug: string;
+  name: string;
+  endpointRole: CapabilityEndpointRole;
+  skillMd: string;
+  rulesMd?: string | null;
+  executionKind: CapabilityExecutionKind;
+  executionTarget: Record<string, unknown>;
+  description?: string;
+}
 
 export type ServiceType = 'api' | 'mcp';
 
@@ -177,6 +194,8 @@ export interface Capability {
   slug?: string;
   name: string;
   description?: string;
+  definitionEndpoint?: CapabilityEndpoint;
+  endpoints?: CapabilityEndpoint[];
   skills: Skill[];
   services: Service[];
   code: Code[];

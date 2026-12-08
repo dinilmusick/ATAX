@@ -71,23 +71,35 @@ export const ScriptNode = React.memo(function ScriptNode({
             position={Position.Left}
             title="Execution Input (⚡)"
             style={{
-              top: '28%',
+              top: '22%',
               backgroundColor: HANDLE_ROLE_COLORS.execPin,
               borderColor: 'var(--atax-theme-handle-border)',
             }}
             className="!w-3.5 !h-3.5 !border-2 !rounded-xs"
           />
           <Handle
-            id="in-script:any"
+            id={`in-script:${item.inputType || 'any'}`}
             type="target"
             position={Position.Left}
-            title="Script Data Input (inputs)"
+            title={`Typed Data Input (${item.inputType || 'any'})`}
             style={{
-              top: '62%',
+              top: '52%',
               backgroundColor: HANDLE_ROLE_COLORS.scriptIn,
               borderColor: 'var(--atax-theme-handle-border)',
             }}
             className="!w-3.5 !h-3.5 !border-2 !rounded-full"
+          />
+          <Handle
+            id="in-cap:capabilities"
+            type="target"
+            position={Position.Left}
+            title="Capability / Capability Workflow Input (Code-Mode bindings)"
+            style={{
+              top: '80%',
+              backgroundColor: HANDLE_ROLE_COLORS.capabilities,
+              borderColor: 'var(--atax-theme-handle-border)',
+            }}
+            className="!w-3.5 !h-3.5 !border-2 !rounded-sm"
           />
           <Handle
             id="exec-out"
@@ -102,10 +114,10 @@ export const ScriptNode = React.memo(function ScriptNode({
             className="!w-3.5 !h-3.5 !border-2 !rounded-xs"
           />
           <Handle
-            id="out-script:any"
+            id={`out-script:${item.outputType || 'any'}`}
             type="source"
             position={Position.Right}
-            title="Script Return Value Output"
+            title={`Typed Return Value Output (${item.outputType || 'any'})`}
             style={{
               top: '62%',
               backgroundColor: HANDLE_ROLE_COLORS.scriptOut,
@@ -208,7 +220,7 @@ export const ScriptNode = React.memo(function ScriptNode({
         spellCheck={false}
         value={item.code}
         onChange={(e) => item.onUpdateCode?.(item.id, e.target.value)}
-        placeholder="// Standalone JS (<= 200 lines, no imports)..."
+        placeholder="// Code-Mode JS (<= 200L, no imports): await capabilities[slug].call(endpoint, args) / workflows[slug](args)"
         className="nodrag nowheel flex-1 w-full resize-none bg-[#090F0D] px-2.5 py-2 font-mono text-[11px] leading-relaxed text-[#E2F5EC] placeholder:text-[#5F786D] focus:outline-none"
       />
 

@@ -1,3 +1,4 @@
+import { normalizeCapabilityEndpoints } from '../shared/capability-endpoints.mjs';
 import { createHash } from 'node:crypto';
 import { inspectSupabaseConnection, sanitizeVaultMessage } from './supabaseVault.ts';
 import { listInferenceModels } from '../tools/atax-mcp/provider-adapters.mjs';
@@ -1727,7 +1728,13 @@ export function createSubstrateService(
       api.selectAll('skill_versions?select=id,skill_id,instructions,manifest'),
       api.selectAll('skill_assets?select=id,skill_id,path,asset_type,executable,mode,metadata'),
       api.selectAll(
-        'capability_endpoints?select=id,capability_id,slug,name,description,method,url_template,input_schema,output_schema,auth_reference,side_effect,idempotent,mcp_exposed,confirmation_required&order=name.asc'
+        'capability_endpoints?select=id,capability_id,slug,name,description,endpoint_role,skill_md,rules_md,execution_kind,execution_target,method,url_template,input_schema,output_schema,auth_reference,side_effect,idempotent,mcp_exposed,confirmation_required&order=name.asc'
+      ).then((r) =>
+        r.ok
+          ? r
+          : api.selectAll(
+              'capability_endpoints?select=id,capability_id,slug,name,description,method,url_template,input_schema,output_schema,auth_reference,side_effect,idempotent,mcp_exposed,confirmation_required&order=name.asc'
+            )
       ),
       api.selectAll(
         'capability_mcp_servers?select=id,capability_id,slug,name,description,server_uri,transport,auth_reference,status&order=name.asc'
@@ -1906,12 +1913,23 @@ export function createSubstrateService(
         const capId = String(ep.capability_id || '');
         if (!capId) continue;
         const list = endpointsByCap.get(capId) ?? [];
+        const execKindRaw = typeof ep.execution_kind === 'string' && ep.execution_kind.trim()
+          ? ep.execution_kind.trim().toLowerCase()
+          : typeof ep.url_template === 'string' && ep.url_template.trim()
+            ? 'api'
+            : 'none';
+        const epRoleRaw = ep.endpoint_role === 'definition' || ep.slug === 'definition' ? 'definition' : 'action';
         list.push({
           id: String(ep.id || ''),
           slug: String(ep.slug || ''),
           name: String(ep.name || ep.slug || ''),
           description: String(ep.description || ''),
-          method: String(ep.method || 'GET').toUpperCase(),
+          endpointRole: epRoleRaw,
+          skillMd: typeof ep.skill_md === 'string' ? ep.skill_md : undefined,
+          rulesMd: typeof ep.rules_md === 'string' ? ep.rules_md : null,
+          executionKind: execKindRaw as 'none' | 'script' | 'repo' | 'api' | 'mcp',
+          executionTarget: asRecord(ep.execution_target),
+          method: typeof ep.method === 'string' && ep.method.trim() ? ep.method.toUpperCase() : '',
           urlTemplate: String(ep.url_template || ''),
           inputSchema: asRecord(ep.input_schema),
           outputSchema: asRecord(ep.output_schema),
@@ -2215,6 +2233,13 @@ export function createSubstrateService(
         }
       }
 
+      const normalizedEps = normalizeCapabilityEndpoints({
+        id,
+        slug,
+        name,
+        description: String(cap.description || ''),
+        endpoints,
+      });
       return {
         id,
         slug,
@@ -2222,11 +2247,12 @@ export function createSubstrateService(
         description: String(cap.description || ''),
         status: String(cap.status || 'active'),
         isSkillBacked: false,
+        definitionEndpoint: normalizedEps.definitionEndpoint,
         skills: attachedSkills,
         services: Array.from(serviceMap.values()),
         scripts: Array.from(scriptMap.values()),
         repos: Array.from(repoMap.values()),
-        endpoints,
+        endpoints: normalizedEps.endpoints,
         mcpServers,
         mcpExports,
       };
@@ -2239,6 +2265,13 @@ export function createSubstrateService(
         ...a,
         skillSlug: sk.slug,
       }));
+      const normalizedSkillEps = normalizeCapabilityEndpoints({
+        id: `skill-cap:${sk.id}`,
+        slug: sk.slug,
+        name: sk.name,
+        description: sk.description,
+        endpoints: [],
+      });
       capabilities.push({
         id: `skill-cap:${sk.id}`,
         slug: sk.slug,
@@ -2246,6 +2279,7 @@ export function createSubstrateService(
         description: sk.description,
         status: sk.status,
         isSkillBacked: true,
+        definitionEndpoint: normalizedSkillEps.definitionEndpoint,
         skills: [
           {
             skillId: sk.id,
@@ -2260,7 +2294,7 @@ export function createSubstrateService(
         services: [],
         scripts,
         repos: sk.repos,
-        endpoints: [],
+        endpoints: normalizedSkillEps.endpoints,
         mcpServers: [],
         mcpExports: [],
       });

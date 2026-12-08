@@ -16,11 +16,12 @@ import type {
 } from '../types/substrate';
 import { evaluateEvalNode, parseTypedHandle } from './executionProjection';
 import { assembleFieldsToJson, extractFieldPreviewValue, parseFieldHandleRole } from './graphFields';
-import { executeSandboxedScript, formatScriptValue } from './scriptEngine';
+import { executeSandboxedScriptAsync, formatScriptValue } from './scriptEngine';
 
 export interface CapabilityExecutionContext {
   capabilitySlug: string;
   capabilityId: string;
+  endpointSlug?: string;
   title: string;
   nodeId: string;
   input: unknown;
@@ -32,6 +33,21 @@ export interface CapabilityExecutionContext {
 
 export type CapabilityExecutorFn = (
   ctx: CapabilityExecutionContext
+) => Promise<unknown> | unknown;
+
+export interface WorkflowExecutionContext {
+  workflowId: string;
+  workflowSlug: string;
+  title: string;
+  nodeId: string;
+  input: unknown;
+  variables: Record<string, unknown>;
+  taskId: string;
+  stepId?: string;
+}
+
+export type WorkflowExecutorFn = (
+  ctx: WorkflowExecutionContext
 ) => Promise<unknown> | unknown;
 
 export interface TaskWorkflowGraphInput {
@@ -48,6 +64,8 @@ export interface TaskWorkflowGraphInput {
   edges: CustomEdgeItem[];
   onlyStepId?: string | null;
   capabilityExecutor?: CapabilityExecutorFn;
+  workflowExecutor?: WorkflowExecutorFn;
+  capabilityEndpointsBySlug?: Record<string, string[]>;
   timeoutMs?: number;
 }
 
@@ -214,9 +232,9 @@ export function compileTaskWorkflowToJS(input: TaskWorkflowGraphInput): string {
         .split(/\r?\n/)
         .map((l) => `${indent}  ${l}`)
         .join('\n');
-      lines.push(`${indent}nodeOutputs[${JSON.stringify(nodeId)}] = ((inputs, variables) => {`);
+      lines.push(`${indent}nodeOutputs[${JSON.stringify(nodeId)}] = await (async (inputs, variables, capabilities, workflows) => {`);
       lines.push(indentedCode);
-      lines.push(`${indent}})(inputs_${varIdent}, variables);`);
+      lines.push(`${indent}})(inputs_${varIdent}, variables, capabilities, workflows);`);
     } else if (cap) {
       const slug = cap.targetSlug || cap.targetId;
       lines.push(
@@ -383,9 +401,16 @@ export async function executeTaskWorkflow(
 
     try {
       // 1. Resolve incoming data wires (computing upstream data-only nodes like Variables or FieldBreaks on demand)
-      const incomingDataEdges = scopedEdges.filter(
+      const isTargetScript = scripts.has(nodeId);
+      const allIncomingNonExec = scopedEdges.filter(
         (e) => e.target === nodeId && !isExecutionEdge(e)
       );
+      const incomingCapBindingEdges = isTargetScript
+        ? allIncomingNonExec.filter((e) => (e.targetHandle || '').startsWith('in-cap'))
+        : [];
+      const incomingDataEdges = isTargetScript
+        ? allIncomingNonExec.filter((e) => !(e.targetHandle || '').startsWith('in-cap'))
+        : allIncomingNonExec;
       const inputsMap: Record<string, unknown> = {};
       let primaryInput: unknown = undefined;
       let expectedInput: unknown = undefined;
@@ -541,13 +566,147 @@ export async function executeTaskWorkflow(
 
       const sc = scripts.get(nodeId);
       if (sc) {
-        const execRes = executeSandboxedScript(sc.code, {
+        // Build Code-Mode capability & workflow bindings from `in-cap:capabilities` edges
+        const boundCapabilities: Record<string, unknown> = {};
+        const boundWorkflows: Record<string, unknown> = {};
+        const invokeBoundCapability = async (
+          capItem: AttachedCapabilityItem,
+          endpointSlug: string | undefined,
+          callArg: unknown
+        ) => {
+          const capSlug = capItem.targetSlug || capItem.targetId;
+          if (input.capabilityExecutor) {
+            return await input.capabilityExecutor({
+              capabilitySlug: capSlug,
+              capabilityId: capItem.targetId,
+              endpointSlug,
+              title: capItem.title,
+              nodeId: capItem.id,
+              input: callArg,
+              inputs: callArg && typeof callArg === 'object' && !Array.isArray(callArg)
+                ? (callArg as Record<string, unknown>)
+                : { input: callArg },
+              variables: { ...variableStore },
+              taskId: input.task.id,
+              stepId: stepCtx.stepId,
+            });
+          }
+          return {
+            capability: capSlug,
+            endpoint: endpointSlug || 'default',
+            title: capItem.title,
+            status: 'executed',
+            input: callArg ?? null,
+          };
+        };
+
+        const invokeBoundWorkflow = async (
+          wfItem: AttachedCapabilityItem,
+          callArg: unknown
+        ) => {
+          const wfSlug = wfItem.targetSlug || wfItem.targetId;
+          if (input.workflowExecutor) {
+            return await input.workflowExecutor({
+              workflowId: wfItem.targetId,
+              workflowSlug: wfSlug,
+              title: wfItem.title,
+              nodeId: wfItem.id,
+              input: callArg,
+              variables: { ...variableStore },
+              taskId: input.task.id,
+              stepId: stepCtx.stepId,
+            });
+          }
+          return {
+            workflow: wfSlug,
+            workflowId: wfItem.targetId,
+            title: wfItem.title,
+            status: 'executed',
+            input: callArg ?? null,
+          };
+        };
+
+        const capRegistryByKey = new Map<string, AttachedCapabilityItem>();
+        const wfRegistryByKey = new Map<string, AttachedCapabilityItem>();
+
+        for (const capEdge of incomingCapBindingEdges) {
+          const attached = caps.get(capEdge.source);
+          if (!attached) continue;
+          const slug = attached.targetSlug || attached.targetId;
+          const ident = sanitizeJsIdentifier(slug, 'cap');
+          recordWire(capEdge, `bound:${attached.kind}:${slug}`, 'ok', null, 0);
+
+          if (attached.kind === 'workflow') {
+            const wfFn = (arg?: unknown) => invokeBoundWorkflow(attached, arg);
+            boundWorkflows[slug] = wfFn;
+            boundWorkflows[attached.targetId] = wfFn;
+            boundWorkflows[ident] = wfFn;
+            wfRegistryByKey.set(slug, attached);
+            wfRegistryByKey.set(attached.targetId, attached);
+            wfRegistryByKey.set(ident, attached);
+          } else {
+            const baseCapFn = (arg?: unknown) => invokeBoundCapability(attached, undefined, arg);
+            const capHandle = Object.assign(baseCapFn, {
+              slug,
+              id: attached.targetId,
+              title: attached.title,
+              call: (endpointSlug: string, arg?: unknown) =>
+                invokeBoundCapability(attached, String(endpointSlug || '').trim() || undefined, arg),
+              endpoint: (endpointSlug: string, arg?: unknown) =>
+                invokeBoundCapability(attached, String(endpointSlug || '').trim() || undefined, arg),
+            });
+            const knownEndpoints = input.capabilityEndpointsBySlug?.[slug] || [];
+            for (const epSlug of knownEndpoints) {
+              (capHandle as unknown as Record<string, unknown>)[epSlug] = (arg?: unknown) =>
+                invokeBoundCapability(attached, epSlug, arg);
+            }
+            const capProxy = new Proxy(capHandle, {
+              get(target, prop, receiver) {
+                if (typeof prop === 'string' && !(prop in target) && prop !== 'then' && !prop.startsWith('__')) {
+                  return (arg?: unknown) => invokeBoundCapability(attached, prop, arg);
+                }
+                return Reflect.get(target, prop, receiver);
+              },
+            });
+            boundCapabilities[slug] = capProxy;
+            boundCapabilities[attached.targetId] = capProxy;
+            boundCapabilities[ident] = capProxy;
+            capRegistryByKey.set(slug, attached);
+            capRegistryByKey.set(attached.targetId, attached);
+            capRegistryByKey.set(ident, attached);
+          }
+        }
+
+        const callCapability = (capKey: string, endpointOrArgs?: unknown, maybeArgs?: unknown) => {
+          const item = capRegistryByKey.get(String(capKey || ''));
+          if (!item) {
+            throw new Error(`Capability "${capKey}" is not wired into this ScriptNode (connect via in-cap:capabilities).`);
+          }
+          if (typeof endpointOrArgs === 'string') {
+            return invokeBoundCapability(item, endpointOrArgs, maybeArgs);
+          }
+          return invokeBoundCapability(item, undefined, endpointOrArgs);
+        };
+
+        const callWorkflow = (wfKey: string, arg?: unknown) => {
+          const item = wfRegistryByKey.get(String(wfKey || ''));
+          if (!item) {
+            throw new Error(`Workflow "${wfKey}" is not wired into this ScriptNode (connect via in-cap:capabilities).`);
+          }
+          return invokeBoundWorkflow(item, arg);
+        };
+
+        const execRes = await executeSandboxedScriptAsync(sc.code, {
           timeoutMs: input.timeoutMs ?? 250,
           context: {
             input: primaryInput,
             inputs: inputsMap,
             prev: lastActionOutput,
             variables: { ...variableStore },
+            capabilities: boundCapabilities,
+            workflows: boundWorkflows,
+            callCapability,
+            callWorkflow,
             task: {
               id: input.task.id,
               readableKey: input.task.readableKey,
