@@ -18,6 +18,10 @@ import {
   normalizeLinkedRepo,
 } from '../../shared/vision-to-system.mjs';
 import {
+  computeSemanticFabricDistortion,
+  computeProximityGhostWires,
+} from '../../shared/semantic-nlp-kernel.mjs';
+import {
   normalizeCapabilityEndpoints,
   validateCapabilityEndpoint,
 } from '../../shared/capability-endpoints.mjs';
@@ -124,6 +128,8 @@ function defaultState() {
     deletedCapabilityIds: [],
     agentAttention: null,
     coRecallEdges: [],
+    brains: [],
+    nodeSeeds: {},
   };
 }
 
@@ -169,6 +175,7 @@ export function hasMeaningfulVisualState(candidate = storeState) {
     'taskSteps',
     'customCapabilities',
     'deletedCapabilityIds',
+    'brains',
   ];
   for (const key of arrayFields) {
     if (Array.isArray(candidate[key]) && candidate[key].length > 0) return true;
@@ -179,6 +186,7 @@ export function hasMeaningfulVisualState(candidate = storeState) {
     'deadlineOverrides',
     'nodePortSchemas',
     'capabilityOverrides',
+    'nodeSeeds',
   ];
   for (const key of mapFields) {
     if (candidate[key] && typeof candidate[key] === 'object' && Object.keys(candidate[key]).length > 0) {
@@ -274,6 +282,11 @@ function normalizeFullState(parsed) {
         ? parsed.agentAttention
         : null,
     coRecallEdges: Array.isArray(parsed.coRecallEdges) ? parsed.coRecallEdges : base.coRecallEdges,
+    brains: Array.isArray(parsed.brains) ? parsed.brains : base.brains,
+    nodeSeeds:
+      parsed.nodeSeeds && typeof parsed.nodeSeeds === 'object' && !Array.isArray(parsed.nodeSeeds)
+        ? { ...parsed.nodeSeeds }
+        : base.nodeSeeds,
   };
 }
 
@@ -369,6 +382,11 @@ export function setVisualState(incoming) {
     nodePortSchemas: incoming.nodePortSchemas && typeof incoming.nodePortSchemas === 'object' && !Array.isArray(incoming.nodePortSchemas) ? incoming.nodePortSchemas : storeState.nodePortSchemas,
     agentAttention: incoming.agentAttention !== undefined ? incoming.agentAttention : storeState.agentAttention,
     coRecallEdges: Array.isArray(incoming.coRecallEdges) ? incoming.coRecallEdges : storeState.coRecallEdges,
+    brains: Array.isArray(incoming.brains) ? incoming.brains : storeState.brains,
+    nodeSeeds:
+      incoming.nodeSeeds && typeof incoming.nodeSeeds === 'object' && !Array.isArray(incoming.nodeSeeds)
+        ? { ...storeState.nodeSeeds, ...incoming.nodeSeeds }
+        : storeState.nodeSeeds,
     updatedAt: new Date().toISOString(),
   };
   saveStoreToDisk();
@@ -938,6 +956,7 @@ export function addStickyNote(item) {
         : {}),
     ...(item.lastRecalledAt !== undefined ? { lastRecalledAt: item.lastRecalledAt } : {}),
     createdAt: typeof item.createdAt === 'string' && item.createdAt.trim() ? item.createdAt : nowIso,
+    animationSeed: Number.isInteger(item.animationSeed) && item.animationSeed > 0 ? item.animationSeed : ensureNodeAnimationSeed(id, { persist: false }),
     ...(item.supersededBy !== undefined ? { supersededBy: item.supersededBy } : {}),
     ...(item.archived !== undefined ? { archived: Boolean(item.archived) } : {}),
     ...(item.sourceNoteId !== undefined ? { sourceNoteId: item.sourceNoteId } : {}),
@@ -1677,6 +1696,9 @@ export function addCustomDomainNode(item) {
       ? { transferredCapabilities: item.transferredCapabilities }
       : {}),
   };
+  record.animationSeed = Number.isInteger(item.animationSeed) && item.animationSeed > 0
+    ? item.animationSeed
+    : ensureNodeAnimationSeed(id, { persist: false });
   storeState.customDomainNodes = [
     ...storeState.customDomainNodes.filter((n) => n.id !== id),
     record,
@@ -3233,4 +3255,246 @@ export function resetVisualState(target = 'all', scopeKey) {
   }
   saveStoreToDisk();
   return { success: true, target, scopeKey: scopeKey || 'all' };
+}
+
+export const DEFAULT_BRAIN_ID = 'brain-default';
+export const DEFAULT_BRAIN_SCOPE_KEY = 'visions:root';
+const BRAIN_COLORS = ['#E04819', '#10B981', '#38BDF8', '#A78BFA', '#F59E0B', '#EC4899'];
+
+function randomSeedInt() {
+  try {
+    if (typeof globalThis.crypto?.getRandomValues === 'function') {
+      const buf = new Uint32Array(1);
+      globalThis.crypto.getRandomValues(buf);
+      return (buf[0] % 999983) + 1;
+    }
+  } catch {}
+  return Math.floor(Math.random() * 999983) + 1;
+}
+
+function randomShortId(prefix) {
+  const rand = randomSeedInt().toString(36) + Date.now().toString(36).slice(-4);
+  return `${prefix}-${rand}`;
+}
+
+export function getNodeAnimationSeeds() {
+  if (!storeState.nodeSeeds || typeof storeState.nodeSeeds !== 'object') storeState.nodeSeeds = {};
+  return { ...storeState.nodeSeeds };
+}
+
+export function ensureNodeAnimationSeed(nodeId, options = {}) {
+  const cleanId = assertSafeKey(String(nodeId || ''), 'node id');
+  if (!storeState.nodeSeeds || typeof storeState.nodeSeeds !== 'object') storeState.nodeSeeds = {};
+  const existing = storeState.nodeSeeds[cleanId];
+  if (Number.isInteger(existing) && existing > 0) return existing;
+  const next = randomSeedInt();
+  storeState.nodeSeeds[cleanId] = next;
+  if (options.persist !== false) saveStoreToDisk();
+  return next;
+}
+
+export function ensureNodeAnimationSeeds(nodeIds = []) {
+  if (!storeState.nodeSeeds || typeof storeState.nodeSeeds !== 'object') storeState.nodeSeeds = {};
+  let mutated = false;
+  const out = {};
+  for (const rawId of Array.isArray(nodeIds) ? nodeIds : []) {
+    if (typeof rawId !== 'string' || !rawId.trim()) continue;
+    const cleanId = rawId.trim();
+    if (BANNED_KEYS.has(cleanId) || cleanId.length > 200) continue;
+    const existing = storeState.nodeSeeds[cleanId];
+    if (Number.isInteger(existing) && existing > 0) {
+      out[cleanId] = existing;
+    } else {
+      const next = randomSeedInt();
+      storeState.nodeSeeds[cleanId] = next;
+      out[cleanId] = next;
+      mutated = true;
+    }
+  }
+  if (mutated) saveStoreToDisk();
+  return out;
+}
+
+export function resolveBrainScopeKey(brainId) {
+  if (!brainId || brainId === DEFAULT_BRAIN_ID || brainId === 'root' || brainId === DEFAULT_BRAIN_SCOPE_KEY) {
+    return DEFAULT_BRAIN_SCOPE_KEY;
+  }
+  const clean = assertSafeKey(String(brainId), 'brain id');
+  if (clean.startsWith('visions:')) return clean;
+  const existing = (storeState.brains || []).find((b) => b.id === clean);
+  if (existing && typeof existing.scopeKey === 'string' && existing.scopeKey.trim()) return existing.scopeKey;
+  return `visions:brain:${clean}`;
+}
+
+function buildBrainSummary(brain) {
+  const scopeKey = brain.scopeKey || resolveBrainScopeKey(brain.id);
+  const notes = (storeState.stickyNotes || []).filter((n) => n.scopeKey === scopeKey && !n.archived);
+  const domainNodes = (storeState.customDomainNodes || []).filter((n) => n.scopeKey === scopeKey);
+  const edges = (storeState.customEdges || []).filter((e) => e.scopeKey === scopeKey);
+  const tagCounts = new Map();
+  for (const n of [...notes, ...domainNodes]) {
+    for (const t of Array.isArray(n.domainTags) ? n.domainTags : []) {
+      const slug = String(t || '').trim().toLowerCase();
+      if (!slug) continue;
+      tagCounts.set(slug, (tagCounts.get(slug) || 0) + 1);
+    }
+  }
+  const topTags = Array.from(tagCounts.entries())
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 6)
+    .map(([slug]) => slug);
+  return {
+    ...brain,
+    scopeKey,
+    stickyNoteCount: notes.length,
+    customVisionCount: domainNodes.filter((n) => n.domainKind === 'vision').length,
+    edgeCount: edges.length,
+    topTags,
+  };
+}
+
+export function listBrains() {
+  const list = Array.isArray(storeState.brains) ? storeState.brains : [];
+  const defaultEntry = list.find((b) => b.id === DEFAULT_BRAIN_ID) || {
+    id: DEFAULT_BRAIN_ID,
+    name: 'Primary Brain',
+    description: 'Default semantic vision graph and spatial memory substrate.',
+    scopeKey: DEFAULT_BRAIN_SCOPE_KEY,
+    color: '#E04819',
+    tags: [],
+    isDefault: true,
+    createdAt: storeState.updatedAt || new Date().toISOString(),
+    updatedAt: storeState.updatedAt || new Date().toISOString(),
+  };
+  const customBrains = list.filter((b) => b.id !== DEFAULT_BRAIN_ID);
+  return [buildBrainSummary({ ...defaultEntry, isDefault: true }), ...customBrains.map(buildBrainSummary)];
+}
+
+export function getBrain(id) {
+  const targetId = !id || id === 'root' ? DEFAULT_BRAIN_ID : assertSafeKey(String(id), 'brain id');
+  return listBrains().find((b) => b.id === targetId || b.scopeKey === targetId) || null;
+}
+
+export function createBrain(input = {}) {
+  if (!Array.isArray(storeState.brains)) storeState.brains = [];
+  const name = typeof input.name === 'string' && input.name.trim() ? input.name.trim().slice(0, 120) : `Brain ${storeState.brains.length + 2}`;
+  const description = typeof input.description === 'string' ? input.description.trim().slice(0, 512) : '';
+  const id = typeof input.id === 'string' && input.id.trim() ? assertSafeKey(input.id.trim(), 'brain id') : randomShortId('brain');
+  if (id === DEFAULT_BRAIN_ID || storeState.brains.some((b) => b.id === id)) throw new Error(`Brain already exists: ${id}`);
+  const color = typeof input.color === 'string' && input.color.trim() ? input.color.trim().slice(0, 32) : BRAIN_COLORS[storeState.brains.length % BRAIN_COLORS.length];
+  const tags = Array.isArray(input.tags) ? Array.from(new Set(input.tags.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean))).slice(0, 16) : [];
+  const now = new Date().toISOString();
+  const brain = { id, name, description, scopeKey: `visions:brain:${id}`, color, tags, isDefault: false, createdAt: now, updatedAt: now };
+  storeState.brains.push(brain);
+  saveStoreToDisk();
+  return buildBrainSummary(brain);
+}
+
+export function updateBrain(id, patch = {}) {
+  const cleanId = assertSafeKey(String(id || ''), 'brain id');
+  if (!Array.isArray(storeState.brains)) storeState.brains = [];
+  let idx = storeState.brains.findIndex((b) => b.id === cleanId);
+  if (idx < 0 && cleanId === DEFAULT_BRAIN_ID) {
+    const base = getBrain(DEFAULT_BRAIN_ID);
+    storeState.brains.unshift({ id: DEFAULT_BRAIN_ID, name: base.name, description: base.description, scopeKey: DEFAULT_BRAIN_SCOPE_KEY, color: base.color, tags: base.tags || [], isDefault: true, createdAt: base.createdAt, updatedAt: base.updatedAt });
+    idx = 0;
+  }
+  if (idx < 0) return null;
+  const cur = storeState.brains[idx];
+  const updated = {
+    ...cur,
+    name: typeof patch.name === 'string' && patch.name.trim() ? patch.name.trim().slice(0, 120) : cur.name,
+    description: typeof patch.description === 'string' ? patch.description.trim().slice(0, 512) : cur.description,
+    color: typeof patch.color === 'string' && patch.color.trim() ? patch.color.trim().slice(0, 32) : cur.color,
+    tags: Array.isArray(patch.tags) ? Array.from(new Set(patch.tags.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean))).slice(0, 16) : cur.tags || [],
+    updatedAt: new Date().toISOString(),
+  };
+  storeState.brains[idx] = updated;
+  saveStoreToDisk();
+  return buildBrainSummary(updated);
+}
+
+export function deleteBrain(id) {
+  const cleanId = assertSafeKey(String(id || ''), 'brain id');
+  if (cleanId === DEFAULT_BRAIN_ID) throw new Error('Cannot delete the default Primary Brain.');
+  if (!Array.isArray(storeState.brains)) return false;
+  const target = storeState.brains.find((b) => b.id === cleanId);
+  if (!target) return false;
+  const scopeKey = target.scopeKey || `visions:brain:${cleanId}`;
+  storeState.brains = storeState.brains.filter((b) => b.id !== cleanId);
+  storeState.stickyNotes = (storeState.stickyNotes || []).filter((n) => n.scopeKey !== scopeKey);
+  storeState.groupBoxes = (storeState.groupBoxes || []).filter((g) => g.scopeKey !== scopeKey);
+  storeState.branchingNodes = (storeState.branchingNodes || []).filter((b) => b.scopeKey !== scopeKey);
+  storeState.customDomainNodes = (storeState.customDomainNodes || []).filter((n) => n.scopeKey !== scopeKey);
+  storeState.attachedCapabilities = (storeState.attachedCapabilities || []).filter((c) => c.scopeKey !== scopeKey);
+  storeState.customEdges = (storeState.customEdges || []).filter((e) => e.scopeKey !== scopeKey);
+  if (storeState.savedPositions?.[scopeKey]) delete storeState.savedPositions[scopeKey];
+  if (storeState.savedViewports?.[scopeKey]) delete storeState.savedViewports[scopeKey];
+  saveStoreToDisk();
+  return true;
+}
+
+export function isSemanticFabricScope(scopeKey) {
+  const key = String(scopeKey || DEFAULT_BRAIN_SCOPE_KEY);
+  if (key.startsWith('goal:') || key.startsWith('visions:goal:') || key.startsWith('visions:task:') || key.startsWith('workflow:')) return false;
+  return true;
+}
+
+export function computeScopeFabricAndGhostWires(scopeKey, externalNodes = [], options = {}) {
+  const key = String(scopeKey || DEFAULT_BRAIN_SCOPE_KEY);
+  const scopePos = storeState.savedPositions?.[key] || {};
+  const notes = (storeState.stickyNotes || []).filter((n) => n.scopeKey === key && !n.archived);
+  const customNodes = (storeState.customDomainNodes || []).filter((n) => n.scopeKey === key);
+  const edges = (storeState.customEdges || []).filter((e) => e.scopeKey === key);
+
+  const byId = new Map();
+  for (const ext of Array.isArray(externalNodes) ? externalNodes : []) {
+    if (!ext || !ext.id) continue;
+    const saved = scopePos[ext.id];
+    byId.set(ext.id, {
+      id: ext.id,
+      kind: ext.kind || 'vision',
+      title: ext.title || ext.name || ext.id,
+      x: Number.isFinite(Number(saved?.x)) ? Number(saved.x) : Number(ext.x) || 0,
+      y: Number.isFinite(Number(saved?.y)) ? Number(saved.y) : Number(ext.y) || 0,
+      width: Number(ext.width) || 260,
+      height: Number(ext.height) || 140,
+      domainTags: Array.isArray(ext.domainTags) ? ext.domainTags : [],
+    });
+  }
+  for (const cn of customNodes) {
+    const saved = scopePos[cn.id];
+    byId.set(cn.id, {
+      id: cn.id,
+      kind: cn.domainKind || 'vision',
+      title: cn.title || cn.id,
+      x: Number.isFinite(Number(saved?.x)) ? Number(saved.x) : Number(cn.x) || 0,
+      y: Number.isFinite(Number(saved?.y)) ? Number(saved.y) : Number(cn.y) || 0,
+      width: 260,
+      height: 140,
+      domainTags: Array.isArray(cn.domainTags) ? cn.domainTags : [],
+    });
+  }
+  for (const sn of notes) {
+    const saved = scopePos[sn.id];
+    byId.set(sn.id, {
+      id: sn.id,
+      kind: 'sticky_note',
+      noteType: sn.noteType || 'context',
+      title: sn.name || sn.text?.slice(0, 48) || sn.id,
+      x: Number.isFinite(Number(saved?.x)) ? Number(saved.x) : Number(sn.x) || 0,
+      y: Number.isFinite(Number(saved?.y)) ? Number(saved.y) : Number(sn.y) || 0,
+      width: Number(sn.width) || 220,
+      height: Number(sn.height) || 160,
+      domainTags: Array.isArray(sn.domainTags) ? sn.domainTags : [],
+    });
+  }
+
+  const allNodes = Array.from(byId.values());
+  const fabricEnabled = isSemanticFabricScope(key);
+  const fabric = fabricEnabled
+    ? computeSemanticFabricDistortion(allNodes, edges, { proximityRadius: options.proximityRadius, edgeBoost: options.edgeBoost })
+    : null;
+  const ghostWires = computeProximityGhostWires(allNodes, edges, { magneticRadius: options.magneticRadius, focusNodeId: options.focusNodeId, maxWires: options.maxWires });
+  return { scopeKey: key, fabricEnabled, nodeCount: allNodes.length, fabric, ghostWires };
 }
