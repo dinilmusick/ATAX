@@ -1232,6 +1232,7 @@ export function computeSemanticFabricDistortion(nodes, edges = [], options = {})
   // 1. Intra-node co-occurrence pull: tags placed on the same node pull closer in 64D space
   if (coOccurrenceBoost > 0) {
     for (const node of normalizedNodes) {
+      if (node.kind === 'capability') continue;
       if (node.tags.length < 2) continue;
       for (let i = 0; i < node.tags.length; i += 1) {
         const ta = node.tags[i];
@@ -1264,8 +1265,9 @@ export function computeSemanticFabricDistortion(nodes, edges = [], options = {})
     for (let j = i + 1; j < normalizedNodes.length; j += 1) {
       const b = normalizedNodes[j];
       if (b.tags.length === 0) continue;
+      const isPassiveCapabilityPair = a.kind === 'capability' || b.kind === 'capability';
       const dist = Math.hypot(a.x - b.x, a.y - b.y);
-      const spatialWeight = dist < proximityRadius ? Math.pow(Math.max(0, 1 - dist / proximityRadius), 1.5) : 0;
+      const spatialWeight = !isPassiveCapabilityPair && dist < proximityRadius ? Math.pow(Math.max(0, 1 - dist / proximityRadius), 1.5) : 0;
       const pairKey = a.id < b.id ? `${a.id}::${b.id}` : `${b.id}::${a.id}`;
       const eWeight = edgeWeights.get(pairKey) || 0;
       const totalPull = Math.min(1, spatialWeight + eWeight);
