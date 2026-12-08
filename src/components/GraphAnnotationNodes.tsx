@@ -9,6 +9,7 @@ import {
 } from '../utils/graphAnnotations';
 import type { StickyNoteType } from '../types/substrate';
 import { Button } from './ui/Button';
+import { OrbitingTagGlobes } from './OrbitingTagGlobes';
 
 export interface StickyNoteNodeData extends Record<string, unknown> {
   id: string;
@@ -24,6 +25,8 @@ export interface StickyNoteNodeData extends Record<string, unknown> {
   heartbeatAt?: string | null;
   activeContext?: boolean;
   usageCount?: number;
+  domainTags?: string[];
+  animationSeed?: number;
   disableFloat?: boolean;
   hideHandles?: boolean;
   onUpdateNoteType?: (id: string, noteType: StickyNoteType) => void;
@@ -69,6 +72,16 @@ export const StickyNoteNode = React.memo(function StickyNoteNode({
       data-usage-count={typeof note.usageCount === 'number' ? note.usageCount : undefined}
       className="relative w-full h-full"
     >
+      {Array.isArray(note.domainTags) && note.domainTags.length > 0 && (
+        <OrbitingTagGlobes
+          tags={note.domainTags}
+          animationSeed={note.animationSeed}
+          accentColor={bg}
+          radiusX={128}
+          radiusY={88}
+          compact
+        />
+      )}
       <NodeResizer
         isVisible={selected}
         minWidth={170}
