@@ -49,3 +49,113 @@ export function computeSemanticTagSimilarity(
   sharedTags: string[];
   sharedConcepts: string[];
 };
+
+export const SEMANTIC_FABRIC_DIMS: number;
+
+export interface SemanticFabricNodePull {
+  nodeId: string;
+  kind: string;
+  title: string;
+  distance: number;
+  pullWeight: number;
+  viaEdge: boolean;
+  tags: string[];
+}
+
+export interface SemanticFabricNodeState {
+  id: string;
+  kind: string;
+  baseTags: string[];
+  effectiveTags: Array<{ slug: string; weight: number }>;
+  pulledBy: SemanticFabricNodePull[];
+  distortionMagnitude: number;
+  distortedVector64: number[] | null;
+}
+
+export interface SemanticFabricDistortion {
+  dims: number;
+  proximityRadius: number;
+  distortedTagCount: number;
+  pairPullCount: number;
+  tagVectors64: Record<string, number[]>;
+  baseTagVectors64: Record<string, number[]>;
+  nodeStatesById: Record<string, SemanticFabricNodeState>;
+  warpedTagPairs: Array<{
+    tagA: string;
+    tagB: string;
+    pullWeight: number;
+    distance: number;
+    viaEdge: boolean;
+  }>;
+}
+
+export interface ProximityGhostWire {
+  id: string;
+  source: string;
+  target: string;
+  sourceHandle: string;
+  targetHandle: string;
+  sourceKind: string;
+  targetKind: string;
+  sourceTitle: string;
+  targetTitle: string;
+  distance: number;
+  midpoint: { x: number; y: number };
+  label: string;
+  kind: 'sticky_context' | 'domain_flow' | string;
+  reason: string;
+}
+
+export function buildTagVector64(rawTag: string | { slug?: string }): number[] | null;
+
+export function computeSemanticFabricDistortion(
+  nodes: ReadonlyArray<{
+    id: string;
+    kind?: string;
+    title?: string;
+    name?: string;
+    x?: number;
+    y?: number;
+    domainTags?: ReadonlyArray<string | { slug?: string }>;
+  }>,
+  edges?: ReadonlyArray<{ source: string; target: string; weight?: number }>,
+  options?: {
+    proximityRadius?: number;
+    edgeBoost?: number;
+    maxWarpAlpha?: number;
+  },
+): SemanticFabricDistortion;
+
+export function computeDistortedFabricSimilarity(
+  target:
+    | ReadonlyArray<string | { slug?: string }>
+    | { nodeId?: string; domainTags?: ReadonlyArray<string | { slug?: string }> },
+  candidateRawTags: ReadonlyArray<string | { slug?: string }>,
+  fabric?: SemanticFabricDistortion | null,
+): {
+  similarity: number;
+  baseSimilarity: number;
+  fabricBoost: number;
+  matchedTags: string[];
+  fabricMatchedTags: string[];
+};
+
+export function computeProximityGhostWires(
+  nodes: ReadonlyArray<{
+    id: string;
+    kind?: string;
+    noteType?: string;
+    title?: string;
+    name?: string;
+    x?: number;
+    y?: number;
+    width?: number;
+    height?: number;
+  }>,
+  existingEdges?: ReadonlyArray<{ source: string; target: string }>,
+  options?: {
+    magneticRadius?: number;
+    maxWires?: number;
+    focusNodeId?: string | null;
+  },
+): ProximityGhostWire[];

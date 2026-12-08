@@ -14,6 +14,7 @@ export interface SpriteIconProps {
   size?: number;
   className?: string;
   label?: string;
+  animationSeed?: number;
 }
 
 export const SpriteIcon = React.memo(function SpriteIcon({
@@ -23,6 +24,7 @@ export const SpriteIcon = React.memo(function SpriteIcon({
   size = 44,
   className = '',
   label,
+  animationSeed,
 }: SpriteIconProps) {
   const { theme } = useATAXTheme();
   const themePackId = theme.spriteIcons[fallbackRole];
@@ -38,7 +40,16 @@ export const SpriteIcon = React.memo(function SpriteIcon({
     '--sprite-cols': String(spec.cols),
     '--sprite-rows': String(spec.rows),
     '--sprite-y': rowOffsetPx,
-    '--sprite-duration': `${spec.durationMs}ms`,
+    '--sprite-duration': `${
+      Number.isFinite(Number(animationSeed)) && Number(animationSeed) > 0
+        ? Math.round(spec.durationMs * (0.88 + ((Number(animationSeed) % 25) / 100)))
+        : spec.durationMs
+    }ms`,
+    '--sprite-delay': `${
+      Number.isFinite(Number(animationSeed)) && Number(animationSeed) > 0
+        ? -Math.round((Number(animationSeed) * 137) % Math.max(120, spec.durationMs))
+        : 0
+    }ms`,
     backgroundImage: `url(${themedSheetUrl})`,
   } as React.CSSProperties;
 

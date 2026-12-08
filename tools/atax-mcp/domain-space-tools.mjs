@@ -14,7 +14,10 @@ import {
   collectGlobalPromotions,
   getAgentAttention,
   getCoRecallEdges,
+  computeScopeFabricAndGhostWires,
   getVisualState,
+  listWorkflows,
+  resolveBrainScopeKey,
   mergeCapabilitiesWithStore,
   parseRuleSetText,
   promoteStickyNoteGlobalHighlight,
@@ -31,6 +34,7 @@ import {
   SEMANTIC_WORLD_RADIUS,
   analyzeSemanticDistortion,
   applyConnectionSemanticWarp,
+  computeDistortedFabricSimilarity,
   computeSemanticTagSimilarity,
   getSemanticPipelineTelemetry,
   projectNestedSemanticTagsTo3D,
@@ -980,16 +984,19 @@ export const domainSpaceTools = [
 
   tool(
     'atax_domain_space_suggest_capabilities',
-    'Find and rank ATAX Capabilities that semantically fit a Vision, Goal, Task, domain_tags, or natural-language prompt using domain-tag similarity and lexical overlap.',
+    'Find and rank ATAX Capabilities AND Capability Workflows that semantically fit a Vision, Goal, Task, domain_tags, or prompt using the node position inside the distorted 64D semantic space (including nearby Visions, Goals, and Sticky Notes) and proximity ghost-wire candidates.',
     'atax:read',
     schema({
       vision_id: { type: 'string', maxLength: 120, description: 'Optional Vision UUID or readable key' },
       goal_id: { type: 'string', maxLength: 120, description: 'Optional Goal UUID or readable key' },
       task_id: { type: 'string', maxLength: 120, description: 'Optional Task UUID or readable key' },
       entity_id: { type: 'string', maxLength: 120, description: 'Optional Vision, Goal, or Task UUID or readable key' },
+      brain_id: { type: 'string', maxLength: 120, description: 'Optional Brain ID for scoped 64D semantic fabric distortion' },
+      scope_key: { type: 'string', maxLength: 120, description: 'Optional canvas scope key (e.g. visions:root, visions:brain:<id>, visions:vision:<id>)' },
+      include_workflows: { type: 'boolean', description: 'Include matching Capability Workflows alongside Capabilities (default true)' },
       query: { type: 'string', maxLength: 500, description: 'Optional prompt or goal description' },
       domain_tags: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 80 }, description: 'Optional domain tags to match capabilities against' },
-      limit: { type: 'integer', minimum: 1, maximum: 25, description: 'Maximum capability suggestions (default 6)' },
+      limit: { type: 'integer', minimum: 1, maximum: 25, description: 'Maximum suggestions per category (default 6)' },
       min_score: { type: 'number', minimum: 0, maximum: 1, description: 'Minimum match score (default 0.1)' },
     }),
     async (args, db) => {
@@ -1000,9 +1007,7 @@ export const domainSpaceTools = [
       let matchedEntity = null;
 
       if (lookupId) {
-        matchedEntity = entities.find(
-          (e) => e.id === lookupId || e.readableKey === lookupId,
-        );
+        matchedEntity = entities.find((e) => e.id === lookupId || e.readableKey === lookupId);
         if (matchedEntity) {
           targetTags = Array.from(new Set([...targetTags, ...matchedEntity.domainTags]));
           corpusText = `${matchedEntity.title} ${matchedEntity.description} ${corpusText}`.trim();
@@ -1012,8 +1017,37 @@ export const domainSpaceTools = [
         targetTags = Array.from(new Set([...targetTags, ...extractTagsFromText(corpusText, 8)]));
       }
 
+      const scopeKey =
+        typeof args.scope_key === 'string' && args.scope_key.trim()
+          ? args.scope_key.trim()
+          : matchedEntity?.entityType === 'goal' && matchedEntity?.parentId
+            ? `visions:vision:${matchedEntity.parentId}`
+            : resolveBrainScopeKey(args.brain_id);
+      const externalNodes = entities
+        .filter((e) => e.entityType === 'vision' || e.entityType === 'goal')
+        .map((e) => ({
+          id: e.id,
+          kind: e.entityType,
+          title: e.title,
+          x: e.coordinate?.x ?? 0,
+          y: e.coordinate?.y ?? 0,
+          domainTags: e.domainTags || [],
+        }));
+      const fabricSummary = computeScopeFabricAndGhostWires(scopeKey, externalNodes, {
+        focusNodeId: matchedEntity?.id || lookupId || null,
+      });
+      const targetPayload = {
+        nodeId: matchedEntity?.id || lookupId || undefined,
+        domainTags: targetTags,
+      };
+      const nodeFabricState =
+        fabricSummary.fabric && (matchedEntity?.id || lookupId)
+          ? fabricSummary.fabric.nodeStatesById?.[matchedEntity?.id || lookupId] || null
+          : null;
+
       const limit = Number.isFinite(Number(args.limit)) ? Number(args.limit) : 6;
       const minScore = Number.isFinite(Number(args.min_score)) ? Number(args.min_score) : 0.1;
+      const includeWorkflows = args.include_workflows !== false;
       const queryTokens = new Set(
         corpusText
           .toLowerCase()
@@ -1022,9 +1056,14 @@ export const domainSpaceTools = [
           .filter((t) => t.length >= 3 && !STOP_WORDS.has(t)),
       );
 
+      const capTagsBySlug = new Map();
       const suggestions = capEntities
         .map((cap) => {
-          const cmp = tagSimilarity(targetTags, cap.domainTags);
+          capTagsBySlug.set(cap.readableKey, cap.domainTags || []);
+          capTagsBySlug.set(cap.id, cap.domainTags || []);
+          const baseCmp = tagSimilarity(targetTags, cap.domainTags);
+          const fabricCmp = computeDistortedFabricSimilarity(targetPayload, cap.domainTags, fabricSummary.fabric);
+          const effectiveSim = Math.max(baseCmp.similarity, fabricCmp.similarity);
           const capTokens = new Set(
             `${cap.title} ${cap.readableKey} ${cap.description}`
               .toLowerCase()
@@ -1033,28 +1072,112 @@ export const domainSpaceTools = [
               .filter((t) => t.length >= 3 && !STOP_WORDS.has(t)),
           );
           const matchedTerms = [...queryTokens].filter((t) => capTokens.has(t)).sort();
-          const score = Number(Math.min(1, cmp.similarity * 0.82 + Math.min(0.25, matchedTerms.length * 0.08)).toFixed(4));
+          const score = Number(Math.min(1, effectiveSim * 0.82 + Math.min(0.25, matchedTerms.length * 0.08)).toFixed(4));
+          const sharedTags = Array.from(new Set([...baseCmp.sharedTags, ...fabricCmp.matchedTags])).sort();
           return {
+            kind: 'capability',
             capabilityId: cap.id,
             capabilitySlug: cap.readableKey,
             capabilityName: cap.title,
             description: cap.description,
             score,
-            domainSimilarity: cmp.similarity,
-            sharedTags: cmp.sharedTags,
+            domainSimilarity: effectiveSim,
+            fabricBoost: fabricCmp.fabricBoost,
+            sharedTags,
+            fabricMatchedTags: fabricCmp.fabricMatchedTags,
             matchedTerms,
             capabilityTags: cap.domainTags,
             coordinate: cap.coordinate,
             explanation:
-              cmp.sharedTags.length > 0
-                ? `Matches domain tags: ${cmp.sharedTags.slice(0, 4).join(', ')}`
-                : matchedTerms.length > 0
-                  ? `Shared terms: ${matchedTerms.slice(0, 4).join(', ')}`
-                  : `Semantic similarity ${Math.round(cmp.similarity * 100)}%`,
+              fabricCmp.fabricMatchedTags.length > 0
+                ? `Fabric-warped tags: ${fabricCmp.fabricMatchedTags.slice(0, 3).join(', ')}`
+                : sharedTags.length > 0
+                  ? `Matches domain tags: ${sharedTags.slice(0, 4).join(', ')}`
+                  : matchedTerms.length > 0
+                    ? `Shared terms: ${matchedTerms.slice(0, 4).join(', ')}`
+                    : `Semantic similarity ${Math.round(effectiveSim * 100)}%`,
           };
         })
         .filter((s) => s.score >= minScore)
-        .sort((a, b) => b.score - a.score || a.capabilityName.localeCompare(b.capabilityName))
+        .sort((a, b) => b.score - a.score || b.fabricBoost - a.fabricBoost || a.capabilityName.localeCompare(b.capabilityName))
+        .slice(0, limit);
+
+      const visualState = getVisualState();
+      const wfCapNodes = Array.isArray(visualState.workflowCapabilityNodes) ? visualState.workflowCapabilityNodes : [];
+      const workflowSuggestions = includeWorkflows
+        ? listWorkflows()
+            .map((wf) => {
+              const memberSlugs = wfCapNodes
+                .filter((n) => n.workflowId === wf.id)
+                .map((n) => String(n.capabilitySlug || n.capabilityId || ''))
+                .filter(Boolean);
+              const inheritedTags = memberSlugs.flatMap((slug) => capTagsBySlug.get(slug) || []);
+              const wfTags = Array.from(
+                new Set([
+                  ...inheritedTags,
+                  ...extractTagsFromText(`${wf.name || ''} ${wf.description || ''} ${memberSlugs.join(' ')}`, 10),
+                ]),
+              );
+              const fabricCmp = computeDistortedFabricSimilarity(targetPayload, wfTags, fabricSummary.fabric);
+              const wfTokens = new Set(
+                `${wf.name || ''} ${wf.description || ''}`
+                  .toLowerCase()
+                  .replace(/[^a-z0-9]+/g, ' ')
+                  .split(/\s+/)
+                  .filter((t) => t.length >= 3 && !STOP_WORDS.has(t)),
+              );
+              const matchedTerms = [...queryTokens].filter((t) => wfTokens.has(t)).sort();
+              const score = Number(Math.min(1, fabricCmp.similarity * 0.85 + Math.min(0.2, matchedTerms.length * 0.08)).toFixed(4));
+              return {
+                kind: 'workflow',
+                workflowId: wf.id,
+                workflowName: wf.name,
+                description: wf.description || '',
+                status: wf.status || 'draft',
+                score,
+                domainSimilarity: fabricCmp.similarity,
+                fabricBoost: fabricCmp.fabricBoost,
+                sharedTags: fabricCmp.matchedTags,
+                fabricMatchedTags: fabricCmp.fabricMatchedTags,
+                workflowTags: wfTags,
+                explanation:
+                  fabricCmp.fabricMatchedTags.length > 0
+                    ? `Fabric-warped tags: ${fabricCmp.fabricMatchedTags.slice(0, 3).join(', ')}`
+                    : fabricCmp.matchedTags.length > 0
+                      ? `Matches workflow tags: ${fabricCmp.matchedTags.slice(0, 4).join(', ')}`
+                      : `64D workflow resonance ${Math.round(fabricCmp.similarity * 100)}%`,
+              };
+            })
+            .filter((s) => s.score >= minScore)
+            .sort((a, b) => b.score - a.score || b.fabricBoost - a.fabricBoost || a.workflowName.localeCompare(b.workflowName))
+            .slice(0, limit)
+        : [];
+
+      const combinedSuggestions = [
+        ...suggestions.map((s) => ({
+          kind: 'capability',
+          id: s.capabilityId,
+          slug: s.capabilitySlug,
+          name: s.capabilityName,
+          score: s.score,
+          fabricBoost: s.fabricBoost,
+          matchedTags: s.sharedTags,
+          fabricMatchedTags: s.fabricMatchedTags,
+          explanation: s.explanation,
+        })),
+        ...workflowSuggestions.map((w) => ({
+          kind: 'workflow',
+          id: w.workflowId,
+          slug: w.workflowId,
+          name: w.workflowName,
+          score: w.score,
+          fabricBoost: w.fabricBoost,
+          matchedTags: w.sharedTags,
+          fabricMatchedTags: w.fabricMatchedTags,
+          explanation: w.explanation,
+        })),
+      ]
+        .sort((a, b) => b.score - a.score || b.fabricBoost - a.fabricBoost || a.name.localeCompare(b.name))
         .slice(0, limit);
 
       return {
@@ -1062,8 +1185,21 @@ export const domainSpaceTools = [
         visionId: matchedEntity?.entityType === 'vision' ? matchedEntity.id : args.vision_id || null,
         entityId: matchedEntity?.id || lookupId,
         entityType: matchedEntity?.entityType || null,
+        scopeKey,
         targetTags,
+        fabricDistortion: {
+          enabled: fabricSummary.fabricEnabled,
+          dims: 64,
+          distortedTagCount: fabricSummary.fabric?.distortedTagCount ?? 0,
+          pairPullCount: fabricSummary.fabric?.pairPullCount ?? 0,
+          nodeDistortionMagnitude: nodeFabricState?.distortionMagnitude ?? 0,
+          effectiveTags: nodeFabricState?.effectiveTags ?? [],
+          pulledBy: nodeFabricState?.pulledBy ?? [],
+        },
         suggestions,
+        workflowSuggestions,
+        combinedSuggestions,
+        ghostWireCandidates: fabricSummary.ghostWires,
       };
     },
   ),

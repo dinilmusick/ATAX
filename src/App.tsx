@@ -3,6 +3,7 @@ import {
   Activity,
   BookOpen,
   Gauge,
+  Brain,
   GitBranch,
   RefreshCw,
   Server,
@@ -12,7 +13,7 @@ import {
 import type { ActiveTab } from './types/substrate';
 import { ATAX_MODULES } from '../shared/atax-module-registry.mjs';
 import { IconButton } from './components/IconButton';
-import { VisionsGoalsGraphView } from './components/VisionsGoalsGraphView';
+import { BrainsView } from './components/BrainsView';
 import { SkillCatalogView } from './components/SkillCatalogView';
 import { WorkflowsView } from './components/WorkflowsView';
 import { WorkSocketsView } from './components/WorkSocketsView';
@@ -22,7 +23,7 @@ import { SettingsView } from './components/SettingsView';
 import { ATAXThemeProvider } from './theme/ATAXTheme';
 
 const TAB_ICONS = {
-  visions: GitBranch,
+  visions: Brain,
   worksockets: Activity,
   workers: Server,
   intelligence: Gauge,
@@ -107,7 +108,7 @@ function AppContent() {
       {/* Main Content */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 flex flex-col">
         {activeTab === 'visions' && (
-          <VisionsGoalsGraphView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
+          <BrainsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}
         {activeTab === 'worksockets' && (
           <WorkSocketsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />

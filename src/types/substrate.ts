@@ -91,6 +91,7 @@ export interface StickyNoteItem {
   heartbeatAt?: string | null;
   taskId?: string | null;
   usageCount?: number;
+  animationSeed?: number;
 }
 
 export type ObjectVariableOperation = 'definition' | 'get' | 'set' | 'both';
@@ -1389,5 +1390,32 @@ export interface AgentInstanceRecord {
 export interface ActiveAgentsSubstrateResponse {
   agents: AgentInstanceRecord[];
   fetchedAt: string;
+}
+
+export interface BrainGraphRecord {
+  id: string;
+  name: string;
+  description: string;
+  scopeKey: string;
+  color: string;
+  tags: string[];
+  isDefault?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PredictiveCapabilitySuggestion {
+  id: string;
+  kind: 'capability' | 'workflow';
+  targetId: string;
+  slug: string;
+  name: string;
+  description?: string;
+  score: number;
+  baseScore?: number;
+  fabricBoost?: number;
+  matchedTags: string[];
+  fabricMatchedTags?: string[];
+  reason: string;
 }
 
