@@ -1,3 +1,4 @@
+import { validateCapabilityEndpoint } from '../shared/capability-endpoints.mjs';
 import { openControlPlaneLedger, sanitizeErrorMessage, type LedgerDb } from '../tools/atax-mcp/data-api-ledger.mjs';
 import {
   getVisualState,
@@ -282,28 +283,28 @@ export async function persistCapabilityToSupabase(
       if (Array.isArray(body.endpoints)) {
         for (const rawEp of body.endpoints) {
           const ep = rawEp as Record<string, unknown>;
-          const urlTemplate = String(ep?.urlTemplate || ep?.url_template || '').trim();
-          if (!urlTemplate) continue;
+          const validated = validateCapabilityEndpoint(ep);
           await ledger.rpc('atax_mcp_capability_endpoint_upsert_v1', {
             capability_in: capSlug,
             payload: {
-              slug: slugifyCapabilityName(ep.slug || ep.name || 'endpoint'),
-              name: String(ep.name || ep.slug || 'Endpoint'),
-              description: typeof ep.description === 'string' ? ep.description : '',
-              method: String(ep.method || 'GET').toUpperCase(),
-              url_template: urlTemplate,
-              input_schema: ep.inputSchema || ep.input_schema || {},
-              output_schema: ep.outputSchema || ep.output_schema || {},
-              auth_reference: ep.authReference || ep.auth_reference || null,
-              side_effect:
-                typeof ep.sideEffect === 'string'
-                  ? ep.sideEffect
-                  : typeof ep.side_effect === 'string'
-                    ? ep.side_effect
-                    : 'read',
-              idempotent: Boolean(ep.idempotent),
-              mcp_exposed: Boolean(ep.mcpExposed ?? ep.mcp_exposed),
-              confirmation_required: Boolean(ep.confirmationRequired ?? ep.confirmation_required),
+              slug: validated.slug,
+              name: validated.name,
+              description: validated.description,
+              endpoint_role: validated.endpointRole,
+              skill_md: validated.skillMd,
+              rules_md: validated.rulesMd,
+              execution_kind: validated.executionKind,
+              execution_target: validated.executionTarget,
+              ...(validated.executionKind === 'api'
+                ? { method: validated.method, url_template: validated.urlTemplate }
+                : {}),
+              input_schema: validated.inputSchema,
+              output_schema: validated.outputSchema,
+              auth_reference: validated.authReference,
+              side_effect: validated.sideEffect,
+              idempotent: validated.idempotent,
+              mcp_exposed: validated.mcpExposed,
+              confirmation_required: validated.confirmationRequired,
               metadata: {},
             },
           });
