@@ -134,6 +134,7 @@ begin
     'slug', 'list-workers',
     'name', 'List Workers',
     'description', 'List deployed workers',
+    'skill_md', 'List deployed Cloudflare workers for the edge-deploy capability.',
     'method', 'GET',
     'url_template', 'https://api.example.com/workers',
     'auth_reference', 'cloudflare:PRIMARY',
@@ -150,6 +151,7 @@ begin
     'slug', 'delete-worker',
     'name', 'Delete Worker',
     'description', 'Delete a deployed worker',
+    'skill_md', 'Delete a deployed Cloudflare worker by ID with confirmation.',
     'method', 'DELETE',
     'url_template', 'https://api.example.com/workers/{id}',
     'input_schema', jsonb_build_object(
