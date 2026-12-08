@@ -15,6 +15,20 @@ import {
   routeCicdExecution,
 } from './gravity-router.mjs';
 import { probeProviderAccount, dispatchRemoteCi } from './provider-adapters.mjs';
+import {
+  applyRotatorStateToAccounts,
+  defaultAccountRotatorState,
+  recordEstimatedBurn,
+} from './account-rotator.mjs';
+
+const DEFAULT_CI_DISPATCH_BURN_UNITS = Object.freeze({
+  circleci: 100,
+  gitlab: 5,
+  github: 5,
+  azure_devops: 5,
+  bitbucket: 5,
+  google_cloud: 5,
+});
 
 export const SUPPORTED_CI_PROVIDERS = Object.freeze([
   'circleci',
@@ -555,14 +569,120 @@ export function buildCiAccountInventory(
 }
 
 /**
+ * Build a unified native-unit quota and load-balancing map across all configured CI accounts
+ * (GitHub, GitLab, CircleCI, Azure DevOps, Bitbucket, Google Cloud) without fabricating
+ * unknown totals or artificially converting between native units (credits vs. minutes).
+ */
+export function buildCiQuotaMap(
+  accounts = [],
+  request = {},
+  {
+    allocationState = defaultCiAllocationState,
+    rotatorState = defaultAccountRotatorState,
+    nowMs = Date.now(),
+  } = {}
+) {
+  const withRotator = applyRotatorStateToAccounts(accounts, rotatorState, 'ci_cd', nowMs);
+  const inventory = buildCiAccountInventory(withRotator, request, { allocationState, nowMs });
+
+  const totalEligibleWeight = inventory.accounts.reduce(
+    (sum, acc) => sum + (acc.eligible && acc.weight > 0 ? acc.weight : 0),
+    0
+  );
+
+  const entries = inventory.accounts.map((acc) => {
+    const total = typeof acc.quotas?.quota_total === 'number' && acc.quotas.quota_total > 0 ? acc.quotas.quota_total : null;
+    const remaining = typeof acc.quotas?.quota_remaining === 'number' ? acc.quotas.quota_remaining : null;
+    const used = typeof acc.quotas?.quota_used === 'number' ? acc.quotas.quota_used : null;
+    const headroomRatio =
+      total !== null && remaining !== null ? Number(Math.max(0, Math.min(1, remaining / total)).toFixed(4)) : null;
+    const effectiveSharePct =
+      acc.eligible && acc.weight > 0 && totalEligibleWeight > 0
+        ? Number(((acc.weight / totalEligibleWeight) * 100).toFixed(2))
+        : 0;
+    return {
+      provider: acc.provider,
+      provider_label: acc.provider_label,
+      alias: acc.credential_alias,
+      identity: acc.canonical_identity,
+      eligible: acc.eligible,
+      reasons: acc.reasons,
+      unit: acc.quotas?.unit || 'units',
+      quota_total: total,
+      quota_used: used,
+      quota_remaining: remaining,
+      headroom_ratio: headroomRatio,
+      confidence: acc.quotas?.confidence || 'unavailable',
+      rate_limit_remaining: acc.execution_limits?.rate_limit_remaining ?? null,
+      rate_limit_limit: acc.execution_limits?.rate_limit_limit ?? null,
+      dispatch_count: acc.allocation_stats?.dispatch_count || 0,
+      active_count: acc.allocation_stats?.active_count || 0,
+      weight: acc.weight,
+      effective_share_pct: effectiveSharePct,
+    };
+  });
+
+  const byProviderMap = new Map();
+  for (const entry of entries) {
+    const cur = byProviderMap.get(entry.provider) || {
+      provider: entry.provider,
+      provider_label: entry.provider_label,
+      unit: entry.unit,
+      configured_accounts: 0,
+      eligible_accounts: 0,
+      accounts_with_known_remaining: 0,
+      total_baseline_quota: 0,
+      known_used_quota: 0,
+      known_remaining_quota: 0,
+      total_dispatches: 0,
+      total_active_jobs: 0,
+      combined_share_pct: 0,
+    };
+    cur.configured_accounts += 1;
+    if (entry.eligible && entry.weight > 0) cur.eligible_accounts += 1;
+    if (typeof entry.quota_total === 'number') cur.total_baseline_quota += entry.quota_total;
+    if (typeof entry.quota_remaining === 'number') {
+      cur.accounts_with_known_remaining += 1;
+      cur.known_remaining_quota = Number((cur.known_remaining_quota + entry.quota_remaining).toFixed(4));
+    }
+    if (typeof entry.quota_used === 'number') {
+      cur.known_used_quota = Number((cur.known_used_quota + entry.quota_used).toFixed(4));
+    }
+    cur.total_dispatches += entry.dispatch_count;
+    cur.total_active_jobs += entry.active_count;
+    cur.combined_share_pct = Number((cur.combined_share_pct + entry.effective_share_pct).toFixed(2));
+    byProviderMap.set(entry.provider, cur);
+  }
+
+  const eligibleEntries = entries.filter((e) => e.eligible && e.weight > 0);
+  const distinctWeights = new Set(eligibleEntries.map((e) => e.weight));
+  const accountsWithKnownRemaining = entries.filter((e) => typeof e.quota_remaining === 'number').length;
+
+  return {
+    evaluated_at: new Date(nowMs).toISOString(),
+    accounts: entries,
+    by_provider: Array.from(byProviderMap.values()),
+    balancing_summary: {
+      total_accounts: entries.length,
+      eligible_accounts: eligibleEntries.length,
+      accounts_with_known_remaining: accountsWithKnownRemaining,
+      accounts_with_unknown_remaining: entries.length - accountsWithKnownRemaining,
+      weights_differentiated: distinctWeights.size > 1,
+      flat_tie_detected: eligibleEntries.length > 1 && distinctWeights.size <= 1,
+    },
+  };
+}
+
+/**
  * Deterministic account-aware CI allocation using current allocation & health state.
  */
 export function allocateCiExecution(
   accounts = [],
   request = {},
-  { allocationState = defaultCiAllocationState, nowMs = Date.now() } = {}
+  { allocationState = defaultCiAllocationState, rotatorState = defaultAccountRotatorState, nowMs = Date.now() } = {}
 ) {
-  const enriched = applyAllocationStateToAccounts(accounts, allocationState, nowMs);
+  const withRotator = applyRotatorStateToAccounts(accounts, rotatorState, 'ci_cd', nowMs);
+  const enriched = applyAllocationStateToAccounts(withRotator, allocationState, nowMs);
   return routeCicdExecution(enriched, request, nowMs);
 }
 
@@ -598,11 +718,12 @@ export async function executeCiWithFailover({
   resolveCredential,
   dispatchFn = dispatchRemoteCi,
   allocationState = defaultCiAllocationState,
+  rotatorState = defaultAccountRotatorState,
   fetcher = fetch,
   nowMs = Date.now(),
   maxAttempts = 3,
 } = {}) {
-  const decision = allocateCiExecution(accounts, request, { allocationState, nowMs });
+  const decision = allocateCiExecution(accounts, request, { allocationState, rotatorState, nowMs });
 
   if (decision.tier === 'A_LOCAL_RUNTIME') {
     return {
@@ -718,6 +839,14 @@ export async function executeCiWithFailover({
         },
         nowMs
       );
+      recordEstimatedBurn(rotatorState, candidate.provider, candidate.alias, {
+        units:
+          typeof dispatchResult?.estimated_units_burned === 'number' && dispatchResult.estimated_units_burned > 0
+            ? dispatchResult.estimated_units_burned
+            : DEFAULT_CI_DISPATCH_BURN_UNITS[candidate.provider] ?? 5,
+        scope: 'monthly',
+        nowMs,
+      });
       attempts.push({
         provider: candidate.provider,
         alias: candidate.alias,
