@@ -5,13 +5,21 @@ import {
   computeSemanticFabricLayout2D,
   computeDistortedFabricSimilarity,
   computeProximityGhostWires,
+  buildAmbientSemanticCapabilityNodes,
   computeProximityAutoEdges,
   computeDefaultFabricCapabilityConnections,
+  makeSemanticCapabilityNodeId,
   suggestCapabilitiesAndWorkflowsInFabric,
 } from '../src/utils/domainSpace.ts';
 import {
   createBrain,
+  breakProximityEdge,
   deleteBrain,
+  deleteCustomEdge,
+  getAutoConnectProximity,
+  listBrokenProximityEdges,
+  restoreProximityEdge,
+  setAutoConnectProximity,
   ensureNodeAnimationSeed,
   ensureNodeAnimationSeeds,
   isSemanticFabricScope,
@@ -384,4 +392,187 @@ test('Multi-Brain CRUD, Goal-vs-Task fabric scoping, and backend-persisted node 
   deleteCustomDomainNode(vn.id);
   assert.equal(deleteBrain(brain.id), true);
   assert.throws(() => deleteBrain('brain-default'));
+});
+
+test('Capabilities exist ambiently in semantic space without spawning, connect/break exclusively by proximity, and keep Vision-Vision, Goal-Goal, and Flow Control voluntary', () => {
+  const caps = [
+    {
+      id: 'cap-dog',
+      slug: 'canine-care',
+      name: 'Canine Care',
+      description: 'dog health and dog grooming',
+      status: 'active' as const,
+      skills: [],
+      endpoints: [],
+      mcpServers: [],
+      mcpExports: [],
+    },
+    {
+      id: 'cap-orbit',
+      slug: 'orbital-telemetry',
+      name: 'Orbital Telemetry',
+      description: 'satellite orbital telemetry and thruster burns',
+      status: 'active' as const,
+      skills: [],
+      endpoints: [],
+      mcpServers: [],
+      mcpExports: [],
+    },
+    {
+      id: 'cap-disabled',
+      slug: 'disabled-cap',
+      name: 'Disabled Tool',
+      description: 'dog disabled tool',
+      status: 'disabled' as const,
+      skills: [],
+      endpoints: [],
+      mcpServers: [],
+      mcpExports: [],
+    },
+  ];
+
+  // 1. Capabilities materialize ambiently in semantic space without manual spawning
+  const ambientCaps = buildAmbientSemanticCapabilityNodes(caps as any);
+  assert.equal(ambientCaps.length, 2, 'Active capabilities exist ambiently; disabled capabilities excluded');
+  assert.equal(ambientCaps[0].id, makeSemanticCapabilityNodeId('canine-care'));
+  assert.ok(ambientCaps[0].domainTags.length > 0);
+
+  // 2. Layout Visions, Sticky Notes, Flow Control, and Ambient Capabilities in 64D fabric
+  const baseSemanticNodes = [
+    { id: 'v-dog', kind: 'vision', title: 'Dog Care Vision', domainTags: ['dog'], width: 300, height: 140 },
+    { id: 'v-dog-2', kind: 'vision', title: 'Dog Park Vision', domainTags: ['dog'], width: 300, height: 140 },
+    { id: 'g-dog-1', kind: 'goal', title: 'Goal 1', domainTags: ['dog'], width: 300, height: 132 },
+    { id: 'g-dog-2', kind: 'goal', title: 'Goal 2', domainTags: ['dog'], width: 300, height: 132 },
+    { id: 'sn-dog', kind: 'sticky_note', noteType: 'context', title: 'Dog Context', domainTags: ['dog'], width: 220, height: 164 },
+    { id: 'fc-router', kind: 'single_in_multi_out', title: 'Flow Router', domainTags: ['dog'], width: 220, height: 120 },
+    ...ambientCaps.map((c) => ({
+      id: c.id,
+      kind: c.kind,
+      title: c.title,
+      domainTags: c.domainTags,
+      width: c.width,
+      height: c.height,
+    })),
+  ];
+
+  const layout = computeSemanticFabricLayout2D(baseSemanticNodes, []);
+  const laidOut = baseSemanticNodes.map((n) => ({
+    ...n,
+    x: layout.positionsById[n.id].x,
+    y: layout.positionsById[n.id].y,
+  }));
+
+  const edgesNear = computeProximityAutoEdges(laidOut, [], [], {
+    scopeKey: 'visions:root',
+    fabric: layout.fabric,
+  });
+
+  // Sticky note -> nearby Vision/Goal connects by proximity
+  const stickyEdge = edgesNear.find(
+    (e) => e.source === 'sn-dog' && (e.target === 'v-dog' || e.target === 'v-dog-2' || e.target === 'g-dog-1' || e.target === 'g-dog-2'),
+  );
+  assert.ok(stickyEdge, 'Nearby sticky note auto-connects to a nearby Vision/Goal');
+  // Ambient Capability -> Vision/Goal connects by proximity
+  assert.ok(
+    edgesNear.some((e) => e.id === `auto-prox-cap:${makeSemanticCapabilityNodeId('canine-care')}->v-dog`),
+    'Nearby ambient capability auto-connects to Vision',
+  );
+  // Unrelated distant capability does NOT connect
+  assert.ok(
+    !edgesNear.some((e) => e.source === makeSemanticCapabilityNodeId('orbital-telemetry') && e.target === 'v-dog'),
+    'Distant unrelated capability does not connect to Dog Vision',
+  );
+  // Voluntary-only rule: NEVER auto-connect Vision-Vision, Goal-Goal, or Flow Control
+  assert.ok(
+    !edgesNear.some((e) => (e.source === 'v-dog' && e.target === 'v-dog-2') || (e.source === 'v-dog-2' && e.target === 'v-dog')),
+    'Vision-to-Vision must remain voluntary (never auto-connected by proximity)',
+  );
+  assert.ok(
+    !edgesNear.some((e) => (e.source === 'g-dog-1' && e.target === 'g-dog-2') || (e.source === 'g-dog-2' && e.target === 'g-dog-1')),
+    'Goal-to-Goal must remain voluntary (never auto-connected by proximity)',
+  );
+  assert.ok(
+    !edgesNear.some((e) => e.source === 'fc-router' || e.target === 'fc-router'),
+    'Flow control nodes must remain voluntary (never auto-connected by proximity)',
+  );
+
+  // 3. Automatic breaking when tags change & nodes move out of proximity
+  const driftedTargetIds = new Set(['v-dog', stickyEdge.target]);
+  const movedBase = baseSemanticNodes.map((n) =>
+    driftedTargetIds.has(n.id)
+      ? { ...n, domainTags: ['quantum-cryptography'] }
+      : n,
+  );
+  const movedLayout = computeSemanticFabricLayout2D(movedBase, []);
+  const movedNodes = movedBase.map((n) => ({
+    ...n,
+    x: movedLayout.positionsById[n.id].x + (driftedTargetIds.has(n.id) ? 5000 : 0),
+    y: movedLayout.positionsById[n.id].y + (driftedTargetIds.has(n.id) ? 5000 : 0),
+  }));
+  const edgesAfterDrift = computeProximityAutoEdges(movedNodes, edgesNear, [], {
+    scopeKey: 'visions:root',
+    fabric: movedLayout.fabric,
+  });
+  assert.ok(
+    !edgesAfterDrift.some((e) => e.id === stickyEdge.id),
+    'Sticky note proximity connection automatically breaks when target moves out of proximity',
+  );
+  assert.ok(
+    !edgesAfterDrift.some((e) => e.id === `auto-prox-cap:${makeSemanticCapabilityNodeId('canine-care')}->v-dog`),
+    'Capability proximity connection automatically breaks when Vision moves out of proximity',
+  );
+});
+
+test('Explicit breaking & restoring of proximity connections works via MCP visual-store and suppresses re-connection', () => {
+  assert.equal(getAutoConnectProximity(), true, 'Auto-connect proximity defaults to ON');
+  setAutoConnectProximity(false);
+  assert.equal(getAutoConnectProximity(), false);
+  setAutoConnectProximity(true);
+  assert.equal(getAutoConnectProximity(), true);
+
+  const capNodeId = makeSemanticCapabilityNodeId('canine-care');
+  const breakRes = breakProximityEdge({
+    scopeKey: 'visions:root',
+    source: capNodeId,
+    target: 'v-dog',
+    kind: 'capability',
+    reason: 'User prefers manual override',
+    brokenBy: 'mcp',
+  });
+  assert.equal(breakRes.success, true);
+  assert.equal(breakRes.brokenEdge.id, `auto-prox-cap:${capNodeId}->v-dog`);
+
+  const brokenList = listBrokenProximityEdges('visions:root');
+  assert.ok(brokenList.some((b) => b.id === `auto-prox-cap:${capNodeId}->v-dog`));
+
+  // Proximity engine respects brokenEdges and does NOT reconnect
+  const proxNodes = [
+    { id: 'v-dog', kind: 'vision', domainTags: ['dog'], x: 0, y: 0, width: 300, height: 140 },
+    { id: capNodeId, kind: 'capability', domainTags: ['dog'], x: 40, y: 10, width: 210, height: 108 },
+    { id: 'sn-dog', kind: 'sticky_note', noteType: 'context', domainTags: ['dog'], x: 30, y: 20, width: 220, height: 164 },
+  ];
+  const edgesWhileBroken = computeProximityAutoEdges(proxNodes, [], [], {
+    scopeKey: 'visions:root',
+    brokenEdges: brokenList,
+  });
+  assert.ok(!edgesWhileBroken.some((e) => e.source === capNodeId && e.target === 'v-dog'));
+  assert.ok(edgesWhileBroken.some((e) => e.id === 'auto-prox:sn-dog->v-dog'));
+
+  // Deleting an auto-prox edge via deleteCustomEdge also suppresses it
+  const delRes = deleteCustomEdge('auto-prox:sn-dog->v-dog');
+  assert.equal(delRes.suppressedProximity, true);
+  assert.ok(listBrokenProximityEdges('visions:root').some((b) => b.id === 'auto-prox:sn-dog->v-dog'));
+
+  // Restoring re-enables proximity auto-connect
+  const restoreCap = restoreProximityEdge({ id: `auto-prox-cap:${capNodeId}->v-dog` });
+  assert.equal(restoreCap.restored, true);
+  const restoreSticky = restoreProximityEdge({ source: 'sn-dog', target: 'v-dog', scopeKey: 'visions:root' });
+  assert.equal(restoreSticky.restored, true);
+
+  const edgesRestored = computeProximityAutoEdges(proxNodes, [], [], {
+    scopeKey: 'visions:root',
+    brokenEdges: listBrokenProximityEdges('visions:root'),
+  });
+  assert.ok(edgesRestored.some((e) => e.id === `auto-prox-cap:${capNodeId}->v-dog`));
+  assert.ok(edgesRestored.some((e) => e.id === 'auto-prox:sn-dog->v-dog'));
 });
