@@ -250,3 +250,27 @@ test('Working Brain masks persist via REST/store, carry into promoted Long-Term 
   assert.equal(delRes?.status, 200);
   assert.equal(deleteWorkingBrainMask(maskId), null);
 });
+
+test('Cortex context-push engine matches task signals to Long-Term Brains and injects _cortex + workflow hints', async () => {
+  const { withPreemptiveGuidance } = (await import('../tools/atax-mcp/preemptive-guidance.mjs')) as unknown as { withPreemptiveGuidance: (...a: any[]) => any };
+  const wrapped = withPreemptiveGuidance(
+    'atax_github_pull_request_create',
+    { repository: 'dinilmusick/ATAX', title: 'Audio DSP synth filter update' },
+    { operation: 'pull_request_create', repository: 'dinilmusick/ATAX', number: 1923 },
+    {
+      cortexState: {
+        workingBrain: { id: 'wb-1', name: 'Working Brain', scopeKey: 'visions:working:wb-1', mounts: [], masks: [], distortion: { pinnedTagCount: 0, pinnedTags: [] } },
+        brains: [
+          { id: 'brain-audio', name: 'Audio DSP Brain', description: 'Synth and filter architecture', tags: ['audio', 'dsp', 'synth'] },
+          { id: 'brain-web', name: 'Web UI Brain', description: 'React layouts', tags: ['react', 'css'] },
+        ],
+        episodicHistoryCount: 2,
+      },
+    },
+  );
+  assert.equal(wrapped._guidance.modality, 'pr_functional_verification');
+  assert.ok(wrapped._cortex, '_cortex should be pushed on every response');
+  assert.equal(wrapped._cortex.recommendedBrainsToMount[0].brainId, 'brain-audio');
+  assert.equal(wrapped._cortex.recommendedBrainsToMount[0].suggestedCall.operation, 'atax_visual_brain_working_mount');
+  assert.ok(wrapped._cortex.workflowHints.some((h: string) => h.includes('atax_compute_pr_verify')));
+});
