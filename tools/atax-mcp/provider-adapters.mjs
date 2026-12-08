@@ -191,6 +191,17 @@ export async function fetchProviderUsageSnapshot(
         );
       }
     }
+    const rlRes = await fetchJsonWithTimeout(fetcher, 'https://api.github.com/rate_limit', {
+      method: 'GET',
+      headers,
+    });
+    const coreRl = rlRes.res?.ok ? rlRes.data?.resources?.core || null : null;
+    const coreRemaining = typeof coreRl?.remaining === 'number' && Number.isFinite(coreRl.remaining) ? coreRl.remaining : null;
+    const coreLimit = typeof coreRl?.limit === 'number' && Number.isFinite(coreRl.limit) ? coreRl.limit : null;
+    const coreResetAt =
+      typeof coreRl?.reset === 'number' && Number.isFinite(coreRl.reset)
+        ? new Date(coreRl.reset * 1000).toISOString()
+        : null;
     return normalizeUsageSnapshot(
       {
         capability: cap,
@@ -198,10 +209,16 @@ export async function fetchProviderUsageSnapshot(
         quota_used: null,
         quota_remaining: null,
         unit: 'minutes',
+        rate_limit_remaining: coreRemaining,
+        rate_limit_limit: coreLimit,
+        rate_limit_reset_at: coreResetAt,
         observed_at: nowIso,
-        source: 'github_manifest_honest_unavailable',
+        source: coreRemaining !== null ? 'github_rate_limit_and_manifest' : 'github_manifest_honest_unavailable',
         confidence: 'unavailable',
-        note: 'Personal GitHub accounts do not expose a live remaining Actions minutes API; public standard runners are unlimited.',
+        note:
+          coreRemaining !== null
+            ? `Personal GitHub accounts do not expose a live remaining Actions minutes API (public standard runners are unlimited); core REST rate limit ${coreRemaining}/${coreLimit ?? 'n/a'} remaining.`
+            : 'Personal GitHub accounts do not expose a live remaining Actions minutes API; public standard runners are unlimited.',
       },
       manifest
     );
@@ -211,17 +228,40 @@ export async function fetchProviderUsageSnapshot(
     const base = String(meta.base_url || 'https://gitlab.com').replace(/\/+$/, '');
     const tier = String(meta.plan_tier || 'free').toLowerCase();
     const defaultTotal = tier === 'free' ? 400 : tier === 'premium' ? 10000 : 50000;
-    const nsPath = String(accountId || '').trim();
+    let nsPath = String(accountId || '').trim();
     const nsId = String(meta.namespace_id || '').trim();
-    if (nsId || nsPath) {
-      const gqlBody = nsId
-        ? {
-            query: `query { ciMinutesUsage(namespaceId: "gid://gitlab/Group/${nsId}") { months { month nodes { minutes sharedRunnersDuration } } } }`,
-          }
-        : {
-            query: `query($p: ID!) { namespace(fullPath: $p) { id rootStorageStatistics { storageSize } } }`,
-            variables: { p: nsPath },
-          };
+    let resolvedGid = nsId
+      ? nsId.startsWith('gid://')
+        ? nsId
+        : `gid://gitlab/Group/${nsId}`
+      : '';
+
+    if (!resolvedGid && !nsPath) {
+      const userRes = await fetchJsonWithTimeout(fetcher, `${base}/api/v4/user`, { method: 'GET', headers });
+      if (userRes.res?.ok && userRes.data) {
+        nsPath = String(userRes.data.username || '').trim();
+      }
+    }
+
+    if (!resolvedGid && nsPath) {
+      const nsLookup = await fetchJsonWithTimeout(fetcher, `${base}/api/graphql`, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          query: 'query($p: ID!) { namespace(fullPath: $p) { id } }',
+          variables: { p: nsPath },
+        }),
+      });
+      const discoveredId = nsLookup.res?.ok ? String(nsLookup.data?.data?.namespace?.id || '').trim() : '';
+      if (discoveredId) resolvedGid = discoveredId;
+    }
+
+    if (resolvedGid) {
+      const gqlBody = {
+        query:
+          'query($ns: NamespaceID!) { ciMinutesUsage(namespaceId: $ns) { months { month nodes { minutes sharedRunnersDuration } } } }',
+        variables: { ns: resolvedGid },
+      };
       const { res, data } = await fetchJsonWithTimeout(fetcher, `${base}/api/graphql`, {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json' },
@@ -242,6 +282,7 @@ export async function fetchProviderUsageSnapshot(
               observed_at: nowIso,
               source: 'gitlab_graphql_ci_minutes_usage',
               confidence: 'fresh',
+              note: `Live GitLab GraphQL ciMinutesUsage for ${nsPath || resolvedGid} (${usedMin}/${defaultTotal} compute minutes used).`,
             },
             manifest
           );
@@ -296,6 +337,37 @@ export async function fetchProviderUsageSnapshot(
           },
           manifest
         );
+      }
+    }
+    if (orgSlug) {
+      const orgInsights = await fetchJsonWithTimeout(
+        fetcher,
+        `https://circleci.com/api/v2/insights/pages/${orgSlug}/summary?reporting-window=last-30-days`,
+        { method: 'GET', headers }
+      );
+      if (orgInsights.res?.ok && orgInsights.data) {
+        const orgMetricsCredits = orgInsights.data?.org_data?.metrics?.total_credits_used;
+        const projectList = Array.isArray(orgInsights.data?.org_project_data) ? orgInsights.data.org_project_data : [];
+        const hasOrgMetric = typeof orgMetricsCredits === 'number' && Number.isFinite(orgMetricsCredits);
+        if (hasOrgMetric || projectList.length > 0) {
+          const usedCredits = hasOrgMetric
+            ? orgMetricsCredits
+            : projectList.reduce((sum, proj) => sum + Number(proj?.metrics?.total_credits_used || 0), 0);
+          return normalizeUsageSnapshot(
+            {
+              capability: cap,
+              quota_total: totalCredits,
+              quota_used: usedCredits,
+              quota_remaining: totalCredits !== null ? Math.max(0, totalCredits - usedCredits) : null,
+              unit: 'credits',
+              observed_at: nowIso,
+              source: 'circleci_org_insights_v2',
+              confidence: 'estimated_from_observed',
+              note: `Observed from CircleCI Org Insights v2 (${orgSlug}, last 30 days): ${usedCredits} credits used.`,
+            },
+            manifest
+          );
+        }
       }
     }
     return normalizeUsageSnapshot(
