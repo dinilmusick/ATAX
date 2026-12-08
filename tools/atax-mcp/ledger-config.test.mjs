@@ -6,7 +6,7 @@ const config={settings:{
   MCP_SHARED_TOKEN_SHA256:'a'.repeat(64)
 },accounts:[
   {provider:'github',alias:'PERSONAL',token:'github-mock-token-longer-than-16',accountId:null},
-  {provider:'cloudflare',alias:'WORK',token:'cf-mock-token-longer-than-16',accountId:'acct_100'},
+  {provider:'cloudflare',alias:'WORK',token:'cf-mock-token-longer-than-16',accountId:'acct_100',metadata:{user_token:'cf-user-mock-token-longer-than-16'}},
   {provider:'vercel',alias:'FUTURE',token:'vercel-mock-token-longer-than-16',accountId:'team_200'},
   {provider:'neon',alias:'PRIMARY',token:'neon-mock-token-longer-than-16',accountId:'org-300'},
   {provider:'supabase',alias:'MAIN',token:'supabase-mock-token-longer-than-16',accountId:'org-supa-400'},
@@ -23,6 +23,7 @@ test('only DB-derived policy and Vault credentials enter the MCP process',async(
   assert.equal(r.GH_KEY_PERSONAL,config.accounts[0].token);
   assert.equal(r.CF_KEY_WORK,config.accounts[1].token);
   assert.equal(r.CLOUDFLARE_ACCOUNT_ID_WORK,'acct_100');
+  assert.equal(r.CF_USER_TOKEN_WORK,'cf-user-mock-token-longer-than-16');
   assert.equal(r.VERCEL_KEY_FUTURE,config.accounts[2].token);
   assert.equal(r.VERCEL_TEAM_ID_FUTURE,'team_200');
   assert.equal(r.NEON_KEY_PRIMARY,config.accounts[3].token);

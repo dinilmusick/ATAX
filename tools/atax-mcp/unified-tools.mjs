@@ -260,7 +260,14 @@ export const unifiedTools = [
             verified_identity: acc.verifiedIdentity,
             last_probe_ok: acc.lastProbeOk,
             last_probe_at: acc.lastProbeAt,
-            metadata: acc.metadata,
+            metadata: Object.fromEntries(
+              Object.entries(acc.metadata || {}).flatMap(([k, v]) => {
+                if (/(token|secret|password)/i.test(k)) {
+                  return typeof v === 'string' && v.trim() ? [[`${k}_configured`, true]] : [];
+                }
+                return [[k, v]];
+              })
+            ),
             capabilities: Object.keys(acc.capabilities || {}),
             capability_summary: capSummary,
           };

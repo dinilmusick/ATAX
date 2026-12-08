@@ -12,6 +12,7 @@ import {
   Upload,
 } from 'lucide-react';
 import {
+  PROVIDER_CATALOG,
   type ProviderCatalogEntry,
 } from '../libraries/providerCatalog';
 import type {
@@ -20,7 +21,7 @@ import type {
   SettingsStatusResponse,
 } from '../types/substrate';
 import { AccountsTilesView } from './settings/AccountsTilesView';
-import { CapabilityDetailDrawer } from './settings/CapabilityDetailDrawer';
+import { CapabilityDetailDrawer, type UpdateAccountPayload } from './settings/CapabilityDetailDrawer';
 import { useATAXTheme } from '../theme/ATAXTheme';
 import { Button } from './ui/Button';
 import { IconButton } from './IconButton';
@@ -302,6 +303,53 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
     }
     if (!res.ok) throw new Error(data.error || `Save failed (HTTP ${res.status})`);
     await loadAccounts();
+  };
+
+  const handleUpdateAccount = async (
+    original: ProviderAccountSummary,
+    updates: UpdateAccountPayload
+  ) => {
+    const key = `${original.provider}:${original.alias}`;
+    setBusyKey(key);
+    try {
+      const res = await fetch(
+        `/api/settings/providers/${encodeURIComponent(original.provider)}/${encodeURIComponent(original.alias)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(updates),
+        }
+      );
+      const data = await jsonResponse<{
+        account?: { provider?: string; alias?: string; accountId?: string | null; metadata?: Record<string, unknown> };
+        error?: string;
+      }>(res);
+      if (res.status === 401) {
+        await loadStatus();
+        throw new Error('Instance authentication expired.');
+      }
+      if (!res.ok) throw new Error(data.error || `Update failed (HTTP ${res.status})`);
+
+      const nextProvider = data.account?.provider || updates.provider;
+      const nextAlias = data.account?.alias || updates.alias;
+      const nextEntry =
+        PROVIDER_CATALOG.find((p) => p.id === nextProvider) || drawerState?.entry;
+      if (nextEntry) {
+        setDrawerState({
+          entry: nextEntry,
+          account: {
+            ...original,
+            provider: nextProvider,
+            alias: nextAlias,
+            accountId: data.account?.accountId ?? updates.accountId,
+            metadata: data.account?.metadata ?? original.metadata,
+          },
+        });
+      }
+      await loadAccounts();
+    } finally {
+      setBusyKey(null);
+    }
   };
 
   const handleTestAccount = async (account: ProviderAccountSummary) => {
@@ -642,6 +690,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
         }}
         onToggleEnabled={(acct) => void handleToggleAccount(acct)}
         onDelete={(acct) => void handleDeleteAccount(acct)}
+        onUpdateAccount={handleUpdateAccount}
       />
     </div>
   );

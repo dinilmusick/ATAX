@@ -37,6 +37,7 @@ export interface ProviderCatalogEntry {
   apiKeyLinkLabel: string;
   accountIdLabel?: string;
   accountIdPlaceholder?: string;
+  tokenLabel?: string;
   tokenPlaceholder: string;
   hint: string;
   freeTierNote?: string;
@@ -72,6 +73,7 @@ export const PROVIDER_CATALOG: ProviderCatalogEntry[] = PROVIDER_IDS.map((id) =>
     apiKeyLinkLabel: m.ui.apiKeyLinkLabel,
     accountIdLabel: m.ui.accountIdLabel,
     accountIdPlaceholder: m.ui.accountIdPlaceholder,
+    tokenLabel: m.ui.tokenLabel,
     tokenPlaceholder: m.ui.tokenPlaceholder,
     hint: m.ui.hint,
     freeTierNote: m.ui.freeTierNote,

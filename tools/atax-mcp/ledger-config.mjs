@@ -47,6 +47,12 @@ export async function loadMcpRuntimeConfig(bootstrapEnv,open=openLedger) {
       INFERENCE_PROVIDERS.has(account.provider)?'AI_KEY_'+account.provider.replace(/-/g,'_')+'__':
       'FRNES_KEY_'+account.provider.replace(/-/g,'_')+'__';
     resolved[prefix+account.alias]=account.token;
+    if(account.provider==='cloudflare'&&obj(account.metadata)&&typeof account.metadata.user_token==='string'){
+      const cfUserToken=account.metadata.user_token.trim();
+      if(cfUserToken.length>0&&cfUserToken.length<=8192){
+        resolved['CF_USER_TOKEN_'+account.alias]=cfUserToken;
+      }
+    }
     if(account.accountId!==null&&account.accountId!==undefined){
       if(typeof account.accountId!=='string'||
          !/^[A-Za-z0-9_-]{1,128}$/.test(account.accountId))

@@ -4,7 +4,7 @@ export const CAPABILITY_LABELS: Readonly<Record<string, string>>;
 export interface ProviderMetadataFieldSpec {
   key: string;
   label: string;
-  type: 'text' | 'select' | 'boolean' | 'number';
+  type: 'text' | 'password' | 'select' | 'boolean' | 'number';
   options?: string[];
   defaultValue?: string | boolean | number;
   placeholder?: string;
@@ -43,6 +43,7 @@ export interface ProviderManifest {
     apiKeyLinkLabel: string;
     accountIdLabel?: string;
     accountIdPlaceholder?: string;
+    tokenLabel?: string;
     tokenPlaceholder: string;
     hint: string;
     freeTierNote?: string;

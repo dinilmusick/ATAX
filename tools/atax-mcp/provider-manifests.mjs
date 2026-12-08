@@ -457,10 +457,12 @@ export const PROVIDER_MANIFESTS = Object.freeze({
       apiKeyLinkLabel: 'Get Cloudflare API Token',
       accountIdLabel: 'Cloudflare Account ID',
       accountIdPlaceholder: '32-char account ID',
-      tokenPlaceholder: 'Cloudflare API token...',
+      tokenLabel: 'Account Token',
+      tokenPlaceholder: 'Cloudflare Account API token...',
       hint: 'Edge Workers, Pages deployments, R2/KV/D1 storage, and Browser Rendering diagnostics.',
       freeTierNote: 'Free: 100k Workers requests/day · Unlimited Pages static requests',
       metadataFields: [
+        { key: 'user_token', label: 'User Token (optional)', type: 'password', placeholder: 'Cloudflare User API token...' },
         { key: 'plan_tier', label: 'Plan Tier', type: 'select', options: ['free', 'paid'], defaultValue: 'free' },
       ],
     },
