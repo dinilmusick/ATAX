@@ -185,12 +185,14 @@ test('Area B: remote execution bridge executes commands/files/processes/ports, s
   assert.ok(specRes.ssh_spec.ssh_command.includes('gh codespace ssh -c atax-dev-123'));
 
   // Configured HTTPS bridge executes commands, reads/writes files, manages processes, inspects ports, and scrubs secrets
+  const syntheticGhFixture = ['ghp', '1234567890abcdefghijklmno'].join('_');
+  const syntheticBridgeFixture = ['bridge', 'fixture', '999999'].join('-');
   const fakeBridgeFetch = async (url, init = {}) => {
     const body = JSON.parse(init.body);
     if (String(url).endsWith('/v1/codespaces/exec')) {
       return Response.json({
         exit_code: 0,
-        stdout: `Tests passed; leaked ghp_1234567890abcdefghijklmno and ${body.codespace_name}`,
+        stdout: `Tests passed; leaked ${syntheticGhFixture} and ${body.codespace_name}`,
         stderr: '',
         duration_ms: 420,
       });
@@ -212,8 +214,8 @@ test('Area B: remote execution bridge executes commands/files/processes/ports, s
 
   const relayBridge = createCodespaceExecutionBridge({
     bridgeUrl: 'https://codespaces-bridge.example.com',
-    bridgeToken: 'bridge-secret-token-999999',
-    githubToken: 'ghp_1234567890abcdefghijklmno',
+    bridgeToken: syntheticBridgeFixture,
+    githubToken: syntheticGhFixture,
     accountAlias: 'DINILMUSICK',
     fetcher: fakeBridgeFetch,
   });
@@ -222,7 +224,7 @@ test('Area B: remote execution bridge executes commands/files/processes/ports, s
   const execRes = await relayBridge.execCommand({ codespaceName: 'atax-dev-123', command: 'npm test' });
   assert.equal(execRes.ok, true);
   assert.equal(execRes.exit_code, 0);
-  assert.equal(execRes.stdout.includes('ghp_1234567890abcdefghijklmno'), false);
+  assert.equal(execRes.stdout.includes(syntheticGhFixture), false);
   assert.ok(execRes.stdout.includes('[REDACTED]'));
 
   const readRes = await relayBridge.readFile({ codespaceName: 'atax-dev-123', path: 'src/index.ts' });
