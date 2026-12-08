@@ -2048,30 +2048,49 @@ function WorkflowCanvas({
                 {(() => {
                   const cap = capabilitiesBySlug.get(selectedCapNode.capabilitySlug);
                   if (!cap) return null;
+                  const defEp =
+                    cap.definitionEndpoint ||
+                    (cap.endpoints || []).find(
+                      (ep) => ep.endpointRole === 'definition' || ep.slug === 'definition'
+                    );
+                  const actionEps = (cap.endpoints || []).filter(
+                    (ep) => ep.endpointRole !== 'definition' && ep.slug !== 'definition'
+                  );
                   return (
-                    <div className="space-y-2 text-xs text-[var(--atax-theme-text-muted)]">
-                      {cap.description && <p className="leading-snug">{cap.description}</p>}
-                      <div className="grid grid-cols-5 gap-1 pt-2 border-t border-[var(--atax-theme-grid)] font-mono text-[11px] text-center">
-                        <div className="flex flex-col items-center gap-0.5 text-[#C084FC]" title="Skills">
-                          <BookOpen className="w-3.5 h-3.5" />
-                          <span>{cap.skills.length}</span>
+                    <div className="space-y-2.5 text-xs text-[var(--atax-theme-text-muted)]">
+                      {(defEp?.skillMd || cap.description) && (
+                        <p className="leading-snug font-mono text-[11px] whitespace-pre-wrap">
+                          {defEp?.skillMd || cap.description}
+                        </p>
+                      )}
+                      <div className="pt-2 border-t border-[var(--atax-theme-grid)] space-y-1.5">
+                        <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)]">
+                          Endpoints ({actionEps.length})
                         </div>
-                        <div className="flex flex-col items-center gap-0.5 text-[#38BDF8]" title="Scripts">
-                          <Terminal className="w-3.5 h-3.5" />
-                          <span>{cap.scripts.length}</span>
-                        </div>
-                        <div className="flex flex-col items-center gap-0.5 text-[#F59E0B]" title="Repos">
-                          <FolderGit2 className="w-3.5 h-3.5" />
-                          <span>{cap.repos.length}</span>
-                        </div>
-                        <div className="flex flex-col items-center gap-0.5 text-[#DF6B3B]" title="API Endpoints">
-                          <Globe className="w-3.5 h-3.5" />
-                          <span>{cap.endpoints.length}</span>
-                        </div>
-                        <div className="flex flex-col items-center gap-0.5 text-[#10B981]" title="MCP Servers">
-                          <Server className="w-3.5 h-3.5" />
-                          <span>{cap.mcpServers.length}</span>
-                        </div>
+                        {actionEps.length === 0 ? (
+                          <div className="font-mono text-[11px] opacity-75">
+                            Definition only
+                          </div>
+                        ) : (
+                          <div className="space-y-1">
+                            {actionEps.map((ep) => {
+                              const kind = ep.executionKind || (ep.urlTemplate ? 'api' : 'none');
+                              return (
+                                <div
+                                  key={ep.id || ep.slug}
+                                  className="flex items-center justify-between gap-2 px-2 py-1 rounded-xs bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)]"
+                                >
+                                  <span className="truncate text-[11px] text-[var(--atax-theme-text)]">
+                                    {ep.name}
+                                  </span>
+                                  <span className="font-mono text-[9px] uppercase text-[var(--atax-theme-accent)] shrink-0">
+                                    {kind === 'none' ? 'skill' : kind}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     </div>
                   );

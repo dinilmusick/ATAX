@@ -347,7 +347,7 @@ export async function persistCapabilityToSupabase(
     }
 
     if (action === 'update') {
-      return (await ledger.rpc('atax_mcp_capability_update_v1', {
+      const updated = (await ledger.rpc('atax_mcp_capability_update_v1', {
         slug_or_id_in: idOrSlug,
         payload: {
           ...(body.name !== undefined ? { name: String(body.name).trim() } : {}),
@@ -355,6 +355,45 @@ export async function persistCapabilityToSupabase(
           ...(body.status !== undefined ? { status: String(body.status) } : {}),
         },
       })) as Record<string, unknown> | null;
+      const capObj =
+        updated && typeof updated.capability === 'object' && updated.capability
+          ? (updated.capability as Record<string, unknown>)
+          : updated;
+      const capRef =
+        (typeof capObj?.slug === 'string' && capObj.slug.trim()) ||
+        (typeof body.slug === 'string' && body.slug.trim()) ||
+        idOrSlug;
+      if (Array.isArray(body.endpoints) && capRef) {
+        for (const rawEp of body.endpoints) {
+          const ep = rawEp as Record<string, unknown>;
+          const validated = validateCapabilityEndpoint(ep);
+          await ledger.rpc('atax_mcp_capability_endpoint_upsert_v1', {
+            capability_in: capRef,
+            payload: {
+              slug: validated.slug,
+              name: validated.name,
+              description: validated.description,
+              endpoint_role: validated.endpointRole,
+              skill_md: validated.skillMd,
+              rules_md: validated.rulesMd,
+              execution_kind: validated.executionKind,
+              execution_target: validated.executionTarget,
+              ...(validated.executionKind === 'api'
+                ? { method: validated.method, url_template: validated.urlTemplate }
+                : {}),
+              input_schema: validated.inputSchema,
+              output_schema: validated.outputSchema,
+              auth_reference: validated.authReference,
+              side_effect: validated.sideEffect,
+              idempotent: validated.idempotent,
+              mcp_exposed: validated.mcpExposed,
+              confirmation_required: validated.confirmationRequired,
+              metadata: {},
+            },
+          });
+        }
+      }
+      return capObj || null;
     }
 
     if (action === 'delete') {

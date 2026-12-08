@@ -156,6 +156,8 @@ async function browserTestDispatch(a, _db, p, ctx) {
     viewport: a.viewport ? String(a.viewport) : '1280x720',
     wait_ms: a.wait_ms !== undefined ? String(a.wait_ms) : '4000',
     click_selector: a.click_selector ? String(a.click_selector) : '',
+    ...(Array.isArray(a.steps) && a.steps.length > 0 ? { steps_json: JSON.stringify(a.steps.slice(0, 25)) } : {}),
+    ...(Array.isArray(a.http_checks) && a.http_checks.length > 0 ? { http_checks_json: JSON.stringify(a.http_checks.slice(0, 15)) } : {}),
     request_id: requestId,
   };
   const url = `${GH_API}/repos/${repo}/actions/workflows/browser-probe.yml/dispatches`;
@@ -322,6 +324,18 @@ export const browserTools = [
         viewport: {type: 'string', maxLength: 32, description: 'Viewport WxH (default 1280x720)'},
         wait_ms: {type: 'integer', minimum: 0, maximum: 20000, description: 'Extra settle time in ms after networkidle (default 4000)'},
         click_selector: {type: 'string', maxLength: 256, description: 'Optional CSS selector to click after initial load to test UI interactions'},
+        steps: {
+          type: 'array',
+          maxItems: 25,
+          items: {type: 'object'},
+          description: 'Optional declarative Playwright feature-test steps (click, dblclick, fill, select, press, waitForSelector, waitMs, assertVisible, assertText, assertUrl)',
+        },
+        http_checks: {
+          type: 'array',
+          maxItems: 15,
+          items: {type: 'object'},
+          description: 'Optional HTTP API smoke checks ({ path, method, expectStatus, expectIncludes })',
+        },
       },
       ['target_url']
     ),

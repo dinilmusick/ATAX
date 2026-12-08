@@ -10,11 +10,9 @@ import {
 } from 'lucide-react';
 import type {
   CapabilitiesSubstrateResponse,
+  CapabilityEndpointRecord,
   CapabilityRecord,
-  CapabilityServiceRecord,
   NodeIconPreferences,
-  SkillRecord,
-  SkillsSubstrateResponse,
 } from '../types/substrate';
 import {
   computeNodeTitleLayout,
@@ -27,6 +25,7 @@ import {
   resolveNodeSpriteIconId,
   resolveNodeSpriteState,
 } from '../utils/spriteIcons';
+import { DEFINITION_ENDPOINT_SLUG } from '../../shared/capability-endpoints.mjs';
 import { IconButton } from './IconButton';
 import { CapabilityDetailsModal } from './CapabilityDetailsModal';
 import { SpriteIcon } from './SpriteIcon';
@@ -51,14 +50,28 @@ function defaultPackForCapabilityKind(kind: CapabilityVisualKind): string {
   }
 }
 
+function getActionEndpoints(cap: CapabilityRecord): CapabilityEndpointRecord[] {
+  return (cap.endpoints || []).filter(
+    (ep) => ep.endpointRole !== 'definition' && ep.slug !== DEFINITION_ENDPOINT_SLUG
+  );
+}
+
 function detectCapabilityBrand(cap: CapabilityRecord): string | null {
   const candidates = [
     cap.slug,
     cap.name,
-    ...(cap.services || []).flatMap((s) => [s.slug, s.name, s.baseUri || '']),
-    ...cap.endpoints.flatMap((e) => [e.name, e.urlTemplate]),
-    ...cap.repos.map((r) => r.repository),
-    ...cap.mcpServers.flatMap((m) => [m.slug, m.name, m.serverUri || '']),
+    ...(cap.endpoints || []).flatMap((e) => {
+      const target = (e.executionTarget && typeof e.executionTarget === 'object'
+        ? e.executionTarget
+        : {}) as Record<string, unknown>;
+      return [
+        e.name,
+        e.urlTemplate || '',
+        typeof target.url_template === 'string' ? target.url_template : '',
+        typeof target.server_uri === 'string' ? target.server_uri : '',
+        typeof target.origin_url === 'string' ? target.origin_url : '',
+      ];
+    }),
   ];
   for (const candidate of candidates) {
     const matched = matchServiceBrandFromText(candidate);
@@ -109,67 +122,25 @@ interface SkillCatalogViewProps {
   onLoadingChange?: (loading: boolean) => void;
 }
 
-type AspectFilter = 'all' | 'none' | 'api' | 'mcp' | 'script' | 'repo';
-
-function resolveUnifiedServices(cap: CapabilityRecord): CapabilityServiceRecord[] {
-  if (Array.isArray(cap.services) && cap.services.length > 0) {
-    return cap.services;
-  }
-  const derived: CapabilityServiceRecord[] = [];
-  if (cap.endpoints.length > 0) {
-    derived.push({
-      id: `${cap.id}:api`,
-      slug: `${cap.slug}-api`,
-      name: `${cap.name} API`,
-      serviceType: 'api',
-      description: `${cap.endpoints.length} HTTP endpoint(s)`,
-      authReference: cap.endpoints.find((e) => e.authReference)?.authReference ?? null,
-      status: 'active',
-      sourceKind: 'capability_endpoints',
-      operationsCount: cap.endpoints.length,
-      linkedAccounts: [],
-    });
-  }
-  for (const srv of cap.mcpServers) {
-    derived.push({
-      id: srv.id,
-      slug: srv.slug,
-      name: srv.name,
-      serviceType: 'mcp',
-      description: srv.description,
-      transport: srv.transport,
-      baseUri: srv.serverUri,
-      authReference: srv.authReference,
-      status: srv.status,
-      sourceKind: 'capability_mcp_servers',
-      operationsCount: srv.tools.length,
-      linkedAccounts: [],
-    });
-  }
-  return derived;
-}
+type CatalogFilter = 'all' | 'with-endpoints' | 'definition-only';
 
 export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCatalogViewProps) {
   const [capabilities, setCapabilities] = useState<CapabilityRecord[]>([]);
-  const [availableSkills, setAvailableSkills] = useState<SkillRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
-  const [aspectFilter, setAspectFilter] = useState<AspectFilter>('all');
+  const [catalogFilter, setCatalogFilter] = useState<CatalogFilter>('all');
   const [creating, setCreating] = useState(false);
   const [editingCapability, setEditingCapability] = useState<CapabilityRecord | null>(null);
   const [iconPrefs] = useState<NodeIconPreferences>(() => loadNodeIconPreferences());
 
-  const fetchCapabilitiesAndSkills = useCallback(
+  const fetchCapabilities = useCallback(
     async (signal?: AbortSignal) => {
       setLoading(true);
       onLoadingChange?.(true);
       setError(null);
       try {
-        const [capRes, skillsRes] = await Promise.all([
-          fetch('/api/substrate/capabilities', { signal }),
-          fetch('/api/substrate/skills', { signal }).catch(() => null),
-        ]);
+        const capRes = await fetch('/api/substrate/capabilities', { signal });
         const payload = (await capRes.json()) as Partial<CapabilitiesSubstrateResponse> & {
           error?: string;
         };
@@ -177,11 +148,6 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
           throw new Error(payload.error || `Failed to load capabilities (HTTP ${capRes.status})`);
         }
         setCapabilities(Array.isArray(payload.capabilities) ? payload.capabilities : []);
-
-        if (skillsRes && skillsRes.ok) {
-          const skillsPayload = (await skillsRes.json()) as Partial<SkillsSubstrateResponse>;
-          setAvailableSkills(Array.isArray(skillsPayload.skills) ? skillsPayload.skills : []);
-        }
       } catch (err) {
         if ((err as { name?: string })?.name === 'AbortError') return;
         setError(
@@ -199,75 +165,58 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
 
   useEffect(() => {
     const controller = new AbortController();
-    void fetchCapabilitiesAndSkills(controller.signal);
+    void fetchCapabilities(controller.signal);
     return () => controller.abort();
-  }, [fetchCapabilitiesAndSkills, refreshTick]);
+  }, [fetchCapabilities, refreshTick]);
 
-  const hasEndpointKind = (cap: CapabilityRecord, kind: 'none' | 'api' | 'mcp' | 'script' | 'repo') => {
-    const eps = cap.endpoints || [];
-    if (eps.some((ep) => (ep.executionKind || (ep.urlTemplate ? 'api' : 'none')) === kind)) {
-      return true;
+  const filterCounts = useMemo(() => {
+    let withEndpoints = 0;
+    let definitionOnly = 0;
+    for (const cap of capabilities) {
+      if (getActionEndpoints(cap).length > 0) {
+        withEndpoints += 1;
+      } else {
+        definitionOnly += 1;
+      }
     }
-    if (kind === 'api') return resolveUnifiedServices(cap).some((s) => s.serviceType === 'api');
-    if (kind === 'mcp') return cap.mcpServers.length > 0 || resolveUnifiedServices(cap).some((s) => s.serviceType === 'mcp');
-    if (kind === 'script') return cap.scripts.length > 0;
-    if (kind === 'repo') return cap.repos.length > 0;
-    return cap.skills.length > 0 || Boolean(cap.definitionEndpoint);
-  };
-
-  const aspectCounts = useMemo(() => {
     return {
       all: capabilities.length,
-      none: capabilities.filter((c) => hasEndpointKind(c, 'none')).length,
-      api: capabilities.filter((c) => hasEndpointKind(c, 'api')).length,
-      mcp: capabilities.filter((c) => hasEndpointKind(c, 'mcp')).length,
-      script: capabilities.filter((c) => hasEndpointKind(c, 'script')).length,
-      repo: capabilities.filter((c) => hasEndpointKind(c, 'repo')).length,
+      'with-endpoints': withEndpoints,
+      'definition-only': definitionOnly,
     };
   }, [capabilities]);
 
   const filteredCapabilities = useMemo(() => {
     const q = query.trim().toLowerCase();
     return capabilities.filter((cap) => {
-      if (aspectFilter !== 'all' && !hasEndpointKind(cap, aspectFilter)) return false;
+      const actionEps = getActionEndpoints(cap);
+      if (catalogFilter === 'with-endpoints' && actionEps.length === 0) return false;
+      if (catalogFilter === 'definition-only' && actionEps.length > 0) return false;
 
       if (!q) return true;
       if (
         cap.name.toLowerCase().includes(q) ||
         cap.slug.toLowerCase().includes(q) ||
-        cap.description.toLowerCase().includes(q)
+        cap.description.toLowerCase().includes(q) ||
+        (cap.definitionEndpoint?.skillMd || '').toLowerCase().includes(q)
       ) {
         return true;
       }
-      if (
-        cap.endpoints.some(
-          (e) =>
-            e.name.toLowerCase().includes(q) ||
-            e.slug.toLowerCase().includes(q) ||
-            (e.skillMd || '').toLowerCase().includes(q) ||
-            (e.rulesMd || '').toLowerCase().includes(q) ||
-            (e.urlTemplate || '').toLowerCase().includes(q)
-        )
-      ) {
-        return true;
-      }
-      if (cap.scripts.some((sc) => sc.name.toLowerCase().includes(q) || sc.path.toLowerCase().includes(q))) {
-        return true;
-      }
-      if (cap.repos.some((r) => r.repository.toLowerCase().includes(q))) {
-        return true;
-      }
-      return cap.mcpServers.some((srv) => srv.name.toLowerCase().includes(q));
+      return (cap.endpoints || []).some(
+        (e) =>
+          e.name.toLowerCase().includes(q) ||
+          e.slug.toLowerCase().includes(q) ||
+          (e.skillMd || '').toLowerCase().includes(q) ||
+          (e.rulesMd || '').toLowerCase().includes(q) ||
+          (e.urlTemplate || '').toLowerCase().includes(q)
+      );
     });
-  }, [capabilities, query, aspectFilter]);
+  }, [capabilities, query, catalogFilter]);
 
-  const filterChips: Array<{ key: AspectFilter; label: string; count: number }> = [
-    { key: 'all', label: 'All Capabilities', count: aspectCounts.all },
-    { key: 'none', label: 'Skill-Only Endpoints', count: aspectCounts.none },
-    { key: 'api', label: 'API Endpoints', count: aspectCounts.api },
-    { key: 'mcp', label: 'MCP Endpoints', count: aspectCounts.mcp },
-    { key: 'script', label: 'Script Endpoints', count: aspectCounts.script },
-    { key: 'repo', label: 'Repo Endpoints', count: aspectCounts.repo },
+  const filterChips: Array<{ key: CatalogFilter; label: string; count: number }> = [
+    { key: 'all', label: 'All Capabilities', count: filterCounts.all },
+    { key: 'with-endpoints', label: 'With Endpoints', count: filterCounts['with-endpoints'] },
+    { key: 'definition-only', label: 'Definition Only', count: filterCounts['definition-only'] },
   ];
 
   return (
@@ -284,7 +233,7 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search capabilities..."
+              placeholder="Search capabilities & endpoints..."
               aria-label="Search capabilities"
               className="w-64 sm:w-72 bg-[var(--atax-theme-canvas-panel)] atax-text-body pl-9 pr-8"
             />
@@ -315,17 +264,17 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
         </div>
       </div>
 
-      {/* Aspect Filter Strip */}
-      <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Capability aspect filters">
+      {/* Endpoint-First Filter Strip */}
+      <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Capability filters">
         {filterChips.map((chip) => (
           <Button
             key={chip.key}
             variant="tab"
             size="md"
             role="tab"
-            active={aspectFilter === chip.key}
-            aria-selected={aspectFilter === chip.key}
-            onClick={() => setAspectFilter(chip.key)}
+            active={catalogFilter === chip.key}
+            aria-selected={catalogFilter === chip.key}
+            onClick={() => setCatalogFilter(chip.key)}
             className="gap-1.5 atax-text-mono"
           >
             <span>{chip.label}</span>
@@ -349,7 +298,7 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
             themeSurface={false}
             aria-label="Retry loading capabilities"
             title="Retry"
-            onClick={() => void fetchCapabilitiesAndSkills()}
+            onClick={() => void fetchCapabilities()}
             className="shrink-0"
           >
             <RefreshCw className="w-3.5 h-3.5" />
@@ -364,7 +313,7 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
         </div>
       ) : filteredCapabilities.length === 0 ? (
         <div className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-10 flex items-center justify-center gap-2 rounded-sm">
-          {(query || aspectFilter !== 'all') && (
+          {(query || catalogFilter !== 'all') && (
             <Button
               variant="secondary"
               size="icon"
@@ -373,7 +322,7 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
               title="Reset Filters"
               onClick={() => {
                 setQuery('');
-                setAspectFilter('all');
+                setCatalogFilter('all');
               }}
             >
               <RotateCcw className="w-4 h-4" />
@@ -397,6 +346,7 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
           className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5"
         >
           {filteredCapabilities.map((cap) => {
+            const actionCount = getActionEndpoints(cap).length;
             const titleLayout = computeNodeTitleLayout({
               title: cap.name,
               widthPx: 86,
@@ -409,7 +359,7 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
                 variant="tile"
                 size="none"
                 data-capability-tile={cap.slug}
-                title={`${cap.name} — Double-click to inspect & edit`}
+                title={`${cap.name} (${actionCount} ${actionCount === 1 ? 'endpoint' : 'endpoints'}) — Double-click to inspect & edit`}
                 onDoubleClick={() => setEditingCapability(cap)}
                 className="h-[108px] px-2.5 py-2 flex-row items-center justify-start"
               >
@@ -444,11 +394,10 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
       {creating && (
         <CapabilityDetailsModal
           mode="create"
-          availableSkills={availableSkills}
           onClose={() => setCreating(false)}
           onSaved={() => {
             setCreating(false);
-            void fetchCapabilitiesAndSkills();
+            void fetchCapabilities();
           }}
         />
       )}
@@ -457,15 +406,14 @@ export function SkillCatalogView({ refreshTick = 0, onLoadingChange }: SkillCata
         <CapabilityDetailsModal
           mode="edit"
           initialCapability={editingCapability}
-          availableSkills={availableSkills}
           onClose={() => setEditingCapability(null)}
           onSaved={() => {
             setEditingCapability(null);
-            void fetchCapabilitiesAndSkills();
+            void fetchCapabilities();
           }}
           onDeleted={() => {
             setEditingCapability(null);
-            void fetchCapabilitiesAndSkills();
+            void fetchCapabilities();
           }}
         />
       )}
