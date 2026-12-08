@@ -106,6 +106,7 @@ export function normalizeProviderManifestToServices(manifest) {
     const matchingEnvIds = environments
       .filter((env) => {
         if (featureKey === 'cloud_shell') return env.environmentKind === 'cloud_shell';
+        if (featureKey === 'codespaces') return env.environmentKind === 'codespaces';
         if (featureKey === 'ci_cd') return env.environmentKind === 'ci_cd' || env.operatingSystem === 'linux' || env.operatingSystem === 'macos' || env.operatingSystem === 'windows';
         if (featureKey === 'functions') return env.environmentKind === 'functions' || env.operatingSystem === 'edge';
         if (featureKey === 'vm') return env.environmentKind === 'vm';
@@ -138,8 +139,46 @@ export function normalizeProviderManifestToServices(manifest) {
     };
   });
 
-  // Expose disposable FMRL bridge as an explicit, policy-gated Service + Environment on GitHub
+  // Expose disposable FMRL bridge and interactive Codespaces as explicit, policy-gated Services + Environments on GitHub
   if (providerId === 'github') {
+    const codespacesEnvId = 'github:codespaces_linux';
+    environments.push({
+      id: codespacesEnvId,
+      slug: 'codespaces_linux',
+      name: 'GitHub Codespaces (Interactive Linux Dev Workspace)',
+      providerId: 'github',
+      environmentKind: 'codespaces',
+      runtime: 'docker',
+      supportedRuntimes: ['node', 'python', 'bash', 'docker', 'go', 'rust', 'typescript'],
+      operatingSystem: 'linux',
+      architecture: 'x64',
+      persistenceSupported: true,
+      diskMb: 32768,
+      timeoutSeconds: 1800,
+      serviceIds: ['github:codespaces'],
+      requirements: ['codespaces_write', 'codespaces_lifecycle_admin', 'ssh_execution_bridge', 'mandatory_delete_404_cleanup'],
+    });
+    const existingCodespacesSvc = services.find((svc) => svc.id === 'github:codespaces');
+    if (existingCodespacesSvc) {
+      existingCodespacesSvc.environmentIds = [codespacesEnvId];
+      existingCodespacesSvc.quotaUnit = 'core_hours';
+      existingCodespacesSvc.operations = [
+        { id: 'github:codespaces:create', name: 'codespace_create', description: 'POST /repos/{owner}/{repo}/codespaces' },
+        { id: 'github:codespaces:list', name: 'codespace_list', description: 'GET /user/codespaces' },
+        { id: 'github:codespaces:inspect', name: 'codespace_inspect', description: 'GET /user/codespaces/{name}' },
+        { id: 'github:codespaces:start', name: 'codespace_start', description: 'POST /user/codespaces/{name}/start' },
+        { id: 'github:codespaces:stop', name: 'codespace_stop', description: 'POST /user/codespaces/{name}/stop' },
+        { id: 'github:codespaces:delete', name: 'codespace_delete', description: 'DELETE /user/codespaces/{name} + 404 verify' },
+        { id: 'github:codespaces:publish', name: 'codespace_publish', description: 'POST /user/codespaces/{name}/publish' },
+        { id: 'github:codespaces:exec', name: 'codespace_exec', description: 'Remote SSH / execution bridge command and file operations' },
+      ];
+      existingCodespacesSvc.metadata = {
+        ...existingCodespacesSvc.metadata,
+        executionPlane: 'github_codespaces',
+        separateFromActionsAndFmrl: true,
+      };
+    }
+
     const fmrlEnvId = 'github:fmrl_disposable_bridge';
     environments.push({
       id: fmrlEnvId,
