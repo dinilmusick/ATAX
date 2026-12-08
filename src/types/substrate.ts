@@ -1280,6 +1280,8 @@ export interface ScriptNodeItem {
   scopeKey: string;
   title: string;
   code: string;
+  inputType?: PortDataType;
+  outputType?: PortDataType;
   x: number;
   y: number;
   width?: number;
