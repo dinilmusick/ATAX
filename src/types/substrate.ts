@@ -367,6 +367,17 @@ export interface CustomEdgeItem {
   lastStatus?: 'ok' | 'error' | 'blocked' | null;
 }
 
+export interface BrokenProximityEdgeRecord {
+  id: string;
+  scopeKey: string;
+  source: string;
+  target: string;
+  kind: 'sticky_note' | 'capability';
+  reason?: string;
+  brokenBy?: 'ui' | 'mcp';
+  brokenAt: string;
+}
+
 export interface WireTraceRecord {
   edgeId: string;
   sourceNodeId: string;
