@@ -45,7 +45,12 @@ import {
   getVisualState,
   getWorkflowGraph,
   hydrateWorkflowFromRemote,
+  breakProximityEdge,
+  getAutoConnectProximity,
+  listBrokenProximityEdges,
   listCustomEdges,
+  restoreProximityEdge,
+  setAutoConnectProximity,
   listObjectVariables,
   listWorkflows,
   resetNodePosition,
@@ -449,6 +454,9 @@ export const visualTools = [
         constraints: resolvedConstraints.constraints,
         groupBoxes: scopeGroups,
         customEdges: scopeEdges,
+        proximityEdges: scopeEdges.filter((e) => e.id.startsWith('auto-prox:') || e.id.startsWith('auto-prox-cap:')),
+        brokenProximityEdges: listBrokenProximityEdges(scopeKey),
+        autoConnectProximity: getAutoConnectProximity(),
         savedPositions: scopePositions,
         nodeColorPreferences: state.nodeColors,
         nodeSeeds: getNodeAnimationSeeds(),
@@ -798,6 +806,76 @@ export const visualTools = [
     async (args) => {
       const edges = listCustomEdges(args.scope_key);
       return { edges, count: edges.length };
+    }
+  ),
+
+  // 13b. Proximity edge break (explicit user/MCP suppression for sticky notes & capabilities)
+  tool(
+    'atax_visual_proximity_edge_break',
+    'Explicitly break (suppress) a proximity-driven auto-connection between a Sticky Note or Capability and a Vision/Goal so proximity auto-connect will not immediately re-attach it until restored',
+    'atax:write',
+    one('break proximity edge', {
+      edge_id: S.optText('Exact proximity edge ID (e.g. "auto-prox:<noteId>-><targetId>" or "auto-prox-cap:semantic-cap:<slug>-><targetId>")', 200),
+      scope_key: S.optText('Canvas scope (e.g. "visions:root", "visions:brain:<id>", "visions:vision:<id>")', 120),
+      source: S.optText('Source Sticky Note ID or ambient Capability node ID (e.g. "semantic-cap:<slug>")', 120),
+      target: S.optText('Target Vision or Goal node ID', 120),
+      kind: { type: 'string', enum: ['sticky_note', 'capability'], description: 'Optional source kind ("sticky_note" or "capability")' },
+      reason: S.optText('Optional reason for breaking this proximity connection', 300),
+    }),
+    async (args) => {
+      return breakProximityEdge({
+        id: args.edge_id,
+        scopeKey: args.scope_key || 'visions:root',
+        source: args.source,
+        target: args.target,
+        kind: args.kind,
+        reason: args.reason,
+        brokenBy: 'mcp',
+      });
+    }
+  ),
+
+  // 13c. Proximity edge restore (un-suppress so proximity auto-connect manages it again)
+  tool(
+    'atax_visual_proximity_edge_restore',
+    'Restore (un-suppress) a previously broken proximity connection so proximity auto-connect manages making and breaking it again',
+    'atax:write',
+    one('restore proximity edge', {
+      edge_id: S.optText('Exact broken proximity edge ID to restore', 200),
+      scope_key: S.optText('Optional canvas scope filter', 120),
+      source: S.optText('Source Sticky Note ID or ambient Capability node ID', 120),
+      target: S.optText('Target Vision or Goal node ID', 120),
+    }),
+    async (args) => {
+      return restoreProximityEdge({
+        id: args.edge_id,
+        scopeKey: args.scope_key,
+        source: args.source,
+        target: args.target,
+      });
+    }
+  ),
+
+  // 13d. List active & broken proximity connections and auto-connect status
+  tool(
+    'atax_visual_proximity_edges_list',
+    'List active proximity-driven connections (Sticky Notes & Capabilities to Visions/Goals), explicitly broken/suppressed proximity edges, and auto-connect status',
+    'atax:read',
+    one('list proximity edges', {
+      scope_key: S.optText('Optional canvas scope filter', 120),
+    }),
+    async (args) => {
+      const edges = listCustomEdges(args.scope_key).filter(
+        (e) => e.id.startsWith('auto-prox:') || e.id.startsWith('auto-prox-cap:')
+      );
+      const broken = listBrokenProximityEdges(args.scope_key);
+      return {
+        autoConnectProximity: getAutoConnectProximity(),
+        proximityEdges: edges,
+        proximityEdgeCount: edges.length,
+        brokenProximityEdges: broken,
+        brokenCount: broken.length,
+      };
     }
   ),
 
