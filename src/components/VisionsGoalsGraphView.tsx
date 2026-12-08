@@ -67,6 +67,7 @@ import type {
   BranchingNodeItem,
   BranchingNodeKind,
   CapabilityRecord,
+  PredictiveCapabilitySuggestion,
   CapabilitySuggestionItem,
   CustomDomainNodeItem,
   CustomEdgeItem,
@@ -157,6 +158,9 @@ import {
   projectDomainTagsTo3D,
   resolveVisionTagEntries,
   suggestCapabilitiesForVision,
+  suggestCapabilitiesAndWorkflowsInFabric,
+  computeSemanticFabricDistortion,
+  computeProximityGhostWires,
   type AutocompleteNodeCandidate,
 } from '../utils/domainSpace';
 import {
@@ -236,6 +240,8 @@ import {
 } from '../utils/spriteIcons';
 import { SpriteIcon } from './SpriteIcon';
 import { SpriteIconPicker } from './SpriteIconPicker';
+import { OrbitingTagGlobes } from './OrbitingTagGlobes';
+import { PredictiveGhostLayer } from './PredictiveGhostLayer';
 import { DeletableEdge } from './DeletableEdge';
 import { getHandleColor, HANDLE_ROLE_COLORS } from '../utils/handleColors';
 import {
@@ -297,6 +303,10 @@ import { useATAXTheme } from '../theme/ATAXTheme';
 interface VisionsGoalsGraphViewProps {
   refreshTick?: number;
   onLoadingChange?: (loading: boolean) => void;
+  brainId?: string;
+  brainName?: string;
+  brainScopeKey?: string;
+  onBackToBrains?: () => void;
 }
 
 type SelectedGraphItem =
@@ -475,6 +485,13 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
       {/* Node Body: 50% Left Icon (full height) + 50% Right Wrapped Centered Title */}
       <div className="relative z-10 w-full h-full flex flex-row items-center px-6 pt-3 pb-2 gap-2">
         <div className="w-[64%] h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden">
+          <OrbitingTagGlobes
+            tags={vision.domainTags}
+            animationSeed={(vision as unknown as { animationSeed?: number }).animationSeed}
+            accentColor={vision.customBodyColor || 'var(--atax-theme-accent)'}
+            radiusX={158}
+            radiusY={86}
+          />
           <SpriteIcon
             packId={vision.customIconId}
             fallbackRole="vision"
@@ -483,6 +500,7 @@ const VisionNode = React.memo(function VisionNode({ data, selected }: NodeProps)
               activityState: vision.activityState,
             })}
             size={100}
+            animationSeed={(vision as unknown as { animationSeed?: number }).animationSeed}
           />
         </div>
         <div className="w-[64%] h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden px-1">
@@ -604,6 +622,13 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
       {/* Node Body: 50% Left Icon (full height) + 50% Right Wrapped Centered Title */}
       <div className="relative z-10 w-full h-full flex flex-row items-center px-7 py-2 gap-2">
         <div className="w-[64%] h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden">
+          <OrbitingTagGlobes
+            tags={goal.domainTags}
+            animationSeed={(goal as unknown as { animationSeed?: number }).animationSeed}
+            accentColor={goal.customBodyColor || 'var(--atax-theme-accent)'}
+            radiusX={152}
+            radiusY={82}
+          />
           <SpriteIcon
             packId={goal.customIconId}
             fallbackRole="goal"
@@ -612,6 +637,7 @@ const GoalNode = React.memo(function GoalNode({ data, selected }: NodeProps) {
               activityState: goal.activityState,
             })}
             size={92}
+            animationSeed={(goal as unknown as { animationSeed?: number }).animationSeed}
           />
         </div>
         <div className="w-[64%] h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden px-1">
@@ -747,6 +773,7 @@ const TaskNode = React.memo(function TaskNode({ data, selected }: NodeProps) {
               blocker: task.occupancy?.blocker,
             })}
             size={92}
+            animationSeed={(task as unknown as { animationSeed?: number }).animationSeed}
           />
         </div>
         <div className="w-[64%] h-full flex items-center justify-center min-w-0 min-h-0 overflow-hidden px-1">
@@ -1060,7 +1087,7 @@ const edgeTypes = {
   deletable: DeletableEdge,
 };
 
-function getScopeKey(scope: VisionsGoalsScope): string {
+function getScopeKey(scope: VisionsGoalsScope, rootScopeKey = 'visions:root'): string {
   switch (scope.level) {
     case 'vision':
       return `visions:vision:${scope.visionId}`;
@@ -1073,7 +1100,7 @@ function getScopeKey(scope: VisionsGoalsScope): string {
     case 'subsystem':
       return `visions:subsystem:${scope.subsystemId}`;
     default:
-      return 'visions:root';
+      return rootScopeKey;
   }
 }
 
@@ -1088,7 +1115,7 @@ function branchingNodeTypeFromKind(kind: BranchingNodeKind): string {
   }
 }
 
-function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGoalsGraphViewProps) {
+function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange, brainName, brainScopeKey = 'visions:root', onBackToBrains }: VisionsGoalsGraphViewProps) {
   const { theme } = useATAXTheme();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -1209,7 +1236,10 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
   const { fitView, getViewport, setViewport, setCenter, screenToFlowPosition } = useReactFlow();
   const canvasWrapperRef = useRef<HTMLDivElement | null>(null);
 
-  const scopeKey = useMemo(() => getScopeKey(navScope), [navScope]);
+  const scopeKey = useMemo(() => getScopeKey(navScope, brainScopeKey), [navScope, brainScopeKey]);
+  const [nodeSeeds, setNodeSeeds] = useState<Record<string, number>>({});
+  const [predictiveActive, setPredictiveActive] = useState(false);
+  const [predictiveScenarioIndex, setPredictiveScenarioIndex] = useState(0);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -2172,8 +2202,9 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
       customBodyColor: resolveNodeBodyColor(colorPrefs, nodeType, nodeId),
       customIconId: resolveNodeSpriteIconId(iconPrefs, nodeType, nodeId),
       deadlineOverride: deadlineOverrides[nodeId],
+      animationSeed: nodeSeeds[nodeId],
     }),
-    [colorPrefs, iconPrefs, deadlineOverrides]
+    [colorPrefs, iconPrefs, deadlineOverrides, nodeSeeds]
   );
 
   const handleDeleteNode = useCallback(
@@ -2674,6 +2705,8 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
               heartbeatAt: n.heartbeatAt,
               activeContext: isActive,
               usageCount,
+              domainTags: n.domainTags,
+              animationSeed: n.animationSeed ?? nodeSeeds[n.id],
               hideHandles: false,
               disableFloat: true,
               onUpdateNoteType: handleUpdateNoteType,
@@ -6177,6 +6210,230 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
     );
   };
 
+  useEffect(() => {
+    const ids = renderedNodes.map((n) => n.id).filter((id) => !nodeSeeds[id]);
+    if (ids.length === 0) return;
+    let cancelled = false;
+    fetch('/api/domain-space/node-seeds', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nodeIds: ids }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.seeds && typeof data.seeds === 'object') {
+          setNodeSeeds((prev) => ({ ...prev, ...data.seeds }));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setNodeSeeds((prev) => {
+            const next = { ...prev };
+            for (const id of ids) {
+              if (!next[id]) {
+                let h = 2166136261;
+                for (let i = 0; i < id.length; i += 1) {
+                  h ^= id.charCodeAt(i);
+                  h = Math.imul(h, 16777619) >>> 0;
+                }
+                next[id] = (h % 999983) + 1;
+              }
+            }
+            return next;
+          });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [renderedNodes, nodeSeeds]);
+
+  const fabricNodesInput = useMemo(() => {
+    return renderedNodes
+      .filter((n) => n.type === 'visionNode' || n.type === 'goalNode' || n.type === 'taskNode' || n.type === 'stickyNoteNode')
+      .map((n) => {
+        const d = (n.data || {}) as Record<string, unknown>;
+        const kind =
+          n.type === 'stickyNoteNode'
+            ? 'sticky_note'
+            : n.type === 'visionNode'
+              ? 'vision'
+              : n.type === 'goalNode'
+                ? 'goal'
+                : 'task';
+        const tags = Array.isArray(d.domainTags) ? (d.domainTags as string[]) : [];
+        return {
+          id: n.id,
+          kind,
+          noteType: typeof d.noteType === 'string' ? d.noteType : undefined,
+          title: String(d.title || d.name || n.id),
+          x: n.position.x,
+          y: n.position.y,
+          width: typeof n.width === 'number' ? n.width : 240,
+          height: typeof n.height === 'number' ? n.height : 140,
+          domainTags: tags,
+        };
+      });
+  }, [renderedNodes]);
+
+  const activeScopeEdges = useMemo(
+    () => customEdges.filter((e) => e.scopeKey === scopeKey),
+    [customEdges, scopeKey],
+  );
+
+  const isFabricScope = navScope.level === 'root' || navScope.level === 'vision';
+
+  const activeSemanticFabric = useMemo(() => {
+    if (!isFabricScope || fabricNodesInput.length === 0) return null;
+    return computeSemanticFabricDistortion(fabricNodesInput, activeScopeEdges);
+  }, [isFabricScope, fabricNodesInput, activeScopeEdges]);
+
+  const proximityGhostWires = useMemo(() => {
+    if (fabricNodesInput.length < 2) return [];
+    return computeProximityGhostWires(fabricNodesInput, activeScopeEdges, {
+      magneticRadius: 340,
+      maxWires: 8,
+    });
+  }, [fabricNodesInput, activeScopeEdges]);
+
+  const selectedNodeAnchor = useMemo(() => {
+    if (!selectedItem || (selectedItem.kind !== 'vision' && selectedItem.kind !== 'goal')) {
+      return null;
+    }
+    const found = renderedNodes.find((n) => n.id === selectedItem.data.id);
+    if (!found) return null;
+    return {
+      id: found.id,
+      title: selectedItem.data.title,
+      kind: selectedItem.kind,
+      x: found.position.x,
+      y: found.position.y,
+      width: typeof found.width === 'number' ? found.width : 260,
+      height: typeof found.height === 'number' ? found.height : 140,
+    };
+  }, [selectedItem, renderedNodes]);
+
+  useEffect(() => {
+    if (!selectedNodeAnchor && predictiveActive) {
+      setPredictiveActive(false);
+      setPredictiveScenarioIndex(0);
+    }
+  }, [selectedNodeAnchor, predictiveActive]);
+
+  const predictiveSuggestions = useMemo<PredictiveCapabilitySuggestion[]>(() => {
+    if (!selectedItem || (selectedItem.kind !== 'vision' && selectedItem.kind !== 'goal')) {
+      return [];
+    }
+    const attachedIds = attachedCapabilities
+      .filter((a) => a.scopeKey === scopeKey)
+      .map((a) => a.targetId);
+    const workflowTargets = workflows.map((wf) => ({
+      id: wf.id,
+      name: wf.name,
+      description: wf.description || '',
+      tags: [],
+      capabilitySlugs: [],
+    }));
+    const raw = suggestCapabilitiesAndWorkflowsInFabric(
+      {
+        id: selectedItem.data.id,
+        title: selectedItem.data.title,
+        description: selectedItem.data.description,
+        domainTags: selectedItem.data.domainTags || [],
+      },
+      capabilities,
+      workflowTargets,
+      activeSemanticFabric,
+      { attachedIds, limit: 12, minScore: 0.06, includeWorkflows: true },
+    );
+    return raw.map((item) => ({
+      id: item.id,
+      kind: item.kind,
+      targetId: item.targetId,
+      slug: item.slug,
+      name: item.name,
+      description: item.description,
+      score: item.score,
+      baseScore: item.baseScore,
+      fabricBoost: item.fabricBoost,
+      matchedTags: item.matchedTags,
+      fabricMatchedTags: item.fabricMatchedTags,
+      reason: item.reason,
+    }));
+  }, [selectedItem, capabilities, workflows, attachedCapabilities, scopeKey, activeSemanticFabric]);
+
+  const handleSolidifyGhostWire = useCallback(
+    (wire: { source: string; target: string; sourceHandle: string; targetHandle: string; label: string }) => {
+      const edgeId = `edge-ghost-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const nextEdge: CustomEdgeItem = {
+        id: edgeId,
+        scopeKey,
+        source: wire.source,
+        target: wire.target,
+        sourceHandle: wire.sourceHandle,
+        targetHandle: wire.targetHandle,
+        label: wire.label,
+      };
+      setCustomEdges((prev) => {
+        if (prev.some((e) => e.scopeKey === scopeKey && e.source === wire.source && e.target === wire.target)) {
+          return prev;
+        }
+        const next = [...prev, nextEdge];
+        saveCustomEdges(next);
+        return next;
+      });
+    },
+    [scopeKey],
+  );
+
+  const handleSolidifySuggestion = useCallback(
+    (suggestion: PredictiveCapabilitySuggestion) => {
+      if (!selectedNodeAnchor) return;
+      const attachId = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const x = Math.round(selectedNodeAnchor.x + (selectedNodeAnchor.width ?? 260) + 120);
+      const y = Math.round(selectedNodeAnchor.y + (Math.random() * 80 - 40));
+      const newAttachment: AttachedCapabilityItem = {
+        id: attachId,
+        scopeKey,
+        kind: suggestion.kind,
+        targetId: suggestion.targetId,
+        targetSlug: suggestion.slug,
+        title: suggestion.name,
+        description: suggestion.description || '',
+        x,
+        y,
+      };
+      setAttachedCapabilities((prev) => {
+        const next = [...prev, newAttachment];
+        saveAttachedCapabilities(next);
+        return next;
+      });
+      const newEdge: CustomEdgeItem = {
+        id: `edge-cap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        scopeKey,
+        source: attachId,
+        target: selectedNodeAnchor.id,
+        sourceHandle: 'out',
+        targetHandle: 'in-cap:capabilities',
+        label: suggestion.kind === 'workflow' ? 'workflow' : 'capability',
+      };
+      setCustomEdges((prev) => {
+        const next = [...prev, newEdge];
+        saveCustomEdges(next);
+        return next;
+      });
+    },
+    [selectedNodeAnchor, scopeKey],
+  );
+
+  const handleSolidifyAllSuggestions = useCallback(
+    (visible: PredictiveCapabilitySuggestion[]) => {
+      for (const s of visible) handleSolidifySuggestion(s);
+      setPredictiveActive(false);
+    },
+    [handleSolidifySuggestion],
+  );
+
   const hasVisibleNodes = nodes.some(
     (n) => n.type !== 'stickyNoteNode' && n.type !== 'groupBoxNode'
   );
@@ -6371,6 +6628,43 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
             className="absolute top-14 right-3 z-20 px-2.5 py-1 rounded-xs border border-[var(--atax-theme-accent)]/60 bg-[var(--atax-theme-canvas-panel-strong)]/95 font-mono text-[10px] text-[var(--atax-theme-text)] shadow-lg"
           >
             {semanticActionNotice}
+          </div>
+        )}
+
+        {navScope.level === 'root' && (onBackToBrains || brainName) && (
+          <div
+            data-theme-surface="panel"
+            className="absolute top-3 left-3 z-20 inline-flex items-center gap-2 px-2.5 py-1.5 rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)]/95 shadow-lg"
+          >
+            {onBackToBrains && (
+              <Button
+                variant="ghost"
+                size="xs"
+                onClick={onBackToBrains}
+                className="font-mono text-[11px] uppercase tracking-wider gap-1 px-1.5 py-0.5"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                Brains
+              </Button>
+            )}
+            {brainName && (
+              <span className="font-display text-xs font-bold text-[var(--atax-theme-node-text)] px-1.5 border-l border-[var(--atax-theme-node-border)]">
+                {brainName}
+              </span>
+            )}
+            {activeSemanticFabric && activeSemanticFabric.distortedTagCount > 0 && (
+              <span
+                title="64D semantic fabric distorted by node proximity & connections"
+                className="px-1.5 py-0.5 rounded-xs bg-amber-500/15 border border-amber-400/35 font-mono text-[9px] font-bold uppercase text-amber-200"
+              >
+                64D Fabric · {activeSemanticFabric.distortedTagCount} pins warped
+              </span>
+            )}
+            {selectedNodeAnchor && (
+              <span className="hidden sm:inline px-1.5 py-0.5 rounded-xs bg-sky-500/15 border border-sky-400/30 font-mono text-[9px] uppercase text-sky-200">
+                Press Tab for AI suggestions
+              </span>
+            )}
           </div>
         )}
 
@@ -6584,6 +6878,19 @@ function VisionsGoalsGraphCanvas({ refreshTick = 0, onLoadingChange }: VisionsGo
                   : 'var(--atax-theme-node-capability)';
               }}
               maskColor="var(--atax-theme-minimap-mask)"
+            />
+            <PredictiveGhostLayer
+              selectedNodeAnchor={selectedNodeAnchor}
+              predictiveActive={predictiveActive}
+              scenarioIndex={predictiveScenarioIndex}
+              suggestions={predictiveSuggestions}
+              fabricDistortedTags={activeSemanticFabric?.distortedTagCount ?? 0}
+              ghostWires={proximityGhostWires}
+              onTogglePredictive={setPredictiveActive}
+              onCycleScenario={(delta) => setPredictiveScenarioIndex((i) => i + delta)}
+              onSolidifySuggestion={handleSolidifySuggestion}
+              onSolidifyAllSuggestions={handleSolidifyAllSuggestions}
+              onSolidifyGhostWire={handleSolidifyGhostWire}
             />
           </ReactFlow>
         </div>
