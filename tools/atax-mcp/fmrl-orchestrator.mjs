@@ -15,6 +15,7 @@
 import {
   allocateCiExecution,
   buildCiAccountInventory,
+  buildCiQuotaMap,
   detectPushMirrorCiBridge,
   executeCiWithFailover,
 } from './ci-allocator.mjs';
@@ -208,6 +209,7 @@ export function buildFmrlCloudWorkspacePlan(
     { nowMs },
   );
   const ciInventory = buildCiAccountInventory(enrichedForCi, { visibility, sourceProvider }, { nowMs });
+  const ciQuotaMap = buildCiQuotaMap(enrichedForCi, { visibility, sourceProvider }, { rotatorState, nowMs });
   const pushMirrorBridge = detectPushMirrorCiBridge(enrichedForCi, { sourceProvider, repository });
 
   // 2. Preview & Build Deploy Plane (Cloudflare, Vercel, Fly, Render, Northflank, Railway, Koyeb)
@@ -340,6 +342,7 @@ export function buildFmrlCloudWorkspacePlan(
       configuredCiProviders: ciInventory.summary.available_providers,
       missingCiProviders: ciInventory.summary.unavailable_providers,
       pushMirrorBridge,
+      ciQuotaMap,
       mcpInvocation:
         ciDecision.tier === 'D_FMRL_LAST_RESORT'
           ? {
@@ -503,6 +506,7 @@ export function buildFmrlCloudWorkspacePlan(
     totalPlanesCount: stages.length,
     target: { repository, branch, ref, visibility, sourceProvider, previewUrl },
     stages,
+    ciQuotaMap,
     closedLoopPipeline,
     scalingDiagnostics,
     accountRotationPolicy: {
@@ -609,6 +613,7 @@ export async function executeFmrlClosedLoop({
       db,
     },
     resolveCredential,
+    rotatorState,
     ...(typeof dispatchCiFn === 'function' ? { dispatchFn: dispatchCiFn } : {}),
     fetcher,
     nowMs,
