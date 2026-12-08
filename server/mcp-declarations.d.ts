@@ -61,4 +61,19 @@ declare module '*.mjs' {
   export const restoreWorkingBrainFromHistory: (historyId: string) => any;
   export const upsertWorkingBrainMask: (input: any) => any;
   export const deleteWorkingBrainMask: (maskId: string) => any;
+  export const getAutoConnectProximity: () => boolean;
+  export const setAutoConnectProximity: (enabled: boolean) => { success: boolean; autoConnectProximity: boolean };
+  export const listBrokenProximityEdges: (scopeKey?: string) => Array<{
+    id: string;
+    scopeKey: string;
+    source: string;
+    target: string;
+    kind: 'sticky_note' | 'capability';
+    reason?: string;
+    brokenBy?: 'ui' | 'mcp';
+    brokenAt: string;
+  }>;
+  export const breakProximityEdge: (input?: any) => any;
+  export const restoreProximityEdge: (input?: any) => any;
+  export const deleteCustomEdge: (id: string) => { success: boolean; id: string; deleted: boolean; suppressedProximity: boolean };
 }
