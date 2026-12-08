@@ -16,7 +16,7 @@ const baseEnv = {
   ]),
 };
 
-test('appRunnerTools exposes 6 strict-schema tools under atax_compute_ prefix', () => {
+test('appRunnerTools exposes 8 strict-schema tools under atax_compute_ prefix', () => {
   assert.deepEqual(
     appRunnerTools.map((t) => t.name),
     [
@@ -26,6 +26,8 @@ test('appRunnerTools exposes 6 strict-schema tools under atax_compute_ prefix', 
       'atax_compute_app_status',
       'atax_compute_app_control',
       'atax_compute_app_destroy',
+      'atax_compute_pr_preview_launch',
+      'atax_compute_pr_verify',
     ]
   );
   assert.equal(
@@ -209,4 +211,104 @@ test('Enforces owner-only principal authorization without exposing tokens', asyn
       ),
     /No configured|not authorized/
   );
+});
+
+test('PR preview launch -> verify -> SHA-bound receipt -> merge gate enforcement', async () => {
+  const { githubTools } = await import('./github-tools.mjs');
+  const { buildPreemptiveGuidance } = await import('./preemptive-guidance.mjs');
+  const mergeTool = githubTools.find((t) => t.name === 'atax_github_pull_request_merge');
+
+  const prComments = [];
+  const headSha = 'deadbeef1234567890abcdef1234567890abcdef';
+  const envWithGh = {
+    ...baseEnv,
+    GH_KEY_PRIMARY: 'ghp-fixture-token-value',
+  };
+
+  const fakeFetch = async (url, init = {}) => {
+    if (url === 'https://api.github.com/repos/dinilmusick/ATAX/pulls/1918' && (init.method || 'GET') === 'GET') {
+      return Response.json({
+        number: 1918,
+        title: 'feat: capability UI & app runner',
+        state: 'open',
+        head: { ref: 'feat/capability-endpoints-ui', sha: headSha },
+        base: { ref: 'main' },
+        html_url: 'https://github.com/dinilmusick/ATAX/pull/1918',
+      });
+    }
+    if (url.includes('/deployments?sha=')) {
+      return Response.json([{ id: 42, environment: 'preview' }]);
+    }
+    if (url.includes('/deployments/42/statuses')) {
+      return Response.json([{ state: 'success', environment_url: 'https://pr-1918.atax.workers.dev' }]);
+    }
+    if (url === 'https://pr-1918.atax.workers.dev/api/substrate/capabilities') {
+      return Response.json({ capabilities: [{ slug: 'deploy' }] });
+    }
+    if (url.includes('/issues/1918/comments') && init.method === 'POST') {
+      const body = JSON.parse(init.body);
+      const comment = { id: 901, html_url: 'https://github.com/dinilmusick/ATAX/pull/1918#issuecomment-901', body: body.body, created_at: new Date().toISOString() };
+      prComments.push(comment);
+      return Response.json(comment, { status: 201 });
+    }
+    if (url.includes('/issues/1918/comments') && (init.method || 'GET') === 'GET') {
+      return Response.json(prComments);
+    }
+    if (url === 'https://api.github.com/repos/dinilmusick/ATAX/pulls/1918/merge' && init.method === 'PUT') {
+      return Response.json({ merged: true, sha: headSha, message: 'Pull Request successfully merged' });
+    }
+    return new Response('unexpected: ' + url, { status: 500 });
+  };
+
+  // 1. Merge gate blocks unverified PR when require_functional_verification is true
+  await assert.rejects(
+    () =>
+      mergeTool.invoke(
+        { repository: 'dinilmusick/ATAX', pull_number: 1918, require_functional_verification: true },
+        null,
+        owner,
+        { env: envWithGh, fetcher: fakeFetch }
+      ),
+    /Merge blocked by PR functional verification gate/
+  );
+
+  // 2. Launch/resolve live preview URL
+  const preview = await findTool('atax_compute_pr_preview_launch').invoke(
+    { repository: 'dinilmusick/ATAX', pull_number: 1918 },
+    null,
+    owner,
+    { env: envWithGh, fetcher: fakeFetch }
+  );
+  assert.equal(preview.preview_url, 'https://pr-1918.atax.workers.dev');
+  assert.equal(preview.head_sha, headSha);
+
+  // 3. Run functional HTTP verification and post SHA-bound receipt
+  const verified = await findTool('atax_compute_pr_verify').invoke(
+    {
+      repository: 'dinilmusick/ATAX',
+      pull_number: 1918,
+      preview_url: preview.preview_url,
+      http_checks: [{ path: '/api/substrate/capabilities', expectStatus: 200, expectIncludes: 'capabilities' }],
+      summary: 'Verified capabilities endpoint on live PR preview',
+    },
+    null,
+    owner,
+    { env: envWithGh, fetcher: fakeFetch }
+  );
+  assert.equal(verified.passed, true);
+  assert.equal(verified.receipt.commentId, 901);
+
+  // 4. Merge gate now succeeds for the verified head SHA
+  const merged = await mergeTool.invoke(
+    { repository: 'dinilmusick/ATAX', pull_number: 1918, require_functional_verification: true },
+    null,
+    owner,
+    { env: envWithGh, fetcher: fakeFetch }
+  );
+  assert.equal(merged.merged, true);
+
+  // 5. Preemptive guidance prompts PR verification right after PR creation
+  const guidance = buildPreemptiveGuidance('atax_github_pull_request_create', {}, { repository: 'dinilmusick/ATAX', number: 1918 });
+  assert.equal(guidance.modality, 'pr_functional_verification');
+  assert.equal(guidance.recommendedNextCalls[0].tool, 'atax_compute_pr_preview_launch');
 });
