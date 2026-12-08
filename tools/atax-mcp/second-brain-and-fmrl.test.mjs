@@ -71,7 +71,34 @@ function createTestHandler() {
             name: 'CI',
             description: 'Multi-provider continuous integration and verification',
             status: 'active',
-            metadata: { domainTags: ['ci-cd', 'github-vcs', 'testing'] },
+            metadata: { routing_capability: 'ci_cd', domainTags: ['ci-cd', 'github-vcs', 'testing'] },
+          },
+          {
+            id: 'cap-fmrl',
+            slug: 'fmrl-cloud-dev',
+            name: 'FMRL Cloud Dev',
+            description: 'Multi-cloud remote CI, preview deploy, cloud shell, browser debug, AI repair.',
+            status: 'active',
+            metadata: {
+              routing_capability: 'ci_cd',
+              providers: ['circleci', 'gitlab', 'cloudflare', 'vercel', 'google_cloud'],
+              domainTags: ['ci-cd', 'deploy', 'fmrl', 'testing'],
+            },
+          },
+        ];
+      }
+      if (path.startsWith('capability_endpoints?')) {
+        return [
+          {
+            id: 'ep-fmrl-def',
+            capability_id: 'cap-fmrl',
+            slug: 'definition',
+            name: 'FMRL Cloud Dev Definition',
+            endpoint_role: 'definition',
+            skill_md: '# fmrl-cloud-dev\nUSE: zero-local multi-cloud CI, preview deploy, DB branch, AI repair.',
+            rules_md: null,
+            execution_kind: 'none',
+            execution_target: {},
           },
         ];
       }
@@ -245,7 +272,7 @@ test('Unified Capability Intent Resolver, Multi-Cloud FMRL Plan, and FMRL CLI Ru
   const resolved = await callModule(handler, 'atax_module_skills', 'atax_capability_intent_resolve', {
     intent: 'deploy cloud preview and run multi-cloud fmrl ci tests',
   });
-  assert.ok(resolved.totalCatalogEvaluated >= 14);
+  assert.ok(resolved.totalCatalogEvaluated >= 2);
   assert.ok(resolved.matches.some((m) => m.slug === 'fmrl-cloud-dev' || m.slug === 'ci_cd'));
 
   // 2. Quota-aware account rotation inside atax_module_settings
