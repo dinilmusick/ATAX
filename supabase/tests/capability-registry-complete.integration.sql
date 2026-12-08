@@ -134,6 +134,7 @@ begin
     'slug', 'list-workers',
     'name', 'List Workers',
     'description', 'List deployed workers',
+    'skill_md', 'List deployed Cloudflare workers for the edge-deploy capability.',
     'method', 'GET',
     'url_template', 'https://api.example.com/workers',
     'auth_reference', 'cloudflare:PRIMARY',
@@ -150,6 +151,7 @@ begin
     'slug', 'delete-worker',
     'name', 'Delete Worker',
     'description', 'Delete a deployed worker',
+    'skill_md', 'Delete a deployed Cloudflare worker by ID with confirmation.',
     'method', 'DELETE',
     'url_template', 'https://api.example.com/workers/{id}',
     'input_schema', jsonb_build_object(
@@ -264,8 +266,8 @@ begin
   perform public.atax_mcp_task_set_capabilities_v1(task_uuid, array['edge-deploy']);
 
   res := public.atax_mcp_task_hydrate_v1(task_uuid);
-  if jsonb_array_length(res->'hydrated'->'endpoints') <> 2 then
-    raise exception 'task hydration expected 2 endpoints, got %', res;
+  if jsonb_array_length(res->'hydrated'->'endpoints') <> 3 then
+    raise exception 'task hydration expected 3 endpoints, got %', res;
   end if;
 
   -- 7. Authorization Boundaries

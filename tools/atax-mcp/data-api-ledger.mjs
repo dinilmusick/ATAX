@@ -138,6 +138,16 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   'atax_work_node_claim_socket_v1',
   'atax_work_node_commit_socket_v1',
   'atax_work_node_admin_sweep_v1',
+
+  // Disposable FMRL Workspace Pool & Run Lifecycle (8)
+  'atax_fmrl_pool_lease_v1',
+  'atax_fmrl_pool_register_v1',
+  'atax_fmrl_pool_release_v1',
+  'atax_fmrl_pool_retire_v1',
+  'atax_fmrl_pool_cleanup_candidates_v1',
+  'atax_fmrl_run_register_v1',
+  'atax_fmrl_run_get_v1',
+  'atax_fmrl_run_update_v1',
 ]));
 
 export const ALLOWED_RPCS = CANONICAL_RPC_ALLOWLIST;
