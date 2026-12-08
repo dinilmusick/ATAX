@@ -1,17 +1,20 @@
 /**
- * Preemptive Documentation Middleware & Dual-Modality Server Instructions.
- * Wraps every MCP tool response with a dynamic `_guidance` object tailored to
- * node level, decomposition state, and live work-socket queue.
+ * Preemptive Documentation Middleware, Cortex Brain Context-Push Engine & Dual-Modality Server Instructions.
+ * Wraps every MCP tool response with:
+ *   - `_guidance`: dynamic workflow instructions tailored to the exact inner operation and live queue
+ *   - `_cortex`: live Working Brain state (mounts, weights, masks, warped tags), task-matched
+ *     Long-Term Brain recommendations, and domain workflow hints so MCP clients always connect
+ *     with the right Brain and capabilities for their task.
  */
 
 export const DUAL_MODALITY_INSTRUCTIONS =
-  'ATAX is a Dual-Modality strategic substrate and work-socket orchestrator. ' +
+  'ATAX is a Dual-Modality strategic substrate, Cortex Brain orchestrator, and work-socket engine. ' +
   '1) Declarative Planning: When the user discusses plans, architecture, or objectives, write only top-level `vision` and `goal` nodes via `atax_upsert_node` (with `autoDecompose: true`) and let Atax internal agents decompose and execute the tasks. Use `atax_query_graph` to inspect progress rollup. ' +
   '2) Imperative Execution: When the user asks to execute tasks or clear Atax work, loop through `atax_claim_socket` and `atax_commit_socket` to subdivide `decompose` sockets into child nodes or complete leaf `execute` sockets with results and evidence. ' +
   '3) Admin Sweep: Call `atax_admin_sweep` to trigger an immediate internal agent inference sweep outside the 4-hour cron schedule. ' +
-  '4) High-D Semantic Context: Inside `atax_module_visions`, use `atax_domain_space_context_pack` or `atax_domain_space_roam` to pull undistorted high-D Visions, Goals, Tasks, Memories, Rules, and Capabilities for any topic or parent node. ' +
-  '5) Routine PR Functional Verification: After opening or updating any PR, launch/resolve its live preview (`atax_compute_pr_preview_launch`), test the new features via `atax_compute_pr_verify` (browser steps & HTTP checks), tear down any ephemeral preview, and merge with `require_functional_verification: true`. ' +
-  'Every tool response includes a dynamic `_guidance` object (`modality`, `systemNotice`, `recommendedNextCalls`) reflecting the live graph and work-socket queue.';
+  '4) Cortex & Modular Brains Protocol: Every tool response pushes a live `_cortex` object showing your active Working Brain (mounted Long-Term Brains with +add/-subtract weights, active Semantic Zone Masks, and warped 64D tags) plus task-matched Long-Term Brains to mount. Before deep work, mount relevant Long-Term Brains into the Working Brain via `atax_visual_brain_working_mount`, tune weights or zone masks via `atax_visual_brain_working_mask_upsert`, and pull distorted 64D context via `atax_domain_space_context_pack` or `atax_domain_space_suggest_capabilities`. Save reusable mixes via `atax_visual_brain_working_promote` or eject into 30-day episodic history via `atax_visual_brain_working_eject`. ' +
+  '5) Routine PR Functional Verification: After opening or updating any PR, launch/resolve its live preview (`atax_compute_pr_preview_launch`), functionally test the new features via `atax_compute_pr_verify` (multi-step Playwright browser checks & HTTP smoke checks), tear down any ephemeral preview, and merge with `require_functional_verification: true`. ' +
+  'Every tool response includes `_guidance` (`modality`, `systemNotice`, `recommendedNextCalls`) and `_cortex` (live Working Brain + task-matched Brain recommendations).';
 
 function safeQueueStats(queueState = {}) {
   const m = queueState?.metrics ?? queueState ?? {};
@@ -21,6 +24,142 @@ function safeQueueStats(queueState = {}) {
     inProgressCount: Number(m.inProgressCount ?? m.in_progress_count ?? 0),
     completedCount: Number(m.completedCount ?? m.completed_count ?? 0),
     overallProgress: Number(m.overallProgress ?? m.overall_progress ?? 0),
+  };
+}
+
+function tokenizeTaskSignals(toolName, args = {}) {
+  const parts = [String(toolName || '')];
+  const collect = (val, depth = 0) => {
+    if (depth > 2 || val == null) return;
+    if (typeof val === 'string') {
+      parts.push(val.slice(0, 240));
+    } else if (Array.isArray(val)) {
+      for (const item of val.slice(0, 12)) collect(item, depth + 1);
+    } else if (typeof val === 'object') {
+      for (const [k, v] of Object.entries(val).slice(0, 16)) {
+        if (/token|secret|password|key|content/i.test(k)) continue;
+        parts.push(k);
+        collect(v, depth + 1);
+      }
+    }
+  };
+  collect(args);
+  return new Set(
+    parts
+      .join(' ')
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 2),
+  );
+}
+
+/**
+ * Builds the proactive `_cortex` context-push envelope from the live Brain store
+ * and the current MCP operation/arguments.
+ */
+export function buildCortexContextPush(toolName, args = {}, cortexState = null) {
+  if (!cortexState || typeof cortexState !== 'object') return null;
+
+  const working = cortexState.workingBrain || null;
+  const brains = Array.isArray(cortexState.brains) ? cortexState.brains : [];
+  const historyCount = Number(cortexState.episodicHistoryCount ?? 0);
+
+  const mountedIds = new Set((working?.mounts || []).map((m) => m.brainId));
+  const tokens = tokenizeTaskSignals(toolName, args);
+
+  const scoredBrains = brains
+    .map((b) => {
+      const brainTags = Array.from(new Set([...(b.tags || []), ...(b.topTags || [])]))
+        .map((t) => String(t || '').toLowerCase())
+        .filter(Boolean);
+      const textTokens = new Set(
+        `${b.name || ''} ${b.description || ''} ${brainTags.join(' ')}`
+          .toLowerCase()
+          .split(/[^a-z0-9]+/)
+          .filter((t) => t.length >= 2),
+      );
+      let overlap = 0;
+      const matchedTerms = [];
+      for (const tok of tokens) {
+        if (brainTags.includes(tok)) {
+          overlap += 2;
+          matchedTerms.push(tok);
+        } else if (textTokens.has(tok)) {
+          overlap += 1;
+          matchedTerms.push(tok);
+        }
+      }
+      return {
+        brain: b,
+        score: overlap,
+        matchedTerms: Array.from(new Set(matchedTerms)).slice(0, 6),
+        alreadyMounted: mountedIds.has(b.id),
+      };
+    })
+    .filter((entry) => entry.score > 0 && !entry.alreadyMounted)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 3);
+
+  const workflowHints = [];
+  const opLower = String(toolName || '').toLowerCase();
+  if (/github|pull_request|branch|file_put|file_patch/.test(opLower)) {
+    workflowHints.push(
+      'PR Functional Verification is built in: after opening/updating a PR, run atax_compute_pr_preview_launch + atax_compute_pr_verify (Playwright steps & HTTP checks) before merging.',
+    );
+  }
+  if (/brain|vision|domain_space|visual_/.test(opLower)) {
+    workflowHints.push(
+      'Use Working Brain Algebra: mount Long-Term Brains (+add / -subtract with weights 0.1–2.0) and Semantic Zone Masks (atax_visual_brain_working_mask_upsert) to sculpt 64D context.',
+    );
+  }
+  if (working && (working.mounts || []).length === 0 && brains.length > 0) {
+    workflowHints.push(
+      `Working Brain has 0 mounted Long-Term Brains (${brains.length} available). Mount a relevant Brain via atax_visual_brain_working_mount to activate distorted 64D context.`,
+    );
+  }
+
+  return {
+    workingBrain: working
+      ? {
+          id: working.id,
+          name: working.name,
+          scopeKey: working.scopeKey,
+          mountedBrains: (working.mounts || []).map((m) => ({
+            brainId: m.brainId,
+            name: m.name,
+            op: m.op,
+            weight: m.weight,
+          })),
+          activeMasks: (working.masks || [])
+            .filter((mask) => mask.enabled !== false)
+            .map((mask) => ({
+              id: mask.id,
+              name: mask.name,
+              anchorTags: mask.anchorTags,
+              intensity: mask.intensity,
+              targetBrainId: mask.targetBrainId || null,
+            })),
+          warpedTagCount: working.distortion?.pinnedTagCount ?? 0,
+          topWarpedTags: (working.distortion?.pinnedTags || []).slice(0, 8),
+        }
+      : null,
+    recommendedBrainsToMount: scoredBrains.map((s) => ({
+      brainId: s.brain.id,
+      name: s.brain.name,
+      matchedTerms: s.matchedTerms,
+      suggestedCall: {
+        module: 'atax_module_visions',
+        operation: 'atax_visual_brain_working_mount',
+        input: { brain_id: s.brain.id, op: 'add', weight: 1.0 },
+      },
+    })),
+    availableLongTermBrains: brains.slice(0, 12).map((b) => ({
+      id: b.id,
+      name: b.name,
+      tags: Array.from(new Set([...(b.tags || []), ...(b.topTags || [])])).slice(0, 6),
+    })),
+    episodicHistoryCount: historyCount,
+    workflowHints,
   };
 }
 
@@ -215,6 +354,17 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
     };
   }
 
+  if (toolName === 'atax_visual_brain_working_mount' || toolName === 'atax_visual_brain_working_mask_upsert') {
+    return {
+      modality: 'cortex_context_composition',
+      systemNotice: `Working Brain updated (${(result?.workingBrain?.mounts || []).length} mounted Brain(s), ${(result?.workingBrain?.masks || []).filter((m) => m.enabled !== false).length} active mask(s)). Composed 64D context is now active for suggestions and inspection.`,
+      recommendedNextCalls: [
+        { tool: 'atax_domain_space_suggest_capabilities', reason: 'Query Capability & Workflow suggestions shaped by the composed Working Brain distortion.' },
+        { tool: 'atax_visual_brain_working_promote', reason: 'Save this composed Working Brain (weights + masks) as a permanent Long-Term Brain preset.' },
+      ],
+    };
+  }
+
   return {
     modality: stats.readySocketsCount > 0 ? 'imperative_execution' : 'declarative_planning',
     systemNotice: `Operation "${toolName}" completed. Live queue: ${stats.readySocketsCount} ready socket(s), ${stats.decomposingCount} decomposing.`,
@@ -226,15 +376,17 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
 
 /**
  * Response wrapper middleware applied across every MCP tool invocation.
- * Injects `_guidance` into both the JSON payload and `structuredContent`.
+ * Injects `_guidance` and `_cortex` into both the JSON payload and `structuredContent`.
  */
 export function withPreemptiveGuidance(toolName, args, result, context = {}) {
   const _guidance = buildPreemptiveGuidance(toolName, args, result, context.queueState);
+  const _cortex = buildCortexContextPush(toolName, args, context.cortexState);
   const base = result && typeof result === 'object' && !Array.isArray(result)
-    ? { ...result, _guidance }
-    : { value: result, _guidance };
+    ? { ...result, _guidance, ...(_cortex ? { _cortex } : {}) }
+    : { value: result, _guidance, ...(_cortex ? { _cortex } : {}) };
   return {
     payload: base,
     _guidance,
+    _cortex,
   };
 }
