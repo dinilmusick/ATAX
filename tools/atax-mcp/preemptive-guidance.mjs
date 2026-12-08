@@ -10,6 +10,7 @@ export const DUAL_MODALITY_INSTRUCTIONS =
   '2) Imperative Execution: When the user asks to execute tasks or clear Atax work, loop through `atax_claim_socket` and `atax_commit_socket` to subdivide `decompose` sockets into child nodes or complete leaf `execute` sockets with results and evidence. ' +
   '3) Admin Sweep: Call `atax_admin_sweep` to trigger an immediate internal agent inference sweep outside the 4-hour cron schedule. ' +
   '4) High-D Semantic Context: Inside `atax_module_visions`, use `atax_domain_space_context_pack` or `atax_domain_space_roam` to pull undistorted high-D Visions, Goals, Tasks, Memories, Rules, and Capabilities for any topic or parent node. ' +
+  '5) Routine PR Functional Verification: After opening or updating any PR, launch/resolve its live preview (`atax_compute_pr_preview_launch`), test the new features via `atax_compute_pr_verify` (browser steps & HTTP checks), tear down any ephemeral preview, and merge with `require_functional_verification: true`. ' +
   'Every tool response includes a dynamic `_guidance` object (`modality`, `systemNotice`, `recommendedNextCalls`) reflecting the live graph and work-socket queue.';
 
 function safeQueueStats(queueState = {}) {
@@ -145,6 +146,72 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
       recommendedNextCalls: [
         { tool: 'atax_query_graph', reason: 'Inspect newly decomposed nodes and updated socket queue.' },
       ],
+    };
+  }
+
+  if (toolName === 'atax_github_pull_request_create' || result?.operation === 'pull_request_create') {
+    const prRepo = result?.repository || args?.repository;
+    const prNum = result?.number;
+    return {
+      modality: 'pr_functional_verification',
+      systemNotice: `PR #${prNum || '?'} opened on ${prRepo || 'repository'}. Routine FMRL PR Verification: run the live PR preview and functionally test the new features before merging.`,
+      recommendedNextCalls: [
+        {
+          tool: 'atax_compute_pr_preview_launch',
+          reason: 'Resolve Cloudflare preview URL or spin up an ephemeral Render/Fly.io preview for this PR branch.',
+          argumentsHint: { repository: prRepo, pull_number: prNum },
+        },
+        {
+          tool: 'atax_compute_pr_verify',
+          reason: 'Execute multi-step browser feature scenarios and HTTP smoke checks, record the SHA-bound verification receipt, and tear down any ephemeral preview.',
+        },
+      ],
+    };
+  }
+
+  if (toolName === 'atax_compute_pr_preview_launch') {
+    return {
+      modality: 'pr_functional_verification',
+      systemNotice: `PR #${result?.pull_number || '?'} preview ready via ${result?.provider || 'preview'} (${result?.preview_url || 'pending URL'}). Run feature-specific functional tests now.`,
+      recommendedNextCalls: [
+        {
+          tool: 'atax_compute_pr_verify',
+          reason: 'Run feature test steps and HTTP checks against the live preview URL and record the PR verification receipt.',
+          argumentsHint: {
+            repository: result?.repository,
+            pull_number: result?.pull_number,
+            preview_url: result?.preview_url,
+          },
+        },
+      ],
+    };
+  }
+
+  if (toolName === 'atax_compute_pr_verify') {
+    const passed = Boolean(result?.passed);
+    return {
+      modality: 'pr_functional_verification',
+      systemNotice: passed
+        ? `PR #${result?.pull_number || '?'} functional verification PASSED for ${String(result?.head_sha || '').slice(0, 7)}. Ready to merge with require_functional_verification: true.`
+        : `PR #${result?.pull_number || '?'} functional verification is pending or failed. Inspect probe report / fix issues before merging.`,
+      recommendedNextCalls: passed
+        ? [
+            {
+              tool: 'atax_github_pull_request_merge',
+              reason: 'Merge verified PR into base branch with functional verification gate enforced.',
+              argumentsHint: {
+                repository: result?.repository,
+                pull_number: result?.pull_number,
+                require_functional_verification: true,
+              },
+            },
+          ]
+        : [
+            {
+              tool: 'atax_browser_probe_report',
+              reason: 'Read full Playwright step results, console errors, and HTTP diagnostics.',
+            },
+          ],
     };
   }
 
