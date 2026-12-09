@@ -1992,3 +1992,182 @@ export function computeProximityAutoEdgesInFabric(nodes, options = {}) {
 
   return desired;
 }
+
+/**
+ * 64D Spatial Brain Resonance Router:
+ * Scores how strongly an active set of semantic signal tags (from active Visions, Goals,
+ * incoming MCP task/prompt signals, or emergent distorted tags) resonates with a Long-Term
+ * Brain's 64D warped distortion signature (pinnedTags + tagDeltas64 + memoryTags).
+ */
+export function computeBrainResonance64(signalTags, brainProfile, options = {}) {
+  const defaultThreshold = Number.isFinite(options.defaultThreshold) ? Number(options.defaultThreshold) : 0.48;
+  const guardrailThreshold = Number.isFinite(options.guardrailThreshold) ? Number(options.guardrailThreshold) : 0.32;
+  const minWeight = Number.isFinite(options.minWeight) ? Number(options.minWeight) : 0.40;
+  const maxWeight = Number.isFinite(options.maxWeight) ? Number(options.maxWeight) : 1.00;
+
+  const brain = brainProfile && typeof brainProfile === 'object' ? brainProfile : {};
+  const isGuardrail = Boolean(brain.isGuardrail);
+  const threshold = Number.isFinite(Number(brain.triggerThreshold))
+    ? Math.max(0.15, Math.min(0.95, Number(brain.triggerThreshold)))
+    : isGuardrail
+      ? guardrailThreshold
+      : defaultThreshold;
+
+  const normSignals = Array.from(
+    new Set(
+      (Array.isArray(signalTags) ? signalTags : [])
+        .map((t) => normalizeSemanticSlug(typeof t === 'string' ? t : t?.slug || ''))
+        .filter(Boolean)
+    )
+  );
+
+  const deltas = brain.tagDeltas64 && typeof brain.tagDeltas64 === 'object'
+    ? brain.tagDeltas64
+    : brain.distortion?.tagDeltas64 && typeof brain.distortion.tagDeltas64 === 'object'
+      ? brain.distortion.tagDeltas64
+      : {};
+
+  const brainTagCandidates = [
+    ...(Array.isArray(brain.tags) ? brain.tags : []),
+    ...(Array.isArray(brain.topTags) ? brain.topTags : []),
+    ...(Array.isArray(brain.pinnedTags) ? brain.pinnedTags : []),
+    ...(Array.isArray(brain.distortion?.pinnedTags) ? brain.distortion.pinnedTags : []),
+    ...(Array.isArray(brain.memoryTags) ? brain.memoryTags : []),
+    ...Object.keys(deltas),
+  ];
+  const brainTags = Array.from(
+    new Set(
+      brainTagCandidates
+        .map((t) => normalizeSemanticSlug(typeof t === 'string' ? t : t?.slug || ''))
+        .filter(Boolean)
+    )
+  );
+
+  if (normSignals.length === 0 || brainTags.length === 0) {
+    return {
+      brainId: String(brain.id || ''),
+      name: String(brain.name || brain.id || ''),
+      score: 0,
+      threshold,
+      meetsThreshold: false,
+      recommendedWeight: 0,
+      isGuardrail,
+      centroidSimilarity: 0,
+      matchedTags: [],
+      emergentMatches: [],
+    };
+  }
+
+  const normVec = (vec) => {
+    let magSq = 0;
+    for (let i = 0; i < vec.length; i += 1) magSq += vec[i] * vec[i];
+    if (magSq <= 1e-12) return vec;
+    const inv = 1 / Math.sqrt(magSq);
+    return vec.map((v) => v * inv);
+  };
+  const dot64 = (a, b) => {
+    let d = 0;
+    const len = Math.min(a.length, b.length);
+    for (let i = 0; i < len; i += 1) d += a[i] * b[i];
+    return d;
+  };
+
+  // Build signal 64D vectors & centroid
+  const signalVecs = [];
+  const signalSum = new Array(SEMANTIC_FABRIC_DIMS).fill(0);
+  for (const s of normSignals) {
+    const v = buildTagVector64(s);
+    if (!v) continue;
+    signalVecs.push({ slug: s, vec: v });
+    for (let i = 0; i < SEMANTIC_FABRIC_DIMS; i += 1) signalSum[i] += v[i];
+  }
+  const signalCentroid = normVec(signalSum);
+
+  // Build Brain 64D vectors (incorporating warped tagDeltas64!) & centroid
+  const brainVecs = [];
+  const brainSum = new Array(SEMANTIC_FABRIC_DIMS).fill(0);
+  const brainTagSet = new Set(brainTags);
+  for (const bt of brainTags) {
+    const base = buildTagVector64(bt);
+    if (!base) continue;
+    const delta = Array.isArray(deltas[bt]) ? deltas[bt] : null;
+    const warped = delta
+      ? normVec(base.map((v, i) => v + (Number(delta[i]) || 0)))
+      : base;
+    brainVecs.push({ slug: bt, vec: warped });
+    for (let i = 0; i < SEMANTIC_FABRIC_DIMS; i += 1) brainSum[i] += warped[i];
+  }
+  const brainCentroid = normVec(brainSum);
+
+  if (signalVecs.length === 0 || brainVecs.length === 0) {
+    return {
+      brainId: String(brain.id || ''),
+      name: String(brain.name || brain.id || ''),
+      score: 0,
+      threshold,
+      meetsThreshold: false,
+      recommendedWeight: 0,
+      isGuardrail,
+      centroidSimilarity: 0,
+      matchedTags: [],
+      emergentMatches: [],
+    };
+  }
+
+  const matchedTags = [];
+  const emergentMatches = [];
+  const bestPerSignal = [];
+
+  for (const sv of signalVecs) {
+    let bestSim = -1;
+    let bestBrainSlug = '';
+    for (const bv of brainVecs) {
+      const sim = sv.slug === bv.slug ? 1.0 : dot64(sv.vec, bv.vec);
+      if (sim > bestSim) {
+        bestSim = sim;
+        bestBrainSlug = bv.slug;
+      }
+    }
+    const clamped = Math.max(0, Math.min(1, bestSim));
+    bestPerSignal.push(clamped);
+    if (brainTagSet.has(sv.slug)) {
+      matchedTags.push(sv.slug);
+    } else if (clamped >= 0.45 && bestBrainSlug) {
+      emergentMatches.push({
+        signalTag: sv.slug,
+        brainTag: bestBrainSlug,
+        similarity: Number(clamped.toFixed(3)),
+      });
+    }
+  }
+
+  bestPerSignal.sort((a, b) => b - a);
+  const topK = bestPerSignal.slice(0, Math.min(3, bestPerSignal.length));
+  const meanTopMatch = topK.reduce((acc, v) => acc + v, 0) / topK.length;
+  const centroidSimilarity = Math.max(0, Math.min(1, dot64(signalCentroid, brainCentroid)));
+  const overlapRatio = matchedTags.length / Math.max(1, Math.min(signalVecs.length, brainVecs.length));
+  const overlapBonus = Math.min(0.18, overlapRatio * 0.18);
+
+  const score = Number(
+    Math.min(1, Math.max(0, meanTopMatch * 0.62 + centroidSimilarity * 0.28 + overlapBonus)).toFixed(4)
+  );
+  const meetsThreshold = score >= threshold;
+  const normalizedSpan = Math.max(0.05, 0.90 - threshold);
+  const weightProgress = Math.max(0, Math.min(1, (score - threshold) / normalizedSpan));
+  const recommendedWeight = meetsThreshold
+    ? Number((minWeight + weightProgress * (maxWeight - minWeight)).toFixed(2))
+    : 0;
+
+  return {
+    brainId: String(brain.id || ''),
+    name: String(brain.name || brain.id || ''),
+    score,
+    threshold,
+    meetsThreshold,
+    recommendedWeight,
+    isGuardrail,
+    centroidSimilarity: Number(centroidSimilarity.toFixed(4)),
+    matchedTags: matchedTags.slice(0, 8),
+    emergentMatches: emergentMatches.slice(0, 6),
+  };
+}
