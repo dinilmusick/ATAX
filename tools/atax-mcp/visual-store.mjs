@@ -16,6 +16,10 @@ import { dirname, resolve } from 'node:path';
 import {
   convertVisionHierarchyToSystem,
   normalizeLinkedRepo,
+  DEFAULT_ATAX_SKILLS_ONLY_REPO,
+  DEFAULT_ATAX_CAPABILITIES_REPO,
+  buildAtaxCapabilityRepoPlan,
+  slugifySegment,
 } from '../../shared/vision-to-system.mjs';
 import {
   computeSemanticFabricDistortion,
@@ -149,6 +153,42 @@ function defaultState() {
     workingBrain: null,
     workingBrainHistory: [],
     nodeSeeds: {},
+    ataxGitHubAccount: {
+      alias: null,
+      owner: null,
+      skillsOnlyRepo: DEFAULT_ATAX_SKILLS_ONLY_REPO,
+      capabilitiesRepo: DEFAULT_ATAX_CAPABILITIES_REPO,
+      updatedAt: null,
+    },
+  };
+}
+
+function normalizeAtaxGitHubAccount(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return {
+      alias: null,
+      owner: null,
+      skillsOnlyRepo: DEFAULT_ATAX_SKILLS_ONLY_REPO,
+      capabilitiesRepo: DEFAULT_ATAX_CAPABILITIES_REPO,
+      updatedAt: null,
+    };
+  }
+  const alias = typeof input.alias === 'string' && input.alias.trim() ? input.alias.trim().slice(0, 120) : null;
+  const owner = typeof input.owner === 'string' && input.owner.trim() ? input.owner.trim().slice(0, 120) : null;
+  const skillsOnlyRepo =
+    typeof input.skillsOnlyRepo === 'string' && input.skillsOnlyRepo.trim()
+      ? input.skillsOnlyRepo.trim().slice(0, 120)
+      : DEFAULT_ATAX_SKILLS_ONLY_REPO;
+  const capabilitiesRepo =
+    typeof input.capabilitiesRepo === 'string' && input.capabilitiesRepo.trim()
+      ? input.capabilitiesRepo.trim().slice(0, 120)
+      : DEFAULT_ATAX_CAPABILITIES_REPO;
+  return {
+    alias,
+    owner,
+    skillsOnlyRepo,
+    capabilitiesRepo,
+    updatedAt: typeof input.updatedAt === 'string' && input.updatedAt.trim() ? input.updatedAt.trim() : null,
   };
 }
 
@@ -312,6 +352,7 @@ function normalizeFullState(parsed) {
       parsed.nodeSeeds && typeof parsed.nodeSeeds === 'object' && !Array.isArray(parsed.nodeSeeds)
         ? { ...parsed.nodeSeeds }
         : base.nodeSeeds,
+    ataxGitHubAccount: normalizeAtaxGitHubAccount(parsed.ataxGitHubAccount),
   };
 }
 
@@ -418,6 +459,10 @@ export function setVisualState(incoming) {
       incoming.nodeSeeds && typeof incoming.nodeSeeds === 'object' && !Array.isArray(incoming.nodeSeeds)
         ? { ...storeState.nodeSeeds, ...incoming.nodeSeeds }
         : storeState.nodeSeeds,
+    ataxGitHubAccount:
+      incoming.ataxGitHubAccount !== undefined
+        ? normalizeAtaxGitHubAccount(incoming.ataxGitHubAccount)
+        : normalizeAtaxGitHubAccount(storeState.ataxGitHubAccount),
     updatedAt: new Date().toISOString(),
   };
   saveStoreToDisk();
@@ -463,6 +508,10 @@ function normalizeCapPayload(input, fallbackId) {
     endpoints,
     mcpServers: Array.isArray(input?.mcpServers) ? input.mcpServers : [],
     mcpExports: Array.isArray(input?.mcpExports) ? input.mcpExports : [],
+    ...(Array.isArray(input?.tags) && input.tags.length > 0 ? { tags: [...input.tags] } : {}),
+    ...(input?.metadata && typeof input.metadata === 'object' && !Array.isArray(input.metadata)
+      ? { metadata: { ...input.metadata } }
+      : {}),
   };
 }
 
@@ -1854,6 +1903,63 @@ export function deleteCustomDomainNode(id) {
   };
 }
 
+// ---------------- ATAX STORAGE GITHUB ACCOUNT & BACKUP PLAN ----------------
+
+export function getAtaxGitHubAccount() {
+  const cfg = normalizeAtaxGitHubAccount(storeState.ataxGitHubAccount);
+  return {
+    ...cfg,
+    configured: Boolean(cfg.alias && cfg.owner),
+    skillsOnlyRepoFullName: cfg.owner ? `${cfg.owner}/${cfg.skillsOnlyRepo}` : null,
+    capabilitiesRepoFullName: cfg.owner ? `${cfg.owner}/${cfg.capabilitiesRepo}` : null,
+  };
+}
+
+export function setAtaxGitHubAccount(input = {}) {
+  const current = normalizeAtaxGitHubAccount(storeState.ataxGitHubAccount);
+  if (input === null || input?.clear === true || (input?.alias === null && input?.owner === null)) {
+    storeState.ataxGitHubAccount = normalizeAtaxGitHubAccount(null);
+    saveStoreToDisk();
+    return getAtaxGitHubAccount();
+  }
+  const alias = input?.alias !== undefined ? input.alias : current.alias;
+  const owner = input?.owner !== undefined ? input.owner : current.owner;
+  if (!alias || !String(alias).trim()) {
+    throw new Error('A GitHub account alias is required to designate the ATAX Storage GitHub Account.');
+  }
+  if (!owner || !String(owner).trim()) {
+    throw new Error('A GitHub owner/username is required to designate the ATAX Storage GitHub Account.');
+  }
+  storeState.ataxGitHubAccount = normalizeAtaxGitHubAccount({
+    alias: String(alias).trim(),
+    owner: String(owner).trim(),
+    skillsOnlyRepo: input?.skillsOnlyRepo || current.skillsOnlyRepo || DEFAULT_ATAX_SKILLS_ONLY_REPO,
+    capabilitiesRepo: input?.capabilitiesRepo || current.capabilitiesRepo || DEFAULT_ATAX_CAPABILITIES_REPO,
+    updatedAt: new Date().toISOString(),
+  });
+  saveStoreToDisk();
+  return getAtaxGitHubAccount();
+}
+
+export function getAtaxCapabilitiesBackupPlan(options = {}) {
+  const capabilities = Array.isArray(options.capabilities)
+    ? options.capabilities
+    : mergeCapabilitiesWithStore(Array.isArray(options.baseCapabilities) ? options.baseCapabilities : []);
+  const workflows = Array.isArray(options.workflows)
+    ? options.workflows
+    : Array.isArray(storeState.workflows)
+      ? storeState.workflows
+      : [];
+  const account = options.ataxGitHubAccount
+    ? normalizeAtaxGitHubAccount(options.ataxGitHubAccount)
+    : normalizeAtaxGitHubAccount(storeState.ataxGitHubAccount);
+  return buildAtaxCapabilityRepoPlan({
+    capabilities,
+    workflows,
+    ataxGitHubAccount: account,
+  });
+}
+
 export function convertVisionToSystemInStore(visionId, options = {}) {
   const cleanVisionId = assertSafeKey(String(visionId || options.vision?.id || ''), 'visionId');
   const existingCustomNodes = Array.isArray(storeState.customDomainNodes)
@@ -1865,6 +1971,13 @@ export function convertVisionToSystemInStore(visionId, options = {}) {
   if (!vision) {
     throw new Error(`Vision not found: ${cleanVisionId}`);
   }
+
+  const effectiveSourceScope =
+    typeof options.sourceScopeKey === 'string' && options.sourceScopeKey.trim()
+      ? options.sourceScopeKey.trim()
+      : typeof vision.scopeKey === 'string' && vision.scopeKey.trim()
+        ? vision.scopeKey.trim()
+        : 'visions:root';
 
   const goals = Array.isArray(options.goals)
     ? options.goals
@@ -1884,26 +1997,60 @@ export function convertVisionToSystemInStore(visionId, options = {}) {
       ? storeState.attachedCapabilities
       : [];
 
-  const customEdges = Array.isArray(options.customEdges)
-    ? options.customEdges
-    : Array.isArray(storeState.customEdges)
-      ? storeState.customEdges
-      : [];
-
   const capabilitiesCatalog = Array.isArray(options.capabilitiesCatalog)
     ? options.capabilitiesCatalog
     : mergeCapabilitiesWithStore([]);
+
+  const baseCustomEdges = Array.isArray(options.customEdges)
+    ? [...options.customEdges]
+    : Array.isArray(storeState.customEdges)
+      ? [...storeState.customEdges]
+      : [];
+
+  // Also gather ambient proximity-bound capability edges (auto-prox-cap:*) for Vision & inner Vision scopes
+  if (storeState.autoConnectProximity !== false) {
+    const scopesToCheck = [effectiveSourceScope, `visions:vision:${cleanVisionId}`];
+    const seenEdgeIds = new Set(baseCustomEdges.map((e) => e?.id).filter(Boolean));
+    for (const sc of scopesToCheck) {
+      try {
+        const reconciled = reconcileScopeSemanticSpace(sc, { baseCapabilities: capabilitiesCatalog, persist: false });
+        for (const pe of reconciled?.proximityEdges || []) {
+          if (pe?.id && !seenEdgeIds.has(pe.id) && pe.kind === 'capability') {
+            seenEdgeIds.add(pe.id);
+            baseCustomEdges.push({
+              id: pe.id,
+              scopeKey: sc,
+              source: pe.source,
+              target: pe.target,
+              sourceHandle: 'out-cap',
+              targetHandle: 'in-cap',
+            });
+          }
+        }
+      } catch {
+        // Ignore reconciliation errors for non-semantic or unpopulated scopes
+      }
+    }
+  }
+
+  const ataxAccount = options.ataxGitHubAccount
+    ? normalizeAtaxGitHubAccount(options.ataxGitHubAccount)
+    : normalizeAtaxGitHubAccount(storeState.ataxGitHubAccount);
 
   const result = convertVisionHierarchyToSystem({
     vision,
     goals,
     tasks,
     attachedCapabilities,
-    customEdges,
+    customEdges: baseCustomEdges,
     capabilitiesCatalog,
     linkedRepo: options.linkedRepo,
     subsystemRepoOverrides: options.subsystemRepoOverrides || {},
     idPrefix: options.idPrefix,
+    sourceScopeKey: effectiveSourceScope,
+    targetScopeKey: options.targetScopeKey || effectiveSourceScope,
+    autoCreateInAtaxAccount: Boolean(options.autoCreateInAtaxAccount),
+    ataxGitHubAccount: ataxAccount,
   });
 
   const convertedOriginalIds = new Set(Object.keys(result.idMap || {}));
@@ -1926,8 +2073,26 @@ export function convertVisionToSystemInStore(visionId, options = {}) {
     Array.isArray(storeState.attachedCapabilities) ? storeState.attachedCapabilities : []
   ).filter((ac) => !removedAttachedIdSet.has(ac.id));
 
+  // Self-improving loop: when stored in the designated ATAX GitHub Account,
+  // sync the System & Subsystems back into ATAX's Capability Ledger so they appear globally with tags.
+  const syncedCapabilities = [];
+  if (
+    result.managedAsAtaxCapability &&
+    options.syncToCapabilityLedger !== false &&
+    Array.isArray(result.generatedCapabilityEntries) &&
+    result.generatedCapabilityEntries.length > 0
+  ) {
+    for (const entry of result.generatedCapabilityEntries) {
+      const savedCap = createCapabilityInStore(entry, capabilitiesCatalog);
+      syncedCapabilities.push(savedCap);
+    }
+  }
+
   saveStoreToDisk();
-  return result;
+  return {
+    ...result,
+    syncedCapabilities,
+  };
 }
 
 // ---------------- NODE PORT SCHEMAS ----------------
@@ -2394,12 +2559,204 @@ export function createWorkflow(input) {
         ? input.description.trim().slice(0, 1000)
         : 'Chain capabilities across MCP servers, APIs, scripts, repos, and skills.',
     status,
+    ...(typeof input?.sourceTaskId === 'string' && input.sourceTaskId.trim()
+      ? { sourceTaskId: input.sourceTaskId.trim() }
+      : {}),
+    ...(typeof input?.sourceGoalId === 'string' && input.sourceGoalId.trim()
+      ? { sourceGoalId: input.sourceGoalId.trim() }
+      : {}),
+    ...(Array.isArray(input?.domainTags) && input.domainTags.length > 0
+      ? { domainTags: [...input.domainTags] }
+      : {}),
+    ...(input?.inputType ? { inputType: normalizePortType(input.inputType, 'string') } : {}),
+    ...(input?.outputType ? { outputType: normalizePortType(input.outputType, 'string') } : {}),
+    ...(Array.isArray(input?.inputFields) && input.inputFields.length > 0
+      ? { inputFields: input.inputFields }
+      : {}),
+    ...(Array.isArray(input?.outputFields) && input.outputFields.length > 0
+      ? { outputFields: input.outputFields }
+      : {}),
     createdAt: now,
     updatedAt: now,
   };
   storeState.workflows = [...(storeState.workflows || []).filter((w) => w.id !== id), record];
   saveStoreToDisk();
   return record;
+}
+
+/**
+ * Saves a well-crafted Task (its inner capability nodes, scripts, steps, branching logic,
+ * sticky notes, edges, I/O ports, and domainTags) as a reusable Capability Workflow.
+ */
+export function saveTaskAsCapabilityWorkflow(taskId, options = {}) {
+  const cleanTaskId = assertSafeKey(String(taskId || options.task?.id || ''), 'taskId');
+  const existingTask =
+    options.task ||
+    (storeState.customDomainNodes || []).find((n) => n.id === cleanTaskId && n.domainKind === 'task');
+  if (!existingTask) {
+    throw new Error(`Task not found: ${cleanTaskId}`);
+  }
+
+  const taskScopeKey = `visions:task:${cleanTaskId}`;
+  const parentGoalId = existingTask.parentId || options.goalId || null;
+  const parentGoalScopeKey = parentGoalId ? `visions:goal:${parentGoalId}` : null;
+
+  const workflowName = String(
+    options.name || existingTask.title || `Task Workflow ${cleanTaskId}`
+  ).trim();
+  const workflowDescription = String(
+    options.description ||
+      existingTask.description ||
+      `Reusable Capability Workflow saved from Task "${existingTask.title || cleanTaskId}".`
+  ).trim();
+
+  const domainTags = Array.isArray(options.domainTags)
+    ? [...options.domainTags]
+    : Array.isArray(existingTask.domainTags)
+      ? [...existingTask.domainTags]
+      : [];
+
+  const workflow = createWorkflow({
+    id: options.workflowId,
+    name: workflowName,
+    description: workflowDescription,
+    status: options.status || 'active',
+    sourceTaskId: cleanTaskId,
+    sourceGoalId: parentGoalId,
+    domainTags,
+    inputType: existingTask.inputType || 'string',
+    outputType: existingTask.outputType || 'string',
+    inputFields: Array.isArray(existingTask.inputFields) ? existingTask.inputFields : [],
+    outputFields: Array.isArray(existingTask.outputFields) ? existingTask.outputFields : [],
+  });
+
+  const wfScopeKey = `workflow:${workflow.id}`;
+  const idMap = new Map();
+  const copiedCapabilityNodes = [];
+  const copiedScriptNodes = [];
+  const copiedTaskSteps = [];
+  const copiedBranchingNodes = [];
+  const copiedStickyNotes = [];
+  const copiedEdges = [];
+
+  // 1. Copy attached capabilities inside the task scope (and any attached capabilities in parent goal wired to this task)
+  const taskAttachedCaps = (storeState.attachedCapabilities || []).filter((ac) => {
+    if (!ac) return false;
+    if (ac.scopeKey === taskScopeKey) return true;
+    if (parentGoalScopeKey && ac.scopeKey === parentGoalScopeKey) {
+      return (storeState.customEdges || []).some(
+        (e) =>
+          e.scopeKey === parentGoalScopeKey &&
+          ((e.source === ac.id && e.target === cleanTaskId) || (e.target === ac.id && e.source === cleanTaskId))
+      );
+    }
+    return false;
+  });
+
+  const seenCapTargets = new Set();
+  taskAttachedCaps.forEach((ac, idx) => {
+    const dedupeKey = `${ac.targetId || ac.targetSlug || ac.id}`;
+    if (seenCapTargets.has(dedupeKey)) return;
+    seenCapTargets.add(dedupeKey);
+    const wfCap = addWorkflowCapabilityNode({
+      workflowId: workflow.id,
+      capabilityId: ac.targetId || ac.targetSlug || ac.id,
+      capabilitySlug: ac.targetSlug || slugifySegment(ac.title || ac.targetId, 'capability'),
+      label: ac.title || ac.targetSlug || 'Capability',
+      x: Math.round(ac.x ?? 160 + (idx % 3) * 280),
+      y: Math.round(ac.y ?? 140 + Math.floor(idx / 3) * 180),
+    });
+    idMap.set(ac.id, wfCap.id);
+    copiedCapabilityNodes.push(wfCap);
+  });
+
+  // 2. Copy inline script nodes inside the task scope
+  const taskScripts = (storeState.scriptNodes || []).filter((s) => s && s.scopeKey === taskScopeKey);
+  taskScripts.forEach((s, idx) => {
+    const newId = `script-wf-${slugifySegment(s.title || s.id, `s${idx + 1}`)}-${Date.now().toString(36)}-${idx}`;
+    const cloned = {
+      ...s,
+      id: newId,
+      scopeKey: wfScopeKey,
+    };
+    storeState.scriptNodes = [...(storeState.scriptNodes || []), cloned];
+    idMap.set(s.id, newId);
+    copiedScriptNodes.push(cloned);
+  });
+
+  // 3. Copy task steps inside the task scope
+  const steps = (storeState.taskSteps || []).filter((st) => st && (st.scopeKey === taskScopeKey || st.taskId === cleanTaskId));
+  steps.forEach((st, idx) => {
+    const newId = `step-wf-${slugifySegment(st.title || st.id, `st${idx + 1}`)}-${Date.now().toString(36)}-${idx}`;
+    const cloned = {
+      ...st,
+      id: newId,
+      scopeKey: wfScopeKey,
+    };
+    storeState.taskSteps = [...(storeState.taskSteps || []), cloned];
+    idMap.set(st.id, newId);
+    copiedTaskSteps.push(cloned);
+  });
+
+  // 4. Copy branching nodes inside the task scope
+  const branches = (storeState.branchingNodes || []).filter((b) => b && b.scopeKey === taskScopeKey);
+  branches.forEach((b, idx) => {
+    const newId = `branch-wf-${Date.now().toString(36)}-${idx}`;
+    const cloned = {
+      ...b,
+      id: newId,
+      scopeKey: wfScopeKey,
+    };
+    storeState.branchingNodes = [...(storeState.branchingNodes || []), cloned];
+    idMap.set(b.id, newId);
+    copiedBranchingNodes.push(cloned);
+  });
+
+  // 5. Copy sticky notes inside the task scope (reusable prompt/SOP notes)
+  const notes = (storeState.stickyNotes || []).filter((n) => n && n.scopeKey === taskScopeKey);
+  notes.forEach((n, idx) => {
+    const newId = `note-wf-${Date.now().toString(36)}-${idx}`;
+    const cloned = {
+      ...n,
+      id: newId,
+      scopeKey: wfScopeKey,
+    };
+    storeState.stickyNotes = [...(storeState.stickyNotes || []), cloned];
+    idMap.set(n.id, newId);
+    copiedStickyNotes.push(cloned);
+  });
+
+  // 6. Remap edges inside the task scope
+  const taskEdges = (storeState.customEdges || []).filter((e) => e && e.scopeKey === taskScopeKey);
+  taskEdges.forEach((e, idx) => {
+    const nextSource = idMap.get(e.source) || e.source;
+    const nextTarget = idMap.get(e.target) || e.target;
+    const newEdge = {
+      ...e,
+      id: `cedge-wf-${Date.now().toString(36)}-${idx}`,
+      scopeKey: wfScopeKey,
+      source: nextSource,
+      target: nextTarget,
+    };
+    storeState.customEdges = [...(storeState.customEdges || []), newEdge];
+    copiedEdges.push(newEdge);
+  });
+
+  saveStoreToDisk();
+  return {
+    success: true,
+    sourceTaskId: cleanTaskId,
+    workflow,
+    copiedCounts: {
+      capabilityNodes: copiedCapabilityNodes.length,
+      scriptNodes: copiedScriptNodes.length,
+      taskSteps: copiedTaskSteps.length,
+      branchingNodes: copiedBranchingNodes.length,
+      stickyNotes: copiedStickyNotes.length,
+      edges: copiedEdges.length,
+    },
+    idMap: Object.fromEntries(idMap.entries()),
+  };
 }
 
 export function updateWorkflow(id, patch) {
