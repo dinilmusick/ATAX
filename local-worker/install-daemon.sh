@@ -42,6 +42,7 @@ ATAX_BUN_CACHE_DIR="${ATAX_BUN_CACHE_DIR:-${HOME}/.bun/install/cache}"
 ATAX_POLL_INTERVAL_MS="${ATAX_POLL_INTERVAL_MS:-3000}"
 
 mkdir -p "${ATAX_WORKSPACE_DIR}"
+rm -f "${ATAX_WORKSPACE_DIR}/.atax-worker-drain"
 
 OS_NAME="$(uname -s)"
 
@@ -92,6 +93,8 @@ if [[ "${OS_NAME}" == "Darwin" ]]; then
   <true/>
   <key>KeepAlive</key>
   <true/>
+  <key>ExitTimeOut</key>
+  <integer>3600</integer>
   <key>StandardOutPath</key>
   <string>${LOG_DIR}/atax-local-worker.log</string>
   <key>StandardErrorPath</key>
@@ -140,6 +143,7 @@ Environment=ATAX_POLL_INTERVAL_MS=${ATAX_POLL_INTERVAL_MS}
 ExecStart=${NODE_BIN} ${WORKER_SCRIPT}
 Restart=always
 RestartSec=5
+TimeoutStopSec=3600
 
 [Install]
 WantedBy=default.target

@@ -256,3 +256,121 @@ test('local worker store uses env.__ledgerDb.request when runtime config strips 
   assert.equal(listJson.workers[0].worker_id, 'intel-mac-monterey');
   assert.ok(requests.length >= 2);
 });
+
+test('graceful stop: single SIGTERM lets active multi-step job finish, marks offline, and skips new queued jobs', async () => {
+  const env = makeTestEnv();
+  const handler = createHandler(fetch, async () => env);
+
+  const server = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks);
+    const webReq = new Request(`http://127.0.0.1:${port}${req.url}`, {
+      method: req.method,
+      headers: req.headers,
+      body: ['GET', 'HEAD'].includes(req.method) ? undefined : body,
+    });
+    const webRes = await handler(webReq, env);
+    res.writeHead(webRes.status, Object.fromEntries(webRes.headers.entries()));
+    res.end(Buffer.from(await webRes.arrayBuffer()));
+  });
+
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atax-local-worker-drain-'));
+  const sampleRepo = path.join(tmpDir, 'sample-repo');
+  const workspaceDir = path.join(tmpDir, 'workspaces');
+  fs.mkdirSync(sampleRepo, { recursive: true });
+
+  execFileSync('git', ['init', '-b', 'main'], { cwd: sampleRepo });
+  execFileSync('git', ['config', 'user.email', 'test@atax.local'], { cwd: sampleRepo });
+  execFileSync('git', ['config', 'user.name', 'ATAX Test'], { cwd: sampleRepo });
+  fs.writeFileSync(path.join(sampleRepo, 'index.js'), 'setTimeout(() => console.log("graceful-step-done"), 1200);\n');
+  execFileSync('git', ['add', '.'], { cwd: sampleRepo });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: sampleRepo });
+
+  const daemon = spawn('node', [path.resolve('local-worker/atax-local-worker.mjs')], {
+    env: {
+      ...process.env,
+      ATAX_SERVER_URL: `http://127.0.0.1:${port}`,
+      ATAX_WORKER_TOKEN: env.ATAX_LOCAL_WORKER_TOKEN,
+      ATAX_WORKER_ID: 'graceful-drain-worker',
+      ATAX_WORKSPACE_DIR: workspaceDir,
+      ATAX_POLL_INTERVAL_MS: '1000',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  let exitCode = null;
+  const exitPromise = new Promise((resolve) => {
+    daemon.on('close', (code) => {
+      exitCode = code;
+      resolve(code);
+    });
+  });
+
+  try {
+    const start = Date.now();
+    while (Date.now() - start < 8000) {
+      if (env.__localWorkerMemoryStore.workers.has('graceful-drain-worker')) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(env.__localWorkerMemoryStore.workers.has('graceful-drain-worker'), 'Daemon failed to register');
+
+    const { createLocalWorkerStore } = await import('./local-worker-store.mjs');
+    const store = createLocalWorkerStore(env);
+    const job1 = await store.submitJob({
+      repoUrl: sampleRepo,
+      repoName: 'drain-app',
+      ref: 'main',
+      workerId: 'graceful-drain-worker',
+      steps: [
+        { name: 'slow-step', cmd: 'node index.js' },
+        { name: 'after-step', cmd: 'echo "second-step-finished"' },
+      ],
+    });
+
+    const waitStart = Date.now();
+    while (Date.now() - waitStart < 8000) {
+      const cur = await store.getJob(job1.job_id);
+      if (cur && cur.status === 'running') break;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    const runningJob = await store.getJob(job1.job_id);
+    assert.equal(runningJob?.status, 'running');
+
+    // Queue a second job right before sending SIGTERM; the draining worker must NOT pick it up.
+    const job2 = await store.submitJob({
+      repoUrl: sampleRepo,
+      repoName: 'drain-app',
+      ref: 'main',
+      workerId: 'graceful-drain-worker',
+      steps: [{ name: 'should-stay-queued', cmd: 'echo "nope"' }],
+    });
+
+    daemon.kill('SIGTERM');
+    await Promise.race([
+      exitPromise,
+      new Promise((_, rej) => setTimeout(() => rej(new Error('Daemon did not exit after draining')), 12_000)),
+    ]);
+
+    assert.equal(exitCode, 0);
+    const finished1 = await store.getJob(job1.job_id);
+    assert.equal(finished1?.status, 'succeeded');
+    assert.equal(finished1?.exit_code, 0);
+    const logs1 = (finished1?.logs || []).map((l) => l.text).join('');
+    assert.ok(logs1.includes('graceful-step-done'), 'First step must complete');
+    assert.ok(logs1.includes('second-step-finished'), 'Subsequent step in active job must complete');
+
+    const unstarted2 = await store.getJob(job2.job_id);
+    assert.equal(unstarted2?.status, 'queued', 'Draining worker must not claim new jobs');
+
+    const workerRecord = env.__localWorkerMemoryStore.workers.get('graceful-drain-worker');
+    assert.equal(workerRecord?.status, 'offline');
+  } finally {
+    if (exitCode === null) daemon.kill('SIGKILL');
+    server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

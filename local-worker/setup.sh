@@ -281,7 +281,12 @@ if [[ ! -f "${LOCAL_WORKER_DIR}/atax-local-worker.mjs" || ! -f "${LOCAL_WORKER_D
   echo "Error: Missing local-worker files inside ${LOCAL_WORKER_DIR}" >&2
   exit 1
 fi
-chmod +x "${LOCAL_WORKER_DIR}/install-daemon.sh" "${LOCAL_WORKER_DIR}/uninstall-daemon.sh" "${LOCAL_WORKER_DIR}/setup.sh" 2>/dev/null || true
+chmod +x "${LOCAL_WORKER_DIR}/install-daemon.sh" "${LOCAL_WORKER_DIR}/uninstall-daemon.sh" "${LOCAL_WORKER_DIR}/setup.sh" "${LOCAL_WORKER_DIR}/worker-ctl.sh" "${LOCAL_WORKER_DIR}/start-worker.sh" "${LOCAL_WORKER_DIR}/stop-worker.sh" 2>/dev/null || true
+
+# If a daemon is already running, drain active jobs gracefully before reloading
+if [[ -f "${LOCAL_WORKER_DIR}/worker-ctl.sh" ]]; then
+  ATAX_WORKSPACE_DIR="${ATAX_WORKSPACE_DIR}" bash "${LOCAL_WORKER_DIR}/worker-ctl.sh" stop || true
+fi
 
 # Pre-flight check against the ATAX server
 echo "==> Verifying server health & daemon token against ${ATAX_SERVER_URL}..."

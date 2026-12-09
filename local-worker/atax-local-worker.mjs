@@ -22,12 +22,77 @@ const POLL_INTERVAL_MS = Math.max(1_000, Number(process.env.ATAX_POLL_INTERVAL_M
 const DEFAULT_TIMEOUT_MS = Math.max(5_000, Number(process.env.ATAX_JOB_TIMEOUT_MS || 15 * 60_000));
 const PNPM_STORE_DIR = process.env.ATAX_PNPM_STORE_DIR || process.env.PNPM_STORE_DIR || '';
 const BUN_CACHE_DIR = process.env.ATAX_BUN_CACHE_DIR || process.env.BUN_INSTALL_CACHE_DIR || '';
+const DRAIN_FILE = path.resolve(process.env.ATAX_DRAIN_FILE || path.join(WORKSPACE_ROOT, '.atax-worker-drain'));
+const PID_FILE = path.resolve(process.env.ATAX_PID_FILE || path.join(WORKSPACE_ROOT, '.atax-worker.pid'));
+const STATE_FILE = path.resolve(process.env.ATAX_STATE_FILE || path.join(WORKSPACE_ROOT, '.atax-worker-state.json'));
 
 fs.mkdirSync(WORKSPACE_ROOT, { recursive: true });
 
 let stopping = false;
+let drainSignaled = false;
+let forceStopping = false;
 let activeChild = null;
+let activeJobId = null;
 let cancelRequested = false;
+let sleepWake = null;
+
+function isDrainFilePresent() {
+  try {
+    return fs.existsSync(DRAIN_FILE);
+  } catch {
+    return false;
+  }
+}
+
+function isDraining() {
+  return stopping || drainSignaled || isDrainFilePresent();
+}
+
+function writeWorkerState(status, extra = {}) {
+  try {
+    const payload = {
+      pid: process.pid,
+      workerId: WORKER_ID,
+      serverUrl: SERVER_URL,
+      status,
+      currentJobId: activeJobId,
+      draining: isDraining(),
+      updatedAt: new Date().toISOString(),
+      ...extra,
+    };
+    const tmp = `${STATE_FILE}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n');
+    fs.renameSync(tmp, STATE_FILE);
+  } catch {
+    // Best-effort local status file
+  }
+}
+
+function writePidFile() {
+  try {
+    fs.writeFileSync(PID_FILE, `${process.pid}\n`);
+  } catch {
+    // Best-effort local PID file
+  }
+}
+
+function cleanupRuntimeFiles() {
+  try {
+    if (fs.existsSync(PID_FILE) && fs.readFileSync(PID_FILE, 'utf8').trim() === String(process.pid)) {
+      fs.unlinkSync(PID_FILE);
+    }
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+function wakeLoop() {
+  if (typeof sleepWake === 'function') {
+    const fn = sleepWake;
+    sleepWake = null;
+    fn();
+  }
+}
 
 function detectCapabilities() {
   const candidates = ['git', 'node', 'npm', 'pnpm', 'bun', 'python3', 'docker'];
@@ -166,7 +231,9 @@ async function executeJob(job) {
   const jobId = job.job_id;
   const timeoutMs = Number(job.timeout_ms || DEFAULT_TIMEOUT_MS);
   const jobEnv = buildJobEnv(job.env || {});
+  activeJobId = jobId;
   cancelRequested = false;
+  writeWorkerState('busy');
 
   try {
     const repoDir = resolveSafeRepoDir(job.repo_name);
@@ -250,7 +317,9 @@ async function executeJob(job) {
     }).catch(() => {});
   } finally {
     activeChild = null;
+    activeJobId = null;
     cancelRequested = false;
+    writeWorkerState(isDraining() ? 'draining' : 'idle');
   }
 }
 
@@ -276,20 +345,66 @@ async function register() {
   );
 }
 
+async function markOffline() {
+  try {
+    await apiPost('/api/local-workers/heartbeat', {
+      workerId: WORKER_ID,
+      status: 'offline',
+      currentJobId: null,
+    });
+    console.log(`[atax-local-worker] marked "${WORKER_ID}" offline`);
+  } catch {
+    // Best-effort offline notification
+  }
+}
+
 async function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      if (sleepWake === done) sleepWake = null;
+      resolve();
+    }, ms);
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    sleepWake = done;
+  });
 }
 
 async function runLoop() {
   let registered = false;
   let backoffMs = POLL_INTERVAL_MS;
+  let offlineMarkedForDrain = false;
+
+  writePidFile();
+  writeWorkerState('starting');
 
   while (!stopping) {
+    if (isDraining()) {
+      if (registered && !offlineMarkedForDrain) {
+        await markOffline();
+        offlineMarkedForDrain = true;
+      }
+      writeWorkerState('drained');
+      if (stopping) break;
+      await sleep(500);
+      if (!isDraining()) {
+        // Drain file was removed without stopping the process; re-register cleanly.
+        registered = false;
+        offlineMarkedForDrain = false;
+        writeWorkerState('starting');
+      }
+      continue;
+    }
+
     try {
       if (!registered) {
         await register();
         registered = true;
+        offlineMarkedForDrain = false;
         backoffMs = POLL_INTERVAL_MS;
+        writeWorkerState('idle');
       }
       const poll = await apiPost('/api/local-workers/poll', { workerId: WORKER_ID });
       backoffMs = POLL_INTERVAL_MS;
@@ -301,24 +416,68 @@ async function runLoop() {
         console.log(`[atax-local-worker] claimed job ${poll.job.job_id} (${poll.job.repo_name}@${poll.job.ref})`);
         await executeJob(poll.job);
       }
+
+      if (stopping) break;
+      if (isDraining()) continue;
       await sleep(POLL_INTERVAL_MS);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('HTTP 404')) registered = false;
       console.error(`[atax-local-worker] poll error: ${msg}; retrying in ${backoffMs}ms`);
+      writeWorkerState('error', { lastError: msg });
+      if (stopping) break;
       await sleep(backoffMs);
       backoffMs = Math.min(backoffMs * 2, 30_000);
     }
   }
+
+  if (registered && !offlineMarkedForDrain) {
+    await markOffline();
+  }
+  writeWorkerState('offline');
+  cleanupRuntimeFiles();
+  console.log(`[atax-local-worker] "${WORKER_ID}" stopped cleanly.`);
 }
 
 function handleSignal(sig) {
-  console.log(`[atax-local-worker] received ${sig}, shutting down...`);
-  stopping = true;
-  if (activeChild) activeChild.kill('SIGTERM');
+  if (sig === 'SIGUSR1') {
+    drainSignaled = true;
+    if (activeJobId) {
+      console.log(`[atax-local-worker] drain requested (${sig}); finishing active job ${activeJobId} before stopping.`);
+      writeWorkerState('draining');
+    } else {
+      console.log(`[atax-local-worker] drain requested (${sig}); no active job, marking offline.`);
+    }
+    wakeLoop();
+    return;
+  }
+
+  if (!stopping) {
+    stopping = true;
+    if (activeJobId) {
+      console.log(
+        `[atax-local-worker] received ${sig}; finishing active job ${activeJobId} before shutting down (send ${sig} again to force-stop)...`
+      );
+      writeWorkerState('draining');
+    } else {
+      console.log(`[atax-local-worker] received ${sig}, shutting down cleanly...`);
+      writeWorkerState('stopping');
+    }
+    wakeLoop();
+    return;
+  }
+
+  if (!forceStopping) {
+    forceStopping = true;
+    console.log(`[atax-local-worker] received second ${sig}, force-stopping active job...`);
+    cancelRequested = true;
+    if (activeChild) activeChild.kill('SIGTERM');
+    wakeLoop();
+  }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
+  process.on('SIGUSR1', () => handleSignal('SIGUSR1'));
   process.on('SIGINT', () => handleSignal('SIGINT'));
   process.on('SIGTERM', () => handleSignal('SIGTERM'));
   runLoop();

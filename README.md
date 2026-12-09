@@ -147,7 +147,16 @@ The script automatically:
 2. Locates `git`, `curl`, and `node >= 18` (including `nvm`, `fnm`, `volta`, and Homebrew paths).
 3. Clones or fast-forwards `dinilmusick/ATAX` if needed, validates `ATAX_WORKER_TOKEN` against the server (`https://atax.dextro1n1laevo.workers.dev` by default), installs a `launchd` LaunchAgent (macOS) or `systemd` service (Linux), and verifies the machine appears online.
 
-See [`local-worker/README.md`](local-worker/README.md) for all flags (`--server-url`, `--id`, `--dir`, `--workspace`, `--system`, `--status`, `--uninstall`). Once online, ATAX agents can list connected machines and submit jobs using `atax_compute_local_workers_list` and `atax_compute_local_job_submit` in `atax_module_workers`.
+Once installed, start, gracefully stop (drains active tasks to completion before stopping), restart, or inspect the worker at any time:
+
+```bash
+./local-worker/start-worker.sh          # Start the background worker daemon
+./local-worker/stop-worker.sh           # Finish active tasks first, then stop cleanly
+./local-worker/worker-ctl.sh status     # Check daemon + live server status
+./local-worker/worker-ctl.sh logs -f    # Follow live daemon logs
+```
+
+See [`local-worker/README.md`](local-worker/README.md) for all flags (`--server-url`, `--id`, `--dir`, `--workspace`, `--system`, `--status`, `--uninstall`, `--force`). Once online, ATAX agents can list connected machines and submit jobs using `atax_compute_local_workers_list` and `atax_compute_local_job_submit` in `atax_module_workers`.
 
 ## Agent strategy-first workflow
 

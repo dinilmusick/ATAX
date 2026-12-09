@@ -30,6 +30,21 @@ Useful options:
 - `--status` — Check service status and live registration on the ATAX server
 - `--uninstall` — Stop and remove the daemon
 
+### Easy Start, Graceful Stop & Status Controls
+
+Use the control scripts in `local-worker/` at any time:
+
+```bash
+./local-worker/start-worker.sh          # Start the background worker daemon
+./local-worker/stop-worker.sh           # Gracefully finish active tasks, mark offline, then stop
+./local-worker/stop-worker.sh --force   # Force immediate stop (aborts active task)
+./local-worker/worker-ctl.sh restart    # Drain active tasks, then restart
+./local-worker/worker-ctl.sh status     # Service state, active job state, and live server list
+./local-worker/worker-ctl.sh logs -f    # Follow live daemon logs
+```
+
+When stopping without `--force`, the daemon enters drain mode: it stops claiming new queued jobs, **waits for any currently running task and all its steps to finish**, marks itself `offline` on the ATAX server, and only then unloads the service. Single `SIGINT`/`SIGTERM` signals also drain cleanly before exiting.
+
 The token is saved with `0600` permissions in `~/.atax-worker-token` so subsequent runs do not require re-entering it. On the server side, `/api/local-workers/*` accepts `ATAX_LOCAL_WORKER_TOKEN_SHA256` or `MCP_SHARED_TOKEN_SHA256` stored in `atax_private.mcp_server_settings` (Supabase URL/key stay strictly server-side on the Cloudflare Worker).
 
 ## 1. Manual Install on macOS Monterey 12.7.6 (Intel Mac)
