@@ -1414,6 +1414,10 @@ export interface BrainMountRecord {
   color?: string;
   op: BrainMountOp;
   weight: number;
+  source?: 'manual' | 'auto';
+  resonanceScore?: number;
+  missedTurns?: number;
+  lastMatchedAt?: string;
   mountedAt: string;
 }
 
@@ -1448,6 +1452,9 @@ export interface BrainGraphRecord {
   color: string;
   tags: string[];
   isDefault?: boolean;
+  isGuardrail?: boolean;
+  triggerThreshold?: number;
+  autoMountMode?: 'off' | 'suggest' | 'auto';
   mounts?: BrainMountRecord[];
   masks?: BrainDistortionMask[];
   distortion?: BrainDistortionDeltaSummary;
