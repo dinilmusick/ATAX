@@ -130,7 +130,7 @@ test('Multi-Brain first-contact instructions and preemptive _guidance envelope a
   const intro=await call('atax_intro_documentation');
   assert.equal(intro.status,200);
   assert.equal(intro.payload.result.structuredContent.result.title,'ATAX agent orientation');
-  assert.equal(intro.payload.result.structuredContent.result.version,3);
+  assert.equal(intro.payload.result.structuredContent.result.version,4);
   assert.ok(intro.payload.result.structuredContent._guidance);
   assert.ok(intro.payload.result.structuredContent._guidance.modality);
   assert.ok(Array.isArray(intro.payload.result.structuredContent._guidance.recommendedNextCalls));
@@ -147,7 +147,7 @@ test('canonical read invokes real named Supabase RPC and skills REST, not arbitr
   assert.equal((await call('atax_query_graph',{bogus:5})).payload.result.isError,true);
 });
 test('resources, notifications, malformed JSON-RPC and batch requests',async()=>{
-  const list=await(await post('resources/list')).json();assert.equal(list.result.resources.length,10);
+  const list=await(await post('resources/list')).json();assert.equal(list.result.resources.length,11);
   const read=await(await post('resources/read',{uri:'atax://context/overview'})).json();
   assert.equal(JSON.parse(read.result.contents[0].text).rpc,'agent_context_overview');
   const n=await post('notifications/initialized',{}, {body:{jsonrpc:'2.0',method:'notifications/initialized'}});

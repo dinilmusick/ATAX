@@ -22,7 +22,7 @@ import {codeExecutionTools} from './code-execution-tools.mjs';
 import {themeTools, THEME_PACK_GUIDE} from './theme-tools.mjs';
 import {domainSpaceTools} from './domain-space-tools.mjs';
 import {createModuleTools} from './module-tools.mjs';
-import {getVisualState, getWorkingBrain, getWorkingBrainActiveContext, routeWorkingBrainMounts, listBrains, listWorkingBrainHistory} from './visual-store.mjs';
+import {getVisualState, getWorkingBrain, listWorkingBrains, getWorkingBrainActiveContext, routeWorkingBrainMounts, listBrains, listWorkingBrainHistory, collectGlobalPromotions} from './visual-store.mjs';
 import {createNodeOrchestrator} from './node-orchestrator.mjs';
 import {DUAL_MODALITY_INSTRUCTIONS, withPreemptiveGuidance} from './preemptive-guidance.mjs';
 /** ATAX MCP adapter: stateless JSON-RPC 2.0 / Streamable HTTP, no resident agents. */
@@ -50,17 +50,18 @@ const getOrchestrator = (db, env) => {
 };
 const ATAX_INTRO_DOCUMENTATION = {
   title: 'ATAX agent orientation',
-  version: 3,
+  version: 4,
   purpose: 'ATAX is a persistent state and governance substrate for externally created, transient agents. Supabase is canonical durable state; ATAX does not spawn or schedule agents.',
   architecture: {
     substrate: 'Supabase stores canonical systems, goals, tasks, dependencies, constraints, memories, skills, evidence, work priority and verification state. Chat history is not durable state.',
-    multiBrain: 'Long-Term Brains are durable reusable context snapshots. The temporary Working Brain is the active work context into which relevant Long-Term Brains are mounted. Agents hydrate and work from Working Brain, then consolidate verified durable discoveries into the appropriate Long-Term Brain.',
+    multiBrain: 'Long-Term Brains are durable reusable context snapshots. Working Brains are persistent, user-named workspaces (each with a mandatory human-readable name and topic description) shared across MCP clients for a subject. Select the user-specified or high-confidence matching Working Brain, mount applicable Long-Term Brains into it, work there, and consolidate verified durable discoveries back into the appropriate Long-Term Brain.',
     execution: 'Agents are created externally. Incoming agents hydrate context and skills, resolve applicable work, execute externally, persist evidence, obtain independent verification, reassess, and leave.',
   },
   firstContact: [
-    'Before interpreting any incoming turn, including greetings, casual conversation and clarifications, hydrate the active Working Brain.',
-    'Read this concise orientation and inspect the Working Brain and mounted Long-Term Brains.',
-    'Call atax_domain_space_wake with the current request to retrieve applicable guardrails, failures, open/blocked work, Visions/Goals and capabilities.',
+    'Inspect available Working Brains (atax_visual_brain_working_list or _cortex.availableWorkingBrains) before interpreting or acting on a turn.',
+    'If the user has not specified which Working Brain/workspace to use, ask the user which Working Brain to use—unless you can determine with high confidence from their prompt which Working Brain matches (state it and call atax_visual_brain_working_select).',
+    'Read this orientation and hydrate the selected Working Brain and mounted Long-Term Brains.',
+    'Call atax_domain_space_wake with the current request to retrieve applicable global context/rules, guardrails, failures, open/blocked work, Visions/Goals and capabilities.',
     'Call atax_domain_space_context_pack for focused high-dimensional context; discover and load only the relevant canonical skills.',
     'Resolve the relevant System/Brain and existing Vision/Goal/Task structure before deciding whether the turn is conversational or requires work.',
   ],
@@ -73,15 +74,111 @@ const ATAX_INTRO_DOCUMENTATION = {
   ],
   progressiveDisclosure: {
     intro: 'This document and atax://documentation/intro provide concise static orientation.',
+    systemPrompt: 'Call atax_client_system_prompt_get (or read atax://documentation/system-prompt) to obtain a ready-to-copy system prompt for any MCP client.',
     currentGuidance: 'Read atax://guidance/preemptive when the next strategic move is unclear. Guidance is durable navigational state and should not be repeatedly dumped into ordinary responses.',
     operationDocs: 'Before unfamiliar or mutating operations, inspect the registered module operation, its schema and operation-specific guidance. Load only the relevant skill or supporting documentation.',
   },
   privateCi: 'Use the agent own container for development and local checks. For private-target remote CI, prefer ATAX FMRL disposable public bridge, poll to terminal state, and independently verify deletion/404. Never execute private target code in ATAX or private-repository GitHub Actions.',
 };
 
+function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
+  const workingBrains = listWorkingBrains();
+  const activeWb = workingBrains.find((w) => w.isActive) || workingBrains[0] || null;
+  const longTermBrains = listBrains();
+  const { globalContext = [], globalRules = [] } = collectGlobalPromotions();
+  const isCompact = format === 'compact';
+  const targetLabel = clientName ? `${clientName} (MCP Client)` : 'MCP Client';
+
+  const wbLines = workingBrains.length > 0
+    ? workingBrains.map((wb) => {
+        const desc = wb.description ? ` — ${wb.description}` : '';
+        const activeTag = wb.isActive ? ' [ACTIVE]' : '';
+        return `- **${wb.name}**${activeTag}${desc}`;
+      }).join('\n')
+    : '- (No named Working Brains created yet; ask the user to name one or create one with `atax_visual_brain_working_create`.)';
+
+  const ltLines = longTermBrains.length > 0
+    ? longTermBrains.slice(0, 12).map((b) => `- **${b.name}**${b.description ? ` — ${b.description}` : ''}`).join('\n')
+    : '- (None)';
+
+  const globalRuleLines = globalRules.length > 0
+    ? globalRules.map((r) => `- ${r.ruleText}${r.label ? ` (${r.label})` : ''}`).join('\n')
+    : '- Follow all guardrails returned by `atax_domain_space_wake` and `atax_domain_space_global_inspect`.';
+
+  const globalCtxLines = globalContext.length > 0
+    ? globalContext.map((c) => `- ${c.label ? `**${c.label}**: ` : ''}${c.excerpt}`).join('\n')
+    : '- (No global context excerpts promoted yet.)';
+
+  const sections = [
+    `# ATAX System Instructions for ${targetLabel}`,
+    '',
+    '## 1. What ATAX Is',
+    'ATAX is your persistent state, multi-brain semantic memory, and governance substrate. Chat history is ephemeral; ATAX (backed by Supabase) is the canonical durable source of truth. ATAX does not spawn or schedule agents—you execute externally, persist evidence, and verify results.',
+    '',
+    '## 2. Persistent Working Brains (Workspaces) & Long-Term Brains',
+    '- **Working Brains** are **persistent, user-named workspaces** (each with a mandatory human-readable `name` and topic `description`). Different MCP clients (e.g., Gemini, ChatGPT, Claude) can work on the **same** Working Brain across sessions.',
+    '- **Long-Term Brains** are durable reusable context snapshots mounted (`+add` / `-subtract`) into a Working Brain.',
+    '',
+    '## 3. Mandatory First-Contact & Workspace Selection Protocol',
+    'Before interpreting or acting on any turn (including greetings or clarifications):',
+    '1. **List Working Brains**: Inspect available Working Brains via `atax_visual_brain_working_list` (in `atax_module_visions`).',
+    '2. **Select Workspace (Ask Unless High Confidence)**:',
+    '   - If the user named a Working Brain, select it with `atax_visual_brain_working_select`.',
+    '   - If the user did **not** specify a Working Brain, check their prompt against the Working Brains\' names and descriptions. **Only** auto-select if it is a high-confidence match (and state which workspace you selected).',
+    '   - Otherwise, **ask the user** which Working Brain/workspace to use (listing available names and descriptions, or offering to create a new named Working Brain via `atax_visual_brain_working_create` with a `name` and `description`).',
+    '3. **Hydrate**: Read `atax_intro_documentation`, call `atax_domain_space_wake` for guardrails, global rules/context, and open work, and call `atax_domain_space_context_pack` for focused task context.',
+    '',
+    '## 4. Current Working Brains Snapshot (Query Live for Updates)',
+    wbLines,
+    '',
+    '## 5. Active Global Rules & Context',
+    '### Global Rules',
+    globalRuleLines,
+  ];
+
+  if (!isCompact) {
+    sections.push(
+      '',
+      '### Global Context',
+      globalCtxLines,
+      '',
+      '### Available Long-Term Brains',
+      ltLines,
+      '',
+      '## 6. Execution, Brain Design & Verification Rules',
+      '- Reuse existing `System -> Vision -> Goal -> Task` structure before creating new nodes.',
+      '- When creating or expanding a Brain, design both semantic structure (tags, provenance, confidence) and a clean, non-overlapping visual canvas (titled sticky notes, labeled group boxes, explicit edges).',
+      '- Separate verified repository/tool facts from user-stated claims and unknowns.',
+      '- Never claim a file, PR, CI check, or Brain element was created, updated, or verified without re-reading the saved state from ATAX.',
+    );
+  }
+
+  return {
+    title: 'ATAX MCP Client System Instructions',
+    version: 1,
+    format: isCompact ? 'compact' : 'full',
+    clientName: clientName || null,
+    activeWorkingBrainId: activeWb?.id || null,
+    workingBrainsCount: workingBrains.length,
+    workingBrains: workingBrains.map((w) => ({
+      id: w.id,
+      name: w.name,
+      description: w.description || '',
+      isActive: Boolean(w.isActive),
+    })),
+    globalContextCount: globalContext.length,
+    globalRulesCount: globalRules.length,
+    systemPrompt: sections.join('\n'),
+  };
+}
+
 const TOOLS = [...computeTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...unifiedTools,
 
   tool('atax_intro_documentation', 'Read the concise current ATAX operating orientation and mandatory first-contact protocol.', 'atax:read', one('intro', {}), () => ATAX_INTRO_DOCUMENTATION),
+  tool('atax_client_system_prompt_get', 'Generate a ready-to-copy system prompt / memory instructions for any MCP client (explaining ATAX, workspace selection rules, first-contact hydration, and active global rules).', 'atax:read', one('client system prompt', {
+    format: { type: 'string', enum: ['full', 'compact'], description: 'Prompt detail level (default full)' },
+    client_name: S.text('Optional target MCP client name (e.g. Gemini, ChatGPT, Claude)', 80),
+  }), (a) => buildClientSystemPrompt({ format: a.format || 'full', clientName: a.client_name || null })),
   tool('atax_upsert_node', 'Create or update any WorkNode (vision, goal, or task). Visions and goals with autoDecompose=true immediately dispatch background decomposition.', 'atax:write', one('upsert node', {
     id: S.text('Optional existing WorkNode UUID to update', 36),
     nodeKey: S.text('Optional readable WorkNode key', 160),
@@ -149,6 +246,7 @@ TOOLS.push(...githubTools,...githubCodespacesTools,...providerTools,...neonTools
 const byName = new Map(TOOLS.map(t=>[t.name,t]));
 const resourceDefs = [
   {uri:'atax://documentation/intro',name:'ATAX agent introduction',mimeType:'application/json',description:'Concise strategy-first operating manual for agents'},
+  {uri:'atax://documentation/system-prompt',name:'ATAX client system prompt',mimeType:'application/json',description:'Ready-to-copy system instructions for MCP clients including workspace selection and global rules'},
   {uri:'atax://guidance/preemptive',name:'ATAX preemptive guidance',mimeType:'application/json',description:'On-demand current strategic guidance; intentionally not injected into ordinary tool responses'},
   {uri:'atax://context/overview',name:'Canonical ATAX context',mimeType:'application/json',description:'Live Supabase context and current work'},
   {uri:'atax://goals/overview',name:'Goal and task ledger',mimeType:'application/json',description:'Live canonical goal/task graph'},
@@ -345,12 +443,17 @@ async function runCall(name,args,principal,env,fetcher){
         effectiveToolName === 'atax_visual_brain_working_eject' ||
         effectiveToolName === 'atax_visual_brain_working_unmount' ||
         effectiveToolName === 'atax_visual_brain_working_route' ||
-        effectiveToolName === 'atax_visual_brain_working_consolidate';
+        effectiveToolName === 'atax_visual_brain_working_consolidate' ||
+        effectiveToolName === 'atax_visual_brain_working_select' ||
+        effectiveToolName === 'atax_visual_brain_working_create' ||
+        effectiveToolName === 'atax_visual_brain_working_list' ||
+        effectiveToolName === 'atax_visual_brain_working_update';
       const routingSummary = !skipAutoRoute
         ? routeWorkingBrainMounts({ args: effectiveArgs }, { persist: true })
         : null;
       cortexState = {
         workingBrain: getWorkingBrain(),
+        workingBrains: listWorkingBrains(),
         workingBrainContext: getWorkingBrainActiveContext({ persist: false }),
         routingSummary,
         brains: listBrains(),
@@ -422,6 +525,7 @@ async function routeRpc(msg,principal,env,fetcher){
       if(params.uri==='atax://context/overview')result=await db.rpc('agent_context_overview',{});
       else if(params.uri==='atax://goals/overview')result=await db.rpc('goal_ledger_overview',{tags_in:null});
       else if(params.uri==='atax://documentation/intro')result=ATAX_INTRO_DOCUMENTATION;
+      else if(params.uri==='atax://documentation/system-prompt')result=buildClientSystemPrompt({format:'full'});
       else if(params.uri==='atax://guidance/preemptive')result=await db.rpc('atax_mcp_preemptive_guidance_get_v1',{owner_subject_in:principal.id});
       else if(params.uri==='atax://guides/github-workflows')result=githubGuide;
       else if(params.uri==='atax://guides/theme-packs')result=THEME_PACK_GUIDE;
@@ -455,12 +559,14 @@ async function routeRpc(msg,principal,env,fetcher){
   }
   if(msg.method==='prompts/list')return ok(id,{prompts:canonicalOwner(principal,env)?[
     {name:'atax-introduction',description:'Orient an agent to ATAX strategic planning, graph navigation and on-demand preemptive guidance',arguments:[]},
+    {name:'atax-system-prompt',description:'Ready-to-copy system instructions for configuring an MCP client with ATAX',arguments:[]},
     {name:'atax-github-workflow',description:'Guide for permanent GitHub repository creation and disposable FMRL private CI',arguments:[]},
     {name:'atax-theme-pack',description:'Guide an AI agent through creating and storing a complete ATAX theme pack in Supabase Storage',arguments:[]}
   ]:[]});
   if(msg.method==='prompts/get'){
     if(!canonicalOwner(principal,env))return err(id,-32003,'Canonical ATAX owner required');
     if(params.name==='atax-introduction')return ok(id,{description:ATAX_INTRO_DOCUMENTATION.title,messages:[{role:'user',content:{type:'text',text:JSON.stringify(ATAX_INTRO_DOCUMENTATION)}}]});
+    if(params.name==='atax-system-prompt')return ok(id,{description:'ATAX MCP Client System Instructions',messages:[{role:'user',content:{type:'text',text:buildClientSystemPrompt({format:'full'}).systemPrompt}}]});
     if(params.name==='atax-theme-pack')return ok(id,{description:THEME_PACK_GUIDE.title,messages:[{role:'user',content:{type:'text',text:JSON.stringify(THEME_PACK_GUIDE)}}]});
     if(params.name!=='atax-github-workflow')return err(id,-32602,'Unknown prompt');
     return ok(id,{description:githubGuide.title,messages:[{role:'user',content:{type:'text',text:JSON.stringify(githubGuide)}}]});

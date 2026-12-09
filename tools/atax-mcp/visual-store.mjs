@@ -151,6 +151,8 @@ function defaultState() {
     coRecallEdges: [],
     brains: [],
     workingBrain: null,
+    workingBrains: [],
+    activeWorkingBrainId: null,
     workingBrainHistory: [],
     nodeSeeds: {},
     ataxGitHubAccount: {
@@ -236,6 +238,7 @@ export function hasMeaningfulVisualState(candidate = storeState) {
     'customCapabilities',
     'deletedCapabilityIds',
     'brains',
+    'workingBrains',
     'workingBrainHistory',
   ];
   for (const key of arrayFields) {
@@ -346,7 +349,20 @@ function normalizeFullState(parsed) {
         : null,
     coRecallEdges: Array.isArray(parsed.coRecallEdges) ? parsed.coRecallEdges : base.coRecallEdges,
     brains: Array.isArray(parsed.brains) ? parsed.brains : base.brains,
-    workingBrain: parsed.workingBrain && typeof parsed.workingBrain === 'object' && !Array.isArray(parsed.workingBrain) ? parsed.workingBrain : null,
+    ...(() => {
+      const rawSingle = parsed.workingBrain && typeof parsed.workingBrain === 'object' && !Array.isArray(parsed.workingBrain) && parsed.workingBrain.id
+        ? parsed.workingBrain
+        : null;
+      const rawList = Array.isArray(parsed.workingBrains)
+        ? parsed.workingBrains.filter((w) => w && typeof w === 'object' && !Array.isArray(w) && w.id)
+        : [];
+      const workingBrains = rawList.length > 0 ? rawList : (rawSingle ? [rawSingle] : []);
+      const activeId = typeof parsed.activeWorkingBrainId === 'string' && workingBrains.some((w) => w.id === parsed.activeWorkingBrainId)
+        ? parsed.activeWorkingBrainId
+        : (rawSingle && workingBrains.some((w) => w.id === rawSingle.id) ? rawSingle.id : (workingBrains[0]?.id || null));
+      const workingBrain = workingBrains.find((w) => w.id === activeId) || rawSingle || null;
+      return { workingBrain, workingBrains, activeWorkingBrainId: activeId };
+    })(),
     workingBrainHistory: pruneEpisodicHistory(Array.isArray(parsed.workingBrainHistory) ? parsed.workingBrainHistory : []),
     nodeSeeds:
       parsed.nodeSeeds && typeof parsed.nodeSeeds === 'object' && !Array.isArray(parsed.nodeSeeds)
@@ -451,7 +467,18 @@ export function setVisualState(incoming) {
     agentAttention: incoming.agentAttention !== undefined ? incoming.agentAttention : storeState.agentAttention,
     coRecallEdges: Array.isArray(incoming.coRecallEdges) ? incoming.coRecallEdges : storeState.coRecallEdges,
     brains: Array.isArray(incoming.brains) ? incoming.brains : storeState.brains,
-    workingBrain: incoming.workingBrain !== undefined ? incoming.workingBrain : storeState.workingBrain,
+    ...(() => {
+      const nextList = Array.isArray(incoming.workingBrains)
+        ? incoming.workingBrains.filter((w) => w && typeof w === 'object' && !Array.isArray(w) && w.id)
+        : (Array.isArray(storeState.workingBrains) ? storeState.workingBrains : []);
+      const nextSingle = incoming.workingBrain !== undefined ? incoming.workingBrain : storeState.workingBrain;
+      const mergedList = nextList.length > 0 ? nextList : (nextSingle && nextSingle.id ? [nextSingle] : []);
+      const nextActiveId = typeof incoming.activeWorkingBrainId === 'string' && mergedList.some((w) => w.id === incoming.activeWorkingBrainId)
+        ? incoming.activeWorkingBrainId
+        : (nextSingle && mergedList.some((w) => w.id === nextSingle.id) ? nextSingle.id : (storeState.activeWorkingBrainId || mergedList[0]?.id || null));
+      const activeRec = mergedList.find((w) => w.id === nextActiveId) || nextSingle || null;
+      return { workingBrain: activeRec, workingBrains: mergedList, activeWorkingBrainId: nextActiveId };
+    })(),
     workingBrainHistory: Array.isArray(incoming.workingBrainHistory)
       ? pruneEpisodicHistory(incoming.workingBrainHistory)
       : storeState.workingBrainHistory,
@@ -3870,9 +3897,10 @@ export function resolveBrainScopeKey(brainId) {
   if (clean === 'working' || clean === 'working_brain' || clean === 'working-brain') {
     return ensureWorkingBrainRecord().scopeKey;
   }
-  const wb = storeState.workingBrain;
-  if (wb && (clean === wb.id || clean === wb.scopeKey)) {
-    return wb.scopeKey;
+  const matchedWb = (storeState.workingBrains || []).find((w) => w && (clean === w.id || clean === w.scopeKey))
+    || (storeState.workingBrain && (clean === storeState.workingBrain.id || clean === storeState.workingBrain.scopeKey) ? storeState.workingBrain : null);
+  if (matchedWb) {
+    return matchedWb.scopeKey;
   }
   if (clean.startsWith('visions:')) return clean;
   const existing = (storeState.brains || []).find((b) => b.id === clean);
@@ -4357,7 +4385,8 @@ export function computeScopeFabricAndGhostWires(scopeKey, externalNodes = [], op
 
   const allNodes = Array.from(byId.values());
 
-  const wb = storeState.workingBrain;
+  const wb = (storeState.workingBrains || []).find((w) => w && w.scopeKey === key)
+    || (storeState.workingBrain && storeState.workingBrain.scopeKey === key ? storeState.workingBrain : null);
   const isWorkingScope = Boolean(wb && wb.scopeKey === key);
   const matchingLongTerm = !isWorkingScope
     ? (storeState.brains || []).find((b) => b.scopeKey === key)
@@ -4638,7 +4667,7 @@ export function reconcileScopeSemanticSpace(scopeKey, options = {}) {
 }
 
 export function getWorkingBrainActiveContext(options = {}) {
-  const wb = ensureWorkingBrainRecord();
+  const wb = ensureWorkingBrainRecord(options.workingBrainId || null);
   const reconciled = reconcileScopeSemanticSpace(wb.scopeKey, {
     persist: options.persist === true,
     capabilities: options.capabilities,
@@ -5111,28 +5140,154 @@ function createFreshWorkingBrainRecord(overrides = {}) {
   };
 }
 
-function ensureWorkingBrainRecord() {
-  if (!storeState.workingBrain || typeof storeState.workingBrain !== 'object' || !storeState.workingBrain.id) {
-    storeState.workingBrain = createFreshWorkingBrainRecord();
+function normalizeWorkingBrainRecord(wb) {
+  if (!wb || typeof wb !== 'object') return null;
+  if (!Array.isArray(wb.mounts)) wb.mounts = [];
+  if (!Array.isArray(wb.masks)) wb.masks = [];
+  if (!['off', 'suggest', 'auto'].includes(wb.autoMountMode)) wb.autoMountMode = 'auto';
+  if (typeof wb.name !== 'string' || !wb.name.trim()) wb.name = 'Working Brain';
+  if (typeof wb.description !== 'string') wb.description = '';
+  wb.kind = 'working';
+  return wb;
+}
+
+function syncActiveWorkingBrain(wb) {
+  storeState.activeWorkingBrainId = wb.id;
+  storeState.workingBrain = wb;
+  return wb;
+}
+
+function ensureWorkingBrainRecord(workingBrainId = null) {
+  if (!Array.isArray(storeState.workingBrains)) {
+    storeState.workingBrains = [];
   }
-  if (!Array.isArray(storeState.workingBrain.mounts)) {
-    storeState.workingBrain.mounts = [];
+  if (storeState.workingBrains.length === 0 && storeState.workingBrain && typeof storeState.workingBrain === 'object' && storeState.workingBrain.id) {
+    storeState.workingBrains.push(normalizeWorkingBrainRecord(storeState.workingBrain));
   }
-  if (!Array.isArray(storeState.workingBrain.masks)) {
-    storeState.workingBrain.masks = [];
+  if (storeState.workingBrains.length === 0) {
+    const fresh = createFreshWorkingBrainRecord();
+    storeState.workingBrains.push(fresh);
+    syncActiveWorkingBrain(fresh);
   }
-  if (!['off', 'suggest', 'auto'].includes(storeState.workingBrain.autoMountMode)) {
-    storeState.workingBrain.autoMountMode = 'auto';
+  for (const rec of storeState.workingBrains) {
+    normalizeWorkingBrainRecord(rec);
   }
-  return storeState.workingBrain;
+
+  const cleanTarget = typeof workingBrainId === 'string' ? workingBrainId.trim() : '';
+  if (cleanTarget && !['working', 'working_brain', 'working-brain'].includes(cleanTarget)) {
+    const targetLower = cleanTarget.toLowerCase();
+    const matched = storeState.workingBrains.find((w) => w.id === cleanTarget || w.scopeKey === cleanTarget)
+      || storeState.workingBrains.find((w) => String(w.name || '').trim().toLowerCase() === targetLower);
+    if (!matched) {
+      throw new Error(`Working Brain not found: ${cleanTarget}`);
+    }
+    return matched;
+  }
+
+  let active = storeState.workingBrains.find((w) => w.id === storeState.activeWorkingBrainId)
+    || (storeState.workingBrain?.id ? storeState.workingBrains.find((w) => w.id === storeState.workingBrain.id) : null)
+    || storeState.workingBrains[0];
+  syncActiveWorkingBrain(active);
+  return active;
+}
+
+export function listWorkingBrains() {
+  const active = ensureWorkingBrainRecord();
+  return (storeState.workingBrains || []).map((wb) => ({
+    ...buildBrainSummary(wb),
+    kind: 'working',
+    isActive: wb.id === active.id,
+    autoMountMode: wb.autoMountMode || 'auto',
+    mounts: wb.mounts || [],
+    masks: wb.masks || [],
+  }));
+}
+
+export function createWorkingBrain(input = {}) {
+  ensureWorkingBrainRecord();
+  const name = typeof input.name === 'string' ? input.name.trim().slice(0, 120) : '';
+  if (!name) {
+    throw new Error('Working Brain name is required.');
+  }
+  if ((storeState.workingBrains || []).some((w) => String(w.name || '').trim().toLowerCase() === name.toLowerCase())) {
+    throw new Error(`A Working Brain named "${name}" already exists.`);
+  }
+  const description = typeof input.description === 'string' ? input.description.trim().slice(0, 512) : '';
+  const created = createFreshWorkingBrainRecord({
+    name,
+    description,
+    color: input.color,
+    tags: input.tags,
+    autoMountMode: input.autoMountMode ?? input.auto_mount_mode,
+  });
+  storeState.workingBrains.push(created);
+  if (input.select !== false) {
+    syncActiveWorkingBrain(created);
+  }
+  saveStoreToDisk();
+  return {
+    created: true,
+    workingBrain: getWorkingBrain(created.id),
+    workingBrains: listWorkingBrains(),
+    activeWorkingBrainId: storeState.activeWorkingBrainId,
+  };
+}
+
+export function updateWorkingBrain(idOrName, updates = {}) {
+  const wb = ensureWorkingBrainRecord(idOrName);
+  if (typeof updates.name === 'string') {
+    const nextName = updates.name.trim().slice(0, 120);
+    if (!nextName) throw new Error('Working Brain name cannot be empty.');
+    const duplicate = (storeState.workingBrains || []).find(
+      (w) => w.id !== wb.id && String(w.name || '').trim().toLowerCase() === nextName.toLowerCase(),
+    );
+    if (duplicate) throw new Error(`A Working Brain named "${nextName}" already exists.`);
+    wb.name = nextName;
+  }
+  if (typeof updates.description === 'string') {
+    wb.description = updates.description.trim().slice(0, 512);
+  }
+  if (typeof updates.color === 'string' && updates.color.trim()) {
+    wb.color = updates.color.trim().slice(0, 32);
+  }
+  if (Array.isArray(updates.tags)) {
+    wb.tags = updates.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 16);
+  }
+  const modeVal = updates.autoMountMode ?? updates.auto_mount_mode;
+  if (modeVal && ['off', 'suggest', 'auto'].includes(modeVal)) {
+    wb.autoMountMode = modeVal;
+  }
+  wb.updatedAt = new Date().toISOString();
+  saveStoreToDisk();
+  return {
+    updated: true,
+    workingBrain: getWorkingBrain(wb.id),
+    workingBrains: listWorkingBrains(),
+  };
+}
+
+export function selectWorkingBrain(idOrName) {
+  const wb = ensureWorkingBrainRecord(idOrName);
+  syncActiveWorkingBrain(wb);
+  saveStoreToDisk();
+  return {
+    selected: true,
+    workingBrain: getWorkingBrain(wb.id),
+    activeContext: getWorkingBrainActiveContext({ workingBrainId: wb.id, persist: false }),
+    workingBrains: listWorkingBrains(),
+  };
 }
 
 export function getBrainDefinition(idOrScopeKey) {
   const key = String(idOrScopeKey || '').trim();
   if (!key) return null;
 
-  const wb = storeState.workingBrain;
-  if (wb && (wb.id === key || wb.scopeKey === key || key === 'working')) {
+  const wbList = Array.isArray(storeState.workingBrains) ? storeState.workingBrains : [];
+  const wb = key === 'working'
+    ? ensureWorkingBrainRecord()
+    : (wbList.find((w) => w.id === key || w.scopeKey === key)
+      || (storeState.workingBrain && (storeState.workingBrain.id === key || storeState.workingBrain.scopeKey === key) ? storeState.workingBrain : null));
+  if (wb) {
     const graphSlice = collectGraphSliceForScope(wb.scopeKey);
     const { fabric } = computeScopeFabricAndGhostWires(wb.scopeKey);
     const distortion = extractSparseDistortionDelta(fabric);
@@ -5153,13 +5308,14 @@ export function getBrainDefinition(idOrScopeKey) {
   return buildBrainDefinition({ ...longTerm, kind: 'long_term' }, graphSlice, fabric);
 }
 
-export function getWorkingBrain() {
-  const wb = ensureWorkingBrainRecord();
+export function getWorkingBrain(workingBrainId = null) {
+  const wb = ensureWorkingBrainRecord(workingBrainId);
   const def = getBrainDefinition(wb.id);
   const summary = buildBrainSummary(wb);
   return {
     ...summary,
     kind: 'working',
+    isActive: wb.id === storeState.activeWorkingBrainId,
     autoMountMode: wb.autoMountMode || 'auto',
     mounts: wb.mounts || [],
     masks: wb.masks || [],
@@ -5169,7 +5325,7 @@ export function getWorkingBrain() {
 }
 
 export function mountBrainIntoWorking(input = {}) {
-  const wb = ensureWorkingBrainRecord();
+  const wb = ensureWorkingBrainRecord(input.workingBrainId || input.working_brain_id || null);
   const brainId = String(input.brainId || input.id || '').trim();
   if (!brainId) throw new Error('brainId is required to mount into Working Brain.');
   const target = getBrain(brainId);
@@ -5199,11 +5355,11 @@ export function mountBrainIntoWorking(input = {}) {
   }
   wb.updatedAt = new Date().toISOString();
   saveStoreToDisk();
-  return getWorkingBrain();
+  return getWorkingBrain(wb.id);
 }
 
-export function unmountBrainFromWorking(brainId) {
-  const wb = ensureWorkingBrainRecord();
+export function unmountBrainFromWorking(brainId, workingBrainId = null) {
+  const wb = ensureWorkingBrainRecord(workingBrainId);
   const cleanId = String(brainId || '').trim();
   const before = wb.mounts.length;
   wb.mounts = wb.mounts.filter((m) => m.brainId !== cleanId);
@@ -5212,11 +5368,11 @@ export function unmountBrainFromWorking(brainId) {
     wb.updatedAt = new Date().toISOString();
     saveStoreToDisk();
   }
-  return getWorkingBrain();
+  return getWorkingBrain(wb.id);
 }
 
 export function upsertWorkingBrainMask(input = {}) {
-  const wb = ensureWorkingBrainRecord();
+  const wb = ensureWorkingBrainRecord(input.workingBrainId || input.working_brain_id || null);
   const mask = normalizeBrainMask(input);
   if (!mask || mask.anchorTags.length === 0) {
     throw new Error('At least one anchor tag is required to define a semantic zone mask.');
@@ -5229,18 +5385,18 @@ export function upsertWorkingBrainMask(input = {}) {
   }
   wb.updatedAt = new Date().toISOString();
   saveStoreToDisk();
-  return { mask: wb.masks.find((m) => m.id === mask.id), workingBrain: getWorkingBrain() };
+  return { mask: wb.masks.find((m) => m.id === mask.id), workingBrain: getWorkingBrain(wb.id) };
 }
 
-export function deleteWorkingBrainMask(maskId) {
-  const wb = ensureWorkingBrainRecord();
+export function deleteWorkingBrainMask(maskId, workingBrainId = null) {
+  const wb = ensureWorkingBrainRecord(workingBrainId);
   const cleanId = String(maskId || '').trim();
   const before = wb.masks.length;
   wb.masks = wb.masks.filter((m) => m.id !== cleanId);
   if (wb.masks.length === before) return null;
   wb.updatedAt = new Date().toISOString();
   saveStoreToDisk();
-  return { deleted: true, id: cleanId, workingBrain: getWorkingBrain() };
+  return { deleted: true, id: cleanId, workingBrain: getWorkingBrain(wb.id) };
 }
 
 export function listWorkingBrainHistory() {
@@ -5271,7 +5427,7 @@ export function listWorkingBrainHistory() {
 }
 
 export function ejectWorkingBrain(options = {}) {
-  const current = ensureWorkingBrainRecord();
+  const current = ensureWorkingBrainRecord(options.workingBrainId || options.working_brain_id || null);
   const def = getBrainDefinition(current.id);
   const nowMs = Date.now();
   const archivedAt = new Date(nowMs).toISOString();
@@ -5303,22 +5459,39 @@ export function ejectWorkingBrain(options = {}) {
   }
 
   clearScopeGraphData(current.scopeKey);
-  storeState.workingBrain = createFreshWorkingBrainRecord({
-    name: options.nextName || 'Working Brain',
-    description: options.nextDescription,
-  });
+  const idxInList = (storeState.workingBrains || []).findIndex((w) => w.id === current.id);
+  if (options.deleteWorkspace === true && (storeState.workingBrains || []).length > 1) {
+    storeState.workingBrains = storeState.workingBrains.filter((w) => w.id !== current.id);
+    if (storeState.activeWorkingBrainId === current.id) {
+      syncActiveWorkingBrain(storeState.workingBrains[0]);
+    }
+  } else {
+    const fresh = createFreshWorkingBrainRecord({
+      name: options.nextName || 'Working Brain',
+      description: options.nextDescription,
+    });
+    if (idxInList >= 0) {
+      storeState.workingBrains[idxInList] = fresh;
+    } else {
+      storeState.workingBrains.push(fresh);
+    }
+    if (storeState.activeWorkingBrainId === current.id || !storeState.activeWorkingBrainId) {
+      syncActiveWorkingBrain(fresh);
+    }
+  }
   saveStoreToDisk();
 
   return {
     ejected: true,
     archived: archivedEntry,
     workingBrain: getWorkingBrain(),
+    workingBrains: listWorkingBrains(),
     history: listWorkingBrainHistory(),
   };
 }
 
 export function promoteWorkingBrainToLongTerm(input = {}) {
-  const wb = ensureWorkingBrainRecord();
+  const wb = ensureWorkingBrainRecord(input.workingBrainId || input.working_brain_id || null);
   const def = getBrainDefinition(wb.id);
   const name = typeof input.name === 'string' && input.name.trim()
     ? input.name.trim().slice(0, 120)
@@ -5411,7 +5584,13 @@ export function restoreWorkingBrainFromHistory(historyId) {
     mounts: target.mounts || [],
     masks: target.masks || [],
   });
-  storeState.workingBrain = restored;
+  const restoreIdx = (storeState.workingBrains || []).findIndex((w) => w.id === current.id);
+  if (restoreIdx >= 0) {
+    storeState.workingBrains[restoreIdx] = restored;
+  } else {
+    storeState.workingBrains.push(restored);
+  }
+  syncActiveWorkingBrain(restored);
   storeState.workingBrainHistory = nextHistory;
   if (target.graph) {
     hydrateScopeGraphData(restored.scopeKey, target.graph);
@@ -5420,7 +5599,8 @@ export function restoreWorkingBrainFromHistory(historyId) {
 
   return {
     restored: true,
-    workingBrain: getWorkingBrain(),
+    workingBrain: getWorkingBrain(restored.id),
+    workingBrains: listWorkingBrains(),
     history: listWorkingBrainHistory(),
   };
 }
@@ -5432,13 +5612,13 @@ const ROUTER_STOP_WORDS = new Set([
   'visual', 'atax', 'true', 'false', 'null', 'none', 'all', 'use', 'using',
 ]);
 
-export function setWorkingBrainAutoMountMode(mode) {
-  const wb = ensureWorkingBrainRecord();
+export function setWorkingBrainAutoMountMode(mode, workingBrainId = null) {
+  const wb = ensureWorkingBrainRecord(workingBrainId);
   const normalized = mode === 'off' || mode === 'suggest' ? mode : 'auto';
   wb.autoMountMode = normalized;
   wb.updatedAt = new Date().toISOString();
   saveStoreToDisk();
-  return getWorkingBrain();
+  return getWorkingBrain(wb.id);
 }
 
 function extractSignalTagsForBrainRouter(signal = {}, wb = null) {
@@ -5505,7 +5685,7 @@ function extractSignalTagsForBrainRouter(signal = {}, wb = null) {
  * 64D Spatial Brain Router with Attention Decay, Guardrail Triggers, and Rule-Set Conflict Detection.
  */
 export function routeWorkingBrainMounts(signal = {}, options = {}) {
-  const wb = ensureWorkingBrainRecord();
+  const wb = ensureWorkingBrainRecord(options.workingBrainId || signal.workingBrainId || null);
   const mode = options.mode || wb.autoMountMode || 'auto';
   const dryRun = options.dryRun === true || mode !== 'auto';
   const defaultThreshold = Number.isFinite(options.defaultThreshold) ? Number(options.defaultThreshold) : 0.48;
@@ -5717,7 +5897,7 @@ export function routeWorkingBrainMounts(signal = {}, options = {}) {
     unmounted,
     ruleConflicts,
     scoredBrains: scoredBrains.slice(0, 12).map(({ brain, ...rest }) => rest),
-    workingBrain: getWorkingBrain(),
+    workingBrain: getWorkingBrain(wb.id),
   };
 }
 
@@ -5728,7 +5908,7 @@ export function routeWorkingBrainMounts(signal = {}, options = {}) {
  * existing Long-Term Brain without overwriting existing knowledge.
  */
 export function consolidateWorkingBrainToLongTerm(targetBrainId = '', options = {}) {
-  const wb = ensureWorkingBrainRecord();
+  const wb = ensureWorkingBrainRecord(options.workingBrainId || null);
   const dryRun = options.dryRun === true;
 
   const resolvedTargetId = String(targetBrainId || '').trim();
