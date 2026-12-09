@@ -454,8 +454,11 @@ async function runCall(name,args,principal,env,fetcher,options={}){
       if (result && typeof result === 'object' && result.isError === true) return result;
       return { structuredContent: { result } };
     }
-    let queueState = name === 'atax_query_graph' ? result : {};
-    if (name !== 'atax_query_graph') {
+    if (result && typeof result === 'object' && result.isError === true && Array.isArray(result.content)) return result;
+    let queueState = (name === 'atax_query_graph' || (result && typeof result === 'object' && result.metrics && typeof result.metrics === 'object'))
+      ? result
+      : {};
+    if (!queueState?.metrics) {
       const orch = env?.__orchestrator;
       if (orch && !orch._useRemoteRpc?.()) {
         queueState = await orch.queryGraph({ includeSockets: false });
