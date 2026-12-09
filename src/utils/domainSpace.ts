@@ -1829,6 +1829,7 @@ export interface ProximityAutoEdgeNodeInput {
   noteType?: string;
   isHeartbeat?: boolean;
   isProxy?: boolean;
+  allowProximity?: boolean;
   domainTags?: ReadonlyArray<string>;
   x: number;
   y: number;
@@ -1907,7 +1908,7 @@ export function computeProximityAutoEdges(
       n.id &&
       n.kind === 'sticky_note' &&
       !n.isHeartbeat &&
-      !n.isProxy
+      (!n.isProxy || n.allowProximity === true)
   );
   const capabilityNodes = nodes.filter(
     (n) => n && n.id && n.kind === 'capability'
