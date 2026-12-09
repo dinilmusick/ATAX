@@ -74,6 +74,10 @@ import {
   updateBrain,
   deleteBrain,
   getBrainDefinition,
+  listWorkingBrains,
+  createWorkingBrain,
+  updateWorkingBrain,
+  selectWorkingBrain,
   getWorkingBrain,
   mountBrainIntoWorking,
   unmountBrainFromWorking,
@@ -1998,56 +2002,147 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_brain_working_get',
-    'Get the active temporary Working Brain with its mounted long-term Brain distortions (add/subtract) and 30-day episodic history',
+    'atax_visual_brain_working_list',
+    'List all persistent named Working Brains (user workspaces) with their descriptions, active status, mounted Long-Term Brains, and node counts',
     'atax:read',
-    one('get working brain', {}, []),
-    async () => ({
-      workingBrain: getWorkingBrain(),
-      activeContext: getWorkingBrainActiveContext({ persist: false }),
-      history: listWorkingBrainHistory(),
+    one('list working brains', {}, []),
+    async () => {
+      const workingBrains = listWorkingBrains();
+      const active = workingBrains.find((w) => w.isActive) || workingBrains[0] || null;
+      return {
+        count: workingBrains.length,
+        activeWorkingBrainId: active?.id || null,
+        workingBrains,
+        history: listWorkingBrainHistory(),
+      };
+    }
+  ),
+  tool(
+    'atax_visual_brain_working_create',
+    'Create a new persistent, named Working Brain (user workspace) with a mandatory human-readable name and topic description',
+    'atax:write',
+    one('create working brain workspace', {
+      name: S.text('Mandatory human-readable workspace name (easy to mention to MCP clients)', 120),
+      description: S.text('Description of the topic/subject worked on in this Working Brain', 512),
+      color: S.optText('Optional hex accent color', 32),
+      tags: { type: 'array', maxItems: 16, items: { type: 'string', maxLength: 80 }, description: 'Optional workspace tags' },
+      auto_mount_mode: { type: 'string', enum: ['off', 'suggest', 'auto'], description: 'Auto-mount mode (default auto)' },
+      select: S.bool('Whether to immediately activate this Working Brain (default true)'),
+    }, ['name', 'description']),
+    async (args) => createWorkingBrain({
+      name: args.name,
+      description: args.description,
+      color: args.color,
+      tags: args.tags,
+      autoMountMode: args.auto_mount_mode,
+      select: args.select,
     })
   ),
   tool(
+    'atax_visual_brain_working_update',
+    'Update an existing Working Brain name, description, color, tags, or auto_mount_mode',
+    'atax:write',
+    one('update working brain workspace', {
+      working_brain: S.text('Working Brain ID, scopeKey, or current name', 120),
+      name: S.optText('Updated human-readable workspace name', 120),
+      description: S.optText('Updated topic/subject description', 512),
+      color: S.optText('Updated hex accent color', 32),
+      tags: { type: 'array', maxItems: 16, items: { type: 'string', maxLength: 80 }, description: 'Updated workspace tags' },
+      auto_mount_mode: { type: 'string', enum: ['off', 'suggest', 'auto'], description: 'Updated auto-mount mode' },
+    }, ['working_brain']),
+    async (args) => updateWorkingBrain(args.working_brain, {
+      name: args.name,
+      description: args.description,
+      color: args.color,
+      tags: args.tags,
+      autoMountMode: args.auto_mount_mode,
+    })
+  ),
+  tool(
+    'atax_visual_brain_working_select',
+    'Select/activate a persistent Working Brain workspace by ID, scopeKey, or human-readable name',
+    'atax:write',
+    one('select active working brain', {
+      working_brain: S.text('Working Brain ID, scopeKey, or human-readable name', 120),
+    }, ['working_brain']),
+    async (args) => selectWorkingBrain(args.working_brain)
+  ),
+  tool(
+    'atax_visual_brain_working_get',
+    'Get the active (or specified) persistent Working Brain with its mounted long-term Brain distortions, all available Working Brains, and 30-day episodic history',
+    'atax:read',
+    one('get working brain', {
+      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+    }, []),
+    async (args) => {
+      const wb = getWorkingBrain(args.working_brain || null);
+      return {
+        workingBrain: wb,
+        workingBrains: listWorkingBrains(),
+        activeContext: getWorkingBrainActiveContext({ workingBrainId: wb.id, persist: false }),
+        history: listWorkingBrainHistory(),
+      };
+    }
+  ),
+  tool(
     'atax_visual_brain_working_mount',
-    'Mount a long-term Brain into the Working Brain to add (+weight) or subtract (-weight) its 64D semantic distortion',
+    'Mount a long-term Brain into the active (or specified) Working Brain to add (+weight) or subtract (-weight) its 64D semantic distortion',
     'atax:write',
     one('mount brain into working brain', {
       brain_id: S.text('Long-term Brain ID to mount', 120),
+      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
       op: { type: 'string', enum: ['add', 'subtract'], description: 'Combine distortion ("add") or remove/oppose it ("subtract")' },
       weight: { type: 'number', minimum: 0.1, maximum: 2.0, description: 'Distortion blend weight (default 1.0)' },
     }, ['brain_id']),
     async (args) => ({
       mounted: true,
-      workingBrain: mountBrainIntoWorking({ brainId: args.brain_id, op: args.op || 'add', weight: args.weight ?? 1.0 }),
+      workingBrain: mountBrainIntoWorking({
+        brainId: args.brain_id,
+        workingBrainId: args.working_brain || null,
+        op: args.op || 'add',
+        weight: args.weight ?? 1.0,
+      }),
     })
   ),
   tool(
     'atax_visual_brain_working_unmount',
-    'Unmount a previously mounted long-term Brain from the Working Brain',
+    'Unmount a previously mounted long-term Brain from the active (or specified) Working Brain',
     'atax:write',
-    one('unmount brain from working brain', { brain_id: S.text('Mounted Brain ID to remove', 120) }, ['brain_id']),
+    one('unmount brain from working brain', {
+      brain_id: S.text('Mounted Brain ID to remove', 120),
+      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+    }, ['brain_id']),
     async (args) => ({
       unmounted: true,
-      workingBrain: unmountBrainFromWorking(args.brain_id),
+      workingBrain: unmountBrainFromWorking(args.brain_id, args.working_brain || null),
     })
   ),
   tool(
     'atax_visual_brain_working_eject',
-    'Eject/scrap the active Working Brain into 30-day episodic history and initialize a clean Working Brain',
+    'Eject/archive the active (or specified) Working Brain into 30-day episodic history and reset or remove the workspace',
     'atax:write',
     one('eject working brain', {
+      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
       archive_name: S.optText('Optional episodic archive title', 120),
       next_name: S.optText('Optional name for the fresh Working Brain', 120),
+      next_description: S.optText('Optional description for the fresh Working Brain', 512),
+      delete_workspace: S.bool('If true and multiple Working Brains exist, remove this workspace instead of resetting it'),
     }, []),
-    async (args) => ejectWorkingBrain({ archiveName: args.archive_name, nextName: args.next_name })
+    async (args) => ejectWorkingBrain({
+      workingBrainId: args.working_brain || null,
+      archiveName: args.archive_name,
+      nextName: args.next_name,
+      nextDescription: args.next_description,
+      deleteWorkspace: Boolean(args.delete_workspace),
+    })
   ),
   tool(
     'atax_visual_brain_working_promote',
-    'Save the current Working Brain as a new reusable Long-Term Brain preset (context preset & work-history record for future similar work), preserving its 64D semantic space, visions/goals, memories, voluntary wires, broken-proximity feedback, and mount lineage',
+    'Save the active (or specified) Working Brain as a new reusable Long-Term Brain preset (context preset & work-history record for future similar work), preserving its 64D semantic space, visions/goals, memories, voluntary wires, broken-proximity feedback, and mount lineage',
     'atax:write',
     one('save working brain as long-term preset', {
       name: S.text('Name for the new reusable Long-Term Brain preset', 120),
+      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
       description: S.optText('Optional description of the work domain or context preset', 512),
       color: S.optText('Optional hex accent color', 32),
       tags: { type: 'array', maxItems: 16, items: { type: 'string', maxLength: 80 }, description: 'Optional tags' },
@@ -2056,6 +2151,7 @@ export const visualTools = [
     }, ['name']),
     async (args) => promoteWorkingBrainToLongTerm({
       name: args.name,
+      workingBrainId: args.working_brain || null,
       description: args.description,
       color: args.color,
       tags: args.tags,
@@ -2065,9 +2161,10 @@ export const visualTools = [
   ),
   tool(
     'atax_visual_brain_working_route',
-    'Evaluate 64D semantic resonance across Long-Term Brains to auto-mount matching Brains into the Working Brain, decay/unmount stale auto-mounts, detect rule-set conflicts, or update auto_mount_mode (off | suggest | auto)',
+    'Evaluate 64D semantic resonance across Long-Term Brains to auto-mount matching Brains into the active (or specified) Working Brain, decay/unmount stale auto-mounts, detect rule-set conflicts, or update auto_mount_mode (off | suggest | auto)',
     'atax:write',
     one('route working brain mounts', {
+      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
       auto_mount_mode: { type: 'string', enum: ['off', 'suggest', 'auto'], description: 'Optional mode update: auto (mount & decay automatically), suggest (score only), or off' },
       tags: { type: 'array', maxItems: 32, items: S.text('Signal tag', 80), description: 'Optional explicit semantic signal tags to route against' },
       text: S.optText('Optional task/prompt text to extract semantic signal tags from', 1000),
@@ -2077,7 +2174,7 @@ export const visualTools = [
     }, []),
     async (args) => {
       if (args.auto_mount_mode) {
-        setWorkingBrainAutoMountMode(args.auto_mount_mode);
+        setWorkingBrainAutoMountMode(args.auto_mount_mode, args.working_brain || null);
       }
       return routeWorkingBrainMounts(
         {
@@ -2086,7 +2183,7 @@ export const visualTools = [
           focusVisionId: args.focus_vision_id,
           overrideSignalOnly: Boolean(args.override_signal_only),
         },
-        { dryRun: Boolean(args.dry_run), persist: true },
+        { dryRun: Boolean(args.dry_run), persist: true, workingBrainId: args.working_brain || null },
       );
     }
   ),
@@ -2096,9 +2193,10 @@ export const visualTools = [
     'atax:write',
     one('update specific long-term brain preset from working brain', {
       target_brain_id: S.text('Explicit ID of the existing Long-Term Brain preset to update', 120),
+      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
       dry_run: S.bool('If true, return the diff preview without mutating the target Brain preset'),
     }, ['target_brain_id']),
-    async (args) => consolidateWorkingBrainToLongTerm(args.target_brain_id, { dryRun: Boolean(args.dry_run) })
+    async (args) => consolidateWorkingBrainToLongTerm(args.target_brain_id, { dryRun: Boolean(args.dry_run), workingBrainId: args.working_brain || null })
   ),
   tool(
     'atax_visual_brain_history_list',
@@ -2127,6 +2225,7 @@ export const visualTools = [
     'atax:write',
     one('upsert working brain semantic zone mask', {
       id: S.optText('Optional existing mask ID to update', 120),
+      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
       name: S.optText('Human-readable mask label', 120),
       anchor_tags: { type: 'array', minItems: 1, maxItems: 16, items: { type: 'string', maxLength: 80 }, description: 'Tags defining the 64D semantic zone center' },
       intensity: { type: 'number', minimum: 0.0, maximum: 2.5, description: 'Intensity multiplier in zone (0.0=mute, 1.0=neutral, 2.5=max boost)' },
@@ -2137,6 +2236,7 @@ export const visualTools = [
     }, ['anchor_tags']),
     async (args) => upsertWorkingBrainMask({
       id: args.id,
+      workingBrainId: args.working_brain || null,
       name: args.name,
       anchorTags: args.anchor_tags,
       intensity: args.intensity ?? 1.5,
@@ -2150,9 +2250,12 @@ export const visualTools = [
     'atax_visual_brain_working_mask_delete',
     'Delete a Semantic Zone Mask from the Working Brain by mask ID',
     'atax:write',
-    one('delete working brain mask', { mask_id: S.text('Mask ID to delete', 120) }, ['mask_id']),
+    one('delete working brain mask', {
+      mask_id: S.text('Mask ID to delete', 120),
+      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+    }, ['mask_id']),
     async (args) => {
-      const res = deleteWorkingBrainMask(args.mask_id);
+      const res = deleteWorkingBrainMask(args.mask_id, args.working_brain || null);
       if (!res) throw new Error(`Mask not found: ${args.mask_id}`);
       return res;
     }
