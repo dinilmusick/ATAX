@@ -51,8 +51,8 @@ test('intro documentation is available as an explicit tool and wrapped with _gui
   const response = await routeRpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'atax_intro_documentation', arguments: {} } }, h.principal, h.env, fetch);
   const parsed = JSON.parse(response.result.content[0].text);
   assert.equal(parsed.title, 'ATAX agent orientation');
-  assert.equal(parsed.version, 3);
-  assert.ok(parsed.firstContact.includes('Before interpreting any incoming turn, including greetings, casual conversation and clarifications, hydrate the active Working Brain.'));
+  assert.equal(parsed.version, 4);
+  assert.ok(parsed.firstContact.some((step) => step.includes('Inspect available Working Brains')));
   assert.ok(parsed.brainDesign.length >= 4);
   assert.ok(parsed.progressiveDisclosure.currentGuidance.includes('atax://guidance/preemptive'));
   assert.ok(parsed._guidance);
