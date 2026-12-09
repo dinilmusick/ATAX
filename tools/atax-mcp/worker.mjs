@@ -22,7 +22,8 @@ import {codeExecutionTools} from './code-execution-tools.mjs';
 import {themeTools, THEME_PACK_GUIDE} from './theme-tools.mjs';
 import {domainSpaceTools} from './domain-space-tools.mjs';
 import {createModuleTools} from './module-tools.mjs';
-import {getVisualState, getWorkingBrain, listWorkingBrains, getWorkingBrainActiveContext, routeWorkingBrainMounts, listBrains, listWorkingBrainHistory, collectGlobalPromotions} from './visual-store.mjs';
+import {getVisualState, getWorkingBrain,
+  getWorkingBrainSummary, listWorkingBrains, getWorkingBrainActiveContext, routeWorkingBrainMounts, listBrains, listWorkingBrainHistory, collectGlobalPromotions} from './visual-store.mjs';
 import {createNodeOrchestrator} from './node-orchestrator.mjs';
 import {DUAL_MODALITY_INSTRUCTIONS, withPreemptiveGuidance} from './preemptive-guidance.mjs';
 /** ATAX MCP adapter: stateless JSON-RPC 2.0 / Streamable HTTP, no resident agents. */
@@ -400,7 +401,7 @@ function supabase(env){
   if(!env?.__ledgerDb)throw Error('Canonical Supabase ledger unavailable');
   return env.__ledgerDb;
 }
-async function runCall(name,args,principal,env,fetcher){
+async function runCall(name,args,principal,env,fetcher,options={}){
   const match=byName.get(name);
   if(!match)return {isError:true,content:[{type:'text',text:'Unknown tool'}]};
   if(!toolAllowed(principal,env,match))return {isError:true,content:[{type:'text',text:'Principal or scope not authorized for this tool'}]};
@@ -420,6 +421,10 @@ async function runCall(name,args,principal,env,fetcher){
   try{
     const db=supabase(env,fetcher);
     const result=await match.invoke(args,db,principal,{env,fetcher});
+    if (options && options.skipEnvelope === true) {
+      if (result && typeof result === 'object' && result.isError === true) return result;
+      return { structuredContent: { result } };
+    }
     let queueState = name === 'atax_query_graph' ? result : {};
     if (name !== 'atax_query_graph') {
       const orch = env?.__orchestrator;
@@ -439,7 +444,16 @@ async function runCall(name,args,principal,env,fetcher){
     const effectiveArgs = (name.startsWith('atax_module_') && isObj(args?.input)) ? args.input : args;
     let cortexState = null;
     try {
+      const isLightweightMetaOp =
+        effectiveToolName === 'operations.list' ||
+        effectiveToolName === 'state.get';
+      const isVisionOrBrainOp =
+        !isLightweightMetaOp &&
+        (effectiveToolName.startsWith('atax_visual_') ||
+          effectiveToolName.startsWith('atax_domain_space_') ||
+          effectiveToolName === 'atax_module_visions');
       const skipAutoRoute =
+        !isVisionOrBrainOp ||
         effectiveToolName === 'atax_visual_brain_working_eject' ||
         effectiveToolName === 'atax_visual_brain_working_unmount' ||
         effectiveToolName === 'atax_visual_brain_working_route' ||
@@ -452,9 +466,11 @@ async function runCall(name,args,principal,env,fetcher){
         ? routeWorkingBrainMounts({ args: effectiveArgs }, { persist: true })
         : null;
       cortexState = {
-        workingBrain: getWorkingBrain(),
+        workingBrain: getWorkingBrainSummary(),
         workingBrains: listWorkingBrains(),
-        workingBrainContext: getWorkingBrainActiveContext({ persist: false }),
+        workingBrainContext: isVisionOrBrainOp
+          ? getWorkingBrainActiveContext({ persist: false })
+          : null,
         routingSummary,
         brains: listBrains(),
         episodicHistoryCount: listWorkingBrainHistory().length,
