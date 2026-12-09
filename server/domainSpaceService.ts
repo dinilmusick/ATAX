@@ -31,6 +31,10 @@ import {
   setVisualState,
   updateBrain,
   getBrainDefinition,
+  listWorkingBrains,
+  createWorkingBrain,
+  updateWorkingBrain,
+  selectWorkingBrain,
   getWorkingBrain,
   mountBrainIntoWorking,
   unmountBrainFromWorking,
@@ -185,14 +189,96 @@ export async function dispatchDomainSpaceRequest(
     await hydrateVisualStateFromSupabase(env).catch(() => undefined);
     const brains = listBrains();
     const workingBrain = getWorkingBrain();
+    const workingBrains = listWorkingBrains();
     const history = listWorkingBrainHistory();
-    return { status: 200, body: { brains, count: brains.length, workingBrain, history } };
+    return {
+      status: 200,
+      body: {
+        brains,
+        count: brains.length,
+        workingBrain,
+        workingBrains,
+        activeWorkingBrainId: workingBrain.id,
+        history,
+      },
+    };
   }
 
   // 1b-2. GET /api/domain-space/brains/working
   if (url.pathname === '/api/domain-space/brains/working' && method === 'GET') {
     await hydrateVisualStateFromSupabase(env).catch(() => undefined);
-    return { status: 200, body: { workingBrain: getWorkingBrain(), history: listWorkingBrainHistory() } };
+    const workingBrain = getWorkingBrain();
+    return {
+      status: 200,
+      body: {
+        workingBrain,
+        workingBrains: listWorkingBrains(),
+        activeWorkingBrainId: workingBrain.id,
+        history: listWorkingBrainHistory(),
+      },
+    };
+  }
+
+  // 1b-2a. GET /api/domain-space/brains/working/list
+  if (url.pathname === '/api/domain-space/brains/working/list' && method === 'GET') {
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    const workingBrains = listWorkingBrains();
+    const active = workingBrains.find((w: { isActive?: boolean }) => w.isActive) || workingBrains[0] || null;
+    return {
+      status: 200,
+      body: {
+        count: workingBrains.length,
+        activeWorkingBrainId: active?.id || null,
+        workingBrains,
+        history: listWorkingBrainHistory(),
+      },
+    };
+  }
+
+  // 1b-2b. POST /api/domain-space/brains/working/create
+  if (url.pathname === '/api/domain-space/brains/working/create' && method === 'POST') {
+    let payload: Record<string, unknown> = {};
+    try { payload = (await request.json()) as Record<string, unknown>; } catch { return { status: 400, body: { error: 'Invalid JSON payload.' } }; }
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    try {
+      const result = createWorkingBrain(payload);
+      await persistVisualStateToSupabase(env).catch(() => undefined);
+      return { status: 201, body: result };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Unable to create working brain.' } };
+    }
+  }
+
+  // 1b-2c. POST /api/domain-space/brains/working/update
+  if (url.pathname === '/api/domain-space/brains/working/update' && method === 'POST') {
+    let payload: Record<string, unknown> = {};
+    try { payload = (await request.json()) as Record<string, unknown>; } catch { return { status: 400, body: { error: 'Invalid JSON payload.' } }; }
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    try {
+      const target = String(payload.workingBrain || payload.working_brain || payload.id || '').trim();
+      if (!target) return { status: 400, body: { error: 'workingBrain (id or name) is required.' } };
+      const result = updateWorkingBrain(target, payload);
+      await persistVisualStateToSupabase(env).catch(() => undefined);
+      return { status: 200, body: result };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Unable to update working brain.' } };
+    }
+  }
+
+  // 1b-2d. POST /api/domain-space/brains/working/select
+  if (url.pathname === '/api/domain-space/brains/working/select' && method === 'POST') {
+    let payload: Record<string, unknown> = {};
+    try { payload = (await request.json()) as Record<string, unknown>; } catch { return { status: 400, body: { error: 'Invalid JSON payload.' } }; }
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    try {
+      const target = String(payload.workingBrain || payload.working_brain || payload.id || payload.name || '').trim();
+      if (!target) return { status: 400, body: { error: 'workingBrain (id or name) is required.' } };
+      const result = selectWorkingBrain(target);
+      await persistVisualStateToSupabase(env).catch(() => undefined);
+      return { status: 200, body: result };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Unable to select working brain.' } };
+    }
   }
 
   // 1b-3. POST /api/domain-space/brains/working/mount
