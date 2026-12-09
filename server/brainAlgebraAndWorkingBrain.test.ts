@@ -22,6 +22,7 @@ import {
   setWorkingBrainAutoMountMode,
   routeWorkingBrainMounts,
   consolidateWorkingBrainToLongTerm,
+  getWorkingBrainActiveContext,
   addCustomEdge,
   deleteBrain,
   unmountBrainFromWorking,
@@ -302,8 +303,16 @@ test('64D Auto-Mount Brain Router: resonance auto-mount, guardrail trigger, atte
     tags: ['typography', 'minimalism'],
   });
 
-  // Add overlapping rule_set notes on devopsBrain and guardrailBrain for conflict detection
-  addStickyNote({
+  // Add reusable Vision, Sticky Note, Node Flow, and overlapping rule_set notes on Long-Term Brains
+  const devopsVision = addCustomDomainNode({
+    scopeKey: devopsBrain.scopeKey,
+    domainKind: 'vision',
+    title: 'Zero-Downtime K8s Rollout',
+    domainTags: ['kubernetes', 'deploy'],
+    x: 0,
+    y: 0,
+  });
+  const devopsNote = addStickyNote({
     scopeKey: devopsBrain.scopeKey,
     noteType: 'rule_set',
     name: 'DevOps Deploy Rules',
@@ -312,6 +321,12 @@ test('64D Auto-Mount Brain Router: resonance auto-mount, guardrail trigger, atte
     domainTags: ['deploy'],
     x: 0,
     y: 0,
+  });
+  addCustomEdge({
+    scopeKey: devopsBrain.scopeKey,
+    source: devopsNote.id,
+    target: devopsVision.id,
+    label: 'rule_flow',
   });
   addStickyNote({
     scopeKey: guardrailBrain.scopeKey,
@@ -363,7 +378,35 @@ test('64D Auto-Mount Brain Router: resonance auto-mount, guardrail trigger, atte
     assert.ok(mountedIdsAfterShift.has(pinnedBrain.id), 'Manually pinned Brain must NEVER be auto-evicted');
     assert.ok(!mountedIdsAfterShift.has(devopsBrain.id), 'Stale auto-mounted DevOps Brain should decay & unmount');
 
-    // 3. Working -> Long-Term Consolidation ("Sleep" step): dry-run preview + apply
+    // 2b. Verify loading/mounting a Long-Term Brain brings its reusable Visions, Sticky Notes & Node Flows
+    // into the Working Brain (and cleanly removes them when unmounted or decayed out!)
+    mountBrainIntoWorking({ brainId: devopsBrain.id, op: 'add', weight: 1.0 });
+    const wbCtxWithDevops = getWorkingBrainActiveContext({ persist: false });
+    assert.ok(
+      wbCtxWithDevops.activeVisions.some((v: any) => v.title === 'Zero-Downtime K8s Rollout'),
+      'Loading a Long-Term Brain should bring its reusable Visions into the Working Brain',
+    );
+    assert.ok(
+      wbCtxWithDevops.activeRuleSets.some((r: any) => r.title === 'DevOps Deploy Rules' && r.mountedFromBrainId === devopsBrain.id),
+      'Loading a Long-Term Brain should bring its reusable Sticky Notes & Rule Sets into the Working Brain',
+    );
+    assert.ok(
+      wbCtxWithDevops.voluntaryWires.some((e: any) => e.label === 'rule_flow'),
+      'Loading a Long-Term Brain should bring its reusable Node Flows (wires) into the Working Brain',
+    );
+    // Unmounting cleanly removes the loaded preset items without touching native Working Brain work
+    unmountBrainFromWorking(devopsBrain.id);
+    const wbCtxAfterUnmount = getWorkingBrainActiveContext({ persist: false });
+    assert.ok(
+      !wbCtxAfterUnmount.activeVisions.some((v: any) => v.title === 'Zero-Downtime K8s Rollout'),
+      'Unmounting a Long-Term Brain should cleanly remove its loaded Visions from the Working Brain',
+    );
+    assert.ok(
+      wbCtxAfterUnmount.mountedPresetInfluences.some((p: any) => p.brainId === botanyBrain.id),
+      'Other mounted Long-Term Brain presets remain active in mountedPresetInfluences',
+    );
+
+    // 3. Primary Lifecycle: save useful Working Brain as a NEW reusable Long-Term Brain preset, then access it for future similar work
     const wb = getWorkingBrain();
     const newMem = addStickyNote({
       scopeKey: wb.scopeKey,
@@ -380,6 +423,23 @@ test('64D Auto-Mount Brain Router: resonance auto-mount, guardrail trigger, atte
       target: 'vision-orchid-demo',
       label: 'context',
     });
+
+    const savedPreset = promoteWorkingBrainToLongTerm({
+      name: 'Orchid Greenhouse Preset',
+      description: 'Reusable preset saved from orchid greenhouse work session',
+      tags: ['orchids', 'humidity', 'greenhouse'],
+    });
+    assert.equal(savedPreset.promoted, true);
+    assert.ok(savedPreset.brain.id !== botanyBrain.id, 'Saving Working Brain creates a distinct reusable Long-Term Brain preset');
+    try {
+      // Explicit targetBrainId is required when updating an existing preset (no silent fallback to a single default Brain)
+      assert.throws(
+        () => consolidateWorkingBrainToLongTerm(''),
+        /explicit targetBrainId is required/i,
+      );
+    } finally {
+      deleteBrain(savedPreset.brain.id);
+    }
 
     const preview = consolidateWorkingBrainToLongTerm(botanyBrain.id, { dryRun: true });
     assert.equal(preview.dryRun, true);
