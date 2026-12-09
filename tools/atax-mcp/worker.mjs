@@ -81,7 +81,7 @@ const ATAX_INTRO_DOCUMENTATION = {
 
 const TOOLS = [...computeTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...unifiedTools,
 
-  tool('atax_intro_documentation', 'Read the concise ATAX Dual-Modality operating manual for agents.', 'atax:read', one('intro', {}), () => ATAX_INTRO_DOCUMENTATION),
+  tool('atax_intro_documentation', 'Read the concise current ATAX operating orientation and mandatory first-contact protocol.', 'atax:read', one('intro', {}), () => ATAX_INTRO_DOCUMENTATION),
   tool('atax_upsert_node', 'Create or update any WorkNode (vision, goal, or task). Visions and goals with autoDecompose=true immediately dispatch background decomposition.', 'atax:write', one('upsert node', {
     id: S.text('Optional existing WorkNode UUID to update', 36),
     nodeKey: S.text('Optional readable WorkNode key', 160),
