@@ -10,7 +10,7 @@ import {
 import { inspectSupabaseConnection } from './supabaseVault.ts';
 
 export const VISUAL_STATE_ROW_SLUG = '__atax_visual_substrate_state__';
-const SYNC_TTL_MS = 0;
+const SYNC_TTL_MS = 3_000;
 
 export type VisualSyncLedger = Pick<LedgerDb, 'request' | 'rpc'>;
 export type VisualSyncLedgerFactory = (

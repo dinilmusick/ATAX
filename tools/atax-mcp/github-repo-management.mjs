@@ -30,10 +30,15 @@ async function githubApi(fetcher, pathOrUrl, token, { method = 'GET', body } = {
   }
   const headers = githubHeaders(token);
   if (body !== undefined) headers['content-type'] = 'application/json';
+  const signal =
+    typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(10_000)
+      : undefined;
   const res = await fetcher(url, {
     method,
     headers,
     redirect: 'manual',
+    ...(signal ? { signal } : {}),
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   let data = null;
@@ -163,7 +168,7 @@ export async function listRepositories(a, _db, principal, ctx) {
   const repositories = [];
   let pagesFetched = 0;
   let lastNextUrl = null;
-  const maxPages = allPages ? 20 : 1;
+  const maxPages = allPages ? 8 : 1;
 
   while (nextUrl && pagesFetched < maxPages) {
     const res = await githubApi(ctx.fetcher, nextUrl, selected.token);

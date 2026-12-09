@@ -64,7 +64,7 @@ export function createModuleTools({ tools, invokeTool, canUseScope }) {
               sources[toolName] = { status: 'unavailable', reason: 'No registered read operation is available for this module state source.' };
               continue;
             }
-            const result = await invokeTool(toolName, {}, principal, context.env, context.fetcher);
+            const result = await invokeTool(toolName, {}, principal, context.env, context.fetcher, { skipEnvelope: true });
             sources[toolName] = unwrapToolResult(result);
           }
           const statuses = Object.values(sources).map((source) => source.status);
@@ -99,7 +99,7 @@ export function createModuleTools({ tools, invokeTool, canUseScope }) {
         const safeInput = args.operation === 'atax_upsert_node'
           ? { ...input, autoDecompose: false }
           : input;
-        const delegated = await invokeTool(entry.name, safeInput, principal, context.env, context.fetcher);
+        const delegated = await invokeTool(entry.name, safeInput, principal, context.env, context.fetcher, { skipEnvelope: true });
         if (delegated?.isError) return delegated;
         return delegated?.structuredContent && Object.prototype.hasOwnProperty.call(delegated.structuredContent, 'result')
           ? delegated.structuredContent.result
