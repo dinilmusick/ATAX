@@ -714,12 +714,20 @@ export function resolveScopedContextNotes(
       if (localSourceIds.has(stableId)) continue;
       localSourceIds.add(stableId);
       const resolvedType: StickyNoteType =
-        parentNote.noteType === 'rule_set' ? 'rule_set' : 'context';
+        parentNote.noteType === 'rule_set'
+          ? 'rule_set'
+          : parentNote.noteType === 'memory'
+            ? 'memory'
+            : 'context';
       const resolvedRules =
         resolvedType === 'rule_set'
           ? parentNote.rules && parentNote.rules.length > 0
             ? [...parentNote.rules]
             : parseRuleSetText(parentNote.text)
+          : undefined;
+      const inheritedTags =
+        Array.isArray(parentNote.domainTags) && parentNote.domainTags.length > 0
+          ? [...parentNote.domainTags]
           : undefined;
       proxies.push({
         id: `proxy:${targetScopeKey}:${stableId}`,
@@ -729,9 +737,12 @@ export function resolveScopedContextNotes(
           parentNote.name ||
           (resolvedType === 'rule_set'
             ? `Inherited Rules ${proxyIdx + 1}`
-            : `Inherited Context ${proxyIdx + 1}`),
+            : resolvedType === 'memory'
+              ? `Inherited Memory ${proxyIdx + 1}`
+              : `Inherited Context ${proxyIdx + 1}`),
         text: parentNote.text,
         ...(resolvedRules ? { rules: resolvedRules } : {}),
+        ...(inheritedTags ? { domainTags: inheritedTags } : {}),
         color: parentNote.color,
         x: 24 + (proxyIdx % 3) * 240,
         y: -200 - Math.floor(proxyIdx / 3) * 180,
