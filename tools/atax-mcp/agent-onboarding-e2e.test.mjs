@@ -11,7 +11,7 @@ import { buildEvalFixtureSubstrate, runSemanticEvaluationSuite, CONTEXT_CATEGORI
 const TEST_TOKEN = 'e2e-agent-onboarding-token-123456';
 const BASE_ENV = {
   ATAX_SUPABASE_URL: 'https://e2etest.supabase.co',
-  ATAX_SUPABASE_SECRET_KEY: 'sb_secret_e2e_key_1234567890abcdef',
+  ATAX_SUPABASE_SECRET_KEY: `sb_secret_${'0'.repeat(24)}`,
   MCP_SHARED_TOKEN_SHA256: createHash('sha256').update(TEST_TOKEN).digest('hex'),
   MCP_SHARED_SUBJECT: 'external-chatgpt-agent',
   MCP_SHARED_SCOPES: 'atax:read atax:write atax:verify',
