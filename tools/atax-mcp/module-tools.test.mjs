@@ -88,3 +88,25 @@ test('vision upsert cannot trigger autonomous decomposition', async () => {
   await visions.invoke({ operation: 'atax_upsert_node', input: { level: 'task' } }, {}, {}, {});
   assert.equal(received.autoDecompose, false);
 });
+
+test('module dispatch passes skipEnvelope to inner invocations to avoid duplicate _cortex CPU work', async () => {
+  const seenOptions = [];
+  const tools = [
+    { name: 'atax_accounts_list', description: 'List accounts', scope: 'atax:read', inputSchema: { type: 'object', properties: {} } },
+    { name: 'atax_github_file_get', description: 'Get file', scope: 'atax:github:read', inputSchema: { type: 'object', properties: {} } },
+  ];
+  const modules = createModuleTools({
+    tools,
+    canUseScope: () => true,
+    invokeTool: async (name, _args, _principal, _env, _fetcher, options) => {
+      seenOptions.push({ name, skipEnvelope: Boolean(options?.skipEnvelope) });
+      return { structuredContent: { result: { ok: true, name } } };
+    },
+  });
+  const settings = modules.find((m) => m.name === 'atax_module_settings');
+  assert.ok(settings);
+  await settings.invoke({ operation: 'atax_github_file_get', input: {} }, null, {}, {});
+  await settings.invoke({ operation: 'state.get' }, null, {}, {});
+  assert.ok(seenOptions.length >= 2);
+  assert.ok(seenOptions.every((entry) => entry.skipEnvelope === true));
+});
