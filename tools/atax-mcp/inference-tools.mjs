@@ -1,4 +1,5 @@
 /** Aiko-aligned AI inference providers with usage-based weighted account rotation and failover. */
+import { discoverWorkSocketsProjection } from './node-orchestrator.mjs';
 import { isOwnerPrincipal } from './provider-accounts.mjs';
 import { validateDecompositionFlow, WORK_SOCKET_TYPES } from './intelligence-routing.mjs';
 import {
@@ -474,11 +475,59 @@ const intelligenceTools = [
   },['socketType','socketId','intelligenceRequirement']),(a,db)=>db.rpc('atax_work_socket_set_intelligence_v1',{
     socket_type_in:a.socketType,socket_id_in:a.socketId,intelligence_requirement_in:a.intelligenceRequirement
   })),
-  tool('atax_work_socket_discover','Discover WorkSockets ordered by deadline and intelligence requirement. Discovery never claims or authorizes work.','atax:read',schema({
-    socketType:WORK_SOCKET_TYPE_ENUM,minimumIntelligence:{type:'number',minimum:0,maximum:100},deadlineBefore:{type:'string',minLength:1,maxLength:80},limit:{type:'integer',minimum:1,maximum:100}
-  }),(a,db)=>db.rpc('atax_work_socket_discover_v1',{
-    socket_type_in:a.socketType??null,minimum_intelligence_in:a.minimumIntelligence??0,deadline_before_in:a.deadlineBefore??null,limit_in:a.limit??20
-  })),
+  tool('atax_work_socket_discover','Discover WorkSockets ordered by deadline, priority, and intelligence requirement with filtering by system, priority, status, domain/context, blockers, claimability, and pagination. Discovery never claims or authorizes work.','atax:read',schema({
+    socketType:WORK_SOCKET_TYPE_ENUM,
+    minimumIntelligence:{type:'number',minimum:0,maximum:100},
+    deadlineBefore:{type:'string',minLength:1,maxLength:80},
+    systemKey:{type:'string',minLength:1,maxLength:80},
+    system:{type:'string',minLength:1,maxLength:80},
+    priority:{type:'string',enum:['critical','high','medium','normal','low','p0','p1','p2','p3']},
+    status:{type:'string',enum:['ready','queued','decomposing','in_progress','blocked','completed','failed','draft','all']},
+    readyOnly:{type:'boolean'},
+    domain:{type:'string',minLength:1,maxLength:160},
+    context:{type:'string',minLength:1,maxLength:160},
+    includeClaims:{type:'boolean'},
+    limit:{type:'integer',minimum:1,maximum:100},
+    offset:{type:'integer',minimum:0,maximum:10000}
+  }),async (a,db,principal,ctx)=>{
+    const rawSockets = await db.rpc('atax_work_socket_discover_v1',{
+      socket_type_in:a.socketType??null,
+      minimum_intelligence_in:a.minimumIntelligence??0,
+      deadline_before_in:a.deadlineBefore??null,
+      limit_in:Math.min(Math.max((a.limit??20)+(a.offset??0),20),100)
+    });
+    let graphNodes = [];
+    let graphMetrics = null;
+    const orch = ctx?.env?.__orchestrator;
+    if (orch && typeof orch.queryGraph === 'function') {
+      try {
+        const g = await orch.queryGraph({ includeSockets: true });
+        graphNodes = Array.isArray(g?.nodes) ? g.nodes : [];
+        graphMetrics = g?.metrics ?? null;
+      } catch {
+        graphNodes = [];
+      }
+    } else {
+      try {
+        const g = await db.rpc('atax_work_node_query_graph_v1', {
+          root_id_in: null,
+          level_in: null,
+          include_sockets_in: true,
+        });
+        graphNodes = Array.isArray(g?.nodes) ? g.nodes : [];
+        graphMetrics = g?.metrics ?? null;
+      } catch {
+        graphNodes = [];
+      }
+    }
+    return discoverWorkSocketsProjection({
+      rawSockets: Array.isArray(rawSockets) ? rawSockets : [],
+      graphNodes,
+      graphMetrics,
+      filters: a,
+      principal,
+    });
+  }),
   tool('atax_decomposition_validate','Validate the canonical decomposition contract: Vision -> Goal Flow, Goal -> Task Flow, with sequence/parallel/join/conditional edges.','atax:read',schema({
     parentType:WORK_SOCKET_TYPE_ENUM,flow:{type:'object'}
   },['parentType','flow']),(a)=>validateDecompositionFlow(a.parentType,a.flow)),
