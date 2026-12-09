@@ -50,13 +50,33 @@ const getOrchestrator = (db, env) => {
 };
 const ATAX_INTRO_DOCUMENTATION = {
   title: 'ATAX agent orientation',
-  version: 2,
-  purpose: 'ATAX is a Dual-Modality strategic substrate and work-socket orchestrator built on a unified recursive WorkNode hierarchy (vision -> goal -> task) with automatic bottom-up progress rollup.',
-  modalities: {
-    declarative_planning: 'Write top-level vision and goal nodes via atax_upsert_node (autoDecompose: true) and let Atax internal agents decompose and execute tasks.',
-    imperative_execution: 'Loop through atax_claim_socket and atax_commit_socket to subdivide decompose sockets or complete leaf execute sockets.',
+  version: 3,
+  purpose: 'ATAX is a persistent state and governance substrate for externally created, transient agents. Supabase is canonical durable state; ATAX does not spawn or schedule agents.',
+  architecture: {
+    substrate: 'Supabase stores canonical systems, goals, tasks, dependencies, constraints, memories, skills, evidence, work priority and verification state. Chat history is not durable state.',
+    multiBrain: 'Long-Term Brains are durable reusable context snapshots. The temporary Working Brain is the active work context into which relevant Long-Term Brains are mounted. Agents hydrate and work from Working Brain, then consolidate verified durable discoveries into the appropriate Long-Term Brain.',
+    execution: 'Agents are created externally. Incoming agents hydrate context and skills, resolve applicable work, execute externally, persist evidence, obtain independent verification, reassess, and leave.',
   },
-  privateCi: 'CI/CD routing order: (A) authorized local container runtime -> (B) eligible external CI (CircleCI, Azure Pipelines, GitLab, Bitbucket) via atax_ci_run -> (C) GitHub Actions where permitted -> (D) disposable ATAX FMRL-* as LAST RESORT, always polled to terminal state and independently 404-verified on cleanup. Never execute private target code in ATAX Actions.',
+  firstContact: [
+    'Before interpreting any incoming turn, including greetings, casual conversation and clarifications, hydrate the active Working Brain.',
+    'Read this concise orientation and inspect the Working Brain and mounted Long-Term Brains.',
+    'Call atax_domain_space_wake with the current request to retrieve applicable guardrails, failures, open/blocked work, Visions/Goals and capabilities.',
+    'Call atax_domain_space_context_pack for focused high-dimensional context; discover and load only the relevant canonical skills.',
+    'Resolve the relevant System/Brain and existing Vision/Goal/Task structure before deciding whether the turn is conversational or requires work.',
+  ],
+  brainDesign: [
+    'Treat Brain creation as both semantic knowledge architecture and human-readable canvas design.',
+    'Create meaningful Vision/Goal/Task hierarchy where warranted; use focused titled sticky notes for distinct facts, decisions, constraints and questions.',
+    'Create labeled group boxes for major domains, useful explicit relationships, consistent semantic tags, provenance and confidence.',
+    'Arrange a readable non-overlapping layout and independently inspect the saved Brain definition, nodes, notes, groups, relationships, scope and Working Brain mount state.',
+    'Distinguish verified facts from user-provided claims, hypotheses and unknowns.',
+  ],
+  progressiveDisclosure: {
+    intro: 'This document and atax://documentation/intro provide concise static orientation.',
+    currentGuidance: 'Read atax://guidance/preemptive when the next strategic move is unclear. Guidance is durable navigational state and should not be repeatedly dumped into ordinary responses.',
+    operationDocs: 'Before unfamiliar or mutating operations, inspect the registered module operation, its schema and operation-specific guidance. Load only the relevant skill or supporting documentation.',
+  },
+  privateCi: 'Use the agent own container for development and local checks. For private-target remote CI, prefer ATAX FMRL disposable public bridge, poll to terminal state, and independently verify deletion/404. Never execute private target code in ATAX or private-repository GitHub Actions.',
 };
 
 const TOOLS = [...computeTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...unifiedTools,
