@@ -93,6 +93,11 @@ import {
   consolidateWorkingBrainToLongTerm,
   updateTaskStep,
   updateWorkflow,
+  getAtaxGitHubAccount,
+  setAtaxGitHubAccount,
+  getAtaxCapabilitiesBackupPlan,
+  saveTaskAsCapabilityWorkflow,
+  convertVisionToSystemInStore,
 } from './visual-store.mjs';
 
 const one = (description, properties, required = []) => ({
@@ -2150,6 +2155,142 @@ export const visualTools = [
       const res = deleteWorkingBrainMask(args.mask_id);
       if (!res) throw new Error(`Mask not found: ${args.mask_id}`);
       return res;
+    }
+  ),
+  tool(
+    'atax_visual_task_save_as_workflow',
+    'Save a Task (its steps, inline scripts, attached capabilities, branching logic, notes, edges, I/O ports, and domainTags) as a reusable Capability Workflow',
+    'atax:write',
+    one('save task as reusable capability workflow', {
+      task_id: S.text('Task node ID to save as a reusable Capability Workflow', 120),
+      name: S.optText('Optional custom name for the new Capability Workflow (defaults to Task title)', 160),
+      description: S.optText('Optional description for the new Capability Workflow', 1000),
+      status: { type: 'string', enum: ['draft', 'active', 'archived'], description: 'Workflow status (default active)' },
+      domain_tags: {
+        type: 'array',
+        maxItems: 24,
+        items: { type: 'string', maxLength: 80 },
+        description: 'Optional domain tags for the saved Capability Workflow',
+      },
+    }, ['task_id']),
+    async (args, db) => {
+      const res = saveTaskAsCapabilityWorkflow(args.task_id, {
+        name: args.name,
+        description: args.description,
+        status: args.status || 'active',
+        domainTags: args.domain_tags,
+      });
+      await persistVisualStateToSupabase(db);
+      return res;
+    }
+  ),
+  tool(
+    'atax_visual_atax_github_account_get',
+    'Get the designated ATAX Storage GitHub Account and its 2-repo capability backup configuration (atax-skills-capabilities for skills-only capabilities, atax-capabilities for full capabilities & workflows)',
+    'atax:read',
+    one('get ATAX storage GitHub account', {}, []),
+    async () => getAtaxGitHubAccount()
+  ),
+  tool(
+    'atax_visual_atax_github_account_set',
+    'Designate a user-added GitHub account as the ATAX Storage GitHub Account (or clear it with clear=true). Never auto-selects existing accounts without explicit selection.',
+    'atax:write',
+    one('set ATAX storage GitHub account', {
+      alias: S.optText('Configured GitHub account alias to designate as ATAX Storage GitHub Account', 120),
+      owner: S.optText('GitHub owner/username or org for the designated account', 120),
+      skills_only_repo: S.optText('Optional repo name for skills-only capabilities (default atax-skills-capabilities)', 120),
+      capabilities_repo: S.optText('Optional repo name for full capabilities & workflows (default atax-capabilities)', 120),
+      clear: S.bool('When true, unsets the designated ATAX Storage GitHub Account'),
+    }, []),
+    async (args, db) => {
+      const res = setAtaxGitHubAccount(
+        args.clear
+          ? { clear: true }
+          : {
+              alias: args.alias,
+              owner: args.owner,
+              skillsOnlyRepo: args.skills_only_repo,
+              capabilitiesRepo: args.capabilities_repo,
+            }
+      );
+      await persistVisualStateToSupabase(db);
+      return res;
+    }
+  ),
+  tool(
+    'atax_visual_capabilities_backup_plan',
+    'Build the deterministic 2-repo backup plan (atax-skills-capabilities vs atax-capabilities) for all ATAX capabilities and capability workflows under the designated ATAX Storage GitHub Account',
+    'atax:read',
+    one('build ATAX capabilities backup plan', {}, []),
+    async () => getAtaxCapabilitiesBackupPlan()
+  ),
+  tool(
+    'atax_visual_vision_convert_to_system',
+    'Convert a Vision (and its nested Goals & Tasks) into a System with Subsystems & Internal Subsystems. Supports Multi-Brain scopes, ambient proximity-bound capabilities, external app linked_repo, or auto_create_in_atax_account=true to store in the designated ATAX GitHub Account and sync back into the global Capability Ledger.',
+    'atax:write',
+    one('convert vision hierarchy to system', {
+      vision_id: S.text('Vision node ID to convert into a System', 120),
+      linked_repo: {
+        type: 'object',
+        description: 'Optional external app repo { repository, branch, topology, path }. Omit when auto_create_in_atax_account=true.',
+        properties: {
+          repository: S.optText('GitHub repository in owner/repo format', 240),
+          branch: S.optText('Branch name (default main)', 120),
+          topology: { type: 'string', enum: ['monorepo', 'polyrepo'], description: 'Repository topology' },
+          path: S.optText('Optional subdirectory path', 240),
+        },
+      },
+      auto_create_in_atax_account: S.bool('When true and no external linked_repo is given, store as a capability repo in the designated ATAX GitHub Account and sync System/Subsystems back into the Capability Ledger'),
+      subsystem_repo_overrides: {
+        type: 'object',
+        description: 'Optional map of goalId/taskId -> owner/repo overrides for polyrepo mode',
+      },
+      source_scope_key: S.optText('Optional source Brain scope key (defaults to the Vision scopeKey)', 120),
+      target_scope_key: S.optText('Optional target Brain scope key (defaults to source_scope_key)', 120),
+      sync_to_capability_ledger: S.bool('Whether to sync ATAX-managed System/Subsystems into the Capability Ledger (default true)'),
+    }, ['vision_id']),
+    async (args, db) => {
+      const result = convertVisionToSystemInStore(args.vision_id, {
+        linkedRepo: args.linked_repo || null,
+        autoCreateInAtaxAccount: Boolean(args.auto_create_in_atax_account),
+        subsystemRepoOverrides: args.subsystem_repo_overrides || {},
+        sourceScopeKey: args.source_scope_key,
+        targetScopeKey: args.target_scope_key,
+        syncToCapabilityLedger: args.sync_to_capability_ledger !== false,
+      });
+
+      // Best-effort sync of newly generated capabilities into Supabase Capability Ledger when live DB is connected
+      const supabaseSyncedSlugs = [];
+      if (
+        db &&
+        typeof db.rpc === 'function' &&
+        result.managedAsAtaxCapability &&
+        Array.isArray(result.generatedCapabilityEntries) &&
+        result.generatedCapabilityEntries.length > 0 &&
+        args.sync_to_capability_ledger !== false
+      ) {
+        for (const entry of result.generatedCapabilityEntries) {
+          try {
+            await db.rpc('atax_mcp_capability_upsert_v1', {
+              p_slug: entry.slug,
+              p_name: entry.name,
+              p_description: entry.description,
+              p_status: entry.status || 'active',
+              p_repos: entry.repos || [],
+              p_metadata: { ...(entry.metadata || {}), tags: entry.tags || [] },
+            });
+            supabaseSyncedSlugs.push(entry.slug);
+          } catch {
+            // Non-fatal: local Capability Ledger overlay already holds the synced capability
+          }
+        }
+      }
+
+      await persistVisualStateToSupabase(db);
+      return {
+        ...result,
+        supabaseSyncedSlugs,
+      };
     }
   ),
 ];
