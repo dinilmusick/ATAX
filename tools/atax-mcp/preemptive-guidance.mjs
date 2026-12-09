@@ -162,6 +162,7 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null) 
           activeVisions: Array.isArray(wbCtx?.activeVisions) ? wbCtx.activeVisions : [],
           activeMemories: Array.isArray(wbCtx?.activeMemories) ? wbCtx.activeMemories : [],
           activeRuleSets: Array.isArray(wbCtx?.activeRuleSets) ? wbCtx.activeRuleSets : [],
+          mountedPresetInfluences: Array.isArray(wbCtx?.mountedPresetInfluences) ? wbCtx.mountedPresetInfluences : [],
           voluntaryWires: Array.isArray(wbCtx?.voluntaryWires) ? wbCtx.voluntaryWires : [],
           proximityEdgeCount: Number(wbCtx?.proximityEdgeCount ?? 0),
           brokenProximityEdgeCount: Number(wbCtx?.brokenProximityEdgeCount ?? 0),
@@ -181,6 +182,7 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null) 
     availableLongTermBrains: brains.slice(0, 12).map((b) => ({
       id: b.id,
       name: b.name,
+      isGuardrail: Boolean(b.isGuardrail),
       tags: Array.from(new Set([...(b.tags || []), ...(b.topTags || [])])).slice(0, 6),
     })),
     episodicHistoryCount: historyCount,
