@@ -2039,15 +2039,24 @@ export const visualTools = [
   ),
   tool(
     'atax_visual_brain_working_promote',
-    'Save the current Working Brain (including its composed layout and mount lineage) as a permanent long-term Brain preset',
+    'Save the current Working Brain as a new reusable Long-Term Brain preset (context preset & work-history record for future similar work), preserving its 64D semantic space, visions/goals, memories, voluntary wires, broken-proximity feedback, and mount lineage',
     'atax:write',
-    one('promote working brain', {
-      name: S.text('Name for the new long-term Brain', 120),
-      description: S.optText('Optional description', 512),
+    one('save working brain as long-term preset', {
+      name: S.text('Name for the new reusable Long-Term Brain preset', 120),
+      description: S.optText('Optional description of the work domain or context preset', 512),
       color: S.optText('Optional hex accent color', 32),
       tags: { type: 'array', maxItems: 16, items: { type: 'string', maxLength: 80 }, description: 'Optional tags' },
+      is_guardrail: S.bool('Save as a Guardrail Long-Term Brain preset with lower 64D auto-mount threshold'),
+      trigger_threshold: { type: 'number', minimum: 0.15, maximum: 0.95, description: 'Optional custom 64D auto-mount resonance threshold (0.15..0.95)' },
     }, ['name']),
-    async (args) => promoteWorkingBrainToLongTerm({ name: args.name, description: args.description, color: args.color, tags: args.tags })
+    async (args) => promoteWorkingBrainToLongTerm({
+      name: args.name,
+      description: args.description,
+      color: args.color,
+      tags: args.tags,
+      isGuardrail: args.is_guardrail,
+      triggerThreshold: args.trigger_threshold,
+    })
   ),
   tool(
     'atax_visual_brain_working_route',
@@ -2078,13 +2087,13 @@ export const visualTools = [
   ),
   tool(
     'atax_visual_brain_working_consolidate',
-    'Consolidate ("sleep" step) new memories, rule sets, voluntary wires, broken-proximity feedback, and 64D tag distortions from the Working Brain into an existing Long-Term Brain (supports dry_run preview)',
+    'Explicitly merge new Working Brain memories, rule sets, voluntary wires, broken-proximity feedback, and tags into a specific existing Long-Term Brain preset (target_brain_id is required; use atax_visual_brain_working_promote to save as a new Long-Term Brain preset instead)',
     'atax:write',
-    one('consolidate working brain to long term', {
-      target_brain_id: S.optText('Target Long-Term Brain ID (defaults to highest-weight mounted Brain)', 120),
-      dry_run: S.bool('If true, return the diff preview without mutating the target Brain'),
-    }, []),
-    async (args) => consolidateWorkingBrainToLongTerm(args.target_brain_id || '', { dryRun: Boolean(args.dry_run) })
+    one('update specific long-term brain preset from working brain', {
+      target_brain_id: S.text('Explicit ID of the existing Long-Term Brain preset to update', 120),
+      dry_run: S.bool('If true, return the diff preview without mutating the target Brain preset'),
+    }, ['target_brain_id']),
+    async (args) => consolidateWorkingBrainToLongTerm(args.target_brain_id, { dryRun: Boolean(args.dry_run) })
   ),
   tool(
     'atax_visual_brain_history_list',
