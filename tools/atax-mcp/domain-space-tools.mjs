@@ -16,6 +16,7 @@ import {
   getCoRecallEdges,
   computeScopeFabricAndGhostWires,
   getVisualState,
+  listBrains,
   listWorkflows,
   resolveBrainScopeKey,
   mergeCapabilitiesWithStore,
@@ -32,6 +33,8 @@ import {
 import {
   SEMANTIC_PROJECTION_VERSION,
   SEMANTIC_WORLD_RADIUS,
+  analyzeSemanticQuery,
+  expandSemanticQuery,
   analyzeSemanticDistortion,
   applyConnectionSemanticWarp,
   computeDistortedFabricSimilarity,
@@ -1638,28 +1641,38 @@ export const domainSpaceTools = [
 
   tool(
     'atax_domain_space_context_pack',
-    'One-shot undistorted high-D working-memory bundle: given a query, domain_tags, or entity_id, retrieves the highest-similarity Visions, Goals, Tasks, Memories, applicable rule_set constraints, and Capabilities strictly in high-dimensional semantic space (zero 2D/3D projection distortion).',
+    'One-shot undistorted high-D working-memory & progressive hydration bundle: performs structured query understanding, bounded query expansion, weighted hybrid retrieval, relationship-aware graph traversal, Brain selection, 14-category context completeness with provenance, and optional budget compression.',
     'atax:read',
     schema({
       query: { type: 'string', maxLength: 500, description: 'Natural-language task or topic' },
       domain_tags: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 80 }, description: 'Explicit domain tags' },
       entity_id: { type: 'string', maxLength: 120, description: 'Optional Vision/Goal/Task/Memory anchor ID (applies edge-connection warp)' },
       parent_id: { type: 'string', maxLength: 120, description: 'Optional parent Vision or Goal ID for nested parent-tag-anchored context' },
+      hydration_stage: { type: 'string', enum: ['orientation', 'task_hydration', 'execution_hydration', 'refresh'], description: 'Progressive hydration stage (default task_hydration)' },
+      max_budget_chars: { type: 'integer', minimum: 1000, maximum: 60000, description: 'Optional character budget for context compression (preserves rules, blockers, and exact matches first)' },
+      include_archived: { type: 'boolean', description: 'Include archived or superseded memories (default false)' },
       limit_per_type: { type: 'integer', minimum: 1, maximum: 20, description: 'Max items per category (default 6)' },
-      min_similarity: { type: 'number', minimum: 0.05, maximum: 0.95, description: 'Minimum high-D similarity threshold (default 0.16)' },
+      min_similarity: { type: 'number', minimum: 0.05, maximum: 0.95, description: 'Minimum hybrid score threshold (default 0.16)' },
     }),
     async (args, db) => {
       const { entities, capEntities, noteEntities, customEdges } = await loadBrainSubstrate(db);
       const allKnown = [...entities, ...capEntities, ...noteEntities];
+      const entitiesById = new Map(entities.map((e) => [e.id, e]));
       const parentAnchor = args.parent_id
         ? entities.find((e) => e.id === args.parent_id || e.readableKey === args.parent_id) || null
         : null;
       const parentTags = parentAnchor ? parentAnchor.domainTags : [];
+
+      const hydrationStage = args.hydration_stage || 'task_hydration';
+      const queryAnalysis = analyzeSemanticQuery(args.query || '', args.domain_tags || []);
+      const expansion = expandSemanticQuery(queryAnalysis, 12);
+
       let anchorEntityId = null;
       let targetTags = Array.from(
         new Set([
           ...(args.domain_tags || []).map(normalizeSlug),
           ...(args.query ? extractTagsFromText(args.query, 8) : []),
+          ...queryAnalysis.systems.map(normalizeSlug),
           ...parentTags,
         ].filter(Boolean)),
       );
@@ -1670,9 +1683,17 @@ export const domainSpaceTools = [
           targetTags = Array.from(new Set([...targetTags, ...anchor.domainTags]));
         }
       }
-      const limit = Number.isFinite(Number(args.limit_per_type)) ? Number(args.limit_per_type) : 6;
+      const expandedTags = expansion.expandedTerms.map(normalizeSlug).filter((t) => t && !targetTags.includes(t));
+      const allQueryTags = Array.from(new Set([...targetTags, ...expandedTags]));
+
+      const limit = Number.isFinite(Number(args.limit_per_type))
+        ? Number(args.limit_per_type)
+        : hydrationStage === 'orientation' ? 4 : 6;
       const minSim = Number.isFinite(Number(args.min_similarity)) ? Number(args.min_similarity) : 0.16;
       const queryLower = (args.query || '').trim().toLowerCase();
+      const origTokens = queryAnalysis.technicalConcepts.filter((t) => t.length >= 2);
+      const querySystems = new Set(queryAnalysis.systems.map((s) => s.toLowerCase()));
+      const includeArchived = args.include_archived === true;
 
       // Precompute full subtree membership when parent_id is provided so nested context never leaks unrelated descendants
       const childGoalIds =
@@ -1688,81 +1709,401 @@ export const domainSpaceTools = [
         return false;
       };
 
-      const rankHD = (list) =>
+      const scoreCandidate = (item, relationBoost = 0, relationReason = null) => {
+        const itemTags = Array.isArray(item.domainTags) ? item.domainTags : [];
+        const cmpExact = tagSimilarity(targetTags, itemTags);
+        const cmpExpanded = expandedTags.length > 0 ? tagSimilarity(allQueryTags, itemTags) : cmpExact;
+        const connectionBoost = getDirectConnectionBoost(anchorEntityId, item.id, customEdges);
+        const hay = `${item.title || ''} ${item.description || ''} ${item.text || ''} ${item.readableKey || ''} ${item.systemKey || ''} ${itemTags.join(' ')}`.toLowerCase();
+
+        // Exact system / identifier match bonus (prevents fuzzy displacement)
+        let exactSystemBoost = 0;
+        const itemSys = String(item.systemKey || item.metadata?.systemKey || '').toLowerCase();
+        if (querySystems.size > 0 && itemSys && querySystems.has(itemSys)) {
+          exactSystemBoost = 0.24;
+        } else if (querySystems.size > 0 && [...querySystems].some((s) => itemTags.includes(s))) {
+          exactSystemBoost = 0.18;
+        }
+
+        // Exact keyword match on original technical concepts
+        let exactLexical = 0;
+        if (origTokens.length > 0) {
+          exactLexical = origTokens.filter((t) => hay.includes(t)).length / origTokens.length;
+        }
+        let expandedLexical = 0;
+        if (expandedTags.length > 0) {
+          expandedLexical = expandedTags.filter((t) => hay.includes(t)).length / expandedTags.length;
+        }
+
+        const highDimSim = Math.max(cmpExact.similarity, cmpExpanded.similarity * 0.88);
+        const warpedSim = Number(Math.min(1, highDimSim + connectionBoost).toFixed(4));
+
+        // Weighted hybrid score
+        const rawScore = queryLower
+          ? (cmpExact.similarity * 0.38)
+            + (cmpExpanded.similarity * 0.16)
+            + (exactLexical * 0.24)
+            + (expandedLexical * 0.08)
+            + exactSystemBoost
+            + connectionBoost
+            + relationBoost
+          : warpedSim + exactSystemBoost + relationBoost;
+
+        const score = Number(Math.min(1, rawScore).toFixed(4));
+        const nestedCoord = isDescendantOfParent(item)
+          ? projectNestedSemanticTagsTo3D(itemTags, parentTags, { nodeSeed: item.id })
+          : null;
+
+        const matchSignals = [];
+        if (exactSystemBoost > 0) matchSignals.push('exact_system');
+        if (cmpExact.sharedTags.length > 0) matchSignals.push('exact_tag');
+        if (exactLexical > 0) matchSignals.push('keyword');
+        if (cmpExpanded.sharedTags.length > cmpExact.sharedTags.length || expandedLexical > 0) matchSignals.push('query_expansion');
+        if (connectionBoost > 0 || relationBoost > 0) matchSignals.push(relationReason || 'graph_relationship');
+
+        const provenanceStatus = item.archived || item.supersededBy
+          ? 'historical'
+          : item.provenance?.status
+            || (item.entityType === 'rule_set' || item.source === 'work_nodes' || item.scopeKey ? 'verified' : 'found');
+
+        return {
+          id: item.id,
+          entityType: item.entityType,
+          readableKey: item.readableKey || item.id,
+          title: item.title,
+          systemKey: item.systemKey || item.metadata?.systemKey || null,
+          status: item.status || null,
+          parentId: item.parentId || null,
+          domainTags: itemTags,
+          highDimSimilarity: warpedSim,
+          connectionBoost,
+          ...(nestedCoord ? { parentAlignment: nestedCoord.parentAlignment, nestedCoordinate: nestedCoord } : {}),
+          score,
+          sharedTags: cmpExpanded.sharedTags,
+          sharedConcepts: cmpExpanded.sharedConcepts,
+          provenance: {
+            status: provenanceStatus,
+            source: item.provenance?.source || item.scopeKey || item.entityType || 'atax_substrate',
+            matchSignals,
+            ...(relationReason ? { relationReason } : {}),
+          },
+          ...(item.text ? { textPreview: String(item.text).slice(0, 260) } : {}),
+          ...(Array.isArray(item.rules) && item.rules.length > 0 ? { rules: item.rules } : {}),
+        };
+      };
+
+      const rankHD = (list, customBoostFn = null) =>
         list
-          .filter((item) => !item.archived && !item.supersededBy)
+          .filter((item) => includeArchived || (!item.archived && !item.supersededBy))
           .map((item) => {
-            const cmp = tagSimilarity(targetTags, item.domainTags);
-            const connectionBoost = getDirectConnectionBoost(anchorEntityId, item.id, customEdges);
-            const warpedSim = Number(Math.min(1, cmp.similarity + connectionBoost).toFixed(4));
-            let lexical = 0;
-            if (queryLower) {
-              const hay = `${item.title || ''} ${item.description || ''} ${item.text || ''} ${(item.domainTags || []).join(' ')}`.toLowerCase();
-              const toks = queryLower.split(/\s+/).filter((t) => t.length >= 2);
-              if (toks.length > 0) lexical = toks.filter((t) => hay.includes(t)).length / toks.length;
-            }
-            const score = Number(Math.min(1, queryLower ? warpedSim * 0.78 + lexical * 0.22 : warpedSim).toFixed(4));
-            const nestedCoord = isDescendantOfParent(item)
-              ? projectNestedSemanticTagsTo3D(item.domainTags, parentTags, { nodeSeed: item.id })
-              : null;
-            return {
-              id: item.id,
-              entityType: item.entityType,
-              readableKey: item.readableKey || item.id,
-              title: item.title,
-              domainTags: item.domainTags,
-              highDimSimilarity: warpedSim,
-              connectionBoost,
-              ...(nestedCoord ? { parentAlignment: nestedCoord.parentAlignment, nestedCoordinate: nestedCoord } : {}),
-              score,
-              sharedTags: cmp.sharedTags,
-              sharedConcepts: cmp.sharedConcepts,
-              ...(item.text ? { textPreview: String(item.text).slice(0, 260) } : {}),
-              ...(Array.isArray(item.rules) && item.rules.length > 0 ? { rules: item.rules } : {}),
-            };
+            const extra = customBoostFn ? customBoostFn(item) : { boost: 0, reason: null };
+            return scoreCandidate(item, extra.boost, extra.reason);
           })
           .filter((item) => item.score >= minSim)
           .sort((a, b) => b.score - a.score || b.highDimSimilarity - a.highDimSimilarity)
           .slice(0, limit);
 
-      return {
+      const visionCandidates = entities.filter((e) => {
+        if (e.entityType !== 'vision') return false;
+        if (!parentAnchor) return true;
+        if (parentAnchor.entityType === 'vision') return e.id === parentAnchor.id;
+        if (parentAnchor.entityType === 'goal') return !parentAnchor.parentId || e.id === parentAnchor.parentId;
+        return true;
+      });
+      const goalCandidates = entities.filter((e) => {
+        if (e.entityType !== 'goal') return false;
+        if (!parentAnchor) return true;
+        if (parentAnchor.entityType === 'vision') return e.parentId === parentAnchor.id;
+        if (parentAnchor.entityType === 'goal') return e.id === parentAnchor.id;
+        return true;
+      });
+      const taskCandidates = entities.filter((e) => {
+        if (e.entityType !== 'task') return false;
+        if (!parentAnchor) return true;
+        if (parentAnchor.entityType === 'vision') return e.parentId === parentAnchor.id || Boolean(childGoalIds?.has(e.parentId));
+        if (parentAnchor.entityType === 'goal') return e.parentId === parentAnchor.id;
+        return true;
+      });
+
+      let visions = rankHD(visionCandidates);
+      let goals = rankHD(goalCandidates);
+      let tasks = rankHD(taskCandidates);
+
+      // Relationship-aware graph traversal: pull connected parent Vision/Goal, child Tasks, and edge-linked entities
+      const relationships = [];
+      const matchedNodeIds = new Set([...visions, ...goals, ...tasks].map((x) => x.id));
+      const matchedScopeKeys = new Set(['visions:root', 'root']);
+      const ensureEntityInList = (entity, list, relationBoost, relationReason) => {
+        if (!entity || list.some((x) => x.id === entity.id)) return;
+        const scored = scoreCandidate(entity, relationBoost, relationReason);
+        list.push(scored);
+        list.sort((a, b) => b.score - a.score);
+        if (list.length > limit) list.length = limit;
+        matchedNodeIds.add(entity.id);
+      };
+
+      // Upward traversal: Task -> Goal -> Vision
+      for (const t of [...tasks]) {
+        if (t.parentId && entitiesById.has(t.parentId)) {
+          const g = entitiesById.get(t.parentId);
+          relationships.push({ from: g.id, to: t.id, relation: 'goal_to_task' });
+          if (g.entityType === 'goal' && (!parentAnchor || goalCandidates.some((c) => c.id === g.id))) {
+            ensureEntityInList(g, goals, 0.22, 'parent_of_matched_task');
+          }
+          if (g.parentId && entitiesById.has(g.parentId)) {
+            const v = entitiesById.get(g.parentId);
+            relationships.push({ from: v.id, to: g.id, relation: 'vision_to_goal' });
+            if (v.entityType === 'vision' && (!parentAnchor || visionCandidates.some((c) => c.id === v.id))) {
+              ensureEntityInList(v, visions, 0.2, 'ancestor_vision_of_matched_task');
+            }
+          }
+        }
+      }
+      for (const g of [...goals]) {
+        if (g.parentId && entitiesById.has(g.parentId)) {
+          const v = entitiesById.get(g.parentId);
+          relationships.push({ from: v.id, to: g.id, relation: 'vision_to_goal' });
+          if (v.entityType === 'vision' && (!parentAnchor || visionCandidates.some((c) => c.id === v.id))) {
+            ensureEntityInList(v, visions, 0.2, 'parent_vision_of_matched_goal');
+          }
+        }
+      }
+
+      // Collect active scopes for rule_set & memory inheritance
+      for (const v of visions) {
+        matchedScopeKeys.add(`visions:vision:${v.id}`);
+        matchedScopeKeys.add(`vision:${v.id}`);
+      }
+      for (const g of goals) {
+        matchedScopeKeys.add(`visions:goal:${g.id}`);
+        matchedScopeKeys.add(`goal:${g.id}`);
+      }
+      for (const t of tasks) {
+        matchedScopeKeys.add(`visions:task:${t.id}`);
+        matchedScopeKeys.add(`task:${t.id}`);
+      }
+
+      // Edge-linked neighbors (Capabilities & Memories connected to matched Visions/Goals/Tasks)
+      const edgeConnectedIds = new Set();
+      for (const edge of customEdges) {
+        const srcId = edge?.source || edge?.from;
+        const tgtId = edge?.target || edge?.to;
+        if (srcId && tgtId) {
+          if (matchedNodeIds.has(srcId)) {
+            edgeConnectedIds.add(tgtId);
+            relationships.push({ from: srcId, to: tgtId, relation: edge.label || 'connected_to' });
+          } else if (matchedNodeIds.has(tgtId)) {
+            edgeConnectedIds.add(srcId);
+            relationships.push({ from: srcId, to: tgtId, relation: edge.label || 'connected_to' });
+          }
+        }
+      }
+
+      const capabilities = rankHD(capEntities, (item) =>
+        edgeConnectedIds.has(item.id)
+          ? { boost: 0.24, reason: 'graph_edge_capability' }
+          : { boost: 0, reason: null },
+      );
+
+      const memories = rankHD(
+        noteEntities.filter((n) => n.entityType === 'memory'),
+        (item) => {
+          if (edgeConnectedIds.has(item.id)) return { boost: 0.28, reason: 'graph_edge_memory' };
+          if (item.scopeKey && matchedScopeKeys.has(item.scopeKey) && item.scopeKey !== 'visions:root' && item.scopeKey !== 'root') {
+            return { boost: 0.22, reason: 'scope_inherited_memory' };
+          }
+          return { boost: 0, reason: null };
+        },
+      );
+
+      // Applicable Rules: ALWAYS include scope-inherited rule_sets (root global invariants + ancestor Vision/Goal rule_sets)
+      const ruleNotes = noteEntities.filter((n) => n.entityType === 'rule_set' && (includeArchived || (!n.archived && !n.supersededBy)));
+      const applicableRules = ruleNotes
+        .map((item) => {
+          const isGlobal = Boolean(item.globalRule || item.scopeKey === 'visions:root' || item.scopeKey === 'root');
+          const isScopeInherited = Boolean(item.scopeKey && matchedScopeKeys.has(item.scopeKey));
+          const boost = isScopeInherited ? (isGlobal ? 0.35 : 0.4) : 0;
+          const reason = isGlobal ? 'global_root_rule_set' : isScopeInherited ? 'scope_inherited_rule_set' : null;
+          return scoreCandidate(item, boost, reason);
+        })
+        .filter((item) => item.score >= minSim || item.provenance?.relationReason === 'global_root_rule_set' || item.provenance?.relationReason === 'scope_inherited_rule_set')
+        .sort((a, b) => b.score - a.score)
+        .slice(0, limit);
+
+      // Workflows & Skills (lightweight read from visual store + optional skills catalog)
+      const allWorkflows = typeof listWorkflows === 'function' ? listWorkflows() : [];
+      const matchedWorkflows = allWorkflows
+        .map((wf) => {
+          const hay = `${wf.name || ''} ${wf.description || ''} ${(wf.tags || []).join(' ')}`.toLowerCase();
+          const hits = allQueryTags.filter((t) => hay.includes(t));
+          const score = allQueryTags.length > 0 ? Number(Math.min(1, (hits.length / Math.max(1, targetTags.length)) * 0.8 + (wf.status === 'active' ? 0.1 : 0)).toFixed(4)) : 0;
+          return {
+            id: wf.id,
+            name: wf.name,
+            status: wf.status || 'draft',
+            score,
+            matchedTerms: hits,
+            provenance: { status: wf.status === 'active' ? 'verified' : 'unverified', source: 'visual_workflows' },
+          };
+        })
+        .filter((wf) => wf.score >= minSim || allWorkflows.length <= 3)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, limit);
+
+      // Brain-aware retrieval (NO subject-matter quality judgments — strictly domain/concept/graph overlap)
+      const registeredBrains = typeof listBrains === 'function' ? listBrains() : [];
+      const brains = registeredBrains
+        .map((b) => {
+          const bTags = Array.isArray(b.domainTags) ? b.domainTags.map(normalizeSlug) : [];
+          const hay = `${b.name || b.title || ''} ${b.description || ''} ${b.scopeKey || ''} ${bTags.join(' ')}`.toLowerCase();
+          const matchedConcepts = allQueryTags.filter((t) => bTags.includes(t) || hay.includes(t));
+          const cmp = tagSimilarity(allQueryTags, bTags);
+          const relevanceScore = Number(Math.min(1, Math.max(cmp.similarity, matchedConcepts.length > 0 ? 0.35 + matchedConcepts.length * 0.12 : 0.15)).toFixed(4));
+          return {
+            brainId: b.id,
+            title: b.name || b.title || b.id,
+            scopeKey: b.scopeKey || null,
+            relevanceScore,
+            matchedConcepts,
+            selectionRationale: matchedConcepts.length > 0
+              ? `Domain/concept overlap on: ${matchedConcepts.slice(0, 5).join(', ')}`
+              : 'Default root/workspace Brain scope fallback',
+            provenance: { status: 'found', source: 'brain_registry' },
+          };
+        })
+        .sort((a, b) => b.relevanceScore - a.relevanceScore)
+        .slice(0, 4);
+
+      // Systems summary derived from matched entities + querySystems
+      const systemsSet = new Set([
+        ...querySystems,
+        ...[...visions, ...goals, ...tasks].map((e) => e.systemKey).filter(Boolean),
+      ]);
+      const systems = [...systemsSet].map((sysKey) => ({
+        systemKey: sysKey,
+        matchedEntityCount: [...visions, ...goals, ...tasks].filter((e) => String(e.systemKey || '').toLowerCase() === String(sysKey).toLowerCase()).length,
+        provenance: { status: 'found', source: 'work_nodes' },
+      }));
+
+      // Dependencies & blockers from matched tasks
+      const dependenciesAndBlockers = [];
+      for (const t of tasks) {
+        const rawEntity = entitiesById.get(t.id);
+        const deps = Array.isArray(rawEntity?.metadata?.dependencies) ? rawEntity.metadata.dependencies : [];
+        const isBlocked = t.status === 'blocked' || deps.length > 0;
+        if (isBlocked) {
+          dependenciesAndBlockers.push({
+            taskId: t.id,
+            title: t.title,
+            status: t.status,
+            dependencies: deps,
+            provenance: { status: 'verified', source: 'work_nodes' },
+          });
+        }
+      }
+
+      // Recent execution & diagnostic failures
+      const recentExecutionAndFailures = memories.filter((m) =>
+        /fail|error|diagnostic|incident|bug|invalid|reject/i.test(`${m.title || ''} ${m.textPreview || ''} ${(m.domainTags || []).join(' ')}`),
+      );
+
+      // Architecture & constraints synthesis
+      const architectureAndConstraints = [
+        ...applicableRules.flatMap((r) => (Array.isArray(r.rules) ? r.rules : [r.textPreview]).filter(Boolean).map((statement) => ({
+          kind: 'constraint',
+          sourceId: r.id,
+          title: r.title,
+          statement,
+          provenance: r.provenance,
+        }))),
+        ...memories.filter((m) => /arch|decision|adr|spec|design|provider|lifecycle/i.test(`${m.title || ''} ${m.textPreview || ''}`)).map((m) => ({
+          kind: 'architecture_note',
+          sourceId: m.id,
+          title: m.title,
+          statement: m.textPreview || m.title,
+          provenance: m.provenance,
+        })),
+      ].slice(0, 12);
+
+      // Open questions & knowledge gaps (explicitly surface what was NOT found)
+      const openQuestionsAndGaps = [];
+      if (memories.length === 0) {
+        openQuestionsAndGaps.push({ gap: 'No persisted memories matched this query; record findings after execution.', status: 'not_found' });
+      }
+      if (matchedWorkflows.length === 0) {
+        openQuestionsAndGaps.push({ gap: 'No active workflow definition matched this query.', status: 'not_found' });
+      } else if (matchedWorkflows.every((wf) => wf.status === 'draft')) {
+        openQuestionsAndGaps.push({ gap: 'Matched workflows are currently in draft status; verify steps before executing.', status: 'unverified' });
+      }
+      if (capabilities.length === 0) {
+        openQuestionsAndGaps.push({ gap: 'No registered Capability matched this query; check atax_capabilities_search.', status: 'not_found' });
+      }
+
+      // 14-Category Context Completeness Matrix
+      const catStatus = (arr, verifiedWhenPresent = false) => ({
+        status: arr.length > 0 ? (verifiedWhenPresent ? 'verified' : 'found') : 'not_found',
+        count: arr.length,
+      });
+      const contextCompleteness = {
+        visions: catStatus(visions),
+        goals: catStatus(goals),
+        tasks: catStatus(tasks),
+        systems: catStatus(systems),
+        brains: catStatus(brains),
+        capabilities: catStatus(capabilities),
+        skills: { status: 'not_found', count: 0, note: 'Call atax_skills_search for live skill instructions when needed.' },
+        workflows: catStatus(matchedWorkflows),
+        memories: catStatus(memories),
+        applicableRules: catStatus(applicableRules, true),
+        dependenciesAndBlockers: catStatus(dependenciesAndBlockers, true),
+        recentExecutionAndFailures: catStatus(recentExecutionAndFailures),
+        architectureAndConstraints: catStatus(architectureAndConstraints, true),
+        openQuestionsAndGaps: { status: openQuestionsAndGaps.length > 0 ? 'inferred' : 'verified', count: openQuestionsAndGaps.length },
+      };
+
+      const payload = {
         operation: 'atax_domain_space_context_pack',
+        hydrationStage,
         spaceMode: parentAnchor ? 'nested_parent_anchored_high_d' : 'high_dimensional_undistorted',
         parentContext: parentAnchor ? { id: parentAnchor.id, title: parentAnchor.title, domainTags: parentTags } : null,
         projectionVersion: DOMAIN_SPACE_PROJECTION_VERSION,
-        pipelineTelemetry: getSemanticPipelineTelemetry(targetTags),
+        pipelineTelemetry: getSemanticPipelineTelemetry(allQueryTags),
+        queryAnalysis,
         targetTags,
-        visions: rankHD(
-          entities.filter((e) => {
-            if (e.entityType !== 'vision') return false;
-            if (!parentAnchor) return true;
-            if (parentAnchor.entityType === 'vision') return e.id === parentAnchor.id;
-            if (parentAnchor.entityType === 'goal') return !parentAnchor.parentId || e.id === parentAnchor.parentId;
-            return true;
-          }),
-        ),
-        goals: rankHD(
-          entities.filter((e) => {
-            if (e.entityType !== 'goal') return false;
-            if (!parentAnchor) return true;
-            if (parentAnchor.entityType === 'vision') return e.parentId === parentAnchor.id;
-            if (parentAnchor.entityType === 'goal') return e.id === parentAnchor.id;
-            return true;
-          }),
-        ),
-        tasks: rankHD(
-          entities.filter((e) => {
-            if (e.entityType !== 'task') return false;
-            if (!parentAnchor) return true;
-            if (parentAnchor.entityType === 'vision') return e.parentId === parentAnchor.id || Boolean(childGoalIds?.has(e.parentId));
-            if (parentAnchor.entityType === 'goal') return e.parentId === parentAnchor.id;
-            return true;
-          }),
-        ),
-        capabilities: rankHD(capEntities),
-        memories: rankHD(noteEntities.filter((n) => n.entityType === 'memory')),
-        applicableRules: rankHD(noteEntities.filter((n) => n.entityType === 'rule_set')),
+        expandedTags,
+        visions,
+        goals,
+        tasks,
+        systems,
+        brains,
+        capabilities,
+        skills: [],
+        workflows: matchedWorkflows,
+        memories,
+        applicableRules,
+        dependenciesAndBlockers,
+        recentExecutionAndFailures,
+        architectureAndConstraints,
+        openQuestionsAndGaps,
+        relationships: relationships.slice(0, 30),
+        contextCompleteness,
       };
+
+      // Optional character-budget context compression (never drops applicableRules or dependenciesAndBlockers)
+      const budget = Number.isFinite(Number(args.max_budget_chars)) ? Number(args.max_budget_chars) : null;
+      if (budget && JSON.stringify(payload).length > budget) {
+        for (const listKey of ['memories', 'visions', 'goals', 'tasks', 'capabilities']) {
+          for (const item of payload[listKey]) {
+            if (item.textPreview && item.textPreview.length > 100) {
+              item.textPreview = `${item.textPreview.slice(0, 97)}...`;
+            }
+          }
+        }
+        payload.compressed = true;
+        payload.budgetChars = budget;
+      }
+
+      return payload;
     },
   ),
 
