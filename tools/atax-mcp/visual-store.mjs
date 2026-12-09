@@ -404,13 +404,39 @@ export function loadStoreFromDisk() {
 }
 
 export function replaceVisualStateFromRemote(remoteState) {
+  invalidateVisualStoreCaches();
   storeState = normalizeFullState(remoteState);
   writeSnapshotToDisk();
   return getVisualState();
 }
 
+let _cacheRevision = '';
+const _fabricCache = new Map();
+const _brainDefCache = new Map();
+const MAX_VISUAL_CACHE_ENTRIES = 64;
+
+function ensureVisualCacheRevision() {
+  const rev = String(storeState?.updatedAt || '');
+  if (rev !== _cacheRevision) {
+    _fabricCache.clear();
+    _brainDefCache.clear();
+    _cacheRevision = rev;
+  }
+}
+
+export function invalidateVisualStoreCaches() {
+  _fabricCache.clear();
+  _brainDefCache.clear();
+  _cacheRevision = '';
+}
+
+export function getVisualStateUpdatedAt() {
+  return storeState?.updatedAt || null;
+}
+
 export function saveStoreToDisk() {
   storeState.updatedAt = new Date().toISOString();
+  invalidateVisualStoreCaches();
   writeSnapshotToDisk();
 }
 
@@ -4285,6 +4311,22 @@ export function resolveParentGoalContext(goalId, options = {}) {
 
 export function computeScopeFabricAndGhostWires(scopeKey, externalNodes = [], options = {}) {
   const key = resolveBrainScopeKey(scopeKey || DEFAULT_BRAIN_SCOPE_KEY);
+  const canCache =
+    (!Array.isArray(externalNodes) || externalNodes.length === 0) &&
+    (!Array.isArray(options.capabilities) || options.capabilities.length === 0) &&
+    !options.focusNodeId &&
+    (!Array.isArray(options.parentContextTags) || options.parentContextTags.length === 0) &&
+    options.proximityRadius === undefined &&
+    options.edgeBoost === undefined &&
+    options.magneticRadius === undefined &&
+    options.maxWires === undefined;
+  let cacheKey = null;
+  if (canCache) {
+    ensureVisualCacheRevision();
+    cacheKey = `${key}|${options.useSemanticLayout === true ? '1' : '0'}|${options.includeCapabilities !== false ? '1' : '0'}`;
+    const cached = _fabricCache.get(cacheKey);
+    if (cached) return cached;
+  }
   const scopePos = storeState.savedPositions?.[key] || {};
   const notes = (storeState.stickyNotes || []).filter((n) => n.scopeKey === key && !n.archived);
   const customNodes = (storeState.customDomainNodes || []).filter((n) => n.scopeKey === key);
@@ -4472,7 +4514,7 @@ export function computeScopeFabricAndGhostWires(scopeKey, externalNodes = [], op
     maxWires: options.maxWires,
   });
 
-  return {
+  const computedResult = {
     scopeKey: key,
     fabricEnabled,
     nodeCount: allNodes.length,
@@ -4486,6 +4528,11 @@ export function computeScopeFabricAndGhostWires(scopeKey, externalNodes = [], op
     parentContextTags,
     inheritedFromParentGoal,
   };
+  if (cacheKey) {
+    if (_fabricCache.size >= MAX_VISUAL_CACHE_ENTRIES) _fabricCache.clear();
+    _fabricCache.set(cacheKey, computedResult);
+  }
+  return computedResult;
 }
 
 export function reconcileScopeSemanticSpace(scopeKey, options = {}) {
@@ -5281,6 +5328,8 @@ export function selectWorkingBrain(idOrName) {
 export function getBrainDefinition(idOrScopeKey) {
   const key = String(idOrScopeKey || '').trim();
   if (!key) return null;
+  ensureVisualCacheRevision();
+  if (_brainDefCache.has(key)) return _brainDefCache.get(key);
 
   const wbList = Array.isArray(storeState.workingBrains) ? storeState.workingBrains : [];
   const wb = key === 'working'
@@ -5305,7 +5354,23 @@ export function getBrainDefinition(idOrScopeKey) {
   const scopeKey = longTerm.scopeKey || DEFAULT_BRAIN_SCOPE_KEY;
   const graphSlice = collectGraphSliceForScope(scopeKey);
   const { fabric } = computeScopeFabricAndGhostWires(scopeKey);
-  return buildBrainDefinition({ ...longTerm, kind: 'long_term' }, graphSlice, fabric);
+  const def = buildBrainDefinition({ ...longTerm, kind: 'long_term' }, graphSlice, fabric);
+  if (_brainDefCache.size >= MAX_VISUAL_CACHE_ENTRIES) _brainDefCache.clear();
+  _brainDefCache.set(key, def);
+  return def;
+}
+
+export function getWorkingBrainSummary(workingBrainId = null) {
+  const wb = ensureWorkingBrainRecord(workingBrainId);
+  const summary = buildBrainSummary(wb);
+  return {
+    ...summary,
+    kind: 'working',
+    isActive: wb.id === storeState.activeWorkingBrainId,
+    autoMountMode: wb.autoMountMode || 'auto',
+    mounts: wb.mounts || [],
+    masks: wb.masks || [],
+  };
 }
 
 export function getWorkingBrain(workingBrainId = null) {
