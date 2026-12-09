@@ -1219,13 +1219,30 @@ function VisionsGoalsGraphCanvas({
   } | null>(null);
   const [convertVisionDialog, setConvertVisionDialog] = useState<{
     vision: VisionGraphNodeData;
+    storageMode: 'external_app' | 'atax_account';
     repository: string;
     branch: string;
     topology: RepoTopology;
     path: string;
     subsystemRepoOverrides: Record<string, string>;
+    submitting?: boolean;
     error: string | null;
   } | null>(null);
+  const [ataxGitHubAccount, setAtaxGitHubAccount] = useState<{
+    configured: boolean;
+    alias: string | null;
+    owner: string | null;
+    skillsOnlyRepo: string;
+    capabilitiesRepo: string;
+  }>({
+    configured: false,
+    alias: null,
+    owner: null,
+    skillsOnlyRepo: 'atax-skills-capabilities',
+    capabilitiesRepo: 'atax-capabilities',
+  });
+  const [savingTaskWorkflow, setSavingTaskWorkflow] = useState(false);
+  const [taskWorkflowNotice, setTaskWorkflowNotice] = useState<string | null>(null);
   const [varCreateDialog, setVarCreateDialog] = useState<{
     ownerScope: VariableScopeLevel;
     ownerId: string;
@@ -5527,35 +5544,173 @@ function VisionsGoalsGraphCanvas({
     []
   );
 
-  const handleConfirmConvertVisionToSystem = useCallback(() => {
+  useEffect(() => {
+    let active = true;
+    fetch('/api/domain-space/atax-github-account')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data?.account) return;
+        setAtaxGitHubAccount({
+          configured: Boolean(data.account.configured && data.account.alias && data.account.owner),
+          alias: data.account.alias ?? null,
+          owner: data.account.owner ?? null,
+          skillsOnlyRepo: data.account.skillsOnlyRepo || 'atax-skills-capabilities',
+          capabilitiesRepo: data.account.capabilitiesRepo || 'atax-capabilities',
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSaveTaskAsCapabilityWorkflow = useCallback(
+    async (taskData: TaskGraphNodeData) => {
+      setSavingTaskWorkflow(true);
+      setTaskWorkflowNotice(null);
+      try {
+        const res = await fetch('/api/domain-space/tasks/save-as-workflow', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            taskId: taskData.id,
+            goalId: taskData.goalId || undefined,
+            name: taskData.title,
+            description: taskData.description || undefined,
+            domainTags: taskData.domainTags || [],
+            task: {
+              id: taskData.id,
+              title: taskData.title,
+              description: taskData.description,
+              parentId: taskData.goalId || null,
+              domainKind: 'task',
+              inputType: taskData.inputType || 'string',
+              outputType: taskData.outputType || 'string',
+              inputFields: taskData.inputFields || [],
+              outputFields: taskData.outputFields || [],
+              domainTags: taskData.domainTags || [],
+            },
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error || 'Unable to save Task as Capability Workflow.');
+        }
+        const wfName = data?.workflow?.name || taskData.title;
+        const capsCount = data?.copiedCounts?.capabilityNodes ?? 0;
+        const stepsCount = data?.copiedCounts?.taskSteps ?? 0;
+        setTaskWorkflowNotice(
+          `Saved "${wfName}" as Capability Workflow (${capsCount} capabilities, ${stepsCount} steps).`
+        );
+      } catch (err) {
+        setTaskWorkflowNotice(
+          err instanceof Error ? err.message : 'Unable to save Task as Capability Workflow.'
+        );
+      } finally {
+        setSavingTaskWorkflow(false);
+      }
+    },
+    []
+  );
+
+  const handleConfirmConvertVisionToSystem = useCallback(async () => {
     if (!convertVisionDialog) return;
+    const isAtaxAccountMode = convertVisionDialog.storageMode === 'atax_account';
     const trimmedRepo = convertVisionDialog.repository.trim();
-    if (!trimmedRepo) {
+    if (!isAtaxAccountMode && !trimmedRepo) {
       setConvertVisionDialog((prev) =>
-        prev ? { ...prev, error: 'A base repository (e.g. owner/repo) is required.' } : null
+        prev ? { ...prev, error: 'A base repository (e.g. owner/repo) is required for an external app.' } : null
       );
       return;
     }
+    if (isAtaxAccountMode && !ataxGitHubAccount.configured) {
+      setConvertVisionDialog((prev) =>
+        prev
+          ? {
+              ...prev,
+              error: 'No ATAX Storage GitHub Account is configured yet. Designate your dedicated GitHub account in Settings first.',
+            }
+          : null
+      );
+      return;
+    }
+
     try {
+      setConvertVisionDialog((prev) => (prev ? { ...prev, submitting: true, error: null } : null));
       const vision = convertVisionDialog.vision;
-      const result = convertVisionHierarchyToSystem({
-        vision,
-        goals: substrateData?.goals || [],
-        tasks: substrateData?.tasks || [],
-        attachedCapabilities,
-        customEdges,
-        capabilitiesCatalog: capabilities,
-        linkedRepo: {
-          repository: trimmedRepo,
-          branch: convertVisionDialog.branch.trim() || 'main',
-          topology: convertVisionDialog.topology,
-          path: convertVisionDialog.path.trim() || undefined,
-        },
-        subsystemRepoOverrides:
-          convertVisionDialog.topology === 'polyrepo'
-            ? convertVisionDialog.subsystemRepoOverrides
-            : {},
-      });
+      const customVisionNode = customDomainNodes.find((n) => n.id === vision.id && n.domainKind === 'vision');
+      const sourceScopeKey = customVisionNode?.scopeKey || scopeKey || 'visions:root';
+
+      // Merge both Supabase-backed and custom-created Goals & Tasks so nothing is missed
+      const goalById = new Map<string, any>();
+      for (const g of substrateData?.goals || []) goalById.set(g.id, g);
+      for (const n of customDomainNodes) {
+        if (n.domainKind === 'goal' && !goalById.has(n.id)) {
+          goalById.set(n.id, { ...n, visionId: n.parentId });
+        }
+      }
+      const taskById = new Map<string, any>();
+      for (const t of substrateData?.tasks || []) taskById.set(t.id, t);
+      for (const n of customDomainNodes) {
+        if (n.domainKind === 'task' && !taskById.has(n.id)) {
+          taskById.set(n.id, { ...n, goalId: n.parentId });
+        }
+      }
+      const mergedGoals = Array.from(goalById.values());
+      const mergedTasks = Array.from(taskById.values());
+
+      let result: any;
+      if (isAtaxAccountMode) {
+        const res = await fetch('/api/domain-space/visions/convert-to-system', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            visionId: vision.id,
+            vision: { ...vision, scopeKey: sourceScopeKey },
+            goals: mergedGoals,
+            tasks: mergedTasks,
+            sourceScopeKey,
+            targetScopeKey: sourceScopeKey,
+            autoCreateInAtaxAccount: true,
+            syncToCapabilityLedger: true,
+            linkedRepo: {
+              branch: convertVisionDialog.branch.trim() || 'main',
+              topology: convertVisionDialog.topology,
+              path: convertVisionDialog.path.trim() || undefined,
+            },
+            subsystemRepoOverrides:
+              convertVisionDialog.topology === 'polyrepo'
+                ? convertVisionDialog.subsystemRepoOverrides
+                : {},
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error || 'Unable to convert Vision into ATAX-managed System.');
+        }
+        result = data;
+      } else {
+        result = convertVisionHierarchyToSystem({
+          vision: { ...vision, scopeKey: sourceScopeKey },
+          goals: mergedGoals,
+          tasks: mergedTasks,
+          attachedCapabilities,
+          customEdges,
+          capabilitiesCatalog: capabilities,
+          sourceScopeKey,
+          targetScopeKey: sourceScopeKey,
+          linkedRepo: {
+            repository: trimmedRepo,
+            branch: convertVisionDialog.branch.trim() || 'main',
+            topology: convertVisionDialog.topology,
+            path: convertVisionDialog.path.trim() || undefined,
+          },
+          subsystemRepoOverrides:
+            convertVisionDialog.topology === 'polyrepo'
+              ? convertVisionDialog.subsystemRepoOverrides
+              : {},
+        });
+      }
 
       const convertedIds = new Set(Object.keys(result.idMap || {}));
       const removedEdgeIds = new Set(result.removedEdgeIds || []);
@@ -5585,7 +5740,9 @@ function VisionsGoalsGraphCanvas({
         return next;
       });
 
-      syncVisualStateToServer();
+      if (!isAtaxAccountMode) {
+        syncVisualStateToServer();
+      }
       setConvertVisionDialog(null);
       setNavScope({ level: 'root' });
       setSelectedItem({ kind: 'system', data: result.systemNode });
@@ -5594,12 +5751,22 @@ function VisionsGoalsGraphCanvas({
         prev
           ? {
               ...prev,
+              submitting: false,
               error: err instanceof Error ? err.message : 'Unable to convert Vision into System.',
             }
           : null
       );
     }
-  }, [attachedCapabilities, capabilities, convertVisionDialog, customEdges, substrateData]);
+  }, [
+    ataxGitHubAccount,
+    attachedCapabilities,
+    capabilities,
+    convertVisionDialog,
+    customDomainNodes,
+    customEdges,
+    scopeKey,
+    substrateData,
+  ]);
 
   const selectNodeById = useCallback(
     (nodeId: string, nodeType?: string) => {
@@ -9071,11 +9238,13 @@ function VisionsGoalsGraphCanvas({
                   onClick={() =>
                     setConvertVisionDialog({
                       vision: activeSelectedItem.data,
+                      storageMode: 'external_app',
                       repository: '',
                       branch: 'main',
                       topology: 'monorepo',
                       path: '',
                       subsystemRepoOverrides: {},
+                      submitting: false,
                       error: null,
                     })
                   }
@@ -9669,6 +9838,29 @@ function VisionsGoalsGraphCanvas({
                     />
                   </div>
                 )}
+
+                <div className="space-y-1.5">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    fullWidth
+                    themeSurface={false}
+                    disabled={savingTaskWorkflow}
+                    data-testid="save-task-as-workflow-btn"
+                    aria-label="Save as Capability Workflow"
+                    title="Save this Task's steps, scripts, capabilities, and edges as a reusable Capability Workflow"
+                    onClick={() => void handleSaveTaskAsCapabilityWorkflow(activeSelectedItem.data)}
+                    className="gap-1.5 p-2 bg-[#1D4ED8] hover:bg-[#2563EB] border-transparent text-[#EFF6FF] font-mono text-xs"
+                  >
+                    <GitBranch className="w-4 h-4" />
+                    <span>{savingTaskWorkflow ? 'Saving Workflow…' : 'Save as Capability Workflow'}</span>
+                  </Button>
+                  {taskWorkflowNotice && (
+                    <div className="p-2 rounded-xs bg-[#102238] border border-[#2563EB]/60 text-[#BFDBFE] font-mono text-[10px]">
+                      {taskWorkflowNotice}
+                    </div>
+                  )}
+                </div>
 
                 <NodePortFieldsSection
                   nodeId={activeSelectedItem.data.id}
@@ -10654,25 +10846,89 @@ function VisionsGoalsGraphCanvas({
                 )}
 
                 <div className="space-y-3">
-                  <label className="flex flex-col gap-1">
+                  <div className="space-y-1.5">
                     <span className="text-[10px] uppercase text-[#B9AA9D]">
-                      Base Repository (Required · owner/repo)
+                      Destination Repository Mode
                     </span>
-                    <TextInput
-                      type="text"
-                      autoFocus
-                      aria-label="Base repository"
-                      data-testid="convert-base-repo-input"
-                      placeholder="dinilmusick/my-system-app"
-                      value={convertVisionDialog.repository}
-                      onChange={(e) =>
-                        setConvertVisionDialog((prev) =>
-                          prev ? { ...prev, repository: e.target.value, error: null } : null
-                        )
-                      }
-                      className="bg-[#120C0A] border-[#433129] px-2.5 py-1.5 rounded-xs text-xs text-[#F7F3EC] focus:border-[#DF6B3B]"
-                    />
-                  </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        data-testid="convert-mode-external-app"
+                        onClick={() =>
+                          setConvertVisionDialog((prev) =>
+                            prev ? { ...prev, storageMode: 'external_app', error: null } : null
+                          )
+                        }
+                        className={`p-2 rounded-xs border text-left transition-colors ${
+                          convertVisionDialog.storageMode === 'external_app'
+                            ? 'bg-[#2C1812] border-[#DF6B3B] text-[#F7F3EC]'
+                            : 'bg-[#120C0A] border-[#433129] text-[#B9AA9D] hover:border-[#6B4E42]'
+                        }`}
+                      >
+                        <div className="font-bold text-[11px]">External App Repo</div>
+                        <div className="text-[10px] opacity-80">Link an established app repo (no ATAX capability repo created)</div>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="convert-mode-atax-account"
+                        onClick={() =>
+                          setConvertVisionDialog((prev) =>
+                            prev ? { ...prev, storageMode: 'atax_account', error: null } : null
+                          )
+                        }
+                        className={`p-2 rounded-xs border text-left transition-colors ${
+                          convertVisionDialog.storageMode === 'atax_account'
+                            ? 'bg-[#14261E] border-[#34D399] text-[#ECFDF5]'
+                            : 'bg-[#120C0A] border-[#433129] text-[#B9AA9D] hover:border-[#6B4E42]'
+                        }`}
+                      >
+                        <div className="font-bold text-[11px]">ATAX Capability Repo</div>
+                        <div className="text-[10px] opacity-80">Store in ATAX GitHub Account &amp; sync to Capability Ledger</div>
+                      </button>
+                    </div>
+                  </div>
+
+                  {convertVisionDialog.storageMode === 'external_app' ? (
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[10px] uppercase text-[#B9AA9D]">
+                        Base Repository (Required · owner/repo)
+                      </span>
+                      <TextInput
+                        type="text"
+                        autoFocus
+                        aria-label="Base repository"
+                        data-testid="convert-base-repo-input"
+                        placeholder="owner/my-system-app"
+                        value={convertVisionDialog.repository}
+                        onChange={(e) =>
+                          setConvertVisionDialog((prev) =>
+                            prev ? { ...prev, repository: e.target.value, error: null } : null
+                          )
+                        }
+                        className="bg-[#120C0A] border-[#433129] px-2.5 py-1.5 rounded-xs text-xs text-[#F7F3EC] focus:border-[#DF6B3B]"
+                      />
+                    </label>
+                  ) : (
+                    <div className="p-2.5 rounded-xs bg-[#0E1E17] border border-[#2F6F54] text-[11px] text-[#A7F3D0] space-y-1">
+                      {ataxGitHubAccount.configured ? (
+                        <>
+                          <div>
+                            Account: <strong>{ataxGitHubAccount.alias}</strong> ({ataxGitHubAccount.owner})
+                          </div>
+                          <div>
+                            Auto-assigned repo: <code>{ataxGitHubAccount.owner}/atax-sys-{slugifySegment(v.title || v.id, 'system')}</code>
+                          </div>
+                          <div className="text-[10px] opacity-85">
+                            Converted System &amp; Subsystems will automatically sync back into ATAX&apos;s global Capability Ledger with tags.
+                          </div>
+                        </>
+                      ) : (
+                        <div className="text-[#FDE68A]">
+                          No ATAX Storage GitHub Account is designated yet. Add your dedicated GitHub account in Settings → ATAX Storage GitHub Account first.
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-3 gap-2">
                     <label className="flex flex-col gap-1">
@@ -10815,7 +11071,7 @@ function VisionsGoalsGraphCanvas({
                     size="sm"
                     themeSurface={false}
                     data-testid="confirm-convert-vision-to-system"
-                    onClick={handleConfirmConvertVisionToSystem}
+                    onClick={() => void handleConfirmConvertVisionToSystem()}
                     className="gap-1.5 px-3 py-1.5 bg-[#C83214] hover:bg-[#E04819] border-transparent text-[#F7F3EC]"
                   >
                     <Check className="w-3.5 h-3.5" />
