@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModelProvider
 import com.atax.localworker.config.WorkerConfig
 import com.atax.localworker.config.WorkerConfigStore
 import com.atax.localworker.model.DEFAULT_ATAX_FLEET_URLS
+import com.atax.localworker.model.PairingState
 import com.atax.localworker.model.WorkerSnapshot
 import com.atax.localworker.service.WorkerServiceController
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -19,6 +20,7 @@ data class WorkerFormState(
     val token: String = "",
     val autoStartOnBoot: Boolean = false,
     val showToken: Boolean = false,
+    val showManualTokenSection: Boolean = false,
     val statusBanner: String? = null,
     val statusIsError: Boolean = false,
     val testingConnection: Boolean = false,
@@ -31,6 +33,7 @@ class MainScreenViewModel(
 ) : ViewModel() {
 
     val runtimeSnapshot: StateFlow<WorkerSnapshot> = WorkerServiceController.snapshot
+    val pairingState: StateFlow<PairingState> = WorkerServiceController.pairingState
 
     private val _formState = MutableStateFlow(loadInitialFormState())
     val formState: StateFlow<WorkerFormState> = _formState.asStateFlow()
@@ -46,9 +49,15 @@ class MainScreenViewModel(
         )
     }
 
-    fun refreshBatteryStatus() {
-        _formState.update {
-            it.copy(ignoringBatteryOptimizations = WorkerServiceController.isIgnoringBatteryOptimizations(appContext))
+    fun onResumeRefresh() {
+        val loaded = configStore.load()
+        _formState.update { prev ->
+            val tokenUpdated = loaded.token.isNotBlank() && loaded.token != prev.token
+            prev.copy(
+                token = if (tokenUpdated || prev.token.isBlank()) loaded.token else prev.token,
+                serverUrlsText = if (tokenUpdated) loaded.serverUrlsText else prev.serverUrlsText,
+                ignoringBatteryOptimizations = WorkerServiceController.isIgnoringBatteryOptimizations(appContext),
+            )
         }
     }
 
@@ -71,6 +80,10 @@ class MainScreenViewModel(
 
     fun toggleShowToken() {
         _formState.update { it.copy(showToken = !it.showToken) }
+    }
+
+    fun toggleManualTokenSection() {
+        _formState.update { it.copy(showManualTokenSection = !it.showManualTokenSection) }
     }
 
     fun saveConfig(showBanner: Boolean = true): WorkerConfig {
@@ -99,7 +112,7 @@ class MainScreenViewModel(
         if (saved.token.isBlank()) {
             _formState.update {
                 it.copy(
-                    statusBanner = "Enter ATAX Worker Token before testing fleet connectivity.",
+                    statusBanner = "Device is not paired yet — tap 'Pair & Start Automatically' first.",
                     statusIsError = true,
                 )
             }
@@ -132,19 +145,26 @@ class MainScreenViewModel(
         }
     }
 
-    fun startWorker() {
+    fun startOrPairWorker() {
         val saved = saveConfig(showBanner = false)
-        if (saved.token.isBlank()) {
-            _formState.update {
-                it.copy(
-                    statusBanner = "Please paste ATAX_WORKER_TOKEN before starting the worker.",
-                    statusIsError = true,
-                )
-            }
-            return
-        }
         _formState.update { it.copy(statusBanner = null, statusIsError = false) }
-        WorkerServiceController.startForegroundWorker(appContext)
+        if (saved.token.isBlank()) {
+            WorkerServiceController.startPairingService(appContext)
+        } else {
+            WorkerServiceController.startForegroundWorker(appContext)
+        }
+    }
+
+    fun rePairDevice() {
+        saveConfig(showBanner = false)
+        _formState.update { it.copy(statusBanner = null, statusIsError = false) }
+        WorkerServiceController.requestGracefulStop(appContext)
+        WorkerServiceController.startPairingService(appContext)
+    }
+
+    fun cancelPairing() {
+        WorkerServiceController.cancelPairing()
+        WorkerServiceController.requestForceStop(appContext)
     }
 
     fun gracefulStopWorker() {

@@ -13,6 +13,8 @@ const MAX_LOG_TEXT_CHARS = 8192;
 const fallbackMemoryStore = {
   workers: new Map(),
   jobs: new Map(),
+  tokens: new Map(),
+  enrollments: new Map(),
   listeners: new Set(),
 };
 
@@ -20,6 +22,12 @@ function getMemoryStore(env) {
   if (env && typeof env === 'object' && env.__localWorkerMemoryStore) {
     if (!env.__localWorkerMemoryStore.listeners) {
       env.__localWorkerMemoryStore.listeners = new Set();
+    }
+    if (!env.__localWorkerMemoryStore.tokens) {
+      env.__localWorkerMemoryStore.tokens = new Map();
+    }
+    if (!env.__localWorkerMemoryStore.enrollments) {
+      env.__localWorkerMemoryStore.enrollments = new Map();
     }
     return env.__localWorkerMemoryStore;
   }
@@ -97,6 +105,59 @@ function randomId(prefix) {
   }
   const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   return `${prefix}_${hex}`;
+}
+
+function randomSecretHex(byteLength = 32) {
+  const bytes = new Uint8Array(byteLength);
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+function generateUserCode() {
+  const bytes = new Uint8Array(8);
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  let out = '';
+  for (let i = 0; i < 8; i += 1) {
+    if (i === 4) out += '-';
+    out += CODE_ALPHABET[bytes[i] % CODE_ALPHABET.length];
+  }
+  return out;
+}
+
+async function sha256Hex(text) {
+  const subtle = globalThis.crypto?.subtle || (await import('node:crypto')).webcrypto.subtle;
+  const digest = new Uint8Array(await subtle.digest('SHA-256', new TextEncoder().encode(text)));
+  return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function sanitizePublicEnrollment(row) {
+  if (!row) return null;
+  const expired = row.expires_at ? Date.parse(row.expires_at) <= Date.now() : false;
+  const effectiveStatus = row.status === 'pending' && expired ? 'expired' : row.status;
+  return {
+    sessionId: row.session_id,
+    userCode: row.user_code,
+    workerId: row.worker_id,
+    hostname: row.hostname || '',
+    platform: row.platform || '',
+    arch: row.arch || '',
+    status: effectiveStatus,
+    tokenId: row.token_id || null,
+    approvedBy: row.approved_by || null,
+    expiresAt: row.expires_at,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }
 
 function enrichWorkerOnline(row, staleAfterSeconds = null) {
@@ -476,6 +537,353 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
         return { job_id: jobId, status: 'cancelling', worker_id: job.worker_id };
       }
       return { job_id: jobId, status: job.status, note: `Job already ${job.status}` };
+    },
+
+    async verifyWorkerTokenHash(tokenSha256) {
+      const normalized = String(tokenSha256 || '').trim().toLowerCase();
+      if (!/^[a-f0-9]{64}$/.test(normalized)) return null;
+      const ts = nowIso();
+      if (!cfg) {
+        for (const rec of mem.tokens.values()) {
+          if (rec.token_sha256 === normalized && !rec.revoked_at) {
+            rec.last_used_at = ts;
+            return { token_id: rec.token_id, worker_id: rec.worker_id, approved_by: rec.approved_by };
+          }
+        }
+        return null;
+      }
+      const rows = await sbRequest(
+        cfg,
+        fetcher,
+        `atax_local_worker_tokens?select=token_id,worker_id,approved_by&token_sha256=eq.${normalized}&revoked_at=is.null&limit=1`
+      );
+      const hit = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+      if (!hit) return null;
+      sbRequest(cfg, fetcher, `atax_local_worker_tokens?token_id=eq.${encodeURIComponent(hit.token_id)}`, {
+        method: 'PATCH',
+        body: { last_used_at: ts },
+      }).catch(() => {});
+      return hit;
+    },
+
+    async listWorkerTokens() {
+      if (!cfg) {
+        return Array.from(mem.tokens.values())
+          .map((t) => ({
+            tokenId: t.token_id,
+            workerId: t.worker_id,
+            platform: t.platform,
+            deviceName: t.device_name,
+            approvedBy: t.approved_by,
+            createdAt: t.created_at,
+            lastUsedAt: t.last_used_at,
+            revokedAt: t.revoked_at,
+          }))
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      }
+      const rows = await sbRequest(
+        cfg,
+        fetcher,
+        'atax_local_worker_tokens?select=token_id,worker_id,platform,device_name,approved_by,created_at,last_used_at,revoked_at&order=created_at.desc&limit=100'
+      );
+      return (Array.isArray(rows) ? rows : []).map((t) => ({
+        tokenId: t.token_id,
+        workerId: t.worker_id,
+        platform: t.platform,
+        deviceName: t.device_name,
+        approvedBy: t.approved_by,
+        createdAt: t.created_at,
+        lastUsedAt: t.last_used_at,
+        revokedAt: t.revoked_at,
+      }));
+    },
+
+    async revokeWorkerToken(tokenId) {
+      const cleanId = String(tokenId || '').trim();
+      if (!cleanId) throw Object.assign(new Error('tokenId is required'), { status: 400 });
+      const ts = nowIso();
+      if (!cfg) {
+        const rec = mem.tokens.get(cleanId);
+        if (!rec) throw Object.assign(new Error('Worker token not found'), { status: 404 });
+        rec.revoked_at = ts;
+        return { ok: true, tokenId: cleanId, revokedAt: ts };
+      }
+      const rows = await sbRequest(
+        cfg,
+        fetcher,
+        `atax_local_worker_tokens?token_id=eq.${encodeURIComponent(cleanId)}&select=token_id,worker_id,revoked_at`,
+        {
+          method: 'PATCH',
+          prefer: 'return=representation',
+          body: { revoked_at: ts },
+        }
+      );
+      if (!Array.isArray(rows) || rows.length === 0) {
+        throw Object.assign(new Error('Worker token not found'), { status: 404 });
+      }
+      return { ok: true, tokenId: cleanId, workerId: rows[0].worker_id, revokedAt: ts };
+    },
+
+    async createEnrollment(input = {}) {
+      const workerId = String(input.workerId || input.worker_id || '').trim();
+      if (!/^[a-zA-Z0-9._-]{2,80}$/.test(workerId)) {
+        throw Object.assign(new Error('workerId must be 2-80 chars of letters, digits, ., _, or -'), { status: 400 });
+      }
+      const ts = nowIso();
+      const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+      const sessionId = randomId('wenv') + randomSecretHex(4);
+      const userCode = generateUserCode();
+      const pairSecret = `atp_${randomSecretHex(24)}`;
+      const pairSecretSha256 = await sha256Hex(pairSecret);
+
+      const record = {
+        session_id: sessionId,
+        user_code: userCode,
+        pair_secret_sha256: pairSecretSha256,
+        worker_id: workerId,
+        hostname: String(input.hostname || '').slice(0, 128),
+        platform: String(input.platform || '').slice(0, 32),
+        arch: String(input.arch || '').slice(0, 32),
+        status: 'pending',
+        issued_token: null,
+        token_id: null,
+        approved_by: null,
+        expires_at: expiresAt,
+        created_at: ts,
+        updated_at: ts,
+      };
+
+      if (!cfg) {
+        mem.enrollments.set(sessionId, record);
+        emitMemoryEvent(mem, { table: 'atax_worker_enrollments', eventType: 'INSERT', record });
+      } else {
+        await sbRequest(cfg, fetcher, 'atax_worker_enrollments', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: record,
+        });
+      }
+
+      return {
+        sessionId,
+        userCode,
+        pairSecret,
+        expiresAt,
+        ...sanitizePublicEnrollment(record),
+      };
+    },
+
+    async getEnrollmentByCode(userCode) {
+      const clean = String(userCode || '').trim().toUpperCase();
+      if (!clean) return null;
+      if (!cfg) {
+        for (const rec of mem.enrollments.values()) {
+          if (rec.user_code === clean) return sanitizePublicEnrollment(rec);
+        }
+        return null;
+      }
+      const rows = await sbRequest(
+        cfg,
+        fetcher,
+        `atax_worker_enrollments?select=session_id,user_code,worker_id,hostname,platform,arch,status,token_id,approved_by,expires_at,created_at,updated_at&user_code=eq.${encodeURIComponent(clean)}&limit=1`
+      );
+      return sanitizePublicEnrollment(Array.isArray(rows) ? rows[0] : null);
+    },
+
+    async getEnrollmentWithSecretCheck(sessionId, pairSecret) {
+      const cleanId = String(sessionId || '').trim();
+      const secret = String(pairSecret || '').trim();
+      if (!cleanId || !secret) return null;
+      const expectedHash = await sha256Hex(secret);
+
+      let row = null;
+      if (!cfg) {
+        row = mem.enrollments.get(cleanId) || null;
+      } else {
+        const rows = await sbRequest(
+          cfg,
+          fetcher,
+          `atax_worker_enrollments?select=session_id,user_code,pair_secret_sha256,worker_id,hostname,platform,arch,status,token_id,approved_by,expires_at,created_at,updated_at&session_id=eq.${encodeURIComponent(cleanId)}&limit=1`
+        );
+        row = Array.isArray(rows) ? rows[0] : null;
+      }
+      if (!row || row.pair_secret_sha256 !== expectedHash) return null;
+      return { raw: row, publicInfo: sanitizePublicEnrollment(row) };
+    },
+
+    async approveEnrollment({ sessionId = '', userCode = '', approvedBy = 'owner' } = {}) {
+      const cleanSession = String(sessionId || '').trim();
+      const cleanCode = String(userCode || '').trim().toUpperCase();
+      if (!cleanSession && !cleanCode) {
+        throw Object.assign(new Error('userCode or sessionId is required'), { status: 400 });
+      }
+
+      let row = null;
+      if (!cfg) {
+        for (const rec of mem.enrollments.values()) {
+          if ((cleanSession && rec.session_id === cleanSession) || (cleanCode && rec.user_code === cleanCode)) {
+            row = rec;
+            break;
+          }
+        }
+      } else {
+        const query = cleanSession
+          ? `session_id=eq.${encodeURIComponent(cleanSession)}`
+          : `user_code=eq.${encodeURIComponent(cleanCode)}`;
+        const rows = await sbRequest(
+          cfg,
+          fetcher,
+          `atax_worker_enrollments?select=*&${query}&limit=1`
+        );
+        row = Array.isArray(rows) ? rows[0] : null;
+      }
+
+      if (!row) throw Object.assign(new Error('Enrollment session not found'), { status: 404 });
+      if (row.expires_at && Date.parse(row.expires_at) <= Date.now()) {
+        throw Object.assign(new Error('Enrollment session has expired'), { status: 410 });
+      }
+      if (row.status !== 'pending') {
+        throw Object.assign(new Error(`Enrollment already ${row.status}`), { status: 409 });
+      }
+
+      const rawToken = `atw_${randomSecretHex(24)}`;
+      const tokenSha256 = await sha256Hex(rawToken);
+      const tokenId = randomId('wtok') + randomSecretHex(2);
+      const ts = nowIso();
+      const actor = String(approvedBy || 'owner').slice(0, 120);
+
+      const tokenRow = {
+        token_id: tokenId,
+        token_sha256: tokenSha256,
+        worker_id: row.worker_id,
+        platform: row.platform || '',
+        device_name: row.hostname || row.worker_id || '',
+        approved_by: actor,
+        created_at: ts,
+        last_used_at: null,
+        revoked_at: null,
+      };
+
+      if (!cfg) {
+        mem.tokens.set(tokenId, tokenRow);
+        row.status = 'approved';
+        row.issued_token = rawToken;
+        row.token_id = tokenId;
+        row.approved_by = actor;
+        row.updated_at = ts;
+        mem.enrollments.set(row.session_id, row);
+        emitMemoryEvent(mem, { table: 'atax_worker_enrollments', eventType: 'UPDATE', record: { ...row } });
+      } else {
+        await sbRequest(cfg, fetcher, 'atax_local_worker_tokens', {
+          method: 'POST',
+          prefer: 'return=minimal',
+          body: tokenRow,
+        });
+        const updatedRows = await sbRequest(
+          cfg,
+          fetcher,
+          `atax_worker_enrollments?session_id=eq.${encodeURIComponent(row.session_id)}&status=eq.pending`,
+          {
+            method: 'PATCH',
+            prefer: 'return=representation',
+            body: {
+              status: 'approved',
+              issued_token: rawToken,
+              token_id: tokenId,
+              approved_by: actor,
+              updated_at: ts,
+            },
+          }
+        );
+        if (!Array.isArray(updatedRows) || updatedRows.length === 0) {
+          throw Object.assign(new Error('Enrollment could not be approved (status changed)'), { status: 409 });
+        }
+        row = updatedRows[0];
+      }
+
+      return {
+        ok: true,
+        ...sanitizePublicEnrollment(row),
+      };
+    },
+
+    async denyEnrollment({ sessionId = '', userCode = '', deniedBy = 'owner' } = {}) {
+      const cleanSession = String(sessionId || '').trim();
+      const cleanCode = String(userCode || '').trim().toUpperCase();
+      if (!cleanSession && !cleanCode) {
+        throw Object.assign(new Error('userCode or sessionId is required'), { status: 400 });
+      }
+      const ts = nowIso();
+      if (!cfg) {
+        for (const rec of mem.enrollments.values()) {
+          if ((cleanSession && rec.session_id === cleanSession) || (cleanCode && rec.user_code === cleanCode)) {
+            rec.status = 'denied';
+            rec.issued_token = null;
+            rec.approved_by = String(deniedBy || 'owner').slice(0, 120);
+            rec.updated_at = ts;
+            emitMemoryEvent(mem, { table: 'atax_worker_enrollments', eventType: 'UPDATE', record: { ...rec } });
+            return { ok: true, ...sanitizePublicEnrollment(rec) };
+          }
+        }
+        throw Object.assign(new Error('Enrollment session not found'), { status: 404 });
+      }
+      const query = cleanSession
+        ? `session_id=eq.${encodeURIComponent(cleanSession)}`
+        : `user_code=eq.${encodeURIComponent(cleanCode)}`;
+      const rows = await sbRequest(cfg, fetcher, `atax_worker_enrollments?${query}`, {
+        method: 'PATCH',
+        prefer: 'return=representation',
+        body: {
+          status: 'denied',
+          issued_token: null,
+          approved_by: String(deniedBy || 'owner').slice(0, 120),
+          updated_at: ts,
+        },
+      });
+      if (!Array.isArray(rows) || rows.length === 0) {
+        throw Object.assign(new Error('Enrollment session not found'), { status: 404 });
+      }
+      return { ok: true, ...sanitizePublicEnrollment(rows[0]) };
+    },
+
+    async claimEnrollmentToken(sessionId, pairSecret) {
+      const cleanId = String(sessionId || '').trim();
+      const secret = String(pairSecret || '').trim();
+      if (!cleanId || !secret) return null;
+      const secretHash = await sha256Hex(secret);
+
+      if (!cfg) {
+        const rec = mem.enrollments.get(cleanId);
+        if (!rec || rec.pair_secret_sha256 !== secretHash) return null;
+        if (rec.status !== 'approved' || !rec.issued_token) return null;
+        if (rec.expires_at && Date.parse(rec.expires_at) <= Date.now()) return null;
+        const token = rec.issued_token;
+        rec.status = 'claimed';
+        rec.issued_token = null;
+        rec.updated_at = nowIso();
+        return {
+          sessionId: rec.session_id,
+          userCode: rec.user_code,
+          workerId: rec.worker_id,
+          tokenId: rec.token_id,
+          token,
+          approvedBy: rec.approved_by,
+        };
+      }
+
+      if (typeof cfg.db?.claimWorkerEnrollment === 'function') {
+        const claimed = await cfg.db.claimWorkerEnrollment(cleanId, secretHash);
+        if (!claimed || !claimed.token) return null;
+        return {
+          sessionId: claimed.session_id,
+          userCode: claimed.user_code,
+          workerId: claimed.worker_id,
+          tokenId: claimed.token_id,
+          token: claimed.token,
+          approvedBy: claimed.approved_by,
+        };
+      }
+      return null;
     },
   };
 }

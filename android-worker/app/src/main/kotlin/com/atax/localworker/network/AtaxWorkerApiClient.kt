@@ -4,6 +4,8 @@ import com.atax.localworker.model.ATAX_JSON
 import com.atax.localworker.model.CancelAwareResponse
 import com.atax.localworker.model.CompleteJobRequest
 import com.atax.localworker.model.DEFAULT_ATAX_FLEET_URLS
+import com.atax.localworker.model.EnrollStartRequest
+import com.atax.localworker.model.EnrollStartResponse
 import com.atax.localworker.model.FleetResponse
 import com.atax.localworker.model.HeartbeatRequest
 import com.atax.localworker.model.LogReportRequest
@@ -131,6 +133,10 @@ interface WorkerApiClient {
     fun appendLog(jobId: String, request: LogReportRequest): CancelAwareResponse
     fun completeJob(jobId: String, request: CompleteJobRequest)
     fun verifyFleet(): FleetResponse
+    fun startEnrollment(request: EnrollStartRequest): EnrollStartResponse =
+        throw UnsupportedOperationException("startEnrollment not implemented")
+    fun openEnrollEventStream(sessionId: String, pairSecret: String, baseUrl: String, listener: EventSourceListener): EventSource =
+        throw UnsupportedOperationException("openEnrollEventStream not implemented")
     fun openEventStream(workerId: String, baseUrl: String, listener: EventSourceListener): EventSource
     fun downloadBytes(url: String, onStream: (java.io.InputStream) -> Unit)
 }
@@ -233,6 +239,37 @@ class OkHttpAtaxWorkerApiClient(
             router.mergeFleet(res.fleetUrls)
         }
         return res
+    }
+
+    override fun startEnrollment(request: EnrollStartRequest): EnrollStartResponse {
+        val res = postJson(
+            path = "/api/local-workers/enroll/start",
+            body = request,
+            reqSerializer = EnrollStartRequest.serializer(),
+            resSerializer = EnrollStartResponse.serializer(),
+            rotate = true,
+        )
+        if (res.fleetUrls.isNotEmpty()) {
+            router.mergeFleet(res.fleetUrls)
+        }
+        return res
+    }
+
+    override fun openEnrollEventStream(
+        sessionId: String,
+        pairSecret: String,
+        baseUrl: String,
+        listener: EventSourceListener,
+    ): EventSource {
+        val encodedId = URLEncoder.encode(sessionId, "UTF-8")
+        val req = Request.Builder()
+            .url("${baseUrl.trimEnd('/')}/api/local-workers/enroll/events?sessionId=$encodedId")
+            .header("Accept", "text/event-stream")
+            .header("Cache-Control", "no-cache")
+            .header("X-ATAX-Pair-Secret", pairSecret)
+            .get()
+            .build()
+        return EventSources.createFactory(sseClient).newEventSource(req, listener)
     }
 
     override fun openEventStream(

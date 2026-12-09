@@ -829,7 +829,47 @@ export function createLedgerDb(config, fetcher = fetch, allowlist = CANONICAL_RP
     return { close: cleanup };
   }
 
-  return { rpc, skills, skill, request, ping, storage, openRealtimeChannel };
+  /**
+   * Resolves the authenticated Supabase GoTrue user for a browser OAuth JWT while
+   * keeping baseUrl and apiKey encapsulated inside the ledger closure.
+   * @param {string} userJwt
+   */
+  async function getAuthUser(userJwt) {
+    if (typeof userJwt !== 'string' || userJwt.length < 20 || userJwt.length > 8192) {
+      return null;
+    }
+    try {
+      const res = await fetcher(`${baseUrl}/auth/v1/user`, {
+        method: 'GET',
+        headers: {
+          apikey: apiKey,
+          Authorization: `Bearer ${userJwt}`,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(10000),
+      });
+      if (!res.ok) return null;
+      const user = await res.json().catch(() => null);
+      return user && typeof user === 'object' && typeof user.id === 'string' ? user : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function claimWorkerEnrollment(sessionId, pairSecretSha256) {
+    if (typeof sessionId !== 'string' || typeof pairSecretSha256 !== 'string' || !sessionId || !pairSecretSha256) {
+      return null;
+    }
+    return request('rpc/atax_claim_worker_enrollment_v1', {
+      method: 'POST',
+      body: JSON.stringify({
+        session_id_in: sessionId,
+        pair_secret_sha256_in: pairSecretSha256,
+      }),
+    });
+  }
+
+  return { rpc, skills, skill, request, ping, storage, openRealtimeChannel, getAuthUser, claimWorkerEnrollment };
 }
 
 /**

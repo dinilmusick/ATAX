@@ -616,3 +616,149 @@ test('event-driven SSE: daemon claims new job and updates fleet via push events 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('device auto-enrollment: CLI --enroll fetches scoped token via Realtime SSE on owner approval and supports revocation', async () => {
+  const { createHash } = await import('node:crypto');
+  const ownerToken = 'owner-admin-secret-token-for-test';
+  const ownerHash = createHash('sha256').update(ownerToken).digest('hex');
+  const env = {
+    ...makeTestEnv(),
+    MCP_SHARED_TOKEN_SHA256: ownerHash,
+    MCP_SHARED_SUBJECT: 'owner-admin',
+    MCP_SHARED_SCOPES: 'atax:read atax:write',
+    MCP_OWNER_SUBJECT: 'owner-admin',
+    __ledgerDb: {
+      rpc: async () => null,
+      skills: async () => [],
+      skill: async () => null,
+      request: async () => [],
+      ping: async () => true,
+    },
+  };
+  const handler = createHandler(fetch, async () => env);
+  const { port, close: closeServer } = await startStreamingTestServer(handler, env);
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atax-enroll-'));
+  const tokenFile = path.join(tmpDir, '.atax-worker-token');
+
+  try {
+    let stdoutBuf = '';
+    const enrollProc = spawn(
+      'node',
+      [path.resolve('local-worker/atax-local-worker.mjs'), '--enroll', '--no-browser', '--token-file', tokenFile],
+      {
+        env: {
+          ...process.env,
+          ATAX_SERVER_URLS: `http://127.0.0.1:${port}`,
+          ATAX_WORKER_ID: 'enrolled-mac-x64',
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }
+    );
+    enrollProc.stdout.on('data', (d) => {
+      stdoutBuf += d.toString();
+    });
+    enrollProc.stderr.on('data', (d) => {
+      stdoutBuf += d.toString();
+    });
+
+    const waitCodeStart = Date.now();
+    let userCode = null;
+    while (Date.now() - waitCodeStart < 5000) {
+      const m = stdoutBuf.match(/Pairing Code:\s*([A-Z0-9-]+)/);
+      if (m) {
+        userCode = m[1];
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.ok(userCode, `Expected pairing code in stdout, got: ${stdoutBuf}`);
+
+    // Unauthenticated approve MUST fail (401)
+    const unauthApprove = await fetch(`http://127.0.0.1:${port}/api/local-workers/enroll/approve`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ userCode }),
+    });
+    assert.equal(unauthApprove.status, 401);
+
+    // Public info endpoint reveals safe device metadata but zero secrets
+    const infoRes = await fetch(`http://127.0.0.1:${port}/api/local-workers/enroll/info?code=${encodeURIComponent(userCode)}`);
+    assert.equal(infoRes.status, 200);
+    const infoBody = await infoRes.json();
+    assert.equal(infoBody.enrollment.workerId, 'enrolled-mac-x64');
+    assert.equal(infoBody.enrollment.status, 'pending');
+    assert.equal(infoBody.enrollment.pair_secret_sha256, undefined);
+    assert.equal(infoBody.enrollment.issued_token, undefined);
+
+    // Owner approves via MCP RPC -> Realtime SSE delivers token automatically
+    const mcpApproveRes = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${ownerToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'atax_module_workers',
+          arguments: {
+            operation: 'atax_compute_local_worker_enroll_approve',
+            input: { userCode },
+          },
+        },
+      }),
+    });
+    assert.equal(mcpApproveRes.status, 200);
+    const mcpApproveJson = await mcpApproveRes.json();
+    const approveOut = JSON.parse(mcpApproveJson.result.content[0].text);
+    assert.equal(approveOut.ok, true);
+    assert.equal(approveOut.status, 'approved');
+    assert.ok(approveOut.tokenId);
+
+    const exitCode = await new Promise((resolve) => {
+      enrollProc.on('close', (code) => resolve(code));
+      setTimeout(() => resolve(-1), 6000);
+    });
+    assert.equal(exitCode, 0, `Expected --enroll to exit cleanly, got ${exitCode}\n${stdoutBuf}`);
+    assert.ok(fs.existsSync(tokenFile), 'Expected tokenFile to be written');
+
+    const mintedToken = fs.readFileSync(tokenFile, 'utf8').trim();
+    assert.ok(mintedToken.startsWith('atw_'), 'Expected minted per-device atw_ token');
+
+    // Minted per-device token authorizes /api/local-workers
+    const authListRes = await fetch(`http://127.0.0.1:${port}/api/local-workers`, {
+      headers: { authorization: `Bearer ${mintedToken}` },
+    });
+    assert.equal(authListRes.status, 200);
+
+    // List tokens (metadata only) and revoke via owner endpoint
+    const listTokRes = await fetch(`http://127.0.0.1:${port}/api/local-workers/tokens`, {
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    assert.equal(listTokRes.status, 200);
+    const listTokens = await listTokRes.json();
+    assert.equal(listTokens.tokens.length, 1);
+    assert.equal(listTokens.tokens[0].tokenId, approveOut.tokenId);
+    assert.equal(listTokens.tokens[0].tokenSha256, undefined);
+
+    const revokeRes = await fetch(`http://127.0.0.1:${port}/api/local-workers/tokens/revoke`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${ownerToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ tokenId: approveOut.tokenId }),
+    });
+    assert.equal(revokeRes.status, 200);
+
+    const afterRevoke = await fetch(`http://127.0.0.1:${port}/api/local-workers`, {
+      headers: { authorization: `Bearer ${mintedToken}` },
+    });
+    assert.equal(afterRevoke.status, 401);
+  } finally {
+    closeServer();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

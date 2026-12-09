@@ -12,17 +12,23 @@ This plugs into ATAX's existing provider/environment architecture as the canonic
 
 ## 0. One-Command Cross-Machine Setup (`setup.sh`)
 
-Use [`setup.sh`](setup.sh) on any **macOS** (Intel or Apple Silicon) or **Ubuntu / Linux** machine to automatically detect the OS/architecture, locate Node.js `>= 18`, clone/update `ATAX` if needed, validate `ATAX_WORKER_TOKEN` against the ATAX server, install and start the OS background daemon (`launchd` on macOS, `systemd` on Linux), and verify live registration:
+Use [`setup.sh`](setup.sh) on any **macOS** (Intel or Apple Silicon) or **Ubuntu / Linux** machine to automatically detect the OS/architecture, locate Node.js `>= 18`, clone/update `ATAX` if needed, automatically fetch a scoped per-device token (via one-click Google Sign-In or an ATAX MCP agent — zero manual tokens required!), install and start the OS background daemon (`launchd` on macOS, `systemd` on Linux), and verify live registration:
 
 ```bash
-# From an existing ATAX checkout:
-./local-worker/setup.sh --token "<your-atax-worker-token>"
+# From an existing ATAX checkout (no manual token needed!):
+./local-worker/setup.sh
 
-# Or on a brand-new machine (clones ATAX into ~/ATAX automatically):
-curl -fsSL https://raw.githubusercontent.com/dinilmusick/ATAX/main/local-worker/setup.sh | bash -s -- --token "<your-atax-worker-token>"
+# Or on a brand-new machine (clones ~/ATAX, pairs automatically via browser/MCP, and starts):
+curl -fsSL https://raw.githubusercontent.com/dinilmusick/ATAX/main/local-worker/setup.sh | bash
+
+# Optional: pass a pre-shared token directly if automation cannot open a browser:
+./local-worker/setup.sh --token "<your-atax-worker-token>"
 ```
 
 Useful options:
+- `--token <token>` — Optional explicit token (skips browser/MCP pairing if provided)
+- `--re-enroll` — Force fresh device pairing even if `~/.atax-worker-token` exists
+- `--no-browser` — Do not auto-open browser during pairing (prints pairing code/URL instead)
 - `--server-urls <u1,u2,...>` — Comma-separated ATAX Worker URLs (or repeat `--server-url`). Defaults to the known Workers (`https://atax.dextro1n1laevo.workers.dev,https://atax.todadjp.workers.dev`); once connected to any healthy Worker, the daemon subscribes to Supabase Realtime push events (`GET /api/local-workers/events`, zero polling), auto-discovers all active Workers registered in Supabase (`public.atax_workers` via `GET /api/local-workers/fleet` + Realtime events), and fails over automatically on disconnects or errors.
 - `--id <worker-id>` — Custom worker ID (defaults to `<hostname>-<os>-<arch>`)
 - `--dir <path>` — Custom ATAX repo path (defaults to current checkout or `~/ATAX`)

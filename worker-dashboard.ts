@@ -11,6 +11,7 @@ import { executeAtaxWorkTrigger, spawnAndRoamAgents, syncInferenceCapacity } fro
 import { executeStoredTaskWorkflow } from './server/taskWorkflowService.ts';
 import { inspectSupabaseConnection } from './server/supabaseVault.ts';
 import { handleConsentApi, renderConsentPage } from './server/oauthConsent.ts';
+import { renderWorkerPairPage } from './server/workerPairPage.ts';
 import {
   hydrateVisualStateFromSupabase,
   hydrateWorkflowRecordsFromSupabase,
@@ -192,6 +193,8 @@ export function createDashboardWorker(
         const beforeUpdatedAt = getVisualState().updatedAt;
         const mcpEnv = {
           ...env,
+          __isSettingsSessionAuthenticated: () =>
+            settingsFactory(env as Record<string, string | undefined>).authenticated(request),
           __spawnAndRoamAgents: (opts: { maxAgents?: number; maxCyclesPerAgent?: number } = {}) =>
             spawnAndRoamAgents(env, opts),
           __executeTaskWorkflow: (opts: {
@@ -226,6 +229,10 @@ export function createDashboardWorker(
 
       if (url.pathname === '/oauth/consent') {
         return renderConsentPage(env);
+      }
+
+      if (url.pathname === '/worker/pair') {
+        return renderWorkerPairPage(env);
       }
 
       if (url.pathname === '/api/oauth/consent') {

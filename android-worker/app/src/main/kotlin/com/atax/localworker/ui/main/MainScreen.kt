@@ -66,6 +66,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavKey
 import com.atax.localworker.R
+import com.atax.localworker.model.PairingState
 import com.atax.localworker.model.WorkerRuntimeStatus
 import com.atax.localworker.model.WorkerSnapshot
 import com.atax.localworker.ui.theme.ATAXWorkerTheme
@@ -78,19 +79,20 @@ fun MainScreen(
     val context = LocalContext.current
     val viewModel: MainScreenViewModel = viewModel(factory = MainScreenViewModel.Factory(context))
     val runtime by viewModel.runtimeSnapshot.collectAsStateWithLifecycle()
+    val pairing by viewModel.pairingState.collectAsStateWithLifecycle()
     val form by viewModel.formState.collectAsStateWithLifecycle()
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) {
-        viewModel.startWorker()
+        viewModel.startOrPairWorker()
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshBatteryStatus()
+                viewModel.onResumeRefresh()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -99,24 +101,33 @@ fun MainScreen(
 
     MainScreenContent(
         runtime = runtime,
+        pairing = pairing,
         form = form,
         modifier = modifier,
         onWorkerIdChange = viewModel::updateWorkerId,
         onServerUrlsChange = viewModel::updateServerUrlsText,
         onTokenChange = viewModel::updateToken,
         onToggleShowToken = viewModel::toggleShowToken,
+        onToggleManualTokenSection = viewModel::toggleManualTokenSection,
         onAutoStartChange = viewModel::updateAutoStartOnBoot,
         onSaveConfig = { viewModel.saveConfig(showBanner = true) },
         onTestConnection = viewModel::testConnection,
-        onStartClick = {
+        onStartOrPairClick = {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) {
                 notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
             } else {
-                viewModel.startWorker()
+                viewModel.startOrPairWorker()
             }
         },
+        onOpenPairBrowser = { url ->
+            runCatching {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            }
+        },
+        onCancelPairing = viewModel::cancelPairing,
+        onRePairDevice = viewModel::rePairDevice,
         onGracefulStopClick = viewModel::gracefulStopWorker,
         onForceStopClick = viewModel::forceStopWorker,
         onRequestUnrestrictedBattery = {
@@ -136,16 +147,21 @@ fun MainScreen(
 @Composable
 internal fun MainScreenContent(
     runtime: WorkerSnapshot,
+    pairing: PairingState,
     form: WorkerFormState,
     modifier: Modifier = Modifier,
     onWorkerIdChange: (String) -> Unit = {},
     onServerUrlsChange: (String) -> Unit = {},
     onTokenChange: (String) -> Unit = {},
     onToggleShowToken: () -> Unit = {},
+    onToggleManualTokenSection: () -> Unit = {},
     onAutoStartChange: (Boolean) -> Unit = {},
     onSaveConfig: () -> Unit = {},
     onTestConnection: () -> Unit = {},
-    onStartClick: () -> Unit = {},
+    onStartOrPairClick: () -> Unit = {},
+    onOpenPairBrowser: (String) -> Unit = {},
+    onCancelPairing: () -> Unit = {},
+    onRePairDevice: () -> Unit = {},
     onGracefulStopClick: () -> Unit = {},
     onForceStopClick: () -> Unit = {},
     onRequestUnrestrictedBattery: () -> Unit = {},
@@ -188,19 +204,25 @@ internal fun MainScreenContent(
         ) {
             StatusCard(
                 runtime = runtime,
+                pairing = pairing,
+                hasSavedToken = form.token.isNotBlank(),
                 isActive = isActive,
                 isBusy = isBusy,
                 testingConnection = form.testingConnection,
-                onStartClick = onStartClick,
+                onStartOrPairClick = onStartOrPairClick,
+                onOpenPairBrowser = onOpenPairBrowser,
+                onCancelPairing = onCancelPairing,
                 onGracefulStopClick = onGracefulStopClick,
                 onForceStopClick = onForceStopClick,
                 onTestConnection = onTestConnection,
             )
 
-            form.statusBanner?.let { msg ->
+            val bannerMsg = pairing.error ?: form.statusBanner
+            val bannerIsError = pairing.error != null || form.statusIsError
+            bannerMsg?.let { msg ->
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = if (form.statusIsError) {
+                    color = if (bannerIsError) {
                         MaterialTheme.colorScheme.errorContainer
                     } else {
                         MaterialTheme.colorScheme.secondaryContainer
@@ -209,7 +231,7 @@ internal fun MainScreenContent(
                 ) {
                     Text(
                         text = msg,
-                        color = if (form.statusIsError) {
+                        color = if (bannerIsError) {
                             MaterialTheme.colorScheme.onErrorContainer
                         } else {
                             MaterialTheme.colorScheme.onSecondaryContainer
@@ -228,8 +250,10 @@ internal fun MainScreenContent(
                 onServerUrlsChange = onServerUrlsChange,
                 onTokenChange = onTokenChange,
                 onToggleShowToken = onToggleShowToken,
+                onToggleManualTokenSection = onToggleManualTokenSection,
                 onAutoStartChange = onAutoStartChange,
                 onSaveConfig = onSaveConfig,
+                onRePairDevice = onRePairDevice,
                 onRequestUnrestrictedBattery = onRequestUnrestrictedBattery,
             )
 
@@ -246,20 +270,27 @@ internal fun MainScreenContent(
 @Composable
 private fun StatusCard(
     runtime: WorkerSnapshot,
+    pairing: PairingState,
+    hasSavedToken: Boolean,
     isActive: Boolean,
     isBusy: Boolean,
     testingConnection: Boolean,
-    onStartClick: () -> Unit,
+    onStartOrPairClick: () -> Unit,
+    onOpenPairBrowser: (String) -> Unit,
+    onCancelPairing: () -> Unit,
     onGracefulStopClick: () -> Unit,
     onForceStopClick: () -> Unit,
     onTestConnection: () -> Unit,
 ) {
-    val badgeColor = when (runtime.status) {
-        WorkerRuntimeStatus.CONNECTED_IDLE -> Color(0xFF1B7F4B)
-        WorkerRuntimeStatus.RUNNING_JOB -> Color(0xFF0B63CE)
-        WorkerRuntimeStatus.DRAINING, WorkerRuntimeStatus.STARTING, WorkerRuntimeStatus.RECONNECTING -> Color(0xFFB26A00)
-        WorkerRuntimeStatus.ERROR -> MaterialTheme.colorScheme.error
-        WorkerRuntimeStatus.STOPPED -> MaterialTheme.colorScheme.outline
+    val badgeColor = when {
+        pairing.pairingActive -> Color(0xFF0B63CE)
+        runtime.status == WorkerRuntimeStatus.CONNECTED_IDLE -> Color(0xFF1B7F4B)
+        runtime.status == WorkerRuntimeStatus.RUNNING_JOB -> Color(0xFF0B63CE)
+        runtime.status == WorkerRuntimeStatus.DRAINING ||
+            runtime.status == WorkerRuntimeStatus.STARTING ||
+            runtime.status == WorkerRuntimeStatus.RECONNECTING -> Color(0xFFB26A00)
+        runtime.status == WorkerRuntimeStatus.ERROR -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.outline
     }
 
     Card(
@@ -280,7 +311,7 @@ private fun StatusCard(
                     shape = RoundedCornerShape(999.dp),
                 ) {
                     Text(
-                        text = runtime.status.label,
+                        text = if (pairing.pairingActive) "Waiting for Approval…" else runtime.status.label,
                         color = Color.White,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
@@ -291,6 +322,66 @@ private fun StatusCard(
                     text = runtime.eventMode,
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (pairing.pairingActive) {
+                pairing.userCode?.let { code ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(
+                                text = "PAIRING CODE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                            Text(
+                                text = code,
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                    }
+                }
+                pairing.statusMessage?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    pairing.verificationUrl?.let { url ->
+                        Button(
+                            onClick = { onOpenPairBrowser(url) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Open Approval Page")
+                        }
+                    }
+                    OutlinedButton(onClick = onCancelPairing) {
+                        Text("Cancel")
+                    }
+                }
+                return@Column
+            }
+
+            if (!isActive && !hasSavedToken) {
+                Text(
+                    text = "Ready to pair with your ATAX account. Tap below to sign in via Google and automatically fetch a scoped token for this phone.",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -341,16 +432,18 @@ private fun StatusCard(
             ) {
                 if (!isActive) {
                     Button(
-                        onClick = onStartClick,
+                        onClick = onStartOrPairClick,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Start Worker")
+                        Text(if (hasSavedToken) "Start Worker" else "Pair & Start Automatically")
                     }
-                    OutlinedButton(
-                        onClick = onTestConnection,
-                        enabled = !testingConnection,
-                    ) {
-                        Text(if (testingConnection) "Testing…" else "Test Fleet")
+                    if (hasSavedToken) {
+                        OutlinedButton(
+                            onClick = onTestConnection,
+                            enabled = !testingConnection,
+                        ) {
+                            Text(if (testingConnection) "Testing…" else "Test Fleet")
+                        }
                     }
                 } else {
                     Button(
@@ -424,8 +517,10 @@ private fun ConfigurationCard(
     onServerUrlsChange: (String) -> Unit,
     onTokenChange: (String) -> Unit,
     onToggleShowToken: () -> Unit,
+    onToggleManualTokenSection: () -> Unit,
     onAutoStartChange: (Boolean) -> Unit,
     onSaveConfig: () -> Unit,
+    onRePairDevice: () -> Unit,
     onRequestUnrestrictedBattery: () -> Unit,
 ) {
     Card(
@@ -437,7 +532,7 @@ private fun ConfigurationCard(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Connection Settings",
+                text = "Device & Fleet Settings",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
@@ -457,27 +552,6 @@ private fun ConfigurationCard(
                 minLines = 2,
                 maxLines = 3,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            OutlinedTextField(
-                value = form.token,
-                onValueChange = onTokenChange,
-                label = { Text("ATAX Worker Token") },
-                singleLine = true,
-                visualTransformation = if (form.showToken) {
-                    VisualTransformation.None
-                } else {
-                    PasswordVisualTransformation()
-                },
-                trailingIcon = {
-                    TextButton(onClick = onToggleShowToken) {
-                        Text(if (form.showToken) "Hide" else "Show")
-                    }
-                },
-                supportingText = {
-                    Text("Stored locally via Android Keystore AES-256-GCM (never sent in plaintext logs).")
-                },
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -525,11 +599,49 @@ private fun ConfigurationCard(
                 }
             }
 
-            OutlinedButton(
-                onClick = onSaveConfig,
+            Row(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("Save Settings")
+                OutlinedButton(
+                    onClick = onSaveConfig,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Save")
+                }
+                OutlinedButton(
+                    onClick = onRePairDevice,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("Re-pair Device")
+                }
+            }
+
+            TextButton(onClick = onToggleManualTokenSection) {
+                Text(if (form.showManualTokenSection) "Hide Manual Token Override" else "Advanced: Enter Token Manually")
+            }
+
+            if (form.showManualTokenSection) {
+                OutlinedTextField(
+                    value = form.token,
+                    onValueChange = onTokenChange,
+                    label = { Text("Manual ATAX Worker Token (Optional)") },
+                    singleLine = true,
+                    visualTransformation = if (form.showToken) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        TextButton(onClick = onToggleShowToken) {
+                            Text(if (form.showToken) "Hide" else "Show")
+                        }
+                    },
+                    supportingText = {
+                        Text("Stored locally via Android Keystore AES-256-GCM.")
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     }
@@ -571,7 +683,7 @@ private fun LogConsoleCard(
                     .padding(10.dp),
             ) {
                 val text = if (logs.isEmpty()) {
-                    "Tap 'Start Worker' to register this phone and subscribe to Supabase Realtime push events."
+                    "Tap 'Pair & Start Automatically' to fetch a scoped token via your ATAX account and go online."
                 } else {
                     logs.takeLast(120).joinToString("\n")
                 }
@@ -598,6 +710,7 @@ private fun MainScreenPreview() {
                 eventMode = "supabase_realtime",
                 logs = listOf("21:55:00  Subscribed to Realtime events via https://atax.dextro1n1laevo.workers.dev"),
             ),
+            pairing = PairingState(),
             form = WorkerFormState(
                 workerId = "pixel-8-android-arm64-v8a",
                 token = "demo-token",

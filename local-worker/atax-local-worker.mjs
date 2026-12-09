@@ -562,6 +562,43 @@ function handleSseEvent(eventName, rawData, onAuthLost) {
   }
 }
 
+async function readSseStream(body, onEvent, shouldStop = () => false) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  try {
+    while (!shouldStop()) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let sepIdx;
+      while ((sepIdx = buffer.indexOf('\n\n')) !== -1) {
+        const block = buffer.slice(0, sepIdx);
+        buffer = buffer.slice(sepIdx + 2);
+        if (!block.trim() || block.startsWith(':')) continue;
+        let eventName = 'message';
+        const dataLines = [];
+        for (const line of block.split(/\r?\n/)) {
+          if (line.startsWith('event:')) eventName = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+        }
+        if (dataLines.length > 0) {
+          let parsed = null;
+          try {
+            parsed = JSON.parse(dataLines.join('\n'));
+          } catch {
+            parsed = { raw: dataLines.join('\n') };
+          }
+          const stopSignal = await onEvent(eventName, parsed);
+          if (stopSignal === true) return;
+        }
+      }
+    }
+  } finally {
+    try { reader.cancel().catch(() => {}); } catch {}
+  }
+}
+
 async function listenEventStream(onAuthLost) {
   const urls = candidateUrls.length > 0 ? candidateUrls : SEED_SERVER_URLS;
   const startIdx = urls.length > 1 ? nextUrlCursor % urls.length : 0;
@@ -608,34 +645,21 @@ async function listenEventStream(onAuthLost) {
   }
 
   console.log(`[atax-local-worker] subscribed to Realtime events via ${connectedUrl}`);
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-
   try {
-    while (!isDraining()) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let sepIdx;
-      while ((sepIdx = buffer.indexOf('\n\n')) !== -1) {
-        const block = buffer.slice(0, sepIdx);
-        buffer = buffer.slice(sepIdx + 2);
-        if (!block.trim() || block.startsWith(':')) continue;
-        let eventName = 'message';
-        const dataLines = [];
-        for (const line of block.split(/\r?\n/)) {
-          if (line.startsWith('event:')) eventName = line.slice(6).trim();
-          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+    await readSseStream(
+      res.body,
+      (eventName, data) => {
+        if (!data || typeof data !== 'object' || 'raw' in data) {
+          handleSseEvent(eventName, JSON.stringify(data?.raw ?? data), onAuthLost);
+          return false;
         }
-        if (dataLines.length > 0) {
-          handleSseEvent(eventName, dataLines.join('\n'), onAuthLost);
-        }
-      }
-    }
+        handleSseEvent(eventName, JSON.stringify(data), onAuthLost);
+        return false;
+      },
+      () => isDraining()
+    );
   } finally {
     streamAbort = null;
-    try { reader.cancel().catch(() => {}); } catch {}
   }
 }
 
@@ -762,9 +786,152 @@ function handleSignal(sig) {
   }
 }
 
+function tryOpenBrowserUrl(url) {
+  try {
+    if (process.platform === 'darwin') {
+      const child = spawn('open', [url], { stdio: 'ignore', detached: true });
+      child.unref();
+      return true;
+    }
+    if (process.platform === 'linux' && (process.env.DISPLAY || process.env.WAYLAND_DISPLAY)) {
+      const child = spawn('xdg-open', [url], { stdio: 'ignore', detached: true });
+      child.unref();
+      return true;
+    }
+  } catch {
+    // Ignore browser launch errors on headless terminals
+  }
+  return false;
+}
+
+export async function runEnrollment({
+  serverUrls = SEED_SERVER_URLS,
+  workerId = WORKER_ID,
+  tokenFile = path.join(os.homedir(), '.atax-worker-token'),
+  autoOpenBrowser = true,
+} = {}) {
+  let started = null;
+  let originUrl = null;
+  let lastErr = null;
+
+  for (const baseUrl of serverUrls) {
+    try {
+      const res = await fetch(`${baseUrl}/api/local-workers/enroll/start`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({
+          workerId,
+          hostname: os.hostname(),
+          platform: process.platform,
+          arch: process.arch,
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!res.ok) {
+        lastErr = new Error(`HTTP ${res.status} starting enrollment on ${baseUrl}`);
+        continue;
+      }
+      const data = await res.json();
+      if (data?.sessionId && data?.pairSecret && data?.userCode) {
+        started = data;
+        originUrl = baseUrl;
+        break;
+      }
+    } catch (err) {
+      lastErr = err instanceof Error ? err : new Error(String(err));
+    }
+  }
+
+  if (!started || !originUrl) {
+    throw lastErr || new Error('Unable to start ATAX worker enrollment across configured fleet URLs');
+  }
+
+  console.log('');
+  console.log(`==> Automatic device pairing started for '${workerId}'`);
+  console.log(`    Pairing Code: ${started.userCode}`);
+  console.log(`    Approve URL:  ${started.verificationUrl}`);
+  console.log(`    (Or ask an ATAX MCP agent: approve pairing code ${started.userCode})`);
+  if (autoOpenBrowser && tryOpenBrowserUrl(started.verificationUrl)) {
+    console.log('    Opened browser for one-click owner approval...');
+  }
+  console.log('==> Waiting for owner approval via Realtime push (zero polling)...');
+
+  const eventsUrl = `${originUrl}/api/local-workers/enroll/events?sessionId=${encodeURIComponent(started.sessionId)}`;
+  let resolvedToken = null;
+  let resolvedFleet = [];
+
+  for (let attempt = 0; attempt < 20 && !resolvedToken; attempt += 1) {
+    const res = await fetch(eventsUrl, {
+      method: 'GET',
+      headers: {
+        accept: 'text/event-stream',
+        'x-atax-pair-secret': started.pairSecret,
+      },
+    });
+    if (!res.ok || !res.body) {
+      const msg = await res.text().catch(() => '');
+      throw new Error(`Enrollment event stream failed (HTTP ${res.status}): ${msg.slice(0, 160)}`);
+    }
+
+    let terminalError = null;
+    let streamDone = false;
+    await readSseStream(res.body, (eventName, payload) => {
+      if (eventName === 'approved' && payload?.token) {
+        resolvedToken = payload.token;
+        resolvedFleet = Array.isArray(payload.fleetUrls) ? payload.fleetUrls : [];
+        streamDone = true;
+        return true;
+      }
+      if (eventName === 'denied') {
+        terminalError = new Error('Device pairing was denied by owner.');
+        streamDone = true;
+        return true;
+      }
+      if (eventName === 'expired') {
+        terminalError = new Error('Device pairing code expired.');
+        streamDone = true;
+        return true;
+      }
+      if (eventName === 'claimed') {
+        terminalError = new Error('Enrollment token was already claimed.');
+        streamDone = true;
+        return true;
+      }
+      return false;
+    });
+
+    if (terminalError) throw terminalError;
+    if (resolvedToken || streamDone) break;
+    await sleep(1_000);
+  }
+
+  if (!resolvedToken) {
+    throw new Error('Did not receive worker token before enrollment stream closed');
+  }
+
+  fs.mkdirSync(path.dirname(tokenFile), { recursive: true });
+  fs.writeFileSync(tokenFile, `${resolvedToken}\n`, { mode: 0o600 });
+  fs.chmodSync(tokenFile, 0o600);
+  console.log(`==> Paired cleanly! Saved scoped device token to ${tokenFile}`);
+  return { token: resolvedToken, fleetUrls: resolvedFleet, userCode: started.userCode };
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
-  process.on('SIGUSR1', () => handleSignal('SIGUSR1'));
-  process.on('SIGINT', () => handleSignal('SIGINT'));
-  process.on('SIGTERM', () => handleSignal('SIGTERM'));
-  runLoop();
+  const args = process.argv.slice(2);
+  if (args.includes('--enroll')) {
+    const tfIdx = args.indexOf('--token-file');
+    const tokenFile = tfIdx !== -1 && args[tfIdx + 1]
+      ? path.resolve(args[tfIdx + 1])
+      : path.join(os.homedir(), '.atax-worker-token');
+    const noBrowser = args.includes('--no-browser');
+    runEnrollment({ tokenFile, autoOpenBrowser: !noBrowser }).catch((err) => {
+      console.error(`[atax-local-worker] enrollment failed: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
+    });
+  } else {
+    process.on('SIGUSR1', () => handleSignal('SIGUSR1'));
+    process.on('SIGINT', () => handleSignal('SIGINT'));
+    process.on('SIGTERM', () => handleSignal('SIGTERM'));
+    runLoop();
+  }
 }

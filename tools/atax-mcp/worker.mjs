@@ -662,7 +662,7 @@ export function createHandler(fetcher=(u,i)=>fetch(u,i),configLoader=loadMcpRunt
     if(path==='/mcp'||path==='/socket'||path==='/api/local-workers'||path.startsWith('/api/local-workers/')||path==='/.well-known/oauth-protected-resource'||
        path==='/.well-known/oauth-protected-resource/mcp'||path==='/.well-known/oauth-authorization-server'||
        path==='/.well-known/oauth-authorization-server/mcp'||path==='/.well-known/openid-configuration'){
-      try{env=await configLoader(bootstrapEnv);if(typeof bootstrapEnv?.__spawnAndRoamAgents==='function')env.__spawnAndRoamAgents=bootstrapEnv.__spawnAndRoamAgents;if(typeof bootstrapEnv?.__executeTaskWorkflow==='function')env.__executeTaskWorkflow=bootstrapEnv.__executeTaskWorkflow;}
+      try{env=await configLoader(bootstrapEnv);if(typeof bootstrapEnv?.__spawnAndRoamAgents==='function')env.__spawnAndRoamAgents=bootstrapEnv.__spawnAndRoamAgents;if(typeof bootstrapEnv?.__executeTaskWorkflow==='function')env.__executeTaskWorkflow=bootstrapEnv.__executeTaskWorkflow;if(typeof bootstrapEnv?.__isSettingsSessionAuthenticated==='function')env.__isSettingsSessionAuthenticated=bootstrapEnv.__isSettingsSessionAuthenticated;}
       catch(err){console.error('[worker:configLoader]', err);return json({error:'ATAX MCP not configured'},503);}
     }
     const response=await dispatch(req,env);

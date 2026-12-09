@@ -195,4 +195,65 @@ export const localWorkerTools = [
       return store.cancelJob(args.jobId);
     }
   ),
+
+  tool(
+    'atax_compute_local_worker_enroll_approve',
+    'Approve a pending ATAX local desktop or Android worker enrollment session by userCode or sessionId, minting a per-device token pushed immediately over Realtime SSE.',
+    'atax:write',
+    schema({
+      userCode: {
+        type: 'string',
+        minLength: 4,
+        maxLength: 24,
+        description: 'Short pairing code displayed on the desktop CLI or Android app (e.g. ABCD-EFGH).',
+      },
+      sessionId: {
+        type: 'string',
+        minLength: 6,
+        maxLength: 80,
+        description: 'Optional enrollment sessionId if userCode is omitted.',
+      },
+    }),
+    async (args, _db, principal, ctx) => {
+      const store = createLocalWorkerStore(ctx.env, ctx.fetcher);
+      return store.approveEnrollment({
+        userCode: args?.userCode,
+        sessionId: args?.sessionId,
+        approvedBy: principal?.id || 'atax-owner',
+      });
+    }
+  ),
+
+  tool(
+    'atax_compute_local_worker_tokens_list',
+    'List issued per-device local worker tokens (metadata only; never returns secrets or hashes).',
+    'atax:read',
+    schema({}),
+    async (_args, _db, _principal, ctx) => {
+      const store = createLocalWorkerStore(ctx.env, ctx.fetcher);
+      const tokens = await store.listWorkerTokens();
+      return { ok: true, count: tokens.length, tokens };
+    }
+  ),
+
+  tool(
+    'atax_compute_local_worker_token_revoke',
+    'Revoke a specific enrolled local desktop or mobile worker token by tokenId.',
+    'atax:write',
+    schema(
+      {
+        tokenId: {
+          type: 'string',
+          minLength: 6,
+          maxLength: 80,
+          description: 'Token ID from atax_compute_local_worker_tokens_list.',
+        },
+      },
+      ['tokenId']
+    ),
+    async (args, _db, _principal, ctx) => {
+      const store = createLocalWorkerStore(ctx.env, ctx.fetcher);
+      return store.revokeWorkerToken(args.tokenId);
+    }
+  ),
 ];

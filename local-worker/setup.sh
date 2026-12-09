@@ -6,8 +6,9 @@
 # the machine registers online.
 #
 # Usage:
-#   ./local-worker/setup.sh --token "<ATAX_WORKER_TOKEN>"
-#   curl -fsSL https://raw.githubusercontent.com/dinilmusick/ATAX/main/local-worker/setup.sh | bash -s -- --token "<ATAX_WORKER_TOKEN>"
+#   ./local-worker/setup.sh
+#   curl -fsSL https://raw.githubusercontent.com/dinilmusick/ATAX/main/local-worker/setup.sh | bash
+#   (Zero manual tokens required: automatically pairs via Google Sign-In / MCP if not yet paired!)
 
 set -euo pipefail
 
@@ -18,6 +19,10 @@ TOKEN_FILE="${HOME}/.atax-worker-token"
 ATAX_SERVER_URLS="${ATAX_SERVER_URLS:-${ATAX_SERVER_URL:-${DEFAULT_SERVER_URLS}}}"
 CUSTOM_SERVER_URLS=""
 ATAX_WORKER_TOKEN="${ATAX_WORKER_TOKEN:-}"
+TOKEN_EXPLICIT=false
+if [[ -n "${ATAX_WORKER_TOKEN}" ]]; then
+  TOKEN_EXPLICIT=true
+fi
 ATAX_WORKER_ID="${ATAX_WORKER_ID:-}"
 ATAX_WORKSPACE_DIR="${ATAX_WORKSPACE_DIR:-${HOME}/atax-workspaces}"
 ATAX_REPO_DIR="${ATAX_REPO_DIR:-}"
@@ -25,13 +30,17 @@ SYSTEM_MODE=false
 DO_UNINSTALL=false
 DO_STATUS=false
 DO_PULL=true
+DO_REENROLL=false
+NO_BROWSER=false
 
 usage() {
   cat <<'EOF'
 ATAX Local Compute Worker Setup
 
 Options:
-  --token <token>       Daemon bearer token (or set ATAX_WORKER_TOKEN / ~/.atax-worker-token)
+  --token <token>       Optional daemon bearer token (auto-pairs cleanly via browser/MCP if omitted)
+  --re-enroll           Force fresh device enrollment even if ~/.atax-worker-token exists
+  --no-browser          Do not auto-open browser during pairing (prints pairing code/URL instead)
   --server-url <url>    ATAX Worker URL (repeatable; daemon auto-discovers other Workers from Supabase)
   --server-urls <list>  Comma-separated ATAX Worker URLs (default: both known Workers + Supabase fleet)
   --id <worker-id>      Unique machine ID (default: <hostname>-<os>-<arch>)
@@ -49,7 +58,16 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --token)
       ATAX_WORKER_TOKEN="${2:-}"
+      TOKEN_EXPLICIT=true
       shift 2
+      ;;
+    --re-enroll)
+      DO_REENROLL=true
+      shift
+      ;;
+    --no-browser)
+      NO_BROWSER=true
+      shift
       ;;
     --server-url)
       if [[ -n "${CUSTOM_SERVER_URLS}" ]]; then
@@ -271,25 +289,7 @@ if [[ -z "${NODE_BIN}" ]]; then
 fi
 echo "==> Using Node.js: ${NODE_BIN} ($("${NODE_BIN}" -v))"
 
-if [[ -z "${ATAX_WORKER_TOKEN}" ]]; then
-  if [[ -t 0 ]]; then
-    printf "Enter ATAX_WORKER_TOKEN (will be saved to %s): " "${TOKEN_FILE}"
-    read -r -s ATAX_WORKER_TOKEN
-    echo ""
-  fi
-fi
-
-if [[ -z "${ATAX_WORKER_TOKEN}" ]]; then
-  echo "Error: ATAX_WORKER_TOKEN is required. Pass --token <token> or set ATAX_WORKER_TOKEN." >&2
-  exit 1
-fi
-
-# Persist token securely (0600) so future updates/re-runs don't need it re-entered
-umask 077
-printf '%s\n' "${ATAX_WORKER_TOKEN}" > "${TOKEN_FILE}"
-chmod 600 "${TOKEN_FILE}"
-
-# Clone or update the ATAX repository in ATAX_REPO_DIR
+# Clone or update the ATAX repository in ATAX_REPO_DIR before pairing/installing
 if [[ -d "${ATAX_REPO_DIR}/.git" ]]; then
   echo "==> Found ATAX repository at ${ATAX_REPO_DIR}"
   if [[ "${DO_PULL}" == "true" ]]; then
@@ -312,6 +312,27 @@ if [[ ! -f "${LOCAL_WORKER_DIR}/atax-local-worker.mjs" || ! -f "${LOCAL_WORKER_D
   exit 1
 fi
 chmod +x "${LOCAL_WORKER_DIR}/install-daemon.sh" "${LOCAL_WORKER_DIR}/uninstall-daemon.sh" "${LOCAL_WORKER_DIR}/setup.sh" "${LOCAL_WORKER_DIR}/worker-ctl.sh" "${LOCAL_WORKER_DIR}/start-worker.sh" "${LOCAL_WORKER_DIR}/stop-worker.sh" 2>/dev/null || true
+
+# Check whether an existing token already authorizes against the fleet; auto-enroll if needed
+run_auto_enroll() {
+  local enroll_args=(--enroll --token-file "${TOKEN_FILE}")
+  if [[ "${NO_BROWSER}" == "true" ]]; then
+    enroll_args+=(--no-browser)
+  fi
+  ATAX_SERVER_URLS="${ATAX_SERVER_URLS}" \
+  ATAX_WORKER_ID="${ATAX_WORKER_ID}" \
+  "${NODE_BIN}" "${LOCAL_WORKER_DIR}/atax-local-worker.mjs" "${enroll_args[@]}"
+  ATAX_WORKER_TOKEN="$(tr -d '[:space:]' < "${TOKEN_FILE}")"
+}
+
+if [[ "${DO_REENROLL}" == "true" || -z "${ATAX_WORKER_TOKEN}" ]]; then
+  run_auto_enroll
+fi
+
+# Persist token securely (0600) so future updates/re-runs start automatically
+umask 077
+printf '%s\n' "${ATAX_WORKER_TOKEN}" > "${TOKEN_FILE}"
+chmod 600 "${TOKEN_FILE}"
 
 # If a daemon is already running, drain active jobs gracefully before reloading
 if [[ -f "${LOCAL_WORKER_DIR}/worker-ctl.sh" ]]; then
@@ -338,10 +359,23 @@ for u in "${SERVER_URL_LIST[@]}"; do
   fi
 done
 
+if [[ -z "${HEALTHY_URL}" && "${SAW_UNAUTHORIZED}" == "true" && "${TOKEN_EXPLICIT}" == "false" ]]; then
+  echo "==> Stored token in ${TOKEN_FILE} was rejected (401); starting automatic re-enrollment..."
+  run_auto_enroll
+  for u in "${SERVER_URL_LIST[@]}"; do
+    AUTH_CODE="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 \
+      -H "Authorization: Bearer ${ATAX_WORKER_TOKEN}" \
+      "${u}/api/local-workers" || echo 000)"
+    if [[ "${AUTH_CODE}" == "200" ]]; then
+      HEALTHY_URL="${u}"
+      break
+    fi
+  done
+fi
+
 if [[ -z "${HEALTHY_URL}" ]]; then
   if [[ "${SAW_UNAUTHORIZED}" == "true" ]]; then
     echo "Error: Token rejected (HTTP 401) by ATAX server." >&2
-    echo "Check that ATAX_WORKER_TOKEN matches ATAX_LOCAL_WORKER_TOKEN_SHA256 or MCP_SHARED_TOKEN_SHA256." >&2
   else
     echo "Error: Could not reach any healthy ATAX Worker in (${ATAX_SERVER_URLS})." >&2
   fi

@@ -2,16 +2,24 @@ package com.atax.localworker.service
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import com.atax.localworker.config.WorkerConfig
 import com.atax.localworker.config.WorkerConfigStore
+import com.atax.localworker.model.ATAX_JSON
 import com.atax.localworker.model.DEFAULT_ATAX_FLEET_URLS
+import com.atax.localworker.model.EnrollApprovedEvent
+import com.atax.localworker.model.EnrollStartRequest
 import com.atax.localworker.model.FleetResponse
+import com.atax.localworker.model.PairingState
 import com.atax.localworker.model.WorkerRuntimeStatus
 import com.atax.localworker.model.WorkerSnapshot
+import com.atax.localworker.model.buildPairBrowserUrl
 import com.atax.localworker.network.OkHttpAtaxWorkerApiClient
 import com.atax.localworker.worker.DeviceRuntimeProfile
 import com.atax.localworker.worker.JobRunner
@@ -21,17 +29,32 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import okhttp3.Response
+import okhttp3.sse.EventSource
+import okhttp3.sse.EventSourceListener
 import java.io.File
+import java.net.URI
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 object WorkerServiceController {
     private val _snapshot = MutableStateFlow(WorkerSnapshot())
     val snapshot: StateFlow<WorkerSnapshot> = _snapshot.asStateFlow()
 
+    private val _pairingState = MutableStateFlow(PairingState())
+    val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
+
     @Volatile
     private var coordinator: WorkerRuntimeCoordinator? = null
+    private val pairingCancelled = AtomicBoolean(false)
+    private val pairingEventSource = AtomicReference<EventSource?>(null)
     private val testExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "atax-conn-test").apply { isDaemon = true }
+    }
+    private val pairingExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "atax-device-pair").apply { isDaemon = true }
     }
 
     fun workspaceRoot(context: Context): File =
@@ -71,6 +94,13 @@ object WorkerServiceController {
             metadata = metadata,
             envExtras = envExtras,
         )
+    }
+
+    fun startPairingService(context: Context) {
+        val intent = Intent(context.applicationContext, AtaxWorkerService::class.java).apply {
+            action = AtaxWorkerService.ACTION_PAIR
+        }
+        ContextCompat.startForegroundService(context.applicationContext, intent)
     }
 
     fun startForegroundWorker(context: Context) {
@@ -123,6 +153,169 @@ object WorkerServiceController {
             val result = runCatching { client.verifyFleet() }
             onResult(result)
         }
+    }
+
+    fun startAutomaticPairing(
+        context: Context,
+        config: WorkerConfig,
+        onOpenBrowser: ((String) -> Unit)? = null,
+        onFinished: (Boolean) -> Unit = { paired -> if (paired) startForegroundWorker(context) },
+    ) {
+        val appCtx = context.applicationContext
+        val mainHandler = Handler(Looper.getMainLooper())
+        cancelPairing()
+        pairingCancelled.set(false)
+        _pairingState.value = PairingState(
+            pairingActive = true,
+            statusMessage = "Contacting ATAX Workers to start automatic pairing…",
+        )
+
+        pairingExecutor.execute {
+            try {
+                val client = OkHttpAtaxWorkerApiClient(
+                    initialUrls = config.serverUrls.ifEmpty { DEFAULT_ATAX_FLEET_URLS },
+                    tokenProvider = { "" },
+                )
+                val profile = buildDeviceProfile(appCtx)
+                val started = client.startEnrollment(
+                    EnrollStartRequest(
+                        workerId = config.workerId,
+                        hostname = profile.hostname,
+                        platform = "android",
+                        arch = profile.arch,
+                    ),
+                )
+                if (pairingCancelled.get()) {
+                    onFinished(false)
+                    return@execute
+                }
+
+                val originUrl = runCatching {
+                    val u = URI(started.verificationUrl)
+                    "${u.scheme}://${u.authority}"
+                }.getOrNull() ?: client.router.currentActiveUrl() ?: DEFAULT_ATAX_FLEET_URLS.first()
+                val browserUrl = buildPairBrowserUrl(started.verificationUrl)
+
+                _pairingState.value = PairingState(
+                    pairingActive = true,
+                    userCode = started.userCode,
+                    verificationUrl = browserUrl,
+                    statusMessage = "Approve code ${started.userCode} via Google Sign-In in browser (or ask ATAX MCP agent). Waiting cleanly via Realtime push…",
+                )
+                mainHandler.post {
+                    if (onOpenBrowser != null) {
+                        onOpenBrowser(browserUrl)
+                    } else {
+                        runCatching {
+                            val launch = Intent(Intent.ACTION_VIEW, Uri.parse(browserUrl))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            appCtx.startActivity(launch)
+                        }
+                    }
+                }
+
+                var pairedToken: String? = null
+                var pairedFleet: List<String> = started.fleetUrls
+                var terminalError: String? = null
+                var streamAttempt = 0
+
+                while (!pairingCancelled.get() && pairedToken == null && terminalError == null && streamAttempt < 20) {
+                    streamAttempt += 1
+                    val latch = CountDownLatch(1)
+                    val listener = object : EventSourceListener() {
+                        override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
+                            when (type) {
+                                "approved" -> {
+                                    val approved = runCatching {
+                                        ATAX_JSON.decodeFromString(EnrollApprovedEvent.serializer(), data)
+                                    }.getOrNull()
+                                    if (approved != null && approved.token.isNotBlank()) {
+                                        pairedToken = approved.token
+                                        if (approved.fleetUrls.isNotEmpty()) pairedFleet = approved.fleetUrls
+                                        eventSource.cancel()
+                                        latch.countDown()
+                                    }
+                                }
+                                "denied" -> {
+                                    terminalError = "Device pairing was denied by owner."
+                                    eventSource.cancel()
+                                    latch.countDown()
+                                }
+                                "expired", "claimed" -> {
+                                    terminalError = "Pairing session $type; tap Pair again."
+                                    eventSource.cancel()
+                                    latch.countDown()
+                                }
+                            }
+                        }
+
+                        override fun onClosed(eventSource: EventSource) {
+                            latch.countDown()
+                        }
+
+                        override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+                            if (response != null && response.code in listOf(401, 404, 410)) {
+                                terminalError = "Pairing session closed (HTTP ${response.code})."
+                            }
+                            latch.countDown()
+                        }
+                    }
+
+                    val source = client.openEnrollEventStream(started.sessionId, started.pairSecret, originUrl, listener)
+                    pairingEventSource.getAndSet(source)?.cancel()
+                    latch.await()
+                    pairingEventSource.compareAndSet(source, null)
+
+                    if (!pairingCancelled.get() && pairedToken == null && terminalError == null) {
+                        Thread.sleep(1_000)
+                    }
+                }
+
+                if (pairingCancelled.get()) {
+                    _pairingState.value = PairingState()
+                    onFinished(false)
+                    return@execute
+                }
+
+                val finalToken = pairedToken
+                if (finalToken.isNullOrBlank()) {
+                    _pairingState.value = PairingState(
+                        pairingActive = false,
+                        userCode = started.userCode,
+                        error = terminalError ?: "Timed out waiting for owner approval.",
+                    )
+                    onFinished(false)
+                    return@execute
+                }
+
+                val mergedUrls = (config.serverUrls + pairedFleet).distinct().joinToString(",")
+                WorkerConfigStore(appCtx).save(
+                    workerId = config.workerId,
+                    serverUrlsText = mergedUrls,
+                    token = finalToken,
+                    autoStartOnBoot = config.autoStartOnBoot,
+                )
+                _pairingState.value = PairingState(
+                    pairingActive = false,
+                    statusMessage = "Paired cleanly! Starting ATAX worker service…",
+                )
+                onFinished(true)
+            } catch (err: Exception) {
+                if (!pairingCancelled.get()) {
+                    _pairingState.value = PairingState(
+                        pairingActive = false,
+                        error = err.message ?: "Automatic pairing failed.",
+                    )
+                }
+                onFinished(false)
+            }
+        }
+    }
+
+    fun cancelPairing() {
+        pairingCancelled.set(true)
+        pairingEventSource.getAndSet(null)?.let { runCatching { it.cancel() } }
+        _pairingState.value = PairingState()
     }
 
     internal fun createOrGetCoordinator(

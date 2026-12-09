@@ -132,21 +132,21 @@ WHERE id = true;
 
 ATAX can use your own **macOS** (Intel Monterey 12.7.6+ or Apple Silicon) and **Ubuntu / Linux** machines as persistent background compute workers via [`local-worker/setup.sh`](local-worker/setup.sh) — no port forwarding, public SSH, or Supabase credentials on the worker machine required.
 
-Run the universal setup script on any machine you want to register:
+Run the universal setup script on any machine you want to register (no manual token required — automatically pairs via browser Google Sign-In or an ATAX MCP agent):
 
 ```bash
 # From an existing ATAX checkout:
-./local-worker/setup.sh --token "<your-atax-worker-token>"
+./local-worker/setup.sh
 
-# Or on a new machine without cloning first (auto-clones into ~/ATAX):
-curl -fsSL https://raw.githubusercontent.com/dinilmusick/ATAX/main/local-worker/setup.sh | bash -s -- --token "<your-atax-worker-token>"
+# Or on a new machine without cloning first (auto-clones ~/ATAX, pairs, and starts):
+curl -fsSL https://raw.githubusercontent.com/dinilmusick/ATAX/main/local-worker/setup.sh | bash
 ```
 
 The script automatically:
 1. Detects the OS and architecture (`darwin`/`linux`, `x64`/`arm64`) and generates a default worker ID (`<hostname>-<os>-<arch>`).
-2. Locates `git`, `curl`, and `node >= 18` (including `nvm`, `fnm`, `volta`, and Homebrew paths).
-3. Clones or fast-forwards `dinilmusick/ATAX` if needed, validates `ATAX_WORKER_TOKEN` against any healthy ATAX Worker in `ATAX_SERVER_URLS`, installs a `launchd` LaunchAgent (macOS) or `systemd` service (Linux), and verifies the machine appears online.
-4. Subscribes with zero polling to Supabase Realtime push events (`GET /api/local-workers/events`) across all ATAX Cloudflare Workers: new local workers and new Cloudflare Workers (`public.atax_workers`) are pushed dynamically in real time while all Workers share the single canonical Supabase job & worker tables (`atax_local_workers`, `atax_local_worker_jobs`).
+2. Locates `git`, `curl`, and `node >= 18` (including `nvm`, `fnm`, `volta`, and Homebrew paths) and clones or fast-forwards `dinilmusick/ATAX` if needed.
+3. If no valid `~/.atax-worker-token` exists yet, initiates owner-verified device enrollment (`POST /api/local-workers/enroll/start`), opens `/worker/pair` for one-click Google Sign-In approval (or approves via MCP), fetches the minted scoped device token automatically over zero-polling Realtime SSE, saves it with `0600` permissions, and starts the OS background service (`launchd` on macOS, `systemd` on Linux).
+4. Subscribes with zero polling to Supabase Realtime push events (`GET /api/local-workers/events`) across all ATAX Cloudflare Workers: new local workers and new Cloudflare Workers (`public.atax_workers`) are pushed dynamically in real time while all Workers share the single canonical Supabase job & worker tables (`atax_local_workers`, `atax_local_worker_jobs`, `atax_local_worker_tokens`).
 
 Once installed, start, gracefully stop (drains active tasks to completion before stopping), restart, or inspect the worker at any time:
 

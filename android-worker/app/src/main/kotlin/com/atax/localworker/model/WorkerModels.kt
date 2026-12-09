@@ -170,6 +170,51 @@ data class SseJobEvent(
     val ts: String? = null,
 )
 
+@Serializable
+data class EnrollStartRequest(
+    val workerId: String,
+    val hostname: String,
+    val platform: String = "android",
+    val arch: String,
+)
+
+@Serializable
+data class EnrollStartResponse(
+    val ok: Boolean = true,
+    val sessionId: String = "",
+    val userCode: String = "",
+    val pairSecret: String = "",
+    val verificationUrl: String = "",
+    val expiresAt: String? = null,
+    val fleetUrls: List<String> = emptyList(),
+)
+
+@Serializable
+data class EnrollApprovedEvent(
+    val ok: Boolean = true,
+    val sessionId: String = "",
+    val userCode: String? = null,
+    val workerId: String = "",
+    val tokenId: String? = null,
+    val token: String = "",
+    val approvedBy: String? = null,
+    val fleetUrls: List<String> = emptyList(),
+)
+
+data class PairingState(
+    val pairingActive: Boolean = false,
+    val userCode: String? = null,
+    val verificationUrl: String? = null,
+    val statusMessage: String? = null,
+    val error: String? = null,
+)
+
+fun buildPairBrowserUrl(verificationUrl: String): String {
+    val clean = verificationUrl.trim()
+    val sep = if (clean.contains("?")) "&" else "?"
+    return "${clean}${sep}app_redirect=ataxworker%3A%2F%2Fpaired"
+}
+
 fun sanitizeWorkerId(raw: String): String {
     val cleaned = raw.trim()
         .replace(Regex("[^a-zA-Z0-9._-]+"), "-")

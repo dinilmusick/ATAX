@@ -69,4 +69,12 @@ class WorkerModelsTest {
         assertNull(buildGitHubArchiveUrl("https://gitlab.com/org/repo.git", "main"))
         assertNull(buildGitHubArchiveUrl("https://github.com/dinilmusick/ATAX", "../bad"))
     }
+
+    @Test
+    fun buildPairBrowserUrl_appendsSafeDeepLinkRedirect() {
+        assertEquals(
+            "https://atax.dextro1n1laevo.workers.dev/worker/pair?code=ABCD-EFGH&app_redirect=ataxworker%3A%2F%2Fpaired",
+            buildPairBrowserUrl("https://atax.dextro1n1laevo.workers.dev/worker/pair?code=ABCD-EFGH"),
+        )
+    }
 }

@@ -24,7 +24,8 @@ class MainScreenTest {
                     activeServerUrl = "https://atax.dextro1n1laevo.workers.dev",
                     eventMode = "supabase_realtime",
                 ),
-                form = WorkerFormState(workerId = "phone-android-arm64"),
+                pairing = com.atax.localworker.model.PairingState(),
+                form = WorkerFormState(workerId = "phone-android-arm64", token = "test-tok"),
             )
         }
     }

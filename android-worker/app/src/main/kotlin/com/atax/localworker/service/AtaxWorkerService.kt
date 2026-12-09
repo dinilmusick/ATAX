@@ -43,16 +43,48 @@ class AtaxWorkerService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_GRACEFUL_STOP -> {
+                WorkerServiceController.cancelPairing()
                 val active = coordinator
                 if (active != null) {
                     active.requestGracefulStop()
                 } else {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 }
                 return START_NOT_STICKY
             }
             ACTION_FORCE_STOP -> {
-                coordinator?.requestForceStop() ?: stopSelf()
+                WorkerServiceController.cancelPairing()
+                coordinator?.requestForceStop() ?: run {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+                return START_NOT_STICKY
+            }
+            ACTION_PAIR -> {
+                val config = WorkerConfigStore(this).load()
+                val pairingSnapshot = WorkerSnapshot(
+                    status = WorkerRuntimeStatus.STARTING,
+                    workerId = config.workerId,
+                    fleetUrls = config.serverUrls,
+                )
+                startForegroundCompat(buildNotification(pairingSnapshot))
+                acquireWakeLock()
+                WorkerServiceController.startAutomaticPairing(
+                    context = this,
+                    config = config,
+                    onFinished = { paired ->
+                        serviceScope.launch {
+                            if (paired) {
+                                launchCoordinator(WorkerConfigStore(this@AtaxWorkerService).load())
+                            } else {
+                                releaseWakeLock()
+                                stopForeground(STOP_FOREGROUND_REMOVE)
+                                stopSelf()
+                            }
+                        }
+                    },
+                )
                 return START_NOT_STICKY
             }
         }
@@ -70,6 +102,22 @@ class AtaxWorkerService : Service() {
         )
         startForegroundCompat(buildNotification(initialSnapshot))
         acquireWakeLock()
+        launchCoordinator(config)
+        return START_STICKY
+    }
+
+    private fun launchCoordinator(config: com.atax.localworker.config.WorkerConfig) {
+        val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        mgr.notify(
+            NOTIFICATION_ID,
+            buildNotification(
+                WorkerSnapshot(
+                    status = WorkerRuntimeStatus.STARTING,
+                    workerId = config.workerId,
+                    fleetUrls = config.serverUrls,
+                ),
+            ),
+        )
 
         val activeCoord = WorkerServiceController.createOrGetCoordinator(this) {
             serviceScope.launch {
@@ -83,13 +131,11 @@ class AtaxWorkerService : Service() {
         notificationJob?.cancel()
         notificationJob = serviceScope.launch {
             activeCoord.snapshot.collectLatest { snap ->
-                val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 mgr.notify(NOTIFICATION_ID, buildNotification(snap))
             }
         }
 
         activeCoord.start()
-        return START_STICKY
     }
 
     override fun onDestroy() {
@@ -182,6 +228,7 @@ class AtaxWorkerService : Service() {
 
     companion object {
         const val ACTION_START = "com.atax.localworker.action.START"
+        const val ACTION_PAIR = "com.atax.localworker.action.PAIR"
         const val ACTION_GRACEFUL_STOP = "com.atax.localworker.action.GRACEFUL_STOP"
         const val ACTION_FORCE_STOP = "com.atax.localworker.action.FORCE_STOP"
         private const val CHANNEL_ID = "atax_worker_channel"
