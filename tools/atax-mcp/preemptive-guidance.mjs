@@ -102,6 +102,27 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null) 
 
   const workflowHints = [];
   const opLower = String(toolName || '').toLowerCase();
+  const operationLower = String(args?.operation || toolName || '').toLowerCase();
+  if (/visual_brain_create|brain_create/.test(operationLower)) {
+    workflowHints.push(
+      'Brain creation is both semantic architecture and human-readable canvas design. Define scope, create a meaningful Vision, decompose into Goals/Tasks where warranted, add focused sticky notes, labeled group boxes and useful relationships, then inspect the saved Brain definition and canvas before reporting completion.',
+    );
+  }
+  if (/sticky_note_create|memory_store/.test(operationLower)) {
+    workflowHints.push(
+      'Create one focused sticky note per distinct concept, decision, constraint or open question. Use a descriptive title, explicit semantic tags, provenance/confidence and an appropriate note type; avoid dumping an entire project into one note.',
+    );
+  }
+  if (/group_box_create|group_box_update/.test(operationLower)) {
+    workflowHints.push(
+      'Use group boxes to communicate the human-readable architecture: label each major domain, size and position it to contain related nodes/notes, avoid overlap, and inspect the canvas after arranging elements.',
+    );
+  }
+  if (/domain_space_wake|context_pack|brain_working_get/.test(operationLower)) {
+    workflowHints.push(
+      'Hydration sequence: inspect Working Brain and mounted Long-Term Brains, wake the relevant semantic region for guardrails/open work/capabilities, then retrieve a focused context pack. Treat Long-Term Brains as durable snapshots and Working Brain as the active workspace.',
+    );
+  }
   if (/github|pull_request|branch|file_put|file_patch/.test(opLower)) {
     workflowHints.push(
       'PR Functional Verification is built in: after opening/updating a PR, run atax_compute_pr_preview_launch + atax_compute_pr_verify (Playwright steps & HTTP checks) before merging.',
