@@ -121,13 +121,16 @@ test('tools: list includes pruned dual-modality tools and scope-gates writes',as
   const graphRes=await call('atax_query_graph',{}, {env:reduced});
   assert.notEqual(graphRes.payload.result.isError,true);
 });
-test('dual-modality instructions and preemptive _guidance envelope are returned on tool calls',async()=>{
+test('Multi-Brain first-contact instructions and preemptive _guidance envelope are returned on tool calls',async()=>{
   const init=await(await post('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'probe',version:'1'}})).json();
-  assert.match(init.result.instructions,/Declarative Planning/i);
-  assert.match(init.result.instructions,/Imperative Execution/i);
+  assert.match(init.result.instructions,/FIRST CONTACT/i);
+  assert.match(init.result.instructions,/Working Brain/i);
+  assert.match(init.result.instructions,/atax_domain_space_wake/i);
+  assert.match(init.result.instructions,/atax_domain_space_context_pack/i);
   const intro=await call('atax_intro_documentation');
   assert.equal(intro.status,200);
   assert.equal(intro.payload.result.structuredContent.result.title,'ATAX agent orientation');
+  assert.equal(intro.payload.result.structuredContent.result.version,3);
   assert.ok(intro.payload.result.structuredContent._guidance);
   assert.ok(intro.payload.result.structuredContent._guidance.modality);
   assert.ok(Array.isArray(intro.payload.result.structuredContent._guidance.recommendedNextCalls));
