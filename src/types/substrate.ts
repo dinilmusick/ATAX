@@ -367,6 +367,17 @@ export interface CustomEdgeItem {
   lastStatus?: 'ok' | 'error' | 'blocked' | null;
 }
 
+export interface BrokenProximityEdgeRecord {
+  id: string;
+  scopeKey: string;
+  source: string;
+  target: string;
+  kind: 'sticky_note' | 'capability';
+  reason?: string;
+  brokenBy?: 'ui' | 'mcp';
+  brokenAt: string;
+}
+
 export interface WireTraceRecord {
   edgeId: string;
   sourceNodeId: string;
@@ -1403,6 +1414,10 @@ export interface BrainMountRecord {
   color?: string;
   op: BrainMountOp;
   weight: number;
+  source?: 'manual' | 'auto';
+  resonanceScore?: number;
+  missedTurns?: number;
+  lastMatchedAt?: string;
   mountedAt: string;
 }
 
@@ -1437,6 +1452,9 @@ export interface BrainGraphRecord {
   color: string;
   tags: string[];
   isDefault?: boolean;
+  isGuardrail?: boolean;
+  triggerThreshold?: number;
+  autoMountMode?: 'off' | 'suggest' | 'auto';
   mounts?: BrainMountRecord[];
   masks?: BrainDistortionMask[];
   distortion?: BrainDistortionDeltaSummary;

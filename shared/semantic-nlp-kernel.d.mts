@@ -227,6 +227,7 @@ export function computeSemanticFabricDistortion(
     coOccurrenceBoost?: number;
     maxWarpAlpha?: number;
     extraCandidateTags?: ReadonlyArray<string | { slug?: string }>;
+    parentContextTags?: ReadonlyArray<string | { slug?: string }>;
   },
 ): SemanticFabricDistortion;
 export function computeSemanticFabricLayout2D(
@@ -249,6 +250,7 @@ export function computeSemanticFabricLayout2D(
     resolveCollisions?: boolean;
     minGap?: number;
     extraCandidateTags?: ReadonlyArray<string | { slug?: string }>;
+    parentContextTags?: ReadonlyArray<string | { slug?: string }>;
   },
 ): {
   positionsById: Record<string, { x: number; y: number; cx: number; cy: number }>;
@@ -288,3 +290,27 @@ export function computeProximityGhostWires(
     focusNodeId?: string | null;
   },
 ): ProximityGhostWire[];
+
+export interface BrainResonanceResult {
+  brainId: string;
+  name: string;
+  score: number;
+  threshold: number;
+  meetsThreshold: boolean;
+  recommendedWeight: number;
+  isGuardrail: boolean;
+  centroidSimilarity: number;
+  matchedTags: string[];
+  emergentMatches: Array<{ signalTag: string; brainTag: string; similarity: number }>;
+}
+
+export function computeBrainResonance64(
+  signalTags: ReadonlyArray<string | { slug?: string }>,
+  brainProfile: Record<string, unknown>,
+  options?: {
+    defaultThreshold?: number;
+    guardrailThreshold?: number;
+    minWeight?: number;
+    maxWeight?: number;
+  },
+): BrainResonanceResult;

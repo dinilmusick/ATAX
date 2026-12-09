@@ -61,4 +61,38 @@ declare module '*.mjs' {
   export const restoreWorkingBrainFromHistory: (historyId: string) => any;
   export const upsertWorkingBrainMask: (input: any) => any;
   export const deleteWorkingBrainMask: (maskId: string) => any;
+  export const getAutoConnectProximity: () => boolean;
+  export const setAutoConnectProximity: (enabled: boolean) => { success: boolean; autoConnectProximity: boolean };
+  export const listBrokenProximityEdges: (scopeKey?: string) => Array<{
+    id: string;
+    scopeKey: string;
+    source: string;
+    target: string;
+    kind: 'sticky_note' | 'capability';
+    reason?: string;
+    brokenBy?: 'ui' | 'mcp';
+    brokenAt: string;
+  }>;
+  export const breakProximityEdge: (input?: any) => any;
+  export const restoreProximityEdge: (input?: any) => any;
+  export const deleteCustomEdge: (id: string) => { success: boolean; id: string; deleted: boolean; suppressedProximity: boolean };
+  export const addCustomEdge: (edge: any) => any;
+  export const makeSemanticCapabilityNodeId: (slugOrId: string) => string;
+  export const buildAmbientCapabilityFabricNodes: (baseCapabilities?: any[]) => any[];
+  export const reconcileScopeSemanticSpace: (scopeKey: string, options?: any) => any;
+  export const getWorkingBrainActiveContext: (options?: any) => any;
+  export const resolveParentGoalContext: (goalId: string, options?: any) => any;
+  export const setWorkingBrainAutoMountMode: (mode: string) => any;
+  export const routeWorkingBrainMounts: (signal?: any, options?: any) => any;
+  export const consolidateWorkingBrainToLongTerm: (targetBrainId?: string, options?: any) => any;
+  export const computeProximityAutoEdgesInFabric: (nodes: any[], options?: any) => any[];
+  export const buildCortexContextPush: (toolName: string, args?: any, cortexState?: any) => any;
+  export const getAtaxGitHubAccount: () => any;
+  export const setAtaxGitHubAccount: (input?: any) => any;
+  export const getAtaxCapabilitiesBackupPlan: (options?: any) => any;
+  export const saveTaskAsCapabilityWorkflow: (taskId: string, options?: any) => any;
+  export const convertVisionToSystemInStore: (visionId: string, options?: any) => any;
+  export const addAttachedCapability: (item: any) => any;
+  export const addScriptNode: (item: any) => any;
+  export const addTaskStep: (item: any) => any;
 }

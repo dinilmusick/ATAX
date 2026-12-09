@@ -45,7 +45,12 @@ import {
   getVisualState,
   getWorkflowGraph,
   hydrateWorkflowFromRemote,
+  breakProximityEdge,
+  getAutoConnectProximity,
+  listBrokenProximityEdges,
   listCustomEdges,
+  restoreProximityEdge,
+  setAutoConnectProximity,
   listObjectVariables,
   listWorkflows,
   resetNodePosition,
@@ -81,8 +86,18 @@ import {
   resolveBrainScopeKey,
   getNodeAnimationSeeds,
   computeScopeFabricAndGhostWires,
+  reconcileScopeSemanticSpace,
+  getWorkingBrainActiveContext,
+  setWorkingBrainAutoMountMode,
+  routeWorkingBrainMounts,
+  consolidateWorkingBrainToLongTerm,
   updateTaskStep,
   updateWorkflow,
+  getAtaxGitHubAccount,
+  setAtaxGitHubAccount,
+  getAtaxCapabilitiesBackupPlan,
+  saveTaskAsCapabilityWorkflow,
+  convertVisionToSystemInStore,
 } from './visual-store.mjs';
 
 const one = (description, properties, required = []) => ({
@@ -116,6 +131,28 @@ const tool = (name, description, scope, inputSchema, invoke) => ({
   inputSchema,
   invoke,
 });
+
+function resolveTargetScopeKey(rawScopeKey, defaultToWorking = false) {
+  if (!rawScopeKey || !String(rawScopeKey).trim()) {
+    return defaultToWorking ? resolveBrainScopeKey('working') : 'visions:root';
+  }
+  const clean = String(rawScopeKey).trim();
+  if (clean === 'working' || clean === 'working_brain' || clean === 'working-brain') {
+    return resolveBrainScopeKey('working');
+  }
+  return clean;
+}
+
+function measureNodeDistance2D(positionsById, aId, bId) {
+  const pa = positionsById?.[aId];
+  const pb = positionsById?.[bId];
+  if (!pa || !pb) return null;
+  const ax = Number.isFinite(pa.cx) ? pa.cx : pa.x;
+  const ay = Number.isFinite(pa.cy) ? pa.cy : pa.y;
+  const bx = Number.isFinite(pb.cx) ? pb.cx : pb.x;
+  const by = Number.isFinite(pb.cy) ? pb.cy : pb.y;
+  return Math.round(Math.hypot(ax - bx, ay - by));
+}
 
 function calculateDeadlineHighlight(startAt, deadlineAt, status = 'active') {
   if (['completed', 'finalized', 'verified'].includes(status)) {
@@ -242,7 +279,7 @@ export const visualTools = [
       brain_id: S.optText('Optional Brain ID (resolves scope_key automatically when scope_key is omitted)', 120),
     }, []),
     async (args, db) => {
-      const scopeKey = args.scope_key || resolveBrainScopeKey(args.brain_id);
+      const scopeKey = args.scope_key ? resolveTargetScopeKey(args.scope_key, false) : resolveBrainScopeKey(args.brain_id);
       if (scopeKey.startsWith('workflow:')) {
         await hydrateWorkflowsFromSupabase(db);
       }
@@ -449,6 +486,9 @@ export const visualTools = [
         constraints: resolvedConstraints.constraints,
         groupBoxes: scopeGroups,
         customEdges: scopeEdges,
+        proximityEdges: scopeEdges.filter((e) => e.id.startsWith('auto-prox:') || e.id.startsWith('auto-prox-cap:')),
+        brokenProximityEdges: listBrokenProximityEdges(scopeKey),
+        autoConnectProximity: getAutoConnectProximity(),
         savedPositions: scopePositions,
         nodeColorPreferences: state.nodeColors,
         nodeSeeds: getNodeAnimationSeeds(),
@@ -464,7 +504,14 @@ export const visualTools = [
             domainTags: Array.isArray(n.domainTags) ? n.domainTags : [],
           }));
           const fabricSummary = computeScopeFabricAndGhostWires(scopeKey, extNodes);
+          const reconciled = reconcileScopeSemanticSpace(scopeKey, { persist: false, externalNodes: extNodes });
           return {
+            ambientCapabilities: reconciled.ambientCapabilities || [],
+            proximityBindingsByNodeId: reconciled.bindingsByNodeId || {},
+            parentContextTags: reconciled.parentContextTags || [],
+            ...(reconciled.inheritedFromParentGoal
+              ? { inheritedFromParentGoal: reconciled.inheritedFromParentGoal }
+              : {}),
             fabricDistortion: {
               enabled: fabricSummary.fabricEnabled,
               dims: 64,
@@ -596,34 +643,45 @@ export const visualTools = [
   // 5. Sticky note create
   tool(
     'atax_visual_sticky_note_create',
-    'Create a visual sticky note on the canvas with type (context or rule_set), text/rules, color, and coordinates',
+    'Create a visual sticky note / memory / rule_set in the Working Brain (default) or specified scope with semantic domain_tags; automatically positions in 64D space and binds to nearby Visions/Goals by proximity',
     'atax:write',
     one('create sticky note', {
-      scope_key: S.text('Canvas scope (e.g. "root", "systems", "vision:<id>", "goal:<id>")', 120),
-      note_type: { type: 'string', enum: ['context', 'rule_set'], description: 'Sticky note type (context for reference context, rule_set for numbered execution constraints)' },
+      scope_key: S.optText('Canvas scope (defaults to active Working Brain when omitted or "working"; also accepts "visions:root", "visions:brain:<id>", "vision:<id>", "goal:<id>")', 120),
+      note_type: { type: 'string', enum: ['context', 'rule_set', 'memory', 'guardrail'], description: 'Sticky note type (context, memory, rule_set, or guardrail)' },
       name: S.optText('Optional sticky note title', 120),
       text: { type: 'string', description: 'Note markdown content (or numbered rules for rule_set)', maxLength: 4000 },
       rules: { type: 'array', maxItems: 100, items: S.text('Constraint rule statement', 500), description: 'Numbered constraint statements when note_type is rule_set' },
-      x: S.int('Canvas X coordinate', -100000, 100000),
-      y: S.int('Canvas Y coordinate', -100000, 100000),
+      domain_tags: { type: 'array', maxItems: 24, items: S.text('Semantic domain tag', 80), description: 'Semantic tags positioning this note in 64D space and auto-connecting it to nearby Visions/Goals' },
+      x: S.int('Optional fallback X coordinate (overridden by 64D semantic layout when domain_tags are present)', -100000, 100000),
+      y: S.int('Optional fallback Y coordinate (overridden by 64D semantic layout when domain_tags are present)', -100000, 100000),
       color: S.optText('Color hex (e.g. #FEF08A Canary, #BBF7D0 Mint, #BAE6FD Sky, #FED7AA Peach, #FECDD3 Rose)', 32),
       width: { type: 'integer', minimum: 120, maximum: 1200, description: 'Note width in pixels' },
       height: { type: 'integer', minimum: 80, maximum: 1200, description: 'Note height in pixels' },
-    }, ['scope_key', 'text', 'x', 'y']),
+    }, ['text']),
     async (args) => {
+      const scopeKey = resolveTargetScopeKey(args.scope_key, true);
       const created = addStickyNote({
-        scopeKey: args.scope_key,
+        scopeKey,
         noteType: args.note_type,
         name: args.name,
         text: args.text,
         rules: args.rules,
+        domainTags: args.domain_tags,
         x: args.x,
         y: args.y,
         color: args.color,
         width: args.width,
         height: args.height,
       });
-      return { success: true, stickyNote: created };
+      const reconciled = reconcileScopeSemanticSpace(scopeKey, { persist: true });
+      return {
+        success: true,
+        scopeKey,
+        stickyNote: created,
+        semanticContext: reconciled.bindingsByNodeId?.[created.id] || null,
+        proximityEdgesAdded: reconciled.proximityEdgesAdded,
+        proximityEdgesRemoved: reconciled.proximityEdgesRemoved,
+      };
     }
   ),
 
@@ -634,10 +692,11 @@ export const visualTools = [
     'atax:write',
     one('update sticky note', {
       id: S.text('Sticky note ID', 120),
-      note_type: { type: 'string', enum: ['context', 'rule_set'], description: 'Updated sticky note type' },
+      note_type: { type: 'string', enum: ['context', 'rule_set', 'memory', 'guardrail'], description: 'Updated sticky note type' },
       name: S.optText('Updated sticky note title', 120),
       text: { type: 'string', description: 'Updated text content', maxLength: 4000 },
       rules: { type: 'array', maxItems: 100, items: S.text('Constraint rule statement', 500), description: 'Updated numbered constraint statements for rule_set' },
+      domain_tags: { type: 'array', maxItems: 24, items: S.text('Semantic domain tag', 80), description: 'Updated semantic domain tags' },
       color: S.optText('Updated color hex', 32),
       x: { type: 'integer', minimum: -100000, maximum: 100000, description: 'Updated X coordinate' },
       y: { type: 'integer', minimum: -100000, maximum: 100000, description: 'Updated Y coordinate' },
@@ -650,13 +709,21 @@ export const visualTools = [
         ...(args.name !== undefined ? { name: args.name } : {}),
         ...(args.text !== undefined ? { text: args.text } : {}),
         ...(args.rules !== undefined ? { rules: args.rules } : {}),
+        ...(args.domain_tags !== undefined ? { domainTags: args.domain_tags } : {}),
         ...(args.color !== undefined ? { color: args.color } : {}),
         ...(args.x !== undefined ? { x: args.x } : {}),
         ...(args.y !== undefined ? { y: args.y } : {}),
         ...(args.width !== undefined ? { width: args.width } : {}),
         ...(args.height !== undefined ? { height: args.height } : {}),
       });
-      return { success: true, stickyNote: updated };
+      const reconciled = reconcileScopeSemanticSpace(updated.scopeKey, { persist: true });
+      return {
+        success: true,
+        stickyNote: updated,
+        semanticContext: reconciled.bindingsByNodeId?.[updated.id] || null,
+        proximityEdgesAdded: reconciled.proximityEdgesAdded,
+        proximityEdgesRemoved: reconciled.proximityEdgesRemoved,
+      };
     }
   ),
 
@@ -734,25 +801,28 @@ export const visualTools = [
     }
   ),
 
-  // 11. Custom flow edge create
+  // 11. Custom flow edge create (voluntary wire — also distorts 64D semantic space & pulls connected nodes/tags closer!)
   tool(
     'atax_visual_edge_create',
-    'Connect a directed visual flow edge between handles of two nodes on the canvas (supports visions, goals, tasks, systems, subsystems, variables, field breaks, eval gates, attached capabilities, branching nodes, and workflow nodes)',
+    'Connect a voluntary wire between any two nodes (Vision<->Vision, Goal<->Goal, distant Sticky Note->Vision, distant Capability->Vision, Capability<->Capability, or flow control). In semantic scopes (including Working Brain), wiring pulls both nodes and their tags closer in 64D space, distorting the semantic fabric and updating proximity connections.',
     'atax:write',
     one('create flow edge', {
-      scope_key: S.text('Canvas scope (e.g. "root", "visions:root", "systems", "vision:<id>", "goal:<id>", "workflow:<id>")', 120),
-      source: S.text('Source node ID', 120),
+      scope_key: S.optText('Canvas scope (defaults to active Working Brain when omitted or "working"; also accepts "visions:root", "visions:brain:<id>", "systems", "vision:<id>", "goal:<id>", "workflow:<id>")', 120),
+      source: S.text('Source node ID (e.g. vision ID, sticky note ID, or ambient capability ID "semantic-cap:<slug>")', 120),
       target: S.text('Target node ID', 120),
-      source_handle: S.optText('Source handle ID (e.g. "out", "out-0", "out:field:fld_1", "s-right")', 120),
-      target_handle: S.optText('Target handle ID (e.g. "in", "in-0", "in:field:fld_1", "in-cap:capabilities", "t-left")', 120),
+      source_handle: S.optText('Source handle ID (e.g. "out", "out-cap:capabilities", "out-0", "s-right")', 120),
+      target_handle: S.optText('Target handle ID (e.g. "in", "in-ctx", "in-cap:capabilities", "in-data:any", "t-left")', 120),
       source_type: S.portType('Optional source port data type'),
       target_type: S.portType('Optional target port data type'),
       typed: S.bool('Mark edge as typed data flow edge'),
       label: S.optText('Edge label (defaults to "flow")', 60),
-    }, ['scope_key', 'source', 'target']),
+    }, ['source', 'target']),
     async (args, db) => {
+      const scopeKey = resolveTargetScopeKey(args.scope_key, true);
+      const beforeFabric = computeScopeFabricAndGhostWires(scopeKey, [], { useSemanticLayout: true });
+      const distanceBefore = measureNodeDistance2D(beforeFabric.positionsById, args.source, args.target);
       const created = addCustomEdge({
-        scopeKey: args.scope_key,
+        scopeKey,
         source: args.source,
         target: args.target,
         sourceHandle: args.source_handle,
@@ -762,10 +832,29 @@ export const visualTools = [
         typed: args.typed,
         label: args.label,
       });
-      if (args.scope_key?.startsWith('workflow:')) {
-        await persistWorkflowToSupabase(db, args.scope_key.slice('workflow:'.length));
+      if (scopeKey.startsWith('workflow:')) {
+        await persistWorkflowToSupabase(db, scopeKey.slice('workflow:'.length));
       }
-      return { success: true, edge: created };
+      const reconciled = reconcileScopeSemanticSpace(scopeKey, { persist: true });
+      const distanceAfter = measureNodeDistance2D(reconciled.positionsById, args.source, args.target);
+      return {
+        success: true,
+        scopeKey,
+        edge: created,
+        semanticDistortion: {
+          enabled: reconciled.fabricEnabled,
+          dims: 64,
+          distortedTagCount: reconciled.fabric?.distortedTagCount ?? 0,
+          pairPullCount: reconciled.fabric?.pairPullCount ?? 0,
+          distanceBefore,
+          distanceAfter,
+          nodesPulledCloser:
+            distanceBefore !== null && distanceAfter !== null ? distanceAfter < distanceBefore : null,
+          warpedTagPairs: (reconciled.fabric?.warpPairs || []).slice(0, 12),
+          proximityEdgesAdded: reconciled.proximityEdgesAdded,
+          proximityEdgesRemoved: reconciled.proximityEdgesRemoved,
+        },
+      };
     }
   ),
 
@@ -783,6 +872,14 @@ export const visualTools = [
       if (existingEdge?.scopeKey?.startsWith('workflow:')) {
         await persistWorkflowToSupabase(db, existingEdge.scopeKey.slice('workflow:'.length));
       }
+      if (existingEdge?.scopeKey) {
+        const reconciled = reconcileScopeSemanticSpace(existingEdge.scopeKey, { persist: true });
+        return {
+          ...result,
+          proximityEdgesAdded: reconciled.proximityEdgesAdded,
+          proximityEdgesRemoved: reconciled.proximityEdgesRemoved,
+        };
+      }
       return result;
     }
   ),
@@ -798,6 +895,89 @@ export const visualTools = [
     async (args) => {
       const edges = listCustomEdges(args.scope_key);
       return { edges, count: edges.length };
+    }
+  ),
+
+  // 13b. Proximity edge break (explicit user/MCP suppression for sticky notes & capabilities)
+  tool(
+    'atax_visual_proximity_edge_break',
+    'Explicitly break (suppress) a proximity-driven auto-connection between a Sticky Note or Capability and a Vision/Goal so proximity auto-connect will not immediately re-attach it until restored',
+    'atax:write',
+    one('break proximity edge', {
+      edge_id: S.optText('Exact proximity edge ID (e.g. "auto-prox:<noteId>-><targetId>" or "auto-prox-cap:semantic-cap:<slug>-><targetId>")', 200),
+      scope_key: S.optText('Canvas scope (e.g. "visions:root", "visions:brain:<id>", "visions:vision:<id>")', 120),
+      source: S.optText('Source Sticky Note ID or ambient Capability node ID (e.g. "semantic-cap:<slug>")', 120),
+      target: S.optText('Target Vision or Goal node ID', 120),
+      kind: { type: 'string', enum: ['sticky_note', 'capability'], description: 'Optional source kind ("sticky_note" or "capability")' },
+      reason: S.optText('Optional reason for breaking this proximity connection', 300),
+    }),
+    async (args) => {
+      const scopeKey = resolveTargetScopeKey(args.scope_key, true);
+      return breakProximityEdge({
+        id: args.edge_id,
+        scopeKey,
+        source: args.source,
+        target: args.target,
+        kind: args.kind,
+        reason: args.reason,
+        brokenBy: 'mcp',
+      });
+    }
+  ),
+
+  // 13c. Proximity edge restore (un-suppress so proximity auto-connect manages it again)
+  tool(
+    'atax_visual_proximity_edge_restore',
+    'Restore (un-suppress) a previously broken proximity connection so proximity auto-connect manages making and breaking it again',
+    'atax:write',
+    one('restore proximity edge', {
+      edge_id: S.optText('Exact broken proximity edge ID to restore', 200),
+      scope_key: S.optText('Optional canvas scope filter', 120),
+      source: S.optText('Source Sticky Note ID or ambient Capability node ID', 120),
+      target: S.optText('Target Vision or Goal node ID', 120),
+    }),
+    async (args) => {
+      const scopeKey = args.scope_key ? resolveTargetScopeKey(args.scope_key, false) : undefined;
+      const res = restoreProximityEdge({
+        id: args.edge_id,
+        scopeKey,
+        source: args.source,
+        target: args.target,
+      });
+      const reconcileScope = scopeKey || resolveBrainScopeKey('working');
+      const reconciled = reconcileScopeSemanticSpace(reconcileScope, { persist: true });
+      return {
+        ...res,
+        proximityEdgesAdded: reconciled.proximityEdgesAdded,
+        proximityEdgesRemoved: reconciled.proximityEdgesRemoved,
+      };
+    }
+  ),
+
+  // 13d. List active & broken proximity connections and auto-connect status
+  tool(
+    'atax_visual_proximity_edges_list',
+    'List active proximity-driven connections (Sticky Notes & Capabilities to Visions/Goals), explicitly broken/suppressed proximity edges, and auto-connect status',
+    'atax:read',
+    one('list proximity edges', {
+      scope_key: S.optText('Optional canvas scope filter', 120),
+    }),
+    async (args) => {
+      const scopeKey = args.scope_key ? resolveTargetScopeKey(args.scope_key, false) : undefined;
+      if (scopeKey) {
+        reconcileScopeSemanticSpace(scopeKey, { persist: true });
+      }
+      const edges = listCustomEdges(scopeKey).filter(
+        (e) => e.id.startsWith('auto-prox:') || e.id.startsWith('auto-prox-cap:')
+      );
+      const broken = listBrokenProximityEdges(scopeKey);
+      return {
+        autoConnectProximity: getAutoConnectProximity(),
+        proximityEdges: edges,
+        proximityEdgeCount: edges.length,
+        brokenProximityEdges: broken,
+        brokenCount: broken.length,
+      };
     }
   ),
 
@@ -903,10 +1083,10 @@ export const visualTools = [
   // 18. Custom domain node create
   tool(
     'atax_visual_domain_node_create',
-    'Create a custom domain node (vision, goal, task, system, or subsystem) on the canvas with default or explicit port schemas',
+    'Create a Vision, Goal, Task, System, or Subsystem in the Working Brain (default) or specified scope with semantic domain_tags; automatically positions in 64D space and binds matching Capabilities and Sticky-Note Memories by proximity',
     'atax:write',
     one('create domain node', {
-      scope_key: S.text('Canvas scope', 120),
+      scope_key: S.optText('Canvas scope (defaults to active Working Brain when omitted or "working"; also accepts "visions:root", "visions:brain:<id>", "systems", etc.)', 120),
       domain_kind: {
         type: 'string',
         enum: ['vision', 'goal', 'task', 'system', 'subsystem'],
@@ -914,23 +1094,38 @@ export const visualTools = [
       },
       title: S.text('Node title', 120),
       description: S.optText('Node description', 512),
+      domain_tags: {
+        type: 'array',
+        maxItems: 24,
+        items: S.text('Semantic domain tag', 80),
+        description: 'Semantic tags positioning this Vision/Goal in 64D space and auto-connecting matching capabilities and memories',
+      },
       status: S.optText('Status value (e.g. active, queued, completed)', 40),
       execution_actor_type: { type: 'string', enum: ['agent', 'human'], description: 'Actor type when domain_kind is task' },
       input_type: S.portType('Input port data type (defaults to string)'),
       output_type: S.portType('Output port data type (defaults to string)'),
       input_fields: S.fieldsArray('Optional explicit input handle fields [{id, name, valueType}]'),
       output_fields: S.fieldsArray('Optional explicit output handle fields [{id, name, valueType}]'),
-      x: S.int('Canvas X coordinate', -100000, 100000),
-      y: S.int('Canvas Y coordinate', -100000, 100000),
+      x: S.int('Optional fallback X coordinate (overridden by 64D semantic layout when domain_tags are present)', -100000, 100000),
+      y: S.int('Optional fallback Y coordinate (overridden by 64D semantic layout when domain_tags are present)', -100000, 100000),
       parent_id: S.optText('Optional parent ID (e.g. Vision UUID for a Goal)', 120),
       readable_key: S.optText('Optional readable key', 60),
-    }, ['scope_key', 'domain_kind', 'title', 'x', 'y']),
+    }, ['domain_kind', 'title']),
     async (args) => {
+      let scopeKey;
+      if (!args.scope_key && args.domain_kind === 'goal' && args.parent_id) {
+        scopeKey = `visions:vision:${String(args.parent_id).trim()}`;
+      } else if (!args.scope_key && args.domain_kind === 'task' && args.parent_id) {
+        scopeKey = `visions:goal:${String(args.parent_id).trim()}`;
+      } else {
+        scopeKey = resolveTargetScopeKey(args.scope_key, true);
+      }
       const created = addCustomDomainNode({
-        scopeKey: args.scope_key,
+        scopeKey,
         domainKind: args.domain_kind,
         title: args.title,
         description: args.description,
+        domainTags: args.domain_tags,
         status: args.status,
         executionActorType: args.execution_actor_type,
         inputType: args.input_type,
@@ -942,7 +1137,28 @@ export const visualTools = [
         parentId: args.parent_id,
         readableKey: args.readable_key,
       });
-      return { success: true, node: created };
+      const reconciled = reconcileScopeSemanticSpace(scopeKey, { persist: true });
+      const binding = reconciled.bindingsByNodeId?.[created.id] || null;
+      return {
+        success: true,
+        scopeKey,
+        fabricEnabled: reconciled.fabricEnabled,
+        parentContextTags: reconciled.parentContextTags || [],
+        node: created,
+        semanticContext: binding,
+        boundCapabilities: binding?.boundCapabilities || [],
+        boundMemories: binding?.boundMemories || [],
+        boundRuleSets: binding?.boundRuleSets || [],
+        ...(reconciled.inheritedFromParentGoal
+          ? {
+              inheritedCapabilities: reconciled.inheritedFromParentGoal.inheritedCapabilities,
+              inheritedMemories: reconciled.inheritedFromParentGoal.inheritedMemories,
+              inheritedRuleSets: reconciled.inheritedFromParentGoal.inheritedRuleSets,
+            }
+          : {}),
+        proximityEdgesAdded: reconciled.proximityEdgesAdded,
+        proximityEdgesRemoved: reconciled.proximityEdgesRemoved,
+      };
     }
   ),
 
@@ -955,6 +1171,7 @@ export const visualTools = [
       id: S.text('Custom domain node ID', 120),
       title: S.optText('Updated title', 120),
       description: S.optText('Updated description', 512),
+      domain_tags: { type: 'array', maxItems: 24, items: S.text('Semantic domain tag', 80), description: 'Updated semantic domain tags (repositions node in 64D space and updates proximity bindings)' },
       status: S.optText('Updated status', 40),
       readable_key: S.optText('Updated readable key', 60),
       execution_actor_type: { type: 'string', enum: ['agent', 'human'], description: 'Task actor type' },
@@ -969,6 +1186,7 @@ export const visualTools = [
       const updated = updateCustomDomainNode(args.id, {
         title: args.title,
         description: args.description,
+        ...(args.domain_tags !== undefined ? { domainTags: args.domain_tags } : {}),
         status: args.status,
         readableKey: args.readable_key,
         executionActorType: args.execution_actor_type,
@@ -979,7 +1197,18 @@ export const visualTools = [
         x: args.x,
         y: args.y,
       });
-      return { success: true, node: updated };
+      const reconciled = reconcileScopeSemanticSpace(updated.scopeKey, { persist: true });
+      const binding = reconciled.bindingsByNodeId?.[updated.id] || null;
+      return {
+        success: true,
+        node: updated,
+        semanticContext: binding,
+        boundCapabilities: binding?.boundCapabilities || [],
+        boundMemories: binding?.boundMemories || [],
+        boundRuleSets: binding?.boundRuleSets || [],
+        proximityEdgesAdded: reconciled.proximityEdgesAdded,
+        proximityEdgesRemoved: reconciled.proximityEdgesRemoved,
+      };
     }
   ),
 
@@ -1721,9 +1950,11 @@ export const visualTools = [
       description: S.optText('Optional Brain description', 512),
       color: S.optText('Optional hex accent color', 32),
       tags: { type: 'array', maxItems: 16, items: { type: 'string', maxLength: 80 }, description: 'Optional Brain tags' },
+      is_guardrail: S.bool('Mark as always-trigger Guardrail Brain with a lower 64D resonance threshold'),
+      trigger_threshold: { type: 'number', minimum: 0.15, maximum: 0.95, description: 'Optional custom 64D auto-mount resonance threshold (0.15..0.95)' },
     }, ['name']),
     async (args) => {
-      const brain = createBrain({ name: args.name, description: args.description, color: args.color, tags: args.tags });
+      const brain = createBrain({ name: args.name, description: args.description, color: args.color, tags: args.tags, isGuardrail: args.is_guardrail, triggerThreshold: args.trigger_threshold });
       return { created: true, brain, brains: listBrains() };
     }
   ),
@@ -1773,6 +2004,7 @@ export const visualTools = [
     one('get working brain', {}, []),
     async () => ({
       workingBrain: getWorkingBrain(),
+      activeContext: getWorkingBrainActiveContext({ persist: false }),
       history: listWorkingBrainHistory(),
     })
   ),
@@ -1812,15 +2044,61 @@ export const visualTools = [
   ),
   tool(
     'atax_visual_brain_working_promote',
-    'Save the current Working Brain (including its composed layout and mount lineage) as a permanent long-term Brain preset',
+    'Save the current Working Brain as a new reusable Long-Term Brain preset (context preset & work-history record for future similar work), preserving its 64D semantic space, visions/goals, memories, voluntary wires, broken-proximity feedback, and mount lineage',
     'atax:write',
-    one('promote working brain', {
-      name: S.text('Name for the new long-term Brain', 120),
-      description: S.optText('Optional description', 512),
+    one('save working brain as long-term preset', {
+      name: S.text('Name for the new reusable Long-Term Brain preset', 120),
+      description: S.optText('Optional description of the work domain or context preset', 512),
       color: S.optText('Optional hex accent color', 32),
       tags: { type: 'array', maxItems: 16, items: { type: 'string', maxLength: 80 }, description: 'Optional tags' },
+      is_guardrail: S.bool('Save as a Guardrail Long-Term Brain preset with lower 64D auto-mount threshold'),
+      trigger_threshold: { type: 'number', minimum: 0.15, maximum: 0.95, description: 'Optional custom 64D auto-mount resonance threshold (0.15..0.95)' },
     }, ['name']),
-    async (args) => promoteWorkingBrainToLongTerm({ name: args.name, description: args.description, color: args.color, tags: args.tags })
+    async (args) => promoteWorkingBrainToLongTerm({
+      name: args.name,
+      description: args.description,
+      color: args.color,
+      tags: args.tags,
+      isGuardrail: args.is_guardrail,
+      triggerThreshold: args.trigger_threshold,
+    })
+  ),
+  tool(
+    'atax_visual_brain_working_route',
+    'Evaluate 64D semantic resonance across Long-Term Brains to auto-mount matching Brains into the Working Brain, decay/unmount stale auto-mounts, detect rule-set conflicts, or update auto_mount_mode (off | suggest | auto)',
+    'atax:write',
+    one('route working brain mounts', {
+      auto_mount_mode: { type: 'string', enum: ['off', 'suggest', 'auto'], description: 'Optional mode update: auto (mount & decay automatically), suggest (score only), or off' },
+      tags: { type: 'array', maxItems: 32, items: S.text('Signal tag', 80), description: 'Optional explicit semantic signal tags to route against' },
+      text: S.optText('Optional task/prompt text to extract semantic signal tags from', 1000),
+      focus_vision_id: S.optText('Optional Vision ID to focus on (switches mounted Brain mix to match this Vision)', 120),
+      dry_run: S.bool('Preview resonance scores and mount decisions without mutating Working Brain'),
+      override_signal_only: S.bool('Evaluate only the passed tags/text/focus_vision_id without merging existing Working Brain nodes'),
+    }, []),
+    async (args) => {
+      if (args.auto_mount_mode) {
+        setWorkingBrainAutoMountMode(args.auto_mount_mode);
+      }
+      return routeWorkingBrainMounts(
+        {
+          tags: args.tags,
+          text: args.text,
+          focusVisionId: args.focus_vision_id,
+          overrideSignalOnly: Boolean(args.override_signal_only),
+        },
+        { dryRun: Boolean(args.dry_run), persist: true },
+      );
+    }
+  ),
+  tool(
+    'atax_visual_brain_working_consolidate',
+    'Explicitly merge new Working Brain memories, rule sets, voluntary wires, broken-proximity feedback, and tags into a specific existing Long-Term Brain preset (target_brain_id is required; use atax_visual_brain_working_promote to save as a new Long-Term Brain preset instead)',
+    'atax:write',
+    one('update specific long-term brain preset from working brain', {
+      target_brain_id: S.text('Explicit ID of the existing Long-Term Brain preset to update', 120),
+      dry_run: S.bool('If true, return the diff preview without mutating the target Brain preset'),
+    }, ['target_brain_id']),
+    async (args) => consolidateWorkingBrainToLongTerm(args.target_brain_id, { dryRun: Boolean(args.dry_run) })
   ),
   tool(
     'atax_visual_brain_history_list',
@@ -1877,6 +2155,142 @@ export const visualTools = [
       const res = deleteWorkingBrainMask(args.mask_id);
       if (!res) throw new Error(`Mask not found: ${args.mask_id}`);
       return res;
+    }
+  ),
+  tool(
+    'atax_visual_task_save_as_workflow',
+    'Save a Task (its steps, inline scripts, attached capabilities, branching logic, notes, edges, I/O ports, and domainTags) as a reusable Capability Workflow',
+    'atax:write',
+    one('save task as reusable capability workflow', {
+      task_id: S.text('Task node ID to save as a reusable Capability Workflow', 120),
+      name: S.optText('Optional custom name for the new Capability Workflow (defaults to Task title)', 160),
+      description: S.optText('Optional description for the new Capability Workflow', 1000),
+      status: { type: 'string', enum: ['draft', 'active', 'archived'], description: 'Workflow status (default active)' },
+      domain_tags: {
+        type: 'array',
+        maxItems: 24,
+        items: { type: 'string', maxLength: 80 },
+        description: 'Optional domain tags for the saved Capability Workflow',
+      },
+    }, ['task_id']),
+    async (args, db) => {
+      const res = saveTaskAsCapabilityWorkflow(args.task_id, {
+        name: args.name,
+        description: args.description,
+        status: args.status || 'active',
+        domainTags: args.domain_tags,
+      });
+      await persistVisualStateToSupabase(db);
+      return res;
+    }
+  ),
+  tool(
+    'atax_visual_atax_github_account_get',
+    'Get the designated ATAX Storage GitHub Account and its 2-repo capability backup configuration (atax-skills-capabilities for skills-only capabilities, atax-capabilities for full capabilities & workflows)',
+    'atax:read',
+    one('get ATAX storage GitHub account', {}, []),
+    async () => getAtaxGitHubAccount()
+  ),
+  tool(
+    'atax_visual_atax_github_account_set',
+    'Designate a user-added GitHub account as the ATAX Storage GitHub Account (or clear it with clear=true). Never auto-selects existing accounts without explicit selection.',
+    'atax:write',
+    one('set ATAX storage GitHub account', {
+      alias: S.optText('Configured GitHub account alias to designate as ATAX Storage GitHub Account', 120),
+      owner: S.optText('GitHub owner/username or org for the designated account', 120),
+      skills_only_repo: S.optText('Optional repo name for skills-only capabilities (default atax-skills-capabilities)', 120),
+      capabilities_repo: S.optText('Optional repo name for full capabilities & workflows (default atax-capabilities)', 120),
+      clear: S.bool('When true, unsets the designated ATAX Storage GitHub Account'),
+    }, []),
+    async (args, db) => {
+      const res = setAtaxGitHubAccount(
+        args.clear
+          ? { clear: true }
+          : {
+              alias: args.alias,
+              owner: args.owner,
+              skillsOnlyRepo: args.skills_only_repo,
+              capabilitiesRepo: args.capabilities_repo,
+            }
+      );
+      await persistVisualStateToSupabase(db);
+      return res;
+    }
+  ),
+  tool(
+    'atax_visual_capabilities_backup_plan',
+    'Build the deterministic 2-repo backup plan (atax-skills-capabilities vs atax-capabilities) for all ATAX capabilities and capability workflows under the designated ATAX Storage GitHub Account',
+    'atax:read',
+    one('build ATAX capabilities backup plan', {}, []),
+    async () => getAtaxCapabilitiesBackupPlan()
+  ),
+  tool(
+    'atax_visual_vision_convert_to_system',
+    'Convert a Vision (and its nested Goals & Tasks) into a System with Subsystems & Internal Subsystems. Supports Multi-Brain scopes, ambient proximity-bound capabilities, external app linked_repo, or auto_create_in_atax_account=true to store in the designated ATAX GitHub Account and sync back into the global Capability Ledger.',
+    'atax:write',
+    one('convert vision hierarchy to system', {
+      vision_id: S.text('Vision node ID to convert into a System', 120),
+      linked_repo: {
+        type: 'object',
+        description: 'Optional external app repo { repository, branch, topology, path }. Omit when auto_create_in_atax_account=true.',
+        properties: {
+          repository: S.optText('GitHub repository in owner/repo format', 240),
+          branch: S.optText('Branch name (default main)', 120),
+          topology: { type: 'string', enum: ['monorepo', 'polyrepo'], description: 'Repository topology' },
+          path: S.optText('Optional subdirectory path', 240),
+        },
+      },
+      auto_create_in_atax_account: S.bool('When true and no external linked_repo is given, store as a capability repo in the designated ATAX GitHub Account and sync System/Subsystems back into the Capability Ledger'),
+      subsystem_repo_overrides: {
+        type: 'object',
+        description: 'Optional map of goalId/taskId -> owner/repo overrides for polyrepo mode',
+      },
+      source_scope_key: S.optText('Optional source Brain scope key (defaults to the Vision scopeKey)', 120),
+      target_scope_key: S.optText('Optional target Brain scope key (defaults to source_scope_key)', 120),
+      sync_to_capability_ledger: S.bool('Whether to sync ATAX-managed System/Subsystems into the Capability Ledger (default true)'),
+    }, ['vision_id']),
+    async (args, db) => {
+      const result = convertVisionToSystemInStore(args.vision_id, {
+        linkedRepo: args.linked_repo || null,
+        autoCreateInAtaxAccount: Boolean(args.auto_create_in_atax_account),
+        subsystemRepoOverrides: args.subsystem_repo_overrides || {},
+        sourceScopeKey: args.source_scope_key,
+        targetScopeKey: args.target_scope_key,
+        syncToCapabilityLedger: args.sync_to_capability_ledger !== false,
+      });
+
+      // Best-effort sync of newly generated capabilities into Supabase Capability Ledger when live DB is connected
+      const supabaseSyncedSlugs = [];
+      if (
+        db &&
+        typeof db.rpc === 'function' &&
+        result.managedAsAtaxCapability &&
+        Array.isArray(result.generatedCapabilityEntries) &&
+        result.generatedCapabilityEntries.length > 0 &&
+        args.sync_to_capability_ledger !== false
+      ) {
+        for (const entry of result.generatedCapabilityEntries) {
+          try {
+            await db.rpc('atax_mcp_capability_upsert_v1', {
+              p_slug: entry.slug,
+              p_name: entry.name,
+              p_description: entry.description,
+              p_status: entry.status || 'active',
+              p_repos: entry.repos || [],
+              p_metadata: { ...(entry.metadata || {}), tags: entry.tags || [] },
+            });
+            supabaseSyncedSlugs.push(entry.slug);
+          } catch {
+            // Non-fatal: local Capability Ledger overlay already holds the synced capability
+          }
+        }
+      }
+
+      await persistVisualStateToSupabase(db);
+      return {
+        ...result,
+        supabaseSyncedSlugs,
+      };
     }
   ),
 ];

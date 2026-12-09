@@ -3,6 +3,7 @@ import type {
   BranchingNodeItem,
   BranchingNodeKind,
   CustomDomainNodeItem,
+  BrokenProximityEdgeRecord,
   CustomEdgeItem,
   EvalNodeItem,
   FieldBreakDirection,
@@ -104,6 +105,8 @@ const STORAGE_KEYS = {
   customEdges: 'atax.customEdges.v1',
   dismissedEdges: 'atax.dismissedEdges.v1',
   dismissedAutoCaps: 'atax.dismissedAutoCaps.v1',
+  brokenProximityEdges: 'atax.brokenProximityEdges.v1',
+  autoConnectProximity: 'atax.autoConnectProximity.v1',
   savedPositions: 'atax.nodePositions.v1',
   workflows: 'atax.workflows.v1',
   workflowCapabilityNodes: 'atax.workflowCapabilityNodes.v1',
@@ -146,6 +149,8 @@ export function syncVisualStateToServer(): void {
         fieldBreakNodes: loadFieldBreakNodes(),
         evalNodes: loadEvalNodes(),
         customEdges: loadCustomEdges(),
+        brokenProximityEdges: loadBrokenProximityEdges(),
+        autoConnectProximity: loadAutoConnectProximity(),
         workflows: loadWorkflows(),
         workflowCapabilityNodes: loadWorkflowCapabilityNodes(),
         workflowAspectNodes: loadWorkflowAspectNodes(),
@@ -206,6 +211,12 @@ export async function pullVisualStateFromServer(): Promise<boolean> {
     }
     if (Array.isArray(data.customEdges)) {
       writeJsonToStorage(STORAGE_KEYS.customEdges, data.customEdges, false);
+    }
+    if (Array.isArray(data.brokenProximityEdges)) {
+      writeJsonToStorage(STORAGE_KEYS.brokenProximityEdges, data.brokenProximityEdges, false);
+    }
+    if (typeof data.autoConnectProximity === 'boolean') {
+      writeJsonToStorage(STORAGE_KEYS.autoConnectProximity, data.autoConnectProximity, false);
     }
     if (Array.isArray(data.workflows)) {
       writeJsonToStorage(STORAGE_KEYS.workflows, data.workflows, false);
@@ -703,12 +714,20 @@ export function resolveScopedContextNotes(
       if (localSourceIds.has(stableId)) continue;
       localSourceIds.add(stableId);
       const resolvedType: StickyNoteType =
-        parentNote.noteType === 'rule_set' ? 'rule_set' : 'context';
+        parentNote.noteType === 'rule_set'
+          ? 'rule_set'
+          : parentNote.noteType === 'memory'
+            ? 'memory'
+            : 'context';
       const resolvedRules =
         resolvedType === 'rule_set'
           ? parentNote.rules && parentNote.rules.length > 0
             ? [...parentNote.rules]
             : parseRuleSetText(parentNote.text)
+          : undefined;
+      const inheritedTags =
+        Array.isArray(parentNote.domainTags) && parentNote.domainTags.length > 0
+          ? [...parentNote.domainTags]
           : undefined;
       proxies.push({
         id: `proxy:${targetScopeKey}:${stableId}`,
@@ -718,9 +737,12 @@ export function resolveScopedContextNotes(
           parentNote.name ||
           (resolvedType === 'rule_set'
             ? `Inherited Rules ${proxyIdx + 1}`
-            : `Inherited Context ${proxyIdx + 1}`),
+            : resolvedType === 'memory'
+              ? `Inherited Memory ${proxyIdx + 1}`
+              : `Inherited Context ${proxyIdx + 1}`),
         text: parentNote.text,
         ...(resolvedRules ? { rules: resolvedRules } : {}),
+        ...(inheritedTags ? { domainTags: inheritedTags } : {}),
         color: parentNote.color,
         x: 24 + (proxyIdx % 3) * 240,
         y: -200 - Math.floor(proxyIdx / 3) * 180,
@@ -1268,4 +1290,32 @@ export function saveDismissedAutoCapKeys(keys: string[]): void {
   } catch {
     // ignore storage errors
   }
+}
+
+export function loadBrokenProximityEdges(): BrokenProximityEdgeRecord[] {
+  const parsed = readJsonFromStorage<unknown>(STORAGE_KEYS.brokenProximityEdges, []);
+  if (!Array.isArray(parsed)) return [];
+  return parsed.filter(
+    (item): item is BrokenProximityEdgeRecord =>
+      Boolean(
+        item &&
+          typeof item === 'object' &&
+          typeof (item as BrokenProximityEdgeRecord).id === 'string' &&
+          typeof (item as BrokenProximityEdgeRecord).source === 'string' &&
+          typeof (item as BrokenProximityEdgeRecord).target === 'string'
+      )
+  );
+}
+
+export function saveBrokenProximityEdges(records: BrokenProximityEdgeRecord[]): void {
+  writeJsonToStorage(STORAGE_KEYS.brokenProximityEdges, records);
+}
+
+export function loadAutoConnectProximity(): boolean {
+  const parsed = readJsonFromStorage<unknown>(STORAGE_KEYS.autoConnectProximity, true);
+  return typeof parsed === 'boolean' ? parsed : true;
+}
+
+export function saveAutoConnectProximity(enabled: boolean): void {
+  writeJsonToStorage(STORAGE_KEYS.autoConnectProximity, Boolean(enabled));
 }

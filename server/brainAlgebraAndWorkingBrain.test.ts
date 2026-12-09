@@ -19,6 +19,12 @@ import {
   mountBrainIntoWorking,
   promoteWorkingBrainToLongTerm,
   restoreWorkingBrainFromHistory,
+  setWorkingBrainAutoMountMode,
+  routeWorkingBrainMounts,
+  consolidateWorkingBrainToLongTerm,
+  getWorkingBrainActiveContext,
+  addCustomEdge,
+  deleteBrain,
   unmountBrainFromWorking,
   upsertWorkingBrainMask,
   deleteWorkingBrainMask,
@@ -273,4 +279,207 @@ test('Cortex context-push engine matches task signals to Long-Term Brains and in
   assert.equal(wrapped._cortex.recommendedBrainsToMount[0].brainId, 'brain-audio');
   assert.equal(wrapped._cortex.recommendedBrainsToMount[0].suggestedCall.operation, 'atax_visual_brain_working_mount');
   assert.ok(wrapped._cortex.workflowHints.some((h: string) => h.includes('atax_compute_pr_verify')));
+});
+
+test('64D Auto-Mount Brain Router: resonance auto-mount, guardrail trigger, attention decay, pinned protection, rule conflicts, consolidation & REST routes', async () => {
+  ejectWorkingBrain({ skipArchive: true });
+  setWorkingBrainAutoMountMode('auto');
+
+  const devopsBrain = createBrain({
+    name: 'DevOps Infra Brain',
+    tags: ['kubernetes', 'docker', 'terraform'],
+  });
+  const guardrailBrain = createBrain({
+    name: 'Production Safety Guardrail',
+    tags: ['production', 'deploy', 'security'],
+    isGuardrail: true,
+  });
+  const botanyBrain = createBrain({
+    name: 'Botany Orchids Brain',
+    tags: ['botany', 'orchids', 'greenhouse'],
+  });
+  const pinnedBrain = createBrain({
+    name: 'Pinned Personal Style Brain',
+    tags: ['typography', 'minimalism'],
+  });
+
+  // Add reusable Vision, Sticky Note, Node Flow, and overlapping rule_set notes on Long-Term Brains
+  const devopsVision = addCustomDomainNode({
+    scopeKey: devopsBrain.scopeKey,
+    domainKind: 'vision',
+    title: 'Zero-Downtime K8s Rollout',
+    domainTags: ['kubernetes', 'deploy'],
+    x: 0,
+    y: 0,
+  });
+  const devopsNote = addStickyNote({
+    scopeKey: devopsBrain.scopeKey,
+    noteType: 'rule_set',
+    name: 'DevOps Deploy Rules',
+    text: '1. Run rolling canary',
+    rules: ['Run rolling canary'],
+    domainTags: ['deploy'],
+    x: 0,
+    y: 0,
+  });
+  addCustomEdge({
+    scopeKey: devopsBrain.scopeKey,
+    source: devopsNote.id,
+    target: devopsVision.id,
+    label: 'rule_flow',
+  });
+  addStickyNote({
+    scopeKey: guardrailBrain.scopeKey,
+    noteType: 'rule_set',
+    name: 'Prod Safety Rules',
+    text: '1. Require approval before prod deploy',
+    rules: ['Require approval before prod deploy'],
+    domainTags: ['deploy'],
+    x: 0,
+    y: 0,
+  });
+
+  try {
+    // Pin one Brain manually so we can verify manual mounts are NEVER auto-evicted
+    mountBrainIntoWorking({ brainId: pinnedBrain.id, op: 'add', weight: 1.0 });
+
+    // 1. Route against Kubernetes + Deploy signal -> auto-mounts DevOps + Production Guardrail, NOT Botany
+    const r1 = routeWorkingBrainMounts(
+      { tags: ['kubernetes', 'deploy'], overrideSignalOnly: true },
+      { persist: true },
+    );
+    assert.ok(
+      r1.autoMounted.some((m: any) => m.brainId === devopsBrain.id),
+      'DevOps Brain should auto-mount by 64D resonance',
+    );
+    assert.ok(
+      r1.autoMounted.some((m: any) => m.brainId === guardrailBrain.id && m.isGuardrail === true),
+      'Guardrail Brain should auto-mount at lower threshold',
+    );
+    assert.ok(
+      !r1.workingBrain.mounts.some((m: any) => m.brainId === botanyBrain.id),
+      'Unrelated Botany Brain should NOT auto-mount',
+    );
+    assert.ok(
+      r1.ruleConflicts.some((c: any) => c.tag === 'deploy' && c.contenders.length >= 2),
+      'Overlapping rule sets on "deploy" should be flagged in ruleConflicts',
+    );
+
+    // 2. Shift focus away to Botany across 3 turns -> DevOps & Guardrail decay and auto-unmount, Botany mounts, Pinned stays!
+    let rShift: any = null;
+    for (let turn = 0; turn < 3; turn += 1) {
+      rShift = routeWorkingBrainMounts(
+        { tags: ['botany', 'orchids', 'greenhouse'], overrideSignalOnly: true },
+        { persist: true, decayTurns: 3 },
+      );
+    }
+    const mountedIdsAfterShift = new Set((rShift.workingBrain.mounts || []).map((m: any) => m.brainId));
+    assert.ok(mountedIdsAfterShift.has(botanyBrain.id), 'Botany Brain should auto-mount after topic shift');
+    assert.ok(mountedIdsAfterShift.has(pinnedBrain.id), 'Manually pinned Brain must NEVER be auto-evicted');
+    assert.ok(!mountedIdsAfterShift.has(devopsBrain.id), 'Stale auto-mounted DevOps Brain should decay & unmount');
+
+    // 2b. Verify loading/mounting a Long-Term Brain brings its reusable Visions, Sticky Notes & Node Flows
+    // into the Working Brain (and cleanly removes them when unmounted or decayed out!)
+    mountBrainIntoWorking({ brainId: devopsBrain.id, op: 'add', weight: 1.0 });
+    const wbCtxWithDevops = getWorkingBrainActiveContext({ persist: false });
+    assert.ok(
+      wbCtxWithDevops.activeVisions.some((v: any) => v.title === 'Zero-Downtime K8s Rollout'),
+      'Loading a Long-Term Brain should bring its reusable Visions into the Working Brain',
+    );
+    assert.ok(
+      wbCtxWithDevops.activeRuleSets.some((r: any) => r.title === 'DevOps Deploy Rules' && r.mountedFromBrainId === devopsBrain.id),
+      'Loading a Long-Term Brain should bring its reusable Sticky Notes & Rule Sets into the Working Brain',
+    );
+    assert.ok(
+      wbCtxWithDevops.voluntaryWires.some((e: any) => e.label === 'rule_flow'),
+      'Loading a Long-Term Brain should bring its reusable Node Flows (wires) into the Working Brain',
+    );
+    // Unmounting cleanly removes the loaded preset items without touching native Working Brain work
+    unmountBrainFromWorking(devopsBrain.id);
+    const wbCtxAfterUnmount = getWorkingBrainActiveContext({ persist: false });
+    assert.ok(
+      !wbCtxAfterUnmount.activeVisions.some((v: any) => v.title === 'Zero-Downtime K8s Rollout'),
+      'Unmounting a Long-Term Brain should cleanly remove its loaded Visions from the Working Brain',
+    );
+    assert.ok(
+      wbCtxAfterUnmount.mountedPresetInfluences.some((p: any) => p.brainId === botanyBrain.id),
+      'Other mounted Long-Term Brain presets remain active in mountedPresetInfluences',
+    );
+
+    // 3. Primary Lifecycle: save useful Working Brain as a NEW reusable Long-Term Brain preset, then access it for future similar work
+    const wb = getWorkingBrain();
+    const newMem = addStickyNote({
+      scopeKey: wb.scopeKey,
+      noteType: 'memory',
+      name: 'Orchid Humidity Rule',
+      text: 'Maintain 65% relative humidity for Phalaenopsis orchids',
+      domainTags: ['orchids', 'humidity'],
+      x: 100,
+      y: 100,
+    });
+    addCustomEdge({
+      scopeKey: wb.scopeKey,
+      source: newMem.id,
+      target: 'vision-orchid-demo',
+      label: 'context',
+    });
+
+    const savedPreset = promoteWorkingBrainToLongTerm({
+      name: 'Orchid Greenhouse Preset',
+      description: 'Reusable preset saved from orchid greenhouse work session',
+      tags: ['orchids', 'humidity', 'greenhouse'],
+    });
+    assert.equal(savedPreset.promoted, true);
+    assert.ok(savedPreset.brain.id !== botanyBrain.id, 'Saving Working Brain creates a distinct reusable Long-Term Brain preset');
+    try {
+      // Explicit targetBrainId is required when updating an existing preset (no silent fallback to a single default Brain)
+      assert.throws(
+        () => consolidateWorkingBrainToLongTerm(''),
+        /explicit targetBrainId is required/i,
+      );
+    } finally {
+      deleteBrain(savedPreset.brain.id);
+    }
+
+    const preview = consolidateWorkingBrainToLongTerm(botanyBrain.id, { dryRun: true });
+    assert.equal(preview.dryRun, true);
+    assert.equal(preview.consolidated, false);
+    assert.ok(preview.diff.newMemoriesCount >= 1);
+    assert.ok(preview.diff.newVoluntaryWiresCount >= 1);
+
+    const applied = consolidateWorkingBrainToLongTerm(botanyBrain.id, { dryRun: false });
+    assert.equal(applied.consolidated, true);
+    assert.ok(applied.updatedTargetBrain.stickyNoteCount >= 1);
+    assert.ok((applied.updatedTargetBrain.tags || []).includes('humidity'));
+
+    // 4. REST dispatcher endpoints for /brains/working/route and /brains/working/consolidate
+    const restRoute = await dispatchDomainSpaceRequest(
+      new Request('http://localhost/api/domain-space/brains/working/route', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ autoMountMode: 'suggest', tags: ['kubernetes'], dryRun: true }),
+      }),
+      {},
+    );
+    assert.equal(restRoute?.status, 200);
+    assert.equal((restRoute?.body as any)?.mode, 'suggest');
+
+    const restConsolidate = await dispatchDomainSpaceRequest(
+      new Request('http://localhost/api/domain-space/brains/working/consolidate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetBrainId: botanyBrain.id, dryRun: true }),
+      }),
+      {},
+    );
+    assert.equal(restConsolidate?.status, 200);
+    assert.equal((restConsolidate?.body as any)?.dryRun, true);
+  } finally {
+    setWorkingBrainAutoMountMode('auto');
+    ejectWorkingBrain({ skipArchive: true });
+    deleteBrain(devopsBrain.id);
+    deleteBrain(guardrailBrain.id);
+    deleteBrain(botanyBrain.id);
+    deleteBrain(pinnedBrain.id);
+  }
 });

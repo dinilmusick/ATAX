@@ -8,6 +8,7 @@ import { SpriteIcon } from './SpriteIcon';
 import { useATAXTheme } from '../theme/ATAXTheme';
 import { HANDLE_ROLE_COLORS } from '../utils/handleColors';
 import { Button } from './ui/Button';
+import { OrbitingTagGlobes } from './OrbitingTagGlobes';
 
 export const ATTACHED_CAPABILITY_NODE_SIZE = { width: 210, height: 108 };
 
@@ -27,6 +28,10 @@ export interface AttachedCapabilityNodeData extends Record<string, unknown> {
   lastError?: string | null;
   customBodyColor?: string;
   customIconId?: string;
+  domainTags?: string[];
+  tagAnglesRad?: Record<string, number>;
+  animationSeed?: number;
+  isAmbientSemantic?: boolean;
   onDelete?: (id: string) => void;
 }
 
@@ -72,10 +77,22 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
             ? '0 0 0 2px var(--atax-theme-node-border-selected), 0 8px 24px rgba(0,0,0,0.35)'
             : '0 4px 12px rgba(0,0,0,0.22)',
       }}
-      className={`group relative w-[210px] h-[108px] rounded-lg border transition-all select-none cursor-grab active:cursor-grabbing ${
-        isActive ? 'atax-usage-glow' : ''
-      }`}
+      data-ambient-semantic={item.isAmbientSemantic ? 'true' : 'false'}
+      className={`group relative w-[210px] h-[108px] rounded-lg border transition-all select-none ${
+        item.isAmbientSemantic ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'
+      } ${isActive ? 'atax-usage-glow' : ''}`}
     >
+      {Array.isArray(item.domainTags) && item.domainTags.length > 0 && (
+        <OrbitingTagGlobes
+          tags={item.domainTags}
+          tagAnglesRad={item.tagAnglesRad}
+          animationSeed={item.animationSeed}
+          accentColor={item.customBodyColor || handleColor}
+          radiusX={Math.round(ATTACHED_CAPABILITY_NODE_SIZE.width * 0.5 + 18)}
+          radiusY={Math.round(ATTACHED_CAPABILITY_NODE_SIZE.height * 0.5 + 18)}
+          compact
+        />
+      )}
       {hasUsage && (
         <span
           data-testid="capability-usage-count"
@@ -110,7 +127,7 @@ export const AttachedCapabilityNode = React.memo(function AttachedCapabilityNode
         </span>
       )}
 
-      {item.onDelete && (
+      {!item.isAmbientSemantic && item.onDelete && (
         <Button
           variant="ghost"
           size="icon2xs"

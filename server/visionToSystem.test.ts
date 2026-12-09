@@ -3,7 +3,28 @@ import assert from 'node:assert/strict';
 import {
   convertVisionHierarchyToSystem,
   normalizeLinkedRepo,
+  classifyCapabilityForAtaxRepo,
+  buildAtaxCapabilityRepoPlan,
+  DEFAULT_ATAX_SKILLS_ONLY_REPO,
+  DEFAULT_ATAX_CAPABILITIES_REPO,
 } from '../shared/vision-to-system.mjs';
+import {
+  resetVisualState,
+  addCustomDomainNode,
+  addAttachedCapability,
+  addScriptNode,
+  addTaskStep,
+  addCustomEdge,
+  createCapabilityInStore,
+  mergeCapabilitiesWithStore,
+  getWorkflowGraph,
+  getAtaxGitHubAccount,
+  setAtaxGitHubAccount,
+  getAtaxCapabilitiesBackupPlan,
+  saveTaskAsCapabilityWorkflow,
+  convertVisionToSystemInStore,
+} from '../tools/atax-mcp/visual-store.mjs';
+import { dispatchDomainSpaceRequest } from './domainSpaceService.ts';
 import { validateVisionsGraphConnection } from '../src/utils/executionProjection.ts';
 
 test('normalizeLinkedRepo requires a non-empty base repository and normalizes fields', () => {
@@ -385,4 +406,256 @@ test('convertVisionToSystemInStore persists converted System/Subsystems, remaps 
   assert.ok(!state.customEdges.some((e: { id: string }) => e.id === 'edge-store-cap'));
 
   resetVisualState('all');
+});
+
+test('ATAX Storage GitHub Account starts unset (never auto-selects existing accounts) and classifies 2-repo backup cleanly', () => {
+  resetVisualState();
+  const initial = getAtaxGitHubAccount();
+  assert.equal(initial.configured, false);
+  assert.equal(initial.alias, null);
+  assert.equal(initial.owner, null);
+  assert.equal(initial.skillsOnlyRepo, DEFAULT_ATAX_SKILLS_ONLY_REPO);
+  assert.equal(initial.capabilitiesRepo, DEFAULT_ATAX_CAPABILITIES_REPO);
+
+  assert.equal(
+    classifyCapabilityForAtaxRepo({ slug: 'tone-guide', skills: [{ name: 'tone' }] }),
+    'skills_only'
+  );
+  assert.equal(
+    classifyCapabilityForAtaxRepo({ slug: 'stripe-pay', scripts: [{ name: 'pay.ts' }] }),
+    'full'
+  );
+  assert.equal(
+    classifyCapabilityForAtaxRepo({ slug: 'repo-tool', repos: [{ repository: 'org/tool' }] }),
+    'full'
+  );
+
+  const configured = setAtaxGitHubAccount({
+    alias: 'ATAX_STORAGE',
+    owner: 'atax-vault-org',
+  });
+  assert.equal(configured.configured, true);
+  assert.equal(configured.skillsOnlyRepoFullName, 'atax-vault-org/atax-skills-capabilities');
+  assert.equal(configured.capabilitiesRepoFullName, 'atax-vault-org/atax-capabilities');
+
+  const plan = buildAtaxCapabilityRepoPlan({
+    capabilities: [
+      { id: 'c1', slug: 'writing-skill', name: 'Writing Skill', skills: [{ name: 'write' }] },
+      { id: 'c2', slug: 'deploy-script', name: 'Deploy Script', scripts: [{ name: 'deploy.sh' }] },
+    ],
+    workflows: [{ id: 'wf-1', name: 'Release Pipeline', sourceTaskId: 'task-rel' }],
+    ataxGitHubAccount: configured,
+  });
+  assert.equal(plan.configured, true);
+  assert.equal(plan.repositories.skillsOnly.count, 1);
+  assert.equal(plan.repositories.skillsOnly.items[0].targetRepo, 'atax-vault-org/atax-skills-capabilities');
+  assert.equal(plan.repositories.fullCapabilities.count, 2);
+  assert.equal(plan.repositories.fullCapabilities.capabilities[0].targetRepo, 'atax-vault-org/atax-capabilities');
+  assert.equal(plan.repositories.fullCapabilities.workflows[0].manifestPath, 'workflows/release-pipeline/workflow.json');
+});
+
+test('saveTaskAsCapabilityWorkflow preserves steps, scripts, attached capabilities, edges, I/O, and domainTags', () => {
+  resetVisualState();
+  const goal = addCustomDomainNode({
+    id: 'goal-ops',
+    scopeKey: 'visions:vision:vis-ops',
+    domainKind: 'goal',
+    parentId: 'vis-ops',
+    title: 'Ops Automation',
+  });
+  const task = addCustomDomainNode({
+    id: 'task-triage',
+    scopeKey: `visions:goal:${goal.id}`,
+    domainKind: 'task',
+    parentId: goal.id,
+    title: 'Incident Triage Flow',
+    description: 'Triages alerts and posts summaries.',
+    inputType: 'json',
+    outputType: 'string',
+    domainTags: ['incidents', 'sre'],
+  });
+  const taskScope = `visions:task:${task.id}`;
+  const attCap = addAttachedCapability({
+    id: 'attcap-pager',
+    scopeKey: taskScope,
+    kind: 'capability',
+    targetId: 'cap-pagerduty',
+    targetSlug: 'pagerduty-alerts',
+    title: 'PagerDuty Alerts',
+    x: 100,
+    y: 120,
+  });
+  const script = addScriptNode({
+    id: 'script-parse',
+    scopeKey: taskScope,
+    title: 'Parse Payload',
+    code: 'return input;',
+    x: 340,
+    y: 120,
+  });
+  addTaskStep({
+    id: 'step-notify',
+    taskId: task.id,
+    scopeKey: taskScope,
+    title: 'Notify Oncall',
+    x: 560,
+    y: 120,
+  });
+  addCustomEdge({
+    id: 'edge-task-1',
+    scopeKey: taskScope,
+    source: attCap.id,
+    target: script.id,
+    sourceHandle: 'out-typed',
+    targetHandle: 'in-typed',
+  });
+
+  const saved = saveTaskAsCapabilityWorkflow(task.id);
+  assert.equal(saved.success, true);
+  assert.equal(saved.sourceTaskId, task.id);
+  assert.equal(saved.workflow.name, 'Incident Triage Flow');
+  assert.deepEqual(saved.workflow.domainTags, ['incidents', 'sre']);
+  assert.equal(saved.copiedCounts.capabilityNodes, 1);
+  assert.equal(saved.copiedCounts.scriptNodes, 1);
+  assert.equal(saved.copiedCounts.taskSteps, 1);
+  assert.equal(saved.copiedCounts.edges, 1);
+
+  const wfGraph = getWorkflowGraph(saved.workflow.id);
+  assert.equal(wfGraph.capabilityNodes.length, 1);
+  assert.equal(wfGraph.edges.length, 1);
+  assert.equal(wfGraph.edges[0].source, wfGraph.capabilityNodes[0].id);
+});
+
+test('convertVisionToSystemInStore supports Multi-Brain scopes, ambient semcap:* edges, ATAX GitHub Account auto-repo, and Capability Ledger self-sync', () => {
+  resetVisualState();
+  const customCap = createCapabilityInStore({
+    slug: 'semantic-ocr',
+    name: 'Semantic OCR',
+    description: 'Extracts text from documents',
+    scripts: [{ id: 's-ocr', name: 'ocr.py', path: 'scripts/ocr.py' }],
+  });
+
+  const vision = addCustomDomainNode({
+    id: 'vis-doc-engine',
+    scopeKey: 'visions:brain:brain-docs',
+    domainKind: 'vision',
+    title: 'Document Intelligence',
+    description: 'Parses and indexes PDFs automatically.',
+    domainTags: ['documents', 'ocr'],
+  });
+  const goal = addCustomDomainNode({
+    id: 'goal-extract',
+    scopeKey: `visions:vision:${vision.id}`,
+    domainKind: 'goal',
+    parentId: vision.id,
+    title: 'Extraction Pipeline',
+    domainTags: ['ocr'],
+  });
+  // Ambient proximity capability wire (semcap:*)
+  addCustomEdge({
+    id: 'auto-prox-cap:vis-doc-engine:semantic-ocr',
+    scopeKey: 'visions:brain:brain-docs',
+    source: `semcap:${customCap.capability?.slug || customCap.slug}`,
+    target: vision.id,
+    sourceHandle: 'out-cap',
+    targetHandle: 'in-cap',
+  });
+
+  // Without ATAX GitHub Account configured, autoCreateInAtaxAccount must throw clearly
+  assert.throws(
+    () =>
+      convertVisionToSystemInStore(vision.id, {
+        autoCreateInAtaxAccount: true,
+      }),
+    /No ATAX Storage GitHub Account is configured/i
+  );
+
+  // Designate dedicated ATAX Storage GitHub Account and convert
+  setAtaxGitHubAccount({ alias: 'ATAX_DEDICATED', owner: 'atax-capabilities-vault' });
+  const converted = convertVisionToSystemInStore(vision.id, {
+    autoCreateInAtaxAccount: true,
+    sourceScopeKey: 'visions:brain:brain-docs',
+  });
+
+  assert.equal(converted.managedAsAtaxCapability, true);
+  assert.equal(converted.systemNode.scopeKey, 'visions:brain:brain-docs');
+  assert.equal(
+    converted.systemNode.linkedRepo?.repository,
+    'atax-capabilities-vault/atax-sys-document-intelligence'
+  );
+  // Ambient semcap:* capability was captured into transferredCapabilities
+  assert.ok(
+    (converted.systemNode.transferredCapabilities || []).some(
+      (c: any) => c.capabilitySlug === 'semantic-ocr'
+    )
+  );
+  // Self-improving sync: System & Subsystem appear in Capability Ledger with tags
+  assert.equal(converted.syncedCapabilities.length, 2);
+  const allCaps = mergeCapabilitiesWithStore([]);
+  const syncedSysCap = allCaps.find((c: any) => c.slug === 'sys-document-intelligence');
+  assert.ok(syncedSysCap, 'Converted System must be synced back into global Capability Ledger');
+  assert.deepEqual(syncedSysCap.tags, ['documents', 'ocr']);
+  assert.equal(
+    syncedSysCap.repos?.[0]?.repository,
+    'atax-capabilities-vault/atax-sys-document-intelligence'
+  );
+  assert.ok(
+    allCaps.some((c: any) => c.slug === 'sub-extraction-pipeline'),
+    'Converted Subsystem must be synced back into global Capability Ledger'
+  );
+});
+
+test('domainSpaceService REST endpoints expose ATAX GitHub Account, backup plan, task-to-workflow, and vision-to-system', async () => {
+  resetVisualState();
+  const getEmpty = await dispatchDomainSpaceRequest(
+    new Request('http://localhost/api/domain-space/atax-github-account', { method: 'GET' }),
+    {}
+  );
+  assert.equal(getEmpty?.status, 200);
+  assert.equal((getEmpty?.body as any)?.account?.configured, false);
+
+  const setRes = await dispatchDomainSpaceRequest(
+    new Request('http://localhost/api/domain-space/atax-github-account', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ alias: 'ATAX_NEW_GH', owner: 'atax-new-owner' }),
+    }),
+    {}
+  );
+  assert.equal(setRes?.status, 200);
+  assert.equal((setRes?.body as any)?.account?.configured, true);
+  assert.equal((setRes?.body as any)?.account?.owner, 'atax-new-owner');
+
+  const task = addCustomDomainNode({
+    id: 'task-rest-wf',
+    scopeKey: 'visions:goal:goal-1',
+    domainKind: 'task',
+    parentId: 'goal-1',
+    title: 'REST Saved Workflow Task',
+    domainTags: ['automation'],
+  });
+  const saveWfRes = await dispatchDomainSpaceRequest(
+    new Request('http://localhost/api/domain-space/tasks/save-as-workflow', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ taskId: task.id }),
+    }),
+    {}
+  );
+  assert.equal(saveWfRes?.status, 200);
+  assert.equal((saveWfRes?.body as any)?.workflow?.sourceTaskId, task.id);
+
+  const planRes = await dispatchDomainSpaceRequest(
+    new Request('http://localhost/api/domain-space/capabilities/backup-plan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        capabilities: [{ id: 's1', slug: 'prompt-skill', name: 'Prompt Skill', skills: [{ name: 'p' }] }],
+      }),
+    }),
+    {}
+  );
+  assert.equal(planRes?.status, 200);
+  assert.equal((planRes?.body as any)?.plan?.repositories?.skillsOnly?.count, 1);
+  assert.equal((planRes?.body as any)?.plan?.repositories?.fullCapabilities?.workflows?.length, 1);
 });

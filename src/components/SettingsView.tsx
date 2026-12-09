@@ -56,6 +56,34 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [testResults, setTestResults] = useState<Record<string, ProviderTestResult>>({});
   const [rotateTarget, setRotateTarget] = useState<ProviderAccountSummary | null>(null);
+  const [ataxStorageAccount, setAtaxStorageAccount] = useState<{
+    configured: boolean;
+    alias: string | null;
+    owner: string | null;
+    skillsOnlyRepo: string;
+    capabilitiesRepo: string;
+    updatedAt?: string | null;
+  }>({
+    configured: false,
+    alias: null,
+    owner: null,
+    skillsOnlyRepo: 'atax-skills-capabilities',
+    capabilitiesRepo: 'atax-capabilities',
+    updatedAt: null,
+  });
+  const [ataxStorageDraft, setAtaxStorageDraft] = useState<{
+    alias: string;
+    owner: string;
+    skillsOnlyRepo: string;
+    capabilitiesRepo: string;
+  }>({
+    alias: '',
+    owner: '',
+    skillsOnlyRepo: 'atax-skills-capabilities',
+    capabilitiesRepo: 'atax-capabilities',
+  });
+  const [savingAtaxStorage, setSavingAtaxStorage] = useState(false);
+  const [ataxStorageNotice, setAtaxStorageNotice] = useState<string | null>(null);
   const [drawerState, setDrawerState] = useState<{
     entry: ProviderCatalogEntry;
     account: ProviderAccountSummary;
@@ -446,6 +474,106 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
     }
   };
 
+  const loadAtaxStorageAccount = useCallback(async () => {
+    try {
+      const res = await fetch('/api/domain-space/atax-github-account');
+      if (!res.ok) return;
+      const data = await jsonResponse<{
+        account?: {
+          configured?: boolean;
+          alias?: string | null;
+          owner?: string | null;
+          skillsOnlyRepo?: string;
+          capabilitiesRepo?: string;
+          updatedAt?: string | null;
+        };
+      }>(res);
+      const acct = data.account;
+      if (acct) {
+        const next = {
+          configured: Boolean(acct.configured && acct.alias && acct.owner),
+          alias: acct.alias ?? null,
+          owner: acct.owner ?? null,
+          skillsOnlyRepo: acct.skillsOnlyRepo || 'atax-skills-capabilities',
+          capabilitiesRepo: acct.capabilitiesRepo || 'atax-capabilities',
+          updatedAt: acct.updatedAt ?? null,
+        };
+        setAtaxStorageAccount(next);
+        setAtaxStorageDraft({
+          alias: next.alias || '',
+          owner: next.owner || '',
+          skillsOnlyRepo: next.skillsOnlyRepo,
+          capabilitiesRepo: next.capabilitiesRepo,
+        });
+      }
+    } catch {
+      // Ignore offline fetch error
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAtaxStorageAccount();
+  }, [loadAtaxStorageAccount, refreshTick]);
+
+  const handleSaveAtaxStorageAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAtaxStorageNotice(null);
+    if (!ataxStorageDraft.alias.trim() || !ataxStorageDraft.owner.trim()) {
+      setAtaxStorageNotice('Select a dedicated GitHub account and enter its GitHub owner/username.');
+      return;
+    }
+    setSavingAtaxStorage(true);
+    try {
+      const res = await fetch('/api/domain-space/atax-github-account', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          alias: ataxStorageDraft.alias.trim(),
+          owner: ataxStorageDraft.owner.trim(),
+          skillsOnlyRepo: ataxStorageDraft.skillsOnlyRepo.trim() || 'atax-skills-capabilities',
+          capabilitiesRepo: ataxStorageDraft.capabilitiesRepo.trim() || 'atax-capabilities',
+        }),
+      });
+      const data = await jsonResponse<{ account?: typeof ataxStorageAccount; error?: string }>(res);
+      if (!res.ok) throw new Error(data.error || 'Failed to save ATAX Storage GitHub Account.');
+      if (data.account) {
+        setAtaxStorageAccount(data.account);
+      }
+      setAtaxStorageNotice('ATAX Storage GitHub Account updated.');
+    } catch (err) {
+      setAtaxStorageNotice(err instanceof Error ? err.message : 'Unable to save ATAX Storage GitHub Account.');
+    } finally {
+      setSavingAtaxStorage(false);
+    }
+  };
+
+  const handleClearAtaxStorageAccount = async () => {
+    setSavingAtaxStorage(true);
+    setAtaxStorageNotice(null);
+    try {
+      const res = await fetch('/api/domain-space/atax-github-account', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clear: true }),
+      });
+      const data = await jsonResponse<{ account?: typeof ataxStorageAccount }>(res);
+      if (res.ok && data.account) {
+        setAtaxStorageAccount(data.account);
+        setAtaxStorageDraft({
+          alias: '',
+          owner: '',
+          skillsOnlyRepo: data.account.skillsOnlyRepo || 'atax-skills-capabilities',
+          capabilitiesRepo: data.account.capabilitiesRepo || 'atax-capabilities',
+        });
+        setAtaxStorageNotice('ATAX Storage GitHub Account cleared.');
+      }
+    } finally {
+      setSavingAtaxStorage(false);
+    }
+  };
+
+  const githubAccounts = accounts.filter((a) => a.provider === 'github');
+
   const activeDrawerAccount = drawerState
     ? accounts.find(
         (a) =>
@@ -664,6 +792,125 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
             onInspectAccount={(entry, account) => setDrawerState({ entry, account })}
             onSaveAccount={handleSaveAccount}
           />
+
+          <section
+            data-theme-surface="section"
+            data-testid="atax-github-storage-card"
+            className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] px-5 py-4 rounded-sm space-y-3"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <h2 className="atax-text-h2 text-[var(--atax-theme-node-text)]">
+                  ATAX Storage GitHub Account
+                </h2>
+                <p className="atax-text-small text-[var(--atax-theme-text-muted)]">
+                  Designate a dedicated GitHub account where ATAX backs up skills-only capabilities, full capabilities, workflows, and self-improving System/Subsystem repos. Existing accounts are never auto-selected.
+                </p>
+              </div>
+              {ataxStorageAccount.configured && (
+                <span className="inline-flex items-center gap-1.5 text-xs font-mono text-[#6EE7A8] shrink-0">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>{ataxStorageAccount.alias} ({ataxStorageAccount.owner})</span>
+                </span>
+              )}
+            </div>
+
+            <form onSubmit={(e) => void handleSaveAtaxStorageAccount(e)} className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+              <label className="flex flex-col gap-1">
+                <span className="atax-text-label text-[var(--atax-theme-text-muted)]">GitHub Account</span>
+                <SelectInput
+                  aria-label="ATAX storage GitHub account"
+                  data-testid="atax-storage-account-select"
+                  value={ataxStorageDraft.alias}
+                  onChange={(e) =>
+                    setAtaxStorageDraft((prev) => ({ ...prev, alias: e.target.value }))
+                  }
+                  className="text-xs font-mono"
+                >
+                  <option value="">— Not designated (add/select dedicated account) —</option>
+                  {githubAccounts.map((acct) => (
+                    <option key={acct.alias} value={acct.alias}>
+                      {acct.alias}
+                    </option>
+                  ))}
+                </SelectInput>
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="atax-text-label text-[var(--atax-theme-text-muted)]">GitHub Owner / Org</span>
+                <TextInput
+                  aria-label="ATAX storage GitHub owner"
+                  data-testid="atax-storage-owner-input"
+                  placeholder="your-atax-storage-user"
+                  value={ataxStorageDraft.owner}
+                  onChange={(e) =>
+                    setAtaxStorageDraft((prev) => ({ ...prev, owner: e.target.value }))
+                  }
+                  className="text-xs font-mono"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="atax-text-label text-[var(--atax-theme-text-muted)]">Skills-Only Repo</span>
+                <TextInput
+                  aria-label="ATAX skills-only capabilities repo"
+                  value={ataxStorageDraft.skillsOnlyRepo}
+                  onChange={(e) =>
+                    setAtaxStorageDraft((prev) => ({ ...prev, skillsOnlyRepo: e.target.value }))
+                  }
+                  className="text-xs font-mono"
+                />
+              </label>
+
+              <label className="flex flex-col gap-1">
+                <span className="atax-text-label text-[var(--atax-theme-text-muted)]">Full Capabilities Repo</span>
+                <TextInput
+                  aria-label="ATAX full capabilities repo"
+                  value={ataxStorageDraft.capabilitiesRepo}
+                  onChange={(e) =>
+                    setAtaxStorageDraft((prev) => ({ ...prev, capabilitiesRepo: e.target.value }))
+                  }
+                  className="text-xs font-mono"
+                />
+              </label>
+
+              <div className="md:col-span-2 lg:col-span-4 flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="atax-text-mono text-[11px] text-[var(--atax-theme-text-muted)]">
+                  {ataxStorageAccount.configured
+                    ? `Managed repos: ${ataxStorageAccount.owner}/${ataxStorageAccount.skillsOnlyRepo} · ${ataxStorageAccount.owner}/${ataxStorageAccount.capabilitiesRepo}`
+                    : 'Not configured yet — add your dedicated GitHub account above, then designate it here.'}
+                </div>
+                <div className="flex items-center gap-2">
+                  {ataxStorageAccount.configured && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={savingAtaxStorage}
+                      onClick={() => void handleClearAtaxStorageAccount()}
+                    >
+                      Clear
+                    </Button>
+                  )}
+                  <Button
+                    type="submit"
+                    variant="softAccent"
+                    size="sm"
+                    disabled={savingAtaxStorage}
+                    data-testid="save-atax-storage-account-btn"
+                  >
+                    {savingAtaxStorage ? 'Saving…' : 'Save Storage Account'}
+                  </Button>
+                </div>
+              </div>
+            </form>
+
+            {ataxStorageNotice && (
+              <div className="text-xs font-mono text-[var(--atax-theme-accent)]">
+                {ataxStorageNotice}
+              </div>
+            )}
+          </section>
         </div>
       )}
 

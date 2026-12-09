@@ -71,6 +71,7 @@ import type {
   PredictiveCapabilitySuggestion,
   CapabilitySuggestionItem,
   CustomDomainNodeItem,
+  BrokenProximityEdgeRecord,
   CustomEdgeItem,
   EvalNodeItem,
   FieldBreakDirection,
@@ -156,7 +157,8 @@ import {
   autocompleteDomainSpace,
   computeAutoVisionGroups,
   computeVisionSimilarity,
-  computeDefaultFabricCapabilityConnections,
+  buildAmbientSemanticCapabilityNodes,
+  SEMANTIC_CAPABILITY_NODE_PREFIX,
   computeProximityAutoEdges,
   computeSemanticFabricLayout2D,
   deriveCapabilityDomainTags,
@@ -205,6 +207,8 @@ import {
   loadCustomDomainNodes,
   loadCustomEdges,
   loadDeadlineOverrides,
+  loadAutoConnectProximity,
+  loadBrokenProximityEdges,
   loadDismissedAutoCapKeys,
   loadDismissedEdgeIds,
   loadEvalNodes,
@@ -230,6 +234,8 @@ import {
   saveCustomDomainNodes,
   saveCustomEdges,
   saveDeadlineOverrides,
+  saveAutoConnectProximity,
+  saveBrokenProximityEdges,
   saveDismissedAutoCapKeys,
   saveDismissedEdgeIds,
   saveEvalNodes,
@@ -1175,6 +1181,12 @@ function VisionsGoalsGraphCanvas({
   const [customEdges, setCustomEdges] = useState<CustomEdgeItem[]>(() => loadCustomEdges());
   const [dismissedEdgeIds, setDismissedEdgeIds] = useState<string[]>(() => loadDismissedEdgeIds());
   const [dismissedAutoCaps, setDismissedAutoCaps] = useState<string[]>(() => loadDismissedAutoCapKeys());
+  const [brokenProximityEdges, setBrokenProximityEdges] = useState<BrokenProximityEdgeRecord[]>(() =>
+    loadBrokenProximityEdges()
+  );
+  const [autoConnectProximity, setAutoConnectProximity] = useState<boolean>(() =>
+    loadAutoConnectProximity()
+  );
   const [workflows, setWorkflows] = useState<WorkflowDefinition[]>(() => loadWorkflows());
   const [capabilities, setCapabilities] = useState<CapabilityRecord[]>([]);
   const [attachedCapabilities, setAttachedCapabilities] = useState<AttachedCapabilityItem[]>(() =>
@@ -1207,13 +1219,30 @@ function VisionsGoalsGraphCanvas({
   } | null>(null);
   const [convertVisionDialog, setConvertVisionDialog] = useState<{
     vision: VisionGraphNodeData;
+    storageMode: 'external_app' | 'atax_account';
     repository: string;
     branch: string;
     topology: RepoTopology;
     path: string;
     subsystemRepoOverrides: Record<string, string>;
+    submitting?: boolean;
     error: string | null;
   } | null>(null);
+  const [ataxGitHubAccount, setAtaxGitHubAccount] = useState<{
+    configured: boolean;
+    alias: string | null;
+    owner: string | null;
+    skillsOnlyRepo: string;
+    capabilitiesRepo: string;
+  }>({
+    configured: false,
+    alias: null,
+    owner: null,
+    skillsOnlyRepo: 'atax-skills-capabilities',
+    capabilitiesRepo: 'atax-capabilities',
+  });
+  const [savingTaskWorkflow, setSavingTaskWorkflow] = useState(false);
+  const [taskWorkflowNotice, setTaskWorkflowNotice] = useState<string | null>(null);
   const [varCreateDialog, setVarCreateDialog] = useState<{
     ownerScope: VariableScopeLevel;
     ownerId: string;
@@ -1287,6 +1316,8 @@ function VisionsGoalsGraphCanvas({
       setCustomEdges(loadCustomEdges());
       setDismissedEdgeIds(loadDismissedEdgeIds());
       setDismissedAutoCaps(loadDismissedAutoCapKeys());
+      setBrokenProximityEdges(loadBrokenProximityEdges());
+      setAutoConnectProximity(loadAutoConnectProximity());
       setWorkflows(loadWorkflows());
       setAttachedCapabilities(loadAttachedCapabilities());
       setSavedPositions(loadSavedNodePositions());
@@ -1691,8 +1722,227 @@ function VisionsGoalsGraphCanvas({
       ) as unknown as ReturnType<typeof computeSemanticFabricDistortion>;
   }, [resolvedActiveBrain, resolvedBrains]);
 
-  const isSemanticLayoutScope =
-    navScope.level === 'root' || navScope.level === 'vision' || navScope.level === 'goal';
+  // Focus-driven 64D Brain Router: entering a Vision inside the Working Brain automatically
+  // evaluates 64D resonance and shifts mounted preset Brains to match that Vision's domain.
+  useEffect(() => {
+    if (navScope.level !== 'vision' || resolvedActiveBrain?.kind !== 'working') return;
+    if ((resolvedActiveBrain.autoMountMode || 'auto') !== 'auto') return;
+    const visionId = navScope.visionId;
+    if (!visionId) return;
+    void fetch('/api/domain-space/brains/working/route', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ focusVisionId: visionId }),
+    }).catch(() => undefined);
+  }, [navScope, resolvedActiveBrain?.kind, resolvedActiveBrain?.autoMountMode]);
+
+  // Semantic 64D spacing applies at the Vision level (root/brain) and Goal level (inside a Vision).
+  // Tasks inside a Goal (navScope.level === 'goal') use plain node-graph spacing (no semantic layout/distortion).
+  const isSemanticLayoutScope = navScope.level === 'root' || navScope.level === 'vision';
+
+  // Inside a Vision (navScope.level === 'vision'), Goals only see Capabilities & Sticky Notes connected
+  // to the parent Vision, and the inner semantic space starts distorted by the parent Vision's tags.
+  const parentVisionScopedContext = useMemo(() => {
+    if (navScope.level !== 'vision') {
+      return {
+        parentVisionTags: [] as string[],
+        connectedCapabilities: capabilities,
+        inheritedStickyNotes: [] as StickyNoteItem[],
+      };
+    }
+    const visionId = navScope.visionId;
+    const subVision = substrateData?.visions.find((v) => v.id === visionId) || null;
+    const customVision = customDomainNodes.find((cn) => cn.id === visionId) || null;
+    let parentVisionTags: string[] = [];
+    if (subVision) {
+      const explicit = Array.isArray(subVision.domainTags) ? subVision.domainTags : [];
+      parentVisionTags =
+        explicit.length > 0 ? explicit : resolveVisionTagEntries(subVision).map((t) => t.slug);
+    } else if (customVision && Array.isArray(customVision.domainTags)) {
+      parentVisionTags = customVision.domainTags;
+    }
+
+    const connectedCapSlugs = new Set<string>();
+    const connectedCapIds = new Set<string>();
+    const connectedNoteIds = new Set<string>();
+
+    const attachedById = new Map(attachedCapabilities.map((ac) => [ac.id, ac]));
+    for (const edge of customEdges) {
+      if (edge.scopeKey === scopeKey) continue;
+      const otherId =
+        edge.source === visionId ? edge.target : edge.target === visionId ? edge.source : null;
+      if (!otherId) continue;
+      if (otherId.startsWith(SEMANTIC_CAPABILITY_NODE_PREFIX)) {
+        connectedCapSlugs.add(otherId.slice(SEMANTIC_CAPABILITY_NODE_PREFIX.length).toLowerCase());
+      } else if (attachedById.has(otherId)) {
+        const ac = attachedById.get(otherId)!;
+        if (ac.targetSlug) connectedCapSlugs.add(ac.targetSlug.toLowerCase());
+        if (ac.targetId) connectedCapIds.add(ac.targetId);
+      } else {
+        connectedNoteIds.add(otherId);
+      }
+    }
+
+    const connectedCapabilities = capabilities.filter((cap) => {
+      const slug = String(cap.slug || '').trim().toLowerCase();
+      const id = String(cap.id || '').trim();
+      return (slug && connectedCapSlugs.has(slug)) || (id && connectedCapIds.has(id));
+    });
+
+    const localSourceIds = new Set(
+      stickyNotes
+        .filter((n) => n.scopeKey === scopeKey)
+        .map((n) => n.sourceNoteId || n.id)
+    );
+    const inheritedStickyNotes: StickyNoteItem[] = [];
+    let proxyIdx = 0;
+    for (const note of stickyNotes) {
+      if (note.isHeartbeat || note.scopeKey === scopeKey) continue;
+      const stableId = note.sourceNoteId || note.id;
+      if (!connectedNoteIds.has(note.id) && !connectedNoteIds.has(stableId)) continue;
+      if (localSourceIds.has(stableId)) continue;
+      localSourceIds.add(stableId);
+      const resolvedType =
+        note.noteType === 'rule_set'
+          ? 'rule_set'
+          : note.noteType === 'memory'
+            ? 'memory'
+            : 'context';
+      inheritedStickyNotes.push({
+        id: `proxy:${scopeKey}:${stableId}`,
+        scopeKey,
+        noteType: resolvedType,
+        name: note.name || (resolvedType === 'rule_set' ? `Vision Rules ${proxyIdx + 1}` : `Vision Memory ${proxyIdx + 1}`),
+        text: note.text,
+        ...(resolvedType === 'rule_set' && note.rules ? { rules: [...note.rules] } : {}),
+        ...(Array.isArray(note.domainTags) && note.domainTags.length > 0
+          ? { domainTags: [...note.domainTags] }
+          : {}),
+        color: note.color,
+        x: 24 + (proxyIdx % 3) * 240,
+        y: -200 - Math.floor(proxyIdx / 3) * 180,
+        width: note.width || 220,
+        height: note.height || 164,
+        sourceNoteId: stableId,
+        isProxy: true,
+        readOnly: true,
+      });
+      proxyIdx += 1;
+    }
+
+    return {
+      parentVisionTags,
+      connectedCapabilities,
+      inheritedStickyNotes,
+    };
+  }, [navScope, substrateData, customDomainNodes, customEdges, scopeKey, attachedCapabilities, capabilities, stickyNotes]);
+
+  // Inside a Goal (navScope.level === 'goal'), Tasks use plain node-graph spacing and inherit
+  // all Capabilities & Sticky Notes connected to the parent Goal.
+  const parentGoalInheritedContext = useMemo(() => {
+    if (navScope.level !== 'goal') {
+      return {
+        inheritedCapabilities: [] as AttachedCapabilityItem[],
+        inheritedStickyNotes: [] as StickyNoteItem[],
+      };
+    }
+    const goalId = navScope.goalId;
+    const connectedCapSlugs = new Set<string>();
+    const connectedCapIds = new Set<string>();
+    const connectedNoteIds = new Set<string>();
+    const attachedById = new Map(attachedCapabilities.map((ac) => [ac.id, ac]));
+
+    for (const edge of customEdges) {
+      if (edge.scopeKey === scopeKey) continue;
+      const otherId =
+        edge.source === goalId ? edge.target : edge.target === goalId ? edge.source : null;
+      if (!otherId) continue;
+      if (otherId.startsWith(SEMANTIC_CAPABILITY_NODE_PREFIX)) {
+        connectedCapSlugs.add(otherId.slice(SEMANTIC_CAPABILITY_NODE_PREFIX.length).toLowerCase());
+      } else if (attachedById.has(otherId)) {
+        const ac = attachedById.get(otherId)!;
+        if (ac.targetSlug) connectedCapSlugs.add(ac.targetSlug.toLowerCase());
+        if (ac.targetId) connectedCapIds.add(ac.targetId);
+      } else {
+        connectedNoteIds.add(otherId);
+        // Unwrap proxy:<visionScope>:<stableNoteId> back to stableNoteId
+        if (otherId.startsWith('proxy:')) {
+          const parts = otherId.split(':');
+          const unwrapped = parts[parts.length - 1];
+          if (unwrapped) connectedNoteIds.add(unwrapped);
+        }
+      }
+    }
+
+    const localCapSlugs = new Set(
+      attachedCapabilities
+        .filter((ac) => ac.scopeKey === scopeKey)
+        .map((ac) => String(ac.targetSlug || ac.targetId || '').toLowerCase())
+    );
+    const inheritedCapabilities: AttachedCapabilityItem[] = [];
+    let capIdx = 0;
+    for (const cap of capabilities) {
+      const slug = String(cap.slug || '').trim().toLowerCase();
+      const id = String(cap.id || '').trim();
+      if (!((slug && connectedCapSlugs.has(slug)) || (id && connectedCapIds.has(id)))) continue;
+      if (localCapSlugs.has(slug) || localCapSlugs.has(id.toLowerCase())) continue;
+      inheritedCapabilities.push({
+        id: `inherited-cap:${scopeKey}:${slug || id}`,
+        scopeKey,
+        kind: 'capability',
+        targetId: cap.id,
+        targetSlug: cap.slug,
+        title: cap.name,
+        description: cap.description || '',
+        x: 40 + (capIdx % 3) * 260,
+        y: -170 - Math.floor(capIdx / 3) * 140,
+      });
+      capIdx += 1;
+    }
+
+    const localSourceIds = new Set(
+      stickyNotes
+        .filter((n) => n.scopeKey === scopeKey)
+        .map((n) => n.sourceNoteId || n.id)
+    );
+    const inheritedStickyNotes: StickyNoteItem[] = [];
+    let noteIdx = 0;
+    for (const note of stickyNotes) {
+      if (note.isHeartbeat || note.scopeKey === scopeKey) continue;
+      const stableId = note.sourceNoteId || note.id;
+      if (!connectedNoteIds.has(note.id) && !connectedNoteIds.has(stableId)) continue;
+      if (localSourceIds.has(stableId)) continue;
+      localSourceIds.add(stableId);
+      const resolvedType =
+        note.noteType === 'rule_set'
+          ? 'rule_set'
+          : note.noteType === 'memory'
+            ? 'memory'
+            : 'context';
+      inheritedStickyNotes.push({
+        id: `proxy:${scopeKey}:${stableId}`,
+        scopeKey,
+        noteType: resolvedType,
+        name: note.name || (resolvedType === 'rule_set' ? `Goal Rules ${noteIdx + 1}` : `Goal Context ${noteIdx + 1}`),
+        text: note.text,
+        ...(resolvedType === 'rule_set' && note.rules ? { rules: [...note.rules] } : {}),
+        ...(Array.isArray(note.domainTags) && note.domainTags.length > 0
+          ? { domainTags: [...note.domainTags] }
+          : {}),
+        color: note.color,
+        x: 40 + (noteIdx % 3) * 250,
+        y: -340 - Math.floor(noteIdx / 3) * 180,
+        width: note.width || 220,
+        height: note.height || 164,
+        sourceNoteId: stableId,
+        isProxy: true,
+        readOnly: true,
+      });
+      noteIdx += 1;
+    }
+
+    return { inheritedCapabilities, inheritedStickyNotes };
+  }, [navScope, attachedCapabilities, customEdges, scopeKey, capabilities, stickyNotes]);
 
   const semanticLayoutState = useMemo(() => {
     if (!isSemanticLayoutScope) return null;
@@ -1702,6 +1952,7 @@ function VisionsGoalsGraphCanvas({
       noteType?: string;
       isHeartbeat?: boolean;
       isProxy?: boolean;
+      allowProximity?: boolean;
       title: string;
       width: number;
       height: number;
@@ -1768,12 +2019,13 @@ function VisionsGoalsGraphCanvas({
       }
     }
 
-    const parentScopes: string[] = [];
-    if (navScope.level === 'goal') {
-      const goalObj = substrateData?.goals.find((g) => g.id === navScope.goalId);
-      if (goalObj?.visionId) parentScopes.push(`visions:vision:${goalObj.visionId}`);
-    }
-    const resolvedNotes = resolveScopedContextNotes(stickyNotes, scopeKey, parentScopes);
+    const resolvedNotes =
+      navScope.level === 'vision'
+        ? [
+            ...resolveScopedContextNotes(stickyNotes, scopeKey, []),
+            ...parentVisionScopedContext.inheritedStickyNotes,
+          ]
+        : resolveScopedContextNotes(stickyNotes, scopeKey, []);
     for (const n of resolvedNotes) {
       semanticNodes.push({
         id: n.id,
@@ -1781,10 +2033,35 @@ function VisionsGoalsGraphCanvas({
         noteType: n.noteType || 'context',
         isHeartbeat: Boolean(n.isHeartbeat),
         isProxy: Boolean(n.isProxy),
+        allowProximity: navScope.level === 'vision' && Boolean(n.isProxy),
         title: n.name || n.text || n.id,
         width: n.width || 220,
         height: n.height || 164,
         domainTags: Array.isArray(n.domainTags) ? n.domainTags : [],
+      });
+    }
+
+    // Root (Vision level) exposes all global capabilities; Vision inner space (Goal level)
+    // exposes ONLY capabilities connected to the parent Vision.
+    const scopedCapabilitiesForFabric =
+      navScope.level === 'vision'
+        ? parentVisionScopedContext.connectedCapabilities
+        : capabilities;
+    const ambientCapabilities =
+      navScope.level === 'root' || navScope.level === 'vision'
+        ? buildAmbientSemanticCapabilityNodes(scopedCapabilitiesForFabric, {
+            width: ATTACHED_CAPABILITY_NODE_SIZE.width,
+            height: ATTACHED_CAPABILITY_NODE_SIZE.height,
+          })
+        : [];
+    for (const ac of ambientCapabilities) {
+      semanticNodes.push({
+        id: ac.id,
+        kind: 'capability',
+        title: ac.title,
+        width: ac.width,
+        height: ac.height,
+        domainTags: ac.domainTags,
       });
     }
 
@@ -1794,13 +2071,20 @@ function VisionsGoalsGraphCanvas({
         .filter((e) => !dismissedSet.has(e.id))
         .map((e) => ({ source: e.source, target: e.target })),
       ...customEdges
-        .filter((ce) => ce.scopeKey === scopeKey && !ce.id.startsWith('auto-prox:'))
+        .filter(
+          (ce) =>
+            ce.scopeKey === scopeKey &&
+            !ce.id.startsWith('auto-prox:') &&
+            !ce.id.startsWith('auto-prox-cap:')
+        )
         .map((ce) => ({ source: ce.source, target: ce.target })),
     ];
 
     const layout = computeSemanticFabricLayout2D(semanticNodes, activeEdgesForLayout, {
       composeFabric: composeBrainFabricFn,
       extraCandidateTags: capabilityCandidateTags,
+      parentContextTags:
+        navScope.level === 'vision' ? parentVisionScopedContext.parentVisionTags : undefined,
     });
 
     return {
@@ -1821,6 +2105,8 @@ function VisionsGoalsGraphCanvas({
     customEdges,
     composeBrainFabricFn,
     capabilityCandidateTags,
+    capabilities,
+    parentVisionScopedContext,
   ]);
 
   const loadTaskInternalsWorkspace = useCallback(
@@ -2923,10 +3209,83 @@ function VisionsGoalsGraphCanvas({
             })
           : [];
 
+      const activeAmbientCapsSource =
+        navScope.level === 'vision'
+          ? parentVisionScopedContext.connectedCapabilities
+          : capabilities;
+      const ambientSemanticCapNodes: Node[] =
+        (navScope.level === 'root' || navScope.level === 'vision') &&
+        isSemanticLayoutScope &&
+        activeAmbientCapsSource.length > 0
+          ? buildAmbientSemanticCapabilityNodes(activeAmbientCapsSource, {
+              width: ATTACHED_CAPABILITY_NODE_SIZE.width,
+              height: ATTACHED_CAPABILITY_NODE_SIZE.height,
+            }).map((capNode) => {
+              const semanticPos = semanticLayoutState?.positionsById[capNode.id];
+              const pos = semanticPos ? { x: semanticPos.x, y: semanticPos.y } : { x: 0, y: 0 };
+              const tagAnglesRad = computeNodeTagAngles(capNode.id, capNode.domainTags);
+              return {
+                id: capNode.id,
+                type: 'attachedCapabilityNode',
+                draggable: false,
+                position: pos,
+                width: ATTACHED_CAPABILITY_NODE_SIZE.width,
+                height: ATTACHED_CAPABILITY_NODE_SIZE.height,
+                style: {
+                  width: ATTACHED_CAPABILITY_NODE_SIZE.width,
+                  height: ATTACHED_CAPABILITY_NODE_SIZE.height,
+                },
+                data: decorateNodeData('attached_capability', capNode.id, {
+                  id: capNode.id,
+                  scopeKey: targetScopeKey,
+                  kind: 'capability',
+                  targetId: capNode.capabilityId,
+                  targetSlug: capNode.slug,
+                  title: capNode.title,
+                  description: capNode.description,
+                  domainTags: capNode.domainTags,
+                  tagAnglesRad,
+                  animationSeed: nodeSeeds[capNode.id],
+                  isAmbientSemantic: true,
+                  hideHandles: false,
+                }),
+              };
+            })
+          : [];
+
+      const inheritedGoalCapNodes: Node[] =
+        navScope.level === 'goal'
+          ? parentGoalInheritedContext.inheritedCapabilities.map((ac) => {
+              const saved = scopedSavedPos[ac.id];
+              const pos = saved ? { x: saved.x, y: saved.y } : { x: ac.x, y: ac.y };
+              return {
+                id: ac.id,
+                type: 'attachedCapabilityNode',
+                position: pos,
+                width: ATTACHED_CAPABILITY_NODE_SIZE.width,
+                height: ATTACHED_CAPABILITY_NODE_SIZE.height,
+                style: {
+                  width: ATTACHED_CAPABILITY_NODE_SIZE.width,
+                  height: ATTACHED_CAPABILITY_NODE_SIZE.height,
+                },
+                data: decorateNodeData('attached_capability', ac.id, {
+                  ...ac,
+                  hideHandles: false,
+                }),
+              };
+            })
+          : [];
+
       const scopedAttachedCaps: Node[] = [
+        ...ambientSemanticCapNodes,
+        ...inheritedGoalCapNodes,
         ...projectedAttachedCaps,
         ...attachedCapabilities
-          .filter((ac) => ac.scopeKey === targetScopeKey)
+          .filter(
+            (ac) =>
+              ac.scopeKey === targetScopeKey &&
+              !(isSemanticLayoutScope && ac.id.startsWith('auto-cap:'))
+          )
           .map((ac) => {
             const saved = scopedSavedPos[ac.id];
             const pos = saved ? { x: saved.x, y: saved.y } : { x: ac.x, y: ac.y };
@@ -2980,10 +3339,7 @@ function VisionsGoalsGraphCanvas({
 
       const scopedNotes: Node[] = (() => {
         const parentScopes: string[] = [];
-        if (navScope.level === 'goal') {
-          const goalObj = substrateData?.goals.find((g) => g.id === navScope.goalId);
-          if (goalObj?.visionId) parentScopes.push(`visions:vision:${goalObj.visionId}`);
-        } else if (navScope.level === 'task') {
+        if (navScope.level === 'task') {
           const taskObj = substrateData?.tasks.find((t) => t.id === navScope.taskId);
           if (taskObj?.goalId) {
             parentScopes.push(`visions:goal:${taskObj.goalId}`);
@@ -2992,6 +3348,11 @@ function VisionsGoalsGraphCanvas({
           }
         }
         const resolved = resolveScopedContextNotes(stickyNotes, targetScopeKey, parentScopes);
+        if (navScope.level === 'vision') {
+          resolved.push(...parentVisionScopedContext.inheritedStickyNotes);
+        } else if (navScope.level === 'goal') {
+          resolved.push(...parentGoalInheritedContext.inheritedStickyNotes);
+        }
 
         // Include projected task brief/context/resources/execution feed & unified Agent/Human Heartbeat
         if (isTaskInternalScope && taskInternalProjection) {
@@ -3652,7 +4013,36 @@ function VisionsGoalsGraphCanvas({
           });
         }
       }
-      if (targetEdge && targetEdge.id.startsWith('auto-prox:')) {
+      if (
+        targetEdge &&
+        (targetEdge.id.startsWith('auto-prox:') || targetEdge.id.startsWith('auto-prox-cap:'))
+      ) {
+        const isCap = targetEdge.id.startsWith('auto-prox-cap:');
+        setBrokenProximityEdges((bPrev) => {
+          const filtered = bPrev.filter(
+            (b) =>
+              !(
+                b.id === edgeId ||
+                (b.scopeKey === targetEdge.scopeKey &&
+                  b.source === targetEdge.source &&
+                  b.target === targetEdge.target)
+              )
+          );
+          const nextBroken: BrokenProximityEdgeRecord[] = [
+            ...filtered,
+            {
+              id: edgeId,
+              scopeKey: targetEdge.scopeKey,
+              source: targetEdge.source,
+              target: targetEdge.target,
+              kind: isCap ? 'capability' : 'sticky_note',
+              brokenBy: 'ui',
+              brokenAt: new Date().toISOString(),
+            },
+          ];
+          saveBrokenProximityEdges(nextBroken);
+          return nextBroken;
+        });
         setDismissedEdgeIds((dPrev) => {
           if (dPrev.includes(edgeId)) return dPrev;
           const dNext = [...dPrev, edgeId];
@@ -4051,6 +4441,21 @@ function VisionsGoalsGraphCanvas({
         saveCustomEdges(next);
         return next;
       });
+      // If user explicitly reconnects a previously broken proximity pair, clear its suppression
+      setBrokenProximityEdges((bPrev) => {
+        const next = bPrev.filter(
+          (b) =>
+            !(
+              b.scopeKey === scopeKey &&
+              ((b.source === connection.source && b.target === connection.target) ||
+                (b.source === connection.target && b.target === connection.source))
+            )
+        );
+        if (next.length !== bPrev.length) {
+          saveBrokenProximityEdges(next);
+        }
+        return next;
+      });
     },
     [customEdges, nodes, scopeKey]
   );
@@ -4059,6 +4464,31 @@ function VisionsGoalsGraphCanvas({
     if (deleted.length === 0) return;
     const deletedIds = new Set(deleted.map((e) => e.id));
     setCustomEdges((prev) => {
+      const removedProx = prev.filter(
+        (e) =>
+          deletedIds.has(e.id) &&
+          (e.id.startsWith('auto-prox:') || e.id.startsWith('auto-prox-cap:'))
+      );
+      if (removedProx.length > 0) {
+        setBrokenProximityEdges((bPrev) => {
+          const nextMap = new Map<string, BrokenProximityEdgeRecord>();
+          for (const b of bPrev) nextMap.set(b.id, b);
+          for (const rp of removedProx) {
+            nextMap.set(rp.id, {
+              id: rp.id,
+              scopeKey: rp.scopeKey,
+              source: rp.source,
+              target: rp.target,
+              kind: rp.id.startsWith('auto-prox-cap:') ? 'capability' : 'sticky_note',
+              brokenBy: 'ui',
+              brokenAt: new Date().toISOString(),
+            });
+          }
+          const next = Array.from(nextMap.values());
+          saveBrokenProximityEdges(next);
+          return next;
+        });
+      }
       const remaining = prev.filter((e) => !deletedIds.has(e.id));
       if (remaining.length !== prev.length) {
         saveCustomEdges(remaining);
@@ -5114,35 +5544,173 @@ function VisionsGoalsGraphCanvas({
     []
   );
 
-  const handleConfirmConvertVisionToSystem = useCallback(() => {
+  useEffect(() => {
+    let active = true;
+    fetch('/api/domain-space/atax-github-account')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data?.account) return;
+        setAtaxGitHubAccount({
+          configured: Boolean(data.account.configured && data.account.alias && data.account.owner),
+          alias: data.account.alias ?? null,
+          owner: data.account.owner ?? null,
+          skillsOnlyRepo: data.account.skillsOnlyRepo || 'atax-skills-capabilities',
+          capabilitiesRepo: data.account.capabilitiesRepo || 'atax-capabilities',
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSaveTaskAsCapabilityWorkflow = useCallback(
+    async (taskData: TaskGraphNodeData) => {
+      setSavingTaskWorkflow(true);
+      setTaskWorkflowNotice(null);
+      try {
+        const res = await fetch('/api/domain-space/tasks/save-as-workflow', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            taskId: taskData.id,
+            goalId: taskData.goalId || undefined,
+            name: taskData.title,
+            description: taskData.description || undefined,
+            domainTags: taskData.domainTags || [],
+            task: {
+              id: taskData.id,
+              title: taskData.title,
+              description: taskData.description,
+              parentId: taskData.goalId || null,
+              domainKind: 'task',
+              inputType: taskData.inputType || 'string',
+              outputType: taskData.outputType || 'string',
+              inputFields: taskData.inputFields || [],
+              outputFields: taskData.outputFields || [],
+              domainTags: taskData.domainTags || [],
+            },
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error || 'Unable to save Task as Capability Workflow.');
+        }
+        const wfName = data?.workflow?.name || taskData.title;
+        const capsCount = data?.copiedCounts?.capabilityNodes ?? 0;
+        const stepsCount = data?.copiedCounts?.taskSteps ?? 0;
+        setTaskWorkflowNotice(
+          `Saved "${wfName}" as Capability Workflow (${capsCount} capabilities, ${stepsCount} steps).`
+        );
+      } catch (err) {
+        setTaskWorkflowNotice(
+          err instanceof Error ? err.message : 'Unable to save Task as Capability Workflow.'
+        );
+      } finally {
+        setSavingTaskWorkflow(false);
+      }
+    },
+    []
+  );
+
+  const handleConfirmConvertVisionToSystem = useCallback(async () => {
     if (!convertVisionDialog) return;
+    const isAtaxAccountMode = convertVisionDialog.storageMode === 'atax_account';
     const trimmedRepo = convertVisionDialog.repository.trim();
-    if (!trimmedRepo) {
+    if (!isAtaxAccountMode && !trimmedRepo) {
       setConvertVisionDialog((prev) =>
-        prev ? { ...prev, error: 'A base repository (e.g. owner/repo) is required.' } : null
+        prev ? { ...prev, error: 'A base repository (e.g. owner/repo) is required for an external app.' } : null
       );
       return;
     }
+    if (isAtaxAccountMode && !ataxGitHubAccount.configured) {
+      setConvertVisionDialog((prev) =>
+        prev
+          ? {
+              ...prev,
+              error: 'No ATAX Storage GitHub Account is configured yet. Designate your dedicated GitHub account in Settings first.',
+            }
+          : null
+      );
+      return;
+    }
+
     try {
+      setConvertVisionDialog((prev) => (prev ? { ...prev, submitting: true, error: null } : null));
       const vision = convertVisionDialog.vision;
-      const result = convertVisionHierarchyToSystem({
-        vision,
-        goals: substrateData?.goals || [],
-        tasks: substrateData?.tasks || [],
-        attachedCapabilities,
-        customEdges,
-        capabilitiesCatalog: capabilities,
-        linkedRepo: {
-          repository: trimmedRepo,
-          branch: convertVisionDialog.branch.trim() || 'main',
-          topology: convertVisionDialog.topology,
-          path: convertVisionDialog.path.trim() || undefined,
-        },
-        subsystemRepoOverrides:
-          convertVisionDialog.topology === 'polyrepo'
-            ? convertVisionDialog.subsystemRepoOverrides
-            : {},
-      });
+      const customVisionNode = customDomainNodes.find((n) => n.id === vision.id && n.domainKind === 'vision');
+      const sourceScopeKey = customVisionNode?.scopeKey || scopeKey || 'visions:root';
+
+      // Merge both Supabase-backed and custom-created Goals & Tasks so nothing is missed
+      const goalById = new Map<string, any>();
+      for (const g of substrateData?.goals || []) goalById.set(g.id, g);
+      for (const n of customDomainNodes) {
+        if (n.domainKind === 'goal' && !goalById.has(n.id)) {
+          goalById.set(n.id, { ...n, visionId: n.parentId });
+        }
+      }
+      const taskById = new Map<string, any>();
+      for (const t of substrateData?.tasks || []) taskById.set(t.id, t);
+      for (const n of customDomainNodes) {
+        if (n.domainKind === 'task' && !taskById.has(n.id)) {
+          taskById.set(n.id, { ...n, goalId: n.parentId });
+        }
+      }
+      const mergedGoals = Array.from(goalById.values());
+      const mergedTasks = Array.from(taskById.values());
+
+      let result: any;
+      if (isAtaxAccountMode) {
+        const res = await fetch('/api/domain-space/visions/convert-to-system', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            visionId: vision.id,
+            vision: { ...vision, scopeKey: sourceScopeKey },
+            goals: mergedGoals,
+            tasks: mergedTasks,
+            sourceScopeKey,
+            targetScopeKey: sourceScopeKey,
+            autoCreateInAtaxAccount: true,
+            syncToCapabilityLedger: true,
+            linkedRepo: {
+              branch: convertVisionDialog.branch.trim() || 'main',
+              topology: convertVisionDialog.topology,
+              path: convertVisionDialog.path.trim() || undefined,
+            },
+            subsystemRepoOverrides:
+              convertVisionDialog.topology === 'polyrepo'
+                ? convertVisionDialog.subsystemRepoOverrides
+                : {},
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data?.error || 'Unable to convert Vision into ATAX-managed System.');
+        }
+        result = data;
+      } else {
+        result = convertVisionHierarchyToSystem({
+          vision: { ...vision, scopeKey: sourceScopeKey },
+          goals: mergedGoals,
+          tasks: mergedTasks,
+          attachedCapabilities,
+          customEdges,
+          capabilitiesCatalog: capabilities,
+          sourceScopeKey,
+          targetScopeKey: sourceScopeKey,
+          linkedRepo: {
+            repository: trimmedRepo,
+            branch: convertVisionDialog.branch.trim() || 'main',
+            topology: convertVisionDialog.topology,
+            path: convertVisionDialog.path.trim() || undefined,
+          },
+          subsystemRepoOverrides:
+            convertVisionDialog.topology === 'polyrepo'
+              ? convertVisionDialog.subsystemRepoOverrides
+              : {},
+        });
+      }
 
       const convertedIds = new Set(Object.keys(result.idMap || {}));
       const removedEdgeIds = new Set(result.removedEdgeIds || []);
@@ -5172,7 +5740,9 @@ function VisionsGoalsGraphCanvas({
         return next;
       });
 
-      syncVisualStateToServer();
+      if (!isAtaxAccountMode) {
+        syncVisualStateToServer();
+      }
       setConvertVisionDialog(null);
       setNavScope({ level: 'root' });
       setSelectedItem({ kind: 'system', data: result.systemNode });
@@ -5181,12 +5751,22 @@ function VisionsGoalsGraphCanvas({
         prev
           ? {
               ...prev,
+              submitting: false,
               error: err instanceof Error ? err.message : 'Unable to convert Vision into System.',
             }
           : null
       );
     }
-  }, [attachedCapabilities, capabilities, convertVisionDialog, customEdges, substrateData]);
+  }, [
+    ataxGitHubAccount,
+    attachedCapabilities,
+    capabilities,
+    convertVisionDialog,
+    customDomainNodes,
+    customEdges,
+    scopeKey,
+    substrateData,
+  ]);
 
   const selectNodeById = useCallback(
     (nodeId: string, nodeType?: string) => {
@@ -6307,6 +6887,8 @@ function VisionsGoalsGraphCanvas({
     if (!isFabricScope || fabricNodesInput.length === 0) return null;
     const local = computeSemanticFabricDistortion(fabricNodesInput, activeScopeEdges, {
       extraCandidateTags: capabilityCandidateTags,
+      parentContextTags:
+        navScope.level === 'vision' ? parentVisionScopedContext.parentVisionTags : undefined,
     });
     return composeBrainFabricFn ? composeBrainFabricFn(local) || local : local;
   }, [
@@ -6318,77 +6900,47 @@ function VisionsGoalsGraphCanvas({
     composeBrainFabricFn,
   ]);
 
-  // Synchronize direct proximity sticky-note-to-node auto-connections and default distortion-ranked capability attachments
+  // Synchronize proximity-driven connections (making AND breaking) for Sticky Notes & Ambient Capabilities.
+  // Vision-to-Vision, Goal-to-Goal, and Flow Control nodes remain strictly voluntary.
   useEffect(() => {
     if (!semanticLayoutState || !isSemanticLayoutScope) return;
 
-    const laidOutNodes = semanticLayoutState.semanticNodes.map((sn) => {
-      const pos = semanticLayoutState.positionsById[sn.id] || { x: 0, y: 0 };
-      return {
-        id: sn.id,
-        kind: sn.kind,
-        noteType: sn.noteType,
-        isHeartbeat: sn.isHeartbeat,
-        isProxy: sn.isProxy,
-        x: pos.x,
-        y: pos.y,
-        width: sn.width,
-        height: sn.height,
-        domainTags: sn.domainTags,
-      };
-    });
-
     const scopedEdges = customEdges.filter((e) => e.scopeKey === scopeKey);
-    const desiredProx = computeProximityAutoEdges(laidOutNodes, scopedEdges, dismissedEdgeIds, {
-      scopeKey,
-    });
+    const isProxEdge = (e: CustomEdgeItem) =>
+      e.id.startsWith('auto-prox:') || e.id.startsWith('auto-prox-cap:');
 
-    let desiredAutoCapAttachments: AttachedCapabilityItem[] = [];
-    let desiredAutoCapEdges: CustomEdgeItem[] = [];
-    if (capabilities.length > 0 && (navScope.level === 'root' || navScope.level === 'vision')) {
-      const targetNodes = laidOutNodes
-        .filter((n) => (n.kind === 'vision' || n.kind === 'goal') && n.domainTags.length > 0)
-        .map((n) => {
-          const matchedNode =
-            substrateData?.visions.find((v) => v.id === n.id) ||
-            substrateData?.goals.find((g) => g.id === n.id);
-          return {
-            id: n.id,
-            title: matchedNode?.title,
-            description: matchedNode?.description || undefined,
-            domainTags: n.domainTags,
-            position: { x: n.x, y: n.y },
-          };
-        });
-      const autoRes = computeDefaultFabricCapabilityConnections(
-        targetNodes,
-        capabilities,
-        semanticLayoutState.fabric,
-        attachedCapabilities,
-        scopedEdges,
-        dismissedAutoCaps,
-        scopeKey
-      );
-      desiredAutoCapAttachments = autoRes.attachments;
-      desiredAutoCapEdges = autoRes.edges;
-    }
+    const desiredProx: CustomEdgeItem[] = autoConnectProximity
+      ? computeProximityAutoEdges(
+          semanticLayoutState.semanticNodes.map((sn) => {
+            const pos = semanticLayoutState.positionsById[sn.id] || { x: 0, y: 0 };
+            return {
+              id: sn.id,
+              kind: sn.kind,
+              noteType: sn.noteType,
+              isHeartbeat: sn.isHeartbeat,
+              isProxy: sn.isProxy,
+              allowProximity: sn.allowProximity,
+              x: pos.x,
+              y: pos.y,
+              width: sn.width,
+              height: sn.height,
+              domainTags: sn.domainTags,
+            };
+          }),
+          scopedEdges,
+          dismissedEdgeIds,
+          {
+            scopeKey,
+            brokenEdges: brokenProximityEdges,
+            fabric: semanticLayoutState.fabric,
+          }
+        )
+      : [];
 
-    const existingCapIds = new Set(attachedCapabilities.map((ac) => ac.id));
-    const missingAttachments = desiredAutoCapAttachments.filter((ac) => !existingCapIds.has(ac.id));
-    if (missingAttachments.length > 0) {
-      setAttachedCapabilities((prev) => {
-        const seen = new Set(prev.map((a) => a.id));
-        const additions = missingAttachments.filter((a) => !seen.has(a.id));
-        if (additions.length === 0) return prev;
-        const next = [...prev, ...additions];
-        saveAttachedCapabilities(next);
-        return next;
-      });
-    }
-
-    // Reconcile proximity auto-edges + default capability wires in one idempotent pass
+    // Reconcile both sticky-note (auto-prox:) and ambient capability (auto-prox-cap:) proximity edges:
+    // newly in-proximity pairs connect; out-of-proximity pairs break automatically; voluntary edges untouched.
     const currentProxSig = scopedEdges
-      .filter((e) => e.id.startsWith('auto-prox:'))
+      .filter(isProxEdge)
       .map((e) => `${e.id}:${e.label || ''}`)
       .sort()
       .join('|');
@@ -6397,29 +6949,20 @@ function VisionsGoalsGraphCanvas({
       .sort()
       .join('|');
 
-    const existingEdgeIds = new Set(customEdges.map((e) => e.id));
-    const missingCapEdges = desiredAutoCapEdges.filter((e) => !existingEdgeIds.has(e.id));
-    const hasLegacyOutCapHandle = scopedEdges.some(
-      (e) => e.id.startsWith('auto-cap-edge:') && e.sourceHandle === 'out'
-    );
+    const hasLegacyAutoCapEdges = scopedEdges.some((e) => e.id.startsWith('auto-cap-edge:'));
 
-    if (currentProxSig !== desiredProxSig || missingCapEdges.length > 0 || hasLegacyOutCapHandle) {
+    if (currentProxSig !== desiredProxSig || hasLegacyAutoCapEdges) {
       setCustomEdges((prev) => {
-        const kept = prev
-          .filter((e) => !(e.scopeKey === scopeKey && e.id.startsWith('auto-prox:')))
-          .map((e) =>
-            e.scopeKey === scopeKey &&
-            e.id.startsWith('auto-cap-edge:') &&
-            e.sourceHandle === 'out'
-              ? { ...e, sourceHandle: 'out-cap:capabilities' }
-              : e
-          );
+        const kept = prev.filter(
+          (e) =>
+            !(
+              e.scopeKey === scopeKey &&
+              (isProxEdge(e) || e.id.startsWith('auto-cap-edge:'))
+            )
+        );
         const nextMap = new Map<string, CustomEdgeItem>();
         for (const e of kept) nextMap.set(e.id, e);
         for (const p of desiredProx) nextMap.set(p.id, p);
-        for (const c of missingCapEdges) {
-          if (!nextMap.has(c.id)) nextMap.set(c.id, c);
-        }
         const next = Array.from(nextMap.values());
         saveCustomEdges(next);
         return next;
@@ -6428,14 +6971,11 @@ function VisionsGoalsGraphCanvas({
   }, [
     semanticLayoutState,
     isSemanticLayoutScope,
+    autoConnectProximity,
     scopeKey,
-    navScope.level,
     customEdges,
     dismissedEdgeIds,
-    dismissedAutoCaps,
-    capabilities,
-    attachedCapabilities,
-    substrateData,
+    brokenProximityEdges,
   ]);
 
   const proximityGhostWires = useMemo(() => {
@@ -6491,7 +7031,7 @@ function VisionsGoalsGraphCanvas({
         description: selectedItem.data.description,
         domainTags: selectedItem.data.domainTags || [],
       },
-      capabilities,
+      navScope.level === 'vision' ? parentVisionScopedContext.connectedCapabilities : capabilities,
       workflowTargets,
       activeSemanticFabric,
       { attachedIds, limit: 12, minScore: 0.06, includeWorkflows: true },
@@ -7272,6 +7812,50 @@ function VisionsGoalsGraphCanvas({
               >
                 64D Fabric · {activeSemanticFabric.distortedTagCount} pins warped
               </span>
+            )}
+            <button
+              type="button"
+              data-testid="auto-connect-proximity-toggle"
+              aria-pressed={autoConnectProximity}
+              title="Proximity Auto-Connect (Sticky Notes & Capabilities connect/break automatically by proximity; Vision-Vision, Goal-Goal & Flow Control are voluntary)"
+              onClick={() => {
+                setAutoConnectProximity((prev) => {
+                  const next = !prev;
+                  saveAutoConnectProximity(next);
+                  return next;
+                });
+              }}
+              className={`px-1.5 py-0.5 rounded-xs border font-mono text-[9px] font-bold uppercase transition-colors cursor-pointer ${
+                autoConnectProximity
+                  ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200 hover:bg-emerald-500/25'
+                  : 'bg-zinc-500/15 border-zinc-400/30 text-zinc-300 hover:bg-zinc-500/25'
+              }`}
+            >
+              Auto-Connect: {autoConnectProximity ? 'ON' : 'OFF'}
+            </button>
+            {brokenProximityEdges.some((b) => b.scopeKey === scopeKey) && (
+              <button
+                type="button"
+                data-testid="restore-broken-proximity-btn"
+                title="Restore all manually broken proximity connections in this Brain"
+                onClick={() => {
+                  setBrokenProximityEdges((prev) => {
+                    const next = prev.filter((b) => b.scopeKey !== scopeKey);
+                    saveBrokenProximityEdges(next);
+                    return next;
+                  });
+                  setDismissedEdgeIds((prev) => {
+                    const next = prev.filter(
+                      (id) => !(id.startsWith('auto-prox:') || id.startsWith('auto-prox-cap:'))
+                    );
+                    saveDismissedEdgeIds(next);
+                    return next;
+                  });
+                }}
+                className="px-1.5 py-0.5 rounded-xs bg-rose-500/15 border border-rose-400/35 font-mono text-[9px] font-bold uppercase text-rose-200 hover:bg-rose-500/25 cursor-pointer"
+              >
+                {brokenProximityEdges.filter((b) => b.scopeKey === scopeKey).length} broken · Restore
+              </button>
             )}
             {selectedNodeAnchor && (
               <span className="hidden sm:inline px-1.5 py-0.5 rounded-xs bg-sky-500/15 border border-sky-400/30 font-mono text-[9px] uppercase text-sky-200">
@@ -8654,11 +9238,13 @@ function VisionsGoalsGraphCanvas({
                   onClick={() =>
                     setConvertVisionDialog({
                       vision: activeSelectedItem.data,
+                      storageMode: 'external_app',
                       repository: '',
                       branch: 'main',
                       topology: 'monorepo',
                       path: '',
                       subsystemRepoOverrides: {},
+                      submitting: false,
                       error: null,
                     })
                   }
@@ -9252,6 +9838,29 @@ function VisionsGoalsGraphCanvas({
                     />
                   </div>
                 )}
+
+                <div className="space-y-1.5">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    fullWidth
+                    themeSurface={false}
+                    disabled={savingTaskWorkflow}
+                    data-testid="save-task-as-workflow-btn"
+                    aria-label="Save as Capability Workflow"
+                    title="Save this Task's steps, scripts, capabilities, and edges as a reusable Capability Workflow"
+                    onClick={() => void handleSaveTaskAsCapabilityWorkflow(activeSelectedItem.data)}
+                    className="gap-1.5 p-2 bg-[#1D4ED8] hover:bg-[#2563EB] border-transparent text-[#EFF6FF] font-mono text-xs"
+                  >
+                    <GitBranch className="w-4 h-4" />
+                    <span>{savingTaskWorkflow ? 'Saving Workflow…' : 'Save as Capability Workflow'}</span>
+                  </Button>
+                  {taskWorkflowNotice && (
+                    <div className="p-2 rounded-xs bg-[#102238] border border-[#2563EB]/60 text-[#BFDBFE] font-mono text-[10px]">
+                      {taskWorkflowNotice}
+                    </div>
+                  )}
+                </div>
 
                 <NodePortFieldsSection
                   nodeId={activeSelectedItem.data.id}
@@ -10237,25 +10846,89 @@ function VisionsGoalsGraphCanvas({
                 )}
 
                 <div className="space-y-3">
-                  <label className="flex flex-col gap-1">
+                  <div className="space-y-1.5">
                     <span className="text-[10px] uppercase text-[#B9AA9D]">
-                      Base Repository (Required · owner/repo)
+                      Destination Repository Mode
                     </span>
-                    <TextInput
-                      type="text"
-                      autoFocus
-                      aria-label="Base repository"
-                      data-testid="convert-base-repo-input"
-                      placeholder="dinilmusick/my-system-app"
-                      value={convertVisionDialog.repository}
-                      onChange={(e) =>
-                        setConvertVisionDialog((prev) =>
-                          prev ? { ...prev, repository: e.target.value, error: null } : null
-                        )
-                      }
-                      className="bg-[#120C0A] border-[#433129] px-2.5 py-1.5 rounded-xs text-xs text-[#F7F3EC] focus:border-[#DF6B3B]"
-                    />
-                  </label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        data-testid="convert-mode-external-app"
+                        onClick={() =>
+                          setConvertVisionDialog((prev) =>
+                            prev ? { ...prev, storageMode: 'external_app', error: null } : null
+                          )
+                        }
+                        className={`p-2 rounded-xs border text-left transition-colors ${
+                          convertVisionDialog.storageMode === 'external_app'
+                            ? 'bg-[#2C1812] border-[#DF6B3B] text-[#F7F3EC]'
+                            : 'bg-[#120C0A] border-[#433129] text-[#B9AA9D] hover:border-[#6B4E42]'
+                        }`}
+                      >
+                        <div className="font-bold text-[11px]">External App Repo</div>
+                        <div className="text-[10px] opacity-80">Link an established app repo (no ATAX capability repo created)</div>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="convert-mode-atax-account"
+                        onClick={() =>
+                          setConvertVisionDialog((prev) =>
+                            prev ? { ...prev, storageMode: 'atax_account', error: null } : null
+                          )
+                        }
+                        className={`p-2 rounded-xs border text-left transition-colors ${
+                          convertVisionDialog.storageMode === 'atax_account'
+                            ? 'bg-[#14261E] border-[#34D399] text-[#ECFDF5]'
+                            : 'bg-[#120C0A] border-[#433129] text-[#B9AA9D] hover:border-[#6B4E42]'
+                        }`}
+                      >
+                        <div className="font-bold text-[11px]">ATAX Capability Repo</div>
+                        <div className="text-[10px] opacity-80">Store in ATAX GitHub Account &amp; sync to Capability Ledger</div>
+                      </button>
+                    </div>
+                  </div>
+
+                  {convertVisionDialog.storageMode === 'external_app' ? (
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[10px] uppercase text-[#B9AA9D]">
+                        Base Repository (Required · owner/repo)
+                      </span>
+                      <TextInput
+                        type="text"
+                        autoFocus
+                        aria-label="Base repository"
+                        data-testid="convert-base-repo-input"
+                        placeholder="owner/my-system-app"
+                        value={convertVisionDialog.repository}
+                        onChange={(e) =>
+                          setConvertVisionDialog((prev) =>
+                            prev ? { ...prev, repository: e.target.value, error: null } : null
+                          )
+                        }
+                        className="bg-[#120C0A] border-[#433129] px-2.5 py-1.5 rounded-xs text-xs text-[#F7F3EC] focus:border-[#DF6B3B]"
+                      />
+                    </label>
+                  ) : (
+                    <div className="p-2.5 rounded-xs bg-[#0E1E17] border border-[#2F6F54] text-[11px] text-[#A7F3D0] space-y-1">
+                      {ataxGitHubAccount.configured ? (
+                        <>
+                          <div>
+                            Account: <strong>{ataxGitHubAccount.alias}</strong> ({ataxGitHubAccount.owner})
+                          </div>
+                          <div>
+                            Auto-assigned repo: <code>{ataxGitHubAccount.owner}/atax-sys-{slugifySegment(v.title || v.id, 'system')}</code>
+                          </div>
+                          <div className="text-[10px] opacity-85">
+                            Converted System &amp; Subsystems will automatically sync back into ATAX&apos;s global Capability Ledger with tags.
+                          </div>
+                        </>
+                      ) : (
+                        <div className="text-[#FDE68A]">
+                          No ATAX Storage GitHub Account is designated yet. Add your dedicated GitHub account in Settings → ATAX Storage GitHub Account first.
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <div className="grid grid-cols-3 gap-2">
                     <label className="flex flex-col gap-1">
@@ -10398,7 +11071,7 @@ function VisionsGoalsGraphCanvas({
                     size="sm"
                     themeSurface={false}
                     data-testid="confirm-convert-vision-to-system"
-                    onClick={handleConfirmConvertVisionToSystem}
+                    onClick={() => void handleConfirmConvertVisionToSystem()}
                     className="gap-1.5 px-3 py-1.5 bg-[#C83214] hover:bg-[#E04819] border-transparent text-[#F7F3EC]"
                   >
                     <Check className="w-3.5 h-3.5" />

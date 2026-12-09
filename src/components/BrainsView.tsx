@@ -44,7 +44,7 @@ const FALLBACK_DEFAULT_BRAIN: BrainSummaryRecord = {
 const FALLBACK_WORKING_BRAIN: BrainSummaryRecord = {
   id: 'working-default',
   name: 'Working Brain',
-  description: 'Temporary short-term workspace composing mounted long-term Brain distortions.',
+  description: 'Active temporary workspace shaped by mounted Long-Term Brain presets. Save useful Working Brains as new presets for future similar work.',
   kind: 'working',
   scopeKey: 'visions:working:working-default',
   color: '#38BDF8',
@@ -66,11 +66,13 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
   const [history, setHistory] = useState<BrainSummaryRecord[]>([]);
   const [showHistory, setShowHistory] = useState(false);
   const [showMixer, setShowMixer] = useState(false);
+  const [consolidateNotice, setConsolidateNotice] = useState<string | null>(null);
   const [activeBrain, setActiveBrain] = useState<BrainSummaryRecord | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [isPromoting, setIsPromoting] = useState(false);
   const [promoteName, setPromoteName] = useState('');
   const [promoteDesc, setPromoteDesc] = useState('');
+  const [promoteIsGuardrail, setPromoteIsGuardrail] = useState(false);
   const [newName, setNewName] = useState('');
   const [newDescription, setNewDescription] = useState('');
   const [newTags, setNewTags] = useState('');
@@ -264,16 +266,57 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
         body: JSON.stringify({
           name: trimmed,
           description: promoteDesc.trim(),
+          isGuardrail: promoteIsGuardrail,
         }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Failed to promote Working Brain');
+      if (!res.ok) throw new Error(data?.error || 'Failed to save Working Brain as Long-Term Preset');
       if (Array.isArray(data?.brains)) setBrains(data.brains);
+      setConsolidateNotice(`Saved Working Brain as new Long-Term Brain preset "${trimmed}".`);
       setPromoteName('');
       setPromoteDesc('');
+      setPromoteIsGuardrail(false);
       setIsPromoting(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save as Long-Term Brain');
+    }
+  };
+
+  const handleSetAutoMountMode = async (mode: 'off' | 'suggest' | 'auto') => {
+    setError(null);
+    try {
+      const res = await fetch('/api/domain-space/brains/working/route', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ autoMountMode: mode }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Failed to update Brain Router mode');
+      if (data?.workingBrain) setWorkingBrain(data.workingBrain);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update Brain Router mode');
+    }
+  };
+
+  const handleUpdatePresetFromWorking = async (e: React.MouseEvent, targetBrainId: string) => {
+    e.stopPropagation();
+    setError(null);
+    setConsolidateNotice(null);
+    try {
+      const res = await fetch('/api/domain-space/brains/working/consolidate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetBrainId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Failed to update Long-Term Brain preset');
+      const d = data?.diff || {};
+      setConsolidateNotice(
+        `Updated preset "${data?.targetBrainName || targetBrainId}" from Working Brain: +${d.newMemoriesCount || 0} memories, +${d.newVoluntaryWiresCount || 0} wires, +${(d.newTags || []).length} tags.`
+      );
+      void loadBrains();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update Long-Term Brain preset');
     }
   };
 
@@ -413,12 +456,32 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
                 setPromoteDesc(workingBrain.description || '');
                 setIsPromoting((v) => !v);
               }}
-              title="Save Working Brain as a permanent Long-Term Brain"
-              className="gap-1 font-mono text-[11px] uppercase"
+              title="Save this Working Brain as a new reusable Long-Term Brain preset for future similar work"
+              className="gap-1 font-mono text-[11px] uppercase text-emerald-300"
             >
               <BookmarkPlus className="w-3.5 h-3.5" />
-              Save Long-Term
+              Save as Preset
             </Button>
+            <div className="flex items-center border border-[var(--atax-theme-node-border)] rounded-xs overflow-hidden">
+              {(['auto', 'suggest', 'off'] as const).map((mode) => {
+                const active = (workingBrain.autoMountMode || 'auto') === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => void handleSetAutoMountMode(mode)}
+                    title={`64D Spatial Brain Router mode: ${mode.toUpperCase()} — automatically mounts matching Long-Term Brain presets into Working Brain`}
+                    className={`px-2 py-1 font-mono text-[10px] uppercase transition-colors ${
+                      active
+                        ? 'bg-sky-500/25 text-sky-200 font-semibold'
+                        : 'text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)]'
+                    }`}
+                  >
+                    {mode}
+                  </button>
+                );
+              })}
+            </div>
             <Button
               variant="secondary"
               size="sm"
@@ -431,6 +494,12 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
             </Button>
           </div>
         </div>
+
+        {consolidateNotice && (
+          <div className="font-mono text-[10px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1.5 rounded-xs">
+            {consolidateNotice}
+          </div>
+        )}
 
         {/* Mounted Long-Term Brain Distortions (Add / Subtract Algebra) */}
         <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[var(--atax-theme-node-border)]" onClick={(e) => e.stopPropagation()}>
@@ -463,6 +532,11 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
                   </button>
                   <span>{m.name}</span>
                   <span className="opacity-75">{m.weight.toFixed(1)}x</span>
+                  {m.source === 'auto' && (
+                    <span className="px-1 rounded-xs bg-sky-500/20 text-sky-300 text-[9px] uppercase">
+                      AUTO{typeof m.resonanceScore === 'number' ? ` ${Math.round(m.resonanceScore * 100)}%` : ''}
+                    </span>
+                  )}
                   <button
                     type="button"
                     aria-label={`Unmount ${m.name}`}
@@ -495,11 +569,20 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
             type="text"
             value={promoteDesc}
             onChange={(e) => setPromoteDesc(e.target.value)}
-            placeholder="Description..."
+            placeholder="What kind of work is this Long-Term Brain preset for?"
             className="flex-1 min-w-[200px] px-3 py-1.5 text-xs font-mono rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-node-text)]"
           />
+          <label className="inline-flex items-center gap-1.5 font-mono text-[10px] uppercase text-[var(--atax-theme-text-muted)] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={promoteIsGuardrail}
+              onChange={(e) => setPromoteIsGuardrail(e.target.checked)}
+              className="accent-sky-400"
+            />
+            Guardrail
+          </label>
           <Button type="submit" variant="accent" size="sm" className="font-mono text-xs uppercase">
-            Save Preset
+            Save New Preset
           </Button>
           <Button type="button" variant="secondary" size="sm" onClick={() => setIsPromoting(false)} className="font-mono text-xs uppercase">
             Cancel
@@ -700,6 +783,21 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
                         className="p-0.5 rounded-xs text-[var(--atax-theme-text-muted)] hover:text-rose-400 cursor-pointer"
                       >
                         <Minus className="w-3 h-3" />
+                      </span>
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`Merge Working Brain learnings into ${brain.name}`}
+                        title={`Merge new Working Brain memories & wires into preset "${brain.name}"`}
+                        onClick={(e) => void handleUpdatePresetFromWorking(e, brain.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            void handleUpdatePresetFromWorking(e as unknown as React.MouseEvent, brain.id);
+                          }
+                        }}
+                        className="p-0.5 rounded-xs text-[var(--atax-theme-text-muted)] hover:text-sky-400 cursor-pointer"
+                      >
+                        <BookmarkPlus className="w-3 h-3" />
                       </span>
                       {!brain.isDefault && (
                         <span

@@ -1162,6 +1162,13 @@ export function computeSemanticFabricDistortion(nodes, edges = [], options = {})
   const coOccurrenceBoost = Math.max(0, Math.min(1, Number.isFinite(options.coOccurrenceBoost) ? options.coOccurrenceBoost : 0.72));
   const maxWarpAlpha = Math.max(0.05, Math.min(0.85, Number.isFinite(options.maxWarpAlpha) ? options.maxWarpAlpha : 0.62));
   const extraCandidateTags = Array.isArray(options.extraCandidateTags) ? options.extraCandidateTags : [];
+  const parentContextTags = Array.from(
+    new Set(
+      (Array.isArray(options.parentContextTags) ? options.parentContextTags : [])
+        .map((t) => normalizeSemanticSlug(typeof t === 'string' ? t : t?.slug || ''))
+        .filter(Boolean)
+    )
+  );
 
   const normalizedNodes = [];
   const baseTagVectors64 = {};
@@ -1191,10 +1198,14 @@ export function computeSemanticFabricDistortion(nodes, edges = [], options = {})
     const slug = normalizeSemanticSlug(typeof extra === 'string' ? extra : extra?.slug || '');
     if (slug) ensureTagVec(slug);
   }
+  for (const slug of parentContextTags) {
+    ensureTagVec(slug);
+  }
 
   const edgeWeights = new Map();
   for (const e of edgeList) {
     if (!e || !e.source || !e.target || e.source === e.target) continue;
+    if (typeof e.id === 'string' && (e.id.startsWith('auto-prox:') || e.id.startsWith('auto-prox-cap:'))) continue;
     const key = e.source < e.target ? `${e.source}::${e.target}` : `${e.target}::${e.source}`;
     const w = Number.isFinite(Number(e.weight)) ? Math.max(0.2, Math.min(1, Number(e.weight))) : 1;
     edgeWeights.set(key, Math.max(edgeWeights.get(key) || 0, w * edgeBoost));
@@ -1229,9 +1240,34 @@ export function computeSemanticFabricDistortion(nodes, edges = [], options = {})
     warpPairAgg.set(key, prev);
   };
 
-  // 1. Intra-node co-occurrence pull: tags placed on the same node pull closer in 64D space
+  // 1. Intra-node co-occurrence pull: tags placed on the same node (and parent Vision tags for inner Goal spaces) pull closer in 64D space
   if (coOccurrenceBoost > 0) {
+    if (parentContextTags.length >= 2) {
+      for (let i = 0; i < parentContextTags.length; i += 1) {
+        const ta = parentContextTags[i];
+        for (let j = i + 1; j < parentContextTags.length; j += 1) {
+          const tb = parentContextTags[j];
+          if (ta === tb) continue;
+          addTagPull(ta, tb, coOccurrenceBoost);
+          addTagPull(tb, ta, coOccurrenceBoost);
+          coOccurrencePullCount += 1;
+          recordWarpPair(ta, tb, coOccurrenceBoost, 'proximity');
+          if (warpedTagPairs.length < 64) {
+            warpedTagPairs.push({
+              tagA: ta,
+              tagB: tb,
+              pullWeight: Number(coOccurrenceBoost.toFixed(4)),
+              distance: 0,
+              viaEdge: false,
+              viaCoOccurrence: true,
+              viaParentVision: true,
+            });
+          }
+        }
+      }
+    }
     for (const node of normalizedNodes) {
+      if (node.kind === 'capability') continue;
       if (node.tags.length < 2) continue;
       for (let i = 0; i < node.tags.length; i += 1) {
         const ta = node.tags[i];
@@ -1264,8 +1300,9 @@ export function computeSemanticFabricDistortion(nodes, edges = [], options = {})
     for (let j = i + 1; j < normalizedNodes.length; j += 1) {
       const b = normalizedNodes[j];
       if (b.tags.length === 0) continue;
+      const isPassiveCapabilityPair = a.kind === 'capability' || b.kind === 'capability';
       const dist = Math.hypot(a.x - b.x, a.y - b.y);
-      const spatialWeight = dist < proximityRadius ? Math.pow(Math.max(0, 1 - dist / proximityRadius), 1.5) : 0;
+      const spatialWeight = !isPassiveCapabilityPair && dist < proximityRadius ? Math.pow(Math.max(0, 1 - dist / proximityRadius), 1.5) : 0;
       const pairKey = a.id < b.id ? `${a.id}::${b.id}` : `${b.id}::${a.id}`;
       const eWeight = edgeWeights.get(pairKey) || 0;
       const totalPull = Math.min(1, spatialWeight + eWeight);
@@ -1567,13 +1604,14 @@ export function computeSemanticFabricLayout2D(nodes, edges = [], options = {}) {
     };
   });
 
-  // Pass 2: compute 64D fabric distortion from base positions, co-occurring tags, and wired edges
+  // Pass 2: compute 64D fabric distortion from base positions, co-occurring tags, parent Vision tags, and wired edges
   const localFabric = computeSemanticFabricDistortion(pass1Nodes, edgeList, {
     proximityRadius,
     edgeBoost,
     coOccurrenceBoost,
     maxWarpAlpha,
     extraCandidateTags: options.extraCandidateTags,
+    parentContextTags: options.parentContextTags,
   });
   const activeFabric = composeFabricFn ? composeFabricFn(localFabric) || localFabric : localFabric;
 
@@ -1695,6 +1733,7 @@ export function computeSemanticFabricLayout2D(nodes, edges = [], options = {}) {
     coOccurrenceBoost,
     maxWarpAlpha,
     extraCandidateTags: options.extraCandidateTags,
+    parentContextTags: options.parentContextTags,
   });
   const finalFabric = composeFabricFn ? composeFabricFn(finalLocalFabric) || finalLocalFabric : finalLocalFabric;
   const finalTagPositions2D = {};
@@ -1788,4 +1827,347 @@ export function computeProximityGhostWires(nodes, existingEdges = [], options = 
   }
   candidates.sort((x, y) => x.distance - y.distance || x.id.localeCompare(y.id));
   return candidates.slice(0, maxWires);
+}
+
+
+/**
+ * Shared 64D + 2D proximity auto-connection engine for Sticky Notes / Memories and Ambient Capabilities.
+ * - Sticky Notes & Memories auto-connect to nearby Visions/Goals (`auto-prox:<noteId>-><targetId>`)
+ * - Ambient Capabilities auto-connect to nearby Visions/Goals (`auto-prox-cap:<capId>-><targetId>`)
+ * - Vision<->Vision, Goal<->Goal, Capability<->Capability, and Flow Control remain strictly voluntary.
+ * - Honors `brokenEdgeIds` so explicitly broken proximity edges stay suppressed until restored.
+ */
+export function computeProximityAutoEdgesInFabric(nodes, options = {}) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  const scopeKey = String(options.scopeKey || 'visions:root');
+  const fabric = options.fabric || null;
+  const maxEdgeGap = Number.isFinite(options.maxEdgeGap) ? Number(options.maxEdgeGap) : 180;
+  const maxCenterDistance = Number.isFinite(options.maxCenterDistance) ? Number(options.maxCenterDistance) : 460;
+  const maxTargetsPerNote = Number.isFinite(options.maxTargetsPerNote) ? Math.max(1, Number(options.maxTargetsPerNote)) : 2;
+  const maxTargetsPerCapability = Number.isFinite(options.maxTargetsPerCapability) ? Math.max(1, Number(options.maxTargetsPerCapability)) : 2;
+  const minFabricSimilarity = Number.isFinite(options.minFabricSimilarity) ? Number(options.minFabricSimilarity) : 0.45;
+  const emergentFabricSimilarity = Number.isFinite(options.emergentFabricSimilarity) ? Number(options.emergentFabricSimilarity) : 0.30;
+  const emergentFabricBoost = Number.isFinite(options.emergentFabricBoost) ? Number(options.emergentFabricBoost) : 0.10;
+  const brokenSet = new Set(
+    Array.isArray(options.brokenEdgeIds)
+      ? options.brokenEdgeIds
+      : options.brokenEdgeIds instanceof Set
+        ? Array.from(options.brokenEdgeIds)
+        : [],
+  );
+
+  const stickies = [];
+  const capabilities = [];
+  const targets = [];
+
+  for (const n of list) {
+    if (!n || !n.id) continue;
+    const kind = String(n.kind || '').toLowerCase();
+    if (kind === 'sticky_note' || kind === 'stickynote') {
+      stickies.push(n);
+    } else if (kind === 'capability') {
+      capabilities.push(n);
+    } else if (kind === 'vision' || kind === 'goal') {
+      targets.push(n);
+    }
+  }
+
+  const desired = [];
+
+  for (const sticky of stickies) {
+    const sW = Number.isFinite(Number(sticky.width)) ? Number(sticky.width) : 220;
+    const sH = Number.isFinite(Number(sticky.height)) ? Number(sticky.height) : 160;
+    const sCx = (Number(sticky.x) || 0) + sW * 0.5;
+    const sCy = (Number(sticky.y) || 0) + sH * 0.5;
+    const stickyTags = Array.isArray(sticky.domainTags) ? sticky.domainTags.filter(Boolean) : [];
+    const candidates = [];
+
+    for (const target of targets) {
+      const edgeId = `auto-prox:${sticky.id}->${target.id}`;
+      if (brokenSet.has(edgeId)) continue;
+      const tW = Number.isFinite(Number(target.width)) ? Number(target.width) : 260;
+      const tH = Number.isFinite(Number(target.height)) ? Number(target.height) : 140;
+      const tCx = (Number(target.x) || 0) + tW * 0.5;
+      const tCy = (Number(target.y) || 0) + tH * 0.5;
+
+      const centerDist = Math.hypot(sCx - tCx, sCy - tCy);
+      const gapX = Math.max(0, Math.abs(sCx - tCx) - (sW + tW) * 0.5);
+      const gapY = Math.max(0, Math.abs(sCy - tCy) - (sH + tH) * 0.5);
+      const edgeGap = Math.hypot(gapX, gapY);
+      const spatialClose = edgeGap <= maxEdgeGap || centerDist <= maxCenterDistance;
+
+      let fabricSim = 0;
+      let fabricClose = false;
+      const targetTags = Array.isArray(target.domainTags) ? target.domainTags.filter(Boolean) : [];
+      if (fabric && stickyTags.length > 0 && targetTags.length > 0) {
+        const cmp = computeDistortedFabricSimilarity(
+          { nodeId: target.id, domainTags: targetTags },
+          stickyTags,
+          fabric,
+        );
+        fabricSim = cmp.similarity;
+        fabricClose =
+          cmp.similarity >= minFabricSimilarity ||
+          (cmp.fabricBoost >= emergentFabricBoost && cmp.similarity >= emergentFabricSimilarity);
+      }
+
+      const hasSemanticMismatch =
+        Boolean(fabric) && stickyTags.length > 0 && targetTags.length > 0 && fabricSim < 0.18;
+      if (fabricClose || (spatialClose && !hasSemanticMismatch)) {
+        candidates.push({ target, dist: centerDist, score: fabricSim });
+      }
+    }
+
+    candidates.sort((a, b) => a.dist - b.dist || b.score - a.score || a.target.id.localeCompare(b.target.id));
+    for (const { target } of candidates.slice(0, maxTargetsPerNote)) {
+      desired.push({
+        id: `auto-prox:${sticky.id}->${target.id}`,
+        scopeKey,
+        source: sticky.id,
+        target: target.id,
+        sourceHandle: 'out',
+        targetHandle: 'in-ctx',
+        label: sticky.noteType === 'rule_set' || sticky.noteType === 'guardrail' ? sticky.noteType : 'proximity',
+      });
+    }
+  }
+
+  for (const cap of capabilities) {
+    const cW = Number.isFinite(Number(cap.width)) ? Number(cap.width) : 210;
+    const cH = Number.isFinite(Number(cap.height)) ? Number(cap.height) : 108;
+    const cCx = (Number(cap.x) || 0) + cW * 0.5;
+    const cCy = (Number(cap.y) || 0) + cH * 0.5;
+    const capTags = Array.isArray(cap.domainTags) ? cap.domainTags.filter(Boolean) : [];
+    const candidates = [];
+
+    for (const target of targets) {
+      const edgeId = `auto-prox-cap:${cap.id}->${target.id}`;
+      if (brokenSet.has(edgeId)) continue;
+      const tW = Number.isFinite(Number(target.width)) ? Number(target.width) : 260;
+      const tH = Number.isFinite(Number(target.height)) ? Number(target.height) : 140;
+      const tCx = (Number(target.x) || 0) + tW * 0.5;
+      const tCy = (Number(target.y) || 0) + tH * 0.5;
+
+      const centerDist = Math.hypot(cCx - tCx, cCy - tCy);
+      const gapX = Math.max(0, Math.abs(cCx - tCx) - (cW + tW) * 0.5);
+      const gapY = Math.max(0, Math.abs(cCy - tCy) - (cH + tH) * 0.5);
+      const edgeGap = Math.hypot(gapX, gapY);
+      const spatialClose = edgeGap <= maxEdgeGap || centerDist <= maxCenterDistance;
+
+      let fabricSim = 0;
+      let fabricClose = false;
+      const targetTags = Array.isArray(target.domainTags) ? target.domainTags.filter(Boolean) : [];
+      if (fabric && capTags.length > 0 && targetTags.length > 0) {
+        const cmp = computeDistortedFabricSimilarity(
+          { nodeId: target.id, domainTags: targetTags },
+          capTags,
+          fabric,
+        );
+        fabricSim = cmp.similarity;
+        fabricClose =
+          cmp.similarity >= minFabricSimilarity ||
+          (cmp.fabricBoost >= emergentFabricBoost && cmp.similarity >= emergentFabricSimilarity);
+      }
+
+      const hasSemanticMismatch =
+        Boolean(fabric) && capTags.length > 0 && targetTags.length > 0 && fabricSim < 0.18;
+      if (fabricClose || (spatialClose && !hasSemanticMismatch)) {
+        candidates.push({ target, dist: centerDist, score: fabricSim });
+      }
+    }
+
+    candidates.sort((a, b) => a.dist - b.dist || b.score - a.score || a.target.id.localeCompare(b.target.id));
+    for (const { target } of candidates.slice(0, maxTargetsPerCapability)) {
+      desired.push({
+        id: `auto-prox-cap:${cap.id}->${target.id}`,
+        scopeKey,
+        source: cap.id,
+        target: target.id,
+        sourceHandle: 'out-cap:capabilities',
+        targetHandle: 'in-cap:capabilities',
+        label: 'proximity',
+      });
+    }
+  }
+
+  return desired;
+}
+
+/**
+ * 64D Spatial Brain Resonance Router:
+ * Scores how strongly an active set of semantic signal tags (from active Visions, Goals,
+ * incoming MCP task/prompt signals, or emergent distorted tags) resonates with a Long-Term
+ * Brain's 64D warped distortion signature (pinnedTags + tagDeltas64 + memoryTags).
+ */
+export function computeBrainResonance64(signalTags, brainProfile, options = {}) {
+  const defaultThreshold = Number.isFinite(options.defaultThreshold) ? Number(options.defaultThreshold) : 0.48;
+  const guardrailThreshold = Number.isFinite(options.guardrailThreshold) ? Number(options.guardrailThreshold) : 0.32;
+  const minWeight = Number.isFinite(options.minWeight) ? Number(options.minWeight) : 0.40;
+  const maxWeight = Number.isFinite(options.maxWeight) ? Number(options.maxWeight) : 1.00;
+
+  const brain = brainProfile && typeof brainProfile === 'object' ? brainProfile : {};
+  const isGuardrail = Boolean(brain.isGuardrail);
+  const threshold = Number.isFinite(Number(brain.triggerThreshold))
+    ? Math.max(0.15, Math.min(0.95, Number(brain.triggerThreshold)))
+    : isGuardrail
+      ? guardrailThreshold
+      : defaultThreshold;
+
+  const normSignals = Array.from(
+    new Set(
+      (Array.isArray(signalTags) ? signalTags : [])
+        .map((t) => normalizeSemanticSlug(typeof t === 'string' ? t : t?.slug || ''))
+        .filter(Boolean)
+    )
+  );
+
+  const deltas = brain.tagDeltas64 && typeof brain.tagDeltas64 === 'object'
+    ? brain.tagDeltas64
+    : brain.distortion?.tagDeltas64 && typeof brain.distortion.tagDeltas64 === 'object'
+      ? brain.distortion.tagDeltas64
+      : {};
+
+  const brainTagCandidates = [
+    ...(Array.isArray(brain.tags) ? brain.tags : []),
+    ...(Array.isArray(brain.topTags) ? brain.topTags : []),
+    ...(Array.isArray(brain.pinnedTags) ? brain.pinnedTags : []),
+    ...(Array.isArray(brain.distortion?.pinnedTags) ? brain.distortion.pinnedTags : []),
+    ...(Array.isArray(brain.memoryTags) ? brain.memoryTags : []),
+    ...Object.keys(deltas),
+  ];
+  const brainTags = Array.from(
+    new Set(
+      brainTagCandidates
+        .map((t) => normalizeSemanticSlug(typeof t === 'string' ? t : t?.slug || ''))
+        .filter(Boolean)
+    )
+  );
+
+  if (normSignals.length === 0 || brainTags.length === 0) {
+    return {
+      brainId: String(brain.id || ''),
+      name: String(brain.name || brain.id || ''),
+      score: 0,
+      threshold,
+      meetsThreshold: false,
+      recommendedWeight: 0,
+      isGuardrail,
+      centroidSimilarity: 0,
+      matchedTags: [],
+      emergentMatches: [],
+    };
+  }
+
+  const normVec = (vec) => {
+    let magSq = 0;
+    for (let i = 0; i < vec.length; i += 1) magSq += vec[i] * vec[i];
+    if (magSq <= 1e-12) return vec;
+    const inv = 1 / Math.sqrt(magSq);
+    return vec.map((v) => v * inv);
+  };
+  const dot64 = (a, b) => {
+    let d = 0;
+    const len = Math.min(a.length, b.length);
+    for (let i = 0; i < len; i += 1) d += a[i] * b[i];
+    return d;
+  };
+
+  // Build signal 64D vectors & centroid
+  const signalVecs = [];
+  const signalSum = new Array(SEMANTIC_FABRIC_DIMS).fill(0);
+  for (const s of normSignals) {
+    const v = buildTagVector64(s);
+    if (!v) continue;
+    signalVecs.push({ slug: s, vec: v });
+    for (let i = 0; i < SEMANTIC_FABRIC_DIMS; i += 1) signalSum[i] += v[i];
+  }
+  const signalCentroid = normVec(signalSum);
+
+  // Build Brain 64D vectors (incorporating warped tagDeltas64!) & centroid
+  const brainVecs = [];
+  const brainSum = new Array(SEMANTIC_FABRIC_DIMS).fill(0);
+  const brainTagSet = new Set(brainTags);
+  for (const bt of brainTags) {
+    const base = buildTagVector64(bt);
+    if (!base) continue;
+    const delta = Array.isArray(deltas[bt]) ? deltas[bt] : null;
+    const warped = delta
+      ? normVec(base.map((v, i) => v + (Number(delta[i]) || 0)))
+      : base;
+    brainVecs.push({ slug: bt, vec: warped });
+    for (let i = 0; i < SEMANTIC_FABRIC_DIMS; i += 1) brainSum[i] += warped[i];
+  }
+  const brainCentroid = normVec(brainSum);
+
+  if (signalVecs.length === 0 || brainVecs.length === 0) {
+    return {
+      brainId: String(brain.id || ''),
+      name: String(brain.name || brain.id || ''),
+      score: 0,
+      threshold,
+      meetsThreshold: false,
+      recommendedWeight: 0,
+      isGuardrail,
+      centroidSimilarity: 0,
+      matchedTags: [],
+      emergentMatches: [],
+    };
+  }
+
+  const matchedTags = [];
+  const emergentMatches = [];
+  const bestPerSignal = [];
+
+  for (const sv of signalVecs) {
+    let bestSim = -1;
+    let bestBrainSlug = '';
+    for (const bv of brainVecs) {
+      const sim = sv.slug === bv.slug ? 1.0 : dot64(sv.vec, bv.vec);
+      if (sim > bestSim) {
+        bestSim = sim;
+        bestBrainSlug = bv.slug;
+      }
+    }
+    const clamped = Math.max(0, Math.min(1, bestSim));
+    bestPerSignal.push(clamped);
+    if (brainTagSet.has(sv.slug)) {
+      matchedTags.push(sv.slug);
+    } else if (clamped >= 0.45 && bestBrainSlug) {
+      emergentMatches.push({
+        signalTag: sv.slug,
+        brainTag: bestBrainSlug,
+        similarity: Number(clamped.toFixed(3)),
+      });
+    }
+  }
+
+  bestPerSignal.sort((a, b) => b - a);
+  const topK = bestPerSignal.slice(0, Math.min(3, bestPerSignal.length));
+  const meanTopMatch = topK.reduce((acc, v) => acc + v, 0) / topK.length;
+  const centroidSimilarity = Math.max(0, Math.min(1, dot64(signalCentroid, brainCentroid)));
+  const overlapRatio = matchedTags.length / Math.max(1, Math.min(signalVecs.length, brainVecs.length));
+  const overlapBonus = Math.min(0.18, overlapRatio * 0.18);
+
+  const score = Number(
+    Math.min(1, Math.max(0, meanTopMatch * 0.62 + centroidSimilarity * 0.28 + overlapBonus)).toFixed(4)
+  );
+  const meetsThreshold = score >= threshold;
+  const normalizedSpan = Math.max(0.05, 0.90 - threshold);
+  const weightProgress = Math.max(0, Math.min(1, (score - threshold) / normalizedSpan));
+  const recommendedWeight = meetsThreshold
+    ? Number((minWeight + weightProgress * (maxWeight - minWeight)).toFixed(2))
+    : 0;
+
+  return {
+    brainId: String(brain.id || ''),
+    name: String(brain.name || brain.id || ''),
+    score,
+    threshold,
+    meetsThreshold,
+    recommendedWeight,
+    isGuardrail,
+    centroidSimilarity: Number(centroidSimilarity.toFixed(4)),
+    matchedTags: matchedTags.slice(0, 8),
+    emergentMatches: emergentMatches.slice(0, 6),
+  };
 }
