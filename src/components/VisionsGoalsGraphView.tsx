@@ -158,6 +158,7 @@ import {
   computeAutoVisionGroups,
   computeVisionSimilarity,
   buildAmbientSemanticCapabilityNodes,
+  SEMANTIC_CAPABILITY_NODE_PREFIX,
   computeProximityAutoEdges,
   computeSemanticFabricLayout2D,
   deriveCapabilityDomainTags,
@@ -1704,8 +1705,213 @@ function VisionsGoalsGraphCanvas({
       ) as unknown as ReturnType<typeof computeSemanticFabricDistortion>;
   }, [resolvedActiveBrain, resolvedBrains]);
 
-  const isSemanticLayoutScope =
-    navScope.level === 'root' || navScope.level === 'vision' || navScope.level === 'goal';
+  // Semantic 64D spacing applies at the Vision level (root/brain) and Goal level (inside a Vision).
+  // Tasks inside a Goal (navScope.level === 'goal') use plain node-graph spacing (no semantic layout/distortion).
+  const isSemanticLayoutScope = navScope.level === 'root' || navScope.level === 'vision';
+
+  // Inside a Vision (navScope.level === 'vision'), Goals only see Capabilities & Sticky Notes connected
+  // to the parent Vision, and the inner semantic space starts distorted by the parent Vision's tags.
+  const parentVisionScopedContext = useMemo(() => {
+    if (navScope.level !== 'vision') {
+      return {
+        parentVisionTags: [] as string[],
+        connectedCapabilities: capabilities,
+        inheritedStickyNotes: [] as StickyNoteItem[],
+      };
+    }
+    const visionId = navScope.visionId;
+    const subVision = substrateData?.visions.find((v) => v.id === visionId) || null;
+    const customVision = customDomainNodes.find((cn) => cn.id === visionId) || null;
+    let parentVisionTags: string[] = [];
+    if (subVision) {
+      const explicit = Array.isArray(subVision.domainTags) ? subVision.domainTags : [];
+      parentVisionTags =
+        explicit.length > 0 ? explicit : resolveVisionTagEntries(subVision).map((t) => t.slug);
+    } else if (customVision && Array.isArray(customVision.domainTags)) {
+      parentVisionTags = customVision.domainTags;
+    }
+
+    const connectedCapSlugs = new Set<string>();
+    const connectedCapIds = new Set<string>();
+    const connectedNoteIds = new Set<string>();
+
+    const attachedById = new Map(attachedCapabilities.map((ac) => [ac.id, ac]));
+    for (const edge of customEdges) {
+      if (edge.scopeKey === scopeKey) continue;
+      const otherId =
+        edge.source === visionId ? edge.target : edge.target === visionId ? edge.source : null;
+      if (!otherId) continue;
+      if (otherId.startsWith(SEMANTIC_CAPABILITY_NODE_PREFIX)) {
+        connectedCapSlugs.add(otherId.slice(SEMANTIC_CAPABILITY_NODE_PREFIX.length).toLowerCase());
+      } else if (attachedById.has(otherId)) {
+        const ac = attachedById.get(otherId)!;
+        if (ac.targetSlug) connectedCapSlugs.add(ac.targetSlug.toLowerCase());
+        if (ac.targetId) connectedCapIds.add(ac.targetId);
+      } else {
+        connectedNoteIds.add(otherId);
+      }
+    }
+
+    const connectedCapabilities = capabilities.filter((cap) => {
+      const slug = String(cap.slug || '').trim().toLowerCase();
+      const id = String(cap.id || '').trim();
+      return (slug && connectedCapSlugs.has(slug)) || (id && connectedCapIds.has(id));
+    });
+
+    const localSourceIds = new Set(
+      stickyNotes
+        .filter((n) => n.scopeKey === scopeKey)
+        .map((n) => n.sourceNoteId || n.id)
+    );
+    const inheritedStickyNotes: StickyNoteItem[] = [];
+    let proxyIdx = 0;
+    for (const note of stickyNotes) {
+      if (note.isHeartbeat || note.scopeKey === scopeKey) continue;
+      const stableId = note.sourceNoteId || note.id;
+      if (!connectedNoteIds.has(note.id) && !connectedNoteIds.has(stableId)) continue;
+      if (localSourceIds.has(stableId)) continue;
+      localSourceIds.add(stableId);
+      const resolvedType =
+        note.noteType === 'rule_set'
+          ? 'rule_set'
+          : note.noteType === 'memory'
+            ? 'memory'
+            : 'context';
+      inheritedStickyNotes.push({
+        id: `proxy:${scopeKey}:${stableId}`,
+        scopeKey,
+        noteType: resolvedType,
+        name: note.name || (resolvedType === 'rule_set' ? `Vision Rules ${proxyIdx + 1}` : `Vision Memory ${proxyIdx + 1}`),
+        text: note.text,
+        ...(resolvedType === 'rule_set' && note.rules ? { rules: [...note.rules] } : {}),
+        ...(Array.isArray(note.domainTags) && note.domainTags.length > 0
+          ? { domainTags: [...note.domainTags] }
+          : {}),
+        color: note.color,
+        x: 24 + (proxyIdx % 3) * 240,
+        y: -200 - Math.floor(proxyIdx / 3) * 180,
+        width: note.width || 220,
+        height: note.height || 164,
+        sourceNoteId: stableId,
+        isProxy: true,
+        readOnly: true,
+      });
+      proxyIdx += 1;
+    }
+
+    return {
+      parentVisionTags,
+      connectedCapabilities,
+      inheritedStickyNotes,
+    };
+  }, [navScope, substrateData, customDomainNodes, customEdges, scopeKey, attachedCapabilities, capabilities, stickyNotes]);
+
+  // Inside a Goal (navScope.level === 'goal'), Tasks use plain node-graph spacing and inherit
+  // all Capabilities & Sticky Notes connected to the parent Goal.
+  const parentGoalInheritedContext = useMemo(() => {
+    if (navScope.level !== 'goal') {
+      return {
+        inheritedCapabilities: [] as AttachedCapabilityItem[],
+        inheritedStickyNotes: [] as StickyNoteItem[],
+      };
+    }
+    const goalId = navScope.goalId;
+    const connectedCapSlugs = new Set<string>();
+    const connectedCapIds = new Set<string>();
+    const connectedNoteIds = new Set<string>();
+    const attachedById = new Map(attachedCapabilities.map((ac) => [ac.id, ac]));
+
+    for (const edge of customEdges) {
+      if (edge.scopeKey === scopeKey) continue;
+      const otherId =
+        edge.source === goalId ? edge.target : edge.target === goalId ? edge.source : null;
+      if (!otherId) continue;
+      if (otherId.startsWith(SEMANTIC_CAPABILITY_NODE_PREFIX)) {
+        connectedCapSlugs.add(otherId.slice(SEMANTIC_CAPABILITY_NODE_PREFIX.length).toLowerCase());
+      } else if (attachedById.has(otherId)) {
+        const ac = attachedById.get(otherId)!;
+        if (ac.targetSlug) connectedCapSlugs.add(ac.targetSlug.toLowerCase());
+        if (ac.targetId) connectedCapIds.add(ac.targetId);
+      } else {
+        connectedNoteIds.add(otherId);
+        // Unwrap proxy:<visionScope>:<stableNoteId> back to stableNoteId
+        if (otherId.startsWith('proxy:')) {
+          const parts = otherId.split(':');
+          const unwrapped = parts[parts.length - 1];
+          if (unwrapped) connectedNoteIds.add(unwrapped);
+        }
+      }
+    }
+
+    const localCapSlugs = new Set(
+      attachedCapabilities
+        .filter((ac) => ac.scopeKey === scopeKey)
+        .map((ac) => String(ac.targetSlug || ac.targetId || '').toLowerCase())
+    );
+    const inheritedCapabilities: AttachedCapabilityItem[] = [];
+    let capIdx = 0;
+    for (const cap of capabilities) {
+      const slug = String(cap.slug || '').trim().toLowerCase();
+      const id = String(cap.id || '').trim();
+      if (!((slug && connectedCapSlugs.has(slug)) || (id && connectedCapIds.has(id)))) continue;
+      if (localCapSlugs.has(slug) || localCapSlugs.has(id.toLowerCase())) continue;
+      inheritedCapabilities.push({
+        id: `inherited-cap:${scopeKey}:${slug || id}`,
+        scopeKey,
+        kind: 'capability',
+        targetId: cap.id,
+        targetSlug: cap.slug,
+        title: cap.name,
+        description: cap.description || '',
+        x: 40 + (capIdx % 3) * 260,
+        y: -170 - Math.floor(capIdx / 3) * 140,
+      });
+      capIdx += 1;
+    }
+
+    const localSourceIds = new Set(
+      stickyNotes
+        .filter((n) => n.scopeKey === scopeKey)
+        .map((n) => n.sourceNoteId || n.id)
+    );
+    const inheritedStickyNotes: StickyNoteItem[] = [];
+    let noteIdx = 0;
+    for (const note of stickyNotes) {
+      if (note.isHeartbeat || note.scopeKey === scopeKey) continue;
+      const stableId = note.sourceNoteId || note.id;
+      if (!connectedNoteIds.has(note.id) && !connectedNoteIds.has(stableId)) continue;
+      if (localSourceIds.has(stableId)) continue;
+      localSourceIds.add(stableId);
+      const resolvedType =
+        note.noteType === 'rule_set'
+          ? 'rule_set'
+          : note.noteType === 'memory'
+            ? 'memory'
+            : 'context';
+      inheritedStickyNotes.push({
+        id: `proxy:${scopeKey}:${stableId}`,
+        scopeKey,
+        noteType: resolvedType,
+        name: note.name || (resolvedType === 'rule_set' ? `Goal Rules ${noteIdx + 1}` : `Goal Context ${noteIdx + 1}`),
+        text: note.text,
+        ...(resolvedType === 'rule_set' && note.rules ? { rules: [...note.rules] } : {}),
+        ...(Array.isArray(note.domainTags) && note.domainTags.length > 0
+          ? { domainTags: [...note.domainTags] }
+          : {}),
+        color: note.color,
+        x: 40 + (noteIdx % 3) * 250,
+        y: -340 - Math.floor(noteIdx / 3) * 180,
+        width: note.width || 220,
+        height: note.height || 164,
+        sourceNoteId: stableId,
+        isProxy: true,
+        readOnly: true,
+      });
+      noteIdx += 1;
+    }
+
+    return { inheritedCapabilities, inheritedStickyNotes };
+  }, [navScope, attachedCapabilities, customEdges, scopeKey, capabilities, stickyNotes]);
 
   const semanticLayoutState = useMemo(() => {
     if (!isSemanticLayoutScope) return null;
@@ -1715,6 +1921,7 @@ function VisionsGoalsGraphCanvas({
       noteType?: string;
       isHeartbeat?: boolean;
       isProxy?: boolean;
+      allowProximity?: boolean;
       title: string;
       width: number;
       height: number;
@@ -1781,12 +1988,13 @@ function VisionsGoalsGraphCanvas({
       }
     }
 
-    const parentScopes: string[] = [];
-    if (navScope.level === 'goal') {
-      const goalObj = substrateData?.goals.find((g) => g.id === navScope.goalId);
-      if (goalObj?.visionId) parentScopes.push(`visions:vision:${goalObj.visionId}`);
-    }
-    const resolvedNotes = resolveScopedContextNotes(stickyNotes, scopeKey, parentScopes);
+    const resolvedNotes =
+      navScope.level === 'vision'
+        ? [
+            ...resolveScopedContextNotes(stickyNotes, scopeKey, []),
+            ...parentVisionScopedContext.inheritedStickyNotes,
+          ]
+        : resolveScopedContextNotes(stickyNotes, scopeKey, []);
     for (const n of resolvedNotes) {
       semanticNodes.push({
         id: n.id,
@@ -1794,6 +2002,7 @@ function VisionsGoalsGraphCanvas({
         noteType: n.noteType || 'context',
         isHeartbeat: Boolean(n.isHeartbeat),
         isProxy: Boolean(n.isProxy),
+        allowProximity: navScope.level === 'vision' && Boolean(n.isProxy),
         title: n.name || n.text || n.id,
         width: n.width || 220,
         height: n.height || 164,
@@ -1801,10 +2010,15 @@ function VisionsGoalsGraphCanvas({
       });
     }
 
-    // Capabilities inherently exist in Vision & Goal semantic spaces the moment they are added to the app
+    // Root (Vision level) exposes all global capabilities; Vision inner space (Goal level)
+    // exposes ONLY capabilities connected to the parent Vision.
+    const scopedCapabilitiesForFabric =
+      navScope.level === 'vision'
+        ? parentVisionScopedContext.connectedCapabilities
+        : capabilities;
     const ambientCapabilities =
       navScope.level === 'root' || navScope.level === 'vision'
-        ? buildAmbientSemanticCapabilityNodes(capabilities, {
+        ? buildAmbientSemanticCapabilityNodes(scopedCapabilitiesForFabric, {
             width: ATTACHED_CAPABILITY_NODE_SIZE.width,
             height: ATTACHED_CAPABILITY_NODE_SIZE.height,
           })
@@ -1838,6 +2052,8 @@ function VisionsGoalsGraphCanvas({
     const layout = computeSemanticFabricLayout2D(semanticNodes, activeEdgesForLayout, {
       composeFabric: composeBrainFabricFn,
       extraCandidateTags: capabilityCandidateTags,
+      parentContextTags:
+        navScope.level === 'vision' ? parentVisionScopedContext.parentVisionTags : undefined,
     });
 
     return {
@@ -1859,6 +2075,7 @@ function VisionsGoalsGraphCanvas({
     composeBrainFabricFn,
     capabilityCandidateTags,
     capabilities,
+    parentVisionScopedContext,
   ]);
 
   const loadTaskInternalsWorkspace = useCallback(
@@ -2961,11 +3178,15 @@ function VisionsGoalsGraphCanvas({
             })
           : [];
 
+      const activeAmbientCapsSource =
+        navScope.level === 'vision'
+          ? parentVisionScopedContext.connectedCapabilities
+          : capabilities;
       const ambientSemanticCapNodes: Node[] =
         (navScope.level === 'root' || navScope.level === 'vision') &&
         isSemanticLayoutScope &&
-        capabilities.length > 0
-          ? buildAmbientSemanticCapabilityNodes(capabilities, {
+        activeAmbientCapsSource.length > 0
+          ? buildAmbientSemanticCapabilityNodes(activeAmbientCapsSource, {
               width: ATTACHED_CAPABILITY_NODE_SIZE.width,
               height: ATTACHED_CAPABILITY_NODE_SIZE.height,
             }).map((capNode) => {
@@ -3001,8 +3222,32 @@ function VisionsGoalsGraphCanvas({
             })
           : [];
 
+      const inheritedGoalCapNodes: Node[] =
+        navScope.level === 'goal'
+          ? parentGoalInheritedContext.inheritedCapabilities.map((ac) => {
+              const saved = scopedSavedPos[ac.id];
+              const pos = saved ? { x: saved.x, y: saved.y } : { x: ac.x, y: ac.y };
+              return {
+                id: ac.id,
+                type: 'attachedCapabilityNode',
+                position: pos,
+                width: ATTACHED_CAPABILITY_NODE_SIZE.width,
+                height: ATTACHED_CAPABILITY_NODE_SIZE.height,
+                style: {
+                  width: ATTACHED_CAPABILITY_NODE_SIZE.width,
+                  height: ATTACHED_CAPABILITY_NODE_SIZE.height,
+                },
+                data: decorateNodeData('attached_capability', ac.id, {
+                  ...ac,
+                  hideHandles: false,
+                }),
+              };
+            })
+          : [];
+
       const scopedAttachedCaps: Node[] = [
         ...ambientSemanticCapNodes,
+        ...inheritedGoalCapNodes,
         ...projectedAttachedCaps,
         ...attachedCapabilities
           .filter(
@@ -3063,10 +3308,7 @@ function VisionsGoalsGraphCanvas({
 
       const scopedNotes: Node[] = (() => {
         const parentScopes: string[] = [];
-        if (navScope.level === 'goal') {
-          const goalObj = substrateData?.goals.find((g) => g.id === navScope.goalId);
-          if (goalObj?.visionId) parentScopes.push(`visions:vision:${goalObj.visionId}`);
-        } else if (navScope.level === 'task') {
+        if (navScope.level === 'task') {
           const taskObj = substrateData?.tasks.find((t) => t.id === navScope.taskId);
           if (taskObj?.goalId) {
             parentScopes.push(`visions:goal:${taskObj.goalId}`);
@@ -3075,6 +3317,11 @@ function VisionsGoalsGraphCanvas({
           }
         }
         const resolved = resolveScopedContextNotes(stickyNotes, targetScopeKey, parentScopes);
+        if (navScope.level === 'vision') {
+          resolved.push(...parentVisionScopedContext.inheritedStickyNotes);
+        } else if (navScope.level === 'goal') {
+          resolved.push(...parentGoalInheritedContext.inheritedStickyNotes);
+        }
 
         // Include projected task brief/context/resources/execution feed & unified Agent/Human Heartbeat
         if (isTaskInternalScope && taskInternalProjection) {
@@ -6459,6 +6706,8 @@ function VisionsGoalsGraphCanvas({
     if (!isFabricScope || fabricNodesInput.length === 0) return null;
     const local = computeSemanticFabricDistortion(fabricNodesInput, activeScopeEdges, {
       extraCandidateTags: capabilityCandidateTags,
+      parentContextTags:
+        navScope.level === 'vision' ? parentVisionScopedContext.parentVisionTags : undefined,
     });
     return composeBrainFabricFn ? composeBrainFabricFn(local) || local : local;
   }, [
@@ -6489,6 +6738,7 @@ function VisionsGoalsGraphCanvas({
               noteType: sn.noteType,
               isHeartbeat: sn.isHeartbeat,
               isProxy: sn.isProxy,
+              allowProximity: sn.allowProximity,
               x: pos.x,
               y: pos.y,
               width: sn.width,
@@ -6600,7 +6850,7 @@ function VisionsGoalsGraphCanvas({
         description: selectedItem.data.description,
         domainTags: selectedItem.data.domainTags || [],
       },
-      capabilities,
+      navScope.level === 'vision' ? parentVisionScopedContext.connectedCapabilities : capabilities,
       workflowTargets,
       activeSemanticFabric,
       { attachedIds, limit: 12, minScore: 0.06, includeWorkflows: true },
