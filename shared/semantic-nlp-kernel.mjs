@@ -61,7 +61,7 @@ const CONCEPT_GROUPS = Object.freeze({
   cloud_infra: [
     'cloud', 'cloudflare', 'worker', 'workers', 'wrangler', 'vercel', 'fly', 'render', 'aws', 'gcp',
     'azure', 'docker', 'container', 'containers', 'kubernetes', 'k8s', 'helm', 'terraform', 'infra',
-    'infrastructure', 'devops', 'serverless', 'edge', 'cdn', 'dns', 'proxy', 'gateway', 'cluster',
+    'infrastructure', 'devops', 'serverless', 'edge', 'cdn', 'dns', 'proxy', 'gateway', 'cluster', 'fmrl', 'codespaces', 'workspace', 'workspaces', 'provisioning', 'runtime', 'ephemeral', 'pool',
   ],
   frontend: [
     'frontend', 'ui', 'ux', 'react', 'vue', 'svelte', 'angular', 'html', 'css', 'tailwind', 'dom',
@@ -2170,4 +2170,139 @@ export function computeBrainResonance64(signalTags, brainProfile, options = {}) 
     matchedTags: matchedTags.slice(0, 8),
     emergentMatches: emergentMatches.slice(0, 6),
   };
+}
+
+export const DOMAIN_EXPANSION_MAP = Object.freeze({
+  codespaces: ['github', 'workspace', 'runtime', 'dev-environment', 'repository', 'oauth', 'provisioning'],
+  fmrl: ['workspace', 'runtime', 'workspace-pool', 'provisioning', 'ephemeral', 'compute', 'github'],
+  'workspace-pool': ['fmrl', 'runtime', 'lease', 'cleanup', 'provisioning'],
+  workspace: ['runtime', 'provisioning', 'dev-environment', 'fmrl', 'codespaces'],
+  runtime: ['execution', 'infrastructure', 'provisioning', 'compute', 'workspace'],
+  oauth: ['identity', 'authentication', 'authorization', 'delegated-auth', 'token', 'jwks', 'security'],
+  jwks: ['oauth', 'jwt', 'token', 'authentication', 'security'],
+  deployment: ['build', 'release', 'ci-cd', 'runtime', 'pipeline', 'cloudflare', 'verification'],
+  deploy: ['build', 'release', 'ci-cd', 'pipeline', 'cloudflare', 'verification'],
+  pipeline: ['ci-cd', 'build', 'release', 'deploy', 'workflow', 'verification'],
+  worksocket: ['worksockets', 'rpc', 'graph', 'claim', 'mcp', 'task'],
+  worksockets: ['worksocket', 'rpc', 'graph', 'claim', 'mcp', 'task'],
+  rls: ['supabase', 'postgres', 'security', 'migration', 'rpc', 'database'],
+  supabase: ['postgres', 'database', 'rls', 'migration', 'rpc', 'storage'],
+  theme: ['sprites', 'ui', 'dashboard', 'storage', 'dark-mode', 'assets'],
+  sprites: ['theme', 'ui', 'assets', 'storage'],
+  brain: ['memory', 'consolidation', 'rule-set', 'salience', 'governance', 'semantic'],
+  memory: ['brain', 'consolidation', 'salience', 'rule-set', 'sticky'],
+  consolidation: ['memory', 'brain', 'salience', 'rule-set', 'governance'],
+});
+
+const KNOWN_SYSTEMS = new Set(['atax', 'fmrl', 'github', 'supabase', 'cloudflare', 'vercel', 'neon', 'fly', 'render', 'frnes']);
+const ACTION_VERBS = Object.freeze({
+  implement: 'implement', build: 'implement', create: 'create', add: 'implement',
+  repair: 'repair', fix: 'repair', debug: 'diagnose', diagnose: 'diagnose',
+  audit: 'audit', verify: 'verify', test: 'verify', configure: 'configure',
+  deploy: 'deploy', release: 'deploy', consolidate: 'consolidate', onboard: 'onboard',
+  discover: 'discover', inspect: 'inspect', update: 'update', migrate: 'migrate',
+});
+const QUERY_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'into', 'onto', 'that', 'this', 'what', 'when', 'where',
+  'how', 'why', 'are', 'was', 'were', 'will', 'can', 'could', 'should', 'would', 'about', 'using',
+  'across', 'inside', 'within', 'support', 'make', 'ensure', 'check', 'all', 'any', 'our', 'your',
+]);
+
+export function analyzeSemanticQuery(query = '', explicitTags = []) {
+  const originalQuery = String(query || '').trim();
+  const rawTokens = originalQuery.toLowerCase().replace(/[^a-z0-9_-]+/g, ' ').split(/\s+/).filter(Boolean);
+  let intendedAction = 'explore';
+  const systems = new Set();
+  const domains = new Set();
+  const technicalConcepts = new Set();
+  const dependencies = new Set();
+  const constraints = [];
+  const impliedContextRequirements = new Set(['applicableRules']);
+
+  for (const tok of rawTokens) {
+    if (ACTION_VERBS[tok] && intendedAction === 'explore') intendedAction = ACTION_VERBS[tok];
+    if (KNOWN_SYSTEMS.has(tok)) systems.add(tok);
+    if (!QUERY_STOPWORDS.has(tok) && tok.length >= 2) technicalConcepts.add(tok);
+    const stem = stemWord(tok);
+    for (const [conceptName, words] of Object.entries(CONCEPT_GROUPS)) {
+      if (words.includes(tok) || (stem && words.some((w) => stemWord(w) === stem))) {
+        domains.add(conceptName);
+      }
+    }
+  }
+  for (const tag of (Array.isArray(explicitTags) ? explicitTags : [])) {
+    const clean = String(tag || '').trim().toLowerCase();
+    if (!clean) continue;
+    technicalConcepts.add(clean);
+    if (KNOWN_SYSTEMS.has(clean)) systems.add(clean);
+  }
+  const namedEntities = [];
+  for (const match of originalQuery.matchAll(/\b([A-Z]{2,}[A-Za-z0-9_-]*|[A-Z][a-z]+[A-Z][A-Za-z0-9]*|[a-z]+_[a-z0-9_]+)\b/g)) {
+    if (!namedEntities.includes(match[1])) namedEntities.push(match[1]);
+  }
+  if (technicalConcepts.has('codespaces') || systems.has('fmrl')) {
+    dependencies.add('github-oauth');
+    dependencies.add('workspace-provisioning');
+    impliedContextRequirements.add('capabilities');
+    impliedContextRequirements.add('architectureAndConstraints');
+  }
+  if (intendedAction === 'repair' || intendedAction === 'diagnose') {
+    impliedContextRequirements.add('recentExecutionAndFailures');
+    impliedContextRequirements.add('dependenciesAndBlockers');
+  }
+  if (intendedAction === 'deploy' || technicalConcepts.has('pipeline') || technicalConcepts.has('release')) {
+    impliedContextRequirements.add('workflows');
+    impliedContextRequirements.add('verification');
+  }
+  if (intendedAction === 'onboard') {
+    impliedContextRequirements.add('systems');
+    impliedContextRequirements.add('brains');
+    impliedContextRequirements.add('architectureAndConstraints');
+    impliedContextRequirements.add('openQuestionsAndGaps');
+  }
+  const timeSensitivity = /\b(urgent|immediate|immediately|today|now|p0|critical|deadline|latest|recent)\b/i.test(originalQuery) ? 'high' : 'normal';
+  if (/\b(never|must not|without|fail-closed|enforce|preserve|strict)\b/i.test(originalQuery)) constraints.push(originalQuery);
+  const subjectTerms = [...technicalConcepts].filter((t) => !ACTION_VERBS[t]).slice(0, 6);
+  return {
+    originalQuery,
+    mainSubject: subjectTerms.join(' ') || originalQuery.slice(0, 80),
+    intendedAction,
+    systems: [...systems],
+    domains: [...domains],
+    namedEntities,
+    technicalConcepts: [...technicalConcepts],
+    dependencies: [...dependencies],
+    timeSensitivity,
+    constraints,
+    impliedContextRequirements: [...impliedContextRequirements],
+  };
+}
+
+export function expandSemanticQuery(queryAnalysis, maxExpanded = 12) {
+  const originalTerms = new Set([
+    ...(queryAnalysis?.systems || []),
+    ...(queryAnalysis?.technicalConcepts || []),
+  ].map((t) => String(t).toLowerCase()).filter(Boolean));
+  const expanded = [];
+  const seen = new Set(originalTerms);
+  const addTerm = (term) => {
+    const clean = String(term || '').trim().toLowerCase();
+    if (!clean || seen.has(clean) || expanded.length >= maxExpanded) return;
+    seen.add(clean);
+    expanded.push(clean);
+  };
+  for (const term of originalTerms) {
+    const mapped = DOMAIN_EXPANSION_MAP[term];
+    if (Array.isArray(mapped)) for (const rel of mapped) addTerm(rel);
+  }
+  for (const domain of (queryAnalysis?.domains || [])) {
+    const group = CONCEPT_GROUPS[domain];
+    if (!Array.isArray(group)) continue;
+    let added = 0;
+    for (const candidate of group) {
+      if (added >= 2 || expanded.length >= maxExpanded) break;
+      if (!seen.has(candidate)) { addTerm(candidate); added += 1; }
+    }
+  }
+  return { originalTerms: [...originalTerms], expandedTerms: expanded, combinedTerms: [...originalTerms, ...expanded], boundedLimit: maxExpanded };
 }
