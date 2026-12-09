@@ -66,6 +66,10 @@ export function normalizeBrainMount(raw) {
     color: typeof raw.color === 'string' && raw.color.trim() ? raw.color.trim().slice(0, 32) : '#E04819',
     op,
     weight,
+    source: raw.source === 'auto' ? 'auto' : 'manual',
+    ...(Number.isFinite(Number(raw.resonanceScore)) ? { resonanceScore: Math.max(0, Math.min(1, Math.round(Number(raw.resonanceScore) * 1000) / 1000)) } : {}),
+    ...(Number.isFinite(Number(raw.missedTurns)) && Number(raw.missedTurns) >= 0 ? { missedTurns: Math.floor(Number(raw.missedTurns)) } : {}),
+    ...(typeof raw.lastMatchedAt === 'string' && raw.lastMatchedAt ? { lastMatchedAt: raw.lastMatchedAt } : {}),
     mountedAt: typeof raw.mountedAt === 'string' && raw.mountedAt ? raw.mountedAt : new Date().toISOString(),
   };
 }
