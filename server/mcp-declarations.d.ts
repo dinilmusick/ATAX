@@ -81,6 +81,7 @@ declare module '*.mjs' {
   export const buildAmbientCapabilityFabricNodes: (baseCapabilities?: any[]) => any[];
   export const reconcileScopeSemanticSpace: (scopeKey: string, options?: any) => any;
   export const getWorkingBrainActiveContext: (options?: any) => any;
+  export const resolveParentGoalContext: (goalId: string, options?: any) => any;
   export const computeProximityAutoEdgesInFabric: (nodes: any[], options?: any) => any[];
   export const buildCortexContextPush: (toolName: string, args?: any, cortexState?: any) => any;
 }
