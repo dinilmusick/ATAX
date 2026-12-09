@@ -36,6 +36,7 @@ import {
   deleteWorkflowCapabilityNode,
   deleteWorkflowSubWorkflowNode,
   getVisualState,
+  getVisualStateUpdatedAt,
   getWorkflowGraph,
   listWorkflows,
   mergeCapabilitiesWithStore,
@@ -191,10 +192,10 @@ export function createDashboardWorker(
         url.pathname === '/.well-known/openid-configuration'
       ) {
         const typedEnv = env as Record<string, string | undefined>;
-        if (url.pathname === '/mcp') {
+        if (url.pathname === '/mcp' && request.method === 'POST') {
           await hydrateVisualStateFromSupabase(typedEnv);
         }
-        const beforeUpdatedAt = getVisualState().updatedAt;
+        const beforeUpdatedAt = getVisualStateUpdatedAt();
         const mcpEnv = {
           ...env,
           __isSettingsSessionAuthenticated: () =>
@@ -210,7 +211,7 @@ export function createDashboardWorker(
           }) => executeStoredTaskWorkflow(typedEnv, opts),
         };
         const response = await mcpHandler(request, mcpEnv, ctx);
-        if (url.pathname === '/mcp' && getVisualState().updatedAt !== beforeUpdatedAt) {
+        if (url.pathname === '/mcp' && request.method === 'POST' && getVisualStateUpdatedAt() !== beforeUpdatedAt) {
           await persistVisualStateToSupabase(typedEnv);
         }
         return response;
