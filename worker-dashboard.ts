@@ -9,7 +9,7 @@ import { createSubstrateEventsResponse } from './server/supabaseRealtimeBridge.t
 import { canonicalizeAppUrl, createAtaxWorkerRegistry } from './server/ataxWorkerRegistry';
 import { executeAtaxWorkTrigger, spawnAndRoamAgents, syncInferenceCapacity } from './server/ataxInferenceTrickle';
 import { executeStoredTaskWorkflow } from './server/taskWorkflowService.ts';
-import { inspectSupabaseConnection } from './server/supabaseVault.ts';
+import { inspectSupabaseConnection, createVaultService } from './server/supabaseVault.ts';
 import { handleConsentApi, renderConsentPage } from './server/oauthConsent.ts';
 import { renderWorkerPairPage } from './server/workerPairPage.ts';
 import {
@@ -67,6 +67,10 @@ async function substrateResponse(path: string, env: Record<string, unknown>) {
     if (path === '/api/substrate/capabilities') return json(await service.getCapabilitiesCatalog());
     if (path === '/api/substrate/workers') return json(await service.getActiveWorkers());
     if (path === '/api/substrate/agents') return json(await service.getActiveAgents());
+    if (path === '/api/substrate/compute-environments') {
+      const vault = createVaultService(env as Record<string, string | undefined>, fetch);
+      return json(await vault.getComputeEnvironmentSnapshot());
+    }
     if (path === '/api/substrate/intelligence-models') return json(await service.getIntelligenceRouterModels());
     return json({ error: 'Not found' }, 404);
   } catch (error) {
