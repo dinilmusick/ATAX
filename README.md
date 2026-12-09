@@ -157,7 +157,21 @@ Once installed, start, gracefully stop (drains active tasks to completion before
 ./local-worker/worker-ctl.sh logs -f    # Follow live daemon logs
 ```
 
-See [`local-worker/README.md`](local-worker/README.md) for all flags (`--server-url`, `--id`, `--dir`, `--workspace`, `--system`, `--status`, `--uninstall`, `--force`). Once online, ATAX agents can list connected machines and submit jobs using `atax_compute_local_workers_list` and `atax_compute_local_job_submit` in `atax_module_workers`.
+See [`local-worker/README.md`](local-worker/README.md) for all flags (`--server-url`, `--id`, `--dir`, `--workspace`, `--system`, `--status`, `--uninstall`, `--force`).
+
+### Android Phones (`android-worker`)
+
+You can also register Android phones (Android 8.0+) as `local_daemon` workers via the native Jetpack Compose app in [`android-worker/`](android-worker/README.md):
+
+```bash
+cd android-worker
+./gradlew testDebugUnitTest assembleDebug
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+The Android app runs as a background Foreground Service, connects via zero-polling Supabase Realtime push events (`/api/local-workers/events`), supports one-tap **Graceful Stop** (finishes active tasks cleanly before going offline), stores `ATAX_WORKER_TOKEN` encrypted via Android Keystore, and auto-discovers Cloudflare Workers dynamically.
+
+Once any macOS, Linux, or Android worker is online, ATAX agents can list connected machines and submit jobs using `atax_compute_local_workers_list` and `atax_compute_local_job_submit` in `atax_module_workers`.
 
 ## Agent strategy-first workflow
 
