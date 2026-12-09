@@ -331,11 +331,12 @@ async function runCall(name,args,principal,env,fetcher){
   try{
     const db=supabase(env,fetcher);
     const result=await match.invoke(args,db,principal,{env,fetcher});
-    if(result&&typeof result==='object'&&result.isError===true&&Array.isArray(result.content))return result;
-    let queueState = (name === 'atax_query_graph' || (result && typeof result === 'object' && result.metrics && typeof result.metrics === 'object'))
-      ? result
-      : {};
-    if (!queueState?.metrics) {
+    if (options && options.skipEnvelope === true) {
+      if (result && typeof result === 'object' && result.isError === true) return result;
+      return { structuredContent: { result } };
+    }
+    let queueState = name === 'atax_query_graph' ? result : {};
+    if (name !== 'atax_query_graph') {
       const orch = env?.__orchestrator;
       if (orch && !orch._useRemoteRpc?.()) {
         queueState = await orch.queryGraph({ includeSockets: false });
