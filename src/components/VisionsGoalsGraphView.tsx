@@ -1705,6 +1705,20 @@ function VisionsGoalsGraphCanvas({
       ) as unknown as ReturnType<typeof computeSemanticFabricDistortion>;
   }, [resolvedActiveBrain, resolvedBrains]);
 
+  // Focus-driven 64D Brain Router: entering a Vision inside the Working Brain automatically
+  // evaluates 64D resonance and shifts mounted preset Brains to match that Vision's domain.
+  useEffect(() => {
+    if (navScope.level !== 'vision' || resolvedActiveBrain?.kind !== 'working') return;
+    if ((resolvedActiveBrain.autoMountMode || 'auto') !== 'auto') return;
+    const visionId = navScope.visionId;
+    if (!visionId) return;
+    void fetch('/api/domain-space/brains/working/route', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ focusVisionId: visionId }),
+    }).catch(() => undefined);
+  }, [navScope, resolvedActiveBrain?.kind, resolvedActiveBrain?.autoMountMode]);
+
   // Semantic 64D spacing applies at the Vision level (root/brain) and Goal level (inside a Vision).
   // Tasks inside a Goal (navScope.level === 'goal') use plain node-graph spacing (no semantic layout/distortion).
   const isSemanticLayoutScope = navScope.level === 'root' || navScope.level === 'vision';
