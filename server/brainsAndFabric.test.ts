@@ -32,7 +32,16 @@ import {
   addCustomDomainNode,
   deleteCustomDomainNode,
   computeScopeFabricAndGhostWires,
+  addCustomEdge,
+  createCapabilityInStore,
+  deleteCapabilityFromStore,
+  getWorkingBrain,
+  getWorkingBrainActiveContext,
+  reconcileScopeSemanticSpace,
+  resolveBrainScopeKey,
+  ejectWorkingBrain,
 } from '../tools/atax-mcp/visual-store.mjs';
+import { buildCortexContextPush } from '../tools/atax-mcp/preemptive-guidance.mjs';
 import { dispatchDomainSpaceRequest } from './domainSpaceService.ts';
 import { ATAX_MODULES } from '../shared/atax-module-registry.mjs';
 
@@ -575,4 +584,144 @@ test('Explicit breaking & restoring of proximity connections works via MCP visua
   });
   assert.ok(edgesRestored.some((e) => e.id === `auto-prox-cap:${capNodeId}->v-dog`));
   assert.ok(edgesRestored.some((e) => e.id === 'auto-prox:sn-dog->v-dog'));
+});
+
+
+test('Working Brain MCP semantic space: creating a Vision immediately binds matching Capabilities & Memories, voluntary wires pull distant nodes/tags closer in 64D & 2D, and _cortex injects full Working Brain context', () => {
+  ejectWorkingBrain({ skipArchive: true, nextName: 'Test Working Brain' });
+  const wbScope = resolveBrainScopeKey('working');
+  assert.ok(wbScope.startsWith('visions:working:'), `expected working brain scope, got ${wbScope}`);
+
+  const dogCap = createCapabilityInStore({
+    slug: 'test-dog-trainer',
+    name: 'Dog Trainer Tool',
+    description: 'Train and care for canine pets',
+    metadata: { domainTags: ['dog', 'canine'] },
+  });
+  const k8sCap = createCapabilityInStore({
+    slug: 'test-k8s-deployer',
+    name: 'Kubernetes Cluster Deployer',
+    description: 'Deploy containers to kubernetes clusters',
+    metadata: { domainTags: ['kubernetes', 'cluster'] },
+  });
+  const k8sCapNodeId = makeSemanticCapabilityNodeId(k8sCap.slug);
+
+  try {
+    const dogMemory = addStickyNote({
+      scopeKey: wbScope,
+      noteType: 'memory',
+      name: 'Dog Care Memory',
+      text: 'Walk the dog twice a day and track canine nutrition.',
+      domainTags: ['dog'],
+    });
+    const financeMemory = addStickyNote({
+      scopeKey: wbScope,
+      noteType: 'memory',
+      name: 'Quarterly Finance Ledger',
+      text: 'Reconcile invoices and tax filings.',
+      domainTags: ['finance', 'accounting'],
+    });
+    const dogRuleSet = addStickyNote({
+      scopeKey: wbScope,
+      noteType: 'rule_set',
+      name: 'Canine Safety Rules',
+      rules: ['Always verify leash safety', 'Log vet visits'],
+      domainTags: ['dog'],
+    });
+
+    const dogVision = addCustomDomainNode({
+      scopeKey: wbScope,
+      domainKind: 'vision',
+      title: 'Dog Companion App',
+      domainTags: ['dog'],
+    });
+    const distantVision = addCustomDomainNode({
+      scopeKey: wbScope,
+      domainKind: 'vision',
+      title: 'Deep Space Telescope',
+      domainTags: ['astronomy', 'telescope'],
+    });
+
+    const initial = reconcileScopeSemanticSpace(wbScope, { persist: true });
+    const visionBinding = initial.bindingsByNodeId[dogVision.id];
+    assert.ok(visionBinding, 'dogVision should have semantic bindings immediately');
+
+    // 1. Immediate proximity binding
+    assert.ok(
+      visionBinding.boundCapabilities.some((c: any) => c.slug === 'test-dog-trainer' && c.via === 'proximity'),
+      'Vision with tag dog must immediately bind nearby dog-trainer capability by proximity',
+    );
+    assert.ok(
+      !visionBinding.boundCapabilities.some((c: any) => c.slug === 'test-k8s-deployer'),
+      'Distant kubernetes capability must NOT auto-connect to dog vision before wiring',
+    );
+    assert.ok(
+      visionBinding.boundMemories.some((m: any) => m.id === dogMemory.id && m.via === 'proximity'),
+      'Vision with tag dog must immediately bind nearby dog memory by proximity',
+    );
+    assert.ok(
+      !visionBinding.boundMemories.some((m: any) => m.id === financeMemory.id),
+      'Distant finance memory must NOT auto-connect to dog vision before wiring',
+    );
+    assert.ok(
+      visionBinding.boundRuleSets.some((r: any) => r.id === dogRuleSet.id && r.via === 'proximity'),
+      'Vision with tag dog must immediately bind nearby dog rule_set by proximity',
+    );
+
+    const dot64 = (a: number[], b: number[]) => a.reduce((sum, v, i) => sum + v * (b[i] || 0), 0);
+    const dist2D = (pos: any, aId: string, bId: string) =>
+      Math.hypot((pos[aId].cx ?? pos[aId].x) - (pos[bId].cx ?? pos[bId].x), (pos[aId].cy ?? pos[aId].y) - (pos[bId].cy ?? pos[bId].y));
+
+    const simDogK8sBefore = dot64(initial.fabric.tagVectors64['dog'], initial.fabric.tagVectors64['kubernetes']);
+    const simDogFinanceBefore = dot64(initial.fabric.tagVectors64['dog'], initial.fabric.tagVectors64['finance']);
+    const simDogAstroBefore = dot64(initial.fabric.tagVectors64['dog'], initial.fabric.tagVectors64['astronomy']);
+    const distVisionK8sBefore = dist2D(initial.semanticCentersById, dogVision.id, k8sCapNodeId);
+    const distVisionFinanceBefore = dist2D(initial.semanticCentersById, dogVision.id, financeMemory.id);
+
+    // 2a. Voluntarily wire distant Vision -> Vision first and verify 64D + 2D convergence
+    const distVisionAstroBefore = dist2D(initial.semanticCentersById, dogVision.id, distantVision.id);
+    addCustomEdge({ scopeKey: wbScope, source: dogVision.id, target: distantVision.id, label: 'voluntary-vision' });
+    const afterVisionWire = reconcileScopeSemanticSpace(wbScope, { persist: true });
+    const simDogAstroAfterVision = dot64(afterVisionWire.fabric.tagVectors64['dog'], afterVisionWire.fabric.tagVectors64['astronomy']);
+    const distVisionAstroAfterVision = dist2D(afterVisionWire.semanticCentersById, dogVision.id, distantVision.id);
+    assert.ok(simDogAstroAfterVision > simDogAstroBefore + 0.05, `expected dog-astronomy 64D similarity to increase (${simDogAstroBefore} -> ${simDogAstroAfterVision})`);
+    assert.ok(distVisionAstroAfterVision < distVisionAstroBefore, `expected wired vision to move closer (${distVisionAstroBefore} -> ${distVisionAstroAfterVision})`);
+
+    // 2b. Voluntarily wire distant Capability -> Vision and distant Sticky Note -> Vision
+    addCustomEdge({ scopeKey: wbScope, source: k8sCapNodeId, target: dogVision.id, label: 'voluntary-cap' });
+    addCustomEdge({ scopeKey: wbScope, source: financeMemory.id, target: dogVision.id, label: 'voluntary-note' });
+
+    const afterWire = reconcileScopeSemanticSpace(wbScope, { persist: true });
+
+    const simDogK8sAfter = dot64(afterWire.fabric.tagVectors64['dog'], afterWire.fabric.tagVectors64['kubernetes']);
+    const simDogFinanceAfter = dot64(afterWire.fabric.tagVectors64['dog'], afterWire.fabric.tagVectors64['finance']);
+    const distVisionK8sAfter = dist2D(afterWire.semanticCentersById, dogVision.id, k8sCapNodeId);
+    const distVisionFinanceAfter = dist2D(afterWire.semanticCentersById, dogVision.id, financeMemory.id);
+
+    assert.ok(simDogK8sAfter > simDogK8sBefore + 0.05, `expected dog-kubernetes 64D similarity to increase (${simDogK8sBefore} -> ${simDogK8sAfter})`);
+    assert.ok(simDogFinanceAfter > simDogFinanceBefore + 0.05, `expected dog-finance 64D similarity to increase (${simDogFinanceBefore} -> ${simDogFinanceAfter})`);
+
+    assert.ok(distVisionK8sAfter < distVisionK8sBefore, `expected wired capability to move closer (${distVisionK8sBefore} -> ${distVisionK8sAfter})`);
+    assert.ok(distVisionFinanceAfter < distVisionFinanceBefore, `expected wired sticky note to move closer (${distVisionFinanceBefore} -> ${distVisionFinanceAfter})`);
+
+    // 3. Full Working Brain context injection into _cortex.workingBrain
+    const wbActiveCtx = getWorkingBrainActiveContext({ persist: false });
+    const cortex = buildCortexContextPush('atax_visual_domain_node_create', { title: 'Dog Companion App' }, {
+      workingBrain: getWorkingBrain(),
+      workingBrainContext: wbActiveCtx,
+      brains: [],
+      episodicHistoryCount: 0,
+    });
+    assert.ok(cortex?.workingBrain, '_cortex.workingBrain must be populated');
+    assert.equal(cortex.workingBrain.autoConnectProximity, true);
+    assert.ok(cortex.workingBrain.activeVisions.some((v: any) => v.id === dogVision.id && v.boundCapabilities.some((c: any) => c.slug === 'test-dog-trainer')));
+    assert.ok(cortex.workingBrain.activeMemories.some((m: any) => m.id === dogMemory.id));
+    assert.ok(cortex.workingBrain.activeRuleSets.some((r: any) => r.id === dogRuleSet.id));
+    assert.ok(cortex.workingBrain.voluntaryWires.length >= 3);
+    assert.ok(cortex.workingBrain.distortedTagRelations.length >= 1);
+  } finally {
+    deleteCapabilityFromStore('test-dog-trainer');
+    deleteCapabilityFromStore('test-k8s-deployer');
+    ejectWorkingBrain({ skipArchive: true });
+  }
 });
