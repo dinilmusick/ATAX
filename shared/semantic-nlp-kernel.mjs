@@ -1162,6 +1162,13 @@ export function computeSemanticFabricDistortion(nodes, edges = [], options = {})
   const coOccurrenceBoost = Math.max(0, Math.min(1, Number.isFinite(options.coOccurrenceBoost) ? options.coOccurrenceBoost : 0.72));
   const maxWarpAlpha = Math.max(0.05, Math.min(0.85, Number.isFinite(options.maxWarpAlpha) ? options.maxWarpAlpha : 0.62));
   const extraCandidateTags = Array.isArray(options.extraCandidateTags) ? options.extraCandidateTags : [];
+  const parentContextTags = Array.from(
+    new Set(
+      (Array.isArray(options.parentContextTags) ? options.parentContextTags : [])
+        .map((t) => normalizeSemanticSlug(typeof t === 'string' ? t : t?.slug || ''))
+        .filter(Boolean)
+    )
+  );
 
   const normalizedNodes = [];
   const baseTagVectors64 = {};
@@ -1190,6 +1197,9 @@ export function computeSemanticFabricDistortion(nodes, edges = [], options = {})
   for (const extra of extraCandidateTags) {
     const slug = normalizeSemanticSlug(typeof extra === 'string' ? extra : extra?.slug || '');
     if (slug) ensureTagVec(slug);
+  }
+  for (const slug of parentContextTags) {
+    ensureTagVec(slug);
   }
 
   const edgeWeights = new Map();
@@ -1230,8 +1240,32 @@ export function computeSemanticFabricDistortion(nodes, edges = [], options = {})
     warpPairAgg.set(key, prev);
   };
 
-  // 1. Intra-node co-occurrence pull: tags placed on the same node pull closer in 64D space
+  // 1. Intra-node co-occurrence pull: tags placed on the same node (and parent Vision tags for inner Goal spaces) pull closer in 64D space
   if (coOccurrenceBoost > 0) {
+    if (parentContextTags.length >= 2) {
+      for (let i = 0; i < parentContextTags.length; i += 1) {
+        const ta = parentContextTags[i];
+        for (let j = i + 1; j < parentContextTags.length; j += 1) {
+          const tb = parentContextTags[j];
+          if (ta === tb) continue;
+          addTagPull(ta, tb, coOccurrenceBoost);
+          addTagPull(tb, ta, coOccurrenceBoost);
+          coOccurrencePullCount += 1;
+          recordWarpPair(ta, tb, coOccurrenceBoost, 'proximity');
+          if (warpedTagPairs.length < 64) {
+            warpedTagPairs.push({
+              tagA: ta,
+              tagB: tb,
+              pullWeight: Number(coOccurrenceBoost.toFixed(4)),
+              distance: 0,
+              viaEdge: false,
+              viaCoOccurrence: true,
+              viaParentVision: true,
+            });
+          }
+        }
+      }
+    }
     for (const node of normalizedNodes) {
       if (node.kind === 'capability') continue;
       if (node.tags.length < 2) continue;
@@ -1570,13 +1604,14 @@ export function computeSemanticFabricLayout2D(nodes, edges = [], options = {}) {
     };
   });
 
-  // Pass 2: compute 64D fabric distortion from base positions, co-occurring tags, and wired edges
+  // Pass 2: compute 64D fabric distortion from base positions, co-occurring tags, parent Vision tags, and wired edges
   const localFabric = computeSemanticFabricDistortion(pass1Nodes, edgeList, {
     proximityRadius,
     edgeBoost,
     coOccurrenceBoost,
     maxWarpAlpha,
     extraCandidateTags: options.extraCandidateTags,
+    parentContextTags: options.parentContextTags,
   });
   const activeFabric = composeFabricFn ? composeFabricFn(localFabric) || localFabric : localFabric;
 
@@ -1698,6 +1733,7 @@ export function computeSemanticFabricLayout2D(nodes, edges = [], options = {}) {
     coOccurrenceBoost,
     maxWarpAlpha,
     extraCandidateTags: options.extraCandidateTags,
+    parentContextTags: options.parentContextTags,
   });
   const finalFabric = composeFabricFn ? composeFabricFn(finalLocalFabric) || finalLocalFabric : finalLocalFabric;
   const finalTagPositions2D = {};
