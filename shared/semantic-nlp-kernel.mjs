@@ -1195,6 +1195,7 @@ export function computeSemanticFabricDistortion(nodes, edges = [], options = {})
   const edgeWeights = new Map();
   for (const e of edgeList) {
     if (!e || !e.source || !e.target || e.source === e.target) continue;
+    if (typeof e.id === 'string' && (e.id.startsWith('auto-prox:') || e.id.startsWith('auto-prox-cap:'))) continue;
     const key = e.source < e.target ? `${e.source}::${e.target}` : `${e.target}::${e.source}`;
     const w = Number.isFinite(Number(e.weight)) ? Math.max(0.2, Math.min(1, Number(e.weight))) : 1;
     edgeWeights.set(key, Math.max(edgeWeights.get(key) || 0, w * edgeBoost));
@@ -1790,4 +1791,168 @@ export function computeProximityGhostWires(nodes, existingEdges = [], options = 
   }
   candidates.sort((x, y) => x.distance - y.distance || x.id.localeCompare(y.id));
   return candidates.slice(0, maxWires);
+}
+
+
+/**
+ * Shared 64D + 2D proximity auto-connection engine for Sticky Notes / Memories and Ambient Capabilities.
+ * - Sticky Notes & Memories auto-connect to nearby Visions/Goals (`auto-prox:<noteId>-><targetId>`)
+ * - Ambient Capabilities auto-connect to nearby Visions/Goals (`auto-prox-cap:<capId>-><targetId>`)
+ * - Vision<->Vision, Goal<->Goal, Capability<->Capability, and Flow Control remain strictly voluntary.
+ * - Honors `brokenEdgeIds` so explicitly broken proximity edges stay suppressed until restored.
+ */
+export function computeProximityAutoEdgesInFabric(nodes, options = {}) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  const scopeKey = String(options.scopeKey || 'visions:root');
+  const fabric = options.fabric || null;
+  const maxEdgeGap = Number.isFinite(options.maxEdgeGap) ? Number(options.maxEdgeGap) : 180;
+  const maxCenterDistance = Number.isFinite(options.maxCenterDistance) ? Number(options.maxCenterDistance) : 460;
+  const maxTargetsPerNote = Number.isFinite(options.maxTargetsPerNote) ? Math.max(1, Number(options.maxTargetsPerNote)) : 2;
+  const maxTargetsPerCapability = Number.isFinite(options.maxTargetsPerCapability) ? Math.max(1, Number(options.maxTargetsPerCapability)) : 2;
+  const minFabricSimilarity = Number.isFinite(options.minFabricSimilarity) ? Number(options.minFabricSimilarity) : 0.45;
+  const emergentFabricSimilarity = Number.isFinite(options.emergentFabricSimilarity) ? Number(options.emergentFabricSimilarity) : 0.30;
+  const emergentFabricBoost = Number.isFinite(options.emergentFabricBoost) ? Number(options.emergentFabricBoost) : 0.10;
+  const brokenSet = new Set(
+    Array.isArray(options.brokenEdgeIds)
+      ? options.brokenEdgeIds
+      : options.brokenEdgeIds instanceof Set
+        ? Array.from(options.brokenEdgeIds)
+        : [],
+  );
+
+  const stickies = [];
+  const capabilities = [];
+  const targets = [];
+
+  for (const n of list) {
+    if (!n || !n.id) continue;
+    const kind = String(n.kind || '').toLowerCase();
+    if (kind === 'sticky_note' || kind === 'stickynote') {
+      stickies.push(n);
+    } else if (kind === 'capability') {
+      capabilities.push(n);
+    } else if (kind === 'vision' || kind === 'goal') {
+      targets.push(n);
+    }
+  }
+
+  const desired = [];
+
+  for (const sticky of stickies) {
+    const sW = Number.isFinite(Number(sticky.width)) ? Number(sticky.width) : 220;
+    const sH = Number.isFinite(Number(sticky.height)) ? Number(sticky.height) : 160;
+    const sCx = (Number(sticky.x) || 0) + sW * 0.5;
+    const sCy = (Number(sticky.y) || 0) + sH * 0.5;
+    const stickyTags = Array.isArray(sticky.domainTags) ? sticky.domainTags.filter(Boolean) : [];
+    const candidates = [];
+
+    for (const target of targets) {
+      const edgeId = `auto-prox:${sticky.id}->${target.id}`;
+      if (brokenSet.has(edgeId)) continue;
+      const tW = Number.isFinite(Number(target.width)) ? Number(target.width) : 260;
+      const tH = Number.isFinite(Number(target.height)) ? Number(target.height) : 140;
+      const tCx = (Number(target.x) || 0) + tW * 0.5;
+      const tCy = (Number(target.y) || 0) + tH * 0.5;
+
+      const centerDist = Math.hypot(sCx - tCx, sCy - tCy);
+      const gapX = Math.max(0, Math.abs(sCx - tCx) - (sW + tW) * 0.5);
+      const gapY = Math.max(0, Math.abs(sCy - tCy) - (sH + tH) * 0.5);
+      const edgeGap = Math.hypot(gapX, gapY);
+      const spatialClose = edgeGap <= maxEdgeGap || centerDist <= maxCenterDistance;
+
+      let fabricSim = 0;
+      let fabricClose = false;
+      const targetTags = Array.isArray(target.domainTags) ? target.domainTags.filter(Boolean) : [];
+      if (fabric && stickyTags.length > 0 && targetTags.length > 0) {
+        const cmp = computeDistortedFabricSimilarity(
+          { nodeId: target.id, domainTags: targetTags },
+          stickyTags,
+          fabric,
+        );
+        fabricSim = cmp.similarity;
+        fabricClose =
+          cmp.similarity >= minFabricSimilarity ||
+          (cmp.fabricBoost >= emergentFabricBoost && cmp.similarity >= emergentFabricSimilarity);
+      }
+
+      const hasSemanticMismatch =
+        Boolean(fabric) && stickyTags.length > 0 && targetTags.length > 0 && fabricSim < 0.18;
+      if (fabricClose || (spatialClose && !hasSemanticMismatch)) {
+        candidates.push({ target, dist: centerDist, score: fabricSim });
+      }
+    }
+
+    candidates.sort((a, b) => a.dist - b.dist || b.score - a.score || a.target.id.localeCompare(b.target.id));
+    for (const { target } of candidates.slice(0, maxTargetsPerNote)) {
+      desired.push({
+        id: `auto-prox:${sticky.id}->${target.id}`,
+        scopeKey,
+        source: sticky.id,
+        target: target.id,
+        sourceHandle: 'out',
+        targetHandle: 'in-ctx',
+        label: sticky.noteType === 'rule_set' || sticky.noteType === 'guardrail' ? sticky.noteType : 'proximity',
+      });
+    }
+  }
+
+  for (const cap of capabilities) {
+    const cW = Number.isFinite(Number(cap.width)) ? Number(cap.width) : 210;
+    const cH = Number.isFinite(Number(cap.height)) ? Number(cap.height) : 108;
+    const cCx = (Number(cap.x) || 0) + cW * 0.5;
+    const cCy = (Number(cap.y) || 0) + cH * 0.5;
+    const capTags = Array.isArray(cap.domainTags) ? cap.domainTags.filter(Boolean) : [];
+    const candidates = [];
+
+    for (const target of targets) {
+      const edgeId = `auto-prox-cap:${cap.id}->${target.id}`;
+      if (brokenSet.has(edgeId)) continue;
+      const tW = Number.isFinite(Number(target.width)) ? Number(target.width) : 260;
+      const tH = Number.isFinite(Number(target.height)) ? Number(target.height) : 140;
+      const tCx = (Number(target.x) || 0) + tW * 0.5;
+      const tCy = (Number(target.y) || 0) + tH * 0.5;
+
+      const centerDist = Math.hypot(cCx - tCx, cCy - tCy);
+      const gapX = Math.max(0, Math.abs(cCx - tCx) - (cW + tW) * 0.5);
+      const gapY = Math.max(0, Math.abs(cCy - tCy) - (cH + tH) * 0.5);
+      const edgeGap = Math.hypot(gapX, gapY);
+      const spatialClose = edgeGap <= maxEdgeGap || centerDist <= maxCenterDistance;
+
+      let fabricSim = 0;
+      let fabricClose = false;
+      const targetTags = Array.isArray(target.domainTags) ? target.domainTags.filter(Boolean) : [];
+      if (fabric && capTags.length > 0 && targetTags.length > 0) {
+        const cmp = computeDistortedFabricSimilarity(
+          { nodeId: target.id, domainTags: targetTags },
+          capTags,
+          fabric,
+        );
+        fabricSim = cmp.similarity;
+        fabricClose =
+          cmp.similarity >= minFabricSimilarity ||
+          (cmp.fabricBoost >= emergentFabricBoost && cmp.similarity >= emergentFabricSimilarity);
+      }
+
+      const hasSemanticMismatch =
+        Boolean(fabric) && capTags.length > 0 && targetTags.length > 0 && fabricSim < 0.18;
+      if (fabricClose || (spatialClose && !hasSemanticMismatch)) {
+        candidates.push({ target, dist: centerDist, score: fabricSim });
+      }
+    }
+
+    candidates.sort((a, b) => a.dist - b.dist || b.score - a.score || a.target.id.localeCompare(b.target.id));
+    for (const { target } of candidates.slice(0, maxTargetsPerCapability)) {
+      desired.push({
+        id: `auto-prox-cap:${cap.id}->${target.id}`,
+        scopeKey,
+        source: cap.id,
+        target: target.id,
+        sourceHandle: 'out-cap:capabilities',
+        targetHandle: 'in-cap:capabilities',
+        label: 'proximity',
+      });
+    }
+  }
+
+  return desired;
 }
