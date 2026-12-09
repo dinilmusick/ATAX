@@ -88,6 +88,9 @@ import {
   computeScopeFabricAndGhostWires,
   reconcileScopeSemanticSpace,
   getWorkingBrainActiveContext,
+  setWorkingBrainAutoMountMode,
+  routeWorkingBrainMounts,
+  consolidateWorkingBrainToLongTerm,
   updateTaskStep,
   updateWorkflow,
 } from './visual-store.mjs';
@@ -1942,9 +1945,11 @@ export const visualTools = [
       description: S.optText('Optional Brain description', 512),
       color: S.optText('Optional hex accent color', 32),
       tags: { type: 'array', maxItems: 16, items: { type: 'string', maxLength: 80 }, description: 'Optional Brain tags' },
+      is_guardrail: S.bool('Mark as always-trigger Guardrail Brain with a lower 64D resonance threshold'),
+      trigger_threshold: { type: 'number', minimum: 0.15, maximum: 0.95, description: 'Optional custom 64D auto-mount resonance threshold (0.15..0.95)' },
     }, ['name']),
     async (args) => {
-      const brain = createBrain({ name: args.name, description: args.description, color: args.color, tags: args.tags });
+      const brain = createBrain({ name: args.name, description: args.description, color: args.color, tags: args.tags, isGuardrail: args.is_guardrail, triggerThreshold: args.trigger_threshold });
       return { created: true, brain, brains: listBrains() };
     }
   ),
@@ -2043,6 +2048,43 @@ export const visualTools = [
       tags: { type: 'array', maxItems: 16, items: { type: 'string', maxLength: 80 }, description: 'Optional tags' },
     }, ['name']),
     async (args) => promoteWorkingBrainToLongTerm({ name: args.name, description: args.description, color: args.color, tags: args.tags })
+  ),
+  tool(
+    'atax_visual_brain_working_route',
+    'Evaluate 64D semantic resonance across Long-Term Brains to auto-mount matching Brains into the Working Brain, decay/unmount stale auto-mounts, detect rule-set conflicts, or update auto_mount_mode (off | suggest | auto)',
+    'atax:write',
+    one('route working brain mounts', {
+      auto_mount_mode: { type: 'string', enum: ['off', 'suggest', 'auto'], description: 'Optional mode update: auto (mount & decay automatically), suggest (score only), or off' },
+      tags: { type: 'array', maxItems: 32, items: S.text('Signal tag', 80), description: 'Optional explicit semantic signal tags to route against' },
+      text: S.optText('Optional task/prompt text to extract semantic signal tags from', 1000),
+      focus_vision_id: S.optText('Optional Vision ID to focus on (switches mounted Brain mix to match this Vision)', 120),
+      dry_run: S.bool('Preview resonance scores and mount decisions without mutating Working Brain'),
+      override_signal_only: S.bool('Evaluate only the passed tags/text/focus_vision_id without merging existing Working Brain nodes'),
+    }, []),
+    async (args) => {
+      if (args.auto_mount_mode) {
+        setWorkingBrainAutoMountMode(args.auto_mount_mode);
+      }
+      return routeWorkingBrainMounts(
+        {
+          tags: args.tags,
+          text: args.text,
+          focusVisionId: args.focus_vision_id,
+          overrideSignalOnly: Boolean(args.override_signal_only),
+        },
+        { dryRun: Boolean(args.dry_run), persist: true },
+      );
+    }
+  ),
+  tool(
+    'atax_visual_brain_working_consolidate',
+    'Consolidate ("sleep" step) new memories, rule sets, voluntary wires, broken-proximity feedback, and 64D tag distortions from the Working Brain into an existing Long-Term Brain (supports dry_run preview)',
+    'atax:write',
+    one('consolidate working brain to long term', {
+      target_brain_id: S.optText('Target Long-Term Brain ID (defaults to highest-weight mounted Brain)', 120),
+      dry_run: S.bool('If true, return the diff preview without mutating the target Brain'),
+    }, []),
+    async (args) => consolidateWorkingBrainToLongTerm(args.target_brain_id || '', { dryRun: Boolean(args.dry_run) })
   ),
   tool(
     'atax_visual_brain_history_list',
