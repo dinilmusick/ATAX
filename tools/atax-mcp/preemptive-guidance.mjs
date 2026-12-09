@@ -119,6 +119,7 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null) 
   }
 
   const wbCtx = cortexState.workingBrainContext || null;
+  const routing = cortexState.routingSummary || null;
 
   return {
     workingBrain: working
@@ -127,12 +128,26 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null) 
           name: working.name,
           scopeKey: working.scopeKey,
           autoConnectProximity: wbCtx ? wbCtx.autoConnectProximity : true,
+          autoMountMode: working.autoMountMode || 'auto',
           mountedBrains: (working.mounts || []).map((m) => ({
             brainId: m.brainId,
             name: m.name,
             op: m.op,
             weight: m.weight,
+            source: m.source || 'manual',
+            ...(Number.isFinite(m.resonanceScore) ? { resonanceScore: m.resonanceScore } : {}),
+            ...(Number.isFinite(m.missedTurns) && m.missedTurns > 0 ? { missedTurns: m.missedTurns } : {}),
           })),
+          ...(routing
+            ? {
+                routing: {
+                  autoMounted: routing.autoMounted || [],
+                  decayed: routing.decayed || [],
+                  unmounted: routing.unmounted || [],
+                  ruleConflicts: routing.ruleConflicts || [],
+                },
+              }
+            : {}),
           activeMasks: (working.masks || [])
             .filter((mask) => mask.enabled !== false)
             .map((mask) => ({
