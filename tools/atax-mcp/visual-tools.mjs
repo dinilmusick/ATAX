@@ -268,6 +268,105 @@ async function hydrateWorkflowsFromSupabase(db) {
   }
 }
 
+function buildWorkflowExecutionGuidance(workflow, graph = null) {
+  const wf = workflow || graph?.workflow || {};
+  const capNodes = Array.isArray(graph?.capabilityNodes) ? graph.capabilityNodes : [];
+  const aspectNodes = Array.isArray(graph?.aspectNodes) ? graph.aspectNodes : [];
+  const branchNodes = Array.isArray(graph?.branchingNodes) ? graph.branchingNodes : [];
+  const subWorkflows = Array.isArray(graph?.subWorkflowNodes) ? graph.subWorkflowNodes : [];
+  const edges = Array.isArray(graph?.edges) ? graph.edges : [];
+  const status = String(wf.status || 'draft').toLowerCase();
+
+  const readinessWarnings = [];
+  if (status === 'draft') {
+    readinessWarnings.push('Workflow status is draft; review and validate steps before production execution.');
+  }
+  if (capNodes.length === 0 && subWorkflows.length === 0) {
+    readinessWarnings.push('Workflow has no executable capability or sub-workflow nodes.');
+  }
+  if ((capNodes.length + branchNodes.length + subWorkflows.length) > 1 && edges.length === 0) {
+    readinessWarnings.push('Workflow has multiple nodes with 0 edges; execution order is not explicitly wired.');
+  }
+
+  const executionSteps = [
+    ...capNodes.map((n, idx) => ({
+      step: idx + 1,
+      nodeId: n.id,
+      kind: 'capability',
+      label: n.label || n.capabilityName || n.capabilityId || n.id,
+      capabilityId: n.capabilityId || null,
+      inputs: n.inputs || {},
+      outputs: n.outputs || {},
+    })),
+    ...branchNodes.map((n, idx) => ({
+      step: capNodes.length + idx + 1,
+      nodeId: n.id,
+      kind: 'branch',
+      label: n.label || n.variant || 'branch',
+      variant: n.variant || null,
+    })),
+    ...subWorkflows.map((n, idx) => ({
+      step: capNodes.length + branchNodes.length + idx + 1,
+      nodeId: n.id,
+      kind: 'subworkflow',
+      label: n.label || n.targetWorkflowId || n.id,
+      targetWorkflowId: n.targetWorkflowId || null,
+    })),
+  ];
+
+  const executable = status === 'active' && (capNodes.length > 0 || subWorkflows.length > 0);
+  const readinessStatus = status === 'archived'
+    ? 'archived'
+    : executable && readinessWarnings.length === 0
+      ? 'ready'
+      : 'draft_incomplete';
+
+  return {
+    workflowId: wf.id || null,
+    name: wf.name || 'Unnamed Workflow',
+    status,
+    executable,
+    readinessStatus,
+    readinessWarnings,
+    trigger: wf.trigger || 'external_agent_invocation_or_worksocket',
+    preconditions: [
+      'Caller holds authorized ATAX MCP scopes for each referenced capability.',
+      ...(status !== 'active' ? ['Workflow should be promoted from draft to active after verification.'] : []),
+    ],
+    requiredContext: [
+      'Hydrate relevant Vision/Goal/Task context and applicable rule_sets via atax_domain_space_context_pack.',
+      ...(aspectNodes.length > 0 ? [`Inspect ${aspectNodes.length} workflow aspect node(s) for domain parameters.`] : []),
+    ],
+    relevantBrains: wf.brainIds || ['visions:root'],
+    executionSteps,
+    capabilities: capNodes.map((n) => ({
+      nodeId: n.id,
+      capabilityId: n.capabilityId || null,
+      label: n.label || n.capabilityName || n.capabilityId || n.id,
+    })),
+    inputsAndOutputs: {
+      inputs: wf.inputs || [],
+      outputs: wf.outputs || [],
+      edgeCount: edges.length,
+    },
+    failureHandling: {
+      strategy: 'fail_closed',
+      onError: 'Stop on failed step, record diagnostic memory via atax_domain_space_memory_store, and preserve or release WorkSocket claim cleanly.',
+    },
+    acceptanceCriteria: Array.isArray(wf.acceptanceCriteria) && wf.acceptanceCriteria.length > 0
+      ? wf.acceptanceCriteria
+      : ['All workflow steps complete without error', 'Outputs satisfy applicable rule_set constraints'],
+    verificationRequirements: [
+      'Verify outputs against acceptanceCriteria and applicable rule_sets.',
+      'Attach verification evidence before committing a WorkSocket.',
+    ],
+    persistenceRequirements: [
+      'Persist learned findings or failure diagnostics via atax_domain_space_memory_store.',
+      'Record WorkSocket completion evidence via atax_commit_socket.',
+    ],
+  };
+}
+
 export const visualTools = [
   // 1. Inspect live visual graph layout, hierarchy, and annotations
   tool(
@@ -1518,25 +1617,36 @@ export const visualTools = [
   // 27. Capability Workflows CRUD & Graph Nodes
   tool(
     'atax_workflow_list',
-    'List all visual capability workflows',
+    'List all visual capability workflows with readiness status and structured execution guidance',
     'atax:read',
     one('list workflows', {}),
     async (_args, db) => {
       await hydrateWorkflowsFromSupabase(db);
-      const workflows = listWorkflows();
+      const workflows = listWorkflows().map((wf) => {
+        let graph = null;
+        try { graph = getWorkflowGraph(wf.id); } catch {}
+        return {
+          ...wf,
+          executionGuidance: buildWorkflowExecutionGuidance(wf, graph),
+        };
+      });
       return { workflows, count: workflows.length };
     }
   ),
   tool(
     'atax_workflow_get',
-    'Inspect a capability workflow and all of its capability nodes, aspect nodes, sub-workflow nodes, branching nodes, annotations, and edges',
+    'Inspect a capability workflow, its nodes/edges, and full structured execution guidance (trigger, preconditions, steps, capabilities, I/O, failure handling, acceptance, verification, persistence)',
     'atax:read',
     one('get workflow graph', {
       id: S.text('Workflow ID', 120),
     }, ['id']),
     async (args, db) => {
       await hydrateWorkflowsFromSupabase(db);
-      return getWorkflowGraph(args.id);
+      const graph = getWorkflowGraph(args.id);
+      return {
+        ...graph,
+        executionGuidance: buildWorkflowExecutionGuidance(graph?.workflow, graph),
+      };
     }
   ),
   tool(
