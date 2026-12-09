@@ -4375,7 +4375,8 @@ export function getWorkingBrainActiveContext(options = {}) {
           title: note.name || (note.noteType === 'guardrail' ? 'Guardrail' : 'Rule Set'),
           rules: Array.isArray(note.rules) ? note.rules.slice(0, 12) : [],
           domainTags: note.domainTags || [],
-          sourceBrain: sourceBrainName,
+          sourceBrain: note.mountedFromBrainName || sourceBrainName,
+          ...(note.mountedFromBrainId ? { mountedFromBrainId: note.mountedFromBrainId } : {}),
         });
       } else {
         if (seenMemoryIds.has(note.id)) continue;
@@ -4386,20 +4387,49 @@ export function getWorkingBrainActiveContext(options = {}) {
           title: note.name || note.text?.slice(0, 48) || note.id,
           snippet: String(note.text || '').slice(0, 240),
           domainTags: note.domainTags || [],
-          sourceBrain: sourceBrainName,
+          sourceBrain: note.mountedFromBrainName || sourceBrainName,
+          ...(note.mountedFromBrainId ? { mountedFromBrainId: note.mountedFromBrainId } : {}),
         });
       }
     }
   };
 
+  // Working Brain keeps its own context space (memories & rule sets created in wb.scopeKey);
+  // mounted Long-Term Brains shape its 64D semantic distortion and are surfaced separately as preset influences.
   collectNotesFromScope(wb.scopeKey, wb.name || 'Working Brain');
-  for (const mount of wb.mounts || []) {
-    if (mount.op === 'subtract') continue;
+
+  const mountedPresetInfluences = (wb.mounts || []).map((mount) => {
     const targetBrain = getBrain(mount.brainId);
-    if (targetBrain?.scopeKey) {
-      collectNotesFromScope(targetBrain.scopeKey, targetBrain.name || mount.brainId);
-    }
-  }
+    const guardrailRuleSets = targetBrain?.scopeKey
+      ? (storeState.stickyNotes || [])
+          .filter(
+            (n) =>
+              n.scopeKey === targetBrain.scopeKey &&
+              !n.archived &&
+              !n.supersededBy &&
+              (n.noteType === 'rule_set' || n.noteType === 'guardrail'),
+          )
+          .slice(0, 6)
+          .map((n) => ({
+            id: n.id,
+            noteType: n.noteType,
+            title: n.name || (n.noteType === 'guardrail' ? 'Guardrail' : 'Rule Set'),
+            rules: Array.isArray(n.rules) ? n.rules.slice(0, 8) : [],
+            domainTags: n.domainTags || [],
+          }))
+      : [];
+    return {
+      brainId: mount.brainId,
+      name: targetBrain?.name || mount.name || mount.brainId,
+      op: mount.op,
+      weight: mount.weight,
+      source: mount.source || 'manual',
+      ...(Number.isFinite(mount.resonanceScore) ? { resonanceScore: mount.resonanceScore } : {}),
+      isGuardrail: Boolean(targetBrain?.isGuardrail),
+      tags: targetBrain?.tags || [],
+      ...(guardrailRuleSets.length > 0 ? { guardrailRuleSets } : {}),
+    };
+  });
 
   const warpPairs = (reconciled.fabric?.warpPairs || []).slice(0, 12).map((wp) => ({
     tagA: wp.tagA,
@@ -4416,6 +4446,7 @@ export function getWorkingBrainActiveContext(options = {}) {
     activeVisions: activeVisions.slice(0, 16),
     activeMemories: activeMemories.slice(0, 16),
     activeRuleSets: activeRuleSets.slice(0, 12),
+    mountedPresetInfluences,
     voluntaryWires: reconciled.voluntaryEdges.slice(0, 20).map((e) => ({
       id: e.id,
       source: e.source,
@@ -4463,9 +4494,10 @@ function clearScopeGraphData(scopeKey) {
   if (storeState.savedViewports?.[key]) delete storeState.savedViewports[key];
 }
 
-function hydrateScopeGraphData(targetScopeKey, graphSlice = {}) {
+function hydrateScopeGraphData(targetScopeKey, graphSlice = {}, options = {}) {
   const key = String(targetScopeKey || '');
   if (!key) return;
+  const stripMountProvenance = options.stripMountProvenance === true;
   clearScopeGraphData(key);
   if (graphSlice.viewport) {
     if (!storeState.savedViewports) storeState.savedViewports = {};
@@ -4484,7 +4516,15 @@ function hydrateScopeGraphData(targetScopeKey, graphSlice = {}) {
     }
   }
   const cloneScoped = (arr) =>
-    (Array.isArray(arr) ? arr : []).map((item) => ({ ...item, scopeKey: key }));
+    (Array.isArray(arr) ? arr : []).map((item) => {
+      const next = { ...item, scopeKey: key };
+      if (stripMountProvenance) {
+        delete next.mountedFromBrainId;
+        delete next.mountedFromBrainName;
+        delete next.mountedFromNodeId;
+      }
+      return next;
+    });
   if (Array.isArray(graphSlice.customNodes) && graphSlice.customNodes.length > 0) {
     storeState.customDomainNodes = [...(storeState.customDomainNodes || []), ...cloneScoped(graphSlice.customNodes)];
   }
@@ -4505,6 +4545,190 @@ function hydrateScopeGraphData(targetScopeKey, graphSlice = {}) {
   }
 }
 
+/**
+ * Materializes a mounted Long-Term Brain's reusable Visions, Goals, Tasks, Sticky Notes,
+ * voluntary node flows (edges), capabilities, group boxes, and flow-control nodes into
+ * the Working Brain so they are immediately live in both the UI canvas and MCP context.
+ */
+function materializeMountedBrainIntoWorking(wbScopeKey, sourceBrain) {
+  if (!wbScopeKey || !sourceBrain?.id || !sourceBrain?.scopeKey) return;
+  if (sourceBrain.scopeKey === wbScopeKey) return;
+  const bId = sourceBrain.id;
+  const bName = sourceBrain.name || bId;
+  const prefix = `mnt:${bId}:`;
+
+  // Idempotent: skip if this Long-Term Brain's items are already materialized in wbScopeKey
+  const alreadyPresent =
+    (storeState.customDomainNodes || []).some((n) => n.scopeKey === wbScopeKey && n.mountedFromBrainId === bId) ||
+    (storeState.stickyNotes || []).some((n) => n.scopeKey === wbScopeKey && n.mountedFromBrainId === bId) ||
+    (storeState.customEdges || []).some((e) => e.scopeKey === wbScopeKey && e.mountedFromBrainId === bId) ||
+    (storeState.attachedCapabilities || []).some((c) => c.scopeKey === wbScopeKey && c.mountedFromBrainId === bId) ||
+    (storeState.branchingNodes || []).some((b) => b.scopeKey === wbScopeKey && b.mountedFromBrainId === bId);
+  if (alreadyPresent) return;
+
+  const cloneScopeItems = (srcScope, dstScope) => {
+    const idMap = new Map();
+    const mapId = (origId) => {
+      if (!origId) return origId;
+      if (idMap.has(origId)) return idMap.get(origId);
+      const mapped = `${prefix}${origId}`;
+      idMap.set(origId, mapped);
+      return mapped;
+    };
+
+    const srcCustom = (storeState.customDomainNodes || []).filter((n) => n.scopeKey === srcScope);
+    const srcStickies = (storeState.stickyNotes || []).filter((n) => n.scopeKey === srcScope && !n.archived && !n.supersededBy);
+    const srcCaps = (storeState.attachedCapabilities || []).filter((c) => c.scopeKey === srcScope);
+    const srcGroups = (storeState.groupBoxes || []).filter((g) => g.scopeKey === srcScope);
+    const srcBranches = (storeState.branchingNodes || []).filter((b) => b.scopeKey === srcScope);
+    const srcEdges = (storeState.customEdges || []).filter(
+      (e) => e.scopeKey === srcScope && !String(e.id || '').startsWith('auto-prox:') && !String(e.id || '').startsWith('auto-prox-cap:'),
+    );
+
+    const existingNodeIds = new Set((storeState.customDomainNodes || []).map((n) => n.id));
+    const clonedVisions = [];
+    const clonedGoals = [];
+
+    for (const n of srcCustom) {
+      const newId = mapId(n.id);
+      if (existingNodeIds.has(newId)) continue;
+      existingNodeIds.add(newId);
+      storeState.customDomainNodes.push({
+        ...n,
+        id: newId,
+        scopeKey: dstScope,
+        mountedFromBrainId: bId,
+        mountedFromBrainName: bName,
+        mountedFromNodeId: n.id,
+      });
+      if (n.domainKind === 'vision') clonedVisions.push({ origId: n.id, newId });
+      if (n.domainKind === 'goal') clonedGoals.push({ origId: n.id, newId });
+    }
+
+    const existingStickyIds = new Set((storeState.stickyNotes || []).map((n) => n.id));
+    for (const n of srcStickies) {
+      const newId = mapId(n.id);
+      if (existingStickyIds.has(newId)) continue;
+      existingStickyIds.add(newId);
+      storeState.stickyNotes.push({
+        ...n,
+        id: newId,
+        scopeKey: dstScope,
+        mountedFromBrainId: bId,
+        mountedFromBrainName: bName,
+        mountedFromNodeId: n.id,
+      });
+    }
+
+    const existingCapIds = new Set((storeState.attachedCapabilities || []).map((c) => c.id));
+    for (const c of srcCaps) {
+      const newId = mapId(c.id);
+      if (existingCapIds.has(newId)) continue;
+      existingCapIds.add(newId);
+      storeState.attachedCapabilities.push({
+        ...c,
+        id: newId,
+        scopeKey: dstScope,
+        mountedFromBrainId: bId,
+        mountedFromBrainName: bName,
+        mountedFromNodeId: c.id,
+      });
+    }
+
+    const existingGroupIds = new Set((storeState.groupBoxes || []).map((g) => g.id));
+    for (const g of srcGroups) {
+      const newId = mapId(g.id);
+      if (existingGroupIds.has(newId)) continue;
+      existingGroupIds.add(newId);
+      storeState.groupBoxes.push({
+        ...g,
+        id: newId,
+        scopeKey: dstScope,
+        mountedFromBrainId: bId,
+        mountedFromBrainName: bName,
+        mountedFromNodeId: g.id,
+      });
+    }
+
+    const existingBranchIds = new Set((storeState.branchingNodes || []).map((b) => b.id));
+    for (const b of srcBranches) {
+      const newId = mapId(b.id);
+      if (existingBranchIds.has(newId)) continue;
+      existingBranchIds.add(newId);
+      storeState.branchingNodes.push({
+        ...b,
+        id: newId,
+        scopeKey: dstScope,
+        mountedFromBrainId: bId,
+        mountedFromBrainName: bName,
+        mountedFromNodeId: b.id,
+      });
+    }
+
+    const existingEdgeIds = new Set((storeState.customEdges || []).map((e) => e.id));
+    for (const e of srcEdges) {
+      const newId = `${prefix}${e.id}`;
+      if (existingEdgeIds.has(newId)) continue;
+      existingEdgeIds.add(newId);
+      storeState.customEdges.push({
+        ...e,
+        id: newId,
+        scopeKey: dstScope,
+        source: idMap.get(e.source) || e.source,
+        target: idMap.get(e.target) || e.target,
+        mountedFromBrainId: bId,
+        mountedFromBrainName: bName,
+        mountedFromNodeId: e.id,
+      });
+    }
+
+    // Recursively bring in Goals inside mounted Visions and Tasks inside mounted Goals
+    for (const v of clonedVisions) {
+      cloneScopeItems(`visions:vision:${v.origId}`, `visions:vision:${v.newId}`);
+    }
+    for (const g of clonedGoals) {
+      cloneScopeItems(`visions:goal:${g.origId}`, `visions:goal:${g.newId}`);
+    }
+  };
+
+  cloneScopeItems(sourceBrain.scopeKey, wbScopeKey);
+}
+
+/**
+ * Cleanly removes items materialized from a specific Long-Term Brain when unmounted,
+ * switched to subtract, or evicted by attention decay, without touching native Working Brain work.
+ */
+function removeMountedBrainItemsFromWorking(wbScopeKey, sourceBrainId) {
+  if (!wbScopeKey || !sourceBrainId) return;
+  const bId = String(sourceBrainId);
+  const removedNodeIds = new Set();
+
+  const isTargetMounted = (item) => item && item.mountedFromBrainId === bId;
+  for (const n of storeState.customDomainNodes || []) {
+    if (isTargetMounted(n)) removedNodeIds.add(n.id);
+  }
+  for (const n of storeState.stickyNotes || []) {
+    if (isTargetMounted(n)) removedNodeIds.add(n.id);
+  }
+  for (const c of storeState.attachedCapabilities || []) {
+    if (isTargetMounted(c)) removedNodeIds.add(c.id);
+  }
+  for (const b of storeState.branchingNodes || []) {
+    if (isTargetMounted(b)) removedNodeIds.add(b.id);
+  }
+
+  if (removedNodeIds.size === 0 && !(storeState.customEdges || []).some(isTargetMounted)) return;
+
+  storeState.customDomainNodes = (storeState.customDomainNodes || []).filter((n) => !isTargetMounted(n));
+  storeState.stickyNotes = (storeState.stickyNotes || []).filter((n) => !isTargetMounted(n));
+  storeState.attachedCapabilities = (storeState.attachedCapabilities || []).filter((c) => !isTargetMounted(c));
+  storeState.groupBoxes = (storeState.groupBoxes || []).filter((g) => !isTargetMounted(g));
+  storeState.branchingNodes = (storeState.branchingNodes || []).filter((b) => !isTargetMounted(b));
+  storeState.customEdges = (storeState.customEdges || []).filter(
+    (e) => !isTargetMounted(e) && !removedNodeIds.has(e.source) && !removedNodeIds.has(e.target),
+  );
+}
+
 function createFreshWorkingBrainRecord(overrides = {}) {
   const now = new Date().toISOString();
   const id = overrides.id || randomShortId('working');
@@ -4513,7 +4737,7 @@ function createFreshWorkingBrainRecord(overrides = {}) {
     name: typeof overrides.name === 'string' && overrides.name.trim() ? overrides.name.trim().slice(0, 120) : 'Working Brain',
     description: typeof overrides.description === 'string'
       ? overrides.description.trim().slice(0, 512)
-      : 'Temporary short-term workspace composing mounted long-term Brain distortions.',
+      : 'Active temporary workspace shaped by mounted Long-Term Brain presets. Save useful Working Brains as new presets for future similar work.',
     kind: 'working',
     scopeKey: `${WORKING_BRAIN_SCOPE_PREFIX}${id}`,
     color: typeof overrides.color === 'string' && overrides.color.trim() ? overrides.color.trim().slice(0, 32) : '#38BDF8',
@@ -4609,6 +4833,13 @@ export function mountBrainIntoWorking(input = {}) {
   } else {
     wb.mounts.push(mount);
   }
+  // Loading/mounting a Long-Term Brain (+add) brings its reusable Visions, Sticky Notes,
+  // Goals, and Node Flows into the Working Brain; switching to subtract removes them.
+  if (mount.op === 'add') {
+    materializeMountedBrainIntoWorking(wb.scopeKey, target);
+  } else {
+    removeMountedBrainItemsFromWorking(wb.scopeKey, target.id);
+  }
   wb.updatedAt = new Date().toISOString();
   saveStoreToDisk();
   return getWorkingBrain();
@@ -4619,6 +4850,7 @@ export function unmountBrainFromWorking(brainId) {
   const cleanId = String(brainId || '').trim();
   const before = wb.mounts.length;
   wb.mounts = wb.mounts.filter((m) => m.brainId !== cleanId);
+  removeMountedBrainItemsFromWorking(wb.scopeKey, cleanId);
   if (wb.mounts.length !== before) {
     wb.updatedAt = new Date().toISOString();
     saveStoreToDisk();
@@ -4746,19 +4978,31 @@ export function promoteWorkingBrainToLongTerm(input = {}) {
     description,
     color: input.color || wb.color || '#10B981',
     tags,
+    isGuardrail: Boolean(input.isGuardrail ?? input.is_guardrail),
+    triggerThreshold: input.triggerThreshold ?? input.trigger_threshold,
   });
 
-  // Preserve the Working Brain's graph slice inside the newly created Long-Term Brain
+  // Preserve the Working Brain's graph slice (including reused flows & new work) and broken-proximity feedback inside the newly saved Long-Term Brain preset
   if (def?.graph) {
-    hydrateScopeGraphData(created.scopeKey, def.graph);
+    hydrateScopeGraphData(created.scopeKey, def.graph, { stripMountProvenance: true });
   }
-  // Record mount lineage (with weights) and semantic zone masks on the stored Long-Term Brain record
+  for (const b of listBrokenProximityEdges(wb.scopeKey)) {
+    breakProximityEdge({
+      scopeKey: created.scopeKey,
+      source: b.source,
+      target: b.target,
+      kind: b.kind,
+      reason: b.reason || `Saved from Working Brain ${wb.id}`,
+    });
+  }
+  // Record provenance, mount lineage (with weights), and semantic zone masks on the saved Long-Term Brain preset
   const idx = (storeState.brains || []).findIndex((b) => b.id === created.id);
-  if (idx >= 0 && ((Array.isArray(wb.mounts) && wb.mounts.length > 0) || (Array.isArray(wb.masks) && wb.masks.length > 0))) {
+  if (idx >= 0) {
     storeState.brains[idx] = {
       ...storeState.brains[idx],
-      mounts: (wb.mounts || []).map((m) => ({ ...m })),
-      masks: (wb.masks || []).map((m) => ({ ...m })),
+      promotedFromWorkingBrainId: wb.id,
+      ...(Array.isArray(wb.mounts) && wb.mounts.length > 0 ? { mounts: wb.mounts.map((m) => ({ ...m })) } : {}),
+      ...(Array.isArray(wb.masks) && wb.masks.length > 0 ? { masks: wb.masks.map((m) => ({ ...m })) } : {}),
       updatedAt: new Date().toISOString(),
     };
   }
@@ -5043,6 +5287,15 @@ export function routeWorkingBrainMounts(signal = {}, options = {}) {
     }
 
     if (changed) {
+      // Materialize newly auto-mounted Long-Term Brains' reusable Visions, Sticky Notes & Node Flows
+      for (const am of autoMounted) {
+        const srcBrain = getBrain(am.brainId);
+        if (srcBrain) materializeMountedBrainIntoWorking(wb.scopeKey, srcBrain);
+      }
+      // Cleanly remove items from auto-unmounted (decayed) Long-Term Brains while preserving native Working Brain work
+      for (const um of unmounted) {
+        removeMountedBrainItemsFromWorking(wb.scopeKey, um.brainId);
+      }
       wb.mounts = nextMounts;
       wb.updatedAt = now;
       if (persist) saveStoreToDisk();
@@ -5121,19 +5374,18 @@ export function consolidateWorkingBrainToLongTerm(targetBrainId = '', options = 
   const wb = ensureWorkingBrainRecord();
   const dryRun = options.dryRun === true;
 
-  let resolvedTargetId = String(targetBrainId || '').trim();
+  const resolvedTargetId = String(targetBrainId || '').trim();
   if (!resolvedTargetId) {
-    const sortedMounts = [...(wb.mounts || [])]
-      .filter((m) => m.op !== 'subtract')
-      .sort((a, b) => (Number(b.weight) || 0) - (Number(a.weight) || 0));
-    resolvedTargetId = sortedMounts[0]?.brainId || DEFAULT_BRAIN_ID;
+    throw new Error(
+      'An explicit targetBrainId is required to update an existing Long-Term Brain preset. To save this Working Brain as a new reusable Long-Term Brain preset, use promoteWorkingBrainToLongTerm instead.',
+    );
   }
   const targetBrain = getBrain(resolvedTargetId);
   if (!targetBrain) throw new Error(`Target Long-Term Brain not found: ${resolvedTargetId}`);
   const targetScope = targetBrain.scopeKey || DEFAULT_BRAIN_SCOPE_KEY;
 
   const wbNotes = (storeState.stickyNotes || []).filter(
-    (n) => n.scopeKey === wb.scopeKey && !n.archived && !n.supersededBy,
+    (n) => n.scopeKey === wb.scopeKey && !n.archived && !n.supersededBy && n.mountedFromBrainId !== targetBrain.id,
   );
   const existingTargetNotes = (storeState.stickyNotes || []).filter(
     (n) => n.scopeKey === targetScope && !n.archived,
@@ -5146,7 +5398,11 @@ export function consolidateWorkingBrainToLongTerm(targetBrainId = '', options = 
   );
 
   const wbVoluntaryEdges = (storeState.customEdges || []).filter(
-    (e) => e.scopeKey === wb.scopeKey && !e.id.startsWith('auto-prox:') && !e.id.startsWith('auto-prox-cap:'),
+    (e) =>
+      e.scopeKey === wb.scopeKey &&
+      !e.id.startsWith('auto-prox:') &&
+      !e.id.startsWith('auto-prox-cap:') &&
+      e.mountedFromBrainId !== targetBrain.id,
   );
   const existingTargetEdges = (storeState.customEdges || []).filter((e) => e.scopeKey === targetScope);
   const existingEdgePairs = new Set(existingTargetEdges.map((e) => `${e.source}->${e.target}`));
