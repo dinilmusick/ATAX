@@ -36,6 +36,9 @@ import {
   unmountBrainFromWorking,
   ejectWorkingBrain,
   promoteWorkingBrainToLongTerm,
+  setWorkingBrainAutoMountMode,
+  routeWorkingBrainMounts,
+  consolidateWorkingBrainToLongTerm,
   listWorkingBrainHistory,
   restoreWorkingBrainFromHistory,
   upsertWorkingBrainMask,
@@ -259,6 +262,52 @@ export async function dispatchDomainSpaceRequest(
       return { status: 201, body: result };
     } catch (err) {
       return { status: 400, body: { error: err instanceof Error ? err.message : 'Unable to promote working brain.' } };
+    }
+  }
+
+  // 1b-6b. POST /api/domain-space/brains/working/route
+  if (url.pathname === '/api/domain-space/brains/working/route' && method === 'POST') {
+    let payload: Record<string, unknown> = {};
+    try { payload = (await request.json()) as Record<string, unknown>; } catch { payload = {}; }
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    try {
+      const modeVal = typeof payload.autoMountMode === 'string' ? payload.autoMountMode : typeof payload.auto_mount_mode === 'string' ? payload.auto_mount_mode : null;
+      if (modeVal && ['off', 'suggest', 'auto'].includes(modeVal)) {
+        setWorkingBrainAutoMountMode(modeVal);
+      }
+      const result = routeWorkingBrainMounts(
+        {
+          tags: Array.isArray(payload.tags) ? payload.tags : undefined,
+          text: typeof payload.text === 'string' ? payload.text : undefined,
+          focusVisionId: typeof payload.focusVisionId === 'string' ? payload.focusVisionId : typeof payload.focus_vision_id === 'string' ? payload.focus_vision_id : undefined,
+          overrideSignalOnly: Boolean(payload.overrideSignalOnly ?? payload.override_signal_only),
+        },
+        { dryRun: Boolean(payload.dryRun ?? payload.dry_run), persist: true },
+      );
+      if (result.changed || modeVal) {
+        await persistVisualStateToSupabase(env).catch(() => undefined);
+      }
+      return { status: 200, body: result };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Unable to route working brain mounts.' } };
+    }
+  }
+
+  // 1b-6c. POST /api/domain-space/brains/working/consolidate
+  if (url.pathname === '/api/domain-space/brains/working/consolidate' && method === 'POST') {
+    let payload: Record<string, unknown> = {};
+    try { payload = (await request.json()) as Record<string, unknown>; } catch { payload = {}; }
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    try {
+      const targetId = String(payload.targetBrainId || payload.target_brain_id || '').trim();
+      const dryRun = Boolean(payload.dryRun ?? payload.dry_run);
+      const result = consolidateWorkingBrainToLongTerm(targetId, { dryRun });
+      if (!dryRun) {
+        await persistVisualStateToSupabase(env).catch(() => undefined);
+      }
+      return { status: 200, body: result };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Unable to consolidate working brain.' } };
     }
   }
 
