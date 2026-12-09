@@ -100,6 +100,322 @@ function normalizeMetrics(raw = {}) {
   };
 }
 
+const PRIORITY_RANK = Object.freeze({ critical: 4, high: 3, medium: 2, normal: 2, low: 1 });
+
+function normalizePriority(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw >= 80) return 'critical';
+    if (raw >= 60) return 'high';
+    if (raw >= 30) return 'medium';
+    return 'low';
+  }
+  const s = String(raw || '').trim().toLowerCase();
+  if (['critical', 'p0', 'urgent'].includes(s)) return 'critical';
+  if (['high', 'p1'].includes(s)) return 'high';
+  if (['medium', 'normal', 'p2'].includes(s)) return 'medium';
+  if (['low', 'p3'].includes(s)) return 'low';
+  return 'medium';
+}
+
+function extractDependenciesAndBlockers(node, nodesById = new Map()) {
+  const meta = node?.metadata && typeof node.metadata === 'object' ? node.metadata : {};
+  const rawDeps = Array.isArray(node?.dependencies)
+    ? node.dependencies
+    : Array.isArray(meta.dependencies)
+      ? meta.dependencies
+      : Array.isArray(meta.dependsOn)
+        ? meta.dependsOn
+        : [];
+  const rawBlockers = Array.isArray(node?.blockers)
+    ? node.blockers
+    : Array.isArray(meta.blockers)
+      ? meta.blockers
+      : [];
+
+  const dependencies = rawDeps.map((d) => (typeof d === 'string' ? d : String(d?.id ?? d?.nodeKey ?? d?.socketId ?? ''))).filter(Boolean);
+  const blockers = [];
+  for (const b of rawBlockers) {
+    if (typeof b === 'string' && b.trim()) {
+      blockers.push({ id: b.trim(), status: 'blocked', reason: b.trim() });
+    } else if (b && typeof b === 'object') {
+      const bStatus = String(b.status || 'blocked').toLowerCase();
+      if (bStatus !== 'completed' && bStatus !== 'resolved') {
+        blockers.push({
+          id: String(b.id ?? b.nodeKey ?? b.reason ?? 'blocker'),
+          status: bStatus,
+          reason: String(b.reason ?? b.title ?? b.id ?? 'Unresolved blocker'),
+        });
+      }
+    }
+  }
+  for (const depId of dependencies) {
+    const depNode = nodesById.get(depId) || [...nodesById.values()].find((n) => n.nodeKey === depId);
+    if (depNode && depNode.status !== 'completed') {
+      blockers.push({
+        id: depNode.id,
+        nodeKey: depNode.nodeKey,
+        title: depNode.title,
+        status: depNode.status,
+        reason: `Waiting on dependency "${depNode.title || depNode.nodeKey}" (${depNode.status})`,
+      });
+    }
+  }
+  return { dependencies, blockers };
+}
+
+export function isWorkSocketClaimable(node, nowMs = Date.now(), nodesById = new Map()) {
+  if (!node || typeof node !== 'object') return false;
+  const status = String(node.status || '').trim().toLowerCase();
+  if (['blocked', 'completed', 'failed', 'cancelled', 'archived', 'draft'].includes(status)) {
+    return false;
+  }
+  const { blockers } = extractDependenciesAndBlockers(node, nodesById);
+  if (blockers.length > 0) return false;
+
+  if (status === 'ready' || status === 'queued') return true;
+  if (status === 'decomposing' && Boolean(node.autoDecompose ?? node.auto_decompose) && !(node.claimToken ?? node.claim_token)) {
+    return true;
+  }
+  const claimExpiresAt = node.claimExpiresAt ?? node.claim_expires_at ?? null;
+  if ((status === 'in_progress' || status === 'decomposing') && claimExpiresAt && Date.parse(claimExpiresAt) < nowMs) {
+    return true;
+  }
+  return false;
+}
+
+export function reconcileGraphMetrics(nodes = [], readySockets = [], rawMetrics = {}, nowMs = Date.now(), includeSockets = true) {
+  const nodesById = new Map();
+  for (const n of nodes) {
+    if (n && n.id) nodesById.set(n.id, n);
+  }
+  for (const s of readySockets) {
+    if (s && s.id && !nodesById.has(s.id)) nodesById.set(s.id, s);
+  }
+
+  const authoritativeReadySockets = includeSockets
+    ? readySockets.filter((s) => isWorkSocketClaimable(s, nowMs, nodesById))
+    : [];
+
+  const metrics = normalizeMetrics(rawMetrics);
+  if (includeSockets) {
+    metrics.readySocketsCount = authoritativeReadySockets.length;
+  } else if (nodes.length > 0) {
+    metrics.readySocketsCount = nodes.filter((n) => isWorkSocketClaimable(n, nowMs, nodesById)).length;
+  }
+  return { readySockets: authoritativeReadySockets, metrics };
+}
+
+export function discoverWorkSocketsProjection({
+  rawSockets = [],
+  graphNodes = [],
+  graphMetrics = null,
+  filters = {},
+  principal = null,
+  nowMs = Date.now(),
+} = {}) {
+  const nodesById = new Map();
+  const normalizedNodes = [];
+  for (const raw of graphNodes) {
+    const n = raw && raw.nodeKey ? raw : normalizeNode(raw);
+    if (n) {
+      normalizedNodes.push(n);
+      nodesById.set(n.id, n);
+    }
+  }
+
+  const mergedByKey = new Map();
+
+  for (const n of normalizedNodes) {
+    const meta = n.metadata && typeof n.metadata === 'object' ? n.metadata : {};
+    const { dependencies, blockers } = extractDependenciesAndBlockers(n, nodesById);
+    const claimable = isWorkSocketClaimable(n, nowMs, nodesById);
+    const leaseExpired = Boolean(n.claimExpiresAt && Date.parse(n.claimExpiresAt) < nowMs);
+    const hasClaim = Boolean(n.claimedBy || n.claimToken || n.claimedAt);
+    const isAdminOrOwner = Boolean(
+      principal && (
+        (Array.isArray(principal.scopes) && principal.scopes.includes('atax:admin')) ||
+        (principal.id && n.claimedBy && principal.id === n.claimedBy)
+      )
+    );
+    const domainTags = Array.isArray(meta.domainTags)
+      ? meta.domainTags.map(String)
+      : Array.isArray(meta.tags)
+        ? meta.tags.map(String)
+        : [];
+    const intelligenceRequirement = meta.intelligenceRequirement && typeof meta.intelligenceRequirement === 'object'
+      ? meta.intelligenceRequirement
+      : { minimum: Number(meta.minimumIntelligence ?? 0) };
+    const priority = normalizePriority(meta.priority ?? n.priority);
+
+    const record = {
+      id: n.id,
+      socketId: n.id,
+      nodeKey: n.nodeKey,
+      socketType: n.level,
+      level: n.level,
+      socketKind: n.socketKind,
+      title: n.title,
+      description: n.description,
+      systemKey: n.systemKey || 'atax',
+      status: n.status,
+      priority,
+      priorityRank: PRIORITY_RANK[priority] ?? 2,
+      domainTags,
+      dependencies,
+      blockers,
+      isBlocked: blockers.length > 0 || n.status === 'blocked',
+      claimable,
+      claim: hasClaim && filters.includeClaims !== false ? {
+        claimedBy: n.claimedBy ?? null,
+        claimedAt: n.claimedAt ?? null,
+        claimExpiresAt: n.claimExpiresAt ?? null,
+        leaseExpired,
+        ...(isAdminOrOwner && n.claimToken ? { claimToken: n.claimToken } : {}),
+      } : null,
+      intelligenceRequirement,
+      minimumIntelligence: Number(intelligenceRequirement?.minimum ?? 0),
+      deadlineAt: meta.deadlineAt ?? meta.deadline_at ?? null,
+      parentId: n.parentId ?? null,
+      updatedAt: n.updatedAt,
+      source: 'work_nodes',
+    };
+    mergedByKey.set(`${n.level}:${n.id}`, record);
+    if (n.nodeKey) mergedByKey.set(`${n.level}:${n.nodeKey}`, record);
+  }
+
+  for (const s of (Array.isArray(rawSockets) ? rawSockets : [])) {
+    if (!s || typeof s !== 'object') continue;
+    const sType = String(s.socket_type ?? s.socketType ?? 'task').toLowerCase();
+    const sId = String(s.socket_id ?? s.socketId ?? s.id ?? '');
+    if (!sId) continue;
+    const lookupKey = `${sType}:${sId}`;
+    const existing = mergedByKey.get(lookupKey);
+    const meta = s.metadata && typeof s.metadata === 'object' ? s.metadata : {};
+    const intelReq = s.intelligence_requirement ?? s.intelligenceRequirement ?? {};
+    const minIntel = Number(intelReq?.minimum ?? 0);
+    const deadlineAt = s.deadline_at ?? s.deadlineAt ?? null;
+
+    if (existing) {
+      existing.intelligenceRequirement = Object.keys(intelReq).length ? intelReq : existing.intelligenceRequirement;
+      existing.minimumIntelligence = Math.max(existing.minimumIntelligence, minIntel);
+      existing.deadlineAt = deadlineAt ?? existing.deadlineAt;
+      existing.source = 'work_nodes+atax_work_sockets';
+    } else {
+      const status = String(s.status ?? 'ready').toLowerCase();
+      const { dependencies, blockers } = extractDependenciesAndBlockers({ metadata: meta, status }, nodesById);
+      const claimable = isWorkSocketClaimable({ status, metadata: meta }, nowMs, nodesById);
+      const priority = normalizePriority(meta.priority);
+      const record = {
+        id: sId,
+        socketId: sId,
+        nodeKey: String(meta.nodeKey ?? sId),
+        socketType: sType,
+        level: ['vision', 'goal', 'task'].includes(sType) ? sType : 'task',
+        socketKind: sType === 'task' ? 'execute' : 'decompose',
+        title: String(meta.title ?? sId),
+        description: String(meta.description ?? ''),
+        systemKey: String(meta.systemKey ?? meta.system ?? 'atax'),
+        status,
+        priority,
+        priorityRank: PRIORITY_RANK[priority] ?? 2,
+        domainTags: Array.isArray(meta.domainTags) ? meta.domainTags.map(String) : Array.isArray(meta.tags) ? meta.tags.map(String) : [],
+        dependencies,
+        blockers,
+        isBlocked: blockers.length > 0 || status === 'blocked',
+        claimable,
+        claim: null,
+        intelligenceRequirement: intelReq,
+        minimumIntelligence: minIntel,
+        deadlineAt,
+        parentId: s.parent_socket_id ?? s.parentSocketId ?? null,
+        updatedAt: String(s.updated_at ?? s.updatedAt ?? new Date(nowMs).toISOString()),
+        source: 'atax_work_sockets',
+      };
+      mergedByKey.set(lookupKey, record);
+    }
+  }
+
+  let items = [...new Set(mergedByKey.values())];
+
+  const totalClaimable = items.filter((item) => item.claimable).length;
+  const totalBlocked = items.filter((item) => item.isBlocked).length;
+
+  const socketTypeFilter = filters.socketType ? String(filters.socketType).trim().toLowerCase() : null;
+  const systemFilter = (filters.systemKey ?? filters.system) ? String(filters.systemKey ?? filters.system).trim().toLowerCase() : null;
+  const priorityFilter = filters.priority ? normalizePriority(filters.priority) : null;
+  const statusFilter = filters.status ? String(filters.status).trim().toLowerCase() : null;
+  const readyOnly = filters.readyOnly !== undefined ? Boolean(filters.readyOnly) : (!statusFilter || statusFilter === 'ready');
+  const minIntelFilter = filters.minimumIntelligence !== undefined ? Number(filters.minimumIntelligence) : 0;
+  const deadlineBeforeMs = filters.deadlineBefore ? Date.parse(String(filters.deadlineBefore)) : null;
+  const domainQuery = (filters.domain ?? filters.context) ? String(filters.domain ?? filters.context).trim().toLowerCase() : null;
+
+  items = items.filter((item) => {
+    if (socketTypeFilter && item.socketType !== socketTypeFilter) return false;
+    if (systemFilter && item.systemKey.toLowerCase() !== systemFilter) return false;
+    if (priorityFilter && item.priority !== priorityFilter) return false;
+    if (statusFilter && statusFilter !== 'all') {
+      if (statusFilter === 'ready') {
+        if (!item.claimable) return false;
+      } else if (item.status !== statusFilter) {
+        return false;
+      }
+    } else if (readyOnly && !item.claimable) {
+      return false;
+    }
+    if (minIntelFilter > 0 && item.minimumIntelligence < minIntelFilter) return false;
+    if (deadlineBeforeMs && Number.isFinite(deadlineBeforeMs)) {
+      if (item.deadlineAt && Date.parse(item.deadlineAt) > deadlineBeforeMs) return false;
+    }
+    if (domainQuery) {
+      const tokens = domainQuery.split(/\s+/).filter(Boolean);
+      const haystack = [
+        item.title,
+        item.description,
+        item.systemKey,
+        item.nodeKey,
+        ...item.domainTags,
+      ].join(' ').toLowerCase();
+      if (!tokens.some((tok) => haystack.includes(tok))) return false;
+    }
+    return true;
+  });
+
+  items.sort((a, b) => {
+    const aHasDeadline = a.deadlineAt ? 0 : 1;
+    const bHasDeadline = b.deadlineAt ? 0 : 1;
+    if (aHasDeadline !== bHasDeadline) return aHasDeadline - bHasDeadline;
+    if (a.deadlineAt && b.deadlineAt) {
+      const diff = Date.parse(a.deadlineAt) - Date.parse(b.deadlineAt);
+      if (diff !== 0) return diff;
+    }
+    if (b.priorityRank !== a.priorityRank) return b.priorityRank - a.priorityRank;
+    if (b.minimumIntelligence !== a.minimumIntelligence) return b.minimumIntelligence - a.minimumIntelligence;
+    return String(a.updatedAt).localeCompare(String(b.updatedAt));
+  });
+
+  const total = items.length;
+  const limit = Math.min(Math.max(Number(filters.limit ?? 20), 1), 100);
+  const offset = Math.max(Number(filters.offset ?? 0), 0);
+  const page = items.slice(offset, offset + limit);
+  const hasMore = offset + page.length < total;
+
+  return {
+    sockets: page,
+    total,
+    limit,
+    offset,
+    hasMore,
+    nextOffset: hasMore ? offset + page.length : null,
+    metrics: {
+      ...(graphMetrics ? normalizeMetrics(graphMetrics) : {}),
+      readySocketsCount: totalClaimable,
+      blockedSocketsCount: totalBlocked,
+      matchedSocketsCount: total,
+    },
+    projectionVersion: 'worksocket-proj-v2',
+  };
+}
+
 export class NodeOrchestrator {
   /**
    * @param {object} [options]
@@ -157,12 +473,7 @@ export class NodeOrchestrator {
   }
 
   _isSocketClaimable(node, nowMs = Date.now()) {
-    if (node.status === 'ready') return true;
-    if (node.status === 'decomposing' && node.autoDecompose && !node.claimToken) return true;
-    if ((node.status === 'in_progress' || node.status === 'decomposing') && node.claimExpiresAt) {
-      return Date.parse(node.claimExpiresAt) < nowMs;
-    }
-    return false;
+    return isWorkSocketClaimable(node, nowMs, this.nodes);
   }
 
   _rollupParentInMemory(startParentId) {
@@ -386,13 +697,13 @@ export class NodeOrchestrator {
         include_sockets_in: includeSockets,
       });
       const nodes = (Array.isArray(res?.nodes) ? res.nodes : []).map(normalizeNode).filter(Boolean);
-      const readySockets = (Array.isArray(res?.ready_sockets) ? res.ready_sockets : []).map(normalizeNode).filter(Boolean);
-      const metrics = normalizeMetrics(res?.metrics);
+      const rawReadySockets = (Array.isArray(res?.ready_sockets) ? res.ready_sockets : []).map(normalizeNode).filter(Boolean);
+      const reconciled = reconcileGraphMetrics(nodes, rawReadySockets, res?.metrics, Date.now(), includeSockets);
       return {
         nodes,
         tree: buildNodeTree(nodes),
-        readySockets,
-        metrics,
+        readySockets: reconciled.readySockets,
+        metrics: reconciled.metrics,
       };
     }
 
