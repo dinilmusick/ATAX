@@ -3,6 +3,8 @@ import { inspectSupabaseConnection } from './supabaseVault.ts';
 export const REALTIME_TABLES = [
   'atax_agent_instances',
   'atax_workers',
+  'atax_local_workers',
+  'atax_local_worker_jobs',
   'atax_work_triggers',
   'atax_work_sockets',
   'visions',

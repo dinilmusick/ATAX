@@ -22,6 +22,7 @@ TOKEN_FILE="${HOME}/.atax-worker-token"
 
 ATAX_WORKSPACE_DIR="${ATAX_WORKSPACE_DIR:-${HOME}/atax-workspaces}"
 ATAX_SERVER_URL="${ATAX_SERVER_URL:-https://atax.dextro1n1laevo.workers.dev}"
+ATAX_SERVER_URLS="${ATAX_SERVER_URLS:-https://atax.dextro1n1laevo.workers.dev,https://atax.todadjp.workers.dev}"
 DRAIN_FILE="${ATAX_DRAIN_FILE:-${ATAX_WORKSPACE_DIR}/.atax-worker-drain}"
 PID_FILE="${ATAX_PID_FILE:-${ATAX_WORKSPACE_DIR}/.atax-worker.pid}"
 STATE_FILE="${ATAX_STATE_FILE:-${ATAX_WORKSPACE_DIR}/.atax-worker-state.json}"
@@ -299,14 +300,32 @@ show_status() {
   fi
 
   if [[ -f "${TOKEN_FILE}" ]] && command -v curl >/dev/null 2>&1; then
-    local tok server_url
+    local tok urls_csv
     tok="$(tr -d '[:space:]' < "${TOKEN_FILE}")"
-    server_url="$(read_state_field serverUrl)"
-    server_url="${server_url:-${ATAX_SERVER_URL}}"
+    urls_csv="$(read_state_field serverUrls)"
+    if [[ -z "${urls_csv}" ]]; then
+      urls_csv="${ATAX_SERVER_URLS}"
+    else
+      local node_bin
+      node_bin="$(find_node || true)"
+      if [[ -n "${node_bin}" && -f "${STATE_FILE}" ]]; then
+        urls_csv="$("${node_bin}" -e 'const fs=require("node:fs");try{const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));process.stdout.write((d.serverUrls||[]).join(","));}catch{}' "${STATE_FILE}" 2>/dev/null || echo "${ATAX_SERVER_URLS}")"
+      fi
+    fi
     if [[ -n "${tok}" ]]; then
-      echo "==> Server registration (${server_url}/api/local-workers):"
-      curl -fsS --max-time 10 -H "Authorization: Bearer ${tok}" "${server_url%/}/api/local-workers" || true
-      echo ""
+      IFS=',' read -r -a url_arr <<< "${urls_csv}"
+      for u in "${url_arr[@]}"; do
+        u="${u// /}"
+        u="${u%/}"
+        [[ -z "$u" ]] && continue
+        local resp
+        resp="$(curl -fsS --max-time 10 -H "Authorization: Bearer ${tok}" "${u}/api/local-workers" 2>/dev/null || true)"
+        if [[ -n "${resp}" ]]; then
+          echo "==> Server registration (${u}/api/local-workers):"
+          echo "${resp}"
+          break
+        fi
+      done
     fi
   fi
 }

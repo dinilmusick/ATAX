@@ -704,7 +704,132 @@ export function createLedgerDb(config, fetcher = fetch, allowlist = CANONICAL_RP
     }
   }
 
-  return { rpc, skills, skill, request, ping, storage };
+  /**
+   * Opens an authenticated Supabase Realtime WebSocket subscription for postgres_changes
+   * while keeping baseUrl and apiKey strictly encapsulated inside this closure.
+   * @param {{ tables: string[], onChange?: (evt: any) => void, onOpen?: () => void, onClose?: () => void, onError?: (err: any) => void }} opts
+   */
+  async function openRealtimeChannel(opts) {
+    const tables = Array.isArray(opts?.tables) ? opts.tables.filter((t) => typeof t === 'string' && /^[a-z0-9_]+$/i.test(t)) : [];
+    const parsed = new URL(baseUrl);
+    const wsProto = parsed.protocol === 'http:' ? 'ws:' : 'wss:';
+    const wsUrl = `${wsProto}//${parsed.host}/realtime/v1/websocket?apikey=${encodeURIComponent(apiKey)}&vsn=1.0.0`;
+
+    let ws;
+    if (typeof WebSocket !== 'undefined') {
+      ws = new WebSocket(wsUrl);
+    } else {
+      const httpProto = parsed.protocol === 'http:' ? 'http:' : 'https:';
+      const httpUrl = `${httpProto}//${parsed.host}/realtime/v1/websocket?apikey=${encodeURIComponent(apiKey)}&vsn=1.0.0`;
+      const resp = await fetcher(httpUrl, {
+        headers: {
+          Upgrade: 'websocket',
+          apikey: apiKey,
+          Authorization: `Bearer ${apiKey}`,
+        },
+      });
+      if (!resp?.webSocket) {
+        throw new LedgerError('Unable to establish Supabase Realtime WebSocket', 'REALTIME_UNAVAILABLE', 503);
+      }
+      ws = resp.webSocket;
+      ws.accept?.();
+    }
+
+    let closed = false;
+    let heartbeatId = null;
+    let hbRef = 2;
+
+    const cleanup = () => {
+      if (closed) return;
+      closed = true;
+      if (heartbeatId !== null) {
+        clearInterval(heartbeatId);
+        heartbeatId = null;
+      }
+      try {
+        ws.close();
+      } catch {
+        // ignore close errors
+      }
+    };
+
+    const sendJoin = () => {
+      if (closed) return;
+      ws.send(JSON.stringify({
+        topic: 'realtime:public',
+        event: 'phx_join',
+        payload: {
+          config: {
+            broadcast: { self: false },
+            presence: { key: '' },
+            postgres_changes: tables.map((table) => ({
+              event: '*',
+              schema: 'public',
+              table,
+            })),
+          },
+          access_token: apiKey,
+        },
+        ref: '1',
+      }));
+      opts?.onOpen?.();
+    };
+
+    if (ws.readyState === 1) {
+      sendJoin();
+    } else {
+      ws.addEventListener('open', sendJoin, { once: true });
+    }
+
+    heartbeatId = setInterval(() => {
+      if (closed || ws.readyState !== 1) return;
+      try {
+        ws.send(JSON.stringify({
+          topic: 'phoenix',
+          event: 'heartbeat',
+          payload: {},
+          ref: String(hbRef++),
+        }));
+      } catch {
+        cleanup();
+      }
+    }, 25000);
+    heartbeatId.unref?.();
+
+    ws.addEventListener('message', (evt) => {
+      if (closed) return;
+      try {
+        const raw = typeof evt.data === 'string' ? evt.data : String(evt.data);
+        const msg = JSON.parse(raw);
+        if (msg?.event === 'postgres_changes' && msg?.payload?.data) {
+          const change = msg.payload.data;
+          opts?.onChange?.({
+            table: change.table || '',
+            eventType: change.type || 'UPDATE',
+            record: change.record ?? null,
+            oldRecord: change.old_record ?? null,
+            commitTimestamp: change.commit_timestamp ?? new Date().toISOString(),
+          });
+        }
+      } catch {
+        // ignore malformed frames
+      }
+    });
+
+    ws.addEventListener('close', () => {
+      cleanup();
+      opts?.onClose?.();
+    });
+
+    ws.addEventListener('error', (err) => {
+      opts?.onError?.(err);
+      cleanup();
+    });
+
+    return { close: cleanup };
+  }
+
+  return { rpc, skills, skill, request, ping, storage, openRealtimeChannel };
 }
 
 /**

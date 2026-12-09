@@ -23,7 +23,7 @@ curl -fsSL https://raw.githubusercontent.com/dinilmusick/ATAX/main/local-worker/
 ```
 
 Useful options:
-- `--server-url <url>` — ATAX Worker URL (defaults to `https://atax.dextro1n1laevo.workers.dev`)
+- `--server-urls <u1,u2,...>` — Comma-separated ATAX Worker URLs (or repeat `--server-url`). Defaults to the known Workers (`https://atax.dextro1n1laevo.workers.dev,https://atax.todadjp.workers.dev`); once connected to any healthy Worker, the daemon subscribes to Supabase Realtime push events (`GET /api/local-workers/events`, zero polling), auto-discovers all active Workers registered in Supabase (`public.atax_workers` via `GET /api/local-workers/fleet` + Realtime events), and fails over automatically on disconnects or errors.
 - `--id <worker-id>` — Custom worker ID (defaults to `<hostname>-<os>-<arch>`)
 - `--dir <path>` — Custom ATAX repo path (defaults to current checkout or `~/ATAX`)
 - `--system` — (Linux) Install system-wide `/etc/systemd/system/atax-local-worker.service`

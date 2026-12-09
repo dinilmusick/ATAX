@@ -18,6 +18,10 @@ function json(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: safeHeaders });
 }
 
+function encodeSse(event, data) {
+  return encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
 function timingSafeEqualHex(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
   let diff = 0;
@@ -105,10 +109,175 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       return json({ providerId: 'local_daemon', workers });
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/local-workers/fleet') {
+      const discovered = await store.listFleetUrls();
+      const selfOrigin = url.origin.startsWith('https://') ? url.origin.replace(/\/+$/, '') : '';
+      const fleetUrls = Array.from(new Set([...(selfOrigin ? [selfOrigin] : []), ...discovered]));
+      return json({ ok: true, fleetUrls });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/local-workers/events') {
+      const workerId = String(url.searchParams.get('workerId') || '').trim().slice(0, 80);
+      const discovered = await store.listFleetUrls();
+      const selfOrigin = url.origin.startsWith('https://') ? url.origin.replace(/\/+$/, '') : '';
+      const initialFleetUrls = Array.from(new Set([...(selfOrigin ? [selfOrigin] : []), ...discovered]));
+      const hasQueuedJob = await store.hasQueuedJob(workerId).catch(() => false);
+      const useRealtime = typeof env?.__ledgerDb?.openRealtimeChannel === 'function' && !env?.__localWorkerMemoryStore;
+
+      let closed = false;
+      let keepaliveId = null;
+      let realtimeSub = null;
+      let memoryUnsub = null;
+
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        if (keepaliveId !== null) {
+          clearInterval(keepaliveId);
+          keepaliveId = null;
+        }
+        if (realtimeSub) {
+          try { realtimeSub.close(); } catch {}
+          realtimeSub = null;
+        }
+        if (memoryUnsub) {
+          try { memoryUnsub(); } catch {}
+          memoryUnsub = null;
+        }
+      };
+
+      const stream = new ReadableStream({
+        async start(controller) {
+          const safeSend = (chunk) => {
+            if (closed) return;
+            try {
+              controller.enqueue(chunk);
+            } catch {
+              cleanup();
+            }
+          };
+
+          const handleChange = (change) => {
+            const table = change?.table || '';
+            const rec = change?.record || null;
+            if (table === 'atax_workers') {
+              const appUrl = typeof rec?.app_url === 'string' ? rec.app_url.trim().replace(/\/+$/, '') : '';
+              if (!appUrl && !rec) return;
+              safeSend(encodeSse('fleet_event', {
+                table,
+                eventType: change.eventType || 'UPDATE',
+                appUrl,
+                status: rec?.status || null,
+                ts: change.commitTimestamp || new Date().toISOString(),
+              }));
+              return;
+            }
+            if (table === 'atax_local_worker_jobs') {
+              const pref = rec?.preferred_worker_id || null;
+              const owner = rec?.worker_id || null;
+              if (workerId && pref && pref !== workerId && owner !== workerId) return;
+              safeSend(encodeSse('job_event', {
+                table,
+                eventType: change.eventType || 'UPDATE',
+                jobId: rec?.job_id || null,
+                status: rec?.status || null,
+                cancelRequested: Boolean(rec?.cancel_requested),
+                preferredWorkerId: pref,
+                workerId: owner,
+                ts: change.commitTimestamp || new Date().toISOString(),
+              }));
+              return;
+            }
+            if (table === 'atax_local_workers') {
+              safeSend(encodeSse('worker_event', {
+                table,
+                eventType: change.eventType || 'UPDATE',
+                workerId: rec?.worker_id || null,
+                status: rec?.status || null,
+                ts: change.commitTimestamp || new Date().toISOString(),
+              }));
+            }
+          };
+
+          req.signal?.addEventListener('abort', () => {
+            cleanup();
+            try { controller.close(); } catch {}
+          }, { once: true });
+
+          keepaliveId = setInterval(() => {
+            safeSend(encoder.encode(': keepalive\n\n'));
+          }, 25_000);
+          keepaliveId.unref?.();
+
+          if (useRealtime) {
+            try {
+              realtimeSub = await env.__ledgerDb.openRealtimeChannel({
+                tables: ['atax_workers', 'atax_local_workers', 'atax_local_worker_jobs'],
+                onOpen: () => {
+                  safeSend(encodeSse('connected', {
+                    mode: 'supabase_realtime',
+                    workerId: workerId || null,
+                    fleetUrls: initialFleetUrls,
+                    hasQueuedJob,
+                    ts: new Date().toISOString(),
+                  }));
+                },
+                onChange: handleChange,
+                onClose: () => {
+                  cleanup();
+                  try { controller.close(); } catch {}
+                },
+                onError: () => {
+                  safeSend(encodeSse('stream_error', {
+                    message: 'Supabase Realtime WebSocket disconnected',
+                    ts: new Date().toISOString(),
+                  }));
+                  cleanup();
+                  try { controller.close(); } catch {}
+                },
+              });
+            } catch (err) {
+              safeSend(encodeSse('stream_error', {
+                message: err instanceof Error ? err.message : 'Unable to connect to Supabase Realtime',
+                ts: new Date().toISOString(),
+              }));
+              cleanup();
+              try { controller.close(); } catch {}
+            }
+          } else {
+            memoryUnsub = store.subscribe(handleChange);
+            safeSend(encodeSse('connected', {
+              mode: 'memory_events',
+              workerId: workerId || null,
+              fleetUrls: initialFleetUrls,
+              hasQueuedJob,
+              ts: new Date().toISOString(),
+            }));
+          }
+        },
+        cancel() {
+          cleanup();
+        },
+      });
+
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-cache, no-transform',
+          connection: 'keep-alive',
+          'x-content-type-options': 'nosniff',
+        },
+      });
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/local-workers/register') {
       const body = await readJson(req);
       const worker = await store.registerWorker(body);
-      return json({ ok: true, worker });
+      const discovered = await store.listFleetUrls();
+      const selfOrigin = url.origin.startsWith('https://') ? url.origin.replace(/\/+$/, '') : '';
+      const fleetUrls = Array.from(new Set([...(selfOrigin ? [selfOrigin] : []), ...discovered]));
+      return json({ ok: true, worker, fleetUrls });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/local-workers/heartbeat') {

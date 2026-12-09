@@ -31,13 +31,13 @@ export const localWorkerTools = [
         type: 'integer',
         minimum: 15,
         maximum: 3600,
-        description: 'Heartbeat staleness threshold in seconds (default 90).',
+        description: 'Optional heartbeat staleness threshold in seconds (omit to use event-driven online/offline status).',
       },
     }),
     async (args, _db, _principal, ctx) => {
       const store = createLocalWorkerStore(ctx.env, ctx.fetcher);
       const workers = await store.listWorkers({
-        staleAfterSeconds: args?.staleAfterSeconds ?? 90,
+        staleAfterSeconds: args?.staleAfterSeconds ?? null,
       });
       return {
         providerId: 'local_daemon',

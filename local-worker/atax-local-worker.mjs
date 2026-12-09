@@ -14,7 +14,27 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 
-const SERVER_URL = String(process.env.ATAX_SERVER_URL || 'http://127.0.0.1:8787').trim().replace(/\/+$/, '');
+function normalizeServerUrlList(rawValues) {
+  const seen = new Set();
+  const list = [];
+  for (const raw of rawValues) {
+    for (const part of String(raw || '').split(/[\s,]+/)) {
+      const cleaned = part.trim().replace(/\/+$/, '');
+      if (!cleaned || seen.has(cleaned)) continue;
+      if (!/^https?:\/\/.+/.test(cleaned)) continue;
+      seen.add(cleaned);
+      list.push(cleaned);
+    }
+  }
+  return list;
+}
+
+const SEED_SERVER_URLS = (() => {
+  const parsed = normalizeServerUrlList([process.env.ATAX_SERVER_URLS, process.env.ATAX_SERVER_URL]);
+  return parsed.length > 0 ? parsed : ['http://127.0.0.1:8787'];
+})();
+const FLEET_DISCOVERY_ENABLED = String(process.env.ATAX_FLEET_DISCOVERY || 'true').toLowerCase() !== 'false';
+const FLEET_REFRESH_MS = Math.max(30_000, Number(process.env.ATAX_FLEET_REFRESH_MS || 5 * 60_000));
 const WORKER_TOKEN = String(process.env.ATAX_WORKER_TOKEN || '').trim();
 const WORKER_ID = String(process.env.ATAX_WORKER_ID || `${os.hostname().replace(/[^a-zA-Z0-9._-]/g, '-')}`).slice(0, 80);
 const WORKSPACE_ROOT = path.resolve(process.env.ATAX_WORKSPACE_DIR || path.join(os.homedir(), 'atax-workspaces'));
@@ -28,6 +48,9 @@ const STATE_FILE = path.resolve(process.env.ATAX_STATE_FILE || path.join(WORKSPA
 
 fs.mkdirSync(WORKSPACE_ROOT, { recursive: true });
 
+let candidateUrls = [...SEED_SERVER_URLS];
+let activeServerUrl = candidateUrls[0];
+let nextUrlCursor = 0;
 let stopping = false;
 let drainSignaled = false;
 let forceStopping = false;
@@ -35,6 +58,9 @@ let activeChild = null;
 let activeJobId = null;
 let cancelRequested = false;
 let sleepWake = null;
+let streamAbort = null;
+let claimLoopPromise = null;
+let claimAgain = false;
 
 function isDrainFilePresent() {
   try {
@@ -53,7 +79,8 @@ function writeWorkerState(status, extra = {}) {
     const payload = {
       pid: process.pid,
       workerId: WORKER_ID,
-      serverUrl: SERVER_URL,
+      serverUrl: activeServerUrl,
+      serverUrls: candidateUrls,
       status,
       currentJobId: activeJobId,
       draining: isDraining(),
@@ -87,6 +114,12 @@ function cleanupRuntimeFiles() {
 }
 
 function wakeLoop() {
+  if (streamAbort) {
+    try {
+      streamAbort.abort();
+    } catch {}
+    streamAbort = null;
+  }
   if (typeof sleepWake === 'function') {
     const fn = sleepWake;
     sleepWake = null;
@@ -114,24 +147,87 @@ function buildHeaders() {
   return headers;
 }
 
-async function apiPost(endpoint, body) {
-  const res = await fetch(`${SERVER_URL}${endpoint}`, {
-    method: 'POST',
-    headers: buildHeaders(),
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(20_000),
-  });
-  const text = await res.text();
-  let data = null;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    data = { raw: text };
+function mergeFleetUrls(fleetUrls, { removeUrl = null } = {}) {
+  if (!FLEET_DISCOVERY_ENABLED) return;
+  let next = [...candidateUrls];
+  if (removeUrl) {
+    const cleanedRemove = String(removeUrl).trim().replace(/\/+$/, '');
+    if (cleanedRemove && !SEED_SERVER_URLS.includes(cleanedRemove)) {
+      next = next.filter((u) => u !== cleanedRemove);
+    }
   }
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status} ${endpoint}: ${data?.error || text.slice(0, 160)}`);
+  if (Array.isArray(fleetUrls) && fleetUrls.length > 0) {
+    const discovered = normalizeServerUrlList(fleetUrls);
+    if (discovered.length > 0) {
+      next = normalizeServerUrlList([...next, ...discovered]);
+    }
   }
-  return data;
+  if (next.length > 0) {
+    const changed = next.length !== candidateUrls.length || next.some((u, i) => u !== candidateUrls[i]);
+    candidateUrls = next;
+    if (!candidateUrls.includes(activeServerUrl)) {
+      activeServerUrl = candidateUrls[0];
+    }
+    if (changed) {
+      console.log(`[atax-local-worker] updated ATAX Worker fleet (${candidateUrls.length}): ${candidateUrls.join(', ')}`);
+      writeWorkerState(activeJobId ? 'busy' : isDraining() ? 'draining' : 'idle');
+    }
+  }
+}
+
+async function apiRequest(method, endpoint, body, { rotate = false } = {}) {
+  const urls = candidateUrls.length > 0 ? candidateUrls : SEED_SERVER_URLS;
+  let startIdx = 0;
+  if (rotate && urls.length > 1) {
+    startIdx = nextUrlCursor % urls.length;
+    nextUrlCursor = (nextUrlCursor + 1) % urls.length;
+  } else {
+    const activeIdx = urls.indexOf(activeServerUrl);
+    startIdx = activeIdx >= 0 ? activeIdx : 0;
+  }
+
+  let lastError = null;
+  for (let offset = 0; offset < urls.length; offset += 1) {
+    const baseUrl = urls[(startIdx + offset) % urls.length];
+    try {
+      const res = await fetch(`${baseUrl}${endpoint}`, {
+        method,
+        headers: buildHeaders(),
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(20_000),
+      });
+      const text = await res.text();
+      let data = null;
+      try {
+        data = text ? JSON.parse(text) : null;
+      } catch {
+        data = { raw: text };
+      }
+      if (res.ok) {
+        activeServerUrl = baseUrl;
+        return data;
+      }
+      const err = new Error(`HTTP ${res.status} ${endpoint} (${baseUrl}): ${data?.error || text.slice(0, 160)}`);
+      if (res.status === 400 || res.status === 403) {
+        throw err;
+      }
+      lastError = err;
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error(String(err));
+      if (lastError.message.startsWith('HTTP 400 ') || lastError.message.startsWith('HTTP 403 ')) {
+        throw lastError;
+      }
+    }
+  }
+  throw lastError || new Error(`All ATAX server URLs failed for ${endpoint}`);
+}
+
+async function apiPost(endpoint, body, opts = {}) {
+  return apiRequest('POST', endpoint, body, opts);
+}
+
+async function apiGet(endpoint, opts = {}) {
+  return apiRequest('GET', endpoint, undefined, opts);
 }
 
 export function resolveSafeRepoDir(repoName, workspaceRoot = WORKSPACE_ROOT) {
@@ -325,23 +421,31 @@ async function executeJob(job) {
 
 async function register() {
   const capabilities = detectCapabilities();
-  await apiPost('/api/local-workers/register', {
-    workerId: WORKER_ID,
-    hostname: os.hostname(),
-    platform: process.platform,
-    arch: process.arch,
-    osRelease: os.release(),
-    cpus: os.cpus().length,
-    workspaceRoot: WORKSPACE_ROOT,
-    capabilities,
-    metadata: {
-      nodeVersion: process.version,
-      sharedPnpmStore: Boolean(PNPM_STORE_DIR),
-      sharedBunCache: Boolean(BUN_CACHE_DIR),
+  const regRes = await apiPost(
+    '/api/local-workers/register',
+    {
+      workerId: WORKER_ID,
+      hostname: os.hostname(),
+      platform: process.platform,
+      arch: process.arch,
+      osRelease: os.release(),
+      cpus: os.cpus().length,
+      workspaceRoot: WORKSPACE_ROOT,
+      capabilities,
+      metadata: {
+        nodeVersion: process.version,
+        sharedPnpmStore: Boolean(PNPM_STORE_DIR),
+        sharedBunCache: Boolean(BUN_CACHE_DIR),
+        eventDriven: true,
+      },
     },
-  });
+    { rotate: true }
+  );
+  if (Array.isArray(regRes?.fleetUrls)) {
+    mergeFleetUrls(regRes.fleetUrls);
+  }
   console.log(
-    `[atax-local-worker] registered "${WORKER_ID}" (${process.platform}/${process.arch}) -> ${SERVER_URL} (capabilities: ${capabilities.join(', ')})`
+    `[atax-local-worker] registered "${WORKER_ID}" (${process.platform}/${process.arch}) via ${activeServerUrl} (fleet: ${candidateUrls.join(', ')}; capabilities: ${capabilities.join(', ')})`
   );
 }
 
@@ -372,16 +476,190 @@ async function sleep(ms) {
   });
 }
 
+function triggerClaimLoop(onAuthLost) {
+  if (isDraining()) return;
+  if (claimLoopPromise) {
+    claimAgain = true;
+    return;
+  }
+  claimLoopPromise = (async () => {
+    do {
+      claimAgain = false;
+      while (!isDraining()) {
+        const poll = await apiPost('/api/local-workers/poll', { workerId: WORKER_ID }, { rotate: true });
+        if (poll?.cancelJobId && activeChild) {
+          cancelRequested = true;
+          activeChild.kill('SIGTERM');
+        }
+        if (!poll?.job) break;
+        console.log(`[atax-local-worker] claimed job ${poll.job.job_id} (${poll.job.repo_name}@${poll.job.ref})`);
+        await executeJob(poll.job);
+      }
+    } while (claimAgain && !isDraining());
+  })()
+    .catch((err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('HTTP 404') && typeof onAuthLost === 'function') {
+        onAuthLost();
+      } else {
+        console.error(`[atax-local-worker] job claim error: ${msg}`);
+      }
+    })
+    .finally(() => {
+      claimLoopPromise = null;
+    });
+}
+
+function handleSseEvent(eventName, rawData, onAuthLost) {
+  let data = null;
+  try {
+    data = rawData ? JSON.parse(rawData) : null;
+  } catch {
+    return;
+  }
+  if (!data) return;
+
+  if (eventName === 'connected') {
+    if (Array.isArray(data.fleetUrls)) {
+      mergeFleetUrls(data.fleetUrls);
+    }
+    writeWorkerState(activeJobId ? 'busy' : isDraining() ? 'draining' : 'idle', {
+      eventMode: data.mode || 'sse',
+    });
+    if (data.hasQueuedJob && !isDraining()) {
+      triggerClaimLoop(onAuthLost);
+    }
+    return;
+  }
+
+  if (eventName === 'fleet_event') {
+    const appUrl = typeof data.appUrl === 'string' ? data.appUrl.trim().replace(/\/+$/, '') : '';
+    if (appUrl) {
+      if (data.status === 'disabled') {
+        mergeFleetUrls(null, { removeUrl: appUrl });
+      } else {
+        console.log(`[atax-local-worker] Realtime fleet event (${data.eventType}): ${appUrl}`);
+        mergeFleetUrls([appUrl]);
+      }
+    }
+    return;
+  }
+
+  if (eventName === 'job_event') {
+    if (data.cancelRequested && activeJobId && data.jobId === activeJobId && activeChild) {
+      cancelRequested = true;
+      activeChild.kill('SIGTERM');
+      return;
+    }
+    if (data.status === 'queued' && !isDraining()) {
+      triggerClaimLoop(onAuthLost);
+    }
+    return;
+  }
+
+  if (eventName === 'stream_error') {
+    throw new Error(data.message || 'Realtime stream error');
+  }
+}
+
+async function listenEventStream(onAuthLost) {
+  const urls = candidateUrls.length > 0 ? candidateUrls : SEED_SERVER_URLS;
+  const startIdx = urls.length > 1 ? nextUrlCursor % urls.length : 0;
+  if (urls.length > 1) nextUrlCursor = (nextUrlCursor + 1) % urls.length;
+
+  let res = null;
+  let connectedUrl = null;
+  let lastErr = null;
+  const endpoint = `/api/local-workers/events?workerId=${encodeURIComponent(WORKER_ID)}`;
+
+  for (let offset = 0; offset < urls.length; offset += 1) {
+    if (isDraining()) return;
+    const baseUrl = urls[(startIdx + offset) % urls.length];
+    const ac = new AbortController();
+    streamAbort = ac;
+    const connectTimer = setTimeout(() => ac.abort(), 20_000);
+    try {
+      const candidateRes = await fetch(`${baseUrl}${endpoint}`, {
+        method: 'GET',
+        headers: { accept: 'text/event-stream', ...(WORKER_TOKEN ? { authorization: `Bearer ${WORKER_TOKEN}` } : {}) },
+        signal: ac.signal,
+      });
+      clearTimeout(connectTimer);
+      if (candidateRes.ok && candidateRes.body) {
+        res = candidateRes;
+        connectedUrl = baseUrl;
+        activeServerUrl = baseUrl;
+        break;
+      }
+      const errText = await candidateRes.text().catch(() => '');
+      lastErr = new Error(`HTTP ${candidateRes.status} ${endpoint} (${baseUrl}): ${errText.slice(0, 160)}`);
+      ac.abort();
+      if (candidateRes.status === 400 || candidateRes.status === 403) throw lastErr;
+    } catch (err) {
+      clearTimeout(connectTimer);
+      if (isDraining()) return;
+      lastErr = err instanceof Error ? err : new Error(String(err));
+    }
+  }
+
+  if (!res || !res.body) {
+    streamAbort = null;
+    throw lastErr || new Error('Unable to open ATAX local-worker event stream');
+  }
+
+  console.log(`[atax-local-worker] subscribed to Realtime events via ${connectedUrl}`);
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+
+  try {
+    while (!isDraining()) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let sepIdx;
+      while ((sepIdx = buffer.indexOf('\n\n')) !== -1) {
+        const block = buffer.slice(0, sepIdx);
+        buffer = buffer.slice(sepIdx + 2);
+        if (!block.trim() || block.startsWith(':')) continue;
+        let eventName = 'message';
+        const dataLines = [];
+        for (const line of block.split(/\r?\n/)) {
+          if (line.startsWith('event:')) eventName = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+        }
+        if (dataLines.length > 0) {
+          handleSseEvent(eventName, dataLines.join('\n'), onAuthLost);
+        }
+      }
+    }
+  } finally {
+    streamAbort = null;
+    try { reader.cancel().catch(() => {}); } catch {}
+  }
+}
+
 async function runLoop() {
   let registered = false;
-  let backoffMs = POLL_INTERVAL_MS;
+  let backoffMs = Math.min(POLL_INTERVAL_MS, 2_000);
   let offlineMarkedForDrain = false;
+
+  // Watch local drain file so `touch .atax-worker-drain` wakes SSE without network traffic
+  const drainWatcher = setInterval(() => {
+    if (isDrainFilePresent() && streamAbort) {
+      wakeLoop();
+    }
+  }, 500);
+  drainWatcher.unref?.();
 
   writePidFile();
   writeWorkerState('starting');
 
   while (!stopping) {
     if (isDraining()) {
+      if (claimLoopPromise) {
+        await claimLoopPromise.catch(() => {});
+      }
       if (registered && !offlineMarkedForDrain) {
         await markOffline();
         offlineMarkedForDrain = true;
@@ -390,7 +668,6 @@ async function runLoop() {
       if (stopping) break;
       await sleep(500);
       if (!isDraining()) {
-        // Drain file was removed without stopping the process; re-register cleanly.
         registered = false;
         offlineMarkedForDrain = false;
         writeWorkerState('starting');
@@ -403,27 +680,32 @@ async function runLoop() {
         await register();
         registered = true;
         offlineMarkedForDrain = false;
-        backoffMs = POLL_INTERVAL_MS;
+        backoffMs = Math.min(POLL_INTERVAL_MS, 2_000);
         writeWorkerState('idle');
-      }
-      const poll = await apiPost('/api/local-workers/poll', { workerId: WORKER_ID });
-      backoffMs = POLL_INTERVAL_MS;
-
-      if (poll?.cancelJobId && activeChild) {
-        cancelRequested = true;
-        activeChild.kill('SIGTERM');
-      } else if (poll?.job) {
-        console.log(`[atax-local-worker] claimed job ${poll.job.job_id} (${poll.job.repo_name}@${poll.job.ref})`);
-        await executeJob(poll.job);
+        triggerClaimLoop(() => {
+          registered = false;
+          wakeLoop();
+        });
       }
 
+      await listenEventStream(() => {
+        registered = false;
+        wakeLoop();
+      });
+
+      if (claimLoopPromise) {
+        await claimLoopPromise.catch(() => {});
+      }
       if (stopping) break;
       if (isDraining()) continue;
-      await sleep(POLL_INTERVAL_MS);
+
+      // SSE stream closed cleanly (e.g. edge worker recycle); reconnect promptly.
+      await sleep(1_000);
     } catch (err) {
+      if (isDraining()) continue;
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.includes('HTTP 404')) registered = false;
-      console.error(`[atax-local-worker] poll error: ${msg}; retrying in ${backoffMs}ms`);
+      console.error(`[atax-local-worker] event stream error: ${msg}; reconnecting in ${backoffMs}ms`);
       writeWorkerState('error', { lastError: msg });
       if (stopping) break;
       await sleep(backoffMs);
@@ -431,6 +713,10 @@ async function runLoop() {
     }
   }
 
+  clearInterval(drainWatcher);
+  if (claimLoopPromise) {
+    await claimLoopPromise.catch(() => {});
+  }
   if (registered && !offlineMarkedForDrain) {
     await markOffline();
   }

@@ -11,11 +11,12 @@
 
 set -euo pipefail
 
-DEFAULT_SERVER_URL="https://atax.dextro1n1laevo.workers.dev"
+DEFAULT_SERVER_URLS="https://atax.dextro1n1laevo.workers.dev,https://atax.todadjp.workers.dev"
 DEFAULT_REPO_URL="https://github.com/dinilmusick/ATAX.git"
 TOKEN_FILE="${HOME}/.atax-worker-token"
 
-ATAX_SERVER_URL="${ATAX_SERVER_URL:-${DEFAULT_SERVER_URL}}"
+ATAX_SERVER_URLS="${ATAX_SERVER_URLS:-${ATAX_SERVER_URL:-${DEFAULT_SERVER_URLS}}}"
+CUSTOM_SERVER_URLS=""
 ATAX_WORKER_TOKEN="${ATAX_WORKER_TOKEN:-}"
 ATAX_WORKER_ID="${ATAX_WORKER_ID:-}"
 ATAX_WORKSPACE_DIR="${ATAX_WORKSPACE_DIR:-${HOME}/atax-workspaces}"
@@ -31,7 +32,8 @@ ATAX Local Compute Worker Setup
 
 Options:
   --token <token>       Daemon bearer token (or set ATAX_WORKER_TOKEN / ~/.atax-worker-token)
-  --server-url <url>    ATAX MCP server base URL (default: https://atax.dextro1n1laevo.workers.dev)
+  --server-url <url>    ATAX Worker URL (repeatable; daemon auto-discovers other Workers from Supabase)
+  --server-urls <list>  Comma-separated ATAX Worker URLs (default: both known Workers + Supabase fleet)
   --id <worker-id>      Unique machine ID (default: <hostname>-<os>-<arch>)
   --dir <repo-dir>      Directory where ATAX repo lives / will be cloned (default: ~/ATAX if standalone)
   --workspace <dir>     Sandboxed workspace root for cloned job repos (default: ~/atax-workspaces)
@@ -50,7 +52,15 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --server-url)
-      ATAX_SERVER_URL="${2:-}"
+      if [[ -n "${CUSTOM_SERVER_URLS}" ]]; then
+        CUSTOM_SERVER_URLS="${CUSTOM_SERVER_URLS},${2:-}"
+      else
+        CUSTOM_SERVER_URLS="${2:-}"
+      fi
+      shift 2
+      ;;
+    --server-urls)
+      CUSTOM_SERVER_URLS="${2:-}"
       shift 2
       ;;
     --id)
@@ -93,7 +103,23 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-ATAX_SERVER_URL="${ATAX_SERVER_URL%/}"
+if [[ -n "${CUSTOM_SERVER_URLS}" ]]; then
+  ATAX_SERVER_URLS="${CUSTOM_SERVER_URLS}"
+fi
+# Normalize comma-separated URLs (strip trailing slashes)
+IFS=',' read -r -a RAW_URL_ARR <<< "${ATAX_SERVER_URLS}"
+SERVER_URL_LIST=()
+for u in "${RAW_URL_ARR[@]}"; do
+  u="${u// /}"
+  u="${u%/}"
+  [[ -n "$u" ]] && SERVER_URL_LIST+=("$u")
+done
+if [[ ${#SERVER_URL_LIST[@]} -eq 0 ]]; then
+  echo "Error: At least one ATAX server URL is required." >&2
+  exit 1
+fi
+ATAX_SERVER_URLS="$(IFS=','; echo "${SERVER_URL_LIST[*]}")"
+ATAX_SERVER_URL="${SERVER_URL_LIST[0]}"
 
 OS_RAW="$(uname -s)"
 ARCH_RAW="$(uname -m)"
@@ -206,9 +232,13 @@ if [[ "${DO_STATUS}" == "true" ]]; then
     fi
   fi
   if [[ -n "${ATAX_WORKER_TOKEN}" ]] && command -v curl >/dev/null 2>&1; then
-    echo "==> Live server registration (${ATAX_SERVER_URL}/api/local-workers):"
-    curl -fsS -H "Authorization: Bearer ${ATAX_WORKER_TOKEN}" "${ATAX_SERVER_URL}/api/local-workers" || true
-    echo ""
+    for u in "${SERVER_URL_LIST[@]}"; do
+      echo "==> Live server registration (${u}/api/local-workers):"
+      if curl -fsS -H "Authorization: Bearer ${ATAX_WORKER_TOKEN}" "${u}/api/local-workers"; then
+        echo ""
+        break
+      fi
+    done
   fi
   exit 0
 fi
@@ -288,21 +318,36 @@ if [[ -f "${LOCAL_WORKER_DIR}/worker-ctl.sh" ]]; then
   ATAX_WORKSPACE_DIR="${ATAX_WORKSPACE_DIR}" bash "${LOCAL_WORKER_DIR}/worker-ctl.sh" stop || true
 fi
 
-# Pre-flight check against the ATAX server
-echo "==> Verifying server health & daemon token against ${ATAX_SERVER_URL}..."
-if ! curl -fsS --max-time 15 "${ATAX_SERVER_URL}/health" >/dev/null; then
-  echo "Error: Could not reach ${ATAX_SERVER_URL}/health" >&2
-  exit 1
-fi
+# Pre-flight check against the ATAX server fleet (succeed if any seed Worker is healthy & authorizes token)
+echo "==> Verifying server health & daemon token across fleet (${ATAX_SERVER_URLS})..."
+HEALTHY_URL=""
+SAW_UNAUTHORIZED=false
+for u in "${SERVER_URL_LIST[@]}"; do
+  if ! curl -fsS --max-time 15 "${u}/health" >/dev/null 2>&1; then
+    echo "    Skipping unreachable Worker: ${u}"
+    continue
+  fi
+  AUTH_CODE="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 \
+    -H "Authorization: Bearer ${ATAX_WORKER_TOKEN}" \
+    "${u}/api/local-workers" || echo 000)"
+  if [[ "${AUTH_CODE}" == "200" ]]; then
+    HEALTHY_URL="${u}"
+    break
+  elif [[ "${AUTH_CODE}" == "401" ]]; then
+    SAW_UNAUTHORIZED=true
+  fi
+done
 
-AUTH_CODE="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 15 \
-  -H "Authorization: Bearer ${ATAX_WORKER_TOKEN}" \
-  "${ATAX_SERVER_URL}/api/local-workers")"
-if [[ "${AUTH_CODE}" != "200" ]]; then
-  echo "Error: Token rejected by ${ATAX_SERVER_URL}/api/local-workers (HTTP ${AUTH_CODE})." >&2
-  echo "Check that ATAX_WORKER_TOKEN matches ATAX_LOCAL_WORKER_TOKEN_SHA256 or MCP_SHARED_TOKEN_SHA256." >&2
+if [[ -z "${HEALTHY_URL}" ]]; then
+  if [[ "${SAW_UNAUTHORIZED}" == "true" ]]; then
+    echo "Error: Token rejected (HTTP 401) by ATAX server." >&2
+    echo "Check that ATAX_WORKER_TOKEN matches ATAX_LOCAL_WORKER_TOKEN_SHA256 or MCP_SHARED_TOKEN_SHA256." >&2
+  else
+    echo "Error: Could not reach any healthy ATAX Worker in (${ATAX_SERVER_URLS})." >&2
+  fi
   exit 1
 fi
+echo "==> Connected to healthy ATAX Worker: ${HEALTHY_URL}"
 
 # Install and start the OS-native daemon
 echo "==> Installing background service..."
@@ -312,19 +357,20 @@ if [[ "${OS_RAW}" == "Linux" && "${SYSTEM_MODE}" == "true" ]]; then
 fi
 
 NODE_BIN="${NODE_BIN}" \
-ATAX_SERVER_URL="${ATAX_SERVER_URL}" \
+ATAX_SERVER_URL="${HEALTHY_URL}" \
+ATAX_SERVER_URLS="${ATAX_SERVER_URLS}" \
 ATAX_WORKER_TOKEN="${ATAX_WORKER_TOKEN}" \
 ATAX_WORKER_ID="${ATAX_WORKER_ID}" \
 ATAX_WORKSPACE_DIR="${ATAX_WORKSPACE_DIR}" \
 bash "${LOCAL_WORKER_DIR}/install-daemon.sh" "${INSTALL_ARGS[@]}"
 
 # Verify live registration with the ATAX server
-echo "==> Waiting for '${ATAX_WORKER_ID}' to appear online on ${ATAX_SERVER_URL}..."
+echo "==> Waiting for '${ATAX_WORKER_ID}' to appear online via ${HEALTHY_URL}..."
 VERIFIED=false
 for _ in 1 2 3 4 5 6 7 8 9 10; do
   RESP="$(curl -fsS --max-time 10 \
     -H "Authorization: Bearer ${ATAX_WORKER_TOKEN}" \
-    "${ATAX_SERVER_URL}/api/local-workers" || true)"
+    "${HEALTHY_URL}/api/local-workers" || true)"
   if "${NODE_BIN}" -e '
     const data = JSON.parse(process.argv[1] || "{}");
     const id = process.argv[2];
@@ -343,6 +389,7 @@ done
 
 if [[ "${VERIFIED}" == "true" ]]; then
   echo "==> Success! Machine '${ATAX_WORKER_ID}' is registered and online."
+  echo "    Seed fleet:     ${ATAX_SERVER_URLS}"
   echo "    Workspace root: ${ATAX_WORKSPACE_DIR}"
   echo "    Token saved:    ${TOKEN_FILE}"
 else

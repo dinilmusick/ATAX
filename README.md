@@ -145,7 +145,8 @@ curl -fsSL https://raw.githubusercontent.com/dinilmusick/ATAX/main/local-worker/
 The script automatically:
 1. Detects the OS and architecture (`darwin`/`linux`, `x64`/`arm64`) and generates a default worker ID (`<hostname>-<os>-<arch>`).
 2. Locates `git`, `curl`, and `node >= 18` (including `nvm`, `fnm`, `volta`, and Homebrew paths).
-3. Clones or fast-forwards `dinilmusick/ATAX` if needed, validates `ATAX_WORKER_TOKEN` against the server (`https://atax.dextro1n1laevo.workers.dev` by default), installs a `launchd` LaunchAgent (macOS) or `systemd` service (Linux), and verifies the machine appears online.
+3. Clones or fast-forwards `dinilmusick/ATAX` if needed, validates `ATAX_WORKER_TOKEN` against any healthy ATAX Worker in `ATAX_SERVER_URLS`, installs a `launchd` LaunchAgent (macOS) or `systemd` service (Linux), and verifies the machine appears online.
+4. Subscribes with zero polling to Supabase Realtime push events (`GET /api/local-workers/events`) across all ATAX Cloudflare Workers: new local workers and new Cloudflare Workers (`public.atax_workers`) are pushed dynamically in real time while all Workers share the single canonical Supabase job & worker tables (`atax_local_workers`, `atax_local_worker_jobs`).
 
 Once installed, start, gracefully stop (drains active tasks to completion before stopping), restart, or inspect the worker at any time:
 

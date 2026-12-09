@@ -28,11 +28,12 @@ if (( NODE_MAJOR < 18 )); then
   exit 1
 fi
 
-ATAX_SERVER_URL="${ATAX_SERVER_URL:-}"
-if [[ -z "${ATAX_SERVER_URL}" ]]; then
-  echo "Error: ATAX_SERVER_URL is required (e.g. https://atax.<subdomain>.workers.dev)." >&2
+ATAX_SERVER_URLS="${ATAX_SERVER_URLS:-${ATAX_SERVER_URL:-}}"
+if [[ -z "${ATAX_SERVER_URLS}" ]]; then
+  echo "Error: ATAX_SERVER_URLS or ATAX_SERVER_URL is required (e.g. https://atax.<subdomain>.workers.dev)." >&2
   exit 1
 fi
+ATAX_SERVER_URL="${ATAX_SERVER_URL:-${ATAX_SERVER_URLS%%,*}}"
 
 ATAX_WORKER_TOKEN="${ATAX_WORKER_TOKEN:-}"
 ATAX_WORKER_ID="${ATAX_WORKER_ID:-$(hostname -s 2>/dev/null || hostname)}"
@@ -74,6 +75,8 @@ if [[ "${OS_NAME}" == "Darwin" ]]; then
     <string>${SAFE_PATH}</string>
     <key>ATAX_SERVER_URL</key>
     <string>${ATAX_SERVER_URL}</string>
+    <key>ATAX_SERVER_URLS</key>
+    <string>${ATAX_SERVER_URLS}</string>
     <key>ATAX_WORKER_TOKEN</key>
     <string>${ATAX_WORKER_TOKEN}</string>
     <key>ATAX_WORKER_ID</key>
@@ -134,6 +137,7 @@ Type=simple
 WorkingDirectory=${ATAX_WORKSPACE_DIR}
 Environment=PATH=${SAFE_PATH}
 Environment=ATAX_SERVER_URL=${ATAX_SERVER_URL}
+Environment=ATAX_SERVER_URLS=${ATAX_SERVER_URLS}
 Environment=ATAX_WORKER_TOKEN=${ATAX_WORKER_TOKEN}
 Environment=ATAX_WORKER_ID=${ATAX_WORKER_ID}
 Environment=ATAX_WORKSPACE_DIR=${ATAX_WORKSPACE_DIR}

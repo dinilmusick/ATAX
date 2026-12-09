@@ -13,13 +13,28 @@ const MAX_LOG_TEXT_CHARS = 8192;
 const fallbackMemoryStore = {
   workers: new Map(),
   jobs: new Map(),
+  listeners: new Set(),
 };
 
 function getMemoryStore(env) {
   if (env && typeof env === 'object' && env.__localWorkerMemoryStore) {
+    if (!env.__localWorkerMemoryStore.listeners) {
+      env.__localWorkerMemoryStore.listeners = new Set();
+    }
     return env.__localWorkerMemoryStore;
   }
   return fallbackMemoryStore;
+}
+
+function emitMemoryEvent(mem, evt) {
+  if (!mem?.listeners) return;
+  for (const listener of Array.from(mem.listeners)) {
+    try {
+      listener(evt);
+    } catch {
+      // ignore listener errors
+    }
+  }
 }
 
 function getSupabaseConfig(env) {
@@ -84,10 +99,13 @@ function randomId(prefix) {
   return `${prefix}_${hex}`;
 }
 
-function enrichWorkerOnline(row, staleAfterSeconds = 90) {
+function enrichWorkerOnline(row, staleAfterSeconds = null) {
   const lastMs = row?.last_heartbeat_at ? Date.parse(row.last_heartbeat_at) : 0;
   const ageSeconds = lastMs ? Math.max(0, Math.round((Date.now() - lastMs) / 1000)) : null;
-  const online = ageSeconds !== null && ageSeconds <= staleAfterSeconds && row.status !== 'offline';
+  const withinStale = staleAfterSeconds === null || staleAfterSeconds === undefined
+    ? true
+    : ageSeconds !== null && ageSeconds <= staleAfterSeconds;
+  const online = row.status !== 'offline' && withinStale;
   return {
     ...row,
     online,
@@ -101,6 +119,50 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
 
   return {
     backend: cfg ? 'supabase' : 'memory',
+
+    subscribe(listener) {
+      mem.listeners.add(listener);
+      return () => mem.listeners.delete(listener);
+    },
+
+    async hasQueuedJob(workerId) {
+      if (!cfg) {
+        return Array.from(mem.jobs.values()).some(
+          (j) =>
+            j.status === 'queued' &&
+            (!j.preferred_worker_id || !workerId || j.preferred_worker_id === workerId)
+        );
+      }
+      const filter = workerId
+        ? `status=eq.queued&or=(preferred_worker_id.is.null,preferred_worker_id.eq.${encodeURIComponent(workerId)})&limit=1`
+        : 'status=eq.queued&limit=1';
+      const rows = await sbRequest(cfg, fetcher, `atax_local_worker_jobs?select=job_id&${filter}`);
+      return Array.isArray(rows) && rows.length > 0;
+    },
+
+    async listFleetUrls() {
+      if (!cfg) {
+        return Array.isArray(env?.__localWorkerFleetUrls) ? env.__localWorkerFleetUrls : [];
+      }
+      try {
+        const rows = await sbRequest(
+          cfg,
+          fetcher,
+          'atax_workers?select=app_url,status,last_heartbeat_at&status=neq.disabled&order=last_heartbeat_at.desc&limit=50'
+        );
+        const urls = [];
+        const seen = new Set();
+        for (const row of Array.isArray(rows) ? rows : []) {
+          const raw = String(row?.app_url || '').trim().replace(/\/+$/, '');
+          if (!raw.startsWith('https://') || seen.has(raw)) continue;
+          seen.add(raw);
+          urls.push(raw);
+        }
+        return urls;
+      } catch {
+        return [];
+      }
+    },
 
     async registerWorker(payload) {
       const ts = nowIso();
@@ -127,7 +189,9 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
 
       if (!cfg) {
         mem.workers.set(workerId, record);
-        return enrichWorkerOnline(record);
+        const enriched = enrichWorkerOnline(record);
+        emitMemoryEvent(mem, { table: 'atax_local_workers', eventType: 'UPSERT', record: enriched });
+        return enriched;
       }
       const rows = await sbRequest(cfg, fetcher, 'atax_local_workers?on_conflict=worker_id', {
         method: 'POST',
@@ -150,7 +214,9 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
         if (!existing) throw Object.assign(new Error('Worker not registered'), { status: 404 });
         const next = { ...existing, ...update };
         mem.workers.set(workerId, next);
-        return enrichWorkerOnline(next);
+        const enriched = enrichWorkerOnline(next);
+        emitMemoryEvent(mem, { table: 'atax_local_workers', eventType: 'UPDATE', record: enriched });
+        return enriched;
       }
       const rows = await sbRequest(
         cfg,
@@ -164,7 +230,7 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
       return enrichWorkerOnline(rows[0]);
     },
 
-    async listWorkers({ staleAfterSeconds = 90 } = {}) {
+    async listWorkers({ staleAfterSeconds = null } = {}) {
       if (!cfg) {
         return Array.from(mem.workers.values()).map((w) => enrichWorkerOnline(w, staleAfterSeconds));
       }
@@ -216,6 +282,7 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
 
       if (!cfg) {
         mem.jobs.set(job.job_id, job);
+        emitMemoryEvent(mem, { table: 'atax_local_worker_jobs', eventType: 'INSERT', record: job });
         return job;
       }
       const rows = await sbRequest(cfg, fetcher, 'atax_local_worker_jobs', {
@@ -399,6 +466,7 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
         if (!cfg) {
           Object.assign(job, patch);
           mem.jobs.set(jobId, job);
+          emitMemoryEvent(mem, { table: 'atax_local_worker_jobs', eventType: 'UPDATE', record: job });
         } else {
           await sbRequest(cfg, fetcher, `atax_local_worker_jobs?job_id=eq.${encodeURIComponent(jobId)}`, {
             method: 'PATCH',
