@@ -19,7 +19,10 @@ import {
 } from '../../shared/vision-to-system.mjs';
 import {
   computeSemanticFabricDistortion,
+  computeSemanticFabricLayout2D,
+  computeProximityAutoEdgesInFabric,
   computeProximityGhostWires,
+  normalizeSemanticSlug,
 } from '../../shared/semantic-nlp-kernel.mjs';
 import {
   EPISODIC_RETENTION_DAYS,
@@ -2987,6 +2990,16 @@ export function addCustomEdge(edge) {
     ...(edge.lastStatus !== undefined ? { lastStatus: edge.lastStatus } : {}),
   };
   storeState.customEdges = [...storeState.customEdges, record];
+  if (
+    !id.startsWith('auto-prox:') &&
+    !id.startsWith('auto-prox-cap:') &&
+    Array.isArray(storeState.brokenProximityEdges) &&
+    storeState.brokenProximityEdges.length > 0
+  ) {
+    storeState.brokenProximityEdges = storeState.brokenProximityEdges.filter(
+      (b) => !(b.scopeKey === scopeKey && ((b.source === source && b.target === target) || (b.source === target && b.target === source)))
+    );
+  }
   saveStoreToDisk();
   return record;
 }
@@ -3496,6 +3509,13 @@ export function resolveBrainScopeKey(brainId) {
     return DEFAULT_BRAIN_SCOPE_KEY;
   }
   const clean = assertSafeKey(String(brainId), 'brain id');
+  if (clean === 'working' || clean === 'working_brain' || clean === 'working-brain') {
+    return ensureWorkingBrainRecord().scopeKey;
+  }
+  const wb = storeState.workingBrain;
+  if (wb && (clean === wb.id || clean === wb.scopeKey)) {
+    return wb.scopeKey;
+  }
   if (clean.startsWith('visions:')) return clean;
   const existing = (storeState.brains || []).find((b) => b.id === clean);
   if (existing && typeof existing.scopeKey === 'string' && existing.scopeKey.trim()) return existing.scopeKey;
@@ -3616,8 +3636,70 @@ export function isSemanticFabricScope(scopeKey) {
   return true;
 }
 
+const CAPABILITY_TAG_STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'into', 'onto', 'over',
+  'under', 'about', 'after', 'before', 'between', 'using', 'used', 'make',
+  'build', 'create', 'update', 'tool', 'tools', 'capability', 'capabilities',
+  'atax', 'mcp', 'node', 'nodes', 'data', 'item', 'items', 'list', 'get', 'set',
+]);
+
+export function makeSemanticCapabilityNodeId(slugOrId) {
+  const clean = String(slugOrId || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._:-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+  return `semantic-cap:${clean || 'unknown'}`;
+}
+
+function deriveCapabilityTagsForFabric(cap) {
+  const explicit = Array.isArray(cap?.metadata?.domainTags)
+    ? cap.metadata.domainTags
+    : Array.isArray(cap?.domainTags)
+      ? cap.domainTags
+      : [];
+  const normalizedExplicit = Array.from(
+    new Set(explicit.map((t) => normalizeSemanticSlug(String(t || ''))).filter(Boolean)),
+  );
+  if (normalizedExplicit.length > 0) return normalizedExplicit.slice(0, 10);
+  const raw = `${cap?.name || ''} ${cap?.slug || ''} ${cap?.description || ''}`
+    .toLowerCase()
+    .replace(/[^a-z0-9._:-]+/g, ' ')
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 3 && !CAPABILITY_TAG_STOP_WORDS.has(tok) && !/^\d+$/.test(tok));
+  return Array.from(new Set(raw.map((t) => normalizeSemanticSlug(t)).filter(Boolean))).slice(0, 8);
+}
+
+export function buildAmbientCapabilityFabricNodes(baseCapabilities = []) {
+  const merged = mergeCapabilitiesWithStore(Array.isArray(baseCapabilities) ? baseCapabilities : []);
+  const out = [];
+  const seen = new Set();
+  for (const cap of merged) {
+    if (!cap || (cap.status && String(cap.status).toLowerCase() !== 'active')) continue;
+    const slug = String(cap.slug || cap.id || '').trim();
+    if (!slug) continue;
+    const nodeId = makeSemanticCapabilityNodeId(slug);
+    if (seen.has(nodeId)) continue;
+    seen.add(nodeId);
+    const domainTags = deriveCapabilityTagsForFabric(cap);
+    out.push({
+      id: nodeId,
+      kind: 'capability',
+      targetId: String(cap.id || slug),
+      targetSlug: slug,
+      title: String(cap.name || slug),
+      description: String(cap.description || ''),
+      width: 210,
+      height: 108,
+      domainTags,
+    });
+  }
+  return out;
+}
+
 export function computeScopeFabricAndGhostWires(scopeKey, externalNodes = [], options = {}) {
-  const key = String(scopeKey || DEFAULT_BRAIN_SCOPE_KEY);
+  const key = resolveBrainScopeKey(scopeKey || DEFAULT_BRAIN_SCOPE_KEY);
   const scopePos = storeState.savedPositions?.[key] || {};
   const notes = (storeState.stickyNotes || []).filter((n) => n.scopeKey === key && !n.archived);
   const customNodes = (storeState.customDomainNodes || []).filter((n) => n.scopeKey === key);
@@ -3658,6 +3740,8 @@ export function computeScopeFabricAndGhostWires(scopeKey, externalNodes = [], op
       kind: 'sticky_note',
       noteType: sn.noteType || 'context',
       title: sn.name || sn.text?.slice(0, 48) || sn.id,
+      text: sn.text || '',
+      rules: Array.isArray(sn.rules) ? sn.rules : [],
       x: Number.isFinite(Number(saved?.x)) ? Number(saved.x) : Number(sn.x) || 0,
       y: Number.isFinite(Number(saved?.y)) ? Number(saved.y) : Number(sn.y) || 0,
       width: Number(sn.width) || 220,
@@ -3666,13 +3750,24 @@ export function computeScopeFabricAndGhostWires(scopeKey, externalNodes = [], op
     });
   }
 
-  const allNodes = Array.from(byId.values());
   const fabricEnabled = isSemanticFabricScope(key);
-  const localFabric = fabricEnabled
-    ? computeSemanticFabricDistortion(allNodes, edges, { proximityRadius: options.proximityRadius, edgeBoost: options.edgeBoost })
-    : null;
+  const ambientCapabilities =
+    fabricEnabled && options.includeCapabilities !== false
+      ? buildAmbientCapabilityFabricNodes(options.capabilities || [])
+      : [];
+  for (const cap of ambientCapabilities) {
+    if (!byId.has(cap.id)) {
+      const saved = scopePos[cap.id];
+      byId.set(cap.id, {
+        ...cap,
+        x: Number.isFinite(Number(saved?.x)) ? Number(saved.x) : 0,
+        y: Number.isFinite(Number(saved?.y)) ? Number(saved.y) : 0,
+      });
+    }
+  }
 
-  let fabric = localFabric;
+  const allNodes = Array.from(byId.values());
+
   const wb = storeState.workingBrain;
   const isWorkingScope = Boolean(wb && wb.scopeKey === key);
   const matchingLongTerm = !isWorkingScope
@@ -3685,6 +3780,7 @@ export function computeScopeFabricAndGhostWires(scopeKey, externalNodes = [], op
     ? (Array.isArray(wb.masks) ? wb.masks : [])
     : (Array.isArray(matchingLongTerm?.masks) ? matchingLongTerm.masks : []);
 
+  let composeFabricFn = null;
   if (fabricEnabled && (activeMounts.length > 0 || activeMasks.length > 0)) {
     const mountedItems = activeMounts
       .map((m) => {
@@ -3700,11 +3796,362 @@ export function computeScopeFabricAndGhostWires(scopeKey, externalNodes = [], op
         };
       })
       .filter(Boolean);
-    fabric = composeBrainDistortions(localFabric, mountedItems, activeMasks);
+    composeFabricFn = (local) => composeBrainDistortions(local, mountedItems, activeMasks);
   }
 
-  const ghostWires = computeProximityGhostWires(allNodes, edges, { magneticRadius: options.magneticRadius, focusNodeId: options.focusNodeId, maxWires: options.maxWires });
-  return { scopeKey: key, fabricEnabled, nodeCount: allNodes.length, fabric, ghostWires };
+  let fabric = null;
+  let positionsById = {};
+  let semanticCentersById = {};
+  let tagPositions2D = {};
+
+  if (fabricEnabled) {
+    if (options.useSemanticLayout === true) {
+      const layout = computeSemanticFabricLayout2D(allNodes, edges, {
+        proximityRadius: options.proximityRadius,
+        edgeBoost: options.edgeBoost,
+        composeFabric: composeFabricFn,
+      });
+      fabric = layout.fabric;
+      positionsById = layout.positionsById || {};
+      semanticCentersById = layout.semanticCentersById || {};
+      tagPositions2D = layout.tagPositions2D || {};
+      for (const node of allNodes) {
+        const pos = positionsById[node.id];
+        if (pos) {
+          node.x = pos.x;
+          node.y = pos.y;
+        }
+      }
+    } else {
+      const localFabric = computeSemanticFabricDistortion(allNodes, edges, {
+        proximityRadius: options.proximityRadius,
+        edgeBoost: options.edgeBoost,
+      });
+      fabric = composeFabricFn ? composeFabricFn(localFabric) || localFabric : localFabric;
+      tagPositions2D = fabric?.tagPositions2D || {};
+      for (const node of allNodes) {
+        positionsById[node.id] = {
+          x: node.x,
+          y: node.y,
+          cx: Math.round(node.x + (node.width || 220) * 0.5),
+          cy: Math.round(node.y + (node.height || 140) * 0.5),
+        };
+      }
+    }
+  }
+
+  const ghostWires = computeProximityGhostWires(allNodes, edges, {
+    magneticRadius: options.magneticRadius,
+    focusNodeId: options.focusNodeId,
+    maxWires: options.maxWires,
+  });
+
+  return {
+    scopeKey: key,
+    fabricEnabled,
+    nodeCount: allNodes.length,
+    fabric,
+    ghostWires,
+    positionsById,
+    semanticCentersById,
+    tagPositions2D,
+    ambientCapabilities,
+    allNodes,
+  };
+}
+
+export function reconcileScopeSemanticSpace(scopeKey, options = {}) {
+  const key = resolveBrainScopeKey(scopeKey || DEFAULT_BRAIN_SCOPE_KEY);
+  const persist = options.persist !== false;
+  const computed = computeScopeFabricAndGhostWires(key, options.externalNodes || [], {
+    ...options,
+    useSemanticLayout: true,
+    includeCapabilities: options.includeCapabilities !== false,
+  });
+
+  const autoConnect = getAutoConnectProximity();
+  const brokenList = listBrokenProximityEdges(key);
+  const brokenIds = new Set(brokenList.map((b) => b.id));
+  const currentScopeEdges = (storeState.customEdges || []).filter((e) => e.scopeKey === key);
+  const voluntaryEdges = currentScopeEdges.filter(
+    (e) => !e.id.startsWith('auto-prox:') && !e.id.startsWith('auto-prox-cap:'),
+  );
+  const currentAutoEdges = currentScopeEdges.filter(
+    (e) => e.id.startsWith('auto-prox:') || e.id.startsWith('auto-prox-cap:'),
+  );
+
+  let desiredAutoEdges = currentAutoEdges;
+  const proximityEdgesAdded = [];
+  const proximityEdgesRemoved = [];
+
+  if (computed.fabricEnabled && autoConnect) {
+    desiredAutoEdges = computeProximityAutoEdgesInFabric(computed.allNodes, {
+      scopeKey: key,
+      fabric: computed.fabric,
+      brokenEdgeIds: brokenIds,
+      maxEdgeGap: options.maxEdgeGap,
+      maxCenterDistance: options.maxCenterDistance,
+      maxTargetsPerNote: options.maxTargetsPerNote,
+      maxTargetsPerCapability: options.maxTargetsPerCapability,
+    });
+
+    const currentAutoById = new Map(currentAutoEdges.map((e) => [e.id, e]));
+    const desiredAutoById = new Map(desiredAutoEdges.map((e) => [e.id, e]));
+
+    for (const d of desiredAutoEdges) {
+      if (!currentAutoById.has(d.id)) proximityEdgesAdded.push(d);
+    }
+    for (const c of currentAutoEdges) {
+      if (!desiredAutoById.has(c.id)) proximityEdgesRemoved.push(c);
+    }
+
+    if (persist && (proximityEdgesAdded.length > 0 || proximityEdgesRemoved.length > 0)) {
+      const otherScopeEdges = (storeState.customEdges || []).filter((e) => e.scopeKey !== key);
+      storeState.customEdges = [...otherScopeEdges, ...voluntaryEdges, ...desiredAutoEdges];
+    }
+  }
+
+  let positionsUpdated = false;
+  if (persist && computed.fabricEnabled && computed.positionsById) {
+    if (!storeState.savedPositions) storeState.savedPositions = {};
+    if (!storeState.savedPositions[key]) storeState.savedPositions[key] = {};
+    for (const node of computed.allNodes) {
+      if (!Array.isArray(node.domainTags) || node.domainTags.length === 0) continue;
+      const pos = computed.positionsById[node.id];
+      if (!pos) continue;
+      const prev = storeState.savedPositions[key][node.id];
+      if (!prev || prev.x !== pos.x || prev.y !== pos.y) {
+        storeState.savedPositions[key][node.id] = { x: pos.x, y: pos.y };
+        positionsUpdated = true;
+      }
+    }
+  }
+
+  if (persist && (proximityEdgesAdded.length > 0 || proximityEdgesRemoved.length > 0 || positionsUpdated)) {
+    saveStoreToDisk();
+  }
+
+  const allActiveEdges = [...voluntaryEdges, ...desiredAutoEdges];
+  const nodeById = new Map(computed.allNodes.map((n) => [n.id, n]));
+  const bindingsByNodeId = {};
+
+  for (const node of computed.allNodes) {
+    const boundCapabilities = [];
+    const boundMemories = [];
+    const boundRuleSets = [];
+    const voluntaryConnections = [];
+    const seenCap = new Set();
+    const seenMem = new Set();
+    const seenRule = new Set();
+
+    for (const edge of allActiveEdges) {
+      const isAuto = edge.id.startsWith('auto-prox:') || edge.id.startsWith('auto-prox-cap:');
+      const otherId = edge.source === node.id ? edge.target : edge.target === node.id ? edge.source : null;
+      if (!otherId) continue;
+      const other = nodeById.get(otherId);
+      if (!other) continue;
+
+      if (!isAuto) {
+        voluntaryConnections.push({
+          edgeId: edge.id,
+          nodeId: other.id,
+          kind: other.kind,
+          title: other.title,
+          domainTags: other.domainTags || [],
+          label: edge.label || 'flow',
+        });
+      }
+
+      if (other.kind === 'capability' && !seenCap.has(other.id)) {
+        seenCap.add(other.id);
+        boundCapabilities.push({
+          nodeId: other.id,
+          capabilityId: other.targetId || other.id,
+          slug: other.targetSlug || other.id.replace(/^semantic-cap:/, ''),
+          name: other.title,
+          domainTags: other.domainTags || [],
+          via: isAuto ? 'proximity' : 'voluntary',
+          edgeId: edge.id,
+        });
+      } else if (other.kind === 'sticky_note') {
+        const isRule = other.noteType === 'rule_set' || other.noteType === 'guardrail';
+        if (isRule && !seenRule.has(other.id)) {
+          seenRule.add(other.id);
+          boundRuleSets.push({
+            id: other.id,
+            noteType: other.noteType,
+            title: other.title,
+            rules: Array.isArray(other.rules) ? other.rules : [],
+            text: String(other.text || '').slice(0, 280),
+            domainTags: other.domainTags || [],
+            via: isAuto ? 'proximity' : 'voluntary',
+            edgeId: edge.id,
+          });
+        } else if (!isRule && !seenMem.has(other.id)) {
+          seenMem.add(other.id);
+          boundMemories.push({
+            id: other.id,
+            noteType: other.noteType || 'context',
+            title: other.title,
+            snippet: String(other.text || '').slice(0, 280),
+            domainTags: other.domainTags || [],
+            via: isAuto ? 'proximity' : 'voluntary',
+            edgeId: edge.id,
+          });
+        }
+      }
+    }
+
+    const fabricNodeState = computed.fabric?.nodeStatesById?.[node.id] || null;
+    bindingsByNodeId[node.id] = {
+      nodeId: node.id,
+      kind: node.kind,
+      title: node.title,
+      domainTags: node.domainTags || [],
+      semanticPosition: computed.positionsById?.[node.id] || { x: node.x, y: node.y },
+      boundCapabilities,
+      boundMemories,
+      boundRuleSets,
+      voluntaryConnections,
+      emergentTags: (fabricNodeState?.emergentTags || []).slice(0, 6),
+      distortionMagnitude: fabricNodeState?.distortionMagnitude ?? 0,
+    };
+  }
+
+  return {
+    scopeKey: key,
+    fabricEnabled: computed.fabricEnabled,
+    autoConnectProximity: autoConnect,
+    fabric: computed.fabric,
+    positionsById: computed.positionsById,
+    semanticCentersById: computed.semanticCentersById,
+    tagPositions2D: computed.tagPositions2D,
+    ambientCapabilities: computed.ambientCapabilities,
+    proximityEdgesAdded,
+    proximityEdgesRemoved,
+    activeProximityEdges: desiredAutoEdges,
+    voluntaryEdges,
+    brokenProximityEdges: brokenList,
+    bindingsByNodeId,
+  };
+}
+
+export function getWorkingBrainActiveContext(options = {}) {
+  const wb = ensureWorkingBrainRecord();
+  const reconciled = reconcileScopeSemanticSpace(wb.scopeKey, {
+    persist: options.persist === true,
+    capabilities: options.capabilities,
+  });
+
+  const activeVisions = [];
+  const activeMemories = [];
+  const activeRuleSets = [];
+  const seenMemoryIds = new Set();
+  const seenRuleIds = new Set();
+
+  const wbNodes = (storeState.customDomainNodes || []).filter((n) => n.scopeKey === wb.scopeKey);
+  for (const cn of wbNodes) {
+    if (cn.domainKind !== 'vision' && cn.domainKind !== 'goal') continue;
+    const binding = reconciled.bindingsByNodeId?.[cn.id];
+    activeVisions.push({
+      id: cn.id,
+      kind: cn.domainKind,
+      title: cn.title,
+      status: cn.status || 'active',
+      domainTags: cn.domainTags || [],
+      semanticPosition: binding?.semanticPosition || { x: cn.x, y: cn.y },
+      boundCapabilities: (binding?.boundCapabilities || []).map((c) => ({
+        slug: c.slug,
+        name: c.name,
+        via: c.via,
+      })),
+      boundMemories: (binding?.boundMemories || []).map((m) => ({
+        id: m.id,
+        title: m.title,
+        snippet: m.snippet,
+        via: m.via,
+      })),
+      boundRuleSets: (binding?.boundRuleSets || []).map((r) => ({
+        id: r.id,
+        title: r.title,
+        rules: r.rules,
+        via: r.via,
+      })),
+      voluntaryConnections: (binding?.voluntaryConnections || []).map((v) => ({
+        nodeId: v.nodeId,
+        kind: v.kind,
+        title: v.title,
+      })),
+      emergentTags: (binding?.emergentTags || []).slice(0, 5),
+    });
+  }
+
+  const collectNotesFromScope = (scopeKey, sourceBrainName) => {
+    const notes = (storeState.stickyNotes || []).filter(
+      (n) => n.scopeKey === scopeKey && !n.archived && !n.supersededBy,
+    );
+    for (const note of notes) {
+      const isRule = note.noteType === 'rule_set' || note.noteType === 'guardrail';
+      if (isRule) {
+        if (seenRuleIds.has(note.id)) continue;
+        seenRuleIds.add(note.id);
+        activeRuleSets.push({
+          id: note.id,
+          noteType: note.noteType,
+          title: note.name || (note.noteType === 'guardrail' ? 'Guardrail' : 'Rule Set'),
+          rules: Array.isArray(note.rules) ? note.rules.slice(0, 12) : [],
+          domainTags: note.domainTags || [],
+          sourceBrain: sourceBrainName,
+        });
+      } else {
+        if (seenMemoryIds.has(note.id)) continue;
+        seenMemoryIds.add(note.id);
+        activeMemories.push({
+          id: note.id,
+          noteType: note.noteType || 'context',
+          title: note.name || note.text?.slice(0, 48) || note.id,
+          snippet: String(note.text || '').slice(0, 240),
+          domainTags: note.domainTags || [],
+          sourceBrain: sourceBrainName,
+        });
+      }
+    }
+  };
+
+  collectNotesFromScope(wb.scopeKey, wb.name || 'Working Brain');
+  for (const mount of wb.mounts || []) {
+    if (mount.op === 'subtract') continue;
+    const targetBrain = getBrain(mount.brainId);
+    if (targetBrain?.scopeKey) {
+      collectNotesFromScope(targetBrain.scopeKey, targetBrain.name || mount.brainId);
+    }
+  }
+
+  const warpPairs = (reconciled.fabric?.warpPairs || []).slice(0, 12).map((wp) => ({
+    tagA: wp.tagA,
+    tagB: wp.tagB,
+    strength: Number((wp.strength || 0).toFixed(3)),
+    source: wp.source,
+  }));
+
+  return {
+    id: wb.id,
+    name: wb.name,
+    scopeKey: wb.scopeKey,
+    autoConnectProximity: reconciled.autoConnectProximity,
+    activeVisions: activeVisions.slice(0, 16),
+    activeMemories: activeMemories.slice(0, 16),
+    activeRuleSets: activeRuleSets.slice(0, 12),
+    voluntaryWires: reconciled.voluntaryEdges.slice(0, 20).map((e) => ({
+      id: e.id,
+      source: e.source,
+      target: e.target,
+      label: e.label || 'flow',
+    })),
+    proximityEdgeCount: reconciled.activeProximityEdges.length,
+    brokenProximityEdgeCount: reconciled.brokenProximityEdges.length,
+    distortedTagRelations: warpPairs,
+  };
 }
 
 function collectGraphSliceForScope(scopeKey) {
