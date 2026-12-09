@@ -697,3 +697,50 @@ test('MCP unifiedTools execute atax_ci_run (Tier B before FMRL) and atax_compute
   assert.equal(compResult.selected?.unit, 'hours_per_week');
   assert.equal(recordedExecs.length >= 1, true);
 });
+
+test('atax_accounts_list read calls bound live usage probes instead of fanning out to every account', async () => {
+  const aliases = ['A1', 'A2', 'A3', 'A4', 'A5', 'A6', 'A7', 'A8'];
+  const env = { ...BASE_ENV };
+  for (const alias of aliases) env[`GH_KEY_${alias}`] = `ghp-tok-${alias}`;
+  const probeUrls = [];
+  const fetcher = async (url) => {
+    probeUrls.push(String(url));
+    return Response.json({ resources: { core: { remaining: 4000, limit: 5000, reset: 1 } } });
+  };
+  const db = { rpc: async () => [] };
+  const ctx = { env, fetcher };
+  const listTool = byName.get('atax_accounts_list');
+  assert.ok(listTool);
+  const result = await listTool.invoke({}, db, OWNER_PRINCIPAL, ctx);
+  assert.equal(result.count, aliases.length);
+  assert.ok(result.live_refreshed_count <= 3, `expected at most 3 live probes, saw ${result.live_refreshed_count}`);
+  assert.equal(result.live_refresh_budget, 3);
+  assert.ok(probeUrls.length <= 3, `expected at most 3 probe subrequests, saw ${probeUrls.length}`);
+});
+
+test('atax_capacity_usage batch refresh stays under the per-invocation subrequest budget', async () => {
+  const aliases = ['B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8'];
+  const env = { ...BASE_ENV };
+  for (const alias of aliases) env[`GH_KEY_${alias}`] = `ghp-tok-${alias}`;
+  let probes = 0;
+  const fetcher = async () => {
+    probes += 1;
+    return Response.json({ resources: { core: { remaining: 4000, limit: 5000, reset: 1 } } });
+  };
+  const persisted = [];
+  const db = {
+    rpc: async (name, params) => {
+      if (name === 'atax_mcp_capability_usage_list_v1') return [];
+      if (name === 'atax_mcp_upsert_capability_usage_v1') persisted.push(params);
+      return [];
+    },
+  };
+  const ctx = { env, fetcher };
+  const usageTool = byName.get('atax_capacity_usage');
+  assert.ok(usageTool);
+  const result = await usageTool.invoke({ refresh: true }, db, OWNER_PRINCIPAL, ctx);
+  assert.equal(result.count, aliases.length);
+  assert.ok(result.refreshed_count <= 6, `expected at most 6 live refreshes, saw ${result.refreshed_count}`);
+  assert.ok(probes <= 6, `expected at most 6 probe subrequests, saw ${probes}`);
+  assert.ok(result.snapshots.every((s) => s.snapshot && typeof s.snapshot === 'object'));
+});

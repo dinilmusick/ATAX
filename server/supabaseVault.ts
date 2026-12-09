@@ -1080,13 +1080,25 @@ export function createVaultService(
       usageMap.get(k)![c] = row;
     }
 
-    const accountsNeedingRefresh = accounts.filter((acct) => {
-      if (!acct.enabled) return false;
-      const existing = usageMap.get(`${acct.provider}:${acct.alias.toUpperCase()}`) || {};
-      const entries = Object.values(existing);
-      if (entries.length === 0) return true;
-      return entries.every((row) => row?.confidence === 'unavailable' || row?.confidence === 'stale');
-    });
+    // Live usage probes are bounded per overview call: at most a few stale or
+    // missing accounts are probed per request so the Worker stays well below
+    // its subrequest limit; all other accounts are served from cached snapshots.
+    const MAX_OVERVIEW_LIVE_REFRESHES = 3;
+    const OVERVIEW_REFRESH_CONCURRENCY = 2;
+    const accountsNeedingRefresh = accounts
+      .filter((acct) => {
+        if (!acct.enabled) return false;
+        const existing = usageMap.get(`${acct.provider}:${acct.alias.toUpperCase()}`) || {};
+        const entries = Object.values(existing);
+        if (entries.length === 0) return true;
+        return entries.every((row) => row?.confidence === 'unavailable' || row?.confidence === 'stale');
+      })
+      .sort((a, b) => {
+        const aMissing = Object.keys(usageMap.get(`${a.provider}:${a.alias.toUpperCase()}`) || {}).length === 0 ? 0 : 1;
+        const bMissing = Object.keys(usageMap.get(`${b.provider}:${b.alias.toUpperCase()}`) || {}).length === 0 ? 0 : 1;
+        return aMissing - bMissing;
+      })
+      .slice(0, MAX_OVERVIEW_LIVE_REFRESHES);
 
     if (accountsNeedingRefresh.length > 0) {
       const { accounts: runtimeAccounts } = await loadRuntimeConfigValidated(db, owner).catch(() => ({
@@ -1096,40 +1108,50 @@ export function createVaultService(
       for (const ra of runtimeAccounts) {
         runtimeByKey.set(`${String(ra.provider || '').toLowerCase()}:${String(ra.alias || '').toUpperCase()}`, ra);
       }
-      await Promise.allSettled(
-        accountsNeedingRefresh.map(async (acct) => {
-          const key = `${acct.provider}:${acct.alias.toUpperCase()}`;
-          const runtime = runtimeByKey.get(key);
-          if (!runtime?.token) return;
-          const manifest = getProviderManifest(acct.provider);
-          const primaryCap = manifest?.capabilities?.[0] || Object.keys(acct.capabilities || {})[0] || 'usage';
-          const live = await fetchProviderUsageSnapshot(
-            {
-              provider: acct.provider,
-              alias: acct.alias,
-              token: runtime.token,
-              accountId: runtime.accountId ?? acct.accountId ?? null,
-              metadata: runtime.metadata ?? acct.metadata ?? {},
-              capability: primaryCap,
-            },
-            fetcher
-          );
-          if (!usageMap.has(key)) usageMap.set(key, {});
-          usageMap.get(key)![primaryCap] = live as unknown as Record<string, unknown>;
-          await safeRpc(
-            db,
-            'atax_mcp_upsert_capability_usage_v1',
-            {
-              owner_subject_in: owner,
-              provider_in: acct.provider,
-              alias_in: acct.alias,
-              capability_in: String(live.capability || primaryCap),
-              snapshot_in: live,
-            },
-            null
-          ).catch(() => null);
-        })
+      let cursor = 0;
+      const runners = Array.from(
+        { length: Math.max(1, Math.min(OVERVIEW_REFRESH_CONCURRENCY, accountsNeedingRefresh.length)) },
+        async () => {
+          while (cursor < accountsNeedingRefresh.length) {
+            const acct = accountsNeedingRefresh[cursor++];
+            const key = `${acct.provider}:${acct.alias.toUpperCase()}`;
+            const runtime = runtimeByKey.get(key);
+            if (!runtime?.token) continue;
+            const manifest = getProviderManifest(acct.provider);
+            const primaryCap = manifest?.capabilities?.[0] || Object.keys(acct.capabilities || {})[0] || 'usage';
+            try {
+              const live = await fetchProviderUsageSnapshot(
+                {
+                  provider: acct.provider,
+                  alias: acct.alias,
+                  token: runtime.token,
+                  accountId: runtime.accountId ?? acct.accountId ?? null,
+                  metadata: runtime.metadata ?? acct.metadata ?? {},
+                  capability: primaryCap,
+                },
+                fetcher
+              );
+              if (!usageMap.has(key)) usageMap.set(key, {});
+              usageMap.get(key)![primaryCap] = live as unknown as Record<string, unknown>;
+              await safeRpc(
+                db,
+                'atax_mcp_upsert_capability_usage_v1',
+                {
+                  owner_subject_in: owner,
+                  provider_in: acct.provider,
+                  alias_in: acct.alias,
+                  capability_in: String(live.capability || primaryCap),
+                  snapshot_in: live,
+                },
+                null
+              ).catch(() => null);
+            } catch {
+              // Keep the cached/unavailable snapshot when the live probe fails
+            }
+          }
+        }
       );
+      await Promise.all(runners);
     }
 
     const enriched = accounts.map((acct) => {
@@ -1158,6 +1180,68 @@ export function createVaultService(
 
     return {
       ownerSubject: owner,
+      accounts: enriched,
+      checkedAt: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * Cached-only compute environment snapshot for dashboard surfaces.
+   * Never probes provider APIs live (no subrequest fanout); quota data is
+   * served from persisted usage snapshots with last-observed timestamps so
+   * callers can refresh individual accounts on demand.
+   */
+  async function getComputeEnvironmentSnapshot() {
+    const accounts = await listAccounts();
+    let usageRows: Array<Record<string, unknown>> = [];
+    try {
+      const db = await open();
+      const owner = await ownerSubject(db);
+      usageRows = await safeRpc<Array<Record<string, unknown>>>(
+        db,
+        'atax_mcp_capability_usage_list_v1',
+        { owner_subject_in: owner },
+        []
+      );
+    } catch {
+      usageRows = [];
+    }
+
+    const usageMap = new Map<string, Record<string, Record<string, unknown>>>();
+    for (const row of usageRows) {
+      if (!row || typeof row !== 'object') continue;
+      const p = String(row.provider || '');
+      const a = String(row.alias || '').toUpperCase();
+      const c = String(row.capability || '');
+      if (!p || !a || !c) continue;
+      const k = `${p}:${a}`;
+      if (!usageMap.has(k)) usageMap.set(k, {});
+      usageMap.get(k)![c] = row;
+    }
+
+    const enriched = accounts.map((acct) => {
+      const manifest = getProviderManifest(acct.provider);
+      const usages = usageMap.get(`${acct.provider}:${acct.alias.toUpperCase()}`) || {};
+      const observedTimes = Object.values(usages)
+        .map((snap) => (snap && typeof snap.observed_at === 'string' ? Date.parse(snap.observed_at) : Number.NaN))
+        .filter((t) => Number.isFinite(t));
+      return {
+        provider: acct.provider,
+        providerLabel: manifest?.label || acct.provider,
+        quotaUnit: manifest?.quota_unit || 'units',
+        alias: acct.alias,
+        accountId: acct.accountId,
+        enabled: acct.enabled,
+        verifiedIdentity: acct.verifiedIdentity ?? null,
+        lastProbeOk: acct.lastProbeOk ?? null,
+        lastProbeAt: acct.lastProbeAt ?? null,
+        capabilities: Object.keys(acct.capabilities || {}),
+        usageSnapshots: usages,
+        lastObservedAt: observedTimes.length > 0 ? new Date(Math.max(...observedTimes)).toISOString() : null,
+      };
+    });
+
+    return {
       accounts: enriched,
       checkedAt: new Date().toISOString(),
     };
@@ -1424,6 +1508,7 @@ export function createVaultService(
     listAccounts,
     getCapabilityOverview,
     getCapabilityUsage,
+    getComputeEnvironmentSnapshot,
     getComputeAccountUsage,
     upsertSecret,
     updateAccount,

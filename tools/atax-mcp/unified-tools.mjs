@@ -88,6 +88,42 @@ function toRouterRequest(a = {}) {
   };
 }
 
+const MAX_LIVE_REFRESHES_PER_CALL = 3;
+const LIVE_REFRESH_CONCURRENCY = 2;
+
+function pickAccountsForLiveRefresh(accounts, { includeStale = false, limit = MAX_LIVE_REFRESHES_PER_CALL } = {}) {
+  return accounts
+    .filter((acc) => acc.enabled !== false)
+    .map((acc) => {
+      const snaps = Object.values(acc.usageSnapshots || {});
+      const observedAt = snaps
+        .map((s) => (s && typeof s.observed_at === 'string' ? Date.parse(s.observed_at) : Number.NaN))
+        .filter((t) => Number.isFinite(t))
+        .sort((x, y) => x - y)[0] ?? Number.NaN;
+      const hasSnapshot = snaps.length > 0;
+      const stale = hasSnapshot && snaps.every((s) => s?.confidence === 'unavailable' || s?.confidence === 'stale');
+      const priority = !hasSnapshot ? 0 : stale ? 1 : 2;
+      return { acc, priority, observedAt: Number.isNaN(observedAt) ? Number.MAX_SAFE_INTEGER : observedAt };
+    })
+    .filter((item) => item.priority === 0 || (includeStale && item.priority === 1))
+    .sort((a, b) => a.priority - b.priority || a.observedAt - b.observedAt)
+    .slice(0, Math.max(0, limit))
+    .map((item) => item.acc);
+}
+
+async function runBounded(items, concurrency, worker) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  const runners = Array.from({ length: Math.max(1, Math.min(concurrency, items.length)) }, async () => {
+    while (cursor < items.length) {
+      const index = cursor++;
+      results[index] = await worker(items[index], index);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
+
 async function safeLoadUsageRows(db, principal) {
   if (!db || typeof db.rpc !== 'function') return [];
   try {
@@ -202,29 +238,28 @@ export const unifiedTools = [
     async (a, db, p, ctx) => {
       const usageRows = await safeLoadUsageRows(db, p);
       let accounts = buildUnifiedAccounts(ctx.env, p, usageRows);
-      const needsRefresh = accounts.filter((acc) => {
-        if (!acc.enabled) return false;
-        const snaps = Object.values(acc.usageSnapshots || {});
-        if (snaps.length === 0) return true;
-        if (a.refresh_stale) {
-          return snaps.every((s) => s?.confidence === 'unavailable' || s?.confidence === 'stale');
-        }
-        return snaps.every((s) => s?.confidence === 'unavailable');
+      // Reads never fan out to every provider: at most a small bounded set of
+      // stale/unavailable accounts is probed live per invocation so the Worker
+      // stays far below its subrequest limit; everything else is served from
+      // the cached Supabase usage snapshots.
+      const refreshTargets = pickAccountsForLiveRefresh(accounts, {
+        includeStale: a.refresh_stale === true,
+        limit: MAX_LIVE_REFRESHES_PER_CALL,
       });
-      if (needsRefresh.length > 0 && ctx.fetcher) {
-        await Promise.allSettled(
-          needsRefresh.map(async (acc) => {
-            try {
-              const entry = resolveUnifiedCredential(ctx.env, p, acc.provider, acc.alias);
-              const cap = getProviderManifest(acc.provider)?.capabilities?.[0] || 'usage';
-              const live = await fetchProviderUsageSnapshot({ ...entry, capability: cap }, ctx.fetcher);
-              acc.usageSnapshots[cap] = live;
-              await safePersistUsage(db, p, acc.provider, acc.alias, live.capability || cap, live);
-            } catch {
-              // Keep unavailable snapshot when live probe cannot run
-            }
-          })
-        );
+      let refreshedCount = 0;
+      if (refreshTargets.length > 0 && ctx.fetcher) {
+        await runBounded(refreshTargets, LIVE_REFRESH_CONCURRENCY, async (acc) => {
+          try {
+            const entry = resolveUnifiedCredential(ctx.env, p, acc.provider, acc.alias);
+            const cap = getProviderManifest(acc.provider)?.capabilities?.[0] || 'usage';
+            const live = await fetchProviderUsageSnapshot({ ...entry, capability: cap }, ctx.fetcher);
+            acc.usageSnapshots[cap] = live;
+            await safePersistUsage(db, p, acc.provider, acc.alias, live.capability || cap, live);
+            refreshedCount += 1;
+          } catch {
+            // Keep unavailable snapshot when live probe cannot run
+          }
+        });
       }
       if (a.provider) {
         const prov = String(a.provider).trim().toLowerCase();
@@ -236,6 +271,8 @@ export const unifiedTools = [
       }
       return {
         count: accounts.length,
+        live_refreshed_count: refreshedCount,
+        live_refresh_budget: MAX_LIVE_REFRESHES_PER_CALL,
         accounts: accounts.map((acc) => {
           const manifest = getProviderManifest(acc.provider);
           const capSummary = {};
@@ -419,8 +456,8 @@ export const unifiedTools = [
       });
 
       let refreshedCount = 0;
-      const snapshots = await Promise.all(
-        targets.map(async (acc) => {
+      const liveRefreshBudget = MAX_LIVE_REFRESHES_PER_CALL * 2;
+      const snapshots = await runBounded(targets, LIVE_REFRESH_CONCURRENCY, async (acc) => {
           const manifest = getProviderManifest(acc.provider);
           const cap = a.capability || manifest?.capabilities?.[0] || 'compute';
           const existing = acc.usageSnapshots?.[cap] || Object.values(acc.usageSnapshots || {})[0];
@@ -431,6 +468,7 @@ export const unifiedTools = [
           );
           const shouldRefresh =
             Boolean(a.refresh) &&
+            refreshedCount < liveRefreshBudget &&
             acc.enabled !== false &&
             (!a.stale_only || normalizedExisting.confidence === 'unavailable' || normalizedExisting.confidence === 'stale');
 
@@ -451,7 +489,7 @@ export const unifiedTools = [
             refreshed: false,
             snapshot: normalizedExisting,
           };
-        })
+        }
       );
       return { count: snapshots.length, refreshed_count: refreshedCount, snapshots };
     }

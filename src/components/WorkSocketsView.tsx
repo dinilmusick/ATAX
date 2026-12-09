@@ -43,6 +43,7 @@ import {
 import { SpriteIcon } from './SpriteIcon';
 import { SpriteIconPicker } from './SpriteIconPicker';
 import { StatusLed } from './StatusLed';
+import { ComputeEnvironmentsPanel } from './ComputeEnvironmentsPanel';
 import { Button } from './ui/Button';
 import { IconButton } from './IconButton';
 import { SelectInput, TextInput } from './ui/Surface';
@@ -535,6 +536,17 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
           <span className="font-mono break-words">{error}</span>
         </div>
       )}
+
+      {/* Section 1: Available Compute Environments */}
+      <ComputeEnvironmentsPanel refreshTick={refreshTick} onLoadingChange={onLoadingChange} />
+
+      {/* Section 2: Active Work Sockets */}
+      <div className="flex items-center justify-between gap-3 pt-2">
+        <h2 className="atax-text-h2 text-[#F7F3EC]">Active Work Sockets</h2>
+        <span className="atax-text-small font-mono text-[#89776B]" data-testid="active-work-socket-count">
+          {activeCount} active · {activeLeases} leased · {tasks.length} tracked
+        </span>
+      </div>
 
       <div className="grid grid-cols-2 xl:grid-cols-5 gap-3">
         {[

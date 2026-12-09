@@ -700,7 +700,21 @@ export function createLedgerDb(config, fetcher = fetch, allowlist = CANONICAL_RP
       if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
         throw new LedgerError('Canonical storage request timed out', 'TIMEOUT', 504);
       }
-      throw new LedgerError('Canonical storage network transport error', 'NETWORK_ERROR', 503);
+      // Transient transport failures (connection resets, transient Worker
+      // subrequest pressure) get one quick retry before surfacing a network
+      // error so single blips do not fail canonical theme-pack reads.
+      try {
+        return await fetcher(endpoint, {
+          ...options,
+          headers,
+          signal: options?.signal || AbortSignal.timeout(20000),
+        });
+      } catch (retryErr) {
+        if (retryErr?.name === 'TimeoutError' || retryErr?.name === 'AbortError') {
+          throw new LedgerError('Canonical storage request timed out', 'TIMEOUT', 504);
+        }
+        throw new LedgerError('Canonical storage network transport error', 'NETWORK_ERROR', 503);
+      }
     }
   }
 

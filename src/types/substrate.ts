@@ -1007,6 +1007,60 @@ export interface WorkSocketSubstrateResponse {
   fetchedAt: string;
 }
 
+export interface ComputeUsageSnapshot {
+  capability?: string;
+  quota_total?: number | null;
+  quota_used?: number | null;
+  quota_remaining?: number | null;
+  unit?: string | null;
+  observed_at?: string | null;
+  confidence?: string | null;
+  source?: string | null;
+  note?: string | null;
+  rate_limit_remaining?: number | null;
+  rate_limit_limit?: number | null;
+  rate_limit_reset_at?: string | null;
+}
+
+export interface ComputeEnvironmentAccount {
+  provider: string;
+  providerLabel: string;
+  quotaUnit?: string | null;
+  alias: string;
+  accountId: string | null;
+  enabled: boolean;
+  verifiedIdentity?: string | null;
+  lastProbeOk?: boolean | null;
+  lastProbeAt?: string | null;
+  capabilities: string[];
+  usageSnapshots: Record<string, ComputeUsageSnapshot>;
+  lastObservedAt?: string | null;
+}
+
+export interface ComputeEnvironmentSnapshotResponse {
+  accounts: ComputeEnvironmentAccount[];
+  checkedAt: string;
+  error?: string;
+}
+
+export interface LocalComputeWorkerRecord {
+  worker_id?: string;
+  hostname?: string;
+  platform?: string;
+  arch?: string;
+  status?: string;
+  online?: boolean;
+  capabilities?: string[];
+  last_heartbeat_at?: string | null;
+  heartbeat_age_seconds?: number | null;
+}
+
+export interface LocalComputeWorkersResponse {
+  providerId?: string;
+  workers: LocalComputeWorkerRecord[];
+  error?: string;
+}
+
 export interface WorkSocketSuitabilityComponents {
   capability: number;
   reliability: number;
