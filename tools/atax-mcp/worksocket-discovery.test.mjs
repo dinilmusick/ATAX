@@ -14,7 +14,7 @@ import { createHandler } from './worker.mjs';
 const TEST_TOKEN = 'test-token-1234567890-abcdef';
 const VALID_ENV = {
   ATAX_SUPABASE_URL: 'https://testproject.supabase.co',
-  ATAX_SUPABASE_SECRET_KEY: 'sb_secret_test_key_1234567890abcdef',
+  ATAX_SUPABASE_SECRET_KEY: `sb_secret_${'0'.repeat(24)}`,
   MCP_SHARED_TOKEN_SHA256: createHash('sha256').update(TEST_TOKEN).digest('hex'),
   MCP_SHARED_SUBJECT: 'owner-1',
   MCP_SHARED_SCOPES: 'atax:read atax:write atax:verify',
