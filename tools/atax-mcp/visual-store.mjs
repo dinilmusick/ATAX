@@ -3698,6 +3698,183 @@ export function buildAmbientCapabilityFabricNodes(baseCapabilities = []) {
   return out;
 }
 
+function resolveParentVisionContext(visionId, options = {}) {
+  const cleanId = String(visionId || '').trim();
+  if (!cleanId) {
+    return {
+      visionId: '',
+      parentScopeKey: null,
+      parentVisionTags: [],
+      connectedCapabilitySlugs: new Set(),
+      connectedCapabilityIds: new Set(),
+      connectedStickyNotes: [],
+    };
+  }
+  const visionScopeKey = `visions:vision:${cleanId}`;
+  const customVision = (storeState.customDomainNodes || []).find((n) => n.id === cleanId) || null;
+  const externalVision = Array.isArray(options.parentExternalNodes)
+    ? options.parentExternalNodes.find((n) => n && n.id === cleanId) || null
+    : null;
+  const parentVision = customVision || externalVision || null;
+  const parentScopeKey = customVision?.scopeKey || null;
+  const parentVisionTags = Array.isArray(options.parentContextTags)
+    ? [...options.parentContextTags]
+    : Array.isArray(parentVision?.domainTags)
+      ? [...parentVision.domainTags]
+      : [];
+
+  const connectedCapabilitySlugs = new Set();
+  const connectedCapabilityIds = new Set();
+  const connectedNoteIds = new Set();
+  const attachedById = new Map((storeState.attachedCapabilities || []).map((ac) => [ac.id, ac]));
+
+  for (const edge of storeState.customEdges || []) {
+    if (!edge || edge.scopeKey === visionScopeKey) continue;
+    const otherId =
+      edge.source === cleanId ? edge.target : edge.target === cleanId ? edge.source : null;
+    if (!otherId) continue;
+    if (otherId.startsWith('semantic-cap:')) {
+      connectedCapabilitySlugs.add(otherId.slice('semantic-cap:'.length).toLowerCase());
+    } else if (attachedById.has(otherId)) {
+      const ac = attachedById.get(otherId);
+      if (ac.targetSlug) connectedCapabilitySlugs.add(String(ac.targetSlug).toLowerCase());
+      if (ac.targetId) connectedCapabilityIds.add(String(ac.targetId));
+    } else {
+      connectedNoteIds.add(otherId);
+    }
+  }
+
+  const localSourceIds = new Set(
+    (storeState.stickyNotes || [])
+      .filter((n) => n.scopeKey === visionScopeKey && !n.archived)
+      .map((n) => n.sourceNoteId || n.id),
+  );
+  const connectedStickyNotes = [];
+  for (const note of storeState.stickyNotes || []) {
+    if (!note || note.archived || note.isHeartbeat || note.scopeKey === visionScopeKey) continue;
+    const stableId = note.sourceNoteId || note.id;
+    if (!connectedNoteIds.has(note.id) && !connectedNoteIds.has(stableId)) continue;
+    if (localSourceIds.has(stableId)) continue;
+    localSourceIds.add(stableId);
+    connectedStickyNotes.push({
+      id: `proxy:${visionScopeKey}:${stableId}`,
+      sourceNoteId: stableId,
+      scopeKey: visionScopeKey,
+      kind: 'sticky_note',
+      noteType: note.noteType || 'context',
+      title: note.name || note.text?.slice(0, 48) || stableId,
+      text: note.text || '',
+      rules: Array.isArray(note.rules) ? [...note.rules] : [],
+      x: Number(note.x) || 0,
+      y: Number(note.y) || 0,
+      width: Number(note.width) || 220,
+      height: Number(note.height) || 160,
+      domainTags: Array.isArray(note.domainTags) ? [...note.domainTags] : [],
+      isInherited: true,
+    });
+  }
+
+  return {
+    visionId: cleanId,
+    parentScopeKey,
+    parentVisionTags,
+    connectedCapabilitySlugs,
+    connectedCapabilityIds,
+    connectedStickyNotes,
+  };
+}
+
+export function resolveParentGoalContext(goalId, options = {}) {
+  const cleanId = String(goalId || '').trim();
+  if (!cleanId) {
+    return {
+      goalId: '',
+      inheritedCapabilities: [],
+      inheritedMemories: [],
+      inheritedRuleSets: [],
+    };
+  }
+  const goalScopeKey = `visions:goal:${cleanId}`;
+  const connectedCapSlugs = new Set();
+  const connectedCapIds = new Set();
+  const connectedNoteIds = new Set();
+  const attachedById = new Map((storeState.attachedCapabilities || []).map((ac) => [ac.id, ac]));
+
+  for (const edge of storeState.customEdges || []) {
+    if (!edge || edge.scopeKey === goalScopeKey) continue;
+    const otherId =
+      edge.source === cleanId ? edge.target : edge.target === cleanId ? edge.source : null;
+    if (!otherId) continue;
+    if (otherId.startsWith('semantic-cap:')) {
+      connectedCapSlugs.add(otherId.slice('semantic-cap:'.length).toLowerCase());
+    } else if (attachedById.has(otherId)) {
+      const ac = attachedById.get(otherId);
+      if (ac.targetSlug) connectedCapSlugs.add(String(ac.targetSlug).toLowerCase());
+      if (ac.targetId) connectedCapIds.add(String(ac.targetId));
+    } else {
+      connectedNoteIds.add(otherId);
+      if (otherId.startsWith('proxy:')) {
+        const parts = otherId.split(':');
+        const unwrapped = parts[parts.length - 1];
+        if (unwrapped) connectedNoteIds.add(unwrapped);
+      }
+    }
+  }
+
+  const allCaps = buildAmbientCapabilityFabricNodes(options.capabilities || []);
+  const inheritedCapabilities = allCaps
+    .filter(
+      (c) =>
+        connectedCapSlugs.has(String(c.targetSlug || '').toLowerCase()) ||
+        connectedCapIds.has(String(c.targetId || '')),
+    )
+    .map((c) => ({
+      nodeId: c.id,
+      capabilityId: c.targetId,
+      slug: c.targetSlug,
+      name: c.title,
+      domainTags: c.domainTags || [],
+      inheritedFromGoalId: cleanId,
+    }));
+
+  const inheritedMemories = [];
+  const inheritedRuleSets = [];
+  const seenNoteIds = new Set();
+  for (const note of storeState.stickyNotes || []) {
+    if (!note || note.archived || note.isHeartbeat || note.scopeKey === goalScopeKey) continue;
+    const stableId = note.sourceNoteId || note.id;
+    if (!connectedNoteIds.has(note.id) && !connectedNoteIds.has(stableId)) continue;
+    if (seenNoteIds.has(stableId)) continue;
+    seenNoteIds.add(stableId);
+    const isRule = note.noteType === 'rule_set' || note.noteType === 'guardrail';
+    if (isRule) {
+      inheritedRuleSets.push({
+        id: stableId,
+        noteType: note.noteType,
+        title: note.name || 'Goal Rule Set',
+        rules: Array.isArray(note.rules) ? [...note.rules] : [],
+        text: String(note.text || '').slice(0, 280),
+        domainTags: Array.isArray(note.domainTags) ? [...note.domainTags] : [],
+      });
+    } else {
+      inheritedMemories.push({
+        id: stableId,
+        noteType: note.noteType || 'context',
+        title: note.name || note.text?.slice(0, 48) || stableId,
+        snippet: String(note.text || '').slice(0, 280),
+        domainTags: Array.isArray(note.domainTags) ? [...note.domainTags] : [],
+      });
+    }
+  }
+
+  return {
+    goalId: cleanId,
+    inheritedCapabilities,
+    inheritedMemories,
+    inheritedRuleSets,
+  };
+}
+
 export function computeScopeFabricAndGhostWires(scopeKey, externalNodes = [], options = {}) {
   const key = resolveBrainScopeKey(scopeKey || DEFAULT_BRAIN_SCOPE_KEY);
   const scopePos = storeState.savedPositions?.[key] || {};
@@ -3751,10 +3928,42 @@ export function computeScopeFabricAndGhostWires(scopeKey, externalNodes = [], op
   }
 
   const fabricEnabled = isSemanticFabricScope(key);
-  const ambientCapabilities =
+  const isVisionInnerScope = key.startsWith('visions:vision:');
+  const isGoalTaskScope = key.startsWith('visions:goal:');
+  const parentVisionCtx = isVisionInnerScope
+    ? resolveParentVisionContext(key.slice('visions:vision:'.length), options)
+    : null;
+  const inheritedFromParentGoal = isGoalTaskScope
+    ? resolveParentGoalContext(key.slice('visions:goal:'.length), options)
+    : null;
+
+  // Inside a Vision (Goal level), inherit sticky notes connected to the parent Vision into the semantic space.
+  if (parentVisionCtx) {
+    for (const inhNote of parentVisionCtx.connectedStickyNotes) {
+      if (!byId.has(inhNote.id)) {
+        const saved = scopePos[inhNote.id];
+        byId.set(inhNote.id, {
+          ...inhNote,
+          x: Number.isFinite(Number(saved?.x)) ? Number(saved.x) : inhNote.x,
+          y: Number.isFinite(Number(saved?.y)) ? Number(saved.y) : inhNote.y,
+        });
+      }
+    }
+  }
+
+  // Root / Brain scopes expose all global capabilities; Vision inner scopes expose ONLY
+  // capabilities connected to the parent Vision; Goal (Task) scopes have no semantic fabric.
+  const allAmbientCapabilities =
     fabricEnabled && options.includeCapabilities !== false
       ? buildAmbientCapabilityFabricNodes(options.capabilities || [])
       : [];
+  const ambientCapabilities = parentVisionCtx
+    ? allAmbientCapabilities.filter(
+        (cap) =>
+          parentVisionCtx.connectedCapabilitySlugs.has(String(cap.targetSlug || '').toLowerCase()) ||
+          parentVisionCtx.connectedCapabilityIds.has(String(cap.targetId || '')),
+      )
+    : allAmbientCapabilities;
   for (const cap of ambientCapabilities) {
     if (!byId.has(cap.id)) {
       const saved = scopePos[cap.id];
@@ -3804,12 +4013,19 @@ export function computeScopeFabricAndGhostWires(scopeKey, externalNodes = [], op
   let semanticCentersById = {};
   let tagPositions2D = {};
 
+  const parentContextTags = parentVisionCtx
+    ? parentVisionCtx.parentVisionTags
+    : Array.isArray(options.parentContextTags)
+      ? options.parentContextTags
+      : [];
+
   if (fabricEnabled) {
     if (options.useSemanticLayout === true) {
       const layout = computeSemanticFabricLayout2D(allNodes, edges, {
         proximityRadius: options.proximityRadius,
         edgeBoost: options.edgeBoost,
         composeFabric: composeFabricFn,
+        parentContextTags,
       });
       fabric = layout.fabric;
       positionsById = layout.positionsById || {};
@@ -3826,6 +4042,7 @@ export function computeScopeFabricAndGhostWires(scopeKey, externalNodes = [], op
       const localFabric = computeSemanticFabricDistortion(allNodes, edges, {
         proximityRadius: options.proximityRadius,
         edgeBoost: options.edgeBoost,
+        parentContextTags,
       });
       fabric = composeFabricFn ? composeFabricFn(localFabric) || localFabric : localFabric;
       tagPositions2D = fabric?.tagPositions2D || {};
@@ -3857,6 +4074,8 @@ export function computeScopeFabricAndGhostWires(scopeKey, externalNodes = [], op
     tagPositions2D,
     ambientCapabilities,
     allNodes,
+    parentContextTags,
+    inheritedFromParentGoal,
   };
 }
 
@@ -4033,6 +4252,8 @@ export function reconcileScopeSemanticSpace(scopeKey, options = {}) {
     voluntaryEdges,
     brokenProximityEdges: brokenList,
     bindingsByNodeId,
+    parentContextTags: computed.parentContextTags || [],
+    inheritedFromParentGoal: computed.inheritedFromParentGoal || null,
   };
 }
 
@@ -4083,6 +4304,36 @@ export function getWorkingBrainActiveContext(options = {}) {
         title: v.title,
       })),
       emergentTags: (binding?.emergentTags || []).slice(0, 5),
+      goals: (() => {
+        if (cn.domainKind !== 'vision') return [];
+        const vScope = `visions:vision:${cn.id}`;
+        const vGoals = (storeState.customDomainNodes || []).filter(
+          (g) => g.scopeKey === vScope && g.domainKind === 'goal',
+        );
+        if (vGoals.length === 0) return [];
+        const vReconciled = reconcileScopeSemanticSpace(vScope, {
+          persist: false,
+          capabilities: options.capabilities,
+        });
+        return vGoals.slice(0, 12).map((g) => {
+          const gb = vReconciled.bindingsByNodeId?.[g.id];
+          return {
+            id: g.id,
+            title: g.title,
+            domainTags: g.domainTags || [],
+            boundCapabilities: (gb?.boundCapabilities || []).map((c) => ({
+              slug: c.slug,
+              name: c.name,
+              via: c.via,
+            })),
+            boundMemories: (gb?.boundMemories || []).map((m) => ({
+              id: m.id,
+              title: m.title,
+              via: m.via,
+            })),
+          };
+        });
+      })(),
     });
   }
 
