@@ -22,7 +22,7 @@ import {codeExecutionTools} from './code-execution-tools.mjs';
 import {themeTools, THEME_PACK_GUIDE} from './theme-tools.mjs';
 import {domainSpaceTools} from './domain-space-tools.mjs';
 import {createModuleTools} from './module-tools.mjs';
-import {getVisualState, getWorkingBrain, listBrains, listWorkingBrainHistory} from './visual-store.mjs';
+import {getVisualState, getWorkingBrain, getWorkingBrainActiveContext, listBrains, listWorkingBrainHistory} from './visual-store.mjs';
 import {createNodeOrchestrator} from './node-orchestrator.mjs';
 import {DUAL_MODALITY_INSTRUCTIONS, withPreemptiveGuidance} from './preemptive-guidance.mjs';
 /** ATAX MCP adapter: stateless JSON-RPC 2.0 / Streamable HTTP, no resident agents. */
@@ -323,6 +323,7 @@ async function runCall(name,args,principal,env,fetcher){
     try {
       cortexState = {
         workingBrain: getWorkingBrain(),
+        workingBrainContext: getWorkingBrainActiveContext({ persist: false }),
         brains: listBrains(),
         episodicHistoryCount: listWorkingBrainHistory().length,
       };
