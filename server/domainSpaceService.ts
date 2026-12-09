@@ -43,6 +43,11 @@ import {
   restoreWorkingBrainFromHistory,
   upsertWorkingBrainMask,
   deleteWorkingBrainMask,
+  getAtaxGitHubAccount,
+  setAtaxGitHubAccount,
+  getAtaxCapabilitiesBackupPlan,
+  saveTaskAsCapabilityWorkflow,
+  convertVisionToSystemInStore,
 } from '../tools/atax-mcp/visual-store.mjs';
 import {
   DOMAIN_ENTITY_TYPES,
@@ -355,6 +360,121 @@ export async function dispatchDomainSpaceRequest(
       return { status: 200, body: { deleted: true, id: brainId, brains: listBrains() } };
     } catch (err) {
       return { status: 400, body: { error: err instanceof Error ? err.message : 'Unable to delete brain.' } };
+    }
+  }
+
+  // 1d. POST /api/domain-space/tasks/save-as-workflow
+  if (url.pathname === '/api/domain-space/tasks/save-as-workflow' && method === 'POST') {
+    const body = asRecord(await request.json().catch(() => ({})));
+    const taskId = typeof body.taskId === 'string' ? body.taskId.trim() : '';
+    if (!taskId) return { status: 400, body: { error: 'taskId is required.' } };
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    try {
+      const result = saveTaskAsCapabilityWorkflow(taskId, {
+        task: body.task && typeof body.task === 'object' ? body.task : undefined,
+        goalId: typeof body.goalId === 'string' ? body.goalId : undefined,
+        name: typeof body.name === 'string' ? body.name : undefined,
+        description: typeof body.description === 'string' ? body.description : undefined,
+        status: typeof body.status === 'string' ? body.status : 'active',
+        domainTags: Array.isArray(body.domainTags) ? body.domainTags : undefined,
+      });
+      await persistVisualStateToSupabase(env).catch(() => undefined);
+      return { status: 200, body: result };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Unable to save task as capability workflow.' } };
+    }
+  }
+
+  // 1e. GET /api/domain-space/atax-github-account
+  if (url.pathname === '/api/domain-space/atax-github-account' && method === 'GET') {
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    return { status: 200, body: { account: getAtaxGitHubAccount() } };
+  }
+
+  // 1f. POST /api/domain-space/atax-github-account
+  if (url.pathname === '/api/domain-space/atax-github-account' && method === 'POST') {
+    const body = asRecord(await request.json().catch(() => ({})));
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    try {
+      const account = setAtaxGitHubAccount(
+        body.clear === true
+          ? { clear: true }
+          : {
+              alias: typeof body.alias === 'string' ? body.alias : body.alias === null ? null : undefined,
+              owner: typeof body.owner === 'string' ? body.owner : body.owner === null ? null : undefined,
+              skillsOnlyRepo: typeof body.skillsOnlyRepo === 'string' ? body.skillsOnlyRepo : undefined,
+              capabilitiesRepo: typeof body.capabilitiesRepo === 'string' ? body.capabilitiesRepo : undefined,
+            },
+      );
+      await persistVisualStateToSupabase(env).catch(() => undefined);
+      return { status: 200, body: { account } };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Unable to update ATAX GitHub account.' } };
+    }
+  }
+
+  // 1g. POST /api/domain-space/capabilities/backup-plan
+  if (url.pathname === '/api/domain-space/capabilities/backup-plan' && method === 'POST') {
+    const body = asRecord(await request.json().catch(() => ({})));
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    const plan = getAtaxCapabilitiesBackupPlan({
+      baseCapabilities: Array.isArray(body.capabilities) ? body.capabilities : [],
+    });
+    return { status: 200, body: { plan } };
+  }
+
+  // 1h. POST /api/domain-space/visions/convert-to-system
+  if (url.pathname === '/api/domain-space/visions/convert-to-system' && method === 'POST') {
+    const body = asRecord(await request.json().catch(() => ({})));
+    const visionId = typeof body.visionId === 'string' ? body.visionId.trim() : '';
+    if (!visionId) return { status: 400, body: { error: 'visionId is required.' } };
+    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    try {
+      const result = convertVisionToSystemInStore(visionId, {
+        vision: body.vision && typeof body.vision === 'object' ? body.vision : undefined,
+        goals: Array.isArray(body.goals) ? body.goals : undefined,
+        tasks: Array.isArray(body.tasks) ? body.tasks : undefined,
+        linkedRepo: body.linkedRepo ?? null,
+        subsystemRepoOverrides:
+          body.subsystemRepoOverrides && typeof body.subsystemRepoOverrides === 'object'
+            ? body.subsystemRepoOverrides
+            : {},
+        sourceScopeKey: typeof body.sourceScopeKey === 'string' ? body.sourceScopeKey : undefined,
+        targetScopeKey: typeof body.targetScopeKey === 'string' ? body.targetScopeKey : undefined,
+        autoCreateInAtaxAccount: Boolean(body.autoCreateInAtaxAccount),
+        syncToCapabilityLedger: body.syncToCapabilityLedger !== false,
+      });
+
+      const supabaseSyncedSlugs: string[] = [];
+      const rest = createRestClient(env, fetcher);
+      if (
+        rest &&
+        result.managedAsAtaxCapability &&
+        Array.isArray(result.generatedCapabilityEntries) &&
+        result.generatedCapabilityEntries.length > 0 &&
+        body.syncToCapabilityLedger !== false
+      ) {
+        for (const entry of result.generatedCapabilityEntries) {
+          try {
+            await rest.rpc('atax_mcp_capability_upsert_v1', {
+              p_slug: entry.slug,
+              p_name: entry.name,
+              p_description: entry.description,
+              p_status: entry.status || 'active',
+              p_repos: entry.repos || [],
+              p_metadata: { ...(entry.metadata || {}), tags: entry.tags || [] },
+            });
+            supabaseSyncedSlugs.push(entry.slug);
+          } catch {
+            // Non-fatal: local Capability Ledger overlay already holds the synced capability
+          }
+        }
+      }
+
+      await persistVisualStateToSupabase(env).catch(() => undefined);
+      return { status: 200, body: { ...result, supabaseSyncedSlugs } };
+    } catch (err) {
+      return { status: 400, body: { error: err instanceof Error ? err.message : 'Unable to convert vision to system.' } };
     }
   }
 
