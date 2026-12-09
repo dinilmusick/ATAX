@@ -9,8 +9,8 @@
 
 export const DUAL_MODALITY_INSTRUCTIONS =
   'ATAX is persistent state and governance for externally created, transient agents; it does not spawn or schedule agents. Supabase is the canonical durable substrate; chat history is not canonical. ' +
-  'FIRST CONTACT: before interpreting any incoming turn, hydrate the active Working Brain. Read the concise atax_intro_documentation, inspect the Working Brain and mounted Long-Term Brains, call atax_domain_space_wake for applicable guardrails/open work/capabilities, then call atax_domain_space_context_pack for focused task context. Discover and load only relevant skills through the skill catalogue. Do this for every turn, including casual conversation and clarifications. ' +
-  'MULTI-BRAIN MODEL: Long-Term Brains are durable reusable context snapshots; the temporary Working Brain is the active workspace. Resolve the relevant Brain/System, mount applicable Long-Term Brains into Working Brain, and perform work in Working Brain. Consolidate verified durable discoveries back into the correct Long-Term Brain. ' +
+  'FIRST CONTACT & WORKSPACE SELECTION: Working Brains are persistent, user-named workspaces (each with a mandatory human-readable name and topic description) shared across MCP clients. On connect or first contact, inspect available Working Brains (via _cortex.availableWorkingBrains or atax_visual_brain_working_list). If the user has not specified which Working Brain to use, ask the user which workspace to use—unless you can determine with high confidence from their prompt which Working Brain matches (in which case state it and select it via atax_visual_brain_working_select). Then hydrate the selected Working Brain: read atax_intro_documentation, call atax_domain_space_wake for applicable global/workspace guardrails and open work, and call atax_domain_space_context_pack for focused task context. Discover and load only relevant skills. Use atax_client_system_prompt_get when the user wants a copy-pasteable system prompt for their client. ' +
+  'MULTI-BRAIN MODEL: Long-Term Brains are durable reusable context snapshots; Working Brains are persistent user-named topic workspaces. Select the right Working Brain, mount applicable Long-Term Brains into it, perform work there, and consolidate verified durable discoveries back into the appropriate Long-Term Brain. ' +
   'WORK MODEL: resolve existing System → Vision → Goal → Task structure; reuse before creating. ATAX does not spawn/schedule agents. The incoming agent executes externally, persists evidence, obtains independent verification, and reassesses. Follow current registered work modalities and skill instructions; never assume deprecated WorkNode/socket operations are current. ' +
   'BRAIN DESIGN: when creating or materially expanding a Brain, build both semantic structure and a human-readable canvas: meaningful Vision/Goal/Task hierarchy, focused titled sticky notes, labeled group boxes, explicit useful relationships, semantic tags, provenance/confidence, readable non-overlapping layout. Inspect the saved Brain definition and graph after changes; successful insertion alone is not verification. ' +
   'PROGRESSIVE DISCLOSURE: this initialization message is intentionally compact. Read atax://documentation/intro for the static orientation; read atax://guidance/preemptive when the next strategic move is unclear; use operation-specific module documentation/schema before unfamiliar or mutating operations. Do not expect a deprecated atax_preemptive_guidance_get tool. ' +
@@ -61,6 +61,7 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null) 
   if (!cortexState || typeof cortexState !== 'object') return null;
 
   const working = cortexState.workingBrain || null;
+  const workingBrains = Array.isArray(cortexState.workingBrains) ? cortexState.workingBrains : (working ? [working] : []);
   const brains = Array.isArray(cortexState.brains) ? cortexState.brains : [];
   const historyCount = Number(cortexState.episodicHistoryCount ?? 0);
 
@@ -138,15 +139,22 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null) 
       `Working Brain has 0 mounted Long-Term Brains (${brains.length} available). Mount a relevant Brain via atax_visual_brain_working_mount to activate distorted 64D context.`,
     );
   }
+  if (workingBrains.length > 1) {
+    workflowHints.push(
+      `${workingBrains.length} named Working Brains exist. If the user has not specified which workspace to use and the prompt does not match one with high confidence, ask the user which Working Brain to select.`,
+    );
+  }
 
   const wbCtx = cortexState.workingBrainContext || null;
   const routing = cortexState.routingSummary || null;
 
   return {
+    activeWorkingBrainId: working?.id || null,
     workingBrain: working
       ? {
           id: working.id,
           name: working.name,
+          description: working.description || '',
           scopeKey: working.scopeKey,
           autoConnectProximity: wbCtx ? wbCtx.autoConnectProximity : true,
           autoMountMode: working.autoMountMode || 'auto',
@@ -199,6 +207,13 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null) 
         operation: 'atax_visual_brain_working_mount',
         input: { brain_id: s.brain.id, op: 'add', weight: 1.0 },
       },
+    })),
+    availableWorkingBrains: workingBrains.slice(0, 20).map((wb) => ({
+      id: wb.id,
+      name: wb.name,
+      description: wb.description || '',
+      isActive: Boolean(wb.isActive || (working && wb.id === working.id)),
+      mountedBrainsCount: Array.isArray(wb.mounts) ? wb.mounts.length : 0,
     })),
     availableLongTermBrains: brains.slice(0, 12).map((b) => ({
       id: b.id,
