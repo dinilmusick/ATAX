@@ -19,6 +19,7 @@ import {
 } from '../../shared/vision-to-system.mjs';
 import {
   computeSemanticFabricDistortion,
+  computeBrainResonance64,
   computeSemanticFabricLayout2D,
   computeProximityAutoEdgesInFabric,
   computeProximityGhostWires,
@@ -3542,6 +3543,8 @@ function buildBrainSummary(brain) {
   return {
     ...brain,
     scopeKey,
+    isGuardrail: Boolean(brain.isGuardrail),
+    ...(Number.isFinite(Number(brain.triggerThreshold)) ? { triggerThreshold: Number(brain.triggerThreshold) } : {}),
     stickyNoteCount: notes.length,
     customVisionCount: domainNodes.filter((n) => n.domainKind === 'vision').length,
     edgeCount: edges.length,
@@ -3579,8 +3582,24 @@ export function createBrain(input = {}) {
   if (id === DEFAULT_BRAIN_ID || storeState.brains.some((b) => b.id === id)) throw new Error(`Brain already exists: ${id}`);
   const color = typeof input.color === 'string' && input.color.trim() ? input.color.trim().slice(0, 32) : BRAIN_COLORS[storeState.brains.length % BRAIN_COLORS.length];
   const tags = Array.isArray(input.tags) ? Array.from(new Set(input.tags.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean))).slice(0, 16) : [];
+  const isGuardrail = Boolean(input.isGuardrail);
+  const triggerThreshold = Number.isFinite(Number(input.triggerThreshold))
+    ? Math.max(0.15, Math.min(0.95, Number(input.triggerThreshold)))
+    : undefined;
   const now = new Date().toISOString();
-  const brain = { id, name, description, scopeKey: `visions:brain:${id}`, color, tags, isDefault: false, createdAt: now, updatedAt: now };
+  const brain = {
+    id,
+    name,
+    description,
+    scopeKey: `visions:brain:${id}`,
+    color,
+    tags,
+    isDefault: false,
+    isGuardrail,
+    ...(triggerThreshold !== undefined ? { triggerThreshold } : {}),
+    createdAt: now,
+    updatedAt: now,
+  };
   storeState.brains.push(brain);
   saveStoreToDisk();
   return buildBrainSummary(brain);
@@ -3603,6 +3622,10 @@ export function updateBrain(id, patch = {}) {
     description: typeof patch.description === 'string' ? patch.description.trim().slice(0, 512) : cur.description,
     color: typeof patch.color === 'string' && patch.color.trim() ? patch.color.trim().slice(0, 32) : cur.color,
     tags: Array.isArray(patch.tags) ? Array.from(new Set(patch.tags.map((t) => String(t || '').trim().toLowerCase()).filter(Boolean))).slice(0, 16) : cur.tags || [],
+    isGuardrail: typeof patch.isGuardrail === 'boolean' ? patch.isGuardrail : Boolean(cur.isGuardrail),
+    ...(Number.isFinite(Number(patch.triggerThreshold))
+      ? { triggerThreshold: Math.max(0.15, Math.min(0.95, Number(patch.triggerThreshold))) }
+      : {}),
     updatedAt: new Date().toISOString(),
   };
   storeState.brains[idx] = updated;
@@ -4496,6 +4519,10 @@ function createFreshWorkingBrainRecord(overrides = {}) {
     color: typeof overrides.color === 'string' && overrides.color.trim() ? overrides.color.trim().slice(0, 32) : '#38BDF8',
     tags: Array.isArray(overrides.tags) ? overrides.tags : [],
     isDefault: false,
+    autoMountMode:
+      overrides.autoMountMode === 'off' || overrides.autoMountMode === 'suggest'
+        ? overrides.autoMountMode
+        : 'auto',
     mounts: Array.isArray(overrides.mounts) ? overrides.mounts.map(normalizeBrainMount).filter(Boolean) : [],
     masks: Array.isArray(overrides.masks) ? overrides.masks.map(normalizeBrainMask).filter(Boolean) : [],
     createdAt: overrides.createdAt || now,
@@ -4512,6 +4539,9 @@ function ensureWorkingBrainRecord() {
   }
   if (!Array.isArray(storeState.workingBrain.masks)) {
     storeState.workingBrain.masks = [];
+  }
+  if (!['off', 'suggest', 'auto'].includes(storeState.workingBrain.autoMountMode)) {
+    storeState.workingBrain.autoMountMode = 'auto';
   }
   return storeState.workingBrain;
 }
@@ -4549,6 +4579,7 @@ export function getWorkingBrain() {
   return {
     ...summary,
     kind: 'working',
+    autoMountMode: wb.autoMountMode || 'auto',
     mounts: wb.mounts || [],
     masks: wb.masks || [],
     distortion: def?.distortion || extractSparseDistortionDelta(null),
@@ -4790,5 +4821,425 @@ export function restoreWorkingBrainFromHistory(historyId) {
     restored: true,
     workingBrain: getWorkingBrain(),
     history: listWorkingBrainHistory(),
+  };
+}
+
+const ROUTER_STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'your', 'have',
+  'will', 'what', 'when', 'where', 'which', 'about', 'make', 'create', 'update',
+  'delete', 'list', 'get', 'set', 'node', 'graph', 'brain', 'working', 'scope',
+  'visual', 'atax', 'true', 'false', 'null', 'none', 'all', 'use', 'using',
+]);
+
+export function setWorkingBrainAutoMountMode(mode) {
+  const wb = ensureWorkingBrainRecord();
+  const normalized = mode === 'off' || mode === 'suggest' ? mode : 'auto';
+  wb.autoMountMode = normalized;
+  wb.updatedAt = new Date().toISOString();
+  saveStoreToDisk();
+  return getWorkingBrain();
+}
+
+function extractSignalTagsForBrainRouter(signal = {}, wb = null) {
+  const tags = [];
+  const pushTag = (raw) => {
+    const slug = normalizeSemanticSlug(String(raw || ''));
+    if (slug && slug.length >= 2 && !ROUTER_STOP_WORDS.has(slug)) tags.push(slug);
+  };
+  const pushText = (text) => {
+    if (typeof text !== 'string' || !text.trim()) return;
+    const tokens = text
+      .toLowerCase()
+      .replace(/[^a-z0-9._:-]+/g, ' ')
+      .split(/\s+/)
+      .filter((tok) => tok.length >= 3 && !ROUTER_STOP_WORDS.has(tok) && !/^\d+$/.test(tok));
+    for (const tok of tokens.slice(0, 32)) pushTag(tok);
+  };
+
+  if (Array.isArray(signal.tags)) {
+    for (const t of signal.tags) pushTag(t);
+  }
+  if (typeof signal.text === 'string') {
+    pushText(signal.text);
+  }
+  if (signal.args && typeof signal.args === 'object') {
+    if (Array.isArray(signal.args.domain_tags)) {
+      for (const t of signal.args.domain_tags) pushTag(t);
+    }
+    if (Array.isArray(signal.args.tags)) {
+      for (const t of signal.args.tags) pushTag(t);
+    }
+    for (const field of ['title', 'description', 'text', 'name', 'query', 'prompt', 'focus_vision_id']) {
+      if (typeof signal.args[field] === 'string' && field !== 'focus_vision_id') {
+        pushText(signal.args[field]);
+      }
+    }
+  }
+
+  // Focus Vision trigger: pull tags from the focused Vision & its Goals
+  const focusVisionId = String(signal.focusVisionId || signal.args?.focus_vision_id || '').trim();
+  if (focusVisionId) {
+    const vNode = (storeState.customDomainNodes || []).find((n) => n.id === focusVisionId);
+    if (vNode) {
+      if (Array.isArray(vNode.domainTags)) vNode.domainTags.forEach(pushTag);
+      pushText(vNode.title);
+    }
+    const vScope = `visions:vision:${focusVisionId}`;
+    for (const g of (storeState.customDomainNodes || []).filter((n) => n.scopeKey === vScope)) {
+      if (Array.isArray(g.domainTags)) g.domainTags.forEach(pushTag);
+    }
+  }
+
+  // Also include active Working Brain Visions/Goals unless caller explicitly requested isolated signal evaluation
+  if (!signal.overrideSignalOnly && wb?.scopeKey) {
+    for (const cn of (storeState.customDomainNodes || []).filter((n) => n.scopeKey === wb.scopeKey)) {
+      if (Array.isArray(cn.domainTags)) cn.domainTags.forEach(pushTag);
+    }
+  }
+
+  return Array.from(new Set(tags)).slice(0, 48);
+}
+
+/**
+ * 64D Spatial Brain Router with Attention Decay, Guardrail Triggers, and Rule-Set Conflict Detection.
+ */
+export function routeWorkingBrainMounts(signal = {}, options = {}) {
+  const wb = ensureWorkingBrainRecord();
+  const mode = options.mode || wb.autoMountMode || 'auto';
+  const dryRun = options.dryRun === true || mode !== 'auto';
+  const defaultThreshold = Number.isFinite(options.defaultThreshold) ? Number(options.defaultThreshold) : 0.48;
+  const guardrailThreshold = Number.isFinite(options.guardrailThreshold) ? Number(options.guardrailThreshold) : 0.32;
+  const evictionFloor = Number.isFinite(options.evictionFloor) ? Number(options.evictionFloor) : 0.22;
+  const decayTurns = Math.max(1, Math.min(10, Number.isFinite(options.decayTurns) ? Number(options.decayTurns) : 3));
+  const decayFactor = Number.isFinite(options.decayFactor) ? Number(options.decayFactor) : 0.65;
+  const persist = options.persist !== false;
+
+  const signalTags = extractSignalTagsForBrainRouter(signal, wb);
+  const longTermBrains = listBrains();
+  const now = new Date().toISOString();
+
+  const scoredBrains = [];
+  for (const brain of longTermBrains) {
+    const def = getBrainDefinition(brain.id);
+    const scopeNotes = (storeState.stickyNotes || []).filter(
+      (n) => n.scopeKey === brain.scopeKey && !n.archived && !n.supersededBy,
+    );
+    const memoryTags = [];
+    for (const n of scopeNotes) {
+      if (Array.isArray(n.domainTags)) memoryTags.push(...n.domainTags);
+    }
+    const res = computeBrainResonance64(
+      signalTags,
+      {
+        id: brain.id,
+        name: brain.name,
+        tags: brain.tags || [],
+        topTags: brain.topTags || [],
+        distortion: def?.distortion || null,
+        memoryTags,
+        isGuardrail: Boolean(brain.isGuardrail),
+        triggerThreshold: brain.triggerThreshold,
+      },
+      { defaultThreshold, guardrailThreshold },
+    );
+    scoredBrains.push({ ...res, brain });
+  }
+  scoredBrains.sort((a, b) => b.score - a.score || a.brainId.localeCompare(b.brainId));
+
+  const autoMounted = [];
+  const updatedWeights = [];
+  const decayed = [];
+  const unmounted = [];
+  let changed = false;
+
+  if (!dryRun && mode === 'auto' && signalTags.length > 0) {
+    const scoreById = new Map(scoredBrains.map((s) => [s.brainId, s]));
+    const nextMounts = [];
+
+    // 1. Update or decay existing mounts (manual/pinned mounts are NEVER decayed or auto-unmounted)
+    for (const existing of wb.mounts || []) {
+      const m = normalizeBrainMount(existing);
+      if (!m) continue;
+      if (m.source !== 'auto') {
+        nextMounts.push(m);
+        continue;
+      }
+      const res = scoreById.get(m.brainId);
+      const score = res ? res.score : 0;
+      if (res && (res.meetsThreshold || score >= evictionFloor)) {
+        const targetWeight = res.meetsThreshold
+          ? res.recommendedWeight
+          : Math.max(0.25, Math.min(m.weight, Number((score * 1.1).toFixed(2))));
+        const updated = normalizeBrainMount({
+          ...m,
+          weight: targetWeight,
+          source: 'auto',
+          resonanceScore: score,
+          missedTurns: 0,
+          lastMatchedAt: now,
+        });
+        if (updated.weight !== m.weight || updated.missedTurns !== m.missedTurns) {
+          updatedWeights.push({ brainId: m.brainId, name: m.name, weight: updated.weight, resonanceScore: score });
+          changed = true;
+        }
+        nextMounts.push(updated);
+      } else {
+        const nextMissed = (Number(m.missedTurns) || 0) + 1;
+        const nextWeight = Math.round(m.weight * decayFactor * 100) / 100;
+        if (nextMissed >= decayTurns || nextWeight < 0.18) {
+          unmounted.push({
+            brainId: m.brainId,
+            name: m.name,
+            reason: nextMissed >= decayTurns ? 'attention_decay_turns' : 'weight_below_floor',
+            missedTurns: nextMissed,
+            finalScore: score,
+          });
+          changed = true;
+        } else {
+          const dec = normalizeBrainMount({
+            ...m,
+            weight: nextWeight,
+            source: 'auto',
+            resonanceScore: score,
+            missedTurns: nextMissed,
+          });
+          decayed.push({ brainId: m.brainId, name: m.name, weight: dec.weight, missedTurns: nextMissed, score });
+          nextMounts.push(dec);
+          changed = true;
+        }
+      }
+    }
+
+    // 2. Auto-mount newly resonant Brains (guardrails + normal Brains above threshold)
+    const mountedSet = new Set(nextMounts.map((m) => m.brainId));
+    for (const res of scoredBrains) {
+      if (!res.meetsThreshold || mountedSet.has(res.brainId)) continue;
+      const newMount = normalizeBrainMount({
+        brainId: res.brainId,
+        name: res.name,
+        color: res.brain?.color || '#E04819',
+        op: 'add',
+        weight: res.recommendedWeight,
+        source: 'auto',
+        resonanceScore: res.score,
+        missedTurns: 0,
+        lastMatchedAt: now,
+        mountedAt: now,
+      });
+      if (newMount) {
+        nextMounts.push(newMount);
+        mountedSet.add(res.brainId);
+        autoMounted.push({
+          brainId: res.brainId,
+          name: res.name,
+          weight: newMount.weight,
+          resonanceScore: res.score,
+          isGuardrail: res.isGuardrail,
+          matchedTags: res.matchedTags,
+          emergentMatches: res.emergentMatches,
+        });
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      wb.mounts = nextMounts;
+      wb.updatedAt = now;
+      if (persist) saveStoreToDisk();
+    }
+  }
+
+  // 3. Detect overlapping Rule-Set / Guardrail conflicts across currently mounted Brains
+  const ruleConflicts = [];
+  const activeAddMounts = (wb.mounts || []).filter((m) => m.op !== 'subtract');
+  if (activeAddMounts.length >= 2) {
+    const tagToRuleSources = new Map();
+    for (const m of activeAddMounts) {
+      const b = getBrain(m.brainId);
+      if (!b?.scopeKey) continue;
+      const ruleNotes = (storeState.stickyNotes || []).filter(
+        (n) =>
+          n.scopeKey === b.scopeKey &&
+          !n.archived &&
+          !n.supersededBy &&
+          (n.noteType === 'rule_set' || n.noteType === 'guardrail'),
+      );
+      for (const rn of ruleNotes) {
+        const rTags = Array.isArray(rn.domainTags) ? rn.domainTags : [];
+        for (const rt of rTags) {
+          const slug = normalizeSemanticSlug(String(rt || ''));
+          if (!slug) continue;
+          if (!tagToRuleSources.has(slug)) tagToRuleSources.set(slug, []);
+          tagToRuleSources.get(slug).push({
+            brainId: m.brainId,
+            brainName: m.name || b.name,
+            weight: Number(m.weight) || 1,
+            resonanceScore: Number(m.resonanceScore) || 0,
+            noteId: rn.id,
+            noteTitle: rn.name || 'Rule Set',
+            rules: Array.isArray(rn.rules) ? rn.rules.slice(0, 6) : [],
+          });
+        }
+      }
+    }
+    for (const [tag, sources] of tagToRuleSources.entries()) {
+      const distinctBrainIds = new Set(sources.map((s) => s.brainId));
+      if (distinctBrainIds.size >= 2) {
+        const sorted = [...sources].sort((a, b) => b.weight - a.weight || b.resonanceScore - a.resonanceScore);
+        ruleConflicts.push({
+          tag,
+          winnerBrainId: sorted[0].brainId,
+          winnerBrainName: sorted[0].brainName,
+          contenders: sorted,
+        });
+      }
+    }
+  }
+
+  return {
+    mode,
+    dryRun,
+    signalTags,
+    changed,
+    autoMounted,
+    updatedWeights,
+    decayed,
+    unmounted,
+    ruleConflicts,
+    scoredBrains: scoredBrains.slice(0, 12).map(({ brain, ...rest }) => rest),
+    workingBrain: getWorkingBrain(),
+  };
+}
+
+/**
+ * Working Brain -> Long-Term Brain Consolidation ("Sleep" Step):
+ * Previews (dryRun: true) or merges new memories, rule sets, voluntary wires,
+ * broken proximity feedback, and tag distortions from the Working Brain into an
+ * existing Long-Term Brain without overwriting existing knowledge.
+ */
+export function consolidateWorkingBrainToLongTerm(targetBrainId = '', options = {}) {
+  const wb = ensureWorkingBrainRecord();
+  const dryRun = options.dryRun === true;
+
+  let resolvedTargetId = String(targetBrainId || '').trim();
+  if (!resolvedTargetId) {
+    const sortedMounts = [...(wb.mounts || [])]
+      .filter((m) => m.op !== 'subtract')
+      .sort((a, b) => (Number(b.weight) || 0) - (Number(a.weight) || 0));
+    resolvedTargetId = sortedMounts[0]?.brainId || DEFAULT_BRAIN_ID;
+  }
+  const targetBrain = getBrain(resolvedTargetId);
+  if (!targetBrain) throw new Error(`Target Long-Term Brain not found: ${resolvedTargetId}`);
+  const targetScope = targetBrain.scopeKey || DEFAULT_BRAIN_SCOPE_KEY;
+
+  const wbNotes = (storeState.stickyNotes || []).filter(
+    (n) => n.scopeKey === wb.scopeKey && !n.archived && !n.supersededBy,
+  );
+  const existingTargetNotes = (storeState.stickyNotes || []).filter(
+    (n) => n.scopeKey === targetScope && !n.archived,
+  );
+  const existingNoteSigs = new Set(
+    existingTargetNotes.map((n) => `${(n.name || '').trim().toLowerCase()}::${(n.text || '').trim().toLowerCase()}`),
+  );
+  const newNotes = wbNotes.filter(
+    (n) => !existingNoteSigs.has(`${(n.name || '').trim().toLowerCase()}::${(n.text || '').trim().toLowerCase()}`),
+  );
+
+  const wbVoluntaryEdges = (storeState.customEdges || []).filter(
+    (e) => e.scopeKey === wb.scopeKey && !e.id.startsWith('auto-prox:') && !e.id.startsWith('auto-prox-cap:'),
+  );
+  const existingTargetEdges = (storeState.customEdges || []).filter((e) => e.scopeKey === targetScope);
+  const existingEdgePairs = new Set(existingTargetEdges.map((e) => `${e.source}->${e.target}`));
+  const newVoluntaryEdges = wbVoluntaryEdges.filter((e) => !existingEdgePairs.has(`${e.source}->${e.target}`));
+
+  const wbBroken = listBrokenProximityEdges(wb.scopeKey);
+  const existingTargetBroken = new Set(listBrokenProximityEdges(targetScope).map((b) => `${b.source}->${b.target}`));
+  const newBrokenFeedback = wbBroken.filter((b) => !existingTargetBroken.has(`${b.source}->${b.target}`));
+
+  const wbFabric = computeScopeFabricAndGhostWires(wb.scopeKey, [], { useSemanticLayout: true });
+  const existingBrainTags = new Set((targetBrain.tags || []).map((t) => normalizeSemanticSlug(t)));
+  const newTags = Array.from(
+    new Set(
+      Object.keys(wbFabric.fabric?.tagVectors64 || {})
+        .map((t) => normalizeSemanticSlug(t))
+        .filter((t) => t && !existingBrainTags.has(t)),
+    ),
+  );
+
+  const diff = {
+    newMemoriesCount: newNotes.length,
+    newMemories: newNotes.map((n) => ({
+      id: n.id,
+      noteType: n.noteType || 'context',
+      title: n.name || n.text?.slice(0, 48) || n.id,
+      domainTags: n.domainTags || [],
+    })),
+    newVoluntaryWiresCount: newVoluntaryEdges.length,
+    newVoluntaryWires: newVoluntaryEdges.map((e) => ({
+      source: e.source,
+      target: e.target,
+      label: e.label || 'flow',
+    })),
+    newBrokenFeedbackCount: newBrokenFeedback.length,
+    newTags,
+    warpedTagPairsCount: (wbFabric.fabric?.warpedTagPairs || []).length,
+  };
+
+  if (dryRun) {
+    return {
+      consolidated: false,
+      dryRun: true,
+      workingBrainId: wb.id,
+      targetBrainId: targetBrain.id,
+      targetBrainName: targetBrain.name,
+      diff,
+    };
+  }
+
+  const now = new Date().toISOString();
+  for (const n of newNotes) {
+    const clonedId = `${n.id}-c-${Date.now().toString(36).slice(-4)}`;
+    storeState.stickyNotes.push({
+      ...n,
+      id: clonedId,
+      scopeKey: targetScope,
+      consolidatedFromWorkingBrainId: wb.id,
+      updatedAt: now,
+    });
+  }
+  for (const e of newVoluntaryEdges) {
+    const clonedEdgeId = `consolidated:${targetScope}:${e.source}->${e.target}`;
+    if (!(storeState.customEdges || []).some((x) => x.id === clonedEdgeId)) {
+      storeState.customEdges.push({
+        ...e,
+        id: clonedEdgeId,
+        scopeKey: targetScope,
+      });
+    }
+  }
+  for (const b of newBrokenFeedback) {
+    breakProximityEdge({
+      scopeKey: targetScope,
+      source: b.source,
+      target: b.target,
+      kind: b.kind,
+      reason: `Consolidated negative feedback from Working Brain ${wb.id}`,
+    });
+  }
+  if (newTags.length > 0) {
+    updateBrain(targetBrain.id, {
+      tags: Array.from(new Set([...(targetBrain.tags || []), ...newTags])).slice(0, 24),
+    });
+  }
+  saveStoreToDisk();
+
+  return {
+    consolidated: true,
+    dryRun: false,
+    workingBrainId: wb.id,
+    targetBrainId: targetBrain.id,
+    targetBrainName: targetBrain.name,
+    diff,
+    updatedTargetBrain: getBrain(targetBrain.id),
   };
 }
