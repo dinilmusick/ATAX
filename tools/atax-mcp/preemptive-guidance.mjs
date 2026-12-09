@@ -12,7 +12,7 @@ export const DUAL_MODALITY_INSTRUCTIONS =
   '1) Declarative Planning: When the user discusses plans, architecture, or objectives, write only top-level `vision` and `goal` nodes via `atax_upsert_node` (with `autoDecompose: true`) and let Atax internal agents decompose and execute the tasks. Use `atax_query_graph` to inspect progress rollup. ' +
   '2) Imperative Execution: When the user asks to execute tasks or clear Atax work, loop through `atax_claim_socket` and `atax_commit_socket` to subdivide `decompose` sockets into child nodes or complete leaf `execute` sockets with results and evidence. ' +
   '3) Admin Sweep: Call `atax_admin_sweep` to trigger an immediate internal agent inference sweep outside the 4-hour cron schedule. ' +
-  '4) Cortex & Modular Brains Protocol: Every tool response pushes a live `_cortex` object showing your active Working Brain (mounted Long-Term Brains with +add/-subtract weights, active Semantic Zone Masks, and warped 64D tags) plus task-matched Long-Term Brains to mount. Before deep work, mount relevant Long-Term Brains into the Working Brain via `atax_visual_brain_working_mount`, tune weights or zone masks via `atax_visual_brain_working_mask_upsert`, and pull distorted 64D context via `atax_domain_space_context_pack` or `atax_domain_space_suggest_capabilities`. Save reusable mixes via `atax_visual_brain_working_promote` or eject into 30-day episodic history via `atax_visual_brain_working_eject`. ' +
+  '4) Cortex & Working Brain Semantic Space Protocol: Every tool response injects the live `_cortex.workingBrain` context (active visions/goals with their proximity-bound capabilities and memories, active sticky-note memories & rule sets, voluntary wires, mounted Long-Term Brains, zone masks, and distorted 64D tag relations). Operations on `scope_key: "working"` (or default Working Brain) directly modify your active context: creating a Vision/Goal with `domain_tags` immediately positions it in 64D space and auto-connects nearby capabilities and memories by proximity; creating a voluntary wire (`atax_visual_edge_create`) between any distant nodes (Vision<->Vision, Goal<->Goal, Sticky Note->Vision, Capability->Vision/Capability) pulls their tags and positions closer, distorting the 64D semantic space for the whole brain. Mount Long-Term Brains via `atax_visual_brain_working_mount`, tune masks via `atax_visual_brain_working_mask_upsert`, break/restore proximity edges via `atax_visual_proximity_edge_break`/`restore`, save reusable mixes via `atax_visual_brain_working_promote`, or eject via `atax_visual_brain_working_eject`. ' +
   '5) Routine PR Functional Verification: After opening or updating any PR, launch/resolve its live preview (`atax_compute_pr_preview_launch`), functionally test the new features via `atax_compute_pr_verify` (multi-step Playwright browser checks & HTTP smoke checks), tear down any ephemeral preview, and merge with `require_functional_verification: true`. ' +
   'Every tool response includes `_guidance` (`modality`, `systemNotice`, `recommendedNextCalls`) and `_cortex` (live Working Brain + task-matched Brain recommendations).';
 
@@ -118,12 +118,15 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null) 
     );
   }
 
+  const wbCtx = cortexState.workingBrainContext || null;
+
   return {
     workingBrain: working
       ? {
           id: working.id,
           name: working.name,
           scopeKey: working.scopeKey,
+          autoConnectProximity: wbCtx ? wbCtx.autoConnectProximity : true,
           mountedBrains: (working.mounts || []).map((m) => ({
             brainId: m.brainId,
             name: m.name,
@@ -141,6 +144,13 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null) 
             })),
           warpedTagCount: working.distortion?.pinnedTagCount ?? 0,
           topWarpedTags: (working.distortion?.pinnedTags || []).slice(0, 8),
+          activeVisions: Array.isArray(wbCtx?.activeVisions) ? wbCtx.activeVisions : [],
+          activeMemories: Array.isArray(wbCtx?.activeMemories) ? wbCtx.activeMemories : [],
+          activeRuleSets: Array.isArray(wbCtx?.activeRuleSets) ? wbCtx.activeRuleSets : [],
+          voluntaryWires: Array.isArray(wbCtx?.voluntaryWires) ? wbCtx.voluntaryWires : [],
+          proximityEdgeCount: Number(wbCtx?.proximityEdgeCount ?? 0),
+          brokenProximityEdgeCount: Number(wbCtx?.brokenProximityEdgeCount ?? 0),
+          distortedTagRelations: Array.isArray(wbCtx?.distortedTagRelations) ? wbCtx.distortedTagRelations : [],
         }
       : null,
     recommendedBrainsToMount: scoredBrains.map((s) => ({
