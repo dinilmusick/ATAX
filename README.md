@@ -134,7 +134,7 @@ The remote MCP server is intentionally strategy-first. For substantive or ambigu
 
 ### Preemptive documentation without context bloat
 
-ATAX maintains preemptive strategic guidance as durable state. State-changing MCP actions refresh the guidance, but ordinary tool responses do not include the guidance payload. They only advertise atax_preemptive_guidance_get. Agents should retrieve it when the next strategic move is unclear. The same guidance is also exposed as atax://guidance/preemptive and the atax-introduction MCP prompt.
+ATAX uses progressive disclosure. MCP initialization provides a compact first-contact contract; agents then hydrate the Working Brain, wake relevant semantic context, retrieve a focused context pack, and load only applicable canonical skills. State-changing actions refresh durable strategic guidance. When the next strategic move is unclear, read the `atax://guidance/preemptive` MCP resource; do not expect or call a deprecated `atax_preemptive_guidance_get` tool. The concise static orientation is available through `atax_intro_documentation`, `atax://documentation/intro`, and the `atax-introduction` MCP prompt. Operation-specific guidance is exposed when relevant rather than dumping the full manual into every response.
 
 ### Private-repository CI
 
