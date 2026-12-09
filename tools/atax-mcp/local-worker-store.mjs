@@ -23,14 +23,24 @@ function getMemoryStore(env) {
 }
 
 function getSupabaseConfig(env) {
+  if (env?.__localWorkerMemoryStore) return null;
+  if (env?.__ledgerDb && typeof env.__ledgerDb.request === 'function') {
+    return { db: env.__ledgerDb };
+  }
   const url = String(env?.ATAX_SUPABASE_URL || env?.SUPABASE_URL || '').trim().replace(/\/+$/, '');
   const key = String(env?.ATAX_SUPABASE_SECRET_KEY || env?.SUPABASE_SERVICE_ROLE_KEY || '').trim();
   if (!url.startsWith('https://') || key.length < 20) return null;
-  if (env?.__localWorkerMemoryStore) return null;
   return { url, key };
 }
 
 async function sbRequest(cfg, fetcher, path, options = {}) {
+  if (cfg.db) {
+    return cfg.db.request(path, {
+      method: options.method || 'GET',
+      ...(options.prefer ? { headers: { prefer: options.prefer } } : {}),
+      ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+    });
+  }
   const res = await fetcher(`${cfg.url}/rest/v1/${path}`, {
     method: options.method || 'GET',
     headers: {

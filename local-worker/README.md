@@ -10,7 +10,29 @@ This plugs into ATAX's existing provider/environment architecture as the canonic
 - **Node.js 18 or 20 LTS** (recommended for macOS Monterey 12.7.6 Intel x64; Node 18+ works on Ubuntu).
 - **`git`** installed in `PATH` (plus `pnpm`, `npm`, or `bun` as needed by your projects).
 
-## 1. Install on macOS Monterey 12.7.6 (Intel Mac)
+## 0. One-Command Cross-Machine Setup (`setup.sh`)
+
+Use [`setup.sh`](setup.sh) on any **macOS** (Intel or Apple Silicon) or **Ubuntu / Linux** machine to automatically detect the OS/architecture, locate Node.js `>= 18`, clone/update `ATAX` if needed, validate `ATAX_WORKER_TOKEN` against the ATAX server, install and start the OS background daemon (`launchd` on macOS, `systemd` on Linux), and verify live registration:
+
+```bash
+# From an existing ATAX checkout:
+./local-worker/setup.sh --token "<your-atax-worker-token>"
+
+# Or on a brand-new machine (clones ATAX into ~/ATAX automatically):
+curl -fsSL https://raw.githubusercontent.com/dinilmusick/ATAX/main/local-worker/setup.sh | bash -s -- --token "<your-atax-worker-token>"
+```
+
+Useful options:
+- `--server-url <url>` — ATAX Worker URL (defaults to `https://atax.dextro1n1laevo.workers.dev`)
+- `--id <worker-id>` — Custom worker ID (defaults to `<hostname>-<os>-<arch>`)
+- `--dir <path>` — Custom ATAX repo path (defaults to current checkout or `~/ATAX`)
+- `--system` — (Linux) Install system-wide `/etc/systemd/system/atax-local-worker.service`
+- `--status` — Check service status and live registration on the ATAX server
+- `--uninstall` — Stop and remove the daemon
+
+The token is saved with `0600` permissions in `~/.atax-worker-token` so subsequent runs do not require re-entering it. On the server side, `/api/local-workers/*` accepts `ATAX_LOCAL_WORKER_TOKEN_SHA256` or `MCP_SHARED_TOKEN_SHA256` stored in `atax_private.mcp_server_settings` (Supabase URL/key stay strictly server-side on the Cloudflare Worker).
+
+## 1. Manual Install on macOS Monterey 12.7.6 (Intel Mac)
 
 ```bash
 cd local-worker

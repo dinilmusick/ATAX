@@ -319,7 +319,7 @@ function scrubSecrets(text, env){
        key.startsWith('CAPABILITY_AUTH_')||
        key==='CODESPACES_EXEC_BRIDGE_TOKEN'||
        key.startsWith('FRNES_KEY_')||key.startsWith('AI_KEY_')||key==='FRNES_SERVICE_TOKEN'||
-       key==='ATAX_SUPABASE_SECRET_KEY'||key==='SUPABASE_SERVICE_ROLE_KEY'||key==='SUPABASE_SECRET_KEY'||key==='MCP_SHARED_TOKEN_SHA256'){
+       key==='ATAX_SUPABASE_SECRET_KEY'||key==='SUPABASE_SERVICE_ROLE_KEY'||key==='SUPABASE_SECRET_KEY'||key==='MCP_SHARED_TOKEN_SHA256'||key==='ATAX_LOCAL_WORKER_TOKEN_SHA256'||key==='ATAX_LOCAL_WORKER_TOKEN'){
       clean=clean.split(val).join('[REDACTED]');
     }
   }

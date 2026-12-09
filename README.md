@@ -128,6 +128,27 @@ WHERE id = true;
 - **Connected with 0 tools**: Check `MCP_ATAX_OWNER_JWT_SUBJECT` in `atax_private.mcp_server_settings` — ensure it matches the exact UUID in **Authentication → Users** with no `< >` brackets.
 - **Inspecting live Worker errors**: Run `npx wrangler tail --config wrangler.toml --format pretty` while clicking **Connect**.
 
+## Registering Local Compute Machines (`local-worker`)
+
+ATAX can use your own **macOS** (Intel Monterey 12.7.6+ or Apple Silicon) and **Ubuntu / Linux** machines as persistent background compute workers via [`local-worker/setup.sh`](local-worker/setup.sh) — no port forwarding, public SSH, or Supabase credentials on the worker machine required.
+
+Run the universal setup script on any machine you want to register:
+
+```bash
+# From an existing ATAX checkout:
+./local-worker/setup.sh --token "<your-atax-worker-token>"
+
+# Or on a new machine without cloning first (auto-clones into ~/ATAX):
+curl -fsSL https://raw.githubusercontent.com/dinilmusick/ATAX/main/local-worker/setup.sh | bash -s -- --token "<your-atax-worker-token>"
+```
+
+The script automatically:
+1. Detects the OS and architecture (`darwin`/`linux`, `x64`/`arm64`) and generates a default worker ID (`<hostname>-<os>-<arch>`).
+2. Locates `git`, `curl`, and `node >= 18` (including `nvm`, `fnm`, `volta`, and Homebrew paths).
+3. Clones or fast-forwards `dinilmusick/ATAX` if needed, validates `ATAX_WORKER_TOKEN` against the server (`https://atax.dextro1n1laevo.workers.dev` by default), installs a `launchd` LaunchAgent (macOS) or `systemd` service (Linux), and verifies the machine appears online.
+
+See [`local-worker/README.md`](local-worker/README.md) for all flags (`--server-url`, `--id`, `--dir`, `--workspace`, `--system`, `--status`, `--uninstall`). Once online, ATAX agents can list connected machines and submit jobs using `atax_compute_local_workers_list` and `atax_compute_local_job_submit` in `atax_module_workers`.
+
 ## Agent strategy-first workflow
 
 The remote MCP server is intentionally strategy-first. For substantive or ambiguous user objectives, agents should first call atax_intro_documentation, then atax_strategy_resolve to locate the request in the live System → Vision → Target → Goal → Task graph. Reuse existing strategic nodes whenever possible; only create missing Vision/Target/Goal structure when the objective is genuinely new. Decompose substantive goals into bounded 1–4 action tasks, execute externally, persist evidence, independently verify, and reassess the graph.

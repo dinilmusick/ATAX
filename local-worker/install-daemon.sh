@@ -38,6 +38,7 @@ ATAX_WORKER_TOKEN="${ATAX_WORKER_TOKEN:-}"
 ATAX_WORKER_ID="${ATAX_WORKER_ID:-$(hostname -s 2>/dev/null || hostname)}"
 ATAX_WORKSPACE_DIR="${ATAX_WORKSPACE_DIR:-${HOME}/atax-workspaces}"
 ATAX_PNPM_STORE_DIR="${ATAX_PNPM_STORE_DIR:-${HOME}/.local/share/pnpm/store}"
+ATAX_BUN_CACHE_DIR="${ATAX_BUN_CACHE_DIR:-${HOME}/.bun/install/cache}"
 ATAX_POLL_INTERVAL_MS="${ATAX_POLL_INTERVAL_MS:-3000}"
 
 mkdir -p "${ATAX_WORKSPACE_DIR}"
@@ -52,7 +53,7 @@ if [[ "${OS_NAME}" == "Darwin" ]]; then
   mkdir -p "${PLIST_DIR}" "${LOG_DIR}"
 
   NODE_DIR="$(dirname "${NODE_BIN}")"
-  SAFE_PATH="${NODE_DIR}:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  SAFE_PATH="${NODE_DIR}:${HOME}/.local/share/pnpm:${HOME}/.bun/bin:${HOME}/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
   cat > "${PLIST_PATH}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -80,6 +81,8 @@ if [[ "${OS_NAME}" == "Darwin" ]]; then
     <string>${ATAX_WORKSPACE_DIR}</string>
     <key>ATAX_PNPM_STORE_DIR</key>
     <string>${ATAX_PNPM_STORE_DIR}</string>
+    <key>ATAX_BUN_CACHE_DIR</key>
+    <string>${ATAX_BUN_CACHE_DIR}</string>
     <key>ATAX_POLL_INTERVAL_MS</key>
     <string>${ATAX_POLL_INTERVAL_MS}</string>
   </dict>
@@ -116,7 +119,7 @@ if [[ "${OS_NAME}" == "Linux" ]]; then
 
   SERVICE_NAME="atax-local-worker.service"
   NODE_DIR="$(dirname "${NODE_BIN}")"
-  SAFE_PATH="${NODE_DIR}:/usr/local/bin:/usr/bin:/bin"
+  SAFE_PATH="${NODE_DIR}:${HOME}/.local/share/pnpm:${HOME}/.bun/bin:${HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin"
 
   UNIT_CONTENT="[Unit]
 Description=ATAX Local Compute Worker Daemon (${ATAX_WORKER_ID})
@@ -132,6 +135,7 @@ Environment=ATAX_WORKER_TOKEN=${ATAX_WORKER_TOKEN}
 Environment=ATAX_WORKER_ID=${ATAX_WORKER_ID}
 Environment=ATAX_WORKSPACE_DIR=${ATAX_WORKSPACE_DIR}
 Environment=ATAX_PNPM_STORE_DIR=${ATAX_PNPM_STORE_DIR}
+Environment=ATAX_BUN_CACHE_DIR=${ATAX_BUN_CACHE_DIR}
 Environment=ATAX_POLL_INTERVAL_MS=${ATAX_POLL_INTERVAL_MS}
 ExecStart=${NODE_BIN} ${WORKER_SCRIPT}
 Restart=always

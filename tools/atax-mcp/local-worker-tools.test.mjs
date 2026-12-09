@@ -173,7 +173,7 @@ test('end-to-end: real local-worker daemon executes git checkout, build, test, a
     assert.equal(finalJob.status, 'succeeded', `Unexpected job status: ${JSON.stringify(finalJob)}`);
     assert.equal(finalJob.exit_code, 0);
     const combinedLogs = finalJob.logs.map((l) => l.text).join('');
-    assert.ok(combinedLogs.includes('atax-build-ok'));
+  assert.ok(combinedLogs.includes('atax-build-ok'));
     assert.ok(combinedLogs.includes('unit-tests-passed'));
     assert.ok(combinedLogs.includes('deploy-ok'));
   } finally {
@@ -181,4 +181,78 @@ test('end-to-end: real local-worker daemon executes git checkout, build, test, a
     server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('local worker store uses env.__ledgerDb.request when runtime config strips raw Supabase keys', async () => {
+  const { createLocalWorkerStore } = await import('./local-worker-store.mjs');
+  const { loadMcpRuntimeConfig } = await import('./ledger-config.mjs');
+  const { createHash } = await import('node:crypto');
+
+  const rawToken = 'local-daemon-secret-token-xyz-123456';
+  const tokenHash = createHash('sha256').update(rawToken).digest('hex');
+  const requests = [];
+  const storedWorkers = [];
+
+  const fakeDb = {
+    async rpc(name) {
+      assert.equal(name, 'atax_mcp_runtime_config_v1');
+      return {
+        settings: {
+          ATAX_LOCAL_WORKER_TOKEN_SHA256: tokenHash,
+        },
+        accounts: [],
+      };
+    },
+    async request(reqPath, options = {}) {
+      requests.push({ reqPath, options });
+      if (reqPath.startsWith('atax_local_workers?on_conflict=worker_id')) {
+        const body = JSON.parse(options.body);
+        storedWorkers.splice(0, storedWorkers.length, body);
+        return [body];
+      }
+      if (reqPath.startsWith('atax_local_workers?select=')) {
+        return storedWorkers;
+      }
+      return [];
+    },
+  };
+
+  const runtimeEnv = await loadMcpRuntimeConfig({}, async () => fakeDb);
+  assert.equal(runtimeEnv.ATAX_LOCAL_WORKER_TOKEN_SHA256, tokenHash);
+
+  const store = createLocalWorkerStore(runtimeEnv);
+  assert.equal(store.backend, 'supabase');
+
+  const reg = await store.registerWorker({
+    workerId: 'intel-mac-monterey',
+    hostname: 'macmini',
+    platform: 'darwin',
+    arch: 'x64',
+    capabilities: ['git', 'node'],
+  });
+  assert.equal(reg.worker_id, 'intel-mac-monterey');
+  assert.equal(reg.online, true);
+
+  const handler = createHandler(fetch, async () => runtimeEnv);
+  const badRes = await handler(
+    new Request('https://atax.local/api/local-workers', {
+      method: 'GET',
+      headers: { authorization: 'Bearer wrong-token-123456' },
+    }),
+    runtimeEnv
+  );
+  assert.equal(badRes.status, 401);
+
+  const okRes = await handler(
+    new Request('https://atax.local/api/local-workers', {
+      method: 'GET',
+      headers: { authorization: `Bearer ${rawToken}` },
+    }),
+    runtimeEnv
+  );
+  assert.equal(okRes.status, 200);
+  const listJson = await okRes.json();
+  assert.equal(listJson.workers.length, 1);
+  assert.equal(listJson.workers[0].worker_id, 'intel-mac-monterey');
+  assert.ok(requests.length >= 2);
 });
