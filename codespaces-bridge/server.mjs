@@ -238,7 +238,7 @@ export function createBridgeServer({
         const safeCwd = body.cwd ? validateRelativePath(body.cwd) : null;
         const fullCmd = safeCwd ? `cd ${shellQuote(safeCwd)} && ${cmd}` : cmd;
         const result = await runGh({
-          args: ['codespace', 'ssh', '-c', codespaceName, '--', 'bash', '-lc', fullCmd],
+          args: ['codespace', 'ssh', '-c', codespaceName, '--', `bash -lc ${shellQuote(fullCmd)}`],
           ghToken,
           timeoutMs: body.timeout_ms,
         });
@@ -255,7 +255,7 @@ export function createBridgeServer({
         const safePath = validateRelativePath(body.path);
         const maxBytes = Math.max(1024, Math.min(MAX_OUTPUT_BYTES, Number(body.max_bytes) || DEFAULT_MAX_OUTPUT_BYTES));
         const result = await runGh({
-          args: ['codespace', 'ssh', '-c', codespaceName, '--', 'cat', safePath],
+          args: ['codespace', 'ssh', '-c', codespaceName, '--', `cat ${shellQuote(safePath)}`],
           ghToken,
           timeoutMs: 30_000,
           maxOutputBytes: maxBytes,
@@ -274,7 +274,7 @@ export function createBridgeServer({
         const content = String(body.content ?? '');
         const writeCmd = `mkdir -p "$(dirname ${shellQuote(safePath)})" && cat > ${shellQuote(safePath)}`;
         const result = await runGh({
-          args: ['codespace', 'ssh', '-c', codespaceName, '--', 'sh', '-c', writeCmd],
+          args: ['codespace', 'ssh', '-c', codespaceName, '--', `sh -c ${shellQuote(writeCmd)}`],
           ghToken,
           stdinText: content,
           timeoutMs: 30_000,
@@ -313,7 +313,7 @@ export function createBridgeServer({
           remoteCmd = `tail -n 200 ${shellQuote(logFile)} 2>/dev/null || true`;
         }
         const result = await runGh({
-          args: ['codespace', 'ssh', '-c', codespaceName, '--', 'bash', '-lc', remoteCmd],
+          args: ['codespace', 'ssh', '-c', codespaceName, '--', `bash -lc ${shellQuote(remoteCmd)}`],
           ghToken,
           timeoutMs: 30_000,
         });
