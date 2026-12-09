@@ -122,7 +122,36 @@ const TOOLS = [...computeTools, ...localWorkerTools, ...appRunnerTools, ...infer
     return getOrchestrator(db, ctx?.env).adminSweep({ limit: a.maxAgents ?? 10 });
   }),
 
-  tool('atax_skills_search', 'Search live canonical skill registry by term', 'atax:read', one('find skills',{query:S.text('Skill name or slug',120)}, ['query']), (a,db) => db.skills(a.query)),
+  tool('atax_skills_search', 'Search live canonical skill registry by term (omit query to list all active skills)', 'atax:read', one('find skills',{query:S.text('Skill name, slug, or keyword (optional)',120)}, []), async (a,db) => {
+    const q = typeof a?.query === 'string' ? a.query.trim() : '';
+    const fetchCatalog = async () => {
+      try {
+        const rows = await db.request('skills?select=id,slug,name,description,status,current_version_id&status=eq.active&limit=200');
+        if (Array.isArray(rows)) return rows;
+        if (Array.isArray(rows?.value)) return rows.value;
+      } catch {}
+      try {
+        const rows = await db.rpc('atax_mcp_skills_catalog_v1', {});
+        if (Array.isArray(rows)) return rows;
+        if (Array.isArray(rows?.value)) return rows.value;
+      } catch {}
+      return [];
+    };
+    if (!q) {
+      const catalog = await fetchCatalog();
+      return { value: catalog, count: catalog.length, mode: 'catalog' };
+    }
+    const direct = await db.skills(q);
+    const directRows = Array.isArray(direct) ? direct : (Array.isArray(direct?.value) ? direct.value : []);
+    if (directRows.length > 0) return direct;
+    const catalog = await fetchCatalog();
+    const tokens = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const matched = catalog.filter((item) => {
+      const hay = [item?.slug, item?.name, item?.description].filter(Boolean).join(' ').toLowerCase();
+      return tokens.some((t) => hay.includes(t));
+    });
+    return { value: matched, count: matched.length, query: q, fallbackCatalogMatch: matched.length > 0 };
+  }),
   tool('atax_skill_get', 'Fetch the current published canonical instructions of a skill', 'atax:read', one('read skill',{slug:S.text('Skill slug',120)}, ['slug']), (a,db) => db.skill(a.slug)),
 ];
 TOOLS.push(...githubTools,...githubCodespacesTools,...providerTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...gmailTools,...verificationTools,...visualTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools);
@@ -302,8 +331,11 @@ async function runCall(name,args,principal,env,fetcher){
   try{
     const db=supabase(env,fetcher);
     const result=await match.invoke(args,db,principal,{env,fetcher});
-    let queueState = name === 'atax_query_graph' ? result : {};
-    if (name !== 'atax_query_graph') {
+    if(result&&typeof result==='object'&&result.isError===true&&Array.isArray(result.content))return result;
+    let queueState = (name === 'atax_query_graph' || (result && typeof result === 'object' && result.metrics && typeof result.metrics === 'object'))
+      ? result
+      : {};
+    if (!queueState?.metrics) {
       const orch = env?.__orchestrator;
       if (orch && !orch._useRemoteRpc?.()) {
         queueState = await orch.queryGraph({ includeSockets: false });
