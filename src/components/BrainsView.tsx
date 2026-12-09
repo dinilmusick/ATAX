@@ -66,6 +66,7 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
   const [history, setHistory] = useState<BrainSummaryRecord[]>([]);
   const [showHistory, setShowHistory] = useState(false);
   const [showMixer, setShowMixer] = useState(false);
+  const [consolidateNotice, setConsolidateNotice] = useState<string | null>(null);
   const [activeBrain, setActiveBrain] = useState<BrainSummaryRecord | null>(null);
   const [isCreating, setIsCreating] = useState(false);
   const [isPromoting, setIsPromoting] = useState(false);
@@ -277,6 +278,43 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
     }
   };
 
+  const handleSetAutoMountMode = async (mode: 'off' | 'suggest' | 'auto') => {
+    setError(null);
+    try {
+      const res = await fetch('/api/domain-space/brains/working/route', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ autoMountMode: mode }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Failed to update Brain Router mode');
+      if (data?.workingBrain) setWorkingBrain(data.workingBrain);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to update Brain Router mode');
+    }
+  };
+
+  const handleConsolidateWorking = async () => {
+    setError(null);
+    setConsolidateNotice(null);
+    try {
+      const res = await fetch('/api/domain-space/brains/working/consolidate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Failed to consolidate Working Brain');
+      const d = data?.diff || {};
+      setConsolidateNotice(
+        `Consolidated into ${data?.targetBrainName || 'Long-Term Brain'}: +${d.newMemoriesCount || 0} memories, +${d.newVoluntaryWiresCount || 0} wires, +${(d.newTags || []).length} tags.`
+      );
+      void loadBrains();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to consolidate Working Brain');
+    }
+  };
+
   const handleRestoreEpisodic = async (historyId: string) => {
     setError(null);
     try {
@@ -419,6 +457,35 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
               <BookmarkPlus className="w-3.5 h-3.5" />
               Save Long-Term
             </Button>
+            <div className="flex items-center border border-[var(--atax-theme-node-border)] rounded-xs overflow-hidden">
+              {(['auto', 'suggest', 'off'] as const).map((mode) => {
+                const active = (workingBrain.autoMountMode || 'auto') === mode;
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => void handleSetAutoMountMode(mode)}
+                    title={`64D Spatial Brain Router mode: ${mode.toUpperCase()}`}
+                    className={`px-2 py-1 font-mono text-[10px] uppercase transition-colors ${
+                      active
+                        ? 'bg-sky-500/25 text-sky-200 font-semibold'
+                        : 'text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)]'
+                    }`}
+                  >
+                    {mode}
+                  </button>
+                );
+              })}
+            </div>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void handleConsolidateWorking()}
+              title="Consolidate new Working Brain memories, voluntary wires, and distortions into its primary mounted Long-Term Brain"
+              className="gap-1 font-mono text-[11px] uppercase"
+            >
+              Consolidate
+            </Button>
             <Button
               variant="secondary"
               size="sm"
@@ -431,6 +498,12 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
             </Button>
           </div>
         </div>
+
+        {consolidateNotice && (
+          <div className="font-mono text-[10px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1.5 rounded-xs">
+            {consolidateNotice}
+          </div>
+        )}
 
         {/* Mounted Long-Term Brain Distortions (Add / Subtract Algebra) */}
         <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[var(--atax-theme-node-border)]" onClick={(e) => e.stopPropagation()}>
@@ -463,6 +536,11 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
                   </button>
                   <span>{m.name}</span>
                   <span className="opacity-75">{m.weight.toFixed(1)}x</span>
+                  {m.source === 'auto' && (
+                    <span className="px-1 rounded-xs bg-sky-500/20 text-sky-300 text-[9px] uppercase">
+                      AUTO{typeof m.resonanceScore === 'number' ? ` ${Math.round(m.resonanceScore * 100)}%` : ''}
+                    </span>
+                  )}
                   <button
                     type="button"
                     aria-label={`Unmount ${m.name}`}
