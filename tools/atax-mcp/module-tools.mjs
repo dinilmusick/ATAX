@@ -6,6 +6,34 @@ function moduleMatches(module, name) {
   return module.toolNames.includes(name) || module.toolPrefixes.some((prefix) => name.startsWith(prefix));
 }
 
+function canonicalizeForRevision(value) {
+  if (value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map(canonicalizeForRevision);
+  const out = {};
+  for (const key of Object.keys(value).sort()) {
+    if (key === 'fetchedAt' || key === 'latencyMs') continue;
+    out[key] = canonicalizeForRevision(value[key]);
+  }
+  return out;
+}
+
+async function computeStateRevision(moduleId, sources) {
+  const serialized = JSON.stringify({ moduleId, sources: canonicalizeForRevision(sources) });
+  if (typeof crypto !== 'undefined' && crypto.subtle && typeof crypto.subtle.digest === 'function') {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(serialized));
+    const hex = [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    return `rev-${hex.slice(0, 16)}`;
+  }
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < serialized.length; i += 1) {
+    const ch = serialized.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ ch, 0x85ebca6b) >>> 0;
+  }
+  return `rev-${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
+}
+
 function unwrapToolResult(response) {
   if (response?.isError) {
     return { status: 'unavailable', error: response.content?.[0]?.text || 'Operation unavailable' };
@@ -71,15 +99,18 @@ export function createModuleTools({ tools, invokeTool, canUseScope }) {
           const status = statuses.length && statuses.every((value) => value === 'available')
             ? 'ready'
             : statuses.some((value) => value === 'available') ? 'partial' : 'unavailable';
+          const revision = status === 'unavailable' ? null : await computeStateRevision(module.id, sources);
           return {
             moduleId: module.id,
             status,
-            revision: null,
+            revision,
             fetchedAt: new Date().toISOString(),
             data: sources,
             availableOperations: ['state.get', 'operations.list', ...visibleOperations.map((entry) => entry.name)],
             frontendStatePath: module.frontendStatePath,
-            note: 'This snapshot is assembled from authorized canonical MCP read operations. A null revision means the backing sources do not yet expose a shared module revision.',
+            note: revision
+              ? 'This snapshot is assembled from authorized canonical MCP read operations with a deterministic content revision.'
+              : 'All backing read sources for this module are currently unavailable.',
           };
         }
         const entry = operationMap.get(args.operation);
