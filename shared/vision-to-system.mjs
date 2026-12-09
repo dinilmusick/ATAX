@@ -133,13 +133,57 @@ function collectCapabilitiesForNode({
     });
   };
 
-  // 1. Capabilities wired directly into this node's `in-cap:*` handle
+  const addAmbientCapability = (rawSourceId) => {
+    const cleanSlug = String(rawSourceId || '').replace(/^semcap:/i, '').trim().toLowerCase();
+    if (!cleanSlug) return;
+    const catalogMatch =
+      capCatalogBySlug.get(cleanSlug) ||
+      capCatalogById.get(cleanSlug) ||
+      null;
+    const slug = slugifySegment(catalogMatch?.slug || cleanSlug, 'capability');
+    const dedupeKey = `${catalogMatch?.id || slug}`.toLowerCase();
+    if (byKey.has(dedupeKey)) return;
+    const basePrefix = targetBasePath ? `${targetBasePath.replace(/\/+$/g, '')}/` : '';
+    const targetPath = `${basePrefix}capabilities/${slug}`;
+    byKey.set(dedupeKey, {
+      id: `native-cap-${slug}-${slugifySegment(nodeId, 'node').slice(0, 12)}`,
+      capabilityId: String(catalogMatch?.id || slug),
+      capabilitySlug: String(catalogMatch?.slug || slug),
+      title: String(catalogMatch?.name || slug),
+      description: String(catalogMatch?.description || ''),
+      kind: 'capability',
+      sourceNodeId: nodeId,
+      targetRepo,
+      targetPath,
+      transferStatus: 'manifest_ready',
+      assets: {
+        scripts: Array.isArray(catalogMatch?.scripts)
+          ? catalogMatch.scripts.map((s) => ({ name: s.name, path: s.path, runtime: s.runtime || null }))
+          : [],
+        repos: Array.isArray(catalogMatch?.repos)
+          ? catalogMatch.repos.map((r) => ({ repository: r.repository, branch: r.branch || 'main', path: r.path || null }))
+          : [],
+        endpoints: Array.isArray(catalogMatch?.endpoints)
+          ? catalogMatch.endpoints.map((ep) => ({ name: ep.name, method: ep.method, urlTemplate: ep.urlTemplate }))
+          : [],
+      },
+    });
+  };
+
+  // 1. Capabilities wired directly into this node's `in-cap:*` handle (both attachedCapabilities & ambient proximity `semcap:*`)
   for (const edge of Array.isArray(customEdges) ? customEdges : []) {
     if (!edge || edge.target !== nodeId) continue;
     if (edge.scopeKey && nodeScopeKey && edge.scopeKey !== nodeScopeKey) continue;
-    if (typeof edge.targetHandle === 'string' && edge.targetHandle.startsWith('in-cap')) {
+    if (
+      (typeof edge.targetHandle === 'string' && edge.targetHandle.startsWith('in-cap')) ||
+      String(edge.id || '').startsWith('auto-prox-cap:')
+    ) {
       const ac = attachedById.get(edge.source);
-      if (ac) addAttached(ac);
+      if (ac) {
+        addAttached(ac);
+      } else if (String(edge.source || '').startsWith('semcap:')) {
+        addAmbientCapability(edge.source);
+      }
     }
   }
 
@@ -176,22 +220,60 @@ export function convertVisionHierarchyToSystem({
   capabilitiesCatalog = [],
   linkedRepo,
   subsystemRepoOverrides = {},
+  sourceScopeKey,
+  targetScopeKey,
+  autoCreateInAtaxAccount = false,
+  ataxGitHubAccount = null,
   idPrefix,
 }) {
   if (!vision || typeof vision !== 'object' || !vision.id) {
     throw new Error('A valid Vision node is required for conversion.');
   }
 
-  const normalizedBaseRepo = normalizeLinkedRepo(linkedRepo);
+  const effectiveSourceScope = String(sourceScopeKey || vision.scopeKey || 'visions:root').trim() || 'visions:root';
+  const effectiveTargetScope = String(targetScopeKey || effectiveSourceScope).trim() || 'visions:root';
   const systemId = idPrefix
     ? `sys-${slugifySegment(idPrefix, 'app')}`
     : `sys-from-${slugifySegment(vision.id, 'vision')}-${Date.now().toString(36)}`;
   const systemSlug = slugifySegment(vision.title || vision.readableKey || vision.id, 'system');
   const systemKey = `SYS-${systemSlug.toUpperCase().slice(0, 18)}`;
 
+  const hasExplicitRepo =
+    (typeof linkedRepo === 'string' && linkedRepo.trim().length > 0) ||
+    (linkedRepo && typeof linkedRepo === 'object' && typeof linkedRepo.repository === 'string' && linkedRepo.repository.trim().length > 0);
+
+  let normalizedBaseRepo;
+  let managedAsAtaxCapability = false;
+  if (hasExplicitRepo) {
+    normalizedBaseRepo = normalizeLinkedRepo(linkedRepo);
+  } else if (autoCreateInAtaxAccount) {
+    const owner = String(ataxGitHubAccount?.owner || '').trim();
+    const alias = String(ataxGitHubAccount?.alias || '').trim();
+    if (!owner || !alias) {
+      throw new Error(
+        'No ATAX Storage GitHub Account is configured yet. Please designate a dedicated GitHub account in Settings (or pass an explicit linkedRepo for an external app).'
+      );
+    }
+    const topology =
+      linkedRepo && typeof linkedRepo === 'object' && VALID_REPO_TOPOLOGIES.includes(String(linkedRepo.topology || '').toLowerCase())
+        ? String(linkedRepo.topology).toLowerCase()
+        : 'monorepo';
+    normalizedBaseRepo = normalizeLinkedRepo({
+      repository: `${owner}/atax-sys-${systemSlug}`,
+      branch: (linkedRepo && typeof linkedRepo === 'object' && linkedRepo.branch) || 'main',
+      topology,
+      ...(linkedRepo && typeof linkedRepo === 'object' && linkedRepo.path ? { path: linkedRepo.path } : {}),
+    });
+    managedAsAtaxCapability = true;
+  } else {
+    throw new Error(
+      'A base repository (e.g. owner/repo) is required to convert a Vision into a System — or enable autoCreateInAtaxAccount to store it as a reusable capability repo in your ATAX GitHub Account.'
+    );
+  }
+
   const visionCaps = collectCapabilitiesForNode({
     nodeId: vision.id,
-    nodeScopeKey: 'visions:root',
+    nodeScopeKey: effectiveSourceScope,
     innerScopeKey: `visions:vision:${vision.id}`,
     attachedCapabilities,
     customEdges,
@@ -202,7 +284,7 @@ export function convertVisionHierarchyToSystem({
 
   const systemNode = {
     id: systemId,
-    scopeKey: 'visions:root',
+    scopeKey: effectiveTargetScope,
     domainKind: 'system',
     parentId: null,
     inputType: vision.inputType || 'string',
@@ -213,10 +295,16 @@ export function convertVisionHierarchyToSystem({
     title: String(vision.title || 'Converted System').trim(),
     description: String(vision.description || '').trim(),
     status: 'active',
-    subtitle: normalizedBaseRepo.topology === 'polyrepo' ? 'polyrepo-app' : 'monorepo-app',
+    subtitle: managedAsAtaxCapability
+      ? 'atax-capability-system'
+      : normalizedBaseRepo.topology === 'polyrepo'
+        ? 'polyrepo-app'
+        : 'monorepo-app',
     x: Math.round(vision.position?.x ?? vision.x ?? 240),
     y: Math.round(vision.position?.y ?? vision.y ?? 240),
     linkedRepo: normalizedBaseRepo,
+    managedAsAtaxCapability,
+    ...(managedAsAtaxCapability && ataxGitHubAccount?.alias ? { storageAccountAlias: ataxGitHubAccount.alias } : {}),
     convertedFromVisionId: vision.id,
     convertedFromKind: 'vision',
     subsystemRole: 'service',
@@ -402,6 +490,46 @@ export function convertVisionHierarchyToSystem({
     }))
   );
 
+  // When stored in the ATAX GitHub Account (not explicitly linked to an external app repo),
+  // produce standard Capability Ledger entries so Systems & Subsystems sync back into ATAX as reusable global capabilities.
+  const generatedCapabilityEntries = managedAsAtaxCapability
+    ? [systemNode, ...subsystemNodes].map((node) => {
+        const capSlug = slugifySegment(
+          `${node.domainKind === 'system' ? 'sys' : 'sub'}-${node.title || node.readableKey || node.id}`,
+          'capability'
+        );
+        return {
+          slug: capSlug,
+          name: node.title,
+          description:
+            node.description ||
+            `Reusable ${node.domainKind} capability generated from Vision "${systemNode.title}".`,
+          status: 'active',
+          tags: Array.isArray(node.domainTags) ? [...node.domainTags] : [],
+          sourceSystemId: systemNode.id,
+          sourceNodeId: node.id,
+          sourceNodeKind: node.domainKind,
+          storageAccountAlias: ataxGitHubAccount?.alias || null,
+          repos: node.linkedRepo
+            ? [
+                {
+                  repository: node.linkedRepo.repository,
+                  branch: node.linkedRepo.branch || 'main',
+                  ...(node.linkedRepo.path ? { path: node.linkedRepo.path } : {}),
+                  role: node.domainKind,
+                },
+              ]
+            : [],
+          metadata: {
+            managedAsAtaxCapability: true,
+            convertedFromVisionId: vision.id,
+            readableKey: node.readableKey,
+            transferredCapabilityCount: (node.transferredCapabilities || []).length,
+          },
+        };
+      })
+    : [];
+
   return {
     systemNode,
     subsystemNodes,
@@ -413,5 +541,112 @@ export function convertVisionHierarchyToSystem({
     removedEdgeIds,
     removedAttachedCapabilityIds: Array.from(removedAttachedIds),
     capabilityTransferManifest,
+    managedAsAtaxCapability,
+    generatedCapabilityEntries,
+  };
+}
+
+export const DEFAULT_ATAX_SKILLS_ONLY_REPO = 'atax-skills-capabilities';
+export const DEFAULT_ATAX_CAPABILITIES_REPO = 'atax-capabilities';
+
+/**
+ * Classifies a capability for clean 2-repo storage in the designated ATAX GitHub Account:
+ * - 'skills_only' -> `atax-skills-capabilities` (capabilities that only contain skills, no scripts/repos/endpoints/mcpServers)
+ * - 'full'        -> `atax-capabilities` (capabilities with repos, scripts, API endpoints, MCP servers, or capability workflows)
+ */
+export function classifyCapabilityForAtaxRepo(capability = {}) {
+  const hasScripts = Array.isArray(capability.scripts) && capability.scripts.length > 0;
+  const hasRepos = Array.isArray(capability.repos) && capability.repos.length > 0;
+  const hasEndpoints =
+    Array.isArray(capability.endpoints) &&
+    capability.endpoints.some(
+      (ep) =>
+        ep &&
+        ep.endpointRole !== 'definition' &&
+        (Boolean(ep.urlTemplate && String(ep.urlTemplate).trim()) ||
+          (ep.executionKind && ep.executionKind !== 'none'))
+    );
+  const hasMcpServers = Array.isArray(capability.mcpServers) && capability.mcpServers.length > 0;
+  const hasServices = Array.isArray(capability.services) && capability.services.length > 0;
+  const isWorkflow = capability.kind === 'workflow' || Boolean(capability.sourceTaskId);
+
+  if (hasScripts || hasRepos || hasEndpoints || hasMcpServers || hasServices || isWorkflow) {
+    return 'full';
+  }
+  return 'skills_only';
+}
+
+/**
+ * Builds the deterministic backup manifest for the designated ATAX Storage GitHub Account.
+ */
+export function buildAtaxCapabilityRepoPlan({
+  capabilities = [],
+  workflows = [],
+  ataxGitHubAccount = null,
+}) {
+  const alias = String(ataxGitHubAccount?.alias || '').trim() || null;
+  const owner = String(ataxGitHubAccount?.owner || '').trim() || null;
+  const skillsOnlyRepoName = String(ataxGitHubAccount?.skillsOnlyRepo || DEFAULT_ATAX_SKILLS_ONLY_REPO).trim();
+  const capabilitiesRepoName = String(ataxGitHubAccount?.capabilitiesRepo || DEFAULT_ATAX_CAPABILITIES_REPO).trim();
+  const configured = Boolean(alias && owner);
+
+  const skillsOnlyItems = [];
+  const fullCapabilityItems = [];
+
+  for (const cap of Array.isArray(capabilities) ? capabilities : []) {
+    if (!cap || typeof cap !== 'object') continue;
+    const slug = slugifySegment(cap.slug || cap.name || cap.id, 'capability');
+    const bucket = classifyCapabilityForAtaxRepo(cap);
+    const entry = {
+      id: cap.id || slug,
+      slug,
+      name: cap.name || slug,
+      bucket,
+      targetRepo: configured
+        ? `${owner}/${bucket === 'skills_only' ? skillsOnlyRepoName : capabilitiesRepoName}`
+        : bucket === 'skills_only'
+          ? skillsOnlyRepoName
+          : capabilitiesRepoName,
+      manifestPath: `capabilities/${slug}/capability.json`,
+      readmePath: `capabilities/${slug}/README.md`,
+    };
+    if (bucket === 'skills_only') skillsOnlyItems.push(entry);
+    else fullCapabilityItems.push(entry);
+  }
+
+  const workflowItems = (Array.isArray(workflows) ? workflows : [])
+    .filter((w) => w && typeof w === 'object' && w.id)
+    .map((w) => {
+      const slug = slugifySegment(w.name || w.id, 'workflow');
+      return {
+        id: w.id,
+        slug,
+        name: w.name || w.id,
+        sourceTaskId: w.sourceTaskId || null,
+        bucket: 'full',
+        targetRepo: configured ? `${owner}/${capabilitiesRepoName}` : capabilitiesRepoName,
+        manifestPath: `workflows/${slug}/workflow.json`,
+      };
+    });
+
+  return {
+    configured,
+    accountAlias: alias,
+    owner,
+    repositories: {
+      skillsOnly: {
+        name: skillsOnlyRepoName,
+        fullName: configured ? `${owner}/${skillsOnlyRepoName}` : null,
+        count: skillsOnlyItems.length,
+        items: skillsOnlyItems,
+      },
+      fullCapabilities: {
+        name: capabilitiesRepoName,
+        fullName: configured ? `${owner}/${capabilitiesRepoName}` : null,
+        count: fullCapabilityItems.length + workflowItems.length,
+        capabilities: fullCapabilityItems,
+        workflows: workflowItems,
+      },
+    },
   };
 }
