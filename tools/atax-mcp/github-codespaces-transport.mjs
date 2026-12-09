@@ -161,6 +161,9 @@ export function createCodespaceExecutionBridge({
     };
     if (bridgeToken) {
       headers.authorization = `Bearer ${bridgeToken}`;
+      if (githubToken) {
+        headers['x-atax-github-token'] = String(githubToken);
+      }
     }
     if (accountAlias) {
       headers['x-atax-github-account'] = String(accountAlias);
