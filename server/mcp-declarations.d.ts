@@ -76,4 +76,11 @@ declare module '*.mjs' {
   export const breakProximityEdge: (input?: any) => any;
   export const restoreProximityEdge: (input?: any) => any;
   export const deleteCustomEdge: (id: string) => { success: boolean; id: string; deleted: boolean; suppressedProximity: boolean };
+  export const addCustomEdge: (edge: any) => any;
+  export const makeSemanticCapabilityNodeId: (slugOrId: string) => string;
+  export const buildAmbientCapabilityFabricNodes: (baseCapabilities?: any[]) => any[];
+  export const reconcileScopeSemanticSpace: (scopeKey: string, options?: any) => any;
+  export const getWorkingBrainActiveContext: (options?: any) => any;
+  export const computeProximityAutoEdgesInFabric: (nodes: any[], options?: any) => any[];
+  export const buildCortexContextPush: (toolName: string, args?: any, cortexState?: any) => any;
 }
