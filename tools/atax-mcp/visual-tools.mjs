@@ -500,6 +500,10 @@ export const visualTools = [
           return {
             ambientCapabilities: reconciled.ambientCapabilities || [],
             proximityBindingsByNodeId: reconciled.bindingsByNodeId || {},
+            parentContextTags: reconciled.parentContextTags || [],
+            ...(reconciled.inheritedFromParentGoal
+              ? { inheritedFromParentGoal: reconciled.inheritedFromParentGoal }
+              : {}),
             fabricDistortion: {
               enabled: fabricSummary.fabricEnabled,
               dims: 64,
@@ -1100,7 +1104,14 @@ export const visualTools = [
       readable_key: S.optText('Optional readable key', 60),
     }, ['domain_kind', 'title']),
     async (args) => {
-      const scopeKey = resolveTargetScopeKey(args.scope_key, true);
+      let scopeKey;
+      if (!args.scope_key && args.domain_kind === 'goal' && args.parent_id) {
+        scopeKey = `visions:vision:${String(args.parent_id).trim()}`;
+      } else if (!args.scope_key && args.domain_kind === 'task' && args.parent_id) {
+        scopeKey = `visions:goal:${String(args.parent_id).trim()}`;
+      } else {
+        scopeKey = resolveTargetScopeKey(args.scope_key, true);
+      }
       const created = addCustomDomainNode({
         scopeKey,
         domainKind: args.domain_kind,
@@ -1123,11 +1134,20 @@ export const visualTools = [
       return {
         success: true,
         scopeKey,
+        fabricEnabled: reconciled.fabricEnabled,
+        parentContextTags: reconciled.parentContextTags || [],
         node: created,
         semanticContext: binding,
         boundCapabilities: binding?.boundCapabilities || [],
         boundMemories: binding?.boundMemories || [],
         boundRuleSets: binding?.boundRuleSets || [],
+        ...(reconciled.inheritedFromParentGoal
+          ? {
+              inheritedCapabilities: reconciled.inheritedFromParentGoal.inheritedCapabilities,
+              inheritedMemories: reconciled.inheritedFromParentGoal.inheritedMemories,
+              inheritedRuleSets: reconciled.inheritedFromParentGoal.inheritedRuleSets,
+            }
+          : {}),
         proximityEdgesAdded: reconciled.proximityEdgesAdded,
         proximityEdgesRemoved: reconciled.proximityEdgesRemoved,
       };
