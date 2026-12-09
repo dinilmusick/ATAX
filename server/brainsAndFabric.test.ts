@@ -725,3 +725,202 @@ test('Working Brain MCP semantic space: creating a Vision immediately binds matc
     ejectWorkingBrain({ skipArchive: true });
   }
 });
+
+test('3-level hierarchy: Vision inner space scopes capabilities/notes & seeds parent tag distortion; Goal task space uses plain graph', () => {
+  const wb = getWorkingBrain();
+
+  // Register two capabilities: one matching Vision tags ("canine"), one unrelated ("astrophysics")
+  const caps = [
+    {
+      id: 'cap-canine',
+      slug: 'canine-care',
+      name: 'Canine Care',
+      description: 'Dog care and veterinary tools',
+      status: 'active',
+      metadata: { domainTags: ['canine', 'veterinary'] },
+    },
+    {
+      id: 'cap-astro',
+      slug: 'astrophysics-sim',
+      name: 'Astrophysics Simulator',
+      description: 'Orbital mechanics and cosmology',
+      status: 'active',
+      metadata: { domainTags: ['astrophysics', 'cosmology'] },
+    },
+  ];
+
+  // Create a parent Vision with tags ['canine', 'gardening'] and a matching sticky note in Working Brain
+  const vision = addCustomDomainNode({
+    scopeKey: wb.scopeKey,
+    domainKind: 'vision',
+    title: 'Pet & Garden Sanctuary',
+    domainTags: ['canine', 'gardening'],
+    x: 0,
+    y: 0,
+  });
+
+  const parentNote = addStickyNote({
+    scopeKey: wb.scopeKey,
+    noteType: 'memory',
+    name: 'Canine Feeding Schedule',
+    text: 'Feed dogs twice daily with grain-free kibble',
+    domainTags: ['canine', 'veterinary'],
+    x: 0,
+    y: 0,
+  });
+
+  const unrelatedNote = addStickyNote({
+    scopeKey: wb.scopeKey,
+    noteType: 'memory',
+    name: 'Telescope Calibration',
+    text: 'Align mirror for deep-sky cosmology',
+    domainTags: ['astrophysics', 'cosmology'],
+    x: 0,
+    y: 0,
+  });
+
+  // Reconcile Working Brain so parent Vision binds canine-care capability & Canine Feeding Schedule note
+  const wbRec = reconcileScopeSemanticSpace(wb.scopeKey, { persist: true, capabilities: caps });
+  const visionBinding = wbRec.bindingsByNodeId[vision.id];
+  assert.ok(
+    visionBinding.boundCapabilities.some((c: any) => c.slug === 'canine-care'),
+    'parent Vision should bind canine-care by proximity',
+  );
+  assert.ok(
+    !visionBinding.boundCapabilities.some((c: any) => c.slug === 'astrophysics-sim'),
+    'parent Vision should NOT bind unrelated astrophysics-sim',
+  );
+  assert.ok(
+    visionBinding.boundMemories.some((m: any) => m.id === parentNote.id),
+    'parent Vision should bind Canine Feeding Schedule note by proximity',
+  );
+
+  // Now enter the Vision inner space (Goal level): visions:vision:<vision.id>
+  const visionInnerScope = `visions:vision:${vision.id}`;
+  assert.equal(isSemanticFabricScope(visionInnerScope), true);
+
+  // 1) Initial distortion from parent Vision's tags ['canine', 'gardening'] even BEFORE adding goals
+  const initialVisionInner = reconcileScopeSemanticSpace(visionInnerScope, {
+    persist: false,
+    capabilities: caps,
+  });
+  assert.deepEqual(initialVisionInner.parentContextTags, ['canine', 'gardening']);
+  assert.ok(
+    initialVisionInner.fabric.warpedTagPairs.some(
+      (p: any) =>
+        p.viaParentVision === true &&
+        ((p.tagA === 'canine' && p.tagB === 'gardening') ||
+          (p.tagA === 'gardening' && p.tagB === 'canine')),
+    ),
+    'Vision inner semantic space must be distorted from the get-go by parent Vision tags',
+  );
+
+  // 2) Only capabilities attached to the parent Vision appear inside the Vision (NOT all global capabilities)
+  const innerCapSlugs = initialVisionInner.ambientCapabilities.map((c: any) => c.targetSlug);
+  assert.ok(innerCapSlugs.includes('canine-care'), 'parent-connected capability must appear in Vision inner space');
+  assert.ok(
+    !innerCapSlugs.includes('astrophysics-sim'),
+    'unrelated global capability must NOT appear inside Vision inner space',
+  );
+
+  // 3) Create two Goals inside the Vision: one matching canine, one distant
+  const canineGoal = addCustomDomainNode({
+    scopeKey: visionInnerScope,
+    domainKind: 'goal',
+    parentId: vision.id,
+    title: 'Automate Dog Feeding',
+    domainTags: ['canine', 'veterinary'],
+    x: 0,
+    y: 0,
+  });
+
+  const gardenGoal = addCustomDomainNode({
+    scopeKey: visionInnerScope,
+    domainKind: 'goal',
+    parentId: vision.id,
+    title: 'Irrigate Herb Beds',
+    domainTags: ['gardening', 'hydroponics'],
+    x: 0,
+    y: 0,
+  });
+
+  const beforeGoalWire = reconcileScopeSemanticSpace(visionInnerScope, {
+    persist: true,
+    capabilities: caps,
+  });
+  const canineGoalBinding = beforeGoalWire.bindingsByNodeId[canineGoal.id];
+  assert.ok(
+    canineGoalBinding.boundCapabilities.some((c: any) => c.slug === 'canine-care'),
+    'Goal inside Vision should auto-connect to parent-scoped capability by proximity',
+  );
+  assert.ok(
+    canineGoalBinding.boundMemories.some((m: any) => String(m.id).includes(parentNote.id)),
+    'Goal inside Vision should auto-connect to inherited parent-Vision sticky note by proximity',
+  );
+  assert.ok(
+    !canineGoalBinding.boundMemories.some((m: any) => String(m.id).includes(unrelatedNote.id)),
+    'Unrelated root sticky note must NOT leak into Vision inner space',
+  );
+
+  // Voluntarily wiring two Goals inside the Vision further distorts the Vision inner 64D space
+  const cos64 = (a: number[], b: number[]) => {
+    let dot = 0, ma = 0, mb = 0;
+    for (let i = 0; i < Math.min(a.length, b.length); i += 1) {
+      dot += a[i] * b[i]; ma += a[i] * a[i]; mb += b[i] * b[i];
+    }
+    return ma > 0 && mb > 0 ? dot / (Math.sqrt(ma) * Math.sqrt(mb)) : 0;
+  };
+  const simBefore = cos64(
+    beforeGoalWire.fabric.tagVectors64['veterinary'],
+    beforeGoalWire.fabric.tagVectors64['hydroponics'],
+  );
+  addCustomEdge({
+    scopeKey: visionInnerScope,
+    source: canineGoal.id,
+    target: gardenGoal.id,
+    label: 'sync',
+  });
+  const afterGoalWire = reconcileScopeSemanticSpace(visionInnerScope, {
+    persist: true,
+    capabilities: caps,
+  });
+  const simAfter = cos64(
+    afterGoalWire.fabric.tagVectors64['veterinary'],
+    afterGoalWire.fabric.tagVectors64['hydroponics'],
+  );
+  assert.ok(
+    simAfter > simBefore,
+    `Wiring Goals inside Vision should further distort 64D space (simBefore=${simBefore.toFixed(4)}, simAfter=${simAfter.toFixed(4)})`,
+  );
+
+  // 4) Task level inside a Goal: visions:goal:<canineGoal.id> -> plain node graph (NO semantic spacing),
+  //    inherits all capabilities and sticky notes connected to the parent Goal.
+  const goalTaskScope = `visions:goal:${canineGoal.id}`;
+  assert.equal(isSemanticFabricScope(goalTaskScope), false);
+  const taskNode = addCustomDomainNode({
+    scopeKey: goalTaskScope,
+    domainKind: 'task',
+    parentId: canineGoal.id,
+    title: 'Dispense Morning Kibble',
+    x: 420,
+    y: 180,
+  });
+  const taskScopeReconciled = reconcileScopeSemanticSpace(goalTaskScope, {
+    persist: true,
+    capabilities: caps,
+  });
+  assert.equal(taskScopeReconciled.fabricEnabled, false, 'Task scope inside Goal must NOT have semantic spacing');
+  assert.equal(taskScopeReconciled.ambientCapabilities.length, 0, 'Task scope must NOT spawn ambient semantic capabilities');
+  assert.equal(taskScopeReconciled.activeProximityEdges.length, 0, 'Task scope must NOT run proximity auto-connect');
+  assert.ok(taskScopeReconciled.inheritedFromParentGoal, 'Task scope must expose inheritedFromParentGoal');
+  assert.ok(
+    taskScopeReconciled.inheritedFromParentGoal.inheritedCapabilities.some((c: any) => c.slug === 'canine-care'),
+    'Tasks inside Goal must inherit capabilities connected to the parent Goal',
+  );
+  assert.ok(
+    taskScopeReconciled.inheritedFromParentGoal.inheritedMemories.some((m: any) => m.id === parentNote.id),
+    'Tasks inside Goal must inherit sticky notes connected to the parent Goal',
+  );
+  assert.equal(taskNode.x, 420, 'Task node keeps plain node-graph coordinates');
+  assert.equal(taskNode.y, 180, 'Task node keeps plain node-graph coordinates');
+});
