@@ -82,6 +82,9 @@ declare module '*.mjs' {
   export const reconcileScopeSemanticSpace: (scopeKey: string, options?: any) => any;
   export const getWorkingBrainActiveContext: (options?: any) => any;
   export const resolveParentGoalContext: (goalId: string, options?: any) => any;
+  export const setWorkingBrainAutoMountMode: (mode: string) => any;
+  export const routeWorkingBrainMounts: (signal?: any, options?: any) => any;
+  export const consolidateWorkingBrainToLongTerm: (targetBrainId?: string, options?: any) => any;
   export const computeProximityAutoEdgesInFabric: (nodes: any[], options?: any) => any[];
   export const buildCortexContextPush: (toolName: string, args?: any, cortexState?: any) => any;
 }
