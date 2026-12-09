@@ -87,4 +87,12 @@ declare module '*.mjs' {
   export const consolidateWorkingBrainToLongTerm: (targetBrainId?: string, options?: any) => any;
   export const computeProximityAutoEdgesInFabric: (nodes: any[], options?: any) => any[];
   export const buildCortexContextPush: (toolName: string, args?: any, cortexState?: any) => any;
+  export const getAtaxGitHubAccount: () => any;
+  export const setAtaxGitHubAccount: (input?: any) => any;
+  export const getAtaxCapabilitiesBackupPlan: (options?: any) => any;
+  export const saveTaskAsCapabilityWorkflow: (taskId: string, options?: any) => any;
+  export const convertVisionToSystemInStore: (visionId: string, options?: any) => any;
+  export const addAttachedCapability: (item: any) => any;
+  export const addScriptNode: (item: any) => any;
+  export const addTaskStep: (item: any) => any;
 }
