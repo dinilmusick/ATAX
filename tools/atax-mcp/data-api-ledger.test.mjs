@@ -234,8 +234,8 @@ test('Config 1.11: Zero secret leakage in thrown config error messages', () => {
 // 2. ALLOWLIST ENFORCEMENT (assertAllowedRpc & CANONICAL_RPC_ALLOWLIST)
 // ============================================================================
 
-test('Allowlist 2.1: Allowlist contains exactly 107 canonical functions and is frozen', () => {
-  assert.equal(CANONICAL_RPC_ALLOWLIST.size, 107);
+test('Allowlist 2.1: Allowlist contains exactly 123 canonical functions and is frozen', () => {
+  assert.equal(CANONICAL_RPC_ALLOWLIST.size, 123);
   assert.ok(Object.isFrozen(CANONICAL_RPC_ALLOWLIST));
   assert.equal(ALLOWED_RPCS, CANONICAL_RPC_ALLOWLIST);
 });

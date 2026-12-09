@@ -68,20 +68,40 @@ export const computeTools=[
     schema({
       providerId:{type:'string',minLength:1,maxLength:64},
       alias:{type:'string',minLength:1,maxLength:48},
-    },['providerId','alias']),
+    },[]),
     async(a,_db,p,ctx)=>{
-      const selected=resolveComputeAccount(ctx.env,p,a.providerId,a.alias);
-      const stats=getAccountUsage(a.providerId,selected.alias);
+      if(a.providerId){
+        const selected=resolveComputeAccount(ctx.env,p,a.providerId,a.alias);
+        const stats=getAccountUsage(a.providerId,selected.alias);
+        return {
+          providerId:a.providerId,
+          alias:selected.alias,
+          configuredWeight:selected.weight??1,
+          configuredRemainingFraction:selected.remainingFraction??null,
+          routingUsage:stats,
+          providerBillingUsage:null,
+          providerBillingUsageNote:a.providerId==='fly'
+            ?'Fly purchased-credit balance is available through the current Fly MCP account tool; ATAX token access does not rely on an unstable billing field.'
+            :'Render exposes billing usage in its dashboard; the public Render API does not expose workspace billing totals.',
+          fetchedAt:new Date().toISOString(),
+        };
+      }
+      let configured=[];
+      try{
+        configured=listAllComputeAccounts(ctx.env,p);
+      }catch{
+        configured=[];
+      }
       return {
-        providerId:a.providerId,
-        alias:selected.alias,
-        configuredWeight:selected.weight??1,
-        configuredRemainingFraction:selected.remainingFraction??null,
-        routingUsage:stats,
-        providerBillingUsage:null,
-        providerBillingUsageNote:a.providerId==='fly'
-          ?'Fly purchased-credit balance is available through the current Fly MCP account tool; ATAX token access does not rely on an unstable billing field.'
-          :'Render exposes billing usage in its dashboard; the public Render API does not expose workspace billing totals.',
+        mode:'overview',
+        configuredAccountCount:configured.length,
+        accounts:configured.map((acct)=>({
+          providerId:acct.providerId,
+          alias:acct.alias,
+          configuredWeight:acct.weight??1,
+          configuredRemainingFraction:acct.remainingFraction??null,
+          routingUsage:getAccountUsage(acct.providerId,acct.alias),
+        })),
         fetchedAt:new Date().toISOString(),
       };
     }
@@ -169,8 +189,27 @@ export const computeTools=[
         required:['providerId','alias'],
         additionalProperties:false,
       },
-    },['workspaceId','environmentId','account']),
+    },[]),
     async(a,_db,p,ctx)=>{
+      if(!a.workspaceId&&!a.environmentId&&!a.account){
+        let configured=[];
+        try{
+          configured=listAllComputeAccounts(ctx.env,p);
+        }catch{
+          configured=[];
+        }
+        return {
+          mode:'overview',
+          status:'ready',
+          frnesConfigured:Boolean(ctx?.env?.FRNES_BASE_URL||ctx?.env?.ATAX_FRNES_URL),
+          configuredComputeAccounts:configured.map(({providerId,alias,weight})=>({providerId,alias,weight:weight??1})),
+          activeEnvironments:[],
+          fetchedAt:new Date().toISOString(),
+        };
+      }
+      if(!a.workspaceId||!a.environmentId||!a.account){
+        throw new Error('workspaceId, environmentId, and account are all required when polling a specific compute environment.');
+      }
       const selected=resolveComputeAccount(ctx.env,p,a.account.providerId,a.account.alias);
       assertEnvironmentMatchesAccount(a.environmentId,a.account.providerId,selected.alias);
       return callFrnes('/api/frnes/compute/status',{

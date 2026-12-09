@@ -148,6 +148,24 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   'atax_fmrl_run_register_v1',
   'atax_fmrl_run_get_v1',
   'atax_fmrl_run_update_v1',
+
+  // WorkSocket Discovery, Decomposition, Intelligence & Domain Tags (16)
+  'atax_work_socket_upsert_v1',
+  'atax_work_socket_set_intelligence_v1',
+  'atax_work_socket_discover_v1',
+  'atax_decomposition_flow_upsert_v1',
+  'atax_agent_quota_tick_v1',
+  'atax_agent_hydrate_v1',
+  'atax_agent_attach_best_v1',
+  'atax_agent_attach_socket_v1',
+  'atax_agent_complete_v1',
+  'atax_agent_unbind_v1',
+  'atax_model_routing_evidence_finalize_v1',
+  'atax_inference_capacity_observe_v1',
+  'atax_intelligence_model_profile_update_v1',
+  'atax_upsert_entity_domain_tag_v1',
+  'atax_worknode_query_v1',
+  'atax_mcp_capability_upsert_v1',
 ]));
 
 export const ALLOWED_RPCS = CANONICAL_RPC_ALLOWLIST;
@@ -196,18 +214,9 @@ export const INSTANCE_CONTROL_PLANE_RPCS = Object.freeze(new Set([
   'atax_intelligence_model_catalog_live_sync_v2',
   'atax_inference_capacity_live_sync_v1',
   'atax_work_trigger_trickle_v2',
-  'atax_inference_capacity_observe_v1',
   'atax_intelligence_model_catalog_v1',
   'atax_intelligence_model_score_update_v1',
-  'atax_intelligence_model_profile_update_v1',
   'atax_intelligence_model_catalog_refresh_v1',
-  'atax_work_socket_upsert_v1',
-  'atax_work_socket_set_intelligence_v1',
-  'atax_work_socket_discover_v1',
-  'atax_agent_hydrate_v1',
-  'atax_agent_attach_socket_v1',
-  'atax_agent_complete_v1',
-  'atax_model_routing_evidence_finalize_v1',
 ]));
 
 export const CONTROL_PLANE_RPC_ALLOWLIST = Object.freeze(new Set([

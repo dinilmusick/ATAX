@@ -292,10 +292,22 @@ function buildCanonicalAssetPath({ themeId, mode, kind, role, extension, allowCu
   };
 }
 
+async function isBucketNotFoundResponse(res) {
+  if (!res) return false;
+  if (res.status === 404) return true;
+  if (res.status === 400) {
+    try {
+      const text = await res.clone().text();
+      if (/bucket\s+not\s+found|"statusCode"\s*:\s*"404"|not\s+found/i.test(text)) return true;
+    } catch {}
+  }
+  return false;
+}
+
 async function ensureThemePackBucket(storageCall) {
   const inspect = await storageCall(`/bucket/${THEME_PACK_BUCKET}`, { method: 'GET' });
   if (inspect.ok) return { existed: true };
-  if (inspect.status !== 404) {
+  if (!(await isBucketNotFoundResponse(inspect))) {
     throw new Error(`Unable to inspect theme asset bucket (HTTP ${inspect.status})`);
   }
   const create = await storageCall('/bucket', {
@@ -406,7 +418,11 @@ function summarizePackCompleteness(pack) {
 }
 
 async function discoverThemePacks(storageCall, filterThemeId = null) {
-  await ensureThemePackBucket(storageCall);
+  const inspect = await storageCall(`/bucket/${THEME_PACK_BUCKET}`, { method: 'GET' });
+  if (!inspect.ok) {
+    if (await isBucketNotFoundResponse(inspect)) return [];
+    throw new Error(`Unable to inspect theme asset bucket (HTTP ${inspect.status})`);
+  }
   const rootPrefix = filterThemeId ? `${THEME_PACK_ROOT}/${filterThemeId}/` : `${THEME_PACK_ROOT}/`;
   const objects = await walkThemeObjects(storageCall, rootPrefix);
   const packs = new Map();
