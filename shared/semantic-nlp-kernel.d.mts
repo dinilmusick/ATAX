@@ -227,6 +227,7 @@ export function computeSemanticFabricDistortion(
     coOccurrenceBoost?: number;
     maxWarpAlpha?: number;
     extraCandidateTags?: ReadonlyArray<string | { slug?: string }>;
+    parentContextTags?: ReadonlyArray<string | { slug?: string }>;
   },
 ): SemanticFabricDistortion;
 export function computeSemanticFabricLayout2D(
@@ -249,6 +250,7 @@ export function computeSemanticFabricLayout2D(
     resolveCollisions?: boolean;
     minGap?: number;
     extraCandidateTags?: ReadonlyArray<string | { slug?: string }>;
+    parentContextTags?: ReadonlyArray<string | { slug?: string }>;
   },
 ): {
   positionsById: Record<string, { x: number; y: number; cx: number; cy: number }>;
