@@ -434,3 +434,15 @@ test('Worker /api/nodes/* and /api/admin/sweep act as thin adapters and fail clo
     assert.equal(res.status, 503, `${method} ${path} should fail closed when unconfigured`);
   }
 });
+
+test('Worker /api/atax-deployments, /api/atax-deployments/active, and /api/substrate/local-compute-environments fail closed when unconfigured', async () => {
+  const realWorker = createDashboardWorker();
+  for (const path of [
+    '/api/atax-deployments',
+    '/api/atax-deployments/active',
+    '/api/substrate/local-compute-environments',
+  ]) {
+    const res = await realWorker.fetch(new Request(`https://atax.example${path}`), {});
+    assert.equal(res.status, 503, `GET ${path} should fail closed when unconfigured`);
+  }
+});

@@ -5,8 +5,8 @@
 The authenticated dashboard and remote MCP gateway share `shared/atax-module-registry.mjs`. The registry exposes **seven** stable public module tools aligned 1-to-1 with the first-class UI tabs in `src/App.tsx` (Systems are managed directly inside the Brains/Visions graph):
 
 - Brains (`visions`) → `atax_module_visions`
-- WorkSocket Operations (`worksockets`) → `atax_module_worksockets`
-- Active Workers (`workers`) → `atax_module_workers`
+- Compute Environments & Work Sockets (`worksockets`) → `atax_module_worksockets`
+- Active ATAX Deployments (`deployments`) → `atax_module_workers`
 - Intelligence Score Router (`intelligence`) → `atax_module_intelligence`
 - Capabilities (`skills`) → `atax_module_skills`
 - Workflows (`workflows`) → `atax_module_workflows`

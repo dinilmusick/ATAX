@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Activity, AlertTriangle, CheckCircle2, Clock, ExternalLink, PauseCircle, Server } from 'lucide-react';
-import type { ActiveWorkerFleetRecord, ActiveWorkersSubstrateResponse } from '../types/substrate';
+import type { ActiveAtaxDeploymentsSubstrateResponse, AtaxDeploymentRecord } from '../types/substrate';
 import { useSubstrateEvents } from '../hooks/useSubstrateEvents';
 
-interface ActiveWorkersViewProps {
+interface ActiveAtaxDeploymentsViewProps {
   refreshTick: number;
   onLoadingChange?: (loading: boolean) => void;
 }
@@ -37,21 +37,21 @@ function statusBadgeStyle(status: string, eligible: boolean): string {
   return 'bg-rose-500/15 text-rose-300 border-rose-500/40';
 }
 
-export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorkersViewProps) {
-  const [data, setData] = useState<ActiveWorkersSubstrateResponse | null>(null);
+export function ActiveAtaxDeploymentsView({ refreshTick, onLoadingChange }: ActiveAtaxDeploymentsViewProps) {
+  const [data, setData] = useState<ActiveAtaxDeploymentsSubstrateResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<'all' | 'active' | 'stale' | 'draining' | 'disabled'>('all');
 
-  const loadWorkers = useCallback(async () => {
+  const loadDeployments = useCallback(async () => {
     onLoadingChange?.(true);
     try {
-      const res = await fetch('/api/substrate/workers', { cache: 'no-store' });
+      const res = await fetch('/api/atax-deployments', { cache: 'no-store' });
       const text = await res.text();
       let parsed: unknown = null;
       try {
         parsed = text ? JSON.parse(text) : null;
       } catch {
-        throw new Error(`Workers API returned non-JSON response (HTTP ${res.status})`);
+        throw new Error(`ATAX Deployments API returned non-JSON response (HTTP ${res.status})`);
       }
       if (!res.ok) {
         const msg =
@@ -60,27 +60,27 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
             : `HTTP ${res.status}`;
         throw new Error(msg);
       }
-      setData(parsed as ActiveWorkersSubstrateResponse);
+      setData(parsed as ActiveAtaxDeploymentsSubstrateResponse);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load active workers.');
+      setError(err instanceof Error ? err.message : 'Unable to load active ATAX deployments.');
     } finally {
       onLoadingChange?.(false);
     }
   }, [onLoadingChange]);
 
   useEffect(() => {
-    void loadWorkers();
-  }, [loadWorkers, refreshTick]);
+    void loadDeployments();
+  }, [loadDeployments, refreshTick]);
 
   const { connected: realtimeConnected } = useSubstrateEvents({
     tables: ['atax_workers', 'atax_work_triggers'],
     onEvent: () => {
-      void loadWorkers();
+      void loadDeployments();
     },
   });
 
-  const workers = data?.workers ?? [];
+  const deployments = data?.deployments ?? [];
   const triggers = data?.recentTriggers ?? [];
 
   const counts = useMemo(() => {
@@ -89,20 +89,20 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
     let stale = 0;
     let activeInvocations = 0;
     let totalInvocations = 0;
-    for (const w of workers) {
-      if (w.status === 'active') active += 1;
-      if (w.eligible) eligible += 1;
-      if (w.status === 'stale' || w.status === 'disabled' || w.status === 'draining') stale += 1;
-      activeInvocations += w.activeInvocations;
-      totalInvocations += w.invocationCount;
+    for (const d of deployments) {
+      if (d.status === 'active') active += 1;
+      if (d.eligible) eligible += 1;
+      if (d.status === 'stale' || d.status === 'disabled' || d.status === 'draining') stale += 1;
+      activeInvocations += d.activeInvocations;
+      totalInvocations += d.invocationCount;
     }
     return { active, eligible, stale, activeInvocations, totalInvocations };
-  }, [workers]);
+  }, [deployments]);
 
-  const filteredWorkers = useMemo(() => {
-    if (filter === 'all') return workers;
-    return workers.filter((w) => w.status === filter);
-  }, [workers, filter]);
+  const filteredDeployments = useMemo(() => {
+    if (filter === 'all') return deployments;
+    return deployments.filter((d) => d.status === filter);
+  }, [deployments, filter]);
 
   return (
     <div className="space-y-5">
@@ -110,11 +110,11 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
         <div>
           <h1 className="font-display text-lg font-bold tracking-wider uppercase text-[var(--atax-theme-node-text)] flex items-center gap-2">
             <Server className="w-5 h-5 text-[var(--atax-theme-accent)]" />
-            Active Workers Fleet
+            Active ATAX Deployments
           </h1>
           <p className="text-xs text-[var(--atax-theme-text)]/70 mt-0.5">
-            Canonical Supabase worker registry (`atax_workers`). Stale threshold:{' '}
-            {data?.staleThresholdSeconds ?? 90}s.
+            Canonical ATAX deployment registry. Stale threshold:{' '}
+            {data?.staleThresholdSeconds ?? 18000}s.
           </p>
         </div>
         <span className="inline-flex items-center gap-2 text-xs text-[var(--atax-theme-text)]/80 font-mono">
@@ -138,7 +138,7 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
         <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-3">
           <div className="text-[11px] uppercase tracking-wider text-[var(--atax-theme-text)]/60">Registered</div>
-          <div className="text-xl font-bold text-[var(--atax-theme-node-text)] mt-1">{workers.length}</div>
+          <div className="text-xl font-bold text-[var(--atax-theme-node-text)] mt-1">{deployments.length}</div>
         </div>
         <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-3">
           <div className="text-[11px] uppercase tracking-wider text-[var(--atax-theme-text)]/60">Eligible Now</div>
@@ -176,7 +176,7 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
         ))}
       </div>
 
-      {/* Workers Table */}
+      {/* ATAX Deployments Table */}
       <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] overflow-x-auto">
         <table className="w-full text-left border-collapse text-xs">
           <thead>
@@ -191,71 +191,74 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
             </tr>
           </thead>
           <tbody>
-            {filteredWorkers.length === 0 ? (
+            {filteredDeployments.length === 0 ? (
               <tr>
                 <td colSpan={7} className="py-8 px-4 text-center text-[var(--atax-theme-text)]/60">
-                  No workers found for filter "{filter}".
+                  No ATAX deployments found for filter "{filter}".
                 </td>
               </tr>
             ) : (
-              filteredWorkers.map((w: ActiveWorkerFleetRecord) => (
-                <tr
-                  key={w.workerId}
-                  className="border-b border-[var(--atax-theme-node-border)]/50 hover:bg-[var(--atax-theme-canvas-panel-strong)]/40"
-                >
-                  <td className="py-2.5 px-3 font-mono text-[var(--atax-theme-node-text)]">
-                    {w.appUrl.startsWith('https://') ? (
-                      <a
-                        href={w.appUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 text-[var(--atax-theme-node-text)] hover:text-[var(--atax-theme-accent)] hover:underline"
-                      >
-                        <span>{w.appUrl}</span>
-                        <ExternalLink className="w-3 h-3 shrink-0 opacity-70" />
-                      </a>
-                    ) : (
-                      <div>{w.appUrl}</div>
-                    )}
-                    <div className="text-[10px] text-[var(--atax-theme-text)]/50">{w.workerId}</div>
-                  </td>
-                  <td className="py-2.5 px-3">
-                    <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-xs border text-[11px] font-medium uppercase ${statusBadgeStyle(
-                        w.status,
-                        w.eligible
-                      )}`}
-                    >
-                      {w.eligible ? (
-                        <CheckCircle2 className="w-3 h-3" />
-                      ) : w.status === 'draining' ? (
-                        <PauseCircle className="w-3 h-3" />
+              filteredDeployments.map((d: AtaxDeploymentRecord) => {
+                const deploymentId = d.deploymentId || d.workerId;
+                return (
+                  <tr
+                    key={deploymentId}
+                    className="border-b border-[var(--atax-theme-node-border)]/50 hover:bg-[var(--atax-theme-canvas-panel-strong)]/40"
+                  >
+                    <td className="py-2.5 px-3 font-mono text-[var(--atax-theme-node-text)]">
+                      {d.appUrl.startsWith('https://') ? (
+                        <a
+                          href={d.appUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 text-[var(--atax-theme-node-text)] hover:text-[var(--atax-theme-accent)] hover:underline"
+                        >
+                          <span>{d.appUrl}</span>
+                          <ExternalLink className="w-3 h-3 shrink-0 opacity-70" />
+                        </a>
                       ) : (
-                        <Clock className="w-3 h-3" />
+                        <div>{d.appUrl}</div>
                       )}
-                      {w.status}
-                    </span>
-                  </td>
-                  <td className="py-2.5 px-3 text-[var(--atax-theme-text)]/80">
-                    <div>{formatAge(w.heartbeatAgeSeconds)}</div>
-                    <div className="text-[10px] text-[var(--atax-theme-text)]/50">
-                      {formatTimestamp(w.lastHeartbeatAt)}
-                    </div>
-                  </td>
-                  <td className="py-2.5 px-3 text-right font-mono font-semibold text-[var(--atax-theme-accent)]">
-                    {w.activeInvocations}
-                  </td>
-                  <td className="py-2.5 px-3 text-right font-mono text-[var(--atax-theme-node-text)]">
-                    {w.invocationCount}
-                  </td>
-                  <td className="py-2.5 px-3 text-[var(--atax-theme-text)]/70">
-                    {formatTimestamp(w.lastUsedAt)}
-                  </td>
-                  <td className="py-2.5 px-3 text-[var(--atax-theme-text)]/70">
-                    {formatTimestamp(w.registeredAt)}
-                  </td>
-                </tr>
-              ))
+                      <div className="text-[10px] text-[var(--atax-theme-text)]/50">{deploymentId}</div>
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-xs border text-[11px] font-medium uppercase ${statusBadgeStyle(
+                          d.status,
+                          d.eligible
+                        )}`}
+                      >
+                        {d.eligible ? (
+                          <CheckCircle2 className="w-3 h-3" />
+                        ) : d.status === 'draining' ? (
+                          <PauseCircle className="w-3 h-3" />
+                        ) : (
+                          <Clock className="w-3 h-3" />
+                        )}
+                        {d.status}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 text-[var(--atax-theme-text)]/80">
+                      <div>{formatAge(d.heartbeatAgeSeconds)}</div>
+                      <div className="text-[10px] text-[var(--atax-theme-text)]/50">
+                        {formatTimestamp(d.lastHeartbeatAt)}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono font-semibold text-[var(--atax-theme-accent)]">
+                      {d.activeInvocations}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono text-[var(--atax-theme-node-text)]">
+                      {d.invocationCount}
+                    </td>
+                    <td className="py-2.5 px-3 text-[var(--atax-theme-text)]/70">
+                      {formatTimestamp(d.lastUsedAt)}
+                    </td>
+                    <td className="py-2.5 px-3 text-[var(--atax-theme-text)]/70">
+                      {formatTimestamp(d.registeredAt)}
+                    </td>
+                  </tr>
+                );
+              })
             )}
           </tbody>
         </table>
@@ -277,7 +280,7 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
                   <th className="py-2 px-2">Type</th>
                   <th className="py-2 px-2">Status</th>
                   <th className="py-2 px-2">WorkSocket</th>
-                  <th className="py-2 px-2">Worker</th>
+                  <th className="py-2 px-2">Deployment</th>
                   <th className="py-2 px-2 text-right">Attempts</th>
                   <th className="py-2 px-2">Created</th>
                 </tr>
@@ -291,7 +294,7 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
                       {t.workSocketType && t.workSocketId ? `${t.workSocketType}:${t.workSocketId}` : '—'}
                     </td>
                     <td className="py-1.5 px-2 font-mono text-[11px] text-[var(--atax-theme-text)]/65">
-                      {t.claimedWorkerId || t.targetWorkerId || '—'}
+                      {t.claimedDeploymentId || t.claimedWorkerId || t.targetDeploymentId || t.targetWorkerId || '—'}
                     </td>
                     <td className="py-1.5 px-2 text-right font-mono">{t.attemptCount}</td>
                     <td className="py-1.5 px-2 text-[var(--atax-theme-text)]/65">{formatTimestamp(t.createdAt)}</td>

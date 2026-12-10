@@ -17,7 +17,7 @@ import { BrainsView } from './components/BrainsView';
 import { SkillCatalogView } from './components/SkillCatalogView';
 import { WorkflowsView } from './components/WorkflowsView';
 import { WorkSocketsView } from './components/WorkSocketsView';
-import { ActiveWorkersView } from './components/ActiveWorkersView';
+import { ActiveAtaxDeploymentsView } from './components/ActiveAtaxDeploymentsView';
 import { IntelligenceRouterView } from './components/IntelligenceRouterView';
 import { SettingsView } from './components/SettingsView';
 import { ATAXThemeProvider } from './theme/ATAXTheme';
@@ -25,7 +25,7 @@ import { ATAXThemeProvider } from './theme/ATAXTheme';
 const TAB_ICONS = {
   visions: Brain,
   worksockets: Activity,
-  workers: Server,
+  deployments: Server,
   intelligence: Gauge,
   skills: BookOpen,
   workflows: Workflow,
@@ -113,8 +113,8 @@ function AppContent() {
         {activeTab === 'worksockets' && (
           <WorkSocketsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}
-        {activeTab === 'workers' && (
-          <ActiveWorkersView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
+        {activeTab === 'deployments' && (
+          <ActiveAtaxDeploymentsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}
         {activeTab === 'intelligence' && (
           <IntelligenceRouterView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />

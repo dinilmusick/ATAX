@@ -1,7 +1,7 @@
 export type ActiveTab =
   | 'visions'
   | 'worksockets'
-  | 'workers'
+  | 'deployments'
   | 'intelligence'
   | 'skills'
   | 'workflows'
@@ -1048,15 +1048,24 @@ export interface LocalComputeWorkerRecord {
   hostname?: string;
   platform?: string;
   arch?: string;
+  os_release?: string;
+  cpus?: number;
   status?: string;
+  current_job_id?: string | null;
   online?: boolean;
   capabilities?: string[];
+  metadata?: Record<string, unknown>;
+  connected_at?: string | null;
   last_heartbeat_at?: string | null;
+  updated_at?: string | null;
   heartbeat_age_seconds?: number | null;
 }
 
 export interface LocalComputeWorkersResponse {
   providerId?: string;
+  backend?: string;
+  count?: number;
+  onlineCount?: number;
   workers: LocalComputeWorkerRecord[];
   error?: string;
 }
@@ -1372,7 +1381,9 @@ export interface ScriptNodeItem {
   lastDurationMs?: number | null;
 }
 
-export interface ActiveWorkerFleetRecord {
+export interface AtaxDeploymentRecord {
+  deploymentId: string;
+  /** @deprecated Internal persistence compatibility alias for deploymentId. */
   workerId: string;
   appUrl: string;
   status: 'active' | 'draining' | 'disabled' | 'stale' | string;
@@ -1386,11 +1397,16 @@ export interface ActiveWorkerFleetRecord {
   metadata: Record<string, unknown>;
 }
 
+/** @deprecated Use AtaxDeploymentRecord. */
+export type ActiveWorkerFleetRecord = AtaxDeploymentRecord;
+
 export interface ActiveWorkTriggerSummary {
   triggerId: string;
   triggerType: string;
   status: string;
   priority: number;
+  targetDeploymentId?: string | null;
+  claimedDeploymentId?: string | null;
   targetWorkerId: string | null;
   claimedWorkerId: string | null;
   workSocketType: string | null;
@@ -1400,8 +1416,10 @@ export interface ActiveWorkTriggerSummary {
   completedAt: string | null;
 }
 
-export interface ActiveWorkersSubstrateResponse {
-  workers: ActiveWorkerFleetRecord[];
+export interface ActiveAtaxDeploymentsSubstrateResponse {
+  deployments: AtaxDeploymentRecord[];
+  /** @deprecated Compatibility alias populated for legacy /api/substrate/workers callers. */
+  workers?: AtaxDeploymentRecord[];
   recentTriggers: ActiveWorkTriggerSummary[];
   staleThresholdSeconds: number;
   fetchedAt: string;
@@ -1534,3 +1552,5 @@ export interface PredictiveCapabilitySuggestion {
   reason: string;
 }
 
+
+export type ActiveWorkersSubstrateResponse = ActiveAtaxDeploymentsSubstrateResponse;

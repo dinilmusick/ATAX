@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Check, RefreshCw, Save, X } from 'lucide-react';
+import { AlertTriangle, Check, Gauge, RefreshCw, Save, X } from 'lucide-react';
 import type { IntelligenceModelsSubstrateResponse, IntelligenceRouterModelRecord } from '../types/substrate';
 import { DndTileGrid, SortableTile } from './DndTileGrid';
+import { matchServiceBrandFromText, ServiceBrandIcon } from './ServiceBrandIcon';
 import { Button } from './ui/Button';
 import { Surface } from './ui/Surface';
 
@@ -21,6 +22,22 @@ interface IntelligenceRouterViewProps {
 
 function modelTileId(model: IntelligenceRouterModelRecord) {
   return model.canonicalModelId || model.modelId;
+}
+
+function IntelligenceTileIcon({ model }: { model: IntelligenceRouterModelRecord }) {
+  const brandId =
+    matchServiceBrandFromText(model.displayName) ||
+    matchServiceBrandFromText(model.providerId) ||
+    matchServiceBrandFromText(model.modelId);
+  if (brandId) {
+    return (
+      <ServiceBrandIcon
+        providerId={brandId}
+        className="w-6 h-6 shrink-0 text-[var(--atax-theme-node-text)]"
+      />
+    );
+  }
+  return <Gauge className="w-6 h-6 shrink-0 text-[var(--atax-theme-accent)]" />;
 }
 
 function Dial({ label, value, onChange }: { label:string; value:number; onChange:(v:number)=>void }) {
@@ -194,7 +211,6 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange }: Intelli
           gridClassName="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3 p-4"
           renderTile={(item)=>{
             const model=item.model;
-            const unscored=DIMENSIONS.every(d=>Number(model.dimensions?.[d.key] ?? 0)===0);
             return (
               <SortableTile
                 key={item.id}
@@ -202,20 +218,20 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange }: Intelli
                 onDoubleClick={()=>openModel(model)}
                 onClick={()=>undefined}
                 title={`${model.displayName} — double-click to edit intelligence profile`}
-                ariaLabel={`${model.displayName}, ${model.providers?.length ?? 1} provider variants, ${unscored ? 'not scored yet' : fingerprint(model)}`}
+                ariaLabel={`${model.displayName}, ${fingerprint(model)}`}
                 className="text-[var(--atax-theme-node-text)] border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)]"
-                header={
-                  <>
-                    <span className="truncate text-[10px] font-mono text-[var(--atax-theme-text-muted)]">{model.providers?.map(p=>p.providerId).join(' · ') || model.providerId}</span>
-                    {unscored && <span className="rounded-sm border border-[var(--atax-theme-accent)] px-1 py-0.5 text-[8px] uppercase text-[var(--atax-theme-accent)]">Not scored yet</span>}<span className="rounded-sm border border-emerald-500/50 px-1 py-0.5 text-[8px] uppercase text-emerald-300">Live provider</span>
-                  </>
-                }
                 body={
-                  <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-2">
-                    <div className="text-center text-xs font-semibold leading-tight">{model.displayName}</div>
-                    <div className="text-center text-[9px] font-mono text-[var(--atax-theme-text-muted)]">{fingerprint(model)}</div>
-                    <div className="flex flex-wrap justify-center gap-1">
-                      {(model.domainTags ?? []).slice(0,3).map(tag=><span key={tag} className="rounded-sm border border-[var(--atax-theme-node-border)] px-1 py-0.5 text-[8px]">{tag}</span>)}
+                  <div className="flex h-full w-full flex-col items-center justify-center gap-2.5 px-2">
+                    <div className="flex w-full items-center gap-2 min-w-0">
+                      <IntelligenceTileIcon model={model} />
+                      <div className="truncate text-xs font-semibold leading-tight">{model.displayName}</div>
+                    </div>
+                    <div className="w-full grid grid-cols-5 gap-1 text-[9px] font-mono text-[var(--atax-theme-text-muted)]">
+                      {DIMENSIONS.map(d=>(
+                        <span key={d.key} className="text-center">
+                          {d.short} {Math.round(Number(model.dimensions?.[d.key] ?? 0))}
+                        </span>
+                      ))}
                     </div>
                   </div>
                 }
@@ -261,20 +277,16 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange }: Intelli
                     <div key={p.providerId+':'+p.modelId} className="rounded-sm border border-[var(--atax-theme-node-border)] px-2.5 py-2 text-[10px]">
                       <div className="font-semibold">{p.providerId}</div>
                       <div className="font-mono text-[var(--atax-theme-text-muted)] break-all">{p.modelId}</div>
-                      <div className="mt-0.5 text-[var(--atax-theme-text-muted)]">{p.accountCount} account(s)</div>
+                      <div className="text-[var(--atax-theme-text-muted)]">{p.accountCount} account(s)</div>
                     </div>
                   ))}
                 </div>
               </div>
+            </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--atax-theme-node-border)] pt-4">
-                <div className="text-[10px] text-[var(--atax-theme-text-muted)]">
-                  Aggregate score is derived from the five dials. Domain is tag-matched, not numerically scored.
-                </div>
-                <Button variant="primary" size="md" onClick={()=>void save()} disabled={saving}>
-                  <Save className="w-3.5 h-3.5"/>{saving ? 'Saving…' : 'Save profile'}
-                </Button>
-              </div>
+            <div className="flex items-center justify-end gap-2 border-t border-[var(--atax-theme-node-border)] px-5 py-3">
+              <Button variant="ghost" size="md" onClick={()=>setSelected(null)}>Cancel</Button>
+              <Button variant="primary" size="md" onClick={()=>void save()} disabled={saving}><Save className="w-3.5 h-3.5"/>{saving ? 'Saving…' : 'Save profile'}</Button>
             </div>
           </Surface>
         </div>

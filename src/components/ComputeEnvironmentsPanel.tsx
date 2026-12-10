@@ -1,11 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Cloud, Cpu, Loader2, Monitor, RefreshCw, Server } from 'lucide-react';
+import { AlertTriangle, Cloud, Cpu, Loader2, Monitor, Server } from 'lucide-react';
 import type {
   ComputeEnvironmentAccount,
   ComputeUsageSnapshot,
   LocalComputeWorkerRecord,
 } from '../types/substrate';
 import { PROVIDER_CATALOG } from '../libraries/providerCatalog';
+import { useSubstrateEvents } from '../hooks/useSubstrateEvents';
+import { matchServiceBrandFromText, ServiceBrandIcon } from './ServiceBrandIcon';
 
 interface ComputeEnvironmentsPanelProps {
   refreshTick?: number;
@@ -15,104 +17,95 @@ interface ComputeEnvironmentsPanelProps {
 const COMPUTE_CAPABILITY_IDS = new Set(['compute', 'ci_cd', 'deploy', 'cloud_shell', 'containers']);
 const NON_COMPUTE_PROVIDER_IDS = new Set(['gmail', 'local_daemon', 'neon', 'supabase']);
 
-interface QuotaReading {
-  capability: string;
-  used: number | null;
-  total: number | null;
-  remaining: number | null;
-  unit: string;
-  observedAt: string | null;
-  confidence: string | null;
-  note: string | null;
-  rateLimitNote: string | null;
+export interface ComputeTileUsage {
+  percent: number | null;
+  state: 'measured' | 'unavailable' | 'offline' | 'unconnected';
 }
 
-function formatWhen(value: string | null): string {
-  if (!value) return '—';
-  const ms = Date.parse(value);
-  if (Number.isNaN(ms)) return value;
-  return new Date(ms).toLocaleString();
+function finiteNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-function formatHeartbeatAge(seconds: number | null): string {
-  if (seconds === null || !Number.isFinite(seconds)) return 'unknown';
-  if (seconds < 60) return `${seconds}s ago`;
-  const mins = Math.floor(seconds / 60);
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ${mins % 60}m ago`;
-  return `${Math.floor(hrs / 24)}d ago`;
+export function computeLocalWorkerUsage(worker: LocalComputeWorkerRecord): ComputeTileUsage {
+  if (!worker.online) {
+    return { percent: null, state: 'offline' };
+  }
+  const status = String(worker.status || '').trim().toLowerCase();
+  const isBusy = status === 'busy' || Boolean(worker.current_job_id);
+  return { percent: isBusy ? 100 : 0, state: 'measured' };
 }
 
-function formatQuotaValue(value: number | null): string {
-  if (value === null || !Number.isFinite(value)) return '—';
-  if (Math.abs(value) >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}m`;
-  if (Math.abs(value) >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
-  return String(Math.round(value * 100) / 100);
+export function computeCloudAccountUsage(account: ComputeEnvironmentAccount): ComputeTileUsage {
+  const snapshots = Object.values(account.usageSnapshots || {}) as ComputeUsageSnapshot[];
+  for (const snapshot of snapshots) {
+    const total = finiteNumber(snapshot?.quota_total);
+    const used = finiteNumber(snapshot?.quota_used);
+    const remaining = finiteNumber(snapshot?.quota_remaining);
+    if (total !== null && total > 0) {
+      if (used !== null) {
+        return {
+          percent: Math.max(0, Math.min(100, Math.round((used / total) * 100))),
+          state: 'measured',
+        };
+      }
+      if (remaining !== null) {
+        return {
+          percent: Math.max(0, Math.min(100, Math.round(((total - remaining) / total) * 100))),
+          state: 'measured',
+        };
+      }
+    }
+    const rlLimit = finiteNumber(snapshot?.rate_limit_limit);
+    const rlRemaining = finiteNumber(snapshot?.rate_limit_remaining);
+    if (rlLimit !== null && rlLimit > 0 && rlRemaining !== null) {
+      return {
+        percent: Math.max(0, Math.min(100, Math.round(((rlLimit - rlRemaining) / rlLimit) * 100))),
+        state: 'measured',
+      };
+    }
+  }
+  return { percent: null, state: 'unavailable' };
 }
 
-function readQuota(account: ComputeEnvironmentAccount): QuotaReading | null {
-  const entries = Object.entries(account.usageSnapshots || {});
-  if (entries.length === 0) return null;
-  const [capability, snapshot] = entries[0] as [string, ComputeUsageSnapshot];
-  const num = (v: unknown): number | null =>
-    typeof v === 'number' && Number.isFinite(v) ? v : null;
-  const rateLimitRemaining = num(snapshot.rate_limit_remaining);
-  const rateLimitLimit = num(snapshot.rate_limit_limit);
-  const rateLimitNote = rateLimitRemaining !== null
-    ? `rate limit ${formatQuotaValue(rateLimitRemaining)}/${formatQuotaValue(rateLimitLimit ?? 0)}`
-    : null;
-  return {
-    capability,
-    used: num(snapshot.quota_used),
-    total: num(snapshot.quota_total),
-    remaining: num(snapshot.quota_remaining),
-    unit: snapshot.unit || account.quotaUnit || 'units',
-    observedAt: snapshot.observed_at || account.lastObservedAt || null,
-    confidence: snapshot.confidence ?? null,
-    note: snapshot.note ?? null,
-    rateLimitNote,
-  };
+function usageBarColor(usage: ComputeTileUsage): string {
+  if (usage.state === 'offline' || usage.state === 'unconnected' || usage.percent === null) {
+    return 'bg-[#89776B]';
+  }
+  if (usage.percent >= 90) return 'bg-[#C83214]';
+  if (usage.percent >= 75) return 'bg-[#E09F3E]';
+  return 'bg-[#6CC48E]';
 }
 
-function QuotaMeter({ reading }: { reading: QuotaReading }) {
-  const hasBudget = reading.total !== null && reading.total > 0;
-  const ratio = hasBudget && reading.used !== null
-    ? Math.max(0, Math.min(100, Math.round((reading.used / (reading.total as number)) * 100)))
-    : null;
+function ComputeUsageBar({ usage, label }: { usage: ComputeTileUsage; label: string }) {
+  const widthPct = usage.percent !== null ? usage.percent : 0;
   return (
-    <div className="space-y-1 min-w-0" data-testid="compute-quota-reading">
-      {hasBudget ? (
-        <>
-          <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-[#CBBFB2]">
-            <span className="truncate">
-              {formatQuotaValue(reading.used)} / {formatQuotaValue(reading.total)} {reading.unit}
-            </span>
-            <span>{reading.remaining !== null ? `${formatQuotaValue(reading.remaining)} left` : `${ratio}% used`}</span>
-          </div>
-          <div className="h-1.5 bg-[#120C0A] border border-[#4A362D] overflow-hidden">
-            <div
-              className={`h-full ${ratio !== null && ratio >= 90 ? 'bg-[#C83214]' : ratio !== null && ratio >= 75 ? 'bg-[#E09F3E]' : 'bg-[#6CC48E]'}`}
-              style={{ width: `${ratio ?? 0}%` }}
-            />
-          </div>
-        </>
-      ) : reading.remaining !== null || reading.used !== null ? (
-        <div className="text-[10px] font-mono text-[#CBBFB2]">
-          observed {formatQuotaValue(reading.used ?? reading.remaining)} {reading.unit} · no live plan total exposed
-        </div>
-      ) : (
-        <div className="text-[10px] font-mono text-[#806E62]">
-          No live remaining balance exposed by this provider
-        </div>
-      )}
-      <div className="flex flex-wrap gap-x-3 text-[9px] font-mono text-[#89776B]">
-        {reading.rateLimitNote && <span>{reading.rateLimitNote}</span>}
-        <span>observed {formatWhen(reading.observedAt)}</span>
-        {reading.confidence && <span>confidence {reading.confidence}</span>}
-      </div>
+    <div
+      role="progressbar"
+      aria-label={`${label} usage`}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={usage.percent !== null ? usage.percent : undefined}
+      aria-valuetext={usage.percent !== null ? `${usage.percent}%` : usage.state}
+      data-usage-state={usage.state}
+      className="h-1.5 w-full bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] overflow-hidden rounded-xs"
+    >
+      <div
+        className={`h-full transition-all ${usageBarColor(usage)}`}
+        style={{ width: `${widthPct}%` }}
+      />
     </div>
   );
+}
+
+function ComputeProviderIcon({ providerId, fallback }: { providerId: string; fallback: 'cloud' | 'server' }) {
+  const matched = matchServiceBrandFromText(providerId);
+  if (matched) {
+    return <ServiceBrandIcon providerId={matched} className="w-6 h-6 shrink-0 text-[var(--atax-theme-node-text)]" />;
+  }
+  if (fallback === 'cloud') {
+    return <Cloud className="w-6 h-6 shrink-0 text-[var(--atax-theme-accent)]" />;
+  }
+  return <Server className="w-6 h-6 shrink-0 text-[var(--atax-theme-text-muted)]" />;
 }
 
 export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: ComputeEnvironmentsPanelProps) {
@@ -121,27 +114,34 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [refreshingKeys, setRefreshingKeys] = useState<Set<string>>(new Set());
 
   const load = useCallback(async () => {
     setLoading(true);
     onLoadingChange?.(true);
     const [localResult, snapshotResult] = await Promise.allSettled([
-      fetch('/api/local-workers', { cache: 'no-store' }),
+      fetch('/api/substrate/local-compute-environments', { cache: 'no-store' }),
       fetch('/api/substrate/compute-environments', { cache: 'no-store' }),
     ]);
     if (localResult.status === 'fulfilled') {
       try {
         const payload = await localResult.value.json();
-        setLocalWorkers(Array.isArray(payload?.workers) ? payload.workers : []);
-        setLocalError(payload?.workers ? null : 'Local worker registry unavailable.');
+        if (!localResult.value.ok) {
+          setLocalWorkers([]);
+          setLocalError(payload?.error || `Local compute environment query failed (HTTP ${localResult.value.status})`);
+        } else if (Array.isArray(payload?.workers)) {
+          setLocalWorkers(payload.workers);
+          setLocalError(null);
+        } else {
+          setLocalWorkers([]);
+          setLocalError(payload?.error || 'Local compute environment registry unavailable.');
+        }
       } catch {
         setLocalWorkers([]);
-        setLocalError('Local worker registry returned an invalid response.');
+        setLocalError('Local compute environment registry returned an invalid response.');
       }
     } else {
       setLocalWorkers([]);
-      setLocalError('Local worker registry unavailable.');
+      setLocalError('Local compute environment registry unavailable.');
     }
     if (snapshotResult.status === 'fulfilled') {
       try {
@@ -169,24 +169,12 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
     void load();
   }, [load, refreshTick]);
 
-  const refreshAccountUsage = useCallback(async (account: ComputeEnvironmentAccount) => {
-    const key = `${account.provider}:${account.alias}`;
-    setRefreshingKeys((prev) => new Set(prev).add(key));
-    try {
-      await fetch(
-        `/api/settings/providers/${encodeURIComponent(account.provider)}/${encodeURIComponent(account.alias)}/usage`,
-        { cache: 'no-store' }
-      );
-    } catch {
-      // Re-snapshot regardless; per-account errors surface as stale timestamps
-    }
-    await load();
-    setRefreshingKeys((prev) => {
-      const next = new Set(prev);
-      next.delete(key);
-      return next;
-    });
-  }, [load]);
+  useSubstrateEvents({
+    tables: ['atax_local_workers'],
+    onEvent: () => {
+      void load();
+    },
+  });
 
   const connectedProviderIds = useMemo(
     () => new Set(accounts.map((a) => a.provider)),
@@ -208,109 +196,51 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
   const onlineLocalWorkers = localWorkers.filter((w) => w.online);
 
   const renderLocalWorkerCard = (worker: LocalComputeWorkerRecord, index: number) => {
-    const workerId = worker.worker_id || worker.hostname || `local-worker-${index}`;
+    const workerId = worker.worker_id || worker.hostname || `local-compute-${index}`;
+    const title = worker.hostname || workerId;
+    const usage = computeLocalWorkerUsage(worker);
     return (
       <div
         key={workerId}
         data-testid={`local-compute-worker-${workerId}`}
-        className="border border-[#3B2A23] bg-[#1B120F] rounded-sm p-3 space-y-2"
+        data-online={worker.online ? 'true' : 'false'}
+        className={`h-[88px] rounded-sm border bg-[var(--atax-theme-canvas-panel-strong)] p-3 flex flex-col justify-between gap-2 transition-colors ${
+          worker.online
+            ? 'border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)]'
+            : 'border-[var(--atax-theme-node-border)]/60 opacity-65'
+        }`}
       >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <Monitor className="w-4 h-4 text-[#DF6B3B] shrink-0" />
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-[#F7F3EC] truncate">{worker.hostname || workerId}</div>
-              <div className="text-[9px] font-mono text-[#89776B] truncate">{workerId}</div>
-            </div>
-          </div>
-          <span
-            className={`text-[9px] font-mono uppercase px-1.5 py-0.5 border rounded-sm ${
-              worker.online
-                ? 'text-[#9BE2B2] border-[#3F5A48] bg-[#16211B]'
-                : 'text-[#F2A28F] border-[#5A3A31] bg-[#241310]'
+        <div className="flex items-center gap-2.5 min-w-0">
+          <Monitor
+            className={`w-6 h-6 shrink-0 ${
+              worker.online ? 'text-[var(--atax-theme-accent)]' : 'text-[var(--atax-theme-text-muted)]'
             }`}
-          >
-            {worker.online ? (worker.status === 'busy' ? 'busy' : 'online · idle') : 'offline'}
-          </span>
+          />
+          <div className="text-xs font-semibold text-[var(--atax-theme-node-text)] truncate">
+            {title}
+          </div>
         </div>
-        <div className="flex flex-wrap gap-1">
-          {(worker.platform || worker.arch) && (
-            <span className="text-[9px] font-mono border border-[#4A362D] px-1 py-0.5 text-[#CBBFB2]">
-              {[worker.platform, worker.arch].filter(Boolean).join('/')}
-            </span>
-          )}
-          {(worker.capabilities || []).map((cap) => (
-            <span key={cap} className="text-[9px] font-mono border border-[#4A362D] px-1 py-0.5 text-[#CBBFB2]">
-              {cap}
-            </span>
-          ))}
-        </div>
-        <div className="text-[9px] font-mono text-[#806E62]">
-          heartbeat {formatHeartbeatAge(worker.heartbeat_age_seconds ?? null)} · {formatWhen(worker.last_heartbeat_at || null)}
-        </div>
+        <ComputeUsageBar usage={usage} label={title} />
       </div>
     );
   };
 
   const renderCloudAccountCard = (account: ComputeEnvironmentAccount) => {
     const key = `${account.provider}:${account.alias}`;
-    const reading = readQuota(account);
+    const usage = computeCloudAccountUsage(account);
     return (
       <div
         key={key}
         data-testid={`cloud-compute-account-${key}`}
-        className="border border-[#3B2A23] bg-[#1B120F] rounded-sm p-3 space-y-2"
+        className="h-[88px] rounded-sm border border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)] bg-[var(--atax-theme-canvas-panel-strong)] p-3 flex flex-col justify-between gap-2 transition-colors"
       >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <Cloud className="w-4 h-4 text-[#DF6B3B] shrink-0" />
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-[#F7F3EC] truncate">
-                {account.providerLabel} <span className="font-mono text-[10px] text-[#A99688]">{account.alias}</span>
-              </div>
-              <div className="text-[9px] font-mono text-[#89776B] truncate">
-                {account.verifiedIdentity || account.accountId || 'identity not probed'}
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span
-              className={`text-[9px] font-mono uppercase px-1.5 py-0.5 border rounded-sm ${
-                account.enabled
-                  ? 'text-[#9BE2B2] border-[#3F5A48] bg-[#16211B]'
-                  : 'text-[#F2A28F] border-[#5A3A31] bg-[#241310]'
-              }`}
-            >
-              {account.enabled ? 'connected' : 'disabled'}
-            </span>
-            <button
-              type="button"
-              aria-label={`Refresh quota for ${account.providerLabel} ${account.alias}`}
-              title="Refresh cached quota for this account (single-account probe)"
-              onClick={() => void refreshAccountUsage(account)}
-              disabled={refreshingKeys.has(key)}
-              className="text-[#B9AA9D] hover:text-[#F7F3EC] border border-[#4A362D] bg-[#211613] hover:border-[#DF6B3B] rounded-sm p-1 cursor-pointer disabled:opacity-50"
-            >
-              {refreshingKeys.has(key)
-                ? <Loader2 className="w-3 h-3 animate-spin" />
-                : <RefreshCw className="w-3 h-3" />}
-            </button>
+        <div className="flex items-center gap-2.5 min-w-0">
+          <ComputeProviderIcon providerId={account.provider} fallback="cloud" />
+          <div className="text-xs font-semibold text-[var(--atax-theme-node-text)] truncate">
+            {account.providerLabel}
           </div>
         </div>
-        <div className="flex flex-wrap gap-1">
-          {account.capabilities.map((cap) => (
-            <span key={cap} className="text-[9px] font-mono border border-[#4A362D] px-1 py-0.5 text-[#CBBFB2]">
-              {cap}
-            </span>
-          ))}
-        </div>
-        {reading ? (
-          <QuotaMeter reading={reading} />
-        ) : (
-          <div className="text-[10px] font-mono text-[#806E62]">
-            No cached usage snapshot yet — use the refresh button once per stale account.
-          </div>
-        )}
+        <ComputeUsageBar usage={usage} label={account.providerLabel} />
       </div>
     );
   };
@@ -319,38 +249,31 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
     <div
       key={entry.id}
       data-testid={`unconnected-compute-provider-${entry.id}`}
-      className="border border-dashed border-[#594337] bg-[#160F0D] rounded-sm p-3 space-y-1.5"
+      className="h-[88px] rounded-sm border border-dashed border-[var(--atax-theme-node-border)]/70 bg-[var(--atax-theme-canvas)] p-3 flex flex-col justify-between gap-2 opacity-75"
     >
-      <div className="flex items-center gap-2">
-        <Server className="w-4 h-4 text-[#89776B]" />
-        <div className="text-xs font-semibold text-[#CBBFB2]">{entry.label}</div>
+      <div className="flex items-center gap-2.5 min-w-0">
+        <ComputeProviderIcon providerId={entry.id} fallback="server" />
+        <div className="text-xs font-semibold text-[var(--atax-theme-text-muted)] truncate">
+          {entry.label}
+        </div>
       </div>
-      <div className="flex flex-wrap gap-1">
-        {entry.capabilities.map((cap) => (
-          <span key={cap} className="text-[9px] font-mono border border-[#4A362D] px-1 py-0.5 text-[#89776B]">
-            {cap}
-          </span>
-        ))}
-      </div>
-      <div className="text-[9px] font-mono text-[#806E62]">
-        Not connected — add credentials in Settings → Accounts to surface it here automatically.
-      </div>
+      <ComputeUsageBar usage={{ percent: null, state: 'unconnected' }} label={entry.label} />
     </div>
   );
 
   return (
-    <section data-theme-surface="section" data-testid="compute-environments-panel" className="border border-[#3B2A23] bg-[#1B120F] rounded-sm overflow-hidden">
-      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-[#382821]">
+    <section data-theme-surface="section" data-testid="compute-environments-panel" className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-[var(--atax-theme-node-border)]">
         <div>
-          <h3 className="atax-text-h3 text-[#F7F3EC]">Available Compute Environments</h3>
-          <p className="atax-text-small font-mono text-[#89776B] mt-0.5">
-            {onlineLocalWorkers.length} local worker{onlineLocalWorkers.length === 1 ? '' : 's'} online ·{' '}
-            {enabledAccounts.length} connected cloud/CI account{enabledAccounts.length === 1 ? '' : 's'} · cached quotas
+          <h3 className="atax-text-h3 text-[var(--atax-theme-node-text)]">Available Compute Environments</h3>
+          <p className="atax-text-small font-mono text-[var(--atax-theme-text-muted)] mt-0.5">
+            {onlineLocalWorkers.length} local compute environment{onlineLocalWorkers.length === 1 ? '' : 's'} online ·{' '}
+            {enabledAccounts.length} connected cloud/CI account{enabledAccounts.length === 1 ? '' : 's'}
           </p>
         </div>
         <div className="flex items-center gap-2">
-          {loading && <Loader2 className="w-4 h-4 text-[#DF6B3B] animate-spin" />}
-          <Cpu className="w-4 h-4 text-[#DF6B3B]" />
+          {loading && <Loader2 className="w-4 h-4 text-[var(--atax-theme-accent)] animate-spin" />}
+          <Cpu className="w-4 h-4 text-[var(--atax-theme-accent)]" />
         </div>
       </div>
 
@@ -366,15 +289,15 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
           {localWorkers.map((worker, index) => renderLocalWorkerCard(worker, index))}
           {accounts.map((account) => renderCloudAccountCard(account))}
           {supportedUnconnected.map((entry) => renderUnconnectedCard(entry))}
         </div>
 
         {!loading && localWorkers.length === 0 && accounts.length === 0 && supportedUnconnected.length === 0 && (
-          <div className="p-6 text-center text-xs text-[#89776B]">
-            No compute environments registered. Enroll a local worker or connect a provider account in Settings.
+          <div className="p-6 text-center text-xs text-[var(--atax-theme-text-muted)]">
+            No compute environments registered. Enroll a local compute environment or connect a provider account in Settings.
           </div>
         )}
       </div>
