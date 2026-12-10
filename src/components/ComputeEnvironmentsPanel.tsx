@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Cloud, Cpu, Loader2, Monitor, RefreshCw, Server } from 'lucide-react';
+import { AlertTriangle, Cloud, Cpu, Loader2, Monitor, Server } from 'lucide-react';
+import { DndTileGrid, SortableTile } from './DndTileGrid';
 import type {
   ComputeEnvironmentAccount,
   ComputeUsageSnapshot,
@@ -207,142 +208,50 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
   const enabledAccounts = accounts.filter((a) => a.enabled);
   const onlineLocalWorkers = localWorkers.filter((w) => w.online);
 
-  const renderLocalWorkerCard = (worker: LocalComputeWorkerRecord, index: number) => {
-    const workerId = worker.worker_id || worker.hostname || `local-worker-${index}`;
-    return (
-      <div
-        key={workerId}
-        data-testid={`local-compute-worker-${workerId}`}
-        className="border border-[#3B2A23] bg-[#1B120F] rounded-sm p-3 space-y-2"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <Monitor className="w-4 h-4 text-[#DF6B3B] shrink-0" />
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-[#F7F3EC] truncate">{worker.hostname || workerId}</div>
-              <div className="text-[9px] font-mono text-[#89776B] truncate">{workerId}</div>
-            </div>
-          </div>
-          <span
-            className={`text-[9px] font-mono uppercase px-1.5 py-0.5 border rounded-sm ${
-              worker.online
-                ? 'text-[#9BE2B2] border-[#3F5A48] bg-[#16211B]'
-                : 'text-[#F2A28F] border-[#5A3A31] bg-[#241310]'
-            }`}
-          >
-            {worker.online ? (worker.status === 'busy' ? 'busy' : 'online · idle') : 'offline'}
-          </span>
-        </div>
-        <div className="flex flex-wrap gap-1">
-          {(worker.platform || worker.arch) && (
-            <span className="text-[9px] font-mono border border-[#4A362D] px-1 py-0.5 text-[#CBBFB2]">
-              {[worker.platform, worker.arch].filter(Boolean).join('/')}
-            </span>
-          )}
-          {(worker.capabilities || []).map((cap) => (
-            <span key={cap} className="text-[9px] font-mono border border-[#4A362D] px-1 py-0.5 text-[#CBBFB2]">
-              {cap}
-            </span>
-          ))}
-        </div>
-        <div className="text-[9px] font-mono text-[#806E62]">
-          heartbeat {formatHeartbeatAge(worker.heartbeat_age_seconds ?? null)} · {formatWhen(worker.last_heartbeat_at || null)}
-        </div>
-      </div>
-    );
-  };
+  const [tileOrder, setTileOrder] = useState<string[]>([]);
 
-  const renderCloudAccountCard = (account: ComputeEnvironmentAccount) => {
-    const key = `${account.provider}:${account.alias}`;
-    const reading = readQuota(account);
-    return (
-      <div
-        key={key}
-        data-testid={`cloud-compute-account-${key}`}
-        className="border border-[#3B2A23] bg-[#1B120F] rounded-sm p-3 space-y-2"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <Cloud className="w-4 h-4 text-[#DF6B3B] shrink-0" />
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-[#F7F3EC] truncate">
-                {account.providerLabel} <span className="font-mono text-[10px] text-[#A99688]">{account.alias}</span>
-              </div>
-              <div className="text-[9px] font-mono text-[#89776B] truncate">
-                {account.verifiedIdentity || account.accountId || 'identity not probed'}
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span
-              className={`text-[9px] font-mono uppercase px-1.5 py-0.5 border rounded-sm ${
-                account.enabled
-                  ? 'text-[#9BE2B2] border-[#3F5A48] bg-[#16211B]'
-                  : 'text-[#F2A28F] border-[#5A3A31] bg-[#241310]'
-              }`}
-            >
-              {account.enabled ? 'connected' : 'disabled'}
-            </span>
-            <button
-              type="button"
-              aria-label={`Refresh quota for ${account.providerLabel} ${account.alias}`}
-              title="Refresh cached quota for this account (single-account probe)"
-              onClick={() => void refreshAccountUsage(account)}
-              disabled={refreshingKeys.has(key)}
-              className="text-[#B9AA9D] hover:text-[#F7F3EC] border border-[#4A362D] bg-[#211613] hover:border-[#DF6B3B] rounded-sm p-1 cursor-pointer disabled:opacity-50"
-            >
-              {refreshingKeys.has(key)
-                ? <Loader2 className="w-3 h-3 animate-spin" />
-                : <RefreshCw className="w-3 h-3" />}
-            </button>
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-1">
-          {account.capabilities.map((cap) => (
-            <span key={cap} className="text-[9px] font-mono border border-[#4A362D] px-1 py-0.5 text-[#CBBFB2]">
-              {cap}
-            </span>
-          ))}
-        </div>
-        {reading ? (
-          <QuotaMeter reading={reading} />
-        ) : (
-          <div className="text-[10px] font-mono text-[#806E62]">
-            No cached usage snapshot yet — use the refresh button once per stale account.
-          </div>
-        )}
-      </div>
-    );
-  };
+  const tileItems = useMemo(() => {
+    const local = localWorkers.map((worker, index) => ({
+      id: `local:${worker.worker_id || worker.hostname || index}`,
+      title: worker.hostname || worker.worker_id || `Local environment ${index + 1}`,
+      icon: Monitor,
+      ratio: worker.online ? (worker.status === 'busy' ? 100 : 0) : 0,
+      available: worker.online,
+    }));
+    const cloud = accounts.map((account) => {
+      const reading = readQuota(account);
+      const ratio = reading?.total && reading.total > 0 && reading.used !== null
+        ? Math.max(0, Math.min(100, Math.round((reading.used / reading.total) * 100)))
+        : 0;
+      return {
+        id: `cloud:${account.provider}:${account.alias}`,
+        title: account.providerLabel,
+        icon: Cloud,
+        ratio,
+        available: account.enabled,
+      };
+    });
+    const unconnected = supportedUnconnected.map((entry) => ({
+      id: `provider:${entry.id}`,
+      title: entry.label,
+      icon: Server,
+      ratio: 0,
+      available: false,
+    }));
+    return [...local, ...cloud, ...unconnected];
+  }, [accounts, localWorkers, supportedUnconnected]);
 
-  const renderUnconnectedCard = (entry: (typeof PROVIDER_CATALOG)[number]) => (
-    <div
-      key={entry.id}
-      data-testid={`unconnected-compute-provider-${entry.id}`}
-      className="border border-dashed border-[#594337] bg-[#160F0D] rounded-sm p-3 space-y-1.5"
-    >
-      <div className="flex items-center gap-2">
-        <Server className="w-4 h-4 text-[#89776B]" />
-        <div className="text-xs font-semibold text-[#CBBFB2]">{entry.label}</div>
-      </div>
-      <div className="flex flex-wrap gap-1">
-        {entry.capabilities.map((cap) => (
-          <span key={cap} className="text-[9px] font-mono border border-[#4A362D] px-1 py-0.5 text-[#89776B]">
-            {cap}
-          </span>
-        ))}
-      </div>
-      <div className="text-[9px] font-mono text-[#806E62]">
-        Not connected — add credentials in Settings → Accounts to surface it here automatically.
-      </div>
-    </div>
-  );
+  const orderedTileItems = useMemo(() => {
+    if (!tileOrder.length) return tileItems;
+    const rank = new Map(tileOrder.map((id, index) => [id, index]));
+    return [...tileItems].sort((a, b) => (rank.get(a.id) ?? 99999) - (rank.get(b.id) ?? 99999));
+  }, [tileItems, tileOrder]);
 
   return (
     <section data-theme-surface="section" data-testid="compute-environments-panel" className="border border-[#3B2A23] bg-[#1B120F] rounded-sm overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-[#382821]">
         <div>
-          <h3 className="atax-text-h3 text-[#F7F3EC]">Available Compute Environments</h3>
+          <h3 className="atax-text-h3 text-[#F7F3EC]">Compute Environments & Work Sockets</h3>
           <p className="atax-text-small font-mono text-[#89776B] mt-0.5">
             {onlineLocalWorkers.length} local worker{onlineLocalWorkers.length === 1 ? '' : 's'} online ·{' '}
             {enabledAccounts.length} connected cloud/CI account{enabledAccounts.length === 1 ? '' : 's'} · cached quotas
@@ -366,11 +275,38 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-          {localWorkers.map((worker, index) => renderLocalWorkerCard(worker, index))}
-          {accounts.map((account) => renderCloudAccountCard(account))}
-          {supportedUnconnected.map((entry) => renderUnconnectedCard(entry))}
-        </div>
+        <DndTileGrid
+          items={orderedTileItems}
+          onReorder={setTileOrder}
+          ariaLabel="Compute environment tiles"
+          gridClassName="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-3"
+          renderTile={(item) => {
+            const Icon = item.icon;
+            return (
+              <SortableTile
+                key={item.id}
+                id={item.id}
+                title={item.title}
+                ariaLabel={`${item.title}, ${item.ratio}% usage`}
+                className="text-[var(--atax-theme-node-text)] border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)]"
+                body={
+                  <div className="flex h-full w-full flex-col justify-center gap-2 px-3 py-3">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Icon className="w-4 h-4 shrink-0 text-[var(--atax-theme-accent)]" />
+                      <div className="truncate text-xs font-semibold">{item.title}</div>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#120C0A] border border-[#4A362D]" aria-hidden="true">
+                      <div
+                        className="h-full bg-[var(--atax-theme-accent)]"
+                        style={{ width: `${item.ratio}%` }}
+                      />
+                    </div>
+                  </div>
+                }
+              />
+            );
+          }}
+        />
 
         {!loading && localWorkers.length === 0 && accounts.length === 0 && supportedUnconnected.length === 0 && (
           <div className="p-6 text-center text-xs text-[#89776B]">
