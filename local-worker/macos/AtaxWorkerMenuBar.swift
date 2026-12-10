@@ -240,7 +240,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let labelText: String
         let tip: String
 
-        let wid = snapshot?.workerId ?? "ATAX Worker"
+        let wid = snapshot?.workerId ?? "ATAX Remote"
         let mode = snapshot?.eventMode ?? "realtime"
         let activeUrl = snapshot?.serverUrl ?? ""
 
@@ -250,20 +250,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             accentColor = NSColor.systemGreen
             isTemplate = false
             labelText = ""
-            tip = "ATAX Worker Online (\(wid))\nMode: \(mode)\nServer: \(activeUrl)\nClick to Stop (Graceful)"
+            tip = "ATAX Remote Online (\(wid))\nMode: \(mode)\nServer: \(activeUrl)\nClick to Stop (Graceful)"
         case .busy:
             symbolName = "gearshape.2.fill"
             accentColor = NSColor.systemBlue
             isTemplate = false
             labelText = " Busy"
             let job = snapshot?.currentJobId ?? "job"
-            tip = "ATAX Worker Running Job: \(job)\nClick to Drain & Stop after job finishes"
+            tip = "ATAX Remote Running Job: \(job)\nClick to Drain & Stop after job finishes"
         case .starting:
             symbolName = "arrow.triangle.2.circlepath.circle.fill"
             accentColor = NSColor.systemOrange
             isTemplate = false
             labelText = " Starting…"
-            tip = "Starting ATAX Worker…"
+            tip = "Starting ATAX Remote…"
         case .draining, .stopping:
             symbolName = "hourglass.circle.fill"
             accentColor = NSColor.systemOrange
@@ -272,23 +272,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let job = snapshot?.currentJobId {
                 tip = "Draining active job (\(job)) before stopping cleanly…"
             } else {
-                tip = "Stopping ATAX Worker cleanly…"
+                tip = "Stopping ATAX Remote cleanly…"
             }
         case .error:
             symbolName = "exclamationmark.triangle.fill"
             accentColor = NSColor.systemRed
             isTemplate = false
             labelText = " Err"
-            tip = "ATAX Worker Error: \(snapshot?.lastError ?? "Check logs")"
+            tip = "ATAX Remote Error: \(snapshot?.lastError ?? "Check logs")"
         case .offline:
             symbolName = "bolt.slash.circle"
             accentColor = nil
             isTemplate = true
             labelText = ""
-            tip = "ATAX Worker Offline\nClick to Start"
+            tip = "ATAX Remote Offline\nClick to Start"
         }
 
-        var image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "ATAX Worker")
+        var image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "ATAX Remote")
         if !isTemplate, let color = accentColor, let img = image {
             if #available(macOS 12.0, *) {
                 let config = NSImage.SymbolConfiguration(paletteColors: [color])
@@ -360,7 +360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(NSMenuItem.separator())
 
         if phase == .offline {
-            let startItem = NSMenuItem(title: "Start ATAX Worker", action: #selector(menuStartWorker), keyEquivalent: "s")
+            let startItem = NSMenuItem(title: "Start ATAX Remote", action: #selector(menuStartWorker), keyEquivalent: "s")
             startItem.target = self
             menu.addItem(startItem)
         } else {
@@ -415,7 +415,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshStateAndUI()
         if transitionInFlight != nil || phase == .draining || phase == .stopping {
             postNotification(
-                title: "ATAX Worker",
+                title: "ATAX Remote",
                 subtitle: "Finishing active job before stopping (Right-click for Force Stop)"
             )
             return
@@ -469,18 +469,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let isForce = extraArgs.contains("--force")
         if command == "start" {
             transitionInFlight = "starting"
-            postNotification(title: "ATAX Worker", subtitle: "Starting local worker daemon…")
+            postNotification(title: "ATAX Remote", subtitle: "Starting local worker daemon…")
         } else if command == "stop" {
             transitionInFlight = "stopping"
             postNotification(
-                title: "ATAX Worker",
+                title: "ATAX Remote",
                 subtitle: isForce
                     ? "Force stopping local worker…"
                     : "Graceful stop: finishing active tasks cleanly…"
             )
         } else {
             transitionInFlight = "starting"
-            postNotification(title: "ATAX Worker", subtitle: "Restarting local worker cleanly…")
+            postNotification(title: "ATAX Remote", subtitle: "Restarting local worker cleanly…")
         }
         refreshStateAndUI()
 
@@ -528,16 +528,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if ok {
                     switch command {
                     case "start":
-                        self.postNotification(title: "ATAX Worker", subtitle: "Online · Listening via Realtime SSE")
+                        self.postNotification(title: "ATAX Remote", subtitle: "Online · Listening via Realtime SSE")
                     case "stop":
-                        self.postNotification(title: "ATAX Worker", subtitle: "Stopped cleanly and marked offline")
+                        self.postNotification(title: "ATAX Remote", subtitle: "Stopped cleanly and marked offline")
                     case "restart":
-                        self.postNotification(title: "ATAX Worker", subtitle: "Restarted cleanly")
+                        self.postNotification(title: "ATAX Remote", subtitle: "Restarted cleanly")
                     default:
                         break
                     }
                 } else if !errMsg.isEmpty {
-                    self.postNotification(title: "ATAX Worker Error", subtitle: String(errMsg.prefix(120)))
+                    self.postNotification(title: "ATAX Remote Error", subtitle: String(errMsg.prefix(120)))
                 }
             }
         }
