@@ -54,6 +54,11 @@ export function runFmrlCli(argv = process.argv.slice(2), env = process.env) {
     visibility: flags.visibility === 'public' ? 'public' : 'private',
     sourceProvider: flags.source || 'github',
     previewUrl: flags.preview || null,
+    workloadType: flags.workload || 'auto',
+    requiresLocalMachine: Boolean(flags['requires-local-machine']),
+    ...(flags.platform ? { requiredPlatform: String(flags.platform) } : {}),
+    ...(flags.arch ? { requiredArch: String(flags.arch) } : {}),
+    forceCodespaces: Boolean(flags['force-codespaces']),
   });
   return { command: 'plan', result: plan };
 }
