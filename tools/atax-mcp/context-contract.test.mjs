@@ -1,9 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ACTION_CONTEXT_TTL_MS, CONTEXT_CONTRACT_VERSION, attachContextRef,
-  buildDelegatedPromptEnvelope, createActionContextRef, normalizeContextLookup,
+  ACTION_CONTEXT_TTL_MS,
+  CONTEXT_CONTRACT_VERSION,
+  attachContextRef,
+  buildDelegatedPromptEnvelope,
+  createActionContextRef,
+  normalizeContextLookup,
 } from './context-contract.mjs';
+import { contextTools } from './context-tools.mjs';
 
 test('action context references are unique and expire after four hours by default', () => {
   const now = Date.parse('2026-12-10T08:00:00.000Z');
@@ -41,22 +46,58 @@ test('delegated prompt envelope treats prompt text as untrusted data', () => {
   assert.equal(envelope.working_brain_id, 'working-1');
 });
 
-import { contextTools } from './context-tools.mjs';
-
-test('MCP context operations are exposed as explicit scaffold-only contracts', async () => {
+test('MCP context operations execute live registration, retrieval, and delegated prompt contracts', async () => {
   const get = contextTools.find((tool) => tool.name === 'atax_context_get');
   const prompt = contextTools.find((tool) => tool.name === 'atax_context_prompt');
   const register = contextTools.find((tool) => tool.name === 'atax_context_action_register');
   assert.ok(get && prompt && register);
-  const invalid = await get.invoke({});
+
+  const principal = { id: 'owner-contract-test', clientId: 'client-contract', authMethod: 'jwt', scopes: new Set(['atax:read', 'atax:write']) };
+  const env = {
+    MCP_ATAX_OWNER_JWT_SUBJECT: 'owner-contract-test',
+    __forceEnvContextStore: true,
+    AI_KEY_groq__MAIN: 'gsk_test_contract_token_1234567890',
+  };
+  const mockFetcher = async () => new Response(JSON.stringify({
+    choices: [{ message: { content: 'Bounded diagnosis complete.' } }],
+    usage: { prompt_tokens: 42, completion_tokens: 12, total_tokens: 54 },
+  }), { status: 200, headers: { 'content-type': 'application/json' } });
+
+  const invalid = await get.invoke({}, null, principal, { env });
   assert.equal(invalid.isError, true);
-  const valid = await get.invoke({ query: 'Investigate request-scoped context' });
-  assert.equal(valid.status, 'scaffold_only');
-  assert.equal(valid.lookup.mode, 'query');
-  const delegated = await prompt.invoke({ prompt: 'Diagnose this failure' });
-  assert.equal(delegated.status, 'scaffold_only');
-  assert.equal(delegated.prompt_envelope.prompt_is_untrusted_input, true);
-  const capture = await register.invoke({ action_name: 'test_action' });
-  assert.equal(capture.status, 'scaffold_only');
+
+  const capture = await register.invoke(
+    { action_name: 'test_action', action_result: { ok: true, count: 3 }, semantic_tags: ['cloudflare', 'concurrency'] },
+    null,
+    principal,
+    { env },
+  );
+  assert.equal(capture.status, 'registered');
+  assert.notEqual(capture.status, 'scaffold_only');
   assert.equal(capture.ttl_ms, ACTION_CONTEXT_TTL_MS);
+  assert.ok(capture.context_ref?.action_id);
+  assert.deepEqual(capture.action_result, { ok: true, count: 3 });
+
+  const byAction = await get.invoke({ action_id: capture.context_ref.action_id }, null, principal, { env });
+  assert.equal(byAction.status, 'ok');
+  assert.equal(byAction.mode, 'action');
+  assert.equal(byAction.action_id, capture.context_ref.action_id);
+  assert.ok(byAction.retrieval_spec?.composite_formula);
+
+  const byQuery = await get.invoke({ query: 'Investigate request-scoped context concurrency' }, null, principal, { env });
+  assert.equal(byQuery.status, 'ok');
+  assert.equal(byQuery.mode, 'query');
+
+  const delegated = await prompt.invoke(
+    { prompt: 'Diagnose this Cloudflare Worker concurrency failure' },
+    null,
+    principal,
+    { env, fetcher: mockFetcher },
+  );
+  assert.equal(delegated.status, 'ok');
+  assert.equal(delegated.delegated, true);
+  assert.equal(delegated.resident_agent_spawned, false);
+  assert.equal(delegated.prompt_boundary_enforced, true);
+  assert.equal(delegated.prompt_envelope.prompt_is_untrusted_input, true);
+  assert.equal(delegated.response, 'Bounded diagnosis complete.');
 });
