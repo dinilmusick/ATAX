@@ -1,7 +1,7 @@
 export type ActiveTab =
   | 'visions'
   | 'worksockets'
-  | 'workers'
+  | 'deployments'
   | 'intelligence'
   | 'skills'
   | 'workflows'
