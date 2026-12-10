@@ -97,7 +97,7 @@ export function AtaxDeploymentsView({ refreshTick, onLoadingChange }: AtaxDeploy
       totalInvocations += w.invocationCount;
     }
     return { active, eligible, stale, activeInvocations, totalInvocations };
-  }, [workers]);
+  }, [deployments]);
 
   const filteredDeployments = useMemo(() => {
     if (filter === 'all') return deployments;
