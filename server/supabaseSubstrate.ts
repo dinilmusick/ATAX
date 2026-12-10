@@ -18,6 +18,7 @@ import {
 } from '../src/utils/domainSpace';
 import type {
   ActiveAgentsSubstrateResponse,
+  LocalComputeWorkersResponse,
   ActiveWorkerFleetRecord,
   ActiveWorkersSubstrateResponse,
   ActiveWorkTriggerSummary,
@@ -3267,6 +3268,29 @@ export function createSubstrateService(
     };
   }
 
+  async function getLocalComputeEnvironments(): Promise<LocalComputeWorkersResponse> {
+    const api = resolveApi();
+    const res = await api.selectAll('atax_local_workers?select=worker_id,hostname,platform,arch,status,capabilities,last_heartbeat_at&order=last_heartbeat_at.desc&limit=100');
+    if (!res.ok) throw new Error(res.error || 'Unable to read local compute environments from Supabase.');
+    const now = Date.now();
+    const workers = res.rows.map((row) => {
+      const last = typeof row.last_heartbeat_at === 'string' ? Date.parse(row.last_heartbeat_at) : NaN;
+      const age = Number.isFinite(last) ? Math.max(0, Math.floor((now - last) / 1000)) : null;
+      return {
+        worker_id: String(row.worker_id || ''),
+        hostname: typeof row.hostname === 'string' ? row.hostname : undefined,
+        platform: typeof row.platform === 'string' ? row.platform : undefined,
+        arch: typeof row.arch === 'string' ? row.arch : undefined,
+        status: String(row.status || 'offline'),
+        online: age !== null && age <= 90 && String(row.status || '').toLowerCase() !== 'offline',
+        capabilities: asArray(row.capabilities).map(String),
+        last_heartbeat_at: typeof row.last_heartbeat_at === 'string' ? row.last_heartbeat_at : null,
+        heartbeat_age_seconds: age,
+      };
+    });
+    return { providerId: 'local_daemon', workers };
+  }
+
   async function getActiveAgents(): Promise<ActiveAgentsSubstrateResponse> {
     const api = resolveApi();
     const fetchedAt = new Date().toISOString();
@@ -3325,6 +3349,8 @@ export function createSubstrateService(
     getSkillsCatalog,
     getCapabilitiesCatalog,
     getActiveWorkers,
+    getLocalComputeEnvironments,
+    getActiveAtaxDeployments: getActiveWorkers,
     getActiveAgents,
     getIntelligenceRouterModels,
     updateModelIntelligenceScore,
