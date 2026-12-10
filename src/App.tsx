@@ -114,7 +114,7 @@ function AppContent() {
           <WorkSocketsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}
         {activeTab === 'deployments' && (
-          <ActiveWorkersView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
+          <AtaxDeploymentsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}
         {activeTab === 'intelligence' && (
           <IntelligenceRouterView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
