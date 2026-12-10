@@ -706,7 +706,7 @@ export function createHandler(fetcher=(u,i)=>fetch(u,i),configLoader=loadMcpRunt
         return json({error:'Authorization server discovery unavailable'},502);
       }catch{return json({error:'Authorization server discovery failed'},502);}
     }
-    if(url.pathname==='/api/local-workers'||url.pathname.startsWith('/api/local-workers/')){
+    if(url.pathname==='/api/remote'||url.pathname.startsWith('/api/remote/')||url.pathname==='/api/local-workers'||url.pathname.startsWith('/api/local-workers/')){
       return handleLocalWorkerRequest(req,env,fetcher,authenticate,jwksCache);
     }
     if(url.pathname==='/socket'){
