@@ -1372,7 +1372,7 @@ export interface ScriptNodeItem {
   lastDurationMs?: number | null;
 }
 
-export interface ActiveWorkerFleetRecord {
+export interface AtaxDeploymentRecord {
   workerId: string;
   appUrl: string;
   status: 'active' | 'draining' | 'disabled' | 'stale' | string;
@@ -1400,8 +1400,8 @@ export interface ActiveWorkTriggerSummary {
   completedAt: string | null;
 }
 
-export interface ActiveWorkersSubstrateResponse {
-  workers: ActiveWorkerFleetRecord[];
+export interface AtaxDeploymentsSubstrateResponse {
+  deployments: AtaxDeploymentRecord[];
   recentTriggers: ActiveWorkTriggerSummary[];
   staleThresholdSeconds: number;
   fetchedAt: string;
