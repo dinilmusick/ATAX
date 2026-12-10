@@ -1,8 +1,7 @@
 # ATAX Remote — Trusted Machine Foundation
 
-Status: architecture and implementation contract for the ATAX Remote expansion.
-Target PR: #1942 (currently the terminology/compatibility groundwork).
-This document is a foundation for the follow-on implementation; it does not claim that the capabilities below are already implemented.
+Status: implemented on PR #1942 (`feat/atax-remote-terminology`).
+Target PR: #1942 — Trusted Machine, Central Configuration, Persistent App Hosting, Native macOS App Management, and Authenticated Outbound Endpoint Gateway.
 
 ## 1. Objective
 
@@ -186,3 +185,22 @@ The feature is not complete until all of the following are demonstrated:
 - Do not use Supabase as an HTTP traffic proxy.
 - Do not expose undeclared/unverified ports or invent APIs for applications.
 - Do not break existing worker tokens, IDs, routes, tables, daemon labels or workspace paths without a tested migration.
+
+## 13. Implemented Modules, Routes, Tools & Remaining Limitations
+
+### Implemented Modules
+- **Shared Contracts (`shared/atax-remote-contracts.mjs`)**: Zero-dependency ESM contracts for versioned/revisioned Remote configuration (`schemaVersion: 1`), `evaluateEffectiveConfiguration` (local hard-deny / OS / TCC precedence separating `requested`, `locallyAuthorized`, `effective`, `pendingOwnerApproval`, and `deniedReasons`), `buildIsolatedAppEnv` (blocks Remote/MCP/Supabase/GitHub credentials), app deploy/state-transition validators, endpoint declaration & policy validators, health-aware round-robin instance selector (`selectHealthyEndpointInstance`), and strict 6-operation privileged helper request validator.
+- **Durable Control-Plane Schema (`supabase/migrations/20261210190000_atax_remote_control_plane.sql`)**: Creates `atax_remote_configs`, `atax_remote_config_revisions`, `atax_remote_effective_states`, `atax_remote_app_instances`, `atax_remote_endpoints`, and `atax_remote_audit_logs` with constraints, indexes, RLS enabled, and Realtime publication entries for config, app instances, and endpoints.
+- **Control-Plane Store (`tools/atax-mcp/remote-control-store.mjs`)**: Dual Supabase PostgREST + in-memory store with idempotency-keyed config updates, revision history, rollback, effective-state persistence, cross-worker ownership enforcement on app instances and endpoints, audit logging, and an in-memory outbound gateway relay (`dispatchGatewayRequest` / `completeGatewayResponse`) so application HTTP traffic never enters Supabase.
+- **Remote Configuration Agent (`local-worker/remote-config-agent.mjs`)**: Atomic local persistence (`tmp` + `rename`), last-known-good retention and rollback on apply failure, duplicate/stale revision idempotency, target `workerId` enforcement, and local policy ceiling file (`~/.atax-remote-local-policy.json`).
+- **macOS Trust & Privileged Helper (`local-worker/macos-trust.mjs`, `local-worker/macos-privileged-helper.mjs`, `local-worker/macos/install-privileged-helper.sh`)**: Honest Intel x64 & Apple Silicon arm64 capability detection (Aqua GUI session, non-intrusive Full Disk Access probe without TCC bypass, installed toolchains), narrowly scoped Unix socket (`0o600`) privileged helper with HMAC-SHA256 + timestamp-window IPC authentication and strict operation allowlist (no arbitrary root shell), and install/upgrade/uninstall script for `com.atax.remote-helper` preserving `com.atax.local-worker`.
+- **Persistent Application Supervisor (`local-worker/app-supervisor.mjs`)**: Independent persistent app lifecycle (`provisioning`, `starting`, `running`, `stopping`, `stopped`, `failed`), git clone/fetch/checkout, isolated env execution, process-group cleanup on stop/remove, local `/health` verification, verified endpoint registration, bounded crash-restart recovery, ring-buffered logs, and `.atax-remote-apps.json` reconciliation across daemon restarts.
+- **Native macOS App Manager (`local-worker/native-app-manager.mjs`)**: User-session launch via `open`, `.app` allowlist and path boundary validation, `Info.plist`/`plutil` bundle ID and `codesign` verification, and honest reporting (`unsupported_platform`, `requires_interactive_session`, `exposesHttpApi: false`).
+- **HTTP & Gateway Routes (`tools/atax-mcp/local-worker-routes.mjs`, `tools/atax-mcp/worker.mjs`)**: `/api/remote/config`, `/api/remote/effective-state`, `/api/remote/apps`, `/api/remote/apps/:id/state`, `/api/remote/apps/:id/endpoints`, `/api/remote/endpoints/register`, `/api/remote/endpoints/:id/health`, `/api/remote/gateway/respond/:requestId`, authenticated `/api/remote/gateway/:appId/*` load-balanced outbound relay (strips caller `Authorization`/`Cookie` headers), bound-token `workerId` anti-spoofing, and SSE event forwarding (`remote_config_event`, `app_instance_event`, `native_app_event`, `gateway_request`), while preserving all `/api/local-workers/*` routes.
+- **Canonical MCP Operations (`tools/atax-mcp/local-worker-tools.mjs`)**: Added `atax_compute_remote_config_get`, `atax_compute_remote_config_update`, `atax_compute_remote_config_revisions`, `atax_compute_remote_config_rollback`, `atax_compute_remote_permissions_inspect`, `atax_compute_remote_app_deploy`, `atax_compute_remote_app_lifecycle`, `atax_compute_remote_apps_list`, `atax_compute_remote_app_inspect`, `atax_compute_remote_native_app_launch`, and `atax_compute_remote_endpoints_list` alongside all existing `atax_compute_remote_*` and legacy `atax_compute_local_*` aliases.
+
+### Honest Remaining Operational Notes & Limitations
+1. **Live Supabase Migration**: `supabase/migrations/20261210190000_atax_remote_control_plane.sql` must be applied to the live Supabase database before production Remotes persist desired configs, app instances, or endpoints to Supabase.
+2. **macOS TCC / Full Disk Access**: macOS requires the owner to grant Full Disk Access once in System Settings -> Privacy & Security -> Full Disk Access for the Node binary / LaunchAgent. ATAX honestly detects and reports `pendingOwnerApproval` when not granted and never attempts to bypass TCC.
+3. **Gateway Relay Scope**: The outbound gateway HTTP relay (`dispatchGatewayRequest` / `completeGatewayResponse`) matches pending requests in-memory on the Worker isolate holding the Remote's SSE connection. Single-Worker / sticky-origin deployments work immediately; multi-PoP horizontal scaling can upgrade the relay transport to a Cloudflare Durable Object without changing the Remote or MCP contracts.
+4. **OS Sandbox Boundary**: In Restricted Application mode, path and environment isolation are enforced by the supervisor, but full kernel/container sandboxing requires an OS container/VM runtime or separate unprivileged OS user; effective isolation level is reported honestly rather than overstated.
