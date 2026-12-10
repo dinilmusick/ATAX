@@ -70,7 +70,7 @@ export function AtaxDeploymentsView({ refreshTick, onLoadingChange }: AtaxDeploy
   }, [onLoadingChange]);
 
   useEffect(() => {
-    void loadWorkers();
+    void loadDeployments();
   }, [loadWorkers, refreshTick]);
 
   const { connected: realtimeConnected } = useSubstrateEvents({
@@ -80,7 +80,7 @@ export function AtaxDeploymentsView({ refreshTick, onLoadingChange }: AtaxDeploy
     },
   });
 
-  const workers = data?.deployments ?? [];
+  const deployments = data?.deployments ?? [];
   const triggers = data?.recentTriggers ?? [];
 
   const counts = useMemo(() => {
@@ -101,7 +101,7 @@ export function AtaxDeploymentsView({ refreshTick, onLoadingChange }: AtaxDeploy
 
   const filteredDeployments = useMemo(() => {
     if (filter === 'all') return deployments;
-    return workers.filter((w) => w.status === filter);
+    return deployments.filter((w) => w.status === filter);
   }, [deployments, filter]);
 
   return (
@@ -191,7 +191,7 @@ export function AtaxDeploymentsView({ refreshTick, onLoadingChange }: AtaxDeploy
             </tr>
           </thead>
           <tbody>
-            {filteredWorkers.length === 0 ? (
+            {filteredDeployments.length === 0 ? (
               <tr>
                 <td colSpan={7} className="py-8 px-4 text-center text-[var(--atax-theme-text)]/60">
                   No ATAX deployments found for filter "{filter}".
@@ -217,7 +217,7 @@ export function AtaxDeploymentsView({ refreshTick, onLoadingChange }: AtaxDeploy
                     ) : (
                       <div>{w.appUrl}</div>
                     )}
-                    <div className="text-[10px] text-[var(--atax-theme-text)]/50">{w.workerId}</div>
+                    <div className="text-[10px] text-[var(--atax-theme-text)]/50">{w.deploymentId}</div>
                   </td>
                   <td className="py-2.5 px-3">
                     <span
