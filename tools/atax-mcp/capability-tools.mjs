@@ -4,6 +4,7 @@
  * listing/sync, MCP export retrieval, and ledger task hydration.
  */
 import { assertSafePublicHttpsUrl, invokeCapabilityEndpoint, resolveAuthHeader } from './capability-adapter.mjs';
+import { resolveProviderAccount } from './provider-accounts.mjs';
 import {
   clearCapabilityOverlayForKey,
   createCapabilityInStore,
@@ -15,6 +16,7 @@ import {
   removeCapabilityScriptInStore,
   updateCapabilityInStore,
   upsertCapabilityEndpointInStore,
+  getAtaxGitHubAccount,
 } from './visual-store.mjs';
 import {
   compressToCavemanSkillMd,
@@ -25,9 +27,132 @@ import {
 } from '../../shared/capability-endpoints.mjs';
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const tool = (name, description, scope, inputSchema, invoke) => ({ name, description, scope, inputSchema, invoke });
+const tool = (name, description, scope, inputSchema, invoke) => ({
+  name,
+  description,
+  scope,
+  inputSchema,
+  invoke: async (a, db, p, ctx) => {
+    const result = await invoke(a, db, p, ctx);
+    if (
+      name.startsWith(CAPABILITY_MUTATION_PREFIX) &&
+      !CAPABILITY_READ_MUTATIONS.has(name) &&
+      !db?.__isLocalVisualOverlay &&
+      a?.capability !== undefined
+    ) {
+      await syncCapabilityBackup({ capabilitySlug: String(a.capability), db, principal: p, ctx });
+    } else if (
+      name === 'atax_capability_upsert' &&
+      !db?.__isLocalVisualOverlay &&
+      a?.slug
+    ) {
+      await syncCapabilityBackup({ capabilitySlug: String(a.slug), db, principal: p, ctx });
+    }
+    return result;
+  },
+});
 const schema = (properties = {}, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const text = (description, maxLength = 256) => ({ type: 'string', maxLength, description });
+
+const CAPABILITY_MUTATION_PREFIX = 'atax_capability_';
+const CAPABILITY_READ_MUTATIONS = new Set([
+  'atax_capability_endpoint_invoke',
+  'atax_capability_mcp_export_get',
+  'atax_capability_mcp_servers_list',
+  'atax_capability_get',
+  'atax_capability_resolve',
+  'atax_capabilities_search',
+  'atax_capability_task_hydrate',
+]);
+
+async function githubBackupPutFile({ fetcher, token, repository, path, content, message, branch = 'main' }) {
+  const url = \`https://api.github.com/repos/\${repository}/contents/\${path.replace(/^\\/+/, '')}\`;
+  let sha = null;
+  try {
+    const existing = await fetcher(url + \`?ref=\${encodeURIComponent(branch)}\`, {
+      headers: { authorization: \`Bearer \${token}\`, accept: 'application/vnd.github+json' },
+    });
+    if (existing.ok) {
+      const data = await existing.json();
+      sha = data?.sha || null;
+    } else if (existing.status !== 404) {
+      throw new Error(\`Capability backup lookup failed (HTTP \${existing.status})\`);
+    }
+  } catch (err) {
+    if (String(err?.message || '').includes('Capability backup lookup failed')) throw err;
+    throw new Error(\`Capability backup lookup failed: \${err?.message || err}\`);
+  }
+  const body = {
+    message,
+    content: Buffer.from(content, 'utf8').toString('base64'),
+    branch,
+    ...(sha ? { sha } : {}),
+  };
+  const res = await fetcher(url, {
+    method: 'PUT',
+    headers: {
+      authorization: \`Bearer \${token}\`,
+      accept: 'application/vnd.github+json',
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(\`Capability backup write failed (HTTP \${res.status})\`);
+  return res.json();
+}
+
+async function syncCapabilityBackup({ capabilitySlug, db, principal, ctx }) {
+  const account = getAtaxGitHubAccount();
+  if (!account?.configured || !account.capabilitiesRepoFullName || !account.alias) {
+    throw new Error('ATAX capability backup is not configured');
+  }
+  const resolved = await db.rpc('atax_mcp_capability_resolve_v1', {
+    slug_or_id_in: String(capabilitySlug),
+  });
+  const capability = resolved?.capability || resolved;
+  if (!capability || resolved?.status === 'not_found') {
+    throw new Error(\`Capability backup source not found: \${capabilitySlug}\`);
+  }
+  const selected = resolveProviderAccount(ctx?.env || {}, principal, 'github', account.alias);
+  const repository = account.capabilitiesRepoFullName;
+  const slug = String(capability.slug || capabilitySlug);
+  assertSlug(slug);
+  const base = \`capabilities/\${slug}\`;
+  const manifest = {
+    schema: 'atax-capability-backup-v1',
+    backed_up_at: new Date().toISOString(),
+    capability,
+  };
+  const readme = [
+    \`# \${capability.name || slug}\`,
+    '',
+    'Canonical capability backup generated from the ATAX Supabase capability ledger.',
+    '',
+    \`- Slug: \\\`\${slug}\\\`\`,
+    \`- Status: \\\`\${capability.status || 'active'}\\\`\`,
+    '- Source of truth: ATAX Supabase capability ledger',
+    '- Backup is programmatically synchronized by the ATAX capability registry.',
+    '',
+  ].join('\\n');
+  await githubBackupPutFile({
+    fetcher: ctx?.fetcher || fetch,
+    token: selected.token,
+    repository,
+    path: \`\${base}/capability.json\`,
+    content: JSON.stringify(manifest, null, 2) + '\\n',
+    message: \`backup: sync capability \${slug}\`,
+  });
+  await githubBackupPutFile({
+    fetcher: ctx?.fetcher || fetch,
+    token: selected.token,
+    repository,
+    path: \`\${base}/README.md\`,
+    content: readme,
+    message: \`backup: document capability \${slug}\`,
+  });
+  return { repository, manifestPath: \`\${base}/capability.json\`, readmePath: \`\${base}/README.md\` };
+}
+
 
 function assertSlug(slug, label = 'slug') {
   if (typeof slug !== 'string' || !SLUG.test(slug) || slug.length > 120) {
