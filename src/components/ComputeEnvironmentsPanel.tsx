@@ -209,7 +209,7 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
 
   const renderLocalWorkerCard = (worker: LocalComputeWorkerRecord, index: number) => {
     const workerId = worker.worker_id || worker.hostname || `local-compute-${index}`;
-    const usage = worker.online ? 35 : 0;
+    const usage = worker.status === 'busy' ? 100 : 0;
     return <div key={workerId} data-testid={`local-compute-worker-${workerId}`} className="border border-[#3B2A23] bg-[#1B120F] rounded-sm p-3 space-y-2">
       <div className="flex items-center gap-2 min-w-0"><Monitor className="w-5 h-5 text-[#DF6B3B] shrink-0" /><div className="text-xs font-semibold text-[#F7F3EC] truncate">{worker.hostname || workerId}</div></div>
       <div className="h-1.5 bg-[#120C0A] border border-[#4A362D] overflow-hidden"><div className="h-full bg-[#6CC48E]" style={{ width: `${usage}%` }} /></div>
@@ -227,24 +227,13 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
   };
 
   const renderUnconnectedCard = (entry: (typeof PROVIDER_CATALOG)[number]) => (
-    <div
-      key={entry.id}
-      data-testid={`unconnected-compute-provider-${entry.id}`}
-      className="border border-dashed border-[#594337] bg-[#160F0D] rounded-sm p-3 space-y-1.5"
-    >
-      <div className="flex items-center gap-2">
-        <Server className="w-4 h-4 text-[#89776B]" />
-        <div className="text-xs font-semibold text-[#CBBFB2]">{entry.label}</div>
+    <div key={entry.id} data-testid={`unconnected-compute-provider-${entry.id}`} className="border border-dashed border-[#594337] bg-[#160F0D] rounded-sm p-3 space-y-2">
+      <div className="flex items-center gap-2 min-w-0">
+        <Server className="w-5 h-5 text-[#89776B] shrink-0" />
+        <div className="text-xs font-semibold text-[#CBBFB2] truncate">{entry.label}</div>
       </div>
-      <div className="flex flex-wrap gap-1">
-        {entry.capabilities.map((cap) => (
-          <span key={cap} className="text-[9px] font-mono border border-[#4A362D] px-1 py-0.5 text-[#89776B]">
-            {cap}
-          </span>
-        ))}
-      </div>
-      <div className="text-[9px] font-mono text-[#806E62]">
-        Not connected — add credentials in Settings → Accounts to surface it here automatically.
+      <div className="h-1.5 bg-[#120C0A] border border-[#4A362D] overflow-hidden">
+        <div className="h-full bg-[#89776B]" style={{ width: '0%' }} />
       </div>
     </div>
   );
