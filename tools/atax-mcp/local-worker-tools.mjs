@@ -256,4 +256,34 @@ export const localWorkerTools = [
       return store.revokeWorkerToken(args.tokenId);
     }
   ),
+
 ];
+
+// Canonical ATAX Remote names. Legacy local-worker tool names remain available
+// for installed clients and existing automations during the compatibility period.
+const remoteToolNames = {
+  atax_compute_local_workers_list: 'atax_compute_remote_machines_list',
+  atax_compute_local_job_submit: 'atax_compute_remote_job_submit',
+  atax_compute_local_job_status: 'atax_compute_remote_job_status',
+  atax_compute_local_job_cancel: 'atax_compute_remote_job_cancel',
+  atax_compute_local_worker_enroll_approve: 'atax_compute_remote_enrollment_approve',
+  atax_compute_local_worker_tokens_list: 'atax_compute_remote_tokens_list',
+  atax_compute_local_worker_token_revoke: 'atax_compute_remote_token_revoke',
+};
+
+const remoteDescriptions = {
+  atax_compute_remote_machines_list: 'List connected ATAX Remote machines and their online, idle, busy, and capability status.',
+  atax_compute_remote_job_submit: 'Submit a repository build, test, deployment, or command job to a connected ATAX Remote machine.',
+  atax_compute_remote_job_status: 'Inspect status, step results, exit code, and streamed logs for an ATAX Remote job.',
+  atax_compute_remote_job_cancel: 'Cancel a queued or running job on an ATAX Remote machine.',
+  atax_compute_remote_enrollment_approve: 'Approve a pending ATAX Remote desktop or Android device enrollment session.',
+  atax_compute_remote_tokens_list: 'List issued ATAX Remote device tokens (metadata only; never returns secrets or hashes).',
+  atax_compute_remote_token_revoke: 'Revoke an enrolled ATAX Remote device token by tokenId.',
+};
+
+export const ataxRemoteTools = localWorkerTools.map((entry) => {
+  const name = remoteToolNames[entry.name];
+  return name
+    ? { ...entry, name, description: remoteDescriptions[name] }
+    : null;
+}).filter(Boolean);
