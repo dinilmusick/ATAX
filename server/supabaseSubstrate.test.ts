@@ -883,3 +883,70 @@ test('getLocalComputeEnvironments and isLocalComputeWorkerOnline preserve event-
   assert.equal(res.workers[1].worker_id, 'offline-box');
   assert.equal(res.workers[1].online, false);
 });
+
+test('getAtaxDeployments computes fleetBalance fairness telemetry and per-deployment balancing metrics', async () => {
+  const nowIso = new Date().toISOString();
+  const mockFetcher = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/rest/v1/atax_workers?')) {
+      return Response.json([
+        {
+          worker_id: 'dep-a',
+          app_url: 'https://a.atax.workers.dev',
+          status: 'active',
+          registered_at: nowIso,
+          last_heartbeat_at: nowIso,
+          last_used_at: nowIso,
+          active_invocations: 1,
+          invocation_count: 10,
+          max_concurrency: 2,
+          dispatch_weight: 1,
+          usage_window_started_at: nowIso,
+          usage_window_invocations: 4,
+          usage_window_units: 4,
+          last_assignment_at: nowIso,
+          metadata: { runtime: 'cloudflare-worker', region: 'bom', capabilities: ['work-trigger', 'mcp'], last_duration_ms: 320 },
+        },
+        {
+          worker_id: 'dep-b',
+          app_url: 'https://b.atax.workers.dev',
+          status: 'active',
+          registered_at: nowIso,
+          last_heartbeat_at: nowIso,
+          last_used_at: nowIso,
+          active_invocations: 2,
+          invocation_count: 20,
+          max_concurrency: 4,
+          dispatch_weight: 2,
+          usage_window_started_at: nowIso,
+          usage_window_invocations: 16,
+          usage_window_units: 16,
+          last_assignment_at: nowIso,
+          metadata: { runtime: 'cloudflare-worker', region: 'fra', capabilities: ['work-trigger', 'workers-ai'], last_duration_ms: 540 },
+        },
+      ]);
+    }
+    return Response.json([]);
+  }) as typeof fetch;
+
+  const svc = createSubstrateService(makeEnv(), mockFetcher);
+  const res = await svc.getAtaxDeployments();
+  assert.ok(res.fleetBalance);
+  assert.equal(res.fleetBalance.status, 'balanced');
+  assert.equal(res.fleetBalance.eligibleCount, 2);
+  assert.equal(res.fleetBalance.totalMaxConcurrency, 6);
+  assert.equal(res.fleetBalance.totalActiveInvocations, 3);
+  assert.equal(res.fleetBalance.totalWindowInvocations, 20);
+  assert.equal(res.fleetBalance.jainFairnessIndex, 1);
+  assert.equal(res.fleetBalance.imbalanceRatio, 1);
+
+  assert.equal(res.deployments[0].maxConcurrency, 2);
+  assert.equal(res.deployments[0].dispatchWeight, 1);
+  assert.equal(res.deployments[0].region, 'bom');
+  assert.equal(res.deployments[0].lastDurationMs, 320);
+  assert.equal(res.deployments[0].capacityShare, 0.2);
+  assert.equal(res.deployments[0].observedShare, 0.2);
+
+  assert.equal(res.deployments[1].capacityShare, 0.8);
+  assert.equal(res.deployments[1].observedShare, 0.8);
+});
