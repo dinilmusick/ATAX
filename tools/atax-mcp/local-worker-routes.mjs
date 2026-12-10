@@ -144,6 +144,10 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
   }
 
   const url = new URL(req.url);
+  // Canonical ATAX Remote route namespace; preserve /api/local-workers/* for installed legacy runners.
+  if (url.pathname === '/api/remote' || url.pathname.startsWith('/api/remote/')) {
+    url.pathname = url.pathname.replace(/^\/api\/remote(?=\/|$)/, '/api/local-workers');
+  }
   const store = createLocalWorkerStore(env, fetcher);
   const selfOrigin = url.origin.startsWith('https://') ? url.origin.replace(/\/+$/, '') : '';
 
