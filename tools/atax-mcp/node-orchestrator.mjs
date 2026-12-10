@@ -6,6 +6,7 @@
  */
 
 import { resolveApplicableConstraints } from './visual-store.mjs';
+import { validateDecompositionFlow } from './intelligence-routing.mjs';
 
 const VALID_LEVELS = new Set(['vision', 'goal', 'task']);
 const VALID_STATUSES = new Set(['draft', 'decomposing', 'ready', 'in_progress', 'completed', 'blocked', 'failed']);
@@ -167,6 +168,11 @@ export function isWorkSocketClaimable(node, nowMs = Date.now(), nodesById = new 
   if (!node || typeof node !== 'object') return false;
   const status = String(node.status || '').trim().toLowerCase();
   if (['blocked', 'completed', 'failed', 'cancelled', 'archived', 'draft'].includes(status)) {
+    return false;
+  }
+  const meta = node.metadata && typeof node.metadata === 'object' ? node.metadata : {};
+  const deadlineRaw = node.deadlineAt ?? node.deadline_at ?? meta.deadlineAt ?? meta.deadline_at ?? null;
+  if (deadlineRaw && Number.isFinite(Date.parse(String(deadlineRaw))) && Date.parse(String(deadlineRaw)) <= nowMs) {
     return false;
   }
   const { blockers } = extractDependenciesAndBlockers(node, nodesById);
@@ -739,6 +745,7 @@ export class NodeOrchestrator {
 
   async claimSocket(options = {}, actorId = 'mcp') {
     const level = options.level ?? null;
+    const socketId = options.socketId ? String(options.socketId).trim() : null;
     const leaseSeconds = Math.min(Math.max(Number(options.leaseSeconds ?? 120), 30), 900);
 
     if (this._useRemoteRpc()) {
@@ -778,7 +785,7 @@ export class NodeOrchestrator {
     const nowMs = Date.now();
     const levelRank = { task: 0, goal: 1, vision: 2 };
     const candidates = [...this.nodes.values()]
-      .filter((n) => (!level || n.level === level) && this._isSocketClaimable(n, nowMs))
+      .filter((n) => (!level || n.level === level) && (!socketId || n.id === socketId || n.nodeKey === socketId) && this._isSocketClaimable(n, nowMs))
       .sort((a, b) => (levelRank[a.level] - levelRank[b.level]) || a.createdAt.localeCompare(b.createdAt));
 
     const target = candidates[0];
@@ -847,6 +854,18 @@ export class NodeOrchestrator {
 
     const createdChildren = [];
     if (childNodes.length > 0) {
+      if (node.level === 'task') {
+        throw new Error('tasks are execution sockets and cannot decompose into child work sockets');
+      }
+      const expectedChildLevel = node.level === 'vision' ? 'goal' : 'task';
+      validateDecompositionFlow(node.level, {
+        kind: 'sequence',
+        children: childNodes.map((c, idx) => ({
+          id: String(c?.id || c?.nodeKey || `child-${idx + 1}`),
+          socketType: String(c?.level || c?.socketType || expectedChildLevel).toLowerCase(),
+        })),
+        edges: [],
+      });
       for (const childInput of childNodes) {
         const childLevel = childInput.level || (node.level === 'vision' ? 'goal' : 'task');
         const created = await this.upsertNode(
