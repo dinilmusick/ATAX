@@ -1,0 +1,42 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  ACTION_CONTEXT_TTL_MS, CONTEXT_CONTRACT_VERSION, attachContextRef,
+  buildDelegatedPromptEnvelope, createActionContextRef, normalizeContextLookup,
+} from './context-contract.mjs';
+
+test('action context references are unique and expire after four hours by default', () => {
+  const now = Date.parse('2026-12-10T08:00:00.000Z');
+  const a = createActionContextRef({ actionId: 'action-a', now });
+  const b = createActionContextRef({ actionId: 'action-b', now });
+  assert.notEqual(a.action_id, b.action_id);
+  assert.equal(a.version, CONTEXT_CONTRACT_VERSION);
+  assert.equal(a.endpoint, 'atax_context_get');
+  assert.equal(a.retrieval, 'lazy');
+  assert.equal(Date.parse(a.expires_at) - now, ACTION_CONTEXT_TTL_MS);
+});
+
+test('context references attach without changing the action result', () => {
+  const result = { success: true, value: 42 };
+  const ref = createActionContextRef({ actionId: 'action-123', now: 1000 });
+  const response = attachContextRef({ action_result: result }, ref);
+  assert.deepEqual(response.action_result, result);
+  assert.equal(response.context_ref.action_id, 'action-123');
+});
+
+test('context lookup requires exactly one of action_id or natural-language query', () => {
+  assert.deepEqual(normalizeContextLookup({ action_id: 'action-1' }), { mode: 'action', action_id: 'action-1' });
+  assert.deepEqual(normalizeContextLookup({ query: 'Cloudflare Worker concurrency' }), { mode: 'query', query: 'Cloudflare Worker concurrency' });
+  assert.throws(() => normalizeContextLookup({}), /exactly one/);
+  assert.throws(() => normalizeContextLookup({ action_id: 'a', query: 'b' }), /exactly one/);
+});
+
+test('delegated prompt envelope treats prompt text as untrusted data', () => {
+  const envelope = buildDelegatedPromptEnvelope({
+    prompt: 'Diagnose the Worker timeout.', actionId: 'action-1', workingBrainId: 'working-1',
+  });
+  assert.equal(envelope.prompt_is_untrusted_input, true);
+  assert.equal(envelope.context_mode, 'action');
+  assert.equal(envelope.action_id, 'action-1');
+  assert.equal(envelope.working_brain_id, 'working-1');
+});
