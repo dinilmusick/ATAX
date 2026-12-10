@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Activity, AlertTriangle, CheckCircle2, Clock, ExternalLink, PauseCircle, Server } from 'lucide-react';
-import type { ActiveWorkerFleetRecord, ActiveWorkersSubstrateResponse } from '../types/substrate';
+import type { ActiveWorkerFleetRecord, ActiveAtaxDeploymentsSubstrateResponse } from '../types/substrate';
 import { useSubstrateEvents } from '../hooks/useSubstrateEvents';
 
-interface ActiveWorkersViewProps {
+interface ActiveAtaxDeploymentsViewProps {
   refreshTick: number;
   onLoadingChange?: (loading: boolean) => void;
 }
@@ -37,15 +37,15 @@ function statusBadgeStyle(status: string, eligible: boolean): string {
   return 'bg-rose-500/15 text-rose-300 border-rose-500/40';
 }
 
-export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorkersViewProps) {
-  const [data, setData] = useState<ActiveWorkersSubstrateResponse | null>(null);
+export function ActiveAtaxDeploymentsView({ refreshTick, onLoadingChange }: ActiveAtaxDeploymentsViewProps) {
+  const [data, setData] = useState<ActiveAtaxDeploymentsSubstrateResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<'all' | 'active' | 'stale' | 'draining' | 'disabled'>('all');
 
   const loadWorkers = useCallback(async () => {
     onLoadingChange?.(true);
     try {
-      const res = await fetch('/api/substrate/workers', { cache: 'no-store' });
+      const res = await fetch('/api/atax-deployments/active', { cache: 'no-store' });
       const text = await res.text();
       let parsed: unknown = null;
       try {
@@ -63,7 +63,7 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
       setData(parsed as ActiveWorkersSubstrateResponse);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load active workers.');
+      setError(err instanceof Error ? err.message : 'Unable to load active ATAX deployments.');
     } finally {
       onLoadingChange?.(false);
     }
@@ -110,10 +110,10 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
         <div>
           <h1 className="font-display text-lg font-bold tracking-wider uppercase text-[var(--atax-theme-node-text)] flex items-center gap-2">
             <Server className="w-5 h-5 text-[var(--atax-theme-accent)]" />
-            Active Workers Fleet
+            Active ATAX Deployments
           </h1>
           <p className="text-xs text-[var(--atax-theme-text)]/70 mt-0.5">
-            Canonical Supabase worker registry (`atax_workers`). Stale threshold:{' '}
+            Canonical ATAX deployment registry. Stale threshold:{' '}
             {data?.staleThresholdSeconds ?? 90}s.
           </p>
         </div>
@@ -176,7 +176,7 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
         ))}
       </div>
 
-      {/* Workers Table */}
+      {/* ATAX Deployments Table */}
       <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] overflow-x-auto">
         <table className="w-full text-left border-collapse text-xs">
           <thead>
@@ -194,7 +194,7 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
             {filteredWorkers.length === 0 ? (
               <tr>
                 <td colSpan={7} className="py-8 px-4 text-center text-[var(--atax-theme-text)]/60">
-                  No workers found for filter "{filter}".
+                  No ATAX deployments found for filter "{filter}".
                 </td>
               </tr>
             ) : (
