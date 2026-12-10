@@ -334,6 +334,10 @@ export class UnboundAgent {
       effectiveRequirement: match.effectiveRequirement,
       tools,
       context,
+      claimToken: context?.claimToken ?? null,
+      claimExpiresAt: context?.claimExpiresAt ?? null,
+      claimedBy: context?.claimedBy ?? null,
+      workClassification: match?.workClassification ?? null,
     });
   }
 
@@ -367,6 +371,10 @@ export class BoundAgent {
     effectiveRequirement,
     tools = [],
     context = {},
+    claimToken = null,
+    claimExpiresAt = null,
+    claimedBy = null,
+    workClassification = null,
   }) {
     this.state = 'bound';
     this.unboundAgent = unboundAgent;
@@ -377,12 +385,49 @@ export class BoundAgent {
     this.effectiveRequirement = effectiveRequirement;
     this.tools = tools;
     this.context = context;
+    this.claimToken = claimToken;
+    this.claimExpiresAt = claimExpiresAt;
+    this.claimedBy = claimedBy;
+    this.workClassification = workClassification;
   }
 
-  async performWork(executor) {
+  attachClaim({ claimToken, claimExpiresAt = null, claimedBy = null } = {}) {
+    if (!claimToken || typeof claimToken !== 'string' || !claimToken.trim()) {
+      throw new Error('A valid atomic claimToken is required.');
+    }
+    this.claimToken = claimToken.trim();
+    this.claimExpiresAt = claimExpiresAt;
+    this.claimedBy = claimedBy;
+    return this;
+  }
+
+  hasLiveClaim(nowMs = Date.now()) {
+    if (!this.claimToken || typeof this.claimToken !== 'string' || !this.claimToken.trim()) {
+      return false;
+    }
+    if (this.claimExpiresAt) {
+      const expiresMs = Date.parse(String(this.claimExpiresAt));
+      if (Number.isFinite(expiresMs) && expiresMs <= nowMs) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  assertLiveClaim(nowMs = Date.now()) {
+    if (!this.hasLiveClaim(nowMs)) {
+      throw new Error(
+        'Execution denied: agent attachment and intelligence matching do not authorize execution; a live atomic claim with fencing lease is required.'
+      );
+    }
+    return true;
+  }
+
+  async performWork(executor, { nowMs = Date.now() } = {}) {
     if (typeof executor !== 'function') {
       throw new Error('BoundAgent.performWork requires an executor function');
     }
+    this.assertLiveClaim(nowMs);
     return executor({
       agent: this,
       workSocket: this.workSocket,
@@ -391,6 +436,9 @@ export class BoundAgent {
       tools: this.tools,
       context: this.context,
       effectiveRequirement: this.effectiveRequirement,
+      claimToken: this.claimToken,
+      claimExpiresAt: this.claimExpiresAt,
+      workClassification: this.workClassification,
     });
   }
 
