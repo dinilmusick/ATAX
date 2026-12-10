@@ -3934,6 +3934,19 @@ export function resolveBrainScopeKey(brainId) {
   return `visions:brain:${clean}`;
 }
 
+function normalizeBrainTagWeights(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const slug = String(k || '').trim().toLowerCase().slice(0, 80);
+    const num = Number(v);
+    if (slug && Number.isFinite(num) && num > 0) {
+      out[slug] = Number(Math.max(0.1, Math.min(3.0, num)).toFixed(3));
+    }
+  }
+  return out;
+}
+
 function buildBrainSummary(brain) {
   const scopeKey = brain.scopeKey || resolveBrainScopeKey(brain.id);
   const notes = (storeState.stickyNotes || []).filter((n) => n.scopeKey === scopeKey && !n.archived);
@@ -3951,11 +3964,13 @@ function buildBrainSummary(brain) {
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .slice(0, 6)
     .map(([slug]) => slug);
+  const normalizedTagWeights = normalizeBrainTagWeights(brain.tagWeights || brain.tagImportance);
   return {
     ...brain,
     scopeKey,
     isGuardrail: Boolean(brain.isGuardrail),
     ...(Number.isFinite(Number(brain.triggerThreshold)) ? { triggerThreshold: Number(brain.triggerThreshold) } : {}),
+    ...(Object.keys(normalizedTagWeights).length > 0 ? { tagWeights: normalizedTagWeights } : {}),
     stickyNoteCount: notes.length,
     customVisionCount: domainNodes.filter((n) => n.domainKind === 'vision').length,
     edgeCount: edges.length,
@@ -4008,6 +4023,9 @@ export function createBrain(input = {}) {
     isDefault: false,
     isGuardrail,
     ...(triggerThreshold !== undefined ? { triggerThreshold } : {}),
+    ...(Object.keys(normalizeBrainTagWeights(input.tagWeights || input.tagImportance)).length > 0
+      ? { tagWeights: normalizeBrainTagWeights(input.tagWeights || input.tagImportance) }
+      : {}),
     createdAt: now,
     updatedAt: now,
   };
@@ -4036,6 +4054,9 @@ export function updateBrain(id, patch = {}) {
     isGuardrail: typeof patch.isGuardrail === 'boolean' ? patch.isGuardrail : Boolean(cur.isGuardrail),
     ...(Number.isFinite(Number(patch.triggerThreshold))
       ? { triggerThreshold: Math.max(0.15, Math.min(0.95, Number(patch.triggerThreshold))) }
+      : {}),
+    ...(patch.tagWeights || patch.tagImportance
+      ? { tagWeights: normalizeBrainTagWeights(patch.tagWeights || patch.tagImportance) }
       : {}),
     updatedAt: new Date().toISOString(),
   };
@@ -5247,7 +5268,41 @@ export function listWorkingBrains() {
     autoMountMode: wb.autoMountMode || 'auto',
     mounts: wb.mounts || [],
     masks: wb.masks || [],
+    lastUsedAt: wb.lastUsedAt || null,
+    lastUsedPurpose: wb.lastUsedPurpose || null,
+    usageHistoryCount: Array.isArray(wb.usageHistory) ? wb.usageHistory.length : 0,
   }));
+}
+
+export function recordWorkingBrainUsage(workingBrainId = null, usage = {}) {
+  const wb = ensureWorkingBrainRecord(workingBrainId || null);
+  const usedAt = typeof usage.usedAt === 'string' && usage.usedAt ? usage.usedAt : new Date().toISOString();
+  const nowMs = Number.isFinite(Date.parse(usedAt)) ? Date.parse(usedAt) : Date.now();
+  const cutoffMs = nowMs - EPISODIC_RETENTION_MS;
+  const purpose = String(usage.purpose || usage.mode || 'context_retrieval').trim().slice(0, 240);
+  const entry = {
+    usedAt,
+    purpose,
+    mode: typeof usage.mode === 'string' ? usage.mode.slice(0, 40) : 'query',
+    actionId: typeof usage.actionId === 'string' && usage.actionId ? usage.actionId.slice(0, 160) : null,
+    semanticTags: Array.isArray(usage.semanticTags) ? usage.semanticTags.slice(0, 16) : [],
+    cacheHit: Boolean(usage.cacheHit),
+  };
+  const prev = Array.isArray(wb.usageHistory) ? wb.usageHistory : [];
+  const pruned = prev.filter((item) => {
+    const ts = Date.parse(item?.usedAt || '');
+    return Number.isFinite(ts) && ts >= cutoffMs;
+  });
+  wb.usageHistory = [entry, ...pruned].slice(0, 50);
+  wb.lastUsedAt = usedAt;
+  wb.lastUsedPurpose = purpose;
+  if (usage.persist !== false) saveStoreToDisk();
+  return {
+    workingBrainId: wb.id,
+    lastUsedAt: wb.lastUsedAt,
+    lastUsedPurpose: wb.lastUsedPurpose,
+    usageHistory: wb.usageHistory,
+  };
 }
 
 export function createWorkingBrain(input = {}) {
@@ -5384,6 +5439,9 @@ export function getWorkingBrain(workingBrainId = null) {
     autoMountMode: wb.autoMountMode || 'auto',
     mounts: wb.mounts || [],
     masks: wb.masks || [],
+    lastUsedAt: wb.lastUsedAt || null,
+    lastUsedPurpose: wb.lastUsedPurpose || null,
+    usageHistory: Array.isArray(wb.usageHistory) ? wb.usageHistory : [],
     distortion: def?.distortion || extractSparseDistortionDelta(null),
     definition: def,
   };
@@ -5785,6 +5843,7 @@ export function routeWorkingBrainMounts(signal = {}, options = {}) {
         memoryTags,
         isGuardrail: Boolean(brain.isGuardrail),
         triggerThreshold: brain.triggerThreshold,
+        tagWeights: brain.tagWeights || {},
       },
       { defaultThreshold, guardrailThreshold },
     );
