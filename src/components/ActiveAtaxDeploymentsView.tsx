@@ -99,7 +99,7 @@ export function ActiveAtaxDeploymentsView({ refreshTick, onLoadingChange }: Acti
     return { active, eligible, stale, activeInvocations, totalInvocations };
   }, [deployments]);
 
-  const filteredWorkers = useMemo(() => {
+  const filteredDeployments = useMemo(() => {
     if (filter === 'all') return deployments;
     return deployments.filter((w) => w.status === filter);
   }, [deployments, filter]);
@@ -191,14 +191,14 @@ export function ActiveAtaxDeploymentsView({ refreshTick, onLoadingChange }: Acti
             </tr>
           </thead>
           <tbody>
-            {filteredWorkers.length === 0 ? (
+            {filteredDeployments.length === 0 ? (
               <tr>
                 <td colSpan={7} className="py-8 px-4 text-center text-[var(--atax-theme-text)]/60">
                   No ATAX deployments found for filter "{filter}".
                 </td>
               </tr>
             ) : (
-              filteredWorkers.map((w: ActiveWorkerFleetRecord) => (
+              filteredDeployments.map((w: ActiveWorkerFleetRecord) => (
                 <tr
                   key={w.workerId}
                   className="border-b border-[var(--atax-theme-node-border)]/50 hover:bg-[var(--atax-theme-canvas-panel-strong)]/40"
