@@ -7,6 +7,7 @@
 import { buildUnifiedAccounts } from './provider-accounts.mjs';
 import { buildCanonicalEnvironmentCatalog } from './service-environment-adapter.mjs';
 import { routeCodeExecution } from './code-execution-router.mjs';
+import { syncCapabilityBackup } from './capability-tools.mjs';
 import {
   composeCapabilityWorkflow,
   planRepositoryOperationExecution,
@@ -58,7 +59,7 @@ export const codeExecutionTools = [
       },
       ['capability', 'slug', 'name', 'service_type']
     ),
-    async (a, db, p) => {
+    async (a, db, p, ctx) => {
       assertSlug(a.slug, 'service slug');
       const service = await db.rpc('atax_mcp_capability_service_upsert_v1', {
         capability_in: a.capability,
@@ -86,7 +87,11 @@ export const codeExecutionTools = [
           auth_reference_in: a.auth_reference ?? null,
         });
       }
-      return { status: 'ok', service, account_link: accountLink };
+      let backupSync = null;
+      if (!db?.__isLocalVisualOverlay && ctx?.env) {
+        backupSync = await syncCapabilityBackup({ capabilitySlug: String(a.capability), db, principal: p, ctx });
+      }
+      return { status: 'ok', service, account_link: accountLink, ...(backupSync ? { backup_sync: backupSync } : {}) };
     }
   ),
 
@@ -133,7 +138,7 @@ export const codeExecutionTools = [
       },
       ['capability', 'slug', 'name', 'language', 'target_environment_ids']
     ),
-    async (a, db) => {
+    async (a, db, p, ctx) => {
       assertSlug(a.slug, 'script slug');
       const script = await db.rpc('atax_mcp_capability_script_upsert_v1', {
         capability_in: a.capability,
@@ -152,7 +157,11 @@ export const codeExecutionTools = [
           target_environment_ids: a.target_environment_ids,
         },
       });
-      return { status: 'ok', script };
+      let backupSync = null;
+      if (!db?.__isLocalVisualOverlay && ctx?.env) {
+        backupSync = await syncCapabilityBackup({ capabilitySlug: String(a.capability), db, principal: p, ctx });
+      }
+      return { status: 'ok', script, ...(backupSync ? { backup_sync: backupSync } : {}) };
     }
   ),
 
@@ -176,7 +185,7 @@ export const codeExecutionTools = [
       },
       ['capability', 'slug', 'name', 'origin_url']
     ),
-    async (a, db) => {
+    async (a, db, p, ctx) => {
       assertSlug(a.slug, 'repository slug');
       const repo = await db.rpc('atax_mcp_capability_repository_upsert_v1', {
         capability_in: a.capability,
@@ -221,7 +230,11 @@ export const codeExecutionTools = [
         }
       }
 
-      return { status: 'ok', repository: repo, stored_asset: storedAsset, operations: registeredOps };
+      let backupSync = null;
+      if (!db?.__isLocalVisualOverlay && ctx?.env) {
+        backupSync = await syncCapabilityBackup({ capabilitySlug: String(a.capability), db, principal: p, ctx });
+      }
+      return { status: 'ok', repository: repo, stored_asset: storedAsset, operations: registeredOps, ...(backupSync ? { backup_sync: backupSync } : {}) };
     }
   ),
 
