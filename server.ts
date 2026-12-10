@@ -465,6 +465,14 @@ app.get('/api/substrate/local-compute-environments', (_req, res) => {
   );
 });
 
+app.get('/api/substrate/remote-compute-environments', (_req, res) => {
+  void handleSubstrate(
+    res,
+    () => substrateService.getLocalComputeEnvironments(),
+    'Unable to query ATAX Remote machines from Supabase.'
+  );
+});
+
 app.get('/api/substrate/agents', (_req, res) => {
   void handleSubstrate(
     res,
