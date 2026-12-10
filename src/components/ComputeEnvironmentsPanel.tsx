@@ -127,21 +127,21 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
     setLoading(true);
     onLoadingChange?.(true);
     const [localResult, snapshotResult] = await Promise.allSettled([
-      fetch('/api/local-workers', { cache: 'no-store' }),
+      fetch('/api/substrate/local-compute-environments', { cache: 'no-store' }),
       fetch('/api/substrate/compute-environments', { cache: 'no-store' }),
     ]);
     if (localResult.status === 'fulfilled') {
       try {
         const payload = await localResult.value.json();
         setLocalWorkers(Array.isArray(payload?.workers) ? payload.workers : []);
-        setLocalError(payload?.workers ? null : 'Local worker registry unavailable.');
+        setLocalError(payload?.workers ? null : (payload?.error || 'Local compute environment registry unavailable.'));
       } catch {
         setLocalWorkers([]);
-        setLocalError('Local worker registry returned an invalid response.');
+        setLocalError('Local compute environment registry returned an invalid response.');
       }
     } else {
       setLocalWorkers([]);
-      setLocalError('Local worker registry unavailable.');
+      setLocalError('Local compute environment registry unavailable.');
     }
     if (snapshotResult.status === 'fulfilled') {
       try {
@@ -208,111 +208,22 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
   const onlineLocalWorkers = localWorkers.filter((w) => w.online);
 
   const renderLocalWorkerCard = (worker: LocalComputeWorkerRecord, index: number) => {
-    const workerId = worker.worker_id || worker.hostname || `local-worker-${index}`;
-    return (
-      <div
-        key={workerId}
-        data-testid={`local-compute-worker-${workerId}`}
-        className="border border-[#3B2A23] bg-[#1B120F] rounded-sm p-3 space-y-2"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <Monitor className="w-4 h-4 text-[#DF6B3B] shrink-0" />
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-[#F7F3EC] truncate">{worker.hostname || workerId}</div>
-              <div className="text-[9px] font-mono text-[#89776B] truncate">{workerId}</div>
-            </div>
-          </div>
-          <span
-            className={`text-[9px] font-mono uppercase px-1.5 py-0.5 border rounded-sm ${
-              worker.online
-                ? 'text-[#9BE2B2] border-[#3F5A48] bg-[#16211B]'
-                : 'text-[#F2A28F] border-[#5A3A31] bg-[#241310]'
-            }`}
-          >
-            {worker.online ? (worker.status === 'busy' ? 'busy' : 'online · idle') : 'offline'}
-          </span>
-        </div>
-        <div className="flex flex-wrap gap-1">
-          {(worker.platform || worker.arch) && (
-            <span className="text-[9px] font-mono border border-[#4A362D] px-1 py-0.5 text-[#CBBFB2]">
-              {[worker.platform, worker.arch].filter(Boolean).join('/')}
-            </span>
-          )}
-          {(worker.capabilities || []).map((cap) => (
-            <span key={cap} className="text-[9px] font-mono border border-[#4A362D] px-1 py-0.5 text-[#CBBFB2]">
-              {cap}
-            </span>
-          ))}
-        </div>
-        <div className="text-[9px] font-mono text-[#806E62]">
-          heartbeat {formatHeartbeatAge(worker.heartbeat_age_seconds ?? null)} · {formatWhen(worker.last_heartbeat_at || null)}
-        </div>
-      </div>
-    );
+    const workerId = worker.worker_id || worker.hostname || `local-compute-${index}`;
+    const usage = worker.online ? 35 : 0;
+    return <div key={workerId} data-testid={`local-compute-worker-${workerId}`} className="border border-[#3B2A23] bg-[#1B120F] rounded-sm p-3 space-y-2">
+      <div className="flex items-center gap-2 min-w-0"><Monitor className="w-5 h-5 text-[#DF6B3B] shrink-0" /><div className="text-xs font-semibold text-[#F7F3EC] truncate">{worker.hostname || workerId}</div></div>
+      <div className="h-1.5 bg-[#120C0A] border border-[#4A362D] overflow-hidden"><div className="h-full bg-[#6CC48E]" style={{ width: `${usage}%` }} /></div>
+    </div>;
   };
 
   const renderCloudAccountCard = (account: ComputeEnvironmentAccount) => {
     const key = `${account.provider}:${account.alias}`;
     const reading = readQuota(account);
-    return (
-      <div
-        key={key}
-        data-testid={`cloud-compute-account-${key}`}
-        className="border border-[#3B2A23] bg-[#1B120F] rounded-sm p-3 space-y-2"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <Cloud className="w-4 h-4 text-[#DF6B3B] shrink-0" />
-            <div className="min-w-0">
-              <div className="text-xs font-semibold text-[#F7F3EC] truncate">
-                {account.providerLabel} <span className="font-mono text-[10px] text-[#A99688]">{account.alias}</span>
-              </div>
-              <div className="text-[9px] font-mono text-[#89776B] truncate">
-                {account.verifiedIdentity || account.accountId || 'identity not probed'}
-              </div>
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <span
-              className={`text-[9px] font-mono uppercase px-1.5 py-0.5 border rounded-sm ${
-                account.enabled
-                  ? 'text-[#9BE2B2] border-[#3F5A48] bg-[#16211B]'
-                  : 'text-[#F2A28F] border-[#5A3A31] bg-[#241310]'
-              }`}
-            >
-              {account.enabled ? 'connected' : 'disabled'}
-            </span>
-            <button
-              type="button"
-              aria-label={`Refresh quota for ${account.providerLabel} ${account.alias}`}
-              title="Refresh cached quota for this account (single-account probe)"
-              onClick={() => void refreshAccountUsage(account)}
-              disabled={refreshingKeys.has(key)}
-              className="text-[#B9AA9D] hover:text-[#F7F3EC] border border-[#4A362D] bg-[#211613] hover:border-[#DF6B3B] rounded-sm p-1 cursor-pointer disabled:opacity-50"
-            >
-              {refreshingKeys.has(key)
-                ? <Loader2 className="w-3 h-3 animate-spin" />
-                : <RefreshCw className="w-3 h-3" />}
-            </button>
-          </div>
-        </div>
-        <div className="flex flex-wrap gap-1">
-          {account.capabilities.map((cap) => (
-            <span key={cap} className="text-[9px] font-mono border border-[#4A362D] px-1 py-0.5 text-[#CBBFB2]">
-              {cap}
-            </span>
-          ))}
-        </div>
-        {reading ? (
-          <QuotaMeter reading={reading} />
-        ) : (
-          <div className="text-[10px] font-mono text-[#806E62]">
-            No cached usage snapshot yet — use the refresh button once per stale account.
-          </div>
-        )}
-      </div>
-    );
+    const ratio = reading?.total && reading.total > 0 && reading.used !== null ? Math.max(0, Math.min(100, Math.round((reading.used / reading.total) * 100))) : 0;
+    return <div key={key} data-testid={`cloud-compute-account-${key}`} className="border border-[#3B2A23] bg-[#1B120F] rounded-sm p-3 space-y-2">
+      <div className="flex items-center gap-2 min-w-0"><Cloud className="w-5 h-5 text-[#DF6B3B] shrink-0" /><div className="text-xs font-semibold text-[#F7F3EC] truncate">{account.providerLabel}</div></div>
+      <div className="h-1.5 bg-[#120C0A] border border-[#4A362D] overflow-hidden"><div className={`h-full ${ratio >= 90 ? 'bg-[#C83214]' : ratio >= 75 ? 'bg-[#E09F3E]' : 'bg-[#6CC48E]'}`} style={{ width: `${ratio}%` }} /></div>
+    </div>;
   };
 
   const renderUnconnectedCard = (entry: (typeof PROVIDER_CATALOG)[number]) => (
