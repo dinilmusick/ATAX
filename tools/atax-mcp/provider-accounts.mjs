@@ -436,6 +436,88 @@ async function cloudflareWorkerSecretDelete(a,_db,p,ctx) {
     deleted:true,
   };
 }
+function resolveCloudflareBuildsToken(ctx,selected) {
+  const userToken=ctx.env['CF_USER_TOKEN_'+selected.alias];
+  if(typeof userToken==='string'&&userToken.trim())return {token:userToken.trim(),source:'user_token'};
+  return {token:selected.token,source:'account_token'};
+}
+function cloudflareBuildsError(alias,action,status,msg) {
+  if(status===401||status===403) {
+    return new Error(
+      'Cloudflare '+action+' failed (HTTP '+status+': '+msg+'). Workers Builds API requires a Cloudflare User API Token '+
+      '(configure CF_USER_TOKEN_'+alias+' / metadata.user_token or CF_KEY_'+alias+') with Workers Scripts: Edit and '+
+      'Workers Builds Configuration: Edit permissions, and the Cloudflare Workers & Pages GitHub App installed on the target repo owner.'
+    );
+  }
+  return new Error('Cloudflare '+action+' failed (HTTP '+status+': '+msg+')');
+}
+async function resolveGitHubRepoMetadata(ctx,p,owner,repoName,githubAccount,overrideOwnerId,overrideRepoId) {
+  if(overrideOwnerId!==undefined&&overrideOwnerId!==null&&String(overrideOwnerId).trim()&&
+     overrideRepoId!==undefined&&overrideRepoId!==null&&String(overrideRepoId).trim()) {
+    return {
+      providerAccountId:String(overrideOwnerId).trim(),
+      repoId:String(overrideRepoId).trim(),
+      defaultBranch:null,
+    };
+  }
+  let ghToken=null;
+  if(githubAccount) {
+    ghToken=resolveProviderAccount(ctx.env,p,'github',githubAccount).token;
+  } else {
+    const ghAliases=availableAccounts(ctx.env,p,'github');
+    if(ghAliases.length===1)ghToken=resolveProviderAccount(ctx.env,p,'github',ghAliases[0]).token;
+  }
+  const headers={accept:'application/vnd.github+json','user-agent':'atax-mcp-control-plane'};
+  if(ghToken)headers.authorization='Bearer '+ghToken;
+  const res=await ctx.fetcher('https://api.github.com/repos/'+encodeURIComponent(owner)+'/'+encodeURIComponent(repoName),{
+    method:'GET',redirect:'manual',headers,
+  });
+  let data=null;
+  try{data=await res.json();}catch{}
+  if(!res.ok||!data||!data.id||!data.owner?.id) {
+    const msg=data?.message||('HTTP '+res.status);
+    throw new Error('GitHub repository lookup failed for '+owner+'/'+repoName+' ('+msg+'). Pass github_account or explicit provider_account_id and repo_id.');
+  }
+  return {
+    providerAccountId:String(overrideOwnerId??data.owner.id),
+    repoId:String(overrideRepoId??data.id),
+    defaultBranch:typeof data.default_branch==='string'&&data.default_branch.trim()?data.default_branch.trim():'main',
+  };
+}
+async function cloudflareWorkerDelete(a,_db,p,ctx) {
+  const selected=resolveProviderAccount(ctx.env,p,'cloudflare',a.account);
+  const id=await resolveOrDiscoverCloudflareAccountId(ctx,selected,a.account_id);
+  const scriptId=String(a.script_id||'').trim();
+  if(!scriptId||!ID.test(scriptId))throw new Error('Valid script_id is required');
+  if(scriptId.toLowerCase()==='atax'&&a.allow_atax_self_delete!==true) {
+    throw new Error('Refusing to delete the "atax" control-plane Worker unless allow_atax_self_delete is explicitly set to true');
+  }
+  const force=a.force!==false;
+  const url='https://api.cloudflare.com/client/v4/accounts/'+encodeURIComponent(id)+'/workers/scripts/'+encodeURIComponent(scriptId)+(force?'?force=true':'');
+  const res=await providerRequest(ctx.fetcher,url,selected.token,{method:'DELETE'});
+  if(!res.ok||res.data?.success===false) {
+    const msg=res.data?.errors?.[0]?.message||'Cloudflare Worker delete failed';
+    throw new Error('Cloudflare Worker delete failed (HTTP '+res.status+': '+msg+')');
+  }
+  let verifiedDeleted=null;
+  if(a.verify_deletion!==false) {
+    const listRes=await providerRequest(ctx.fetcher,'https://api.cloudflare.com/client/v4/accounts/'+encodeURIComponent(id)+'/workers/scripts',selected.token);
+    if(listRes.ok&&listRes.data?.success===true&&Array.isArray(listRes.data.result)) {
+      verifiedDeleted=!listRes.data.result.some(x=>x&&x.id===scriptId);
+    } else {
+      verifiedDeleted=false;
+    }
+  }
+  return {
+    operation:'cloudflare_worker_delete',
+    account:selected.alias,
+    cloudflare_account_id:id,
+    script_id:scriptId,
+    force,
+    deleted:true,
+    verified_deleted:verifiedDeleted,
+  };
+}
 async function resolveWorkerTag(ctx,selected,id,a) {
   let workerTag=a.worker_tag;
   if(!workerTag) {
@@ -450,13 +532,201 @@ async function resolveWorkerTag(ctx,selected,id,a) {
   }
   return workerTag;
 }
+async function cloudflareWorkerTriggersList(a,_db,p,ctx) {
+  const selected=resolveProviderAccount(ctx.env,p,'cloudflare',a.account);
+  const id=await resolveOrDiscoverCloudflareAccountId(ctx,selected,a.account_id);
+  const workerTag=await resolveWorkerTag(ctx,selected,id,a);
+  const buildsAuth=resolveCloudflareBuildsToken(ctx,selected);
+  const res=await providerRequest(ctx.fetcher,'https://api.cloudflare.com/client/v4/accounts/'+encodeURIComponent(id)+'/builds/workers/'+encodeURIComponent(workerTag)+'/triggers',buildsAuth.token);
+  if(!res.ok||res.data?.success!==true) {
+    const msg=res.data?.errors?.[0]?.message||('HTTP '+res.status);
+    throw cloudflareBuildsError(selected.alias,'Workers Build triggers query',res.status,msg);
+  }
+  return {
+    operation:'cloudflare_worker_triggers_list',
+    account:selected.alias,
+    cloudflare_account_id:id,
+    worker_tag:workerTag,
+    token_source:buildsAuth.source,
+    triggers:limited(res.data.result,50).map(t=>({
+      trigger_uuid:t.trigger_uuid??null,
+      trigger_name:t.trigger_name??null,
+      branch_includes:Array.isArray(t.branch_includes)?t.branch_includes:[],
+      branch_excludes:Array.isArray(t.branch_excludes)?t.branch_excludes:[],
+      build_command:t.build_command??null,
+      deploy_command:t.deploy_command??null,
+      root_directory:t.root_directory??null,
+      repo_connection:t.repo_connection?{
+        repo_connection_uuid:t.repo_connection.repo_connection_uuid??null,
+        provider_type:t.repo_connection.provider_type??null,
+        provider_account_name:t.repo_connection.provider_account_name??null,
+        repo_name:t.repo_connection.repo_name??null,
+      }:null,
+    })),
+  };
+}
+async function cloudflareWorkerGitDeploy(a,_db,p,ctx) {
+  const selected=resolveProviderAccount(ctx.env,p,'cloudflare',a.account);
+  const id=await resolveOrDiscoverCloudflareAccountId(ctx,selected,a.account_id);
+  const repoMatch=String(a.repository||'').trim().match(REPO_FULL);
+  if(!repoMatch)throw new Error('Valid GitHub owner/name repository is required');
+  const owner=repoMatch[1];
+  const repoName=repoMatch[2];
+  const derivedScriptId=repoName.toLowerCase().replace(/[^a-z0-9-]+/g,'-').replace(/^-+|-+$/g,'');
+  const scriptId=String(a.script_id||derivedScriptId).trim().toLowerCase();
+  if(!scriptId||!ID.test(scriptId))throw new Error('Valid script_id is required');
+  const buildsAuth=resolveCloudflareBuildsToken(ctx,selected);
+  const ghMeta=await resolveGitHubRepoMetadata(ctx,p,owner,repoName,a.github_account,a.provider_account_id,a.repo_id);
+  const branch=String(a.branch||ghMeta.defaultBranch||'main').trim();
+  const base='https://api.cloudflare.com/client/v4/accounts/'+encodeURIComponent(id);
+
+  // 1. Upsert GitHub repo connection in Cloudflare Workers Builds
+  const connRes=await providerRequest(ctx.fetcher,base+'/builds/repos/connections',buildsAuth.token,{
+    method:'PUT',
+    body:{
+      provider_account_id:ghMeta.providerAccountId,
+      provider_account_name:owner,
+      provider_type:'github',
+      repo_id:ghMeta.repoId,
+      repo_name:repoName,
+    },
+  });
+  if(!connRes.ok||connRes.data?.success!==true||!connRes.data?.result?.repo_connection_uuid) {
+    const msg=connRes.data?.errors?.[0]?.message||('HTTP '+connRes.status);
+    throw cloudflareBuildsError(selected.alias,'Workers Builds repo connection',connRes.status,msg);
+  }
+  const repoConnectionUuid=connRes.data.result.repo_connection_uuid;
+
+  // 2. Ensure Worker exists and obtain its external_script_id (tag / worker resource ID)
+  let workerCreated=false;
+  let externalScriptId=null;
+  const scriptsRes=await providerRequest(ctx.fetcher,base+'/workers/scripts',selected.token);
+  if(scriptsRes.ok&&scriptsRes.data?.success===true&&Array.isArray(scriptsRes.data.result)) {
+    const existing=scriptsRes.data.result.find(x=>x&&x.id===scriptId);
+    if(existing&&existing.tag)externalScriptId=existing.tag;
+  }
+  if(!externalScriptId) {
+    const createWorkerRes=await providerRequest(ctx.fetcher,base+'/workers/workers',selected.token,{
+      method:'POST',
+      body:{name:scriptId},
+    });
+    if(!createWorkerRes.ok||createWorkerRes.data?.success!==true) {
+      const msg=createWorkerRes.data?.errors?.[0]?.message||('HTTP '+createWorkerRes.status);
+      throw new Error('Cloudflare Worker resource creation failed (HTTP '+createWorkerRes.status+': '+msg+')');
+    }
+    workerCreated=true;
+    externalScriptId=createWorkerRes.data.result?.tag||createWorkerRes.data.result?.id||null;
+    if(!externalScriptId) {
+      const recheck=await providerRequest(ctx.fetcher,base+'/workers/scripts',selected.token);
+      const found=recheck.ok&&Array.isArray(recheck.data?.result)?recheck.data.result.find(x=>x&&x.id===scriptId):null;
+      externalScriptId=found?.tag||null;
+    }
+  }
+  if(!externalScriptId)throw new Error('Unable to resolve Cloudflare Worker external_script_id/tag for '+scriptId);
+
+  // 3. Resolve build_token_uuid (auto-discover if omitted)
+  let buildTokenUuid=a.build_token_uuid?String(a.build_token_uuid).trim():null;
+  if(!buildTokenUuid) {
+    const tokensRes=await providerRequest(ctx.fetcher,base+'/builds/tokens',buildsAuth.token);
+    if(!tokensRes.ok||tokensRes.data?.success!==true) {
+      const msg=tokensRes.data?.errors?.[0]?.message||('HTTP '+tokensRes.status);
+      throw cloudflareBuildsError(selected.alias,'Workers Builds token lookup',tokensRes.status,msg);
+    }
+    const tokens=Array.isArray(tokensRes.data.result)?tokensRes.data.result:[];
+    buildTokenUuid=tokens[0]?.build_token_uuid||null;
+    if(!buildTokenUuid) {
+      throw new Error('No Cloudflare Workers Builds token found on account '+selected.alias+'. Create a Workers Builds token in Cloudflare Dashboard or pass build_token_uuid.');
+    }
+  }
+
+  // 4. Reuse existing matching trigger or create a new Git-connected build trigger
+  const existingTriggersRes=await providerRequest(ctx.fetcher,base+'/builds/workers/'+encodeURIComponent(externalScriptId)+'/triggers',buildsAuth.token);
+  const existingTriggers=existingTriggersRes.ok&&existingTriggersRes.data?.success===true&&Array.isArray(existingTriggersRes.data.result)?existingTriggersRes.data.result:[];
+  const matchedTrigger=existingTriggers.find(t=>{
+    const connUuid=t?.repo_connection?.repo_connection_uuid;
+    const sameRepo=connUuid===repoConnectionUuid||(
+      String(t?.repo_connection?.provider_account_name||'').toLowerCase()===owner.toLowerCase()&&
+      String(t?.repo_connection?.repo_name||'').toLowerCase()===repoName.toLowerCase()
+    );
+    const sameBranch=!Array.isArray(t?.branch_includes)||t.branch_includes.length===0||t.branch_includes.includes(branch);
+    return sameRepo&&sameBranch;
+  });
+
+  let triggerUuid=matchedTrigger?.trigger_uuid||null;
+  let triggerCreated=false;
+  const branchIncludes=Array.isArray(a.branch_includes)&&a.branch_includes.length>0?a.branch_includes:[branch];
+  const branchExcludes=Array.isArray(a.branch_excludes)?a.branch_excludes:[];
+  if(!triggerUuid) {
+    const createTrigRes=await providerRequest(ctx.fetcher,base+'/builds/triggers',buildsAuth.token,{
+      method:'POST',
+      body:{
+        external_script_id:externalScriptId,
+        trigger_name:a.trigger_name?String(a.trigger_name).trim():`${scriptId} (${branch})`,
+        build_token_uuid:buildTokenUuid,
+        build_command:a.build_command!==undefined?String(a.build_command):'',
+        deploy_command:a.deploy_command!==undefined?String(a.deploy_command):'npx wrangler deploy',
+        non_production_deploy_command:a.non_production_deploy_command!==undefined?String(a.non_production_deploy_command):'npx wrangler versions upload',
+        root_directory:a.root_directory!==undefined?String(a.root_directory):'/',
+        branch_includes:branchIncludes,
+        branch_excludes:branchExcludes,
+        repo_connection_uuid:repoConnectionUuid,
+      },
+    });
+    if(!createTrigRes.ok||createTrigRes.data?.success!==true||!createTrigRes.data?.result?.trigger_uuid) {
+      const msg=createTrigRes.data?.errors?.[0]?.message||('HTTP '+createTrigRes.status);
+      throw cloudflareBuildsError(selected.alias,'Workers Builds trigger creation',createTrigRes.status,msg);
+    }
+    triggerUuid=createTrigRes.data.result.trigger_uuid;
+    triggerCreated=true;
+  }
+
+  // 5. Trigger initial Git-connected build (unless trigger_build is false)
+  let build=null;
+  if(a.trigger_build!==false) {
+    const buildRes=await providerRequest(ctx.fetcher,base+'/builds/triggers/'+encodeURIComponent(triggerUuid)+'/builds',buildsAuth.token,{
+      method:'POST',
+      body:{branch},
+    });
+    if(!buildRes.ok||buildRes.data?.success!==true) {
+      const msg=buildRes.data?.errors?.[0]?.message||('HTTP '+buildRes.status);
+      throw cloudflareBuildsError(selected.alias,'Workers Builds initial build trigger',buildRes.status,msg);
+    }
+    const b=buildRes.data.result||{};
+    build={
+      build_uuid:b.build_uuid??null,
+      status:b.status??null,
+      created_on:b.created_on??null,
+    };
+  }
+
+  return {
+    operation:'cloudflare_worker_git_deploy',
+    account:selected.alias,
+    cloudflare_account_id:id,
+    token_source:buildsAuth.source,
+    script_id:scriptId,
+    worker_created:workerCreated,
+    external_script_id:externalScriptId,
+    repository:`${owner}/${repoName}`,
+    branch,
+    repo_connection_uuid:repoConnectionUuid,
+    trigger_uuid:triggerUuid,
+    trigger_created:triggerCreated,
+    build,
+  };
+}
 async function cloudflareWorkerBuilds(a,_db,p,ctx) {
   const selected=resolveProviderAccount(ctx.env,p,'cloudflare',a.account);
   const id=resolveCloudflareAccountId(ctx,selected,a.account_id);
   const workerTag=await resolveWorkerTag(ctx,selected,id,a);
+  const buildsAuth=resolveCloudflareBuildsToken(ctx,selected);
   const limit=a.limit??20;
-  const payload=await providerGet(ctx.fetcher,'https://api.cloudflare.com/client/v4/accounts/'+encodeURIComponent(id)+'/builds/workers/'+encodeURIComponent(workerTag)+'/builds',selected.token);
-  if(payload.success!==true)throw new Error('Cloudflare Workers Builds query failed');
+  const res=await providerRequest(ctx.fetcher,'https://api.cloudflare.com/client/v4/accounts/'+encodeURIComponent(id)+'/builds/workers/'+encodeURIComponent(workerTag)+'/builds',buildsAuth.token);
+  if(!res.ok||res.data?.success!==true) {
+    const msg=res.data?.errors?.[0]?.message||('HTTP '+res.status);
+    throw cloudflareBuildsError(selected.alias,'Workers Builds query',res.status,msg);
+  }
+  const payload=res.data;
   return {
     account:selected.alias,
     cloudflare_account_id:id,
@@ -475,24 +745,30 @@ async function cloudflareWorkerBuilds(a,_db,p,ctx) {
 async function cloudflareWorkerBuildTrigger(a,_db,p,ctx) {
   const selected=resolveProviderAccount(ctx.env,p,'cloudflare',a.account);
   const id=resolveCloudflareAccountId(ctx,selected,a.account_id);
+  const buildsAuth=resolveCloudflareBuildsToken(ctx,selected);
   let triggerUuid=a.trigger_uuid;
   const branch=a.branch?String(a.branch).trim():'main';
   if(!triggerUuid) {
     const workerTag=await resolveWorkerTag(ctx,selected,id,a);
-    const trigPayload=await providerGet(ctx.fetcher,'https://api.cloudflare.com/client/v4/accounts/'+encodeURIComponent(id)+'/builds/workers/'+encodeURIComponent(workerTag)+'/triggers',selected.token);
-    if(trigPayload.success!==true||!Array.isArray(trigPayload.result)||trigPayload.result.length===0)
+    const trigRes=await providerRequest(ctx.fetcher,'https://api.cloudflare.com/client/v4/accounts/'+encodeURIComponent(id)+'/builds/workers/'+encodeURIComponent(workerTag)+'/triggers',buildsAuth.token);
+    if(!trigRes.ok||trigRes.data?.success!==true) {
+      const msg=trigRes.data?.errors?.[0]?.message||('HTTP '+trigRes.status);
+      throw cloudflareBuildsError(selected.alias,'Workers Build triggers query',trigRes.status,msg);
+    }
+    const trigPayload=trigRes.data;
+    if(!Array.isArray(trigPayload.result)||trigPayload.result.length===0)
       throw new Error('No Cloudflare Workers Build triggers found for worker');
     const match=trigPayload.result.find(t=>Array.isArray(t.branch_includes)?t.branch_includes.includes(branch):true)||trigPayload.result[0];
     triggerUuid=match?.trigger_uuid;
   }
   if(!triggerUuid||!ID.test(triggerUuid))throw new Error('Valid trigger_uuid required');
-  const res=await providerRequest(ctx.fetcher,'https://api.cloudflare.com/client/v4/accounts/'+encodeURIComponent(id)+'/builds/triggers/'+encodeURIComponent(triggerUuid)+'/builds',selected.token,{
+  const res=await providerRequest(ctx.fetcher,'https://api.cloudflare.com/client/v4/accounts/'+encodeURIComponent(id)+'/builds/triggers/'+encodeURIComponent(triggerUuid)+'/builds',buildsAuth.token,{
     method:'POST',
     body:{branch},
   });
   if(!res.ok||res.data?.success!==true) {
     const msg=res.data?.errors?.[0]?.message||'Cloudflare Workers Build trigger failed';
-    throw new Error('Cloudflare Workers Build trigger failed (HTTP '+res.status+': '+msg+')');
+    throw cloudflareBuildsError(selected.alias,'Workers Build trigger',res.status,msg);
   }
   const b=res.data.result||{};
   return {
@@ -509,9 +785,10 @@ async function cloudflareWorkerBuildTrigger(a,_db,p,ctx) {
 async function cloudflareBuildLogs(a,_db,p,ctx) {
   const selected=resolveProviderAccount(ctx.env,p,'cloudflare',a.account);
   const id=resolveCloudflareAccountId(ctx,selected,a.account_id);
+  const buildsAuth=resolveCloudflareBuildsToken(ctx,selected);
   if(!a.build_uuid||!ID.test(a.build_uuid))throw new Error('Valid build_uuid required');
   const tailLines=a.tail_lines??200;
-  const raw=await providerGetTextOrJson(ctx.fetcher,'https://api.cloudflare.com/client/v4/accounts/'+encodeURIComponent(id)+'/builds/builds/'+encodeURIComponent(a.build_uuid)+'/logs',selected.token);
+  const raw=await providerGetTextOrJson(ctx.fetcher,'https://api.cloudflare.com/client/v4/accounts/'+encodeURIComponent(id)+'/builds/builds/'+encodeURIComponent(a.build_uuid)+'/logs',buildsAuth.token);
   let lines=[];
   if(raw.kind==='json') {
     const payload=raw.data;
@@ -656,6 +933,9 @@ export const providerTools=[
   tool('atax_cloudflare_worker_inspect','Inspect a Cloudflare Worker active deployments, recent versions, and workers.dev subdomain status.','atax:cloudflare:read',accountSchema({account_id:{type:'string',maxLength:128},script_id:{type:'string',maxLength:128},version_limit:{type:'integer',minimum:1,maximum:20}},['script_id']),cloudflareWorkerInspect),
   tool('atax_cloudflare_worker_secrets_list','List secret names and types on a Cloudflare Worker script without exposing secret values.','atax:cloudflare:read',accountSchema({account_id:{type:'string',maxLength:128},script_id:{type:'string',maxLength:128}},['script_id']),cloudflareWorkerSecretsList),
   tool('atax_cloudflare_worker_secret_delete','Delete a named secret from a Cloudflare Worker script.','atax:write',accountSchema({account_id:{type:'string',maxLength:128},script_id:{type:'string',maxLength:128},secret_name:{type:'string',maxLength:128}},['script_id','secret_name']),cloudflareWorkerSecretDelete),
+  tool('atax_cloudflare_worker_delete','Delete a Cloudflare Worker script (refuses deleting "atax" unless allow_atax_self_delete is true) and optionally verify deletion.','atax:write',accountSchema({account_id:{type:'string',maxLength:128},script_id:{type:'string',maxLength:128},force:{type:'boolean'},verify_deletion:{type:'boolean'},allow_atax_self_delete:{type:'boolean'}},['script_id']),cloudflareWorkerDelete),
+  tool('atax_cloudflare_worker_triggers_list','List Cloudflare Workers Builds Git triggers configured for a Worker tag or script_id.','atax:cloudflare:read',accountSchema({account_id:{type:'string',maxLength:128},worker_tag:{type:'string',maxLength:128},script_id:{type:'string',maxLength:128}}),cloudflareWorkerTriggersList),
+  tool('atax_cloudflare_worker_git_deploy','Create (if missing) a Cloudflare Worker connected to a GitHub repository via Workers Builds (not manual upload), attach its Git build trigger, and launch the initial repo-backed build/deployment.','atax:write',accountSchema({account_id:{type:'string',maxLength:128},script_id:{type:'string',maxLength:128},repository:{type:'string',minLength:3,maxLength:205},branch:{type:'string',minLength:1,maxLength:120},github_account:{type:'string',maxLength:48},provider_account_id:{type:'string',maxLength:64},repo_id:{type:'string',maxLength:64},trigger_name:{type:'string',maxLength:120},build_command:{type:'string',maxLength:512},deploy_command:{type:'string',maxLength:512},non_production_deploy_command:{type:'string',maxLength:512},root_directory:{type:'string',maxLength:256},branch_includes:{type:'array',maxItems:20,items:{type:'string',minLength:1,maxLength:120}},branch_excludes:{type:'array',maxItems:20,items:{type:'string',minLength:1,maxLength:120}},build_token_uuid:{type:'string',maxLength:128},trigger_build:{type:'boolean'}},['repository']),cloudflareWorkerGitDeploy),
   tool('atax_cloudflare_worker_builds_list','List Cloudflare Workers Builds for a Worker tag or script_id.','atax:cloudflare:read',accountSchema({account_id:{type:'string',maxLength:128},worker_tag:{type:'string',maxLength:128},script_id:{type:'string',maxLength:128},limit:{type:'integer',minimum:1,maximum:50}}),cloudflareWorkerBuilds),
   tool('atax_cloudflare_worker_build_trigger','Trigger a new Cloudflare Workers Build for a trigger_uuid, worker_tag, or script_id.','atax:github:create',accountSchema({account_id:{type:'string',maxLength:128},trigger_uuid:{type:'string',maxLength:128},worker_tag:{type:'string',maxLength:128},script_id:{type:'string',maxLength:128},branch:{type:'string',maxLength:120}}),cloudflareWorkerBuildTrigger),
   tool('atax_cloudflare_build_logs_get','Read bounded Cloudflare Workers Build logs for a build_uuid.','atax:cloudflare:read',accountSchema({account_id:{type:'string',maxLength:128},build_uuid:{type:'string',maxLength:128},tail_lines:{type:'integer',minimum:1,maximum:500}},['build_uuid']),cloudflareBuildLogs),
