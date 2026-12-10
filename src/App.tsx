@@ -17,7 +17,7 @@ import { BrainsView } from './components/BrainsView';
 import { SkillCatalogView } from './components/SkillCatalogView';
 import { WorkflowsView } from './components/WorkflowsView';
 import { WorkSocketsView } from './components/WorkSocketsView';
-import { ActiveWorkersView } from './components/ActiveWorkersView';
+import { AtaxDeploymentsView } from './components/AtaxDeploymentsView';
 import { IntelligenceRouterView } from './components/IntelligenceRouterView';
 import { SettingsView } from './components/SettingsView';
 import { ATAXThemeProvider } from './theme/ATAXTheme';
