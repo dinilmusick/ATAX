@@ -121,6 +121,7 @@ export function createAppSupervisor({
   registerEndpoint,
   updateEndpointHealth,
   deregisterEndpoints,
+  resolveGitAuth = null,
   fetcher = fetch,
   hostEnv = process.env,
   healthIntervalMs = HEALTH_POLL_INTERVAL_MS,
@@ -408,17 +409,31 @@ export function createAppSupervisor({
 
     const onLog = (stream, text) => pushLog(rec, stream, text);
 
+    let gitAuth = null;
+    if (typeof resolveGitAuth === 'function') {
+      try {
+        const resolved = await resolveGitAuth(rec.spec.repo_url);
+        if (resolved && resolved.authenticated && resolved.host && resolved.extraHeader) {
+          gitAuth = resolved;
+        }
+      } catch {
+        gitAuth = null;
+      }
+    }
+    const withGitAuth = (args) =>
+      gitAuth ? ['-c', `http.${gitAuth.host}.extraheader=${gitAuth.extraHeader}`, ...args] : args;
+
     let code = 0;
     if (!fs.existsSync(path.join(rec.appDir, '.git'))) {
-      code = await runCommandIsolated('git', ['clone', rec.spec.repo_url, rec.appDir], path.dirname(rec.appDir), isolatedEnv, 300_000, onLog);
+      code = await runCommandIsolated('git', withGitAuth(['clone', rec.spec.repo_url, rec.appDir]), path.dirname(rec.appDir), isolatedEnv, 300_000, onLog);
     } else {
-      code = await runCommandIsolated('git', ['fetch', '--all', '--prune'], rec.appDir, isolatedEnv, 120_000, onLog);
+      code = await runCommandIsolated('git', withGitAuth(['fetch', '--all', '--prune']), rec.appDir, isolatedEnv, 120_000, onLog);
     }
     if (code === 0) {
       code = await runCommandIsolated('git', ['checkout', rec.spec.ref || 'main'], rec.appDir, isolatedEnv, 60_000, onLog);
     }
     if (code === 0) {
-      await runCommandIsolated('git', ['pull', '--ff-only'], rec.appDir, isolatedEnv, 120_000, onLog);
+      await runCommandIsolated('git', withGitAuth(['pull', '--ff-only']), rec.appDir, isolatedEnv, 120_000, onLog);
     }
     if (code !== 0) {
       rec.state = 'failed';
@@ -517,7 +532,7 @@ export function createAppSupervisor({
     }
 
     if (spec.desired_state === 'running') {
-      if (deployChanged || !rec.child || rec.state === 'stopped' || rec.state === 'failed') {
+      if (deployChanged || (!rec.child && rec.state !== 'failed' && rec.state !== 'provisioning')) {
         if (rec.child) {
           rec.state = 'stopping';
           await flushState(rec);
