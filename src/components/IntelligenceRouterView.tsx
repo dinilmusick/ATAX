@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Check, RefreshCw, Save, X } from 'lucide-react';
+import { AlertTriangle, Check, Cpu, RefreshCw, Save, X } from 'lucide-react';
 import type { IntelligenceModelsSubstrateResponse, IntelligenceRouterModelRecord } from '../types/substrate';
 import { DndTileGrid, SortableTile } from './DndTileGrid';
 import { Button } from './ui/Button';
@@ -204,19 +204,14 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange }: Intelli
                 title={`${model.displayName} — double-click to edit intelligence profile`}
                 ariaLabel={`${model.displayName}, ${model.providers?.length ?? 1} provider variants, ${unscored ? 'not scored yet' : fingerprint(model)}`}
                 className="text-[var(--atax-theme-node-text)] border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)]"
-                header={
-                  <>
-                    <span className="truncate text-[10px] font-mono text-[var(--atax-theme-text-muted)]">{model.providers?.map(p=>p.providerId).join(' · ') || model.providerId}</span>
-                    {unscored && <span className="rounded-sm border border-[var(--atax-theme-accent)] px-1 py-0.5 text-[8px] uppercase text-[var(--atax-theme-accent)]">Not scored yet</span>}<span className="rounded-sm border border-emerald-500/50 px-1 py-0.5 text-[8px] uppercase text-emerald-300">Live provider</span>
-                  </>
-                }
+                header={null}
                 body={
-                  <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-2">
-                    <div className="text-center text-xs font-semibold leading-tight">{model.displayName}</div>
-                    <div className="text-center text-[9px] font-mono text-[var(--atax-theme-text-muted)]">{fingerprint(model)}</div>
-                    <div className="flex flex-wrap justify-center gap-1">
-                      {(model.domainTags ?? []).slice(0,3).map(tag=><span key={tag} className="rounded-sm border border-[var(--atax-theme-node-border)] px-1 py-0.5 text-[8px]">{tag}</span>)}
+                  <div className="flex h-full w-full flex-col justify-center gap-2 px-3 py-3">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Cpu className="w-4 h-4 shrink-0 text-[var(--atax-theme-accent)]" />
+                      <div className="truncate text-xs font-semibold">{model.displayName}</div>
                     </div>
+                    <div className="text-[10px] font-mono text-[var(--atax-theme-text-muted)]">{fingerprint(model)}</div>
                   </div>
                 }
               />
