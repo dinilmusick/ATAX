@@ -71,7 +71,7 @@ export function AtaxDeploymentsView({ refreshTick, onLoadingChange }: AtaxDeploy
 
   useEffect(() => {
     void loadDeployments();
-  }, [loadWorkers, refreshTick]);
+  }, [loadDeployments, refreshTick]);
 
   const { connected: realtimeConnected } = useSubstrateEvents({
     tables: ['atax_workers', 'atax_work_triggers'],
@@ -198,7 +198,7 @@ export function AtaxDeploymentsView({ refreshTick, onLoadingChange }: AtaxDeploy
                 </td>
               </tr>
             ) : (
-              filteredWorkers.map((w: AtaxDeploymentRecord) => (
+              filteredDeployments.map((w: AtaxDeploymentRecord) => (
                 <tr
                   key={w.deploymentId}
                   className="border-b border-[var(--atax-theme-node-border)]/50 hover:bg-[var(--atax-theme-canvas-panel-strong)]/40"
