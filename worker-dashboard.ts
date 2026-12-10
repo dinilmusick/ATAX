@@ -7,6 +7,7 @@ import {
 import { createSubstrateService } from './server/supabaseSubstrate.ts';
 import { createSubstrateEventsResponse } from './server/supabaseRealtimeBridge.ts';
 import { canonicalizeAppUrl, createAtaxWorkerRegistry } from './server/ataxWorkerRegistry';
+import { buildWorkerRuntimeHeartbeatMetadata } from './server/ataxWorkerBalancer';
 import { executeAtaxWorkTrigger, spawnAndRoamAgents, syncInferenceCapacity } from './server/ataxInferenceTrickle';
 import { executeStoredTaskWorkflow } from './server/taskWorkflowService.ts';
 import { inspectSupabaseConnection, createVaultService } from './server/supabaseVault.ts';
@@ -95,8 +96,9 @@ export function createDashboardWorker(
   const mcpHandler = createMcpHandler();
   let workerState: { workerId: string; db: any; lastCapacitySync: number; lastHeartbeatAt: number } | null = null;
   let workerRegistration: Promise<void> | null = null;
+  let activeWorkTriggers = 0;
 
-  const ensureWorkerRegistered = async (env: Record<string, unknown>) => {
+  const ensureWorkerRegistered = async (env: Record<string, unknown>, cfColo?: string | null) => {
     const rawAppUrl = String(env.APP_URL || '').trim();
     if (!rawAppUrl) return;
     if (workerRegistration) return workerRegistration;
@@ -105,10 +107,11 @@ export function createDashboardWorker(
       const appUrl = canonicalizeAppUrl(rawAppUrl);
       const db = await openControlPlaneLedger(env);
       const registry = createAtaxWorkerRegistry(db);
+      const runtimeMeta = buildWorkerRuntimeHeartbeatMetadata(env, { appUrl, cfColo });
       const existing = workerState?.workerId
-        ? await registry.heartbeat(workerState.workerId).catch(() => null)
+        ? await registry.heartbeat(workerState.workerId, activeWorkTriggers, runtimeMeta).catch(() => null)
         : null;
-      const worker = existing || await registry.register(appUrl, { runtime: 'cloudflare-worker', appUrl });
+      const worker = existing || await registry.register(appUrl, runtimeMeta);
       workerState = { workerId: worker.worker_id, db, lastCapacitySync: workerState?.lastCapacitySync ?? 0, lastHeartbeatAt: Date.now() };
       if (Date.now() - workerState.lastCapacitySync > 3 * 60 * 60 * 1000) {
         const lease = await db.rpc('atax_inference_sync_lease_claim_v1', {
@@ -143,9 +146,14 @@ export function createDashboardWorker(
     async fetch(request: Request, env: Record<string, unknown> = {}, ctx?: unknown) {
       const url = new URL(request.url);
 
+      const requestCfColo =
+        typeof (request as Request & { cf?: { colo?: unknown } }).cf?.colo === 'string'
+          ? String((request as Request & { cf?: { colo?: string } }).cf?.colo)
+          : null;
+
       if (url.pathname === '/internal/atax/work-trigger' && request.method === 'POST') {
         if (String(env.APP_URL || '').trim()) {
-          await ensureWorkerRegistered(env);
+          await ensureWorkerRegistered(env, requestCfColo);
         }
         if (!workerState) return json({ error: 'Worker is not registered' }, 503);
         let body: Record<string, unknown>;
@@ -166,15 +174,20 @@ export function createDashboardWorker(
             dispatch_token_in: dispatchToken,
           });
           if (!claim?.claimed) return json({ error: 'Trigger unavailable', reason: claim?.reason }, 409);
-          const result = await executeAtaxWorkTrigger(env, claim.trigger, workerState.workerId);
-          return json(result, result.ok ? 200 : 502);
+          activeWorkTriggers += 1;
+          try {
+            const result = await executeAtaxWorkTrigger(env, claim.trigger, workerState.workerId);
+            return json(result, result.ok ? 200 : 502);
+          } finally {
+            activeWorkTriggers = Math.max(0, activeWorkTriggers - 1);
+          }
         } catch (error) {
           return json({ error: error instanceof Error ? error.message : 'Work Trigger execution failed' }, 502);
         }
       }
 
       if (String(env.APP_URL || '').trim()) {
-        const task = ensureWorkerRegistered(env).catch(() => undefined);
+        const task = ensureWorkerRegistered(env, requestCfColo).catch(() => undefined);
         const execCtx = ctx as { waitUntil?: (promise: Promise<unknown>) => void } | undefined;
         if (execCtx && typeof execCtx.waitUntil === 'function') {
           execCtx.waitUntil(task);
