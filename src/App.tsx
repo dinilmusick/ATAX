@@ -25,7 +25,7 @@ import { ATAXThemeProvider } from './theme/ATAXTheme';
 const TAB_ICONS = {
   visions: Brain,
   worksockets: Activity,
-  workers: Server,
+  deployments: Server,
   intelligence: Gauge,
   skills: BookOpen,
   workflows: Workflow,
@@ -113,7 +113,7 @@ function AppContent() {
         {activeTab === 'worksockets' && (
           <WorkSocketsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}
-        {activeTab === 'workers' && (
+        {activeTab === 'deployments' && (
           <ActiveWorkersView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}
         {activeTab === 'intelligence' && (
