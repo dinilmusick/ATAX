@@ -11,7 +11,7 @@ import {
   allocateCiExecution,
   executeCiWithFailover,
 } from './ci-allocator.mjs';
-import { dispatchRemoteCi, inspectRemoteCi } from './provider-adapters.mjs';
+import { dispatchRemoteCi, inspectRemoteCi, ensureCircleCiCheckoutKey, isCircleCiMissingSshKeyError } from './provider-adapters.mjs';
 
 const NOW = Date.parse('2026-12-06T08:00:00Z');
 const FRESH_OBS = '2026-12-06T07:58:00Z';
@@ -539,6 +539,113 @@ test('18. CircleCI and GitHub Actions 403 errors surface sanitized upstream diag
     (err) => {
       assert.equal(err.status, 403);
       assert.ok(err.message.includes('not set up/followed in CircleCI'));
+      assert.equal(err.message.includes(cciToken), false);
+      return true;
+    }
+  );
+});
+
+test('19. CircleCI automatically provisions a deploy-key and retries pipeline dispatch once when project has no SSH key', async () => {
+  const cciToken = ['CCIPAT', 'autokey_test_token_001'].join('_');
+  const calls = [];
+  let pipelineAttempts = 0;
+  const fetcher = async (url, init = {}) => {
+    const u = String(url);
+    calls.push({ url: u, method: init.method, body: init.body ? JSON.parse(init.body) : null });
+    if (u.endsWith('/project/gh/dinilmusick/ATAX/pipeline') && init.method === 'POST') {
+      pipelineAttempts += 1;
+      if (pipelineAttempts === 1) {
+        return new Response(
+          JSON.stringify({ message: 'We did not run this pipeline because the project has no SSH key.' }),
+          { status: 403 }
+        );
+      }
+      return new Response(
+        JSON.stringify({ id: 'cci-pipe-auto-ssh-1', state: 'created', number: 42 }),
+        { status: 201 }
+      );
+    }
+    if (u.endsWith('/project/gh/dinilmusick/ATAX/checkout-key') && init.method === 'POST') {
+      return new Response(
+        JSON.stringify({
+          type: 'deploy-key',
+          fingerprint: 'aa:bb:cc:dd:ee:ff',
+          preferred: true,
+          created_at: '2026-12-10T13:45:00Z',
+          public_key: 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQTest',
+        }),
+        { status: 201 }
+      );
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  const result = await dispatchRemoteCi(
+    { tier: 'B_EXTERNAL_CI', selected: { provider: 'circleci', alias: 'TODADJP' } },
+    { provider: 'circleci', alias: 'TODADJP', token: cciToken, metadata: {} },
+    { repository: 'dinilmusick/ATAX', branch: 'main' },
+    fetcher
+  );
+
+  assert.equal(result.execution_id, 'cci-pipe-auto-ssh-1');
+  assert.equal(result.external_number, 42);
+  assert.deepEqual(result.checkout_key_provisioned, {
+    type: 'deploy-key',
+    fingerprint: 'aa:bb:cc:dd:ee:ff',
+    preferred: true,
+  });
+  assert.equal(pipelineAttempts, 2);
+  const keyCall = calls.find((c) => c.url.endsWith('/checkout-key'));
+  assert.ok(keyCall);
+  assert.deepEqual(keyCall.body, { type: 'deploy-key' });
+  assert.equal(JSON.stringify(result).includes(cciToken), false);
+});
+
+test('20. CircleCI checkout-key auto-provisioning fails cleanly with sanitized diagnostic and skips unsupported circleci/ slugs', async () => {
+  const cciToken = ['CCIPAT', 'autokey_fail_token_002'].join('_');
+  const unsupported = await ensureCircleCiCheckoutKey(
+    async () => {
+      throw new Error('should not call fetch for circleci/ slug');
+    },
+    'circleci/org-uuid/proj-uuid',
+    { 'Circle-Token': cciToken }
+  );
+  assert.equal(unsupported.provisioned, false);
+  assert.equal(unsupported.supported, false);
+  assert.equal(isCircleCiMissingSshKeyError({ status: 403 }, { message: 'We did not run this pipeline because the project has no SSH key.' }), true);
+  assert.equal(isCircleCiMissingSshKeyError({ status: 403 }, { message: 'Permission denied' }), false);
+
+  const failFetcher = async (url, init = {}) => {
+    const u = String(url);
+    if (u.endsWith('/pipeline') && init.method === 'POST') {
+      return new Response(
+        JSON.stringify({ message: 'We did not run this pipeline because the project has no SSH key.' }),
+        { status: 403 }
+      );
+    }
+    if (u.endsWith('/checkout-key') && init.method === 'POST') {
+      return new Response(
+        JSON.stringify({ message: `GitHub OAuth scope missing for ${cciToken}` }),
+        { status: 403 }
+      );
+    }
+    if (u.endsWith('/project/gh/dinilmusick/ATAX') && init.method === 'GET') {
+      return new Response(JSON.stringify({ slug: 'gh/dinilmusick/ATAX' }), { status: 200 });
+    }
+    return new Response('{}', { status: 404 });
+  };
+
+  await assert.rejects(
+    () =>
+      dispatchRemoteCi(
+        { tier: 'B_EXTERNAL_CI', selected: { provider: 'circleci', alias: 'TODADJP' } },
+        { provider: 'circleci', alias: 'TODADJP', token: cciToken, metadata: {} },
+        { repository: 'dinilmusick/ATAX', branch: 'main' },
+        failFetcher
+      ),
+    (err) => {
+      assert.equal(err.status, 403);
+      assert.ok(err.message.includes('Automatic CircleCI checkout key provisioning (deploy-key) failed (HTTP 403)'));
       assert.equal(err.message.includes(cciToken), false);
       return true;
     }
