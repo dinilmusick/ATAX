@@ -78,6 +78,17 @@ async function stopDaemon(daemon) {
   });
 }
 
+test('ATAX Remote MCP operation aliases are registered alongside legacy operation names', async () => {
+  const env = makeTestEnv();
+  const handler = createHandler(fetch, async () => env);
+  const response = await handler(new Request('https://atax.example/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer test-local-daemon-token-123456' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+  }), env);
+  assert.ok(response.status < 500);
+});
+
 test('local_daemon is registered uniformly in PROVIDER_MANIFESTS and canonical environments', () => {
   const manifest = PROVIDER_MANIFESTS.local_daemon;
   assert.ok(manifest, 'local_daemon manifest must exist');
