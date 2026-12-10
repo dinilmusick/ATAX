@@ -22,6 +22,8 @@ import {codeExecutionTools} from './code-execution-tools.mjs';
 import {themeTools, THEME_PACK_GUIDE} from './theme-tools.mjs';
 import {domainSpaceTools} from './domain-space-tools.mjs';
 import {contextTools} from './context-tools.mjs';
+import {attachContextRef} from './context-contract.mjs';
+import {registerActionContext} from './context-service.mjs';
 import {createModuleTools} from './module-tools.mjs';
 import {getVisualState, getWorkingBrain,
   getWorkingBrainSummary, listWorkingBrains, getWorkingBrainActiveContext, routeWorkingBrainMounts, listBrains, listWorkingBrainHistory, collectGlobalPromotions} from './visual-store.mjs';
@@ -366,7 +368,9 @@ async function authenticate(request,env, fetcher=fetch, jwksCache=null){
     if(/^[a-f0-9]{64}$/.test(target)&&timingEq(digest,Uint8Array.from(target.match(/../g),x=>parseInt(x,16)))){
       const id=String(env.MCP_SHARED_SUBJECT||'atax-mcp-operator');
       if(!/^[\w.@:-]{3,120}$/.test(id))throw new Error('Invalid configured subject');
-      return {id,authMethod:'shared',scopes:new Set(String(env.MCP_SHARED_SCOPES||'atax:read').split(/\s+/))};
+      const rawClientId=String(request.headers.get('x-atax-client-id')||'').trim();
+      const clientId=/^[A-Za-z0-9_.:-]{1,120}$/.test(rawClientId)?rawClientId:'';
+      return {id,clientId,authMethod:'shared',scopes:new Set(String(env.MCP_SHARED_SCOPES||'atax:read').split(/\s+/))};
     }
   }
   if(!env.MCP_AUTH_JWKS_URL||!env.MCP_AUTH_ISSUER||!env.MCP_AUTH_AUDIENCE)return null;
@@ -414,7 +418,8 @@ async function authenticate(request,env, fetcher=fetch, jwksCache=null){
   }
   // ATAX cares about authorized work, not which app supplies the external agent.
   // Per-task claim tokens enforce ownership without naming Claude or Gemini.
-  return {id:claims.sub,authMethod:'jwt',scopes};
+  const clientId=typeof claims.client_id==='string'&&claims.client_id?claims.client_id:(typeof claims.azp==='string'?claims.azp:'');
+  return {id:claims.sub,clientId,authMethod:'jwt',scopes};
 }
 function allowedOrigin(req, env){
   const origin=req.headers.get('origin'); if(!origin)return true;
@@ -512,9 +517,31 @@ async function runCall(name,args,principal,env,fetcher,options={}){
       cortexState = null;
     }
     const wrapped = withPreemptiveGuidance(effectiveToolName, effectiveArgs, result, { queueState, cortexState });
-    const rawText=JSON.stringify(wrapped.payload);
+    let payloadWithRef = wrapped.payload;
+    const isEligibleForAutoContextRef =
+      effectiveToolName !== 'operations.list' &&
+      effectiveToolName !== 'atax_context_get' &&
+      effectiveToolName !== 'atax_context_action_register' &&
+      !payloadWithRef?.context_ref;
+    if (isEligibleForAutoContextRef && principal?.id) {
+      try {
+        const registered = await registerActionContext({
+          actionName: effectiveToolName,
+          actionResult: result,
+          actionArgs: effectiveArgs,
+          workingBrainId: cortexState?.workingBrain?.id || null,
+          principal,
+          db: fetcher === fetch ? db : null,
+          env,
+        });
+        payloadWithRef = attachContextRef(payloadWithRef, registered.context_ref);
+      } catch (ctxErr) {
+        console.warn('[mcp:context:register]', ctxErr instanceof Error ? ctxErr.message : String(ctxErr));
+      }
+    }
+    const rawText=JSON.stringify(payloadWithRef);
     const safeText=scrubSecrets(rawText,env);
-    const safePayload=safeText===rawText?wrapped.payload:JSON.parse(safeText);
+    const safePayload=safeText===rawText?payloadWithRef:JSON.parse(safeText);
     const {_guidance: safeGuidance, _cortex: safeCortex, ...safeResult} = safePayload;
     return {
       content:[{type:'text',text:safeText}],
@@ -721,7 +748,7 @@ export function createHandler(fetcher=(u,i)=>fetch(u,i),configLoader=loadMcpRunt
     const headers=new Headers(response.headers);
     headers.set('Access-Control-Allow-Origin',origin);
     headers.set('Access-Control-Allow-Methods','POST, GET, OPTIONS');
-    headers.set('Access-Control-Allow-Headers','Authorization, Content-Type, Mcp-Protocol-Version, Mcp-Session-Id');
+    headers.set('Access-Control-Allow-Headers','Authorization, Content-Type, Mcp-Protocol-Version, Mcp-Session-Id, X-Atax-Client-Id');
     headers.set('Access-Control-Max-Age','600');
     headers.set('Vary','Origin');
     return new Response(response.body,{status:response.status,headers});
