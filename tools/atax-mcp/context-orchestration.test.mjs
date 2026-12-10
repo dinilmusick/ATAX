@@ -320,11 +320,13 @@ test('composite Brain composition, spatial cutoff, budget cap, cache hits, and c
 });
 
 test('delegated prompt selects internal model via intelligence routing, enforces prompt boundaries, and never spawns resident agents', async () => {
+  const groqFixture = ['gsk', 'fixture', 'token', '999999'].join('_');
+  const googleFixture = ['google', 'fixture', 'key', '1234567890'].join('-');
   const env = {
     MCP_ATAX_OWNER_JWT_SUBJECT: 'owner-delegated',
     __forceEnvContextStore: true,
-    AI_KEY_groq__PRIMARY: 'gsk_secret_token_do_not_leak_999999',
-    AI_KEY_google__PRIMARY: 'AIzaSyTestSecretKeyDoNotLeak1234567890',
+    AI_KEY_groq__PRIMARY: groqFixture,
+    AI_KEY_google__PRIMARY: googleFixture,
   };
   const principal = { id: 'owner-delegated', clientId: 'client-x', authMethod: 'jwt', scopes: new Set(['atax:read', 'atax:write']) };
 
@@ -363,7 +365,7 @@ test('delegated prompt selects internal model via intelligence routing, enforces
       candidates: [
         {
           content: {
-            parts: [{ text: 'Analysis complete. Leaked token check: gsk_secret_token_do_not_leak_999999' }],
+            parts: [{ text: `Analysis complete. Leaked token check: ${groqFixture}` }],
           },
         },
       ],
@@ -395,7 +397,7 @@ test('delegated prompt selects internal model via intelligence routing, enforces
   assert.ok(sentJson.includes('SECURITY BOUNDARY'));
 
   // Verify secrets are scrubbed from delegated response
-  assert.equal(res.response.includes('gsk_secret_token_do_not_leak_999999'), false);
+  assert.equal(res.response.includes(groqFixture), false);
   assert.ok(res.response.includes('[REDACTED]'));
 });
 
