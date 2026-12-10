@@ -38,6 +38,11 @@ async function sha256Hex(text) {
 }
 
 async function authorizeLocalWorker(req, env, fetcher, authenticate, jwksCache, store) {
+  if (typeof env?.__isSettingsSessionAuthenticated === 'function') {
+    const dashboardSessionOk = await env.__isSettingsSessionAuthenticated(req).catch(() => false);
+    if (dashboardSessionOk) return true;
+  }
+
   const header = req.headers.get('authorization') || '';
   const bearer = /^Bearer [\x21-\x7E]{8,8192}$/.test(header) ? header.slice(7) : '';
 
