@@ -35,8 +35,15 @@ const tool = (name, description, scope, inputSchema, invoke) => ({
   invoke: async (a, db, p, ctx) => {
     const result = await invoke(a, db, p, ctx);
     if (
+      name === 'atax_capability_delete' &&
+      !db?.__isLocalVisualOverlay &&
+      a?.capability !== undefined
+    ) {
+      await deleteCapabilityBackup({ capabilitySlug: String(a.capability), principal: p, ctx });
+    } else if (
       name.startsWith(CAPABILITY_MUTATION_PREFIX) &&
       !CAPABILITY_READ_MUTATIONS.has(name) &&
+      name !== 'atax_capability_endpoint_invoke' &&
       !db?.__isLocalVisualOverlay &&
       a?.capability !== undefined
     ) {
@@ -151,6 +158,39 @@ async function syncCapabilityBackup({ capabilitySlug, db, principal, ctx }) {
     message: \`backup: document capability \${slug}\`,
   });
   return { repository, manifestPath: \`\${base}/capability.json\`, readmePath: \`\${base}/README.md\` };
+}
+
+async function deleteCapabilityBackup({ capabilitySlug, principal, ctx }) {
+  const account = getAtaxGitHubAccount();
+  if (!account?.configured || !account.capabilitiesRepoFullName || !account.alias) {
+    throw new Error('ATAX capability backup is not configured');
+  }
+  const selected = resolveProviderAccount(ctx?.env || {}, principal, 'github', account.alias);
+  const repository = account.capabilitiesRepoFullName;
+  const slug = String(capabilitySlug || '');
+  assertSlug(slug);
+  const fetcher = ctx?.fetcher || fetch;
+  for (const path of [\`capabilities/\${slug}/capability.json\`, \`capabilities/\${slug}/README.md\`]) {
+    const url = \`https://api.github.com/repos/\${repository}/contents/\${path}\`;
+    const get = await fetcher(url + '?ref=main', {
+      headers: { authorization: \`Bearer \${selected.token}\`, accept: 'application/vnd.github+json' },
+    });
+    if (get.status === 404) continue;
+    if (!get.ok) throw new Error(\`Capability backup lookup failed (HTTP \${get.status})\`);
+    const data = await get.json();
+    if (!data?.sha) continue;
+    const del = await fetcher(url, {
+      method: 'DELETE',
+      headers: {
+        authorization: \`Bearer \${selected.token}\`,
+        accept: 'application/vnd.github+json',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({message:\`backup: remove capability \${slug}\`,sha:data.sha,branch:'main'}),
+    });
+    if (!del.ok) throw new Error(\`Capability backup delete failed (HTTP \${del.status})\`);
+  }
+  return { repository, slug };
 }
 
 
