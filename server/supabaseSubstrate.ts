@@ -1,6 +1,7 @@
 import { normalizeCapabilityEndpoints } from '../shared/capability-endpoints.mjs';
 import { createHash } from 'node:crypto';
 import { inspectSupabaseConnection, sanitizeVaultMessage } from './supabaseVault.ts';
+import { computeFleetBalanceSummary } from './ataxWorkerBalancer.ts';
 import { listInferenceModels } from '../tools/atax-mcp/provider-adapters.mjs';
 import { buildUnifiedAccounts, isOwnerPrincipal } from '../tools/atax-mcp/provider-accounts.mjs';
 import { INFERENCE_PROVIDER_IDS } from '../tools/atax-mcp/provider-manifests.mjs';
@@ -2910,20 +2911,26 @@ export function createSubstrateService(
     const staleThresholdSeconds = 18000;
     const nowMs = Date.now();
 
-    const [deploymentsRes, triggersRes] = await Promise.all([
+    let [deploymentsRes, triggersRes] = await Promise.all([
       api.selectAll(
-        'atax_workers?select=worker_id,app_url,status,registered_at,last_heartbeat_at,last_used_at,active_invocations,invocation_count,metadata&order=active_invocations.desc,last_heartbeat_at.desc'
+        'atax_workers?select=worker_id,app_url,status,registered_at,last_heartbeat_at,last_used_at,active_invocations,invocation_count,max_concurrency,dispatch_weight,usage_window_started_at,usage_window_invocations,usage_window_units,last_assignment_at,metadata&order=active_invocations.desc,last_heartbeat_at.desc'
       ),
       api.selectAll(
         'atax_work_triggers?select=trigger_id,trigger_type,status,priority,target_worker_id,claimed_worker_id,work_socket_type,work_socket_id,attempt_count,created_at,completed_at&order=created_at.desc&limit=50'
       ),
     ]);
 
+    if (!deploymentsRes.ok && /column|does not exist|schema cache/i.test(String(deploymentsRes.error || ''))) {
+      deploymentsRes = await api.selectAll(
+        'atax_workers?select=worker_id,app_url,status,registered_at,last_heartbeat_at,last_used_at,active_invocations,invocation_count,metadata&order=active_invocations.desc,last_heartbeat_at.desc'
+      );
+    }
+
     if (!deploymentsRes.ok) {
       throw new Error(deploymentsRes.error || 'Unable to read ATAX deployments from Supabase.');
     }
 
-    const allDeployments: AtaxDeploymentRecord[] = deploymentsRes.rows.map((row) => {
+    const baseDeployments: AtaxDeploymentRecord[] = deploymentsRes.rows.map((row) => {
       const deploymentId = String(row.worker_id || '');
       const lastHeartbeatAt = String(row.last_heartbeat_at || '');
       const hbMs = Date.parse(lastHeartbeatAt);
@@ -2933,6 +2940,26 @@ export function createSubstrateService(
       const rawStatus = String(row.status || 'stale');
       const isFresh = heartbeatAgeSeconds !== null && heartbeatAgeSeconds < staleThresholdSeconds;
       const status = rawStatus === 'active' && !isFresh ? 'stale' : rawStatus;
+      const meta = asRecord(row.metadata);
+      const maxConcurrency = Math.max(
+        1,
+        Math.floor(Number(row.max_concurrency ?? meta.max_concurrency ?? 1) || 1)
+      );
+      const dispatchWeight = Math.max(
+        0.001,
+        Number(row.dispatch_weight ?? meta.dispatch_weight ?? 1) || 1
+      );
+      const usageWindowInvocations = Math.max(0, Number(row.usage_window_invocations ?? 0) || 0);
+      const usageWindowUnits = Math.max(0, Number(row.usage_window_units ?? 0) || 0);
+      const region = typeof meta.region === 'string' && meta.region.trim() ? meta.region.trim() : null;
+      const capabilities = Array.isArray(meta.capabilities)
+        ? meta.capabilities.map((c) => String(c).trim()).filter(Boolean)
+        : [];
+      const rawLastDuration = Number(meta.last_duration_ms);
+      const lastDurationMs = Number.isFinite(rawLastDuration) && rawLastDuration >= 0
+        ? Math.round(rawLastDuration)
+        : null;
+
       return {
         deploymentId,
         workerId: deploymentId,
@@ -2945,9 +2972,45 @@ export function createSubstrateService(
         lastUsedAt: typeof row.last_used_at === 'string' ? row.last_used_at : null,
         activeInvocations: Number(row.active_invocations || 0),
         invocationCount: Number(row.invocation_count || 0),
-        metadata: asRecord(row.metadata),
+        maxConcurrency,
+        dispatchWeight,
+        usageWindowStartedAt: typeof row.usage_window_started_at === 'string' ? row.usage_window_started_at : null,
+        usageWindowInvocations,
+        usageWindowUnits,
+        lastAssignmentAt: typeof row.last_assignment_at === 'string' ? row.last_assignment_at : null,
+        region,
+        capabilities,
+        lastDurationMs,
+        metadata: meta,
       };
     });
+
+    const summary = computeFleetBalanceSummary(
+      baseDeployments.map((d) => ({
+        deploymentId: d.deploymentId,
+        status: d.status,
+        eligible: d.eligible,
+        activeInvocations: d.activeInvocations,
+        maxConcurrency: d.maxConcurrency ?? 1,
+        dispatchWeight: d.dispatchWeight ?? 1,
+        usageWindowInvocations: d.usageWindowInvocations ?? 0,
+        usageWindowUnits: d.usageWindowUnits ?? 0,
+      }))
+    );
+
+    const allDeployments: AtaxDeploymentRecord[] = baseDeployments.map((d) => {
+      const m = summary.perDeployment[d.deploymentId];
+      return {
+        ...d,
+        balanceScore: m?.balanceScore ?? 0,
+        capacityShare: m?.capacityShare ?? 0,
+        observedShare: m?.observedShare ?? 0,
+        concurrencyUtilization: m?.concurrencyUtilization ?? 0,
+        saturated: m?.saturated ?? false,
+      };
+    });
+
+    const { perDeployment: _perDeployment, ...fleetBalance } = summary;
 
     const deployments = options.activeOnly
       ? allDeployments.filter((d) => d.status === 'active' && d.eligible)
@@ -2976,8 +3039,8 @@ export function createSubstrateService(
       : [];
 
     return options.includeLegacyWorkersKey
-      ? { deployments, workers: deployments, recentTriggers, staleThresholdSeconds, fetchedAt }
-      : { deployments, recentTriggers, staleThresholdSeconds, fetchedAt };
+      ? { deployments, workers: deployments, recentTriggers, fleetBalance, staleThresholdSeconds, fetchedAt }
+      : { deployments, recentTriggers, fleetBalance, staleThresholdSeconds, fetchedAt };
   }
 
   async function getActiveAtaxDeployments(): Promise<ActiveAtaxDeploymentsSubstrateResponse> {
