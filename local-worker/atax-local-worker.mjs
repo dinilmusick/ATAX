@@ -247,10 +247,26 @@ const remoteConfigAgent = createRemoteConfigAgent({
   inspectCapabilities: () => inspectMachineCapabilities(),
 });
 
+async function resolveGitAuthForRepo(repoUrl) {
+  try {
+    const res = await apiPost('/api/remote/git-auth', {
+      workerId: WORKER_ID,
+      repoUrl,
+    }, { timeoutMs: 12_000 });
+    if (res && res.authenticated && res.host && res.extraHeader) {
+      return res;
+    }
+  } catch {
+    // Fall back to unauthenticated or local git credentials
+  }
+  return { authenticated: false };
+}
+
 const appSupervisor = createAppSupervisor({
   workerId: WORKER_ID,
   workspaceRoot: WORKSPACE_ROOT,
   getEffectiveConfig: () => remoteConfigAgent.getCurrentEffectiveConfig(),
+  resolveGitAuth: resolveGitAuthForRepo,
   reportAppState: (instanceId, statePatch) =>
     apiPost(`/api/remote/apps/${encodeURIComponent(instanceId)}/state`, {
       workerId: WORKER_ID,
@@ -449,17 +465,22 @@ async function executeJob(job) {
     const repoDir = resolveSafeRepoDir(job.repo_name);
 
     await sendStep(jobId, 'git-checkout', 'started');
+    const jobGitAuth = await resolveGitAuthForRepo(job.repo_url);
+    const withJobGitAuth = (args) =>
+      jobGitAuth && jobGitAuth.authenticated && jobGitAuth.host && jobGitAuth.extraHeader
+        ? ['-c', `http.${jobGitAuth.host}.extraheader=${jobGitAuth.extraHeader}`, ...args]
+        : args;
     let gitCode = 0;
     if (!fs.existsSync(path.join(repoDir, '.git'))) {
-      gitCode = await runProcess(jobId, 'git-checkout', 'git', ['clone', job.repo_url, repoDir], WORKSPACE_ROOT, jobEnv, timeoutMs);
+      gitCode = await runProcess(jobId, 'git-checkout', 'git', withJobGitAuth(['clone', job.repo_url, repoDir]), WORKSPACE_ROOT, jobEnv, timeoutMs);
     } else {
-      gitCode = await runProcess(jobId, 'git-checkout', 'git', ['fetch', '--all', '--prune'], repoDir, jobEnv, timeoutMs);
+      gitCode = await runProcess(jobId, 'git-checkout', 'git', withJobGitAuth(['fetch', '--all', '--prune']), repoDir, jobEnv, timeoutMs);
     }
     if (gitCode === 0 && !cancelRequested) {
       gitCode = await runProcess(jobId, 'git-checkout', 'git', ['checkout', job.ref || 'main'], repoDir, jobEnv, timeoutMs);
     }
     if (gitCode === 0 && !cancelRequested) {
-      await runProcess(jobId, 'git-checkout', 'git', ['pull', '--ff-only'], repoDir, jobEnv, timeoutMs);
+      await runProcess(jobId, 'git-checkout', 'git', withJobGitAuth(['pull', '--ff-only']), repoDir, jobEnv, timeoutMs);
     }
     await sendStep(jobId, 'git-checkout', gitCode === 0 ? 'succeeded' : 'failed', gitCode);
 
