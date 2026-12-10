@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Activity, AlertTriangle, CheckCircle2, Clock, ExternalLink, PauseCircle, Server } from 'lucide-react';
-import type { ActiveWorkerFleetRecord, ActiveWorkersSubstrateResponse } from '../types/substrate';
+import type { AtaxDeploymentRecord, AtaxDeploymentsSubstrateResponse } from '../types/substrate';
 import { useSubstrateEvents } from '../hooks/useSubstrateEvents';
 
-interface ActiveWorkersViewProps {
+interface AtaxDeploymentsViewProps {
   refreshTick: number;
   onLoadingChange?: (loading: boolean) => void;
 }
@@ -37,15 +37,15 @@ function statusBadgeStyle(status: string, eligible: boolean): string {
   return 'bg-rose-500/15 text-rose-300 border-rose-500/40';
 }
 
-export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorkersViewProps) {
-  const [data, setData] = useState<ActiveWorkersSubstrateResponse | null>(null);
+export function AtaxDeploymentsView({ refreshTick, onLoadingChange }: AtaxDeploymentsViewProps) {
+  const [data, setData] = useState<AtaxDeploymentsSubstrateResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<'all' | 'active' | 'stale' | 'draining' | 'disabled'>('all');
 
-  const loadWorkers = useCallback(async () => {
+  const loadDeployments = useCallback(async () => {
     onLoadingChange?.(true);
     try {
-      const res = await fetch('/api/substrate/workers', { cache: 'no-store' });
+      const res = await fetch('/api/atax-deployments/active', { cache: 'no-store' });
       const text = await res.text();
       let parsed: unknown = null;
       try {
@@ -60,10 +60,10 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
             : `HTTP ${res.status}`;
         throw new Error(msg);
       }
-      setData(parsed as ActiveWorkersSubstrateResponse);
+      setData(parsed as AtaxDeploymentsSubstrateResponse);
       setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load active workers.');
+      setError(err instanceof Error ? err.message : 'Unable to load active ATAX deployments.');
     } finally {
       onLoadingChange?.(false);
     }
@@ -80,7 +80,7 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
     },
   });
 
-  const workers = data?.workers ?? [];
+  const workers = data?.deployments ?? [];
   const triggers = data?.recentTriggers ?? [];
 
   const counts = useMemo(() => {
@@ -89,7 +89,7 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
     let stale = 0;
     let activeInvocations = 0;
     let totalInvocations = 0;
-    for (const w of workers) {
+    for (const w of deployments) {
       if (w.status === 'active') active += 1;
       if (w.eligible) eligible += 1;
       if (w.status === 'stale' || w.status === 'disabled' || w.status === 'draining') stale += 1;
@@ -99,10 +99,10 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
     return { active, eligible, stale, activeInvocations, totalInvocations };
   }, [workers]);
 
-  const filteredWorkers = useMemo(() => {
-    if (filter === 'all') return workers;
+  const filteredDeployments = useMemo(() => {
+    if (filter === 'all') return deployments;
     return workers.filter((w) => w.status === filter);
-  }, [workers, filter]);
+  }, [deployments, filter]);
 
   return (
     <div className="space-y-5">
@@ -110,10 +110,10 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
         <div>
           <h1 className="font-display text-lg font-bold tracking-wider uppercase text-[var(--atax-theme-node-text)] flex items-center gap-2">
             <Server className="w-5 h-5 text-[var(--atax-theme-accent)]" />
-            Active Workers Fleet
+            Active ATAX Deployments
           </h1>
           <p className="text-xs text-[var(--atax-theme-text)]/70 mt-0.5">
-            Canonical Supabase worker registry (`atax_workers`). Stale threshold:{' '}
+            Canonical ATAX deployment registry. Stale threshold:{' '}
             {data?.staleThresholdSeconds ?? 90}s.
           </p>
         </div>
@@ -138,7 +138,7 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
         <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-3">
           <div className="text-[11px] uppercase tracking-wider text-[var(--atax-theme-text)]/60">Registered</div>
-          <div className="text-xl font-bold text-[var(--atax-theme-node-text)] mt-1">{workers.length}</div>
+          <div className="text-xl font-bold text-[var(--atax-theme-node-text)] mt-1">{deployments.length}</div>
         </div>
         <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-3">
           <div className="text-[11px] uppercase tracking-wider text-[var(--atax-theme-text)]/60">Eligible Now</div>
@@ -194,13 +194,13 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
             {filteredWorkers.length === 0 ? (
               <tr>
                 <td colSpan={7} className="py-8 px-4 text-center text-[var(--atax-theme-text)]/60">
-                  No workers found for filter "{filter}".
+                  No ATAX deployments found for filter "{filter}".
                 </td>
               </tr>
             ) : (
-              filteredWorkers.map((w: ActiveWorkerFleetRecord) => (
+              filteredWorkers.map((w: AtaxDeploymentRecord) => (
                 <tr
-                  key={w.workerId}
+                  key={w.deploymentId}
                   className="border-b border-[var(--atax-theme-node-border)]/50 hover:bg-[var(--atax-theme-canvas-panel-strong)]/40"
                 >
                   <td className="py-2.5 px-3 font-mono text-[var(--atax-theme-node-text)]">
@@ -277,7 +277,7 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
                   <th className="py-2 px-2">Type</th>
                   <th className="py-2 px-2">Status</th>
                   <th className="py-2 px-2">WorkSocket</th>
-                  <th className="py-2 px-2">Worker</th>
+                  <th className="py-2 px-2">Deployment</th>
                   <th className="py-2 px-2 text-right">Attempts</th>
                   <th className="py-2 px-2">Created</th>
                 </tr>
@@ -291,7 +291,7 @@ export function ActiveWorkersView({ refreshTick, onLoadingChange }: ActiveWorker
                       {t.workSocketType && t.workSocketId ? `${t.workSocketType}:${t.workSocketId}` : '—'}
                     </td>
                     <td className="py-1.5 px-2 font-mono text-[11px] text-[var(--atax-theme-text)]/65">
-                      {t.claimedWorkerId || t.targetWorkerId || '—'}
+                      {t.claimedDeploymentId || t.targetDeploymentId || '—'}
                     </td>
                     <td className="py-1.5 px-2 text-right font-mono">{t.attemptCount}</td>
                     <td className="py-1.5 px-2 text-[var(--atax-theme-text)]/65">{formatTimestamp(t.createdAt)}</td>
