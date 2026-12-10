@@ -341,7 +341,7 @@ function scrubSecrets(text, env){
       }catch{}
       continue;
     }
-    if(key.startsWith('GH_KEY_')||key.startsWith('GH_TOKEN_')||key.startsWith('CF_KEY_')||key.startsWith('CLOUDFLARE_TOKEN_')||
+    if(key.startsWith('GH_KEY_')||key.startsWith('GH_TOKEN_')||key.startsWith('CF_KEY_')||key.startsWith('CF_USER_TOKEN_')||key.startsWith('CLOUDFLARE_TOKEN_')||
        key.startsWith('NEON_KEY_')||key.startsWith('NEON_TOKEN_')||key.startsWith('VERCEL_KEY_')||key.startsWith('VERCEL_TOKEN_')||
        key.startsWith('SUPABASE_KEY_')||key.startsWith('SUPABASE_ACCESS_TOKEN_')||
        key.startsWith('GITLAB_KEY_')||key.startsWith('GITLAB_TOKEN_')||

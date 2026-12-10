@@ -268,3 +268,99 @@ test('fetchProviderUsageSnapshot keeps key-limit quota when the OpenRouter key h
   assert.equal(snap.quota_total,20);
   assert.equal(snap.quota_remaining,18);
 });
+
+test('atax_cloudflare_worker_delete deletes a Worker, verifies removal, and protects atax by default',async()=>{
+  let deleted=false;
+  const requests=[];
+  const fetcher=async(url,options={})=>{
+    requests.push({url,method:options.method||'GET',auth:options.headers?.authorization});
+    if(url.endsWith('/workers/scripts/old-worker?force=true')&&options.method==='DELETE'){
+      deleted=true;
+      return Response.json({success:true,result:{id:'old-worker'}});
+    }
+    if(url.endsWith('/workers/scripts')){
+      return Response.json({success:true,result:deleted?[{id:'atax',tag:'tag-atax'}]:[{id:'atax',tag:'tag-atax'},{id:'old-worker',tag:'tag-old'}]});
+    }
+    return Response.json({success:false},{status:404});
+  };
+  await assert.rejects(
+    invoke('atax_cloudflare_worker_delete',{account:'WORK',script_id:'atax'},oauthOwner,env,fetcher),
+    /Refusing to delete the "atax" control-plane Worker/
+  );
+  const res=await invoke('atax_cloudflare_worker_delete',{account:'WORK',script_id:'old-worker'},oauthOwner,env,fetcher);
+  assert.equal(res.operation,'cloudflare_worker_delete');
+  assert.equal(res.script_id,'old-worker');
+  assert.equal(res.deleted,true);
+  assert.equal(res.verified_deleted,true);
+  assert.ok(requests.some(r=>r.method==='DELETE'&&r.url.includes('/workers/scripts/old-worker?force=true')));
+  assert.ok(requests.every(r=>r.auth==='Bearer cloudflare-work-test'));
+});
+
+test('atax_cloudflare_worker_git_deploy connects a new Worker to GitHub via Workers Builds and prefers CF_USER_TOKEN',async()=>{
+  const envWithUserToken={...env,CF_USER_TOKEN_WORK:'cf-user-builds-token'};
+  const calls=[];
+  const fetcher=async(url,options={})=>{
+    const body=options.body?JSON.parse(options.body):null;
+    calls.push({url,method:options.method||'GET',auth:options.headers?.authorization,body});
+    if(url==='https://api.github.com/repos/dextro1n1laevo/Srkl-Engine'){
+      return Response.json({id:998877,default_branch:'main',owner:{id:112233}});
+    }
+    if(url.endsWith('/builds/repos/connections')&&options.method==='PUT'){
+      return Response.json({success:true,result:{repo_connection_uuid:'conn-uuid-1'}});
+    }
+    if(url.endsWith('/workers/scripts')&&(!options.method||options.method==='GET')){
+      return Response.json({success:true,result:[{id:'atax',tag:'tag-atax'}]});
+    }
+    if(url.endsWith('/workers/workers')&&options.method==='POST'){
+      return Response.json({success:true,result:{id:'tag-srkl-new',name:'srkl-engine'}});
+    }
+    if(url.endsWith('/builds/tokens')){
+      return Response.json({success:true,result:[{build_token_uuid:'btok-uuid-1'}]});
+    }
+    if(url.endsWith('/builds/workers/tag-srkl-new/triggers')){
+      return Response.json({success:true,result:[]});
+    }
+    if(url.endsWith('/builds/triggers')&&options.method==='POST'){
+      return Response.json({success:true,result:{trigger_uuid:'trig-uuid-1'}});
+    }
+    if(url.endsWith('/builds/triggers/trig-uuid-1/builds')&&options.method==='POST'){
+      return Response.json({success:true,result:{build_uuid:'build-uuid-1',status:'queued',created_on:'2026-12-10T15:00:00Z'}});
+    }
+    return Response.json({success:false},{status:404});
+  };
+  const res=await invoke('atax_cloudflare_worker_git_deploy',{
+    account:'WORK',
+    repository:'dextro1n1laevo/Srkl-Engine',
+    github_account:'WORK',
+    build_command:'bun run build',
+  },oauthOwner,envWithUserToken,fetcher);
+  assert.equal(res.operation,'cloudflare_worker_git_deploy');
+  assert.equal(res.script_id,'srkl-engine');
+  assert.equal(res.worker_created,true);
+  assert.equal(res.external_script_id,'tag-srkl-new');
+  assert.equal(res.token_source,'user_token');
+  assert.equal(res.repo_connection_uuid,'conn-uuid-1');
+  assert.equal(res.trigger_uuid,'trig-uuid-1');
+  assert.equal(res.trigger_created,true);
+  assert.equal(res.build.build_uuid,'build-uuid-1');
+  const connCall=calls.find(c=>c.url.endsWith('/builds/repos/connections'));
+  assert.equal(connCall.auth,'Bearer cf-user-builds-token');
+  assert.equal(connCall.body.provider_account_id,'112233');
+  assert.equal(connCall.body.repo_id,'998877');
+  const trigCall=calls.find(c=>c.url.endsWith('/builds/triggers'));
+  assert.equal(trigCall.body.build_command,'bun run build');
+  assert.equal(trigCall.body.deploy_command,'npx wrangler deploy');
+  assert.ok(!JSON.stringify(res).includes('cf-user-builds-token'));
+});
+
+test('atax_cloudflare_worker_triggers_list surfaces actionable 401 guidance for Workers Builds tokens',async()=>{
+  const fetcher=async(url)=>{
+    if(url.endsWith('/workers/scripts'))return Response.json({success:true,result:[{id:'srkl-engine',tag:'tag-srkl'}]});
+    if(url.includes('/builds/workers/tag-srkl/triggers'))return Response.json({success:false,errors:[{message:'Authentication error'}]},{status:401});
+    return Response.json({success:false},{status:404});
+  };
+  await assert.rejects(
+    invoke('atax_cloudflare_worker_triggers_list',{account:'WORK',script_id:'srkl-engine'},oauthOwner,env,fetcher),
+    /Workers Builds Configuration: Edit/
+  );
+});

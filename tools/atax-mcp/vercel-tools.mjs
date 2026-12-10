@@ -1,4 +1,4 @@
-import {resolveProviderAccount} from './provider-accounts.mjs';
+import {availableAccounts, resolveProviderAccount} from './provider-accounts.mjs';
 
 /**
  * Multi-account Vercel control-plane tools for ATAX MCP.
@@ -9,6 +9,7 @@ import {resolveProviderAccount} from './provider-accounts.mjs';
 const VERCEL_API = 'https://api.vercel.com';
 const ID = /^[A-Za-z0-9_.-]{1,128}$/;
 const TEAM_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const REPO_FULL = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/;
 const tool = (name, description, scope, inputSchema, invoke) => ({name, description, scope, inputSchema, invoke});
 const schema = (properties = {}, required = []) => ({type: 'object', properties, required, additionalProperties: false});
 const accountArg = {
@@ -216,7 +217,172 @@ async function vercelProjectDelete(a, _db, p, ctx) {
   const teamId = resolveTeamId(ctx, selected, a.team_id);
   const idOrName = assertId(a.project_id_or_name, 'project_id_or_name');
   await vercelRequest(ctx.fetcher, withTeam(`/v9/projects/${encodeURIComponent(idOrName)}`, teamId), selected.token, {method: 'DELETE'});
-  return {operation: 'vercel_project_delete', account: selected.alias, team_id: teamId, project: idOrName, deleted: true};
+  let verifiedDeleted = null;
+  if (a.verify_deletion !== false) {
+    const checkRes = await ctx.fetcher(`${VERCEL_API}${withTeam(`/v9/projects/${encodeURIComponent(idOrName)}`, teamId)}`, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: {
+        authorization: `Bearer ${selected.token}`,
+        accept: 'application/json',
+        'user-agent': 'atax-mcp-control-plane',
+      },
+    });
+    verifiedDeleted = checkRes.status === 404;
+  }
+  return {
+    operation: 'vercel_project_delete',
+    account: selected.alias,
+    team_id: teamId,
+    project: idOrName,
+    deleted: true,
+    verified_deleted: verifiedDeleted,
+  };
+}
+
+async function resolveGitHubRepoIdForVercel(ctx, p, owner, repoName, githubAccount) {
+  let ghToken = null;
+  if (githubAccount) {
+    ghToken = resolveProviderAccount(ctx.env, p, 'github', githubAccount).token;
+  } else {
+    const ghAliases = availableAccounts(ctx.env, p, 'github');
+    if (ghAliases.length === 1) ghToken = resolveProviderAccount(ctx.env, p, 'github', ghAliases[0]).token;
+  }
+  const headers = {accept: 'application/vnd.github+json', 'user-agent': 'atax-mcp-control-plane'};
+  if (ghToken) headers.authorization = `Bearer ${ghToken}`;
+  const res = await ctx.fetcher(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}`, {
+    method: 'GET',
+    redirect: 'manual',
+    headers,
+  });
+  let data = null;
+  try { data = await res.json(); } catch {}
+  if (!res.ok || !data?.id) {
+    throw new Error(`Unable to resolve GitHub repoId for ${owner}/${repoName} (HTTP ${res.status}). Pass repo_id or github_account.`);
+  }
+  return {
+    repoId: data.id,
+    defaultBranch: typeof data.default_branch === 'string' && data.default_branch.trim() ? data.default_branch.trim() : 'main',
+  };
+}
+
+async function vercelProjectGitDeploy(a, _db, p, ctx) {
+  const selected = resolveProviderAccount(ctx.env, p, 'vercel', a.account);
+  const teamId = resolveTeamId(ctx, selected, a.team_id);
+  const repoMatch = String(a.repository || '').trim().match(REPO_FULL);
+  if (!repoMatch) throw new Error('Valid GitHub owner/name repository is required');
+  const owner = repoMatch[1];
+  const repoName = repoMatch[2];
+  const fullRepo = `${owner}/${repoName}`;
+  const derivedName = repoName.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
+  const projectName = assertId(a.project_name || derivedName, 'project_name').toLowerCase();
+  const target = a.target || 'production';
+
+  // 1. Lookup existing project or create Git-connected project
+  let project = null;
+  let created = false;
+  const lookupRes = await ctx.fetcher(`${VERCEL_API}${withTeam(`/v9/projects/${encodeURIComponent(projectName)}`, teamId)}`, {
+    method: 'GET',
+    redirect: 'manual',
+    headers: {
+      authorization: `Bearer ${selected.token}`,
+      accept: 'application/json',
+      'user-agent': 'atax-mcp-control-plane',
+    },
+  });
+  if (lookupRes.ok) {
+    project = await lookupRes.json();
+    const linkedFull = project?.link?.org && project?.link?.repo ? `${project.link.org}/${project.link.repo}` : null;
+    if (linkedFull && linkedFull.toLowerCase() !== fullRepo.toLowerCase()) {
+      throw new Error(`Vercel project "${projectName}" is already linked to "${linkedFull}" instead of "${fullRepo}". Delete/unlink it or choose a different project_name.`);
+    }
+    if (!linkedFull) {
+      project = await vercelRequest(
+        ctx.fetcher,
+        withTeam(`/v9/projects/${encodeURIComponent(project.id || projectName)}/link`, teamId),
+        selected.token,
+        {method: 'POST', body: {type: 'github', repo: fullRepo}}
+      );
+    }
+  } else if (lookupRes.status === 404) {
+    const createBody = {
+      name: projectName,
+      gitRepository: {type: 'github', repo: fullRepo},
+    };
+    if (a.framework !== undefined) createBody.framework = a.framework;
+    if (a.root_directory !== undefined) createBody.rootDirectory = a.root_directory;
+    if (a.build_command !== undefined) createBody.buildCommand = a.build_command;
+    if (a.output_directory !== undefined) createBody.outputDirectory = a.output_directory;
+    if (a.install_command !== undefined) createBody.installCommand = a.install_command;
+    if (a.environment_variables !== undefined) createBody.environmentVariables = a.environment_variables;
+    project = await vercelRequest(ctx.fetcher, withTeam('/v11/projects', teamId), selected.token, {
+      method: 'POST',
+      body: createBody,
+    });
+    created = true;
+  } else {
+    let errData = null;
+    try { errData = await lookupRes.json(); } catch {}
+    const msg = errData?.error?.message || `HTTP ${lookupRes.status}`;
+    throw new Error(`Vercel project lookup failed (HTTP ${lookupRes.status}: ${String(msg).slice(0, 200)})`);
+  }
+
+  // 2. Resolve repoId and branch, then trigger initial Git-backed deployment
+  let repoId = a.repo_id ?? project?.link?.repoId ?? null;
+  let branch = a.branch ? String(a.branch).trim() : (project?.link?.productionBranch || null);
+  if (!repoId || !branch) {
+    const ghMeta = await resolveGitHubRepoIdForVercel(ctx, p, owner, repoName, a.github_account);
+    if (!repoId) repoId = ghMeta.repoId;
+    if (!branch) branch = ghMeta.defaultBranch || 'main';
+  }
+
+  let deployment = null;
+  if (a.trigger_deployment !== false) {
+    const depBody = {
+      name: project.name || projectName,
+      project: project.id || projectName,
+      target,
+      gitSource: {
+        type: 'github',
+        ref: branch,
+        repoId,
+      },
+    };
+    const d = await vercelRequest(
+      ctx.fetcher,
+      withTeam('/v13/deployments', teamId, a.force_new ? {forceNew: 1} : {}),
+      selected.token,
+      {method: 'POST', body: depBody}
+    );
+    deployment = {
+      id: d.id ?? null,
+      name: d.name ?? null,
+      url: d.url ? `https://${d.url}` : null,
+      readyState: d.readyState ?? d.status ?? null,
+      target: d.target ?? target,
+      inspectorUrl: d.inspectorUrl ?? null,
+    };
+  }
+
+  return {
+    operation: 'vercel_project_git_deploy',
+    account: selected.alias,
+    team_id: teamId,
+    project_name: project.name || projectName,
+    project_id: project.id ?? null,
+    created,
+    repository: fullRepo,
+    branch,
+    target,
+    git_link: project.link ? {
+      type: project.link.type ?? 'github',
+      org: project.link.org ?? owner,
+      repo: project.link.repo ?? repoName,
+      repoId: project.link.repoId ?? repoId,
+      productionBranch: project.link.productionBranch ?? branch,
+    } : {type: 'github', org: owner, repo: repoName, repoId, productionBranch: branch},
+    deployment,
+  };
 }
 
 async function vercelDeploymentsList(a, _db, p, ctx) {
@@ -453,7 +619,8 @@ export const vercelTools = [
   tool('atax_vercel_project_get', 'Inspect a Vercel project by ID or name.', 'atax:vercel:read', vercelSchema({project_id_or_name: {type: 'string', maxLength: 128}}, ['project_id_or_name']), vercelProjectGet),
   tool('atax_vercel_project_create', 'Create a new Vercel project under the selected account or team.', 'atax:vercel:write', vercelSchema({name: {type: 'string', maxLength: 128}, framework: {type: 'string', maxLength: 64}, root_directory: {type: 'string', maxLength: 256}, build_command: {type: 'string', maxLength: 256}, output_directory: {type: 'string', maxLength: 256}, install_command: {type: 'string', maxLength: 256}, git_repository: {type: 'object'}, environment_variables: {type: 'array', maxItems: 50}}, ['name']), vercelProjectCreate),
   tool('atax_vercel_project_update', 'Update Vercel project settings or pause/unpause a project.', 'atax:vercel:write', vercelSchema({project_id_or_name: {type: 'string', maxLength: 128}, action: {type: 'string', enum: ['pause', 'unpause']}, name: {type: 'string', maxLength: 128}, framework: {type: 'string', maxLength: 64}, root_directory: {type: 'string', maxLength: 256}, build_command: {type: 'string', maxLength: 256}, output_directory: {type: 'string', maxLength: 256}, install_command: {type: 'string', maxLength: 256}, node_version: {type: 'string', maxLength: 32}}, ['project_id_or_name']), vercelProjectUpdate),
-  tool('atax_vercel_project_delete', 'Delete a Vercel project by ID or name.', 'atax:vercel:write', vercelSchema({project_id_or_name: {type: 'string', maxLength: 128}}, ['project_id_or_name']), vercelProjectDelete),
+  tool('atax_vercel_project_delete', 'Delete a Vercel project by ID or name and optionally verify HTTP 404 deletion.', 'atax:vercel:write', vercelSchema({project_id_or_name: {type: 'string', maxLength: 128}, verify_deletion: {type: 'boolean'}}, ['project_id_or_name']), vercelProjectDelete),
+  tool('atax_vercel_project_git_deploy', 'Create (if missing) or link a GitHub-connected Vercel project (not manual upload) and trigger its initial Git-backed deployment.', 'atax:vercel:write', vercelSchema({repository: {type: 'string', minLength: 3, maxLength: 205}, project_name: {type: 'string', maxLength: 128}, branch: {type: 'string', minLength: 1, maxLength: 120}, target: {type: 'string', enum: ['production', 'preview']}, framework: {type: 'string', maxLength: 64}, root_directory: {type: 'string', maxLength: 256}, build_command: {type: 'string', maxLength: 256}, output_directory: {type: 'string', maxLength: 256}, install_command: {type: 'string', maxLength: 256}, environment_variables: {type: 'array', maxItems: 50}, github_account: {type: 'string', maxLength: 48}, repo_id: {type: 'string', maxLength: 64}, force_new: {type: 'boolean'}, trigger_deployment: {type: 'boolean'}}, ['repository']), vercelProjectGitDeploy),
   tool('atax_vercel_deployments_list', 'List Vercel deployments for an account, team, or project.', 'atax:vercel:read', vercelSchema({project_id: {type: 'string', maxLength: 128}, target: {type: 'string', maxLength: 64}, state: {type: 'string', maxLength: 64}, limit: {type: 'integer', minimum: 1, maximum: 100}}), vercelDeploymentsList),
   tool('atax_vercel_deployment_get', 'Inspect a Vercel deployment and optionally its bounded build/runtime events.', 'atax:vercel:read', vercelSchema({deployment_id: {type: 'string', maxLength: 128}, include_events: {type: 'boolean'}, event_limit: {type: 'integer', minimum: 1, maximum: 200}}, ['deployment_id']), vercelDeploymentGet),
   tool('atax_vercel_deployment_create', 'Create or redeploy a Vercel deployment.', 'atax:vercel:write', vercelSchema({name: {type: 'string', maxLength: 128}, project: {type: 'string', maxLength: 128}, target: {type: 'string', maxLength: 64}, deployment_id: {type: 'string', maxLength: 128}, git_source: {type: 'object'}, project_settings: {type: 'object'}, force_new: {type: 'boolean'}}, ['name']), vercelDeploymentCreate),
