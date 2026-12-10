@@ -6,8 +6,8 @@ import {
   invokeCapabilityEndpoint,
   resolveAuthHeader,
 } from './capability-adapter.mjs';
-import { capabilityTools } from './capability-tools.mjs';
-import { resetVisualState } from './visual-store.mjs';
+import { capabilityTools, sanitizeCapabilityBackupValue } from './capability-tools.mjs';
+import { resetVisualState, setAtaxGitHubAccount } from './visual-store.mjs';
 
 function fakeDb(calls, handler) {
   return {
@@ -172,6 +172,8 @@ test('resolveAuthHeader resolves AI inference vault keys for capability endpoint
 });
 
 test('atax_capability_mcp_server_sync discovers tools from remote MCP server without leaking auth', async () => {
+  resetVisualState('all');
+  setAtaxGitHubAccount({ alias: 'THESHROOMROOM', owner: 'ataversebydinil' });
   const calls = [];
   const syncTool = capabilityTools.find((t) => t.name === 'atax_capability_mcp_server_sync');
   const db = fakeDb(calls, (name) => {
@@ -185,6 +187,15 @@ test('atax_capability_mcp_server_sync discovers tools from remote MCP server wit
         },
       ];
     }
+    if (name === 'atax_mcp_capability_resolve_v1') {
+      return {
+        capability: { id: 'cap-1', slug: 'issue-tracking', name: 'Issue Tracking', status: 'active' },
+        skills: [],
+        endpoints: [],
+        mcp_servers: [{ id: 'srv-1', slug: 'linear-mcp', auth_reference: 'vault:linear:prod' }],
+        mcp_exports: [],
+      };
+    }
     return { status: 'ok', synced_count: 1 };
   });
 
@@ -192,11 +203,21 @@ test('atax_capability_mcp_server_sync discovers tools from remote MCP server wit
   const result = await syncTool.invoke(
     { capability: 'issue-tracking', server: 'linear-mcp' },
     db,
-    {},
+    { id: 'owner-1', authMethod: 'jwt', scopes: new Set(['atax:admin']) },
     {
-      env: { CAPABILITY_AUTH_VAULT_LINEAR_PROD: 'lin-secret-token-12345' },
+      env: {
+        CAPABILITY_AUTH_VAULT_LINEAR_PROD: 'lin-secret-token-12345',
+        MCP_ATAX_OWNER_JWT_SUBJECT: 'owner-1',
+        GH_KEY_THESHROOMROOM: 'fake-backup-storage-key',
+      },
       fetcher: async (url, init) => {
-        fetched.push({ url, init });
+        fetched.push({ url: String(url), init });
+        if (String(url).startsWith('https://api.github.com/repos/ataversebydinil/atax-capabilities/contents/')) {
+          if (!init?.method || init.method === 'GET') {
+            return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 });
+          }
+          return new Response(JSON.stringify({ content: { sha: 'sha-1' } }), { status: 201 });
+        }
         return new Response(
           JSON.stringify({
             jsonrpc: '2.0',
@@ -211,11 +232,13 @@ test('atax_capability_mcp_server_sync discovers tools from remote MCP server wit
     }
   );
   assert.equal(result.status, 'ok');
+  assert.equal(result.backup_sync.repository, 'ataversebydinil/atax-capabilities');
   assert.equal(fetched[0].url, 'https://mcp.linear.app/mcp');
   assert.equal(fetched[0].init.headers.authorization, 'Bearer lin-secret-token-12345');
   assert.equal(calls[1].name, 'atax_mcp_capability_server_sync_tools_v1');
   assert.equal(calls[1].params.tools_in[0].name, 'list_issues');
   assert.equal(JSON.stringify(calls[1]).includes('lin-secret-token-12345'), false);
+  resetVisualState('all');
 });
 
 test('atax_capability_task_hydrate calls canonical hydration RPC', async () => {
@@ -271,6 +294,149 @@ test('no hardcoded builtin capabilities are injected without DB seed or store re
 
   const servers = await serversTool.invoke({ capability: 'tldraw' }, overlayDb);
   assert.deepEqual(servers, []);
+  resetVisualState('all');
+});
+
+test('automatic capability backup covers create, update, idempotency, UUID delete, failure propagation, and secret safety', async () => {
+  resetVisualState('all');
+  setAtaxGitHubAccount({ alias: 'THESHROOMROOM', owner: 'ataversebydinil' });
+  const upsertTool = capabilityTools.find((t) => t.name === 'atax_capability_upsert');
+  const deleteTool = capabilityTools.find((t) => t.name === 'atax_capability_delete');
+  const principal = { id: 'owner-1', authMethod: 'jwt', scopes: new Set(['atax:admin']) };
+  const env = { MCP_ATAX_OWNER_JWT_SUBJECT: 'owner-1', GH_KEY_THESHROOMROOM: 'fake-backup-storage-key' };
+
+  const repoFiles = new Map();
+  let shaCounter = 0;
+  let capState = {
+    id: '11111111-2222-4333-8444-555555555555',
+    slug: 'demo-backup-cap',
+    name: 'Demo Backup Cap',
+    description: 'Initial version',
+    status: 'active',
+    metadata: { domain_tags: ['testing'], auth_reference: 'github:THESHROOMROOM', token: 'must-be-stripped' },
+  };
+
+  const db = fakeDb([], (name, params) => {
+    if (name === 'atax_mcp_capability_create_v1') {
+      capState = { ...capState, name: params.payload.name, description: params.payload.description };
+      return { status: 'ok', capability: capState };
+    }
+    if (name === 'atax_mcp_capability_update_v1') {
+      capState = { ...capState, ...params.payload };
+      return { status: 'ok', capability: capState };
+    }
+    if (name === 'atax_mcp_capability_resolve_v1') {
+      return { status: 'ok', capability: capState, skills: [], endpoints: [], mcp_servers: [], mcp_exports: [] };
+    }
+    if (name === 'atax_mcp_capability_get_v1') {
+      return capState;
+    }
+    if (name === 'atax_mcp_capability_delete_v1') {
+      return { status: 'ok', deleted: true };
+    }
+    return { status: 'ok' };
+  });
+
+  const putCalls = [];
+  const deleteCalls = [];
+  const fetcher = async (url, init = {}) => {
+    const u = String(url);
+    const match = u.match(/\/repos\/ataversebydinil\/atax-capabilities\/contents\/([^?]+)/);
+    if (!match) return new Response('unexpected', { status: 500 });
+    const filePath = match[1];
+    const method = (init.method || 'GET').toUpperCase();
+    assert.equal(init.headers['user-agent'], 'atax-control-plane');
+    assert.equal(init.headers['x-github-api-version'], '2022-11-28');
+    if (method === 'GET') {
+      const existing = repoFiles.get(filePath);
+      if (!existing) return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 });
+      return new Response(
+        JSON.stringify({ sha: existing.sha, encoding: 'base64', content: Buffer.from(existing.content, 'utf8').toString('base64') }),
+        { status: 200 }
+      );
+    }
+    if (method === 'PUT') {
+      const body = JSON.parse(init.body);
+      const decoded = Buffer.from(body.content, 'base64').toString('utf8');
+      shaCounter += 1;
+      const nextSha = `sha-${shaCounter}`;
+      repoFiles.set(filePath, { sha: nextSha, content: decoded });
+      putCalls.push({ filePath, sha: body.sha || null, content: decoded });
+      return new Response(JSON.stringify({ content: { sha: nextSha } }), { status: body.sha ? 200 : 201 });
+    }
+    if (method === 'DELETE') {
+      const body = JSON.parse(init.body);
+      deleteCalls.push({ filePath, sha: body.sha });
+      repoFiles.delete(filePath);
+      return new Response(JSON.stringify({ commit: { sha: 'del-1' } }), { status: 200 });
+    }
+    return new Response('method not allowed', { status: 405 });
+  };
+
+  const created = await upsertTool.invoke(
+    { slug: 'demo-backup-cap', name: 'Demo Backup Cap', description: 'Initial version' },
+    db,
+    principal,
+    { env, fetcher }
+  );
+  assert.equal(created.backup_sync.status, 'synced');
+  assert.equal(created.backup_sync.account, 'THESHROOMROOM');
+  assert.ok(repoFiles.has('capabilities/demo-backup-cap/capability.json'));
+  assert.ok(repoFiles.has('capabilities/demo-backup-cap/README.md'));
+  const savedJson = JSON.parse(repoFiles.get('capabilities/demo-backup-cap/capability.json').content);
+  assert.equal(savedJson.capability.metadata.token, undefined);
+  assert.equal(savedJson.capability.metadata.auth_reference, 'github:THESHROOMROOM');
+
+  const putCountBeforeRepeat = putCalls.length;
+  const repeated = await upsertTool.invoke(
+    { slug: 'demo-backup-cap', name: 'Demo Backup Cap', description: 'Initial version', update: true },
+    db,
+    principal,
+    { env, fetcher }
+  );
+  assert.equal(repeated.backup_sync.status, 'unchanged');
+  assert.equal(putCalls.length, putCountBeforeRepeat);
+
+  const updated = await upsertTool.invoke(
+    { slug: 'demo-backup-cap', name: 'Demo Backup Cap', description: 'Updated version', update: true },
+    db,
+    principal,
+    { env, fetcher }
+  );
+  assert.equal(updated.backup_sync.status, 'synced');
+  assert.ok(repoFiles.get('capabilities/demo-backup-cap/capability.json').content.includes('Updated version'));
+  assert.ok(putCalls[putCalls.length - 1].sha);
+
+  const deleted = await deleteTool.invoke(
+    { capability: capState.id },
+    db,
+    principal,
+    { env, fetcher }
+  );
+  assert.equal(deleted.backup_sync.status, 'deleted');
+  assert.equal(repoFiles.has('capabilities/demo-backup-cap/capability.json'), false);
+  assert.equal(repoFiles.has('capabilities/demo-backup-cap/README.md'), false);
+  assert.equal(deleteCalls.length, 2);
+
+  await assert.rejects(
+    () =>
+      upsertTool.invoke(
+        { slug: 'demo-backup-cap', name: 'Demo Backup Cap', description: 'Should fail backup' },
+        db,
+        principal,
+        {
+          env,
+          fetcher: async () => new Response(JSON.stringify({ message: 'Forbidden' }), { status: 403 }),
+        }
+      ),
+    /Capability backup lookup failed \(HTTP 403\)/
+  );
+
+  assert.throws(
+    () => sanitizeCapabilityBackupValue({ note: 'ghp_1234567890abcdef1234567890abcdef1234' }),
+    /raw secret material/
+  );
+
   resetVisualState('all');
 });
 
