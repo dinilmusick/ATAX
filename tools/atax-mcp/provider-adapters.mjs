@@ -101,8 +101,22 @@ function parseRateLimitHeaders(res) {
   return { retryAfterSeconds, rateLimitRemaining, rateLimitLimit, rateLimitResetAt };
 }
 
-function makeHttpError(message, res, networkError = false) {
-  const err = new Error(message);
+function extractUpstreamErrorMessage(data) {
+  const raw =
+    (typeof data?.message === 'string' && data.message) ||
+    (typeof data?.error === 'string' && data.error) ||
+    (typeof data?.error_description === 'string' && data.error_description) ||
+    '';
+  return raw
+    .replace(/(?:ghp_|gho_|github_pat_|glpat-|sk-|CCIPAT_)[A-Za-z0-9_-]+/gi, '[REDACTED]')
+    .trim()
+    .slice(0, 200);
+}
+
+function makeHttpError(message, res, networkError = false, data = null) {
+  const detail = extractUpstreamErrorMessage(data);
+  const fullMessage = detail && !message.includes(detail) ? `${message} (${detail})` : message;
+  const err = new Error(fullMessage);
   err.status = res?.status ?? (networkError ? 503 : 502);
   const rl = parseRateLimitHeaders(res);
   if (rl.retryAfterSeconds !== null) err.retryAfterSeconds = rl.retryAfterSeconds;
@@ -1098,7 +1112,27 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
       }
     );
     if (!res?.ok || !data?.id) {
-      throw makeHttpError(`CircleCI pipeline dispatch failed (HTTP ${res?.status || 502}).`, res, networkError);
+      let diagnostic = '';
+      if (res?.status === 403 || res?.status === 404) {
+        const projCheck = await fetchJsonWithTimeout(
+          fetcher,
+          `https://circleci.com/api/v2/project/${projectSlug}`,
+          { method: 'GET', headers }
+        );
+        if (projCheck.res?.status === 404) {
+          diagnostic = ` Project ${projectSlug} is not set up/followed in CircleCI for account ${selected.alias} (GET /api/v2/project/${projectSlug} returned HTTP 404).`;
+        } else if (projCheck.res?.ok) {
+          diagnostic = ` Project ${projectSlug} is readable (HTTP 200), but POST /pipeline was rejected (check CircleCI GitHub App vs OAuth integration or API pipeline trigger permissions).`;
+        } else if (projCheck.res?.status) {
+          diagnostic = ` GET /api/v2/project/${projectSlug} also returned HTTP ${projCheck.res.status}.`;
+        }
+      }
+      throw makeHttpError(
+        `CircleCI pipeline dispatch failed (HTTP ${res?.status || 502}).${diagnostic}`,
+        res,
+        networkError,
+        data
+      );
     }
     return {
       execution_id: String(data.id),
@@ -1358,7 +1392,7 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
 
     const repo = String(request.repository || '').trim();
     const workflow = String(request.workflow || 'ci.yml').trim();
-    const { res, networkError, rateLimit } = await fetchJsonWithTimeout(
+    const { res, data, networkError, rateLimit } = await fetchJsonWithTimeout(
       fetcher,
       `https://api.github.com/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`,
       {
@@ -1368,7 +1402,12 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
       }
     );
     if (!res?.ok) {
-      throw makeHttpError(`GitHub Actions workflow dispatch failed (HTTP ${res?.status || 502}).`, res, networkError);
+      throw makeHttpError(
+        `GitHub Actions workflow dispatch failed (HTTP ${res?.status || 502}) for ${repo}/${workflow} via account ${selected.alias}.`,
+        res,
+        networkError,
+        data
+      );
     }
     return {
       execution_id: `gha-${randomUuid()}`,
