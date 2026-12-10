@@ -1373,7 +1373,7 @@ export interface ScriptNodeItem {
 }
 
 export interface AtaxDeploymentRecord {
-  workerId: string;
+  deploymentId: string;
   appUrl: string;
   status: 'active' | 'draining' | 'disabled' | 'stale' | string;
   eligible: boolean;
@@ -1391,8 +1391,8 @@ export interface ActiveWorkTriggerSummary {
   triggerType: string;
   status: string;
   priority: number;
-  targetWorkerId: string | null;
-  claimedWorkerId: string | null;
+  targetDeploymentId: string | null;
+  claimedDeploymentId: string | null;
   workSocketType: string | null;
   workSocketId: string | null;
   attemptCount: number;
