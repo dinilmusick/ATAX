@@ -27,39 +27,263 @@ import {
 } from '../../shared/capability-endpoints.mjs';
 
 const SLUG = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const tool = (name, description, scope, inputSchema, invoke) => ({
-  name,
-  description,
-  scope,
-  inputSchema,
-  invoke: async (a, db, p, ctx) => {
-    const result = await invoke(a, db, p, ctx);
-    if (
-      name === 'atax_capability_delete' &&
-      !db?.__isLocalVisualOverlay &&
-      a?.capability !== undefined
-    ) {
-      await deleteCapabilityBackup({ capabilitySlug: String(a.capability), principal: p, ctx });
-    } else if (
-      name.startsWith(CAPABILITY_MUTATION_PREFIX) &&
-      !CAPABILITY_READ_MUTATIONS.has(name) &&
-      name !== 'atax_capability_endpoint_invoke' &&
-      !db?.__isLocalVisualOverlay &&
-      a?.capability !== undefined
-    ) {
-      await syncCapabilityBackup({ capabilitySlug: String(a.capability), db, principal: p, ctx });
-    } else if (
-      name === 'atax_capability_upsert' &&
-      !db?.__isLocalVisualOverlay &&
-      a?.slug
-    ) {
-      await syncCapabilityBackup({ capabilitySlug: String(a.slug), db, principal: p, ctx });
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SENSITIVE_KEY_RE = /^(?:.*_)?(?:token|secret|password|passwd|api_?key|private_?key|access_?token|refresh_?token|client_?secret|authorization|cookie|credential|credentials|db_pass)$/i;
+const RAW_SECRET_VALUE_RE = /(?:ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|AIza[0-9A-Za-z_-]{30,})/;
+
+function encodeBase64Utf8(content) {
+  const str = String(content ?? '');
+  if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
+    return Buffer.from(str, 'utf8').toString('base64');
+  }
+  const bytes = new TextEncoder().encode(str);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]);
+  return btoa(binary);
+}
+
+function decodeBase64Utf8(b64) {
+  const clean = String(b64 || '').replace(/\s+/g, '');
+  if (!clean) return '';
+  if (typeof Buffer !== 'undefined' && typeof Buffer.from === 'function') {
+    return Buffer.from(clean, 'base64').toString('utf8');
+  }
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+export function sanitizeCapabilityBackupValue(value) {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    if (RAW_SECRET_VALUE_RE.test(value)) {
+      throw new Error('Capability backup refused: detected raw secret material in capability definition.');
     }
-    return result;
-  },
-});
-const schema = (properties = {}, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
-const text = (description, maxLength = 256) => ({ type: 'string', maxLength, description });
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeCapabilityBackupValue(item));
+  }
+  if (typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (k === 'auth_reference') {
+        out[k] = typeof v === 'string' ? sanitizeCapabilityBackupValue(v) : null;
+        continue;
+      }
+      if (SENSITIVE_KEY_RE.test(k)) {
+        continue;
+      }
+      out[k] = sanitizeCapabilityBackupValue(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+function stableManifestComparable(manifestObj) {
+  if (!manifestObj || typeof manifestObj !== 'object') return '';
+  const { backed_up_at: _ignored, ...rest } = manifestObj;
+  return JSON.stringify(rest);
+}
+
+function githubBackupHeaders(token, hasBody = false) {
+  return {
+    authorization: `Bearer ${token}`,
+    accept: 'application/vnd.github+json',
+    'user-agent': 'atax-control-plane',
+    'x-github-api-version': '2022-11-28',
+    ...(hasBody ? { 'content-type': 'application/json' } : {}),
+  };
+}
+
+async function githubBackupPutFile({ fetcher, token, repository, path, content, message, branch = 'main', isManifestJson = false }) {
+  const cleanPath = String(path || '').replace(/^\/+/, '');
+  const url = `https://api.github.com/repos/${repository}/contents/${cleanPath}`;
+  let sha = null;
+  let existingDecoded = null;
+  try {
+    const existing = await fetcher(`${url}?ref=${encodeURIComponent(branch)}`, {
+      headers: githubBackupHeaders(token, false),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (existing.ok) {
+      const data = await existing.json();
+      sha = data?.sha || null;
+      if (data?.encoding === 'base64' && typeof data?.content === 'string') {
+        existingDecoded = decodeBase64Utf8(data.content);
+      }
+    } else if (existing.status !== 404) {
+      throw new Error(`Capability backup lookup failed (HTTP ${existing.status})`);
+    }
+  } catch (err) {
+    if (String(err?.message || '').includes('Capability backup lookup failed')) throw err;
+    throw new Error(`Capability backup lookup failed: ${err?.message || err}`);
+  }
+
+  if (existingDecoded !== null) {
+    if (isManifestJson) {
+      try {
+        const oldParsed = JSON.parse(existingDecoded);
+        const newParsed = JSON.parse(content);
+        if (stableManifestComparable(oldParsed) === stableManifestComparable(newParsed)) {
+          return { status: 'unchanged', path: cleanPath, sha };
+        }
+      } catch {
+        // Existing file is not valid JSON; proceed with replacement.
+      }
+    } else if (existingDecoded === content) {
+      return { status: 'unchanged', path: cleanPath, sha };
+    }
+  }
+
+  const body = {
+    message,
+    content: encodeBase64Utf8(content),
+    branch,
+    ...(sha ? { sha } : {}),
+  };
+  const res = await fetcher(url, {
+    method: 'PUT',
+    headers: githubBackupHeaders(token, true),
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => null);
+    const detail = errBody?.message ? `: ${String(errBody.message).slice(0, 160)}` : '';
+    throw new Error(`Capability backup write failed (HTTP ${res.status})${detail}`);
+  }
+  const written = await res.json().catch(() => ({}));
+  return { status: sha ? 'updated' : 'created', path: cleanPath, sha: written?.content?.sha || sha };
+}
+
+export async function syncCapabilityBackup({ capabilitySlug, db, principal, ctx }) {
+  const account = getAtaxGitHubAccount();
+  if (!account?.configured || !account.capabilitiesRepoFullName || !account.alias) {
+    throw new Error('ATAX capability backup is not configured');
+  }
+  const resolved = await db.rpc('atax_mcp_capability_resolve_v1', {
+    slug_or_id_in: String(capabilitySlug),
+  });
+  const capability = resolved?.capability || resolved;
+  if (!capability || resolved?.status === 'not_found') {
+    throw new Error(`Capability backup source not found: ${capabilitySlug}`);
+  }
+  const selected = resolveProviderAccount(ctx?.env || {}, principal, 'github', account.alias);
+  const repository = account.capabilitiesRepoFullName;
+  const slug = String(capability.slug || capabilitySlug);
+  assertSlug(slug);
+  const base = `capabilities/${slug}`;
+
+  const sanitizedCapability = sanitizeCapabilityBackupValue(capability);
+  const sanitizedSkills = Array.isArray(resolved?.skills) ? sanitizeCapabilityBackupValue(resolved.skills) : [];
+  const sanitizedEndpoints = Array.isArray(resolved?.endpoints) ? sanitizeCapabilityBackupValue(resolved.endpoints) : [];
+  const sanitizedMcpServers = Array.isArray(resolved?.mcp_servers) ? sanitizeCapabilityBackupValue(resolved.mcp_servers) : [];
+  const sanitizedMcpExports = Array.isArray(resolved?.mcp_exports) ? sanitizeCapabilityBackupValue(resolved.mcp_exports) : [];
+
+  const manifest = {
+    schema: 'atax-capability-backup-v1',
+    backed_up_at: new Date().toISOString(),
+    capability: sanitizedCapability,
+    skills: sanitizedSkills,
+    endpoints: sanitizedEndpoints,
+    mcp_servers: sanitizedMcpServers,
+    mcp_exports: sanitizedMcpExports,
+  };
+  const manifestContent = `${JSON.stringify(manifest, null, 2)}\n`;
+  if (RAW_SECRET_VALUE_RE.test(manifestContent)) {
+    throw new Error('Capability backup refused: serialized manifest contains raw secret pattern.');
+  }
+
+  const readmeLines = [
+    `# ${sanitizedCapability.name || slug}`,
+    '',
+    sanitizedCapability.description || 'Canonical capability backup generated from the ATAX Supabase capability ledger.',
+    '',
+    `- Slug: \`${slug}\``,
+    `- Status: \`${sanitizedCapability.status || 'active'}\``,
+    `- Skills: ${sanitizedSkills.length}`,
+    `- Endpoints: ${sanitizedEndpoints.length}`,
+    `- MCP Servers: ${sanitizedMcpServers.length}`,
+    `- MCP Exports: ${sanitizedMcpExports.length}`,
+    '- Source of truth: ATAX Supabase capability ledger',
+    '- Backup is programmatically synchronized by the ATAX capability registry (no secrets stored).',
+    '',
+  ];
+  const readmeContent = readmeLines.join('\n');
+  if (RAW_SECRET_VALUE_RE.test(readmeContent)) {
+    throw new Error('Capability backup refused: README contains raw secret pattern.');
+  }
+
+  const fetcher = ctx?.fetcher || fetch;
+  const manifestRes = await githubBackupPutFile({
+    fetcher,
+    token: selected.token,
+    repository,
+    path: `${base}/capability.json`,
+    content: manifestContent,
+    message: `backup: sync capability ${slug}`,
+    isManifestJson: true,
+  });
+  const readmeRes = await githubBackupPutFile({
+    fetcher,
+    token: selected.token,
+    repository,
+    path: `${base}/README.md`,
+    content: readmeContent,
+    message: `backup: document capability ${slug}`,
+    isManifestJson: false,
+  });
+  return {
+    status: manifestRes.status === 'unchanged' && readmeRes.status === 'unchanged' ? 'unchanged' : 'synced',
+    repository,
+    account: account.alias,
+    slug,
+    manifestPath: `${base}/capability.json`,
+    readmePath: `${base}/README.md`,
+    manifestStatus: manifestRes.status,
+    readmeStatus: readmeRes.status,
+  };
+}
+
+export async function deleteCapabilityBackup({ capabilitySlug, principal, ctx }) {
+  const account = getAtaxGitHubAccount();
+  if (!account?.configured || !account.capabilitiesRepoFullName || !account.alias) {
+    throw new Error('ATAX capability backup is not configured');
+  }
+  const selected = resolveProviderAccount(ctx?.env || {}, principal, 'github', account.alias);
+  const repository = account.capabilitiesRepoFullName;
+  const slug = String(capabilitySlug || '');
+  assertSlug(slug);
+  const fetcher = ctx?.fetcher || fetch;
+  const deletedPaths = [];
+  for (const path of [`capabilities/${slug}/capability.json`, `capabilities/${slug}/README.md`]) {
+    const url = `https://api.github.com/repos/${repository}/contents/${path}`;
+    const get = await fetcher(`${url}?ref=main`, {
+      headers: githubBackupHeaders(selected.token, false),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (get.status === 404) continue;
+    if (!get.ok) throw new Error(`Capability backup lookup failed (HTTP ${get.status})`);
+    const data = await get.json();
+    if (!data?.sha) continue;
+    const del = await fetcher(url, {
+      method: 'DELETE',
+      headers: githubBackupHeaders(selected.token, true),
+      body: JSON.stringify({ message: `backup: remove capability ${slug}`, sha: data.sha, branch: 'main' }),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!del.ok) {
+      const errBody = await del.json().catch(() => null);
+      const detail = errBody?.message ? `: ${String(errBody.message).slice(0, 160)}` : '';
+      throw new Error(`Capability backup delete failed (HTTP ${del.status})${detail}`);
+    }
+    deletedPaths.push(path);
+  }
+  return { status: deletedPaths.length > 0 ? 'deleted' : 'already_absent', repository, account: account.alias, slug, deletedPaths };
+}
 
 const CAPABILITY_MUTATION_PREFIX = 'atax_capability_';
 const CAPABILITY_READ_MUTATIONS = new Set([
@@ -72,126 +296,65 @@ const CAPABILITY_READ_MUTATIONS = new Set([
   'atax_capability_task_hydrate',
 ]);
 
-async function githubBackupPutFile({ fetcher, token, repository, path, content, message, branch = 'main' }) {
-  const url = \`https://api.github.com/repos/\${repository}/contents/\${path.replace(/^\\/+/, '')}\`;
-  let sha = null;
-  try {
-    const existing = await fetcher(url + \`?ref=\${encodeURIComponent(branch)}\`, {
-      headers: { authorization: \`Bearer \${token}\`, accept: 'application/vnd.github+json' },
-    });
-    if (existing.ok) {
-      const data = await existing.json();
-      sha = data?.sha || null;
-    } else if (existing.status !== 404) {
-      throw new Error(\`Capability backup lookup failed (HTTP \${existing.status})\`);
+const tool = (name, description, scope, inputSchema, invoke) => ({
+  name,
+  description,
+  scope,
+  inputSchema,
+  invoke: async (a, db, p, ctx) => {
+    let preResolvedDeleteSlug = null;
+    if (
+      name === 'atax_capability_delete' &&
+      !db?.__isLocalVisualOverlay &&
+      a?.capability !== undefined
+    ) {
+      const rawCap = String(a.capability).trim();
+      if (SLUG.test(rawCap) && !UUID_RE.test(rawCap)) {
+        preResolvedDeleteSlug = rawCap;
+      } else if (db && typeof db.rpc === 'function') {
+        const existing = await db.rpc('atax_mcp_capability_get_v1', { slug_or_id_in: rawCap }).catch(() => null);
+        preResolvedDeleteSlug = existing?.slug || existing?.capability?.slug || null;
+      }
     }
-  } catch (err) {
-    if (String(err?.message || '').includes('Capability backup lookup failed')) throw err;
-    throw new Error(\`Capability backup lookup failed: \${err?.message || err}\`);
-  }
-  const body = {
-    message,
-    content: Buffer.from(content, 'utf8').toString('base64'),
-    branch,
-    ...(sha ? { sha } : {}),
-  };
-  const res = await fetcher(url, {
-    method: 'PUT',
-    headers: {
-      authorization: \`Bearer \${token}\`,
-      accept: 'application/vnd.github+json',
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) throw new Error(\`Capability backup write failed (HTTP \${res.status})\`);
-  return res.json();
-}
 
-async function syncCapabilityBackup({ capabilitySlug, db, principal, ctx }) {
-  const account = getAtaxGitHubAccount();
-  if (!account?.configured || !account.capabilitiesRepoFullName || !account.alias) {
-    throw new Error('ATAX capability backup is not configured');
-  }
-  const resolved = await db.rpc('atax_mcp_capability_resolve_v1', {
-    slug_or_id_in: String(capabilitySlug),
-  });
-  const capability = resolved?.capability || resolved;
-  if (!capability || resolved?.status === 'not_found') {
-    throw new Error(\`Capability backup source not found: \${capabilitySlug}\`);
-  }
-  const selected = resolveProviderAccount(ctx?.env || {}, principal, 'github', account.alias);
-  const repository = account.capabilitiesRepoFullName;
-  const slug = String(capability.slug || capabilitySlug);
-  assertSlug(slug);
-  const base = \`capabilities/\${slug}\`;
-  const manifest = {
-    schema: 'atax-capability-backup-v1',
-    backed_up_at: new Date().toISOString(),
-    capability,
-  };
-  const readme = [
-    \`# \${capability.name || slug}\`,
-    '',
-    'Canonical capability backup generated from the ATAX Supabase capability ledger.',
-    '',
-    \`- Slug: \\\`\${slug}\\\`\`,
-    \`- Status: \\\`\${capability.status || 'active'}\\\`\`,
-    '- Source of truth: ATAX Supabase capability ledger',
-    '- Backup is programmatically synchronized by the ATAX capability registry.',
-    '',
-  ].join('\\n');
-  await githubBackupPutFile({
-    fetcher: ctx?.fetcher || fetch,
-    token: selected.token,
-    repository,
-    path: \`\${base}/capability.json\`,
-    content: JSON.stringify(manifest, null, 2) + '\\n',
-    message: \`backup: sync capability \${slug}\`,
-  });
-  await githubBackupPutFile({
-    fetcher: ctx?.fetcher || fetch,
-    token: selected.token,
-    repository,
-    path: \`\${base}/README.md\`,
-    content: readme,
-    message: \`backup: document capability \${slug}\`,
-  });
-  return { repository, manifestPath: \`\${base}/capability.json\`, readmePath: \`\${base}/README.md\` };
-}
+    const result = await invoke(a, db, p, ctx);
+    let backupSync = null;
 
-async function deleteCapabilityBackup({ capabilitySlug, principal, ctx }) {
-  const account = getAtaxGitHubAccount();
-  if (!account?.configured || !account.capabilitiesRepoFullName || !account.alias) {
-    throw new Error('ATAX capability backup is not configured');
-  }
-  const selected = resolveProviderAccount(ctx?.env || {}, principal, 'github', account.alias);
-  const repository = account.capabilitiesRepoFullName;
-  const slug = String(capabilitySlug || '');
-  assertSlug(slug);
-  const fetcher = ctx?.fetcher || fetch;
-  for (const path of [\`capabilities/\${slug}/capability.json\`, \`capabilities/\${slug}/README.md\`]) {
-    const url = \`https://api.github.com/repos/\${repository}/contents/\${path}\`;
-    const get = await fetcher(url + '?ref=main', {
-      headers: { authorization: \`Bearer \${selected.token}\`, accept: 'application/vnd.github+json' },
-    });
-    if (get.status === 404) continue;
-    if (!get.ok) throw new Error(\`Capability backup lookup failed (HTTP \${get.status})\`);
-    const data = await get.json();
-    if (!data?.sha) continue;
-    const del = await fetcher(url, {
-      method: 'DELETE',
-      headers: {
-        authorization: \`Bearer \${selected.token}\`,
-        accept: 'application/vnd.github+json',
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({message:\`backup: remove capability \${slug}\`,sha:data.sha,branch:'main'}),
-    });
-    if (!del.ok) throw new Error(\`Capability backup delete failed (HTTP \${del.status})\`);
-  }
-  return { repository, slug };
-}
+    if (
+      name === 'atax_capability_delete' &&
+      !db?.__isLocalVisualOverlay &&
+      a?.capability !== undefined &&
+      result?.status !== 'not_found'
+    ) {
+      const targetSlug = String(
+        result?.slug || result?.capability?.slug || preResolvedDeleteSlug || a.capability
+      );
+      backupSync = await deleteCapabilityBackup({ capabilitySlug: targetSlug, principal: p, ctx });
+    } else if (
+      name.startsWith(CAPABILITY_MUTATION_PREFIX) &&
+      !CAPABILITY_READ_MUTATIONS.has(name) &&
+      !db?.__isLocalVisualOverlay &&
+      result?.status !== 'not_found' &&
+      a?.capability !== undefined
+    ) {
+      backupSync = await syncCapabilityBackup({ capabilitySlug: String(a.capability), db, principal: p, ctx });
+    } else if (
+      name === 'atax_capability_upsert' &&
+      !db?.__isLocalVisualOverlay &&
+      result?.status !== 'not_found' &&
+      a?.slug
+    ) {
+      backupSync = await syncCapabilityBackup({ capabilitySlug: String(a.slug), db, principal: p, ctx });
+    }
+
+    if (backupSync && result && typeof result === 'object' && !Array.isArray(result)) {
+      return { ...result, backup_sync: backupSync };
+    }
+    return result;
+  },
+});
+const schema = (properties = {}, required = []) => ({ type: 'object', properties, required, additionalProperties: false });
+const text = (description, maxLength = 256) => ({ type: 'string', maxLength, description });
 
 
 function assertSlug(slug, label = 'slug') {
