@@ -22,12 +22,12 @@ export const ATAX_MODULES = Object.freeze([
   {
     id: 'deployments',
     label: 'Active ATAX Deployments',
-    description: 'Canonical ATAX application deployment registry and active deployment status.',
+    description: 'Canonical ATAX application deployment registry, active deployment status, and compute environment operations.',
     toolName: 'atax_module_workers',
     toolPrefixes: ['atax_agent_', 'atax_compute_', 'atax_local_worker_'],
     toolNames: [],
     stateTools: ['atax_compute_status', 'atax_compute_account_usage'],
-    frontendStatePath: '/api/substrate/workers',
+    frontendStatePath: '/api/atax-deployments',
   },
   {
     id: 'intelligence',
