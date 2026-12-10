@@ -166,6 +166,13 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   'atax_upsert_entity_domain_tag_v1',
   'atax_worknode_query_v1',
   'atax_mcp_capability_upsert_v1',
+
+  // Request-Scoped Context Orchestration & Cache (5)
+  'atax_context_action_register_v1',
+  'atax_context_action_get_v1',
+  'atax_context_cache_get_v1',
+  'atax_context_cache_put_v1',
+  'atax_context_expired_cleanup_v1',
 ]));
 
 export const ALLOWED_RPCS = CANONICAL_RPC_ALLOWLIST;
