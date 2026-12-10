@@ -24,7 +24,7 @@ const scaffold = (operation, details = {}) => ({
 export const contextTools = [
   {
     name: 'atax_context_action_register',
-    description: 'Scaffold: register an action result and return a request-scoped context_ref. Four-hour expiry is the contract; automatic capture belongs in the common action-response pipeline.',
+    description: 'Scaffold: define the action-registration contract for bounded action metadata, semantic tags, and a four-hour request-scoped context_ref. Automatic capture belongs in the common action-response pipeline.',
     scope: 'atax:write',
     inputSchema: schema({
       action_name: text('Canonical action/tool name.', 160),
