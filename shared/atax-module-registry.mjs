@@ -11,8 +11,8 @@ export const ATAX_MODULES = Object.freeze([
   },
   {
     id: 'worksockets',
-    label: 'WorkSocket Operations',
-    description: 'WorkSocket discovery, claims, execution handoff, and completion evidence.',
+    label: 'Compute Environments & Work Sockets',
+    description: 'Compute environment availability and WorkSocket discovery, claims, execution handoff, and completion evidence.',
     toolName: 'atax_module_worksockets',
     toolPrefixes: ['atax_work_socket_', 'atax_decomposition_'],
     toolNames: ['atax_query_graph', 'atax_claim_socket', 'atax_commit_socket'],
@@ -20,9 +20,9 @@ export const ATAX_MODULES = Object.freeze([
     frontendStatePath: '/api/substrate/worksockets',
   },
   {
-    id: 'workers',
-    label: 'Active Workers',
-    description: 'Externally registered workers and bounded compute status.',
+    id: 'deployments',
+    label: 'Active ATAX Deployments',
+    description: 'Canonical ATAX application deployment registry and active deployment status.',
     toolName: 'atax_module_workers',
     toolPrefixes: ['atax_agent_', 'atax_compute_', 'atax_local_worker_'],
     toolNames: [],
