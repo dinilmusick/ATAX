@@ -28,17 +28,19 @@ interface QuotaReading {
   rateLimitNote: string | null;
 }
 
+function formatQuotaValue(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return '—';
+  if (Math.abs(value) >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}m`;
+  if (Math.abs(value) >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
+  return String(Math.round(value * 100) / 100);
+}
+
 function readQuota(account: ComputeEnvironmentAccount): QuotaReading | null {
   const entries = Object.entries(account.usageSnapshots || {});
   if (entries.length === 0) return null;
   const [capability, snapshot] = entries[0] as [string, ComputeUsageSnapshot];
   const num = (v: unknown): number | null =>
     typeof v === 'number' && Number.isFinite(v) ? v : null;
-  const rateLimitRemaining = num(snapshot.rate_limit_remaining);
-  const rateLimitLimit = num(snapshot.rate_limit_limit);
-  const rateLimitNote = rateLimitRemaining !== null
-    ? `rate limit ${formatQuotaValue(rateLimitRemaining)}/${formatQuotaValue(rateLimitLimit ?? 0)}`
-    : null;
   return {
     capability,
     used: num(snapshot.quota_used),
@@ -48,48 +50,8 @@ function readQuota(account: ComputeEnvironmentAccount): QuotaReading | null {
     observedAt: snapshot.observed_at || account.lastObservedAt || null,
     confidence: snapshot.confidence ?? null,
     note: snapshot.note ?? null,
-    rateLimitNote,
+    rateLimitNote: null,
   };
-}
-
-function QuotaMeter({ reading }: { reading: QuotaReading }) {
-  const hasBudget = reading.total !== null && reading.total > 0;
-  const ratio = hasBudget && reading.used !== null
-    ? Math.max(0, Math.min(100, Math.round((reading.used / (reading.total as number)) * 100)))
-    : null;
-  return (
-    <div className="space-y-1 min-w-0" data-testid="compute-quota-reading">
-      {hasBudget ? (
-        <>
-          <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-[#CBBFB2]">
-            <span className="truncate">
-              {formatQuotaValue(reading.used)} / {formatQuotaValue(reading.total)} {reading.unit}
-            </span>
-            <span>{reading.remaining !== null ? `${formatQuotaValue(reading.remaining)} left` : `${ratio}% used`}</span>
-          </div>
-          <div className="h-1.5 bg-[#120C0A] border border-[#4A362D] overflow-hidden">
-            <div
-              className={`h-full ${ratio !== null && ratio >= 90 ? 'bg-[#C83214]' : ratio !== null && ratio >= 75 ? 'bg-[#E09F3E]' : 'bg-[#6CC48E]'}`}
-              style={{ width: `${ratio ?? 0}%` }}
-            />
-          </div>
-        </>
-      ) : reading.remaining !== null || reading.used !== null ? (
-        <div className="text-[10px] font-mono text-[#CBBFB2]">
-          observed {formatQuotaValue(reading.used ?? reading.remaining)} {reading.unit} · no live plan total exposed
-        </div>
-      ) : (
-        <div className="text-[10px] font-mono text-[#806E62]">
-          No live remaining balance exposed by this provider
-        </div>
-      )}
-      <div className="flex flex-wrap gap-x-3 text-[9px] font-mono text-[#89776B]">
-        {reading.rateLimitNote && <span>{reading.rateLimitNote}</span>}
-        <span>observed {formatWhen(reading.observedAt)}</span>
-        {reading.confidence && <span>confidence {reading.confidence}</span>}
-      </div>
-    </div>
-  );
 }
 
 export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: ComputeEnvironmentsPanelProps) {
@@ -98,6 +60,52 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    onLoadingChange?.(true);
+    const [localResult, snapshotResult] = await Promise.allSettled([
+      fetch('/api/local-workers', { cache: 'no-store' }),
+      fetch('/api/substrate/compute-environments', { cache: 'no-store' }),
+    ]);
+    if (localResult.status === 'fulfilled') {
+      try {
+        const payload = await localResult.value.json();
+        setLocalWorkers(Array.isArray(payload?.workers) ? payload.workers : []);
+        setLocalError(payload?.workers ? null : 'Local deployment registry unavailable.');
+      } catch {
+        setLocalWorkers([]);
+        setLocalError('Local deployment registry returned an invalid response.');
+      }
+    } else {
+      setLocalWorkers([]);
+      setLocalError('Local deployment registry unavailable.');
+    }
+    if (snapshotResult.status === 'fulfilled') {
+      try {
+        const payload = await snapshotResult.value.json();
+        if (!snapshotResult.value.ok) {
+          setAccounts([]);
+          setSnapshotError(payload?.error || `Compute environment query failed (HTTP ${snapshotResult.value.status})`);
+        } else {
+          setAccounts(Array.isArray(payload?.accounts) ? payload.accounts : []);
+          setSnapshotError(null);
+        }
+      } catch {
+        setAccounts([]);
+        setSnapshotError('Compute environment snapshot returned an invalid response.');
+      }
+    } else {
+      setAccounts([]);
+      setSnapshotError('Compute environment snapshot unavailable.');
+    }
+    setLoading(false);
+    onLoadingChange?.(false);
+  }, [onLoadingChange]);
+
+  useEffect(() => {
+    void load();
+  }, [load, refreshTick]);
   const connectedProviderIds = useMemo(
     () => new Set(accounts.map((a) => a.provider)),
     [accounts]
