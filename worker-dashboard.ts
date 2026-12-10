@@ -71,6 +71,7 @@ async function substrateResponse(path: string, env: Record<string, unknown>) {
     if (path === '/api/atax-deployments/active') return json(await service.getActiveAtaxDeployments());
     if (path === '/api/substrate/workers') return json(await service.getActiveWorkers());
     if (path === '/api/substrate/local-compute-environments') return json(await service.getLocalComputeEnvironments());
+    if (path === '/api/substrate/remote-compute-environments') return json(await service.getLocalComputeEnvironments());
     if (path === '/api/substrate/agents') return json(await service.getActiveAgents());
     if (path === '/api/substrate/compute-environments') {
       const vault = createVaultService(env as Record<string, string | undefined>, fetch);
