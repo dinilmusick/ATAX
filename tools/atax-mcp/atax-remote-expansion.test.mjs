@@ -729,3 +729,74 @@ test('9. MCP management tools enforce caller authorization and SQL migration def
     assert.ok(migrationSql.includes(`alter table public.${tbl} enable row level security`), `Missing RLS on ${tbl}`);
   }
 });
+
+test('Vault-brokered git-auth endpoint resolves verified GitHub token for enrolled Remote only', async () => {
+  const { handleLocalWorkerRequest } = await import('./local-worker-routes.mjs');
+  const workerToken = 'atax_lw_test_git_auth_token_1234567890';
+  const env = {
+    ATAX_LOCAL_WORKER_TOKEN: workerToken,
+    GH_KEY_DINILMUSICK: 'ghp_wrong_account_token',
+    GH_KEY_THESHROOMROOM: 'ghp_right_private_repo_token',
+  };
+  const fetcher = async (url, init) => {
+    if (String(url) === 'https://api.github.com/repos/ataversebydinil/atax-cap-freelance-gig-bridge') {
+      const auth = init?.headers?.authorization || '';
+      if (auth === 'Bearer ghp_right_private_repo_token') {
+        return new Response(JSON.stringify({ full_name: 'ataversebydinil/atax-cap-freelance-gig-bridge', private: true }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ message: 'Not Found' }), { status: 404 });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const unauthReq = new Request('https://atax.example.com/api/remote/git-auth', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      workerId: 'mac-mini-1',
+      repoUrl: 'https://github.com/ataversebydinil/atax-cap-freelance-gig-bridge.git',
+    }),
+  });
+  const unauthRes = await handleLocalWorkerRequest(unauthReq, env, fetcher);
+  assert.equal(unauthRes.status, 401);
+
+  const authReq = new Request('https://atax.example.com/api/remote/git-auth', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${workerToken}`,
+    },
+    body: JSON.stringify({
+      workerId: 'mac-mini-1',
+      repoUrl: 'https://github.com/ataversebydinil/atax-cap-freelance-gig-bridge.git',
+    }),
+  });
+  const authRes = await handleLocalWorkerRequest(authReq, env, fetcher);
+  assert.equal(authRes.status, 200);
+  assert.equal(authRes.headers.get('cache-control'), 'no-store');
+  const data = await authRes.json();
+  assert.equal(data.ok, true);
+  assert.equal(data.authenticated, true);
+  assert.equal(data.accountAlias, 'THESHROOMROOM');
+  assert.equal(data.host, 'https://github.com/');
+  assert.ok(data.extraHeader.startsWith('AUTHORIZATION: basic '));
+  const decoded = Buffer.from(data.extraHeader.replace('AUTHORIZATION: basic ', ''), 'base64').toString('utf8');
+  assert.equal(decoded, 'x-access-token:ghp_right_private_repo_token');
+
+  const nonGhReq = new Request('https://atax.example.com/api/remote/git-auth', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${workerToken}`,
+    },
+    body: JSON.stringify({
+      workerId: 'mac-mini-1',
+      repoUrl: 'https://evil.example.com/ataversebydinil/atax-cap-freelance-gig-bridge.git',
+    }),
+  });
+  const nonGhRes = await handleLocalWorkerRequest(nonGhReq, env, fetcher);
+  assert.equal(nonGhRes.status, 200);
+  const nonGhData = await nonGhRes.json();
+  assert.equal(nonGhData.authenticated, false);
+  assert.equal(nonGhData.extraHeader, undefined);
+});

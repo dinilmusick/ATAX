@@ -183,6 +183,70 @@ async function readJson(req, maxBytes = MAX_BODY_BYTES) {
   }
 }
 
+const GITHUB_HTTPS_REPO_RE = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i;
+const GH_VAULT_PREFIXES = ['GH_KEY_', 'GH_TOKEN_'];
+const GH_ALIAS_RE = /^[A-Z][A-Z0-9_]{0,47}$/;
+
+function listVaultGithubCandidates(env) {
+  const seen = new Set();
+  const list = [];
+  for (const prefix of GH_VAULT_PREFIXES) {
+    for (const key of Object.keys(env || {})) {
+      if (!key.startsWith(prefix)) continue;
+      const alias = key.slice(prefix.length);
+      const token = typeof env[key] === 'string' ? env[key].trim() : '';
+      if (!GH_ALIAS_RE.test(alias) || !token || seen.has(alias)) continue;
+      seen.add(alias);
+      list.push({ alias, token });
+    }
+  }
+  return list.sort((a, b) => a.alias.localeCompare(b.alias));
+}
+
+async function resolveVaultGithubAuthForRepo(env, repoUrl, fetcher) {
+  const match = String(repoUrl || '').trim().match(GITHUB_HTTPS_REPO_RE);
+  if (!match) return { authenticated: false };
+  const owner = match[1];
+  const repo = match[2];
+  if (owner === '.' || owner === '..' || repo === '.' || repo === '..') {
+    return { authenticated: false };
+  }
+  const candidates = listVaultGithubCandidates(env);
+  if (candidates.length === 0) return { authenticated: false };
+  const ownerUpper = owner.toUpperCase().replace(/[^A-Z0-9_]/g, '');
+  const ordered = [
+    ...candidates.filter((c) => c.alias === ownerUpper),
+    ...candidates.filter((c) => c.alias !== ownerUpper),
+  ];
+  for (const candidate of ordered) {
+    try {
+      const res = await fetcher(`https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, {
+        method: 'GET',
+        headers: {
+          authorization: `Bearer ${candidate.token}`,
+          accept: 'application/vnd.github+json',
+          'user-agent': 'ATAX-Remote-Git-Auth',
+        },
+      });
+      if (res && res.ok) {
+        const b64 = typeof btoa === 'function'
+          ? btoa(`x-access-token:${candidate.token}`)
+          : Buffer.from(`x-access-token:${candidate.token}`, 'utf8').toString('base64');
+        return {
+          authenticated: true,
+          host: 'https://github.com/',
+          extraHeader: `AUTHORIZATION: basic ${b64}`,
+          accountAlias: candidate.alias,
+          repo: `${owner}/${repo}`,
+        };
+      }
+    } catch {
+      // Try next configured Vault GitHub account
+    }
+  }
+  return { authenticated: false };
+}
+
 export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, jwksCache) {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: { ...safeHeaders, allow: 'POST, GET, PUT, PATCH, DELETE, OPTIONS' } });
@@ -791,6 +855,30 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       const discovered = await store.listFleetUrls();
       const fleetUrls = Array.from(new Set([...(selfOrigin ? [selfOrigin] : []), ...discovered]));
       return json({ ok: true, worker, fleetUrls });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/local-workers/git-auth') {
+      const body = await readJson(req);
+      if (!body.workerId) return json({ error: 'workerId is required' }, 400);
+      if (!body.repoUrl) return json({ error: 'repoUrl is required' }, 400);
+      assertWorkerIdentity(String(body.workerId));
+      const authResult = await resolveVaultGithubAuthForRepo(env, String(body.repoUrl), fetcher);
+      if (authResult.authenticated) {
+        try {
+          await remoteStore.appendAuditLog({
+            workerId: String(body.workerId),
+            actor: 'remote_daemon',
+            action: 'git_auth_brokered',
+            details: {
+              repo: authResult.repo,
+              accountAlias: authResult.accountAlias,
+            },
+          });
+        } catch {
+          // Non-fatal audit write
+        }
+      }
+      return json({ ok: true, ...authResult }, 200, { 'cache-control': 'no-store' });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/local-workers/heartbeat') {
