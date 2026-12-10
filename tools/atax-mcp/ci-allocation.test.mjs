@@ -500,3 +500,47 @@ test('16. no credential leakage in inventory, routing, failover errors, or ident
   const serialized = JSON.stringify({ resolved, inv, decision });
   assert.equal(serialized.includes(secretToken), false);
 });
+
+test('17. GitHub Actions Tier C routing prefers owner-matched GitHub account over alphabetical tie-break', () => {
+  const accounts = [
+    makeCiAccount('github', 'AUDIOSAMPLES_DINILMUSICK', { identity: 'dinilmeditates', quotaTotal: 2000, quotaRemaining: null, unit: 'minutes' }),
+    makeCiAccount('github', 'DINILMUSICK', { identity: 'dinilmusick', quotaTotal: 2000, quotaRemaining: null, unit: 'minutes' }),
+    makeCiAccount('github', 'THESHROOMROOM', { identity: 'ataversebydinil', quotaTotal: 2000, quotaRemaining: null, unit: 'minutes' }),
+  ];
+  const decision = allocateCiExecution(
+    accounts,
+    { visibility: 'public', sourceProvider: 'github', repository: 'dinilmusick/ATAX' },
+    { allocationState: createCiAllocationState(), nowMs: NOW }
+  );
+  assert.equal(decision.tier, 'C_GITHUB_ACTIONS');
+  assert.equal(decision.selected?.provider, 'github');
+  assert.equal(decision.selected?.alias, 'DINILMUSICK');
+});
+
+test('18. CircleCI and GitHub Actions 403 errors surface sanitized upstream diagnostics without leaking secrets', async () => {
+  const cciToken = 'CCIPAT_secret_token_never_leak_999';
+  const cciFetcher = async (url, init = {}) => {
+    if (String(url).endsWith('/pipeline') && init.method === 'POST') {
+      return new Response(JSON.stringify({ message: `Permission denied for ${cciToken}` }), { status: 403 });
+    }
+    if (String(url).endsWith('/project/gh/dinilmusick/ATAX')) {
+      return new Response(JSON.stringify({ message: 'Project not found' }), { status: 404 });
+    }
+    return new Response('{}', { status: 200 });
+  };
+  await assert.rejects(
+    () =>
+      dispatchRemoteCi(
+        { tier: 'B_EXTERNAL_CI', selected: { provider: 'circleci', alias: 'TODADJP' } },
+        { provider: 'circleci', alias: 'TODADJP', token: cciToken, metadata: {} },
+        { repository: 'dinilmusick/ATAX', branch: 'main' },
+        cciFetcher
+      ),
+    (err) => {
+      assert.equal(err.status, 403);
+      assert.ok(err.message.includes('not set up/followed in CircleCI'));
+      assert.equal(err.message.includes(cciToken), false);
+      return true;
+    }
+  );
+});

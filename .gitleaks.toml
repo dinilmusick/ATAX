@@ -195,3 +195,10 @@ condition = "AND"
 regexTarget = "match"
 paths = ['''tools/atax-mcp/context-orchestration\.test\.mjs$''']
 regexes = ['''AIzaSyTestSecretKeyDoNotLeak1234567890''']
+
+[[allowlists]]
+description = "Historical capability-tools test commit used a deterministic synthetic GitHub PAT fixture; current tests generate inert fixtures at runtime"
+condition = "AND"
+regexTarget = "match"
+paths = ['''tools/atax-mcp/capability-tools\.test\.mjs$''']
+regexes = ['''ghp[_]1234567890abcdef1234567890abcdef1234''']
