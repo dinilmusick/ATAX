@@ -35,6 +35,9 @@ export function computeRemoteMachineUsage(worker: LocalComputeWorkerRecord): Com
   return { percent: isBusy ? 100 : 0, state: 'measured' };
 }
 
+/** @deprecated Use computeRemoteMachineUsage. */
+export const computeLocalWorkerUsage = computeRemoteMachineUsage;
+
 export function computeCloudAccountUsage(account: ComputeEnvironmentAccount): ComputeTileUsage {
   const snapshots = Object.values(account.usageSnapshots || {}) as ComputeUsageSnapshot[];
   for (const snapshot of snapshots) {
@@ -127,21 +130,21 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
         const payload = await remoteResult.value.json();
         if (!remoteResult.value.ok) {
           setRemoteMachines([]);
-          setRemoteError(payload?.error || `Local compute environment query failed (HTTP ${remoteResult.value.status})`);
+          setRemoteError(payload?.error || `ATAX Remote query failed (HTTP ${remoteResult.value.status})`);
         } else if (Array.isArray(payload?.workers)) {
           setRemoteMachines(payload.workers);
           setRemoteError(null);
         } else {
           setRemoteMachines([]);
-          setRemoteError(payload?.error || 'Local compute environment registry unavailable.');
+          setRemoteError(payload?.error || 'ATAX Remote registry unavailable.');
         }
       } catch {
         setRemoteMachines([]);
-        setRemoteError('Local compute environment registry returned an invalid response.');
+        setRemoteError('ATAX Remote registry returned an invalid response.');
       }
     } else {
       setRemoteMachines([]);
-      setRemoteError('Local compute environment registry unavailable.');
+      setRemoteError('ATAX Remote registry unavailable.');
     }
     if (snapshotResult.status === 'fulfilled') {
       try {
@@ -196,7 +199,7 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
   const onlineRemoteMachines = remoteMachines.filter((w) => w.online);
 
   const renderRemoteMachineCard = (worker: LocalComputeWorkerRecord, index: number) => {
-    const workerId = worker.worker_id || worker.hostname || `local-compute-${index}`;
+    const workerId = worker.worker_id || worker.hostname || `atax-remote-${index}`;
     const title = worker.hostname || workerId;
     const usage = computeRemoteMachineUsage(worker);
     return (
@@ -265,7 +268,7 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
     <section data-theme-surface="section" data-testid="compute-environments-panel" className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-[var(--atax-theme-node-border)]">
         <div>
-          <h3 className="atax-text-h3 text-[var(--atax-theme-node-text)]">Available Compute Environments</h3>
+          <h3 className="atax-text-h3 text-[var(--atax-theme-node-text)]">Connected Compute & ATAX Remote</h3>
           <p className="atax-text-small font-mono text-[var(--atax-theme-text-muted)] mt-0.5">
             {onlineRemoteMachines.length} ATAX Remote{onlineRemoteMachines.length === 1 ? '' : 's'} online ·{' '}
             {enabledAccounts.length} connected cloud/CI account{enabledAccounts.length === 1 ? '' : 's'}
