@@ -18,9 +18,9 @@ import {
 } from '../src/utils/domainSpace';
 import type {
   ActiveAgentsSubstrateResponse,
+  ActiveAtaxDeploymentsSubstrateResponse,
+  AtaxDeploymentRecord,
   LocalComputeWorkersResponse,
-  ActiveWorkerFleetRecord,
-  ActiveWorkersSubstrateResponse,
   ActiveWorkTriggerSummary,
   AgentInstanceRecord,
   CapabilitiesSubstrateResponse,
@@ -355,6 +355,26 @@ function createDataApiClient(config: DataApiConfig, fetcher: typeof fetch) {
   }
 
   return { selectAll, callRpc };
+}
+
+export function isLocalComputeWorkerOnline(
+  row: { status?: unknown; last_heartbeat_at?: unknown; metadata?: unknown },
+  nowMs: number = Date.now(),
+  staleAfterSeconds: number | null = null
+): { online: boolean; heartbeatAgeSeconds: number | null } {
+  const lastMs = typeof row.last_heartbeat_at === 'string' ? Date.parse(row.last_heartbeat_at) : NaN;
+  const heartbeatAgeSeconds = Number.isFinite(lastMs)
+    ? Math.max(0, Math.round((nowMs - lastMs) / 1000))
+    : null;
+  const status = String(row.status || 'offline').trim().toLowerCase();
+  if (status === 'offline') {
+    return { online: false, heartbeatAgeSeconds };
+  }
+  const withinStale =
+    staleAfterSeconds === null || staleAfterSeconds === undefined
+      ? true
+      : heartbeatAgeSeconds !== null && heartbeatAgeSeconds <= staleAfterSeconds;
+  return { online: withinStale, heartbeatAgeSeconds };
 }
 
 export function createSubstrateService(
@@ -2882,13 +2902,15 @@ export function createSubstrateService(
     return found;
   }
 
-  async function getActiveWorkers(): Promise<ActiveWorkersSubstrateResponse> {
+  async function getAtaxDeployments(
+    options: { activeOnly?: boolean; includeLegacyWorkersKey?: boolean } = {}
+  ): Promise<ActiveAtaxDeploymentsSubstrateResponse> {
     const api = resolveApi();
     const fetchedAt = new Date().toISOString();
     const staleThresholdSeconds = 18000;
     const nowMs = Date.now();
 
-    const [workersRes, triggersRes] = await Promise.all([
+    const [deploymentsRes, triggersRes] = await Promise.all([
       api.selectAll(
         'atax_workers?select=worker_id,app_url,status,registered_at,last_heartbeat_at,last_used_at,active_invocations,invocation_count,metadata&order=active_invocations.desc,last_heartbeat_at.desc'
       ),
@@ -2897,11 +2919,12 @@ export function createSubstrateService(
       ),
     ]);
 
-    if (!workersRes.ok) {
-      throw new Error(workersRes.error || 'Unable to read active workers from Supabase.');
+    if (!deploymentsRes.ok) {
+      throw new Error(deploymentsRes.error || 'Unable to read ATAX deployments from Supabase.');
     }
 
-    const workers: ActiveWorkerFleetRecord[] = workersRes.rows.map((row) => {
+    const allDeployments: AtaxDeploymentRecord[] = deploymentsRes.rows.map((row) => {
+      const deploymentId = String(row.worker_id || '');
       const lastHeartbeatAt = String(row.last_heartbeat_at || '');
       const hbMs = Date.parse(lastHeartbeatAt);
       const heartbeatAgeSeconds = Number.isFinite(hbMs)
@@ -2911,7 +2934,8 @@ export function createSubstrateService(
       const isFresh = heartbeatAgeSeconds !== null && heartbeatAgeSeconds < staleThresholdSeconds;
       const status = rawStatus === 'active' && !isFresh ? 'stale' : rawStatus;
       return {
-        workerId: String(row.worker_id || ''),
+        deploymentId,
+        workerId: deploymentId,
         appUrl: String(row.app_url || ''),
         status,
         eligible: status === 'active' && isFresh,
@@ -2925,23 +2949,43 @@ export function createSubstrateService(
       };
     });
 
+    const deployments = options.activeOnly
+      ? allDeployments.filter((d) => d.status === 'active' && d.eligible)
+      : allDeployments;
+
     const recentTriggers: ActiveWorkTriggerSummary[] = triggersRes.ok
-      ? triggersRes.rows.map((t) => ({
-          triggerId: String(t.trigger_id || ''),
-          triggerType: String(t.trigger_type || 'inference.execute'),
-          status: String(t.status || 'queued'),
-          priority: Number(t.priority || 0),
-          targetWorkerId: t.target_worker_id ? String(t.target_worker_id) : null,
-          claimedWorkerId: t.claimed_worker_id ? String(t.claimed_worker_id) : null,
-          workSocketType: t.work_socket_type ? String(t.work_socket_type) : null,
-          workSocketId: t.work_socket_id ? String(t.work_socket_id) : null,
-          attemptCount: Number(t.attempt_count || 0),
-          createdAt: String(t.created_at || ''),
-          completedAt: typeof t.completed_at === 'string' ? t.completed_at : null,
-        }))
+      ? triggersRes.rows.map((t) => {
+          const targetId = t.target_worker_id ? String(t.target_worker_id) : null;
+          const claimedId = t.claimed_worker_id ? String(t.claimed_worker_id) : null;
+          return {
+            triggerId: String(t.trigger_id || ''),
+            triggerType: String(t.trigger_type || 'inference.execute'),
+            status: String(t.status || 'queued'),
+            priority: Number(t.priority || 0),
+            targetDeploymentId: targetId,
+            claimedDeploymentId: claimedId,
+            targetWorkerId: targetId,
+            claimedWorkerId: claimedId,
+            workSocketType: t.work_socket_type ? String(t.work_socket_type) : null,
+            workSocketId: t.work_socket_id ? String(t.work_socket_id) : null,
+            attemptCount: Number(t.attempt_count || 0),
+            createdAt: String(t.created_at || ''),
+            completedAt: typeof t.completed_at === 'string' ? t.completed_at : null,
+          };
+        })
       : [];
 
-    return { workers, recentTriggers, staleThresholdSeconds, fetchedAt };
+    return options.includeLegacyWorkersKey
+      ? { deployments, workers: deployments, recentTriggers, staleThresholdSeconds, fetchedAt }
+      : { deployments, recentTriggers, staleThresholdSeconds, fetchedAt };
+  }
+
+  async function getActiveAtaxDeployments(): Promise<ActiveAtaxDeploymentsSubstrateResponse> {
+    return getAtaxDeployments({ activeOnly: true });
+  }
+
+  async function getActiveWorkers(): Promise<ActiveAtaxDeploymentsSubstrateResponse> {
+    return getAtaxDeployments({ includeLegacyWorkersKey: true });
   }
 
   async function getIntelligenceRouterModels(): Promise<IntelligenceModelsSubstrateResponse> {
@@ -3268,27 +3312,47 @@ export function createSubstrateService(
     };
   }
 
-  async function getLocalComputeEnvironments(): Promise<LocalComputeWorkersResponse> {
+  async function getLocalComputeEnvironments(
+    options: { staleAfterSeconds?: number | null } = {}
+  ): Promise<LocalComputeWorkersResponse> {
     const api = resolveApi();
-    const res = await api.selectAll('atax_local_workers?select=worker_id,hostname,platform,arch,status,capabilities,last_heartbeat_at&order=last_heartbeat_at.desc&limit=100');
+    const res = await api.selectAll(
+      'atax_local_workers?select=worker_id,hostname,platform,arch,os_release,cpus,status,current_job_id,capabilities,metadata,connected_at,last_heartbeat_at,updated_at&order=last_heartbeat_at.desc&limit=100'
+    );
     if (!res.ok) throw new Error(res.error || 'Unable to read local compute environments from Supabase.');
     const now = Date.now();
     const workers = res.rows.map((row) => {
-      const last = typeof row.last_heartbeat_at === 'string' ? Date.parse(row.last_heartbeat_at) : NaN;
-      const age = Number.isFinite(last) ? Math.max(0, Math.floor((now - last) / 1000)) : null;
+      const { online, heartbeatAgeSeconds } = isLocalComputeWorkerOnline(
+        row,
+        now,
+        options.staleAfterSeconds ?? null
+      );
       return {
         worker_id: String(row.worker_id || ''),
         hostname: typeof row.hostname === 'string' ? row.hostname : undefined,
         platform: typeof row.platform === 'string' ? row.platform : undefined,
         arch: typeof row.arch === 'string' ? row.arch : undefined,
+        os_release: typeof row.os_release === 'string' ? row.os_release : undefined,
+        cpus: typeof row.cpus === 'number' && Number.isFinite(row.cpus) ? row.cpus : undefined,
         status: String(row.status || 'offline'),
-        online: age !== null && age <= 90 && String(row.status || '').toLowerCase() !== 'offline',
+        current_job_id: typeof row.current_job_id === 'string' ? row.current_job_id : null,
+        online,
         capabilities: asArray(row.capabilities).map(String),
+        metadata: asRecord(row.metadata),
+        connected_at: typeof row.connected_at === 'string' ? row.connected_at : null,
         last_heartbeat_at: typeof row.last_heartbeat_at === 'string' ? row.last_heartbeat_at : null,
-        heartbeat_age_seconds: age,
+        updated_at: typeof row.updated_at === 'string' ? row.updated_at : null,
+        heartbeat_age_seconds: heartbeatAgeSeconds,
       };
     });
-    return { providerId: 'local_daemon', workers };
+    const onlineCount = workers.filter((w) => w.online).length;
+    return {
+      providerId: 'local_daemon',
+      backend: 'supabase',
+      count: workers.length,
+      onlineCount,
+      workers,
+    };
   }
 
   async function getActiveAgents(): Promise<ActiveAgentsSubstrateResponse> {
@@ -3348,9 +3412,10 @@ export function createSubstrateService(
     getWorkSocketSuitability,
     getSkillsCatalog,
     getCapabilitiesCatalog,
+    getAtaxDeployments,
+    getActiveAtaxDeployments,
     getActiveWorkers,
     getLocalComputeEnvironments,
-    getActiveAtaxDeployments: getActiveWorkers,
     getActiveAgents,
     getIntelligenceRouterModels,
     updateModelIntelligenceScore,
