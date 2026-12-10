@@ -69,6 +69,299 @@ export const GITHUB_EXECUTION_PLANES = Object.freeze({
   },
 });
 
+export const FMRL_WORKLOAD_CLASSES = Object.freeze({
+  ci_standard: {
+    id: 'ci_standard',
+    label: 'Standard CI / Build / Test / Validation',
+    requiresLocalMachine: false,
+    priorityOrder: ['external_ci', 'github_actions', 'local_daemon', 'github_fmrl'],
+    codespacesAllowed: false,
+    description:
+      'Automated builds, linting, unit/integration tests, and validation that do not require an interactive local machine. Routes to CI providers (CircleCI, GitLab, Azure DevOps, Bitbucket, GitHub Actions) and never consumes GitHub Codespaces core-hours.',
+  },
+  local_machine_cli: {
+    id: 'local_machine_cli',
+    label: 'Local Machine / CLI / Interactive Coding Workspace',
+    requiresLocalMachine: true,
+    priorityOrder: ['local_daemon', 'github_codespaces', 'cloud_shell_or_container'],
+    codespacesAllowed: true,
+    description:
+      'Tasks requiring a real machine, shell/CLI commands, interactive repo editing, or local toolchain execution. Deterministically prioritizes connected online ATAX local workers FIRST to conserve GitHub Codespaces core-hours, falling back to Codespaces only when no eligible local worker is online.',
+  },
+});
+
+export const FMRL_EXECUTION_PRIORITY_POLICY = Object.freeze({
+  version: '2026-12-local-worker-first-v1',
+  rules: Object.freeze([
+    'Standard CI, build, lint, and test workloads (ci_standard) route to CI providers (CircleCI, external CI, GitHub Actions, or disposable FMRL bridge as last resort) and never burn GitHub Codespaces tokens.',
+    'Local-machine, CLI, and interactive coding workloads (local_machine_cli) deterministically check connected online ATAX local workers (local_daemon) FIRST.',
+    'GitHub Codespaces (github_codespaces) is used for local_machine_cli ONLY as a fallback when no eligible online local worker is available, when local workers lack required platform/arch/capabilities, or when explicitly forced.',
+  ]),
+  workloadClasses: FMRL_WORKLOAD_CLASSES,
+});
+
+function normalizePlatform(raw) {
+  const v = String(raw || '').trim().toLowerCase();
+  if (!v || v === 'any') return null;
+  if (v === 'macos' || v === 'osx' || v === 'mac') return 'darwin';
+  if (v === 'ubuntu' || v === 'debian' || v === 'alpine') return 'linux';
+  if (v === 'windows' || v === 'win') return 'win32';
+  return v;
+}
+
+function normalizeArch(raw) {
+  const v = String(raw || '').trim().toLowerCase();
+  if (!v || v === 'any') return null;
+  if (v === 'amd64' || v === 'x86_64') return 'x64';
+  if (v === 'aarch64') return 'arm64';
+  return v;
+}
+
+/**
+ * Deterministically evaluates connected ATAX local workers (local_daemon) for a local-machine/CLI workload.
+ * Preference order: online & not offline/draining -> matches platform/arch/capabilities -> idle before busy -> cpus desc -> worker_id asc.
+ */
+export function selectBestLocalWorker(
+  localWorkers = [],
+  {
+    requiredCapabilities = [],
+    requiredPlatform = null,
+    requiredArch = null,
+    allowBusy = true,
+  } = {},
+) {
+  const list = Array.isArray(localWorkers) ? localWorkers : [];
+  const reqPlatform = normalizePlatform(requiredPlatform);
+  const reqArch = normalizeArch(requiredArch);
+  const reqCaps = Array.isArray(requiredCapabilities)
+    ? requiredCapabilities.map((c) => String(c || '').trim().toLowerCase()).filter(Boolean)
+    : [];
+
+  const onlineWorkers = [];
+  const eligibleIdle = [];
+  const eligibleBusy = [];
+  const rejectedWorkers = [];
+
+  for (const w of list) {
+    if (!w || !w.worker_id) continue;
+    const status = String(w.status || '').toLowerCase();
+    const isOnline = Boolean(w.online) && status !== 'offline' && status !== 'draining';
+    if (!isOnline) {
+      rejectedWorkers.push({
+        worker_id: w.worker_id,
+        status: w.status || 'offline',
+        online: Boolean(w.online),
+        reasons: [status === 'draining' ? 'worker_draining' : 'worker_offline'],
+      });
+      continue;
+    }
+    onlineWorkers.push(w);
+
+    const reasons = [];
+    const wPlatform = normalizePlatform(w.platform);
+    const wArch = normalizeArch(w.arch);
+    const wCaps = new Set(
+      (Array.isArray(w.capabilities) ? w.capabilities : []).map((c) => String(c || '').trim().toLowerCase()),
+    );
+
+    if (reqPlatform && wPlatform && wPlatform !== reqPlatform) {
+      reasons.push(`platform_mismatch:${wPlatform}!=${reqPlatform}`);
+    }
+    if (reqArch && wArch && wArch !== reqArch) {
+      reasons.push(`arch_mismatch:${wArch}!=${reqArch}`);
+    }
+    for (const cap of reqCaps) {
+      if (!wCaps.has(cap)) {
+        reasons.push(`missing_capability:${cap}`);
+      }
+    }
+
+    if (reasons.length > 0) {
+      rejectedWorkers.push({
+        worker_id: w.worker_id,
+        status: w.status || 'unknown',
+        online: true,
+        reasons,
+      });
+      continue;
+    }
+
+    const isIdle = status === 'idle' && !w.current_job_id;
+    if (isIdle) {
+      eligibleIdle.push(w);
+    } else {
+      eligibleBusy.push(w);
+    }
+  }
+
+  const sortWorkers = (a, b) => {
+    const cpuDiff = Number(b.cpus || 0) - Number(a.cpus || 0);
+    if (cpuDiff !== 0) return cpuDiff;
+    return String(a.worker_id || '').localeCompare(String(b.worker_id || ''));
+  };
+  eligibleIdle.sort(sortWorkers);
+  eligibleBusy.sort(sortWorkers);
+
+  let selected = null;
+  let queuedBehindActiveJob = false;
+  let fallbackReason = null;
+
+  if (eligibleIdle.length > 0) {
+    selected = eligibleIdle[0];
+  } else if (allowBusy && eligibleBusy.length > 0) {
+    selected = eligibleBusy[0];
+    queuedBehindActiveJob = true;
+  } else if (onlineWorkers.length === 0) {
+    fallbackReason = 'no_online_local_worker';
+  } else if (eligibleBusy.length > 0 && !allowBusy) {
+    fallbackReason = 'all_local_workers_busy';
+  } else {
+    fallbackReason = 'local_worker_capability_mismatch';
+  }
+
+  const summarizeWorker = (w, queued = false) =>
+    w
+      ? {
+          worker_id: w.worker_id,
+          hostname: w.hostname || '',
+          platform: w.platform || '',
+          arch: w.arch || '',
+          cpus: Number(w.cpus || 1),
+          status: w.status || 'idle',
+          online: Boolean(w.online),
+          capabilities: Array.isArray(w.capabilities) ? w.capabilities : [],
+          workspace_root: w.workspace_root || '',
+          queuedBehindActiveJob: queued,
+        }
+      : null;
+
+  return {
+    selected: summarizeWorker(selected, queuedBehindActiveJob),
+    queuedBehindActiveJob,
+    onlineCount: onlineWorkers.length,
+    idleCount: eligibleIdle.length,
+    busyCount: eligibleBusy.length,
+    eligibleCount: eligibleIdle.length + (allowBusy ? eligibleBusy.length : 0),
+    rejectedWorkers,
+    fallbackReason,
+  };
+}
+
+function deriveRepoName(repository) {
+  const clean = String(repository || '').trim().split('/').pop() || 'workspace';
+  return clean.replace(/[^a-zA-Z0-9._-]+/g, '-').slice(0, 100) || 'workspace';
+}
+
+function deriveRepoUrl(repository, sourceProvider = 'github') {
+  if (!repository) return null;
+  const raw = String(repository).trim();
+  if (/^https?:\/\//i.test(raw) || raw.startsWith('git@')) return raw;
+  if (sourceProvider === 'gitlab') return `https://gitlab.com/${raw}.git`;
+  if (sourceProvider === 'bitbucket') return `https://bitbucket.org/${raw}.git`;
+  return `https://github.com/${raw}.git`;
+}
+
+/**
+ * Deterministically plans local-machine / CLI execution:
+ *   1. Connected online ATAX local workers (local_daemon) FIRST to save GitHub Codespaces tokens
+ *   2. GitHub Codespaces (github_codespaces) ONLY as fallback when no eligible online local worker is available
+ *      (or when explicitly forced via forceCodespaces: true).
+ */
+export function buildLocalMachineWorkspacePlan(
+  accounts = [],
+  {
+    localWorkers = [],
+    repository = null,
+    branch = 'main',
+    ref = null,
+    sourceProvider = 'github',
+    requiredCapabilities = [],
+    requiredPlatform = null,
+    requiredArch = null,
+    allowBusyLocalWorkerQueue = true,
+    forceCodespaces = false,
+    machine = 'basicLinux32gb',
+    idleTimeoutMinutes = CODESPACES_FREE_TIER_QUOTA.default_idle_timeout_minutes,
+    rotatorState = defaultAccountRotatorState,
+    nowMs = Date.now(),
+  } = {},
+) {
+  const codespacesPlan = buildCodespacesWorkspacePlan(accounts, {
+    repository,
+    branch,
+    ref,
+    machine,
+    idleTimeoutMinutes,
+    rotatorState,
+    nowMs,
+  });
+
+  const localEval = selectBestLocalWorker(localWorkers, {
+    requiredCapabilities,
+    requiredPlatform,
+    requiredArch,
+    allowBusy: allowBusyLocalWorkerQueue,
+  });
+
+  const repoUrl = deriveRepoUrl(repository, sourceProvider);
+  const repoName = deriveRepoName(repository);
+  const localInvocation = localEval.selected
+    ? {
+        module: 'atax_module_workers',
+        operation: 'atax_compute_local_job_submit',
+        input: {
+          ...(repoUrl ? { repoUrl } : {}),
+          repoName,
+          ref: ref || branch || 'main',
+          workerId: localEval.selected.worker_id,
+          steps: [{ name: 'cli-task', cmd: 'echo "Replace with target CLI/build command"' }],
+        },
+      }
+    : null;
+
+  const useLocalWorker = !forceCodespaces && Boolean(localEval.selected);
+  const hasCodespaces = Boolean(codespacesPlan.selectedAccount);
+
+  const selectedPlane = useLocalWorker
+    ? 'local_daemon'
+    : hasCodespaces
+      ? 'github_codespaces'
+      : 'none';
+
+  const selectedTier = useLocalWorker
+    ? 'TIER_1_LOCAL_WORKER'
+    : hasCodespaces
+      ? 'TIER_2_GITHUB_CODESPACES'
+      : 'NONE_ELIGIBLE';
+
+  const fallbackReason = useLocalWorker
+    ? null
+    : forceCodespaces
+      ? 'explicit_codespaces_override'
+      : localEval.fallbackReason || 'no_online_local_worker';
+
+  return {
+    workloadClass: 'local_machine_cli',
+    priorityOrder: ['local_daemon', 'github_codespaces'],
+    selectedPlane,
+    selectedTier,
+    codespacesTokensSaved: useLocalWorker,
+    fallbackUsed: !useLocalWorker && !forceCodespaces && hasCodespaces,
+    fallbackReason,
+    onlineLocalWorkerCount: localEval.onlineCount,
+    idleLocalWorkerCount: localEval.idleCount,
+    busyLocalWorkerCount: localEval.busyCount,
+    eligibleLocalWorkerCount: localEval.eligibleCount,
+    selectedLocalWorker: useLocalWorker ? localEval.selected : null,
+    rejectedLocalWorkers: localEval.rejectedWorkers,
+    primaryInvocation: useLocalWorker
+      ? localInvocation
+      : codespacesPlan.mcpInvocations?.create || null,
+    fallbackInvocation: useLocalWorker ? codespacesPlan.mcpInvocations?.create || null : null,
+    codespacesFallback: codespacesPlan,
+  };
+}
+
 export const FMRL_PLANES = Object.freeze({
   ci_test: {
     id: 'ci_test',
@@ -325,6 +618,14 @@ export function buildFmrlCloudWorkspacePlan(
     preferredWorkspaceProviders = DEFAULT_WORKSPACE_PROVIDERS,
     preferredDebugProviders = DEFAULT_DEBUG_PROVIDERS,
     preferredInferenceProviders = DEFAULT_INFERENCE_PROVIDERS,
+    localWorkers = [],
+    workloadType = 'auto',
+    requiresLocalMachine = false,
+    requiredCapabilities = [],
+    requiredPlatform = null,
+    requiredArch = null,
+    allowBusyLocalWorkerQueue = true,
+    forceCodespaces = false,
     rotatorState = defaultAccountRotatorState,
     nowMs = Date.now(),
   } = {},
@@ -636,20 +937,90 @@ export function buildFmrlCloudWorkspacePlan(
   ];
 
   const scalingDiagnostics = buildScalingDiagnostics(accounts, ciInventory, nowMs);
-  const developmentWorkspace = buildCodespacesWorkspacePlan(accounts, {
+  const localMachineWorkspace = buildLocalMachineWorkspacePlan(accounts, {
+    localWorkers,
     repository,
     branch,
     ref,
+    sourceProvider,
+    requiredCapabilities,
+    requiredPlatform,
+    requiredArch,
+    allowBusyLocalWorkerQueue,
+    forceCodespaces,
     rotatorState,
     nowMs,
   });
 
+  const developmentWorkspace = {
+    ...localMachineWorkspace.codespacesFallback,
+    preferredLocalWorkerAvailable: localMachineWorkspace.selectedPlane === 'local_daemon',
+    recommendedPlane: localMachineWorkspace.selectedPlane,
+    codespacesRole: 'fallback_when_no_local_worker_available',
+  };
+
+  const normalizedWorkload =
+    workloadType === 'local_machine_cli' || requiresLocalMachine === true
+      ? 'local_machine_cli'
+      : workloadType === 'ci_standard'
+        ? 'ci_standard'
+        : 'auto';
+
+  const recommendedExecutionRoute =
+    normalizedWorkload === 'local_machine_cli'
+      ? {
+          workloadType: 'local_machine_cli',
+          selectedPlane: localMachineWorkspace.selectedPlane,
+          selectedTier: localMachineWorkspace.selectedTier,
+          codespacesTokensSaved: localMachineWorkspace.codespacesTokensSaved,
+          fallbackUsed: localMachineWorkspace.fallbackUsed,
+          fallbackReason: localMachineWorkspace.fallbackReason,
+          selectedLocalWorker: localMachineWorkspace.selectedLocalWorker,
+          invocation: localMachineWorkspace.primaryInvocation,
+          fallbackInvocation: localMachineWorkspace.fallbackInvocation,
+        }
+      : {
+          workloadType: normalizedWorkload,
+          selectedPlane:
+            ciDecision.tier === 'D_FMRL_LAST_RESORT'
+              ? 'github_fmrl'
+              : ciDecision.selected?.provider === 'github'
+                ? 'github_actions'
+                : ciDecision.selected?.provider
+                  ? 'external_ci'
+                  : localMachineWorkspace.selectedPlane === 'local_daemon'
+                    ? 'local_daemon'
+                    : 'none',
+          selectedTier: ciDecision.selected
+            ? ciDecision.tier
+            : localMachineWorkspace.selectedPlane === 'local_daemon'
+              ? 'TIER_LOCAL_WORKER_CI_FALLBACK'
+              : 'NONE_ELIGIBLE',
+          codespacesTokensSaved: true,
+          codespacesDisallowedForStandardCi: true,
+          fallbackUsed: !ciDecision.selected && localMachineWorkspace.selectedPlane === 'local_daemon',
+          fallbackReason: !ciDecision.selected && localMachineWorkspace.selectedPlane === 'local_daemon'
+            ? 'no_ci_provider_available_using_local_worker'
+            : null,
+          selectedAccount: summarizeSelection(ciDecision.selected),
+          invocation: ciDecision.selected
+            ? stages[0].mcpInvocation
+            : localMachineWorkspace.selectedPlane === 'local_daemon'
+              ? localMachineWorkspace.primaryInvocation
+              : null,
+          localMachineCliPlane: localMachineWorkspace.selectedPlane,
+        };
+
   return {
     capability: 'fmrl-cloud-dev',
     zeroLocalMachineReady: readyPlanes >= 4,
+    localWorkerFirstReady: localMachineWorkspace.selectedPlane === 'local_daemon',
     readyPlanesCount: readyPlanes,
     totalPlanesCount: stages.length,
-    target: { repository, branch, ref, visibility, sourceProvider, previewUrl },
+    target: { repository, branch, ref, visibility, sourceProvider, previewUrl, workloadType: normalizedWorkload },
+    executionPriorityPolicy: FMRL_EXECUTION_PRIORITY_POLICY,
+    recommendedExecutionRoute,
+    localMachineWorkspace,
     githubExecutionPlanes: GITHUB_EXECUTION_PLANES,
     developmentWorkspace,
     stages,
@@ -685,6 +1056,14 @@ export async function executeFmrlClosedLoop({
   previewUrl = null,
   workflow = null,
   requiredSecretKeys = [],
+  localWorkers = [],
+  workloadType = 'auto',
+  requiresLocalMachine = false,
+  requiredCapabilities = [],
+  requiredPlatform = null,
+  requiredArch = null,
+  allowBusyLocalWorkerQueue = true,
+  forceCodespaces = false,
   refreshStaleQuotas = mode === 'preflight_refresh',
   refreshUsageFn = null,
   resolveCredential = null,
@@ -727,6 +1106,14 @@ export async function executeFmrlClosedLoop({
     sourceProvider,
     previewUrl,
     requiredSecretKeys,
+    localWorkers,
+    workloadType,
+    requiresLocalMachine,
+    requiredCapabilities,
+    requiredPlatform,
+    requiredArch,
+    allowBusyLocalWorkerQueue,
+    forceCodespaces,
     rotatorState,
     nowMs,
   });
