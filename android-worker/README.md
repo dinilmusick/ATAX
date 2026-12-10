@@ -1,6 +1,6 @@
-# ATAX Worker for Android Phones
+# ATAX Remote for Android
 
-Turn any Android phone (Android 8.0 / API 26+) into an ATAX local compute node (`platform: "android"`) alongside your macOS and Linux workers—no root, port forwarding, or Supabase credentials on the phone required.
+Turn any Android phone (Android 8.0 / API 26+) into an ATAX Remote machine (`platform: "android"`) alongside your macOS and Linux workers—no root, port forwarding, or Supabase credentials on the phone required.
 
 ## What It Does
 
@@ -9,7 +9,7 @@ Turn any Android phone (Android 8.0 / API 26+) into an ATAX local compute node (
 - **Graceful drain**: Stopping finishes any currently running task & logs cleanly, marks the phone `offline` on ATAX, and skips claiming new queued jobs.
 - **Zero-dependency repo checkout + shell runner**: Uses a system `git` binary if installed (e.g. Termux) or natively downloads & extracts GitHub/ZIP archives safely inside app-private storage (`filesDir/atax-workspaces`), then runs steps via `/system/bin/sh` with real-time log streaming back to ATAX.
 - **Encrypted token storage**: Encrypts `ATAX_WORKER_TOKEN` locally using Android Keystore (`AES-256-GCM`).
-- **Auto-start on boot** (optional): Dedicated toggle to rejoin the ATAX worker pool automatically after a phone reboot.
+- **Auto-start on boot** (optional): Dedicated toggle to rejoin the ATAX Remote fleet automatically after a phone reboot.
 
 ## Install Prebuilt Debug APK on a Phone
 
@@ -32,7 +32,7 @@ adb install -r android-worker/app/build/outputs/apk/debug/app-debug.apk
 
 ## Phone Setup After Installing (Zero Manual Token Needed)
 
-1. Open **ATAX Worker** on the phone.
+1. Open **ATAX Remote** on the phone.
 2. Tap **Pair & Start Automatically** (leave the seed Cloudflare Worker URLs as-is).
 3. The app opens `/worker/pair` in your phone browser and listens via zero-polling Realtime push events. Tap **Continue with Google** -> **Approve Device**.
 4. Your phone receives a freshly minted per-device token (`atw_...`) encrypted into Android Keystore (`AES-256-GCM`), switches back to the app, and starts **Online · Idle (Realtime SSE)** automatically!
