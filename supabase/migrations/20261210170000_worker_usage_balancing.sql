@@ -215,3 +215,44 @@ revoke all on function public.atax_worker_usage_record_v1(uuid,uuid,numeric,bigi
 grant execute on function public.atax_worker_usage_window_reset_v1(uuid,integer) to service_role;
 grant execute on function public.atax_work_trigger_claim_balanced_v1(uuid,text,jsonb,integer) to service_role;
 grant execute on function public.atax_worker_usage_record_v1(uuid,uuid,numeric,bigint,jsonb) to service_role;
+
+
+-- Heartbeats may advertise runtime capacity without making capacity a client-side
+-- scheduling decision. The database remains authoritative for dispatch.
+create or replace function public.atax_worker_heartbeat_v1(
+  worker_id_in uuid,
+  active_invocations_in integer default null,
+  metadata_in jsonb default null
+) returns jsonb
+language plpgsql security definer set search_path=public as $$
+declare
+  r public.atax_workers;
+  m jsonb := coalesce(metadata_in,'{}'::jsonb);
+  next_max integer;
+  next_weight numeric;
+begin
+  next_max := case
+    when jsonb_typeof(m->'max_concurrency') = 'number'
+      then greatest(1, least(1000, (m->>'max_concurrency')::integer))
+    else null
+  end;
+  next_weight := case
+    when jsonb_typeof(m->'dispatch_weight') = 'number'
+      then greatest(0.001, least(1000, (m->>'dispatch_weight')::numeric))
+    else null
+  end;
+
+  update public.atax_workers
+  set last_heartbeat_at=now(),
+      active_invocations=greatest(0, coalesce(active_invocations_in,active_invocations)),
+      max_concurrency=coalesce(next_max,max_concurrency),
+      dispatch_weight=coalesce(next_weight,dispatch_weight),
+      metadata=case when metadata_in is null then metadata else metadata || m end,
+      status=case when status='stale' then 'active' else status end,
+      updated_at=now()
+  where worker_id=worker_id_in and status <> 'disabled'
+  returning * into r;
+
+  if not found then raise exception 'Worker not found or disabled'; end if;
+  return to_jsonb(r);
+end $$;
