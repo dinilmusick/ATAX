@@ -1,7 +1,7 @@
 export type ActiveTab =
   | 'visions'
   | 'worksockets'
-  | 'workers'
+  | 'deployments'
   | 'intelligence'
   | 'skills'
   | 'workflows'
@@ -1400,8 +1400,8 @@ export interface ActiveWorkTriggerSummary {
   completedAt: string | null;
 }
 
-export interface ActiveWorkersSubstrateResponse {
-  workers: ActiveWorkerFleetRecord[];
+export interface ActiveAtaxDeploymentsSubstrateResponse {
+  deployments: ActiveWorkerFleetRecord[];
   recentTriggers: ActiveWorkTriggerSummary[];
   staleThresholdSeconds: number;
   fetchedAt: string;
@@ -1534,3 +1534,5 @@ export interface PredictiveCapabilitySuggestion {
   reason: string;
 }
 
+
+export type ActiveWorkersSubstrateResponse = ActiveAtaxDeploymentsSubstrateResponse;
