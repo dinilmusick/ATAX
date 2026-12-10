@@ -28,30 +28,6 @@ interface QuotaReading {
   rateLimitNote: string | null;
 }
 
-function formatWhen(value: string | null): string {
-  if (!value) return '—';
-  const ms = Date.parse(value);
-  if (Number.isNaN(ms)) return value;
-  return new Date(ms).toLocaleString();
-}
-
-function formatHeartbeatAge(seconds: number | null): string {
-  if (seconds === null || !Number.isFinite(seconds)) return 'unknown';
-  if (seconds < 60) return `${seconds}s ago`;
-  const mins = Math.floor(seconds / 60);
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ${mins % 60}m ago`;
-  return `${Math.floor(hrs / 24)}d ago`;
-}
-
-function formatQuotaValue(value: number | null): string {
-  if (value === null || !Number.isFinite(value)) return '—';
-  if (Math.abs(value) >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}m`;
-  if (Math.abs(value) >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
-  return String(Math.round(value * 100) / 100);
-}
-
 function readQuota(account: ComputeEnvironmentAccount): QuotaReading | null {
   const entries = Object.entries(account.usageSnapshots || {});
   if (entries.length === 0) return null;
@@ -122,73 +98,6 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [refreshingKeys, setRefreshingKeys] = useState<Set<string>>(new Set());
-
-  const load = useCallback(async () => {
-    setLoading(true);
-    onLoadingChange?.(true);
-    const [localResult, snapshotResult] = await Promise.allSettled([
-      fetch('/api/local-workers', { cache: 'no-store' }),
-      fetch('/api/substrate/compute-environments', { cache: 'no-store' }),
-    ]);
-    if (localResult.status === 'fulfilled') {
-      try {
-        const payload = await localResult.value.json();
-        setLocalWorkers(Array.isArray(payload?.workers) ? payload.workers : []);
-        setLocalError(payload?.workers ? null : 'Local worker registry unavailable.');
-      } catch {
-        setLocalWorkers([]);
-        setLocalError('Local worker registry returned an invalid response.');
-      }
-    } else {
-      setLocalWorkers([]);
-      setLocalError('Local worker registry unavailable.');
-    }
-    if (snapshotResult.status === 'fulfilled') {
-      try {
-        const payload = await snapshotResult.value.json();
-        if (!snapshotResult.value.ok) {
-          setAccounts([]);
-          setSnapshotError(payload?.error || `Compute environment query failed (HTTP ${snapshotResult.value.status})`);
-        } else {
-          setAccounts(Array.isArray(payload?.accounts) ? payload.accounts : []);
-          setSnapshotError(null);
-        }
-      } catch {
-        setAccounts([]);
-        setSnapshotError('Compute environment snapshot returned an invalid response.');
-      }
-    } else {
-      setAccounts([]);
-      setSnapshotError('Compute environment snapshot unavailable.');
-    }
-    setLoading(false);
-    onLoadingChange?.(false);
-  }, [onLoadingChange]);
-
-  useEffect(() => {
-    void load();
-  }, [load, refreshTick]);
-
-  const refreshAccountUsage = useCallback(async (account: ComputeEnvironmentAccount) => {
-    const key = `${account.provider}:${account.alias}`;
-    setRefreshingKeys((prev) => new Set(prev).add(key));
-    try {
-      await fetch(
-        `/api/settings/providers/${encodeURIComponent(account.provider)}/${encodeURIComponent(account.alias)}/usage`,
-        { cache: 'no-store' }
-      );
-    } catch {
-      // Re-snapshot regardless; per-account errors surface as stale timestamps
-    }
-    await load();
-    setRefreshingKeys((prev) => {
-      const next = new Set(prev);
-      next.delete(key);
-      return next;
-    });
-  }, [load]);
-
   const connectedProviderIds = useMemo(
     () => new Set(accounts.map((a) => a.provider)),
     [accounts]
