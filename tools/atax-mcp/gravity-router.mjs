@@ -596,6 +596,11 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
   // Tier C: GitHub Actions directly when eligible & policy permits (public repos, or explicit direct private allowance)
   const githubAccounts = (Array.isArray(accounts) ? accounts : []).filter((a) => a.provider === 'github');
   const directGithubAllowed = visibility === 'public' || request.allowDirectPrivateGithubActions === true;
+  const repoOwner = typeof request.repository === 'string' && request.repository.includes('/')
+    ? request.repository.trim().split('/')[0].toLowerCase()
+    : '';
+  const normOwnerKey = (v) => String(v || '').trim().toLowerCase().replace(/^@/, '').replace(/[^a-z0-9]/g, '');
+  const repoOwnerNorm = normOwnerKey(repoOwner);
   let githubEval = { selected: null, candidates: [] };
   if (!request.forceFmrl && directGithubAllowed && githubAccounts.length > 0) {
     githubEval = selectBestAccountForCapability(
@@ -604,6 +609,30 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
       { ...request, forbidDirectPrivateGithubActions: !request.allowDirectPrivateGithubActions },
       nowMs
     );
+    if (repoOwnerNorm && Array.isArray(githubEval.candidates) && githubEval.candidates.length > 1) {
+      const accountByAlias = new Map(githubAccounts.map((a) => [String(a.alias || '').toUpperCase(), a]));
+      const ownerMatchScore = (cand) => {
+        if (!cand?.eligible || !(cand.weight > 0)) return 0;
+        const raw = accountByAlias.get(String(cand.alias || '').toUpperCase()) || {};
+        const idNorm = normOwnerKey(cand.identity || raw.verifiedIdentity || raw.identity || raw.accountId);
+        const aliasNorm = normOwnerKey(cand.alias);
+        if (idNorm && idNorm === repoOwnerNorm) return 2;
+        if (aliasNorm && aliasNorm === repoOwnerNorm) return 1;
+        return 0;
+      };
+      githubEval.candidates = [...githubEval.candidates].sort((a, b) => {
+        const matchDiff = ownerMatchScore(b) - ownerMatchScore(a);
+        if (matchDiff !== 0) return matchDiff;
+        return 0;
+      });
+      const boosted = githubEval.candidates.find((c) => c.eligible && c.weight > 0) || null;
+      if (boosted) {
+        githubEval.selected = boosted;
+        if (ownerMatchScore(boosted) > 0) {
+          boosted.reason = `Selected owner-matched GitHub account ${boosted.alias} for repository owner ${repoOwner} (weight ${boosted.weight}).`;
+        }
+      }
+    }
   }
 
   // Tier D: Disposable public FMRL-* GitHub repository as LAST RESORT
