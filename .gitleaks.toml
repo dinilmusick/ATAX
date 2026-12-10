@@ -188,3 +188,10 @@ condition = "AND"
 regexTarget = "match"
 paths = ['''tools/atax-mcp/github-codespaces\.test\.mjs$''']
 regexes = ['''(?:ghp[_]1234567890abcdefghijklmno|ghp[_]testtoken123456789012|ghp[_]supersecrettoken123456|ghp[_]lifecycle_token_1234567890|ghp[_]secret_codespaces_test_token_1234567890|bridge-secret-token-999999|bridge_super_secret_token_1234567890)''']
+
+[[allowlists]]
+description = "Historical context-orchestration test commit used a deterministic synthetic Google key fixture; current tests generate inert fixtures at runtime"
+condition = "AND"
+regexTarget = "match"
+paths = ['''tools/atax-mcp/context-orchestration\.test\.mjs$''']
+regexes = ['''AIzaSyTestSecretKeyDoNotLeak1234567890''']
