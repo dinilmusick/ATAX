@@ -42,7 +42,7 @@ export function ActiveAtaxDeploymentsView({ refreshTick, onLoadingChange }: Acti
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<'all' | 'active' | 'stale' | 'draining' | 'disabled'>('all');
 
-  const loadWorkers = useCallback(async () => {
+  const loadDeployments = useCallback(async () => {
     onLoadingChange?.(true);
     try {
       const res = await fetch('/api/atax-deployments/active', { cache: 'no-store' });
@@ -60,7 +60,7 @@ export function ActiveAtaxDeploymentsView({ refreshTick, onLoadingChange }: Acti
             : `HTTP ${res.status}`;
         throw new Error(msg);
       }
-      setData(parsed as ActiveWorkersSubstrateResponse);
+      setData(parsed as ActiveAtaxDeploymentsSubstrateResponse);
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load active ATAX deployments.');
@@ -70,17 +70,17 @@ export function ActiveAtaxDeploymentsView({ refreshTick, onLoadingChange }: Acti
   }, [onLoadingChange]);
 
   useEffect(() => {
-    void loadWorkers();
-  }, [loadWorkers, refreshTick]);
+    void loadDeployments();
+  }, [loadDeployments, refreshTick]);
 
   const { connected: realtimeConnected } = useSubstrateEvents({
     tables: ['atax_workers', 'atax_work_triggers'],
     onEvent: () => {
-      void loadWorkers();
+      void loadDeployments();
     },
   });
 
-  const workers = data?.workers ?? [];
+  const deployments = data?.deployments ?? [];
   const triggers = data?.recentTriggers ?? [];
 
   const counts = useMemo(() => {
@@ -89,7 +89,7 @@ export function ActiveAtaxDeploymentsView({ refreshTick, onLoadingChange }: Acti
     let stale = 0;
     let activeInvocations = 0;
     let totalInvocations = 0;
-    for (const w of workers) {
+    for (const w of deployments) {
       if (w.status === 'active') active += 1;
       if (w.eligible) eligible += 1;
       if (w.status === 'stale' || w.status === 'disabled' || w.status === 'draining') stale += 1;
@@ -97,12 +97,12 @@ export function ActiveAtaxDeploymentsView({ refreshTick, onLoadingChange }: Acti
       totalInvocations += w.invocationCount;
     }
     return { active, eligible, stale, activeInvocations, totalInvocations };
-  }, [workers]);
+  }, [deployments]);
 
   const filteredWorkers = useMemo(() => {
-    if (filter === 'all') return workers;
-    return workers.filter((w) => w.status === filter);
-  }, [workers, filter]);
+    if (filter === 'all') return deployments;
+    return deployments.filter((w) => w.status === filter);
+  }, [deployments, filter]);
 
   return (
     <div className="space-y-5">
@@ -138,7 +138,7 @@ export function ActiveAtaxDeploymentsView({ refreshTick, onLoadingChange }: Acti
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
         <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-3">
           <div className="text-[11px] uppercase tracking-wider text-[var(--atax-theme-text)]/60">Registered</div>
-          <div className="text-xl font-bold text-[var(--atax-theme-node-text)] mt-1">{workers.length}</div>
+          <div className="text-xl font-bold text-[var(--atax-theme-node-text)] mt-1">{deployments.length}</div>
         </div>
         <div className="rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-3">
           <div className="text-[11px] uppercase tracking-wider text-[var(--atax-theme-text)]/60">Eligible Now</div>
