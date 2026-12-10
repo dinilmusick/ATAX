@@ -128,7 +128,7 @@ WHERE id = true;
 - **Connected with 0 tools**: Check `MCP_ATAX_OWNER_JWT_SUBJECT` in `atax_private.mcp_server_settings` — ensure it matches the exact UUID in **Authentication → Users** with no `< >` brackets.
 - **Inspecting live Worker errors**: Run `npx wrangler tail --config wrangler.toml --format pretty` while clicking **Connect**.
 
-## Registering Local Compute Machines (`local-worker`)
+## Registering ATAX Remote Machines (`local-worker` compatibility package)
 
 ATAX can use your own **macOS** (Intel Monterey 12.7.6+ or Apple Silicon) and **Ubuntu / Linux** machines as persistent background compute workers via [`local-worker/setup.sh`](local-worker/setup.sh) — no port forwarding, public SSH, or Supabase credentials on the worker machine required.
 
@@ -146,7 +146,7 @@ The script automatically:
 1. Detects the OS and architecture (`darwin`/`linux`, `x64`/`arm64`) and generates a default worker ID (`<hostname>-<os>-<arch>`).
 2. Locates `git`, `curl`, and `node >= 18` (including `nvm`, `fnm`, `volta`, and Homebrew paths) and clones or fast-forwards `dinilmusick/ATAX` if needed.
 3. If no valid `~/.atax-worker-token` exists yet, initiates owner-verified device enrollment (`POST /api/local-workers/enroll/start`), opens `/worker/pair` for one-click Google Sign-In approval (or approves via MCP), fetches the minted scoped device token automatically over zero-polling Realtime SSE, saves it with `0600` permissions, and starts the OS background service (`launchd` on macOS, `systemd` on Linux).
-4. Subscribes with zero polling to Supabase Realtime push events (`GET /api/local-workers/events`) across all ATAX Cloudflare Workers: new local workers and new Cloudflare Workers (`public.atax_workers`) are pushed dynamically in real time while all Workers share the single canonical Supabase job & worker tables (`atax_local_workers`, `atax_local_worker_jobs`, `atax_local_worker_tokens`).
+4. Subscribes with zero polling to Supabase Realtime push events (`GET /api/local-workers/events`) across all ATAX Cloudflare Workers: new ATAX Remote machines and new Cloudflare Workers (`public.atax_workers`) are pushed dynamically in real time while all Workers share the single canonical Supabase job & worker tables (`atax_local_workers`, `atax_local_worker_jobs`, `atax_local_worker_tokens`).
 
 Once installed, start, gracefully stop (drains active tasks to completion before stopping), restart, or inspect the worker at any time:
 
@@ -171,9 +171,9 @@ cd android-worker
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-The Android app runs as a background Foreground Service, connects via zero-polling Supabase Realtime push events (`/api/local-workers/events`), supports one-tap **Graceful Stop** (finishes active tasks cleanly before going offline), stores `ATAX_WORKER_TOKEN` encrypted via Android Keystore, and auto-discovers Cloudflare Workers dynamically.
+The Android app runs as a background Foreground Service, connects via zero-polling Supabase Realtime push events (`/api/remote/events` (legacy `/api/local-workers/events` remains supported)), supports one-tap **Graceful Stop** (finishes active tasks cleanly before going offline), stores `ATAX_WORKER_TOKEN` encrypted via Android Keystore, and auto-discovers Cloudflare Workers dynamically.
 
-Once any macOS, Linux, or Android worker is online, ATAX agents can list connected machines and submit jobs using `atax_compute_local_workers_list` and `atax_compute_local_job_submit` in `atax_module_workers`.
+Once any macOS, Linux, or Android worker is online, ATAX agents can list connected machines and submit jobs using `atax_compute_remote_machines_list` and `atax_compute_remote_job_submit` in `atax_module_workers`.
 
 ## Agent strategy-first workflow
 
