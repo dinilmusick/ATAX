@@ -40,3 +40,23 @@ test('delegated prompt envelope treats prompt text as untrusted data', () => {
   assert.equal(envelope.action_id, 'action-1');
   assert.equal(envelope.working_brain_id, 'working-1');
 });
+
+import { contextTools } from './context-tools.mjs';
+
+test('MCP context operations are exposed as explicit scaffold-only contracts', async () => {
+  const get = contextTools.find((tool) => tool.name === 'atax_context_get');
+  const prompt = contextTools.find((tool) => tool.name === 'atax_context_prompt');
+  const register = contextTools.find((tool) => tool.name === 'atax_context_action_register');
+  assert.ok(get && prompt && register);
+  const invalid = await get.invoke({});
+  assert.equal(invalid.isError, true);
+  const valid = await get.invoke({ query: 'Investigate request-scoped context' });
+  assert.equal(valid.status, 'scaffold_only');
+  assert.equal(valid.lookup.mode, 'query');
+  const delegated = await prompt.invoke({ prompt: 'Diagnose this failure' });
+  assert.equal(delegated.status, 'scaffold_only');
+  assert.equal(delegated.prompt_envelope.prompt_is_untrusted_input, true);
+  const capture = await register.invoke({ action_name: 'test_action' });
+  assert.equal(capture.status, 'scaffold_only');
+  assert.equal(capture.ttl_ms, ACTION_CONTEXT_TTL_MS);
+});
