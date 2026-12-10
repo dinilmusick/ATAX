@@ -20,7 +20,7 @@ export const ATAX_MODULES = Object.freeze([
     frontendStatePath: '/api/substrate/worksockets',
   },
   {
-    id: 'workers',
+    id: 'deployments',
     label: 'Active ATAX Deployments',
     description: 'Registered ATAX deployments and their bounded runtime status.',
     toolName: 'atax_module_workers',
