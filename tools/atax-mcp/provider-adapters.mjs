@@ -1060,6 +1060,64 @@ export async function fetchProviderUsageSnapshot(
  * Dispatch CI/CD execution through the selected provider account (Tier B/C/D).
  * Every dispatch carries the exact selected account alias and records an execution receipt.
  */
+export function isCircleCiMissingSshKeyError(res, data) {
+  if (res?.status !== 403) return false;
+  const upstream = extractUpstreamErrorMessage(data);
+  return /\bno\s+ssh\s+key\b|\bmissing\s+(?:checkout\s+)?ssh\s+key\b|\bproject\s+has\s+no\s+ssh\s+key\b/i.test(upstream);
+}
+
+export async function ensureCircleCiCheckoutKey(
+  fetcher,
+  projectSlug,
+  headers,
+  options = {}
+) {
+  const slug = String(projectSlug || '').trim();
+  if (!slug) {
+    return { provisioned: false, supported: false, status: 400, message: 'Missing CircleCI project slug.' };
+  }
+  const slugLower = slug.toLowerCase();
+  if (slugLower.startsWith('circleci/')) {
+    return {
+      provisioned: false,
+      supported: false,
+      status: 400,
+      message: 'CircleCI checkout-key API is only supported for GitHub OAuth (gh/) and Bitbucket Cloud (bb/) projects, not circleci/ GitHub App or GitLab slugs.',
+    };
+  }
+  const requestedType = String(options.keyType || 'deploy-key').trim().toLowerCase();
+  const keyType = requestedType === 'user-key' ? 'user-key' : 'deploy-key';
+
+  const { res, data, networkError } = await fetchJsonWithTimeout(
+    fetcher,
+    `https://circleci.com/api/v2/project/${slug}/checkout-key`,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ type: keyType }),
+    }
+  );
+  if (!res?.ok) {
+    const upstream = extractUpstreamErrorMessage(data);
+    return {
+      provisioned: false,
+      supported: true,
+      status: res?.status || 502,
+      key_type: keyType,
+      message: upstream || (networkError ? String(networkError.message || networkError) : `HTTP ${res?.status || 502}`),
+    };
+  }
+  return {
+    provisioned: true,
+    supported: true,
+    status: res.status,
+    key_type: String(data?.type || keyType),
+    fingerprint: data?.fingerprint ? String(data.fingerprint) : null,
+    preferred: Boolean(data?.preferred),
+    created_at: data?.created_at ? String(data.created_at) : null,
+  };
+}
+
 export async function dispatchRemoteCi(routeDecision, credentialEntry, request = {}, fetcher = fetch) {
   const selected = routeDecision?.selected;
   if (!selected) {
@@ -1102,17 +1160,39 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
         deriveCircleCiProjectSlug(request.repository, request.sourceProvider)
     ).trim();
     if (!projectSlug) throw new Error('CircleCI pipeline dispatch requires projectSlug (e.g. gh/org/repo).');
-    const { res, data, networkError, rateLimit } = await fetchJsonWithTimeout(
-      fetcher,
-      `https://circleci.com/api/v2/project/${projectSlug}/pipeline`,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ branch, parameters: request.parameters || {} }),
+    const triggerPipeline = () =>
+      fetchJsonWithTimeout(
+        fetcher,
+        `https://circleci.com/api/v2/project/${projectSlug}/pipeline`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ branch, parameters: request.parameters || {} }),
+        }
+      );
+
+    let { res, data, networkError, rateLimit } = await triggerPipeline();
+    let checkoutKeyProvisioned = null;
+    let checkoutKeyAttemptNote = '';
+
+    if ((!res?.ok || !data?.id) && request.autoProvisionSshKey !== false && isCircleCiMissingSshKeyError(res, data)) {
+      const keyResult = await ensureCircleCiCheckoutKey(fetcher, projectSlug, headers, {
+        keyType: request.checkoutKeyType || 'deploy-key',
+      });
+      if (keyResult.provisioned) {
+        checkoutKeyProvisioned = {
+          type: keyResult.key_type,
+          fingerprint: keyResult.fingerprint,
+          preferred: keyResult.preferred,
+        };
+        ({ res, data, networkError, rateLimit } = await triggerPipeline());
+      } else {
+        checkoutKeyAttemptNote = ` Automatic CircleCI checkout key provisioning (${keyResult.key_type || 'deploy-key'}) failed (HTTP ${keyResult.status}): ${keyResult.message}.`;
       }
-    );
+    }
+
     if (!res?.ok || !data?.id) {
-      let diagnostic = '';
+      let diagnostic = checkoutKeyAttemptNote;
       if (res?.status === 403 || res?.status === 404) {
         const projCheck = await fetchJsonWithTimeout(
           fetcher,
@@ -1120,11 +1200,11 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
           { method: 'GET', headers }
         );
         if (projCheck.res?.status === 404) {
-          diagnostic = ` Project ${projectSlug} is not set up/followed in CircleCI for account ${selected.alias} (GET /api/v2/project/${projectSlug} returned HTTP 404).`;
+          diagnostic += ` Project ${projectSlug} is not set up/followed in CircleCI for account ${selected.alias} (GET /api/v2/project/${projectSlug} returned HTTP 404).`;
         } else if (projCheck.res?.ok) {
-          diagnostic = ` Project ${projectSlug} is readable (HTTP 200), but POST /pipeline was rejected (check CircleCI GitHub App vs OAuth integration or API pipeline trigger permissions).`;
+          diagnostic += ` Project ${projectSlug} is readable (HTTP 200), but POST /pipeline was rejected (check CircleCI GitHub App vs OAuth integration or API pipeline trigger permissions).`;
         } else if (projCheck.res?.status) {
-          diagnostic = ` GET /api/v2/project/${projectSlug} also returned HTTP ${projCheck.res.status}.`;
+          diagnostic += ` GET /api/v2/project/${projectSlug} also returned HTTP ${projCheck.res.status}.`;
         }
       }
       throw makeHttpError(
@@ -1145,6 +1225,7 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
       status: String(data.state || 'created'),
       external_run_id: String(data.id),
       external_number: data.number ?? null,
+      ...(checkoutKeyProvisioned ? { checkout_key_provisioned: checkoutKeyProvisioned } : {}),
       rate_limit_remaining: rateLimit?.rateLimitRemaining ?? null,
       rate_limit_limit: rateLimit?.rateLimitLimit ?? null,
       rate_limit_reset_at: rateLimit?.rateLimitResetAt ?? null,
