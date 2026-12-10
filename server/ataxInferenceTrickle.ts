@@ -29,6 +29,7 @@ const resolveUnifiedCredentialFn = (
   }
 ).resolveUnifiedCredential;
 import { loadMcpRuntimeConfig } from '../tools/atax-mcp/ledger-config.mjs';
+import { recordWorkerUsage } from './ataxWorkerBalancer';
 import { INFERENCE_PROVIDER_IDS, configuredInferenceAccounts, executeWeightedInference } from '../tools/atax-mcp/inference-tools.mjs';
 import { listInferenceModels, fetchProviderUsageSnapshot } from '../tools/atax-mcp/provider-adapters.mjs';
 import {
@@ -308,6 +309,7 @@ export async function executeAtaxWorkTrigger(
     ? trigger.payload as Record<string, unknown> : {};
   const triggerId = String(trigger.trigger_id || '');
   const triggerType = String(trigger.trigger_type || 'inference.execute');
+  const triggerStartedAt = Date.now();
 
   if (triggerType === 'quota.refresh') {
     if (!triggerId) {
@@ -327,15 +329,23 @@ export async function executeAtaxWorkTrigger(
         fetcher,
       });
 
+      const durationMs = Math.max(0, Date.now() - triggerStartedAt);
       await db.rpc('atax_work_trigger_finish_v1', {
         trigger_id_in: triggerId,
         worker_id_in: workerId,
         success_in: true,
         metadata_in: {
           triggerType,
+          durationMs,
           ...refreshResult,
         },
       });
+      await recordWorkerUsage(db, workerId, {
+        triggerId,
+        usageUnits: 1,
+        durationMs,
+        metadata: { triggerType, success: true },
+      }).catch(() => undefined);
       return {
         ok: true,
         triggerId,
@@ -343,12 +353,19 @@ export async function executeAtaxWorkTrigger(
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Quota refresh trigger failed';
+      const durationMs = Math.max(0, Date.now() - triggerStartedAt);
       await db.rpc('atax_work_trigger_finish_v1', {
         trigger_id_in: triggerId,
         worker_id_in: workerId,
         success_in: false,
         error_in: { message },
-        metadata_in: { triggerType },
+        metadata_in: { triggerType, durationMs },
+      }).catch(() => undefined);
+      await recordWorkerUsage(db, workerId, {
+        triggerId,
+        usageUnits: 1,
+        durationMs,
+        metadata: { triggerType, success: false },
       }).catch(() => undefined);
       return { ok: false, triggerId, error: message };
     }
@@ -434,9 +451,16 @@ export async function executeAtaxWorkTrigger(
           modelId: result.model,
           catalogModelId: modelId,
           triggerType,
+          durationMs: latencyMs,
           resultSummary: result.text.slice(0, 4000),
         },
       });
+      await recordWorkerUsage(db, workerId, {
+        triggerId,
+        usageUnits: 1,
+        durationMs: latencyMs,
+        metadata: { triggerType, success: true },
+      }).catch(() => undefined);
       return { ok: true, triggerId, providerId: result.providerId, accountAlias: result.alias, modelId: result.model, completion: result.text };
     }
 
@@ -604,10 +628,17 @@ export async function executeAtaxWorkTrigger(
         catalogModelId: modelId,
         agentId,
         cyclesCompleted: agent.cyclesCompleted,
+        durationMs: latencyMs,
         triggerType,
         resultSummary: (firstResult?.text ?? lastClosingMessage).slice(0, 4000),
       },
     });
+    await recordWorkerUsage(db, workerId, {
+      triggerId,
+      usageUnits: Math.max(1, agent.cyclesCompleted),
+      durationMs: latencyMs,
+      metadata: { triggerType, success: true, cyclesCompleted: agent.cyclesCompleted },
+    }).catch(() => undefined);
     return {
       ok: true,
       triggerId,
@@ -618,13 +649,14 @@ export async function executeAtaxWorkTrigger(
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Inference execution failed';
+    const failureDurationMs = Math.max(0, Date.now() - startedAt);
     if (agent && agent.state !== 'terminated') {
       await agent.terminate(false, { triggerId, error: message }).catch(() => undefined);
     }
     await db.rpc('atax_model_routing_evidence_finalize_v1', {
       trigger_id_in: triggerId,
       success_in: false,
-      latency_ms_in: Date.now() - startedAt,
+      latency_ms_in: failureDurationMs,
       metadata_in: { agentId: agent?.agentId ?? null, triggerType, error: message },
     }).catch(() => undefined);
     await db.rpc('atax_work_trigger_finish_v1', {
@@ -632,7 +664,13 @@ export async function executeAtaxWorkTrigger(
       worker_id_in: workerId,
       success_in: false,
       error_in: { message },
-      metadata_in: { agentId: agent?.agentId ?? null, triggerType },
+      metadata_in: { agentId: agent?.agentId ?? null, triggerType, durationMs: failureDurationMs },
+    }).catch(() => undefined);
+    await recordWorkerUsage(db, workerId, {
+      triggerId,
+      usageUnits: Math.max(1, agent?.cyclesCompleted ?? 0),
+      durationMs: failureDurationMs,
+      metadata: { triggerType, success: false },
     }).catch(() => undefined);
     return { ok: false, triggerId, providerId, accountAlias, modelId, error: message };
   }

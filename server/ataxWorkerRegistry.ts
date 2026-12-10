@@ -7,6 +7,12 @@ export interface AtaxWorkerRecord {
   last_used_at: string | null;
   active_invocations: number;
   invocation_count: number;
+  max_concurrency?: number;
+  dispatch_weight?: number;
+  usage_window_started_at?: string;
+  usage_window_invocations?: number;
+  usage_window_units?: number;
+  last_assignment_at?: string | null;
   metadata: Record<string, unknown>;
 }
 
@@ -76,7 +82,7 @@ export function createAtaxWorkerRegistry(db: {
       });
     },
     async listEligible(options = {}) {
-      const staleAfter = Math.max(15, options.staleAfterSeconds ?? 90);
+      const staleAfter = Math.max(15, options.staleAfterSeconds ?? 18000);
       const rows = await db.rpc<AtaxWorkerRecord[]>('atax_worker_eligible_list_v1', {
         stale_after_seconds_in: staleAfter,
       });

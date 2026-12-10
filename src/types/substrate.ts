@@ -1394,7 +1394,39 @@ export interface AtaxDeploymentRecord {
   lastUsedAt: string | null;
   activeInvocations: number;
   invocationCount: number;
+  maxConcurrency?: number;
+  dispatchWeight?: number;
+  usageWindowStartedAt?: string | null;
+  usageWindowInvocations?: number;
+  usageWindowUnits?: number;
+  lastAssignmentAt?: string | null;
+  balanceScore?: number;
+  capacityShare?: number;
+  observedShare?: number;
+  concurrencyUtilization?: number;
+  saturated?: boolean;
+  region?: string | null;
+  capabilities?: string[];
+  lastDurationMs?: number | null;
   metadata: Record<string, unknown>;
+}
+
+export interface FleetBalanceTelemetry {
+  status: 'idle' | 'balanced' | 'skewed' | 'saturated';
+  eligibleCount: number;
+  saturatedCount: number;
+  drainingCount: number;
+  staleCount: number;
+  totalActiveInvocations: number;
+  totalMaxConcurrency: number;
+  fleetConcurrencyUtilization: number;
+  totalDispatchWeight: number;
+  totalWindowInvocations: number;
+  totalWindowUnits: number;
+  jainFairnessIndex: number;
+  imbalanceRatio: number | null;
+  maxShareDeviation: number;
+  windowSeconds: number;
 }
 
 /** @deprecated Use AtaxDeploymentRecord. */
@@ -1421,6 +1453,7 @@ export interface ActiveAtaxDeploymentsSubstrateResponse {
   /** @deprecated Compatibility alias populated for legacy /api/substrate/workers callers. */
   workers?: AtaxDeploymentRecord[];
   recentTriggers: ActiveWorkTriggerSummary[];
+  fleetBalance?: FleetBalanceTelemetry;
   staleThresholdSeconds: number;
   fetchedAt: string;
 }
