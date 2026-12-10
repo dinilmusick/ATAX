@@ -1,6 +1,6 @@
 /**
  * tools/atax-mcp/local-worker-tools.mjs
- * Canonical MCP operations for ATAX local machine compute daemons (local_daemon provider).
+ * ATAX Remote MCP operations. Legacy local-worker operation names remain supported for compatibility.
  * Prefixed with `atax_compute_` so they automatically register inside `atax_module_workers`
  * alongside cloud compute providers without adding a new top-level module.
  */
@@ -24,7 +24,7 @@ const tool = (name, description, scope, inputSchema, invoke) => ({
 export const localWorkerTools = [
   tool(
     'atax_compute_local_workers_list',
-    'List locally running ATAX compute daemons (macOS Intel, Ubuntu, etc.) connected outbound to the ATAX MCP server, including online/idle/busy status and machine capabilities.',
+    'List connected ATAX Remote machines (macOS, Linux, Android, etc.), including online/idle/busy status and machine capabilities.',
     'atax:read',
     schema({
       staleAfterSeconds: {
@@ -51,7 +51,7 @@ export const localWorkerTools = [
 
   tool(
     'atax_compute_local_job_submit',
-    'Queue a git checkout, build, test, or deploy job for execution on a connected ATAX local machine daemon (macOS or Ubuntu) without port forwarding or third-party cloud credentials.',
+    'Queue a repository checkout, build, test, or deploy job for execution on a connected ATAX Remote machine without port forwarding or third-party cloud credentials.',
     'atax:write',
     schema(
       {
@@ -65,7 +65,7 @@ export const localWorkerTools = [
           type: 'string',
           minLength: 1,
           maxLength: 100,
-          description: 'Safe folder name inside the worker workspace root (letters, digits, ., _, -).',
+          description: 'Safe folder name inside the ATAX Remote workspace root (letters, digits, ., _, -).',
         },
         ref: {
           type: 'string',
@@ -92,7 +92,7 @@ export const localWorkerTools = [
           type: 'string',
           minLength: 2,
           maxLength: 80,
-          description: 'Optional target local worker ID (omit to run on the first available idle machine).',
+          description: 'Optional target ATAX Remote machine ID (omit to run on the first available idle machine).',
         },
         env: {
           type: 'object',
@@ -131,7 +131,7 @@ export const localWorkerTools = [
 
   tool(
     'atax_compute_local_job_status',
-    'Inspect status, step results, exit code, and streamed logs for a job running on an ATAX local machine daemon.',
+    'Inspect status, step results, exit code, and streamed logs for an ATAX Remote job.',
     'atax:read',
     schema(
       {
@@ -177,7 +177,7 @@ export const localWorkerTools = [
 
   tool(
     'atax_compute_local_job_cancel',
-    'Cancel a queued or running job on an ATAX local machine daemon.',
+    'Cancel a queued or running job on an ATAX Remote machine.',
     'atax:write',
     schema(
       {
@@ -198,7 +198,7 @@ export const localWorkerTools = [
 
   tool(
     'atax_compute_local_worker_enroll_approve',
-    'Approve a pending ATAX local desktop or Android worker enrollment session by userCode or sessionId, minting a per-device token pushed immediately over Realtime SSE.',
+    'Approve a pending ATAX Remote desktop or Android device enrollment session by userCode or sessionId, minting a per-device token pushed immediately over Realtime SSE.',
     'atax:write',
     schema({
       userCode: {
@@ -226,7 +226,7 @@ export const localWorkerTools = [
 
   tool(
     'atax_compute_local_worker_tokens_list',
-    'List issued per-device local worker tokens (metadata only; never returns secrets or hashes).',
+    'List issued per-device ATAX Remote tokens (metadata only; never returns secrets or hashes).',
     'atax:read',
     schema({}),
     async (_args, _db, _principal, ctx) => {
@@ -238,7 +238,7 @@ export const localWorkerTools = [
 
   tool(
     'atax_compute_local_worker_token_revoke',
-    'Revoke a specific enrolled local desktop or mobile worker token by tokenId.',
+    'Revoke a specific enrolled ATAX Remote device token by tokenId.',
     'atax:write',
     schema(
       {
