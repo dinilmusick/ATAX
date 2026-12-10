@@ -2,6 +2,15 @@
 
 ATAX distributes CI workloads across all eligible configured provider accounts and services rather than hardcoding a single account or repeatedly exhausting one credential.
 
+## Workload-Aware Execution Priority (FMRL Hardened Policy)
+
+ATAX deterministically separates standard CI from interactive local-machine / CLI tasks so GitHub Codespaces core-hours are conserved:
+
+| Workload Class | Examples | Deterministic Priority Order | Codespaces Allowed? |
+|---|---|---|---|
+| **`ci_standard`** | Automated CI, lint, typecheck, build, unit/integration tests | 1. External CI (`circleci`, `azure_devops`, `gitlab`, `bitbucket`) → 2. `github_actions` (public repos) → 3. Connected online ATAX local worker (`local_daemon`, if CI unavailable) → 4. Disposable `FMRL-*` bridge (`github_fmrl`, last resort) | **Never** |
+| **`local_machine_cli`** | Shell/CLI commands, interactive coding, local toolchains, dev servers | 1. **Connected online ATAX local worker** (`local_daemon` via `atax_compute_local_job_submit`) → 2. **GitHub Codespaces** (`github_codespaces` via `atax_github_codespace_create`, fallback only when no eligible online local worker is available) → 3. Cloud Shell / ephemeral container | **Fallback only** (preflight-guarded by `atax_github_codespace_create`) |
+
 ## Routing Order
 
 `routeCicdExecution` and `allocateCiExecution` enforce strict tier ordering:

@@ -36,6 +36,8 @@ export const githubGuide = Object.freeze({
   canonical:'GitHub-native repo/tools remains fully supported; this MCP surface is an alternate interface to the same ATAX control plane.',
   order:[
     'Always hydrate ATAX Supabase context and current skills and claim an eligible ledger task before work.',
+    'Use CI providers (CircleCI, external CI, GitHub Actions via atax_ci_run) for standard CI, lint, build, and test workloads.',
+    'For tasks requiring a real local machine, shell, or CLI commands, prioritize connected online ATAX local workers (atax_compute_local_workers_list -> atax_compute_local_job_submit) FIRST to conserve GitHub Codespaces core-hours; fall back to GitHub Codespaces ONLY when no eligible online local worker is available.',
     'Use your own agent container and clone the TARGET repo there when possible; never use ATAX as a checkout workspace.',
     'Create a permanent project with atax_github_repository_create. It never creates FMRL repositories or grants CI execution.',
     'For private-target remote CI when local execution is unavailable/insufficient, call atax_fmrl_create_run_dispose with exact 40-character target commit SHA. This dispatches ATAX control-plane workflow; it alone provisions FMRL-*, runs checks and always attempts cleanup.',

@@ -495,3 +495,114 @@ test('MCP Gateway: Codespaces tools live inside atax_module_settings without inc
 
   assert.equal(CODESPACES_FREE_TIER_QUOTA.compute_core_hours_monthly, 120);
 });
+
+// ---------------------------------------------------------------------------
+// Area F: Deterministic Local-Worker-First Preflight Guard on Codespaces Creation & FMRL Plan
+// ---------------------------------------------------------------------------
+test('Area F: atax_github_codespace_create deterministically blocks when an eligible online local worker is connected, and allows fallback or explicit override', async () => {
+  const token = 'atax-codespaces-local-guard-token-abcdef123456';
+  const tokenSha = createHash('sha256').update(token).digest('hex');
+  const memStore = {
+    workers: new Map([
+      [
+        'Monking-MacMini-1-darwin-x64',
+        {
+          worker_id: 'Monking-MacMini-1-darwin-x64',
+          hostname: 'Monking-MacMini-1.local',
+          platform: 'darwin',
+          arch: 'x64',
+          cpus: 4,
+          status: 'idle',
+          current_job_id: null,
+          capabilities: ['git', 'node'],
+          workspace_root: '/Users/dinil/atax-workspaces',
+          last_heartbeat_at: new Date().toISOString(),
+        },
+      ],
+    ]),
+    jobs: new Map(),
+    tokens: new Map(),
+    enrollments: new Map(),
+    listeners: new Set(),
+  };
+
+  let githubCreateCalls = 0;
+  const mockFetch = async (url, init = {}) => {
+    if (init.method === 'POST' && String(url).endsWith('/codespaces')) {
+      githubCreateCalls += 1;
+      return Response.json({ name: 'atax-fallback-cs-1', state: 'Queued' }, { status: 201 });
+    }
+    return new Response('Not found', { status: 404 });
+  };
+
+  const env = {
+    MCP_SHARED_TOKEN_SHA256: tokenSha,
+    MCP_SHARED_SUBJECT: 'codespaces-local-guard-tester',
+    MCP_SHARED_SCOPES: 'atax:read atax:write atax:github:read atax:github:create atax:fmrl:execute',
+    GH_KEY_DINILMUSICK: 'ghp_secret_codespaces_test_token_1234567890',
+    __localWorkerMemoryStore: memStore,
+  };
+  const ledger = { rpc: async () => ({ ok: true }), request: async () => [], skills: async () => [], skill: async () => null };
+  const handler = createHandler(mockFetch, async (e) => ({ ...e, __ledgerDb: ledger }));
+
+  const callOp = async (moduleName, operation, input = {}) => {
+    const res = await handler(
+      new Request('https://atax.example/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: moduleName, arguments: { operation, input } },
+        }),
+      }),
+      env,
+    );
+    const body = await res.json();
+    return body.result.structuredContent.result;
+  };
+
+  // 1. atax_capability_fmrl_plan automatically discovers the live online local worker and prioritizes it
+  const fmrlPlan = await callOp('atax_module_skills', 'atax_capability_fmrl_plan', {
+    repository: 'dinilmusick/ATAX',
+    branch: 'main',
+    workload_type: 'local_machine_cli',
+  });
+  assert.equal(fmrlPlan.localWorkerFirstReady, true);
+  assert.equal(fmrlPlan.localMachineWorkspace.selectedPlane, 'local_daemon');
+  assert.equal(fmrlPlan.localMachineWorkspace.selectedLocalWorker.worker_id, 'Monking-MacMini-1-darwin-x64');
+  assert.equal(fmrlPlan.recommendedExecutionRoute.selectedPlane, 'local_daemon');
+
+  // 2. atax_github_codespace_create blocks provisioning when online local worker is available (0 GitHub API calls)
+  const blocked = await callOp('atax_module_settings', 'atax_github_codespace_create', {
+    repository: 'dinilmusick/ATAX',
+    ref: 'main',
+  });
+  assert.equal(blocked.created, false);
+  assert.equal(blocked.blocked_by_local_worker_priority, true);
+  assert.equal(blocked.codespaces_tokens_saved, true);
+  assert.equal(blocked.recommended_local_worker.worker_id, 'Monking-MacMini-1-darwin-x64');
+  assert.equal(blocked.recommended_invocation.operation, 'atax_compute_local_job_submit');
+  assert.equal(githubCreateCalls, 0);
+
+  // 3. Explicit override allow_when_local_worker_online: true allows Codespace creation with preflight metadata
+  const overridden = await callOp('atax_module_settings', 'atax_github_codespace_create', {
+    repository: 'dinilmusick/ATAX',
+    ref: 'main',
+    allow_when_local_worker_online: true,
+  });
+  assert.equal(githubCreateCalls, 1);
+  assert.equal(overridden.local_worker_preflight.fallback_reason, 'explicit_codespaces_override');
+  assert.equal(overridden.codespace.name, 'atax-fallback-cs-1');
+
+  // 4. When local worker goes offline, Codespace creation proceeds automatically as fallback
+  memStore.workers.get('Monking-MacMini-1-darwin-x64').status = 'offline';
+  const fallback = await callOp('atax_module_settings', 'atax_github_codespace_create', {
+    repository: 'dinilmusick/ATAX',
+    ref: 'main',
+  });
+  assert.equal(githubCreateCalls, 2);
+  assert.equal(fallback.local_worker_preflight.fallback_reason, 'no_online_local_worker');
+  assert.equal(fallback.codespace.name, 'atax-fallback-cs-1');
+});

@@ -20,6 +20,10 @@ import {
 import { fetchProviderUsageSnapshot } from './provider-adapters.mjs';
 import {
   FMRL_PLANES,
+  FMRL_WORKLOAD_CLASSES,
+  FMRL_EXECUTION_PRIORITY_POLICY,
+  selectBestLocalWorker,
+  buildLocalMachineWorkspacePlan,
   buildFmrlCloudWorkspacePlan,
   executeFmrlClosedLoop,
 } from './fmrl-orchestrator.mjs';
@@ -362,4 +366,130 @@ test('buildCiQuotaMap and executeCiWithFailover balance consecutive dispatches a
   assert.equal(map.accounts.length, 3);
   assert.equal(map.balancing_summary.weights_differentiated, true);
   assert.ok(map.by_provider.some((p) => p.provider === 'circleci' && p.known_remaining_quota === 28400));
+});
+
+test('selectBestLocalWorker deterministically prioritizes online idle workers, CPU capacity, platform/arch normalization, and capability filtering', () => {
+  const workers = [
+    { worker_id: 'offline-mac', platform: 'darwin', arch: 'x64', cpus: 8, status: 'offline', online: false, capabilities: ['git', 'node'] },
+    { worker_id: 'draining-linux', platform: 'linux', arch: 'x64', cpus: 16, status: 'draining', online: true, capabilities: ['git', 'node', 'docker'] },
+    { worker_id: 'busy-linux', platform: 'linux', arch: 'x64', cpus: 8, status: 'busy', online: true, current_job_id: 'ljob_1', capabilities: ['git', 'node', 'docker'] },
+    { worker_id: 'idle-mac-small', platform: 'darwin', arch: 'x64', cpus: 4, status: 'idle', online: true, capabilities: ['git', 'node'] },
+    { worker_id: 'idle-mac-big', platform: 'darwin', arch: 'arm64', cpus: 10, status: 'idle', online: true, capabilities: ['git', 'node', 'bun'] },
+  ];
+
+  // Idle with highest CPU wins deterministically
+  const best = selectBestLocalWorker(workers, { requiredCapabilities: ['git', 'node'] });
+  assert.equal(best.selected.worker_id, 'idle-mac-big');
+  assert.equal(best.onlineCount, 3);
+  assert.equal(best.idleCount, 2);
+  assert.equal(best.fallbackReason, null);
+
+  // Platform/arch normalization: macos + amd64 matches darwin + x64
+  const macIntel = selectBestLocalWorker(workers, { requiredPlatform: 'macos', requiredArch: 'amd64' });
+  assert.equal(macIntel.selected.worker_id, 'idle-mac-small');
+
+  // Capability requiring docker only matches busy-linux; queues when allowBusy=true, falls back when allowBusy=false
+  const dockerQueue = selectBestLocalWorker(workers, { requiredCapabilities: ['docker'], allowBusy: true });
+  assert.equal(dockerQueue.selected.worker_id, 'busy-linux');
+  assert.equal(dockerQueue.queuedBehindActiveJob, true);
+
+  const dockerNoQueue = selectBestLocalWorker(workers, { requiredCapabilities: ['docker'], allowBusy: false });
+  assert.equal(dockerNoQueue.selected, null);
+  assert.equal(dockerNoQueue.fallbackReason, 'all_local_workers_busy');
+
+  // Missing capability triggers local_worker_capability_mismatch
+  const gpu = selectBestLocalWorker(workers, { requiredCapabilities: ['cuda'] });
+  assert.equal(gpu.selected, null);
+  assert.equal(gpu.fallbackReason, 'local_worker_capability_mismatch');
+
+  // No online workers triggers no_online_local_worker
+  const none = selectBestLocalWorker([workers[0]]);
+  assert.equal(none.selected, null);
+  assert.equal(none.fallbackReason, 'no_online_local_worker');
+});
+
+test('buildLocalMachineWorkspacePlan & buildFmrlCloudWorkspacePlan enforce deterministic local-worker-first priority and CI-first separation', () => {
+  const accounts = [
+    makeAccount('circleci', 'TODADJP'),
+    makeAccount('github', 'DINILMUSICK', { metadata: { plan_tier: 'free' } }),
+    makeAccount('cloudflare', 'CF_1'),
+    makeAccount('neon', 'NEON_1'),
+    makeAccount('google', 'KEY_1'),
+  ];
+  const onlineWorkers = [
+    {
+      worker_id: 'Monking-MacMini-1-darwin-x64',
+      hostname: 'Monking-MacMini-1.local',
+      platform: 'darwin',
+      arch: 'x64',
+      cpus: 4,
+      status: 'idle',
+      online: true,
+      capabilities: ['git', 'node'],
+      workspace_root: '/Users/dinil/atax-workspaces',
+    },
+  ];
+
+  assert.equal(FMRL_WORKLOAD_CLASSES.ci_standard.codespacesAllowed, false);
+  assert.deepEqual(FMRL_WORKLOAD_CLASSES.local_machine_cli.priorityOrder, [
+    'local_daemon',
+    'github_codespaces',
+    'cloud_shell_or_container',
+  ]);
+  assert.ok(FMRL_EXECUTION_PRIORITY_POLICY.rules.length >= 3);
+
+  // 1. local_machine_cli with online local worker -> selects local_daemon, saves Codespaces tokens
+  const localPlan = buildFmrlCloudWorkspacePlan(accounts, {
+    repository: 'dinilmusick/ATAX',
+    branch: 'feat/fmrl-local-worker-priority',
+    workloadType: 'local_machine_cli',
+    localWorkers: onlineWorkers,
+  });
+  assert.equal(localPlan.localWorkerFirstReady, true);
+  assert.equal(localPlan.localMachineWorkspace.selectedPlane, 'local_daemon');
+  assert.equal(localPlan.localMachineWorkspace.selectedTier, 'TIER_1_LOCAL_WORKER');
+  assert.equal(localPlan.localMachineWorkspace.codespacesTokensSaved, true);
+  assert.equal(localPlan.localMachineWorkspace.fallbackUsed, false);
+  assert.equal(localPlan.localMachineWorkspace.primaryInvocation.operation, 'atax_compute_local_job_submit');
+  assert.equal(localPlan.localMachineWorkspace.primaryInvocation.input.workerId, 'Monking-MacMini-1-darwin-x64');
+  assert.equal(localPlan.recommendedExecutionRoute.selectedPlane, 'local_daemon');
+  assert.equal(localPlan.recommendedExecutionRoute.codespacesTokensSaved, true);
+
+  // 2. local_machine_cli with NO online local worker -> deterministically falls back to GitHub Codespaces
+  const fallbackPlan = buildFmrlCloudWorkspacePlan(accounts, {
+    repository: 'dinilmusick/ATAX',
+    branch: 'feat/fmrl-local-worker-priority',
+    requiresLocalMachine: true,
+    localWorkers: [],
+  });
+  assert.equal(fallbackPlan.localWorkerFirstReady, false);
+  assert.equal(fallbackPlan.localMachineWorkspace.selectedPlane, 'github_codespaces');
+  assert.equal(fallbackPlan.localMachineWorkspace.selectedTier, 'TIER_2_GITHUB_CODESPACES');
+  assert.equal(fallbackPlan.localMachineWorkspace.codespacesTokensSaved, false);
+  assert.equal(fallbackPlan.localMachineWorkspace.fallbackUsed, true);
+  assert.equal(fallbackPlan.localMachineWorkspace.fallbackReason, 'no_online_local_worker');
+  assert.equal(fallbackPlan.recommendedExecutionRoute.selectedPlane, 'github_codespaces');
+  assert.equal(fallbackPlan.recommendedExecutionRoute.invocation.operation, 'atax_github_codespace_create');
+
+  // 3. local_machine_cli with explicit forceCodespaces -> selects Codespaces with explicit_codespaces_override
+  const forcedPlan = buildLocalMachineWorkspacePlan(accounts, {
+    repository: 'dinilmusick/ATAX',
+    localWorkers: onlineWorkers,
+    forceCodespaces: true,
+  });
+  assert.equal(forcedPlan.selectedPlane, 'github_codespaces');
+  assert.equal(forcedPlan.fallbackReason, 'explicit_codespaces_override');
+
+  // 4. ci_standard with both local workers and Codespaces available -> routes strictly to CI (CircleCI), never Codespaces
+  const ciPlan = buildFmrlCloudWorkspacePlan(accounts, {
+    repository: 'dinilmusick/ATAX',
+    branch: 'main',
+    workloadType: 'ci_standard',
+    localWorkers: onlineWorkers,
+  });
+  assert.equal(ciPlan.recommendedExecutionRoute.workloadType, 'ci_standard');
+  assert.equal(ciPlan.recommendedExecutionRoute.selectedPlane, 'external_ci');
+  assert.equal(ciPlan.recommendedExecutionRoute.selectedAccount.provider, 'circleci');
+  assert.equal(ciPlan.recommendedExecutionRoute.codespacesDisallowedForStandardCi, true);
+  assert.equal(ciPlan.recommendedExecutionRoute.codespacesTokensSaved, true);
 });

@@ -34,6 +34,7 @@ import {
 import { normalizeProviderManifestToServices } from './service-environment-adapter.mjs';
 import { selectRotatedAccount } from './account-rotator.mjs';
 import { buildFmrlCloudWorkspacePlan, executeFmrlClosedLoop } from './fmrl-orchestrator.mjs';
+import { createLocalWorkerStore } from './local-worker-store.mjs';
 import { getVisualState, mergeCapabilitiesWithStore } from './visual-store.mjs';
 import { extractTagsFromText, tagSimilarity } from './domain-space-tools.mjs';
 
@@ -1129,7 +1130,7 @@ export const unifiedTools = [
 
   tool(
     'atax_capability_fmrl_plan',
-    'Build a complete zero-local-machine multi-cloud FMRL development workspace plan across CI/Test (CircleCI/GitLab/Azure/Bitbucket/GitHub + push-mirror bridges), Preview Deploy (Cloudflare/Vercel/Fly/Render/Northflank/Railway), Preview Database (Neon/Supabase branching), Cloud Shell & Ephemeral Dev Containers + Headless Browser Debug, and AI Repair (rotated inference accounts).',
+    'Build a deterministic workload-aware FMRL development workspace plan: prioritizes CI providers (CircleCI/GitLab/Azure/Bitbucket/GitHub Actions) for standard CI/build/test, prioritizes connected online ATAX local workers FIRST over GitHub Codespaces for local-machine/CLI tasks (saving Codespaces core-hours), and plans Preview Deploy, Preview DB, Cloud Shell/Browser Debug, and AI Repair.',
     'atax:read',
     schema({
       repository: { type: 'string', maxLength: 256, description: 'Target repository owner/name (e.g. dinilmusick/ATAX)' },
@@ -1137,6 +1138,13 @@ export const unifiedTools = [
       ref: { type: 'string', maxLength: 64, description: 'Optional exact commit SHA' },
       visibility: { type: 'string', enum: ['public', 'private'], description: 'Repository visibility (default private)' },
       source_provider: { type: 'string', maxLength: 64, description: 'VCS source provider (default github)' },
+      workload_type: { type: 'string', enum: ['auto', 'ci_standard', 'local_machine_cli'], description: 'Workload class: ci_standard (CI providers only), local_machine_cli (online local workers first, Codespaces fallback), or auto (default)' },
+      requires_local_machine: { type: 'boolean', description: 'Set true when the task requires a local machine / shell / CLI commands (prioritizes connected local workers over Codespaces)' },
+      required_capabilities: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 64 }, description: 'Optional required local worker capabilities (e.g. git, node, docker)' },
+      required_platform: { type: 'string', maxLength: 32, description: 'Optional required OS platform (e.g. darwin, macos, linux)' },
+      required_arch: { type: 'string', maxLength: 32, description: 'Optional required CPU architecture (e.g. x64, arm64)' },
+      allow_busy_local_worker_queue: { type: 'boolean', description: 'Allow queueing behind a busy online local worker before falling back to Codespaces (default true)' },
+      force_codespaces: { type: 'boolean', description: 'Explicit override to force GitHub Codespaces even when an online local worker is available (default false)' },
       preview_url: { type: 'string', maxLength: 2048, description: 'Optional deployed preview URL for headless browser debugging' },
       required_secret_keys: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 120 }, description: 'Optional non-secret env var keys to include in account-agnostic failover sync contract' },
       preferred_ci_providers: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 64 } },
@@ -1147,7 +1155,10 @@ export const unifiedTools = [
       preferred_inference_providers: { type: 'array', maxItems: 10, items: { type: 'string', maxLength: 64 } },
     }),
     async (a, db, p, ctx) => {
-      const usageRows = await safeLoadUsageRows(db, p);
+      const [usageRows, localWorkers] = await Promise.all([
+        safeLoadUsageRows(db, p),
+        createLocalWorkerStore(ctx.env, ctx.fetcher).listWorkers().catch(() => []),
+      ]);
       const accounts = buildUnifiedAccounts(ctx.env, p, usageRows);
       return buildFmrlCloudWorkspacePlan(accounts, {
         repository: a.repository || null,
@@ -1156,6 +1167,14 @@ export const unifiedTools = [
         visibility: a.visibility || 'private',
         sourceProvider: a.source_provider || 'github',
         previewUrl: a.preview_url || null,
+        localWorkers,
+        workloadType: a.workload_type || 'auto',
+        requiresLocalMachine: Boolean(a.requires_local_machine),
+        ...(Array.isArray(a.required_capabilities) ? { requiredCapabilities: a.required_capabilities } : {}),
+        ...(a.required_platform ? { requiredPlatform: a.required_platform } : {}),
+        ...(a.required_arch ? { requiredArch: a.required_arch } : {}),
+        ...(typeof a.allow_busy_local_worker_queue === 'boolean' ? { allowBusyLocalWorkerQueue: a.allow_busy_local_worker_queue } : {}),
+        forceCodespaces: Boolean(a.force_codespaces),
         ...(Array.isArray(a.required_secret_keys) ? { requiredSecretKeys: a.required_secret_keys } : {}),
         ...(Array.isArray(a.preferred_ci_providers) ? { preferredCiProviders: a.preferred_ci_providers } : {}),
         ...(Array.isArray(a.preferred_preview_providers) ? { preferredPreviewProviders: a.preferred_preview_providers } : {}),
@@ -1169,7 +1188,7 @@ export const unifiedTools = [
 
   tool(
     'atax_capability_fmrl_orchestrate',
-    'Execute a closed-loop zero-local-machine FMRL development cycle: build the 5-plane plan, optionally refresh stale/unavailable provider quotas in parallel, and optionally dispatch CI with automatic failover.',
+    'Execute a closed-loop workload-aware FMRL development cycle: inspects connected online ATAX local workers (prioritizing them over GitHub Codespaces for local-machine/CLI tasks), builds the 5-plane plan, optionally refreshes stale/unavailable provider quotas in parallel, and optionally dispatches CI with automatic failover.',
     'atax:write',
     schema({
       mode: { type: 'string', enum: ['plan', 'preflight_refresh', 'dispatch_ci'], description: 'Orchestration mode (default plan)' },
@@ -1178,13 +1197,23 @@ export const unifiedTools = [
       ref: { type: 'string', maxLength: 64, description: 'Optional exact commit SHA' },
       visibility: { type: 'string', enum: ['public', 'private'], description: 'Repository visibility (default private)' },
       source_provider: { type: 'string', maxLength: 64, description: 'VCS source provider (default github)' },
+      workload_type: { type: 'string', enum: ['auto', 'ci_standard', 'local_machine_cli'], description: 'Workload class (default auto)' },
+      requires_local_machine: { type: 'boolean', description: 'Set true when the task requires a local machine / shell / CLI commands' },
+      required_capabilities: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 64 } },
+      required_platform: { type: 'string', maxLength: 32 },
+      required_arch: { type: 'string', maxLength: 32 },
+      allow_busy_local_worker_queue: { type: 'boolean' },
+      force_codespaces: { type: 'boolean' },
       workflow: { type: 'string', maxLength: 160, description: 'Optional CI workflow filename' },
       preview_url: { type: 'string', maxLength: 2048, description: 'Optional preview URL for headless browser verification' },
       required_secret_keys: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 120 } },
       refresh_stale_quotas: { type: 'boolean', description: 'Refresh stale/unavailable quota snapshots before routing' },
     }),
     async (a, db, p, ctx) => {
-      const usageRows = await safeLoadUsageRows(db, p);
+      const [usageRows, localWorkers] = await Promise.all([
+        safeLoadUsageRows(db, p),
+        createLocalWorkerStore(ctx.env, ctx.fetcher).listWorkers().catch(() => []),
+      ]);
       const accounts = buildUnifiedAccounts(ctx.env, p, usageRows);
       const mode = a.mode || 'plan';
       return executeFmrlClosedLoop({
@@ -1195,6 +1224,14 @@ export const unifiedTools = [
         ref: a.ref || null,
         visibility: a.visibility || 'private',
         sourceProvider: a.source_provider || 'github',
+        workloadType: a.workload_type || 'auto',
+        requiresLocalMachine: Boolean(a.requires_local_machine),
+        ...(Array.isArray(a.required_capabilities) ? { requiredCapabilities: a.required_capabilities } : {}),
+        ...(a.required_platform ? { requiredPlatform: a.required_platform } : {}),
+        ...(a.required_arch ? { requiredArch: a.required_arch } : {}),
+        ...(typeof a.allow_busy_local_worker_queue === 'boolean' ? { allowBusyLocalWorkerQueue: a.allow_busy_local_worker_queue } : {}),
+        forceCodespaces: Boolean(a.force_codespaces),
+        localWorkers,
         workflow: a.workflow || null,
         previewUrl: a.preview_url || null,
         requiredSecretKeys: Array.isArray(a.required_secret_keys) ? a.required_secret_keys : [],
