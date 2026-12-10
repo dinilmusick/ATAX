@@ -586,6 +586,40 @@ async function createPullRequest(a,_db,p,ctx){
   const data=requireOk(await githubRequest(ctx.fetcher,url,selected.token,{method:'POST',body}),'GitHub pull request creation');
   return {operation:'pull_request_create',account:selected.alias,repository:repo,number:data.number,title:data.title,url:data.html_url,state:data.state};
 }
+async function updatePullRequestDescription(a,_db,p,ctx){
+  const selected=resolveProviderAccount(ctx.env,p,'github',a.account);
+  const repo=String(a.repository||'');
+  if(!FULL_NAME.test(repo))throw new Error('Invalid GitHub repository owner/name');
+  if(!Number.isInteger(a.pull_number)||a.pull_number<1)throw new Error('Valid pull_number is required');
+  const requestedBody=String(a.body??'');
+  if(requestedBody.length>20000)throw new Error('Pull request description exceeds 20000 characters');
+  const mode=String(a.mode||'replace');
+  if(!['replace','append','prepend'].includes(mode))throw new Error('Invalid description update mode');
+  const url=`${API}/repos/${repo}/pulls/${a.pull_number}`;
+  const current=requireOk(await githubRequest(ctx.fetcher,url,selected.token),'GitHub pull request lookup');
+  if(current.state!=='open')throw new Error(`Pull request #${a.pull_number} is not open`);
+  const currentHead=String(current.head?.sha||'');
+  if(a.expected_head_sha!==undefined && String(a.expected_head_sha).trim()!==currentHead)
+    throw new Error('Pull request head SHA mismatch');
+  const currentBody=String(current.body||'');
+  const body=mode==='append'
+    ? (currentBody ? `${currentBody}\\n\\n${requestedBody}` : requestedBody)
+    : mode==='prepend'
+      ? (requestedBody ? `${requestedBody}\\n\\n${currentBody}` : currentBody)
+      : requestedBody;
+  if(body.length>20000)throw new Error('Resulting pull request description exceeds 20000 characters');
+  const updated=requireOk(await githubRequest(ctx.fetcher,url,selected.token,{method:'PATCH',body:{body}}),'GitHub pull request description update');
+  return {
+    operation:'pull_request_description_update',
+    account:selected.alias,
+    repository:repo,
+    pull_number:a.pull_number,
+    mode,
+    url:updated.html_url,
+    head_sha:String(updated.head?.sha||currentHead),
+    description_length:String(updated.body||'').length,
+  };
+}
 async function listPullRequests(a,_db,p,ctx){
   const selected=resolveProviderAccount(ctx.env,p,'github',a.account);
   const repo=String(a.repository||'');
@@ -706,6 +740,9 @@ export const githubTools=[
   tool('atax_github_pull_request_create',
     'Open a Pull Request on GitHub for a feature branch to merge into base, recording title, description, and task reference.',
     'atax:github:create',one('Create pull request on GitHub',{repository:s('GitHub owner/name repository',205),title:s('Pull request title',300),head:s('The branch where your changes are implemented',120),base:s('The branch you want changes pulled into (default main)',120),body:s('Pull request body/description',4000),account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential'}},['repository','title','head']),createPullRequest),
+  tool('atax_github_pull_request_description_update',
+    'Update an open GitHub Pull Request description without replacing its title or branches. Supports replace, append, and prepend modes; optional expected_head_sha prevents edits against a moved PR head.',
+    'atax:github:create',one('Update pull request description',{repository:s('GitHub owner/name repository',205),pull_number:{type:'integer',minimum:1,maximum:9007199254740991,description:'Pull request number'},body:{type:'string',maxLength:20000,description:'Description text to replace, append, or prepend'},mode:{type:'string',enum:['replace','append','prepend'],description:'Description update mode (default replace)'},expected_head_sha:s('Optional expected current PR head SHA for optimistic concurrency',40),account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential'}},['repository','pull_number','body']),updatePullRequestDescription),
   tool('atax_github_pull_request_list',
     'List Pull Requests on a GitHub repository filtered by state (open, closed, or all).',
     'atax:github:read',one('List pull requests on GitHub',{repository:s('GitHub owner/name repository',205),state:{type:'string',enum:['open','closed','all'],description:'PR state filter (default open)'},account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential'}},['repository']),listPullRequests),
