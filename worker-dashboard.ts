@@ -202,6 +202,8 @@ export function createDashboardWorker(
         url.pathname === '/socket' ||
         url.pathname === '/api/local-workers' ||
         url.pathname.startsWith('/api/local-workers/') ||
+        url.pathname === '/api/remote' ||
+        url.pathname.startsWith('/api/remote/') ||
         url.pathname === '/.well-known/oauth-protected-resource' ||
         url.pathname === '/.well-known/oauth-protected-resource/mcp' ||
         url.pathname === '/.well-known/oauth-authorization-server' ||
