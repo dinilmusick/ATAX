@@ -362,9 +362,9 @@ test('background worker registration falls back to awaiting the task when ctx ha
   assert.equal(response.status, 200);
 });
 
-test('Worker /api/substrate/workers and /api/substrate/intelligence-models routes fail closed when unconfigured and validate score updates', async () => {
+test('ATAX deployment and intelligence routes fail closed when unconfigured and validate score updates', async () => {
   const realWorker = createDashboardWorker();
-  const workersRes = await realWorker.fetch(new Request('https://atax.example/api/substrate/workers'), {});
+  const deploymentsRes = await realWorker.fetch(new Request('https://atax.example/api/atax-deployments/active'), {});
   assert.equal(workersRes.status, 503);
 
   const modelsRes = await realWorker.fetch(new Request('https://atax.example/api/substrate/intelligence-models'), {});
