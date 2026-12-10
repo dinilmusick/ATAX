@@ -5,6 +5,8 @@
  * alongside cloud compute providers without adding a new top-level module.
  */
 import { createLocalWorkerStore } from './local-worker-store.mjs';
+import { createRemoteControlStore } from './remote-control-store.mjs';
+import { REMOTE_ACCESS_MODES, isValidWorkerId } from '../../shared/atax-remote-contracts.mjs';
 
 const schema = (properties, required = []) => ({
   type: 'object',
@@ -20,6 +22,28 @@ const tool = (name, description, scope, inputSchema, invoke) => ({
   inputSchema,
   invoke,
 });
+
+function assertMutationAuthorized(principal, ctx) {
+  const ownerSub = String(ctx?.env?.MCP_ATAX_OWNER_JWT_SUBJECT || '').trim();
+  if (!principal || !principal.id) {
+    throw Object.assign(new Error('Authenticated caller principal is required for ATAX Remote mutations'), { status: 401 });
+  }
+  if (principal.scopes && !principal.scopes.has('atax:write') && !principal.scopes.has('*')) {
+    throw Object.assign(new Error('Caller lacks atax:write scope for ATAX Remote mutation'), { status: 403 });
+  }
+  if (ownerSub && principal.authMethod === 'jwt' && principal.id !== ownerSub) {
+    throw Object.assign(new Error('Only the pinned ATAX owner principal may mutate ATAX Remote configuration or apps'), { status: 403 });
+  }
+  return principal.id;
+}
+
+function assertTargetWorkerId(workerId) {
+  const clean = String(workerId || '').trim();
+  if (!isValidWorkerId(clean)) {
+    throw Object.assign(new Error('workerId must be 2-80 chars of letters, digits, ., _, or -'), { status: 400 });
+  }
+  return clean;
+}
 
 export const localWorkerTools = [
   tool(
@@ -256,11 +280,9 @@ export const localWorkerTools = [
       return store.revokeWorkerToken(args.tokenId);
     }
   ),
-
 ];
 
-// Canonical ATAX Remote names. Legacy local-worker tool names remain available
-// for installed clients and existing automations during the compatibility period.
+// Canonical ATAX Remote names for the preserved legacy operations.
 const remoteToolNames = {
   atax_compute_local_workers_list: 'atax_compute_remote_machines_list',
   atax_compute_local_job_submit: 'atax_compute_remote_job_submit',
@@ -281,9 +303,366 @@ const remoteDescriptions = {
   atax_compute_remote_token_revoke: 'Revoke an enrolled ATAX Remote device token by tokenId.',
 };
 
-export const ataxRemoteTools = localWorkerTools.map((entry) => {
-  const name = remoteToolNames[entry.name];
-  return name
-    ? { ...entry, name, description: remoteDescriptions[name] }
-    : null;
-}).filter(Boolean);
+const canonicalAliasedTools = localWorkerTools
+  .map((entry) => {
+    const name = remoteToolNames[entry.name];
+    return name ? { ...entry, name, description: remoteDescriptions[name] } : null;
+  })
+  .filter(Boolean);
+
+// New canonical ATAX Remote management operations:
+// Central configuration, permissions/capabilities, persistent app hosting, native macOS apps, endpoints.
+const remoteManagementTools = [
+  tool(
+    'atax_compute_remote_config_get',
+    'Read desired configuration, effective applied configuration, revision status, errors, and capability/permission state for a specific ATAX Remote machine.',
+    'atax:read',
+    schema(
+      {
+        workerId: {
+          type: 'string',
+          minLength: 2,
+          maxLength: 80,
+          description: 'Target ATAX Remote machine ID.',
+        },
+      },
+      ['workerId']
+    ),
+    async (args, _db, _principal, ctx) => {
+      const workerId = assertTargetWorkerId(args.workerId);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const [desired, effective] = await Promise.all([
+        control.getDesiredConfig(workerId),
+        control.getEffectiveState(workerId),
+      ]);
+      const inSync = Boolean(
+        effective &&
+          Number(effective.applied_revision || 0) === Number(desired.revision || 0) &&
+          effective.apply_status === 'applied'
+      );
+      return {
+        ok: true,
+        workerId,
+        backend: control.backend,
+        inSync,
+        desiredRevision: desired.revision,
+        appliedRevision: effective?.applied_revision ?? 0,
+        lastKnownGoodRevision: effective?.last_known_good_revision ?? 0,
+        applyStatus: effective?.apply_status ?? 'pending',
+        applyError: effective?.apply_error ?? null,
+        desiredConfig: desired.desired_config,
+        effectiveConfig: effective?.effective_config ?? null,
+        permissionReport: effective?.permission_report ?? null,
+        reportedAt: effective?.reported_at ?? null,
+      };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_config_update',
+    'Update central desired configuration for a specific ATAX Remote machine (accessMode, workspaceRoots, additionalAuthorizedDirs, appHostingPolicy, nativeAppPolicy, endpointExposurePolicy, privilegedHelperPolicy). Note: writing desired config queues a new revision; check effective state for Remote apply confirmation.',
+    'atax:write',
+    schema(
+      {
+        workerId: { type: 'string', minLength: 2, maxLength: 80 },
+        accessMode: { type: 'string', enum: [...REMOTE_ACCESS_MODES] },
+        workspaceRoots: { type: 'array', items: { type: 'string' }, maxItems: 64 },
+        additionalAuthorizedDirs: { type: 'array', items: { type: 'string' }, maxItems: 64 },
+        appHostingPolicy: { type: 'object' },
+        nativeAppPolicy: { type: 'object' },
+        endpointExposurePolicy: { type: 'object' },
+        privilegedHelperPolicy: { type: 'object' },
+        computeJobsPolicy: { type: 'object' },
+        idempotencyKey: { type: 'string', minLength: 4, maxLength: 120 },
+      },
+      ['workerId']
+    ),
+    async (args, _db, principal, ctx) => {
+      const actor = assertMutationAuthorized(principal, ctx);
+      const workerId = assertTargetWorkerId(args.workerId);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const { workerId: _w, idempotencyKey, ...patch } = args;
+      const result = await control.updateDesiredConfig(workerId, patch, {
+        actor,
+        idempotencyKey: idempotencyKey || null,
+      });
+      return {
+        ok: true,
+        workerId,
+        revision: result.config.revision,
+        status: result.revisionRecord.status,
+        idempotentReplay: result.idempotentReplay,
+        desiredConfig: result.config.desired_config,
+        note: 'Desired configuration persisted. Verify atax_compute_remote_config_get for Remote apply confirmation.',
+      };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_config_revisions',
+    'Inspect configuration revision history, apply outcomes, errors, and recent audit logs for a specific ATAX Remote machine.',
+    'atax:read',
+    schema(
+      {
+        workerId: { type: 'string', minLength: 2, maxLength: 80 },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+      },
+      ['workerId']
+    ),
+    async (args, _db, _principal, ctx) => {
+      const workerId = assertTargetWorkerId(args.workerId);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const [revisions, auditLogs] = await Promise.all([
+        control.listConfigRevisions(workerId, args.limit || 25),
+        control.listAuditLogs({ workerId, limit: args.limit || 25 }),
+      ]);
+      return { ok: true, workerId, count: revisions.length, revisions, auditLogs };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_config_rollback',
+    'Roll back a specific ATAX Remote machine desired configuration to a prior recorded revision.',
+    'atax:write',
+    schema(
+      {
+        workerId: { type: 'string', minLength: 2, maxLength: 80 },
+        targetRevision: { type: 'integer', minimum: 1 },
+        idempotencyKey: { type: 'string', minLength: 4, maxLength: 120 },
+      },
+      ['workerId', 'targetRevision']
+    ),
+    async (args, _db, principal, ctx) => {
+      const actor = assertMutationAuthorized(principal, ctx);
+      const workerId = assertTargetWorkerId(args.workerId);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const result = await control.rollbackDesiredConfig(workerId, args.targetRevision, {
+        actor,
+        idempotencyKey: args.idempotencyKey || null,
+      });
+      return {
+        ok: true,
+        workerId,
+        newRevision: result.config.revision,
+        rolledBackToRevision: args.targetRevision,
+        desiredConfig: result.config.desired_config,
+      };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_permissions_inspect',
+    'Inspect requested, locally authorized, and effective permissions, macOS TCC/Full Disk Access status, privileged helper health, and pending owner approvals for an ATAX Remote machine.',
+    'atax:read',
+    schema(
+      {
+        workerId: { type: 'string', minLength: 2, maxLength: 80 },
+      },
+      ['workerId']
+    ),
+    async (args, _db, _principal, ctx) => {
+      const workerId = assertTargetWorkerId(args.workerId);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const effective = await control.getEffectiveState(workerId);
+      if (!effective) {
+        return {
+          ok: true,
+          workerId,
+          reported: false,
+          machineCapabilities: null,
+          permissionReport: null,
+          helperStatus: null,
+        };
+      }
+      return {
+        ok: true,
+        workerId,
+        reported: true,
+        appliedRevision: effective.applied_revision,
+        machineCapabilities: effective.machine_capabilities,
+        permissionReport: effective.permission_report,
+        helperStatus: effective.helper_status,
+        reportedAt: effective.reported_at,
+      };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_app_deploy',
+    'Deploy or redeploy a persistent supervised application instance on a target ATAX Remote machine (separate from finite compute jobs; isolated environment without daemon secrets).',
+    'atax:write',
+    schema(
+      {
+        instanceId: { type: 'string', minLength: 4, maxLength: 80 },
+        appId: { type: 'string', minLength: 1, maxLength: 100 },
+        workerId: { type: 'string', minLength: 2, maxLength: 80 },
+        repoUrl: { type: 'string', minLength: 1, maxLength: 500 },
+        repoName: { type: 'string', minLength: 1, maxLength: 100 },
+        ref: { type: 'string', minLength: 1, maxLength: 120 },
+        installCmd: { type: 'string', maxLength: 1000 },
+        buildCmd: { type: 'string', maxLength: 1000 },
+        startCmd: { type: 'string', minLength: 1, maxLength: 1000 },
+        workingSubdir: { type: 'string', maxLength: 200 },
+        port: { type: 'integer', minimum: 1024, maximum: 65535 },
+        healthPath: { type: 'string', maxLength: 200 },
+        env: { type: 'object' },
+        declaredEndpoints: { type: 'array', items: { type: 'object' }, maxItems: 16 },
+      },
+      ['appId', 'workerId', 'repoUrl', 'startCmd']
+    ),
+    async (args, _db, principal, ctx) => {
+      const actor = assertMutationAuthorized(principal, ctx);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const instance = await control.deployAppInstance(args, { actor });
+      return {
+        ok: true,
+        instanceId: instance.instance_id,
+        appId: instance.app_id,
+        workerId: instance.worker_id,
+        deployRevision: instance.deploy_revision,
+        desiredState: instance.desired_state,
+        state: instance.state,
+        createdAt: instance.created_at,
+      };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_app_lifecycle',
+    'Control lifecycle of a persistent application instance on an ATAX Remote machine (start, stop, restart, redeploy, remove).',
+    'atax:write',
+    schema(
+      {
+        instanceId: { type: 'string', minLength: 4, maxLength: 80 },
+        action: { type: 'string', enum: ['start', 'stop', 'restart', 'redeploy', 'remove'] },
+      },
+      ['instanceId', 'action']
+    ),
+    async (args, _db, principal, ctx) => {
+      const actor = assertMutationAuthorized(principal, ctx);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const updated = await control.setAppLifecycleAction(args.instanceId, args.action, { actor });
+      return {
+        ok: true,
+        instanceId: updated.instance_id,
+        appId: updated.app_id,
+        workerId: updated.worker_id,
+        action: args.action,
+        desiredState: updated.desired_state,
+        deployRevision: updated.deploy_revision,
+        state: updated.state,
+      };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_apps_list',
+    'List persistent application instances across connected ATAX Remote machines with lifecycle state, health, and restart counts.',
+    'atax:read',
+    schema({
+      workerId: { type: 'string', minLength: 2, maxLength: 80 },
+      appId: { type: 'string', minLength: 1, maxLength: 100 },
+      includeRemoved: { type: 'boolean' },
+    }),
+    async (args, _db, _principal, ctx) => {
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const instances = await control.listAppInstances({
+        workerId: args?.workerId || null,
+        appId: args?.appId || null,
+        includeRemoved: Boolean(args?.includeRemoved),
+      });
+      return { ok: true, count: instances.length, instances };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_app_inspect',
+    'Inspect a specific persistent application instance including lifecycle state, health, recent logs, and bound endpoints.',
+    'atax:read',
+    schema(
+      {
+        instanceId: { type: 'string', minLength: 4, maxLength: 80 },
+        tailLogs: { type: 'integer', minimum: 1, maximum: 200 },
+      },
+      ['instanceId']
+    ),
+    async (args, _db, _principal, ctx) => {
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const instance = await control.getAppInstance(args.instanceId);
+      if (!instance) throw Object.assign(new Error('App instance not found'), { status: 404 });
+      const endpoints = await control.listEndpoints({ instanceId: args.instanceId });
+      const tail = args.tailLogs ?? 100;
+      return {
+        ok: true,
+        instance: {
+          ...instance,
+          recent_logs: Array.isArray(instance.recent_logs) ? instance.recent_logs.slice(-tail) : [],
+        },
+        endpoints,
+      };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_native_app_launch',
+    'Request launching an allowlisted native macOS application in the logged-in user session on a target ATAX Remote machine.',
+    'atax:write',
+    schema(
+      {
+        workerId: { type: 'string', minLength: 2, maxLength: 80 },
+        appId: { type: 'string', minLength: 1, maxLength: 100 },
+        bundleId: { type: 'string', minLength: 3, maxLength: 160 },
+        args: { type: 'array', items: { type: 'string' }, maxItems: 16 },
+      },
+      ['workerId']
+    ),
+    async (args, _db, principal, ctx) => {
+      const actor = assertMutationAuthorized(principal, ctx);
+      const workerId = assertTargetWorkerId(args.workerId);
+      if (!args.appId && !args.bundleId) {
+        throw Object.assign(new Error('Either appId or bundleId is required'), { status: 400 });
+      }
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const command = await control.queueNativeAppLaunch(workerId, args, { actor });
+      return { ok: true, command };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_endpoints_list',
+    'Inspect registered application endpoints, local verification state, health, and load-balancing routing eligibility across ATAX Remote machines.',
+    'atax:read',
+    schema({
+      workerId: { type: 'string', minLength: 2, maxLength: 80 },
+      appId: { type: 'string', minLength: 1, maxLength: 100 },
+      healthyOnly: { type: 'boolean' },
+    }),
+    async (args, _db, _principal, ctx) => {
+      const store = createLocalWorkerStore(ctx.env, ctx.fetcher);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const [workers, endpoints] = await Promise.all([
+        store.listWorkers(),
+        control.listEndpoints({
+          workerId: args?.workerId || null,
+          appId: args?.appId || null,
+          healthyOnly: Boolean(args?.healthyOnly),
+        }),
+      ]);
+      const onlineSet = new Set(workers.filter((w) => w.online).map((w) => w.worker_id));
+      const enriched = endpoints.map((ep) => ({
+        ...ep,
+        workerOnline: onlineSet.has(ep.worker_id),
+        routable: Boolean(ep.verified && ep.health_status === 'healthy' && onlineSet.has(ep.worker_id)),
+        gatewayPath: `/api/remote/gateway/${encodeURIComponent(ep.app_id)}${ep.base_path === '/' ? '' : ep.base_path}`,
+      }));
+      return {
+        ok: true,
+        count: enriched.length,
+        routableCount: enriched.filter((e) => e.routable).length,
+        endpoints: enriched,
+      };
+    }
+  ),
+];
+
+export const ataxRemoteTools = [...canonicalAliasedTools, ...remoteManagementTools];
