@@ -1,6 +1,7 @@
 /**
  * tools/atax-mcp/local-worker-routes.mjs
- * Stateless HTTP endpoints for outbound ATAX local machine daemons (/api/local-workers/*).
+ * Stateless HTTP endpoints for ATAX Remote devices (/api/remote/*).
+ * Legacy /api/local-workers/* paths remain accepted for installed runners.
  * Runs identically on Cloudflare Workers (no Durable Objects required) and Node.js.
  */
 import { createLocalWorkerStore } from './local-worker-store.mjs';
@@ -152,7 +153,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
   const selfOrigin = url.origin.startsWith('https://') ? url.origin.replace(/\/+$/, '') : '';
 
   try {
-    // Public initiation of pairing session (returns no owner credentials; only pairSecret to caller)
+    // Public initiation of ATAX Remote pairing (returns no owner credentials; only pairSecret to caller)
     if (req.method === 'POST' && url.pathname === '/api/local-workers/enroll/start') {
       const body = await readJson(req);
       const created = await store.createEnrollment(body);
