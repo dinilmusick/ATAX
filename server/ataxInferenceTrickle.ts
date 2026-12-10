@@ -36,8 +36,13 @@ import {
   BoundAgent,
   UnboundAgent,
   isLlmDeathError,
-  resolveEffectiveSocketRequirement,
 } from '../tools/atax-mcp/intelligence-routing.mjs';
+import {
+  claimWorkSocketAtomically,
+  commitWorkSocketOutcome,
+  resolveAgentWork,
+  type ResolvedWorkCandidate,
+} from '../tools/atax-mcp/agent-work-resolution.mjs';
 import {
   executeStoredTaskWorkflow,
   hasStoredTaskWorkflow,
@@ -54,6 +59,22 @@ export interface AtaxTriggerExecutionResult {
 }
 
 const DEFAULT_SAFETY_FRACTION = 0.70;
+function buildPromptForResolvedCandidate(candidate: ResolvedWorkCandidate, overridePrompt?: string): string {
+  if (overridePrompt && overridePrompt.trim()) return overridePrompt;
+  const workType = candidate.work_classification.work_type;
+  const caps = candidate.required_capabilities.join(', ') || 'standard';
+  const criteria = candidate.acceptance_criteria.length
+    ? ` Acceptance criteria: ${candidate.acceptance_criteria.join('; ')}.`
+    : '';
+  if (workType === 'vision_decomposition') {
+    return `Decompose ATAX Vision WorkSocket vision:${candidate.socket_id} ("${candidate.title}") into a validated Goal Flow (goals only; never tasks). Domain tags: ${candidate.domain_tags.join(', ') || 'none'}.${criteria}`;
+  }
+  if (workType === 'goal_decomposition') {
+    return `Decompose ATAX Goal WorkSocket goal:${candidate.socket_id} ("${candidate.title}") into a validated Task Flow (tasks only) with dependencies and acceptance criteria. Domain tags: ${candidate.domain_tags.join(', ') || 'none'}.${criteria}`;
+  }
+  return `Execute canonical ATAX Task WorkSocket task:${candidate.socket_id} ("${candidate.title}"). Required capabilities: ${caps}. Domain tags: ${candidate.domain_tags.join(', ') || 'none'}.${criteria} Return the bounded result and concise evidence for independent verification.`;
+}
+
 
 const ownerPrincipal = (env: Record<string, unknown>) => ({
   authMethod: 'jwt' as const,
@@ -482,55 +503,79 @@ export async function executeAtaxWorkTrigger(
     });
     await agent.hydrate({ triggerId, socketType, socketId, payload });
 
-    const socketsRaw = await db.rpc('atax_work_socket_discover_v1', {
-      socket_type_in: null,
-      minimum_intelligence_in: 0,
-      deadline_before_in: null,
-      limit_in: 100,
-    });
-    const allSockets: Array<Record<string, unknown>> = Array.isArray(socketsRaw) ? socketsRaw : [];
-    const byKey = new Map<string, Record<string, unknown>>();
-    for (const s of allSockets) {
-      const st = String(s.socket_type ?? '').trim().toLowerCase();
-      const sid = String(s.socket_id ?? '').trim();
-      if (st && sid) byKey.set(`${st}:${sid}`, s);
-    }
-
     const visitedSockets = new Set<string>();
     let firstResult: { providerId: string; alias: string; model: string; text: string } | null = null;
     let lastClosingMessage = '';
 
     for (let cycle = 0; cycle < agent.maxCycles; cycle += 1) {
-      let match: ReturnType<UnboundAgent['roamVisionsGraph']> = null;
-      if (cycle === 0 && socketType && socketId && byKey.has(`${socketType.toLowerCase()}:${socketId}`)) {
-        const initialSocket = byKey.get(`${socketType.toLowerCase()}:${socketId}`)!;
-        match = {
-          socket: initialSocket,
-          socketType: socketType.toLowerCase(),
-          socketId,
-          effectiveRequirement: resolveEffectiveSocketRequirement(initialSocket, byKey),
-          fit: { fit: 1, distance: 0, eligible: true },
-          urgency: 0,
-        };
+      const resolution = await resolveAgentWork({
+        intent: cycle === 0 ? prompt : `Discover next eligible ATAX WorkSocket for ${modelId}`,
+        request_id: typeof payload.requestId === 'string' ? payload.requestId : null,
+        working_brain_id: typeof payload.workingBrainId === 'string' ? payload.workingBrainId : null,
+        agent: {
+          agentId,
+          providerId,
+          modelId,
+          runtimeModelId,
+          accountAlias,
+          intelligenceScore,
+          intelligenceProfile: agent.intelligenceProfile,
+        },
+        adapter: 'internal',
+        include_hydration: false,
+        include_blocked: false,
+        visited_socket_keys: visitedSockets,
+        principal,
+        db,
+        env: resolvedEnv,
+      });
+
+      let candidate: ResolvedWorkCandidate | null = null;
+      if (cycle === 0 && socketType && socketId) {
+        candidate = resolution.candidates.find(
+          (c) => c.socket_type === socketType.toLowerCase() && c.socket_id === socketId && c.claim_state.claimable,
+        ) ?? null;
       } else {
-        match = agent.roamVisionsGraph(allSockets, visitedSockets);
+        candidate = resolution.recommended_candidate;
       }
 
-      if (!match) break;
-      visitedSockets.add(`${match.socketType}:${match.socketId}`);
+      if (!candidate) break;
+      visitedSockets.add(`${candidate.socket_type}:${candidate.socket_id}`);
 
-      const tools = Array.isArray(match.effectiveRequirement?.requiredCapabilities)
-        ? match.effectiveRequirement.requiredCapabilities
-        : [];
+      // Stage 5: Mandatory live atomic claim with fencing lease before execution.
+      // Intelligence matching and agent attachment never authorize execution.
+      const claim = await claimWorkSocketAtomically({
+        db,
+        env: resolvedEnv,
+        level: candidate.socket_type,
+        socketId: candidate.socket_id,
+        leaseSeconds: 90,
+        actorId: agentId,
+      });
+      if (!claim.claimed || !claim.claimToken) {
+        continue;
+      }
+
+      const match = {
+        socket: candidate as unknown as Record<string, unknown>,
+        socketType: candidate.socket_type,
+        socketId: candidate.socket_id,
+        effectiveRequirement: candidate.effective_requirement,
+        fit: candidate.intelligence_fit,
+        urgency: candidate.urgency,
+        workClassification: candidate.work_classification,
+      };
+      const tools = candidate.required_capabilities;
       const bound: BoundAgent = await agent.bind(match, tools, {
         triggerId,
         cycle,
         hydratedContext: payload,
+        claimToken: claim.claimToken,
+        claimExpiresAt: claim.claimExpiresAt,
+        claimedBy: claim.claimedBy ?? agentId,
       });
 
-      const workPrompt = cycle === 0
-        ? prompt
-        : `Execute the canonical ATAX WorkSocket ${bound.socketType}:${bound.socketId}. Available tools/capabilities: ${tools.join(', ') || 'standard'}. Retrieve its persisted context and perform the bounded work represented by the socket. Return a concise closing summary of the performed work.`;
+      const workPrompt = buildPromptForResolvedCandidate(candidate, cycle === 0 ? prompt : undefined);
 
       try {
         const res = await bound.performWork(async () => {
@@ -580,16 +625,52 @@ export async function executeAtaxWorkTrigger(
 
         if (!firstResult) firstResult = res;
         lastClosingMessage = res.text.slice(0, 2000);
+        await commitWorkSocketOutcome({
+          db,
+          env: resolvedEnv,
+          nodeId: String(claim.socket?.id || candidate.socket_id),
+          claimToken: claim.claimToken,
+          actorId: agentId,
+          socketType: candidate.socket_type,
+          status: 'completed',
+          result: {
+            summary: lastClosingMessage,
+            providerId: res.providerId,
+            accountAlias: res.alias,
+            modelId: res.model,
+            workType: candidate.work_classification.work_type,
+            triggerId,
+          },
+          evidence: [{
+            kind: 'internal_inference_execution',
+            triggerId,
+            agentId,
+            modelId: res.model,
+            summary: lastClosingMessage.slice(0, 500),
+          }],
+        }).catch(() => undefined);
         agent = await bound.unbind(lastClosingMessage, true, {
           triggerId,
           cycle,
           modelId: res.model,
           accountAlias: res.alias,
+          claimToken: claim.claimToken,
         });
       } catch (workErr) {
         const errMsg = workErr instanceof Error ? workErr.message : 'BoundAgent work failed';
         lastClosingMessage = `Failed: ${errMsg}`;
-        agent = await bound.unbind(lastClosingMessage, false, { triggerId, cycle, error: errMsg });
+        await commitWorkSocketOutcome({
+          db,
+          env: resolvedEnv,
+          nodeId: String(claim.socket?.id || candidate.socket_id),
+          claimToken: claim.claimToken,
+          actorId: agentId,
+          socketType: candidate.socket_type,
+          status: 'failed',
+          result: { error: errMsg, triggerId },
+          evidence: [{ kind: 'internal_inference_failure', triggerId, agentId, error: errMsg }],
+        }).catch(() => undefined);
+        agent = await bound.unbind(lastClosingMessage, false, { triggerId, cycle, error: errMsg, claimToken: claim.claimToken });
         if (isLlmDeathError(workErr)) {
           await agent.terminate(false, { triggerId, reason: 'llm_died', error: errMsg });
           throw workErr;
@@ -743,20 +824,83 @@ export async function spawnAndRoamAgents(
         maxCycles,
       });
 
-      const firstMatch = agent.roamVisionsGraph(allSockets, visitedSockets);
-      if (!firstMatch) continue;
+      const initialResolution = await resolveAgentWork({
+        intent: `Discover eligible ATAX WorkSocket for ${String(model.model_id)}`,
+        agent: {
+          agentId: agent.agentId,
+          providerId,
+          modelId: agent.modelId,
+          runtimeModelId: agent.runtimeModelId,
+          accountAlias: enabledAccount.alias,
+          intelligenceScore: score,
+          intelligenceProfile: agent.intelligenceProfile,
+        },
+        adapter: 'internal',
+        include_hydration: false,
+        include_blocked: false,
+        raw_sockets: allSockets,
+        visited_socket_keys: visitedSockets,
+        principal,
+        db,
+        env: resolvedEnv,
+      });
+      let candidate: ResolvedWorkCandidate | null = initialResolution.recommended_candidate;
+      if (!candidate) continue;
 
       await agent.hydrate({ spawnMode: 'periodic-roam' });
       spawned += 1;
 
-      let match: ReturnType<UnboundAgent['roamVisionsGraph']> = firstMatch;
-      while (match && agent.cyclesCompleted < maxCycles) {
-        visitedSockets.add(`${match.socketType}:${match.socketId}`);
-        const tools = Array.isArray(match.effectiveRequirement?.requiredCapabilities)
-          ? match.effectiveRequirement.requiredCapabilities
-          : [];
-        const bound = await agent.bind(match, tools, { spawnMode: 'periodic-roam' });
-        const workPrompt = `Execute the canonical ATAX WorkSocket ${bound.socketType}:${bound.socketId}. Available tools/capabilities: ${tools.join(', ') || 'standard'}. Retrieve its persisted context and perform the bounded work represented by the socket. Return a concise closing summary of the performed work.`;
+      while (candidate && agent.cyclesCompleted < maxCycles) {
+        visitedSockets.add(`${candidate.socket_type}:${candidate.socket_id}`);
+        const claim = await claimWorkSocketAtomically({
+          db,
+          env: resolvedEnv,
+          level: candidate.socket_type,
+          socketId: candidate.socket_id,
+          leaseSeconds: 90,
+          actorId: agent.agentId,
+        });
+        if (!claim.claimed || !claim.claimToken) {
+          const nextRes = await resolveAgentWork({
+            intent: `Discover next eligible ATAX WorkSocket for ${agent.modelId}`,
+            agent: {
+              agentId: agent.agentId,
+              providerId,
+              modelId: agent.modelId,
+              runtimeModelId: agent.runtimeModelId,
+              accountAlias: enabledAccount.alias,
+              intelligenceScore: score,
+              intelligenceProfile: agent.intelligenceProfile,
+            },
+            adapter: 'internal',
+            include_hydration: false,
+            include_blocked: false,
+            raw_sockets: allSockets,
+            visited_socket_keys: visitedSockets,
+            principal,
+            db,
+            env: resolvedEnv,
+          });
+          candidate = nextRes.recommended_candidate;
+          continue;
+        }
+
+        const tools = candidate.required_capabilities;
+        const bound = await agent.bind({
+          socket: candidate as unknown as Record<string, unknown>,
+          socketType: candidate.socket_type,
+          socketId: candidate.socket_id,
+          effectiveRequirement: candidate.effective_requirement,
+          fit: candidate.intelligence_fit,
+          urgency: candidate.urgency,
+          workClassification: candidate.work_classification,
+        }, tools, {
+          spawnMode: 'periodic-roam',
+          claimToken: claim.claimToken,
+          claimExpiresAt: claim.claimExpiresAt,
+          claimedBy: claim.claimedBy ?? agent.agentId,
+        });
+        const workPrompt = buildPromptForResolvedCandidate(candidate);
 
         try {
           const res = await bound.performWork(async () => {
@@ -799,18 +943,60 @@ export async function spawnAndRoamAgents(
               maxTokens: 4096,
             }, principal, resolvedEnv, fetcher, db);
           });
-          agent = await bound.unbind(res.text.slice(0, 2000), true, { modelId: res.model, accountAlias: res.alias });
+          await commitWorkSocketOutcome({
+            db,
+            env: resolvedEnv,
+            nodeId: String(claim.socket?.id || candidate.socket_id),
+            claimToken: claim.claimToken,
+            actorId: agent.agentId,
+            socketType: candidate.socket_type,
+            status: 'completed',
+            result: { summary: res.text.slice(0, 2000), modelId: res.model, accountAlias: res.alias },
+            evidence: [{ kind: 'periodic_roam_execution', agentId: agent.agentId, modelId: res.model }],
+          }).catch(() => undefined);
+          agent = await bound.unbind(res.text.slice(0, 2000), true, { modelId: res.model, accountAlias: res.alias, claimToken: claim.claimToken });
           totalCycles += 1;
         } catch (err) {
           const msg = err instanceof Error ? err.message : 'Work execution failed';
-          agent = await bound.unbind(`Failed: ${msg}`, false, { error: msg });
+          await commitWorkSocketOutcome({
+            db,
+            env: resolvedEnv,
+            nodeId: String(claim.socket?.id || candidate.socket_id),
+            claimToken: claim.claimToken,
+            actorId: agent.agentId,
+            socketType: candidate.socket_type,
+            status: 'failed',
+            result: { error: msg },
+            evidence: [{ kind: 'periodic_roam_failure', agentId: agent.agentId, error: msg }],
+          }).catch(() => undefined);
+          agent = await bound.unbind(`Failed: ${msg}`, false, { error: msg, claimToken: claim.claimToken });
           totalCycles += 1;
           if (isLlmDeathError(err)) {
             await agent.terminate(false, { reason: 'llm_died', error: msg });
             break;
           }
         }
-        match = agent.roamVisionsGraph(allSockets, visitedSockets);
+        const nextRes = await resolveAgentWork({
+          intent: `Discover next eligible ATAX WorkSocket for ${agent.modelId}`,
+          agent: {
+            agentId: agent.agentId,
+            providerId,
+            modelId: agent.modelId,
+            runtimeModelId: agent.runtimeModelId,
+            accountAlias: enabledAccount.alias,
+            intelligenceScore: score,
+            intelligenceProfile: agent.intelligenceProfile,
+          },
+          adapter: 'internal',
+          include_hydration: false,
+          include_blocked: false,
+          raw_sockets: allSockets,
+          visited_socket_keys: visitedSockets,
+          principal,
+          db,
+          env: resolvedEnv,
+        });
+        candidate = nextRes.recommended_candidate;
       }
 
       if (agent.state !== 'terminated') {

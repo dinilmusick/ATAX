@@ -39,6 +39,7 @@ export interface RoamSocketMatch {
   effectiveRequirement: NormalizedIntelligenceRequirement;
   fit: IntelligenceFitResult | { fit: number; distance: number; eligible: boolean };
   urgency: number;
+  workClassification?: object | null;
 }
 
 export function normalizeIntelligenceRequirement(
@@ -97,6 +98,10 @@ export class BoundAgent {
   effectiveRequirement: NormalizedIntelligenceRequirement;
   tools: string[];
   context: Record<string, unknown>;
+  claimToken: string | null;
+  claimExpiresAt: string | null;
+  claimedBy: string | null;
+  workClassification: object | null;
   constructor(opts: {
     unboundAgent: UnboundAgent;
     workSocket: Record<string, unknown>;
@@ -105,8 +110,15 @@ export class BoundAgent {
     effectiveRequirement: NormalizedIntelligenceRequirement;
     tools?: string[];
     context?: Record<string, unknown>;
+    claimToken?: string | null;
+    claimExpiresAt?: string | null;
+    claimedBy?: string | null;
+    workClassification?: object | null;
   });
-  performWork<T>(executor: (ctx: Record<string, unknown>) => Promise<T>): Promise<T>;
+  attachClaim(claim: { claimToken: string; claimExpiresAt?: string | null; claimedBy?: string | null }): this;
+  hasLiveClaim(nowMs?: number): boolean;
+  assertLiveClaim(nowMs?: number): boolean;
+  performWork<T>(executor: (ctx: Record<string, unknown>) => Promise<T>, options?: { nowMs?: number }): Promise<T>;
   unbind(closingMessage: string, success?: boolean, metadata?: Record<string, unknown>): Promise<UnboundAgent>;
 }
 
