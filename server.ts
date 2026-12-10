@@ -433,6 +433,38 @@ app.get('/api/substrate/intelligence-models', (_req, res) => {
   );
 });
 
+app.get('/api/atax-deployments', (_req, res) => {
+  void handleSubstrate(
+    res,
+    () => substrateService.getAtaxDeployments(),
+    'Unable to query ATAX deployments from Supabase.'
+  );
+});
+
+app.get('/api/atax-deployments/active', (_req, res) => {
+  void handleSubstrate(
+    res,
+    () => substrateService.getActiveAtaxDeployments(),
+    'Unable to query active ATAX deployments from Supabase.'
+  );
+});
+
+app.get('/api/substrate/workers', (_req, res) => {
+  void handleSubstrate(
+    res,
+    () => substrateService.getActiveWorkers(),
+    'Unable to query ATAX deployments from Supabase.'
+  );
+});
+
+app.get('/api/substrate/local-compute-environments', (_req, res) => {
+  void handleSubstrate(
+    res,
+    () => substrateService.getLocalComputeEnvironments(),
+    'Unable to query local compute environments from Supabase.'
+  );
+});
+
 app.get('/api/substrate/agents', (_req, res) => {
   void handleSubstrate(
     res,
