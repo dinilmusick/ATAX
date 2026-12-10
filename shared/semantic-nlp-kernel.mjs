@@ -2027,6 +2027,21 @@ export function computeBrainResonance64(signalTags, brainProfile, options = {}) 
       ? brain.distortion.tagDeltas64
       : {};
 
+  const rawTagWeights =
+    (brain.tagWeights && typeof brain.tagWeights === 'object' && !Array.isArray(brain.tagWeights) ? brain.tagWeights : null) ||
+    (brain.tagImportance && typeof brain.tagImportance === 'object' && !Array.isArray(brain.tagImportance) ? brain.tagImportance : null) ||
+    (options.tagWeights && typeof options.tagWeights === 'object' && !Array.isArray(options.tagWeights) ? options.tagWeights : null) ||
+    {};
+  const tagWeightMap = new Map();
+  for (const [rawKey, rawVal] of Object.entries(rawTagWeights)) {
+    const slug = normalizeSemanticSlug(rawKey);
+    const num = Number(rawVal);
+    if (slug && Number.isFinite(num) && num > 0) {
+      tagWeightMap.set(slug, Math.max(0.1, Math.min(3.0, num)));
+    }
+  }
+  const hasTagWeights = tagWeightMap.size > 0;
+
   const brainTagCandidates = [
     ...(Array.isArray(brain.tags) ? brain.tags : []),
     ...(Array.isArray(brain.topTags) ? brain.topTags : []),
@@ -2034,6 +2049,7 @@ export function computeBrainResonance64(signalTags, brainProfile, options = {}) 
     ...(Array.isArray(brain.distortion?.pinnedTags) ? brain.distortion.pinnedTags : []),
     ...(Array.isArray(brain.memoryTags) ? brain.memoryTags : []),
     ...Object.keys(deltas),
+    ...tagWeightMap.keys(),
   ];
   const brainTags = Array.from(
     new Set(
@@ -2094,8 +2110,9 @@ export function computeBrainResonance64(signalTags, brainProfile, options = {}) 
     const warped = delta
       ? normVec(base.map((v, i) => v + (Number(delta[i]) || 0)))
       : base;
-    brainVecs.push({ slug: bt, vec: warped });
-    for (let i = 0; i < SEMANTIC_FABRIC_DIMS; i += 1) brainSum[i] += warped[i];
+    const importance = hasTagWeights ? (tagWeightMap.get(bt) ?? 1.0) : 1.0;
+    brainVecs.push({ slug: bt, vec: warped, importance });
+    for (let i = 0; i < SEMANTIC_FABRIC_DIMS; i += 1) brainSum[i] += warped[i] * importance;
   }
   const brainCentroid = normVec(brainSum);
 
@@ -2116,27 +2133,44 @@ export function computeBrainResonance64(signalTags, brainProfile, options = {}) 
 
   const matchedTags = [];
   const emergentMatches = [];
+  const weightedTagMatches = [];
   const bestPerSignal = [];
+  let weightedOverlapSum = 0;
 
   for (const sv of signalVecs) {
     let bestSim = -1;
+    let bestEffectiveSim = -1;
     let bestBrainSlug = '';
+    let bestImportance = 1.0;
     for (const bv of brainVecs) {
-      const sim = sv.slug === bv.slug ? 1.0 : dot64(sv.vec, bv.vec);
-      if (sim > bestSim) {
-        bestSim = sim;
+      const rawSim = sv.slug === bv.slug ? 1.0 : dot64(sv.vec, bv.vec);
+      const clampedRaw = Math.max(0, Math.min(1, rawSim));
+      // Apply Brain-specific tag importance as a bounded modifier within 64D resonance
+      // (1.0 is neutral; >1.0 amplifies affinity; <1.0 attenuates affinity).
+      const importanceModifier = hasTagWeights ? (0.55 + 0.45 * bv.importance) : 1.0;
+      const effectiveSim = Math.max(0, Math.min(1, clampedRaw * importanceModifier));
+      if (effectiveSim > bestEffectiveSim) {
+        bestEffectiveSim = effectiveSim;
+        bestSim = clampedRaw;
         bestBrainSlug = bv.slug;
+        bestImportance = bv.importance;
       }
     }
-    const clamped = Math.max(0, Math.min(1, bestSim));
+    const clamped = Math.max(0, Math.min(1, bestEffectiveSim));
     bestPerSignal.push(clamped);
     if (brainTagSet.has(sv.slug)) {
+      const exactImportance = hasTagWeights ? (tagWeightMap.get(sv.slug) ?? 1.0) : 1.0;
       matchedTags.push(sv.slug);
-    } else if (clamped >= 0.45 && bestBrainSlug) {
+      weightedOverlapSum += exactImportance;
+      if (hasTagWeights) {
+        weightedTagMatches.push({ tag: sv.slug, importance: Number(exactImportance.toFixed(3)), effectiveScore: Number(clamped.toFixed(3)) });
+      }
+    } else if (bestSim >= 0.45 && bestBrainSlug) {
       emergentMatches.push({
         signalTag: sv.slug,
         brainTag: bestBrainSlug,
-        similarity: Number(clamped.toFixed(3)),
+        similarity: Number(bestSim.toFixed(3)),
+        ...(hasTagWeights ? { importance: Number(bestImportance.toFixed(3)) } : {}),
       });
     }
   }
@@ -2145,8 +2179,9 @@ export function computeBrainResonance64(signalTags, brainProfile, options = {}) 
   const topK = bestPerSignal.slice(0, Math.min(3, bestPerSignal.length));
   const meanTopMatch = topK.reduce((acc, v) => acc + v, 0) / topK.length;
   const centroidSimilarity = Math.max(0, Math.min(1, dot64(signalCentroid, brainCentroid)));
-  const overlapRatio = matchedTags.length / Math.max(1, Math.min(signalVecs.length, brainVecs.length));
-  const overlapBonus = Math.min(0.18, overlapRatio * 0.18);
+  const overlapDenom = Math.max(1, Math.min(signalVecs.length, brainVecs.length));
+  const overlapRatio = (hasTagWeights ? weightedOverlapSum : matchedTags.length) / overlapDenom;
+  const overlapBonus = Math.min(0.22, overlapRatio * 0.18);
 
   const score = Number(
     Math.min(1, Math.max(0, meanTopMatch * 0.62 + centroidSimilarity * 0.28 + overlapBonus)).toFixed(4)
@@ -2169,6 +2204,8 @@ export function computeBrainResonance64(signalTags, brainProfile, options = {}) 
     centroidSimilarity: Number(centroidSimilarity.toFixed(4)),
     matchedTags: matchedTags.slice(0, 8),
     emergentMatches: emergentMatches.slice(0, 6),
+    tagImportanceApplied: hasTagWeights,
+    ...(hasTagWeights ? { weightedTagMatches: weightedTagMatches.slice(0, 8) } : {}),
   };
 }
 
