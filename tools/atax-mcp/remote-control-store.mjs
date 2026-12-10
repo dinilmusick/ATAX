@@ -1,0 +1,1054 @@
+/**
+ * tools/atax-mcp/remote-control-store.mjs
+ *
+ * Durable control-plane store for ATAX Remote:
+ * - Central desired Remote configuration & immutable revision history
+ * - Effective Remote state, capability & permission reports
+ * - Persistent application instance registry & lifecycle state
+ * - Verified endpoint registry & health-aware routing selection
+ * - Audit log records
+ * - In-memory outbound gateway relay queue (HTTP traffic NEVER passes through Supabase)
+ *
+ * Zero external npm dependencies; runs identically on Cloudflare Workers and Node.js.
+ */
+import {
+  APP_DESIRED_STATES,
+  APP_INSTANCE_STATES,
+  CONFIG_APPLY_STATES,
+  ENDPOINT_HEALTH_STATES,
+  checkEndpointPolicyAllowance,
+  defaultDesiredRemoteConfig,
+  isValidAppStateTransition,
+  isValidWorkerId,
+  selectHealthyEndpointInstance,
+  validateAppDeploySpec,
+  validateDesiredRemoteConfig,
+  validateEndpointDeclaration,
+} from '../../shared/atax-remote-contracts.mjs';
+
+const MAX_APP_LOG_ENTRIES = 200;
+const MAX_APP_LOG_CHARS = 4096;
+
+const fallbackControlMemory = {
+  configs: new Map(),
+  revisions: new Map(), // key: `${workerId}:${revision}`
+  effectiveStates: new Map(),
+  appInstances: new Map(),
+  endpoints: new Map(),
+  auditLogs: [],
+  nativeLaunchQueue: new Map(), // workerId -> array of pending launches
+  gatewayPending: new Map(), // requestId -> { resolve, reject, timer, workerId, appId }
+  lbCursors: new Map(), // appId -> integer
+  listeners: new Set(),
+};
+
+function getControlMemory(env) {
+  if (env && typeof env === 'object' && env.__localWorkerMemoryStore) {
+    const root = env.__localWorkerMemoryStore;
+    if (!root.remoteControl) {
+      root.remoteControl = {
+        configs: new Map(),
+        revisions: new Map(),
+        effectiveStates: new Map(),
+        appInstances: new Map(),
+        endpoints: new Map(),
+        auditLogs: [],
+        nativeLaunchQueue: new Map(),
+        gatewayPending: new Map(),
+        lbCursors: new Map(),
+      };
+    }
+    if (!root.listeners) root.listeners = new Set();
+    return { ...root.remoteControl, listeners: root.listeners };
+  }
+  return fallbackControlMemory;
+}
+
+function emitEvent(mem, evt) {
+  if (!mem?.listeners) return;
+  for (const listener of Array.from(mem.listeners)) {
+    try {
+      listener(evt);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+function getSupabaseConfig(env) {
+  if (env?.__localWorkerMemoryStore) return null;
+  if (env?.__ledgerDb && typeof env.__ledgerDb.request === 'function') {
+    return { db: env.__ledgerDb };
+  }
+  const url = String(env?.ATAX_SUPABASE_URL || env?.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const key = String(env?.ATAX_SUPABASE_SECRET_KEY || env?.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!url.startsWith('https://') || key.length < 20) return null;
+  return { url, key };
+}
+
+async function sbRequest(cfg, fetcher, path, options = {}) {
+  if (cfg.db) {
+    return cfg.db.request(path, {
+      method: options.method || 'GET',
+      ...(options.prefer ? { headers: { prefer: options.prefer } } : {}),
+      ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+    });
+  }
+  const res = await fetcher(`${cfg.url}/rest/v1/${path}`, {
+    method: options.method || 'GET',
+    headers: {
+      apikey: cfg.key,
+      authorization: `Bearer ${cfg.key}`,
+      'content-type': 'application/json',
+      accept: 'application/json',
+      ...(options.prefer ? { prefer: options.prefer } : {}),
+    },
+    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const text = await res.text();
+  let data = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  if (!res.ok) {
+    throw Object.assign(new Error(`Remote control store request failed (HTTP ${res.status})`), {
+      status: res.status,
+      detail: typeof data === 'object' ? data?.message : String(data || '').slice(0, 200),
+    });
+  }
+  return data;
+}
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function randomId(prefix) {
+  const bytes = new Uint8Array(6);
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${prefix}_${hex}`;
+}
+
+export function createRemoteControlStore(env = {}, fetcher = fetch) {
+  const cfg = getSupabaseConfig(env);
+  const mem = getControlMemory(env);
+
+  async function recordAudit({ workerId = null, actor = 'atax', action, targetType = 'remote', targetId = null, revision = null, outcome = 'ok', details = {} }) {
+    const entry = {
+      audit_id: randomId('raud'),
+      worker_id: workerId ? String(workerId).slice(0, 80) : null,
+      actor: String(actor || 'atax').slice(0, 120),
+      action: String(action || 'unknown').slice(0, 80),
+      target_type: String(targetType || 'remote').slice(0, 40),
+      target_id: targetId ? String(targetId).slice(0, 120) : null,
+      revision: Number.isInteger(revision) ? revision : null,
+      outcome: String(outcome || 'ok').slice(0, 40),
+      details: details && typeof details === 'object' ? details : {},
+      created_at: nowIso(),
+    };
+    if (!cfg) {
+      mem.auditLogs.push(entry);
+      if (mem.auditLogs.length > 500) mem.auditLogs.splice(0, mem.auditLogs.length - 500);
+      return entry;
+    }
+    await sbRequest(cfg, fetcher, 'atax_remote_audit_logs', {
+      method: 'POST',
+      body: entry,
+    }).catch(() => {});
+    return entry;
+  }
+
+  return {
+    backend: cfg ? 'supabase' : 'memory',
+
+    recordAudit,
+
+    async listAuditLogs({ workerId = null, limit = 50 } = {}) {
+      const cap = Math.max(1, Math.min(200, Number(limit) || 50));
+      if (!cfg) {
+        return mem.auditLogs
+          .filter((a) => !workerId || a.worker_id === workerId)
+          .slice(-cap)
+          .reverse();
+      }
+      const filter = workerId ? `worker_id=eq.${encodeURIComponent(workerId)}&` : '';
+      const rows = await sbRequest(cfg, fetcher, `atax_remote_audit_logs?${filter}order=created_at.desc&limit=${cap}`);
+      return Array.isArray(rows) ? rows : [];
+    },
+
+    // -------------------------------------------------------------------------
+    // Desired & Effective Remote Configuration
+    // -------------------------------------------------------------------------
+
+    async getDesiredConfig(workerId) {
+      if (!isValidWorkerId(workerId)) {
+        throw Object.assign(new Error('Invalid workerId'), { status: 400 });
+      }
+      if (!cfg) {
+        const existing = mem.configs.get(workerId);
+        if (!existing) {
+          return {
+            worker_id: workerId,
+            revision: 0,
+            schema_version: 1,
+            access_mode: 'restricted_application',
+            desired_config: defaultDesiredRemoteConfig(workerId, { revision: 1 }),
+            is_default: true,
+          };
+        }
+        return { ...existing, is_default: false };
+      }
+      const rows = await sbRequest(
+        cfg,
+        fetcher,
+        `atax_remote_configs?worker_id=eq.${encodeURIComponent(workerId)}&limit=1`
+      );
+      if (!Array.isArray(rows) || rows.length === 0) {
+        return {
+          worker_id: workerId,
+          revision: 0,
+          schema_version: 1,
+          access_mode: 'restricted_application',
+          desired_config: defaultDesiredRemoteConfig(workerId, { revision: 1 }),
+          is_default: true,
+        };
+      }
+      return { ...rows[0], is_default: false };
+    },
+
+    async updateDesiredConfig(workerId, patch, { actor = 'atax', idempotencyKey = null, rollbackOfRevision = null } = {}) {
+      if (!isValidWorkerId(workerId)) {
+        throw Object.assign(new Error('Invalid workerId'), { status: 400 });
+      }
+      const cleanIdem = idempotencyKey ? String(idempotencyKey).trim().slice(0, 120) : null;
+
+      // Idempotency check: if same workerId + idempotencyKey already committed, return it
+      if (cleanIdem) {
+        if (!cfg) {
+          for (const rev of mem.revisions.values()) {
+            if (rev.worker_id === workerId && rev.idempotency_key === cleanIdem) {
+              const current = mem.configs.get(workerId);
+              return { config: current, revisionRecord: rev, idempotentReplay: true };
+            }
+          }
+        } else {
+          const existing = await sbRequest(
+            cfg,
+            fetcher,
+            `atax_remote_config_revisions?worker_id=eq.${encodeURIComponent(workerId)}&idempotency_key=eq.${encodeURIComponent(cleanIdem)}&limit=1`
+          ).catch(() => []);
+          if (Array.isArray(existing) && existing.length > 0) {
+            const current = await this.getDesiredConfig(workerId);
+            return { config: current, revisionRecord: existing[0], idempotentReplay: true };
+          }
+        }
+      }
+
+      const current = await this.getDesiredConfig(workerId);
+      const nextRevision = (Number(current.revision) || 0) + 1;
+      const base = current.desired_config || defaultDesiredRemoteConfig(workerId);
+      const mergedInput = {
+        ...base,
+        ...patch,
+        appHostingPolicy: {
+          ...(base.appHostingPolicy || {}),
+          ...(patch?.appHostingPolicy && typeof patch.appHostingPolicy === 'object' ? patch.appHostingPolicy : {}),
+        },
+        nativeAppPolicy: {
+          ...(base.nativeAppPolicy || {}),
+          ...(patch?.nativeAppPolicy && typeof patch.nativeAppPolicy === 'object' ? patch.nativeAppPolicy : {}),
+        },
+        endpointExposurePolicy: {
+          ...(base.endpointExposurePolicy || {}),
+          ...(patch?.endpointExposurePolicy && typeof patch.endpointExposurePolicy === 'object' ? patch.endpointExposurePolicy : {}),
+        },
+        privilegedHelperPolicy: {
+          ...(base.privilegedHelperPolicy || {}),
+          ...(patch?.privilegedHelperPolicy && typeof patch.privilegedHelperPolicy === 'object' ? patch.privilegedHelperPolicy : {}),
+        },
+        computeJobsPolicy: {
+          ...(base.computeJobsPolicy || {}),
+          ...(patch?.computeJobsPolicy && typeof patch.computeJobsPolicy === 'object' ? patch.computeJobsPolicy : {}),
+        },
+        workerId,
+        revision: nextRevision,
+        rollbackOfRevision: rollbackOfRevision ?? null,
+      };
+
+      const validated = validateDesiredRemoteConfig(mergedInput, workerId);
+      if (!validated.valid) {
+        throw Object.assign(new Error(`Invalid remote configuration: ${validated.errors.join('; ')}`), {
+          status: 400,
+          validationErrors: validated.errors,
+        });
+      }
+
+      const ts = nowIso();
+      const configRow = {
+        worker_id: workerId,
+        schema_version: validated.config.schemaVersion,
+        revision: nextRevision,
+        access_mode: validated.config.accessMode,
+        desired_config: validated.config,
+        idempotency_key: cleanIdem,
+        updated_by: String(actor || 'atax').slice(0, 120),
+        created_at: current.created_at || ts,
+        updated_at: ts,
+      };
+      const revisionRow = {
+        id: randomId('rcfg'),
+        worker_id: workerId,
+        revision: nextRevision,
+        schema_version: validated.config.schemaVersion,
+        access_mode: validated.config.accessMode,
+        config_snapshot: validated.config,
+        status: 'pending',
+        apply_error: null,
+        rollback_of_revision: rollbackOfRevision ?? null,
+        idempotency_key: cleanIdem,
+        created_by: String(actor || 'atax').slice(0, 120),
+        created_at: ts,
+        applied_at: null,
+      };
+
+      if (!cfg) {
+        mem.configs.set(workerId, configRow);
+        mem.revisions.set(`${workerId}:${nextRevision}`, revisionRow);
+        emitEvent(mem, {
+          table: 'atax_remote_configs',
+          eventType: 'UPSERT',
+          record: configRow,
+          commitTimestamp: ts,
+        });
+      } else {
+        await sbRequest(cfg, fetcher, 'atax_remote_configs?on_conflict=worker_id', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates,return=representation',
+          body: configRow,
+        });
+        await sbRequest(cfg, fetcher, 'atax_remote_config_revisions', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: revisionRow,
+        });
+      }
+
+      await recordAudit({
+        workerId,
+        actor,
+        action: rollbackOfRevision ? 'remote_config_rollback' : 'remote_config_update',
+        targetType: 'remote_config',
+        targetId: workerId,
+        revision: nextRevision,
+        outcome: 'pending_apply',
+        details: {
+          accessMode: validated.config.accessMode,
+          rollbackOfRevision: rollbackOfRevision ?? null,
+        },
+      });
+
+      return { config: configRow, revisionRecord: revisionRow, idempotentReplay: false };
+    },
+
+    async listConfigRevisions(workerId, limit = 25) {
+      if (!isValidWorkerId(workerId)) {
+        throw Object.assign(new Error('Invalid workerId'), { status: 400 });
+      }
+      const cap = Math.max(1, Math.min(100, Number(limit) || 25));
+      if (!cfg) {
+        return Array.from(mem.revisions.values())
+          .filter((r) => r.worker_id === workerId)
+          .sort((a, b) => b.revision - a.revision)
+          .slice(0, cap);
+      }
+      const rows = await sbRequest(
+        cfg,
+        fetcher,
+        `atax_remote_config_revisions?worker_id=eq.${encodeURIComponent(workerId)}&order=revision.desc&limit=${cap}`
+      );
+      return Array.isArray(rows) ? rows : [];
+    },
+
+    async rollbackDesiredConfig(workerId, targetRevision, { actor = 'atax', idempotencyKey = null } = {}) {
+      const revNum = Number(targetRevision);
+      if (!Number.isInteger(revNum) || revNum < 1) {
+        throw Object.assign(new Error('targetRevision must be a positive integer'), { status: 400 });
+      }
+      let target = null;
+      if (!cfg) {
+        target = mem.revisions.get(`${workerId}:${revNum}`) || null;
+      } else {
+        const rows = await sbRequest(
+          cfg,
+          fetcher,
+          `atax_remote_config_revisions?worker_id=eq.${encodeURIComponent(workerId)}&revision=eq.${revNum}&limit=1`
+        );
+        target = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+      }
+      if (!target || !target.config_snapshot) {
+        throw Object.assign(new Error(`Revision ${revNum} not found for remote "${workerId}"`), { status: 404 });
+      }
+      return this.updateDesiredConfig(workerId, target.config_snapshot, {
+        actor,
+        idempotencyKey,
+        rollbackOfRevision: revNum,
+      });
+    },
+
+    async reportEffectiveState(workerId, report) {
+      if (!isValidWorkerId(workerId)) {
+        throw Object.assign(new Error('Invalid workerId'), { status: 400 });
+      }
+      const applyStatus = CONFIG_APPLY_STATES.includes(report?.applyStatus) ? report.applyStatus : 'applied';
+      const ts = nowIso();
+      const desiredRevision = Math.max(0, Number(report?.desiredRevision || 0) || 0);
+      const appliedRevision = Math.max(0, Number(report?.appliedRevision || 0) || 0);
+      const lastKnownGoodRevision = Math.max(0, Number(report?.lastKnownGoodRevision || appliedRevision || 0) || 0);
+      const applyError = report?.applyError ? String(report.applyError).slice(0, 1000) : null;
+
+      const row = {
+        worker_id: workerId,
+        desired_revision: desiredRevision,
+        applied_revision: appliedRevision,
+        last_known_good_revision: lastKnownGoodRevision,
+        apply_status: applyStatus,
+        apply_error: applyError,
+        effective_config: report?.effectiveConfig && typeof report.effectiveConfig === 'object' ? report.effectiveConfig : {},
+        machine_capabilities: report?.machineCapabilities && typeof report.machineCapabilities === 'object' ? report.machineCapabilities : {},
+        permission_report: report?.permissionReport && typeof report.permissionReport === 'object' ? report.permissionReport : {},
+        helper_status: report?.helperStatus && typeof report.helperStatus === 'object' ? report.helperStatus : {},
+        reported_at: ts,
+        updated_at: ts,
+      };
+
+      if (!cfg) {
+        mem.effectiveStates.set(workerId, row);
+        if (desiredRevision > 0) {
+          const revRec = mem.revisions.get(`${workerId}:${desiredRevision}`);
+          if (revRec) {
+            revRec.status = applyStatus;
+            revRec.apply_error = applyError;
+            if (applyStatus === 'applied') revRec.applied_at = ts;
+            mem.revisions.set(`${workerId}:${desiredRevision}`, revRec);
+          }
+        }
+      } else {
+        await sbRequest(cfg, fetcher, 'atax_remote_effective_states?on_conflict=worker_id', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates,return=representation',
+          body: row,
+        });
+        if (desiredRevision > 0) {
+          await sbRequest(
+            cfg,
+            fetcher,
+            `atax_remote_config_revisions?worker_id=eq.${encodeURIComponent(workerId)}&revision=eq.${desiredRevision}`,
+            {
+              method: 'PATCH',
+              body: {
+                status: applyStatus,
+                apply_error: applyError,
+                ...(applyStatus === 'applied' ? { applied_at: ts } : {}),
+              },
+            }
+          ).catch(() => {});
+        }
+      }
+
+      await recordAudit({
+        workerId,
+        actor: `remote:${workerId}`,
+        action: 'remote_effective_state_report',
+        targetType: 'remote_config',
+        targetId: workerId,
+        revision: desiredRevision || appliedRevision || null,
+        outcome: applyStatus,
+        details: { appliedRevision, lastKnownGoodRevision, applyError },
+      });
+
+      return row;
+    },
+
+    async getEffectiveState(workerId) {
+      if (!isValidWorkerId(workerId)) {
+        throw Object.assign(new Error('Invalid workerId'), { status: 400 });
+      }
+      if (!cfg) {
+        return mem.effectiveStates.get(workerId) || null;
+      }
+      const rows = await sbRequest(
+        cfg,
+        fetcher,
+        `atax_remote_effective_states?worker_id=eq.${encodeURIComponent(workerId)}&limit=1`
+      );
+      return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+    },
+
+    // -------------------------------------------------------------------------
+    // Persistent Application Instances
+    // -------------------------------------------------------------------------
+
+    async deployAppInstance(input, { actor = 'atax' } = {}) {
+      const validated = validateAppDeploySpec(input);
+      if (!validated.valid) {
+        throw Object.assign(new Error(`Invalid app deploy spec: ${validated.errors.join('; ')}`), {
+          status: 400,
+          validationErrors: validated.errors,
+        });
+      }
+      const spec = validated.spec;
+
+      // Check existing instance for (appId, workerId) if instanceId provided or reuse matching
+      let existing = null;
+      if (input.instanceId) {
+        existing = await this.getAppInstance(String(input.instanceId));
+        if (existing && existing.worker_id !== spec.workerId) {
+          throw Object.assign(new Error('Cannot redeploy an app instance onto a different workerId'), { status: 403 });
+        }
+      }
+
+      const ts = nowIso();
+      const instanceId = existing ? existing.instance_id : randomId('rapp');
+      const deployRevision = existing ? (Number(existing.deploy_revision) || 1) + 1 : 1;
+
+      const row = {
+        instance_id: instanceId,
+        app_id: spec.appId,
+        worker_id: spec.workerId,
+        repo_url: spec.repoUrl,
+        repo_name: spec.repoName,
+        ref: spec.ref,
+        install_cmd: spec.installCmd,
+        build_cmd: spec.buildCmd,
+        start_cmd: spec.startCmd,
+        working_subdir: spec.workingSubdir,
+        port: spec.port,
+        health_path: spec.healthPath,
+        env: spec.env,
+        declared_endpoints: spec.declaredEndpoints,
+        desired_state: spec.desiredState,
+        state: existing ? existing.state : 'provisioning',
+        pid: existing ? existing.pid : null,
+        restart_count: existing ? existing.restart_count : 0,
+        last_exit_code: existing ? existing.last_exit_code : null,
+        last_error: null,
+        health_status: existing ? existing.health_status : 'unknown',
+        last_health_check_at: existing ? existing.last_health_check_at : null,
+        recent_logs: existing ? existing.recent_logs : [],
+        deploy_revision: deployRevision,
+        created_by: existing ? existing.created_by : String(actor || 'atax').slice(0, 120),
+        created_at: existing ? existing.created_at : ts,
+        updated_at: ts,
+      };
+
+      if (!cfg) {
+        mem.appInstances.set(instanceId, row);
+        emitEvent(mem, {
+          table: 'atax_remote_app_instances',
+          eventType: existing ? 'UPDATE' : 'INSERT',
+          record: row,
+          commitTimestamp: ts,
+        });
+      } else {
+        await sbRequest(cfg, fetcher, 'atax_remote_app_instances?on_conflict=instance_id', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates,return=representation',
+          body: row,
+        });
+      }
+
+      await recordAudit({
+        workerId: spec.workerId,
+        actor,
+        action: existing ? 'remote_app_redeploy' : 'remote_app_deploy',
+        targetType: 'app_instance',
+        targetId: instanceId,
+        revision: deployRevision,
+        outcome: 'queued',
+        details: { appId: spec.appId, ref: spec.ref, port: spec.port },
+      });
+
+      return row;
+    },
+
+    async getAppInstance(instanceId) {
+      if (!instanceId) return null;
+      if (!cfg) return mem.appInstances.get(instanceId) || null;
+      const rows = await sbRequest(
+        cfg,
+        fetcher,
+        `atax_remote_app_instances?instance_id=eq.${encodeURIComponent(instanceId)}&limit=1`
+      );
+      return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+    },
+
+    async listAppInstances({ workerId = null, appId = null, includeRemoved = false } = {}) {
+      if (!cfg) {
+        return Array.from(mem.appInstances.values()).filter((inst) => {
+          if (workerId && inst.worker_id !== workerId) return false;
+          if (appId && inst.app_id !== appId) return false;
+          if (!includeRemoved && inst.desired_state === 'removed' && inst.state === 'stopped') return false;
+          return true;
+        });
+      }
+      const filters = [];
+      if (workerId) filters.push(`worker_id=eq.${encodeURIComponent(workerId)}`);
+      if (appId) filters.push(`app_id=eq.${encodeURIComponent(appId)}`);
+      const q = filters.length > 0 ? `${filters.join('&')}&` : '';
+      const rows = await sbRequest(cfg, fetcher, `atax_remote_app_instances?${q}order=updated_at.desc&limit=200`);
+      const list = Array.isArray(rows) ? rows : [];
+      return includeRemoved ? list : list.filter((i) => !(i.desired_state === 'removed' && i.state === 'stopped'));
+    },
+
+    async setAppLifecycleAction(instanceId, action, { actor = 'atax' } = {}) {
+      const existing = await this.getAppInstance(instanceId);
+      if (!existing) throw Object.assign(new Error('App instance not found'), { status: 404 });
+
+      const ts = nowIso();
+      let desiredState = existing.desired_state;
+      let deployRevision = Number(existing.deploy_revision) || 1;
+
+      if (action === 'start') {
+        desiredState = 'running';
+      } else if (action === 'stop') {
+        desiredState = 'stopped';
+      } else if (action === 'restart' || action === 'redeploy') {
+        desiredState = 'running';
+        deployRevision += 1;
+      } else if (action === 'remove') {
+        desiredState = 'removed';
+      } else {
+        throw Object.assign(new Error(`Unsupported lifecycle action "${action}"`), { status: 400 });
+      }
+
+      if (!APP_DESIRED_STATES.includes(desiredState)) {
+        throw Object.assign(new Error('Invalid desired state'), { status: 400 });
+      }
+
+      const patch = { desired_state: desiredState, deploy_revision: deployRevision, updated_at: ts };
+      let updated = { ...existing, ...patch };
+
+      if (!cfg) {
+        mem.appInstances.set(instanceId, updated);
+        emitEvent(mem, {
+          table: 'atax_remote_app_instances',
+          eventType: 'UPDATE',
+          record: updated,
+          commitTimestamp: ts,
+        });
+      } else {
+        const rows = await sbRequest(
+          cfg,
+          fetcher,
+          `atax_remote_app_instances?instance_id=eq.${encodeURIComponent(instanceId)}`,
+          { method: 'PATCH', prefer: 'return=representation', body: patch }
+        );
+        if (Array.isArray(rows) && rows[0]) updated = rows[0];
+      }
+
+      // Immediately mark endpoints stopped when stopping or removing an instance
+      if (desiredState === 'stopped' || desiredState === 'removed') {
+        await this.markInstanceEndpointsStopped(existing.worker_id, instanceId).catch(() => {});
+      }
+
+      await recordAudit({
+        workerId: existing.worker_id,
+        actor,
+        action: `remote_app_${action}`,
+        targetType: 'app_instance',
+        targetId: instanceId,
+        revision: deployRevision,
+        outcome: 'requested',
+        details: { desiredState },
+      });
+
+      return updated;
+    },
+
+    async reportAppInstanceState(workerId, instanceId, report) {
+      const existing = await this.getAppInstance(instanceId);
+      if (!existing) throw Object.assign(new Error('App instance not found'), { status: 404 });
+      if (existing.worker_id !== workerId) {
+        throw Object.assign(new Error('Cross-worker app state mutation denied'), { status: 403 });
+      }
+
+      const nextState = report?.state && APP_INSTANCE_STATES.includes(report.state)
+        ? report.state
+        : existing.state;
+      if (!isValidAppStateTransition(existing.state, nextState)) {
+        throw Object.assign(
+          new Error(`Invalid app state transition from "${existing.state}" to "${nextState}"`),
+          { status: 409 }
+        );
+      }
+
+      const ts = nowIso();
+      let logs = Array.isArray(existing.recent_logs) ? [...existing.recent_logs] : [];
+      if (Array.isArray(report?.appendLogs)) {
+        for (const entry of report.appendLogs) {
+          logs.push({
+            ts: entry?.ts || ts,
+            stream: entry?.stream === 'stderr' ? 'stderr' : 'stdout',
+            text: String(entry?.text || '').slice(0, MAX_APP_LOG_CHARS),
+          });
+        }
+        if (logs.length > MAX_APP_LOG_ENTRIES) {
+          logs = logs.slice(-MAX_APP_LOG_ENTRIES);
+        }
+      }
+
+      const healthStatus = report?.healthStatus && ENDPOINT_HEALTH_STATES.includes(report.healthStatus)
+        ? report.healthStatus
+        : nextState === 'stopped'
+          ? 'stopped'
+          : nextState === 'failed'
+            ? 'unhealthy'
+            : existing.health_status;
+
+      const patch = {
+        state: nextState,
+        pid: report?.pid !== undefined ? (report.pid === null ? null : Number(report.pid)) : existing.pid,
+        restart_count: report?.restartCount !== undefined ? Math.max(0, Number(report.restartCount) || 0) : existing.restart_count,
+        last_exit_code: report?.lastExitCode !== undefined ? report.lastExitCode : existing.last_exit_code,
+        last_error: report?.lastError !== undefined ? (report.lastError ? String(report.lastError).slice(0, 1000) : null) : existing.last_error,
+        health_status: healthStatus,
+        last_health_check_at: report?.healthChecked ? ts : existing.last_health_check_at,
+        recent_logs: logs,
+        updated_at: ts,
+      };
+
+      const updated = { ...existing, ...patch };
+      if (!cfg) {
+        mem.appInstances.set(instanceId, updated);
+      } else {
+        await sbRequest(
+          cfg,
+          fetcher,
+          `atax_remote_app_instances?instance_id=eq.${encodeURIComponent(instanceId)}`,
+          { method: 'PATCH', body: patch }
+        );
+      }
+
+      // If instance stopped or failed, immediately remove its endpoints from healthy routing
+      if (nextState === 'stopped' || nextState === 'failed') {
+        await this.markInstanceEndpointsStopped(workerId, instanceId, nextState === 'failed' ? 'unhealthy' : 'stopped').catch(() => {});
+      }
+
+      return updated;
+    },
+
+    // -------------------------------------------------------------------------
+    // Endpoint Registry & Health-Aware Routing
+    // -------------------------------------------------------------------------
+
+    async registerEndpoint(workerId, payload) {
+      if (!isValidWorkerId(workerId)) {
+        throw Object.assign(new Error('Invalid workerId'), { status: 400 });
+      }
+      const instanceId = String(payload?.instanceId || payload?.instance_id || '').trim();
+      const instance = await this.getAppInstance(instanceId);
+      if (!instance) {
+        throw Object.assign(new Error('Endpoint registration requires an existing app instance'), { status: 404 });
+      }
+      // Anti-spoofing: bind endpoint strictly to the owning workerId and appId
+      if (instance.worker_id !== workerId) {
+        throw Object.assign(new Error('Endpoint spoofing rejected: workerId does not own instanceId'), { status: 403 });
+      }
+      if (payload?.appId && payload.appId !== instance.app_id) {
+        throw Object.assign(new Error('Endpoint spoofing rejected: appId mismatch for instanceId'), { status: 403 });
+      }
+
+      const checked = validateEndpointDeclaration(payload, instance.port);
+      if (!checked.valid) {
+        throw Object.assign(new Error(`Invalid endpoint declaration: ${checked.errors.join('; ')}`), { status: 400 });
+      }
+
+      // Enforce effective endpoint exposure policy
+      const desired = await this.getDesiredConfig(workerId);
+      const effectiveState = await this.getEffectiveState(workerId);
+      const policy = effectiveState?.effective_config?.endpointExposurePolicy ||
+        desired?.desired_config?.endpointExposurePolicy;
+      const allowance = checkEndpointPolicyAllowance(checked.endpoint, policy);
+      if (!allowance.allowed) {
+        throw Object.assign(new Error(allowance.reason), { status: 403 });
+      }
+
+      const verified = Boolean(payload.verified);
+      const healthStatus = verified && ENDPOINT_HEALTH_STATES.includes(payload.healthStatus)
+        ? payload.healthStatus
+        : verified
+          ? 'healthy'
+          : 'unhealthy';
+      const ts = nowIso();
+      const endpointId = `rep_${instanceId}_${checked.endpoint.name}`.slice(0, 120);
+
+      const row = {
+        endpoint_id: endpointId,
+        app_id: instance.app_id,
+        instance_id: instanceId,
+        worker_id: workerId,
+        name: checked.endpoint.name,
+        protocol: checked.endpoint.protocol,
+        local_host: checked.endpoint.localHost,
+        local_port: checked.endpoint.localPort,
+        base_path: checked.endpoint.basePath,
+        health_path: checked.endpoint.healthPath,
+        discovery_method: checked.endpoint.discoveryMethod,
+        exposure_mode: policy?.authMode || 'atax_authenticated',
+        verified,
+        health_status: healthStatus,
+        last_verified_at: verified ? ts : null,
+        last_error: payload.lastError ? String(payload.lastError).slice(0, 500) : null,
+        metadata: payload.metadata && typeof payload.metadata === 'object' ? payload.metadata : {},
+        created_at: ts,
+        updated_at: ts,
+      };
+
+      if (!cfg) {
+        mem.endpoints.set(endpointId, row);
+        emitEvent(mem, { table: 'atax_remote_endpoints', eventType: 'UPSERT', record: row, commitTimestamp: ts });
+      } else {
+        await sbRequest(cfg, fetcher, 'atax_remote_endpoints?on_conflict=endpoint_id', {
+          method: 'POST',
+          prefer: 'resolution=merge-duplicates,return=representation',
+          body: row,
+        });
+      }
+
+      await recordAudit({
+        workerId,
+        actor: `remote:${workerId}`,
+        action: 'remote_endpoint_register',
+        targetType: 'endpoint',
+        targetId: endpointId,
+        outcome: verified ? 'verified' : 'unverified',
+        details: { appId: instance.app_id, localPort: row.local_port, basePath: row.base_path },
+      });
+
+      return row;
+    },
+
+    async updateEndpointHealth(workerId, endpointId, patch) {
+      let existing = null;
+      if (!cfg) {
+        existing = mem.endpoints.get(endpointId) || null;
+      } else {
+        const rows = await sbRequest(cfg, fetcher, `atax_remote_endpoints?endpoint_id=eq.${encodeURIComponent(endpointId)}&limit=1`);
+        existing = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+      }
+      if (!existing) throw Object.assign(new Error('Endpoint not found'), { status: 404 });
+      if (existing.worker_id !== workerId) {
+        throw Object.assign(new Error('Cross-worker endpoint health update denied'), { status: 403 });
+      }
+
+      const ts = nowIso();
+      const healthStatus = ENDPOINT_HEALTH_STATES.includes(patch?.healthStatus)
+        ? patch.healthStatus
+        : existing.health_status;
+      const update = {
+        health_status: healthStatus,
+        verified: patch?.verified !== undefined ? Boolean(patch.verified) : existing.verified,
+        last_verified_at: healthStatus === 'healthy' ? ts : existing.last_verified_at,
+        last_error: patch?.lastError !== undefined ? (patch.lastError ? String(patch.lastError).slice(0, 500) : null) : existing.last_error,
+        updated_at: ts,
+      };
+      const updated = { ...existing, ...update };
+      if (!cfg) {
+        mem.endpoints.set(endpointId, updated);
+      } else {
+        await sbRequest(cfg, fetcher, `atax_remote_endpoints?endpoint_id=eq.${encodeURIComponent(endpointId)}`, {
+          method: 'PATCH',
+          body: update,
+        });
+      }
+      return updated;
+    },
+
+    async markInstanceEndpointsStopped(workerId, instanceId, status = 'stopped') {
+      const ts = nowIso();
+      if (!cfg) {
+        for (const [id, ep] of mem.endpoints.entries()) {
+          if (ep.instance_id === instanceId && ep.worker_id === workerId) {
+            mem.endpoints.set(id, { ...ep, health_status: status, updated_at: ts });
+          }
+        }
+        return { ok: true };
+      }
+      await sbRequest(
+        cfg,
+        fetcher,
+        `atax_remote_endpoints?instance_id=eq.${encodeURIComponent(instanceId)}&worker_id=eq.${encodeURIComponent(workerId)}`,
+        { method: 'PATCH', body: { health_status: status, updated_at: ts } }
+      );
+      return { ok: true };
+    },
+
+    async listEndpoints({ workerId = null, appId = null, instanceId = null, healthyOnly = false } = {}) {
+      let list = [];
+      if (!cfg) {
+        list = Array.from(mem.endpoints.values());
+      } else {
+        const filters = [];
+        if (workerId) filters.push(`worker_id=eq.${encodeURIComponent(workerId)}`);
+        if (appId) filters.push(`app_id=eq.${encodeURIComponent(appId)}`);
+        if (instanceId) filters.push(`instance_id=eq.${encodeURIComponent(instanceId)}`);
+        const q = filters.length > 0 ? `${filters.join('&')}&` : '';
+        const rows = await sbRequest(cfg, fetcher, `atax_remote_endpoints?${q}order=updated_at.desc&limit=200`);
+        list = Array.isArray(rows) ? rows : [];
+      }
+      return list.filter((ep) => {
+        if (workerId && ep.worker_id !== workerId) return false;
+        if (appId && ep.app_id !== appId) return false;
+        if (instanceId && ep.instance_id !== instanceId) return false;
+        if (healthyOnly && (!ep.verified || ep.health_status !== 'healthy')) return false;
+        return true;
+      });
+    },
+
+    async selectRoutableEndpoint(appId, onlineWorkerIds) {
+      const endpoints = await this.listEndpoints({ appId, healthyOnly: true });
+      const cursor = mem.lbCursors.get(appId) || 0;
+      const result = selectHealthyEndpointInstance(endpoints, onlineWorkerIds, cursor);
+      mem.lbCursors.set(appId, result.nextCursor);
+      return result;
+    },
+
+    // -------------------------------------------------------------------------
+    // Native macOS Application Launch Dispatch
+    // -------------------------------------------------------------------------
+
+    async queueNativeAppLaunch(workerId, launchReq, { actor = 'atax' } = {}) {
+      if (!isValidWorkerId(workerId)) {
+        throw Object.assign(new Error('Invalid workerId'), { status: 400 });
+      }
+      const effectiveState = await this.getEffectiveState(workerId);
+      const nativePolicy = effectiveState?.effective_config?.nativeAppPolicy;
+      if (!nativePolicy?.enabled) {
+        throw Object.assign(
+          new Error('Native macOS application launching is not enabled in this Remote effective policy'),
+          { status: 403 }
+        );
+      }
+      const allowlist = Array.isArray(nativePolicy.allowlist) ? nativePolicy.allowlist : [];
+      const matched = allowlist.find(
+        (item) =>
+          (launchReq.appId && item.appId === launchReq.appId) ||
+          (launchReq.bundleId && item.bundleId === launchReq.bundleId)
+      );
+      if (!matched) {
+        throw Object.assign(
+          new Error(`Native app "${launchReq.appId || launchReq.bundleId}" is not in the Remote effective allowlist`),
+          { status: 403 }
+        );
+      }
+
+      const command = {
+        launchId: randomId('napp'),
+        workerId,
+        appId: matched.appId,
+        name: matched.name,
+        bundleId: matched.bundleId,
+        path: matched.path,
+        requireCodeSign: matched.requireCodeSign,
+        teamId: matched.teamId,
+        args: Array.isArray(launchReq.args) ? launchReq.args.slice(0, 16).map(String) : [],
+        requestedBy: actor,
+        createdAt: nowIso(),
+      };
+
+      const queue = mem.nativeLaunchQueue.get(workerId) || [];
+      queue.push(command);
+      mem.nativeLaunchQueue.set(workerId, queue.slice(-20));
+
+      emitEvent(mem, {
+        table: 'atax_remote_native_launch',
+        eventType: 'INSERT',
+        record: command,
+        commitTimestamp: command.createdAt,
+      });
+
+      await recordAudit({
+        workerId,
+        actor,
+        action: 'remote_native_app_launch',
+        targetType: 'native_app',
+        targetId: matched.appId,
+        outcome: 'dispatched',
+        details: { bundleId: matched.bundleId, launchId: command.launchId },
+      });
+
+      return command;
+    },
+
+    // -------------------------------------------------------------------------
+    // Outbound Gateway Relay (In-Memory Only — NEVER touches Supabase!)
+    // -------------------------------------------------------------------------
+
+    dispatchGatewayRequest(endpoint, reqPayload, timeoutMs = 15_000) {
+      const requestId = randomId('gw');
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          mem.gatewayPending.delete(requestId);
+          reject(Object.assign(new Error('Gateway upstream timed out waiting for Remote response'), { status: 504 }));
+        }, timeoutMs);
+        timer.unref?.();
+
+        mem.gatewayPending.set(requestId, {
+          resolve,
+          reject,
+          timer,
+          workerId: endpoint.worker_id,
+          appId: endpoint.app_id,
+          instanceId: endpoint.instance_id,
+        });
+
+        emitEvent(mem, {
+          table: 'atax_remote_gateway_request',
+          eventType: 'REQUEST',
+          record: {
+            requestId,
+            workerId: endpoint.worker_id,
+            appId: endpoint.app_id,
+            instanceId: endpoint.instance_id,
+            endpointId: endpoint.endpoint_id,
+            protocol: endpoint.protocol,
+            localHost: endpoint.local_host,
+            localPort: endpoint.local_port,
+            basePath: endpoint.base_path,
+            method: reqPayload.method,
+            path: reqPayload.path,
+            headers: reqPayload.headers,
+            bodyBase64: reqPayload.bodyBase64 || null,
+          },
+          commitTimestamp: nowIso(),
+        });
+      });
+    },
+
+    completeGatewayResponse(workerId, requestId, responsePayload) {
+      const pending = mem.gatewayPending.get(requestId);
+      if (!pending) {
+        throw Object.assign(new Error('Unknown or expired gateway requestId'), { status: 404 });
+      }
+      if (pending.workerId !== workerId) {
+        throw Object.assign(new Error('Cross-worker gateway response spoofing denied'), { status: 403 });
+      }
+      clearTimeout(pending.timer);
+      mem.gatewayPending.delete(requestId);
+      pending.resolve({
+        status: Math.max(100, Math.min(599, Number(responsePayload?.status || 502))),
+        headers: responsePayload?.headers && typeof responsePayload.headers === 'object' ? responsePayload.headers : {},
+        bodyBase64: typeof responsePayload?.bodyBase64 === 'string' ? responsePayload.bodyBase64 : '',
+      });
+      return { ok: true, requestId };
+    },
+  };
+}
