@@ -18,6 +18,8 @@ import {
 } from './github-codespaces.mjs';
 import { createCodespaceExecutionBridge } from './github-codespaces-transport.mjs';
 import { reconcileOrphanCodespaces } from './github-codespaces-lifecycle.mjs';
+import { createLocalWorkerStore } from './local-worker-store.mjs';
+import { selectBestLocalWorker } from './fmrl-orchestrator.mjs';
 
 const one = (description, properties, required = []) => ({
   type: 'object',
@@ -36,7 +38,7 @@ function resolveGithub(ctx, principal, account) {
 export const githubCodespacesTools = [
   tool(
     'atax_github_codespace_create',
-    'Provision an isolated GitHub Codespace development computer for a repository (POST /repos/{owner}/{repo}/codespaces). Free tier: 120 core-hours/month, 15 GB-month storage, 30-min idle timeout (separate from Actions). Delete after work to protect storage quota.',
+    'Provision an isolated GitHub Codespace development computer (POST /repos/{owner}/{repo}/codespaces) as fallback when no eligible online ATAX local worker is available. Automatically checks connected local workers first to conserve Codespaces core-hours (120 core-hours/month free tier) unless allow_when_local_worker_online is true. Never use for standard CI; delete after work.',
     'atax:github:create',
     one('Create GitHub Codespace', {
       repository: s('GitHub owner/name repository', 205),
@@ -49,8 +51,54 @@ export const githubCodespacesTools = [
       display_name: { type: 'string', maxLength: 48, description: 'Optional display name (prefix atax- for orphan tracking)' },
       devcontainer_path: { type: 'string', maxLength: 256, description: 'Optional path to devcontainer.json' },
       working_directory: { type: 'string', maxLength: 256, description: 'Optional working directory inside workspace' },
+      allow_when_local_worker_online: { type: 'boolean', description: 'Explicitly allow provisioning a GitHub Codespace even when an eligible online ATAX local worker is available (default false)' },
+      required_capabilities: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 64 }, description: 'Optional required local-worker capabilities checked during local-worker-first preflight' },
+      required_platform: { type: 'string', maxLength: 32, description: 'Optional required OS platform checked during local-worker-first preflight (e.g. linux, darwin)' },
+      required_arch: { type: 'string', maxLength: 32, description: 'Optional required CPU architecture checked during local-worker-first preflight (e.g. x64, arm64)' },
     }, ['repository']),
     async (a, _db, p, ctx) => {
+      let localWorkers = [];
+      let preflightChecked = false;
+      try {
+        localWorkers = await createLocalWorkerStore(ctx.env, ctx.fetcher).listWorkers();
+        preflightChecked = true;
+      } catch {
+        localWorkers = [];
+      }
+
+      const localEval = selectBestLocalWorker(localWorkers, {
+        requiredCapabilities: Array.isArray(a.required_capabilities) ? a.required_capabilities : [],
+        requiredPlatform: a.required_platform || null,
+        requiredArch: a.required_arch || null,
+        allowBusy: true,
+      });
+
+      if (localEval.selected && a.allow_when_local_worker_online !== true) {
+        const repoName = String(a.repository || '').split('/').pop()?.replace(/[^a-zA-Z0-9._-]+/g, '-').slice(0, 100) || 'workspace';
+        return {
+          created: false,
+          blocked_by_local_worker_priority: true,
+          codespaces_tokens_saved: true,
+          execution_plane: 'local_daemon',
+          reason:
+            'An eligible online ATAX local worker is available. Prioritizing local worker execution via atax_compute_local_job_submit to conserve GitHub Codespaces core-hours. Pass allow_when_local_worker_online: true only when Codespaces is explicitly required.',
+          online_local_worker_count: localEval.onlineCount,
+          idle_local_worker_count: localEval.idleCount,
+          recommended_local_worker: localEval.selected,
+          recommended_invocation: {
+            module: 'atax_module_workers',
+            operation: 'atax_compute_local_job_submit',
+            input: {
+              repoUrl: `https://github.com/${a.repository}.git`,
+              repoName,
+              ref: a.ref || 'main',
+              workerId: localEval.selected.worker_id,
+              steps: [{ name: 'cli-task', cmd: 'echo "Replace with target CLI/build command"' }],
+            },
+          },
+        };
+      }
+
       const selected = resolveGithub(ctx, p, a.account);
       const res = await createCodespace({
         fetcher: ctx.fetcher,
@@ -65,7 +113,18 @@ export const githubCodespacesTools = [
         devcontainer_path: a.devcontainer_path,
         working_directory: a.working_directory,
       });
-      return { account: selected.alias, ...res };
+      return {
+        account: selected.alias,
+        local_worker_preflight: {
+          checked: preflightChecked,
+          online_local_worker_count: localEval.onlineCount,
+          eligible_local_worker_count: localEval.eligibleCount,
+          fallback_reason: a.allow_when_local_worker_online === true && localEval.selected
+            ? 'explicit_codespaces_override'
+            : localEval.fallbackReason || 'no_online_local_worker',
+        },
+        ...res,
+      };
     },
   ),
 
