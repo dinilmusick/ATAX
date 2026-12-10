@@ -157,7 +157,9 @@ Once installed, start, gracefully stop (drains active tasks to completion before
 ./local-worker/worker-ctl.sh logs -f    # Follow live daemon logs
 ```
 
-See [`local-worker/README.md`](local-worker/README.md) for all flags (`--server-url`, `--id`, `--dir`, `--workspace`, `--system`, `--status`, `--uninstall`, `--force`).
+On **macOS**, `setup.sh` also installs a native Menu Bar controller (`/Applications/ATAX Worker.app`, click to toggle Start/Graceful Stop, right-click for menu/logs) and `/Applications/Toggle ATAX Worker.app` (pinnable to the Dock or Finder Toolbar).
+
+See [`local-worker/README.md`](local-worker/README.md) for all flags (`--server-url`, `--id`, `--dir`, `--workspace`, `--system`, `--no-menubar`, `--status`, `--uninstall`, `--force`).
 
 ### Android Phones (`android-worker`)
 

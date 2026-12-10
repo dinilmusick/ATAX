@@ -32,6 +32,7 @@ DO_STATUS=false
 DO_PULL=true
 DO_REENROLL=false
 NO_BROWSER=false
+NO_MENUBAR=false
 
 usage() {
   cat <<'EOF'
@@ -48,6 +49,7 @@ Options:
   --workspace <dir>     Sandboxed workspace root for cloned job repos (default: ~/atax-workspaces)
   --system              (Linux) Install system-wide systemd unit instead of user service
   --no-pull             Skip git pull when running from an existing ATAX checkout
+  --no-menubar          (macOS) Skip installing Menu Bar controller & Dock/Toolbar toggle apps
   --status              Check daemon service status and live registration on ATAX server
   --uninstall           Stop and remove the background daemon
   -h, --help            Show this help message
@@ -99,6 +101,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-pull)
       DO_PULL=false
+      shift
+      ;;
+    --no-menubar)
+      NO_MENUBAR=true
       shift
       ;;
     --status)
@@ -240,7 +246,7 @@ fi
 if [[ "${DO_STATUS}" == "true" ]]; then
   echo "==> Service status:"
   if [[ "${OS_RAW}" == "Darwin" ]]; then
-    launchctl list | grep -i "com.atax.local-worker" || echo "  LaunchAgent not loaded"
+    launchctl list | awk '$3 ~ /^com\.atax\.local-worker/ { print; found=1 } END { if (!found) exit 1 }' || echo "  LaunchAgent not loaded"
     [[ -f "${HOME}/Library/Logs/atax-local-worker.log" ]] && tail -n 10 "${HOME}/Library/Logs/atax-local-worker.log" || true
   else
     if [[ "${SYSTEM_MODE}" == "true" ]]; then
@@ -311,7 +317,7 @@ if [[ ! -f "${LOCAL_WORKER_DIR}/atax-local-worker.mjs" || ! -f "${LOCAL_WORKER_D
   echo "Error: Missing local-worker files inside ${LOCAL_WORKER_DIR}" >&2
   exit 1
 fi
-chmod +x "${LOCAL_WORKER_DIR}/install-daemon.sh" "${LOCAL_WORKER_DIR}/uninstall-daemon.sh" "${LOCAL_WORKER_DIR}/setup.sh" "${LOCAL_WORKER_DIR}/worker-ctl.sh" "${LOCAL_WORKER_DIR}/start-worker.sh" "${LOCAL_WORKER_DIR}/stop-worker.sh" 2>/dev/null || true
+chmod +x "${LOCAL_WORKER_DIR}/install-daemon.sh" "${LOCAL_WORKER_DIR}/uninstall-daemon.sh" "${LOCAL_WORKER_DIR}/setup.sh" "${LOCAL_WORKER_DIR}/worker-ctl.sh" "${LOCAL_WORKER_DIR}/start-worker.sh" "${LOCAL_WORKER_DIR}/stop-worker.sh" "${LOCAL_WORKER_DIR}/macos/install-macos-menubar.sh" 2>/dev/null || true
 
 # Check whether an existing token already authorizes against the fleet; auto-enroll if needed
 run_auto_enroll() {
@@ -397,6 +403,10 @@ ATAX_WORKER_TOKEN="${ATAX_WORKER_TOKEN}" \
 ATAX_WORKER_ID="${ATAX_WORKER_ID}" \
 ATAX_WORKSPACE_DIR="${ATAX_WORKSPACE_DIR}" \
 bash "${LOCAL_WORKER_DIR}/install-daemon.sh" "${INSTALL_ARGS[@]}"
+
+if [[ "${OS_RAW}" == "Darwin" && "${NO_MENUBAR}" == "false" && -x "${LOCAL_WORKER_DIR}/macos/install-macos-menubar.sh" ]]; then
+  ATAX_WORKSPACE_DIR="${ATAX_WORKSPACE_DIR}" bash "${LOCAL_WORKER_DIR}/macos/install-macos-menubar.sh" || true
+fi
 
 # Verify live registration with the ATAX server
 echo "==> Waiting for '${ATAX_WORKER_ID}' to appear online via ${HEALTHY_URL}..."

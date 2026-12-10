@@ -6,6 +6,10 @@ set -euo pipefail
 OS_NAME="$(uname -s)"
 
 if [[ "${OS_NAME}" == "Darwin" ]]; then
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  if [[ -x "${SCRIPT_DIR}/macos/install-macos-menubar.sh" ]]; then
+    bash "${SCRIPT_DIR}/macos/install-macos-menubar.sh" --uninstall || true
+  fi
   PLIST_PATH="${HOME}/Library/LaunchAgents/com.atax.local-worker.plist"
   if [[ -f "${PLIST_PATH}" ]]; then
     launchctl unload -w "${PLIST_PATH}" 2>/dev/null || true

@@ -121,7 +121,7 @@ service_installed() {
 service_running() {
   if [[ "${OS_NAME}" == "Darwin" ]]; then
     local line
-    line="$(launchctl list 2>/dev/null | grep -F "${LABEL}" || true)"
+    line="$(launchctl list 2>/dev/null | awk -v label="${LABEL}" '$3 == label { print }' || true)"
     [[ -n "${line}" ]] && return 0
     read_pid >/dev/null 2>&1 && return 0
     return 1
@@ -280,7 +280,7 @@ show_status() {
       echo "  Plist:   not installed"
     fi
     local lline
-    lline="$(launchctl list 2>/dev/null | grep -F "${LABEL}" || true)"
+    lline="$(launchctl list 2>/dev/null | awk -v label="${LABEL}" '$3 == label { print }' || true)"
     echo "  Launchd: ${lline:-not loaded}"
   elif [[ "${OS_NAME}" == "Linux" ]]; then
     if [[ "${SYSTEM_MODE}" == "true" ]]; then

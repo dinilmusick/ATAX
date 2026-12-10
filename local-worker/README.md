@@ -51,7 +51,16 @@ Use the control scripts in `local-worker/` at any time:
 
 When stopping without `--force`, the daemon enters drain mode: it stops claiming new queued jobs, **waits for any currently running task and all its steps to finish**, marks itself `offline` on the ATAX server, and only then unloads the service. Single `SIGINT`/`SIGTERM` signals also drain cleanly before exiting.
 
-The token is saved with `0600` permissions in `~/.atax-worker-token` so subsequent runs do not require re-entering it. On the server side, `/api/local-workers/*` accepts `ATAX_LOCAL_WORKER_TOKEN_SHA256` or `MCP_SHARED_TOKEN_SHA256` stored in `atax_private.mcp_server_settings` (Supabase URL/key stay strictly server-side on the Cloudflare Worker).
+### macOS Menu Bar & One-Click Toolbar Toggle
+
+On macOS (`setup.sh` installs this automatically unless `--no-menubar` is passed, or run `./local-worker/macos/install-macos-menubar.sh`):
+
+- **`/Applications/ATAX Worker.app`** (auto-started in the top-right **Menu Bar**):
+  - **Left-Click** toggles the worker immediately (`Start` ↔ `Graceful Stop`, finishing any active task before going offline).
+  - **Right-Click** (or `Control`/`Option`-click) opens the dropdown menu with live status, active job/step, `Force Stop`, `Restart`, `Open Live Logs in Terminal`, `Re-pair Device`, and a toggle for left-click behavior.
+- **`/Applications/Toggle ATAX Worker.app`**: standalone one-click toggle launcher you can drag into your **Dock** or **Finder Toolbar** (`⌘ + Drag`) or trigger via **Spotlight**.
+
+The token is saved with `0600` permissions in `~/.atax-worker-token` so subsequent runs do not require re-entering it. On the server side, `/api/local-workers/*` accepts per-device scoped tokens stored hashed in `public.atax_local_worker_tokens` as well as `ATAX_LOCAL_WORKER_TOKEN_SHA256` / `MCP_SHARED_TOKEN_SHA256` in `atax_private.mcp_server_settings` (Supabase URL/key stay strictly server-side on the Cloudflare Worker).
 
 ## 1. Manual Install on macOS Monterey 12.7.6 (Intel Mac)
 
