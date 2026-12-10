@@ -9,7 +9,7 @@ import {browserTools} from './browser-tools.mjs';
 import {gmailTools} from './gmail-tools.mjs';
 import {verificationTools} from './verification-tools.mjs';
 import {computeTools} from './compute-tools.mjs';
-import {localWorkerTools} from './local-worker-tools.mjs';
+import {localWorkerTools, ataxRemoteTools} from './local-worker-tools.mjs';
 import {handleLocalWorkerRequest} from './local-worker-routes.mjs';
 import {appRunnerTools} from './app-runner-tools.mjs';
 import {inferenceTools} from './inference-tools.mjs';
@@ -177,7 +177,7 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
   };
 }
 
-const TOOLS = [...computeTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...unifiedTools,
+const TOOLS = [...computeTools, ...ataxRemoteTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...unifiedTools,
 
   tool('atax_intro_documentation', 'Read the concise current ATAX operating orientation and mandatory first-contact protocol.', 'atax:read', one('intro', {}), () => ATAX_INTRO_DOCUMENTATION),
   tool('atax_client_system_prompt_get', 'Generate a ready-to-copy system prompt / memory instructions for any MCP client (explaining ATAX, workspace selection rules, first-contact hydration, and active global rules).', 'atax:read', one('client system prompt', {
