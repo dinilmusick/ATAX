@@ -71,6 +71,7 @@ async function substrateResponse(path: string, env: Record<string, unknown>) {
     if (path === '/api/atax-deployments/active') return json(await service.getActiveAtaxDeployments());
     if (path === '/api/substrate/workers') return json(await service.getActiveWorkers());
     if (path === '/api/substrate/local-compute-environments') return json(await service.getLocalComputeEnvironments());
+    if (path === '/api/substrate/remote-compute-environments') return json(await service.getLocalComputeEnvironments());
     if (path === '/api/substrate/agents') return json(await service.getActiveAgents());
     if (path === '/api/substrate/compute-environments') {
       const vault = createVaultService(env as Record<string, string | undefined>, fetch);
@@ -201,6 +202,8 @@ export function createDashboardWorker(
         url.pathname === '/socket' ||
         url.pathname === '/api/local-workers' ||
         url.pathname.startsWith('/api/local-workers/') ||
+        url.pathname === '/api/remote' ||
+        url.pathname.startsWith('/api/remote/') ||
         url.pathname === '/.well-known/oauth-protected-resource' ||
         url.pathname === '/.well-known/oauth-protected-resource/mcp' ||
         url.pathname === '/.well-known/oauth-authorization-server' ||

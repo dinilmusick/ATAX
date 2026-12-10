@@ -6,6 +6,7 @@ import { ATAX_MODULES } from '../shared/atax-module-registry.mjs';
 import {
   computeCloudAccountUsage,
   computeLocalWorkerUsage,
+  computeRemoteMachineUsage,
 } from '../src/components/ComputeEnvironmentsPanel.tsx';
 
 test('ATAX_MODULES uses canonical Active ATAX Deployments and Compute Environments & Work Sockets terminology', () => {
@@ -20,9 +21,9 @@ test('ATAX_MODULES uses canonical Active ATAX Deployments and Compute Environmen
   assert.equal(deployments.frontendStatePath, '/api/atax-deployments');
 });
 
-test('computeLocalWorkerUsage derives usage only from real online/busy state', () => {
+test('ATAX Remote machine usage derives only from real online/busy state', () => {
   assert.deepEqual(
-    computeLocalWorkerUsage({
+    computeRemoteMachineUsage({
       worker_id: 'Monking-MacMini-1-darwin-x64',
       status: 'idle',
       online: true,
@@ -105,5 +106,5 @@ test('IntelligenceRouterView and ComputeEnvironmentsPanel tiles omit forbidden m
   const computeSrc = readFileSync(resolve('src/components/ComputeEnvironmentsPanel.tsx'), 'utf8');
   assert.ok(!computeSrc.includes('identity not probed'), 'Compute tile must not render identity metadata');
   assert.ok(!computeSrc.includes('No cached usage snapshot yet'), 'Compute tile must not render explanatory copy');
-  assert.ok(computeSrc.includes('/api/substrate/local-compute-environments'), 'ComputeEnvironmentsPanel must query canonical local compute endpoint');
+  assert.ok(computeSrc.includes('/api/substrate/remote-compute-environments'), 'ComputeEnvironmentsPanel must query canonical ATAX Remote endpoint');
 });

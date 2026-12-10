@@ -6,6 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
 import { createHandler } from './worker.mjs';
+import { ataxRemoteTools, localWorkerTools } from './local-worker-tools.mjs';
 import { PROVIDER_MANIFESTS } from './provider-manifests.mjs';
 import { normalizeProviderManifestToServices } from './service-environment-adapter.mjs';
 import { resolveSafeRepoDir } from '../../local-worker/atax-local-worker.mjs';
@@ -77,6 +78,49 @@ async function stopDaemon(daemon) {
     try { daemon.kill('SIGTERM'); } catch { clearTimeout(timer); resolve(); }
   });
 }
+
+test('ATAX Remote MCP operation aliases are registered alongside legacy operation names', async () => {
+  const { createHash } = await import('node:crypto');
+  const env = {
+    ...makeTestEnv(),
+    __ledgerDb: { request: async () => [] },
+    MCP_SHARED_TOKEN_SHA256: createHash('sha256').update('test-local-daemon-token-123456').digest('hex'),
+  };
+  const handler = createHandler(fetch, async () => env);
+  const response = await handler(new Request('https://atax.example/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer test-local-daemon-token-123456' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+  }), env);
+  assert.equal(response.status, 200);
+});
+
+test('ATAX Remote operation names are canonical while legacy names remain registered', () => {
+  const names = new Set(ataxRemoteTools.map((tool) => tool.name));
+  for (const requiredName of [
+    'atax_compute_remote_enrollment_approve',
+    'atax_compute_remote_job_cancel',
+    'atax_compute_remote_job_status',
+    'atax_compute_remote_job_submit',
+    'atax_compute_remote_machines_list',
+    'atax_compute_remote_token_revoke',
+    'atax_compute_remote_tokens_list',
+    'atax_compute_remote_config_get',
+    'atax_compute_remote_config_update',
+    'atax_compute_remote_config_revisions',
+    'atax_compute_remote_config_rollback',
+    'atax_compute_remote_permissions_inspect',
+    'atax_compute_remote_app_deploy',
+    'atax_compute_remote_app_lifecycle',
+    'atax_compute_remote_apps_list',
+    'atax_compute_remote_app_inspect',
+    'atax_compute_remote_native_app_launch',
+    'atax_compute_remote_endpoints_list',
+  ]) {
+    assert.ok(names.has(requiredName), `Missing canonical ATAX Remote tool ${requiredName}`);
+  }
+  assert.ok(localWorkerTools.some((tool) => tool.name === 'atax_compute_local_workers_list'));
+});
 
 test('local_daemon is registered uniformly in PROVIDER_MANIFESTS and canonical environments', () => {
   const manifest = PROVIDER_MANIFESTS.local_daemon;

@@ -1,8 +1,8 @@
-# ATAX Local Compute Worker Daemon
+# ATAX Remote — Machine Runtime
 
-Run your own **macOS** (including **2014 Intel i5 running macOS Monterey 12.7.6**) and **Ubuntu** machines as background compute daemons for ATAX—no port forwarding, no public SSH exposure, and no third-party cloud credentials required.
+Run your own **macOS** (including **2014 Intel i5 running macOS Monterey 12.7.6**) and **Ubuntu** machines as ATAX Remote machines for persistent compute and future hosted application runtimes—no port forwarding, no public SSH exposure, and no third-party cloud credentials required.
 
-This plugs into ATAX's existing provider/environment architecture as the canonical **`local_daemon`** provider (`local_daemon:local_macos_intel` and `local_daemon:local_ubuntu_linux`) alongside Google Cloud Shell and GitHub CI, and exposes its operations automatically inside **`atax_module_workers`**.
+This plugs into ATAX's existing provider/environment architecture as the canonical ATAX Remote machine provider (legacy provider ID: **`local_daemon`**) (`local_daemon:local_macos_intel` and `local_daemon:local_ubuntu_linux`) alongside Google Cloud Shell and GitHub CI, and exposes its operations automatically inside **`atax_module_workers`**.
 
 ## Requirements
 
@@ -29,7 +29,7 @@ Useful options:
 - `--token <token>` — Optional explicit token (skips browser/MCP pairing if provided)
 - `--re-enroll` — Force fresh device pairing even if `~/.atax-worker-token` exists
 - `--no-browser` — Do not auto-open browser during pairing (prints pairing code/URL instead)
-- `--server-urls <u1,u2,...>` — Comma-separated ATAX Worker URLs (or repeat `--server-url`). Defaults to the known Workers (`https://atax.dextro1n1laevo.workers.dev,https://atax.todadjp.workers.dev`); once connected to any healthy Worker, the daemon subscribes to Supabase Realtime push events (`GET /api/local-workers/events`, zero polling), auto-discovers all active Workers registered in Supabase (`public.atax_workers` via `GET /api/local-workers/fleet` + Realtime events), and fails over automatically on disconnects or errors.
+- `--server-urls <u1,u2,...>` — Comma-separated ATAX Remote URLs (or repeat `--server-url`). Defaults to the known Workers (`https://atax.dextro1n1laevo.workers.dev,https://atax.todadjp.workers.dev`); once connected to any healthy Worker, the daemon subscribes to Supabase Realtime push events (`GET /api/local-workers/events`, zero polling), auto-discovers all active Workers registered in Supabase (`public.atax_workers` via `GET /api/local-workers/fleet` + Realtime events), and fails over automatically on disconnects or errors.
 - `--id <worker-id>` — Custom worker ID (defaults to `<hostname>-<os>-<arch>`)
 - `--dir <path>` — Custom ATAX repo path (defaults to current checkout or `~/ATAX`)
 - `--system` — (Linux) Install system-wide `/etc/systemd/system/atax-local-worker.service`
@@ -55,12 +55,12 @@ When stopping without `--force`, the daemon enters drain mode: it stops claiming
 
 On macOS (`setup.sh` installs this automatically unless `--no-menubar` is passed, or run `./local-worker/macos/install-macos-menubar.sh`):
 
-- **`/Applications/ATAX Worker.app`** (auto-started in the top-right **Menu Bar**):
+- **`/Applications/ATAX Remote.app`** (auto-started in the top-right **Menu Bar**):
   - **Left-Click** toggles the worker immediately (`Start` ↔ `Graceful Stop`, finishing any active task before going offline).
   - **Right-Click** (or `Control`/`Option`-click) opens the dropdown menu with live status, active job/step, `Force Stop`, `Restart`, `Open Live Logs in Terminal`, `Re-pair Device`, and a toggle for left-click behavior.
-- **`/Applications/Toggle ATAX Worker.app`**: standalone one-click toggle launcher you can drag into your **Dock** or **Finder Toolbar** (`⌘ + Drag`) or trigger via **Spotlight**.
+- **`/Applications/Toggle ATAX Remote.app`**: standalone one-click toggle launcher you can drag into your **Dock** or **Finder Toolbar** (`⌘ + Drag`) or trigger via **Spotlight**.
 
-The token is saved with `0600` permissions in `~/.atax-worker-token` so subsequent runs do not require re-entering it. On the server side, `/api/local-workers/*` accepts per-device scoped tokens stored hashed in `public.atax_local_worker_tokens` as well as `ATAX_LOCAL_WORKER_TOKEN_SHA256` / `MCP_SHARED_TOKEN_SHA256` in `atax_private.mcp_server_settings` (Supabase URL/key stay strictly server-side on the Cloudflare Worker).
+The token is saved with `0600` permissions in `~/.atax-worker-token` so subsequent runs do not require re-entering it. On the server side, `/api/remote/*` (legacy `/api/local-workers/*` remains supported) accepts per-device scoped tokens stored hashed in `public.atax_local_worker_tokens` as well as `ATAX_LOCAL_WORKER_TOKEN_SHA256` / `MCP_SHARED_TOKEN_SHA256` in `atax_private.mcp_server_settings` (Supabase URL/key stay strictly server-side on the Cloudflare Worker).
 
 ## 1. Manual Install on macOS Monterey 12.7.6 (Intel Mac)
 
@@ -108,7 +108,7 @@ Set `ATAX_PNPM_STORE_DIR` (defaults to `~/.local/share/pnpm/store`) or `ATAX_BUN
 
 Once running, the daemon registers automatically with the ATAX MCP server. Inside **`atax_module_workers`**, you can call:
 
-- `atax_compute_local_workers_list` — Verify your Intel Mac and Ubuntu machines are online and idle.
-- `atax_compute_local_job_submit` — Run `git checkout`, `install`, `build`, `test`, and `deploy` steps on a specific `workerId` or the first idle machine.
-- `atax_compute_local_job_status` — Read step statuses, exit code, and live streamed logs.
-- `atax_compute_local_job_cancel` — Stop a queued or running job.
+- `atax_compute_remote_machines_list` — Verify your Intel Mac and Ubuntu machines are online and idle.
+- `atax_compute_remote_job_submit` — Run `git checkout`, `install`, `build`, `test`, and `deploy` steps on a specific `workerId` or the first idle machine.
+- `atax_compute_remote_job_status` — Read step statuses, exit code, and live streamed logs.
+- `atax_compute_remote_job_cancel` — Stop a queued or running job.

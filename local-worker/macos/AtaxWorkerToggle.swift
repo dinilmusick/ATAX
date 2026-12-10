@@ -30,7 +30,7 @@ func notify(_ msg: String) {
     let clean = msg.replacingOccurrences(of: "\"", with: "'")
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-    p.arguments = ["-e", "display notification \"\(clean)\" with title \"ATAX Worker\""]
+    p.arguments = ["-e", "display notification \"\(clean)\" with title \"ATAX Remote\""]
     try? p.run()
 }
 
@@ -55,7 +55,7 @@ if running && draining {
 let cmd = running ? "stop" : "start"
 notify(running
     ? "Graceful stop: finishing active tasks before stopping…"
-    : "Starting ATAX local worker…"
+    : "Starting ATAX Remote…"
 )
 
 let task = Process()
@@ -69,8 +69,8 @@ task.waitUntilExit()
 
 if task.terminationStatus == 0 {
     notify(cmd == "start"
-        ? "ATAX Worker Online (Realtime SSE)"
-        : "ATAX Worker stopped cleanly"
+        ? "ATAX Remote Online (Realtime SSE)"
+        : "ATAX Remote stopped cleanly"
     )
 } else {
     let errText = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "Command failed"

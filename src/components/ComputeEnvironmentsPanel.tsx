@@ -26,7 +26,7 @@ function finiteNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-export function computeLocalWorkerUsage(worker: LocalComputeWorkerRecord): ComputeTileUsage {
+export function computeRemoteMachineUsage(worker: LocalComputeWorkerRecord): ComputeTileUsage {
   if (!worker.online) {
     return { percent: null, state: 'offline' };
   }
@@ -34,6 +34,9 @@ export function computeLocalWorkerUsage(worker: LocalComputeWorkerRecord): Compu
   const isBusy = status === 'busy' || Boolean(worker.current_job_id);
   return { percent: isBusy ? 100 : 0, state: 'measured' };
 }
+
+/** @deprecated Use computeRemoteMachineUsage. */
+export const computeLocalWorkerUsage = computeRemoteMachineUsage;
 
 export function computeCloudAccountUsage(account: ComputeEnvironmentAccount): ComputeTileUsage {
   const snapshots = Object.values(account.usageSnapshots || {}) as ComputeUsageSnapshot[];
@@ -109,39 +112,39 @@ function ComputeProviderIcon({ providerId, fallback }: { providerId: string; fal
 }
 
 export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: ComputeEnvironmentsPanelProps) {
-  const [localWorkers, setLocalWorkers] = useState<LocalComputeWorkerRecord[]>([]);
+  const [remoteMachines, setRemoteMachines] = useState<LocalComputeWorkerRecord[]>([]);
   const [accounts, setAccounts] = useState<ComputeEnvironmentAccount[]>([]);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
-  const [localError, setLocalError] = useState<string | null>(null);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
     setLoading(true);
     onLoadingChange?.(true);
-    const [localResult, snapshotResult] = await Promise.allSettled([
-      fetch('/api/substrate/local-compute-environments', { cache: 'no-store' }),
+    const [remoteResult, snapshotResult] = await Promise.allSettled([
+      fetch('/api/substrate/remote-compute-environments', { cache: 'no-store' }),
       fetch('/api/substrate/compute-environments', { cache: 'no-store' }),
     ]);
-    if (localResult.status === 'fulfilled') {
+    if (remoteResult.status === 'fulfilled') {
       try {
-        const payload = await localResult.value.json();
-        if (!localResult.value.ok) {
-          setLocalWorkers([]);
-          setLocalError(payload?.error || `Local compute environment query failed (HTTP ${localResult.value.status})`);
+        const payload = await remoteResult.value.json();
+        if (!remoteResult.value.ok) {
+          setRemoteMachines([]);
+          setRemoteError(payload?.error || `ATAX Remote query failed (HTTP ${remoteResult.value.status})`);
         } else if (Array.isArray(payload?.workers)) {
-          setLocalWorkers(payload.workers);
-          setLocalError(null);
+          setRemoteMachines(payload.workers);
+          setRemoteError(null);
         } else {
-          setLocalWorkers([]);
-          setLocalError(payload?.error || 'Local compute environment registry unavailable.');
+          setRemoteMachines([]);
+          setRemoteError(payload?.error || 'ATAX Remote registry unavailable.');
         }
       } catch {
-        setLocalWorkers([]);
-        setLocalError('Local compute environment registry returned an invalid response.');
+        setRemoteMachines([]);
+        setRemoteError('ATAX Remote registry returned an invalid response.');
       }
     } else {
-      setLocalWorkers([]);
-      setLocalError('Local compute environment registry unavailable.');
+      setRemoteMachines([]);
+      setRemoteError('ATAX Remote registry unavailable.');
     }
     if (snapshotResult.status === 'fulfilled') {
       try {
@@ -193,16 +196,16 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
   );
 
   const enabledAccounts = accounts.filter((a) => a.enabled);
-  const onlineLocalWorkers = localWorkers.filter((w) => w.online);
+  const onlineRemoteMachines = remoteMachines.filter((w) => w.online);
 
-  const renderLocalWorkerCard = (worker: LocalComputeWorkerRecord, index: number) => {
-    const workerId = worker.worker_id || worker.hostname || `local-compute-${index}`;
+  const renderRemoteMachineCard = (worker: LocalComputeWorkerRecord, index: number) => {
+    const workerId = worker.worker_id || worker.hostname || `atax-remote-${index}`;
     const title = worker.hostname || workerId;
-    const usage = computeLocalWorkerUsage(worker);
+    const usage = computeRemoteMachineUsage(worker);
     return (
       <div
         key={workerId}
-        data-testid={`local-compute-worker-${workerId}`}
+        data-testid={`atax-remote-machine-${workerId}`}
         data-online={worker.online ? 'true' : 'false'}
         className={`h-[88px] rounded-sm border bg-[var(--atax-theme-canvas-panel-strong)] p-3 flex flex-col justify-between gap-2 transition-colors ${
           worker.online
@@ -265,9 +268,9 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
     <section data-theme-surface="section" data-testid="compute-environments-panel" className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-[var(--atax-theme-node-border)]">
         <div>
-          <h3 className="atax-text-h3 text-[var(--atax-theme-node-text)]">Available Compute Environments</h3>
+          <h3 className="atax-text-h3 text-[var(--atax-theme-node-text)]">Connected Compute & ATAX Remote</h3>
           <p className="atax-text-small font-mono text-[var(--atax-theme-text-muted)] mt-0.5">
-            {onlineLocalWorkers.length} local compute environment{onlineLocalWorkers.length === 1 ? '' : 's'} online ·{' '}
+            {onlineRemoteMachines.length} ATAX Remote{onlineRemoteMachines.length === 1 ? '' : 's'} online ·{' '}
             {enabledAccounts.length} connected cloud/CI account{enabledAccounts.length === 1 ? '' : 's'}
           </p>
         </div>
@@ -278,9 +281,9 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
       </div>
 
       <div className="p-3 space-y-3">
-        {localError && (
+        {remoteError && (
           <div role="alert" className="flex items-center gap-2 text-[11px] font-mono text-[#F2A28F]">
-            <AlertTriangle className="w-3.5 h-3.5" /> {localError}
+            <AlertTriangle className="w-3.5 h-3.5" /> {remoteError}
           </div>
         )}
         {snapshotError && (
@@ -290,14 +293,14 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
         )}
 
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
-          {localWorkers.map((worker, index) => renderLocalWorkerCard(worker, index))}
+          {remoteMachines.map((worker, index) => renderRemoteMachineCard(worker, index))}
           {accounts.map((account) => renderCloudAccountCard(account))}
           {supportedUnconnected.map((entry) => renderUnconnectedCard(entry))}
         </div>
 
-        {!loading && localWorkers.length === 0 && accounts.length === 0 && supportedUnconnected.length === 0 && (
+        {!loading && remoteMachines.length === 0 && accounts.length === 0 && supportedUnconnected.length === 0 && (
           <div className="p-6 text-center text-xs text-[var(--atax-theme-text-muted)]">
-            No compute environments registered. Enroll a local compute environment or connect a provider account in Settings.
+            No compute environments registered. Enroll a ATAX Remote or connect a provider account in Settings.
           </div>
         )}
       </div>

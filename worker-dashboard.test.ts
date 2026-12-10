@@ -61,6 +61,11 @@ test('real Worker entrypoint returns semantic backend errors instead of generic 
   assert.equal(providersBody.error,'Supabase backend unavailable.');
 });
 
+test('production Worker exposes the canonical ATAX Remote compute registry route', async()=>{
+  const response = await worker.fetch(new Request('https://atax.example/api/substrate/remote-compute-environments'),{});
+  assert.notEqual(response.status,404);
+});
+
 test('production Worker /health reports supabase-data-api when configured and unconfigured otherwise', async()=>{
   const unconfigured = await worker.fetch(new Request('https://atax.example/health'),{});
   assert.equal(unconfigured.status,200);

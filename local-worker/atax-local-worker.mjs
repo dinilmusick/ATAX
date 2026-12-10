@@ -13,6 +13,10 @@ import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
+import { createRemoteConfigAgent, loadLocalPolicyCeiling, saveLocalPolicyCeiling } from './remote-config-agent.mjs';
+import { inspectMachineCapabilities } from './macos-trust.mjs';
+import { createAppSupervisor } from './app-supervisor.mjs';
+import { launchNativeMacApp } from './native-app-manager.mjs';
 
 function normalizeServerUrlList(rawValues) {
   const seen = new Set();
@@ -45,6 +49,8 @@ const BUN_CACHE_DIR = process.env.ATAX_BUN_CACHE_DIR || process.env.BUN_INSTALL_
 const DRAIN_FILE = path.resolve(process.env.ATAX_DRAIN_FILE || path.join(WORKSPACE_ROOT, '.atax-worker-drain'));
 const PID_FILE = path.resolve(process.env.ATAX_PID_FILE || path.join(WORKSPACE_ROOT, '.atax-worker.pid'));
 const STATE_FILE = path.resolve(process.env.ATAX_STATE_FILE || path.join(WORKSPACE_ROOT, '.atax-worker-state.json'));
+const LOCAL_POLICY_FILE = path.resolve(process.env.ATAX_LOCAL_POLICY_FILE || path.join(os.homedir(), '.atax-remote-local-policy.json'));
+const REMOTE_FEATURES_ENABLED = String(process.env.ATAX_REMOTE_CONTROL_PLANE || 'true').toLowerCase() !== 'false';
 
 fs.mkdirSync(WORKSPACE_ROOT, { recursive: true });
 
@@ -228,6 +234,114 @@ async function apiPost(endpoint, body, opts = {}) {
 
 async function apiGet(endpoint, opts = {}) {
   return apiRequest('GET', endpoint, undefined, opts);
+}
+
+async function apiDelete(endpoint, opts = {}) {
+  return apiRequest('DELETE', endpoint, undefined, opts);
+}
+
+const remoteConfigAgent = createRemoteConfigAgent({
+  workerId: WORKER_ID,
+  workspaceRoot: WORKSPACE_ROOT,
+  localPolicyFile: LOCAL_POLICY_FILE,
+  inspectCapabilities: () => inspectMachineCapabilities(),
+});
+
+const appSupervisor = createAppSupervisor({
+  workerId: WORKER_ID,
+  workspaceRoot: WORKSPACE_ROOT,
+  getEffectiveConfig: () => remoteConfigAgent.getCurrentEffectiveConfig(),
+  reportAppState: (instanceId, statePatch) =>
+    apiPost(`/api/remote/apps/${encodeURIComponent(instanceId)}/state`, {
+      workerId: WORKER_ID,
+      ...statePatch,
+    }),
+  registerEndpoint: (endpointPayload) =>
+    apiPost('/api/remote/endpoints/register', {
+      workerId: WORKER_ID,
+      ...endpointPayload,
+    }),
+  updateEndpointHealth: (endpointId, healthPatch) =>
+    apiPost(`/api/remote/endpoints/${encodeURIComponent(endpointId)}/health`, {
+      workerId: WORKER_ID,
+      ...healthPatch,
+    }),
+  deregisterEndpoints: (instanceId) =>
+    apiDelete(`/api/remote/apps/${encodeURIComponent(instanceId)}/endpoints?workerId=${encodeURIComponent(WORKER_ID)}`),
+});
+
+async function reconcileRemoteConfig({ forceReconcile = false } = {}) {
+  if (!REMOTE_FEATURES_ENABLED) return;
+  try {
+    const res = await apiGet(`/api/remote/config?workerId=${encodeURIComponent(WORKER_ID)}`);
+    if (!res?.desired_config) return;
+    const applied = await remoteConfigAgent.applyDesiredConfig(res.desired_config, { forceReconcile });
+    await apiPost('/api/remote/effective-state', {
+      workerId: WORKER_ID,
+      ...applied.report,
+    }).catch(() => {});
+  } catch {
+    // Control plane may be an older server without /api/remote/config; preserve backward compatibility
+  }
+}
+
+async function reconcilePersistentApps() {
+  if (!REMOTE_FEATURES_ENABLED) return;
+  try {
+    const res = await apiGet(`/api/remote/apps?workerId=${encodeURIComponent(WORKER_ID)}`);
+    if (Array.isArray(res?.instances)) {
+      await appSupervisor.reconcileAll(res.instances);
+    }
+  } catch {
+    // Preserve backward compatibility with older servers
+  }
+}
+
+async function handleGatewayRelayRequest(reqData) {
+  if (!reqData?.requestId) return;
+  const respond = (payload) =>
+    apiPost(`/api/remote/gateway/respond/${encodeURIComponent(reqData.requestId)}`, {
+      workerId: WORKER_ID,
+      ...payload,
+    }).catch(() => {});
+
+  try {
+    const inst = appSupervisor.getInstance(reqData.instanceId);
+    if (!inst || inst.state !== 'running') {
+      await respond({ status: 503, headers: { 'content-type': 'application/json' }, bodyBase64: Buffer.from(JSON.stringify({ error: 'Target app instance is not running' })).toString('base64') });
+      return;
+    }
+    const localHost = reqData.localHost || '127.0.0.1';
+    if (!['127.0.0.1', 'localhost', '::1'].includes(localHost)) {
+      await respond({ status: 403, headers: { 'content-type': 'application/json' }, bodyBase64: Buffer.from(JSON.stringify({ error: 'Non-loopback gateway target rejected' })).toString('base64') });
+      return;
+    }
+    const targetUrl = `${reqData.protocol || 'http'}://${localHost}:${reqData.localPort}${reqData.path || '/'}`;
+    const bodyBuf = reqData.bodyBase64 ? Buffer.from(reqData.bodyBase64, 'base64') : undefined;
+    const upstreamRes = await fetch(targetUrl, {
+      method: reqData.method || 'GET',
+      headers: reqData.headers || {},
+      ...(bodyBuf && !['GET', 'HEAD'].includes(reqData.method) ? { body: bodyBuf } : {}),
+      signal: AbortSignal.timeout(12_000),
+    });
+    const respBuf = Buffer.from(await upstreamRes.arrayBuffer());
+    const respHeaders = {};
+    for (const [k, v] of upstreamRes.headers.entries()) {
+      respHeaders[k] = v;
+    }
+    await respond({
+      status: upstreamRes.status,
+      headers: respHeaders,
+      bodyBase64: respBuf.toString('base64'),
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await respond({
+      status: 502,
+      headers: { 'content-type': 'application/json' },
+      bodyBase64: Buffer.from(JSON.stringify({ error: `Local upstream error: ${msg}` })).toString('base64'),
+    });
+  }
 }
 
 export function resolveSafeRepoDir(repoName, workspaceRoot = WORKSPACE_ROOT) {
@@ -557,6 +671,33 @@ function handleSseEvent(eventName, rawData, onAuthLost) {
     return;
   }
 
+  if (eventName === 'remote_config_event') {
+    reconcileRemoteConfig().catch(() => {});
+    return;
+  }
+
+  if (eventName === 'app_instance_event') {
+    reconcilePersistentApps().catch(() => {});
+    return;
+  }
+
+  if (eventName === 'native_app_event') {
+    inspectMachineCapabilities()
+      .then((caps) =>
+        launchNativeMacApp(data, {
+          effectiveConfig: remoteConfigAgent.getCurrentEffectiveConfig(),
+          machineCapabilities: caps,
+        })
+      )
+      .catch(() => {});
+    return;
+  }
+
+  if (eventName === 'gateway_request') {
+    handleGatewayRelayRequest(data).catch(() => {});
+    return;
+  }
+
   if (eventName === 'stream_error') {
     throw new Error(data.message || 'Realtime stream error');
   }
@@ -706,6 +847,9 @@ async function runLoop() {
         offlineMarkedForDrain = false;
         backoffMs = Math.min(POLL_INTERVAL_MS, 2_000);
         writeWorkerState('idle');
+        await reconcileRemoteConfig({ forceReconcile: true });
+        await reconcilePersistentApps();
+        appSupervisor.startHealthLoop();
         triggerClaimLoop(() => {
           registered = false;
           wakeLoop();
@@ -741,6 +885,7 @@ async function runLoop() {
   if (claimLoopPromise) {
     await claimLoopPromise.catch(() => {});
   }
+  await appSupervisor.shutdownAll().catch(() => {});
   if (registered && !offlineMarkedForDrain) {
     await markOffline();
   }
@@ -918,6 +1063,17 @@ export async function runEnrollment({
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
+  if (args.includes('--trusted-machine')) {
+    const current = loadLocalPolicyCeiling(LOCAL_POLICY_FILE);
+    saveLocalPolicyCeiling(LOCAL_POLICY_FILE, {
+      ...current,
+      allowTrustedMachine: true,
+      allowAppHosting: true,
+      allowEndpointExposure: true,
+      allowNativeApps: process.platform === 'darwin',
+    });
+    console.log(`[atax-local-worker] Enabled local Trusted Machine policy ceiling in ${LOCAL_POLICY_FILE}`);
+  }
   if (args.includes('--enroll')) {
     const tfIdx = args.indexOf('--token-file');
     const tokenFile = tfIdx !== -1 && args[tfIdx + 1]

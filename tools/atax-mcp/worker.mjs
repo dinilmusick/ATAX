@@ -9,7 +9,7 @@ import {browserTools} from './browser-tools.mjs';
 import {gmailTools} from './gmail-tools.mjs';
 import {verificationTools} from './verification-tools.mjs';
 import {computeTools} from './compute-tools.mjs';
-import {localWorkerTools} from './local-worker-tools.mjs';
+import {localWorkerTools, ataxRemoteTools} from './local-worker-tools.mjs';
 import {handleLocalWorkerRequest} from './local-worker-routes.mjs';
 import {appRunnerTools} from './app-runner-tools.mjs';
 import {inferenceTools} from './inference-tools.mjs';
@@ -177,7 +177,7 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
   };
 }
 
-const TOOLS = [...computeTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...unifiedTools,
+const TOOLS = [...computeTools, ...ataxRemoteTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...unifiedTools,
 
   tool('atax_intro_documentation', 'Read the concise current ATAX operating orientation and mandatory first-contact protocol.', 'atax:read', one('intro', {}), () => ATAX_INTRO_DOCUMENTATION),
   tool('atax_client_system_prompt_get', 'Generate a ready-to-copy system prompt / memory instructions for any MCP client (explaining ATAX, workspace selection rules, first-contact hydration, and active global rules).', 'atax:read', one('client system prompt', {
@@ -706,7 +706,7 @@ export function createHandler(fetcher=(u,i)=>fetch(u,i),configLoader=loadMcpRunt
         return json({error:'Authorization server discovery unavailable'},502);
       }catch{return json({error:'Authorization server discovery failed'},502);}
     }
-    if(url.pathname==='/api/local-workers'||url.pathname.startsWith('/api/local-workers/')){
+    if(url.pathname==='/api/remote'||url.pathname.startsWith('/api/remote/')||url.pathname==='/api/local-workers'||url.pathname.startsWith('/api/local-workers/')){
       return handleLocalWorkerRequest(req,env,fetcher,authenticate,jwksCache);
     }
     if(url.pathname==='/socket'){
@@ -736,7 +736,7 @@ export function createHandler(fetcher=(u,i)=>fetch(u,i),configLoader=loadMcpRunt
   return async (req,bootstrapEnv={})=>{
     const path=new URL(req.url).pathname;
     let env={};
-    if(path==='/mcp'||path==='/socket'||path==='/api/local-workers'||path.startsWith('/api/local-workers/')||path==='/.well-known/oauth-protected-resource'||
+    if(path==='/mcp'||path==='/socket'||path==='/api/local-workers'||path.startsWith('/api/local-workers/')||path==='/api/remote'||path.startsWith('/api/remote/')||path==='/.well-known/oauth-protected-resource'||
        path==='/.well-known/oauth-protected-resource/mcp'||path==='/.well-known/oauth-authorization-server'||
        path==='/.well-known/oauth-authorization-server/mcp'||path==='/.well-known/openid-configuration'){
       try{env=await configLoader(bootstrapEnv);if(typeof bootstrapEnv?.__spawnAndRoamAgents==='function')env.__spawnAndRoamAgents=bootstrapEnv.__spawnAndRoamAgents;if(typeof bootstrapEnv?.__executeTaskWorkflow==='function')env.__executeTaskWorkflow=bootstrapEnv.__executeTaskWorkflow;if(typeof bootstrapEnv?.__isSettingsSessionAuthenticated==='function')env.__isSettingsSessionAuthenticated=bootstrapEnv.__isSettingsSessionAuthenticated;}

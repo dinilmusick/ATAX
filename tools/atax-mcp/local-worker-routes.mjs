@@ -1,12 +1,22 @@
 /**
  * tools/atax-mcp/local-worker-routes.mjs
- * Stateless HTTP endpoints for outbound ATAX local machine daemons (/api/local-workers/*).
+ * Stateless HTTP endpoints for ATAX Remote devices (/api/remote/*).
+ * Legacy /api/local-workers/* paths remain accepted for installed runners.
+ * Includes:
+ * - Device enrollment, pairing, registration, heartbeat, finite compute-job queue
+ * - Central Remote configuration fetch & effective-state reporting
+ * - Persistent application instance reconciliation & state reporting
+ * - Verifiable endpoint registration, health updates & deregistration
+ * - Authenticated outbound-relayed application gateway (/api/remote/gateway/:appId/*)
+ *   (Supabase stores routing metadata only; application HTTP traffic never enters Supabase.)
  * Runs identically on Cloudflare Workers (no Durable Objects required) and Node.js.
  */
 import { createLocalWorkerStore } from './local-worker-store.mjs';
+import { createRemoteControlStore } from './remote-control-store.mjs';
 
 const encoder = new TextEncoder();
 const MAX_BODY_BYTES = 256 * 1024;
+const MAX_GATEWAY_BODY_BYTES = 1024 * 1024;
 
 const safeHeaders = {
   'content-type': 'application/json; charset=utf-8',
@@ -37,6 +47,25 @@ async function sha256Hex(text) {
   return Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function bytesToBase64(uint8) {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < uint8.length; i += chunkSize) {
+    binary += String.fromCharCode(...uint8.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64) {
+  if (!b64) return new Uint8Array(0);
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
 async function authorizeLocalWorker(req, env, fetcher, authenticate, jwksCache, store) {
   const header = req.headers.get('authorization') || '';
   const bearer = /^Bearer [\x21-\x7E]{8,8192}$/.test(header) ? header.slice(7) : '';
@@ -47,21 +76,21 @@ async function authorizeLocalWorker(req, env, fetcher, authenticate, jwksCache, 
 
   if (expectedPlain && bearer) {
     const expectedPlainHash = await sha256Hex(expectedPlain);
-    if (timingSafeEqualHex(digest, expectedPlainHash)) return true;
+    if (timingSafeEqualHex(digest, expectedPlainHash)) return { ok: true, boundWorkerId: null };
   }
   if (expectedHash && digest) {
-    if (timingSafeEqualHex(digest, expectedHash)) return true;
+    if (timingSafeEqualHex(digest, expectedHash)) return { ok: true, boundWorkerId: null };
   }
 
   if (digest && store && typeof store.verifyWorkerTokenHash === 'function') {
     const tokenHit = await store.verifyWorkerTokenHash(digest).catch(() => null);
-    if (tokenHit) return true;
+    if (tokenHit) return { ok: true, boundWorkerId: tokenHit.worker_id || null };
   }
 
   if (bearer && typeof authenticate === 'function' && (env?.MCP_SHARED_TOKEN_SHA256 || env?.MCP_AUTH_JWKS_URL)) {
     const principal = await authenticate(req, env, fetcher, jwksCache).catch(() => null);
     if (principal && (!principal.scopes || principal.scopes.has('atax:write') || principal.scopes.has('*'))) {
-      return true;
+      return { ok: true, boundWorkerId: null };
     }
   }
 
@@ -72,10 +101,10 @@ async function authorizeLocalWorker(req, env, fetcher, authenticate, jwksCache, 
     !env?.MCP_SHARED_TOKEN_SHA256 &&
     !env?.MCP_AUTH_JWKS_URL
   ) {
-    return true;
+    return { ok: true, boundWorkerId: null };
   }
 
-  return false;
+  return { ok: false, boundWorkerId: null };
 }
 
 async function authorizeOwnerForEnrollment(req, env, fetcher, authenticate, jwksCache) {
@@ -121,9 +150,25 @@ async function authorizeOwnerForEnrollment(req, env, fetcher, authenticate, jwks
   return { authorized: false, actor: null };
 }
 
-async function readJson(req) {
+async function authorizeGatewayCaller(req, env, fetcher, authenticate, jwksCache) {
+  const owner = await authorizeOwnerForEnrollment(req, env, fetcher, authenticate, jwksCache);
+  if (owner.authorized) return { authorized: true, actor: owner.actor, isOwner: true };
+
+  const header = req.headers.get('authorization') || '';
+  const bearer = /^Bearer [\x21-\x7E]{8,8192}$/.test(header) ? header.slice(7) : '';
+  if (bearer && typeof authenticate === 'function' && (env?.MCP_SHARED_TOKEN_SHA256 || env?.MCP_AUTH_JWKS_URL)) {
+    const principal = await authenticate(req, env, fetcher, jwksCache).catch(() => null);
+    if (principal && (!principal.scopes || principal.scopes.has('atax:read') || principal.scopes.has('atax:write') || principal.scopes.has('*'))) {
+      return { authorized: true, actor: principal.id, isOwner: false };
+    }
+  }
+
+  return { authorized: false, actor: null, isOwner: false };
+}
+
+async function readJson(req, maxBytes = MAX_BODY_BYTES) {
   const text = await req.text();
-  if (encoder.encode(text).length > MAX_BODY_BYTES) {
+  if (encoder.encode(text).length > maxBytes) {
     throw Object.assign(new Error('Request body too large'), { status: 413 });
   }
   if (!text.trim()) return {};
@@ -140,15 +185,20 @@ async function readJson(req) {
 
 export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, jwksCache) {
   if (req.method === 'OPTIONS') {
-    return new Response(null, { status: 204, headers: { ...safeHeaders, allow: 'POST, GET, OPTIONS' } });
+    return new Response(null, { status: 204, headers: { ...safeHeaders, allow: 'POST, GET, PUT, PATCH, DELETE, OPTIONS' } });
   }
 
   const url = new URL(req.url);
+  // Canonical ATAX Remote route namespace; preserve /api/local-workers/* for installed legacy runners.
+  if (url.pathname === '/api/remote' || url.pathname.startsWith('/api/remote/')) {
+    url.pathname = url.pathname.replace(/^\/api\/remote(?=\/|$)/, '/api/local-workers');
+  }
   const store = createLocalWorkerStore(env, fetcher);
+  const controlStore = createRemoteControlStore(env, fetcher);
   const selfOrigin = url.origin.startsWith('https://') ? url.origin.replace(/\/+$/, '') : '';
 
   try {
-    // Public initiation of pairing session (returns no owner credentials; only pairSecret to caller)
+    // Public initiation of ATAX Remote pairing (returns no owner credentials; only pairSecret to caller)
     if (req.method === 'POST' && url.pathname === '/api/local-workers/enroll/start') {
       const body = await readJson(req);
       const created = await store.createEnrollment(body);
@@ -239,7 +289,6 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
             try { controller.close(); } catch {}
           };
 
-          // Fast path if approved before SSE opened
           const preClaimed = await store.claimEnrollmentToken(sessionId, pairSecret).catch(() => null);
           if (preClaimed?.token) {
             finishWithEvent('approved', {
@@ -390,10 +439,74 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       return json(res);
     }
 
-    const authorized = await authorizeLocalWorker(req, env, fetcher, authenticate, jwksCache, store);
-    if (!authorized) {
+    // Authenticated Application Gateway: /api/remote/gateway/:appId[/subpath]
+    // Load-balances across healthy verified instances on online Remotes over outbound SSE relay.
+    // Application HTTP traffic NEVER passes through Supabase.
+    const gatewayRespondMatch = url.pathname.match(/^\/api\/local-workers\/gateway\/respond\/([a-zA-Z0-9_-]+)$/);
+    const gatewayMatch = !gatewayRespondMatch && url.pathname.match(/^\/api\/local-workers\/gateway\/([a-zA-Z0-9._-]+)(\/.*)?$/);
+    if (gatewayMatch) {
+      const caller = await authorizeGatewayCaller(req, env, fetcher, authenticate, jwksCache);
+      if (!caller.authorized) {
+        return json({ error: 'Authenticated ATAX caller required for application gateway' }, 401);
+      }
+      const appId = gatewayMatch[1];
+      const subPath = (gatewayMatch[2] || '/') + (url.search || '');
+      const workers = await store.listWorkers();
+      const onlineIds = new Set(workers.filter((w) => w.online).map((w) => w.worker_id));
+      const selection = await controlStore.selectRoutableEndpoint(appId, onlineIds);
+      if (!selection.selected) {
+        return json({ error: `No healthy verified endpoints available for application "${appId}"`, appId, eligibleCount: 0 }, 503);
+      }
+      const endpoint = selection.selected;
+      if (endpoint.exposure_mode === 'owner_only' && !caller.isOwner) {
+        return json({ error: 'Endpoint exposure policy requires owner authorization' }, 403);
+      }
+
+      const rawBytes = ['GET', 'HEAD'].includes(req.method) ? new Uint8Array(0) : new Uint8Array(await req.arrayBuffer());
+      if (rawBytes.byteLength > MAX_GATEWAY_BODY_BYTES) {
+        return json({ error: 'Gateway request body exceeds 1MB limit' }, 413);
+      }
+      const forwardHeaders = {};
+      for (const [k, v] of req.headers.entries()) {
+        const lower = k.toLowerCase();
+        // Strip ATAX auth & hop-by-hop headers so caller tokens never leak into hosted apps
+        if (['authorization', 'cookie', 'host', 'connection', 'content-length'].includes(lower)) continue;
+        forwardHeaders[lower] = v;
+      }
+
+      const proxied = await controlStore.dispatchGatewayRequest(endpoint, {
+        method: req.method,
+        path: subPath,
+        headers: forwardHeaders,
+        bodyBase64: rawBytes.byteLength > 0 ? bytesToBase64(rawBytes) : null,
+      });
+
+      const respHeaders = new Headers();
+      for (const [k, v] of Object.entries(proxied.headers || {})) {
+        if (['transfer-encoding', 'connection', 'content-length'].includes(k.toLowerCase())) continue;
+        respHeaders.set(k, String(v));
+      }
+      respHeaders.set('x-atax-routed-worker', endpoint.worker_id);
+      respHeaders.set('x-atax-routed-instance', endpoint.instance_id);
+      respHeaders.set('x-atax-routed-endpoint', endpoint.endpoint_id);
+      return new Response(base64ToBytes(proxied.bodyBase64), {
+        status: proxied.status,
+        headers: respHeaders,
+      });
+    }
+
+    // Authenticated Remote machine routes below
+    const authResult = await authorizeLocalWorker(req, env, fetcher, authenticate, jwksCache, store);
+    if (!authResult.ok) {
       return json({ error: 'Unauthorized local worker request' }, 401);
     }
+
+    const assertWorkerIdentity = (claimedWorkerId) => {
+      if (authResult.boundWorkerId && claimedWorkerId && authResult.boundWorkerId !== claimedWorkerId) {
+        throw Object.assign(new Error('Device token is bound to a different workerId'), { status: 403 });
+      }
+    };
+
     if (req.method === 'GET' && url.pathname === '/api/local-workers') {
       const workers = await store.listWorkers();
       return json({ providerId: 'local_daemon', workers });
@@ -401,15 +514,90 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
 
     if (req.method === 'GET' && url.pathname === '/api/local-workers/fleet') {
       const discovered = await store.listFleetUrls();
-      const selfOrigin = url.origin.startsWith('https://') ? url.origin.replace(/\/+$/, '') : '';
       const fleetUrls = Array.from(new Set([...(selfOrigin ? [selfOrigin] : []), ...discovered]));
       return json({ ok: true, fleetUrls });
     }
 
+    // Remote central configuration fetch & effective-state report
+    if (req.method === 'GET' && url.pathname === '/api/local-workers/config') {
+      const workerId = String(url.searchParams.get('workerId') || '').trim();
+      if (!workerId) return json({ error: 'workerId query parameter is required' }, 400);
+      assertWorkerIdentity(workerId);
+      const desired = await controlStore.getDesiredConfig(workerId);
+      return json({ ok: true, ...desired });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/local-workers/effective-state') {
+      const body = await readJson(req);
+      const workerId = String(body.workerId || '').trim();
+      if (!workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(workerId);
+      const saved = await controlStore.reportEffectiveState(workerId, body);
+      return json({ ok: true, effectiveState: saved });
+    }
+
+    // Persistent application instances reconciliation & reporting
+    if (req.method === 'GET' && url.pathname === '/api/local-workers/apps') {
+      const workerId = String(url.searchParams.get('workerId') || '').trim();
+      if (!workerId) return json({ error: 'workerId query parameter is required' }, 400);
+      assertWorkerIdentity(workerId);
+      const instances = await controlStore.listAppInstances({ workerId, includeRemoved: true });
+      return json({ ok: true, instances });
+    }
+
+    const appStateMatch = url.pathname.match(/^\/api\/local-workers\/apps\/([a-zA-Z0-9_-]+)\/state$/);
+    if (req.method === 'POST' && appStateMatch) {
+      const body = await readJson(req);
+      const workerId = String(body.workerId || '').trim();
+      if (!workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(workerId);
+      const updated = await controlStore.reportAppInstanceState(workerId, appStateMatch[1], body);
+      return json({ ok: true, instance: updated });
+    }
+
+    const appEndpointsDeleteMatch = url.pathname.match(/^\/api\/local-workers\/apps\/([a-zA-Z0-9_-]+)\/endpoints$/);
+    if (req.method === 'DELETE' && appEndpointsDeleteMatch) {
+      const workerId = String(url.searchParams.get('workerId') || '').trim();
+      if (!workerId) return json({ error: 'workerId query parameter is required' }, 400);
+      assertWorkerIdentity(workerId);
+      const res = await controlStore.markInstanceEndpointsStopped(workerId, appEndpointsDeleteMatch[1]);
+      return json(res);
+    }
+
+    // Endpoint registration & health reporting
+    if (req.method === 'POST' && url.pathname === '/api/local-workers/endpoints/register') {
+      const body = await readJson(req);
+      const workerId = String(body.workerId || '').trim();
+      if (!workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(workerId);
+      const endpoint = await controlStore.registerEndpoint(workerId, body);
+      return json({ ok: true, endpoint });
+    }
+
+    const epHealthMatch = url.pathname.match(/^\/api\/local-workers\/endpoints\/([a-zA-Z0-9._-]+)\/health$/);
+    if (req.method === 'POST' && epHealthMatch) {
+      const body = await readJson(req);
+      const workerId = String(body.workerId || '').trim();
+      if (!workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(workerId);
+      const endpoint = await controlStore.updateEndpointHealth(workerId, epHealthMatch[1], body);
+      return json({ ok: true, endpoint });
+    }
+
+    // Remote posts back the proxied HTTP response for an outbound gateway request
+    if (req.method === 'POST' && gatewayRespondMatch) {
+      const body = await readJson(req, MAX_GATEWAY_BODY_BYTES * 2);
+      const workerId = String(body.workerId || '').trim();
+      if (!workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(workerId);
+      const res = controlStore.completeGatewayResponse(workerId, gatewayRespondMatch[1], body);
+      return json(res);
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/local-workers/events') {
       const workerId = String(url.searchParams.get('workerId') || '').trim().slice(0, 80);
+      assertWorkerIdentity(workerId);
       const discovered = await store.listFleetUrls();
-      const selfOrigin = url.origin.startsWith('https://') ? url.origin.replace(/\/+$/, '') : '';
       const initialFleetUrls = Array.from(new Set([...(selfOrigin ? [selfOrigin] : []), ...discovered]));
       const hasQueuedJob = await store.hasQueuedJob(workerId).catch(() => false);
       const useRealtime = typeof env?.__ledgerDb?.openRealtimeChannel === 'function' && !env?.__localWorkerMemoryStore;
@@ -486,6 +674,41 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
                 status: rec?.status || null,
                 ts: change.commitTimestamp || new Date().toISOString(),
               }));
+              return;
+            }
+            if (table === 'atax_remote_configs') {
+              if (workerId && rec?.worker_id && rec.worker_id !== workerId) return;
+              safeSend(encodeSse('remote_config_event', {
+                table,
+                eventType: change.eventType || 'UPSERT',
+                workerId: rec?.worker_id || null,
+                revision: rec?.revision || 0,
+                ts: change.commitTimestamp || new Date().toISOString(),
+              }));
+              return;
+            }
+            if (table === 'atax_remote_app_instances') {
+              if (workerId && rec?.worker_id && rec.worker_id !== workerId) return;
+              safeSend(encodeSse('app_instance_event', {
+                table,
+                eventType: change.eventType || 'UPDATE',
+                instanceId: rec?.instance_id || null,
+                appId: rec?.app_id || null,
+                workerId: rec?.worker_id || null,
+                desiredState: rec?.desired_state || null,
+                deployRevision: rec?.deploy_revision || 1,
+                ts: change.commitTimestamp || new Date().toISOString(),
+              }));
+              return;
+            }
+            if (table === 'atax_remote_native_launch') {
+              if (workerId && rec?.workerId && rec.workerId !== workerId) return;
+              safeSend(encodeSse('native_app_event', rec));
+              return;
+            }
+            if (table === 'atax_remote_gateway_request') {
+              if (workerId && rec?.workerId && rec.workerId !== workerId) return;
+              safeSend(encodeSse('gateway_request', rec));
             }
           };
 
@@ -502,7 +725,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
           if (useRealtime) {
             try {
               realtimeSub = await env.__ledgerDb.openRealtimeChannel({
-                tables: ['atax_workers', 'atax_local_workers', 'atax_local_worker_jobs'],
+                tables: ['atax_workers', 'atax_local_workers', 'atax_local_worker_jobs', 'atax_remote_configs', 'atax_remote_app_instances'],
                 onOpen: () => {
                   safeSend(encodeSse('connected', {
                     mode: 'supabase_realtime',
@@ -563,9 +786,9 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
 
     if (req.method === 'POST' && url.pathname === '/api/local-workers/register') {
       const body = await readJson(req);
+      assertWorkerIdentity(body.workerId || body.worker_id);
       const worker = await store.registerWorker(body);
       const discovered = await store.listFleetUrls();
-      const selfOrigin = url.origin.startsWith('https://') ? url.origin.replace(/\/+$/, '') : '';
       const fleetUrls = Array.from(new Set([...(selfOrigin ? [selfOrigin] : []), ...discovered]));
       return json({ ok: true, worker, fleetUrls });
     }
@@ -573,6 +796,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
     if (req.method === 'POST' && url.pathname === '/api/local-workers/heartbeat') {
       const body = await readJson(req);
       if (!body.workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(String(body.workerId));
       const worker = await store.heartbeatWorker(String(body.workerId), {
         status: body.status,
         currentJobId: body.currentJobId,
@@ -583,6 +807,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
     if (req.method === 'POST' && url.pathname === '/api/local-workers/poll') {
       const body = await readJson(req);
       if (!body.workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(String(body.workerId));
       const result = await store.pollNextJob(String(body.workerId));
       return json({ ok: true, ...result });
     }
@@ -591,6 +816,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
     if (req.method === 'POST' && stepMatch) {
       const body = await readJson(req);
       if (!body.workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(String(body.workerId));
       const res = await store.recordJobStep(stepMatch[1], String(body.workerId), body);
       return json(res);
     }
@@ -599,6 +825,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
     if (req.method === 'POST' && logMatch) {
       const body = await readJson(req);
       if (!body.workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(String(body.workerId));
       const res = await store.appendJobLog(logMatch[1], String(body.workerId), body);
       return json(res);
     }
@@ -607,6 +834,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
     if (req.method === 'POST' && completeMatch) {
       const body = await readJson(req);
       if (!body.workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(String(body.workerId));
       const res = await store.completeJob(completeMatch[1], String(body.workerId), body);
       return json({ ok: true, result: res });
     }
