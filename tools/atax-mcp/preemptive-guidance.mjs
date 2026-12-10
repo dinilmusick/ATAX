@@ -129,6 +129,11 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null) 
       'PR Functional Verification is built in: after opening/updating a PR, run atax_compute_pr_preview_launch + atax_compute_pr_verify (Playwright steps & HTTP checks) before merging.',
     );
   }
+  if (/fmrl|codespace|ci_run|local_job|local_worker/.test(opLower)) {
+    workflowHints.push(
+      'FMRL Execution Priority: use CI providers (CircleCI / external CI / GitHub Actions) for standard CI/build/test; for tasks requiring a local machine or CLI commands, prioritize connected online ATAX local workers (atax_compute_local_job_submit) FIRST and fall back to GitHub Codespaces only when no eligible local worker is online.',
+    );
+  }
   if (/brain|vision|domain_space|visual_/.test(opLower)) {
     workflowHints.push(
       'Use Working Brain Algebra: mount Long-Term Brains (+add / -subtract with weights 0.1–2.0) and Semantic Zone Masks (atax_visual_brain_working_mask_upsert) to sculpt 64D context.',
@@ -414,6 +419,42 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
               reason: 'Read full Playwright step results, console errors, and HTTP diagnostics.',
             },
           ],
+    };
+  }
+
+  if (toolName === 'atax_capability_fmrl_plan' || toolName === 'atax_capability_fmrl_orchestrate') {
+    const plan = result?.plan || result || {};
+    const localWs = plan?.localMachineWorkspace || {};
+    const useLocal = localWs?.selectedPlane === 'local_daemon';
+    const workerId = localWs?.selectedLocalWorker?.worker_id || null;
+    return {
+      modality: 'fmrl_execution_routing',
+      systemNotice: useLocal
+        ? `FMRL Priority Active: online local worker "${workerId}" is available for local-machine/CLI tasks (conserving GitHub Codespaces core-hours). Use CI providers (atax_ci_run) for standard CI/build/test, and atax_compute_local_job_submit for CLI/local-machine work.`
+        : 'FMRL Priority Active: no eligible online local worker detected. Use CI providers (atax_ci_run) for standard CI/build/test, and fall back to GitHub Codespaces (atax_github_codespace_create) only for tasks genuinely requiring an interactive local machine/CLI.',
+      recommendedNextCalls: useLocal
+        ? [
+            { tool: 'atax_compute_local_job_submit', reason: 'Run local-machine / CLI / build steps on the connected online local worker without burning Codespaces tokens.' },
+            { tool: 'atax_ci_run', reason: 'Dispatch standard automated CI/test workflows to CI providers (CircleCI / external CI / GitHub Actions).' },
+          ]
+        : [
+            { tool: 'atax_ci_run', reason: 'Dispatch standard automated CI/test workflows to CI providers first.' },
+            { tool: 'atax_github_codespace_create', reason: 'Fallback for local-machine/CLI tasks only when no online local worker is available (delete + verify 404 after use).' },
+          ],
+    };
+  }
+
+  if (toolName === 'atax_github_codespace_create' && result?.blocked_by_local_worker_priority) {
+    return {
+      modality: 'fmrl_local_worker_priority',
+      systemNotice: `Codespace provisioning skipped to save GitHub Codespaces core-hours because online local worker "${result?.recommended_local_worker?.worker_id || 'local'}" is available.`,
+      recommendedNextCalls: [
+        {
+          tool: 'atax_compute_local_job_submit',
+          reason: 'Execute the local-machine / CLI task on the connected online local worker.',
+          argumentsHint: result?.recommended_invocation?.input || {},
+        },
+      ],
     };
   }
 
