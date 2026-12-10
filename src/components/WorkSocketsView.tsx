@@ -478,7 +478,7 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
   return (
     <div className="space-y-6">
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 border-b border-[#382821] pb-4">
-        <h2 className="atax-text-h1 tracking-tight text-[#F7F3EC]">WorkSocket Operations</h2>
+        <h2 className="atax-text-h1 tracking-tight text-[#F7F3EC]">Compute Environments & Work Sockets</h2>
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
             <Search className="w-4 h-4 text-[#8C7263] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
