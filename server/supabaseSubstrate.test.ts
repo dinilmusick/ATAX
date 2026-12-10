@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSubstrateService } from './supabaseSubstrate.ts';
+import { createSubstrateService, isLocalComputeWorkerOnline } from './supabaseSubstrate.ts';
 
 function makeEnv() {
   return {
@@ -725,4 +725,161 @@ test('createSubstrateService rejects unconfigured env with Data API instructions
       err.message.includes('ATAX_SUPABASE_URL') &&
       err.message.includes('ATAX_SUPABASE_SECRET_KEY')
   );
+});
+
+test('getAtaxDeployments and getActiveAtaxDeployments expose canonical deployment registry shape and active filtering', async () => {
+  const nowIso = new Date().toISOString();
+  const staleIso = new Date(Date.now() - 25_000 * 1000).toISOString();
+  const mockFetcher = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/rest/v1/atax_workers?')) {
+      return Response.json([
+        {
+          worker_id: 'dep-cf-1',
+          app_url: 'https://atax.todadjp.workers.dev',
+          status: 'active',
+          registered_at: nowIso,
+          last_heartbeat_at: nowIso,
+          last_used_at: nowIso,
+          active_invocations: 1,
+          invocation_count: 12,
+          metadata: { runtime: 'cloudflare-worker' },
+        },
+        {
+          worker_id: 'dep-vercel-2',
+          app_url: 'https://atax-preview.vercel.app',
+          status: 'active',
+          registered_at: staleIso,
+          last_heartbeat_at: staleIso,
+          last_used_at: null,
+          active_invocations: 0,
+          invocation_count: 3,
+          metadata: { runtime: 'vercel' },
+        },
+      ]);
+    }
+    if (url.includes('/rest/v1/atax_work_triggers?')) {
+      return Response.json([
+        {
+          trigger_id: 'trig-1',
+          trigger_type: 'inference.execute',
+          status: 'completed',
+          priority: 5,
+          target_worker_id: 'dep-cf-1',
+          claimed_worker_id: 'dep-cf-1',
+          work_socket_type: 'task',
+          work_socket_id: 'task-1',
+          attempt_count: 1,
+          created_at: nowIso,
+          completed_at: nowIso,
+        },
+      ]);
+    }
+    return Response.json([]);
+  }) as typeof fetch;
+
+  const svc = createSubstrateService(makeEnv(), mockFetcher);
+  const all = await svc.getAtaxDeployments();
+  assert.equal(all.deployments.length, 2);
+  assert.equal(all.workers, undefined);
+  assert.equal(all.deployments[0].deploymentId, 'dep-cf-1');
+  assert.equal(all.deployments[0].status, 'active');
+  assert.equal(all.deployments[0].eligible, true);
+  assert.equal(all.deployments[1].deploymentId, 'dep-vercel-2');
+  assert.equal(all.deployments[1].status, 'stale');
+  assert.equal(all.deployments[1].eligible, false);
+  assert.equal(all.recentTriggers[0].claimedDeploymentId, 'dep-cf-1');
+
+  const activeOnly = await svc.getActiveAtaxDeployments();
+  assert.equal(activeOnly.deployments.length, 1);
+  assert.equal(activeOnly.deployments[0].deploymentId, 'dep-cf-1');
+
+  const legacy = await svc.getActiveWorkers();
+  assert.equal(legacy.deployments.length, 2);
+  assert.equal(legacy.workers?.length, 2);
+});
+
+test('getLocalComputeEnvironments and isLocalComputeWorkerOnline preserve event-driven online status for Mac mini daemon', async () => {
+  const nowMs = Date.parse('2026-12-10T10:34:24.000Z');
+  const macMiniHeartbeat = '2026-12-10T08:56:01.511+00:00'; // ~5903s ago
+
+  const eventDrivenCheck = isLocalComputeWorkerOnline(
+    {
+      status: 'idle',
+      last_heartbeat_at: macMiniHeartbeat,
+      metadata: { eventDriven: true },
+    },
+    nowMs
+  );
+  assert.equal(eventDrivenCheck.online, true);
+  assert.ok((eventDrivenCheck.heartbeatAgeSeconds ?? 0) > 5000);
+
+  const explicitOffline = isLocalComputeWorkerOnline(
+    {
+      status: 'offline',
+      last_heartbeat_at: new Date(nowMs - 5_000).toISOString(),
+      metadata: { eventDriven: true },
+    },
+    nowMs
+  );
+  assert.equal(explicitOffline.online, false);
+
+  const staleBounded = isLocalComputeWorkerOnline(
+    {
+      status: 'idle',
+      last_heartbeat_at: macMiniHeartbeat,
+      metadata: { eventDriven: true },
+    },
+    nowMs,
+    90
+  );
+  assert.equal(staleBounded.online, false);
+
+  const mockFetcher = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('/rest/v1/atax_local_workers?')) {
+      return Response.json([
+        {
+          worker_id: 'Monking-MacMini-1-darwin-x64',
+          hostname: 'Monking-MacMini-1.local',
+          platform: 'darwin',
+          arch: 'x64',
+          os_release: '21.6.0',
+          cpus: 4,
+          status: 'idle',
+          current_job_id: null,
+          capabilities: ['git', 'node'],
+          metadata: { eventDriven: true, nodeVersion: 'v20.20.2' },
+          connected_at: macMiniHeartbeat,
+          last_heartbeat_at: macMiniHeartbeat,
+          updated_at: macMiniHeartbeat,
+        },
+        {
+          worker_id: 'offline-box',
+          hostname: 'offline.local',
+          platform: 'linux',
+          arch: 'x64',
+          status: 'offline',
+          current_job_id: null,
+          capabilities: ['git'],
+          metadata: { eventDriven: true },
+          connected_at: macMiniHeartbeat,
+          last_heartbeat_at: macMiniHeartbeat,
+          updated_at: macMiniHeartbeat,
+        },
+      ]);
+    }
+    return Response.json([]);
+  }) as typeof fetch;
+
+  const svc = createSubstrateService(makeEnv(), mockFetcher);
+  const res = await svc.getLocalComputeEnvironments();
+  assert.equal(res.providerId, 'local_daemon');
+  assert.equal(res.backend, 'supabase');
+  assert.equal(res.count, 2);
+  assert.equal(res.onlineCount, 1);
+  assert.equal(res.workers[0].worker_id, 'Monking-MacMini-1-darwin-x64');
+  assert.equal(res.workers[0].online, true);
+  assert.equal(res.workers[1].worker_id, 'offline-box');
+  assert.equal(res.workers[1].online, false);
 });
