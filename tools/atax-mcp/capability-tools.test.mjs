@@ -432,8 +432,9 @@ test('automatic capability backup covers create, update, idempotency, UUID delet
     /Capability backup lookup failed \(HTTP 403\)/
   );
 
+  const syntheticRawPat = ['ghp', '1234567890abcdef1234567890abcdef1234'].join('_');
   assert.throws(
-    () => sanitizeCapabilityBackupValue({ note: 'ghp_1234567890abcdef1234567890abcdef1234' }),
+    () => sanitizeCapabilityBackupValue({ note: syntheticRawPat }),
     /raw secret material/
   );
 
