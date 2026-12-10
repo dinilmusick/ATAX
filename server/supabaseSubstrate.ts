@@ -18,8 +18,8 @@ import {
 } from '../src/utils/domainSpace';
 import type {
   ActiveAgentsSubstrateResponse,
-  ActiveWorkerFleetRecord,
-  ActiveWorkersSubstrateResponse,
+  AtaxDeploymentRecord,
+  AtaxDeploymentsSubstrateResponse,
   ActiveWorkTriggerSummary,
   AgentInstanceRecord,
   CapabilitiesSubstrateResponse,
@@ -2910,7 +2910,7 @@ export function createSubstrateService(
       const isFresh = heartbeatAgeSeconds !== null && heartbeatAgeSeconds < staleThresholdSeconds;
       const status = rawStatus === 'active' && !isFresh ? 'stale' : rawStatus;
       return {
-        workerId: String(row.worker_id || ''),
+        deploymentId: String(row.worker_id || ''),
         appUrl: String(row.app_url || ''),
         status,
         eligible: status === 'active' && isFresh,
@@ -2930,8 +2930,8 @@ export function createSubstrateService(
           triggerType: String(t.trigger_type || 'inference.execute'),
           status: String(t.status || 'queued'),
           priority: Number(t.priority || 0),
-          targetWorkerId: t.target_worker_id ? String(t.target_worker_id) : null,
-          claimedWorkerId: t.claimed_worker_id ? String(t.claimed_worker_id) : null,
+          targetDeploymentId: t.target_worker_id ? String(t.target_worker_id) : null,
+          claimedDeploymentId: t.claimed_worker_id ? String(t.claimed_worker_id) : null,
           workSocketType: t.work_socket_type ? String(t.work_socket_type) : null,
           workSocketId: t.work_socket_id ? String(t.work_socket_id) : null,
           attemptCount: Number(t.attempt_count || 0),
@@ -2940,7 +2940,12 @@ export function createSubstrateService(
         }))
       : [];
 
-    return { workers, recentTriggers, staleThresholdSeconds, fetchedAt };
+    return { deployments, recentTriggers, staleThresholdSeconds, fetchedAt };
+  }
+
+  async function getActiveAtaxDeployments(): Promise<AtaxDeploymentsSubstrateResponse> {
+    const all = await getAtaxDeployments();
+    return { ...all, deployments: all.deployments.filter((deployment) => deployment.eligible) };
   }
 
   async function getIntelligenceRouterModels(): Promise<IntelligenceModelsSubstrateResponse> {
