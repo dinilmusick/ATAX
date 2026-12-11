@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Cloud, Cpu, Download, Loader2, Monitor, Server } from 'lucide-react';
-import { AtaxRemoteDownloadModal } from './AtaxRemoteDownloadModal';
+import { AlertTriangle, Cloud, Cpu, Loader2, Monitor, Server } from 'lucide-react';
 import type {
   ComputeEnvironmentAccount,
   ComputeUsageSnapshot,
@@ -25,6 +24,34 @@ export interface ComputeTileUsage {
 
 function finiteNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+export function deduplicateRemoteMachines(workers: LocalComputeWorkerRecord[]): LocalComputeWorkerRecord[] {
+  if (!Array.isArray(workers) || workers.length <= 1) return Array.isArray(workers) ? workers : [];
+  const byMachine = new Map<string, LocalComputeWorkerRecord>();
+  const tsOf = (w: LocalComputeWorkerRecord) => {
+    const raw = w.last_heartbeat_at || w.connected_at || '';
+    const ms = raw ? Date.parse(raw) : 0;
+    return Number.isFinite(ms) ? ms : 0;
+  };
+  for (const w of workers) {
+    const host = String(w.hostname || '').trim().toLowerCase();
+    const plat = String(w.platform || '').trim().toLowerCase();
+    const arch = String(w.arch || '').trim().toLowerCase();
+    const key = host ? `${host}|${plat}|${arch}` : String(w.worker_id || '');
+    if (!key) continue;
+    const prev = byMachine.get(key);
+    if (!prev) {
+      byMachine.set(key, w);
+      continue;
+    }
+    const candOnline = Boolean(w.online);
+    const prevOnline = Boolean(prev.online);
+    if ((candOnline && !prevOnline) || (candOnline === prevOnline && tsOf(w) > tsOf(prev))) {
+      byMachine.set(key, w);
+    }
+  }
+  return Array.from(byMachine.values());
 }
 
 export function computeRemoteMachineUsage(worker: LocalComputeWorkerRecord): ComputeTileUsage {
@@ -114,7 +141,6 @@ function ComputeProviderIcon({ providerId, fallback }: { providerId: string; fal
 
 export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: ComputeEnvironmentsPanelProps) {
   const [remoteMachines, setRemoteMachines] = useState<LocalComputeWorkerRecord[]>([]);
-  const [downloadModalOpen, setDownloadModalOpen] = useState(false);
   const [accounts, setAccounts] = useState<ComputeEnvironmentAccount[]>([]);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
   const [remoteError, setRemoteError] = useState<string | null>(null);
@@ -134,7 +160,7 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
           setRemoteMachines([]);
           setRemoteError(payload?.error || `ATAX Remote query failed (HTTP ${remoteResult.value.status})`);
         } else if (Array.isArray(payload?.workers)) {
-          setRemoteMachines(payload.workers);
+          setRemoteMachines(deduplicateRemoteMachines(payload.workers));
           setRemoteError(null);
         } else {
           setRemoteMachines([]);
@@ -277,15 +303,6 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
           </p>
         </div>
         <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            data-testid="download-atax-remote-button"
-            onClick={() => setDownloadModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xs text-xs font-semibold border border-[var(--atax-theme-accent)]/60 bg-[var(--atax-theme-accent)]/15 text-[var(--atax-theme-node-text)] hover:bg-[var(--atax-theme-accent)] hover:text-[#0A0F14] transition-colors"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Download ATAX Remote
-          </button>
           {loading && <Loader2 className="w-4 h-4 text-[var(--atax-theme-accent)] animate-spin" />}
           <Cpu className="w-4 h-4 text-[var(--atax-theme-accent)]" />
         </div>
@@ -315,10 +332,6 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
           </div>
         )}
       </div>
-      <AtaxRemoteDownloadModal
-        open={downloadModalOpen}
-        onClose={() => setDownloadModalOpen(false)}
-      />
     </section>
   );
 }

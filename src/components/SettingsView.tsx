@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Download,
   KeyRound,
+  Laptop,
   Moon,
   Palette,
   Sun,
@@ -22,6 +23,7 @@ import type {
 } from '../types/substrate';
 import { AccountsTilesView } from './settings/AccountsTilesView';
 import { CapabilityDetailDrawer, type UpdateAccountPayload } from './settings/CapabilityDetailDrawer';
+import { AtaxRemoteDownloadModal } from './AtaxRemoteDownloadModal';
 import { useATAXTheme } from '../theme/ATAXTheme';
 import { Button } from './ui/Button';
 import { IconButton } from './IconButton';
@@ -92,6 +94,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
   const [exporting, setExporting] = useState(false);
   const [importing, setImporting] = useState(false);
   const [transferNotice, setTransferNotice] = useState<string | null>(null);
+  const [remoteDownloadOpen, setRemoteDownloadOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadStatus = useCallback(async (): Promise<SettingsStatusResponse | null> => {
@@ -732,6 +735,36 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
         </div>
       </section>
 
+      <section
+        data-theme-surface="section"
+        data-testid="settings-atax-remote-section"
+        className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2 atax-text-label text-[var(--atax-theme-text-muted)]">
+              <Laptop className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
+              Connected Compute Clients
+            </div>
+            <h2 className="mt-1 atax-text-h2 text-[var(--atax-theme-node-text)]">ATAX Remote</h2>
+            <p className="mt-1 atax-text-body text-[var(--atax-theme-text-muted)]">
+              Install ATAX Remote on your Mac, Linux machine, or mobile device to connect local hardware directly to ATAX.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="softAccent"
+            size="md"
+            data-testid="download-atax-remote-button"
+            onClick={() => setRemoteDownloadOpen(true)}
+            className="py-2 atax-text-small shrink-0"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Download ATAX Remote
+          </Button>
+        </div>
+      </section>
+
       {!authenticated ? (
         <section data-theme-surface="section" className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] px-5 py-6 rounded-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
@@ -913,6 +946,11 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
           </section>
         </div>
       )}
+
+      <AtaxRemoteDownloadModal
+        open={remoteDownloadOpen}
+        onClose={() => setRemoteDownloadOpen(false)}
+      />
 
       <CapabilityDetailDrawer
         providerEntry={drawerState?.entry ?? null}

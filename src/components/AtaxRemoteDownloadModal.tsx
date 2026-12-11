@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
+  Clock,
   Copy,
   Download,
   ExternalLink,
@@ -18,7 +20,10 @@ export interface RemoteDownloadOption {
   badge: string;
   subtitle: string;
   filename: string;
-  downloadUrl: string;
+  downloadUrl: string | null;
+  fallbackDownloadUrl?: string | null;
+  fallbackFilename?: string | null;
+  unavailableReason?: string | null;
   sizeBytes: number | null;
   available: boolean;
   cliCommand?: string;
@@ -37,6 +42,8 @@ interface DownloadsCatalogResponse {
 
 const DEFAULT_REPO = 'dinilsdesktopapps/atax-remote-apps';
 const DEFAULT_BASE = `https://github.com/${DEFAULT_REPO}/releases/latest/download`;
+const DEFAULT_CLI_URL = `${DEFAULT_BASE}/install-atax-remote.sh`;
+const DEFAULT_CLI_CMD = `curl -fsSL ${DEFAULT_CLI_URL} | bash`;
 
 const FALLBACK_CATALOG: DownloadsCatalogResponse = {
   ok: true,
@@ -51,15 +58,18 @@ const FALLBACK_CATALOG: DownloadsCatalogResponse = {
       platform: 'macOS',
       title: 'macOS Desktop App',
       badge: 'Universal (Intel + Apple Silicon)',
-      subtitle: 'Native menu bar app · Auto-starts daemon · Shows active hosted apps',
+      subtitle: 'Install via the macOS shell script while the prebuilt .app bundle is pending release',
       filename: 'ATAX-Remote-macOS.zip',
-      downloadUrl: `${DEFAULT_BASE}/ATAX-Remote-macOS.zip`,
+      downloadUrl: null,
+      fallbackDownloadUrl: DEFAULT_CLI_URL,
+      fallbackFilename: 'install-atax-remote.sh',
+      unavailableReason: 'Prebuilt macOS .app zip is not published yet — use the macOS installer script below.',
       sizeBytes: null,
-      available: true,
+      available: false,
+      cliCommand: DEFAULT_CLI_CMD,
       steps: [
-        'Unzip and drag ATAX Remote.app into /Applications.',
-        'Open ATAX Remote.app — it starts the daemon automatically and appears in your top menu bar.',
-        'Add to System Settings → Login Items (or toggle "Start ATAX Remote at Login" from the menu bar icon).',
+        'Run the one-line installer command in Terminal (or download install-atax-remote.sh).',
+        'The installer sets up the ATAX Remote daemon via launchd and pairs this Mac with your ATAX server.',
       ],
     },
     {
@@ -67,13 +77,14 @@ const FALLBACK_CATALOG: DownloadsCatalogResponse = {
       platform: 'Android',
       title: 'Android App (APK)',
       badge: 'Android 8.0+',
-      subtitle: 'Native Android ATAX Remote client · Direct APK install',
+      subtitle: 'Native Android APK build is not yet published in GitHub Releases',
       filename: 'ATAX-Remote-Android.apk',
-      downloadUrl: `${DEFAULT_BASE}/ATAX-Remote-Android.apk`,
+      downloadUrl: null,
+      unavailableReason: 'Android APK is not published yet.',
       sizeBytes: null,
-      available: true,
+      available: false,
       steps: [
-        'Download the APK onto your Android phone or tablet.',
+        'Download the APK onto your Android phone or tablet once published.',
         'Open the APK to install (allow installs from your browser if prompted).',
         'Launch ATAX Remote and pair with your ATAX server.',
       ],
@@ -85,10 +96,10 @@ const FALLBACK_CATALOG: DownloadsCatalogResponse = {
       badge: 'Bash / systemd / launchd',
       subtitle: 'One-command installer for Linux servers, Raspberry Pi, or headless macOS',
       filename: 'install-atax-remote.sh',
-      downloadUrl: `${DEFAULT_BASE}/install-atax-remote.sh`,
+      downloadUrl: DEFAULT_CLI_URL,
       sizeBytes: null,
       available: true,
-      cliCommand: `curl -fsSL ${DEFAULT_BASE}/install-atax-remote.sh | bash`,
+      cliCommand: DEFAULT_CLI_CMD,
       steps: [
         'Run the one-line installer in your terminal or download the script.',
         'Approve the pairing link in your browser when prompted.',
@@ -132,7 +143,7 @@ export function AtaxRemoteDownloadModal({ open, onClose }: AtaxRemoteDownloadMod
     if (!open) return;
     let cancelled = false;
     setLoading(true);
-    fetch('/api/remote/downloads', { headers: { accept: 'application/json' } })
+    fetch('/api/remote/downloads', { headers: { accept: 'application/json' }, cache: 'no-store' })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: DownloadsCatalogResponse | null) => {
         if (!cancelled && data?.ok && Array.isArray(data.downloads) && data.downloads.length > 0) {
@@ -177,7 +188,7 @@ export function AtaxRemoteDownloadModal({ open, onClose }: AtaxRemoteDownloadMod
     }
   };
 
-  return (
+  const modalContent = (
     <div
       role="dialog"
       aria-modal="true"
@@ -228,6 +239,8 @@ export function AtaxRemoteDownloadModal({ open, onClose }: AtaxRemoteDownloadMod
           {sortedDownloads.map((item) => {
             const isRecommended = item.id === detectedPlatform;
             const sizeLabel = formatBytes(item.sizeBytes);
+            const directAvailable = Boolean(item.available && item.downloadUrl);
+            const fallbackAvailable = Boolean(!directAvailable && item.fallbackDownloadUrl);
             return (
               <div
                 key={item.id}
@@ -262,18 +275,42 @@ export function AtaxRemoteDownloadModal({ open, onClose }: AtaxRemoteDownloadMod
                     </div>
                   </div>
 
-                  <a
-                    href={item.downloadUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    download={item.filename}
-                    data-testid={`remote-download-link-${item.id}`}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xs text-xs font-semibold bg-[var(--atax-theme-accent)] text-[#0A0F14] hover:opacity-90 transition-opacity shrink-0"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    Download {item.platform}
-                  </a>
+                  {directAvailable && item.downloadUrl ? (
+                    <a
+                      href={item.downloadUrl}
+                      rel="noopener noreferrer"
+                      data-testid={`remote-download-link-${item.id}`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xs text-xs font-semibold bg-[var(--atax-theme-accent)] text-[#0A0F14] hover:opacity-90 transition-opacity shrink-0"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download {item.platform}
+                    </a>
+                  ) : fallbackAvailable && item.fallbackDownloadUrl ? (
+                    <a
+                      href={item.fallbackDownloadUrl}
+                      rel="noopener noreferrer"
+                      data-testid={`remote-download-fallback-${item.id}`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xs text-xs font-semibold bg-[var(--atax-theme-accent)] text-[#0A0F14] hover:opacity-90 transition-opacity shrink-0"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download Installer (.sh)
+                    </a>
+                  ) : (
+                    <span
+                      data-testid={`remote-download-unavailable-${item.id}`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xs text-xs font-mono border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-text-muted)] shrink-0"
+                    >
+                      <Clock className="w-3.5 h-3.5" />
+                      Not published yet
+                    </span>
+                  )}
                 </div>
+
+                {!directAvailable && item.unavailableReason && (
+                  <p className="mt-2 text-[11px] font-mono text-[#E09F3E]">
+                    {item.unavailableReason}
+                  </p>
+                )}
 
                 {item.cliCommand && (
                   <div className="mt-3 flex items-center justify-between gap-2 px-3 py-2 rounded-xs bg-[var(--atax-theme-canvas-panel)] border border-[var(--atax-theme-node-border)]">
@@ -330,4 +367,9 @@ export function AtaxRemoteDownloadModal({ open, onClose }: AtaxRemoteDownloadMod
       </div>
     </div>
   );
+
+  if (typeof document !== 'undefined' && document.body) {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

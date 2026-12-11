@@ -174,6 +174,40 @@ function enrichWorkerOnline(row, staleAfterSeconds = null) {
   };
 }
 
+export function deduplicateWorkers(workers = []) {
+  if (!Array.isArray(workers) || workers.length <= 1) return Array.isArray(workers) ? workers : [];
+  const byMachine = new Map();
+  const timestampOf = (w) => {
+    const raw = w?.last_heartbeat_at || w?.updated_at || w?.connected_at || '';
+    const ms = raw ? Date.parse(raw) : 0;
+    return Number.isFinite(ms) ? ms : 0;
+  };
+  const isBetter = (candidate, current) => {
+    const candOnline = Boolean(candidate?.online);
+    const currOnline = Boolean(current?.online);
+    if (candOnline !== currOnline) return candOnline;
+    return timestampOf(candidate) > timestampOf(current);
+  };
+  for (const w of workers) {
+    if (!w || typeof w !== 'object') continue;
+    const host = String(w.hostname || '').trim().toLowerCase();
+    const plat = String(w.platform || '').trim().toLowerCase();
+    const arch = String(w.arch || '').trim().toLowerCase();
+    const key = host ? `${host}|${plat}|${arch}` : String(w.worker_id || '');
+    if (!key) continue;
+    const existing = byMachine.get(key);
+    if (!existing || isBetter(w, existing)) {
+      byMachine.set(key, w);
+    }
+  }
+  return Array.from(byMachine.values()).sort((a, b) => {
+    const aOnline = Boolean(a?.online);
+    const bOnline = Boolean(b?.online);
+    if (aOnline !== bOnline) return aOnline ? -1 : 1;
+    return timestampOf(b) - timestampOf(a);
+  });
+}
+
 export function createLocalWorkerStore(env = {}, fetcher = fetch) {
   const cfg = getSupabaseConfig(env);
   const mem = getMemoryStore(env);
@@ -291,16 +325,18 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
       return enrichWorkerOnline(rows[0]);
     },
 
-    async listWorkers({ staleAfterSeconds = null } = {}) {
+    async listWorkers({ staleAfterSeconds = null, includeDuplicates = false } = {}) {
       if (!cfg) {
-        return Array.from(mem.workers.values()).map((w) => enrichWorkerOnline(w, staleAfterSeconds));
+        const list = Array.from(mem.workers.values()).map((w) => enrichWorkerOnline(w, staleAfterSeconds));
+        return includeDuplicates ? list : deduplicateWorkers(list);
       }
       const rows = await sbRequest(
         cfg,
         fetcher,
         'atax_local_workers?select=*&order=last_heartbeat_at.desc&limit=100'
       );
-      return (Array.isArray(rows) ? rows : []).map((w) => enrichWorkerOnline(w, staleAfterSeconds));
+      const list = (Array.isArray(rows) ? rows : []).map((w) => enrichWorkerOnline(w, staleAfterSeconds));
+      return includeDuplicates ? list : deduplicateWorkers(list);
     },
 
     async submitJob(input) {
