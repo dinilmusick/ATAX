@@ -81,11 +81,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.homeDir = home
         self.launchAgentsDir = agentsDir
         self.workspaceDir = Self.resolveWorkspaceDir(home: home, agentsDir: agentsDir, plistInfo: plistInfo)
-        self.stateFilePath = "\(self.workspaceDir)/.atax-worker-state.json"
-        self.pidFilePath = "\(self.workspaceDir)/.atax-worker.pid"
+        self.stateFilePath = Self.resolvePlistEnvValue(key: "ATAX_STATE_FILE", agentsDir: agentsDir) ?? "\(self.workspaceDir)/.atax-remote-state.json"
+        self.pidFilePath = Self.resolvePlistEnvValue(key: "ATAX_PID_FILE", agentsDir: agentsDir) ?? "\(self.workspaceDir)/.atax-remote.pid"
         self.hostedAppsFilePath = "\(self.workspaceDir)/.atax-remote-apps.json"
 
         super.init()
+    }
+
+    private static func resolvePlistEnvValue(key: String, agentsDir: String) -> String? {
+        let daemonPlists = [
+            "\(agentsDir)/com.atax.remote.plist",
+            "\(agentsDir)/com.atax.local-worker.plist",
+        ]
+        for path in daemonPlists {
+            if let dict = NSDictionary(contentsOfFile: path) as? [String: Any],
+               let envVars = dict["EnvironmentVariables"] as? [String: Any],
+               let value = envVars[key] as? String,
+               !value.isEmpty {
+                return value
+            }
+        }
+        return nil
     }
 
     private static func resolveWorkspaceDir(
@@ -316,11 +332,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return nil
     }
 
+    private func stateFileCandidates() -> [String] {
+        var candidates: [String] = []
+        if let fromPlist = Self.resolvePlistEnvValue(key: "ATAX_STATE_FILE", agentsDir: launchAgentsDir) {
+            candidates.append(fromPlist)
+        }
+        for path in [
+            stateFilePath,
+            "\(workspaceDir)/.atax-remote-state.json",
+            "\(workspaceDir)/.atax-worker-state.json",
+        ] {
+            if !candidates.contains(path) {
+                candidates.append(path)
+            }
+        }
+        return candidates
+    }
+
+    private func pidFileCandidates() -> [String] {
+        var candidates: [String] = []
+        if let fromPlist = Self.resolvePlistEnvValue(key: "ATAX_PID_FILE", agentsDir: launchAgentsDir) {
+            candidates.append(fromPlist)
+        }
+        for path in [
+            pidFilePath,
+            "\(workspaceDir)/.atax-remote.pid",
+            "\(workspaceDir)/.atax-worker.pid",
+        ] {
+            if !candidates.contains(path) {
+                candidates.append(path)
+            }
+        }
+        return candidates
+    }
+
     private func readLivePid(snapshot: WorkerStateSnapshot?) -> Int32? {
-        if let raw = try? String(contentsOfFile: pidFilePath, encoding: .utf8) {
-            let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let pid = Int32(cleaned), pid > 0, kill(pid, 0) == 0 {
-                return pid
+        for path in pidFileCandidates() {
+            if let raw = try? String(contentsOfFile: path, encoding: .utf8) {
+                let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let pid = Int32(cleaned), pid > 0, kill(pid, 0) == 0 {
+                    return pid
+                }
             }
         }
         if let snapPid = snapshot?.pid, snapPid > 0, kill(snapPid, 0) == 0 {
@@ -330,9 +382,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return findRunningDaemonPidViaPgrep()
     }
 
-    private func readSnapshot() -> WorkerStateSnapshot? {
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: stateFilePath)) else { return nil }
-        return try? JSONDecoder().decode(WorkerStateSnapshot.self, from: data)
+    private func readSnapshot(preferredPid: Int32? = nil) -> WorkerStateSnapshot? {
+        var decodedSnapshots: [WorkerStateSnapshot] = []
+        for path in stateFileCandidates() {
+            if let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+               let snap = try? JSONDecoder().decode(WorkerStateSnapshot.self, from: data) {
+                decodedSnapshots.append(snap)
+            }
+        }
+        if let targetPid = preferredPid,
+           let exact = decodedSnapshots.first(where: { $0.pid == targetPid }) {
+            return exact
+        }
+        if let alive = decodedSnapshots.first(where: { snap in
+            if let pid = snap.pid, pid > 0 {
+                return kill(pid, 0) == 0
+            }
+            return false
+        }) {
+            return alive
+        }
+        return decodedSnapshots.first
     }
 
     private func readHostedApps() -> [HostedAppInstance] {
@@ -359,8 +429,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refreshStateAndUI() {
-        let snap = readSnapshot()
-        let livePid = readLivePid(snapshot: snap)
+        let initialSnap = readSnapshot(preferredPid: nil)
+        let livePid = readLivePid(snapshot: initialSnap)
+        let snap = readSnapshot(preferredPid: livePid) ?? initialSnap
         self.snapshot = snap
         self.hostedApps = readHostedApps()
         updatePidWatcher(livePid)
@@ -369,19 +440,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let pending = transitionInFlight {
             nextPhase = pending == "stopping" ? .draining : .starting
         } else if let pid = livePid, pid > 0 {
-            let st = (snap?.status ?? "idle").lowercased()
-            let isDraining = snap?.draining == true
-            if isDraining || st == "draining" {
-                nextPhase = .draining
-            } else if st == "busy" {
-                nextPhase = .busy
-            } else if st == "starting" {
-                nextPhase = .starting
-            } else if st == "error" {
-                nextPhase = .error
-            } else if st == "stopping" {
-                nextPhase = .stopping
+            let snapshotMatchesLivePid = (snap?.pid == nil || snap?.pid == pid)
+            if snapshotMatchesLivePid {
+                let st = (snap?.status ?? "idle").lowercased()
+                let isDraining = snap?.draining == true
+                if isDraining || st == "draining" {
+                    nextPhase = .draining
+                } else if st == "busy" {
+                    nextPhase = .busy
+                } else if st == "starting" {
+                    nextPhase = .starting
+                } else if st == "error" {
+                    nextPhase = .error
+                } else if st == "stopping" {
+                    nextPhase = .stopping
+                } else {
+                    nextPhase = .idle
+                }
             } else {
+                // Ignore stale snapshots belonging to a dead PID so a live daemon never appears stuck in Stopping.
                 nextPhase = .idle
             }
         } else {
@@ -760,7 +837,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let setupScript = resolveSetupScriptPath() {
             cmd = "\"\(setupScript)\" --no-pull --re-enroll"
         } else {
-            cmd = "curl -fsSL https://github.com/dinilsdesktopapps/atax-remote-apps/releases/latest/download/install-atax-remote.sh | bash"
+            cmd = "curl -fsSL https://github.com/dinilmusick/ATAX/releases/latest/download/install-atax-remote.sh | bash"
         }
         let appleScript = "tell application \"Terminal\"\nactivate\ndo script \"\(cmd.replacingOccurrences(of: "\"", with: "\\\""))\"\nend tell"
         let task = Process()
@@ -799,8 +876,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let label = plist.hasSuffix("com.atax.remote.plist") ? "com.atax.remote" : "com.atax.local-worker"
                 process.executableURL = URL(fileURLWithPath: "/bin/bash")
                 if command == "start" {
+                    try? fm.removeItem(atPath: "\(self.workspaceDir)/.atax-remote-drain")
+                    try? fm.removeItem(atPath: "\(self.workspaceDir)/.atax-worker-drain")
                     process.arguments = ["-c", "launchctl bootstrap gui/\(uid) \"\(plist)\" 2>/dev/null || launchctl load -w \"\(plist)\" 2>/dev/null || true; launchctl kickstart -k gui/\(uid)/\(label) 2>/dev/null || true"]
                 } else if command == "restart" {
+                    try? fm.removeItem(atPath: "\(self.workspaceDir)/.atax-remote-drain")
+                    try? fm.removeItem(atPath: "\(self.workspaceDir)/.atax-worker-drain")
                     process.arguments = ["-c", "launchctl kickstart -k gui/\(uid)/\(label) 2>/dev/null || (launchctl unload \"\(plist)\" 2>/dev/null || true; launchctl load -w \"\(plist)\")"]
                 } else {
                     process.arguments = ["-c", "launchctl bootout gui/\(uid)/\(label) 2>/dev/null || launchctl unload \"\(plist)\" 2>/dev/null || true"]
