@@ -447,22 +447,22 @@ test('buildLocalMachineWorkspacePlan & buildFmrlCloudWorkspacePlan enforce cloud
   ]);
   assert.ok(FMRL_EXECUTION_PRIORITY_POLICY.rules.length >= 4);
 
-  // 1. local_machine_cli with online local worker -> selects local_daemon, saves Codespaces tokens
-  const localPlan = buildFmrlCloudWorkspacePlan(accounts, {
+  // 1. local_machine_cli with cloud sandbox + Codespaces + online local worker -> picks Tier 2 cloud_sandbox FIRST
+  const sandboxPlan = buildFmrlCloudWorkspacePlan(accountsWithSandbox, {
     repository: 'dinilmusick/ATAX',
-    branch: 'feat/fmrl-local-worker-priority',
+    branch: 'feat/cloud-first',
     workloadType: 'local_machine_cli',
     localWorkers: onlineWorkers,
   });
-  assert.equal(localPlan.localWorkerFirstReady, true);
-  assert.equal(localPlan.localMachineWorkspace.selectedPlane, 'local_daemon');
-  assert.equal(localPlan.localMachineWorkspace.selectedTier, 'TIER_1_LOCAL_WORKER');
-  assert.equal(localPlan.localMachineWorkspace.codespacesTokensSaved, true);
-  assert.equal(localPlan.localMachineWorkspace.fallbackUsed, false);
-  assert.equal(localPlan.localMachineWorkspace.primaryInvocation.operation, 'atax_compute_local_job_submit');
-  assert.equal(localPlan.localMachineWorkspace.primaryInvocation.input.workerId, 'Monking-MacMini-1-darwin-x64');
-  assert.equal(localPlan.recommendedExecutionRoute.selectedPlane, 'local_daemon');
-  assert.equal(localPlan.recommendedExecutionRoute.codespacesTokensSaved, true);
+  assert.equal(sandboxPlan.cloudFirstReady, true);
+  assert.equal(sandboxPlan.cloud_first_applied, true);
+  assert.equal(sandboxPlan.local_compute_minimized, true);
+  assert.equal(sandboxPlan.localMachineWorkspace.selectedPlane, 'cloud_sandbox');
+  assert.equal(sandboxPlan.localMachineWorkspace.selectedTier, 'TIER_2_CLOUD_SANDBOX');
+  assert.equal(sandboxPlan.localMachineWorkspace.service_tier, 'cloud_sandbox');
+  assert.equal(sandboxPlan.localMachineWorkspace.selectedCloudSandbox.provider, 'daytona');
+  assert.equal(sandboxPlan.localMachineWorkspace.codespacesTokensSaved, true);
+  assert.equal(sandboxPlan.recommendedExecutionRoute.selectedPlane, 'cloud_sandbox');
 
   // 2. local_machine_cli with NO online local worker -> deterministically falls back to GitHub Codespaces
   const fallbackPlan = buildFmrlCloudWorkspacePlan(accounts, {
