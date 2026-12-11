@@ -27,7 +27,7 @@ import {attachContextRef} from './context-contract.mjs';
 import {registerActionContext} from './context-service.mjs';
 import {createModuleTools} from './module-tools.mjs';
 import {getVisualState, getWorkingBrain,
-  getWorkingBrainSummary, listWorkingBrains, getWorkingBrainActiveContext, routeWorkingBrainMounts, listBrains, listWorkingBrainHistory, collectGlobalPromotions} from './visual-store.mjs';
+  getWorkingBrainSummary, listWorkingBrains, getWorkingBrainActiveContext, buildActionMatchedCortexContext, routeWorkingBrainMounts, listBrains, listWorkingBrainHistory, collectGlobalPromotions} from './visual-store.mjs';
 import {createNodeOrchestrator} from './node-orchestrator.mjs';
 import {DUAL_MODALITY_INSTRUCTIONS, withPreemptiveGuidance} from './preemptive-guidance.mjs';
 /** ATAX MCP adapter: stateless JSON-RPC 2.0 / Streamable HTTP, no resident agents. */
@@ -155,6 +155,10 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
       '- When creating or expanding a Brain, design both semantic structure (tags, provenance, confidence) and a clean, non-overlapping visual canvas (titled sticky notes, labeled group boxes, explicit edges).',
       '- Separate verified repository/tool facts from user-stated claims and unknowns.',
       '- Never claim a file, PR, CI check, or Brain element was created, updated, or verified without re-reading the saved state from ATAX.',
+      '',
+      '## 7. Active Second Brain (`_cortex` & `_guidance`) Proactive Persistence',
+      '- Every non-meta MCP tool response includes action-matched `_cortex` context (`activeRuleSets`, `activeMemories`, `activeVisions`, `matchedCapabilities`) and proactive `_cortex.brainActions` + `_guidance.memoryPrompts`.',
+      '- Treat `_cortex.brainActions` as high-signal persistence prompts: store verified discoveries/decisions with `atax_domain_space_memory_store`, record errors or dead-ends immediately with `atax_domain_space_record_failure`, consolidate Working Brain findings via `atax_visual_brain_working_consolidate`, and create or promote a new Brain (`atax_visual_brain_working_create` / `atax_visual_brain_working_promote`) when an uncaptured topic emerges.',
     );
   }
 
@@ -437,6 +441,55 @@ function supabase(env){
   if(!env?.__ledgerDb)throw Error('Canonical Supabase ledger unavailable');
   return env.__ledgerDb;
 }
+const GUIDANCE_UPDATE_DEBOUNCE_MS = 15_000;
+const _guidanceUpdateDebounce = new Map();
+const GUIDANCE_SKIP_TOOLS = new Set([
+  'operations.list',
+  'state.get',
+  'atax_preemptive_guidance_get',
+  'atax_intro_documentation',
+  'atax_client_system_prompt_get',
+]);
+
+function schedulePreemptiveGuidanceUpdate({ db, fetcher, principal, toolName, modality, summary, context, execCtx, env, force = false }) {
+  const allowRemote = fetcher === fetch || fetcher === DEFAULT_FETCHER || Boolean(env?.__enableDurableContextInTest);
+  if (!allowRemote || !db || typeof db.rpc !== 'function' || !principal?.id) return;
+  if (!toolName || GUIDANCE_SKIP_TOOLS.has(toolName)) return;
+  const now = Date.now();
+  const key = String(principal.id);
+  const prev = _guidanceUpdateDebounce.get(key);
+  if (!force && prev && prev.modality === modality && (now - prev.ts) < GUIDANCE_UPDATE_DEBOUNCE_MS) {
+    return;
+  }
+  if (_guidanceUpdateDebounce.size >= 64) _guidanceUpdateDebounce.clear();
+  _guidanceUpdateDebounce.set(key, { ts: now, modality, toolName });
+
+  const task = Promise.resolve()
+    .then(() =>
+      db.rpc('atax_mcp_preemptive_guidance_update_v1', {
+        owner_subject_in: principal.id,
+        tool_name_in: toolName,
+        action_summary_in: String(summary || `${toolName} completed`).slice(0, 480),
+        context_in: context || {},
+      }),
+    )
+    .catch((e) => {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (!/not mocked|unhandled rpc|unexpected rpc/i.test(msg)) {
+        console.warn('[mcp:guidance:update]', msg);
+      }
+    });
+
+  if (typeof execCtx?.waitUntil === 'function') {
+    execCtx.waitUntil(task);
+    return task;
+  }
+  if (env?.__awaitGuidanceUpdateForTest === true) {
+    return task;
+  }
+  return undefined;
+}
+
 async function runCall(name,args,principal,env,fetcher,options={}){
   const match=byName.get(name);
   if(!match)return {isError:true,content:[{type:'text',text:'Unknown tool'}]};
@@ -454,14 +507,64 @@ async function runCall(name,args,principal,env,fetcher,options={}){
     if(spec.type==='object'&&!isObj(val))return {isError:true,content:[{type:'text',text:'Invalid object: '+key}]};
     if(spec.enum&&!spec.enum.includes(val))return {isError:true,content:[{type:'text',text:'Unsupported value: '+key}]};
   }
+  const effectiveToolName = (name.startsWith('atax_module_') && typeof args?.operation === 'string' && args.operation.trim())
+    ? args.operation.trim()
+    : name;
+  const effectiveArgs = (name.startsWith('atax_module_') && isObj(args?.input)) ? args.input : args;
+  const execCtx = options?.execCtx || null;
+  let db = null;
   try{
-    const db=supabase(env,fetcher);
+    db=supabase(env,fetcher);
     const result=await match.invoke(args,db,principal,{env,fetcher});
     if (options && options.skipEnvelope === true) {
       if (result && typeof result === 'object' && result.isError === true) return result;
       return { structuredContent: { result } };
     }
-    if (result && typeof result === 'object' && result.isError === true && Array.isArray(result.content)) return result;
+    if (result && typeof result === 'object' && result.isError === true && Array.isArray(result.content)) {
+      const errText = result.content.map((c) => (typeof c?.text === 'string' ? c.text : '')).filter(Boolean).join(' ') || 'Operation returned error';
+      const safeErrText = scrubSecrets(errText, env).slice(0, 480);
+      let errCortexState = null;
+      try {
+        errCortexState = {
+          workingBrain: getWorkingBrainSummary(),
+          workingBrains: listWorkingBrains(),
+          workingBrainContext: null,
+          actionMatchedContext: buildActionMatchedCortexContext({ toolName: effectiveToolName, args: effectiveArgs, result: { error: safeErrText } }, { maxPerCategory: 3 }),
+          routingSummary: null,
+          brains: listBrains(),
+          episodicHistoryCount: listWorkingBrainHistory().length,
+        };
+      } catch {
+        errCortexState = null;
+      }
+      const errWrapped = withPreemptiveGuidance(
+        effectiveToolName,
+        effectiveArgs,
+        { isError: true, error: safeErrText },
+        { cortexState: errCortexState, errorInfo: { message: safeErrText, statusCode: 400 } },
+      );
+      const pending = schedulePreemptiveGuidanceUpdate({
+        db,
+        fetcher,
+        principal,
+        toolName: effectiveToolName,
+        modality: errWrapped._guidance?.modality || 'error_recovery_and_memory',
+        summary: `FAILED: ${safeErrText}`,
+        context: { scope: match.scope, error: true, workingBrainId: errCortexState?.workingBrain?.id || null },
+        execCtx,
+        env,
+        force: true,
+      });
+      if (pending && env?.__awaitGuidanceUpdateForTest === true) await pending;
+      return {
+        ...result,
+        structuredContent: {
+          ...(result.structuredContent || {}),
+          _guidance: errWrapped._guidance,
+          ...(errWrapped._cortex ? { _cortex: errWrapped._cortex } : {}),
+        },
+      };
+    }
     let queueState = (name === 'atax_query_graph' || (result && typeof result === 'object' && result.metrics && typeof result.metrics === 'object'))
       ? result
       : {};
@@ -477,10 +580,6 @@ async function runCall(name,args,principal,env,fetcher,options={}){
         }
       }
     }
-    const effectiveToolName = (name.startsWith('atax_module_') && typeof args?.operation === 'string' && args.operation.trim())
-      ? args.operation.trim()
-      : name;
-    const effectiveArgs = (name.startsWith('atax_module_') && isObj(args?.input)) ? args.input : args;
     let cortexState = null;
     try {
       const isLightweightMetaOp =
@@ -504,12 +603,19 @@ async function runCall(name,args,principal,env,fetcher,options={}){
       const routingSummary = !skipAutoRoute
         ? routeWorkingBrainMounts({ args: effectiveArgs }, { persist: true })
         : null;
+      const actionMatchedContext = !isLightweightMetaOp
+        ? buildActionMatchedCortexContext(
+            { toolName: effectiveToolName, args: effectiveArgs, result },
+            { maxPerCategory: 4 },
+          )
+        : null;
       cortexState = {
         workingBrain: getWorkingBrainSummary(),
         workingBrains: listWorkingBrains(),
         workingBrainContext: isVisionOrBrainOp
           ? getWorkingBrainActiveContext({ persist: false })
           : null,
+        actionMatchedContext,
         routingSummary,
         brains: listBrains(),
         episodicHistoryCount: listWorkingBrainHistory().length,
@@ -521,6 +627,7 @@ async function runCall(name,args,principal,env,fetcher,options={}){
     let payloadWithRef = wrapped.payload;
     const isEligibleForAutoContextRef =
       effectiveToolName !== 'operations.list' &&
+      effectiveToolName !== 'state.get' &&
       effectiveToolName !== 'atax_context_get' &&
       effectiveToolName !== 'atax_context_action_register' &&
       !payloadWithRef?.context_ref;
@@ -532,13 +639,34 @@ async function runCall(name,args,principal,env,fetcher,options={}){
           actionArgs: effectiveArgs,
           workingBrainId: cortexState?.workingBrain?.id || null,
           principal,
-          db: fetcher === fetch ? db : null,
+          db: (fetcher === fetch || fetcher === DEFAULT_FETCHER || Boolean(env?.__enableDurableContextInTest)) && db && typeof db.rpc === 'function' ? db : null,
           env,
         });
         payloadWithRef = attachContextRef(payloadWithRef, registered.context_ref);
       } catch (ctxErr) {
         console.warn('[mcp:context:register]', ctxErr instanceof Error ? ctxErr.message : String(ctxErr));
       }
+    }
+    const guidanceUpdateTask = schedulePreemptiveGuidanceUpdate({
+      db,
+      fetcher,
+      principal,
+      toolName: effectiveToolName,
+      modality: wrapped._guidance?.modality || 'active_second_brain',
+      summary: wrapped._guidance?.systemNotice || `${effectiveToolName} completed`,
+      context: {
+        scope: match.scope,
+        modality: wrapped._guidance?.modality || 'active_second_brain',
+        workingBrainId: cortexState?.workingBrain?.id || null,
+        recommendedNextCalls: (wrapped._guidance?.recommendedNextCalls || []).slice(0, 3),
+        error: false,
+      },
+      execCtx,
+      env,
+      force: false,
+    });
+    if (guidanceUpdateTask && env?.__awaitGuidanceUpdateForTest === true) {
+      await guidanceUpdateTask;
     }
     const rawText=JSON.stringify(payloadWithRef);
     const safeText=scrubSecrets(rawText,env);
@@ -552,10 +680,50 @@ async function runCall(name,args,principal,env,fetcher,options={}){
   catch(err){
     const rawMessage=err instanceof Error?err.message:String(err||'Canonical operation denied or unavailable');
     const safeMessage=scrubSecrets(rawMessage,env).slice(0,500)||'Canonical operation denied or unavailable';
-    if(fetcher===fetch&&name!=='atax_preemptive_guidance_get'&&name!=='atax_intro_documentation'){
-      try{await db.rpc('atax_mcp_preemptive_guidance_update_v1',{owner_subject_in:principal.id,tool_name_in:name,action_summary_in:'FAILED: '+safeMessage,context_in:{scope:match.scope,error:true}});}catch(e){console.warn('[mcp:guidance:error-update]',e instanceof Error?e.message:String(e));}
+    let errCortexState = null;
+    try {
+      errCortexState = {
+        workingBrain: getWorkingBrainSummary(),
+        workingBrains: listWorkingBrains(),
+        workingBrainContext: null,
+        actionMatchedContext: buildActionMatchedCortexContext({ toolName: effectiveToolName, args: effectiveArgs, result: { error: safeMessage } }, { maxPerCategory: 3 }),
+        routingSummary: null,
+        brains: listBrains(),
+        episodicHistoryCount: listWorkingBrainHistory().length,
+      };
+    } catch {
+      errCortexState = null;
     }
-    return {isError:true,content:[{type:'text',text:safeMessage}]};
+    const errWrapped = withPreemptiveGuidance(
+      effectiveToolName,
+      effectiveArgs,
+      { isError: true, error: safeMessage },
+      { cortexState: errCortexState, errorInfo: { message: safeMessage, statusCode: 500 } },
+    );
+    const pending = schedulePreemptiveGuidanceUpdate({
+      db,
+      fetcher,
+      principal,
+      toolName: effectiveToolName,
+      modality: 'error_recovery_and_memory',
+      summary: 'FAILED: ' + safeMessage,
+      context: { scope: match.scope, error: true, workingBrainId: errCortexState?.workingBrain?.id || null },
+      execCtx,
+      env,
+      force: true,
+    });
+    if (pending && env?.__awaitGuidanceUpdateForTest === true) {
+      await pending;
+    }
+    return {
+      isError:true,
+      content:[{type:'text',text:safeMessage}],
+      structuredContent:{
+        result:{isError:true,error:safeMessage},
+        _guidance:errWrapped._guidance,
+        ...(errWrapped._cortex?{_cortex:errWrapped._cortex}:{}),
+      },
+    };
   }
 }
 const MODULE_TOOLS = createModuleTools({
@@ -571,7 +739,7 @@ function activePublicTools(env) {
   return MODULE_TOOLS;
 }
 
-async function routeRpc(msg,principal,env,fetcher){
+async function routeRpc(msg,principal,env,fetcher,ctx=null){
   if(!isObj(msg)||msg.jsonrpc!=='2.0'||(msg.id!==undefined && !(typeof msg.id==='number'||typeof msg.id==='string'||msg.id===null)))return err(null,-32600,'Invalid request');
   const id=msg.id??null;
   if(typeof msg.method!=='string')return err(id,-32600,'Invalid method');
@@ -589,7 +757,7 @@ async function routeRpc(msg,principal,env,fetcher){
     if(typeof params.name!=='string')return err(id,-32602,'Missing tool name');
     const callable = activePublicTools(env).some((entry) => entry.name === params.name);
     if(!callable)return ok(id,{isError:true,content:[{type:'text',text:'Unknown tool'}]});
-    return ok(id,await runCall(params.name,params.arguments??{},principal,env,fetcher));
+    return ok(id,await runCall(params.name,params.arguments??{},principal,env,fetcher,{execCtx:ctx}));
   }
   if(msg.method==='resources/list')return ok(id,{resources:canonicalOwner(principal,env)?resourceDefs:[]});
   if(msg.method==='resources/templates/list')return ok(id,{resourceTemplates:canonicalOwner(principal,env)?[{uriTemplate:'atax://skills/{slug}',name:'Canonical skill instructions',description:'Current published Supabase skill version',mimeType:'application/json'}]:[]});
@@ -650,9 +818,10 @@ async function routeRpc(msg,principal,env,fetcher){
   }
   return err(id,-32601,'Method not found');
 }
-export function createHandler(fetcher=(u,i)=>fetch(u,i),configLoader=loadMcpRuntimeConfig){
+const DEFAULT_FETCHER=(u,i)=>fetch(u,i);
+export function createHandler(fetcher=DEFAULT_FETCHER,configLoader=loadMcpRuntimeConfig){
   const jwksCache=new Map();
-  async function dispatch(req,env={}){
+  async function dispatch(req,env={},ctx=null){
     const url=new URL(req.url);
     if(url.pathname==='/health'&&req.method==='GET')return json({service:'atax-mcp',status:'ok',protocol:PROTOCOL,databaseTransport:'supabase-data-api'});
     // Claude/Gemini connector discovery: HEAD /mcp -> 200 (server reachability probe)
@@ -729,11 +898,11 @@ export function createHandler(fetcher=(u,i)=>fetch(u,i),configLoader=loadMcpRunt
     let body;try{const source=await req.text();if(encoder.encode(source).length>MAX_BODY_BYTES)return json({error:'Request too large'},413);body=JSON.parse(source);}catch{return json(err(null,-32700,'Parse error'),400);}
     if(Array.isArray(body)&&body.length===0)return json(err(null,-32600,'Empty JSON-RPC batch'),400);
     const batch=Array.isArray(body)?body:[body];if(batch.length>30)return json(err(null,-32600,'Too many batch requests'),400);
-    const results=[];for(const msg of batch){const reply=await routeRpc(msg,principal,env,fetcher);if(reply!==undefined)results.push(reply);}
+    const results=[];for(const msg of batch){const reply=await routeRpc(msg,principal,env,fetcher,ctx);if(reply!==undefined)results.push(reply);}
     if(!results.length)return new Response(null,{status:202,headers:safeHeaders});
     return json(Array.isArray(body)?results:results[0]);
   }
-  return async (req,bootstrapEnv={})=>{
+  return async (req,bootstrapEnv={},ctx=null)=>{
     const path=new URL(req.url).pathname;
     let env={};
     if(path==='/mcp'||path==='/socket'||path==='/api/local-workers'||path.startsWith('/api/local-workers/')||path==='/api/remote'||path.startsWith('/api/remote/')||path==='/.well-known/oauth-protected-resource'||
@@ -742,7 +911,7 @@ export function createHandler(fetcher=(u,i)=>fetch(u,i),configLoader=loadMcpRunt
       try{env=await configLoader(bootstrapEnv);if(typeof bootstrapEnv?.__spawnAndRoamAgents==='function')env.__spawnAndRoamAgents=bootstrapEnv.__spawnAndRoamAgents;if(typeof bootstrapEnv?.__executeTaskWorkflow==='function')env.__executeTaskWorkflow=bootstrapEnv.__executeTaskWorkflow;if(typeof bootstrapEnv?.__isSettingsSessionAuthenticated==='function')env.__isSettingsSessionAuthenticated=bootstrapEnv.__isSettingsSessionAuthenticated;}
       catch(err){console.error('[worker:configLoader]', err);return json({error:'ATAX MCP not configured'},503);}
     }
-    const response=await dispatch(req,env);
+    const response=await dispatch(req,env,ctx);
     console.log('[mcp:req]',req.method,path,response.status);
     const origin=req.headers.get('origin');
     if(!origin||!allowedOrigin(req,env))return response;
