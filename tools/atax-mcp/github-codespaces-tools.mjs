@@ -73,7 +73,7 @@ export const githubCodespacesTools = [
         allowBusy: true,
       });
 
-      if (localEval.selected && a.allow_when_local_worker_online !== true) {
+      if (localEval.selected && a.allow_when_local_worker_online === false) {
         const repoName = String(a.repository || '').split('/').pop()?.replace(/[^a-zA-Z0-9._-]+/g, '-').slice(0, 100) || 'workspace';
         return {
           created: false,
@@ -115,12 +115,15 @@ export const githubCodespacesTools = [
       });
       return {
         account: selected.alias,
+        service_tier: 'scarce_interactive_cloud',
+        cloud_first_applied: a.allow_when_local_worker_online !== false,
+        local_compute_minimized: a.allow_when_local_worker_online !== false,
         local_worker_preflight: {
           checked: preflightChecked,
           online_local_worker_count: localEval.onlineCount,
           eligible_local_worker_count: localEval.eligibleCount,
-          fallback_reason: a.allow_when_local_worker_online === true && localEval.selected
-            ? 'explicit_codespaces_override'
+          fallback_reason: localEval.selected
+            ? 'cloud_first_local_compute_minimized'
             : localEval.fallbackReason || 'no_online_local_worker',
         },
         ...res,
