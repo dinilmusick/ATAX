@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Cloud, Cpu, Loader2, Monitor, Server } from 'lucide-react';
+import { AlertTriangle, Cloud, Cpu, Download, Loader2, Monitor, Server } from 'lucide-react';
+import { AtaxRemoteDownloadModal } from './AtaxRemoteDownloadModal';
 import type {
   ComputeEnvironmentAccount,
   ComputeUsageSnapshot,
@@ -113,6 +114,7 @@ function ComputeProviderIcon({ providerId, fallback }: { providerId: string; fal
 
 export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: ComputeEnvironmentsPanelProps) {
   const [remoteMachines, setRemoteMachines] = useState<LocalComputeWorkerRecord[]>([]);
+  const [downloadModalOpen, setDownloadModalOpen] = useState(false);
   const [accounts, setAccounts] = useState<ComputeEnvironmentAccount[]>([]);
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
   const [remoteError, setRemoteError] = useState<string | null>(null);
@@ -274,7 +276,16 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
             {enabledAccounts.length} connected cloud/CI account{enabledAccounts.length === 1 ? '' : 's'}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            data-testid="download-atax-remote-button"
+            onClick={() => setDownloadModalOpen(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xs text-xs font-semibold border border-[var(--atax-theme-accent)]/60 bg-[var(--atax-theme-accent)]/15 text-[var(--atax-theme-node-text)] hover:bg-[var(--atax-theme-accent)] hover:text-[#0A0F14] transition-colors"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Download ATAX Remote
+          </button>
           {loading && <Loader2 className="w-4 h-4 text-[var(--atax-theme-accent)] animate-spin" />}
           <Cpu className="w-4 h-4 text-[var(--atax-theme-accent)]" />
         </div>
@@ -304,6 +315,10 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
           </div>
         )}
       </div>
+      <AtaxRemoteDownloadModal
+        open={downloadModalOpen}
+        onClose={() => setDownloadModalOpen(false)}
+      />
     </section>
   );
 }
