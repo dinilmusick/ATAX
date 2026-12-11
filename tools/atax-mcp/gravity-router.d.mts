@@ -149,6 +149,11 @@ export function selectBestAccountForCapability(
   capability: string;
   selected: RoutingCandidateResult | null;
   candidates: RoutingCandidateResult[];
+  service_tier: string | null;
+  gross_provider_pool: GrossProviderPool | null;
+  gross_provider_pools: Record<string, GrossProviderPool>;
+  cloud_first_applied: boolean;
+  local_compute_minimized: boolean;
   evaluatedAt: string;
 };
 
@@ -177,6 +182,11 @@ export function routeComputeExecution(
   capability: string;
   selected: RoutingCandidateResult | null;
   candidates: RoutingCandidateResult[];
+  service_tier: string | null;
+  gross_provider_pool: GrossProviderPool | null;
+  gross_provider_pools: Record<string, GrossProviderPool>;
+  cloud_first_applied: boolean;
+  local_compute_minimized: boolean;
   evaluatedAt: string;
   contractValidated: Record<string, unknown>;
 };
