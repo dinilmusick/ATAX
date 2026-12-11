@@ -541,23 +541,23 @@ export const FMRL_PLANES = Object.freeze({
     id: 'preview_deploy',
     label: 'Preview Build & Deploy Plane',
     capability: 'deploy',
-    providers: ['cloudflare', 'vercel', 'fly', 'render', 'northflank', 'railway', 'koyeb'],
-    description: 'Deploys ephemeral preview branches and serverless/container builds across rotated Cloudflare, Vercel, Fly.io, Render, Northflank, Railway, and Koyeb accounts with account-agnostic env sync.',
+    providers: ['cloudflare', 'vercel', 'render', 'huggingface', 'snapdeploy', 'koyeb', 'fly', 'northflank', 'railway'],
+    description: 'Deploys ephemeral preview branches and serverless/container builds across Tier 1 abundant serverless/container providers (Cloudflare, Vercel, Render, Hugging Face Spaces, SnapDeploy, Koyeb) and Tier 2 sandboxes (Fly.io, Northflank, Railway) with account-agnostic env sync.',
   },
   preview_database: {
     id: 'preview_database',
     label: 'Ephemeral Preview Database Plane',
     capability: 'storage',
-    providers: ['neon', 'supabase'],
-    description: 'Provisions isolated per-branch preview databases via Neon serverless Postgres branching or Supabase preview branches, bypassing maxed-out free-tier accounts automatically.',
+    providers: ['neon', 'supabase', 'turso'],
+    description: 'Provisions isolated per-branch preview databases via Neon serverless Postgres branching, Supabase preview branches, or Turso ephemeral SQLite/libSQL databases.',
   },
   cloud_shell_debug: {
     id: 'cloud_shell_debug',
-    label: 'Cloud Shell, Ephemeral Workspace & Browser Debug Plane',
+    label: 'Cloud Sandbox, Interactive Shell & Browser Debug Plane',
     capability: 'cloud_shell',
     fallbackCapability: 'containers',
-    providers: ['google_cloud', 'fly', 'render', 'northflank', 'railway', 'koyeb', 'cloudflare'],
-    description: 'Provides interactive Google Cloud Shell, ephemeral Fly.io/Render/Northflank/Railway dev containers, and headless Chromium browser debugging without a local machine.',
+    providers: ['daytona', 'modal', 'e2b', 'blaxel', 'fly', 'northflank', 'railway', 'huggingface', 'snapdeploy', 'render', 'koyeb', 'google_cloud', 'oracle_cloud', 'cloudflare'],
+    description: 'Prioritizes Tier 2 cloud sandboxes (Daytona, Modal, E2B, Blaxel, Fly, Northflank, Railway) before Tier 3 scarce interactive cloud (Google Cloud Shell, Oracle Cloud VM), plus Cloudflare headless browser debugging.',
   },
   ai_repair: {
     id: 'ai_repair',
@@ -568,10 +568,10 @@ export const FMRL_PLANES = Object.freeze({
   },
 });
 
-const DEFAULT_PREVIEW_PROVIDERS = ['cloudflare', 'vercel', 'fly', 'render', 'northflank', 'railway', 'koyeb'];
-const DEFAULT_DB_PROVIDERS = ['neon', 'supabase'];
-const DEFAULT_WORKSPACE_PROVIDERS = ['fly', 'render', 'northflank', 'railway', 'koyeb'];
-const DEFAULT_DEBUG_PROVIDERS = ['google_cloud', 'fly', 'render', 'northflank', 'railway', 'cloudflare'];
+const DEFAULT_PREVIEW_PROVIDERS = ['cloudflare', 'vercel', 'render', 'huggingface', 'snapdeploy', 'koyeb', 'fly', 'northflank', 'railway'];
+const DEFAULT_DB_PROVIDERS = ['neon', 'supabase', 'turso'];
+const DEFAULT_WORKSPACE_PROVIDERS = ['daytona', 'modal', 'e2b', 'blaxel', 'fly', 'northflank', 'railway', 'huggingface', 'snapdeploy', 'render', 'koyeb'];
+const DEFAULT_DEBUG_PROVIDERS = ['daytona', 'modal', 'e2b', 'blaxel', 'fly', 'northflank', 'railway', 'google_cloud', 'oracle_cloud', 'render', 'cloudflare'];
 const DEFAULT_INFERENCE_PROVIDERS = ['google', 'groq', 'cerebras', 'huggingface', 'together', 'nvidia', 'openrouter'];
 
 function summarizeSelection(sel) {
@@ -580,6 +580,9 @@ function summarizeSelection(sel) {
     provider: sel.provider,
     alias: sel.alias,
     weight: sel.weight,
+    service_tier: sel.service_tier ?? null,
+    pool_abundance_factor: sel.pool_abundance_factor ?? 1.0,
+    gross_provider_pool: sel.gross_provider_pool ?? null,
     remaining_native_quota: sel.remaining_native_quota ?? null,
     quota_total: sel.quota_total ?? null,
     unit: sel.unit ?? 'units',
