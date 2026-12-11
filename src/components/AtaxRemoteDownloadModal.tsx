@@ -40,7 +40,7 @@ interface DownloadsCatalogResponse {
   downloads: RemoteDownloadOption[];
 }
 
-const DEFAULT_REPO = 'dinilsdesktopapps/atax-remote-apps';
+const DEFAULT_REPO = 'dinilmusick/ATAX';
 const DEFAULT_BASE = `https://github.com/${DEFAULT_REPO}/releases/latest/download`;
 const DEFAULT_CLI_URL = `${DEFAULT_BASE}/install-atax-remote.sh`;
 const DEFAULT_CLI_CMD = `curl -fsSL ${DEFAULT_CLI_URL} | bash`;
