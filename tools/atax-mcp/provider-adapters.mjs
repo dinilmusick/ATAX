@@ -956,6 +956,112 @@ export async function fetchProviderUsageSnapshot(
     );
   }
 
+  if (provider === 'backblaze_b2') {
+    const keyId = String(accountId || meta.key_id || '').trim();
+    if (keyId && token) {
+      const basic = typeof btoa === 'function'
+        ? btoa(`${keyId}:${token}`)
+        : Buffer.from(`${keyId}:${token}`).toString('base64');
+      const { res, data } = await fetchJsonWithTimeout(fetcher, 'https://api.backblazeb2.com/b2api/v3/b2_authorize_account', {
+        method: 'GET',
+        headers: {
+          authorization: `Basic ${basic}`,
+          accept: 'application/json',
+        },
+      });
+      if (res?.ok && data?.accountId) {
+        return normalizeUsageSnapshot(
+          {
+            capability: cap,
+            quota_total: 10,
+            quota_used: null,
+            quota_remaining: null,
+            unit: 'gb_storage',
+            observed_at: nowIso,
+            source: 'backblaze_b2_authorize_api',
+            confidence: 'unavailable',
+            note: `Backblaze B2 account ${data.accountId} authorized; 10 GB free storage tier.`,
+          },
+          manifest
+        );
+      }
+    }
+    return normalizeUsageSnapshot(
+      {
+        capability: cap,
+        quota_total: 10,
+        quota_used: null,
+        quota_remaining: null,
+        unit: 'gb_storage',
+        observed_at: nowIso,
+        source: 'backblaze_b2_configured',
+        confidence: 'unavailable',
+        note: 'Backblaze B2 credentials configured; provide Application Key ID + Key for live authorization probe.',
+      },
+      manifest
+    );
+  }
+
+  if (provider === 'tigris') {
+    const endpoint = String(meta.s3_endpoint || 'https://fly.storage.tigris.dev').trim();
+    return normalizeUsageSnapshot(
+      {
+        capability: cap,
+        quota_total: 5,
+        quota_used: null,
+        quota_remaining: null,
+        unit: 'gb_storage',
+        observed_at: nowIso,
+        source: 'tigris_s3_configured',
+        confidence: 'unavailable',
+        note: `Tigris Data S3-compatible storage configured (${endpoint}); 5 GB free tier with zero egress.`,
+      },
+      manifest
+    );
+  }
+
+  if (provider === 'firebase') {
+    const projectId = String(accountId || meta.project_id || '').trim();
+    if (projectId && token) {
+      const { res, data } = await fetchJsonWithTimeout(
+        fetcher,
+        `https://storage.googleapis.com/storage/v1/b?project=${encodeURIComponent(projectId)}`,
+        { method: 'GET', headers }
+      );
+      if (res?.ok) {
+        const buckets = Array.isArray(data?.items) ? data.items : [];
+        return normalizeUsageSnapshot(
+          {
+            capability: cap,
+            quota_total: 5,
+            quota_used: null,
+            quota_remaining: null,
+            unit: 'gb_storage',
+            observed_at: nowIso,
+            source: 'firebase_storage_buckets_api',
+            confidence: 'unavailable',
+            note: `Firebase project ${projectId}: ${buckets.length} Cloud Storage bucket(s) accessible (5 GB Spark free).`,
+          },
+          manifest
+        );
+      }
+    }
+    return normalizeUsageSnapshot(
+      {
+        capability: cap,
+        quota_total: 5,
+        quota_used: null,
+        quota_remaining: null,
+        unit: 'gb_storage',
+        observed_at: nowIso,
+        source: 'firebase_storage_configured',
+        confidence: 'unavailable',
+        note: 'Firebase Storage configured; provide Firebase Project ID + OAuth access token to list buckets.',
+      },
+      manifest
+    );
+  }
+
   if (provider === 'oracle_cloud') {
     const region = String(meta.region || 'us-ashburn-1').trim();
     const tenancyId = String(meta.tenancy_id || accountId || '').trim();
