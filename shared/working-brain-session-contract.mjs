@@ -111,10 +111,17 @@ export function computeWorkingBrainCriticalPathDeadline({
 
   const byId = new Map(rows.map((v) => [String(v.id), v]));
   const durationOf = (v) => {
-    const raw = v.estimatedDurationMs ?? v.duration_ms
-      ?? (Number.isFinite(Number(v.durationMinutes ?? v.duration_minutes)) ? Number(v.durationMinutes ?? v.duration_minutes) * 60000 : null);
-    const n = Number(raw);
-    return Number.isFinite(n) && n >= 0 ? n : null;
+    const rawMs = v.estimatedDurationMs ?? v.duration_ms;
+    if (rawMs !== undefined && rawMs !== null && rawMs !== '') {
+      const n = Number(rawMs);
+      return Number.isFinite(n) && n >= 0 ? n : null;
+    }
+    const rawMin = v.durationMinutes ?? v.duration_minutes;
+    if (rawMin !== undefined && rawMin !== null && rawMin !== '') {
+      const n = Number(rawMin);
+      return Number.isFinite(n) && n >= 0 ? n * 60000 : null;
+    }
+    return null;
   };
   const depsOf = (v) => {
     const deps = Array.isArray(v.dependsOn) ? v.dependsOn : Array.isArray(v.depends_on) ? v.depends_on : [];
