@@ -58,6 +58,21 @@ export interface ComputeRequestContract {
   useFmrlForGithubPrivate?: boolean;
   forceFmrl?: boolean;
   mode?: string;
+  requiresLocalOnly?: boolean;
+  ignoreServiceTier?: boolean;
+}
+
+export interface GrossProviderPool {
+  provider: string;
+  service_tier: string;
+  unit: string;
+  configured_accounts: number;
+  eligible_accounts: number;
+  accounts_with_known_remaining: number;
+  gross_quota_total: number | null;
+  gross_quota_remaining: number | null;
+  gross_quota_used: number | null;
+  pool_abundance_factor: number;
 }
 
 export interface RoutingCandidateResult {
@@ -67,6 +82,9 @@ export interface RoutingCandidateResult {
   accountId: string | null;
   identity: string | null;
   capability: string;
+  service_tier?: string;
+  pool_abundance_factor?: number;
+  gross_provider_pool?: GrossProviderPool | null;
   eligible: boolean;
   weight: number;
   fitScore: number;
@@ -116,6 +134,11 @@ export function computeCapabilityWeight(
   eligibility: ReturnType<typeof evaluateCapabilityEligibility>,
   request?: ComputeRequestContract
 ): number;
+
+export function computeGrossProviderPools(
+  candidates?: Array<Record<string, unknown>>,
+  capability?: string | null
+): Record<string, GrossProviderPool>;
 
 export function selectBestAccountForCapability(
   accounts: Array<Record<string, unknown>>,
