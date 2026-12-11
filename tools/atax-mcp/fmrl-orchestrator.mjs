@@ -1147,9 +1147,15 @@ export function buildFmrlCloudWorkspacePlan(
           workloadType: 'local_machine_cli',
           selectedPlane: localMachineWorkspace.selectedPlane,
           selectedTier: localMachineWorkspace.selectedTier,
+          service_tier: localMachineWorkspace.service_tier,
+          gross_provider_pool: localMachineWorkspace.gross_provider_pool,
+          cloud_first_applied: localMachineWorkspace.cloud_first_applied,
+          local_compute_minimized: localMachineWorkspace.local_compute_minimized,
           codespacesTokensSaved: localMachineWorkspace.codespacesTokensSaved,
           fallbackUsed: localMachineWorkspace.fallbackUsed,
           fallbackReason: localMachineWorkspace.fallbackReason,
+          selectedCloudSandbox: localMachineWorkspace.selectedCloudSandbox,
+          selectedScarceInteractiveCloud: localMachineWorkspace.selectedScarceInteractiveCloud,
           selectedLocalWorker: localMachineWorkspace.selectedLocalWorker,
           invocation: localMachineWorkspace.primaryInvocation,
           fallbackInvocation: localMachineWorkspace.fallbackInvocation,
@@ -1163,24 +1169,36 @@ export function buildFmrlCloudWorkspacePlan(
                 ? 'github_actions'
                 : ciDecision.selected?.provider
                   ? 'external_ci'
-                  : localMachineWorkspace.selectedPlane === 'local_daemon'
-                    ? 'local_daemon'
-                    : 'none',
+                  : localMachineWorkspace.selectedPlane === 'cloud_sandbox'
+                    ? 'cloud_sandbox'
+                    : localMachineWorkspace.selectedPlane === 'local_daemon'
+                      ? 'local_daemon'
+                      : 'none',
           selectedTier: ciDecision.selected
             ? ciDecision.tier
-            : localMachineWorkspace.selectedPlane === 'local_daemon'
-              ? 'TIER_LOCAL_WORKER_CI_FALLBACK'
-              : 'NONE_ELIGIBLE',
+            : localMachineWorkspace.selectedPlane === 'cloud_sandbox'
+              ? 'TIER_2_CLOUD_SANDBOX'
+              : localMachineWorkspace.selectedPlane === 'local_daemon'
+                ? 'TIER_4_LOCAL_COMPUTE'
+                : 'NONE_ELIGIBLE',
+          service_tier: ciDecision.selected
+            ? ciDecision.service_tier || 'abundant_ci'
+            : localMachineWorkspace.service_tier,
+          gross_provider_pool: ciDecision.selected
+            ? ciDecision.gross_provider_pool || ciDecision.selected?.gross_provider_pool || null
+            : localMachineWorkspace.gross_provider_pool,
+          cloud_first_applied: true,
+          local_compute_minimized: ciDecision.selected ? true : localMachineWorkspace.local_compute_minimized,
           codespacesTokensSaved: true,
           codespacesDisallowedForStandardCi: true,
-          fallbackUsed: !ciDecision.selected && localMachineWorkspace.selectedPlane === 'local_daemon',
+          fallbackUsed: !ciDecision.selected && (localMachineWorkspace.selectedPlane === 'cloud_sandbox' || localMachineWorkspace.selectedPlane === 'local_daemon'),
           fallbackReason: !ciDecision.selected && localMachineWorkspace.selectedPlane === 'local_daemon'
-            ? 'no_ci_provider_available_using_local_worker'
+            ? 'no_ci_or_cloud_sandbox_available_using_local_worker'
             : null,
           selectedAccount: summarizeSelection(ciDecision.selected),
           invocation: ciDecision.selected
             ? stages[0].mcpInvocation
-            : localMachineWorkspace.selectedPlane === 'local_daemon'
+            : localMachineWorkspace.selectedPlane !== 'none'
               ? localMachineWorkspace.primaryInvocation
               : null,
           localMachineCliPlane: localMachineWorkspace.selectedPlane,
