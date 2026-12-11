@@ -802,3 +802,112 @@ test('Vault-brokered git-auth endpoint resolves verified GitHub token for enroll
   assert.equal(nonGhData.authenticated, false);
   assert.equal(nonGhData.extraHeader, undefined);
 });
+
+test('11. Scoped public gateway ingress allows only declared webhook/callback subpaths without ATAX auth', async () => {
+  const badRoot = validateEndpointDeclaration({ name: 'http', localPort: 5678, publicPathPrefixes: ['/'] });
+  assert.equal(badRoot.valid, false);
+  const badTrav = validateEndpointDeclaration({ name: 'http', localPort: 5678, publicPathPrefixes: ['/webhook/../admin'] });
+  assert.equal(badTrav.valid, false);
+
+  const good = validateEndpointDeclaration({
+    name: 'http',
+    localPort: 5678,
+    publicPathPrefixes: ['/webhook/', '/rest/oauth2-credential/callback'],
+  });
+  assert.equal(good.valid, true);
+  assert.deepEqual(good.endpoint.publicPathPrefixes, ['/webhook/', '/rest/oauth2-credential/callback']);
+
+  assert.equal(isPublicGatewaySubpathAllowed('/webhook/whatsapp-cloud?hub.challenge=123', { metadata: { publicPathPrefixes: ['/webhook/'] } }), true);
+  assert.equal(isPublicGatewaySubpathAllowed('/rest/oauth2-credential/callback?code=abc', { metadata: { publicPathPrefixes: ['/rest/oauth2-credential/callback'] } }), true);
+  assert.equal(isPublicGatewaySubpathAllowed('/api/v1/workflows', { metadata: { publicPathPrefixes: ['/webhook/'] } }), false);
+  assert.equal(isPublicGatewaySubpathAllowed('/webhook/%2e%2e/api/v1/workflows', { metadata: { publicPathPrefixes: ['/webhook/'] } }), false);
+
+  const env = makeEnv();
+  const workerStore = createLocalWorkerStore(env, fetch);
+  const controlStore = createRemoteControlStore(env, fetch);
+  await workerStore.registerWorker({ workerId: 'mac-mini-1', hostname: 'm1', platform: 'darwin', arch: 'x64' });
+  await controlStore.updateDesiredConfig('mac-mini-1', {
+    accessMode: 'trusted_machine',
+    endpointExposurePolicy: { enabled: true, authMode: 'atax_authenticated', allowLocalhostOnly: true, requireHealthCheck: true },
+  });
+  const app = await controlStore.deployAppInstance({
+    appId: 'n8n-orchestrator',
+    workerId: 'mac-mini-1',
+    repoUrl: 'https://github.com/n8n-io/n8n-nodes-starter.git',
+    startCmd: 'n8n start',
+    port: 5678,
+    declaredEndpoints: [
+      {
+        name: 'http',
+        localPort: 5678,
+        basePath: '/',
+        healthPath: '/healthz',
+        publicPathPrefixes: ['/webhook/', '/rest/oauth2-credential/callback'],
+      },
+    ],
+  });
+  await controlStore.registerEndpoint('mac-mini-1', {
+    instanceId: app.instance_id,
+    name: 'http',
+    localPort: 5678,
+    basePath: '/',
+    healthPath: '/healthz',
+    verified: true,
+    healthStatus: 'healthy',
+  });
+
+  const unsub = workerStore.subscribe((ev) => {
+    if (ev.table === 'atax_remote_gateway_request') {
+      controlStore.completeGatewayResponse(ev.record.workerId, ev.record.requestId, {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        bodyBase64: Buffer.from(JSON.stringify({ ok: true, path: ev.record.path })).toString('base64'),
+      });
+    }
+  });
+
+  try {
+    const authenticate = async (req) => ({
+      authenticated: req.headers.get('authorization') === 'Bearer owner-secret',
+      principal: req.headers.get('authorization') === 'Bearer owner-secret' ? { id: 'owner-1', authMethod: 'shared' } : null,
+    });
+
+    const pubRes = await handleLocalWorkerRequest(
+      new Request('https://atax.example/api/remote/gateway/n8n-orchestrator/webhook/whatsapp-cloud?hub.challenge=xyz', {
+        method: 'GET',
+      }),
+      env,
+      fetch,
+      authenticate,
+      null
+    );
+    assert.equal(pubRes.status, 200);
+    assert.equal(pubRes.headers.get('x-atax-gateway-auth'), 'public_scoped');
+    const pubBody = await pubRes.json();
+    assert.equal(pubBody.path, '/webhook/whatsapp-cloud?hub.challenge=xyz');
+
+    const privBlocked = await handleLocalWorkerRequest(
+      new Request('https://atax.example/api/remote/gateway/n8n-orchestrator/api/v1/workflows', { method: 'GET' }),
+      env,
+      fetch,
+      authenticate,
+      null
+    );
+    assert.equal(privBlocked.status, 401);
+
+    const privOk = await handleLocalWorkerRequest(
+      new Request('https://atax.example/api/remote/gateway/n8n-orchestrator/api/v1/workflows', {
+        method: 'GET',
+        headers: { authorization: 'Bearer owner-secret' },
+      }),
+      env,
+      fetch,
+      authenticate,
+      null
+    );
+    assert.equal(privOk.status, 200);
+    assert.equal(privOk.headers.get('x-atax-gateway-auth'), 'authenticated');
+  } finally {
+    unsub();
+  }
+});
