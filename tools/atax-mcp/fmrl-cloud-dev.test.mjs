@@ -464,24 +464,49 @@ test('buildLocalMachineWorkspacePlan & buildFmrlCloudWorkspacePlan enforce cloud
   assert.equal(sandboxPlan.localMachineWorkspace.codespacesTokensSaved, true);
   assert.equal(sandboxPlan.recommendedExecutionRoute.selectedPlane, 'cloud_sandbox');
 
-  // 2. local_machine_cli with NO online local worker -> deterministically falls back to GitHub Codespaces
-  const fallbackPlan = buildFmrlCloudWorkspacePlan(accounts, {
+  // 2. local_machine_cli with NO cloud sandbox but Codespaces + online local worker -> picks Tier 3 Codespaces (minimizes local compute)
+  const codespacesPlan = buildFmrlCloudWorkspacePlan(accountsWithoutSandbox, {
     repository: 'dinilmusick/ATAX',
-    branch: 'feat/fmrl-local-worker-priority',
+    branch: 'feat/cloud-first',
     requiresLocalMachine: true,
-    localWorkers: [],
+    localWorkers: onlineWorkers,
   });
-  assert.equal(fallbackPlan.localWorkerFirstReady, false);
-  assert.equal(fallbackPlan.localMachineWorkspace.selectedPlane, 'github_codespaces');
-  assert.equal(fallbackPlan.localMachineWorkspace.selectedTier, 'TIER_2_GITHUB_CODESPACES');
-  assert.equal(fallbackPlan.localMachineWorkspace.codespacesTokensSaved, false);
-  assert.equal(fallbackPlan.localMachineWorkspace.fallbackUsed, true);
-  assert.equal(fallbackPlan.localMachineWorkspace.fallbackReason, 'no_online_local_worker');
-  assert.equal(fallbackPlan.recommendedExecutionRoute.selectedPlane, 'github_codespaces');
-  assert.equal(fallbackPlan.recommendedExecutionRoute.invocation.operation, 'atax_github_codespace_create');
+  assert.equal(codespacesPlan.cloud_first_applied, true);
+  assert.equal(codespacesPlan.local_compute_minimized, true);
+  assert.equal(codespacesPlan.localMachineWorkspace.selectedPlane, 'github_codespaces');
+  assert.equal(codespacesPlan.localMachineWorkspace.selectedTier, 'TIER_3_SCARCE_INTERACTIVE_CLOUD');
+  assert.equal(codespacesPlan.localMachineWorkspace.service_tier, 'scarce_interactive_cloud');
+  assert.equal(codespacesPlan.localMachineWorkspace.fallbackUsed, true);
+  assert.equal(codespacesPlan.recommendedExecutionRoute.selectedPlane, 'github_codespaces');
+  assert.equal(codespacesPlan.recommendedExecutionRoute.invocation.operation, 'atax_github_codespace_create');
 
-  // 3. local_machine_cli with explicit forceCodespaces -> selects Codespaces with explicit_codespaces_override
-  const forcedPlan = buildLocalMachineWorkspacePlan(accounts, {
+  // 3. Explicit requiresLocalOnly: true pins Tier 4 local_daemon even when cloud sandboxes & Codespaces exist
+  const pinnedLocalPlan = buildFmrlCloudWorkspacePlan(accountsWithSandbox, {
+    repository: 'dinilmusick/ATAX',
+    branch: 'feat/local-only',
+    requiresLocalOnly: true,
+    localWorkers: onlineWorkers,
+  });
+  assert.equal(pinnedLocalPlan.localWorkerFirstReady, true);
+  assert.equal(pinnedLocalPlan.cloud_first_applied, false);
+  assert.equal(pinnedLocalPlan.local_compute_minimized, false);
+  assert.equal(pinnedLocalPlan.localMachineWorkspace.selectedPlane, 'local_daemon');
+  assert.equal(pinnedLocalPlan.localMachineWorkspace.selectedTier, 'TIER_4_LOCAL_COMPUTE_PINNED');
+  assert.equal(pinnedLocalPlan.localMachineWorkspace.primaryInvocation.operation, 'atax_compute_local_job_submit');
+  assert.equal(pinnedLocalPlan.localMachineWorkspace.primaryInvocation.input.workerId, 'Monking-MacMini-1-darwin-x64');
+
+  // 4. local_machine_cli with NO cloud options at all -> falls back to Tier 4 local_daemon
+  const localFallbackPlan = buildLocalMachineWorkspacePlan([], {
+    repository: 'dinilmusick/ATAX',
+    localWorkers: onlineWorkers,
+  });
+  assert.equal(localFallbackPlan.selectedPlane, 'local_daemon');
+  assert.equal(localFallbackPlan.selectedTier, 'TIER_4_LOCAL_COMPUTE');
+  assert.equal(localFallbackPlan.fallbackUsed, true);
+  assert.equal(localFallbackPlan.fallbackReason, 'no_cloud_sandbox_or_interactive_cloud_available');
+
+  // 5. local_machine_cli with explicit forceCodespaces -> selects Codespaces with explicit_codespaces_override
+  const forcedPlan = buildLocalMachineWorkspacePlan(accountsWithSandbox, {
     repository: 'dinilmusick/ATAX',
     localWorkers: onlineWorkers,
     forceCodespaces: true,
@@ -489,8 +514,8 @@ test('buildLocalMachineWorkspacePlan & buildFmrlCloudWorkspacePlan enforce cloud
   assert.equal(forcedPlan.selectedPlane, 'github_codespaces');
   assert.equal(forcedPlan.fallbackReason, 'explicit_codespaces_override');
 
-  // 4. ci_standard with both local workers and Codespaces available -> routes strictly to CI (CircleCI), never Codespaces
-  const ciPlan = buildFmrlCloudWorkspacePlan(accounts, {
+  // 6. ci_standard with both local workers and Codespaces available -> routes strictly to Tier 1 CI (CircleCI), never Codespaces
+  const ciPlan = buildFmrlCloudWorkspacePlan(accountsWithSandbox, {
     repository: 'dinilmusick/ATAX',
     branch: 'main',
     workloadType: 'ci_standard',
@@ -499,6 +524,7 @@ test('buildLocalMachineWorkspacePlan & buildFmrlCloudWorkspacePlan enforce cloud
   assert.equal(ciPlan.recommendedExecutionRoute.workloadType, 'ci_standard');
   assert.equal(ciPlan.recommendedExecutionRoute.selectedPlane, 'external_ci');
   assert.equal(ciPlan.recommendedExecutionRoute.selectedAccount.provider, 'circleci');
+  assert.equal(ciPlan.recommendedExecutionRoute.service_tier, 'abundant_ci');
   assert.equal(ciPlan.recommendedExecutionRoute.codespacesDisallowedForStandardCi, true);
   assert.equal(ciPlan.recommendedExecutionRoute.codespacesTokensSaved, true);
 });
