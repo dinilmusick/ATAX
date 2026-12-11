@@ -438,33 +438,131 @@ export function computeCapabilityWeight(account, capability, eligibility, reques
   return Math.max(0, Number(rawWeight.toFixed(4)));
 }
 
+/**
+ * Aggregate gross service-level capacity across all configured eligible accounts
+ * of each provider. Providers with 0 configured accounts are naturally absent.
+ */
+export function computeGrossProviderPools(candidates = [], capability = null) {
+  const byProvider = new Map();
+  for (const cand of Array.isArray(candidates) ? candidates : []) {
+    if (!cand || !cand.provider) continue;
+    const prov = String(cand.provider).toLowerCase();
+    const serviceTier = cand.service_tier || resolveServiceTier(prov, capability || cand.capability || null);
+    let pool = byProvider.get(prov);
+    if (!pool) {
+      pool = {
+        provider: prov,
+        service_tier: serviceTier,
+        unit: cand.unit || 'units',
+        configured_accounts: 0,
+        eligible_accounts: 0,
+        accounts_with_known_remaining: 0,
+        gross_quota_total: 0,
+        gross_quota_remaining: 0,
+        gross_quota_used: 0,
+        _hasTotal: false,
+        _hasRemaining: false,
+        _hasUsed: false,
+      };
+      byProvider.set(prov, pool);
+    }
+    pool.configured_accounts += 1;
+    if (cand.eligible && cand.weight > 0) {
+      pool.eligible_accounts += 1;
+      if (typeof cand.quota_total === 'number' && Number.isFinite(cand.quota_total)) {
+        pool.gross_quota_total = Number((pool.gross_quota_total + cand.quota_total).toFixed(4));
+        pool._hasTotal = true;
+      }
+      if (typeof cand.remaining_native_quota === 'number' && Number.isFinite(cand.remaining_native_quota)) {
+        pool.gross_quota_remaining = Number((pool.gross_quota_remaining + cand.remaining_native_quota).toFixed(4));
+        pool.accounts_with_known_remaining += 1;
+        pool._hasRemaining = true;
+      }
+      if (typeof cand.quota_used === 'number' && Number.isFinite(cand.quota_used)) {
+        pool.gross_quota_used = Number((pool.gross_quota_used + cand.quota_used).toFixed(4));
+        pool._hasUsed = true;
+      }
+    }
+  }
+
+  const pools = {};
+  for (const [prov, pool] of byProvider.entries()) {
+    const eligibleCount = pool.eligible_accounts;
+    const grossTotal = pool._hasTotal ? pool.gross_quota_total : null;
+    const grossRemaining = pool._hasRemaining ? pool.gross_quota_remaining : null;
+    const grossUsed = pool._hasUsed ? pool.gross_quota_used : null;
+    let abundanceFactor = 1.0;
+    if (eligibleCount > 1) {
+      const ratioBonus =
+        grossTotal !== null && grossTotal > 0 && grossRemaining !== null
+          ? 0.05 * Math.max(0, Math.min(1, grossRemaining / grossTotal))
+          : 0;
+      abundanceFactor = Math.min(1.6, Number((1 + 0.18 * Math.log2(eligibleCount) + ratioBonus).toFixed(4)));
+    }
+    pools[prov] = {
+      provider: prov,
+      service_tier: pool.service_tier,
+      unit: pool.unit,
+      configured_accounts: pool.configured_accounts,
+      eligible_accounts: eligibleCount,
+      accounts_with_known_remaining: pool.accounts_with_known_remaining,
+      gross_quota_total: grossTotal,
+      gross_quota_remaining: grossRemaining,
+      gross_quota_used: grossUsed,
+      pool_abundance_factor: abundanceFactor,
+    };
+  }
+  return pools;
+}
+
 export function selectBestAccountForCapability(accounts = [], capability, request = {}, nowMs = Date.now()) {
-  const candidates = (Array.isArray(accounts) ? accounts : []).map((account) => {
-    const eligibility = evaluateCapabilityEligibility(account, capability, request, nowMs);
-    const weight = computeCapabilityWeight(account, capability, eligibility, request);
-    const manifest = getProviderManifest(account.provider);
+  const baseCandidates = (Array.isArray(accounts) ? accounts : [])
+    .filter((account) => account && account.provider && account.alias)
+    .map((account) => {
+      const eligibility = evaluateCapabilityEligibility(account, capability, request, nowMs);
+      const baseWeight = computeCapabilityWeight(account, capability, eligibility, request);
+      const manifest = getProviderManifest(account.provider);
+      const serviceTier = resolveServiceTier(account.provider, capability);
+      return {
+        provider: account.provider,
+        providerLabel: manifest?.label || account.provider,
+        alias: account.alias,
+        accountId: account.accountId ?? null,
+        identity: account.verifiedIdentity ?? account.identity ?? account.accountId ?? null,
+        capability,
+        service_tier: serviceTier,
+        eligible: eligibility.eligible,
+        base_weight: baseWeight,
+        weight: baseWeight,
+        fitScore: eligibility.fitScore,
+        reasons: eligibility.reasons,
+        reason: eligibility.eligible ? 'eligible' : eligibility.reasons.join('; '),
+        remaining_native_quota: eligibility.usage?.quota_remaining ?? null,
+        quota_total: eligibility.usage?.quota_total ?? null,
+        quota_used: eligibility.usage?.quota_used ?? null,
+        unit: eligibility.usage?.unit ?? manifest?.quota_unit ?? 'units',
+        reset_at: eligibility.usage?.reset_at ?? null,
+        confidence: eligibility.usage?.confidence ?? 'unavailable',
+        health_state: account?.health?.state || eligibility.usage?.health_state || 'healthy',
+        dispatch_count: Number(account?.allocationStats?.dispatchCount || 0),
+        contract: eligibility.contract,
+        usage: eligibility.usage,
+      };
+    });
+
+  const grossProviderPools = computeGrossProviderPools(baseCandidates, capability);
+  const candidates = baseCandidates.map((cand) => {
+    const pool = grossProviderPools[String(cand.provider).toLowerCase()] || null;
+    const abundanceFactor = !request.explicitAccount && pool ? pool.pool_abundance_factor : 1.0;
+    const finalWeight =
+      cand.eligible && cand.base_weight > 0
+        ? Math.max(0, Number((cand.base_weight * abundanceFactor).toFixed(4)))
+        : 0;
     return {
-      provider: account.provider,
-      providerLabel: manifest?.label || account.provider,
-      alias: account.alias,
-      accountId: account.accountId ?? null,
-      identity: account.verifiedIdentity ?? account.identity ?? account.accountId ?? null,
-      capability,
-      eligible: eligibility.eligible,
-      weight,
-      fitScore: eligibility.fitScore,
-      reasons: eligibility.reasons,
-      reason: eligibility.eligible ? 'eligible' : eligibility.reasons.join('; '),
-      remaining_native_quota: eligibility.usage?.quota_remaining ?? null,
-      quota_total: eligibility.usage?.quota_total ?? null,
-      quota_used: eligibility.usage?.quota_used ?? null,
-      unit: eligibility.usage?.unit ?? manifest?.quota_unit ?? 'units',
-      reset_at: eligibility.usage?.reset_at ?? null,
-      confidence: eligibility.usage?.confidence ?? 'unavailable',
-      health_state: account?.health?.state || eligibility.usage?.health_state || 'healthy',
-      dispatch_count: Number(account?.allocationStats?.dispatchCount || 0),
-      contract: eligibility.contract,
-      usage: eligibility.usage,
+      ...cand,
+      weight: finalWeight,
+      pool_abundance_factor: abundanceFactor,
+      gross_provider_pool: pool,
     };
   });
 
