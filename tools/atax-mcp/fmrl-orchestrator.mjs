@@ -706,6 +706,8 @@ export function buildCodespacesWorkspacePlan(
   );
   return {
     executionPlane: 'github_codespaces',
+    service_tier: 'scarce_interactive_cloud',
+    gross_provider_pool: selection.gross_provider_pool || null,
     distinctFrom: ['github_actions', 'github_fmrl'],
     selectedAccount: summarizeSelection(selection.selected),
     failoverChain: selection.failoverChain.slice(1, 5).map(summarizeSelection),
@@ -791,6 +793,7 @@ export function buildFmrlCloudWorkspacePlan(
     localWorkers = [],
     workloadType = 'auto',
     requiresLocalMachine = false,
+    requiresLocalOnly = false,
     requiredCapabilities = [],
     requiredPlatform = null,
     requiredArch = null,
@@ -1117,6 +1120,7 @@ export function buildFmrlCloudWorkspacePlan(
     requiredPlatform,
     requiredArch,
     allowBusyLocalWorkerQueue,
+    requiresLocalOnly,
     forceCodespaces,
     rotatorState,
     nowMs,
@@ -1126,11 +1130,12 @@ export function buildFmrlCloudWorkspacePlan(
     ...localMachineWorkspace.codespacesFallback,
     preferredLocalWorkerAvailable: localMachineWorkspace.selectedPlane === 'local_daemon',
     recommendedPlane: localMachineWorkspace.selectedPlane,
-    codespacesRole: 'fallback_when_no_local_worker_available',
+    service_tier: localMachineWorkspace.service_tier,
+    codespacesRole: 'scarce_interactive_fallback_after_cloud_sandboxes',
   };
 
   const normalizedWorkload =
-    workloadType === 'local_machine_cli' || requiresLocalMachine === true
+    workloadType === 'local_machine_cli' || requiresLocalMachine === true || requiresLocalOnly === true
       ? 'local_machine_cli'
       : workloadType === 'ci_standard'
         ? 'ci_standard'
