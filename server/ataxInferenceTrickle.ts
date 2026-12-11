@@ -30,6 +30,12 @@ const resolveUnifiedCredentialFn = (
 ).resolveUnifiedCredential;
 import { loadMcpRuntimeConfig } from '../tools/atax-mcp/ledger-config.mjs';
 import { recordWorkerUsage } from './ataxWorkerBalancer';
+import {
+  executeTargetedAgentHandoff,
+  isTargetedHandoffTrigger,
+  type HandoffSocketType,
+  type TargetedHandoffTriggerPayload,
+} from './agentHandoffRunner';
 import { INFERENCE_PROVIDER_IDS, configuredInferenceAccounts, executeWeightedInference } from '../tools/atax-mcp/inference-tools.mjs';
 import { listInferenceModels, fetchProviderUsageSnapshot } from '../tools/atax-mcp/provider-adapters.mjs';
 import {
@@ -331,6 +337,100 @@ export async function executeAtaxWorkTrigger(
   const triggerId = String(trigger.trigger_id || '');
   const triggerType = String(trigger.trigger_type || 'inference.execute');
   const triggerStartedAt = Date.now();
+
+  if (isTargetedHandoffTrigger({ trigger_type: triggerType, payload })) {
+    if (!triggerId) {
+      return { ok: false, triggerId, error: 'Missing trigger_id for work_socket_handoff' };
+    }
+    try {
+      await db.rpc('atax_work_trigger_start_v1', {
+        trigger_id_in: triggerId,
+        worker_id_in: workerId,
+      });
+
+      const socketType = String(payload.socketType || trigger.work_socket_type || 'task').toLowerCase() as HandoffSocketType;
+      const socketId = String(payload.socketId || trigger.work_socket_id || '');
+      const rootSocketType = String(payload.rootSocketType || trigger.root_socket_type || socketType).toLowerCase() as HandoffSocketType;
+      const rootSocketId = String(payload.rootSocketId || trigger.root_socket_id || socketId);
+      const rawModel = (payload.modelSelection && typeof payload.modelSelection === 'object'
+        ? payload.modelSelection
+        : {}) as Record<string, unknown>;
+      const rawPeriodic = (payload.periodicAttendance && typeof payload.periodicAttendance === 'object'
+        ? payload.periodicAttendance
+        : {}) as Record<string, unknown>;
+
+      const handoffPayload: TargetedHandoffTriggerPayload = {
+        handoffId: String(payload.handoffId || trigger.handoff_id || triggerId),
+        socketType,
+        socketId,
+        rootSocketType,
+        rootSocketId,
+        modelSelection: {
+          selectionStrategy: rawModel.selectionStrategy === 'explicit_model' ? 'explicit_model' : 'auto_best_fit',
+          providerId: typeof rawModel.providerId === 'string' ? rawModel.providerId : null,
+          modelId: typeof rawModel.modelId === 'string' ? rawModel.modelId : null,
+          accountAlias: typeof rawModel.accountAlias === 'string' ? rawModel.accountAlias : null,
+        },
+        periodicAttendance: {
+          enabled: rawPeriodic.enabled === undefined ? true : Boolean(rawPeriodic.enabled),
+          cascadeChildren: rawPeriodic.cascadeChildren === undefined ? true : Boolean(rawPeriodic.cascadeChildren),
+          maxCycles: Number(rawPeriodic.maxCycles ?? 5),
+          maxAgents: Number(rawPeriodic.maxAgents ?? 2),
+          leaseSeconds: Number(rawPeriodic.leaseSeconds ?? 300),
+          priority: (rawPeriodic.priority === 'critical' || rawPeriodic.priority === 'high' || rawPeriodic.priority === 'low' ? rawPeriodic.priority : 'normal'),
+        },
+        actorId: String(payload.actorId || payload.requestedByPrincipal || 'work-trigger-handoff'),
+        reason: typeof payload.reason === 'string' ? payload.reason : undefined,
+        cycleDepth: Number(payload.cycleDepth ?? trigger.cycle_depth ?? 0),
+        triggerId,
+      };
+
+      const dispatchResult = await executeTargetedAgentHandoff(
+        { ...env, __controlPlaneDb: db, __fetcher: fetcher },
+        handoffPayload,
+      );
+      const durationMs = Math.max(0, Date.now() - triggerStartedAt);
+      await db.rpc('atax_work_trigger_finish_v1', {
+        trigger_id_in: triggerId,
+        worker_id_in: workerId,
+        success_in: dispatchResult.ok,
+        error_in: dispatchResult.ok ? null : { message: dispatchResult.error || 'Targeted handoff failed' },
+        metadata_in: {
+          triggerType,
+          handoffId: dispatchResult.handoffId,
+          decomposedChildCount: dispatchResult.decomposedChildCount,
+          enqueuedFollowUpTriggers: dispatchResult.enqueuedFollowUpTriggers,
+          durationMs,
+        },
+      }).catch(() => undefined);
+      await recordWorkerUsage(db, workerId, {
+        triggerId,
+        usageUnits: 1,
+        durationMs,
+        metadata: { triggerType, success: dispatchResult.ok },
+      }).catch(() => undefined);
+      return {
+        ok: dispatchResult.ok,
+        triggerId,
+        providerId: dispatchResult.modelUsed?.providerId,
+        accountAlias: dispatchResult.modelUsed?.accountAlias,
+        modelId: dispatchResult.modelUsed?.modelId,
+        completion: JSON.stringify(dispatchResult),
+        error: dispatchResult.error,
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Targeted handoff trigger failed';
+      const durationMs = Math.max(0, Date.now() - triggerStartedAt);
+      await db.rpc('atax_work_trigger_finish_v1', {
+        trigger_id_in: triggerId,
+        worker_id_in: workerId,
+        success_in: false,
+        error_in: { message },
+        metadata_in: { triggerType, durationMs },
+      }).catch(() => undefined);
+      return { ok: false, triggerId, error: message };
+    }
+  }
 
   if (triggerType === 'quota.refresh') {
     if (!triggerId) {
