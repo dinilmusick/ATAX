@@ -295,6 +295,7 @@ export function buildLocalMachineWorkspacePlan(
     requiredPlatform = null,
     requiredArch = null,
     allowBusyLocalWorkerQueue = true,
+    requiresLocalOnly = false,
     forceCodespaces = false,
     machine = 'basicLinux32gb',
     idleTimeoutMinutes = CODESPACES_FREE_TIER_QUOTA.default_idle_timeout_minutes,
@@ -302,6 +303,43 @@ export function buildLocalMachineWorkspacePlan(
     nowMs = Date.now(),
   } = {},
 ) {
+  // Tier 2: Cloud Agent Sandboxes (Daytona, Modal, E2B, Blaxel, Fly, Northflank, Railway)
+  const sandboxShellSel = selectRotatedAccount(
+    accounts,
+    'cloud_shell',
+    {
+      operationClass: 'operate',
+      allowedProviders: [...CLOUD_SANDBOX_PROVIDERS],
+      preferredProviders: [...CLOUD_SANDBOX_PROVIDERS],
+    },
+    { state: rotatorState, nowMs },
+  );
+  const sandboxContainerSel = sandboxShellSel.selected
+    ? sandboxShellSel
+    : selectRotatedAccount(
+        accounts,
+        'containers',
+        {
+          operationClass: 'operate',
+          allowedProviders: [...CLOUD_SANDBOX_PROVIDERS],
+          preferredProviders: [...CLOUD_SANDBOX_PROVIDERS],
+        },
+        { state: rotatorState, nowMs },
+      );
+  const cloudSandboxSel = sandboxContainerSel.selected
+    ? sandboxContainerSel
+    : selectRotatedAccount(
+        accounts,
+        'compute',
+        {
+          operationClass: 'operate',
+          allowedProviders: [...CLOUD_SANDBOX_PROVIDERS],
+          preferredProviders: [...CLOUD_SANDBOX_PROVIDERS],
+        },
+        { state: rotatorState, nowMs },
+      );
+
+  // Tier 3: Scarce Interactive Cloud (GitHub Codespaces, Google Cloud Shell, Oracle Cloud VM)
   const codespacesPlan = buildCodespacesWorkspacePlan(accounts, {
     repository,
     branch,
@@ -311,7 +349,30 @@ export function buildLocalMachineWorkspacePlan(
     rotatorState,
     nowMs,
   });
+  const scarceCloudShellSel = selectRotatedAccount(
+    accounts,
+    'cloud_shell',
+    {
+      operationClass: 'operate',
+      allowedProviders: ['google_cloud'],
+      preferredProviders: ['google_cloud'],
+    },
+    { state: rotatorState, nowMs },
+  );
+  const scarceVmSel = scarceCloudShellSel.selected
+    ? scarceCloudShellSel
+    : selectRotatedAccount(
+        accounts,
+        'vm',
+        {
+          operationClass: 'operate',
+          allowedProviders: ['oracle_cloud'],
+          preferredProviders: ['oracle_cloud'],
+        },
+        { state: rotatorState, nowMs },
+      );
 
+  // Tier 4: Local Compute (minimized; fallback or explicit requiresLocalOnly)
   const localEval = selectBestLocalWorker(localWorkers, {
     requiredCapabilities,
     requiredPlatform,
