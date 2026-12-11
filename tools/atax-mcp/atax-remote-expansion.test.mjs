@@ -11,6 +11,8 @@ import {
   buildIsolatedAppEnv,
   evaluateEffectiveConfiguration,
   isValidAppStateTransition,
+  isPublicGatewaySubpathAllowed,
+  validateEndpointDeclaration,
   selectHealthyEndpointInstance,
   validateAppDeploySpec,
   validateDesiredRemoteConfig,
