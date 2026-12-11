@@ -14,18 +14,76 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OS_NAME="$(uname -s)"
-LABEL="com.atax.local-worker"
-PLIST_PATH="${HOME}/Library/LaunchAgents/${LABEL}.plist"
 LOG_DIR="${HOME}/Library/Logs"
 SERVICE_NAME="atax-local-worker.service"
 TOKEN_FILE="${HOME}/.atax-worker-token"
 
-ATAX_WORKSPACE_DIR="${ATAX_WORKSPACE_DIR:-${HOME}/atax-workspaces}"
+REMOTE_PLIST="${HOME}/Library/LaunchAgents/com.atax.remote.plist"
+LEGACY_PLIST="${HOME}/Library/LaunchAgents/com.atax.local-worker.plist"
+
+read_plist_env() {
+  local plist_file="$1"
+  local key="$2"
+  [[ -f "${plist_file}" ]] || return 1
+  if [[ -x "/usr/libexec/PlistBuddy" ]]; then
+    /usr/libexec/PlistBuddy -c "Print :EnvironmentVariables:${key}" "${plist_file}" 2>/dev/null || return 1
+    return 0
+  fi
+  return 1
+}
+
+read_plist_prop() {
+  local plist_file="$1"
+  local key="$2"
+  [[ -f "${plist_file}" ]] || return 1
+  if [[ -x "/usr/libexec/PlistBuddy" ]]; then
+    /usr/libexec/PlistBuddy -c "Print :${key}" "${plist_file}" 2>/dev/null || return 1
+    return 0
+  fi
+  return 1
+}
+
+if [[ -n "${ATAX_LAUNCHD_LABEL:-}" ]]; then
+  LABEL="${ATAX_LAUNCHD_LABEL}"
+elif [[ "${OS_NAME}" == "Darwin" && -f "${REMOTE_PLIST}" ]]; then
+  LABEL="com.atax.remote"
+elif [[ "${OS_NAME}" == "Darwin" && -f "${LEGACY_PLIST}" ]]; then
+  LABEL="com.atax.local-worker"
+else
+  LABEL="com.atax.remote"
+fi
+PLIST_PATH="${HOME}/Library/LaunchAgents/${LABEL}.plist"
+
+PLIST_WORKSPACE_DIR="$(read_plist_env "${PLIST_PATH}" "ATAX_WORKSPACE_DIR" || true)"
+ATAX_WORKSPACE_DIR="${ATAX_WORKSPACE_DIR:-${PLIST_WORKSPACE_DIR:-${HOME}/atax-workspaces}}"
 ATAX_SERVER_URL="${ATAX_SERVER_URL:-https://atax.dextro1n1laevo.workers.dev}"
 ATAX_SERVER_URLS="${ATAX_SERVER_URLS:-https://atax.dextro1n1laevo.workers.dev,https://atax.todadjp.workers.dev}"
-DRAIN_FILE="${ATAX_DRAIN_FILE:-${ATAX_WORKSPACE_DIR}/.atax-worker-drain}"
-PID_FILE="${ATAX_PID_FILE:-${ATAX_WORKSPACE_DIR}/.atax-worker.pid}"
-STATE_FILE="${ATAX_STATE_FILE:-${ATAX_WORKSPACE_DIR}/.atax-worker-state.json}"
+
+if [[ "${LABEL}" == "com.atax.remote" ]]; then
+  DEFAULT_DRAIN_NAME=".atax-remote-drain"
+  DEFAULT_PID_NAME=".atax-remote.pid"
+  DEFAULT_STATE_NAME=".atax-remote-state.json"
+  DEFAULT_OUT_LOG="${LOG_DIR}/atax-remote.log"
+  DEFAULT_ERR_LOG="${LOG_DIR}/atax-remote.err.log"
+else
+  DEFAULT_DRAIN_NAME=".atax-worker-drain"
+  DEFAULT_PID_NAME=".atax-worker.pid"
+  DEFAULT_STATE_NAME=".atax-worker-state.json"
+  DEFAULT_OUT_LOG="${LOG_DIR}/atax-local-worker.log"
+  DEFAULT_ERR_LOG="${LOG_DIR}/atax-local-worker.err.log"
+fi
+
+PLIST_DRAIN_FILE="$(read_plist_env "${PLIST_PATH}" "ATAX_DRAIN_FILE" || true)"
+PLIST_PID_FILE="$(read_plist_env "${PLIST_PATH}" "ATAX_PID_FILE" || true)"
+PLIST_STATE_FILE="$(read_plist_env "${PLIST_PATH}" "ATAX_STATE_FILE" || true)"
+PLIST_OUT_LOG="$(read_plist_prop "${PLIST_PATH}" "StandardOutPath" || true)"
+PLIST_ERR_LOG="$(read_plist_prop "${PLIST_PATH}" "StandardErrorPath" || true)"
+
+DRAIN_FILE="${ATAX_DRAIN_FILE:-${PLIST_DRAIN_FILE:-${ATAX_WORKSPACE_DIR}/${DEFAULT_DRAIN_NAME}}}"
+PID_FILE="${ATAX_PID_FILE:-${PLIST_PID_FILE:-${ATAX_WORKSPACE_DIR}/${DEFAULT_PID_NAME}}}"
+STATE_FILE="${ATAX_STATE_FILE:-${PLIST_STATE_FILE:-${ATAX_WORKSPACE_DIR}/${DEFAULT_STATE_NAME}}}"
+OUT_LOG="${PLIST_OUT_LOG:-${DEFAULT_OUT_LOG}}"
+ERR_LOG="${PLIST_ERR_LOG:-${DEFAULT_ERR_LOG}}"
 
 SYSTEM_MODE=false
 FORCE_STOP=false
@@ -58,9 +116,9 @@ while [[ $# -gt 0 ]]; do
       ;;
     --workspace)
       ATAX_WORKSPACE_DIR="${2:-${ATAX_WORKSPACE_DIR}}"
-      DRAIN_FILE="${ATAX_WORKSPACE_DIR}/.atax-worker-drain"
-      PID_FILE="${ATAX_WORKSPACE_DIR}/.atax-worker.pid"
-      STATE_FILE="${ATAX_WORKSPACE_DIR}/.atax-worker-state.json"
+      DRAIN_FILE="${ATAX_WORKSPACE_DIR}/${DEFAULT_DRAIN_NAME}"
+      PID_FILE="${ATAX_WORKSPACE_DIR}/${DEFAULT_PID_NAME}"
+      STATE_FILE="${ATAX_WORKSPACE_DIR}/${DEFAULT_STATE_NAME}"
       shift 2
       ;;
     -h|--help)
@@ -121,7 +179,7 @@ service_installed() {
 service_running() {
   if [[ "${OS_NAME}" == "Darwin" ]]; then
     local line
-    line="$(launchctl list 2>/dev/null | awk -v label="${LABEL}" '$3 == label { print }' || true)"
+    line="$(launchctl list 2>/dev/null | awk -v label="${LABEL}" '$3 == label && $1 ~ /^[0-9]+$/ { print }' || true)"
     [[ -n "${line}" ]] && return 0
     read_pid >/dev/null 2>&1 && return 0
     return 1
@@ -165,13 +223,31 @@ start_service() {
     local pid status
     pid="$(read_pid || true)"
     status="$(read_state_field status)"
-    echo "ATAX local worker is already running${pid:+ (pid ${pid})}${status:+ [status: ${status}]}."
-    return 0
+    if [[ "${status}" == "stopping" || "${status}" == "offline" ]]; then
+      for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        if ! service_running; then
+          break
+        fi
+        sleep 1
+      done
+    fi
+    if service_running; then
+      pid="$(read_pid || true)"
+      status="$(read_state_field status)"
+      echo "ATAX local worker is already running${pid:+ (pid ${pid})}${status:+ [status: ${status}]}."
+      return 0
+    fi
   fi
 
   echo "==> Starting ATAX local worker..."
   if [[ "${OS_NAME}" == "Darwin" ]]; then
-    launchctl load -w "${PLIST_PATH}"
+    local uid
+    uid="$(id -u)"
+    if launchctl print "gui/${uid}/${LABEL}" >/dev/null 2>&1; then
+      launchctl kickstart "gui/${uid}/${LABEL}"
+    else
+      launchctl bootstrap "gui/${uid}" "${PLIST_PATH}" 2>/dev/null || launchctl load -w "${PLIST_PATH}"
+    fi
   elif [[ "${OS_NAME}" == "Linux" ]]; then
     if [[ "${SYSTEM_MODE}" == "true" ]]; then
       sudo systemctl start "${SERVICE_NAME}"
@@ -250,14 +326,29 @@ stop_service() {
   fi
 
   if [[ "${OS_NAME}" == "Darwin" ]]; then
-    if [[ -f "${PLIST_PATH}" ]]; then
-      launchctl unload "${PLIST_PATH}" 2>/dev/null || true
-    fi
-    local pid
+    local uid pid did_bootout=false
+    uid="$(id -u)"
     pid="$(read_pid || true)"
-    if [[ -n "${pid}" ]]; then
+    if launchctl print "gui/${uid}/${LABEL}" >/dev/null 2>&1; then
+      launchctl bootout "gui/${uid}/${LABEL}" 2>/dev/null || launchctl unload "${PLIST_PATH}" 2>/dev/null || true
+      did_bootout=true
+    elif [[ -f "${PLIST_PATH}" ]]; then
+      launchctl unload "${PLIST_PATH}" 2>/dev/null || true
+      did_bootout=true
+    fi
+    if [[ "${did_bootout}" != "true" && -n "${pid}" ]]; then
       kill -TERM "${pid}" 2>/dev/null || true
-      sleep 1
+    fi
+    if [[ -n "${pid}" ]]; then
+      local stop_wait=0
+      while kill -0 "${pid}" 2>/dev/null && (( stop_wait < 40 )); do
+        sleep 0.5
+        stop_wait=$(( stop_wait + 1 ))
+      done
+      if kill -0 "${pid}" 2>/dev/null && [[ "${FORCE_STOP}" == "true" ]]; then
+        kill -TERM "${pid}" 2>/dev/null || true
+        sleep 1
+      fi
     fi
   elif [[ "${OS_NAME}" == "Linux" ]]; then
     if [[ "${SYSTEM_MODE}" == "true" ]]; then
@@ -332,8 +423,8 @@ show_status() {
 
 show_logs() {
   if [[ "${OS_NAME}" == "Darwin" ]]; then
-    local out_log="${LOG_DIR}/atax-local-worker.log"
-    local err_log="${LOG_DIR}/atax-local-worker.err.log"
+    local out_log="${OUT_LOG}"
+    local err_log="${ERR_LOG}"
     if [[ "${FOLLOW_LOGS}" == "true" ]]; then
       tail -n 50 -f "${out_log}" "${err_log}"
     else

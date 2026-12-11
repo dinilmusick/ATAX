@@ -155,6 +155,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        refreshStateAndUI()
+        showDropdownMenu()
+        return true
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         refreshTimer?.invalidate()
         refreshTimer = nil
@@ -556,7 +562,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             accentColor = NSColor.systemOrange
             isTemplate = false
             labelText = ""
-            tip = "ATAX Remote · Starting…"
+            tip = transitionInFlight == "restarting" ? "ATAX Remote · Restarting…" : "ATAX Remote · Starting…"
         case .draining, .stopping:
             symbolName = "hourglass.circle.fill"
             accentColor = NSColor.systemOrange
@@ -598,6 +604,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Click Handling (Left or Right click opens clean menu)
 
     @objc private func handleStatusBarClick(_ sender: AnyObject?) {
+        showDropdownMenu()
+    }
+
+    private func showDropdownMenu() {
         rebuildMenu()
         statusItem.menu = menu
         statusItem.button?.performClick(nil)
@@ -636,7 +646,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             statusTitle = "Busy"
             statusIcon = menuIcon("gearshape.2.fill", color: NSColor.systemBlue)
         case .starting:
-            statusTitle = "Starting…"
+            statusTitle = transitionInFlight == "restarting" ? "Restarting…" : "Starting…"
             statusIcon = menuIcon("arrow.triangle.2.circlepath.circle.fill", color: NSColor.systemOrange)
         case .draining, .stopping:
             statusTitle = "Stopping…"
@@ -851,7 +861,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func runWorkerCtl(command: String, extraArgs: [String] = []) {
+        if transitionInFlight != nil {
+            return
+        }
         let fm = FileManager.default
+        let previousPid = self.readLivePid(snapshot: self.snapshot)
         if command == "start" {
             transitionInFlight = "starting"
             postNotification(title: "ATAX Remote", subtitle: "Starting…")
@@ -859,7 +873,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             transitionInFlight = "stopping"
             postNotification(title: "ATAX Remote", subtitle: "Stopping cleanly…")
         } else {
-            transitionInFlight = "starting"
+            transitionInFlight = "restarting"
             postNotification(title: "ATAX Remote", subtitle: "Restarting…")
         }
         refreshStateAndUI()
@@ -878,13 +892,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if command == "start" {
                     try? fm.removeItem(atPath: "\(self.workspaceDir)/.atax-remote-drain")
                     try? fm.removeItem(atPath: "\(self.workspaceDir)/.atax-worker-drain")
-                    process.arguments = ["-c", "launchctl bootstrap gui/\(uid) \"\(plist)\" 2>/dev/null || launchctl load -w \"\(plist)\" 2>/dev/null || true; launchctl kickstart -k gui/\(uid)/\(label) 2>/dev/null || true"]
+                    process.arguments = ["-c", "if launchctl print \"gui/\(uid)/\(label)\" >/dev/null 2>&1; then launchctl kickstart \"gui/\(uid)/\(label)\"; else launchctl bootstrap \"gui/\(uid)\" \"\(plist)\" 2>/dev/null || launchctl load -w \"\(plist)\"; fi"]
                 } else if command == "restart" {
                     try? fm.removeItem(atPath: "\(self.workspaceDir)/.atax-remote-drain")
                     try? fm.removeItem(atPath: "\(self.workspaceDir)/.atax-worker-drain")
-                    process.arguments = ["-c", "launchctl kickstart -k gui/\(uid)/\(label) 2>/dev/null || (launchctl unload \"\(plist)\" 2>/dev/null || true; launchctl load -w \"\(plist)\")"]
+                    process.arguments = ["-c", "if launchctl print \"gui/\(uid)/\(label)\" >/dev/null 2>&1; then launchctl kickstart -k \"gui/\(uid)/\(label)\"; else launchctl bootstrap \"gui/\(uid)\" \"\(plist)\" 2>/dev/null || launchctl load -w \"\(plist)\"; fi"]
                 } else {
-                    process.arguments = ["-c", "launchctl bootout gui/\(uid)/\(label) 2>/dev/null || launchctl unload \"\(plist)\" 2>/dev/null || true"]
+                    process.arguments = ["-c", "launchctl bootout \"gui/\(uid)/\(label)\" 2>/dev/null || launchctl unload \"\(plist)\" 2>/dev/null || true"]
                 }
             } else if let ctl = ctlPath, fm.fileExists(atPath: ctl) {
                 process.executableURL = URL(fileURLWithPath: "/bin/bash")
@@ -927,17 +941,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 errMsg = error.localizedDescription
             }
 
+            if ok {
+                if command == "start" || command == "restart" {
+                    // Wait off the main thread for launchd/daemon respawn and fresh state before clearing transitionInFlight.
+                    let deadline = Date().addingTimeInterval(20.0)
+                    while Date() < deadline {
+                        if let pid = self.readLivePid(snapshot: nil), pid > 0 {
+                            let snap = self.readSnapshot(preferredPid: pid)
+                            let st = (snap?.status ?? "").lowercased()
+                            let snapMatches = (snap?.pid == nil || snap?.pid == pid)
+                            let isShuttingDown = snapMatches && (st == "stopping" || st == "offline" || st == "drained")
+                            if command == "start" {
+                                if !isShuttingDown { break }
+                            } else if let prev = previousPid {
+                                if pid != prev && !isShuttingDown { break }
+                            } else if !isShuttingDown {
+                                break
+                            }
+                        }
+                        Thread.sleep(forTimeInterval: 0.15)
+                    }
+                } else if command == "stop" {
+                    let deadline = Date().addingTimeInterval(15.0)
+                    while Date() < deadline {
+                        if self.readLivePid(snapshot: nil) == nil {
+                            break
+                        }
+                        Thread.sleep(forTimeInterval: 0.15)
+                    }
+                }
+            }
+
             DispatchQueue.main.async {
                 self.transitionInFlight = nil
                 self.refreshStateAndUI()
                 if ok {
                     switch command {
                     case "start":
-                        self.postNotification(title: "ATAX Remote", subtitle: "Online")
+                        self.postNotification(
+                            title: "ATAX Remote",
+                            subtitle: self.phase == .offline ? "Start requested — check Logs if still offline" : "Online"
+                        )
                     case "stop":
-                        self.postNotification(title: "ATAX Remote", subtitle: "Stopped")
+                        self.postNotification(
+                            title: "ATAX Remote",
+                            subtitle: self.phase == .offline ? "Stopped" : "Still stopping…"
+                        )
                     case "restart":
-                        self.postNotification(title: "ATAX Remote", subtitle: "Restarted")
+                        let msg: String
+                        if self.phase == .offline {
+                            msg = "Restart failed — check Logs"
+                        } else if self.phase == .stopping || self.phase == .draining {
+                            msg = "Still restarting…"
+                        } else {
+                            msg = "Restarted"
+                        }
+                        self.postNotification(title: "ATAX Remote", subtitle: msg)
                     default:
                         break
                     }

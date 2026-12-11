@@ -873,3 +873,101 @@ test('GET /api/remote/downloads reports honest availability and macOS script fal
   assert.equal(byId.android.available, false);
   assert.equal(byId.android.downloadUrl, null);
 });
+
+test('atax-local-worker fails git-checkout when git pull --ff-only cannot advance and supports detached SHA checkouts', async () => {
+  const env = makeTestEnv();
+  const handler = createHandler(fetch, async () => env);
+  const { port, close: closeServer } = await startStreamingTestServer(handler, env);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atax-local-worker-gitpull-'));
+  const upstreamRepo = path.join(tmpDir, 'upstream-repo');
+  const workspaceDir = path.join(tmpDir, 'workspaces');
+  fs.mkdirSync(upstreamRepo, { recursive: true });
+
+  execFileSync('git', ['init', '-b', 'main'], { cwd: upstreamRepo });
+  execFileSync('git', ['config', 'user.email', 'test@atax.local'], { cwd: upstreamRepo });
+  execFileSync('git', ['config', 'user.name', 'ATAX Test'], { cwd: upstreamRepo });
+  fs.writeFileSync(path.join(upstreamRepo, 'version.txt'), 'v1\n');
+  execFileSync('git', ['add', '.'], { cwd: upstreamRepo });
+  execFileSync('git', ['commit', '-m', 'v1'], { cwd: upstreamRepo });
+  const v1Sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: upstreamRepo, encoding: 'utf8' }).trim();
+
+  const daemon = spawn('node', [path.resolve('local-worker/atax-local-worker.mjs')], {
+    env: {
+      ...process.env,
+      ATAX_SERVER_URL: `http://127.0.0.1:${port}`,
+      ATAX_WORKER_TOKEN: env.ATAX_LOCAL_WORKER_TOKEN,
+      ATAX_WORKER_ID: 'git-pull-guard-worker',
+      ATAX_WORKSPACE_DIR: workspaceDir,
+      ATAX_POLL_INTERVAL_MS: '1000',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+
+  const waitForJob = async (store, jobId) => {
+    const waitStart = Date.now();
+    while (Date.now() - waitStart < 10_000) {
+      const cur = await store.getJob(jobId);
+      if (cur && ['succeeded', 'failed', 'cancelled'].includes(cur.status)) return cur;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    return null;
+  };
+
+  try {
+    const start = Date.now();
+    while (Date.now() - start < 8000) {
+      if (env.__localWorkerMemoryStore.workers.has('git-pull-guard-worker')) break;
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    assert.ok(env.__localWorkerMemoryStore.workers.has('git-pull-guard-worker'));
+
+    const { createLocalWorkerStore } = await import('./local-worker-store.mjs');
+    const store = createLocalWorkerStore(env);
+
+    // 1. Initial clone on main succeeds
+    const job1 = await store.submitJob({
+      repoUrl: upstreamRepo,
+      repoName: 'pull-guard-app',
+      ref: 'main',
+      workerId: 'git-pull-guard-worker',
+      steps: [{ name: 'check', cmd: 'cat version.txt' }],
+    });
+    const res1 = await waitForJob(store, job1.job_id);
+    assert.equal(res1?.status, 'succeeded');
+
+    // 2. Dirty working copy + new upstream commit must fail git-checkout instead of silently building stale code
+    fs.writeFileSync(path.join(workspaceDir, 'pull-guard-app', 'version.txt'), 'dirty\n');
+    fs.writeFileSync(path.join(upstreamRepo, 'version.txt'), 'v2\n');
+    execFileSync('git', ['add', '.'], { cwd: upstreamRepo });
+    execFileSync('git', ['commit', '-m', 'v2'], { cwd: upstreamRepo });
+
+    const job2 = await store.submitJob({
+      repoUrl: upstreamRepo,
+      repoName: 'pull-guard-app',
+      ref: 'main',
+      workerId: 'git-pull-guard-worker',
+      steps: [{ name: 'check', cmd: 'cat version.txt' }],
+    });
+    const res2 = await waitForJob(store, job2.job_id);
+    assert.equal(res2?.status, 'failed');
+    assert.match(res2?.error || '', /Git checkout failed/);
+
+    // 3. Detached commit SHA checkout succeeds cleanly without running git pull --ff-only
+    fs.writeFileSync(path.join(workspaceDir, 'pull-guard-app', 'version.txt'), 'v1\n');
+    const job3 = await store.submitJob({
+      repoUrl: upstreamRepo,
+      repoName: 'pull-guard-app',
+      ref: v1Sha,
+      workerId: 'git-pull-guard-worker',
+      steps: [{ name: 'check', cmd: 'cat version.txt' }],
+    });
+    const res3 = await waitForJob(store, job3.job_id);
+    assert.equal(res3?.status, 'succeeded');
+    assert.ok((res3?.logs || []).map((l) => l.text).join('').includes('v1'));
+  } finally {
+    await stopDaemon(daemon);
+    closeServer();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

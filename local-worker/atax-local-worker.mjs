@@ -501,7 +501,17 @@ async function executeJob(job) {
       gitCode = await runProcess(jobId, 'git-checkout', 'git', ['checkout', job.ref || 'main'], repoDir, jobEnv, timeoutMs);
     }
     if (gitCode === 0 && !cancelRequested) {
-      await runProcess(jobId, 'git-checkout', 'git', withJobGitAuth(['pull', '--ff-only']), repoDir, jobEnv, timeoutMs);
+      let hasUpstreamBranch = false;
+      try {
+        execFileSync('git', ['symbolic-ref', '--quiet', 'HEAD'], { cwd: repoDir, stdio: 'ignore' });
+        execFileSync('git', ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], { cwd: repoDir, stdio: 'ignore' });
+        hasUpstreamBranch = true;
+      } catch {
+        hasUpstreamBranch = false;
+      }
+      if (hasUpstreamBranch) {
+        gitCode = await runProcess(jobId, 'git-checkout', 'git', withJobGitAuth(['pull', '--ff-only']), repoDir, jobEnv, timeoutMs);
+      }
     }
     await sendStep(jobId, 'git-checkout', gitCode === 0 ? 'succeeded' : 'failed', gitCode);
 
