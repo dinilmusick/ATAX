@@ -5,6 +5,9 @@ import {
   CheckCircle2,
   Clock3,
   Cpu,
+  Database,
+  Eye,
+  EyeOff,
   GitBranch,
   Loader2,
   RefreshCw,
@@ -44,6 +47,7 @@ import { SpriteIcon } from './SpriteIcon';
 import { SpriteIconPicker } from './SpriteIconPicker';
 import { StatusLed } from './StatusLed';
 import { ComputeEnvironmentsPanel } from './ComputeEnvironmentsPanel';
+import { StorageSpacesPanel } from './StorageSpacesPanel';
 import { Button } from './ui/Button';
 import { IconButton } from './IconButton';
 import { SelectInput, TextInput } from './ui/Surface';
@@ -475,10 +479,53 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
     ? sum + task.budget.inputUsed + task.budget.outputUsed
     : sum, 0);
 
+  type SectionKey = 'sockets' | 'compute' | 'storage';
+  const [visibleSections, setVisibleSections] = useState<Record<SectionKey, boolean>>(() => {
+    if (typeof window === 'undefined') return { sockets: true, compute: true, storage: true };
+    try {
+      const raw = window.localStorage.getItem('atax.worksockets.visibleSections.v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return {
+            sockets: parsed.sockets !== false,
+            compute: parsed.compute !== false,
+            storage: parsed.storage !== false,
+          };
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return { sockets: true, compute: true, storage: true };
+  });
+
+  const toggleSection = useCallback((key: SectionKey) => {
+    setVisibleSections((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        window.localStorage.setItem('atax.worksockets.visibleSections.v1', JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const showAllSections = useCallback(() => {
+    const next = { sockets: true, compute: true, storage: true };
+    setVisibleSections(next);
+    try {
+      window.localStorage.setItem('atax.worksockets.visibleSections.v1', JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 border-b border-[#382821] pb-4">
-        <h2 className="atax-text-h1 tracking-tight text-[#F7F3EC]">Compute Environments & Work Sockets</h2>
+        <h2 className="atax-text-h1 tracking-tight text-[#F7F3EC]">Work Sockets, Compute & Storage</h2>
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
             <Search className="w-4 h-4 text-[#8C7263] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -537,10 +584,73 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
         </div>
       )}
 
-      {/* Section 1: Available Compute Environments */}
-      <ComputeEnvironmentsPanel refreshTick={refreshTick} onLoadingChange={onLoadingChange} />
+      {/* Category visibility toggles */}
+      <div
+        data-testid="worksockets-category-toggles"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-[#382821] bg-[#18100D] px-3 py-2"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[11px] font-mono uppercase tracking-wider text-[#89776B] mr-1">
+            Show sections:
+          </span>
+          {(
+            [
+              { key: 'sockets' as const, label: 'WorkSockets', icon: Workflow },
+              { key: 'compute' as const, label: 'Compute Environments', icon: Cpu },
+              { key: 'storage' as const, label: 'Storage Spaces', icon: Database },
+            ] as const
+          ).map(({ key, label, icon: Icon }) => {
+            const visible = visibleSections[key];
+            return (
+              <button
+                key={key}
+                type="button"
+                data-testid={`toggle-section-${key}`}
+                aria-pressed={visible}
+                onClick={() => toggleSection(key)}
+                className={`inline-flex items-center gap-1.5 rounded-sm border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                  visible
+                    ? 'border-[#DF6B3B] bg-[#291B17] text-[#F7F3EC]'
+                    : 'border-[#382821] bg-[#1D1411] text-[#89776B] hover:text-[#D9CEC4]'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{label}</span>
+                {visible ? <Eye className="w-3 h-3 opacity-80" /> : <EyeOff className="w-3 h-3 opacity-60" />}
+              </button>
+            );
+          })}
+        </div>
+        {(!visibleSections.sockets || !visibleSections.compute || !visibleSections.storage) && (
+          <button
+            type="button"
+            onClick={showAllSections}
+            className="text-[11px] font-mono text-[#DF6B3B] hover:underline cursor-pointer"
+          >
+            Show all
+          </button>
+        )}
+      </div>
 
-      {/* Section 2: Active Work Sockets */}
+      {!visibleSections.sockets && !visibleSections.compute && !visibleSections.storage && (
+        <div className="rounded-sm border border-dashed border-[#4A362D] bg-[#1B120F] p-8 text-center text-xs text-[#A89688]">
+          All categories are hidden. Toggle WorkSockets, Compute Environments, or Storage Spaces above to show them.
+        </div>
+      )}
+
+      {/* Section 1: Available Compute Environments */}
+      {visibleSections.compute && (
+        <ComputeEnvironmentsPanel refreshTick={refreshTick} onLoadingChange={onLoadingChange} />
+      )}
+
+      {/* Section 2: Bucket Storage Spaces (Cloudflare R2, Backblaze B2, Tigris, Firebase) */}
+      {visibleSections.storage && (
+        <StorageSpacesPanel refreshTick={refreshTick} onLoadingChange={onLoadingChange} />
+      )}
+
+      {/* Section 3: Active Work Sockets */}
+      {visibleSections.sockets && (
+        <div className="space-y-4">
       <div className="flex items-center justify-between gap-3 pt-2">
         <h2 className="atax-text-h2 text-[#F7F3EC]">Active Work Sockets</h2>
         <span className="atax-text-small font-mono text-[#89776B]" data-testid="active-work-socket-count">
@@ -950,6 +1060,8 @@ export function WorkSocketsView({ refreshTick = 0, onLoadingChange }: WorkSocket
           )}
         </aside>
       </div>
+        </div>
+      )}
     </div>
   );
 }

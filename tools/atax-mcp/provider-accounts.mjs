@@ -20,6 +20,9 @@ const EXTRA_PREFIX = Object.freeze({
   e2b: ['E2B_KEY_', 'E2B_TOKEN_'],
   snapdeploy: ['SNAPDEPLOY_KEY_', 'SNAPDEPLOY_TOKEN_'],
   turso: ['TURSO_KEY_', 'TURSO_TOKEN_'],
+  backblaze_b2: ['BACKBLAZE_B2_KEY_', 'BACKBLAZE_B2_TOKEN_', 'B2_KEY_'],
+  tigris: ['TIGRIS_KEY_', 'TIGRIS_TOKEN_'],
+  firebase: ['FIREBASE_KEY_', 'FIREBASE_TOKEN_'],
   oracle_cloud: ['ORACLE_CLOUD_KEY_', 'ORACLE_CLOUD_TOKEN_', 'OCI_KEY_', 'OCI_TOKEN_'],
   gmail: ['GMAIL_KEY_', 'GMAIL_TOKEN_'],
   meta: ['META_KEY_', 'META_TOKEN_'],
@@ -222,6 +225,9 @@ function collectAllUnifiedEntries(env) {
       else if(provider==='supabase')accountId=env['SUPABASE_ORG_SLUG_'+alias]||null;
       else if(provider==='gmail')accountId=env['GMAIL_EMAIL_'+alias]||null;
       else if(provider==='turso')accountId=env['TURSO_ORG_'+alias]||null;
+      else if(provider==='backblaze_b2')accountId=env['BACKBLAZE_B2_KEY_ID_'+alias]||env['B2_KEY_ID_'+alias]||null;
+      else if(provider==='tigris')accountId=env['TIGRIS_ACCESS_KEY_ID_'+alias]||null;
+      else if(provider==='firebase')accountId=env['FIREBASE_PROJECT_ID_'+alias]||null;
       else if(provider==='modal')accountId=env['MODAL_WORKSPACE_'+alias]||null;
       else if(provider==='blaxel')accountId=env['BLAXEL_WORKSPACE_'+alias]||null;
       else if(provider==='oracle_cloud')accountId=env['OCI_TENANCY_ID_'+alias]||env['ORACLE_CLOUD_TENANCY_ID_'+alias]||null;

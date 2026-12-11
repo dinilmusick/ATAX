@@ -393,7 +393,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
   try {
     // Public ATAX Remote client download catalog (hosted on dinilsdesktopapps/atax-remote-apps Releases)
     if (req.method === 'GET' && url.pathname === '/api/local-workers/downloads') {
-      const repo = String(env?.ATAX_REMOTE_RELEASES_REPO || 'dinilsdesktopapps/atax-remote-apps').trim();
+      const repo = String(env?.ATAX_REMOTE_RELEASES_REPO || 'dinilmusick/ATAX').trim();
       const baseDownloadUrl = `https://github.com/${repo}/releases/latest/download`;
       const releasesUrl = `https://github.com/${repo}/releases`;
       const now = Date.now();
