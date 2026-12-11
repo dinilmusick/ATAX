@@ -27,7 +27,9 @@ import {requestOrchestrationTool, requestCommitTool} from './request-orchestrati
 import {attachContextRef} from './context-contract.mjs';
 import {registerActionContext} from './context-service.mjs';
 import {createModuleTools} from './module-tools.mjs';
-import {getVisualState, getWorkingBrain,
+import {createWorkingBrainSessionService} from './working-brain-session-service.mjs';
+import {createWorkingBrainSessionTools} from './working-brain-session-tools.mjs';
+import {getVisualState, getWorkingBrain, createWorkingBrain,
   getWorkingBrainSummary, listWorkingBrains, getWorkingBrainActiveContext, buildActionMatchedCortexContext, routeWorkingBrainMounts, listBrains, listWorkingBrainHistory, collectGlobalPromotions} from './visual-store.mjs';
 import {createNodeOrchestrator} from './node-orchestrator.mjs';
 import {DUAL_MODALITY_INSTRUCTIONS, withPreemptiveGuidance} from './preemptive-guidance.mjs';
@@ -281,7 +283,50 @@ const TOOLS = [...computeTools, ...ataxRemoteTools, ...localWorkerTools, ...appR
   }),
   tool('atax_skill_get', 'Fetch the current published canonical instructions of a skill', 'atax:read', one('read skill',{slug:S.text('Skill slug',120)}, ['slug']), (a,db) => db.skill(a.slug)),
 ];
-TOOLS.push(...githubTools,...githubCodespacesTools,...providerTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...gmailTools,...verificationTools,...visualTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools,...contextTools,requestOrchestrationTool,requestCommitTool);
+const WORKING_BRAIN_SESSION_BINDINGS_MAX = 256;
+const workingBrainSessionBindings = new Map();
+function workingBrainSessionKey(principal, sessionId) {
+  const pid = principal?.id || principal?.subject || principal?.sub || '';
+  const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
+  return pid && sid ? `${pid}::${sid}` : '';
+}
+const workingBrainSessionService = createWorkingBrainSessionService({
+  listWorkingBrains: () => listWorkingBrains(),
+  createWorkingBrain: ({ name, description, domain_tags, tags } = {}) => {
+    const created = createWorkingBrain({
+      name,
+      description,
+      tags: Array.isArray(domain_tags) ? domain_tags : (Array.isArray(tags) ? tags : []),
+      select: false,
+    });
+    return created?.workingBrain || created;
+  },
+  getWorkingBrain: ({ workingBrainId } = {}) => {
+    if (!workingBrainId) return null;
+    try { return getWorkingBrain(workingBrainId); } catch { return null; }
+  },
+  getSessionBinding: ({ principal, sessionId } = {}) => {
+    const key = workingBrainSessionKey(principal, sessionId);
+    if (!key) return null;
+    return workingBrainSessionBindings.get(key) || null;
+  },
+  saveSessionBinding: ({ principal, sessionId, binding } = {}) => {
+    const key = workingBrainSessionKey(principal, sessionId);
+    if (!key) return;
+    if (workingBrainSessionBindings.size >= WORKING_BRAIN_SESSION_BINDINGS_MAX && !workingBrainSessionBindings.has(key)) {
+      const oldestKey = workingBrainSessionBindings.keys().next().value;
+      if (oldestKey !== undefined) workingBrainSessionBindings.delete(oldestKey);
+    }
+    const wbId = binding?.working_brain_id || binding?.workingBrainId || null;
+    workingBrainSessionBindings.set(key, {
+      ...binding,
+      workingBrainId: wbId,
+      working_brain_id: wbId,
+    });
+  },
+});
+const workingBrainSessionTools = createWorkingBrainSessionTools(workingBrainSessionService);
+TOOLS.push(...githubTools,...githubCodespacesTools,...providerTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...gmailTools,...verificationTools,...visualTools,...workingBrainSessionTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools,...contextTools,requestOrchestrationTool,requestCommitTool);
 const byName = new Map(TOOLS.map(t=>[t.name,t]));
 const resourceDefs = [
   {uri:'atax://documentation/intro',name:'ATAX agent introduction',mimeType:'application/json',description:'Concise strategy-first operating manual for agents'},
@@ -523,10 +568,11 @@ async function runCall(name,args,principal,env,fetcher,options={}){
   const effectiveArgs = (name.startsWith('atax_module_') && isObj(args?.input)) ? args.input : args;
   const executionCtx = options?.executionCtx ?? options?.execCtx ?? env?.__executionCtx ?? null;
   const execCtx = executionCtx;
+  const sessionId = options?.sessionId || options?.clientSessionId || principal?.clientId || principal?.id || null;
   let db = null;
   try{
     db=supabase(env,fetcher);
-    const result=await match.invoke(args,db,principal,{env,fetcher,executionCtx});
+    const result=await match.invoke(args,db,principal,{env,fetcher,executionCtx,sessionId,clientSessionId:sessionId});
     if (options && options.skipEnvelope === true) {
       if (result && typeof result === 'object' && result.isError === true) return result;
       return { structuredContent: { result } };
@@ -595,7 +641,8 @@ async function runCall(name,args,principal,env,fetcher,options={}){
     try {
       const isLightweightMetaOp =
         effectiveToolName === 'operations.list' ||
-        effectiveToolName === 'state.get';
+        effectiveToolName === 'state.get' ||
+        effectiveToolName === 'atax_session_brain_options';
       const isVisionOrBrainOp =
         !isLightweightMetaOp &&
         (effectiveToolName.startsWith('atax_visual_') ||
@@ -750,7 +797,7 @@ function activePublicTools(env) {
   return MODULE_TOOLS;
 }
 
-async function routeRpc(msg,principal,env,fetcher,ctx=null){
+async function routeRpc(msg,principal,env,fetcher,ctx=null,rpcOptions={}){
   if(!isObj(msg)||msg.jsonrpc!=='2.0'||(msg.id!==undefined && !(typeof msg.id==='number'||typeof msg.id==='string'||msg.id===null)))return err(null,-32600,'Invalid request');
   const id=msg.id??null;
   if(typeof msg.method!=='string')return err(id,-32600,'Invalid method');
@@ -768,7 +815,7 @@ async function routeRpc(msg,principal,env,fetcher,ctx=null){
     if(typeof params.name!=='string')return err(id,-32602,'Missing tool name');
     const callable = activePublicTools(env).some((entry) => entry.name === params.name);
     if(!callable)return ok(id,{isError:true,content:[{type:'text',text:'Unknown tool'}]});
-    return ok(id,await runCall(params.name,params.arguments??{},principal,env,fetcher,{execCtx:ctx,executionCtx:ctx}));
+    return ok(id,await runCall(params.name,params.arguments??{},principal,env,fetcher,{execCtx:ctx,executionCtx:ctx,sessionId:rpcOptions?.sessionId||null,clientSessionId:rpcOptions?.sessionId||null}));
   }
   if(msg.method==='resources/list')return ok(id,{resources:canonicalOwner(principal,env)?resourceDefs:[]});
   if(msg.method==='resources/templates/list')return ok(id,{resourceTemplates:canonicalOwner(principal,env)?[{uriTemplate:'atax://skills/{slug}',name:'Canonical skill instructions',description:'Current published Supabase skill version',mimeType:'application/json'}]:[]});
@@ -909,7 +956,9 @@ export function createHandler(fetcher=DEFAULT_FETCHER,configLoader=loadMcpRuntim
     let body;try{const source=await req.text();if(encoder.encode(source).length>MAX_BODY_BYTES)return json({error:'Request too large'},413);body=JSON.parse(source);}catch{return json(err(null,-32700,'Parse error'),400);}
     if(Array.isArray(body)&&body.length===0)return json(err(null,-32600,'Empty JSON-RPC batch'),400);
     const batch=Array.isArray(body)?body:[body];if(batch.length>30)return json(err(null,-32600,'Too many batch requests'),400);
-    const results=[];for(const msg of batch){const reply=await routeRpc(msg,principal,env,fetcher,ctx);if(reply!==undefined)results.push(reply);}
+    const rawSessionId=String(req.headers.get('mcp-session-id')||req.headers.get('x-atax-client-id')||principal?.clientId||principal?.id||'').trim();
+    const sessionId=rawSessionId.slice(0,160)||null;
+    const results=[];for(const msg of batch){const reply=await routeRpc(msg,principal,env,fetcher,ctx,{sessionId});if(reply!==undefined)results.push(reply);}
     if(!results.length)return new Response(null,{status:202,headers:safeHeaders});
     return json(Array.isArray(body)?results:results[0]);
   }
