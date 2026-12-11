@@ -262,11 +262,32 @@ async function resolveGitAuthForRepo(repoUrl) {
   return { authenticated: false };
 }
 
+async function resolveAppVaultEnvForInstance(instanceId) {
+  try {
+    return await apiPost(
+      '/api/remote/vault/broker',
+      {
+        workerId: WORKER_ID,
+        instanceId,
+      },
+      { timeoutMs: 12_000 }
+    );
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+      env: {},
+      bindings: [],
+    };
+  }
+}
+
 const appSupervisor = createAppSupervisor({
   workerId: WORKER_ID,
   workspaceRoot: WORKSPACE_ROOT,
   getEffectiveConfig: () => remoteConfigAgent.getCurrentEffectiveConfig(),
   resolveGitAuth: resolveGitAuthForRepo,
+  resolveAppVaultEnv: resolveAppVaultEnvForInstance,
   reportAppState: (instanceId, statePatch) =>
     apiPost(`/api/remote/apps/${encodeURIComponent(instanceId)}/state`, {
       workerId: WORKER_ID,
