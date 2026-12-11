@@ -69,24 +69,39 @@ export const GITHUB_EXECUTION_PLANES = Object.freeze({
   },
 });
 
+export const CLOUD_SANDBOX_PROVIDERS = Object.freeze([
+  'daytona',
+  'modal',
+  'e2b',
+  'blaxel',
+  'fly',
+  'northflank',
+  'railway',
+]);
+
+export const SCARCE_INTERACTIVE_CLOUD_PROVIDERS = Object.freeze([
+  'google_cloud',
+  'oracle_cloud',
+]);
+
 export const FMRL_WORKLOAD_CLASSES = Object.freeze({
   ci_standard: {
     id: 'ci_standard',
     label: 'Standard CI / Build / Test / Validation',
     requiresLocalMachine: false,
-    priorityOrder: ['external_ci', 'github_actions', 'local_daemon', 'github_fmrl'],
+    priorityOrder: ['abundant_ci', 'external_ci', 'github_actions', 'cloud_sandbox', 'github_fmrl', 'local_daemon'],
     codespacesAllowed: false,
     description:
-      'Automated builds, linting, unit/integration tests, and validation that do not require an interactive local machine. Routes to CI providers (CircleCI, GitLab, Azure DevOps, Bitbucket, GitHub Actions) and never consumes GitHub Codespaces core-hours.',
+      'Automated builds, linting, unit/integration tests, and validation. Routes to Tier 1 abundant CI providers (CircleCI, GitLab, Azure DevOps, Bitbucket, GitHub Actions) and never consumes scarce GitHub Codespaces core-hours or local compute.',
   },
   local_machine_cli: {
     id: 'local_machine_cli',
-    label: 'Local Machine / CLI / Interactive Coding Workspace',
-    requiresLocalMachine: true,
-    priorityOrder: ['local_daemon', 'github_codespaces', 'cloud_shell_or_container'],
+    label: 'Interactive CLI / Sandbox / Coding Workspace (Cloud-First)',
+    requiresLocalMachine: false,
+    priorityOrder: ['cloud_sandbox', 'scarce_interactive_cloud', 'github_codespaces', 'local_daemon'],
     codespacesAllowed: true,
     description:
-      'Tasks requiring a real machine, shell/CLI commands, interactive repo editing, or local toolchain execution. Deterministically prioritizes connected online ATAX local workers FIRST to conserve GitHub Codespaces core-hours, falling back to Codespaces only when no eligible local worker is online.',
+      'Interactive CLI, shell, and coding tasks. Cloud-first scarcity-tiered routing: Tier 2 cloud sandboxes (Daytona, Modal, E2B, Blaxel, Fly, Northflank, Railway) FIRST -> Tier 3 scarce interactive cloud (GitHub Codespaces, Google Cloud Shell, Oracle Cloud VM) ONLY when Tier 2 is unavailable -> Tier 4 local compute (local_daemon) minimized to fallback or explicit requires_local_only tasks.',
   },
 });
 
