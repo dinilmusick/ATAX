@@ -63,6 +63,15 @@ function providerAuthHeaders(provider, token, metadata = {}) {
     headers.Authorization = `Basic ${btoa(`${metadata.username.trim()}:${token}`)}`;
     return headers;
   }
+  if (provider === 'e2b') {
+    headers['X-API-Key'] = token;
+    return headers;
+  }
+  if (provider === 'modal' && typeof metadata.token_secret === 'string' && metadata.token_secret.trim()) {
+    headers['Modal-Key'] = token;
+    headers['Modal-Secret'] = metadata.token_secret.trim();
+    return headers;
+  }
   if (provider === 'github') {
     headers['X-GitHub-Api-Version'] = '2022-11-28';
   }
@@ -647,6 +656,242 @@ export async function fetchProviderUsageSnapshot(
           observed_at: nowIso,
           source: 'northflank_billing_usage_api',
           confidence: 'fresh',
+        },
+        manifest
+      );
+    }
+  }
+
+  if (provider === 'modal') {
+    const { res, data } = await fetchJsonWithTimeout(fetcher, 'https://api.modal.com/v1/workspaces', {
+      method: 'GET',
+      headers,
+    });
+    if (res?.ok) {
+      const creditsRemaining =
+        typeof data?.credits_remaining === 'number' && Number.isFinite(data.credits_remaining)
+          ? data.credits_remaining
+          : null;
+      const creditsTotal =
+        typeof data?.credits_total === 'number' && Number.isFinite(data.credits_total)
+          ? data.credits_total
+          : 30;
+      return normalizeUsageSnapshot(
+        {
+          capability: cap,
+          quota_total: creditsTotal,
+          quota_used: creditsRemaining !== null ? Math.max(0, creditsTotal - creditsRemaining) : null,
+          quota_remaining: creditsRemaining,
+          unit: 'credits_usd',
+          observed_at: nowIso,
+          source: 'modal_workspaces_probe',
+          confidence: creditsRemaining !== null ? 'fresh' : 'unavailable',
+          note:
+            creditsRemaining !== null
+              ? 'Live Modal workspace credit balance reported by API.'
+              : 'Modal token verified ($30/mo recurring free credit tier); live remaining credit balance is not exposed by this endpoint.',
+        },
+        manifest
+      );
+    }
+  }
+
+  if (provider === 'blaxel') {
+    const { res, data } = await fetchJsonWithTimeout(fetcher, 'https://api.blaxel.ai/v0/workspaces', {
+      method: 'GET',
+      headers,
+    });
+    if (res?.ok) {
+      const rem =
+        typeof data?.credits_remaining === 'number' && Number.isFinite(data.credits_remaining)
+          ? data.credits_remaining
+          : null;
+      return normalizeUsageSnapshot(
+        {
+          capability: cap,
+          quota_total: 200,
+          quota_used: rem !== null ? Math.max(0, 200 - rem) : null,
+          quota_remaining: rem,
+          unit: 'credits_usd',
+          observed_at: nowIso,
+          source: 'blaxel_workspaces_probe',
+          confidence: rem !== null ? 'fresh' : 'unavailable',
+          note:
+            rem !== null
+              ? 'Live Blaxel credit balance reported by API.'
+              : 'Blaxel workspace verified (up to $200 free credits); live remaining balance is not exposed by /v0/workspaces.',
+        },
+        manifest
+      );
+    }
+  }
+
+  if (provider === 'daytona') {
+    const baseUrl = String(meta.api_url || 'https://app.daytona.io/api').replace(/\/+$/, '');
+    const { res, data } = await fetchJsonWithTimeout(fetcher, `${baseUrl}/sandbox`, {
+      method: 'GET',
+      headers,
+    });
+    if (res?.ok) {
+      const count = Array.isArray(data) ? data.length : Array.isArray(data?.items) ? data.items.length : 0;
+      return normalizeUsageSnapshot(
+        {
+          capability: cap,
+          quota_total: 200,
+          quota_used: null,
+          quota_remaining: null,
+          unit: 'credits_usd',
+          observed_at: nowIso,
+          source: 'daytona_sandbox_probe',
+          confidence: 'unavailable',
+          note: `Daytona verified (${count} sandbox(es) visible; $200 free compute tier); live credit balance is dashboard-only.`,
+        },
+        manifest
+      );
+    }
+  }
+
+  if (provider === 'e2b') {
+    const { res, data } = await fetchJsonWithTimeout(fetcher, 'https://api.e2b.dev/sandboxes', {
+      method: 'GET',
+      headers,
+    });
+    if (res?.ok) {
+      const active = Array.isArray(data) ? data.length : 0;
+      return normalizeUsageSnapshot(
+        {
+          capability: cap,
+          quota_total: 100,
+          quota_used: null,
+          quota_remaining: null,
+          concurrency_remaining: Math.max(0, 20 - active),
+          unit: 'credits_usd',
+          observed_at: nowIso,
+          source: 'e2b_sandboxes_probe',
+          confidence: 'unavailable',
+          note: `E2B verified (${active} active sandbox(es), ${Math.max(0, 20 - active)} concurrency slots remaining; $100 free credits); live dollar balance is dashboard-only.`,
+        },
+        manifest
+      );
+    }
+  }
+
+  if (provider === 'snapdeploy') {
+    const { res, data } = await fetchJsonWithTimeout(fetcher, 'https://api.snapdeploy.io/v1/containers', {
+      method: 'GET',
+      headers,
+    });
+    if (res?.ok) {
+      const list = Array.isArray(data) ? data : Array.isArray(data?.containers) ? data.containers : Array.isArray(data?.data) ? data.data : [];
+      const active = list.length;
+      return normalizeUsageSnapshot(
+        {
+          capability: cap,
+          quota_total: 100,
+          quota_used: null,
+          quota_remaining: null,
+          concurrency_remaining: Math.max(0, 4 - active),
+          unit: 'instance_hours',
+          observed_at: nowIso,
+          source: 'snapdeploy_containers_probe',
+          confidence: 'unavailable',
+          note: `SnapDeploy verified (${active}/4 free Docker containers active); monthly 100 instance-hours remaining is not exposed via /v1/containers.`,
+        },
+        manifest
+      );
+    }
+  }
+
+  if (provider === 'turso') {
+    const { res, data } = await fetchJsonWithTimeout(fetcher, 'https://api.turso.tech/v1/organizations', {
+      method: 'GET',
+      headers,
+    });
+    if (res?.ok) {
+      const orgs = Array.isArray(data) ? data : Array.isArray(data?.organizations) ? data.organizations : [];
+      const orgSlug = String(meta.org_slug || accountId || orgs[0]?.slug || '').trim();
+      if (orgSlug) {
+        const dbRes = await fetchJsonWithTimeout(fetcher, `https://api.turso.tech/v1/organizations/${encodeURIComponent(orgSlug)}/databases`, {
+          method: 'GET',
+          headers,
+        });
+        if (dbRes.res?.ok && Array.isArray(dbRes.data?.databases)) {
+          const usedDbs = dbRes.data.databases.length;
+          return normalizeUsageSnapshot(
+            {
+              capability: cap,
+              quota_total: 500,
+              quota_used: usedDbs,
+              quota_remaining: Math.max(0, 500 - usedDbs),
+              unit: 'databases',
+              observed_at: nowIso,
+              source: 'turso_databases_api',
+              confidence: 'fresh',
+              note: `Turso org ${orgSlug}: ${usedDbs}/500 starter SQLite databases in use.`,
+            },
+            manifest
+          );
+        }
+      }
+      return normalizeUsageSnapshot(
+        {
+          capability: cap,
+          quota_total: 500,
+          quota_used: null,
+          quota_remaining: null,
+          unit: 'databases',
+          observed_at: nowIso,
+          source: 'turso_organizations_probe',
+          confidence: 'unavailable',
+          note: `Turso verified (${orgs.length} org(s) accessible); specify org_slug to query live database count.`,
+        },
+        manifest
+      );
+    }
+  }
+
+  if (provider === 'oracle_cloud') {
+    const region = String(meta.region || 'us-ashburn-1').trim();
+    const tenancyId = String(meta.tenancy_id || accountId || '').trim();
+    const url = tenancyId
+      ? `https://identity.${region}.oraclecloud.com/20160918/tenancies/${encodeURIComponent(tenancyId)}`
+      : `https://identity.${region}.oraclecloud.com/20160918/tenancies`;
+    const { res } = await fetchJsonWithTimeout(fetcher, url, { method: 'GET', headers });
+    if (res?.ok) {
+      return normalizeUsageSnapshot(
+        {
+          capability: cap,
+          quota_total: 3000,
+          quota_used: null,
+          quota_remaining: null,
+          unit: 'ocpu_hours',
+          observed_at: nowIso,
+          source: 'oci_tenancy_probe',
+          confidence: 'unavailable',
+          note: 'Oracle Cloud Always Free tenancy verified (4 ARM OCPU / 24 GB RAM + 2 AMD VMs); live OCPU-hours require OCI Usage API.',
+        },
+        manifest
+      );
+    }
+  }
+
+  if (provider === 'huggingface') {
+    const { res, data } = await fetchJsonWithTimeout(fetcher, 'https://huggingface.co/api/whoami-v2', {
+      method: 'GET',
+      headers,
+    });
+    if (res?.ok && data) {
+      return normalizeUsageSnapshot(
+        {
+          capability: cap,
+          quota_total: null,
+          quota_used: null,
+          quota_remaining: null,
+          unit: 'credits',
+          observed_at: nowIso,
+          source: 'huggingface_whoami_probe',
+          confidence: 'unavailable',
+          note: `Hugging Face verified (${data.name || 'authenticated'}; Spaces Docker 2 vCPU / 16 GB RAM free tier + serverless inference); live monthly credit balance is not exposed by /api/whoami-v2.`,
         },
         manifest
       );
