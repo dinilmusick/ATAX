@@ -580,13 +580,18 @@ export function selectBestAccountForCapability(accounts = [], capability, reques
 
   const selected = sorted.find((c) => c.eligible && c.weight > 0) || null;
   if (selected) {
-    selected.reason = `Selected highest eligible ${capability} weight (${selected.weight}) with ${selected.remaining_native_quota ?? 'unknown'} ${selected.unit} (${selected.confidence}).`;
+    selected.reason = `Selected highest eligible ${capability} weight (${selected.weight}, tier=${selected.service_tier}, pool_abundance=${selected.pool_abundance_factor}x) with ${selected.remaining_native_quota ?? 'unknown'} ${selected.unit} (${selected.confidence}).`;
   }
 
   return {
     capability,
     selected,
     candidates: sorted,
+    service_tier: selected?.service_tier ?? null,
+    gross_provider_pool: selected?.gross_provider_pool ?? null,
+    gross_provider_pools: grossProviderPools,
+    cloud_first_applied: request.requiresLocalOnly !== true,
+    local_compute_minimized: request.requiresLocalOnly !== true && selected?.provider !== 'local_daemon',
     evaluatedAt: new Date(nowMs).toISOString(),
   };
 }
@@ -798,6 +803,10 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
       tier: 'B_EXTERNAL_CI',
       execution_mode: isMirrorMode ? 'gitlab_premium_lightweight_pull_mirror_ci' : `${sel.provider}_ci`,
       ci_execution_provider: sel.provider,
+      service_tier: sel.service_tier || resolveServiceTier(sel.provider, 'ci_cd'),
+      gross_provider_pool: sel.gross_provider_pool || null,
+      cloud_first_applied: true,
+      local_compute_minimized: true,
       fmrl_workspace_account: null,
       selected: sel,
       ranked_candidates: rankedCandidates,
