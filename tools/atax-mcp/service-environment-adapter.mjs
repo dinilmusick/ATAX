@@ -4,7 +4,7 @@
  *
  * Pure ES module (zero external npm dependencies).
  */
-import { ALL_PROVIDER_MANIFESTS, getProviderManifest, resolveAccountCapabilities } from './provider-manifests.mjs';
+import { ALL_PROVIDER_MANIFESTS, getProviderManifest, resolveAccountCapabilities, resolveServiceTier } from './provider-manifests.mjs';
 
 const RUNTIME_ALIASES = Object.freeze({
   ubuntu_latest: { os: 'linux', arch: 'x64', runtimes: ['node', 'python', 'bash', 'docker', 'go', 'rust'] },
@@ -71,6 +71,80 @@ const RUNTIME_ALIASES = Object.freeze({
   deno_edge_functions: { os: 'linux', arch: 'x64', runtimes: ['deno', 'typescript', 'javascript'], kind: 'functions' },
   serverless_postgres: { os: 'linux', arch: 'x64', runtimes: ['postgres', 'sql'], kind: 'storage' },
   postgres: { os: 'linux', arch: 'x64', runtimes: ['postgres', 'sql'], kind: 'storage' },
+  modal_sandbox: {
+    os: 'linux',
+    arch: 'x64',
+    runtimes: ['python', 'docker', 'bash', 'node'],
+    persistenceSupported: false,
+    timeoutSeconds: 3600,
+    kind: 'compute',
+  },
+  blaxel_microvm: {
+    os: 'linux',
+    arch: 'x64',
+    runtimes: ['docker', 'node', 'python', 'bash', 'go', 'rust'],
+    persistenceSupported: true,
+    timeoutSeconds: 3600,
+    kind: 'vm',
+  },
+  daytona_sandbox: {
+    os: 'linux',
+    arch: 'x64',
+    runtimes: ['bash', 'node', 'python', 'docker', 'git', 'go', 'rust'],
+    persistenceSupported: true,
+    diskMb: 10240,
+    timeoutSeconds: 3600,
+    kind: 'cloud_shell',
+  },
+  e2b_firecracker_microvm: {
+    os: 'linux',
+    arch: 'x64',
+    runtimes: ['python', 'node', 'bash', 'docker'],
+    persistenceSupported: true,
+    timeoutSeconds: 3600,
+    kind: 'vm',
+  },
+  snapdeploy_docker: {
+    os: 'linux',
+    arch: 'x64',
+    runtimes: ['docker', 'node', 'python', 'go', 'rust'],
+    persistenceSupported: false,
+    timeoutSeconds: 3600,
+    kind: 'containers',
+  },
+  libsql_sqlite: {
+    os: 'linux',
+    arch: 'x64',
+    runtimes: ['sqlite', 'libsql', 'sql'],
+    persistenceSupported: true,
+    kind: 'storage',
+  },
+  oci_arm_vm: {
+    os: 'linux',
+    arch: 'arm64',
+    runtimes: ['bash', 'docker', 'node', 'python', 'go', 'rust'],
+    persistenceSupported: true,
+    diskMb: 204800,
+    timeoutSeconds: 86400,
+    kind: 'vm',
+  },
+  oci_amd_vm: {
+    os: 'linux',
+    arch: 'x64',
+    runtimes: ['bash', 'docker', 'node', 'python', 'go', 'rust'],
+    persistenceSupported: true,
+    diskMb: 51200,
+    timeoutSeconds: 86400,
+    kind: 'vm',
+  },
+  hf_spaces_docker: {
+    os: 'linux',
+    arch: 'x64',
+    runtimes: ['docker', 'python', 'node', 'bash'],
+    persistenceSupported: false,
+    timeoutSeconds: 3600,
+    kind: 'containers',
+  },
   hosted_llm_inference: { os: 'hosted', arch: 'api', runtimes: ['llm', 'inference'], kind: 'inference' },
 });
 
@@ -151,6 +225,7 @@ export function normalizeProviderManifestToServices(manifest) {
         authMethod: manifest.auth_method,
         unsupportedOperations: manifest.unsupported_operations || [],
         routingPolicyConstraints: manifest.routing_policy_constraints || {},
+        serviceTier: resolveServiceTier(providerId, featureKey),
       },
     };
   });
