@@ -408,8 +408,16 @@ test('selectBestLocalWorker deterministically prioritizes online idle workers, C
   assert.equal(none.fallbackReason, 'no_online_local_worker');
 });
 
-test('buildLocalMachineWorkspacePlan & buildFmrlCloudWorkspacePlan enforce deterministic local-worker-first priority and CI-first separation', () => {
-  const accounts = [
+test('buildLocalMachineWorkspacePlan & buildFmrlCloudWorkspacePlan enforce cloud-first scarcity-tiered priority, local-compute minimization, and explicit local pinning', () => {
+  const accountsWithSandbox = [
+    makeAccount('circleci', 'TODADJP'),
+    makeAccount('daytona', 'DAYTONA_1'),
+    makeAccount('github', 'DINILMUSICK', { metadata: { plan_tier: 'free' } }),
+    makeAccount('cloudflare', 'CF_1'),
+    makeAccount('neon', 'NEON_1'),
+    makeAccount('google', 'KEY_1'),
+  ];
+  const accountsWithoutSandbox = [
     makeAccount('circleci', 'TODADJP'),
     makeAccount('github', 'DINILMUSICK', { metadata: { plan_tier: 'free' } }),
     makeAccount('cloudflare', 'CF_1'),
@@ -432,11 +440,12 @@ test('buildLocalMachineWorkspacePlan & buildFmrlCloudWorkspacePlan enforce deter
 
   assert.equal(FMRL_WORKLOAD_CLASSES.ci_standard.codespacesAllowed, false);
   assert.deepEqual(FMRL_WORKLOAD_CLASSES.local_machine_cli.priorityOrder, [
-    'local_daemon',
+    'cloud_sandbox',
+    'scarce_interactive_cloud',
     'github_codespaces',
-    'cloud_shell_or_container',
+    'local_daemon',
   ]);
-  assert.ok(FMRL_EXECUTION_PRIORITY_POLICY.rules.length >= 3);
+  assert.ok(FMRL_EXECUTION_PRIORITY_POLICY.rules.length >= 4);
 
   // 1. local_machine_cli with online local worker -> selects local_daemon, saves Codespaces tokens
   const localPlan = buildFmrlCloudWorkspacePlan(accounts, {
