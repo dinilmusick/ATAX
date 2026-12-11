@@ -268,6 +268,105 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
   const selfOrigin = url.origin.startsWith('https://') ? url.origin.replace(/\/+$/, '') : '';
 
   try {
+    // Public ATAX Remote client download catalog (hosted on dinilsdesktopapps/atax-remote-apps Releases)
+    if (req.method === 'GET' && url.pathname === '/api/local-workers/downloads') {
+      const repo = String(env?.ATAX_REMOTE_RELEASES_REPO || 'dinilsdesktopapps/atax-remote-apps').trim();
+      const baseDownloadUrl = `https://github.com/${repo}/releases/latest/download`;
+      const releasesUrl = `https://github.com/${repo}/releases`;
+      let latestVersion = 'latest';
+      let publishedAt = null;
+      let releaseAssets = new Map();
+      try {
+        const resp = await fetcher(`https://api.github.com/repos/${repo}/releases/latest`, {
+          headers: {
+            accept: 'application/vnd.github+json',
+            'user-agent': 'ATAX-MCP-Server',
+          },
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data?.tag_name) latestVersion = String(data.tag_name);
+          if (data?.published_at) publishedAt = String(data.published_at);
+          if (Array.isArray(data?.assets)) {
+            for (const asset of data.assets) {
+              if (asset?.name && asset?.browser_download_url) {
+                releaseAssets.set(String(asset.name), {
+                  url: String(asset.browser_download_url),
+                  size: typeof asset.size === 'number' ? asset.size : null,
+                });
+              }
+            }
+          }
+        }
+      } catch {
+        // Fallback cleanly to canonical latest/download URLs
+      }
+
+      const resolveAsset = (filename) => {
+        const hit = releaseAssets.get(filename);
+        return {
+          filename,
+          downloadUrl: hit?.url || `${baseDownloadUrl}/${filename}`,
+          sizeBytes: hit?.size ?? null,
+          available: releaseAssets.size === 0 ? true : Boolean(hit),
+        };
+      };
+
+      const macosAsset = resolveAsset('ATAX-Remote-macOS.zip');
+      const androidAsset = resolveAsset('ATAX-Remote-Android.apk');
+      const cliAsset = resolveAsset('install-atax-remote.sh');
+
+      return json({
+        ok: true,
+        repository: repo,
+        releasesUrl,
+        latestVersion,
+        publishedAt,
+        serverUrl: selfOrigin || url.origin,
+        downloads: [
+          {
+            id: 'macos',
+            platform: 'macOS',
+            title: 'macOS Desktop App',
+            badge: 'Universal (Intel + Apple Silicon)',
+            subtitle: 'Native menu bar app · Auto-starts daemon · Shows active hosted apps',
+            ...macosAsset,
+            steps: [
+              'Unzip and drag ATAX Remote.app into /Applications.',
+              'Open ATAX Remote.app — it starts the daemon automatically and appears in your top menu bar.',
+              'Add to System Settings → Login Items (or toggle "Start ATAX Remote at Login" from the menu bar icon).',
+            ],
+          },
+          {
+            id: 'android',
+            platform: 'Android',
+            title: 'Android App (APK)',
+            badge: 'Android 8.0+',
+            subtitle: 'Native Android ATAX Remote client · Direct APK install',
+            ...androidAsset,
+            steps: [
+              'Download the APK onto your Android phone or tablet.',
+              'Open the APK to install (allow installs from your browser if prompted).',
+              'Launch ATAX Remote and pair with your ATAX server.',
+            ],
+          },
+          {
+            id: 'linux',
+            platform: 'Linux / CLI',
+            title: 'Linux & Headless CLI Installer',
+            badge: 'Bash / systemd / launchd',
+            subtitle: 'One-command installer for Linux servers, Raspberry Pi, or headless macOS',
+            ...cliAsset,
+            cliCommand: `curl -fsSL ${cliAsset.downloadUrl} | bash`,
+            steps: [
+              'Run the one-line installer in your terminal or download the script.',
+              'Approve the pairing link in your browser when prompted.',
+            ],
+          },
+        ],
+      });
+    }
+
     // Public initiation of ATAX Remote pairing (returns no owner credentials; only pairSecret to caller)
     if (req.method === 'POST' && url.pathname === '/api/local-workers/enroll/start') {
       const body = await readJson(req);
