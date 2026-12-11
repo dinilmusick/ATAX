@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Compiles and installs the native macOS Menu Bar app (`ATAX Worker.app`) and
-# one-click Dock / Finder Toolbar toggle app (`Toggle ATAX Worker.app`).
-# Auto-starts the Menu Bar controller at login via LaunchAgent.
+# Compiles and installs the native macOS Menu Bar app (`ATAX Remote.app`).
+# Auto-starts the ATAX Remote daemon on launch and displays active hosted apps
+# in the macOS toolbar with status icons and quick actions.
 #
 # Usage:
-#   ./local-worker/macos/install-macos-menubar.sh [--uninstall]
+#   ./local-worker/macos/install-macos-menubar.sh [--uninstall | --bundle-only <out_dir>]
 
 set -euo pipefail
 
@@ -18,25 +18,33 @@ LOCAL_WORKER_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_DIR="$(cd "${LOCAL_WORKER_DIR}/.." && pwd)"
 WORKSPACE_DIR="${ATAX_WORKSPACE_DIR:-${HOME}/atax-workspaces}"
 
-MENUBAR_LABEL="com.atax.local-worker.menubar"
+MENUBAR_LABEL="com.atax.remote.menubar"
+LEGACY_LABEL="com.atax.local-worker.menubar"
 PLIST_DIR="${HOME}/Library/LaunchAgents"
 MENUBAR_PLIST="${PLIST_DIR}/${MENUBAR_LABEL}.plist"
+LEGACY_PLIST="${PLIST_DIR}/${LEGACY_LABEL}.plist"
 
+BUNDLE_ONLY=0
 APP_DIR="/Applications"
-if [[ ! -w "${APP_DIR}" ]]; then
+if [[ "${1:-}" == "--bundle-only" ]]; then
+  BUNDLE_ONLY=1
+  APP_DIR="${2:-$(pwd)/dist}"
+  mkdir -p "${APP_DIR}"
+elif [[ ! -w "${APP_DIR}" ]]; then
   APP_DIR="${HOME}/Applications"
   mkdir -p "${APP_DIR}"
 fi
 
-MENUBAR_APP="${APP_DIR}/ATAX Worker.app"
-TOGGLE_APP="${APP_DIR}/Toggle ATAX Worker.app"
+MENUBAR_APP="${APP_DIR}/ATAX Remote.app"
 
 if [[ "${1:-}" == "--uninstall" ]]; then
   launchctl unload -w "${MENUBAR_PLIST}" 2>/dev/null || true
-  rm -f "${MENUBAR_PLIST}"
-  pkill -f "ATAX Worker.app/Contents/MacOS/ATAXWorkerMenuBar" 2>/dev/null || true
-  rm -rf "${MENUBAR_APP}" "${TOGGLE_APP}" "${HOME}/Applications/ATAX Worker.app" "${HOME}/Applications/Toggle ATAX Worker.app"
-  echo "Uninstalled ATAX macOS Menu Bar & Toggle apps."
+  launchctl unload -w "${LEGACY_PLIST}" 2>/dev/null || true
+  rm -f "${MENUBAR_PLIST}" "${LEGACY_PLIST}"
+  pkill -f "ATAXRemoteMenuBar" 2>/dev/null || true
+  pkill -f "ATAXWorkerMenuBar" 2>/dev/null || true
+  rm -rf "${MENUBAR_APP}" "${HOME}/Applications/ATAX Remote.app" "/Applications/ATAX Worker.app" "${HOME}/Applications/ATAX Worker.app"
+  echo "Uninstalled ATAX Remote macOS Menu Bar app."
   exit 0
 fi
 
@@ -45,7 +53,7 @@ if ! command -v swiftc >/dev/null 2>&1; then
   exit 0
 fi
 
-echo "==> Building ATAX Worker.app (Menu Bar) and Toggle ATAX Worker.app into ${APP_DIR}..."
+echo "==> Building ATAX Remote.app into ${APP_DIR}..."
 
 ICON_TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${ICON_TMP_DIR}"' EXIT
@@ -95,13 +103,18 @@ SWIFT_ICON
   iconutil -c icns "${ICONSET_DIR}" -o "${ICNS_PATH}" >/dev/null 2>&1 || true
 fi
 
-# 1. Build Menu Bar App Bundle
 rm -rf "${MENUBAR_APP}"
 mkdir -p "${MENUBAR_APP}/Contents/MacOS" "${MENUBAR_APP}/Contents/Resources"
 [[ -f "${ICNS_PATH}" ]] && cp "${ICNS_PATH}" "${MENUBAR_APP}/Contents/Resources/AppIcon.icns"
-swiftc -O -framework Cocoa \
-  "${SCRIPT_DIR}/AtaxWorkerMenuBar.swift" \
-  -o "${MENUBAR_APP}/Contents/MacOS/ATAXWorkerMenuBar"
+
+BIN_PATH="${MENUBAR_APP}/Contents/MacOS/ATAXRemoteMenuBar"
+if [[ "${ATAX_UNIVERSAL_MACOS:-0}" == "1" ]]; then
+  swiftc -O -framework Cocoa -target arm64-apple-macos12.0 "${SCRIPT_DIR}/AtaxWorkerMenuBar.swift" -o "${ICON_TMP_DIR}/bin-arm64"
+  swiftc -O -framework Cocoa -target x86_64-apple-macos12.0 "${SCRIPT_DIR}/AtaxWorkerMenuBar.swift" -o "${ICON_TMP_DIR}/bin-x86_64"
+  lipo -create "${ICON_TMP_DIR}/bin-arm64" "${ICON_TMP_DIR}/bin-x86_64" -output "${BIN_PATH}"
+else
+  swiftc -O -framework Cocoa "${SCRIPT_DIR}/AtaxWorkerMenuBar.swift" -o "${BIN_PATH}"
+fi
 
 cat > "${MENUBAR_APP}/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -109,81 +122,43 @@ cat > "${MENUBAR_APP}/Contents/Info.plist" <<EOF
 <plist version="1.0">
 <dict>
   <key>CFBundleExecutable</key>
-  <string>ATAXWorkerMenuBar</string>
+  <string>ATAXRemoteMenuBar</string>
   <key>CFBundleIconFile</key>
   <string>AppIcon</string>
   <key>CFBundleIdentifier</key>
   <string>${MENUBAR_LABEL}</string>
   <key>CFBundleName</key>
-  <string>ATAX Worker</string>
+  <string>ATAX Remote</string>
   <key>CFBundleDisplayName</key>
-  <string>ATAX Worker</string>
+  <string>ATAX Remote</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>2</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.0.0</string>
+  <string>1.1.0</string>
   <key>LSMinimumSystemVersion</key>
   <string>12.0</string>
   <key>LSUIElement</key>
   <true/>
-  <key>AtaxRepoDir</key>
-  <string>${REPO_DIR}</string>
-  <key>AtaxWorkspaceDir</key>
-  <string>${WORKSPACE_DIR}</string>
-</dict>
-</plist>
-EOF
-
-# 2. Build 1-Click Dock / Finder Toolbar Toggle App Bundle
-rm -rf "${TOGGLE_APP}"
-mkdir -p "${TOGGLE_APP}/Contents/MacOS" "${TOGGLE_APP}/Contents/Resources"
-[[ -f "${ICNS_PATH}" ]] && cp "${ICNS_PATH}" "${TOGGLE_APP}/Contents/Resources/AppIcon.icns"
-swiftc -O -framework Foundation \
-  "${SCRIPT_DIR}/AtaxWorkerToggle.swift" \
-  -o "${TOGGLE_APP}/Contents/MacOS/ToggleATAXWorker"
-
-cat > "${TOGGLE_APP}/Contents/Info.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleExecutable</key>
-  <string>ToggleATAXWorker</string>
-  <key>CFBundleIconFile</key>
-  <string>AppIcon</string>
-  <key>CFBundleIdentifier</key>
-  <string>com.atax.local-worker.toggle</string>
-  <key>CFBundleName</key>
-  <string>Toggle ATAX Worker</string>
-  <key>CFBundleDisplayName</key>
-  <string>Toggle ATAX Worker</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>CFBundleVersion</key>
-  <string>1</string>
-  <key>CFBundleShortVersionString</key>
-  <string>1.0.0</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>12.0</string>
-  <key>LSUIElement</key>
-  <true/>
-  <key>AtaxRepoDir</key>
-  <string>${REPO_DIR}</string>
-  <key>AtaxWorkspaceDir</key>
-  <string>${WORKSPACE_DIR}</string>
 </dict>
 </plist>
 EOF
 
 if command -v codesign >/dev/null 2>&1; then
   codesign --force --deep --sign - "${MENUBAR_APP}" >/dev/null 2>&1 || true
-  codesign --force --deep --sign - "${TOGGLE_APP}" >/dev/null 2>&1 || true
 fi
 
-# 3. Auto-start Menu Bar controller on login via LaunchAgent
+if [[ "${BUNDLE_ONLY}" == "1" ]]; then
+  echo "==> Built standalone bundle: ${MENUBAR_APP}"
+  exit 0
+fi
+
+# Auto-start Menu Bar controller on login via LaunchAgent
 mkdir -p "${PLIST_DIR}" "${HOME}/Library/Logs"
+launchctl unload "${LEGACY_PLIST}" 2>/dev/null || true
+rm -f "${LEGACY_PLIST}"
+
 cat > "${MENUBAR_PLIST}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -193,17 +168,12 @@ cat > "${MENUBAR_PLIST}" <<EOF
   <string>${MENUBAR_LABEL}</string>
   <key>ProgramArguments</key>
   <array>
-    <string>${MENUBAR_APP}/Contents/MacOS/ATAXWorkerMenuBar</string>
+    <string>${BIN_PATH}</string>
   </array>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>ATAX_WORKSPACE_DIR</key>
-    <string>${WORKSPACE_DIR}</string>
-  </dict>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
-  <true/>
+  <false/>
   <key>StandardOutPath</key>
   <string>${HOME}/Library/Logs/atax-menubar.log</string>
   <key>StandardErrorPath</key>
@@ -214,9 +184,8 @@ EOF
 
 chmod 600 "${MENUBAR_PLIST}"
 launchctl unload "${MENUBAR_PLIST}" 2>/dev/null || true
+pkill -f "ATAXRemoteMenuBar" 2>/dev/null || true
 pkill -f "ATAXWorkerMenuBar" 2>/dev/null || true
 launchctl load -w "${MENUBAR_PLIST}"
 
-echo "==> Installed macOS toolbar apps:"
-echo "    Menu Bar app: ${MENUBAR_APP} (running now in top-right Menu Bar)"
-echo "    1-Click Toggle app: ${TOGGLE_APP} (can also be pinned to Dock or Finder Toolbar)"
+echo "==> Installed ATAX Remote.app: ${MENUBAR_APP} (running in Menu Bar & set to start at login)"
