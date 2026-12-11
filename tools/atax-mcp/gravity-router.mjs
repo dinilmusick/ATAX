@@ -3,7 +3,7 @@
  * Compute Router, and Native-Unit Usage Normalization.
  * Private source is routed only through isolated FMRL execution, never public CI.
  */
-import { getProviderManifest, resolveAccountCapabilities } from './provider-manifests.mjs';
+import { getProviderManifest, resolveAccountCapabilities, SERVICE_TIERS, resolveServiceTier } from './provider-manifests.mjs';
 
 const DEFAULT_MAX_AGE_SECONDS = 900;
 
@@ -190,6 +190,9 @@ export function evaluateCapabilityEligibility(account, capability, request = {},
   }
 
   // Request-level constraints
+  if (request.requiresLocalOnly === true && account.provider !== 'local_daemon') {
+    reasons.push('excluded_by_requires_local_only');
+  }
   if (request.explicitAccount) {
     const reqProvider = String(request.explicitAccount.provider || '').toLowerCase();
     const reqAlias = String(request.explicitAccount.alias || '').toUpperCase();
@@ -411,6 +414,16 @@ export function computeCapabilityWeight(account, capability, eligibility, reques
     policyFactor *= 1.5;
   }
 
+  const serviceTier = resolveServiceTier(account.provider, capability);
+  let serviceTierFactor = 1.0;
+  if (!request.ignoreServiceTier && !request.explicitAccount) {
+    if (request.requiresLocalOnly === true && account.provider === 'local_daemon') {
+      serviceTierFactor = 1.0;
+    } else {
+      serviceTierFactor = SERVICE_TIERS[serviceTier]?.default_weight_multiplier ?? 1.0;
+    }
+  }
+
   const rawWeight =
     100 *
     capacityFactor *
@@ -419,7 +432,8 @@ export function computeCapabilityWeight(account, capability, eligibility, reques
     reliabilityFactor *
     spreadFactor *
     (eligibility.fitScore || 1.0) *
-    policyFactor;
+    policyFactor *
+    serviceTierFactor;
 
   return Math.max(0, Number(rawWeight.toFixed(4)));
 }
