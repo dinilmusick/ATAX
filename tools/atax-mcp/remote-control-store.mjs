@@ -1009,21 +1009,50 @@ export function createRemoteControlStore(env = {}, fetcher = fetch) {
     },
 
     // -------------------------------------------------------------------------
-    // Outbound Gateway Relay (In-Memory Only — NEVER touches Supabase!)
+    // Outbound Gateway Relay (Ephemeral Only — In-Memory + Realtime Broadcast, ZERO DB rows!)
     // -------------------------------------------------------------------------
 
     dispatchGatewayRequest(endpoint, reqPayload, timeoutMs = 15_000) {
       const requestId = randomId('gw');
+      const record = {
+        requestId,
+        workerId: endpoint.worker_id,
+        appId: endpoint.app_id,
+        instanceId: endpoint.instance_id,
+        endpointId: endpoint.endpoint_id,
+        protocol: endpoint.protocol,
+        localHost: endpoint.local_host,
+        localPort: endpoint.local_port,
+        basePath: endpoint.base_path,
+        method: reqPayload.method,
+        path: reqPayload.path,
+        headers: reqPayload.headers,
+        bodyBase64: reqPayload.bodyBase64 || null,
+      };
+      const ledgerDb = env?.__ledgerDb || null;
+      const useBroadcast = Boolean(cfg && ledgerDb && typeof ledgerDb.broadcastRealtime === 'function' && typeof ledgerDb.openRealtimeChannel === 'function');
+
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => {
+        let settled = false;
+        let responseSub = null;
+        const finish = (err, value) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
           mem.gatewayPending.delete(requestId);
-          reject(Object.assign(new Error('Gateway upstream timed out waiting for Remote response'), { status: 504 }));
+          try { responseSub?.close?.(); } catch {}
+          if (err) reject(err);
+          else resolve(value);
+        };
+
+        const timer = setTimeout(() => {
+          finish(Object.assign(new Error('Gateway upstream timed out waiting for Remote response'), { status: 504 }));
         }, timeoutMs);
         timer.unref?.();
 
         mem.gatewayPending.set(requestId, {
-          resolve,
-          reject,
+          resolve: (val) => finish(null, val),
+          reject: (err) => finish(err),
           timer,
           workerId: endpoint.worker_id,
           appId: endpoint.app_id,
@@ -1033,42 +1062,77 @@ export function createRemoteControlStore(env = {}, fetcher = fetch) {
         emitEvent(mem, {
           table: 'atax_remote_gateway_request',
           eventType: 'REQUEST',
-          record: {
-            requestId,
-            workerId: endpoint.worker_id,
-            appId: endpoint.app_id,
-            instanceId: endpoint.instance_id,
-            endpointId: endpoint.endpoint_id,
-            protocol: endpoint.protocol,
-            localHost: endpoint.local_host,
-            localPort: endpoint.local_port,
-            basePath: endpoint.base_path,
-            method: reqPayload.method,
-            path: reqPayload.path,
-            headers: reqPayload.headers,
-            bodyBase64: reqPayload.bodyBase64 || null,
-          },
+          record,
           commitTimestamp: nowIso(),
         });
+
+        if (useBroadcast) {
+          let broadcasted = false;
+          const sendRequestBroadcast = () => {
+            if (broadcasted || settled) return;
+            broadcasted = true;
+            ledgerDb.broadcastRealtime('public', 'atax_remote_gateway_request', record).catch((err) => {
+              finish(Object.assign(new Error(err instanceof Error ? err.message : 'Gateway broadcast failed'), { status: 502 }));
+            });
+          };
+          const fallbackJoinTimer = setTimeout(sendRequestBroadcast, 600);
+          fallbackJoinTimer.unref?.();
+
+          Promise.resolve(ledgerDb.openRealtimeChannel({
+            topic: `realtime:atax-gw-${requestId}`,
+            tables: [],
+            onJoined: () => {
+              clearTimeout(fallbackJoinTimer);
+              sendRequestBroadcast();
+            },
+            onBroadcast: ({ event, payload }) => {
+              if (event !== 'atax_remote_gateway_response' || !payload || payload.requestId !== requestId) return;
+              if (payload.workerId !== endpoint.worker_id) return;
+              finish(null, {
+                status: Math.max(100, Math.min(599, Number(payload?.status || 502))),
+                headers: payload?.headers && typeof payload.headers === 'object' ? payload.headers : {},
+                bodyBase64: typeof payload?.bodyBase64 === 'string' ? payload.bodyBase64 : '',
+              });
+            },
+          })).then((sub) => {
+            if (settled) {
+              try { sub?.close?.(); } catch {}
+              return;
+            }
+            responseSub = sub;
+          }).catch((err) => {
+            clearTimeout(fallbackJoinTimer);
+            finish(Object.assign(new Error(err instanceof Error ? err.message : 'Gateway response channel failed'), { status: 502 }));
+          });
+        }
       });
     },
 
     completeGatewayResponse(workerId, requestId, responsePayload) {
-      const pending = mem.gatewayPending.get(requestId);
-      if (!pending) {
-        throw Object.assign(new Error('Unknown or expired gateway requestId'), { status: 404 });
-      }
-      if (pending.workerId !== workerId) {
-        throw Object.assign(new Error('Cross-worker gateway response spoofing denied'), { status: 403 });
-      }
-      clearTimeout(pending.timer);
-      mem.gatewayPending.delete(requestId);
-      pending.resolve({
+      const normalized = {
         status: Math.max(100, Math.min(599, Number(responsePayload?.status || 502))),
         headers: responsePayload?.headers && typeof responsePayload.headers === 'object' ? responsePayload.headers : {},
         bodyBase64: typeof responsePayload?.bodyBase64 === 'string' ? responsePayload.bodyBase64 : '',
-      });
-      return { ok: true, requestId };
+      };
+      const pending = mem.gatewayPending.get(requestId);
+      if (pending) {
+        if (pending.workerId !== workerId) {
+          throw Object.assign(new Error('Cross-worker gateway response spoofing denied'), { status: 403 });
+        }
+        clearTimeout(pending.timer);
+        mem.gatewayPending.delete(requestId);
+        pending.resolve(normalized);
+        return { ok: true, requestId };
+      }
+      const ledgerDb = env?.__ledgerDb || null;
+      if (cfg && ledgerDb && typeof ledgerDb.broadcastRealtime === 'function') {
+        return ledgerDb.broadcastRealtime(`atax-gw-${requestId}`, 'atax_remote_gateway_response', {
+          requestId,
+          workerId,
+          ...normalized,
+        }).then(() => ({ ok: true, requestId, relayed: 'realtime_broadcast' }));
+      }
+      throw Object.assign(new Error('Unknown or expired gateway requestId'), { status: 404 });
     },
   };
 }

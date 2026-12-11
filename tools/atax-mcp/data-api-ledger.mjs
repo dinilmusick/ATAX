@@ -786,14 +786,18 @@ export function createLedgerDb(config, fetcher = fetch, allowlist = CANONICAL_RP
       }
     };
 
+    const channelTopic = typeof opts?.topic === 'string' && opts.topic.trim()
+      ? (opts.topic.startsWith('realtime:') ? opts.topic.trim() : `realtime:${opts.topic.trim()}`)
+      : 'realtime:public';
+
     const sendJoin = () => {
       if (closed) return;
       ws.send(JSON.stringify({
-        topic: 'realtime:public',
+        topic: channelTopic,
         event: 'phx_join',
         payload: {
           config: {
-            broadcast: { self: false },
+            broadcast: { self: Boolean(opts?.broadcastSelf) },
             presence: { key: '' },
             postgres_changes: tables.map((table) => ({
               event: '*',
@@ -834,7 +838,15 @@ export function createLedgerDb(config, fetcher = fetch, allowlist = CANONICAL_RP
       try {
         const raw = typeof evt.data === 'string' ? evt.data : String(evt.data);
         const msg = JSON.parse(raw);
-        if (msg?.event === 'postgres_changes' && msg?.payload?.data) {
+        if (msg?.event === 'phx_reply' && msg?.ref === '1' && msg?.payload?.status === 'ok') {
+          opts?.onJoined?.();
+        } else if (msg?.event === 'broadcast' && msg?.payload) {
+          opts?.onBroadcast?.({
+            event: String(msg.payload.event || ''),
+            payload: msg.payload.payload ?? null,
+            topic: msg.topic || channelTopic,
+          });
+        } else if (msg?.event === 'postgres_changes' && msg?.payload?.data) {
           const change = msg.payload.data;
           opts?.onChange?.({
             table: change.table || '',
@@ -902,7 +914,34 @@ export function createLedgerDb(config, fetcher = fetch, allowlist = CANONICAL_RP
     });
   }
 
-  return { rpc, skills, skill, request, ping, storage, openRealtimeChannel, getAuthUser, claimWorkerEnrollment };
+  async function broadcastRealtime(topic, event, payload) {
+    const cleanTopic = String(topic || 'public').replace(/^realtime:/, '');
+    const res = await fetcher(`${baseUrl}/realtime/v1/api/broadcast`, {
+      method: 'POST',
+      headers: {
+        apikey: apiKey,
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        messages: [
+          {
+            topic: cleanTopic,
+            event: String(event || ''),
+            payload: payload ?? {},
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new LedgerError(`Realtime broadcast failed (${res.status}): ${text.slice(0, 200)}`, 'REALTIME_BROADCAST_ERROR', res.status);
+    }
+    return { ok: true };
+  }
+
+  return { rpc, skills, skill, request, ping, storage, openRealtimeChannel, broadcastRealtime, getAuthUser, claimWorkerEnrollment };
 }
 
 /**
