@@ -23,6 +23,9 @@ import {
   selectHealthyEndpointInstance,
   validateAppDeploySpec,
   validateDesiredRemoteConfig,
+  VAULT_BINDINGS_ENV_KEY,
+  extractVaultBindingsFromAppRow,
+  stripInternalAppEnvKeys,
   validateEndpointDeclaration,
 } from '../../shared/atax-remote-contracts.mjs';
 
@@ -532,7 +535,9 @@ export function createRemoteControlStore(env = {}, fetcher = fetch) {
         working_subdir: spec.workingSubdir,
         port: spec.port,
         health_path: spec.healthPath,
-        env: spec.env,
+        env: spec.vaultBindings && spec.vaultBindings.length > 0
+          ? { ...spec.env, [VAULT_BINDINGS_ENV_KEY]: spec.vaultBindings }
+          : spec.env,
         declared_endpoints: spec.declaredEndpoints,
         desired_state: spec.desiredState,
         state: existing ? existing.state : 'provisioning',
@@ -573,39 +578,67 @@ export function createRemoteControlStore(env = {}, fetcher = fetch) {
         targetId: instanceId,
         revision: deployRevision,
         outcome: 'queued',
-        details: { appId: spec.appId, ref: spec.ref, port: spec.port },
+        details: {
+          appId: spec.appId,
+          ref: spec.ref,
+          port: spec.port,
+          vaultBindingCount: Array.isArray(spec.vaultBindings) ? spec.vaultBindings.length : 0,
+        },
       });
 
-      return row;
+      return {
+        ...row,
+        env: stripInternalAppEnvKeys(row.env),
+        vault_bindings: extractVaultBindingsFromAppRow(row),
+      };
     },
 
     async getAppInstance(instanceId) {
       if (!instanceId) return null;
-      if (!cfg) return mem.appInstances.get(instanceId) || null;
-      const rows = await sbRequest(
-        cfg,
-        fetcher,
-        `atax_remote_app_instances?instance_id=eq.${encodeURIComponent(instanceId)}&limit=1`
-      );
-      return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+      let raw = null;
+      if (!cfg) {
+        raw = mem.appInstances.get(instanceId) || null;
+      } else {
+        const rows = await sbRequest(
+          cfg,
+          fetcher,
+          `atax_remote_app_instances?instance_id=eq.${encodeURIComponent(instanceId)}&limit=1`
+        );
+        raw = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+      }
+      if (!raw) return null;
+      return {
+        ...raw,
+        env: stripInternalAppEnvKeys(raw.env),
+        vault_bindings: extractVaultBindingsFromAppRow(raw),
+      };
     },
 
     async listAppInstances({ workerId = null, appId = null, includeRemoved = false } = {}) {
+      let list = [];
       if (!cfg) {
-        return Array.from(mem.appInstances.values()).filter((inst) => {
+        list = Array.from(mem.appInstances.values()).filter((inst) => {
           if (workerId && inst.worker_id !== workerId) return false;
           if (appId && inst.app_id !== appId) return false;
           if (!includeRemoved && inst.desired_state === 'removed' && inst.state === 'stopped') return false;
           return true;
         });
+      } else {
+        const filters = [];
+        if (workerId) filters.push(`worker_id=eq.${encodeURIComponent(workerId)}`);
+        if (appId) filters.push(`app_id=eq.${encodeURIComponent(appId)}`);
+        const q = filters.length > 0 ? `${filters.join('&')}&` : '';
+        const rows = await sbRequest(cfg, fetcher, `atax_remote_app_instances?${q}order=updated_at.desc&limit=200`);
+        list = Array.isArray(rows) ? rows : [];
+        if (!includeRemoved) {
+          list = list.filter((i) => !(i.desired_state === 'removed' && i.state === 'stopped'));
+        }
       }
-      const filters = [];
-      if (workerId) filters.push(`worker_id=eq.${encodeURIComponent(workerId)}`);
-      if (appId) filters.push(`app_id=eq.${encodeURIComponent(appId)}`);
-      const q = filters.length > 0 ? `${filters.join('&')}&` : '';
-      const rows = await sbRequest(cfg, fetcher, `atax_remote_app_instances?${q}order=updated_at.desc&limit=200`);
-      const list = Array.isArray(rows) ? rows : [];
-      return includeRemoved ? list : list.filter((i) => !(i.desired_state === 'removed' && i.state === 'stopped'));
+      return list.map((raw) => ({
+        ...raw,
+        env: stripInternalAppEnvKeys(raw.env),
+        vault_bindings: extractVaultBindingsFromAppRow(raw),
+      }));
     },
 
     async setAppLifecycleAction(instanceId, action, { actor = 'atax' } = {}) {
