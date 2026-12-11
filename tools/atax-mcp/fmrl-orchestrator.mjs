@@ -396,45 +396,135 @@ export function buildLocalMachineWorkspacePlan(
       }
     : null;
 
-  const useLocalWorker = !forceCodespaces && Boolean(localEval.selected);
+  const cloudSandboxInvocation = cloudSandboxSel.selected
+    ? {
+        module: 'atax_module_settings',
+        operation: 'atax_compute_request',
+        input: {
+          capability: cloudSandboxSel.capability,
+          preferred_providers: [cloudSandboxSel.selected.provider],
+          explicit_account: {
+            provider: cloudSandboxSel.selected.provider,
+            alias: cloudSandboxSel.selected.alias,
+          },
+        },
+      }
+    : null;
+
+  const scarceCloudInvocation = scarceVmSel.selected
+    ? {
+        module: 'atax_module_settings',
+        operation: 'atax_compute_request',
+        input: {
+          capability: scarceVmSel.capability,
+          preferred_providers: [scarceVmSel.selected.provider],
+          explicit_account: {
+            provider: scarceVmSel.selected.provider,
+            alias: scarceVmSel.selected.alias,
+          },
+        },
+      }
+    : null;
+
+  const hasCloudSandbox = Boolean(cloudSandboxSel.selected);
   const hasCodespaces = Boolean(codespacesPlan.selectedAccount);
+  const hasScarceInteractive = Boolean(scarceVmSel.selected);
+  const hasLocalWorker = Boolean(localEval.selected);
 
-  const selectedPlane = useLocalWorker
-    ? 'local_daemon'
-    : hasCodespaces
-      ? 'github_codespaces'
-      : 'none';
+  let selectedPlane = 'none';
+  let selectedTier = 'NONE_ELIGIBLE';
+  let serviceTier = null;
+  let grossProviderPool = null;
+  let fallbackUsed = false;
+  let fallbackReason = null;
+  let primaryInvocation = null;
+  let fallbackInvocation = null;
 
-  const selectedTier = useLocalWorker
-    ? 'TIER_1_LOCAL_WORKER'
-    : hasCodespaces
-      ? 'TIER_2_GITHUB_CODESPACES'
-      : 'NONE_ELIGIBLE';
+  if (requiresLocalOnly) {
+    if (hasLocalWorker) {
+      selectedPlane = 'local_daemon';
+      selectedTier = 'TIER_4_LOCAL_COMPUTE_PINNED';
+      serviceTier = 'local_compute';
+      primaryInvocation = localInvocation;
+      fallbackInvocation = cloudSandboxInvocation || codespacesPlan.mcpInvocations?.create || null;
+    } else {
+      selectedPlane = 'none';
+      selectedTier = 'NONE_ELIGIBLE';
+      fallbackReason = localEval.fallbackReason || 'requires_local_only_no_eligible_worker';
+    }
+  } else if (forceCodespaces && hasCodespaces) {
+    selectedPlane = 'github_codespaces';
+    selectedTier = 'TIER_3_SCARCE_INTERACTIVE_CLOUD';
+    serviceTier = 'scarce_interactive_cloud';
+    grossProviderPool = codespacesPlan.gross_provider_pool || null;
+    fallbackReason = 'explicit_codespaces_override';
+    primaryInvocation = codespacesPlan.mcpInvocations?.create || null;
+    fallbackInvocation = cloudSandboxInvocation || localInvocation;
+  } else if (hasCloudSandbox) {
+    selectedPlane = 'cloud_sandbox';
+    selectedTier = 'TIER_2_CLOUD_SANDBOX';
+    serviceTier = 'cloud_sandbox';
+    grossProviderPool = cloudSandboxSel.gross_provider_pool || null;
+    primaryInvocation = cloudSandboxInvocation;
+    fallbackInvocation = codespacesPlan.mcpInvocations?.create || scarceCloudInvocation || localInvocation;
+  } else if (hasCodespaces) {
+    selectedPlane = 'github_codespaces';
+    selectedTier = 'TIER_3_SCARCE_INTERACTIVE_CLOUD';
+    serviceTier = 'scarce_interactive_cloud';
+    grossProviderPool = codespacesPlan.gross_provider_pool || null;
+    fallbackUsed = true;
+    fallbackReason = 'no_cloud_sandbox_available_using_scarce_interactive_cloud';
+    primaryInvocation = codespacesPlan.mcpInvocations?.create || null;
+    fallbackInvocation = scarceCloudInvocation || localInvocation;
+  } else if (hasScarceInteractive) {
+    selectedPlane = 'scarce_interactive_cloud';
+    selectedTier = 'TIER_3_SCARCE_INTERACTIVE_CLOUD';
+    serviceTier = 'scarce_interactive_cloud';
+    grossProviderPool = scarceVmSel.gross_provider_pool || null;
+    fallbackUsed = true;
+    fallbackReason = 'no_cloud_sandbox_available_using_scarce_interactive_cloud';
+    primaryInvocation = scarceCloudInvocation;
+    fallbackInvocation = localInvocation;
+  } else if (hasLocalWorker) {
+    selectedPlane = 'local_daemon';
+    selectedTier = 'TIER_4_LOCAL_COMPUTE';
+    serviceTier = 'local_compute';
+    fallbackUsed = true;
+    fallbackReason = 'no_cloud_sandbox_or_interactive_cloud_available';
+    primaryInvocation = localInvocation;
+    fallbackInvocation = null;
+  } else {
+    fallbackReason = localEval.fallbackReason || 'no_cloud_or_local_compute_available';
+  }
 
-  const fallbackReason = useLocalWorker
-    ? null
-    : forceCodespaces
-      ? 'explicit_codespaces_override'
-      : localEval.fallbackReason || 'no_online_local_worker';
+  const cloudFirstApplied = !requiresLocalOnly;
+  const localComputeMinimized = !requiresLocalOnly && selectedPlane !== 'local_daemon';
 
   return {
     workloadClass: 'local_machine_cli',
-    priorityOrder: ['local_daemon', 'github_codespaces'],
+    priorityOrder: requiresLocalOnly
+      ? ['local_daemon']
+      : ['cloud_sandbox', 'scarce_interactive_cloud', 'github_codespaces', 'local_daemon'],
     selectedPlane,
     selectedTier,
-    codespacesTokensSaved: useLocalWorker,
-    fallbackUsed: !useLocalWorker && !forceCodespaces && hasCodespaces,
+    service_tier: serviceTier,
+    gross_provider_pool: grossProviderPool,
+    cloud_first_applied: cloudFirstApplied,
+    local_compute_minimized: localComputeMinimized,
+    codespacesTokensSaved: selectedPlane !== 'github_codespaces',
+    fallbackUsed,
     fallbackReason,
+    selectedCloudSandbox: selectedPlane === 'cloud_sandbox' ? summarizeSelection(cloudSandboxSel.selected) : null,
+    selectedScarceInteractiveCloud:
+      selectedPlane === 'scarce_interactive_cloud' ? summarizeSelection(scarceVmSel.selected) : null,
     onlineLocalWorkerCount: localEval.onlineCount,
     idleLocalWorkerCount: localEval.idleCount,
     busyLocalWorkerCount: localEval.busyCount,
     eligibleLocalWorkerCount: localEval.eligibleCount,
-    selectedLocalWorker: useLocalWorker ? localEval.selected : null,
+    selectedLocalWorker: selectedPlane === 'local_daemon' ? localEval.selected : null,
     rejectedLocalWorkers: localEval.rejectedWorkers,
-    primaryInvocation: useLocalWorker
-      ? localInvocation
-      : codespacesPlan.mcpInvocations?.create || null,
-    fallbackInvocation: useLocalWorker ? codespacesPlan.mcpInvocations?.create || null : null,
+    primaryInvocation,
+    fallbackInvocation,
     codespacesFallback: codespacesPlan,
   };
 }
