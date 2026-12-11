@@ -273,13 +273,15 @@ export function createAppSupervisor({
           basePath: ep.basePath || '/',
           healthPath: ep.healthPath || rec.spec.health_path || '/health',
           discoveryMethod: ep.discoveryMethod || 'declared',
+          publicPathPrefixes: ep.publicPathPrefixes || ep.public_path_prefixes || [],
           verified,
           healthStatus: verified ? 'healthy' : 'unhealthy',
           lastError: probe?.error || null,
         }).catch(() => null);
-        if (reg?.endpoint_id) {
+        const regEndpointId = reg?.endpoint_id || reg?.endpoint?.endpoint_id;
+        if (regEndpointId) {
           rec.registeredEndpointIds.push({
-            endpointId: reg.endpoint_id,
+            endpointId: regEndpointId,
             protocol: ep.protocol || 'http',
             localHost: ep.localHost || '127.0.0.1',
             localPort: ep.localPort,
@@ -564,7 +566,11 @@ export function createAppSupervisor({
           fetcher,
         });
         const nextHealth = probe.healthy ? 'healthy' : 'unhealthy';
+        const prevHealth = rec.healthStatus;
         rec.healthStatus = nextHealth;
+        if (prevHealth !== nextHealth) {
+          await flushState(rec, { healthChecked: true }).catch(() => {});
+        }
         if (typeof updateEndpointHealth === 'function') {
           await updateEndpointHealth(ep.endpointId, {
             healthStatus: nextHealth,

@@ -853,6 +853,30 @@ export function validateEndpointDeclaration(input, fallbackPort = null) {
   if (!['declared', 'verified_manifest'].includes(discoveryMethod)) {
     errors.push(`Endpoint discoveryMethod must be "declared" or "verified_manifest"`);
   }
+  const rawPublicPrefixes = input.publicPathPrefixes ?? input.public_path_prefixes;
+  const publicPathPrefixes = [];
+  if (rawPublicPrefixes !== undefined && rawPublicPrefixes !== null) {
+    if (!Array.isArray(rawPublicPrefixes) || rawPublicPrefixes.length > 16) {
+      errors.push('Endpoint publicPathPrefixes must be an array of at most 16 path prefixes');
+    } else {
+      for (const raw of rawPublicPrefixes) {
+        const prefix = String(raw || '').trim();
+        if (
+          !prefix.startsWith('/') ||
+          prefix === '/' ||
+          prefix.length > 200 ||
+          prefix.includes('..') ||
+          prefix.includes('\0') ||
+          prefix.includes('?') ||
+          prefix.includes('#')
+        ) {
+          errors.push(`Invalid publicPathPrefix "${prefix}" (must be a scoped subpath starting with "/" and not "/")`);
+        } else {
+          publicPathPrefixes.push(prefix);
+        }
+      }
+    }
+  }
   if (errors.length > 0) return { valid: false, errors };
 
   return {
@@ -865,6 +889,7 @@ export function validateEndpointDeclaration(input, fallbackPort = null) {
       basePath,
       healthPath,
       discoveryMethod,
+      publicPathPrefixes,
     },
   };
 }
@@ -898,6 +923,35 @@ export function checkEndpointPolicyAllowance(endpoint, policy) {
  * Selects a healthy, verified endpoint instance for load-balanced routing.
  * Automatically filters out unhealthy, unverified, stopped, or offline-Remote endpoints.
  */
+/**
+ * Checks whether an unauthenticated external request subpath is explicitly allowlisted
+ * on a registered endpoint's publicPathPrefixes (for external webhooks / OAuth callbacks).
+ * Always denies root "/", path traversal "..", and endpoints without explicit prefixes.
+ */
+export function isPublicGatewaySubpathAllowed(subPath, endpoint) {
+  const rawPath = String(subPath || '').split('?')[0].split('#')[0];
+  if (!rawPath.startsWith('/') || rawPath === '/' || rawPath.includes('..') || rawPath.includes('\0')) {
+    return false;
+  }
+  let decoded = rawPath;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return false;
+  }
+  if (decoded.includes('..') || decoded.includes('\0')) return false;
+  const prefixes = endpoint?.metadata?.publicPathPrefixes || endpoint?.publicPathPrefixes;
+  if (!Array.isArray(prefixes) || prefixes.length === 0) return false;
+  return prefixes.some((raw) => {
+    const prefix = String(raw || '').trim();
+    if (!prefix.startsWith('/') || prefix === '/' || prefix.includes('..') || prefix.includes('\0')) return false;
+    if (prefix.endsWith('/')) {
+      return decoded.startsWith(prefix);
+    }
+    return decoded === prefix || decoded.startsWith(`${prefix}/`);
+  });
+}
+
 export function selectHealthyEndpointInstance(endpoints, onlineWorkerIds, cursor = 0) {
   const onlineSet = onlineWorkerIds instanceof Set ? onlineWorkerIds : new Set(onlineWorkerIds || []);
   const eligible = (Array.isArray(endpoints) ? endpoints : [])

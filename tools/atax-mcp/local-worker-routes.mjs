@@ -13,6 +13,7 @@
  */
 import { createLocalWorkerStore } from './local-worker-store.mjs';
 import { createRemoteControlStore } from './remote-control-store.mjs';
+import { isPublicGatewaySubpathAllowed } from '../../shared/atax-remote-contracts.mjs';
 
 const encoder = new TextEncoder();
 const MAX_BODY_BYTES = 256 * 1024;
@@ -509,20 +510,26 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
     const gatewayRespondMatch = url.pathname.match(/^\/api\/local-workers\/gateway\/respond\/([a-zA-Z0-9_-]+)$/);
     const gatewayMatch = !gatewayRespondMatch && url.pathname.match(/^\/api\/local-workers\/gateway\/([a-zA-Z0-9._-]+)(\/.*)?$/);
     if (gatewayMatch) {
-      const caller = await authorizeGatewayCaller(req, env, fetcher, authenticate, jwksCache);
-      if (!caller.authorized) {
-        return json({ error: 'Authenticated ATAX caller required for application gateway' }, 401);
-      }
       const appId = gatewayMatch[1];
       const subPath = (gatewayMatch[2] || '/') + (url.search || '');
+      const caller = await authorizeGatewayCaller(req, env, fetcher, authenticate, jwksCache);
       const workers = await store.listWorkers();
       const onlineIds = new Set(workers.filter((w) => w.online).map((w) => w.worker_id));
       const selection = await controlStore.selectRoutableEndpoint(appId, onlineIds);
+      if (!caller.authorized) {
+        const publicAllowed =
+          Boolean(selection.selected) &&
+          selection.selected.exposure_mode !== 'owner_only' &&
+          isPublicGatewaySubpathAllowed(subPath, selection.selected);
+        if (!publicAllowed) {
+          return json({ error: 'Authenticated ATAX caller required for application gateway' }, 401);
+        }
+      }
       if (!selection.selected) {
         return json({ error: `No healthy verified endpoints available for application "${appId}"`, appId, eligibleCount: 0 }, 503);
       }
       const endpoint = selection.selected;
-      if (endpoint.exposure_mode === 'owner_only' && !caller.isOwner) {
+      if (caller.authorized && endpoint.exposure_mode === 'owner_only' && !caller.isOwner) {
         return json({ error: 'Endpoint exposure policy requires owner authorization' }, 403);
       }
 
@@ -553,6 +560,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       respHeaders.set('x-atax-routed-worker', endpoint.worker_id);
       respHeaders.set('x-atax-routed-instance', endpoint.instance_id);
       respHeaders.set('x-atax-routed-endpoint', endpoint.endpoint_id);
+      respHeaders.set('x-atax-gateway-auth', caller.authorized ? 'authenticated' : 'public_scoped');
       return new Response(base64ToBytes(proxied.bodyBase64), {
         status: proxied.status,
         headers: respHeaders,

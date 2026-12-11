@@ -807,7 +807,27 @@ export function createRemoteControlStore(env = {}, fetcher = fetch) {
         health_status: healthStatus,
         last_verified_at: verified ? ts : null,
         last_error: payload.lastError ? String(payload.lastError).slice(0, 500) : null,
-        metadata: payload.metadata && typeof payload.metadata === 'object' ? payload.metadata : {},
+        metadata: (() => {
+          const baseMeta = payload.metadata && typeof payload.metadata === 'object' ? { ...payload.metadata } : {};
+          const declaredMatch = Array.isArray(instance.declared_endpoints)
+            ? instance.declared_endpoints.find(
+                (d) => d && ((d.name && d.name === checked.endpoint.name) || (d.basePath && d.basePath === checked.endpoint.basePath))
+              )
+            : null;
+          const declaredPrefixes = Array.isArray(declaredMatch?.publicPathPrefixes)
+            ? declaredMatch.publicPathPrefixes
+            : Array.isArray(declaredMatch?.public_path_prefixes)
+              ? declaredMatch.public_path_prefixes
+              : [];
+          const resolvedPrefixes =
+            checked.endpoint.publicPathPrefixes.length > 0
+              ? checked.endpoint.publicPathPrefixes
+              : declaredPrefixes;
+          if (resolvedPrefixes.length > 0) {
+            baseMeta.publicPathPrefixes = resolvedPrefixes;
+          }
+          return baseMeta;
+        })(),
         created_at: ts,
         updated_at: ts,
       };
