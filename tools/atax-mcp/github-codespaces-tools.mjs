@@ -38,7 +38,7 @@ function resolveGithub(ctx, principal, account) {
 export const githubCodespacesTools = [
   tool(
     'atax_github_codespace_create',
-    'Provision an isolated GitHub Codespace development computer (POST /repos/{owner}/{repo}/codespaces) as fallback when no eligible online ATAX local worker is available. Automatically checks connected local workers first to conserve Codespaces core-hours (120 core-hours/month free tier) unless allow_when_local_worker_online is true. Never use for standard CI; delete after work.',
+    'Provision an isolated GitHub Codespace development computer (POST /repos/{owner}/{repo}/codespaces) as Tier 3 scarce interactive cloud (120 core-hours/month free tier). Follows cloud-first policy (minimizing Tier 4 local compute) and does not block when a local worker is online unless allow_when_local_worker_online is explicitly set to false. Prefer Tier 2 cloud sandboxes (Daytona, Modal, E2B, Blaxel) when sufficient; never use for standard CI; delete after work.',
     'atax:github:create',
     one('Create GitHub Codespace', {
       repository: s('GitHub owner/name repository', 205),
@@ -51,7 +51,7 @@ export const githubCodespacesTools = [
       display_name: { type: 'string', maxLength: 48, description: 'Optional display name (prefix atax- for orphan tracking)' },
       devcontainer_path: { type: 'string', maxLength: 256, description: 'Optional path to devcontainer.json' },
       working_directory: { type: 'string', maxLength: 256, description: 'Optional working directory inside workspace' },
-      allow_when_local_worker_online: { type: 'boolean', description: 'Explicitly allow provisioning a GitHub Codespace even when an eligible online ATAX local worker is available (default false)' },
+      allow_when_local_worker_online: { type: 'boolean', description: 'Cloud-first default is true (minimizes local compute); set explicitly to false only to force blocking Codespaces when a local worker is online' },
       required_capabilities: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 64 }, description: 'Optional required local-worker capabilities checked during local-worker-first preflight' },
       required_platform: { type: 'string', maxLength: 32, description: 'Optional required OS platform checked during local-worker-first preflight (e.g. linux, darwin)' },
       required_arch: { type: 'string', maxLength: 32, description: 'Optional required CPU architecture checked during local-worker-first preflight (e.g. x64, arm64)' },
