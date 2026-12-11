@@ -413,6 +413,7 @@ export function replaceVisualStateFromRemote(remoteState) {
 let _cacheRevision = '';
 const _fabricCache = new Map();
 const _brainDefCache = new Map();
+const _actionCortexIndexCache = new Map();
 const MAX_VISUAL_CACHE_ENTRIES = 64;
 
 function ensureVisualCacheRevision() {
@@ -420,6 +421,7 @@ function ensureVisualCacheRevision() {
   if (rev !== _cacheRevision) {
     _fabricCache.clear();
     _brainDefCache.clear();
+    _actionCortexIndexCache.clear();
     _cacheRevision = rev;
   }
 }
@@ -427,6 +429,7 @@ function ensureVisualCacheRevision() {
 export function invalidateVisualStoreCaches() {
   _fabricCache.clear();
   _brainDefCache.clear();
+  _actionCortexIndexCache.clear();
   _cacheRevision = '';
 }
 
@@ -6158,5 +6161,457 @@ export function consolidateWorkingBrainToLongTerm(targetBrainId = '', options = 
     targetBrainName: targetBrain.name,
     diff,
     updatedTargetBrain: getBrain(targetBrain.id),
+  };
+}
+
+const ACTION_CORTEX_STOP_WORDS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into', 'your', 'have',
+  'will', 'what', 'when', 'where', 'which', 'about', 'make', 'create', 'update',
+  'delete', 'list', 'get', 'set', 'node', 'graph', 'brain', 'working', 'scope',
+  'visual', 'atax', 'true', 'false', 'null', 'none', 'all', 'use', 'using',
+  'module', 'operation', 'input', 'output', 'status', 'result', 'value', 'data',
+  'count', 'items', 'item', 'error', 'message', 'text', 'type', 'name', 'title',
+  'id', 'ok', 'yes', 'no', 'default', 'state', 'info', 'details', 'check',
+]);
+
+function tokenizeActionCortexText(raw) {
+  const tokens = new Set();
+  const str = String(raw || '').toLowerCase();
+  if (!str) return tokens;
+  const parts = str.split(/[^a-z0-9]+/);
+  for (let i = 0; i < parts.length; i += 1) {
+    const tok = parts[i];
+    if (tok.length >= 2 && tok.length <= 48 && !ACTION_CORTEX_STOP_WORDS.has(tok) && !/^\d+$/.test(tok)) {
+      tokens.add(tok);
+    }
+  }
+  return tokens;
+}
+
+function collectActionCortexSignalTokens({ toolName = '', args = null, result = null, extraTokens = null } = {}) {
+  const parts = [];
+  if (typeof toolName === 'string' && toolName.trim()) {
+    parts.push(toolName.replace(/^atax_(?:module_|visual_|domain_space_|context_)?/i, '').replace(/[_-]+/g, ' '));
+  }
+  const collect = (val, depth = 0) => {
+    if (depth > 2 || val == null) return;
+    if (typeof val === 'string') {
+      if (val.length >= 2) parts.push(val.slice(0, 200));
+    } else if (Array.isArray(val)) {
+      const limit = Math.min(val.length, 10);
+      for (let i = 0; i < limit; i += 1) collect(val[i], depth + 1);
+    } else if (typeof val === 'object') {
+      const entries = Object.entries(val);
+      const limit = Math.min(entries.length, 14);
+      for (let i = 0; i < limit; i += 1) {
+        const [k, v] = entries[i];
+        if (/token|secret|password|passwd|api[_-]?key|authorization|cookie|credential|content|base64/i.test(k)) continue;
+        parts.push(k);
+        collect(v, depth + 1);
+      }
+    }
+  };
+  if (args) collect(args, 0);
+  if (result) collect(result, 0);
+  const tokens = tokenizeActionCortexText(parts.join(' '));
+  if (extraTokens) {
+    for (const t of extraTokens) {
+      for (const tok of tokenizeActionCortexText(t)) tokens.add(tok);
+    }
+  }
+  return tokens;
+}
+
+function buildActionCortexIndexForWorkingBrain(wb) {
+  const brains = listBrains();
+  const brainByScope = new Map();
+  for (const b of brains) {
+    if (b.scopeKey) brainByScope.set(b.scopeKey, b);
+  }
+  const mountedAddIds = new Set((wb.mounts || []).filter((m) => m.op !== 'subtract').map((m) => m.brainId));
+  const mountedSubtractIds = new Set((wb.mounts || []).filter((m) => m.op === 'subtract').map((m) => m.brainId));
+
+  const ruleSets = [];
+  const memories = [];
+  const seenNoteIds = new Set();
+
+  let unpromotedWorkingNotes = 0;
+  let unpromotedWorkingVisions = 0;
+
+  for (const note of storeState.stickyNotes || []) {
+    if (!note || note.archived || note.supersededBy || seenNoteIds.has(note.id)) continue;
+    seenNoteIds.add(note.id);
+    const isWorking = note.scopeKey === wb.scopeKey;
+    if (isWorking && !note.mountedFromBrainId) {
+      unpromotedWorkingNotes += 1;
+    }
+    const ownerBrain = brainByScope.get(note.scopeKey) || null;
+    const sourceBrainId = note.mountedFromBrainId || ownerBrain?.id || (isWorking ? wb.id : null);
+    const sourceBrainName = note.mountedFromBrainName || ownerBrain?.name || (isWorking ? (wb.name || 'Working Brain') : note.scopeKey);
+    const isMounted = Boolean(sourceBrainId && mountedAddIds.has(sourceBrainId));
+    const isSubtracted = Boolean(sourceBrainId && mountedSubtractIds.has(sourceBrainId));
+    const isGuardrailBrain = Boolean(ownerBrain?.isGuardrail);
+    const domainTags = Array.isArray(note.domainTags) ? note.domainTags.filter(Boolean) : [];
+    const tagSet = new Set();
+    for (const dt of domainTags) {
+      const slug = normalizeSemanticSlug(String(dt || ''));
+      if (slug) tagSet.add(slug);
+      for (const tok of tokenizeActionCortexText(dt)) tagSet.add(tok);
+    }
+    const rulesArr = Array.isArray(note.rules) ? note.rules.filter(Boolean).slice(0, 10) : [];
+    const textTokens = tokenizeActionCortexText(`${note.name || ''} ${note.text || ''} ${rulesArr.join(' ')}`);
+    const isRule = note.noteType === 'rule_set' || note.noteType === 'guardrail';
+    const entry = {
+      id: note.id,
+      noteType: note.noteType || 'context',
+      title: note.name || (isRule ? (note.noteType === 'guardrail' ? 'Guardrail' : 'Rule Set') : (String(note.text || '').slice(0, 48) || note.id)),
+      snippet: String(note.text || '').slice(0, 220),
+      rules: rulesArr,
+      domainTags: domainTags.slice(0, 10),
+      sourceBrain: sourceBrainName,
+      sourceBrainId,
+      isWorking,
+      isMounted,
+      isSubtracted,
+      isGuardrail: isRule && (note.noteType === 'guardrail' || isGuardrailBrain),
+      isGlobal: false,
+      tagSet,
+      textTokens,
+    };
+    if (isRule) ruleSets.push(entry);
+    else memories.push(entry);
+  }
+
+  // Include promoted Global Rules & Global Context highlights
+  const globalPromos = collectGlobalPromotions();
+  if (Array.isArray(globalPromos?.globalRules) && globalPromos.globalRules.length > 0) {
+    const groupedGlobal = new Map();
+    for (const gr of globalPromos.globalRules) {
+      const key = gr.sourceNoteId || 'global-rules';
+      if (!groupedGlobal.has(key)) {
+        groupedGlobal.set(key, {
+          id: `global:${key}`,
+          noteType: 'guardrail',
+          title: gr.label || gr.sourceNoteTitle || 'Global Rule',
+          rules: [],
+          domainTags: Array.isArray(gr.domainTags) ? gr.domainTags.slice(0, 10) : ['global-rule'],
+          sourceBrain: 'Global Rules',
+          sourceBrainId: null,
+          isWorking: false,
+          isMounted: true,
+          isSubtracted: false,
+          isGuardrail: true,
+          isGlobal: true,
+          tagSet: new Set(['global', 'guardrail']),
+          textTokens: new Set(),
+        });
+      }
+      const bucket = groupedGlobal.get(key);
+      if (gr.ruleText) {
+        bucket.rules.push(gr.ruleText);
+        for (const tok of tokenizeActionCortexText(gr.ruleText)) bucket.textTokens.add(tok);
+      }
+      for (const dt of gr.domainTags || []) {
+        const slug = normalizeSemanticSlug(String(dt || ''));
+        if (slug) bucket.tagSet.add(slug);
+      }
+    }
+    for (const bucket of groupedGlobal.values()) {
+      ruleSets.push(bucket);
+    }
+  }
+
+  const visions = [];
+  const seenVisionIds = new Set();
+  for (const cn of storeState.customDomainNodes || []) {
+    if (!cn || (cn.domainKind !== 'vision' && cn.domainKind !== 'goal') || seenVisionIds.has(cn.id)) continue;
+    seenVisionIds.add(cn.id);
+    const isWorking = cn.scopeKey === wb.scopeKey;
+    if (isWorking && !cn.mountedFromBrainId && cn.domainKind === 'vision') {
+      unpromotedWorkingVisions += 1;
+    }
+    const ownerBrain = brainByScope.get(cn.scopeKey) || null;
+    const sourceBrainId = cn.mountedFromBrainId || ownerBrain?.id || (isWorking ? wb.id : null);
+    const sourceBrainName = cn.mountedFromBrainName || ownerBrain?.name || (isWorking ? (wb.name || 'Working Brain') : cn.scopeKey);
+    const isMounted = Boolean(sourceBrainId && mountedAddIds.has(sourceBrainId));
+    const isSubtracted = Boolean(sourceBrainId && mountedSubtractIds.has(sourceBrainId));
+    const domainTags = Array.isArray(cn.domainTags) ? cn.domainTags.filter(Boolean) : [];
+    const tagSet = new Set();
+    for (const dt of domainTags) {
+      const slug = normalizeSemanticSlug(String(dt || ''));
+      if (slug) tagSet.add(slug);
+      for (const tok of tokenizeActionCortexText(dt)) tagSet.add(tok);
+    }
+    const textTokens = tokenizeActionCortexText(`${cn.title || ''} ${cn.description || ''}`);
+    visions.push({
+      id: cn.id,
+      kind: cn.domainKind,
+      title: cn.title || cn.id,
+      status: cn.status || 'active',
+      domainTags: domainTags.slice(0, 10),
+      sourceBrain: sourceBrainName,
+      sourceBrainId,
+      isWorking,
+      isMounted,
+      isSubtracted,
+      tagSet,
+      textTokens,
+    });
+  }
+
+  const capabilities = [];
+  const seenCapSlugs = new Set();
+  for (const cap of storeState.attachedCapabilities || []) {
+    if (!cap) continue;
+    const slug = String(cap.slug || cap.id || '').trim();
+    if (!slug || seenCapSlugs.has(slug)) continue;
+    seenCapSlugs.add(slug);
+    const domainTags = Array.isArray(cap.domainTags) ? cap.domainTags.filter(Boolean) : (Array.isArray(cap.tags) ? cap.tags.filter(Boolean) : []);
+    const tagSet = new Set();
+    for (const dt of domainTags) {
+      const slugTag = normalizeSemanticSlug(String(dt || ''));
+      if (slugTag) tagSet.add(slugTag);
+      for (const tok of tokenizeActionCortexText(dt)) tagSet.add(tok);
+    }
+    const textTokens = tokenizeActionCortexText(`${slug} ${cap.name || ''} ${cap.description || ''}`);
+    capabilities.push({
+      slug,
+      name: cap.name || slug,
+      kind: cap.kind || 'capability',
+      domainTags: domainTags.slice(0, 8),
+      tagSet,
+      textTokens,
+    });
+  }
+  for (const wf of storeState.workflows || []) {
+    if (!wf) continue;
+    const slug = String(wf.slug || wf.id || '').trim();
+    if (!slug || seenCapSlugs.has(`workflow:${slug}`)) continue;
+    seenCapSlugs.add(`workflow:${slug}`);
+    const domainTags = Array.isArray(wf.tags) ? wf.tags.filter(Boolean) : [];
+    const tagSet = new Set(['workflow']);
+    for (const dt of domainTags) {
+      const slugTag = normalizeSemanticSlug(String(dt || ''));
+      if (slugTag) tagSet.add(slugTag);
+      for (const tok of tokenizeActionCortexText(dt)) tagSet.add(tok);
+    }
+    const textTokens = tokenizeActionCortexText(`${wf.name || ''} ${wf.description || ''}`);
+    capabilities.push({
+      slug,
+      name: wf.name || slug,
+      kind: 'workflow',
+      domainTags: domainTags.slice(0, 8),
+      tagSet,
+      textTokens,
+    });
+  }
+
+  const indexedBrains = brains.map((b) => {
+    const tags = Array.from(new Set([...(b.tags || []), ...(b.topTags || [])])).filter(Boolean);
+    const tagSet = new Set();
+    for (const t of tags) {
+      const slug = normalizeSemanticSlug(String(t || ''));
+      if (slug) tagSet.add(slug);
+      for (const tok of tokenizeActionCortexText(t)) tagSet.add(tok);
+    }
+    const textTokens = tokenizeActionCortexText(`${b.name || ''} ${b.description || ''}`);
+    return {
+      brainId: b.id,
+      name: b.name,
+      scopeKey: b.scopeKey,
+      isGuardrail: Boolean(b.isGuardrail),
+      isMounted: mountedAddIds.has(b.id),
+      isSubtracted: mountedSubtractIds.has(b.id),
+      tags: tags.slice(0, 10),
+      tagSet,
+      textTokens,
+    };
+  });
+
+  return {
+    revision: String(storeState?.updatedAt || ''),
+    workingBrainId: wb.id,
+    workingBrainScopeKey: wb.scopeKey,
+    ruleSets,
+    memories,
+    visions,
+    capabilities,
+    brains: indexedBrains,
+    unpromotedWorkingCount: {
+      notes: unpromotedWorkingNotes,
+      visions: unpromotedWorkingVisions,
+      total: unpromotedWorkingNotes + unpromotedWorkingVisions,
+    },
+  };
+}
+
+function scoreActionIndexEntry(entry, signalTokens) {
+  if (entry.isSubtracted) return { score: 0, reasons: [] };
+  let tagMatches = 0;
+  let textMatches = 0;
+  const matchedTerms = [];
+  for (const tok of signalTokens) {
+    if (entry.tagSet.has(tok)) {
+      tagMatches += 1;
+      matchedTerms.push(tok);
+    } else if (entry.textTokens.has(tok)) {
+      textMatches += 1;
+      matchedTerms.push(tok);
+    }
+  }
+  const rawMatch = tagMatches * 3 + textMatches * 1;
+  if (rawMatch === 0 && !entry.isGlobal && !(entry.isGuardrail && entry.isMounted)) {
+    return { score: 0, reasons: [] };
+  }
+  let score = rawMatch;
+  const reasons = [];
+  if (matchedTerms.length > 0) reasons.push(`matched:${matchedTerms.slice(0, 4).join(',')}`);
+  if (entry.isGlobal) {
+    score += 2.5;
+    reasons.push('global_rule');
+  }
+  if (entry.isGuardrail && (rawMatch > 0 || entry.isMounted)) {
+    score += 1.5;
+    reasons.push('guardrail');
+  }
+  if (entry.isWorking) {
+    score += 1;
+    reasons.push('working_brain');
+  } else if (entry.isMounted) {
+    score += 0.75;
+    reasons.push('mounted_brain');
+  }
+  return { score: Math.round(score * 100) / 100, reasons: reasons.slice(0, 4), matchedTerms: matchedTerms.slice(0, 5) };
+}
+
+/**
+ * Revision-cached, bounded O(N) action-context slicer for Cloudflare Free-plan CPU budgets.
+ * Never calls reconcileScopeSemanticSpace or writes to storage.
+ */
+export function buildActionMatchedCortexContext(signal = {}, options = {}) {
+  const wb = ensureWorkingBrainRecord(options.workingBrainId || signal.workingBrainId || null);
+  ensureVisualCacheRevision();
+  const cacheKey = `${wb.id}:${wb.updatedAt || ''}`;
+  let index = _actionCortexIndexCache.get(cacheKey);
+  const cacheHit = Boolean(index);
+  if (!index) {
+    index = buildActionCortexIndexForWorkingBrain(wb);
+    if (_actionCortexIndexCache.size >= MAX_VISUAL_CACHE_ENTRIES) _actionCortexIndexCache.clear();
+    _actionCortexIndexCache.set(cacheKey, index);
+  }
+
+  const maxPerCategory = Math.max(1, Math.min(5, Number(options.maxPerCategory) || 4));
+  const signalTokens = collectActionCortexSignalTokens({
+    toolName: signal.toolName,
+    args: signal.args,
+    result: signal.result,
+    extraTokens: signal.tokens,
+  });
+
+  const activeRuleSets = index.ruleSets
+    .map((entry) => ({ entry, ...scoreActionIndexEntry(entry, signalTokens) }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score || (b.entry.isGlobal ? 1 : 0) - (a.entry.isGlobal ? 1 : 0))
+    .slice(0, maxPerCategory)
+    .map(({ entry, score, reasons }) => ({
+      id: entry.id,
+      noteType: entry.noteType,
+      title: entry.title,
+      rules: entry.rules.slice(0, 8),
+      domainTags: entry.domainTags,
+      sourceBrain: entry.sourceBrain,
+      ...(entry.isGlobal ? { isGlobal: true } : {}),
+      relevanceScore: score,
+      matchReasons: reasons,
+    }));
+
+  const activeMemories = index.memories
+    .map((entry) => ({ entry, ...scoreActionIndexEntry(entry, signalTokens) }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, maxPerCategory)
+    .map(({ entry, score, reasons }) => ({
+      id: entry.id,
+      noteType: entry.noteType,
+      title: entry.title,
+      snippet: entry.snippet,
+      domainTags: entry.domainTags,
+      sourceBrain: entry.sourceBrain,
+      relevanceScore: score,
+      matchReasons: reasons,
+    }));
+
+  const activeVisions = index.visions
+    .map((entry) => ({ entry, ...scoreActionIndexEntry(entry, signalTokens) }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, maxPerCategory)
+    .map(({ entry, score, reasons }) => ({
+      id: entry.id,
+      kind: entry.kind,
+      title: entry.title,
+      status: entry.status,
+      domainTags: entry.domainTags,
+      sourceBrain: entry.sourceBrain,
+      relevanceScore: score,
+      matchReasons: reasons,
+    }));
+
+  const matchedCapabilities = index.capabilities
+    .map((entry) => ({ entry, ...scoreActionIndexEntry(entry, signalTokens) }))
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, maxPerCategory)
+    .map(({ entry, score, reasons }) => ({
+      slug: entry.slug,
+      name: entry.name,
+      kind: entry.kind,
+      domainTags: entry.domainTags,
+      relevanceScore: score,
+      matchReasons: reasons,
+    }));
+
+  const brainResonance = index.brains
+    .map((entry) => {
+      if (entry.isSubtracted) return null;
+      let score = 0;
+      const matchedTerms = [];
+      for (const tok of signalTokens) {
+        if (entry.tagSet.has(tok)) {
+          score += 3;
+          matchedTerms.push(tok);
+        } else if (entry.textTokens.has(tok)) {
+          score += 1;
+          matchedTerms.push(tok);
+        }
+      }
+      if (score === 0) return null;
+      return {
+        brainId: entry.brainId,
+        name: entry.name,
+        scopeKey: entry.scopeKey,
+        score,
+        matchedTerms: matchedTerms.slice(0, 6),
+        isMounted: entry.isMounted,
+        isGuardrail: entry.isGuardrail,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 3);
+
+  return {
+    contextMode: 'action_matched',
+    workingBrainId: wb.id,
+    revision: index.revision,
+    cacheHit,
+    signalTokens: Array.from(signalTokens).slice(0, 12),
+    activeRuleSets,
+    activeMemories,
+    activeVisions,
+    matchedCapabilities,
+    topResonantBrain: brainResonance[0] || null,
+    brainResonance,
+    unpromotedWorkingCount: index.unpromotedWorkingCount,
   };
 }
