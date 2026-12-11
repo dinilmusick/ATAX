@@ -15,7 +15,7 @@ interface ComputeEnvironmentsPanelProps {
 }
 
 const COMPUTE_CAPABILITY_IDS = new Set(['compute', 'ci_cd', 'deploy', 'cloud_shell', 'containers']);
-const NON_COMPUTE_PROVIDER_IDS = new Set(['gmail', 'meta', 'local_daemon', 'neon', 'supabase']);
+const NON_COMPUTE_PROVIDER_IDS = new Set(['gmail', 'meta', 'local_daemon', 'neon', 'supabase', 'turso', 'backblaze_b2', 'tigris', 'firebase']);
 
 export interface ComputeTileUsage {
   percent: number | null;
@@ -181,7 +181,7 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
           setAccounts([]);
           setSnapshotError(payload?.error || `Compute environment query failed (HTTP ${snapshotResult.value.status})`);
         } else {
-          setAccounts(Array.isArray(payload?.accounts) ? payload.accounts : []);
+          setAccounts(Array.isArray(payload?.accounts) ? payload.accounts.filter((a: ComputeEnvironmentAccount) => !NON_COMPUTE_PROVIDER_IDS.has(a.provider)) : []);
           setSnapshotError(null);
         }
       } catch {
