@@ -76,7 +76,7 @@ Every context-bearing action should return a bounded `_cortex` envelope with:
 - `budget`: requested/used/max characters, item counts, omitted counts, and truncation status.
 - `provenance`: which source contributed each item.
 
-Never merge the persistent matches into the Working Brain's mount list. The client can see both sources, but their provenance and lifecycles remain distinct.
+Never merge the persistent matches into the Working Brain's mount list. The client can see both sources, but their provenance and lifecycles remain distinct. Retrieval must use a bounded batched query/RPC for top-k matches across eligible Persistent Brains; do not issue one database/subrequest round-trip per Brain. Enforce both item-count and serialized-byte ceilings in addition to the character budget, and report omitted counts.
 
 ## Proposed source layout
 
@@ -106,7 +106,7 @@ Never merge the persistent matches into the Working Brain's mount list. The clie
 - Two clients under the same principal can select different Brains without cross-contamination.
 - A client cannot read, mutate, claim, or commit another session's Brain by supplying an alternate ID.
 - New plan creation can create a dedicated Temporary Brain; existing plans stay in their owning Brain.
-- Temporary Brain mounts never exceed 8, and injected Cortex context never exceeds 12,000 characters.
+- Temporary Brain mounts never exceed 8, injected Cortex context never exceeds 12,000 characters, and persistent semantic retrieval uses bounded batched reads rather than N+1 per-Brain subrequests.
 - Persistent semantic matches are action-relevant, provenance-attributed, bounded, and do not alter mounts.
 - WorkNodes/WorkSockets are scoped to the selected Brain through discovery, claim, commit, and continuation.
 - Brain deadline uses the longest sequential Vision path; parallel branches do not get summed.
