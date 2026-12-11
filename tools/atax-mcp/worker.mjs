@@ -13,6 +13,7 @@ import {localWorkerTools, ataxRemoteTools} from './local-worker-tools.mjs';
 import {handleLocalWorkerRequest} from './local-worker-routes.mjs';
 import {appRunnerTools} from './app-runner-tools.mjs';
 import {inferenceTools} from './inference-tools.mjs';
+import {agentHandoffTools} from './agent-handoff-tools.mjs';
 import {createConfiguredSocketWorker} from './socket-worker.mjs';
 import {visualTools, visualResourceDefs} from './visual-tools.mjs';
 import {skillTools} from './skill-tools.mjs';
@@ -177,7 +178,7 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
   };
 }
 
-const TOOLS = [...computeTools, ...ataxRemoteTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...unifiedTools,
+const TOOLS = [...computeTools, ...ataxRemoteTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...agentHandoffTools, ...unifiedTools,
 
   tool('atax_intro_documentation', 'Read the concise current ATAX operating orientation and mandatory first-contact protocol.', 'atax:read', one('intro', {}), () => ATAX_INTRO_DOCUMENTATION),
   tool('atax_client_system_prompt_get', 'Generate a ready-to-copy system prompt / memory instructions for any MCP client (explaining ATAX, workspace selection rules, first-contact hydration, and active global rules).', 'atax:read', one('client system prompt', {
@@ -456,7 +457,8 @@ async function runCall(name,args,principal,env,fetcher,options={}){
   }
   try{
     const db=supabase(env,fetcher);
-    const result=await match.invoke(args,db,principal,{env,fetcher});
+    const executionCtx=options?.executionCtx??env?.__executionCtx;
+    const result=await match.invoke(args,db,principal,{env,fetcher,executionCtx});
     if (options && options.skipEnvelope === true) {
       if (result && typeof result === 'object' && result.isError === true) return result;
       return { structuredContent: { result } };
@@ -571,7 +573,7 @@ function activePublicTools(env) {
   return MODULE_TOOLS;
 }
 
-async function routeRpc(msg,principal,env,fetcher){
+async function routeRpc(msg,principal,env,fetcher,executionCtx=undefined){
   if(!isObj(msg)||msg.jsonrpc!=='2.0'||(msg.id!==undefined && !(typeof msg.id==='number'||typeof msg.id==='string'||msg.id===null)))return err(null,-32600,'Invalid request');
   const id=msg.id??null;
   if(typeof msg.method!=='string')return err(id,-32600,'Invalid method');
@@ -589,7 +591,7 @@ async function routeRpc(msg,principal,env,fetcher){
     if(typeof params.name!=='string')return err(id,-32602,'Missing tool name');
     const callable = activePublicTools(env).some((entry) => entry.name === params.name);
     if(!callable)return ok(id,{isError:true,content:[{type:'text',text:'Unknown tool'}]});
-    return ok(id,await runCall(params.name,params.arguments??{},principal,env,fetcher));
+    return ok(id,await runCall(params.name,params.arguments??{},principal,env,fetcher,{executionCtx}));
   }
   if(msg.method==='resources/list')return ok(id,{resources:canonicalOwner(principal,env)?resourceDefs:[]});
   if(msg.method==='resources/templates/list')return ok(id,{resourceTemplates:canonicalOwner(principal,env)?[{uriTemplate:'atax://skills/{slug}',name:'Canonical skill instructions',description:'Current published Supabase skill version',mimeType:'application/json'}]:[]});
@@ -652,7 +654,7 @@ async function routeRpc(msg,principal,env,fetcher){
 }
 export function createHandler(fetcher=(u,i)=>fetch(u,i),configLoader=loadMcpRuntimeConfig){
   const jwksCache=new Map();
-  async function dispatch(req,env={}){
+  async function dispatch(req,env={},executionCtx=undefined){
     const url=new URL(req.url);
     if(url.pathname==='/health'&&req.method==='GET')return json({service:'atax-mcp',status:'ok',protocol:PROTOCOL,databaseTransport:'supabase-data-api'});
     // Claude/Gemini connector discovery: HEAD /mcp -> 200 (server reachability probe)
@@ -729,20 +731,25 @@ export function createHandler(fetcher=(u,i)=>fetch(u,i),configLoader=loadMcpRunt
     let body;try{const source=await req.text();if(encoder.encode(source).length>MAX_BODY_BYTES)return json({error:'Request too large'},413);body=JSON.parse(source);}catch{return json(err(null,-32700,'Parse error'),400);}
     if(Array.isArray(body)&&body.length===0)return json(err(null,-32600,'Empty JSON-RPC batch'),400);
     const batch=Array.isArray(body)?body:[body];if(batch.length>30)return json(err(null,-32600,'Too many batch requests'),400);
-    const results=[];for(const msg of batch){const reply=await routeRpc(msg,principal,env,fetcher);if(reply!==undefined)results.push(reply);}
+    const results=[];for(const msg of batch){const reply=await routeRpc(msg,principal,env,fetcher,executionCtx);if(reply!==undefined)results.push(reply);}
     if(!results.length)return new Response(null,{status:202,headers:safeHeaders});
     return json(Array.isArray(body)?results:results[0]);
   }
-  return async (req,bootstrapEnv={})=>{
+  return async (req,bootstrapEnv={},executionCtx=undefined)=>{
     const path=new URL(req.url).pathname;
     let env={};
     if(path==='/mcp'||path==='/socket'||path==='/api/local-workers'||path.startsWith('/api/local-workers/')||path==='/api/remote'||path.startsWith('/api/remote/')||path==='/.well-known/oauth-protected-resource'||
        path==='/.well-known/oauth-protected-resource/mcp'||path==='/.well-known/oauth-authorization-server'||
        path==='/.well-known/oauth-authorization-server/mcp'||path==='/.well-known/openid-configuration'){
-      try{env=await configLoader(bootstrapEnv);if(typeof bootstrapEnv?.__spawnAndRoamAgents==='function')env.__spawnAndRoamAgents=bootstrapEnv.__spawnAndRoamAgents;if(typeof bootstrapEnv?.__executeTaskWorkflow==='function')env.__executeTaskWorkflow=bootstrapEnv.__executeTaskWorkflow;if(typeof bootstrapEnv?.__isSettingsSessionAuthenticated==='function')env.__isSettingsSessionAuthenticated=bootstrapEnv.__isSettingsSessionAuthenticated;}
+      try{
+        env=await configLoader(bootstrapEnv);
+        for(const hook of ['__spawnAndRoamAgents','__executeTaskWorkflow','__isSettingsSessionAuthenticated','__handoffExecuteImmediate','__handoffPeriodicAttend','__handoffEnqueueTrigger','__handoffGetStatus']){
+          if(typeof bootstrapEnv?.[hook]==='function')env[hook]=bootstrapEnv[hook];
+        }
+      }
       catch(err){console.error('[worker:configLoader]', err);return json({error:'ATAX MCP not configured'},503);}
     }
-    const response=await dispatch(req,env);
+    const response=await dispatch(req,env,executionCtx);
     console.log('[mcp:req]',req.method,path,response.status);
     const origin=req.headers.get('origin');
     if(!origin||!allowedOrigin(req,env))return response;
