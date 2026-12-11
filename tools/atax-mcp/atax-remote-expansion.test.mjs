@@ -1080,3 +1080,54 @@ test('Scoped ATAX Vault credential brokering resolves owner-declared bindings an
   );
   assert.equal(missingRes.status, 424);
 });
+
+test('Application Gateway returns HTML sign-in page for unauthenticated browsers and JSON 401 for API callers', async () => {
+  const { handleLocalWorkerRequest } = await import('./local-worker-routes.mjs');
+  const env = {
+    __isSettingsSessionAuthenticated: async () => false,
+  };
+
+  // Browser navigation (Accept: text/html) receives interactive sign-in HTML instead of raw JSON
+  const htmlRes = await handleLocalWorkerRequest(
+    new Request('https://atax.test/api/remote/gateway/n8n-orchestrator/', {
+      method: 'GET',
+      headers: { accept: 'text/html,application/xhtml+xml' },
+    }),
+    env
+  );
+  assert.equal(htmlRes.status, 401);
+  assert.match(htmlRes.headers.get('content-type') || '', /text\/html/i);
+  const htmlBody = await htmlRes.text();
+  assert.match(htmlBody, /Unlock ATAX Gateway/);
+  assert.match(htmlBody, /\/api\/settings\/auth\/unlock/);
+  assert.match(htmlBody, /n8n-orchestrator/);
+
+  // API / non-HTML caller still receives JSON 401
+  const apiRes = await handleLocalWorkerRequest(
+    new Request('https://atax.test/api/remote/gateway/n8n-orchestrator/', {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+    }),
+    env
+  );
+  assert.equal(apiRes.status, 401);
+  assert.match(apiRes.headers.get('content-type') || '', /application\/json/i);
+  const apiJson = await apiRes.json();
+  assert.equal(apiJson.error, 'Authenticated ATAX caller required for application gateway');
+
+  // Authenticated browser visiting offline app receives friendly HTML 503
+  const authedEnv = {
+    __isSettingsSessionAuthenticated: async () => true,
+  };
+  const offlineHtmlRes = await handleLocalWorkerRequest(
+    new Request('https://atax.test/api/remote/gateway/offline-demo/', {
+      method: 'GET',
+      headers: { accept: 'text/html' },
+    }),
+    authedEnv
+  );
+  assert.equal(offlineHtmlRes.status, 503);
+  assert.match(offlineHtmlRes.headers.get('content-type') || '', /text\/html/i);
+  const offlineBody = await offlineHtmlRes.text();
+  assert.match(offlineBody, /offline-demo is offline/);
+});

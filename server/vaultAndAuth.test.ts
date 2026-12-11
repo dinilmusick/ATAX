@@ -413,7 +413,7 @@ test('provider-specific AI inference probes validate authenticated payloads for 
     assert.equal(res.apiReachable, true, provider);
     assert.equal(res.authVerified, true, provider);
     assert.equal(res.inferenceSupported, true, provider);
-    assert.equal(res.computeSupported, false, provider);
+    assert.equal(res.computeSupported, provider === 'huggingface', provider);
   }
 });
 

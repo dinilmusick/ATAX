@@ -13,6 +13,7 @@ import {localWorkerTools, ataxRemoteTools} from './local-worker-tools.mjs';
 import {handleLocalWorkerRequest} from './local-worker-routes.mjs';
 import {appRunnerTools} from './app-runner-tools.mjs';
 import {inferenceTools} from './inference-tools.mjs';
+import {agentHandoffTools} from './agent-handoff-tools.mjs';
 import {createConfiguredSocketWorker} from './socket-worker.mjs';
 import {visualTools, visualResourceDefs} from './visual-tools.mjs';
 import {skillTools} from './skill-tools.mjs';
@@ -181,7 +182,7 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
   };
 }
 
-const TOOLS = [...computeTools, ...ataxRemoteTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...unifiedTools,
+const TOOLS = [...computeTools, ...ataxRemoteTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...agentHandoffTools, ...unifiedTools,
 
   tool('atax_intro_documentation', 'Read the concise current ATAX operating orientation and mandatory first-contact protocol.', 'atax:read', one('intro', {}), () => ATAX_INTRO_DOCUMENTATION),
   tool('atax_client_system_prompt_get', 'Generate a ready-to-copy system prompt / memory instructions for any MCP client (explaining ATAX, workspace selection rules, first-contact hydration, and active global rules).', 'atax:read', one('client system prompt', {
@@ -354,6 +355,15 @@ function scrubSecrets(text, env){
        key.startsWith('BITBUCKET_KEY_')||key.startsWith('BITBUCKET_TOKEN_')||
        key.startsWith('GOOGLE_CLOUD_KEY_')||key.startsWith('GOOGLE_CLOUD_TOKEN_')||
        key.startsWith('GMAIL_KEY_')||key.startsWith('GMAIL_TOKEN_')||
+       key.startsWith('META_KEY_')||key.startsWith('META_TOKEN_')||
+       key.startsWith('MODAL_KEY_')||key.startsWith('MODAL_TOKEN_')||
+       key.startsWith('BLAXEL_KEY_')||key.startsWith('BLAXEL_TOKEN_')||
+       key.startsWith('DAYTONA_KEY_')||key.startsWith('DAYTONA_TOKEN_')||
+       key.startsWith('E2B_KEY_')||key.startsWith('E2B_TOKEN_')||
+       key.startsWith('SNAPDEPLOY_KEY_')||key.startsWith('SNAPDEPLOY_TOKEN_')||
+       key.startsWith('TURSO_KEY_')||key.startsWith('TURSO_TOKEN_')||
+       key.startsWith('ORACLE_CLOUD_KEY_')||key.startsWith('ORACLE_CLOUD_TOKEN_')||
+       key.startsWith('OCI_KEY_')||key.startsWith('OCI_TOKEN_')||
        key.startsWith('CAPABILITY_AUTH_')||
        key==='CODESPACES_EXEC_BRIDGE_TOKEN'||
        key.startsWith('FRNES_KEY_')||key.startsWith('AI_KEY_')||key==='FRNES_SERVICE_TOKEN'||
@@ -511,11 +521,12 @@ async function runCall(name,args,principal,env,fetcher,options={}){
     ? args.operation.trim()
     : name;
   const effectiveArgs = (name.startsWith('atax_module_') && isObj(args?.input)) ? args.input : args;
-  const execCtx = options?.execCtx || null;
+  const executionCtx = options?.executionCtx ?? options?.execCtx ?? env?.__executionCtx ?? null;
+  const execCtx = executionCtx;
   let db = null;
   try{
     db=supabase(env,fetcher);
-    const result=await match.invoke(args,db,principal,{env,fetcher});
+    const result=await match.invoke(args,db,principal,{env,fetcher,executionCtx});
     if (options && options.skipEnvelope === true) {
       if (result && typeof result === 'object' && result.isError === true) return result;
       return { structuredContent: { result } };
@@ -757,7 +768,7 @@ async function routeRpc(msg,principal,env,fetcher,ctx=null){
     if(typeof params.name!=='string')return err(id,-32602,'Missing tool name');
     const callable = activePublicTools(env).some((entry) => entry.name === params.name);
     if(!callable)return ok(id,{isError:true,content:[{type:'text',text:'Unknown tool'}]});
-    return ok(id,await runCall(params.name,params.arguments??{},principal,env,fetcher,{execCtx:ctx}));
+    return ok(id,await runCall(params.name,params.arguments??{},principal,env,fetcher,{execCtx:ctx,executionCtx:ctx}));
   }
   if(msg.method==='resources/list')return ok(id,{resources:canonicalOwner(principal,env)?resourceDefs:[]});
   if(msg.method==='resources/templates/list')return ok(id,{resourceTemplates:canonicalOwner(principal,env)?[{uriTemplate:'atax://skills/{slug}',name:'Canonical skill instructions',description:'Current published Supabase skill version',mimeType:'application/json'}]:[]});
@@ -908,7 +919,12 @@ export function createHandler(fetcher=DEFAULT_FETCHER,configLoader=loadMcpRuntim
     if(path==='/mcp'||path==='/socket'||path==='/api/local-workers'||path.startsWith('/api/local-workers/')||path==='/api/remote'||path.startsWith('/api/remote/')||path==='/.well-known/oauth-protected-resource'||
        path==='/.well-known/oauth-protected-resource/mcp'||path==='/.well-known/oauth-authorization-server'||
        path==='/.well-known/oauth-authorization-server/mcp'||path==='/.well-known/openid-configuration'){
-      try{env=await configLoader(bootstrapEnv);if(typeof bootstrapEnv?.__spawnAndRoamAgents==='function')env.__spawnAndRoamAgents=bootstrapEnv.__spawnAndRoamAgents;if(typeof bootstrapEnv?.__executeTaskWorkflow==='function')env.__executeTaskWorkflow=bootstrapEnv.__executeTaskWorkflow;if(typeof bootstrapEnv?.__isSettingsSessionAuthenticated==='function')env.__isSettingsSessionAuthenticated=bootstrapEnv.__isSettingsSessionAuthenticated;}
+      try{
+        env=await configLoader(bootstrapEnv);
+        for(const hook of ['__spawnAndRoamAgents','__executeTaskWorkflow','__isSettingsSessionAuthenticated','__handoffExecuteImmediate','__handoffPeriodicAttend','__handoffEnqueueTrigger','__handoffGetStatus']){
+          if(typeof bootstrapEnv?.[hook]==='function')env[hook]=bootstrapEnv[hook];
+        }
+      }
       catch(err){console.error('[worker:configLoader]', err);return json({error:'ATAX MCP not configured'},503);}
     }
     const response=await dispatch(req,env,ctx);

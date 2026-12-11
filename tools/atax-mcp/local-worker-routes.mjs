@@ -156,6 +156,126 @@ async function authorizeOwnerForEnrollment(req, env, fetcher, authenticate, jwks
   return { authorized: false, actor: null };
 }
 
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function isBrowserHtmlRequest(req) {
+  if (!req || req.method !== 'GET') return false;
+  const accept = String(req.headers.get('accept') || '').toLowerCase();
+  return accept.includes('text/html');
+}
+
+function renderGatewaySignInHtml(appId) {
+  const safeApp = escapeHtml(appId);
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Sign in to ATAX · ${safeApp}</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0b1020; color: #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    .card { width: min(400px, calc(100vw - 32px)); background: #111827; border: 1px solid #1f2937; border-radius: 14px; padding: 28px; box-shadow: 0 20px 50px rgba(0,0,0,0.45); }
+    h1 { margin: 0 0 6px; font-size: 18px; font-weight: 600; color: #f8fafc; }
+    p { margin: 0 0 20px; font-size: 13px; color: #94a3b8; line-height: 1.5; }
+    code { color: #93c5fd; background: #1e293b; padding: 2px 6px; border-radius: 6px; font-size: 12px; }
+    label { display: block; font-size: 12px; font-weight: 500; color: #cbd5e1; margin-bottom: 6px; }
+    input { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 14px; outline: none; }
+    input:focus { border-color: #3b82f6; }
+    button { margin-top: 14px; width: 100%; padding: 10px 14px; border-radius: 8px; border: 0; background: #2563eb; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: 0.6; cursor: default; }
+    .err { margin-top: 12px; font-size: 12px; color: #f87171; min-height: 16px; }
+    .foot { margin-top: 16px; display: flex; justify-content: space-between; font-size: 12px; color: #64748b; }
+    .foot a { color: #60a5fa; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>Unlock ATAX Gateway</h1>
+    <p>Sign in with your ATAX passkey to open <code>${safeApp}</code>.</p>
+    <form id="unlockForm">
+      <label for="passkey">ATAX Passkey</label>
+      <input id="passkey" name="passkey" type="password" autocomplete="current-password" placeholder="Enter your ATAX passkey" required />
+      <button id="submitBtn" type="submit">Unlock &amp; Open ${safeApp}</button>
+      <div id="err" class="err" role="alert"></div>
+    </form>
+    <div class="foot">
+      <span>ATAX Application Gateway</span>
+      <a href="/">Open Dashboard</a>
+    </div>
+  </main>
+  <script>
+    const form = document.getElementById('unlockForm');
+    const err = document.getElementById('err');
+    const btn = document.getElementById('submitBtn');
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      err.textContent = '';
+      const passkey = document.getElementById('passkey').value;
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/settings/auth/unlock', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ passkey }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          throw new Error(data.error || ('Sign-in failed (HTTP ' + res.status + ')'));
+        }
+        window.location.reload();
+      } catch (ex) {
+        err.textContent = ex && ex.message ? ex.message : 'Unable to authenticate.';
+        btn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>`;
+}
+
+function renderGatewayUnavailableHtml(appId) {
+  const safeApp = escapeHtml(appId);
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>${safeApp} Unavailable · ATAX</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0b1020; color: #e2e8f0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    .card { width: min(420px, calc(100vw - 32px)); background: #111827; border: 1px solid #1f2937; border-radius: 14px; padding: 28px; box-shadow: 0 20px 50px rgba(0,0,0,0.45); }
+    h1 { margin: 0 0 8px; font-size: 18px; color: #f8fafc; }
+    p { margin: 0 0 20px; font-size: 13px; color: #94a3b8; line-height: 1.5; }
+    code { color: #93c5fd; background: #1e293b; padding: 2px 6px; border-radius: 6px; font-size: 12px; }
+    .actions { display: flex; gap: 10px; }
+    a, button { padding: 9px 14px; border-radius: 8px; font-size: 13px; font-weight: 600; text-decoration: none; cursor: pointer; border: 0; }
+    button { background: #2563eb; color: #fff; }
+    a { background: #1e293b; color: #cbd5e1; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>${safeApp} is offline</h1>
+    <p>No healthy ATAX Remote endpoint is currently online for <code>${safeApp}</code>. Start ATAX Remote on your host machine and try again.</p>
+    <div class="actions">
+      <button onclick="window.location.reload()">Retry</button>
+      <a href="/">Open Dashboard</a>
+    </div>
+  </main>
+</body>
+</html>`;
+}
+
 async function authorizeGatewayCaller(req, env, fetcher, authenticate, jwksCache) {
   const owner = await authorizeOwnerForEnrollment(req, env, fetcher, authenticate, jwksCache);
   if (owner.authorized) return { authorized: true, actor: owner.actor, isOwner: true };
@@ -626,10 +746,28 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
           selection.selected.exposure_mode !== 'owner_only' &&
           isPublicGatewaySubpathAllowed(subPath, selection.selected);
         if (!publicAllowed) {
+          if (isBrowserHtmlRequest(req)) {
+            return new Response(renderGatewaySignInHtml(appId), {
+              status: 401,
+              headers: {
+                'content-type': 'text/html; charset=utf-8',
+                'cache-control': 'no-store',
+              },
+            });
+          }
           return json({ error: 'Authenticated ATAX caller required for application gateway' }, 401);
         }
       }
       if (!selection.selected) {
+        if (isBrowserHtmlRequest(req)) {
+          return new Response(renderGatewayUnavailableHtml(appId), {
+            status: 503,
+            headers: {
+              'content-type': 'text/html; charset=utf-8',
+              'cache-control': 'no-store',
+            },
+          });
+        }
         return json({ error: `No healthy verified endpoints available for application "${appId}"`, appId, eligibleCount: 0 }, 503);
       }
       const endpoint = selection.selected;

@@ -441,6 +441,11 @@ export function selectRotatedAccount(
     operationClass: effectiveRequest.operationClass || 'operate',
     affinityHit,
     selected: evalRes.selected,
+    service_tier: evalRes.service_tier ?? null,
+    gross_provider_pool: evalRes.gross_provider_pool ?? null,
+    gross_provider_pools: evalRes.gross_provider_pools ?? {},
+    cloud_first_applied: evalRes.cloud_first_applied ?? true,
+    local_compute_minimized: evalRes.local_compute_minimized ?? true,
     failoverChain,
     ineligibleAccounts: evalRes.candidates
       .filter((c) => !c.eligible || c.weight <= 0)

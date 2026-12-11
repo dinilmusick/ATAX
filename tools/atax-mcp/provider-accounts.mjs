@@ -14,6 +14,13 @@ const EXTRA_PREFIX = Object.freeze({
   azure_devops: ['AZURE_DEVOPS_KEY_', 'AZURE_DEVOPS_TOKEN_'],
   bitbucket: ['BITBUCKET_KEY_', 'BITBUCKET_TOKEN_'],
   google_cloud: ['GOOGLE_CLOUD_KEY_', 'GOOGLE_CLOUD_TOKEN_'],
+  modal: ['MODAL_KEY_', 'MODAL_TOKEN_'],
+  blaxel: ['BLAXEL_KEY_', 'BLAXEL_TOKEN_'],
+  daytona: ['DAYTONA_KEY_', 'DAYTONA_TOKEN_'],
+  e2b: ['E2B_KEY_', 'E2B_TOKEN_'],
+  snapdeploy: ['SNAPDEPLOY_KEY_', 'SNAPDEPLOY_TOKEN_'],
+  turso: ['TURSO_KEY_', 'TURSO_TOKEN_'],
+  oracle_cloud: ['ORACLE_CLOUD_KEY_', 'ORACLE_CLOUD_TOKEN_', 'OCI_KEY_', 'OCI_TOKEN_'],
   gmail: ['GMAIL_KEY_', 'GMAIL_TOKEN_'],
   meta: ['META_KEY_', 'META_TOKEN_'],
 });
@@ -214,6 +221,10 @@ function collectAllUnifiedEntries(env) {
       else if(provider==='vercel')accountId=env['VERCEL_TEAM_ID_'+alias]||null;
       else if(provider==='supabase')accountId=env['SUPABASE_ORG_SLUG_'+alias]||null;
       else if(provider==='gmail')accountId=env['GMAIL_EMAIL_'+alias]||null;
+      else if(provider==='turso')accountId=env['TURSO_ORG_'+alias]||null;
+      else if(provider==='modal')accountId=env['MODAL_WORKSPACE_'+alias]||null;
+      else if(provider==='blaxel')accountId=env['BLAXEL_WORKSPACE_'+alias]||null;
+      else if(provider==='oracle_cloud')accountId=env['OCI_TENANCY_ID_'+alias]||env['ORACLE_CLOUD_TENANCY_ID_'+alias]||null;
       upsert({provider,alias,token:env[key],accountId});
     }
   }
