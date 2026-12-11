@@ -21,6 +21,9 @@ const BRAND_MATCHERS: Array<{ id: string; pattern: RegExp }> = [
   { id: 'northflank', pattern: /\bnorthflank\b/i },
   { id: 'neon', pattern: /\bneon\b|neon\.tech/i },
   { id: 'supabase', pattern: /\bsupabase\b|supabase\.co/i },
+  { id: 'backblaze_b2', pattern: /backblaze|\bb2\b|backblazeb2\.com/i },
+  { id: 'tigris', pattern: /\btigris\b|tigris\.dev/i },
+  { id: 'firebase', pattern: /\bfirebase\b|firebasestorage\.app/i },
   { id: 'railway', pattern: /\brailway\b|railway\.app/i },
   { id: 'koyeb', pattern: /\bkoyeb\b/i },
   { id: 'groq', pattern: /\bgroq\b|api\.groq\.com/i },
@@ -152,6 +155,31 @@ export const ServiceBrandIcon: React.FC<ServiceBrandIconProps> = ({
       return (
         <svg viewBox="0 0 24 24" className={className} {...a11y}>
           <path fill="#00E599" d="M4.2 3h11.3A4.5 4.5 0 0 1 20 7.5v11.3a2.2 2.2 0 0 1-3.82 1.48l-3.96-4.42V20.5A1.5 1.5 0 0 1 10.72 22H4.2A2.2 2.2 0 0 1 2 19.8V5.2A2.2 2.2 0 0 1 4.2 3Zm2.8 5v9.2h2.2V10.6l5.6 6.2V8H12.6v5.2L7.4 8H7Z" />
+        </svg>
+      );
+
+    case 'backblaze_b2':
+      return (
+        <svg viewBox="0 0 24 24" className={className} {...a11y}>
+          <path fill="#E21E29" d="M12.6 2.2c.4 2.7-1.1 4.6-2.8 6.4-1.4 1.5-2.8 3-2.8 5.4a5.2 5.2 0 0 0 5.1 5.2c3.2 0 5.5-2.4 5.5-5.7 0-2.6-1.3-4.7-2.6-6.2-.1 1.6-.8 2.6-1.9 3.1.8-2.3.7-5.6-.5-8.2Z" />
+          <path fill="#FF6B57" d="M12.1 19.2a2.9 2.9 0 0 1-2.9-2.9c0-1.5 1-2.5 2-3.5.7 1.1 1.7 1.9 2.4 2.8.5.7.9 1.4.9 2.2 0 1-.8 1.4-2.4 1.4Z" />
+        </svg>
+      );
+
+    case 'tigris':
+      return (
+        <svg viewBox="0 0 24 24" className={className} {...a11y}>
+          <path fill="#F59E0B" d="M3.5 7.2 12 2.5l8.5 4.7v9.6L12 21.5l-8.5-4.7V7.2Z" />
+          <path fill="#1F2937" d="M7.2 9.4h9.6v2.1H13v6.5h-2.2v-6.5H7.2V9.4Z" />
+        </svg>
+      );
+
+    case 'firebase':
+      return (
+        <svg viewBox="0 0 24 24" className={className} {...a11y}>
+          <path fill="#FFA000" d="M4.6 18.2 7.2 3.3c.1-.6.9-.7 1.2-.2l3 5.7-6.8 9.4Z" />
+          <path fill="#F57F17" d="m4.6 18.2 9.7-9.6 2.6 5.1L4.6 18.2Z" />
+          <path fill="#FFCA28" d="M19.4 18.2 17.5 6.8c-.1-.5-.7-.7-1.1-.4L4.6 18.2l7 3.9c.3.2.7.2 1 0l6.8-3.9Z" />
         </svg>
       );
 
