@@ -4,7 +4,7 @@ export const ATAX_MODULES = Object.freeze([
     label: 'Brains',
     description: 'Multi-Brain vision graphs, system, goal, task, 64D spatial semantic fabric distortion, proximity ghost wires, capability/workflow auto-suggestions, and graph state operations.',
     toolName: 'atax_module_visions',
-    toolPrefixes: ['atax_visual_', 'atax_domain_space_', 'atax_context_'],
+    toolPrefixes: ['atax_visual_', 'atax_domain_space_', 'atax_context_', 'atax_session_brain_'],
     toolNames: ['atax_query_graph', 'atax_upsert_node', 'atax_request', 'atax_request_commit'],
     stateTools: ['atax_query_graph', 'atax_visual_state_get'],
     frontendStatePath: '/api/substrate/visions-goals',

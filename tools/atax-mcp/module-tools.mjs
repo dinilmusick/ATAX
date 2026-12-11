@@ -130,7 +130,7 @@ export function createModuleTools({ tools, invokeTool, canUseScope }) {
         const safeInput = args.operation === 'atax_upsert_node'
           ? { ...input, autoDecompose: false }
           : input;
-        const delegated = await invokeTool(entry.name, safeInput, principal, context.env, context.fetcher, { skipEnvelope: true, executionCtx: context.executionCtx });
+        const delegated = await invokeTool(entry.name, safeInput, principal, context.env, context.fetcher, { skipEnvelope: true, executionCtx: context.executionCtx, sessionId: context.sessionId, clientSessionId: context.clientSessionId });
         if (delegated?.isError) return delegated;
         return delegated?.structuredContent && Object.prototype.hasOwnProperty.call(delegated.structuredContent, 'result')
           ? delegated.structuredContent.result
