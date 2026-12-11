@@ -662,7 +662,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       const workerId = String(body.workerId || '').trim();
       if (!workerId) return json({ error: 'workerId is required' }, 400);
       assertWorkerIdentity(workerId);
-      const res = controlStore.completeGatewayResponse(workerId, gatewayRespondMatch[1], body);
+      const res = await controlStore.completeGatewayResponse(workerId, gatewayRespondMatch[1], body);
       return json(res);
     }
 
@@ -808,6 +808,16 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
                   }));
                 },
                 onChange: handleChange,
+                onBroadcast: ({ event, payload }) => {
+                  if (event === 'atax_remote_gateway_request' && payload) {
+                    handleChange({
+                      table: 'atax_remote_gateway_request',
+                      eventType: 'REQUEST',
+                      record: payload,
+                      commitTimestamp: new Date().toISOString(),
+                    });
+                  }
+                },
                 onClose: () => {
                   cleanup();
                   try { controller.close(); } catch {}
