@@ -15,7 +15,7 @@ interface ComputeEnvironmentsPanelProps {
 }
 
 const COMPUTE_CAPABILITY_IDS = new Set(['compute', 'ci_cd', 'deploy', 'cloud_shell', 'containers']);
-const NON_COMPUTE_PROVIDER_IDS = new Set(['gmail', 'local_daemon', 'neon', 'supabase']);
+const NON_COMPUTE_PROVIDER_IDS = new Set(['gmail', 'meta', 'local_daemon', 'neon', 'supabase']);
 
 export interface ComputeTileUsage {
   percent: number | null;
