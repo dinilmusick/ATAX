@@ -373,6 +373,9 @@ async function resolveVaultGithubAuthForRepo(env, repoUrl, fetcher) {
   return { authenticated: false };
 }
 
+const REMOTE_DOWNLOADS_CACHE_TTL_MS = 5 * 60 * 1000;
+const remoteDownloadsCache = new Map();
+
 export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, jwksCache) {
   if (req.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: { ...safeHeaders, allow: 'POST, GET, PUT, PATCH, DELETE, OPTIONS' } });
@@ -393,48 +396,94 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       const repo = String(env?.ATAX_REMOTE_RELEASES_REPO || 'dinilsdesktopapps/atax-remote-apps').trim();
       const baseDownloadUrl = `https://github.com/${repo}/releases/latest/download`;
       const releasesUrl = `https://github.com/${repo}/releases`;
+      const now = Date.now();
+      const cached = remoteDownloadsCache.get(repo);
+
       let latestVersion = 'latest';
       let publishedAt = null;
+      let releaseChecked = false;
       let releaseAssets = new Map();
-      try {
-        const resp = await fetcher(`https://api.github.com/repos/${repo}/releases/latest`, {
-          headers: {
-            accept: 'application/vnd.github+json',
-            'user-agent': 'ATAX-MCP-Server',
-          },
-        });
-        if (resp.ok) {
-          const data = await resp.json();
-          if (data?.tag_name) latestVersion = String(data.tag_name);
-          if (data?.published_at) publishedAt = String(data.published_at);
-          if (Array.isArray(data?.assets)) {
-            for (const asset of data.assets) {
-              if (asset?.name && asset?.browser_download_url) {
-                releaseAssets.set(String(asset.name), {
-                  url: String(asset.browser_download_url),
-                  size: typeof asset.size === 'number' ? asset.size : null,
-                });
+
+      if (cached && now - cached.fetchedAt < REMOTE_DOWNLOADS_CACHE_TTL_MS) {
+        latestVersion = cached.latestVersion;
+        publishedAt = cached.publishedAt;
+        releaseChecked = cached.releaseChecked;
+        releaseAssets = new Map(cached.releaseAssets);
+      } else {
+        const ghCandidates = listVaultGithubCandidates(env);
+        const ghToken = String(env?.GITHUB_TOKEN || ghCandidates[0]?.token || '').trim();
+        const headers = {
+          accept: 'application/vnd.github+json',
+          'user-agent': 'ATAX-MCP-Server',
+        };
+        if (ghToken) {
+          headers.authorization = `Bearer ${ghToken}`;
+        }
+        try {
+          const fetchOpts = { headers };
+          if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+            fetchOpts.signal = AbortSignal.timeout(4000);
+          }
+          const resp = await fetcher(`https://api.github.com/repos/${repo}/releases/latest`, fetchOpts);
+          if (resp && resp.ok) {
+            const data = await resp.json();
+            releaseChecked = true;
+            if (data?.tag_name) latestVersion = String(data.tag_name);
+            if (data?.published_at) publishedAt = String(data.published_at);
+            if (Array.isArray(data?.assets)) {
+              for (const asset of data.assets) {
+                if (asset?.name && asset?.browser_download_url) {
+                  releaseAssets.set(String(asset.name), {
+                    url: String(asset.browser_download_url),
+                    size: typeof asset.size === 'number' ? asset.size : null,
+                  });
+                }
               }
             }
+            remoteDownloadsCache.set(repo, {
+              fetchedAt: now,
+              latestVersion,
+              publishedAt,
+              releaseChecked,
+              releaseAssets: Array.from(releaseAssets.entries()),
+            });
           }
+        } catch {
+          // Keep conservative fallback below so unpublished binaries never 404
         }
-      } catch {
-        // Fallback cleanly to canonical latest/download URLs
       }
 
-      const resolveAsset = (filename) => {
+      const resolveAsset = (filename, { allowUncheckedFallback = false } = {}) => {
         const hit = releaseAssets.get(filename);
+        if (hit) {
+          return {
+            filename,
+            downloadUrl: hit.url,
+            sizeBytes: hit.size ?? null,
+            available: true,
+          };
+        }
+        if (!releaseChecked && allowUncheckedFallback) {
+          return {
+            filename,
+            downloadUrl: `${baseDownloadUrl}/${filename}`,
+            sizeBytes: null,
+            available: true,
+          };
+        }
         return {
           filename,
-          downloadUrl: hit?.url || `${baseDownloadUrl}/${filename}`,
-          sizeBytes: hit?.size ?? null,
-          available: releaseAssets.size === 0 ? true : Boolean(hit),
+          downloadUrl: null,
+          sizeBytes: null,
+          available: false,
         };
       };
 
+      const cliAsset = resolveAsset('install-atax-remote.sh', { allowUncheckedFallback: true });
       const macosAsset = resolveAsset('ATAX-Remote-macOS.zip');
       const androidAsset = resolveAsset('ATAX-Remote-Android.apk');
-      const cliAsset = resolveAsset('install-atax-remote.sh');
+      const cliUrl = cliAsset.downloadUrl || `${baseDownloadUrl}/install-atax-remote.sh`;
+      const cliCommand = `curl -fsSL ${cliUrl} | bash`;
 
       return json({
         ok: true,
@@ -442,6 +491,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         releasesUrl,
         latestVersion,
         publishedAt,
+        releaseChecked,
         serverUrl: selfOrigin || url.origin,
         downloads: [
           {
@@ -449,21 +499,43 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
             platform: 'macOS',
             title: 'macOS Desktop App',
             badge: 'Universal (Intel + Apple Silicon)',
-            subtitle: 'Native menu bar app · Auto-starts daemon · Shows active hosted apps',
+            subtitle: macosAsset.available
+              ? 'Native menu bar app · Auto-starts daemon · Shows active hosted apps'
+              : 'Install via the macOS shell script while the prebuilt .app bundle is pending release',
             ...macosAsset,
-            steps: [
-              'Unzip and drag ATAX Remote.app into /Applications.',
-              'Open ATAX Remote.app — it starts the daemon automatically and appears in your top menu bar.',
-              'Add to System Settings → Login Items (or toggle "Start ATAX Remote at Login" from the menu bar icon).',
-            ],
+            ...(!macosAsset.available
+              ? {
+                  fallbackDownloadUrl: cliUrl,
+                  fallbackFilename: 'install-atax-remote.sh',
+                  cliCommand,
+                  unavailableReason: `Prebuilt macOS .app zip is not published in ${latestVersion} yet — use the macOS installer script below.`,
+                }
+              : {}),
+            steps: macosAsset.available
+              ? [
+                  'Unzip and drag ATAX Remote.app into /Applications.',
+                  'Open ATAX Remote.app — it starts the daemon automatically and appears in your top menu bar.',
+                  'Add to System Settings → Login Items (or toggle "Start ATAX Remote at Login" from the menu bar icon).',
+                ]
+              : [
+                  'Run the one-line installer command in Terminal (or download install-atax-remote.sh).',
+                  'The installer sets up the ATAX Remote daemon via launchd and pairs this Mac with your ATAX server.',
+                ],
           },
           {
             id: 'android',
             platform: 'Android',
             title: 'Android App (APK)',
             badge: 'Android 8.0+',
-            subtitle: 'Native Android ATAX Remote client · Direct APK install',
+            subtitle: androidAsset.available
+              ? 'Native Android ATAX Remote client · Direct APK install'
+              : 'Native Android APK build is not yet published in GitHub Releases',
             ...androidAsset,
+            ...(!androidAsset.available
+              ? {
+                  unavailableReason: `Android APK is not published in ${latestVersion} yet.`,
+                }
+              : {}),
             steps: [
               'Download the APK onto your Android phone or tablet.',
               'Open the APK to install (allow installs from your browser if prompted).',
@@ -477,7 +549,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
             badge: 'Bash / systemd / launchd',
             subtitle: 'One-command installer for Linux servers, Raspberry Pi, or headless macOS',
             ...cliAsset,
-            cliCommand: `curl -fsSL ${cliAsset.downloadUrl} | bash`,
+            cliCommand,
             steps: [
               'Run the one-line installer in your terminal or download the script.',
               'Approve the pairing link in your browser when prompted.',
