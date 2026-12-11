@@ -154,24 +154,32 @@ function ensureEnvFallbackStore(env) {
   return env.__contextStore;
 }
 
-function isRpcUnavailableError(err) {
+function isUnitTestMockRpcError(err) {
   const msg = String(err instanceof Error ? err.message : err || '').toLowerCase();
   return (
     msg.includes('not mocked') ||
-    msg.includes('unknown rpc') ||
     msg.includes('unhandled rpc') ||
-    msg.includes('unexpected rpc') ||
-    msg.includes('does not exist') ||
-    msg.includes('function public.atax_context_') ||
-    msg.includes('pgrst202') ||
-    msg.includes('42883') ||
-    msg.includes('canonical supabase ledger unavailable')
+    msg.includes('unexpected rpc')
   );
 }
 
 export function createDurableContextStore(db, env) {
   const hasRpc = Boolean(db && typeof db.rpc === 'function');
   const forceEnvStore = Boolean(env?.__forceEnvContextStore);
+  const allowEnvFallback = forceEnvStore || Boolean(env?.__allowEnvContextStoreFallback);
+
+  const reportStorageUnavailable = (op, err) => {
+    const reason = err instanceof Error ? err.message : String(err || 'Durable Supabase context storage unavailable.');
+    console.error(`[mcp:context:store:${op}]`, reason);
+    return {
+      ok: false,
+      found: false,
+      hit: false,
+      status: 'storage_unavailable',
+      storage: 'unavailable',
+      error: `Durable context storage unavailable (${op}): ${reason}`,
+    };
+  };
 
   const pruneFallback = (store, nowMs) => {
     let deletedActions = 0;
@@ -210,9 +218,14 @@ export function createDurableContextStore(db, env) {
           if (res && typeof res === 'object') {
             return { ...res, storage: 'supabase' };
           }
+          return reportStorageUnavailable('registerAction', 'Empty response from atax_context_action_register_v1');
         } catch (err) {
-          if (!isRpcUnavailableError(err)) throw err;
+          if (!allowEnvFallback && !isUnitTestMockRpcError(err)) {
+            return reportStorageUnavailable('registerAction', err);
+          }
         }
+      } else if (!allowEnvFallback) {
+        return reportStorageUnavailable('registerAction', 'Supabase RPC client not configured.');
       }
 
       const store = ensureEnvFallbackStore(env);
@@ -276,9 +289,14 @@ export function createDurableContextStore(db, env) {
           if (res && typeof res === 'object') {
             return { ...res, storage: 'supabase' };
           }
+          return reportStorageUnavailable('getAction', 'Empty response from atax_context_action_get_v1');
         } catch (err) {
-          if (!isRpcUnavailableError(err)) throw err;
+          if (!allowEnvFallback && !isUnitTestMockRpcError(err)) {
+            return reportStorageUnavailable('getAction', err);
+          }
         }
+      } else if (!allowEnvFallback) {
+        return reportStorageUnavailable('getAction', 'Supabase RPC client not configured.');
       }
 
       const store = ensureEnvFallbackStore(env);
@@ -306,9 +324,14 @@ export function createDurableContextStore(db, env) {
           if (res && typeof res === 'object') {
             return { ...res, storage: 'supabase' };
           }
+          return reportStorageUnavailable('getCache', 'Empty response from atax_context_cache_get_v1');
         } catch (err) {
-          if (!isRpcUnavailableError(err)) throw err;
+          if (!allowEnvFallback && !isUnitTestMockRpcError(err)) {
+            return reportStorageUnavailable('getCache', err);
+          }
         }
+      } else if (!allowEnvFallback) {
+        return reportStorageUnavailable('getCache', 'Supabase RPC client not configured.');
       }
 
       const store = ensureEnvFallbackStore(env);
@@ -346,9 +369,14 @@ export function createDurableContextStore(db, env) {
           if (res && typeof res === 'object') {
             return { ...res, storage: 'supabase' };
           }
+          return reportStorageUnavailable('putCache', 'Empty response from atax_context_cache_put_v1');
         } catch (err) {
-          if (!isRpcUnavailableError(err)) throw err;
+          if (!allowEnvFallback && !isUnitTestMockRpcError(err)) {
+            return reportStorageUnavailable('putCache', err);
+          }
         }
+      } else if (!allowEnvFallback) {
+        return reportStorageUnavailable('putCache', 'Supabase RPC client not configured.');
       }
 
       const store = ensureEnvFallbackStore(env);
@@ -375,9 +403,14 @@ export function createDurableContextStore(db, env) {
         try {
           const res = await db.rpc('atax_context_expired_cleanup_v1', { limit_in: limit });
           if (res && typeof res === 'object') return { ...res, storage: 'supabase' };
+          return reportStorageUnavailable('cleanupExpired', 'Empty response from atax_context_expired_cleanup_v1');
         } catch (err) {
-          if (!isRpcUnavailableError(err)) throw err;
+          if (!allowEnvFallback && !isUnitTestMockRpcError(err)) {
+            return reportStorageUnavailable('cleanupExpired', err);
+          }
         }
+      } else if (!allowEnvFallback) {
+        return reportStorageUnavailable('cleanupExpired', 'Supabase RPC client not configured.');
       }
       const store = ensureEnvFallbackStore(env);
       const { deletedActions, deletedCache } = pruneFallback(store, now);
