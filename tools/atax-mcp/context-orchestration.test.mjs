@@ -590,3 +590,119 @@ test('Supabase RPC adapter path routes register, getAction, getCache, and putCac
   assert.ok(rpcCalls.includes('atax_context_cache_get_v1'));
   assert.ok(rpcCalls.includes('atax_context_cache_put_v1'));
 });
+
+test('Cross-request context_ref.action_id persists via default createHandler() across separate HTTP /mcp requests', async () => {
+  resetVisualState('all');
+  const actions = new Map();
+  const cache = new Map();
+  const rpcCalls = [];
+
+  const sharedSupabaseDb = {
+    rpc: async (name, params) => {
+      rpcCalls.push(name);
+      if (name === 'atax_context_action_register_v1') {
+        actions.set(params.action_id_in, {
+          action_id: params.action_id_in,
+          principal_id: params.principal_id_in,
+          client_id: params.client_id_in || '',
+          action_name: params.action_name_in,
+          working_brain_id: params.working_brain_id_in,
+          semantic_tags: params.semantic_tags_in || [],
+          action_metadata: params.action_metadata_in || {},
+          action_result_summary: params.action_result_summary_in || {},
+          created_at: new Date().toISOString(),
+          expires_at: new Date(Date.now() + 4 * 60 * 60 * 1000).toISOString(),
+        });
+        return { ok: true, status: 'registered', action_id: params.action_id_in };
+      }
+      if (name === 'atax_context_action_get_v1') {
+        const row = actions.get(params.action_id_in);
+        if (!row) return { found: false, status: 'not_found' };
+        if (row.principal_id !== params.principal_id_in || row.client_id !== (params.client_id_in || '')) {
+          return { found: false, status: 'forbidden' };
+        }
+        return { found: true, status: 'ok', record: row };
+      }
+      if (name === 'atax_context_cache_get_v1') {
+        const row = cache.get(params.cache_key_in);
+        return row ? { hit: true, record: row } : { hit: false };
+      }
+      if (name === 'atax_context_cache_put_v1') {
+        cache.set(params.cache_key_in, { cache_key: params.cache_key_in, context_payload: params.context_payload_in });
+        return { ok: true, cache_key: params.cache_key_in };
+      }
+      if (name === 'atax_mcp_preemptive_guidance_update_v1') {
+        return { ok: true, version: 1 };
+      }
+      return { ok: true };
+    },
+    request: async () => [],
+    skills: async () => [{ slug: 'cloudflare-deploy', name: 'Cloudflare Deploy' }],
+  };
+
+  // Use default fetcher (undefined -> DEFAULT_FETCHER), creating a fresh env per HTTP request just like production Worker!
+  const handler = createHandler(undefined, async () => makeEnv({ __ledgerDb: sharedSupabaseDb }));
+
+  // Request #1: non-vision skills search issues a durable context_ref.action_id
+  const req1 = await callMcp(handler, {}, {
+    jsonrpc: '2.0',
+    id: 101,
+    method: 'tools/call',
+    params: {
+      name: 'atax_module_skills',
+      arguments: { operation: 'atax_skills_search', input: { query: 'cloudflare' } },
+    },
+  }, { 'x-atax-client-id': 'gemini-prod-client' });
+
+  assert.equal(req1.status, 200);
+  const actionId = req1.json.result?.structuredContent?.result?.context_ref?.action_id;
+  assert.ok(actionId, 'Request #1 must issue a durable context_ref.action_id via default createHandler()');
+  assert.ok(rpcCalls.includes('atax_context_action_register_v1'), 'Must persist via Supabase RPC, not per-request env');
+
+  // Request #2: completely separate HTTP request with fresh env resolves the same action_id
+  const req2 = await callMcp(handler, {}, {
+    jsonrpc: '2.0',
+    id: 102,
+    method: 'tools/call',
+    params: {
+      name: 'atax_module_visions',
+      arguments: { operation: 'atax_context_get', input: { action_id: actionId } },
+    },
+  }, { 'x-atax-client-id': 'gemini-prod-client' });
+
+  assert.equal(req2.status, 200);
+  assert.notEqual(req2.json.result?.isError, true, 'Request #2 atax_context_get(action_id) must succeed across requests');
+  assert.equal(req2.json.result?.structuredContent?.result?.ok, true);
+  assert.equal(req2.json.result?.structuredContent?.result?.action_id, actionId);
+});
+
+test('Production storage failure fails loudly and omits unresolvable context_ref instead of falling back to per-request env', async () => {
+  const brokenSupabaseDb = {
+    rpc: async (name) => {
+      if (name === 'atax_context_action_register_v1') {
+        throw new Error('PGRST202: Could not find the function public.atax_context_action_register_v1');
+      }
+      return { ok: true };
+    },
+    request: async () => [],
+    skills: async () => [],
+  };
+
+  const handler = createHandler(undefined, async () => makeEnv({ __ledgerDb: brokenSupabaseDb }));
+  const res = await callMcp(handler, {}, {
+    jsonrpc: '2.0',
+    id: 103,
+    method: 'tools/call',
+    params: {
+      name: 'atax_module_skills',
+      arguments: { operation: 'atax_skills_search', input: { query: 'test' } },
+    },
+  });
+
+  assert.equal(res.status, 200);
+  assert.equal(
+    res.json.result?.structuredContent?.result?.context_ref,
+    undefined,
+    'Must omit context_ref rather than returning an unresolvable per-request action_id when durable storage fails',
+  );
+});
