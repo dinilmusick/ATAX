@@ -106,11 +106,12 @@ export const FMRL_WORKLOAD_CLASSES = Object.freeze({
 });
 
 export const FMRL_EXECUTION_PRIORITY_POLICY = Object.freeze({
-  version: '2026-12-local-worker-first-v1',
+  version: '2026-12-cloud-first-scarcity-tiered-v2',
   rules: Object.freeze([
-    'Standard CI, build, lint, and test workloads (ci_standard) route to CI providers (CircleCI, external CI, GitHub Actions, or disposable FMRL bridge as last resort) and never burn GitHub Codespaces tokens.',
-    'Local-machine, CLI, and interactive coding workloads (local_machine_cli) deterministically check connected online ATAX local workers (local_daemon) FIRST.',
-    'GitHub Codespaces (github_codespaces) is used for local_machine_cli ONLY as a fallback when no eligible online local worker is available, when local workers lack required platform/arch/capabilities, or when explicitly forced.',
+    'Tier 1 (abundant_ci / abundant_serverless): Standard CI, builds, tests, previews, and stateless jobs use CircleCI, GitHub Actions, GitLab, Azure DevOps, Bitbucket, Cloudflare, Vercel, Render, Hugging Face Spaces, SnapDeploy, and Koyeb without burning Codespaces or local compute.',
+    'Tier 2 (cloud_sandbox): Isolated code execution, container jobs, and interactive agent CLI/coding tasks prioritize Daytona, Modal, E2B, Blaxel, Fly, Northflank, and Railway before touching scarce interactive cloud quotas or local compute.',
+    'Tier 3 (scarce_interactive_cloud): GitHub Codespaces (120 core-hrs/mo), Google Cloud Shell (50 hrs/wk), and Oracle Cloud VMs are used sparingly when Tier 1/2 cannot satisfy the workload or are unavailable/exhausted.',
+    'Tier 4 (local_compute): Local machine compute (local_daemon / ATAX Remote) is minimized and used only as last-resort fallback when cloud tiers are unavailable/exhausted or when requiresLocalOnly is explicitly true.',
   ]),
   workloadClasses: FMRL_WORKLOAD_CLASSES,
 });
