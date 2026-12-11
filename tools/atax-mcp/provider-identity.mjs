@@ -31,7 +31,7 @@ export const UNAVAILABLE_CATEGORIES = Object.freeze([
 
 const SECRET_PATTERNS = [
   /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{4,}/gi,
-  /\b(ghp|gho|ghu|ghs|ghr|github_pat|glpat|sbp|sk-ant|sk-or|sk|napi|rnd|nf|hf|gsk|csk|nvapi|AIza|CCIPAT|fo1)[_-]?[A-Za-z0-9._-]{6,}/g,
+  /\b(ghp|gho|ghu|ghs|ghr|github_pat|glpat|sbp|sk-ant|sk-or|sk|napi|rnd|nf|hf|gsk|csk|nvapi|AIza|CCIPAT|fo1|e2b|dtn|bl)[_-]?[A-Za-z0-9._-]{6,}/g,
   /\bFlyV1\s+[A-Za-z0-9._~+/=-]{6,}/g,
 ];
 
@@ -77,6 +77,15 @@ function buildAuthHeaders(provider, token, metadata = {}) {
   }
   if (provider === 'bitbucket' && typeof metadata.username === 'string' && metadata.username.trim()) {
     headers.Authorization = `Basic ${btoa(`${metadata.username.trim()}:${token}`)}`;
+    return headers;
+  }
+  if (provider === 'e2b') {
+    headers['X-API-Key'] = token;
+    return headers;
+  }
+  if (provider === 'modal' && typeof metadata.token_secret === 'string' && metadata.token_secret.trim()) {
+    headers['Modal-Key'] = token;
+    headers['Modal-Secret'] = metadata.token_secret.trim();
     return headers;
   }
   if (provider === 'github') {
@@ -1575,6 +1584,326 @@ export async function discoverProviderIdentity(
       computeSupported: false,
       inferenceSupported,
       identity: builder.build(user ? 'verified' : 'partial'),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 14b. Modal
+  // -------------------------------------------------------------------------
+  if (provider === 'modal') {
+    const url = 'https://api.modal.com/v1/workspaces';
+    const call = await fetchJson(fetcher, url, { method: 'GET', headers });
+    if (call.networkError || !call.res) {
+      return failResult(502, 'Upstream Modal probe timed out or could not be reached.', {
+        apiReachable: false,
+        statusCategory: 'api_failure',
+      });
+    }
+    if (!call.res.ok) {
+      const msg = providerErrorMessage(call.data, builder.secrets);
+      return failResult(
+        call.res.status,
+        `Provider rejected credential (HTTP ${call.res.status})${msg ? `: ${msg}` : '.'}`,
+        { apiReachable: true, statusCategory: classifyHttpFailure(call.res.status) }
+      );
+    }
+    const workspaces = Array.isArray(call.data) ? call.data : Array.isArray(call.data?.workspaces) ? call.data.workspaces : Array.isArray(call.data?.data) ? call.data.data : [];
+    const primaryWs = workspaces[0] || call.data?.workspace || null;
+    const wsName = nonEmptyStr(primaryWs?.name || primaryWs?.slug || meta.workspace || accountId);
+    const wsId = idStr(primaryWs?.id || primaryWs?.workspace_id);
+    if (wsId) builder.setField('provider_account_id', wsId, { endpoint: url });
+    if (wsName) {
+      builder.setField('organization_name', wsName, { endpoint: url });
+      builder.setField('account_name', wsName, { endpoint: url });
+    }
+    builder.fillMissingFields('unavailable', 'Modal workspace probe did not return this identity field.', { endpoint: url });
+    const verifiedIdentity = wsName || wsId || `modal:${workspaces.length}_workspaces`;
+    return {
+      ok: true,
+      provider,
+      alias,
+      statusCode: call.res.status,
+      summary: `Verified Modal credential (${verifiedIdentity}).`,
+      checkedAt,
+      apiReachable: true,
+      authVerified: true,
+      verifiedIdentity,
+      computeSupported,
+      inferenceSupported,
+      identity: builder.build(wsName || wsId ? 'verified' : 'partial'),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 14c. Blaxel
+  // -------------------------------------------------------------------------
+  if (provider === 'blaxel') {
+    const url = 'https://api.blaxel.ai/v0/workspaces';
+    const call = await fetchJson(fetcher, url, { method: 'GET', headers });
+    if (call.networkError || !call.res) {
+      return failResult(502, 'Upstream Blaxel probe timed out or could not be reached.', {
+        apiReachable: false,
+        statusCategory: 'api_failure',
+      });
+    }
+    if (!call.res.ok) {
+      const msg = providerErrorMessage(call.data, builder.secrets);
+      return failResult(
+        call.res.status,
+        `Provider rejected credential (HTTP ${call.res.status})${msg ? `: ${msg}` : '.'}`,
+        { apiReachable: true, statusCategory: classifyHttpFailure(call.res.status) }
+      );
+    }
+    const list = Array.isArray(call.data) ? call.data : Array.isArray(call.data?.workspaces) ? call.data.workspaces : [];
+    const ws = list[0] || call.data?.workspace || null;
+    const wsName = nonEmptyStr(ws?.name || ws?.displayName || meta.workspace || accountId);
+    const wsId = idStr(ws?.id || ws?.name);
+    if (wsId) builder.setField('provider_account_id', wsId, { endpoint: url });
+    if (wsName) {
+      builder.setField('organization_name', wsName, { endpoint: url });
+      builder.setField('account_name', wsName, { endpoint: url });
+    }
+    builder.fillMissingFields('unavailable', 'Blaxel workspaces API did not return this identity field.', { endpoint: url });
+    const verifiedIdentity = wsName || wsId || `blaxel:${list.length}_workspaces`;
+    return {
+      ok: true,
+      provider,
+      alias,
+      statusCode: call.res.status,
+      summary: `Verified Blaxel credential (${verifiedIdentity}).`,
+      checkedAt,
+      apiReachable: true,
+      authVerified: true,
+      verifiedIdentity,
+      computeSupported,
+      inferenceSupported,
+      identity: builder.build(wsName || wsId ? 'verified' : 'partial'),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 14d. Daytona
+  // -------------------------------------------------------------------------
+  if (provider === 'daytona') {
+    const baseUrl = nonEmptyStr(meta.api_url) || 'https://app.daytona.io/api';
+    const url = `${baseUrl.replace(/\/+$/, '')}/sandbox`;
+    const call = await fetchJson(fetcher, url, { method: 'GET', headers });
+    if (call.networkError || !call.res) {
+      return failResult(502, 'Upstream Daytona probe timed out or could not be reached.', {
+        apiReachable: false,
+        statusCategory: 'api_failure',
+      });
+    }
+    if (!call.res.ok) {
+      const msg = providerErrorMessage(call.data, builder.secrets);
+      return failResult(
+        call.res.status,
+        `Provider rejected credential (HTTP ${call.res.status})${msg ? `: ${msg}` : '.'}`,
+        { apiReachable: true, statusCategory: classifyHttpFailure(call.res.status) }
+      );
+    }
+    const sandboxes = Array.isArray(call.data) ? call.data : Array.isArray(call.data?.items) ? call.data.items : [];
+    const orgId = nonEmptyStr(meta.organization_id || accountId || sandboxes[0]?.organizationId);
+    if (orgId) {
+      builder.setField('provider_account_id', orgId, { endpoint: url });
+      builder.setField('organization_name', orgId, { endpoint: url });
+    }
+    builder.fillMissingFields('unavailable', 'Daytona /sandbox endpoint does not return user profile identity.', { endpoint: url });
+    const verifiedIdentity = orgId ? `daytona:${orgId}` : `daytona:${sandboxes.length}_sandboxes`;
+    return {
+      ok: true,
+      provider,
+      alias,
+      statusCode: call.res.status,
+      summary: `Verified Daytona credential (${sandboxes.length} sandboxes accessible).`,
+      checkedAt,
+      apiReachable: true,
+      authVerified: true,
+      verifiedIdentity,
+      computeSupported,
+      inferenceSupported,
+      identity: builder.build(orgId ? 'verified' : 'partial'),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 14e. E2B
+  // -------------------------------------------------------------------------
+  if (provider === 'e2b') {
+    const url = 'https://api.e2b.dev/sandboxes';
+    const call = await fetchJson(fetcher, url, { method: 'GET', headers });
+    if (call.networkError || !call.res) {
+      return failResult(502, 'Upstream E2B probe timed out or could not be reached.', {
+        apiReachable: false,
+        statusCategory: 'api_failure',
+      });
+    }
+    if (!call.res.ok) {
+      const msg = providerErrorMessage(call.data, builder.secrets);
+      return failResult(
+        call.res.status,
+        `Provider rejected credential (HTTP ${call.res.status})${msg ? `: ${msg}` : '.'}`,
+        { apiReachable: true, statusCategory: classifyHttpFailure(call.res.status) }
+      );
+    }
+    const sandboxes = Array.isArray(call.data) ? call.data : [];
+    const teamId = nonEmptyStr(meta.team_id || accountId);
+    if (teamId) {
+      builder.setField('provider_account_id', teamId, { endpoint: url });
+      builder.setField('organization_name', teamId, { endpoint: url });
+    }
+    builder.fillMissingFields('unavailable', 'E2B /sandboxes API key probe does not expose user email or display name.', { endpoint: url });
+    const verifiedIdentity = teamId ? `e2b:${teamId}` : `e2b:${sandboxes.length}_active_sandboxes`;
+    return {
+      ok: true,
+      provider,
+      alias,
+      statusCode: call.res.status,
+      summary: `Verified E2B credential (${sandboxes.length} active sandboxes).`,
+      checkedAt,
+      apiReachable: true,
+      authVerified: true,
+      verifiedIdentity,
+      computeSupported,
+      inferenceSupported,
+      identity: builder.build(teamId ? 'verified' : 'partial'),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 14f. SnapDeploy
+  // -------------------------------------------------------------------------
+  if (provider === 'snapdeploy') {
+    const url = 'https://api.snapdeploy.io/v1/containers';
+    const call = await fetchJson(fetcher, url, { method: 'GET', headers });
+    if (call.networkError || !call.res) {
+      return failResult(502, 'Upstream SnapDeploy probe timed out or could not be reached.', {
+        apiReachable: false,
+        statusCategory: 'api_failure',
+      });
+    }
+    if (!call.res.ok) {
+      const msg = providerErrorMessage(call.data, builder.secrets);
+      return failResult(
+        call.res.status,
+        `Provider rejected credential (HTTP ${call.res.status})${msg ? `: ${msg}` : '.'}`,
+        { apiReachable: true, statusCategory: classifyHttpFailure(call.res.status) }
+      );
+    }
+    const containers = Array.isArray(call.data) ? call.data : Array.isArray(call.data?.containers) ? call.data.containers : Array.isArray(call.data?.data) ? call.data.data : [];
+    const acct = nonEmptyStr(accountId || call.data?.account?.id);
+    if (acct) builder.setField('provider_account_id', acct, { endpoint: url });
+    builder.fillMissingFields('unavailable', 'SnapDeploy /v1/containers probe does not expose full user identity.', { endpoint: url });
+    const verifiedIdentity = acct ? `snapdeploy:${acct}` : `snapdeploy:${containers.length}_containers`;
+    return {
+      ok: true,
+      provider,
+      alias,
+      statusCode: call.res.status,
+      summary: `Verified SnapDeploy credential (${containers.length} containers accessible).`,
+      checkedAt,
+      apiReachable: true,
+      authVerified: true,
+      verifiedIdentity,
+      computeSupported,
+      inferenceSupported,
+      identity: builder.build(acct ? 'verified' : 'partial'),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 14g. Turso
+  // -------------------------------------------------------------------------
+  if (provider === 'turso') {
+    const url = 'https://api.turso.tech/v1/organizations';
+    const call = await fetchJson(fetcher, url, { method: 'GET', headers });
+    if (call.networkError || !call.res) {
+      return failResult(502, 'Upstream Turso probe timed out or could not be reached.', {
+        apiReachable: false,
+        statusCategory: 'api_failure',
+      });
+    }
+    if (!call.res.ok) {
+      const msg = providerErrorMessage(call.data, builder.secrets);
+      return failResult(
+        call.res.status,
+        `Provider rejected credential (HTTP ${call.res.status})${msg ? `: ${msg}` : '.'}`,
+        { apiReachable: true, statusCategory: classifyHttpFailure(call.res.status) }
+      );
+    }
+    const orgs = Array.isArray(call.data) ? call.data : Array.isArray(call.data?.organizations) ? call.data.organizations : [];
+    const org = orgs[0] || null;
+    const orgSlug = nonEmptyStr(org?.slug || meta.org_slug || accountId);
+    const orgName = nonEmptyStr(org?.name || orgSlug);
+    if (orgSlug) builder.setField('provider_account_id', orgSlug, { endpoint: url });
+    if (orgName) {
+      builder.setField('organization_name', orgName, { endpoint: url });
+      builder.setField('account_name', orgName, { endpoint: url });
+    }
+    builder.fillMissingFields('unavailable', 'Turso /v1/organizations does not return personal email.', { endpoint: url });
+    const verifiedIdentity = orgSlug || `turso:${orgs.length}_orgs`;
+    return {
+      ok: true,
+      provider,
+      alias,
+      statusCode: call.res.status,
+      summary: `Verified Turso credential (${verifiedIdentity}).`,
+      checkedAt,
+      apiReachable: true,
+      authVerified: true,
+      verifiedIdentity,
+      computeSupported,
+      inferenceSupported,
+      identity: builder.build(orgSlug ? 'verified' : 'partial'),
+    };
+  }
+
+  // -------------------------------------------------------------------------
+  // 14h. Oracle Cloud Always Free (OCI)
+  // -------------------------------------------------------------------------
+  if (provider === 'oracle_cloud') {
+    const region = nonEmptyStr(meta.region) || 'us-ashburn-1';
+    const tenancyId = nonEmptyStr(meta.tenancy_id || accountId);
+    const url = tenancyId
+      ? `https://identity.${region}.oraclecloud.com/20160918/tenancies/${encodeURIComponent(tenancyId)}`
+      : `https://identity.${region}.oraclecloud.com/20160918/tenancies`;
+    const call = await fetchJson(fetcher, url, { method: 'GET', headers });
+    if (call.networkError || !call.res) {
+      return failResult(502, 'Upstream Oracle Cloud probe timed out or could not be reached.', {
+        apiReachable: false,
+        statusCategory: 'api_failure',
+      });
+    }
+    if (!call.res.ok) {
+      const msg = providerErrorMessage(call.data, builder.secrets);
+      return failResult(
+        call.res.status,
+        `Provider rejected credential (HTTP ${call.res.status})${msg ? `: ${msg}` : '.'}`,
+        { apiReachable: true, statusCategory: classifyHttpFailure(call.res.status) }
+      );
+    }
+    const tid = idStr(call.data?.id || tenancyId);
+    const tName = nonEmptyStr(call.data?.name || call.data?.description);
+    if (tid) builder.setField('provider_account_id', tid, { endpoint: url });
+    if (tName) {
+      builder.setField('organization_name', tName, { endpoint: url });
+      builder.setField('account_name', tName, { endpoint: url });
+    }
+    builder.fillMissingFields('unavailable', 'OCI tenancy probe did not return this identity field.', { endpoint: url });
+    const verifiedIdentity = tName || tid || `oci:${region}`;
+    return {
+      ok: true,
+      provider,
+      alias,
+      statusCode: call.res.status,
+      summary: `Verified Oracle Cloud credential (${verifiedIdentity}).`,
+      checkedAt,
+      apiReachable: true,
+      authVerified: true,
+      verifiedIdentity,
+      computeSupported,
+      inferenceSupported,
+      identity: builder.build(tid || tName ? 'verified' : 'partial'),
     };
   }
 

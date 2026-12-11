@@ -69,33 +69,49 @@ export const GITHUB_EXECUTION_PLANES = Object.freeze({
   },
 });
 
+export const CLOUD_SANDBOX_PROVIDERS = Object.freeze([
+  'daytona',
+  'modal',
+  'e2b',
+  'blaxel',
+  'fly',
+  'northflank',
+  'railway',
+]);
+
+export const SCARCE_INTERACTIVE_CLOUD_PROVIDERS = Object.freeze([
+  'google_cloud',
+  'oracle_cloud',
+]);
+
 export const FMRL_WORKLOAD_CLASSES = Object.freeze({
   ci_standard: {
     id: 'ci_standard',
     label: 'Standard CI / Build / Test / Validation',
     requiresLocalMachine: false,
-    priorityOrder: ['external_ci', 'github_actions', 'local_daemon', 'github_fmrl'],
+    priorityOrder: ['abundant_ci', 'external_ci', 'github_actions', 'cloud_sandbox', 'github_fmrl', 'local_daemon'],
     codespacesAllowed: false,
     description:
-      'Automated builds, linting, unit/integration tests, and validation that do not require an interactive local machine. Routes to CI providers (CircleCI, GitLab, Azure DevOps, Bitbucket, GitHub Actions) and never consumes GitHub Codespaces core-hours.',
+      'Automated builds, linting, unit/integration tests, and validation. Routes to Tier 1 abundant CI providers (CircleCI, GitLab, Azure DevOps, Bitbucket, GitHub Actions) and never consumes scarce GitHub Codespaces core-hours or local compute.',
   },
   local_machine_cli: {
     id: 'local_machine_cli',
-    label: 'Local Machine / CLI / Interactive Coding Workspace',
-    requiresLocalMachine: true,
-    priorityOrder: ['local_daemon', 'github_codespaces', 'cloud_shell_or_container'],
+    label: 'Interactive CLI / Sandbox / Coding Workspace (Cloud-First)',
+    requiresLocalMachine: false,
+    priorityOrder: ['cloud_sandbox', 'scarce_interactive_cloud', 'github_codespaces', 'local_daemon'],
     codespacesAllowed: true,
     description:
-      'Tasks requiring a real machine, shell/CLI commands, interactive repo editing, or local toolchain execution. Deterministically prioritizes connected online ATAX local workers FIRST to conserve GitHub Codespaces core-hours, falling back to Codespaces only when no eligible local worker is online.',
+      'Interactive CLI, shell, and coding tasks. Cloud-first scarcity-tiered routing: Tier 2 cloud sandboxes (Daytona, Modal, E2B, Blaxel, Fly, Northflank, Railway) FIRST -> Tier 3 scarce interactive cloud (GitHub Codespaces, Google Cloud Shell, Oracle Cloud VM) ONLY when Tier 2 is unavailable -> Tier 4 local compute (local_daemon) minimized to fallback or explicit requires_local_only tasks.',
   },
 });
 
 export const FMRL_EXECUTION_PRIORITY_POLICY = Object.freeze({
-  version: '2026-12-local-worker-first-v1',
+  version: '2026-12-cloud-first-scarcity-tiered-v2',
   rules: Object.freeze([
-    'Standard CI, build, lint, and test workloads (ci_standard) route to CI providers (CircleCI, external CI, GitHub Actions, or disposable FMRL bridge as last resort) and never burn GitHub Codespaces tokens.',
-    'Local-machine, CLI, and interactive coding workloads (local_machine_cli) deterministically check connected online ATAX local workers (local_daemon) FIRST.',
-    'GitHub Codespaces (github_codespaces) is used for local_machine_cli ONLY as a fallback when no eligible online local worker is available, when local workers lack required platform/arch/capabilities, or when explicitly forced.',
+    'Tier 1 (abundant_ci / abundant_serverless): Standard CI, builds, tests, previews, and stateless jobs use CircleCI, GitHub Actions, GitLab, Azure DevOps, Bitbucket, Cloudflare, Vercel, Render, Hugging Face Spaces, SnapDeploy, and Koyeb without burning Codespaces or local compute.',
+    'Tier 2 (cloud_sandbox): Isolated code execution, container jobs, and interactive agent CLI/coding tasks prioritize Daytona, Modal, E2B, Blaxel, Fly, Northflank, and Railway before touching scarce interactive cloud quotas or local compute.',
+    'Tier 3 (scarce_interactive_cloud): GitHub Codespaces (120 core-hrs/mo), Google Cloud Shell (50 hrs/wk), and Oracle Cloud VMs are used sparingly when Tier 1/2 cannot satisfy the workload or are unavailable/exhausted.',
+    'Tier 4 (local_compute): Local machine compute (local_daemon / ATAX Remote) is minimized and used only as last-resort fallback when cloud tiers are unavailable/exhausted or when requiresLocalOnly is explicitly true.',
   ]),
   workloadClasses: FMRL_WORKLOAD_CLASSES,
 });
@@ -279,6 +295,7 @@ export function buildLocalMachineWorkspacePlan(
     requiredPlatform = null,
     requiredArch = null,
     allowBusyLocalWorkerQueue = true,
+    requiresLocalOnly = false,
     forceCodespaces = false,
     machine = 'basicLinux32gb',
     idleTimeoutMinutes = CODESPACES_FREE_TIER_QUOTA.default_idle_timeout_minutes,
@@ -286,6 +303,43 @@ export function buildLocalMachineWorkspacePlan(
     nowMs = Date.now(),
   } = {},
 ) {
+  // Tier 2: Cloud Agent Sandboxes (Daytona, Modal, E2B, Blaxel, Fly, Northflank, Railway)
+  const sandboxShellSel = selectRotatedAccount(
+    accounts,
+    'cloud_shell',
+    {
+      operationClass: 'operate',
+      allowedProviders: [...CLOUD_SANDBOX_PROVIDERS],
+      preferredProviders: [...CLOUD_SANDBOX_PROVIDERS],
+    },
+    { state: rotatorState, nowMs },
+  );
+  const sandboxContainerSel = sandboxShellSel.selected
+    ? sandboxShellSel
+    : selectRotatedAccount(
+        accounts,
+        'containers',
+        {
+          operationClass: 'operate',
+          allowedProviders: [...CLOUD_SANDBOX_PROVIDERS],
+          preferredProviders: [...CLOUD_SANDBOX_PROVIDERS],
+        },
+        { state: rotatorState, nowMs },
+      );
+  const cloudSandboxSel = sandboxContainerSel.selected
+    ? sandboxContainerSel
+    : selectRotatedAccount(
+        accounts,
+        'compute',
+        {
+          operationClass: 'operate',
+          allowedProviders: [...CLOUD_SANDBOX_PROVIDERS],
+          preferredProviders: [...CLOUD_SANDBOX_PROVIDERS],
+        },
+        { state: rotatorState, nowMs },
+      );
+
+  // Tier 3: Scarce Interactive Cloud (GitHub Codespaces, Google Cloud Shell, Oracle Cloud VM)
   const codespacesPlan = buildCodespacesWorkspacePlan(accounts, {
     repository,
     branch,
@@ -295,7 +349,30 @@ export function buildLocalMachineWorkspacePlan(
     rotatorState,
     nowMs,
   });
+  const scarceCloudShellSel = selectRotatedAccount(
+    accounts,
+    'cloud_shell',
+    {
+      operationClass: 'operate',
+      allowedProviders: ['google_cloud'],
+      preferredProviders: ['google_cloud'],
+    },
+    { state: rotatorState, nowMs },
+  );
+  const scarceVmSel = scarceCloudShellSel.selected
+    ? scarceCloudShellSel
+    : selectRotatedAccount(
+        accounts,
+        'vm',
+        {
+          operationClass: 'operate',
+          allowedProviders: ['oracle_cloud'],
+          preferredProviders: ['oracle_cloud'],
+        },
+        { state: rotatorState, nowMs },
+      );
 
+  // Tier 4: Local Compute (minimized; fallback or explicit requiresLocalOnly)
   const localEval = selectBestLocalWorker(localWorkers, {
     requiredCapabilities,
     requiredPlatform,
@@ -319,45 +396,135 @@ export function buildLocalMachineWorkspacePlan(
       }
     : null;
 
-  const useLocalWorker = !forceCodespaces && Boolean(localEval.selected);
+  const cloudSandboxInvocation = cloudSandboxSel.selected
+    ? {
+        module: 'atax_module_settings',
+        operation: 'atax_compute_request',
+        input: {
+          capability: cloudSandboxSel.capability,
+          preferred_providers: [cloudSandboxSel.selected.provider],
+          explicit_account: {
+            provider: cloudSandboxSel.selected.provider,
+            alias: cloudSandboxSel.selected.alias,
+          },
+        },
+      }
+    : null;
+
+  const scarceCloudInvocation = scarceVmSel.selected
+    ? {
+        module: 'atax_module_settings',
+        operation: 'atax_compute_request',
+        input: {
+          capability: scarceVmSel.capability,
+          preferred_providers: [scarceVmSel.selected.provider],
+          explicit_account: {
+            provider: scarceVmSel.selected.provider,
+            alias: scarceVmSel.selected.alias,
+          },
+        },
+      }
+    : null;
+
+  const hasCloudSandbox = Boolean(cloudSandboxSel.selected);
   const hasCodespaces = Boolean(codespacesPlan.selectedAccount);
+  const hasScarceInteractive = Boolean(scarceVmSel.selected);
+  const hasLocalWorker = Boolean(localEval.selected);
 
-  const selectedPlane = useLocalWorker
-    ? 'local_daemon'
-    : hasCodespaces
-      ? 'github_codespaces'
-      : 'none';
+  let selectedPlane = 'none';
+  let selectedTier = 'NONE_ELIGIBLE';
+  let serviceTier = null;
+  let grossProviderPool = null;
+  let fallbackUsed = false;
+  let fallbackReason = null;
+  let primaryInvocation = null;
+  let fallbackInvocation = null;
 
-  const selectedTier = useLocalWorker
-    ? 'TIER_1_LOCAL_WORKER'
-    : hasCodespaces
-      ? 'TIER_2_GITHUB_CODESPACES'
-      : 'NONE_ELIGIBLE';
+  if (requiresLocalOnly) {
+    if (hasLocalWorker) {
+      selectedPlane = 'local_daemon';
+      selectedTier = 'TIER_4_LOCAL_COMPUTE_PINNED';
+      serviceTier = 'local_compute';
+      primaryInvocation = localInvocation;
+      fallbackInvocation = cloudSandboxInvocation || codespacesPlan.mcpInvocations?.create || null;
+    } else {
+      selectedPlane = 'none';
+      selectedTier = 'NONE_ELIGIBLE';
+      fallbackReason = localEval.fallbackReason || 'requires_local_only_no_eligible_worker';
+    }
+  } else if (forceCodespaces && hasCodespaces) {
+    selectedPlane = 'github_codespaces';
+    selectedTier = 'TIER_3_SCARCE_INTERACTIVE_CLOUD';
+    serviceTier = 'scarce_interactive_cloud';
+    grossProviderPool = codespacesPlan.gross_provider_pool || null;
+    fallbackReason = 'explicit_codespaces_override';
+    primaryInvocation = codespacesPlan.mcpInvocations?.create || null;
+    fallbackInvocation = cloudSandboxInvocation || localInvocation;
+  } else if (hasCloudSandbox) {
+    selectedPlane = 'cloud_sandbox';
+    selectedTier = 'TIER_2_CLOUD_SANDBOX';
+    serviceTier = 'cloud_sandbox';
+    grossProviderPool = cloudSandboxSel.gross_provider_pool || null;
+    primaryInvocation = cloudSandboxInvocation;
+    fallbackInvocation = codespacesPlan.mcpInvocations?.create || scarceCloudInvocation || localInvocation;
+  } else if (hasCodespaces) {
+    selectedPlane = 'github_codespaces';
+    selectedTier = 'TIER_3_SCARCE_INTERACTIVE_CLOUD';
+    serviceTier = 'scarce_interactive_cloud';
+    grossProviderPool = codespacesPlan.gross_provider_pool || null;
+    fallbackUsed = true;
+    fallbackReason = 'no_cloud_sandbox_available_using_scarce_interactive_cloud';
+    primaryInvocation = codespacesPlan.mcpInvocations?.create || null;
+    fallbackInvocation = scarceCloudInvocation || localInvocation;
+  } else if (hasScarceInteractive) {
+    selectedPlane = 'scarce_interactive_cloud';
+    selectedTier = 'TIER_3_SCARCE_INTERACTIVE_CLOUD';
+    serviceTier = 'scarce_interactive_cloud';
+    grossProviderPool = scarceVmSel.gross_provider_pool || null;
+    fallbackUsed = true;
+    fallbackReason = 'no_cloud_sandbox_available_using_scarce_interactive_cloud';
+    primaryInvocation = scarceCloudInvocation;
+    fallbackInvocation = localInvocation;
+  } else if (hasLocalWorker) {
+    selectedPlane = 'local_daemon';
+    selectedTier = 'TIER_4_LOCAL_COMPUTE';
+    serviceTier = 'local_compute';
+    fallbackUsed = true;
+    fallbackReason = 'no_cloud_sandbox_or_interactive_cloud_available';
+    primaryInvocation = localInvocation;
+    fallbackInvocation = null;
+  } else {
+    fallbackReason = localEval.fallbackReason || 'no_cloud_or_local_compute_available';
+  }
 
-  const fallbackReason = useLocalWorker
-    ? null
-    : forceCodespaces
-      ? 'explicit_codespaces_override'
-      : localEval.fallbackReason || 'no_online_local_worker';
+  const cloudFirstApplied = !requiresLocalOnly;
+  const localComputeMinimized = !requiresLocalOnly && selectedPlane !== 'local_daemon';
 
   return {
     workloadClass: 'local_machine_cli',
-    priorityOrder: ['local_daemon', 'github_codespaces'],
+    priorityOrder: requiresLocalOnly
+      ? ['local_daemon']
+      : ['cloud_sandbox', 'scarce_interactive_cloud', 'github_codespaces', 'local_daemon'],
     selectedPlane,
     selectedTier,
-    codespacesTokensSaved: useLocalWorker,
-    fallbackUsed: !useLocalWorker && !forceCodespaces && hasCodespaces,
+    service_tier: serviceTier,
+    gross_provider_pool: grossProviderPool,
+    cloud_first_applied: cloudFirstApplied,
+    local_compute_minimized: localComputeMinimized,
+    codespacesTokensSaved: selectedPlane !== 'github_codespaces',
+    fallbackUsed,
     fallbackReason,
+    selectedCloudSandbox: selectedPlane === 'cloud_sandbox' ? summarizeSelection(cloudSandboxSel.selected) : null,
+    selectedScarceInteractiveCloud:
+      selectedPlane === 'scarce_interactive_cloud' ? summarizeSelection(scarceVmSel.selected) : null,
     onlineLocalWorkerCount: localEval.onlineCount,
     idleLocalWorkerCount: localEval.idleCount,
     busyLocalWorkerCount: localEval.busyCount,
     eligibleLocalWorkerCount: localEval.eligibleCount,
-    selectedLocalWorker: useLocalWorker ? localEval.selected : null,
+    selectedLocalWorker: selectedPlane === 'local_daemon' ? localEval.selected : null,
     rejectedLocalWorkers: localEval.rejectedWorkers,
-    primaryInvocation: useLocalWorker
-      ? localInvocation
-      : codespacesPlan.mcpInvocations?.create || null,
-    fallbackInvocation: useLocalWorker ? codespacesPlan.mcpInvocations?.create || null : null,
+    primaryInvocation,
+    fallbackInvocation,
     codespacesFallback: codespacesPlan,
   };
 }
@@ -374,23 +541,23 @@ export const FMRL_PLANES = Object.freeze({
     id: 'preview_deploy',
     label: 'Preview Build & Deploy Plane',
     capability: 'deploy',
-    providers: ['cloudflare', 'vercel', 'fly', 'render', 'northflank', 'railway', 'koyeb'],
-    description: 'Deploys ephemeral preview branches and serverless/container builds across rotated Cloudflare, Vercel, Fly.io, Render, Northflank, Railway, and Koyeb accounts with account-agnostic env sync.',
+    providers: ['cloudflare', 'vercel', 'render', 'huggingface', 'snapdeploy', 'koyeb', 'fly', 'northflank', 'railway'],
+    description: 'Deploys ephemeral preview branches and serverless/container builds across Tier 1 abundant serverless/container providers (Cloudflare, Vercel, Render, Hugging Face Spaces, SnapDeploy, Koyeb) and Tier 2 sandboxes (Fly.io, Northflank, Railway) with account-agnostic env sync.',
   },
   preview_database: {
     id: 'preview_database',
     label: 'Ephemeral Preview Database Plane',
     capability: 'storage',
-    providers: ['neon', 'supabase'],
-    description: 'Provisions isolated per-branch preview databases via Neon serverless Postgres branching or Supabase preview branches, bypassing maxed-out free-tier accounts automatically.',
+    providers: ['neon', 'supabase', 'turso'],
+    description: 'Provisions isolated per-branch preview databases via Neon serverless Postgres branching, Supabase preview branches, or Turso ephemeral SQLite/libSQL databases.',
   },
   cloud_shell_debug: {
     id: 'cloud_shell_debug',
-    label: 'Cloud Shell, Ephemeral Workspace & Browser Debug Plane',
+    label: 'Cloud Sandbox, Interactive Shell & Browser Debug Plane',
     capability: 'cloud_shell',
     fallbackCapability: 'containers',
-    providers: ['google_cloud', 'fly', 'render', 'northflank', 'railway', 'koyeb', 'cloudflare'],
-    description: 'Provides interactive Google Cloud Shell, ephemeral Fly.io/Render/Northflank/Railway dev containers, and headless Chromium browser debugging without a local machine.',
+    providers: ['daytona', 'modal', 'e2b', 'blaxel', 'fly', 'northflank', 'railway', 'huggingface', 'snapdeploy', 'render', 'koyeb', 'google_cloud', 'oracle_cloud', 'cloudflare'],
+    description: 'Prioritizes Tier 2 cloud sandboxes (Daytona, Modal, E2B, Blaxel, Fly, Northflank, Railway) before Tier 3 scarce interactive cloud (Google Cloud Shell, Oracle Cloud VM), plus Cloudflare headless browser debugging.',
   },
   ai_repair: {
     id: 'ai_repair',
@@ -401,10 +568,10 @@ export const FMRL_PLANES = Object.freeze({
   },
 });
 
-const DEFAULT_PREVIEW_PROVIDERS = ['cloudflare', 'vercel', 'fly', 'render', 'northflank', 'railway', 'koyeb'];
-const DEFAULT_DB_PROVIDERS = ['neon', 'supabase'];
-const DEFAULT_WORKSPACE_PROVIDERS = ['fly', 'render', 'northflank', 'railway', 'koyeb'];
-const DEFAULT_DEBUG_PROVIDERS = ['google_cloud', 'fly', 'render', 'northflank', 'railway', 'cloudflare'];
+const DEFAULT_PREVIEW_PROVIDERS = ['cloudflare', 'vercel', 'render', 'huggingface', 'snapdeploy', 'koyeb', 'fly', 'northflank', 'railway'];
+const DEFAULT_DB_PROVIDERS = ['neon', 'supabase', 'turso'];
+const DEFAULT_WORKSPACE_PROVIDERS = ['daytona', 'modal', 'e2b', 'blaxel', 'fly', 'northflank', 'railway', 'huggingface', 'snapdeploy', 'render', 'koyeb'];
+const DEFAULT_DEBUG_PROVIDERS = ['daytona', 'modal', 'e2b', 'blaxel', 'fly', 'northflank', 'railway', 'google_cloud', 'oracle_cloud', 'render', 'cloudflare'];
 const DEFAULT_INFERENCE_PROVIDERS = ['google', 'groq', 'cerebras', 'huggingface', 'together', 'nvidia', 'openrouter'];
 
 function summarizeSelection(sel) {
@@ -413,6 +580,9 @@ function summarizeSelection(sel) {
     provider: sel.provider,
     alias: sel.alias,
     weight: sel.weight,
+    service_tier: sel.service_tier ?? null,
+    pool_abundance_factor: sel.pool_abundance_factor ?? 1.0,
+    gross_provider_pool: sel.gross_provider_pool ?? null,
     remaining_native_quota: sel.remaining_native_quota ?? null,
     quota_total: sel.quota_total ?? null,
     unit: sel.unit ?? 'units',
@@ -536,6 +706,8 @@ export function buildCodespacesWorkspacePlan(
   );
   return {
     executionPlane: 'github_codespaces',
+    service_tier: 'scarce_interactive_cloud',
+    gross_provider_pool: selection.gross_provider_pool || null,
     distinctFrom: ['github_actions', 'github_fmrl'],
     selectedAccount: summarizeSelection(selection.selected),
     failoverChain: selection.failoverChain.slice(1, 5).map(summarizeSelection),
@@ -621,6 +793,7 @@ export function buildFmrlCloudWorkspacePlan(
     localWorkers = [],
     workloadType = 'auto',
     requiresLocalMachine = false,
+    requiresLocalOnly = false,
     requiredCapabilities = [],
     requiredPlatform = null,
     requiredArch = null,
@@ -947,6 +1120,7 @@ export function buildFmrlCloudWorkspacePlan(
     requiredPlatform,
     requiredArch,
     allowBusyLocalWorkerQueue,
+    requiresLocalOnly,
     forceCodespaces,
     rotatorState,
     nowMs,
@@ -956,11 +1130,12 @@ export function buildFmrlCloudWorkspacePlan(
     ...localMachineWorkspace.codespacesFallback,
     preferredLocalWorkerAvailable: localMachineWorkspace.selectedPlane === 'local_daemon',
     recommendedPlane: localMachineWorkspace.selectedPlane,
-    codespacesRole: 'fallback_when_no_local_worker_available',
+    service_tier: localMachineWorkspace.service_tier,
+    codespacesRole: 'scarce_interactive_fallback_after_cloud_sandboxes',
   };
 
   const normalizedWorkload =
-    workloadType === 'local_machine_cli' || requiresLocalMachine === true
+    workloadType === 'local_machine_cli' || requiresLocalMachine === true || requiresLocalOnly === true
       ? 'local_machine_cli'
       : workloadType === 'ci_standard'
         ? 'ci_standard'
@@ -972,9 +1147,15 @@ export function buildFmrlCloudWorkspacePlan(
           workloadType: 'local_machine_cli',
           selectedPlane: localMachineWorkspace.selectedPlane,
           selectedTier: localMachineWorkspace.selectedTier,
+          service_tier: localMachineWorkspace.service_tier,
+          gross_provider_pool: localMachineWorkspace.gross_provider_pool,
+          cloud_first_applied: localMachineWorkspace.cloud_first_applied,
+          local_compute_minimized: localMachineWorkspace.local_compute_minimized,
           codespacesTokensSaved: localMachineWorkspace.codespacesTokensSaved,
           fallbackUsed: localMachineWorkspace.fallbackUsed,
           fallbackReason: localMachineWorkspace.fallbackReason,
+          selectedCloudSandbox: localMachineWorkspace.selectedCloudSandbox,
+          selectedScarceInteractiveCloud: localMachineWorkspace.selectedScarceInteractiveCloud,
           selectedLocalWorker: localMachineWorkspace.selectedLocalWorker,
           invocation: localMachineWorkspace.primaryInvocation,
           fallbackInvocation: localMachineWorkspace.fallbackInvocation,
@@ -988,24 +1169,36 @@ export function buildFmrlCloudWorkspacePlan(
                 ? 'github_actions'
                 : ciDecision.selected?.provider
                   ? 'external_ci'
-                  : localMachineWorkspace.selectedPlane === 'local_daemon'
-                    ? 'local_daemon'
-                    : 'none',
+                  : localMachineWorkspace.selectedPlane === 'cloud_sandbox'
+                    ? 'cloud_sandbox'
+                    : localMachineWorkspace.selectedPlane === 'local_daemon'
+                      ? 'local_daemon'
+                      : 'none',
           selectedTier: ciDecision.selected
             ? ciDecision.tier
-            : localMachineWorkspace.selectedPlane === 'local_daemon'
-              ? 'TIER_LOCAL_WORKER_CI_FALLBACK'
-              : 'NONE_ELIGIBLE',
+            : localMachineWorkspace.selectedPlane === 'cloud_sandbox'
+              ? 'TIER_2_CLOUD_SANDBOX'
+              : localMachineWorkspace.selectedPlane === 'local_daemon'
+                ? 'TIER_4_LOCAL_COMPUTE'
+                : 'NONE_ELIGIBLE',
+          service_tier: ciDecision.selected
+            ? ciDecision.service_tier || 'abundant_ci'
+            : localMachineWorkspace.service_tier,
+          gross_provider_pool: ciDecision.selected
+            ? ciDecision.gross_provider_pool || ciDecision.selected?.gross_provider_pool || null
+            : localMachineWorkspace.gross_provider_pool,
+          cloud_first_applied: true,
+          local_compute_minimized: ciDecision.selected ? true : localMachineWorkspace.local_compute_minimized,
           codespacesTokensSaved: true,
           codespacesDisallowedForStandardCi: true,
-          fallbackUsed: !ciDecision.selected && localMachineWorkspace.selectedPlane === 'local_daemon',
+          fallbackUsed: !ciDecision.selected && (localMachineWorkspace.selectedPlane === 'cloud_sandbox' || localMachineWorkspace.selectedPlane === 'local_daemon'),
           fallbackReason: !ciDecision.selected && localMachineWorkspace.selectedPlane === 'local_daemon'
-            ? 'no_ci_provider_available_using_local_worker'
+            ? 'no_ci_or_cloud_sandbox_available_using_local_worker'
             : null,
           selectedAccount: summarizeSelection(ciDecision.selected),
           invocation: ciDecision.selected
             ? stages[0].mcpInvocation
-            : localMachineWorkspace.selectedPlane === 'local_daemon'
+            : localMachineWorkspace.selectedPlane !== 'none'
               ? localMachineWorkspace.primaryInvocation
               : null,
           localMachineCliPlane: localMachineWorkspace.selectedPlane,
@@ -1014,7 +1207,12 @@ export function buildFmrlCloudWorkspacePlan(
   return {
     capability: 'fmrl-cloud-dev',
     zeroLocalMachineReady: readyPlanes >= 4,
+    cloudFirstReady: localMachineWorkspace.cloud_first_applied && localMachineWorkspace.selectedPlane !== 'local_daemon' && localMachineWorkspace.selectedPlane !== 'none',
     localWorkerFirstReady: localMachineWorkspace.selectedPlane === 'local_daemon',
+    service_tier: recommendedExecutionRoute.service_tier ?? null,
+    gross_provider_pool: recommendedExecutionRoute.gross_provider_pool ?? null,
+    cloud_first_applied: recommendedExecutionRoute.cloud_first_applied ?? true,
+    local_compute_minimized: recommendedExecutionRoute.local_compute_minimized ?? true,
     readyPlanesCount: readyPlanes,
     totalPlanesCount: stages.length,
     target: { repository, branch, ref, visibility, sourceProvider, previewUrl, workloadType: normalizedWorkload },
@@ -1059,6 +1257,7 @@ export async function executeFmrlClosedLoop({
   localWorkers = [],
   workloadType = 'auto',
   requiresLocalMachine = false,
+  requiresLocalOnly = false,
   requiredCapabilities = [],
   requiredPlatform = null,
   requiredArch = null,
@@ -1109,6 +1308,7 @@ export async function executeFmrlClosedLoop({
     localWorkers,
     workloadType,
     requiresLocalMachine,
+    requiresLocalOnly,
     requiredCapabilities,
     requiredPlatform,
     requiredArch,

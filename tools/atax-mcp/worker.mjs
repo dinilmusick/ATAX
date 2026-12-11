@@ -350,6 +350,15 @@ function scrubSecrets(text, env){
        key.startsWith('BITBUCKET_KEY_')||key.startsWith('BITBUCKET_TOKEN_')||
        key.startsWith('GOOGLE_CLOUD_KEY_')||key.startsWith('GOOGLE_CLOUD_TOKEN_')||
        key.startsWith('GMAIL_KEY_')||key.startsWith('GMAIL_TOKEN_')||
+       key.startsWith('META_KEY_')||key.startsWith('META_TOKEN_')||
+       key.startsWith('MODAL_KEY_')||key.startsWith('MODAL_TOKEN_')||
+       key.startsWith('BLAXEL_KEY_')||key.startsWith('BLAXEL_TOKEN_')||
+       key.startsWith('DAYTONA_KEY_')||key.startsWith('DAYTONA_TOKEN_')||
+       key.startsWith('E2B_KEY_')||key.startsWith('E2B_TOKEN_')||
+       key.startsWith('SNAPDEPLOY_KEY_')||key.startsWith('SNAPDEPLOY_TOKEN_')||
+       key.startsWith('TURSO_KEY_')||key.startsWith('TURSO_TOKEN_')||
+       key.startsWith('ORACLE_CLOUD_KEY_')||key.startsWith('ORACLE_CLOUD_TOKEN_')||
+       key.startsWith('OCI_KEY_')||key.startsWith('OCI_TOKEN_')||
        key.startsWith('CAPABILITY_AUTH_')||
        key==='CODESPACES_EXEC_BRIDGE_TOKEN'||
        key.startsWith('FRNES_KEY_')||key.startsWith('AI_KEY_')||key==='FRNES_SERVICE_TOKEN'||

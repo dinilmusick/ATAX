@@ -563,40 +563,54 @@ test('Area F: atax_github_codespace_create deterministically blocks when an elig
     return body.result.structuredContent.result;
   };
 
-  // 1. atax_capability_fmrl_plan automatically discovers the live online local worker and prioritizes it
+  // 1. atax_capability_fmrl_plan defaults to cloud-first (minimizing local compute), selecting Codespaces when no Tier 2 sandbox is configured
   const fmrlPlan = await callOp('atax_module_skills', 'atax_capability_fmrl_plan', {
     repository: 'dinilmusick/ATAX',
     branch: 'main',
     workload_type: 'local_machine_cli',
   });
-  assert.equal(fmrlPlan.localWorkerFirstReady, true);
-  assert.equal(fmrlPlan.localMachineWorkspace.selectedPlane, 'local_daemon');
-  assert.equal(fmrlPlan.localMachineWorkspace.selectedLocalWorker.worker_id, 'Monking-MacMini-1-darwin-x64');
-  assert.equal(fmrlPlan.recommendedExecutionRoute.selectedPlane, 'local_daemon');
+  assert.equal(fmrlPlan.cloud_first_applied, true);
+  assert.equal(fmrlPlan.local_compute_minimized, true);
+  assert.equal(fmrlPlan.localMachineWorkspace.selectedPlane, 'github_codespaces');
+  assert.equal(fmrlPlan.recommendedExecutionRoute.selectedPlane, 'github_codespaces');
 
-  // 2. atax_github_codespace_create blocks provisioning when online local worker is available (0 GitHub API calls)
+  // 1b. Explicit requires_local_only: true pins the online local worker
+  const localOnlyPlan = await callOp('atax_module_skills', 'atax_capability_fmrl_plan', {
+    repository: 'dinilmusick/ATAX',
+    branch: 'main',
+    workload_type: 'local_machine_cli',
+    requires_local_only: true,
+  });
+  assert.equal(localOnlyPlan.localWorkerFirstReady, true);
+  assert.equal(localOnlyPlan.localMachineWorkspace.selectedPlane, 'local_daemon');
+  assert.equal(localOnlyPlan.localMachineWorkspace.selectedLocalWorker.worker_id, 'Monking-MacMini-1-darwin-x64');
+
+  // 2. atax_github_codespace_create follows cloud-first by default even when a local worker is online
+  const cloudFirst = await callOp('atax_module_settings', 'atax_github_codespace_create', {
+    repository: 'dinilmusick/ATAX',
+    ref: 'main',
+  });
+  assert.equal(githubCreateCalls, 1);
+  assert.equal(cloudFirst.cloud_first_applied, true);
+  assert.equal(cloudFirst.local_compute_minimized, true);
+  assert.equal(cloudFirst.service_tier, 'scarce_interactive_cloud');
+  assert.equal(cloudFirst.local_worker_preflight.fallback_reason, 'cloud_first_local_compute_minimized');
+  assert.equal(cloudFirst.codespace.name, 'atax-fallback-cs-1');
+
+  // 3. Explicit allow_when_local_worker_online: false opts into blocking when a local worker is online
   const blocked = await callOp('atax_module_settings', 'atax_github_codespace_create', {
     repository: 'dinilmusick/ATAX',
     ref: 'main',
+    allow_when_local_worker_online: false,
   });
   assert.equal(blocked.created, false);
   assert.equal(blocked.blocked_by_local_worker_priority, true);
   assert.equal(blocked.codespaces_tokens_saved, true);
   assert.equal(blocked.recommended_local_worker.worker_id, 'Monking-MacMini-1-darwin-x64');
   assert.equal(blocked.recommended_invocation.operation, 'atax_compute_local_job_submit');
-  assert.equal(githubCreateCalls, 0);
-
-  // 3. Explicit override allow_when_local_worker_online: true allows Codespace creation with preflight metadata
-  const overridden = await callOp('atax_module_settings', 'atax_github_codespace_create', {
-    repository: 'dinilmusick/ATAX',
-    ref: 'main',
-    allow_when_local_worker_online: true,
-  });
   assert.equal(githubCreateCalls, 1);
-  assert.equal(overridden.local_worker_preflight.fallback_reason, 'explicit_codespaces_override');
-  assert.equal(overridden.codespace.name, 'atax-fallback-cs-1');
 
-  // 4. When local worker goes offline, Codespace creation proceeds automatically as fallback
+  // 4. When local worker goes offline, Codespace creation proceeds cleanly
   memStore.workers.get('Monking-MacMini-1-darwin-x64').status = 'offline';
   const fallback = await callOp('atax_module_settings', 'atax_github_codespace_create', {
     repository: 'dinilmusick/ATAX',
