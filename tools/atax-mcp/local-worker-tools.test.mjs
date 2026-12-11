@@ -806,3 +806,70 @@ test('device auto-enrollment: CLI --enroll fetches scoped token via Realtime SSE
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('deduplicateWorkers collapses duplicate hostnames preferring online and freshest heartbeat', async () => {
+  const { deduplicateWorkers } = await import('./local-worker-store.mjs');
+  const deduped = deduplicateWorkers([
+    {
+      worker_id: 'Monking-MacMini-1-darwin-x64-new',
+      hostname: 'Monking-MacMini-1.local',
+      platform: 'darwin',
+      arch: 'x64',
+      online: false,
+      last_heartbeat_at: '2026-12-10T19:19:40.991+00:00',
+    },
+    {
+      worker_id: 'Monking-MacMini-1-darwin-x64',
+      hostname: 'Monking-MacMini-1.local',
+      platform: 'darwin',
+      arch: 'x64',
+      online: true,
+      last_heartbeat_at: '2026-12-11T13:49:58.165+00:00',
+    },
+  ]);
+  assert.equal(deduped.length, 1);
+  assert.equal(deduped[0].worker_id, 'Monking-MacMini-1-darwin-x64');
+  assert.equal(deduped[0].online, true);
+});
+
+test('GET /api/remote/downloads reports honest availability and macOS script fallback when only CLI script is published', async () => {
+  const { handleLocalWorkerRequest } = await import('./local-worker-routes.mjs');
+  const mockFetcher = async (url) => {
+    if (String(url).includes('api.github.com/repos/test-owner/atax-remote-test/releases/latest')) {
+      return new Response(
+        JSON.stringify({
+          tag_name: 'v1.1.0',
+          published_at: '2026-12-11T07:50:31Z',
+          assets: [
+            {
+              name: 'install-atax-remote.sh',
+              size: 1236,
+              browser_download_url: 'https://github.com/test-owner/atax-remote-test/releases/download/v1.1.0/install-atax-remote.sh',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+  const env = { ATAX_REMOTE_RELEASES_REPO: 'test-owner/atax-remote-test' };
+  const req = new Request('https://atax.local/api/remote/downloads', { method: 'GET' });
+  const res = await handleLocalWorkerRequest(req, env, mockFetcher);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.latestVersion, 'v1.1.0');
+  assert.equal(body.releaseChecked, true);
+
+  const byId = Object.fromEntries(body.downloads.map((d) => [d.id, d]));
+  assert.equal(byId.linux.available, true);
+  assert.match(byId.linux.downloadUrl, /install-atax-remote\.sh$/);
+
+  assert.equal(byId.macos.available, false);
+  assert.equal(byId.macos.downloadUrl, null);
+  assert.match(byId.macos.fallbackDownloadUrl, /install-atax-remote\.sh$/);
+  assert.ok(byId.macos.cliCommand);
+
+  assert.equal(byId.android.available, false);
+  assert.equal(byId.android.downloadUrl, null);
+});
