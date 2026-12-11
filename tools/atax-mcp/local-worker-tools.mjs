@@ -506,6 +506,12 @@ const remoteManagementTools = [
         port: { type: 'integer', minimum: 1024, maximum: 65535 },
         healthPath: { type: 'string', maxLength: 200 },
         env: { type: 'object' },
+        vaultBindings: {
+          type: 'array',
+          maxItems: 16,
+          description: 'Owner-declared ATAX Vault credential bindings brokered on demand to the enrolled ATAX Remote app process in-memory (never persisted to disk or git).',
+          items: { type: 'object' },
+        },
         declaredEndpoints: { type: 'array', items: { type: 'object' }, maxItems: 16 },
       },
       ['appId', 'workerId', 'repoUrl', 'startCmd']
@@ -522,6 +528,7 @@ const remoteManagementTools = [
         deployRevision: instance.deploy_revision,
         desiredState: instance.desired_state,
         state: instance.state,
+        vaultBindingsCount: Array.isArray(instance.vault_bindings) ? instance.vault_bindings.length : 0,
         createdAt: instance.created_at,
       };
     }
