@@ -29,7 +29,7 @@ A Working Brain is a bounded, topic-specific temporary workspace. It is not a gl
 
 ## MCP connection / first-call protocol
 
-MCP initialization itself does not provide an interactive question/answer UI. Implement a mandatory application-level bootstrap gate:
+MCP initialization itself does not provide an interactive question/answer UI. The current Worker advertises `Mcp-Session-Id` and `X-Atax-Client-Id` headers while describing its JSON-RPC adapter as stateless. Inspect the exact request/dispatch plumbing and bind using the authenticated principal plus the validated MCP session header and client ID; if the transport has no stable session ID, establish an opaque server-issued session binding rather than falling back to a process-global active Brain. Implement a mandatory application-level bootstrap gate:
 
 - `atax_session_brain_options`: list the caller's available Working Brains (id, name, description, status, deadline summary, mounted-Brain count) plus a `create_new` option. This response is compact and does not hydrate the Brain.
 - `atax_session_brain_select`: bind one existing Working Brain to the current authenticated MCP session; optionally create a new named Brain as part of the selection flow.
