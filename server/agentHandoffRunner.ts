@@ -1,17 +1,28 @@
 /**
  * @fileoverview Server-side targeted WorkSocket agent handoff & periodic
- * subtree attendance runner contracts (`feat/mcp-agent-socket-handoff`).
+ * subtree attendance runner (`feat/mcp-agent-socket-handoff`).
  *
- * Designed to integrate with:
+ * Integrates with:
  * - `server/ataxInferenceTrickle.ts` (`executeAtaxWorkTrigger`, `spawnAndRoamAgents`)
  * - `worker-dashboard.ts` (`scheduled()`, `/internal/atax/work-trigger`, `/mcp` hooks)
  * - `tools/atax-mcp/agent-work-resolution.mjs` (`claimWorkSocketAtomically`, `commitWorkSocketOutcome`)
- * - `tools/atax-mcp/intelligence-routing.mjs` (`validateDecompositionFlow`, `rankIntelligenceCandidates`)
- * - `shared/agent-socket-handoff-contract.mjs` (declare in `server/mcp-declarations.d.ts` before importing directly)
- *
- * NOTE: Runtime orchestration bodies are intentionally stubbed with
- * `TODO(handoff)` seams for the implementation agent.
+ * - `tools/atax-mcp/intelligence-routing.mjs` (`validateDecompositionFlow`)
+ * - `shared/agent-socket-handoff-contract.mjs` (`parseStructuredDecompositionContract`, `clampInt`)
  */
+
+import {
+  clampInt,
+  parseStructuredDecompositionContract,
+} from '../shared/agent-socket-handoff-contract.mjs';
+import { listAvailableModelsForSocket } from '../tools/atax-mcp/agent-handoff-service.mjs';
+import {
+  claimWorkSocketAtomically,
+  commitWorkSocketOutcome,
+} from '../tools/atax-mcp/agent-work-resolution.mjs';
+import { openControlPlaneLedger } from '../tools/atax-mcp/data-api-ledger.mjs';
+import { executeWeightedInference } from '../tools/atax-mcp/inference-tools.mjs';
+import { validateDecompositionFlow } from '../tools/atax-mcp/intelligence-routing.mjs';
+import { loadMcpRuntimeConfig } from '../tools/atax-mcp/ledger-config.mjs';
 
 export type HandoffSocketType = 'vision' | 'goal' | 'task' | 'system' | 'subsystem';
 
@@ -44,6 +55,7 @@ export interface TargetedHandoffTriggerPayload {
   actorId: string;
   reason?: string;
   cycleDepth?: number;
+  triggerId?: string | null;
 }
 
 export interface DecompositionChildSpec {
@@ -125,6 +137,66 @@ export class AgentHandoffRunnerNotImplementedError extends Error {
   }
 }
 
+const PRIORITY_SCORE: Record<HandoffPriority, number> = {
+  critical: 100,
+  high: 80,
+  normal: 50,
+  low: 20,
+};
+
+function ownerPrincipal(env: Record<string, unknown>) {
+  const ownerId = String(env.MCP_OWNER_SUB || env.ATAX_OWNER_SUB || 'atax-internal-handoff');
+  return {
+    id: ownerId,
+    sub: ownerId,
+    scopes: ['atax:read', 'atax:write', 'atax:admin'],
+    authType: 'internal',
+  };
+}
+
+function buildTargetedPrompt(
+  payload: TargetedHandoffTriggerPayload,
+  targetMeta: { title?: string; description?: string },
+): { system: string; prompt: string } {
+  const title = targetMeta.title || `${payload.socketType}:${payload.socketId}`;
+  const description = targetMeta.description || '';
+
+  if (payload.socketType === 'vision' || payload.socketType === 'goal') {
+    const childType = payload.socketType === 'vision' ? 'goal' : 'task';
+    return {
+      system:
+        `You are an internal ATAX planning and decomposition agent. Decompose the ${payload.socketType} WorkSocket into concrete ${childType} child WorkSockets. ` +
+        `Respond ONLY with valid JSON matching: {"summary":"...","childNodes":[{"id":"${childType}-1","socketType":"${childType}","title":"...","description":"...","priority":"high|normal|low","dependencies":[]}],"decompositionFlow":{"kind":"sequence|parallel|join|conditional","edges":[]}}. ` +
+        `Every child socketType MUST be "${childType}". Never self-verify.`,
+      prompt: [
+        `Target WorkSocket: ${payload.socketType}:${payload.socketId}`,
+        `Root WorkSocket: ${payload.rootSocketType}:${payload.rootSocketId}`,
+        `Title: ${title}`,
+        description ? `Description: ${description}` : '',
+        payload.reason ? `Delegation rationale: ${payload.reason}` : '',
+        `Produce a focused, bounded decomposition into actionable ${childType} sockets.`,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    };
+  }
+
+  return {
+    system:
+      'You are an internal ATAX execution agent. Perform the bounded WorkSocket concisely and report verifiable evidence. Never mark work as self-verified.',
+    prompt: [
+      `Target WorkSocket: ${payload.socketType}:${payload.socketId}`,
+      `Root WorkSocket: ${payload.rootSocketType}:${payload.rootSocketId}`,
+      `Title: ${title}`,
+      description ? `Description: ${description}` : '',
+      payload.reason ? `Delegation rationale: ${payload.reason}` : '',
+      'Execute the work and summarize concrete outputs and verification evidence.',
+    ]
+      .filter(Boolean)
+      .join('\n'),
+  };
+}
+
 /**
  * Type guard identifying whether a claimable `atax_work_triggers` record carries
  * a targeted WorkSocket handoff payload.
@@ -150,17 +222,55 @@ export function parseStructuredDecompositionResponse(
   rawResponse: string,
   parentSocketType: HandoffSocketType,
 ): DecompositionParseResult {
-  // TODO(handoff):
-  // 1. Add module declaration for `../../shared/agent-socket-handoff-contract.mjs`
-  //    in `server/mcp-declarations.d.ts` (or invoke `parseStructuredDecompositionContract`).
-  // 2. When `parentSocketType === 'vision'` or `'goal'`, verify extracted children
-  //    with `validateDecompositionFlow(parentSocketType, flow)` from
-  //    `../tools/atax-mcp/intelligence-routing.mjs`.
-  // 3. Fall back safely (`childNodes: []`) when the model returns plain prose.
-  throw new AgentHandoffRunnerNotImplementedError(
-    'parseStructuredDecompositionResponse',
-    `Parse structured childNodes + decompositionFlow for ${parentSocketType} (${rawResponse.length} chars)`,
-  );
+  const rawText = typeof rawResponse === 'string' ? rawResponse : String(rawResponse ?? '');
+  if (parentSocketType !== 'vision' && parentSocketType !== 'goal') {
+    return {
+      ok: false,
+      structured: false,
+      summary: rawText.trim(),
+      childNodes: [],
+      decompositionFlow: null,
+      fallbackReason: `socketType "${parentSocketType}" does not decompose into child WorkSockets`,
+      rawText,
+    };
+  }
+
+  const parsed = parseStructuredDecompositionContract(rawText, parentSocketType);
+  if (!parsed.ok || !parsed.structured || !parsed.decompositionFlow) {
+    return {
+      ok: false,
+      structured: false,
+      summary: String(parsed.summary || rawText.trim()),
+      childNodes: [],
+      decompositionFlow: null,
+      fallbackReason: parsed.fallbackReason || 'response did not contain valid decomposition JSON',
+      rawText,
+    };
+  }
+
+  try {
+    validateDecompositionFlow(parentSocketType, parsed.decompositionFlow);
+  } catch (err) {
+    return {
+      ok: false,
+      structured: false,
+      summary: String(parsed.summary || rawText.trim()),
+      childNodes: [],
+      decompositionFlow: null,
+      fallbackReason: err instanceof Error ? err.message : 'invalid decompositionFlow',
+      rawText,
+    };
+  }
+
+  return {
+    ok: true,
+    structured: true,
+    summary: String(parsed.summary || ''),
+    childNodes: parsed.childNodes as DecompositionChildSpec[],
+    decompositionFlow: parsed.decompositionFlow as DecompositionParseResult['decompositionFlow'],
+    fallbackReason: null,
+    rawText,
+  };
 }
 
 /**
@@ -172,18 +282,97 @@ export async function enqueueChildSocketsForPeriodicAttendance(
   parentPayload: TargetedHandoffTriggerPayload,
   committedChildSockets: Array<{ socketType: HandoffSocketType; socketId: string }>,
 ): Promise<number> {
-  void env;
+  if (!parentPayload.periodicAttendance?.enabled || !parentPayload.periodicAttendance?.cascadeChildren) {
+    return 0;
+  }
+  if (!Array.isArray(committedChildSockets) || committedChildSockets.length === 0) {
+    return 0;
+  }
 
-  // TODO(handoff):
-  // 1. Respect `parentPayload.periodicAttendance.enabled` and `cascadeChildren`
-  //    plus a bounded max depth/batch size for Cloudflare Workers subrequest limits.
-  // 2. Enqueue follow-up triggers via `atax_work_trigger_create_v1` (or balanced
-  //    `createWorkTrigger` in `server/ataxWorkTriggers.ts`) carrying `rootSocketId`,
-  //    `handoffId`, `cycleDepth + 1`, and `parentPayload.modelSelection`.
-  throw new AgentHandoffRunnerNotImplementedError(
-    'enqueueChildSocketsForPeriodicAttendance',
-    `Enqueue ${committedChildSockets.length} child trigger(s) under root ${parentPayload.rootSocketId}`,
-  );
+  const maxDepth = clampInt(parentPayload.periodicAttendance.maxCycles, 1, 10, 5);
+  const nextCycleDepth = (parentPayload.cycleDepth ?? 0) + 1;
+  if (nextCycleDepth > maxDepth) {
+    return 0;
+  }
+
+  const boundedChildren = committedChildSockets.slice(0, 10);
+  const customEnqueuer =
+    typeof env.__enqueueTrigger === 'function'
+      ? (env.__enqueueTrigger as (entry: Record<string, unknown>) => Promise<unknown>)
+      : null;
+
+  let db: { rpc: (fn: string, params?: Record<string, unknown>) => Promise<unknown> } | null = null;
+  if (!customEnqueuer) {
+    if (env.__controlPlaneDb && typeof (env.__controlPlaneDb as { rpc?: unknown }).rpc === 'function') {
+      db = env.__controlPlaneDb as { rpc: (fn: string, params?: Record<string, unknown>) => Promise<unknown> };
+    } else {
+      db = await openControlPlaneLedger(env as Record<string, string | undefined>).catch(() => null);
+    }
+  }
+
+  let enqueued = 0;
+  const priorityScore = PRIORITY_SCORE[parentPayload.periodicAttendance.priority] ?? 50;
+
+  for (const child of boundedChildren) {
+    const childPayload: TargetedHandoffTriggerPayload = {
+      handoffId: parentPayload.handoffId,
+      socketType: child.socketType,
+      socketId: child.socketId,
+      rootSocketType: parentPayload.rootSocketType,
+      rootSocketId: parentPayload.rootSocketId,
+      modelSelection: parentPayload.modelSelection,
+      periodicAttendance: parentPayload.periodicAttendance,
+      actorId: parentPayload.actorId,
+      reason: parentPayload.reason || `cascade_from_${parentPayload.socketId}`,
+      cycleDepth: nextCycleDepth,
+    };
+
+    try {
+      if (customEnqueuer) {
+        await customEnqueuer({
+          triggerType: 'work_socket_handoff',
+          handoffId: parentPayload.handoffId,
+          rootSocketType: parentPayload.rootSocketType,
+          rootSocketId: parentPayload.rootSocketId,
+          socketType: child.socketType,
+          socketId: child.socketId,
+          cycleDepth: nextCycleDepth,
+          priority: priorityScore,
+          payload: childPayload,
+        });
+        enqueued += 1;
+      } else if (db) {
+        await db.rpc('atax_work_socket_handoff_enqueue_v1', {
+          p_handoff: {
+            handoff_id: `${parentPayload.handoffId}:${child.socketId}`,
+            root_socket_type: parentPayload.rootSocketType,
+            root_socket_id: parentPayload.rootSocketId,
+            target_socket_type: child.socketType,
+            target_socket_id: child.socketId,
+            execution_mode: 'queue_periodic',
+            selection_strategy: parentPayload.modelSelection.selectionStrategy,
+            selected_provider_id: parentPayload.modelSelection.providerId,
+            selected_model_id: parentPayload.modelSelection.modelId,
+            selected_account_alias: parentPayload.modelSelection.accountAlias,
+            requested_by_principal: parentPayload.actorId,
+            reason: childPayload.reason,
+            periodic_attendance: parentPayload.periodicAttendance,
+            cycle_depth: nextCycleDepth,
+          },
+          p_trigger: {
+            priority: priorityScore,
+            cycle_depth: nextCycleDepth,
+            payload: childPayload,
+          },
+        });
+        enqueued += 1;
+      }
+    } catch {
+      // Best-effort bounded cascade; remaining ready children can still be attended on cron ticks.
+    }
+  }
+
+  return enqueued;
 }
 
 /**
@@ -194,52 +383,449 @@ export async function executeTargetedAgentHandoff(
   env: RunnerEnvLike,
   payload: TargetedHandoffTriggerPayload,
 ): Promise<TargetedAgentDispatchResult> {
-  void env;
+  const actorId = `handoff-agent:${payload.handoffId.slice(0, 8)}:${crypto.randomUUID().slice(0, 8)}`;
+  const resolvedEnv =
+    env.__skipRuntimeConfig === true
+      ? (env as Record<string, unknown>)
+      : ((await loadMcpRuntimeConfig(env as Record<string, string | undefined>).catch(() => env)) as Record<
+          string,
+          unknown
+        >);
 
-  // TODO(handoff):
-  // 1. Open control-plane ledger via `openControlPlaneLedger(env)` and check
-  //    target socket readiness without `limit: 20` truncation.
-  // 2. Acquire an atomic lease via `claimWorkSocketAtomically({ level: payload.socketType, socketId: payload.socketId, leaseSeconds: payload.periodicAttendance.leaseSeconds, ... })`.
-  //    Abort cleanly if `!claim.claimToken`.
-  // 3. Bind/select runnable model (`explicit_model` or `auto_best_fit`) and invoke
-  //    `executeWeightedInference` with a decomposition-aware system prompt for
-  //    `vision` / `goal` sockets.
-  // 4. Parse decomposition output via `parseStructuredDecompositionResponse` when
-  //    `payload.socketType === 'vision' || payload.socketType === 'goal'`.
-  // 5. Commit atomically via `commitWorkSocketOutcome` using the exact `claimToken`,
-  //    preserving `verification_status: 'pending_independent_verification'` and
-  //    `self_verification_allowed: false`.
-  // 6. When child nodes were created and `payload.periodicAttendance.cascadeChildren`
-  //    is true, call `enqueueChildSocketsForPeriodicAttendance` and optionally run
-  //    one bounded subtree attendance cycle within remaining budget.
-  throw new AgentHandoffRunnerNotImplementedError(
-    'executeTargetedAgentHandoff',
-    `Execute handoff ${payload.handoffId} for ${payload.socketType}:${payload.socketId}`,
-  );
+  const db =
+    (env.__controlPlaneDb as { rpc: (fn: string, params?: Record<string, unknown>) => Promise<unknown> } | undefined) ||
+    (await openControlPlaneLedger(env as Record<string, string | undefined>).catch(() => null));
+
+  // 1. Resolve target socket directly (bypassing any top-20 global queue truncation)
+  let targetMeta: { title?: string; description?: string } = {};
+  if (typeof env.__resolveTargetSocket === 'function') {
+    const resolved = (await (env.__resolveTargetSocket as (s: { socketType: string; socketId: string }) => Promise<Record<string, unknown> | null>)({
+      socketType: payload.socketType,
+      socketId: payload.socketId,
+    })) as Record<string, unknown> | null;
+    if (resolved) {
+      targetMeta = {
+        title: typeof resolved.title === 'string' ? resolved.title : undefined,
+        description: typeof resolved.description === 'string' ? resolved.description : undefined,
+      };
+    }
+  } else if (db && typeof db.rpc === 'function') {
+    try {
+      const graph = (await db.rpc('atax_work_node_query_graph_v1', {
+        root_id_in: payload.socketId,
+        level_in: null,
+        include_sockets_in: true,
+      })) as { nodes?: Array<Record<string, unknown>> } | null;
+      const node = Array.isArray(graph?.nodes)
+        ? graph.nodes.find((n) => String(n.id || '') === payload.socketId)
+        : null;
+      if (node) {
+        targetMeta = {
+          title: typeof node.title === 'string' ? node.title : undefined,
+          description: typeof node.description === 'string' ? node.description : undefined,
+        };
+      }
+    } catch {
+      // Proceed to atomic claim fencing which is authoritative.
+    }
+  }
+
+  // 2. Mandatory atomic claim fencing before any inference or state mutation
+  const leaseSeconds = clampInt(payload.periodicAttendance?.leaseSeconds, 30, 900, 300);
+  const claim =
+    typeof env.__claimSocket === 'function'
+      ? await (env.__claimSocket as (args: Record<string, unknown>) => Promise<{
+          claimed: boolean;
+          claimToken: string | null;
+          socket?: Record<string, unknown> | null;
+          reason?: string;
+        }>)({
+          level: payload.socketType,
+          socketId: payload.socketId,
+          leaseSeconds,
+          actorId,
+        })
+      : await claimWorkSocketAtomically({
+          db,
+          env: resolvedEnv,
+          level: payload.socketType,
+          socketId: payload.socketId,
+          leaseSeconds,
+          actorId,
+        });
+
+  if (!claim?.claimed || !claim.claimToken) {
+    return {
+      ok: false,
+      handoffId: payload.handoffId,
+      socketType: payload.socketType,
+      socketId: payload.socketId,
+      rootSocketId: payload.rootSocketId,
+      claimAcquired: false,
+      claimTokenPresent: false,
+      modelUsed: null,
+      decomposedChildCount: 0,
+      enqueuedFollowUpTriggers: 0,
+      verificationStatus: 'pending_independent_verification',
+      error: claim?.reason || 'claim_token_not_acquired',
+    };
+  }
+
+  // 3. Select runnable model (explicit or auto best-fit)
+  let selectedModel: { providerId: string; modelId: string; runtimeModelId?: string; accountAlias: string } | null =
+    null;
+  if (typeof env.__selectModel === 'function') {
+    selectedModel = (await (env.__selectModel as (args: Record<string, unknown>) => Promise<{
+      providerId: string;
+      modelId: string;
+      runtimeModelId?: string;
+      accountAlias: string;
+    } | null>)({
+      socketType: payload.socketType,
+      socketId: payload.socketId,
+      modelSelection: payload.modelSelection,
+    })) as { providerId: string; modelId: string; runtimeModelId?: string; accountAlias: string } | null;
+  } else if (
+    payload.modelSelection.selectionStrategy === 'explicit_model' &&
+    payload.modelSelection.providerId &&
+    payload.modelSelection.modelId
+  ) {
+    selectedModel = {
+      providerId: payload.modelSelection.providerId,
+      modelId: payload.modelSelection.modelId,
+      runtimeModelId: payload.modelSelection.modelId,
+      accountAlias: payload.modelSelection.accountAlias || 'DEFAULT',
+    };
+  } else {
+    const discovery = await listAvailableModelsForSocket(
+      {
+        socketType: payload.socketType,
+        socketId: payload.socketId,
+        limit: 10,
+      },
+      { env: resolvedEnv, db },
+    );
+    const top = Array.isArray(discovery?.candidates)
+      ? discovery.candidates.find((c: { runnable?: boolean }) => c.runnable)
+      : null;
+    if (top) {
+      selectedModel = {
+        providerId: top.providerId,
+        modelId: top.modelId,
+        runtimeModelId: top.runtimeModelId || top.modelId,
+        accountAlias: top.accountAlias || 'DEFAULT',
+      };
+    }
+  }
+
+  if (!selectedModel) {
+    return {
+      ok: false,
+      handoffId: payload.handoffId,
+      socketType: payload.socketType,
+      socketId: payload.socketId,
+      rootSocketId: payload.rootSocketId,
+      claimAcquired: true,
+      claimTokenPresent: true,
+      modelUsed: null,
+      decomposedChildCount: 0,
+      enqueuedFollowUpTriggers: 0,
+      verificationStatus: 'pending_independent_verification',
+      error: 'no_runnable_model_available',
+    };
+  }
+
+  // 4. Execute inference with decomposition-aware prompt for vision/goal
+  const { system, prompt } = buildTargetedPrompt(payload, targetMeta);
+  const principal = ownerPrincipal(resolvedEnv);
+  const fetcher = (env.__fetcher as typeof fetch | undefined) || fetch;
+
+  let inferenceResult: { providerId: string; alias: string; model: string; text: string };
+  try {
+    if (typeof env.__executeInference === 'function') {
+      inferenceResult = await (env.__executeInference as (args: Record<string, unknown>) => Promise<{
+        providerId: string;
+        alias: string;
+        model: string;
+        text: string;
+      }>)({
+        prompt,
+        system,
+        providerId: selectedModel.providerId,
+        alias: selectedModel.accountAlias,
+        model: selectedModel.runtimeModelId || selectedModel.modelId,
+        capacityModelId: selectedModel.modelId,
+        socketType: payload.socketType,
+        socketId: payload.socketId,
+      });
+    } else {
+      inferenceResult = await executeWeightedInference(
+        {
+          prompt,
+          system,
+          providerId: selectedModel.providerId,
+          alias: selectedModel.accountAlias,
+          model: selectedModel.runtimeModelId || selectedModel.modelId,
+          capacityModelId: selectedModel.modelId,
+          maxTokens: 4096,
+        },
+        principal,
+        resolvedEnv,
+        fetcher,
+        db,
+        payload.triggerId || null,
+        null,
+      );
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const commitArgs = {
+      db,
+      env: resolvedEnv,
+      nodeId: String(claim.socket?.id || payload.socketId),
+      claimToken: claim.claimToken,
+      actorId,
+      socketType: payload.socketType,
+      status: 'failed',
+      result: {
+        error: message,
+        handoffId: payload.handoffId,
+        verification_status: 'pending_independent_verification',
+        self_verification_allowed: false,
+      },
+      evidence: [{ kind: 'targeted_handoff_failure', handoffId: payload.handoffId, error: message }],
+      childNodes: [],
+      decompositionFlow: null,
+    };
+    if (typeof env.__commitOutcome === 'function') {
+      await (env.__commitOutcome as (args: Record<string, unknown>) => Promise<unknown>)(commitArgs).catch(() => undefined);
+    } else {
+      await commitWorkSocketOutcome(commitArgs).catch(() => undefined);
+    }
+    return {
+      ok: false,
+      handoffId: payload.handoffId,
+      socketType: payload.socketType,
+      socketId: payload.socketId,
+      rootSocketId: payload.rootSocketId,
+      claimAcquired: true,
+      claimTokenPresent: true,
+      modelUsed: {
+        providerId: selectedModel.providerId,
+        modelId: selectedModel.modelId,
+        accountAlias: selectedModel.accountAlias,
+      },
+      decomposedChildCount: 0,
+      enqueuedFollowUpTriggers: 0,
+      verificationStatus: 'pending_independent_verification',
+      error: message,
+    };
+  }
+
+  // 5. Parse structured decomposition for vision / goal sockets (safe fallback on plain prose)
+  const isDecomposable = payload.socketType === 'vision' || payload.socketType === 'goal';
+  const parsedDecomp = isDecomposable
+    ? parseStructuredDecompositionResponse(inferenceResult.text || '', payload.socketType)
+    : null;
+  const childNodes = parsedDecomp && parsedDecomp.ok ? parsedDecomp.childNodes : [];
+  const decompositionFlow = parsedDecomp && parsedDecomp.ok ? parsedDecomp.decompositionFlow : null;
+  const summaryText =
+    (parsedDecomp?.summary || inferenceResult.text || '').slice(0, 4000);
+
+  // 6. Commit atomically using exact claimToken with non-self-verification invariants
+  const commitInput = {
+    db,
+    env: resolvedEnv,
+    nodeId: String(claim.socket?.id || payload.socketId),
+    claimToken: claim.claimToken,
+    actorId,
+    socketType: payload.socketType,
+    status: 'completed',
+    result: {
+      summary: summaryText,
+      handoffId: payload.handoffId,
+      rootSocketId: payload.rootSocketId,
+      providerId: inferenceResult.providerId || selectedModel.providerId,
+      accountAlias: inferenceResult.alias || selectedModel.accountAlias,
+      modelId: inferenceResult.model || selectedModel.modelId,
+      structuredDecomposition: Boolean(parsedDecomp?.ok),
+      decompositionFallbackReason: parsedDecomp && !parsedDecomp.ok ? parsedDecomp.fallbackReason : null,
+      verification_status: 'pending_independent_verification',
+      self_verification_allowed: false,
+    },
+    evidence: [
+      {
+        kind: 'targeted_handoff_execution',
+        handoffId: payload.handoffId,
+        agentId: actorId,
+        modelId: inferenceResult.model || selectedModel.modelId,
+        summary: summaryText.slice(0, 500),
+      },
+    ],
+    childNodes: childNodes.map((child) => ({
+      id: child.id,
+      nodeKey: child.id,
+      level: child.socketType,
+      socketType: child.socketType,
+      title: child.title,
+      description: child.description,
+      priority: child.priority,
+      dependencies: child.dependencies,
+      intelligenceRequirement: child.intelligenceRequirement,
+      metadata: {
+        ...child.metadata,
+        handoffId: payload.handoffId,
+        rootSocketId: payload.rootSocketId,
+      },
+    })),
+    decompositionFlow,
+  };
+
+  const committed =
+    typeof env.__commitOutcome === 'function'
+      ? ((await (env.__commitOutcome as (args: Record<string, unknown>) => Promise<Record<string, unknown>>)(commitInput)) as Record<string, unknown>)
+      : ((await commitWorkSocketOutcome(commitInput)) as Record<string, unknown>);
+
+  // 7. Enqueue follow-up triggers for newly committed child WorkSockets
+  const committedChildrenRaw: Array<Record<string, unknown>> = Array.isArray(committed?.childNodes)
+    ? (committed.childNodes as Array<Record<string, unknown>>)
+    : (childNodes as unknown as Array<Record<string, unknown>>);
+  const committedChildSockets = committedChildrenRaw
+    .map((c) => ({
+      socketType: String(c.level || c.socketType || (payload.socketType === 'vision' ? 'goal' : 'task')).toLowerCase() as HandoffSocketType,
+      socketId: String(c.id || c.socketId || c.nodeKey || ''),
+    }))
+    .filter((c) => Boolean(c.socketId));
+
+  const enqueuedFollowUpTriggers =
+    committedChildSockets.length > 0 && payload.periodicAttendance?.cascadeChildren
+      ? await enqueueChildSocketsForPeriodicAttendance(env, payload, committedChildSockets)
+      : 0;
+
+  return {
+    ok: true,
+    handoffId: payload.handoffId,
+    socketType: payload.socketType,
+    socketId: payload.socketId,
+    rootSocketId: payload.rootSocketId,
+    claimAcquired: true,
+    claimTokenPresent: true,
+    modelUsed: {
+      providerId: inferenceResult.providerId || selectedModel.providerId,
+      modelId: inferenceResult.model || selectedModel.modelId,
+      accountAlias: inferenceResult.alias || selectedModel.accountAlias,
+    },
+    decomposedChildCount: committedChildSockets.length,
+    enqueuedFollowUpTriggers,
+    verificationStatus: 'pending_independent_verification',
+  };
 }
 
 /**
  * Run a bounded periodic attendance pass scoped to a `rootSocketId` subtree
  * (or specific `socketId`), upgrading untargeted roam behavior into targeted
- * subtree execution.
+ * subtree execution within Cloudflare Workers Free CPU/subrequest budgets.
  */
 export async function runPeriodicAttendanceCycle(
   env: RunnerEnvLike,
   options: PeriodicAttendanceOptions = {},
 ): Promise<PeriodicAttendanceResult> {
-  void env;
+  const maxAgents = clampInt(options.maxAgents, 1, 5, 2);
+  const maxCyclesPerAgent = clampInt(options.maxCyclesPerAgent, 1, 10, 5);
+  const totalBudget = Math.min(maxAgents * maxCyclesPerAgent, 10);
+  const scopeRootId = options.rootSocketId || options.socketId || null;
 
-  // TODO(handoff):
-  // 1. Extend/replace untargeted loop in `spawnAndRoamAgents` (`server/ataxInferenceTrickle.ts`)
-  //    so when `options.rootSocketId` or `options.socketId` is provided, candidate
-  //    resolution scans specifically within that socket / subtree (not capped at top-20 global sockets).
-  // 2. Respect `options.maxAgents` (default 2) and `options.maxCyclesPerAgent` (default 5)
-  //    so scheduled cron (`scheduled()` in `worker-dashboard.ts`) and MCP
-  //    `ctx.waitUntil` calls stay within Cloudflare Workers Free CPU/subrequest budgets.
-  // 3. Re-queue or leave ready children in `atax_work_triggers` when cycle budget
-  //    is exhausted so subsequent cron ticks finish remaining work.
-  throw new AgentHandoffRunnerNotImplementedError(
-    'runPeriodicAttendanceCycle',
-    `Attend subtree=${options.rootSocketId ?? 'global'} socket=${options.socketId ?? 'any'}`,
-  );
+  let readySockets: Array<{ socketType: HandoffSocketType; socketId: string }> = [];
+
+  if (typeof env.__listReadySubtreeSockets === 'function') {
+    const listed = await (env.__listReadySubtreeSockets as (opts: PeriodicAttendanceOptions) => Promise<
+      Array<{ socketType: HandoffSocketType; socketId: string }>
+    >)(options);
+    readySockets = Array.isArray(listed) ? listed : [];
+  } else {
+    const db =
+      (env.__controlPlaneDb as { rpc: (fn: string, params?: Record<string, unknown>) => Promise<unknown> } | undefined) ||
+      (await openControlPlaneLedger(env as Record<string, string | undefined>).catch(() => null));
+    if (db && typeof db.rpc === 'function') {
+      const graph = (await db
+        .rpc('atax_work_node_query_graph_v1', {
+          root_id_in: scopeRootId,
+          level_in: null,
+          include_sockets_in: true,
+        })
+        .catch(() => null)) as { nodes?: Array<Record<string, unknown>> } | null;
+      const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+      readySockets = nodes
+        .filter((n) => {
+          const st = String(n.status || 'ready').toLowerCase();
+          if (st !== 'ready' && st !== 'queued') return false;
+          if (options.socketId && String(n.id || '') !== options.socketId) return false;
+          return true;
+        })
+        .map((n) => ({
+          socketType: String(n.level || n.socketType || 'task').toLowerCase() as HandoffSocketType,
+          socketId: String(n.id || ''),
+        }))
+        .filter((s) => Boolean(s.socketId));
+    }
+  }
+
+  if (readySockets.length === 0) {
+    return {
+      ok: true,
+      rootSocketId: scopeRootId,
+      agentsSpawned: 0,
+      cyclesExecuted: 0,
+      childSocketsEnqueued: 0,
+      remainingReadySockets: 0,
+    };
+  }
+
+  const toExecute = readySockets.slice(0, totalBudget);
+  let cyclesExecuted = 0;
+  let childSocketsEnqueued = 0;
+
+  for (const target of toExecute) {
+    const result = await executeTargetedAgentHandoff(env, {
+      handoffId: crypto.randomUUID(),
+      socketType: target.socketType,
+      socketId: target.socketId,
+      rootSocketType: options.rootSocketType || target.socketType,
+      rootSocketId: scopeRootId || target.socketId,
+      modelSelection: {
+        selectionStrategy: 'auto_best_fit',
+        providerId: null,
+        modelId: null,
+        accountAlias: null,
+      },
+      periodicAttendance: {
+        enabled: true,
+        cascadeChildren: true,
+        maxCycles: maxCyclesPerAgent,
+        maxAgents,
+        leaseSeconds: 300,
+        priority: 'normal',
+      },
+      actorId: options.triggerSource || 'periodic_attendance',
+      reason: `Periodic attendance (${options.triggerSource || 'cron_scheduled'})`,
+      cycleDepth: 0,
+    });
+    if (result.claimAcquired) {
+      cyclesExecuted += 1;
+      childSocketsEnqueued += result.enqueuedFollowUpTriggers;
+    }
+  }
+
+  const remainingReadySockets = Math.max(0, readySockets.length - toExecute.length);
+  const agentsSpawned = Math.min(maxAgents, Math.max(cyclesExecuted > 0 ? 1 : 0, Math.min(toExecute.length, maxAgents)));
+
+  return {
+    ok: true,
+    rootSocketId: scopeRootId,
+    agentsSpawned,
+    cyclesExecuted,
+    childSocketsEnqueued,
+    remainingReadySockets,
+    deferredReason: remainingReadySockets > 0 ? 'cycle_budget_reached' : undefined,
+  };
 }
