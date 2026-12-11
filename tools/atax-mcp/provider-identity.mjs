@@ -1773,6 +1773,68 @@ export async function discoverProviderIdentity(
   }
 
   // -------------------------------------------------------------------------
+  // META (WhatsApp Cloud API & Instagram Graph API)
+  // -------------------------------------------------------------------------
+  if (provider === 'meta') {
+    const metaHeaders = {
+      Accept: 'application/json',
+      'User-Agent': 'atax-control-plane',
+      Authorization: `Bearer ${token}`,
+    };
+    const meUrl = 'https://graph.facebook.com/v21.0/me?fields=id,name';
+    const meCall = await fetchJson(fetcher, meUrl, { method: 'GET', headers: metaHeaders });
+    if (meCall.networkError || !meCall.res) {
+      return failResult(502, 'Upstream Meta Graph API probe timed out or could not be reached.', {
+        apiReachable: false,
+        statusCategory: 'api_failure',
+      });
+    }
+    if (!meCall.res.ok) {
+      const msg = providerErrorMessage(meCall.data, builder.secrets);
+      return failResult(
+        meCall.res.status,
+        `Provider rejected credential (HTTP ${meCall.res.status})${msg ? `: ${msg}` : '.'}`,
+        { apiReachable: true, statusCategory: classifyHttpFailure(meCall.res.status) }
+      );
+    }
+    const me = meCall.data;
+    if (!me || typeof me.id !== 'string') {
+      return failResult(502, 'Meta Graph API returned an unexpected identity payload.', {
+        apiReachable: true,
+        statusCategory: 'api_failure',
+      });
+    }
+    const labelName = typeof me.name === 'string' && me.name.trim() ? me.name.trim() : me.id;
+    builder.setField('provider_account_id', me.id, { endpoint: meUrl });
+    builder.setField('account_name', labelName, { endpoint: meUrl });
+    builder.setField('display_name', labelName, { endpoint: meUrl });
+    builder.setUnavailable('primary_email', 'unsupported', 'Meta System User Graph probe returns id and name only.', {
+      endpoint: meUrl,
+    });
+    builder.setUnavailable('canonical_username', 'unsupported', 'Meta System User Graph probe does not expose a handle.', {
+      endpoint: meUrl,
+    });
+    builder.setUnavailable('organization_name', 'unsupported', 'Meta /me probe does not enumerate business portfolio name.', {
+      endpoint: meUrl,
+    });
+
+    return {
+      ok: true,
+      provider,
+      alias,
+      statusCode: meCall.res.status,
+      summary: `Verified Meta Graph identity ${labelName} (ID ${me.id}).`,
+      checkedAt,
+      apiReachable: true,
+      authVerified: true,
+      verifiedIdentity: `${labelName} (${me.id})`,
+      computeSupported: false,
+      inferenceSupported: false,
+      identity: builder.build('verified'),
+    };
+  }
+
+  // -------------------------------------------------------------------------
   // 16. Hugging Face
   // -------------------------------------------------------------------------
   if (provider === 'huggingface') {

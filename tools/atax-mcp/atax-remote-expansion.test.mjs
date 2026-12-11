@@ -911,3 +911,172 @@ test('11. Scoped public gateway ingress allows only declared webhook/callback su
     unsub();
   }
 });
+
+test('Scoped ATAX Vault credential brokering resolves owner-declared bindings and blocks cross-worker or forbidden access', async () => {
+  const { validateAppDeploySpec, validateVaultBindings } = await import('../../shared/atax-remote-contracts.mjs');
+  const { getProviderManifest } = await import('./provider-manifests.mjs');
+
+  const metaManifest = getProviderManifest('meta');
+  assert.ok(metaManifest, 'meta provider manifest should exist');
+  assert.equal(metaManifest.provider_id, 'meta');
+  assert.ok(metaManifest.ui.metadataFields.some((f) => f.key === 'whatsapp_phone_number_id'));
+  assert.ok(metaManifest.ui.metadataFields.some((f) => f.key === 'instagram_business_account_id'));
+
+  const badForbidden = validateVaultBindings([
+    { provider: 'meta', tokenEnvVar: 'SUPABASE_SERVICE_ROLE_KEY' },
+  ]);
+  assert.equal(badForbidden.valid, false);
+
+  const badDuplicate = validateVaultBindings([
+    { provider: 'meta', tokenEnvVar: 'SHARED_VAR' },
+    { provider: 'gmail', tokenEnvVar: 'SHARED_VAR' },
+  ]);
+  assert.equal(badDuplicate.valid, false);
+
+  const goodSpec = validateAppDeploySpec({
+    appId: 'n8n-vault-test',
+    workerId: 'vault-worker-1',
+    repoUrl: 'https://github.com/example/n8n-config.git',
+    startCmd: 'node server.js',
+    vaultBindings: [
+      {
+        provider: 'meta',
+        tokenEnvVar: 'META_SYSTEM_USER_TOKEN',
+        metadataEnvMap: {
+          whatsapp_phone_number_id: 'WHATSAPP_PHONE_NUMBER_ID',
+          whatsapp_verify_token: 'WHATSAPP_VERIFY_TOKEN',
+          instagram_business_account_id: 'INSTAGRAM_BUSINESS_ACCOUNT_ID',
+        },
+      },
+      {
+        provider: 'gmail',
+        alias: 'PERSONAL',
+        tokenEnvVar: 'GMAIL_OAUTH_TOKEN',
+        accountIdEnvVar: 'GMAIL_USER_EMAIL',
+        metadataEnvMap: {
+          client_id: 'GMAIL_CLIENT_ID',
+          client_secret: 'GMAIL_CLIENT_SECRET',
+        },
+      },
+    ],
+  });
+  assert.equal(goodSpec.valid, true, JSON.stringify(goodSpec.errors));
+  assert.equal(goodSpec.spec.vaultBindings.length, 2);
+
+  const workerToken = 'vault-broker-worker-token-12345';
+  const env = {
+    ATAX_LOCAL_WORKER_TOKEN: workerToken,
+    MCP_UNIFIED_ACCOUNTS_JSON: JSON.stringify([
+      {
+        provider: 'meta',
+        alias: 'PRIMARY',
+        token: 'EAAG_SUPER_SECRET_META_TOKEN',
+        accountId: '9988776655',
+        metadata: {
+          whatsapp_phone_number_id: '104928374651234',
+          whatsapp_verify_token: 'wa-verify-xyz',
+          instagram_business_account_id: '17841400123456789',
+        },
+        enabled: true,
+      },
+      {
+        provider: 'gmail',
+        alias: 'PERSONAL',
+        token: '1//SUPER_SECRET_GMAIL_REFRESH',
+        accountId: 'todadjp@gmail.com',
+        metadata: {
+          client_id: '12345.apps.googleusercontent.com',
+          client_secret: 'GOCSPX-secret-val',
+        },
+        enabled: true,
+      },
+      {
+        provider: 'github',
+        alias: 'UNBOUND',
+        token: 'ghp_MUST_NEVER_LEAK_TO_APP',
+        enabled: true,
+      },
+    ]),
+  };
+
+  const controlStore = createRemoteControlStore(env);
+  const app = await controlStore.deployAppInstance({
+    appId: 'n8n-vault-test',
+    workerId: 'vault-worker-1',
+    repoUrl: 'https://github.com/example/n8n-config.git',
+    startCmd: 'node server.js',
+    vaultBindings: goodSpec.spec.vaultBindings,
+  });
+  assert.equal(app.vault_bindings.length, 2);
+  assert.equal(app.env['$ataxVaultBindings'], undefined);
+
+  const unauthRes = await handleLocalWorkerRequest(
+    new Request('https://atax.test/api/remote/vault/broker', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ workerId: 'vault-worker-1', instanceId: app.instance_id }),
+    }),
+    env
+  );
+  assert.equal(unauthRes.status, 401);
+
+  const crossWorkerRes = await handleLocalWorkerRequest(
+    new Request('https://atax.test/api/remote/vault/broker', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${workerToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ workerId: 'other-worker-2', instanceId: app.instance_id }),
+    }),
+    env
+  );
+  assert.equal(crossWorkerRes.status, 403);
+
+  const okRes = await handleLocalWorkerRequest(
+    new Request('https://atax.test/api/remote/vault/broker', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${workerToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ workerId: 'vault-worker-1', instanceId: app.instance_id }),
+    }),
+    env
+  );
+  assert.equal(okRes.status, 200);
+  assert.equal(okRes.headers.get('cache-control'), 'no-store');
+  const body = await okRes.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.env.META_SYSTEM_USER_TOKEN, 'EAAG_SUPER_SECRET_META_TOKEN');
+  assert.equal(body.env.WHATSAPP_PHONE_NUMBER_ID, '104928374651234');
+  assert.equal(body.env.WHATSAPP_VERIFY_TOKEN, 'wa-verify-xyz');
+  assert.equal(body.env.INSTAGRAM_BUSINESS_ACCOUNT_ID, '17841400123456789');
+  assert.equal(body.env.GMAIL_OAUTH_TOKEN, '1//SUPER_SECRET_GMAIL_REFRESH');
+  assert.equal(body.env.GMAIL_USER_EMAIL, 'todadjp@gmail.com');
+  assert.equal(body.env.GMAIL_CLIENT_ID, '12345.apps.googleusercontent.com');
+  assert.equal(body.env.GMAIL_CLIENT_SECRET, 'GOCSPX-secret-val');
+  assert.equal(JSON.stringify(body).includes('ghp_MUST_NEVER_LEAK_TO_APP'), false);
+
+  const appMissingReq = await controlStore.deployAppInstance({
+    appId: 'n8n-vault-req',
+    workerId: 'vault-worker-1',
+    repoUrl: 'https://github.com/example/n8n-config.git',
+    startCmd: 'node server.js',
+    vaultBindings: [
+      { provider: 'openai', tokenEnvVar: 'AGENT_LLM_CREDENTIAL', required: true },
+    ],
+  });
+  const missingRes = await handleLocalWorkerRequest(
+    new Request('https://atax.test/api/remote/vault/broker', {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${workerToken}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ workerId: 'vault-worker-1', instanceId: appMissingReq.instance_id }),
+    }),
+    env
+  );
+  assert.equal(missingRes.status, 424);
+});

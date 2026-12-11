@@ -151,6 +151,125 @@ export function normalizeAbsoluteDirPath(rawPath) {
   return '/' + parts.join('/');
 }
 
+export const VAULT_BINDINGS_ENV_KEY = '$ataxVaultBindings';
+const VAULT_PROVIDER_ID_RE = /^[a-z][a-z0-9_-]{1,63}$/;
+const VAULT_ALIAS_RE = /^[A-Z][A-Z0-9_]{0,47}$/;
+const SAFE_ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
+const SAFE_META_KEY_RE = /^[a-zA-Z0-9_.-]{1,64}$/;
+
+export function validateVaultBindings(input) {
+  if (input === undefined || input === null) {
+    return { valid: true, bindings: [] };
+  }
+  if (!Array.isArray(input) || input.length > 16) {
+    return { valid: false, errors: ['vaultBindings must be an array of at most 16 binding entries'] };
+  }
+  const errors = [];
+  const bindings = [];
+  const usedEnvVars = new Set();
+
+  for (let i = 0; i < input.length; i += 1) {
+    const raw = input[i];
+    if (!isPlainObject(raw)) {
+      errors.push(`vaultBindings[${i}] must be an object`);
+      continue;
+    }
+    const provider = String(raw.provider || '').trim().toLowerCase();
+    if (!VAULT_PROVIDER_ID_RE.test(provider)) {
+      errors.push(`vaultBindings[${i}].provider "${provider}" is invalid`);
+      continue;
+    }
+    let alias = null;
+    if (raw.alias !== undefined && raw.alias !== null && String(raw.alias).trim() !== '') {
+      alias = String(raw.alias).trim().toUpperCase();
+      if (!VAULT_ALIAS_RE.test(alias)) {
+        errors.push(`vaultBindings[${i}].alias "${alias}" must match ^[A-Z][A-Z0-9_]{0,47}$`);
+        continue;
+      }
+    }
+
+    const claimEnvVar = (envKey, fieldLabel) => {
+      const cleaned = String(envKey || '').trim();
+      if (!SAFE_ENV_KEY_RE.test(cleaned)) {
+        errors.push(`vaultBindings[${i}].${fieldLabel} "${cleaned}" is not a valid environment variable name`);
+        return null;
+      }
+      if (isForbiddenAppEnvKey(cleaned)) {
+        errors.push(`vaultBindings[${i}].${fieldLabel} "${cleaned}" targets a forbidden daemon/MCP/Supabase key`);
+        return null;
+      }
+      if (usedEnvVars.has(cleaned)) {
+        errors.push(`vaultBindings[${i}].${fieldLabel} "${cleaned}" is mapped more than once`);
+        return null;
+      }
+      usedEnvVars.add(cleaned);
+      return cleaned;
+    };
+
+    const tokenEnvVar = raw.tokenEnvVar ? claimEnvVar(raw.tokenEnvVar, 'tokenEnvVar') : null;
+    const accountIdEnvVar = raw.accountIdEnvVar ? claimEnvVar(raw.accountIdEnvVar, 'accountIdEnvVar') : null;
+
+    const metadataEnvMap = {};
+    if (raw.metadataEnvMap !== undefined && raw.metadataEnvMap !== null) {
+      if (!isPlainObject(raw.metadataEnvMap)) {
+        errors.push(`vaultBindings[${i}].metadataEnvMap must be a plain object`);
+      } else {
+        const entries = Object.entries(raw.metadataEnvMap);
+        if (entries.length > 16) {
+          errors.push(`vaultBindings[${i}].metadataEnvMap supports at most 16 entries`);
+        } else {
+          for (const [metaKeyRaw, targetEnvRaw] of entries) {
+            const metaKey = String(metaKeyRaw || '').trim();
+            if (!SAFE_META_KEY_RE.test(metaKey)) {
+              errors.push(`vaultBindings[${i}].metadataEnvMap key "${metaKey}" is invalid`);
+              continue;
+            }
+            const targetEnv = claimEnvVar(targetEnvRaw, `metadataEnvMap.${metaKey}`);
+            if (targetEnv) metadataEnvMap[metaKey] = targetEnv;
+          }
+        }
+      }
+    }
+
+    if (!tokenEnvVar && !accountIdEnvVar && Object.keys(metadataEnvMap).length === 0) {
+      errors.push(`vaultBindings[${i}] must specify at least one of tokenEnvVar, accountIdEnvVar, or metadataEnvMap`);
+      continue;
+    }
+
+    bindings.push({
+      provider,
+      alias,
+      tokenEnvVar,
+      accountIdEnvVar,
+      metadataEnvMap,
+      required: Boolean(raw.required),
+    });
+  }
+
+  if (errors.length > 0) return { valid: false, errors };
+  return { valid: true, bindings };
+}
+
+export function extractVaultBindingsFromAppRow(row) {
+  if (!row || typeof row !== 'object') return [];
+  if (Array.isArray(row.vault_bindings)) return row.vault_bindings;
+  if (Array.isArray(row.vaultBindings)) return row.vaultBindings;
+  const raw = row.env && typeof row.env === 'object' ? row.env[VAULT_BINDINGS_ENV_KEY] : null;
+  if (!Array.isArray(raw)) return [];
+  const checked = validateVaultBindings(raw);
+  return checked.valid ? checked.bindings : [];
+}
+
+export function stripInternalAppEnvKeys(envObj) {
+  if (!isPlainObject(envObj)) return {};
+  const out = {};
+  for (const [k, v] of Object.entries(envObj)) {
+    if (k === VAULT_BINDINGS_ENV_KEY || k.startsWith('$')) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
 export function isForbiddenAppEnvKey(key) {
   const upper = String(key || '').trim().toUpperCase();
   if (!upper) return true;
@@ -772,6 +891,7 @@ export function validateAppDeploySpec(input) {
       errors.push('env must be a plain object of non-secret key/value pairs');
     } else {
       for (const [k, v] of Object.entries(input.env)) {
+        if (k === VAULT_BINDINGS_ENV_KEY) continue;
         if (isForbiddenAppEnvKey(k)) {
           errors.push(`Forbidden daemon/secret environment key "${k}" cannot be passed to hosted apps`);
           continue;
@@ -797,6 +917,12 @@ export function validateAppDeploySpec(input) {
     }
   }
 
+  const rawBindings = input.vaultBindings ?? input.vault_bindings;
+  const checkedBindings = validateVaultBindings(rawBindings);
+  if (!checkedBindings.valid) {
+    errors.push(...checkedBindings.errors);
+  }
+
   if (errors.length > 0) return { valid: false, errors };
 
   return {
@@ -814,6 +940,7 @@ export function validateAppDeploySpec(input) {
       port,
       healthPath: healthPath || '/health',
       env,
+      vaultBindings: checkedBindings.bindings,
       declaredEndpoints,
       desiredState: APP_DESIRED_STATES.includes(input.desiredState) ? input.desiredState : 'running',
     },

@@ -16,6 +16,8 @@ import { spawn } from 'node:child_process';
 import {
   buildIsolatedAppEnv,
   checkEndpointPolicyAllowance,
+  extractVaultBindingsFromAppRow,
+  stripInternalAppEnvKeys,
 } from '../shared/atax-remote-contracts.mjs';
 
 const MAX_LOG_RING = 120;
@@ -122,6 +124,7 @@ export function createAppSupervisor({
   updateEndpointHealth,
   deregisterEndpoints,
   resolveGitAuth = null,
+  resolveAppVaultEnv = null,
   fetcher = fetch,
   hostEnv = process.env,
   healthIntervalMs = HEALTH_POLL_INTERVAL_MS,
@@ -297,9 +300,51 @@ export function createAppSupervisor({
     const effective = typeof getEffectiveConfig === 'function' ? getEffectiveConfig() : null;
     const hostingPolicy = effective?.appHostingPolicy || { enabled: true, deniedEnvKeys: [], allowAutoRestart: true, maxRestartsPerWindow: 5, restartWindowSeconds: 300 };
 
+    const vaultBindings = extractVaultBindingsFromAppRow(rec.spec);
+    let brokeredVaultEnv = {};
+    if (vaultBindings.length > 0 && typeof resolveAppVaultEnv === 'function') {
+      try {
+        const brokerRes = await resolveAppVaultEnv(rec.spec.instance_id);
+        if (brokerRes && brokerRes.ok && brokerRes.env && typeof brokerRes.env === 'object') {
+          brokeredVaultEnv = brokerRes.env;
+          const resolvedCount = Array.isArray(brokerRes.bindings)
+            ? brokerRes.bindings.filter((b) => b.status === 'resolved').length
+            : Object.keys(brokeredVaultEnv).length;
+          const missingList = Array.isArray(brokerRes.bindings)
+            ? brokerRes.bindings.filter((b) => b.status === 'missing').map((b) => b.provider)
+            : [];
+          pushLog(
+            rec,
+            'stdout',
+            `[atax-vault] brokered ${resolvedCount}/${vaultBindings.length} Vault binding(s) in-memory` +
+              (missingList.length > 0 ? ` (pending in Vault: ${missingList.join(', ')})` : '') +
+              '\n'
+          );
+        } else if (brokerRes && brokerRes.error) {
+          pushLog(rec, 'stderr', `[atax-vault] ${brokerRes.error}\n`);
+          if (vaultBindings.some((b) => b.required)) {
+            rec.state = 'failed';
+            rec.lastError = brokerRes.error;
+            await flushState(rec);
+            return;
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        pushLog(rec, 'stderr', `[atax-vault] credential broker fetch failed: ${msg}\n`);
+        if (vaultBindings.some((b) => b.required)) {
+          rec.state = 'failed';
+          rec.lastError = `Vault credential broker failed: ${msg}`;
+          await flushState(rec);
+          return;
+        }
+      }
+    }
+
     const appEnv = buildIsolatedAppEnv(
       {
-        ...(rec.spec.env || {}),
+        ...stripInternalAppEnvKeys(rec.spec.env || {}),
+        ...brokeredVaultEnv,
         ...(rec.spec.port ? { PORT: String(rec.spec.port) } : {}),
         HOST: '127.0.0.1',
       },

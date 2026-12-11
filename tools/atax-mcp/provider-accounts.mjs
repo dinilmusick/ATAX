@@ -15,6 +15,7 @@ const EXTRA_PREFIX = Object.freeze({
   bitbucket: ['BITBUCKET_KEY_', 'BITBUCKET_TOKEN_'],
   google_cloud: ['GOOGLE_CLOUD_KEY_', 'GOOGLE_CLOUD_TOKEN_'],
   gmail: ['GMAIL_KEY_', 'GMAIL_TOKEN_'],
+  meta: ['META_KEY_', 'META_TOKEN_'],
 });
 const COMPUTE_PREFIX='FRNES_KEY_';
 const COMPUTE_JSON='FRNES_COMPUTE_ACCOUNTS_JSON';
@@ -281,6 +282,53 @@ export function buildUnifiedAccounts(env,principal,usageRows=[]) {
         hasCredential:true,
       };
     });
+}
+
+/**
+ * Server-internal Vault credential lookup for enrolled ATAX Remote credential brokering.
+ * Callers MUST enforce enrolled-worker authentication and owner-declared app vaultBindings
+ * before invoking this helper; never expose raw tokens to unauthenticated or unbound callers.
+ */
+export function resolveVaultAccountForBroker(env, providerRaw, requestedAlias = null) {
+  const provider = String(providerRaw || '').trim().toLowerCase();
+  if (!PROVIDER_ID.test(provider)) {
+    return { found: false, reason: 'invalid_provider' };
+  }
+  const entries = [...collectAllUnifiedEntries(env).values()].filter(
+    (e) => e.provider === provider && e.enabled !== false && typeof e.token === 'string' && e.token.trim().length > 0
+  );
+  if (entries.length === 0) {
+    return { found: false, reason: 'not_configured' };
+  }
+  if (requestedAlias) {
+    const alias = String(requestedAlias).trim().toUpperCase();
+    const match = entries.find((e) => e.alias === alias);
+    if (!match) return { found: false, reason: 'alias_not_found' };
+    return {
+      found: true,
+      account: {
+        provider: match.provider,
+        alias: match.alias,
+        token: match.token,
+        accountId: match.accountId || null,
+        metadata: match.metadata && typeof match.metadata === 'object' ? { ...match.metadata } : {},
+      },
+    };
+  }
+  if (entries.length > 1) {
+    return { found: false, reason: 'ambiguous_multiple_accounts' };
+  }
+  const sole = entries[0];
+  return {
+    found: true,
+    account: {
+      provider: sole.provider,
+      alias: sole.alias,
+      token: sole.token,
+      accountId: sole.accountId || null,
+      metadata: sole.metadata && typeof sole.metadata === 'object' ? { ...sole.metadata } : {},
+    },
+  };
 }
 
 export function resolveUnifiedCredential(env,principal,providerRaw,requestedAlias) {

@@ -13,7 +13,12 @@
  */
 import { createLocalWorkerStore } from './local-worker-store.mjs';
 import { createRemoteControlStore } from './remote-control-store.mjs';
-import { isPublicGatewaySubpathAllowed } from '../../shared/atax-remote-contracts.mjs';
+import { resolveVaultAccountForBroker } from './provider-accounts.mjs';
+import {
+  extractVaultBindingsFromAppRow,
+  isForbiddenAppEnvKey,
+  isPublicGatewaySubpathAllowed,
+} from '../../shared/atax-remote-contracts.mjs';
 
 const encoder = new TextEncoder();
 const MAX_BODY_BYTES = 256 * 1024;
@@ -883,10 +888,12 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       const authResult = await resolveVaultGithubAuthForRepo(env, String(body.repoUrl), fetcher);
       if (authResult.authenticated) {
         try {
-          await remoteStore.appendAuditLog({
+          await controlStore.recordAudit({
             workerId: String(body.workerId),
             actor: 'remote_daemon',
             action: 'git_auth_brokered',
+            targetType: 'vault',
+            targetId: authResult.accountAlias || null,
             details: {
               repo: authResult.repo,
               accountAlias: authResult.accountAlias,
@@ -896,7 +903,115 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
           // Non-fatal audit write
         }
       }
-      return json({ ok: true, ...authResult }, 200, { 'cache-control': 'no-store' });
+      return json({ ok: true, ...authResult }, 200);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/local-workers/vault/broker') {
+      const body = await readJson(req);
+      const workerId = String(body.workerId || '').trim();
+      const instanceId = String(body.instanceId || '').trim();
+      if (!workerId) return json({ error: 'workerId is required' }, 400);
+      if (!instanceId) return json({ error: 'instanceId is required' }, 400);
+      assertWorkerIdentity(workerId);
+
+      const instance = await controlStore.getAppInstance(instanceId);
+      if (!instance) {
+        return json({ error: 'Application instance not found' }, 404);
+      }
+      if (instance.worker_id !== workerId) {
+        return json({ error: 'Application instance does not belong to this ATAX Remote worker' }, 403);
+      }
+
+      const bindings = extractVaultBindingsFromAppRow(instance);
+      const brokeredEnv = {};
+      const bindingSummaries = [];
+      const missingRequired = [];
+
+      for (const binding of bindings) {
+        const resolved = resolveVaultAccountForBroker(env, binding.provider, binding.alias);
+        if (!resolved.found) {
+          const entry = {
+            provider: binding.provider,
+            alias: binding.alias || null,
+            status: 'missing',
+            reason: resolved.reason,
+            required: Boolean(binding.required),
+            envKeys: [],
+          };
+          bindingSummaries.push(entry);
+          if (binding.required) {
+            missingRequired.push(`${binding.provider}${binding.alias ? `:${binding.alias}` : ''} (${resolved.reason})`);
+          }
+          continue;
+        }
+
+        const acct = resolved.account;
+        const injectedKeys = [];
+        if (binding.tokenEnvVar && !isForbiddenAppEnvKey(binding.tokenEnvVar)) {
+          brokeredEnv[binding.tokenEnvVar] = acct.token;
+          injectedKeys.push(binding.tokenEnvVar);
+        }
+        if (binding.accountIdEnvVar && acct.accountId && !isForbiddenAppEnvKey(binding.accountIdEnvVar)) {
+          brokeredEnv[binding.accountIdEnvVar] = String(acct.accountId);
+          injectedKeys.push(binding.accountIdEnvVar);
+        }
+        if (binding.metadataEnvMap && typeof binding.metadataEnvMap === 'object') {
+          for (const [metaKey, envKey] of Object.entries(binding.metadataEnvMap)) {
+            if (!envKey || isForbiddenAppEnvKey(envKey)) continue;
+            const rawVal = acct.metadata ? acct.metadata[metaKey] : undefined;
+            if (rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== '') {
+              brokeredEnv[envKey] = String(rawVal);
+              injectedKeys.push(envKey);
+            }
+          }
+        }
+
+        bindingSummaries.push({
+          provider: acct.provider,
+          alias: acct.alias,
+          status: 'resolved',
+          required: Boolean(binding.required),
+          envKeys: injectedKeys,
+        });
+      }
+
+      try {
+        await controlStore.recordAudit({
+          workerId,
+          actor: 'remote_daemon',
+          action: 'vault_credentials_brokered',
+          targetType: 'app_instance',
+          targetId: instanceId,
+          outcome: missingRequired.length > 0 ? 'missing_required' : 'ok',
+          details: {
+            appId: instance.app_id,
+            bindings: bindingSummaries,
+          },
+        });
+      } catch {
+        // Non-fatal audit write
+      }
+
+      if (missingRequired.length > 0) {
+        return json(
+          {
+            ok: false,
+            error: `Required ATAX Vault credentials are not configured: ${missingRequired.join(', ')}`,
+            instanceId,
+            appId: instance.app_id,
+            bindings: bindingSummaries,
+          },
+          424
+        );
+      }
+
+      return json({
+        ok: true,
+        instanceId,
+        appId: instance.app_id,
+        env: brokeredEnv,
+        bindings: bindingSummaries,
+      });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/local-workers/heartbeat') {
