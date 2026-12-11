@@ -21,8 +21,6 @@ struct HostedAppInstance: Decodable {
     let desiredState: String?
     let state: String?
     let pid: Int32?
-    let port: Int?
-    let healthPath: String?
     let restartCount: Int?
     let lastExitCode: Int?
     let lastError: String?
@@ -65,54 +63,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var launchAgentsSource: DispatchSourceFileSystemObject?
     private var pidSource: DispatchSourceProcess?
     private var watchedPid: Int32 = -1
-    private var refreshTimer: Timer?
 
     private var phase: ResolvedWorkerPhase = .offline
     private var snapshot: WorkerStateSnapshot?
     private var hostedApps: [HostedAppInstance] = []
     private var transitionInFlight: String? = nil // "starting" | "stopping" | nil
 
+    private let defaultsLeftClickToggleKey = "AtaxLeftClickTogglesWorker"
+
     override init() {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser.path
         let plistInfo = Bundle.main.infoDictionary ?? [:]
-        let agentsDir = "\(home)/Library/LaunchAgents"
 
         self.homeDir = home
-        self.launchAgentsDir = agentsDir
-        self.workspaceDir = Self.resolveWorkspaceDir(home: home, agentsDir: agentsDir, plistInfo: plistInfo)
+        self.workspaceDir = (plistInfo["AtaxWorkspaceDir"] as? String)
+            ?? ProcessInfo.processInfo.environment["ATAX_WORKSPACE_DIR"]
+            ?? "\(home)/atax-workspaces"
+        self.launchAgentsDir = "\(home)/Library/LaunchAgents"
         self.stateFilePath = "\(self.workspaceDir)/.atax-worker-state.json"
         self.pidFilePath = "\(self.workspaceDir)/.atax-worker.pid"
         self.hostedAppsFilePath = "\(self.workspaceDir)/.atax-remote-apps.json"
 
+        // Default to opening the rich menu on left-click so users can inspect active hosted apps immediately.
+        UserDefaults.standard.register(defaults: [defaultsLeftClickToggleKey: false])
         super.init()
-    }
-
-    private static func resolveWorkspaceDir(
-        home: String,
-        agentsDir: String,
-        plistInfo: [String: Any]
-    ) -> String {
-        if let fromInfo = plistInfo["AtaxWorkspaceDir"] as? String, !fromInfo.isEmpty {
-            return fromInfo
-        }
-        if let fromEnv = ProcessInfo.processInfo.environment["ATAX_WORKSPACE_DIR"], !fromEnv.isEmpty {
-            return fromEnv
-        }
-        // Check installed daemon LaunchAgent plist for custom ATAX_WORKSPACE_DIR
-        let daemonPlists = [
-            "\(agentsDir)/com.atax.remote.plist",
-            "\(agentsDir)/com.atax.local-worker.plist",
-        ]
-        for path in daemonPlists {
-            if let dict = NSDictionary(contentsOfFile: path) as? [String: Any],
-               let envVars = dict["EnvironmentVariables"] as? [String: Any],
-               let ws = envVars["ATAX_WORKSPACE_DIR"] as? String,
-               !ws.isEmpty {
-                return ws
-            }
-        }
-        return "\(home)/atax-workspaces"
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -128,23 +103,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ensureDirWatchers()
         refreshStateAndUI()
 
-        // Safety timer ensures icon stays accurate even if a file rename event is missed.
-        refreshTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { [weak self] _ in
-            self?.refreshStateAndUI()
-        }
-
-        // Automatically start the ATAX Remote daemon when the desktop app launches (e.g. via Login Items).
+        // Automatically start the ATAX Remote daemon when the desktop app launches (e.g. via macOS Login Items).
         if phase == .offline && hasInstalledDaemon() {
             runWorkerCtl(command: "start")
         }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        refreshTimer?.invalidate()
-        refreshTimer = nil
         workspaceSource?.cancel()
         launchAgentsSource?.cancel()
         pidSource?.cancel()
+    }
+
+    private var leftClickToggles: Bool {
+        get { UserDefaults.standard.bool(forKey: defaultsLeftClickToggleKey) }
+        set { UserDefaults.standard.set(newValue, forKey: defaultsLeftClickToggleKey) }
     }
 
     // MARK: - Dynamic Path Resolution (supports ~/.atax-remote & legacy ~/ATAX)
@@ -211,7 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return defaultDashboardUrl
     }
 
-    // MARK: - Kernel File & Process Watchers
+    // MARK: - Kernel Zero-Polling File & Process Watchers
 
     private func ensureDirWatchers() {
         let fm = FileManager.default
@@ -289,45 +262,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - State Resolution
 
-    private func findRunningDaemonPidViaPgrep() -> Int32? {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        proc.arguments = ["-f", "atax-local-worker\\.mjs"]
-        let outPipe = Pipe()
-        proc.standardOutput = outPipe
-        proc.standardError = Pipe()
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-            guard proc.terminationStatus == 0 else { return nil }
-            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
-            guard let text = String(data: data, encoding: .utf8) else { return nil }
-            for line in text.split(separator: "\n") {
-                if let pid = Int32(line.trimmingCharacters(in: .whitespacesAndNewlines)),
-                   pid > 0,
-                   pid != getpid(),
-                   kill(pid, 0) == 0 {
-                    return pid
-                }
-            }
-        } catch {
-            return nil
-        }
-        return nil
-    }
-
-    private func readLivePid(snapshot: WorkerStateSnapshot?) -> Int32? {
+    private func readLivePid() -> Int32? {
         if let raw = try? String(contentsOfFile: pidFilePath, encoding: .utf8) {
             let cleaned = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if let pid = Int32(cleaned), pid > 0, kill(pid, 0) == 0 {
                 return pid
             }
         }
-        if let snapPid = snapshot?.pid, snapPid > 0, kill(snapPid, 0) == 0 {
+        if let snapPid = readSnapshot()?.pid, snapPid > 0, kill(snapPid, 0) == 0 {
             return snapPid
         }
-        // Fallback: detect live daemon process directly even if PID/state files moved or lagged.
-        return findRunningDaemonPidViaPgrep()
+        return nil
     }
 
     private func readSnapshot() -> WorkerStateSnapshot? {
@@ -359,8 +304,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func refreshStateAndUI() {
+        let livePid = readLivePid()
         let snap = readSnapshot()
-        let livePid = readLivePid(snapshot: snap)
         self.snapshot = snap
         self.hostedApps = readHostedApps()
         updatePidWatcher(livePid)
@@ -392,60 +337,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         renderStatusItem()
     }
 
-    // MARK: - Crisp SF Symbol Rendering (macOS 12+ compatible)
-
-    private func renderedSymbolImage(
-        name: String,
-        color: NSColor?,
-        pointSize: CGFloat = 15,
-        weight: NSFont.Weight = .semibold,
-        canvasSize: CGFloat = 18,
-        isTemplate: Bool = false
-    ) -> NSImage? {
-        guard let base = NSImage(systemSymbolName: name, accessibilityDescription: "ATAX Remote") else {
-            return nil
-        }
-        let sizeConfig = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
-        let configured = base.withSymbolConfiguration(sizeConfig) ?? base
-
-        if isTemplate || color == nil {
-            configured.isTemplate = true
-            return configured
-        }
-
-        let tint = color!
-        let targetSize = NSSize(width: canvasSize, height: canvasSize)
-        // Render into a concrete non-template image so macOS 12 Monterey menu bar
-        // preserves vivid status colors instead of desaturating them.
-        let image = NSImage(size: targetSize, flipped: false) { rect in
-            var tinted = configured
+    private func symbolImage(name: String, color: NSColor?, isTemplate: Bool = false) -> NSImage? {
+        var image = NSImage(systemSymbolName: name, accessibilityDescription: "ATAX Remote")
+        if !isTemplate, let tint = color, let img = image {
             if #available(macOS 12.0, *) {
-                let palette = NSImage.SymbolConfiguration(paletteColors: [tint])
-                tinted = configured.withSymbolConfiguration(palette) ?? configured
+                let config = NSImage.SymbolConfiguration(paletteColors: [tint])
+                image = img.withSymbolConfiguration(config)
             }
-            let symSize = tinted.size
-            let drawRect = NSRect(
-                x: (rect.width - symSize.width) / 2.0,
-                y: (rect.height - symSize.height) / 2.0,
-                width: symSize.width,
-                height: symSize.height
-            )
-            tinted.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
-            return true
         }
-        image.isTemplate = false
+        image?.isTemplate = isTemplate
         return image
-    }
-
-    private func menuIcon(_ name: String, color: NSColor? = nil) -> NSImage? {
-        return renderedSymbolImage(
-            name: name,
-            color: color,
-            pointSize: 13,
-            weight: .medium,
-            canvasSize: 16,
-            isTemplate: color == nil
-        )
     }
 
     private func renderStatusItem() {
@@ -454,10 +355,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let symbolName: String
         let accentColor: NSColor?
         let isTemplate: Bool
-        let labelText: String
+        var labelText: String
         var tip: String
 
         let wid = snapshot?.workerId ?? "ATAX Remote"
+        let mode = snapshot?.eventMode ?? "realtime"
         let activeUrl = activeServerBaseUrl
         let runningApps = hostedApps.filter { isAppRunning($0) }
 
@@ -467,60 +369,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             accentColor = NSColor.systemGreen
             isTemplate = false
             labelText = runningApps.isEmpty ? "" : " \(runningApps.count)"
-            tip = "ATAX Remote · Online (\(wid))\n\(activeUrl)"
+            tip = "ATAX Remote Online (\(wid))\nMode: \(mode)\nServer: \(activeUrl)"
         case .busy:
             symbolName = "gearshape.2.fill"
             accentColor = NSColor.systemBlue
             isTemplate = false
-            labelText = runningApps.isEmpty ? "" : " \(runningApps.count)"
-            tip = "ATAX Remote · Busy (\(snapshot?.currentJobId ?? "task"))"
+            labelText = runningApps.isEmpty ? " Busy" : " \(runningApps.count) · Busy"
+            let job = snapshot?.currentJobId ?? "job"
+            tip = "ATAX Remote Running Job: \(job)"
         case .starting:
             symbolName = "arrow.triangle.2.circlepath.circle.fill"
             accentColor = NSColor.systemOrange
             isTemplate = false
-            labelText = ""
-            tip = "ATAX Remote · Starting…"
+            labelText = " Starting…"
+            tip = "Starting ATAX Remote…"
         case .draining, .stopping:
             symbolName = "hourglass.circle.fill"
             accentColor = NSColor.systemOrange
             isTemplate = false
-            labelText = ""
-            tip = "ATAX Remote · Stopping…"
+            labelText = " Draining…"
+            if let job = snapshot?.currentJobId {
+                tip = "Draining active job (\(job)) before stopping cleanly…"
+            } else {
+                tip = "Stopping ATAX Remote cleanly…"
+            }
         case .error:
             symbolName = "exclamationmark.triangle.fill"
             accentColor = NSColor.systemRed
             isTemplate = false
-            labelText = ""
-            tip = "ATAX Remote · Error: \(snapshot?.lastError ?? "Check logs")"
+            labelText = " Err"
+            tip = "ATAX Remote Error: \(snapshot?.lastError ?? "Check logs")"
         case .offline:
             symbolName = "bolt.slash.circle"
             accentColor = nil
             isTemplate = true
             labelText = ""
-            tip = "ATAX Remote · Offline"
+            tip = "ATAX Remote Offline\nClick to view options or start"
         }
 
         if !runningApps.isEmpty {
             let names = runningApps.compactMap { $0.appId ?? $0.instanceId }.joined(separator: ", ")
-            tip += "\nApps: \(names)"
+            tip += "\nActive Apps (\(runningApps.count)): \(names)"
         }
 
-        button.image = renderedSymbolImage(
-            name: symbolName,
-            color: accentColor,
-            pointSize: 15,
-            weight: .semibold,
-            canvasSize: 18,
-            isTemplate: isTemplate
-        )
+        button.image = symbolImage(name: symbolName, color: accentColor, isTemplate: isTemplate)
         button.imagePosition = labelText.isEmpty ? .imageOnly : .imageLeading
         button.title = labelText
         button.toolTip = tip
     }
 
-    // MARK: - Click Handling (Left or Right click opens clean menu)
+    // MARK: - Click Handling
 
     @objc private func handleStatusBarClick(_ sender: AnyObject?) {
+        let event = NSApp.currentEvent
+        let isRightClick = event?.type == .rightMouseUp
+            || (event?.modifierFlags.contains(.control) ?? false)
+            || (event?.modifierFlags.contains(.option) ?? false)
+
+        if isRightClick || !leftClickToggles {
+            showDropdownMenu()
+        } else {
+            toggleWorkerAction()
+        }
+    }
+
+    private func showDropdownMenu() {
         rebuildMenu()
         statusItem.menu = menu
         statusItem.button?.performClick(nil)
@@ -534,13 +447,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let running = isAppRunning(app)
         let health = (app.healthStatus ?? "").lowercased()
         if running && (health == "healthy" || health.isEmpty) {
-            return menuIcon("checkmark.circle.fill", color: NSColor.systemGreen)
+            return symbolImage(name: "checkmark.circle.fill", color: NSColor.systemGreen)
         } else if running && health == "starting" {
-            return menuIcon("clock.fill", color: NSColor.systemOrange)
+            return symbolImage(name: "clock.fill", color: NSColor.systemOrange)
         } else if running {
-            return menuIcon("exclamationmark.circle.fill", color: NSColor.systemRed)
+            return symbolImage(name: "exclamationmark.circle.fill", color: NSColor.systemRed)
         } else {
-            return menuIcon("pause.circle", color: NSColor.secondaryLabelColor)
+            return symbolImage(name: "pause.circle", color: NSColor.secondaryLabelColor)
         }
     }
 
@@ -548,127 +461,194 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshStateAndUI()
         menu.removeAllItems()
 
-        // 1. Compact Status Header
         let statusTitle: String
-        let statusIcon: NSImage?
         switch phase {
-        case .idle:
-            statusTitle = "Online"
-            statusIcon = menuIcon("bolt.circle.fill", color: NSColor.systemGreen)
-        case .busy:
-            statusTitle = "Busy"
-            statusIcon = menuIcon("gearshape.2.fill", color: NSColor.systemBlue)
-        case .starting:
-            statusTitle = "Starting…"
-            statusIcon = menuIcon("arrow.triangle.2.circlepath.circle.fill", color: NSColor.systemOrange)
-        case .draining, .stopping:
-            statusTitle = "Stopping…"
-            statusIcon = menuIcon("hourglass.circle.fill", color: NSColor.systemOrange)
-        case .error:
-            statusTitle = "Reconnecting"
-            statusIcon = menuIcon("exclamationmark.triangle.fill", color: NSColor.systemRed)
-        case .offline:
-            statusTitle = "Offline"
-            statusIcon = menuIcon("bolt.slash.circle", color: NSColor.secondaryLabelColor)
+        case .idle: statusTitle = "ATAX Remote · Online"
+        case .busy: statusTitle = "ATAX Remote · Busy"
+        case .starting: statusTitle = "ATAX Remote · Starting…"
+        case .draining, .stopping: statusTitle = "ATAX Remote · Draining…"
+        case .error: statusTitle = "ATAX Remote · Reconnecting"
+        case .offline: statusTitle = "ATAX Remote · Offline"
         }
 
         let header = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
-        header.image = statusIcon
         header.isEnabled = false
         menu.addItem(header)
 
-        // 2. Hosted Apps (only shown when present)
-        if !hostedApps.isEmpty {
-            menu.addItem(NSMenuItem.separator())
+        if let wid = snapshot?.workerId, !wid.isEmpty {
+            let widItem = NSMenuItem(title: "Machine: \(wid)", action: nil, keyEquivalent: "")
+            widItem.isEnabled = false
+            menu.addItem(widItem)
+        }
+        if phase != .offline {
+            let cleanHost = activeServerBaseUrl.replacingOccurrences(of: "https://", with: "")
+            let urlItem = NSMenuItem(title: "Server: \(cleanHost) (\(snapshot?.eventMode ?? "sse"))", action: nil, keyEquivalent: "")
+            urlItem.isEnabled = false
+            menu.addItem(urlItem)
+        }
+
+        // MARK: Active Hosted Apps Section
+        menu.addItem(NSMenuItem.separator())
+        let runningCount = hostedApps.filter { isAppRunning($0) }.count
+        let appsHeader = NSMenuItem(
+            title: hostedApps.isEmpty
+                ? "Active Hosted Apps (0)"
+                : "Active Hosted Apps (\(runningCount) running / \(hostedApps.count) total)",
+            action: nil,
+            keyEquivalent: ""
+        )
+        appsHeader.isEnabled = false
+        menu.addItem(appsHeader)
+
+        if hostedApps.isEmpty {
+            let emptyItem = NSMenuItem(title: "No apps currently hosted on this Remote", action: nil, keyEquivalent: "")
+            emptyItem.isEnabled = false
+            menu.addItem(emptyItem)
+        } else {
             for app in hostedApps {
                 let appName = app.appId ?? app.instanceId ?? "app"
-                let appItem = NSMenuItem(title: appName, action: nil, keyEquivalent: "")
+                let running = isAppRunning(app)
+                let badge: String
+                if running {
+                    let health = (app.healthStatus ?? "running").lowercased()
+                    badge = health.isEmpty ? "running" : health
+                } else {
+                    badge = (app.state ?? "stopped").lowercased()
+                }
+
+                let appItem = NSMenuItem(title: "\(appName)  ·  \(badge)", action: nil, keyEquivalent: "")
                 appItem.image = appSymbolForInstance(app)
 
                 let sub = NSMenu()
                 let gatewayUrl = "\(activeServerBaseUrl)/api/remote/gateway/\(appName)/"
 
-                if let port = app.port, port > 0 {
-                    let localUrl = "http://127.0.0.1:\(port)/"
-                    let openLocalItem = NSMenuItem(title: "Open Local", action: #selector(menuOpenHostedAppUrl(_:)), keyEquivalent: "")
-                    openLocalItem.target = self
-                    openLocalItem.representedObject = localUrl
-                    openLocalItem.image = menuIcon("macwindow", color: NSColor.systemGreen)
-                    sub.addItem(openLocalItem)
-                }
+                let openUrlItem = NSMenuItem(title: "Open in Browser", action: #selector(menuOpenHostedAppUrl(_:)), keyEquivalent: "")
+                openUrlItem.target = self
+                openUrlItem.representedObject = gatewayUrl
+                openUrlItem.image = symbolImage(name: "safari", color: NSColor.systemBlue)
+                sub.addItem(openUrlItem)
 
-                let openGatewayItem = NSMenuItem(title: "Open Gateway", action: #selector(menuOpenHostedAppUrl(_:)), keyEquivalent: "")
-                openGatewayItem.target = self
-                openGatewayItem.representedObject = gatewayUrl
-                openGatewayItem.image = menuIcon("safari", color: NSColor.systemBlue)
-                sub.addItem(openGatewayItem)
-
-                let copyUrlItem = NSMenuItem(title: "Copy URL", action: #selector(menuCopyText(_:)), keyEquivalent: "")
+                let copyUrlItem = NSMenuItem(title: "Copy Public Gateway URL", action: #selector(menuCopyText(_:)), keyEquivalent: "")
                 copyUrlItem.target = self
                 copyUrlItem.representedObject = gatewayUrl
-                copyUrlItem.image = menuIcon("doc.on.doc")
+                copyUrlItem.image = symbolImage(name: "doc.on.doc", color: NSColor.secondaryLabelColor)
                 sub.addItem(copyUrlItem)
+
+                if let dir = app.appDir, !dir.isEmpty, FileManager.default.fileExists(atPath: dir) {
+                    let revealDirItem = NSMenuItem(title: "Reveal App Folder in Finder", action: #selector(menuRevealPath(_:)), keyEquivalent: "")
+                    revealDirItem.target = self
+                    revealDirItem.representedObject = dir
+                    revealDirItem.image = symbolImage(name: "folder", color: NSColor.secondaryLabelColor)
+                    sub.addItem(revealDirItem)
+                }
+
+                sub.addItem(NSMenuItem.separator())
+                let revText = app.deployRevision.map { "v\($0)" } ?? "—"
+                let pidText = app.pid.map { "\($0)" } ?? "—"
+                let restartsText = app.restartCount.map { "\($0)" } ?? "0"
+                let metaItem = NSMenuItem(title: "Rev \(revText) · PID \(pidText) · Restarts \(restartsText)", action: nil, keyEquivalent: "")
+                metaItem.isEnabled = false
+                sub.addItem(metaItem)
+
+                if let err = app.lastError, !err.isEmpty {
+                    let errItem = NSMenuItem(title: "Last Error: \(String(err.prefix(64)))", action: nil, keyEquivalent: "")
+                    errItem.isEnabled = false
+                    sub.addItem(errItem)
+                }
 
                 appItem.submenu = sub
                 menu.addItem(appItem)
             }
         }
 
-        // 3. Daemon Controls (concise & state-aware)
+        // MARK: Daemon Controls
         menu.addItem(NSMenuItem.separator())
 
-        if !hasInstalledDaemon() {
-            let setupItem = NSMenuItem(title: "Setup", action: #selector(menuRePairDevice), keyEquivalent: "s")
-            setupItem.target = self
-            setupItem.image = menuIcon("wrench.and.screwdriver", color: NSColor.systemBlue)
-            menu.addItem(setupItem)
-        } else if phase == .offline {
-            let startItem = NSMenuItem(title: "Start", action: #selector(menuStartWorker), keyEquivalent: "s")
-            startItem.target = self
-            startItem.image = menuIcon("play.fill", color: NSColor.systemGreen)
-            menu.addItem(startItem)
-        } else {
-            let restartItem = NSMenuItem(title: "Restart", action: #selector(menuRestartWorker), keyEquivalent: "r")
-            restartItem.target = self
-            restartItem.image = menuIcon("arrow.clockwise", color: NSColor.systemBlue)
-            menu.addItem(restartItem)
-
-            let stopTitle = phase == .draining ? "Stopping…" : "Stop"
-            let stopItem = NSMenuItem(title: stopTitle, action: #selector(menuStopWorker), keyEquivalent: "s")
-            stopItem.target = self
-            stopItem.image = menuIcon("stop.fill", color: NSColor.systemRed)
-            stopItem.isEnabled = (phase != .draining && transitionInFlight == nil)
-            menu.addItem(stopItem)
-        }
-
-        // 4. Essential Utilities
-        menu.addItem(NSMenuItem.separator())
-
-        let dashItem = NSMenuItem(title: "Dashboard", action: #selector(menuOpenDashboard), keyEquivalent: "d")
+        let dashItem = NSMenuItem(title: "Open ATAX Dashboard", action: #selector(menuOpenDashboard), keyEquivalent: "d")
         dashItem.target = self
-        dashItem.image = menuIcon("globe", color: NSColor.systemBlue)
+        dashItem.image = symbolImage(name: "globe", color: NSColor.systemBlue)
         menu.addItem(dashItem)
 
-        let logsItem = NSMenuItem(title: "Logs", action: #selector(menuOpenLogs), keyEquivalent: "l")
-        logsItem.target = self
-        logsItem.image = menuIcon("terminal")
-        menu.addItem(logsItem)
+        if !hasInstalledDaemon() {
+            let setupItem = NSMenuItem(title: "Setup & Pair This Mac…", action: #selector(menuRePairDevice), keyEquivalent: "s")
+            setupItem.target = self
+            menu.addItem(setupItem)
+        } else if phase == .offline {
+            let startItem = NSMenuItem(title: "Start ATAX Remote", action: #selector(menuStartWorker), keyEquivalent: "s")
+            startItem.target = self
+            menu.addItem(startItem)
+        } else {
+            let stopTitle = phase == .draining ? "Draining Active Tasks…" : "Stop Remote (Graceful Drain)"
+            let stopItem = NSMenuItem(title: stopTitle, action: #selector(menuStopWorker), keyEquivalent: "s")
+            stopItem.target = self
+            stopItem.isEnabled = (phase != .draining && transitionInFlight == nil)
+            menu.addItem(stopItem)
 
-        let loginItem = NSMenuItem(title: "Start at Login", action: #selector(menuToggleStartAtLogin), keyEquivalent: "")
-        loginItem.target = self
-        loginItem.image = menuIcon("power")
-        loginItem.state = isLoginAgentEnabled() ? .on : .off
-        menu.addItem(loginItem)
+            let forceItem = NSMenuItem(title: "Force Stop Immediately", action: #selector(menuForceStopWorker), keyEquivalent: "")
+            forceItem.target = self
+            menu.addItem(forceItem)
+
+            let restartItem = NSMenuItem(title: "Restart ATAX Remote", action: #selector(menuRestartWorker), keyEquivalent: "r")
+            restartItem.target = self
+            menu.addItem(restartItem)
+        }
 
         menu.addItem(NSMenuItem.separator())
 
-        let quitItem = NSMenuItem(title: "Quit", action: #selector(menuQuit), keyEquivalent: "q")
+        let logsItem = NSMenuItem(title: "Open Live Logs in Terminal", action: #selector(menuOpenLogs), keyEquivalent: "l")
+        logsItem.target = self
+        menu.addItem(logsItem)
+
+        let revealLogItem = NSMenuItem(title: "Reveal Log File in Finder", action: #selector(menuRevealLogs), keyEquivalent: "")
+        revealLogItem.target = self
+        menu.addItem(revealLogItem)
+
+        let repairItem = NSMenuItem(title: "Re-pair Device (Browser)", action: #selector(menuRePairDevice), keyEquivalent: "")
+        repairItem.target = self
+        menu.addItem(repairItem)
+
+        menu.addItem(NSMenuItem.separator())
+
+        let startAtLoginItem = NSMenuItem(
+            title: "Start ATAX Remote at Login",
+            action: #selector(menuToggleStartAtLogin),
+            keyEquivalent: ""
+        )
+        startAtLoginItem.target = self
+        startAtLoginItem.state = isLoginAgentEnabled() ? .on : .off
+        menu.addItem(startAtLoginItem)
+
+        let togglePref = NSMenuItem(
+            title: "Left-Click Toggles Start / Stop",
+            action: #selector(menuToggleClickMode),
+            keyEquivalent: ""
+        )
+        togglePref.target = self
+        togglePref.state = leftClickToggles ? .on : .off
+        menu.addItem(togglePref)
+
+        let quitItem = NSMenuItem(title: "Quit ATAX Remote Menu Bar", action: #selector(menuQuit), keyEquivalent: "q")
         quitItem.target = self
-        quitItem.image = menuIcon("xmark.circle")
         menu.addItem(quitItem)
     }
 
     // MARK: - Actions
+
+    private func toggleWorkerAction() {
+        refreshStateAndUI()
+        if transitionInFlight != nil || phase == .draining || phase == .stopping {
+            postNotification(
+                title: "ATAX Remote",
+                subtitle: "Finishing active job before stopping (Right-click for Force Stop)"
+            )
+            return
+        }
+        if phase == .offline {
+            runWorkerCtl(command: "start")
+        } else {
+            runWorkerCtl(command: "stop")
+        }
+    }
 
     @objc private func menuOpenDashboard() {
         if let url = URL(string: activeServerBaseUrl) {
@@ -686,12 +666,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(text, forType: .string)
-        postNotification(title: "ATAX Remote", subtitle: "Copied URL to clipboard")
+        postNotification(title: "ATAX Remote", subtitle: "Copied public URL to clipboard")
+    }
+
+    @objc private func menuRevealPath(_ sender: NSMenuItem) {
+        guard let path = sender.representedObject as? String else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
 
     @objc private func menuStartWorker() { runWorkerCtl(command: "start") }
     @objc private func menuStopWorker() { runWorkerCtl(command: "stop") }
+    @objc private func menuForceStopWorker() { runWorkerCtl(command: "stop", extraArgs: ["--force"]) }
     @objc private func menuRestartWorker() { runWorkerCtl(command: "restart") }
+
+    @objc private func menuToggleClickMode() {
+        leftClickToggles = !leftClickToggles
+    }
 
     private func loginAgentPlistPath() -> String {
         return "\(launchAgentsDir)/\(loginAgentLabel).plist"
@@ -717,7 +707,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 proc.waitUntilExit()
                 try? fm.removeItem(atPath: p)
             }
-            postNotification(title: "ATAX Remote", subtitle: "Disabled start at login")
+            postNotification(title: "ATAX Remote", subtitle: "Disabled automatic start at login")
             return
         }
 
@@ -742,7 +732,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         </plist>
         """
         try? content.write(toFile: plist, atomically: true, encoding: .utf8)
-        postNotification(title: "ATAX Remote", subtitle: "Enabled start at login")
+        postNotification(title: "ATAX Remote", subtitle: "Enabled automatic start at login")
     }
 
     @objc private func menuOpenLogs() {
@@ -753,6 +743,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
         task.arguments = ["-e", appleScript]
         try? task.run()
+    }
+
+    @objc private func menuRevealLogs() {
+        let logs = resolveLogPaths()
+        let target = FileManager.default.fileExists(atPath: logs.out) ? logs.out : workspaceDir
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: target)])
     }
 
     @objc private func menuRePairDevice() {
@@ -775,15 +771,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func runWorkerCtl(command: String, extraArgs: [String] = []) {
         let fm = FileManager.default
+        let isForce = extraArgs.contains("--force")
         if command == "start" {
             transitionInFlight = "starting"
-            postNotification(title: "ATAX Remote", subtitle: "Starting…")
+            postNotification(title: "ATAX Remote", subtitle: "Starting ATAX Remote daemon…")
         } else if command == "stop" {
             transitionInFlight = "stopping"
-            postNotification(title: "ATAX Remote", subtitle: "Stopping cleanly…")
+            postNotification(
+                title: "ATAX Remote",
+                subtitle: isForce
+                    ? "Force stopping ATAX Remote…"
+                    : "Graceful stop: finishing active tasks cleanly…"
+            )
         } else {
             transitionInFlight = "starting"
-            postNotification(title: "ATAX Remote", subtitle: "Restarting…")
+            postNotification(title: "ATAX Remote", subtitle: "Restarting ATAX Remote cleanly…")
         }
         refreshStateAndUI()
 
@@ -817,7 +819,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 DispatchQueue.main.async {
                     self.transitionInFlight = nil
                     self.refreshStateAndUI()
-                    self.postNotification(title: "ATAX Remote", subtitle: "Not installed yet — click Setup")
+                    self.postNotification(title: "ATAX Remote", subtitle: "Daemon not installed yet — click Setup & Pair This Mac")
                 }
                 return
             }
@@ -852,11 +854,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if ok {
                     switch command {
                     case "start":
-                        self.postNotification(title: "ATAX Remote", subtitle: "Online")
+                        self.postNotification(title: "ATAX Remote", subtitle: "Online · Listening for ATAX tasks & apps")
                     case "stop":
-                        self.postNotification(title: "ATAX Remote", subtitle: "Stopped")
+                        self.postNotification(title: "ATAX Remote", subtitle: "Stopped cleanly and marked offline")
                     case "restart":
-                        self.postNotification(title: "ATAX Remote", subtitle: "Restarted")
+                        self.postNotification(title: "ATAX Remote", subtitle: "Restarted cleanly")
                     default:
                         break
                     }

@@ -62,15 +62,6 @@ ATAX **never spawns or schedules agents**. External systems (such as ChatGPT or 
 11. Commit WorkSocket results and verification evidence via `atax_commit_socket` (or release claim cleanly on unrecoverable blocker).
 12. Refresh context (`hydration_stage: "refresh"`) before picking up subsequent work.
 
-## MCP WorkSocket Agent Handoff & Runnable Model Discovery
-
-Four scoped operations extend the existing 7-module surface without adding a new module or exposing un-fenced raw spawn/sweep endpoints:
-
-- **`atax_intelligence_models_available`** (`atax_module_intelligence`, `atax:read`): cross-references configured active inference accounts, live `atax_inference_capacity` remaining safe quota, and `atax_intelligence_model_catalog_v2`, returning a compact ranked list of runnable `(providerId, modelId, accountAlias)` triplets optionally scored against a target WorkSocket's effective intelligence requirement.
-- **`atax_work_socket_agent_handoff`** (`atax_module_worksockets`, `atax:write`): resolves an existing WorkSocket or atomically upserts an `inlineSocket`, validates an explicit or auto best-fit runnable model, persists durable handoff/trigger records via `atax_work_socket_handoff_enqueue_v1`, schedules immediate background execution via Cloudflare `ctx.waitUntil(...)` (`executionMode: "immediate_background"`), and returns a non-blocking receipt immediately. Internal agents always acquire an atomic claim lease (`claimWorkSocketAtomically`) before executing and commit with `verification_status: "pending_independent_verification"` and `self_verification_allowed: false`.
-- **`atax_work_socket_agent_status`** (`atax_module_worksockets`, `atax:read`): aggregates handoff state (`atax_work_socket_handoffs`), queued/completed triggers (`atax_work_triggers`), attached agents (`atax_agent_instances`), subtree child socket counts by status, and independent verification progress.
-- **`atax_work_socket_periodic_attend`** (`atax_module_worksockets`, `atax:write`): supports `dry_run` preview, `enqueue_triggers`, and `immediate_waituntil` bounded subtree attendance (`maxAgents <= 5`, `maxCyclesPerAgent <= 10`) so decomposed child goals and tasks continue progressing across background cycles and cron ticks.
-
 ## Security Invariants
 
 - Public MCP discovery defaults to the **seven** module tools.

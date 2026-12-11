@@ -146,8 +146,6 @@ export function createAppSupervisor({
         desiredState: rec.spec.desired_state,
         state: rec.state,
         pid: rec.child?.pid ?? null,
-        port: rec.spec.port ?? null,
-        healthPath: rec.spec.health_path ?? null,
         restartCount: rec.restartCount,
         lastExitCode: rec.lastExitCode,
         lastError: rec.lastError,

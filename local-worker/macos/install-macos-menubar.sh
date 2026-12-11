@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Compiles and installs the single native macOS Menu Bar app (`ATAX Remote.app`).
-# Automatically removes any legacy `ATAX Worker.app` or `Toggle ATAX Worker.app`
-# bundles so only one unified app exists on the Mac.
+# Compiles and installs the native macOS Menu Bar app (`ATAX Remote.app`).
+# Auto-starts the ATAX Remote daemon on launch and displays active hosted apps
+# in the macOS toolbar with status icons and quick actions.
 #
 # Usage:
 #   ./local-worker/macos/install-macos-menubar.sh [--uninstall | --bundle-only <out_dir>]
@@ -24,18 +24,6 @@ PLIST_DIR="${HOME}/Library/LaunchAgents"
 MENUBAR_PLIST="${PLIST_DIR}/${MENUBAR_LABEL}.plist"
 LEGACY_PLIST="${PLIST_DIR}/${LEGACY_LABEL}.plist"
 
-cleanup_legacy_apps() {
-  launchctl unload -w "${LEGACY_PLIST}" 2>/dev/null || true
-  rm -f "${LEGACY_PLIST}"
-  pkill -f "ATAXWorkerMenuBar" 2>/dev/null || true
-  pkill -f "ATAXWorkerToggle" 2>/dev/null || true
-  rm -rf \
-    "/Applications/ATAX Worker.app" \
-    "${HOME}/Applications/ATAX Worker.app" \
-    "/Applications/Toggle ATAX Worker.app" \
-    "${HOME}/Applications/Toggle ATAX Worker.app"
-}
-
 BUNDLE_ONLY=0
 APP_DIR="/Applications"
 if [[ "${1:-}" == "--bundle-only" ]]; then
@@ -51,10 +39,11 @@ MENUBAR_APP="${APP_DIR}/ATAX Remote.app"
 
 if [[ "${1:-}" == "--uninstall" ]]; then
   launchctl unload -w "${MENUBAR_PLIST}" 2>/dev/null || true
-  rm -f "${MENUBAR_PLIST}"
+  launchctl unload -w "${LEGACY_PLIST}" 2>/dev/null || true
+  rm -f "${MENUBAR_PLIST}" "${LEGACY_PLIST}"
   pkill -f "ATAXRemoteMenuBar" 2>/dev/null || true
-  cleanup_legacy_apps
-  rm -rf "${MENUBAR_APP}" "${HOME}/Applications/ATAX Remote.app"
+  pkill -f "ATAXWorkerMenuBar" 2>/dev/null || true
+  rm -rf "${MENUBAR_APP}" "${HOME}/Applications/ATAX Remote.app" "/Applications/ATAX Worker.app" "${HOME}/Applications/ATAX Worker.app"
   echo "Uninstalled ATAX Remote macOS Menu Bar app."
   exit 0
 fi
@@ -145,9 +134,9 @@ cat > "${MENUBAR_APP}/Contents/Info.plist" <<EOF
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleVersion</key>
-  <string>3</string>
+  <string>2</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.2.0</string>
+  <string>1.1.0</string>
   <key>LSMinimumSystemVersion</key>
   <string>12.0</string>
   <key>LSUIElement</key>
@@ -165,9 +154,10 @@ if [[ "${BUNDLE_ONLY}" == "1" ]]; then
   exit 0
 fi
 
-# Remove legacy toggle and old worker apps so only ATAX Remote.app exists
+# Auto-start Menu Bar controller on login via LaunchAgent
 mkdir -p "${PLIST_DIR}" "${HOME}/Library/Logs"
-cleanup_legacy_apps
+launchctl unload "${LEGACY_PLIST}" 2>/dev/null || true
+rm -f "${LEGACY_PLIST}"
 
 cat > "${MENUBAR_PLIST}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -195,6 +185,7 @@ EOF
 chmod 600 "${MENUBAR_PLIST}"
 launchctl unload "${MENUBAR_PLIST}" 2>/dev/null || true
 pkill -f "ATAXRemoteMenuBar" 2>/dev/null || true
+pkill -f "ATAXWorkerMenuBar" 2>/dev/null || true
 launchctl load -w "${MENUBAR_PLIST}"
 
-echo "==> Installed ATAX Remote.app: ${MENUBAR_APP} (removed legacy apps; running in Menu Bar)"
+echo "==> Installed ATAX Remote.app: ${MENUBAR_APP} (running in Menu Bar & set to start at login)"

@@ -1,15 +1,5 @@
 export const CANONICAL_CAPABILITIES: readonly string[];
 export const CAPABILITY_LABELS: Readonly<Record<string, string>>;
-export interface ServiceTierSpec {
-  id: string;
-  tier_rank: number;
-  label: string;
-  service_tier?: string;
-  default_weight_multiplier: number;
-  description: string;
-}
-export const SERVICE_TIERS: Readonly<Record<string, ServiceTierSpec>>;
-export const PROVIDER_DEFAULT_SERVICE_TIER: Readonly<Record<string, string>>;
 
 export interface ProviderMetadataFieldSpec {
   key: string;
@@ -72,5 +62,3 @@ export function resolveAccountCapabilities(
   providerId: string,
   account?: { accountId?: string | null; metadata?: Record<string, unknown>; policyConstraints?: Record<string, unknown> }
 ): Record<string, Record<string, unknown>>;
-
-export function resolveServiceTier(providerId: string, capability?: string | null): string;

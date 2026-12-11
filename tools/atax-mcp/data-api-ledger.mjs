@@ -173,10 +173,6 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   'atax_context_cache_get_v1',
   'atax_context_cache_put_v1',
   'atax_context_expired_cleanup_v1',
-
-  // MCP WorkSocket Agent Handoff (2)
-  'atax_work_socket_handoff_enqueue_v1',
-  'atax_work_socket_handoff_status_v1',
 ]));
 
 export const ALLOWED_RPCS = CANONICAL_RPC_ALLOWLIST;

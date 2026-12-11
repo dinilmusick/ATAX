@@ -1130,7 +1130,7 @@ export const unifiedTools = [
 
   tool(
     'atax_capability_fmrl_plan',
-    'Build a deterministic cloud-first, scarcity-tiered FMRL development workspace plan: Tier 1 abundant CI/serverless for standard CI & previews, Tier 2 cloud sandboxes (Daytona/Modal/E2B/Blaxel/Fly/Northflank/Railway) for interactive CLI/sandbox tasks, Tier 3 scarce interactive cloud (Codespaces/Cloud Shell/Oracle VM) sparingly, and Tier 4 local compute minimized to fallback or explicit requires_local_only tasks.',
+    'Build a deterministic workload-aware FMRL development workspace plan: prioritizes CI providers (CircleCI/GitLab/Azure/Bitbucket/GitHub Actions) for standard CI/build/test, prioritizes connected online ATAX local workers FIRST over GitHub Codespaces for local-machine/CLI tasks (saving Codespaces core-hours), and plans Preview Deploy, Preview DB, Cloud Shell/Browser Debug, and AI Repair.',
     'atax:read',
     schema({
       repository: { type: 'string', maxLength: 256, description: 'Target repository owner/name (e.g. dinilmusick/ATAX)' },
@@ -1139,8 +1139,7 @@ export const unifiedTools = [
       visibility: { type: 'string', enum: ['public', 'private'], description: 'Repository visibility (default private)' },
       source_provider: { type: 'string', maxLength: 64, description: 'VCS source provider (default github)' },
       workload_type: { type: 'string', enum: ['auto', 'ci_standard', 'local_machine_cli'], description: 'Workload class: ci_standard (CI providers only), local_machine_cli (online local workers first, Codespaces fallback), or auto (default)' },
-      requires_local_machine: { type: 'boolean', description: 'Set true when the task requires an interactive CLI/coding workspace (cloud-first: Tier 2 sandboxes -> Tier 3 scarce cloud -> Tier 4 local fallback)' },
-      requires_local_only: { type: 'boolean', description: 'Set true ONLY when the task strictly requires local machine access (native macOS/hardware/local disk); pins Tier 4 local_daemon' },
+      requires_local_machine: { type: 'boolean', description: 'Set true when the task requires a local machine / shell / CLI commands (prioritizes connected local workers over Codespaces)' },
       required_capabilities: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 64 }, description: 'Optional required local worker capabilities (e.g. git, node, docker)' },
       required_platform: { type: 'string', maxLength: 32, description: 'Optional required OS platform (e.g. darwin, macos, linux)' },
       required_arch: { type: 'string', maxLength: 32, description: 'Optional required CPU architecture (e.g. x64, arm64)' },
@@ -1171,7 +1170,6 @@ export const unifiedTools = [
         localWorkers,
         workloadType: a.workload_type || 'auto',
         requiresLocalMachine: Boolean(a.requires_local_machine),
-        requiresLocalOnly: Boolean(a.requires_local_only),
         ...(Array.isArray(a.required_capabilities) ? { requiredCapabilities: a.required_capabilities } : {}),
         ...(a.required_platform ? { requiredPlatform: a.required_platform } : {}),
         ...(a.required_arch ? { requiredArch: a.required_arch } : {}),
@@ -1190,7 +1188,7 @@ export const unifiedTools = [
 
   tool(
     'atax_capability_fmrl_orchestrate',
-    'Execute a closed-loop cloud-first, scarcity-tiered FMRL development cycle: builds the 5-plane plan (minimizing local compute unless requires_local_only is true), optionally refreshes stale/unavailable provider quotas in parallel, and optionally dispatches CI with automatic failover.',
+    'Execute a closed-loop workload-aware FMRL development cycle: inspects connected online ATAX local workers (prioritizing them over GitHub Codespaces for local-machine/CLI tasks), builds the 5-plane plan, optionally refreshes stale/unavailable provider quotas in parallel, and optionally dispatches CI with automatic failover.',
     'atax:write',
     schema({
       mode: { type: 'string', enum: ['plan', 'preflight_refresh', 'dispatch_ci'], description: 'Orchestration mode (default plan)' },
@@ -1200,8 +1198,7 @@ export const unifiedTools = [
       visibility: { type: 'string', enum: ['public', 'private'], description: 'Repository visibility (default private)' },
       source_provider: { type: 'string', maxLength: 64, description: 'VCS source provider (default github)' },
       workload_type: { type: 'string', enum: ['auto', 'ci_standard', 'local_machine_cli'], description: 'Workload class (default auto)' },
-      requires_local_machine: { type: 'boolean', description: 'Set true when the task requires an interactive CLI/coding workspace (cloud-first)' },
-      requires_local_only: { type: 'boolean', description: 'Set true ONLY when the task strictly requires local machine hardware/disk access' },
+      requires_local_machine: { type: 'boolean', description: 'Set true when the task requires a local machine / shell / CLI commands' },
       required_capabilities: { type: 'array', maxItems: 20, items: { type: 'string', maxLength: 64 } },
       required_platform: { type: 'string', maxLength: 32 },
       required_arch: { type: 'string', maxLength: 32 },
@@ -1229,7 +1226,6 @@ export const unifiedTools = [
         sourceProvider: a.source_provider || 'github',
         workloadType: a.workload_type || 'auto',
         requiresLocalMachine: Boolean(a.requires_local_machine),
-        requiresLocalOnly: Boolean(a.requires_local_only),
         ...(Array.isArray(a.required_capabilities) ? { requiredCapabilities: a.required_capabilities } : {}),
         ...(a.required_platform ? { requiredPlatform: a.required_platform } : {}),
         ...(a.required_arch ? { requiredArch: a.required_arch } : {}),

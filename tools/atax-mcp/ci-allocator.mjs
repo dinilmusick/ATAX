@@ -8,7 +8,7 @@
  * - Strictly enforces the FMRL security boundary and distinguishes the CI execution provider
  *   from the GitHub account used to provision a disposable FMRL workspace.
  */
-import { getProviderManifest, resolveAccountCapabilities, resolveServiceTier } from './provider-manifests.mjs';
+import { getProviderManifest, resolveAccountCapabilities } from './provider-manifests.mjs';
 import {
   evaluateCapabilityEligibility,
   computeCapabilityWeight,
@@ -627,7 +627,6 @@ export function buildCiQuotaMap(
     const cur = byProviderMap.get(entry.provider) || {
       provider: entry.provider,
       provider_label: entry.provider_label,
-      service_tier: resolveServiceTier(entry.provider, 'ci_cd'),
       unit: entry.unit,
       configured_accounts: 0,
       eligible_accounts: 0,
@@ -635,10 +634,6 @@ export function buildCiQuotaMap(
       total_baseline_quota: 0,
       known_used_quota: 0,
       known_remaining_quota: 0,
-      gross_quota_total: 0,
-      gross_quota_remaining: 0,
-      gross_quota_used: 0,
-      pool_abundance_factor: 1.0,
       total_dispatches: 0,
       total_active_jobs: 0,
       combined_share_pct: 0,
@@ -657,21 +652,6 @@ export function buildCiQuotaMap(
     cur.total_active_jobs += entry.active_count;
     cur.combined_share_pct = Number((cur.combined_share_pct + entry.effective_share_pct).toFixed(2));
     byProviderMap.set(entry.provider, cur);
-  }
-  for (const cur of byProviderMap.values()) {
-    cur.gross_quota_total = cur.total_baseline_quota;
-    cur.gross_quota_remaining = cur.known_remaining_quota;
-    cur.gross_quota_used = cur.known_used_quota;
-    if (cur.eligible_accounts > 1) {
-      const ratioBonus =
-        cur.total_baseline_quota > 0 && cur.accounts_with_known_remaining > 0
-          ? 0.05 * Math.max(0, Math.min(1, cur.known_remaining_quota / cur.total_baseline_quota))
-          : 0;
-      cur.pool_abundance_factor = Math.min(
-        1.6,
-        Number((1 + 0.18 * Math.log2(cur.eligible_accounts) + ratioBonus).toFixed(4))
-      );
-    }
   }
 
   const eligibleEntries = entries.filter((e) => e.eligible && e.weight > 0);

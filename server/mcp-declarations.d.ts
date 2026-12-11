@@ -99,14 +99,4 @@ declare module '*.mjs' {
   export const addAttachedCapability: (item: any) => any;
   export const addScriptNode: (item: any) => any;
   export const addTaskStep: (item: any) => any;
-  export const parseStructuredDecompositionContract: (rawResponse: any, parentType: string) => any;
-  export const buildHandoffReceiptEnvelope: (params?: any) => any;
-  export const clampInt: (value: unknown, min: number, max: number, fallback: number) => number;
-  export const validateDecompositionFlow: (parentType: string, flow: any) => any;
-  export const rankIntelligenceCandidates: (requirement: any, candidates?: any[], now?: number) => any[];
-  export const resolveEffectiveSocketRequirement: (socket: any, socketsByKey?: Map<string, any>) => any;
-  export const claimWorkSocketAtomically: (options?: any) => Promise<any>;
-  export const commitWorkSocketOutcome: (options?: any) => Promise<any>;
-  export const openControlPlaneLedger: (env?: any, fetcher?: any) => Promise<any>;
-  export const listAvailableModelsForSocket: (args?: any, context?: any) => Promise<any>;
 }

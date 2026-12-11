@@ -9,12 +9,6 @@ import { createSubstrateEventsResponse } from './server/supabaseRealtimeBridge.t
 import { canonicalizeAppUrl, createAtaxWorkerRegistry } from './server/ataxWorkerRegistry';
 import { buildWorkerRuntimeHeartbeatMetadata } from './server/ataxWorkerBalancer';
 import { executeAtaxWorkTrigger, spawnAndRoamAgents, syncInferenceCapacity } from './server/ataxInferenceTrickle';
-import {
-  executeTargetedAgentHandoff,
-  runPeriodicAttendanceCycle,
-  type PeriodicAttendanceOptions,
-  type TargetedHandoffTriggerPayload,
-} from './server/agentHandoffRunner';
 import { executeStoredTaskWorkflow } from './server/taskWorkflowService.ts';
 import { inspectSupabaseConnection, createVaultService } from './server/supabaseVault.ts';
 import { handleConsentApi, renderConsentPage } from './server/oauthConsent.ts';
@@ -148,7 +142,6 @@ export function createDashboardWorker(
   return {
     async scheduled(_controller: ScheduledController, env: Record<string, unknown> = {}, _ctx?: ExecutionContext) {
       if (String(env.APP_URL || '').trim()) await ensureWorkerRegistered(env);
-      await runPeriodicAttendanceCycle(env, { maxAgents: 2, maxCyclesPerAgent: 5, triggerSource: 'cron_scheduled' }).catch(() => undefined);
       await spawnAndRoamAgents(env, { maxAgents: 3, maxCyclesPerAgent: 5 }).catch(() => undefined);
     },
     async fetch(request: Request, env: Record<string, unknown> = {}, ctx?: unknown) {
@@ -228,10 +221,6 @@ export function createDashboardWorker(
             settingsFactory(env as Record<string, string | undefined>).authenticated(request),
           __spawnAndRoamAgents: (opts: { maxAgents?: number; maxCyclesPerAgent?: number } = {}) =>
             spawnAndRoamAgents(env, opts),
-          __handoffExecuteImmediate: (handoffPayload: TargetedHandoffTriggerPayload) =>
-            executeTargetedAgentHandoff(env, handoffPayload),
-          __handoffPeriodicAttend: (opts: PeriodicAttendanceOptions = {}) =>
-            runPeriodicAttendanceCycle(env, opts),
           __executeTaskWorkflow: (opts: {
             taskId: string;
             onlyStepId?: string | null;

@@ -1,0 +1,944 @@
+import {loadMcpRuntimeConfig} from './ledger-config.mjs';
+import {githubTools, githubGuide} from './github-tools.mjs';
+import {githubCodespacesTools} from './github-codespaces-tools.mjs';
+import {providerTools,isOwnerPrincipal} from './provider-accounts.mjs';
+import {neonTools} from './neon-tools.mjs';
+import {vercelTools} from './vercel-tools.mjs';
+import {supabaseTools} from './supabase-tools.mjs';
+import {browserTools} from './browser-tools.mjs';
+import {gmailTools} from './gmail-tools.mjs';
+import {verificationTools} from './verification-tools.mjs';
+import {computeTools} from './compute-tools.mjs';
+import {localWorkerTools, ataxRemoteTools} from './local-worker-tools.mjs';
+import {handleLocalWorkerRequest} from './local-worker-routes.mjs';
+import {appRunnerTools} from './app-runner-tools.mjs';
+import {inferenceTools} from './inference-tools.mjs';
+import {agentHandoffTools} from './agent-handoff-tools.mjs';
+import {createConfiguredSocketWorker} from './socket-worker.mjs';
+import {visualTools, visualResourceDefs} from './visual-tools.mjs';
+import {skillTools} from './skill-tools.mjs';
+import {unifiedTools} from './unified-tools.mjs';
+import {capabilityTools} from './capability-tools.mjs';
+import {codeExecutionTools} from './code-execution-tools.mjs';
+import {themeTools, THEME_PACK_GUIDE} from './theme-tools.mjs';
+import {domainSpaceTools} from './domain-space-tools.mjs';
+import {contextTools} from './context-tools.mjs';
+import {requestOrchestrationTool, requestCommitTool} from './request-orchestration.mjs';
+import {attachContextRef} from './context-contract.mjs';
+import {registerActionContext} from './context-service.mjs';
+import {createModuleTools} from './module-tools.mjs';
+import {getVisualState, getWorkingBrain,
+  getWorkingBrainSummary, listWorkingBrains, getWorkingBrainActiveContext, buildActionMatchedCortexContext, routeWorkingBrainMounts, listBrains, listWorkingBrainHistory, collectGlobalPromotions} from './visual-store.mjs';
+import {createNodeOrchestrator} from './node-orchestrator.mjs';
+import {DUAL_MODALITY_INSTRUCTIONS, withPreemptiveGuidance} from './preemptive-guidance.mjs';
+/** ATAX MCP adapter: stateless JSON-RPC 2.0 / Streamable HTTP, no resident agents. */
+const PROTOCOL = '2025-06-18';
+const SUPPORTED = new Set(['2025-11-25', '2025-06-18', '2025-03-26']);
+const MAX_BODY_BYTES = 1024 * 1024;
+const JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
+const encoder = new TextEncoder();
+const isObj = x => x !== null && typeof x === 'object' && !Array.isArray(x);
+const one = (description, properties, required = []) => ({
+  type: 'object', properties, required, additionalProperties: false,
+});
+const S = {
+  text: (description, maxLength = 256) => ({ type: 'string', description, minLength: 1, maxLength }),
+  json: (description) => ({ description }),
+  int: (description, min = 1, max = 3600) => ({ type: 'integer', minimum: min, maximum: max, description }),
+  bool: description => ({ type: 'boolean', description }),
+};
+const tool = (name, description, scope, inputSchema, invoke) => ({name, description, scope, inputSchema, invoke});
+const getOrchestrator = (db, env) => {
+  if (env?.__orchestrator) return env.__orchestrator;
+  const orch = createNodeOrchestrator({ db });
+  if (env && typeof env === 'object') env.__orchestrator = orch;
+  return orch;
+};
+const ATAX_INTRO_DOCUMENTATION = {
+  title: 'ATAX agent orientation',
+  version: 4,
+  purpose: 'ATAX is a persistent state and governance substrate for externally created, transient agents. Supabase is canonical durable state; ATAX does not spawn or schedule agents.',
+  architecture: {
+    substrate: 'Supabase stores canonical systems, goals, tasks, dependencies, constraints, memories, skills, evidence, work priority and verification state. Chat history is not durable state.',
+    multiBrain: 'Long-Term Brains are durable reusable context snapshots. Working Brains are persistent, user-named workspaces (each with a mandatory human-readable name and topic description) shared across MCP clients for a subject. Select the user-specified or high-confidence matching Working Brain, mount applicable Long-Term Brains into it, work there, and consolidate verified durable discoveries back into the appropriate Long-Term Brain.',
+    execution: 'Agents are created externally. Incoming agents hydrate context and skills, resolve applicable work, execute externally, persist evidence, obtain independent verification, reassess, and leave.',
+  },
+  firstContact: [
+    'Inspect available Working Brains (atax_visual_brain_working_list or _cortex.availableWorkingBrains) before interpreting or acting on a turn.',
+    'If the user has not specified which Working Brain/workspace to use, ask the user which Working Brain to use—unless you can determine with high confidence from their prompt which Working Brain matches (state it and call atax_visual_brain_working_select).',
+    'Read this orientation and hydrate the selected Working Brain and mounted Long-Term Brains.',
+    'Call atax_domain_space_wake with the current request to retrieve applicable global context/rules, guardrails, failures, open/blocked work, Visions/Goals and capabilities.',
+    'Call atax_domain_space_context_pack for focused high-dimensional context; discover and load only the relevant canonical skills.',
+    'Resolve the relevant System/Brain and existing Vision/Goal/Task structure before deciding whether the turn is conversational or requires work.',
+  ],
+  brainDesign: [
+    'Treat Brain creation as both semantic knowledge architecture and human-readable canvas design.',
+    'Create meaningful Vision/Goal/Task hierarchy where warranted; use focused titled sticky notes for distinct facts, decisions, constraints and questions.',
+    'Create labeled group boxes for major domains, useful explicit relationships, consistent semantic tags, provenance and confidence.',
+    'Arrange a readable non-overlapping layout and independently inspect the saved Brain definition, nodes, notes, groups, relationships, scope and Working Brain mount state.',
+    'Distinguish verified facts from user-provided claims, hypotheses and unknowns.',
+  ],
+  progressiveDisclosure: {
+    intro: 'This document and atax://documentation/intro provide concise static orientation.',
+    systemPrompt: 'Call atax_client_system_prompt_get (or read atax://documentation/system-prompt) to obtain a ready-to-copy system prompt for any MCP client.',
+    currentGuidance: 'Read atax://guidance/preemptive when the next strategic move is unclear. Guidance is durable navigational state and should not be repeatedly dumped into ordinary responses.',
+    operationDocs: 'Before unfamiliar or mutating operations, inspect the registered module operation, its schema and operation-specific guidance. Load only the relevant skill or supporting documentation.',
+  },
+  privateCi: 'Use the agent own container for development and local checks. For private-target remote CI, prefer ATAX FMRL disposable public bridge, poll to terminal state, and independently verify deletion/404. Never execute private target code in ATAX or private-repository GitHub Actions.',
+};
+
+function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
+  const workingBrains = listWorkingBrains();
+  const activeWb = workingBrains.find((w) => w.isActive) || workingBrains[0] || null;
+  const longTermBrains = listBrains();
+  const { globalContext = [], globalRules = [] } = collectGlobalPromotions();
+  const isCompact = format === 'compact';
+  const targetLabel = clientName ? `${clientName} (MCP Client)` : 'MCP Client';
+
+  const wbLines = workingBrains.length > 0
+    ? workingBrains.map((wb) => {
+        const desc = wb.description ? ` — ${wb.description}` : '';
+        const activeTag = wb.isActive ? ' [ACTIVE]' : '';
+        return `- **${wb.name}**${activeTag}${desc}`;
+      }).join('\n')
+    : '- (No named Working Brains created yet; ask the user to name one or create one with `atax_visual_brain_working_create`.)';
+
+  const ltLines = longTermBrains.length > 0
+    ? longTermBrains.slice(0, 12).map((b) => `- **${b.name}**${b.description ? ` — ${b.description}` : ''}`).join('\n')
+    : '- (None)';
+
+  const globalRuleLines = globalRules.length > 0
+    ? globalRules.map((r) => `- ${r.ruleText}${r.label ? ` (${r.label})` : ''}`).join('\n')
+    : '- Follow all guardrails returned by `atax_domain_space_wake` and `atax_domain_space_global_inspect`.';
+
+  const globalCtxLines = globalContext.length > 0
+    ? globalContext.map((c) => `- ${c.label ? `**${c.label}**: ` : ''}${c.excerpt}`).join('\n')
+    : '- (No global context excerpts promoted yet.)';
+
+  const sections = [
+    `# ATAX System Instructions for ${targetLabel}`,
+    '',
+    '## 1. What ATAX Is',
+    'ATAX is your persistent state, multi-brain semantic memory, and governance substrate. Chat history is ephemeral; ATAX (backed by Supabase) is the canonical durable source of truth. ATAX does not spawn or schedule agents—you execute externally, persist evidence, and verify results.',
+    '',
+    '## 2. Persistent Working Brains (Workspaces) & Long-Term Brains',
+    '- **Working Brains** are **persistent, user-named workspaces** (each with a mandatory human-readable `name` and topic `description`). Different MCP clients (e.g., Gemini, ChatGPT, Claude) can work on the **same** Working Brain across sessions.',
+    '- **Long-Term Brains** are durable reusable context snapshots mounted (`+add` / `-subtract`) into a Working Brain.',
+    '',
+    '## 3. Mandatory First-Contact & Workspace Selection Protocol',
+    'Before interpreting or acting on any turn (including greetings or clarifications):',
+    '1. **List Working Brains**: Inspect available Working Brains via `atax_visual_brain_working_list` (in `atax_module_visions`).',
+    '2. **Select Workspace (Ask Unless High Confidence)**:',
+    '   - If the user named a Working Brain, select it with `atax_visual_brain_working_select`.',
+    '   - If the user did **not** specify a Working Brain, check their prompt against the Working Brains\' names and descriptions. **Only** auto-select if it is a high-confidence match (and state which workspace you selected).',
+    '   - Otherwise, **ask the user** which Working Brain/workspace to use (listing available names and descriptions, or offering to create a new named Working Brain via `atax_visual_brain_working_create` with a `name` and `description`).',
+    '3. **Hydrate**: Read `atax_intro_documentation`, call `atax_domain_space_wake` for guardrails, global rules/context, and open work, and call `atax_domain_space_context_pack` for focused task context.',
+    '',
+    '## 4. Current Working Brains Snapshot (Query Live for Updates)',
+    wbLines,
+    '',
+    '## 5. Active Global Rules & Context',
+    '### Global Rules',
+    globalRuleLines,
+  ];
+
+  if (!isCompact) {
+    sections.push(
+      '',
+      '### Global Context',
+      globalCtxLines,
+      '',
+      '### Available Long-Term Brains',
+      ltLines,
+      '',
+      '## 6. Execution, Brain Design & Verification Rules',
+      '- Reuse existing `System -> Vision -> Goal -> Task` structure before creating new nodes.',
+      '- When creating or expanding a Brain, design both semantic structure (tags, provenance, confidence) and a clean, non-overlapping visual canvas (titled sticky notes, labeled group boxes, explicit edges).',
+      '- Separate verified repository/tool facts from user-stated claims and unknowns.',
+      '- Never claim a file, PR, CI check, or Brain element was created, updated, or verified without re-reading the saved state from ATAX.',
+      '',
+      '## 7. Active Second Brain (`_cortex` & `_guidance`) Proactive Persistence',
+      '- Every non-meta MCP tool response includes action-matched `_cortex` context (`activeRuleSets`, `activeMemories`, `activeVisions`, `matchedCapabilities`) and proactive `_cortex.brainActions` + `_guidance.memoryPrompts`.',
+      '- Treat `_cortex.brainActions` as high-signal persistence prompts: store verified discoveries/decisions with `atax_domain_space_memory_store`, record errors or dead-ends immediately with `atax_domain_space_record_failure`, consolidate Working Brain findings via `atax_visual_brain_working_consolidate`, and create or promote a new Brain (`atax_visual_brain_working_create` / `atax_visual_brain_working_promote`) when an uncaptured topic emerges.',
+    );
+  }
+
+  return {
+    title: 'ATAX MCP Client System Instructions',
+    version: 1,
+    format: isCompact ? 'compact' : 'full',
+    clientName: clientName || null,
+    activeWorkingBrainId: activeWb?.id || null,
+    workingBrainsCount: workingBrains.length,
+    workingBrains: workingBrains.map((w) => ({
+      id: w.id,
+      name: w.name,
+      description: w.description || '',
+      isActive: Boolean(w.isActive),
+    })),
+    globalContextCount: globalContext.length,
+    globalRulesCount: globalRules.length,
+    systemPrompt: sections.join('\n'),
+  };
+}
+
+const TOOLS = [...computeTools, ...ataxRemoteTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...agentHandoffTools, ...unifiedTools,
+
+  tool('atax_intro_documentation', 'Read the concise current ATAX operating orientation and mandatory first-contact protocol.', 'atax:read', one('intro', {}), () => ATAX_INTRO_DOCUMENTATION),
+  tool('atax_client_system_prompt_get', 'Generate a ready-to-copy system prompt / memory instructions for any MCP client (explaining ATAX, workspace selection rules, first-contact hydration, and active global rules).', 'atax:read', one('client system prompt', {
+    format: { type: 'string', enum: ['full', 'compact'], description: 'Prompt detail level (default full)' },
+    client_name: S.text('Optional target MCP client name (e.g. Gemini, ChatGPT, Claude)', 80),
+  }), (a) => buildClientSystemPrompt({ format: a.format || 'full', clientName: a.client_name || null })),
+  tool('atax_upsert_node', 'Create or update any WorkNode (vision, goal, or task). Visions and goals with autoDecompose=true immediately dispatch background decomposition.', 'atax:write', one('upsert node', {
+    id: S.text('Optional existing WorkNode UUID to update', 36),
+    nodeKey: S.text('Optional readable WorkNode key', 160),
+    level: { type: 'string', enum: ['vision', 'goal', 'task'], description: 'Node hierarchy level' },
+    parentId: S.text('Optional parent WorkNode UUID', 36),
+    systemKey: S.text('Canonical System key (defaults to atax)', 120),
+    title: S.text('Node title', 240),
+    description: S.text('Node description', 4000),
+    status: { type: 'string', enum: ['draft', 'decomposing', 'ready', 'in_progress', 'completed', 'blocked', 'failed'] },
+    autoDecompose: S.bool('Automatically enqueue/dispatch internal agent decomposition for vision/goal nodes (default true)'),
+    metadata: { type: 'object', description: 'Optional structured metadata' },
+  }, ['level']), (a, db, p, ctx) => getOrchestrator(db, ctx?.env).upsertNode({...a, autoDecompose:false}, p.id)),
+
+  tool('atax_query_graph', 'Query the unified WorkNode tree, available work sockets, and rolled-up bottom-level implementation metrics.', 'atax:read', one('query graph', {
+    rootId: S.text('Optional root WorkNode UUID to scope subtree', 36),
+    level: { type: 'string', enum: ['vision', 'goal', 'task'], description: 'Optional level filter' },
+    includeSockets: S.bool('Include ready work sockets in response (default true)'),
+  }), (a, db, _p, ctx) => getOrchestrator(db, ctx?.env).queryGraph(a)),
+
+  tool('atax_claim_socket', 'Atomically claim the next ready work socket (either a node-splitting decompose job or a leaf execute task) for imperative execution.', 'atax:write', one('claim socket', {
+    level: { type: 'string', enum: ['vision', 'goal', 'task'], description: 'Optional level filter' },
+    leaseSeconds: S.int('Lease length in seconds (30..900)', 30, 900),
+  }), (a, db, p, ctx) => getOrchestrator(db, ctx?.env).claimSocket(a, p.id)),
+
+  tool('atax_commit_socket', 'Commit completed leaf task results or newly subdivided childNodes for a claimed socket and trigger bottom-up parent progress rollup.', 'atax:write', one('commit socket', {
+    nodeId: S.text('Claimed WorkNode UUID', 36),
+    claimToken: S.text('Active fencing claim UUID', 36),
+    status: { type: 'string', enum: ['completed', 'blocked', 'failed'], description: 'Terminal/release status for leaf execution (default completed)' },
+    result: { type: 'object', description: 'Structured execution output for leaf tasks' },
+    evidence: { type: 'array', maxItems: 50, items: { type: 'object' }, description: 'Verification evidence items' },
+    childNodes: { type: 'array', maxItems: 20, items: { type: 'object' }, description: 'Subdivided child nodes when committing a decompose socket' },
+  }, ['nodeId', 'claimToken']), (a, db, p, ctx) => getOrchestrator(db, ctx?.env).commitSocket(a, p.id)),
+
+  tool('atax_admin_sweep', 'Manually trigger an immediate internal agent inference sweep outside the 4-hour cron schedule.', 'atax:write', one('admin sweep', {
+    limit: S.int('Maximum queued sockets to dispatch (1..50)', 1, 50),
+  }), async (a, db, _p, ctx) => {
+    const sweep = await getOrchestrator(db, ctx?.env).adminSweep(a);
+    if (typeof ctx?.env?.__spawnAndRoamAgents === 'function') {
+      const agentRoam = await ctx.env.__spawnAndRoamAgents({ maxAgents: 3, maxCyclesPerAgent: 5 }).catch((err) => ({
+        spawned: 0,
+        error: err instanceof Error ? err.message : 'Agent roam failed',
+      }));
+      return { ...sweep, agentRoam };
+    }
+    return sweep;
+  }),
+
+  tool('atax_agents_spawn', 'Manually spawn UnboundAgents to roam the Visions graph, bind to closest WorkSockets, execute, unbind, and repeat outside the 4-hour cron schedule.', 'atax:write', one('spawn agents', {
+    maxAgents: S.int('Maximum UnboundAgents to spawn (1..10)', 1, 10),
+    maxCyclesPerAgent: S.int('Maximum WorkSocket cycles per agent (1..10)', 1, 10),
+  }), async (a, db, _p, ctx) => {
+    if (typeof ctx?.env?.__spawnAndRoamAgents === 'function') {
+      return ctx.env.__spawnAndRoamAgents({
+        maxAgents: a.maxAgents ?? 3,
+        maxCyclesPerAgent: a.maxCyclesPerAgent ?? 5,
+      });
+    }
+    return getOrchestrator(db, ctx?.env).adminSweep({ limit: a.maxAgents ?? 10 });
+  }),
+
+  tool('atax_skills_search', 'Search live canonical skill registry by term (omit query to list all active skills)', 'atax:read', one('find skills',{query:S.text('Skill name, slug, or keyword (optional)',120)}, []), async (a,db) => {
+    const q = typeof a?.query === 'string' ? a.query.trim() : '';
+    const fetchCatalog = async () => {
+      try {
+        const rows = await db.request('skills?select=id,slug,name,description,status,current_version_id&status=eq.active&limit=200');
+        if (Array.isArray(rows)) return rows;
+        if (Array.isArray(rows?.value)) return rows.value;
+      } catch {}
+      try {
+        const rows = await db.rpc('atax_mcp_skills_catalog_v1', {});
+        if (Array.isArray(rows)) return rows;
+        if (Array.isArray(rows?.value)) return rows.value;
+      } catch {}
+      return [];
+    };
+    if (!q) {
+      const catalog = await fetchCatalog();
+      return { value: catalog, count: catalog.length, mode: 'catalog' };
+    }
+    const direct = await db.skills(q);
+    const directRows = Array.isArray(direct) ? direct : (Array.isArray(direct?.value) ? direct.value : []);
+    if (directRows.length > 0) return direct;
+    const catalog = await fetchCatalog();
+    const tokens = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const matched = catalog.filter((item) => {
+      const hay = [item?.slug, item?.name, item?.description].filter(Boolean).join(' ').toLowerCase();
+      return tokens.some((t) => hay.includes(t));
+    });
+    return { value: matched, count: matched.length, query: q, fallbackCatalogMatch: matched.length > 0 };
+  }),
+  tool('atax_skill_get', 'Fetch the current published canonical instructions of a skill', 'atax:read', one('read skill',{slug:S.text('Skill slug',120)}, ['slug']), (a,db) => db.skill(a.slug)),
+];
+TOOLS.push(...githubTools,...githubCodespacesTools,...providerTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...gmailTools,...verificationTools,...visualTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools,...contextTools,requestOrchestrationTool,requestCommitTool);
+const byName = new Map(TOOLS.map(t=>[t.name,t]));
+const resourceDefs = [
+  {uri:'atax://documentation/intro',name:'ATAX agent introduction',mimeType:'application/json',description:'Concise strategy-first operating manual for agents'},
+  {uri:'atax://documentation/system-prompt',name:'ATAX client system prompt',mimeType:'application/json',description:'Ready-to-copy system instructions for MCP clients including workspace selection and global rules'},
+  {uri:'atax://guidance/preemptive',name:'ATAX preemptive guidance',mimeType:'application/json',description:'On-demand current strategic guidance; intentionally not injected into ordinary tool responses'},
+  {uri:'atax://context/overview',name:'Canonical ATAX context',mimeType:'application/json',description:'Live Supabase context and current work'},
+  {uri:'atax://goals/overview',name:'Goal and task ledger',mimeType:'application/json',description:'Live canonical goal/task graph'},
+  {uri:'atax://skills/catalog',name:'Active skills catalogue',mimeType:'application/json',description:'Canonical Supabase skills registry'},
+  {uri:'atax://guides/github-workflows',name:'ATAX GitHub repository and disposable FMRL workflows',mimeType:'application/json',description:'Choose permanent repositories or auto-disposed FMRL control-plane dispatch; security and verification rules'},
+  {uri:'atax://guides/theme-packs',name:'ATAX theme-pack creation guide',mimeType:'application/json',description:'Deterministic theme-pack folder structure, required roles, sprite/SVG/font formats, and MCP upload workflow'},
+  ...visualResourceDefs,
+];
+const safeHeaders = {'cache-control':'no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'"};
+function json(value,status=200,extra={}) { return new Response(JSON.stringify(value),{status,headers:{...safeHeaders,'content-type':'application/json; charset=utf-8',...extra}}); }
+const err=(id,code,message,data)=>({jsonrpc:'2.0',id,error:{code,message,...(data?{data}: {})}});
+const ok=(id,result)=>({jsonrpc:'2.0',id,result});
+const timingEq=(a,b)=>{if(a.length!==b.length)return false;let v=0;for(let i=0;i<a.length;i++)v|=a[i]^b[i];return v===0};
+const bytesFromB64Url=value=>{if(!/^[\w-]+$/.test(value))throw new Error('Invalid base64url');const raw=value.replace(/-/g,'+').replace(/_/g,'/');return Uint8Array.from(atob(raw.padEnd(Math.ceil(raw.length/4)*4,'=')),c=>c.charCodeAt(0));};
+const jwtBody=value=>JSON.parse(new TextDecoder().decode(bytesFromB64Url(value)));
+function audienceIncludes(aud, expected){
+  const expectedList=String(expected||'').split(/[\s,]+/).filter(Boolean);
+  if(!expectedList.length)return false;
+  if(typeof aud==='string')return expectedList.includes(aud);
+  return Array.isArray(aud)&&aud.some(item=>typeof item==='string'&&expectedList.includes(item));
+}
+function findMatchingJwk(jwks, head){
+  return Array.isArray(jwks?.keys)?jwks.keys.find(k=>k.kid===head.kid&&(!k.alg||k.alg===head.alg)&&(!k.use||k.use==='sig')&&(
+    (head.alg==='RS256'&&k.kty==='RSA')||
+    (head.alg==='EdDSA'&&k.kty==='OKP'&&k.crv==='Ed25519')||
+    (head.alg==='ES256'&&k.kty==='EC'&&k.crv==='P-256')
+  )):null;
+}
+async function resolveJwk(jwksUrl, head, fetcher, jwksCache){
+  const cacheKey=jwksUrl.toString();
+  const cached=jwksCache?.get(cacheKey);
+  if(cached && (Date.now()-cached.fetchedAt)<JWKS_CACHE_TTL_MS){
+    const hit=findMatchingJwk(cached.jwks,head);
+    if(hit)return hit;
+  }
+  const response=await fetcher(cacheKey,{redirect:'manual',headers:{accept:'application/json'}});
+  if(!response.ok)return null;
+  const jwks=await response.json();
+  if(jwksCache && Array.isArray(jwks?.keys)){
+    jwksCache.set(cacheKey,{jwks,fetchedAt:Date.now()});
+  }
+  return findMatchingJwk(jwks,head);
+}
+function scrubSecrets(text, env){
+  let clean=String(text);
+  for(const [key,val] of Object.entries(env||{})){
+    if(typeof val!=='string'||val.length<12)continue;
+    if(key==='FRNES_COMPUTE_ACCOUNTS_JSON'||key==='AI_INFERENCE_ACCOUNTS_JSON'||key==='MCP_UNIFIED_ACCOUNTS_JSON'){
+      try{
+        const parsed=JSON.parse(val);
+        if(Array.isArray(parsed)){
+          for(const item of parsed){
+            if(item&&typeof item.token==='string'&&item.token.length>=12){
+              clean=clean.split(item.token).join('[REDACTED]');
+            }
+          }
+        }
+      }catch{}
+      continue;
+    }
+    if(key.startsWith('GH_KEY_')||key.startsWith('GH_TOKEN_')||key.startsWith('CF_KEY_')||key.startsWith('CF_USER_TOKEN_')||key.startsWith('CLOUDFLARE_TOKEN_')||
+       key.startsWith('NEON_KEY_')||key.startsWith('NEON_TOKEN_')||key.startsWith('VERCEL_KEY_')||key.startsWith('VERCEL_TOKEN_')||
+       key.startsWith('SUPABASE_KEY_')||key.startsWith('SUPABASE_ACCESS_TOKEN_')||
+       key.startsWith('GITLAB_KEY_')||key.startsWith('GITLAB_TOKEN_')||
+       key.startsWith('CIRCLECI_KEY_')||key.startsWith('CIRCLECI_TOKEN_')||
+       key.startsWith('AZURE_DEVOPS_KEY_')||key.startsWith('AZURE_DEVOPS_TOKEN_')||
+       key.startsWith('BITBUCKET_KEY_')||key.startsWith('BITBUCKET_TOKEN_')||
+       key.startsWith('GOOGLE_CLOUD_KEY_')||key.startsWith('GOOGLE_CLOUD_TOKEN_')||
+       key.startsWith('GMAIL_KEY_')||key.startsWith('GMAIL_TOKEN_')||
+       key.startsWith('META_KEY_')||key.startsWith('META_TOKEN_')||
+       key.startsWith('MODAL_KEY_')||key.startsWith('MODAL_TOKEN_')||
+       key.startsWith('BLAXEL_KEY_')||key.startsWith('BLAXEL_TOKEN_')||
+       key.startsWith('DAYTONA_KEY_')||key.startsWith('DAYTONA_TOKEN_')||
+       key.startsWith('E2B_KEY_')||key.startsWith('E2B_TOKEN_')||
+       key.startsWith('SNAPDEPLOY_KEY_')||key.startsWith('SNAPDEPLOY_TOKEN_')||
+       key.startsWith('TURSO_KEY_')||key.startsWith('TURSO_TOKEN_')||
+       key.startsWith('ORACLE_CLOUD_KEY_')||key.startsWith('ORACLE_CLOUD_TOKEN_')||
+       key.startsWith('OCI_KEY_')||key.startsWith('OCI_TOKEN_')||
+       key.startsWith('CAPABILITY_AUTH_')||
+       key==='CODESPACES_EXEC_BRIDGE_TOKEN'||
+       key.startsWith('FRNES_KEY_')||key.startsWith('AI_KEY_')||key==='FRNES_SERVICE_TOKEN'||
+       key==='ATAX_SUPABASE_SECRET_KEY'||key==='SUPABASE_SERVICE_ROLE_KEY'||key==='SUPABASE_SECRET_KEY'||key==='MCP_SHARED_TOKEN_SHA256'||key==='ATAX_LOCAL_WORKER_TOKEN_SHA256'||key==='ATAX_LOCAL_WORKER_TOKEN'){
+      clean=clean.split(val).join('[REDACTED]');
+    }
+  }
+  return clean;
+}
+async function authenticate(request,env, fetcher=fetch, jwksCache=null){
+  const header=request.headers.get('authorization')||'';
+  if(!/^Bearer [\x21-\x7E]{12,8192}$/.test(header))return null;
+  const token=header.slice(7);
+  if(env.MCP_SHARED_TOKEN_SHA256){
+    const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',encoder.encode(token)));
+    const target=String(env.MCP_SHARED_TOKEN_SHA256).toLowerCase();
+    if(/^[a-f0-9]{64}$/.test(target)&&timingEq(digest,Uint8Array.from(target.match(/../g),x=>parseInt(x,16)))){
+      const id=String(env.MCP_SHARED_SUBJECT||'atax-mcp-operator');
+      if(!/^[\w.@:-]{3,120}$/.test(id))throw new Error('Invalid configured subject');
+      const rawClientId=String(request.headers.get('x-atax-client-id')||'').trim();
+      const clientId=/^[A-Za-z0-9_.:-]{1,120}$/.test(rawClientId)?rawClientId:'';
+      return {id,clientId,authMethod:'shared',scopes:new Set(String(env.MCP_SHARED_SCOPES||'atax:read').split(/\s+/))};
+    }
+  }
+  if(!env.MCP_AUTH_JWKS_URL||!env.MCP_AUTH_ISSUER||!env.MCP_AUTH_AUDIENCE)return null;
+  const parts=token.split('.'); if(parts.length!==3)return null;
+  let head,claims;
+  try {head=jwtBody(parts[0]);claims=jwtBody(parts[1]);}catch{return null;}
+  // Phase 2: Accept RFC 9068 at+jwt tokens as well as standard Supabase OAuth 2.1 JWT access tokens (typ='JWT').
+  // azp / client_id are validated when present; Supabase OAuth uses client_id and may omit azp.
+  if(!isObj(head)||!isObj(claims)||(head.typ!==undefined&&!/^(at\+)?jwt$/i.test(String(head.typ)))||!['RS256','EdDSA','ES256'].includes(head.alg)||typeof head.kid!=='string'){console.warn('[mcp:auth] bad_header',{typ:head?.typ,alg:head?.alg,hasKid:typeof head?.kid});return null;}
+  if(claims.azp!==undefined&&(typeof claims.azp!=='string'||!/^[A-Za-z0-9_.:-]{3,160}$/.test(claims.azp))){console.warn('[mcp:auth] bad_azp');return null;}
+  if(claims.client_id!==undefined&&(typeof claims.client_id!=='string'||!/^[A-Za-z0-9_.:-]{3,160}$/.test(claims.client_id))){console.warn('[mcp:auth] bad_client_id');return null;}
+  const now=Math.floor(Date.now()/1000);
+  const resourceUrl=new URL('/mcp',request.url).toString();
+  // Phase 2: MCP_AUTH_AUDIENCE may be 'authenticated' (Supabase OAuth default), the MCP endpoint URL,
+  // or a space/comma-separated list of accepted audiences. Also accept the RFC 8707 resource URL.
+  if(claims.iss!==env.MCP_AUTH_ISSUER){console.warn('[mcp:auth] iss_mismatch',{iss:claims.iss,expected:env.MCP_AUTH_ISSUER});return null;}
+  if(!audienceIncludes(claims.aud,env.MCP_AUTH_AUDIENCE)&&!audienceIncludes(claims.aud,resourceUrl)){console.warn('[mcp:auth] aud_mismatch',{aud:claims.aud,expected:env.MCP_AUTH_AUDIENCE,resourceUrl});return null;}
+  if(!Number.isFinite(claims.exp)||claims.exp<=now){console.warn('[mcp:auth] expired');return null;}
+  if(claims.nbf!==undefined&&(!Number.isFinite(claims.nbf)||claims.nbf>now+30)){console.warn('[mcp:auth] nbf_future');return null;}
+  if(typeof claims.sub!=='string'||!/^[\w.@:-]{3,120}$/.test(claims.sub)){console.warn('[mcp:auth] bad_sub');return null;}
+  const jwksUrl=new URL(env.MCP_AUTH_JWKS_URL);
+  if(jwksUrl.protocol!=='https:'||!jwksUrl.hostname||jwksUrl.username||jwksUrl.password)return null;
+  const issuer=new URL(env.MCP_AUTH_ISSUER);if(issuer.protocol!=='https:')return null;
+  const jwk=await resolveJwk(jwksUrl,head,fetcher,jwksCache);
+  if(!jwk){console.warn('[mcp:auth] jwk_not_found',{kid:head.kid,alg:head.alg});return null;}
+  try{
+    const algorithm=head.alg==='RS256'?{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'}:
+      head.alg==='EdDSA'?{name:'Ed25519'}:{name:'ECDSA',namedCurve:'P-256'};
+    const verifyParams=head.alg==='ES256'?{name:'ECDSA',hash:'SHA-256'}:algorithm;
+    const key=await crypto.subtle.importKey('jwk',jwk,algorithm,false,['verify']);
+    const valid=await crypto.subtle.verify(verifyParams,key,bytesFromB64Url(parts[2]),encoder.encode(parts[0]+'.'+parts[1]));
+    if(!valid){console.warn('[mcp:auth] sig_invalid',{kid:head.kid,alg:head.alg});return null;}
+  }catch(e){console.warn('[mcp:auth] verify_err',e instanceof Error?e.message:'err');return null;}
+  const scopes=new Set(String(claims.scope||'').split(/\s+/).filter(Boolean));
+  // OAuth server scopes (openid/profile/offline_access) are not ATAX capabilities.
+  // Only a pinned OAuth owner subject may receive capabilities defined by server policy.
+  // Never map all authenticated issuer accounts to the owner or verifier role.
+  if(claims.sub===String(env.MCP_ATAX_OWNER_JWT_SUBJECT||'') &&
+     typeof env.MCP_ATAX_OWNER_JWT_SUBJECT==='string' &&
+     env.MCP_ATAX_OWNER_JWT_SUBJECT.length>=3 &&
+     env.MCP_AUTH_OWNER_SCOPES) {
+    for(const scope of String(env.MCP_AUTH_OWNER_SCOPES).split(/\s+/)) {
+      if(/^atax:(read|write|verify|github:read|github:create|cloudflare:read|neon:read|neon:write|vercel:read|vercel:write|supabase:read|supabase:write|fmrl:execute)$/.test(scope))scopes.add(scope);
+    }
+  }
+  // ATAX cares about authorized work, not which app supplies the external agent.
+  // Per-task claim tokens enforce ownership without naming Claude or Gemini.
+  const clientId=typeof claims.client_id==='string'&&claims.client_id?claims.client_id:(typeof claims.azp==='string'?claims.azp:'');
+  return {id:claims.sub,clientId,authMethod:'jwt',scopes};
+}
+function allowedOrigin(req, env){
+  const origin=req.headers.get('origin'); if(!origin)return true;
+  const allowed=String(env.MCP_ALLOWED_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean);
+  return allowed.includes(origin);
+}
+function allowedScope(principal,scope){return principal.scopes.has(scope)||principal.scopes.has('atax:admin');}
+const canonicalOwner=(principal,env)=>isOwnerPrincipal(env,principal);
+function toolAllowed(principal,env,tool){
+  // This personal server never delegates provider secrets or privileged ledger RPCs.
+  return canonicalOwner(principal,env) && allowedScope(principal,tool.scope);
+}
+function supabase(env){
+  if(!env?.__ledgerDb)throw Error('Canonical Supabase ledger unavailable');
+  return env.__ledgerDb;
+}
+const GUIDANCE_UPDATE_DEBOUNCE_MS = 15_000;
+const _guidanceUpdateDebounce = new Map();
+const GUIDANCE_SKIP_TOOLS = new Set([
+  'operations.list',
+  'state.get',
+  'atax_preemptive_guidance_get',
+  'atax_intro_documentation',
+  'atax_client_system_prompt_get',
+]);
+
+function schedulePreemptiveGuidanceUpdate({ db, fetcher, principal, toolName, modality, summary, context, execCtx, env, force = false }) {
+  const allowRemote = fetcher === fetch || fetcher === DEFAULT_FETCHER || Boolean(env?.__enableDurableContextInTest);
+  if (!allowRemote || !db || typeof db.rpc !== 'function' || !principal?.id) return;
+  if (!toolName || GUIDANCE_SKIP_TOOLS.has(toolName)) return;
+  const now = Date.now();
+  const key = String(principal.id);
+  const prev = _guidanceUpdateDebounce.get(key);
+  if (!force && prev && prev.modality === modality && (now - prev.ts) < GUIDANCE_UPDATE_DEBOUNCE_MS) {
+    return;
+  }
+  if (_guidanceUpdateDebounce.size >= 64) _guidanceUpdateDebounce.clear();
+  _guidanceUpdateDebounce.set(key, { ts: now, modality, toolName });
+
+  const task = Promise.resolve()
+    .then(() =>
+      db.rpc('atax_mcp_preemptive_guidance_update_v1', {
+        owner_subject_in: principal.id,
+        tool_name_in: toolName,
+        action_summary_in: String(summary || `${toolName} completed`).slice(0, 480),
+        context_in: context || {},
+      }),
+    )
+    .catch((e) => {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (!/not mocked|unhandled rpc|unexpected rpc/i.test(msg)) {
+        console.warn('[mcp:guidance:update]', msg);
+      }
+    });
+
+  if (typeof execCtx?.waitUntil === 'function') {
+    execCtx.waitUntil(task);
+    return task;
+  }
+  if (env?.__awaitGuidanceUpdateForTest === true) {
+    return task;
+  }
+  return undefined;
+}
+
+async function runCall(name,args,principal,env,fetcher,options={}){
+  const match=byName.get(name);
+  if(!match)return {isError:true,content:[{type:'text',text:'Unknown tool'}]};
+  if(!toolAllowed(principal,env,match))return {isError:true,content:[{type:'text',text:'Principal or scope not authorized for this tool'}]};
+  if(!isObj(args))return {isError:true,content:[{type:'text',text:'Tool arguments must be an object'}]};
+  const schema=match.inputSchema;
+  for(const field of schema.required||[]){if(args[field]===undefined)return {isError:true,content:[{type:'text',text:'Missing required argument: '+field}]};}
+  for(const [key,val] of Object.entries(args)){
+    const spec=schema.properties[key]; if(!spec)return {isError:true,content:[{type:'text',text:'Unexpected argument: '+key}]};
+    if(spec.type==='string'&&(typeof val!=='string'||val.length<(spec.minLength??0)||val.length>(spec.maxLength??Infinity)))return {isError:true,content:[{type:'text',text:'Invalid string: '+key}]};
+    if(spec.type==='integer'&&(!Number.isInteger(val)||val<(spec.minimum??-Infinity)||val>(spec.maximum??Infinity)))return {isError:true,content:[{type:'text',text:'Invalid integer: '+key}]};
+    if(spec.type==='number'&&(typeof val!=='number'||!Number.isFinite(val)||val<(spec.minimum??-Infinity)||val>(spec.maximum??Infinity)))return {isError:true,content:[{type:'text',text:'Invalid number: '+key}]};
+    if(spec.type==='boolean'&&typeof val!=='boolean')return {isError:true,content:[{type:'text',text:'Invalid boolean: '+key}]};
+    if(spec.type==='array'&&(!Array.isArray(val)||val.length>(spec.maxItems??Infinity)||val.length<(spec.minItems??0)||val.some(x=>(spec.items?.type==='string'&&(typeof x!=='string'||x.length<(spec.items.minLength??0)||x.length>(spec.items.maxLength??Infinity)))||(spec.items?.type==='object'&&!isObj(x)))))return {isError:true,content:[{type:'text',text:'Invalid array: '+key}]};
+    if(spec.type==='object'&&!isObj(val))return {isError:true,content:[{type:'text',text:'Invalid object: '+key}]};
+    if(spec.enum&&!spec.enum.includes(val))return {isError:true,content:[{type:'text',text:'Unsupported value: '+key}]};
+  }
+  const effectiveToolName = (name.startsWith('atax_module_') && typeof args?.operation === 'string' && args.operation.trim())
+    ? args.operation.trim()
+    : name;
+  const effectiveArgs = (name.startsWith('atax_module_') && isObj(args?.input)) ? args.input : args;
+  const executionCtx = options?.executionCtx ?? options?.execCtx ?? env?.__executionCtx ?? null;
+  const execCtx = executionCtx;
+  let db = null;
+  try{
+    db=supabase(env,fetcher);
+    const result=await match.invoke(args,db,principal,{env,fetcher,executionCtx});
+    if (options && options.skipEnvelope === true) {
+      if (result && typeof result === 'object' && result.isError === true) return result;
+      return { structuredContent: { result } };
+    }
+    if (result && typeof result === 'object' && result.isError === true && Array.isArray(result.content)) {
+      const errText = result.content.map((c) => (typeof c?.text === 'string' ? c.text : '')).filter(Boolean).join(' ') || 'Operation returned error';
+      const safeErrText = scrubSecrets(errText, env).slice(0, 480);
+      let errCortexState = null;
+      try {
+        errCortexState = {
+          workingBrain: getWorkingBrainSummary(),
+          workingBrains: listWorkingBrains(),
+          workingBrainContext: null,
+          actionMatchedContext: buildActionMatchedCortexContext({ toolName: effectiveToolName, args: effectiveArgs, result: { error: safeErrText } }, { maxPerCategory: 3 }),
+          routingSummary: null,
+          brains: listBrains(),
+          episodicHistoryCount: listWorkingBrainHistory().length,
+        };
+      } catch {
+        errCortexState = null;
+      }
+      const errWrapped = withPreemptiveGuidance(
+        effectiveToolName,
+        effectiveArgs,
+        { isError: true, error: safeErrText },
+        { cortexState: errCortexState, errorInfo: { message: safeErrText, statusCode: 400 } },
+      );
+      const pending = schedulePreemptiveGuidanceUpdate({
+        db,
+        fetcher,
+        principal,
+        toolName: effectiveToolName,
+        modality: errWrapped._guidance?.modality || 'error_recovery_and_memory',
+        summary: `FAILED: ${safeErrText}`,
+        context: { scope: match.scope, error: true, workingBrainId: errCortexState?.workingBrain?.id || null },
+        execCtx,
+        env,
+        force: true,
+      });
+      if (pending && env?.__awaitGuidanceUpdateForTest === true) await pending;
+      return {
+        ...result,
+        structuredContent: {
+          ...(result.structuredContent || {}),
+          _guidance: errWrapped._guidance,
+          ...(errWrapped._cortex ? { _cortex: errWrapped._cortex } : {}),
+        },
+      };
+    }
+    let queueState = (name === 'atax_query_graph' || (result && typeof result === 'object' && result.metrics && typeof result.metrics === 'object'))
+      ? result
+      : {};
+    if (!queueState?.metrics) {
+      const orch = env?.__orchestrator;
+      if (orch && !orch._useRemoteRpc?.()) {
+        queueState = await orch.queryGraph({ includeSockets: false });
+      } else if (['atax_upsert_node', 'atax_claim_socket', 'atax_commit_socket', 'atax_admin_sweep'].includes(name)) {
+        try {
+          queueState = await getOrchestrator(db, env).queryGraph({ includeSockets: false });
+        } catch {
+          queueState = {};
+        }
+      }
+    }
+    let cortexState = null;
+    try {
+      const isLightweightMetaOp =
+        effectiveToolName === 'operations.list' ||
+        effectiveToolName === 'state.get';
+      const isVisionOrBrainOp =
+        !isLightweightMetaOp &&
+        (effectiveToolName.startsWith('atax_visual_') ||
+          effectiveToolName.startsWith('atax_domain_space_') ||
+          effectiveToolName === 'atax_module_visions');
+      const skipAutoRoute =
+        !isVisionOrBrainOp ||
+        effectiveToolName === 'atax_visual_brain_working_eject' ||
+        effectiveToolName === 'atax_visual_brain_working_unmount' ||
+        effectiveToolName === 'atax_visual_brain_working_route' ||
+        effectiveToolName === 'atax_visual_brain_working_consolidate' ||
+        effectiveToolName === 'atax_visual_brain_working_select' ||
+        effectiveToolName === 'atax_visual_brain_working_create' ||
+        effectiveToolName === 'atax_visual_brain_working_list' ||
+        effectiveToolName === 'atax_visual_brain_working_update';
+      const routingSummary = !skipAutoRoute
+        ? routeWorkingBrainMounts({ args: effectiveArgs }, { persist: true })
+        : null;
+      const actionMatchedContext = !isLightweightMetaOp
+        ? buildActionMatchedCortexContext(
+            { toolName: effectiveToolName, args: effectiveArgs, result },
+            { maxPerCategory: 4 },
+          )
+        : null;
+      cortexState = {
+        workingBrain: getWorkingBrainSummary(),
+        workingBrains: listWorkingBrains(),
+        workingBrainContext: isVisionOrBrainOp
+          ? getWorkingBrainActiveContext({ persist: false })
+          : null,
+        actionMatchedContext,
+        routingSummary,
+        brains: listBrains(),
+        episodicHistoryCount: listWorkingBrainHistory().length,
+      };
+    } catch {
+      cortexState = null;
+    }
+    const wrapped = withPreemptiveGuidance(effectiveToolName, effectiveArgs, result, { queueState, cortexState });
+    let payloadWithRef = wrapped.payload;
+    const isEligibleForAutoContextRef =
+      effectiveToolName !== 'operations.list' &&
+      effectiveToolName !== 'state.get' &&
+      effectiveToolName !== 'atax_context_get' &&
+      effectiveToolName !== 'atax_context_action_register' &&
+      !payloadWithRef?.context_ref;
+    if (isEligibleForAutoContextRef && principal?.id) {
+      try {
+        const registered = await registerActionContext({
+          actionName: effectiveToolName,
+          actionResult: result,
+          actionArgs: effectiveArgs,
+          workingBrainId: cortexState?.workingBrain?.id || null,
+          principal,
+          db: (fetcher === fetch || fetcher === DEFAULT_FETCHER || Boolean(env?.__enableDurableContextInTest)) && db && typeof db.rpc === 'function' ? db : null,
+          env,
+        });
+        payloadWithRef = attachContextRef(payloadWithRef, registered.context_ref);
+      } catch (ctxErr) {
+        console.warn('[mcp:context:register]', ctxErr instanceof Error ? ctxErr.message : String(ctxErr));
+      }
+    }
+    const guidanceUpdateTask = schedulePreemptiveGuidanceUpdate({
+      db,
+      fetcher,
+      principal,
+      toolName: effectiveToolName,
+      modality: wrapped._guidance?.modality || 'active_second_brain',
+      summary: wrapped._guidance?.systemNotice || `${effectiveToolName} completed`,
+      context: {
+        scope: match.scope,
+        modality: wrapped._guidance?.modality || 'active_second_brain',
+        workingBrainId: cortexState?.workingBrain?.id || null,
+        recommendedNextCalls: (wrapped._guidance?.recommendedNextCalls || []).slice(0, 3),
+        error: false,
+      },
+      execCtx,
+      env,
+      force: false,
+    });
+    if (guidanceUpdateTask && env?.__awaitGuidanceUpdateForTest === true) {
+      await guidanceUpdateTask;
+    }
+    const rawText=JSON.stringify(payloadWithRef);
+    const safeText=scrubSecrets(rawText,env);
+    const safePayload=safeText===rawText?payloadWithRef:JSON.parse(safeText);
+    const {_guidance: safeGuidance, _cortex: safeCortex, ...safeResult} = safePayload;
+    return {
+      content:[{type:'text',text:safeText}],
+      structuredContent:{result:safeResult,_guidance:safeGuidance,...(safeCortex?{_cortex:safeCortex}:{})},
+    };
+  }
+  catch(err){
+    const rawMessage=err instanceof Error?err.message:String(err||'Canonical operation denied or unavailable');
+    const safeMessage=scrubSecrets(rawMessage,env).slice(0,500)||'Canonical operation denied or unavailable';
+    let errCortexState = null;
+    try {
+      errCortexState = {
+        workingBrain: getWorkingBrainSummary(),
+        workingBrains: listWorkingBrains(),
+        workingBrainContext: null,
+        actionMatchedContext: buildActionMatchedCortexContext({ toolName: effectiveToolName, args: effectiveArgs, result: { error: safeMessage } }, { maxPerCategory: 3 }),
+        routingSummary: null,
+        brains: listBrains(),
+        episodicHistoryCount: listWorkingBrainHistory().length,
+      };
+    } catch {
+      errCortexState = null;
+    }
+    const errWrapped = withPreemptiveGuidance(
+      effectiveToolName,
+      effectiveArgs,
+      { isError: true, error: safeMessage },
+      { cortexState: errCortexState, errorInfo: { message: safeMessage, statusCode: 500 } },
+    );
+    const pending = schedulePreemptiveGuidanceUpdate({
+      db,
+      fetcher,
+      principal,
+      toolName: effectiveToolName,
+      modality: 'error_recovery_and_memory',
+      summary: 'FAILED: ' + safeMessage,
+      context: { scope: match.scope, error: true, workingBrainId: errCortexState?.workingBrain?.id || null },
+      execCtx,
+      env,
+      force: true,
+    });
+    if (pending && env?.__awaitGuidanceUpdateForTest === true) {
+      await pending;
+    }
+    return {
+      isError:true,
+      content:[{type:'text',text:safeMessage}],
+      structuredContent:{
+        result:{isError:true,error:safeMessage},
+        _guidance:errWrapped._guidance,
+        ...(errWrapped._cortex?{_cortex:errWrapped._cortex}:{}),
+      },
+    };
+  }
+}
+const MODULE_TOOLS = createModuleTools({
+  tools: TOOLS,
+  invokeTool: runCall,
+  canUseScope: (principal, scope) => allowedScope(principal, scope),
+});
+for (const moduleTool of MODULE_TOOLS) byName.set(moduleTool.name, moduleTool);
+function activePublicTools(env) {
+  if (env?.MCP_TOOL_SURFACE === 'legacy') {
+    return TOOLS.filter((entry) => !['atax_agents_spawn', 'atax_admin_sweep'].includes(entry.name));
+  }
+  return MODULE_TOOLS;
+}
+
+async function routeRpc(msg,principal,env,fetcher,ctx=null){
+  if(!isObj(msg)||msg.jsonrpc!=='2.0'||(msg.id!==undefined && !(typeof msg.id==='number'||typeof msg.id==='string'||msg.id===null)))return err(null,-32600,'Invalid request');
+  const id=msg.id??null;
+  if(typeof msg.method!=='string')return err(id,-32600,'Invalid method');
+  if(msg.method.startsWith('notifications/'))return undefined;
+  if(msg.id===undefined)return undefined;
+  const params=msg.params??{};
+  if(!isObj(params))return err(id,-32602,'Params must be an object');
+  if(msg.method==='initialize'){
+    const negotiated=typeof params.protocolVersion==='string'&&SUPPORTED.has(params.protocolVersion)?params.protocolVersion:PROTOCOL;
+    return ok(id,{protocolVersion:negotiated,capabilities:{tools:{listChanged:false},resources:{listChanged:false},prompts:{listChanged:false}},serverInfo:{name:'atax-mcp',version:'2.0.0'},instructions:DUAL_MODALITY_INSTRUCTIONS});
+  }
+  if(msg.method==='ping')return ok(id,{});
+  if(msg.method==='tools/list')return ok(id,{tools:activePublicTools(env).filter(t=>toolAllowed(principal,env,t)).map(({name,description,inputSchema})=>({name,description,inputSchema}))});
+  if(msg.method==='tools/call'){
+    if(typeof params.name!=='string')return err(id,-32602,'Missing tool name');
+    const callable = activePublicTools(env).some((entry) => entry.name === params.name);
+    if(!callable)return ok(id,{isError:true,content:[{type:'text',text:'Unknown tool'}]});
+    return ok(id,await runCall(params.name,params.arguments??{},principal,env,fetcher,{execCtx:ctx,executionCtx:ctx}));
+  }
+  if(msg.method==='resources/list')return ok(id,{resources:canonicalOwner(principal,env)?resourceDefs:[]});
+  if(msg.method==='resources/templates/list')return ok(id,{resourceTemplates:canonicalOwner(principal,env)?[{uriTemplate:'atax://skills/{slug}',name:'Canonical skill instructions',description:'Current published Supabase skill version',mimeType:'application/json'}]:[]});
+  if(msg.method==='resources/read'){
+    if(typeof params.uri!=='string')return err(id,-32602,'Resource URI required');
+    if(!canonicalOwner(principal,env)||!allowedScope(principal,'atax:read'))return err(id,-32003,'Canonical ATAX owner and read scope required');
+    try {
+      const db=supabase(env,fetcher);
+      let result;
+      if(params.uri==='atax://context/overview')result=await db.rpc('agent_context_overview',{});
+      else if(params.uri==='atax://goals/overview')result=await db.rpc('goal_ledger_overview',{tags_in:null});
+      else if(params.uri==='atax://documentation/intro')result=ATAX_INTRO_DOCUMENTATION;
+      else if(params.uri==='atax://documentation/system-prompt')result=buildClientSystemPrompt({format:'full'});
+      else if(params.uri==='atax://guidance/preemptive')result=await db.rpc('atax_mcp_preemptive_guidance_get_v1',{owner_subject_in:principal.id});
+      else if(params.uri==='atax://guides/github-workflows')result=githubGuide;
+      else if(params.uri==='atax://guides/theme-packs')result=THEME_PACK_GUIDE;
+      else if(params.uri==='atax://skills/catalog')result=await db.request('skills?select=id,slug,name,description,status,current_version_id&status=eq.active&limit=200');
+      else if(params.uri==='atax://visual/state')result=getVisualState();
+      else if(params.uri==='atax://visual/summary'){
+        const vState=getVisualState();
+        result={
+          updatedAt:vState.updatedAt,
+          stickyNotesCount:vState.stickyNotes.length,
+          groupBoxesCount:vState.groupBoxes.length,
+          branchingNodesCount:vState.branchingNodes.length,
+          customEdgesCount:vState.customEdges.length,
+          customDomainNodesCount:vState.customDomainNodes.length,
+          objectVariablesCount:(vState.objectVariables||[]).length,
+          fieldBreakNodesCount:(vState.fieldBreakNodes||[]).length,
+          evalNodesCount:(vState.evalNodes||[]).length,
+          attachedCapabilitiesCount:(vState.attachedCapabilities||[]).length,
+          workflowsCount:(vState.workflows||[]).length,
+          positionedNodesCount:Object.values(vState.savedPositions).reduce((acc,scope)=>acc+Object.keys(scope).length,0),
+        };
+      }
+      else if(params.uri==='atax://workflows/list'){
+        const vState=getVisualState();
+        result={workflows:vState.workflows||[],count:(vState.workflows||[]).length};
+      }
+      else if(/^atax:\/\/skills\/[a-z0-9-]+$/.test(params.uri))result=await db.skill(params.uri.slice('atax://skills/'.length));
+      else return err(id,-32002,'Unknown resource URI');
+      return ok(id,{contents:[{uri:params.uri,mimeType:'application/json',text:JSON.stringify(result)}]});
+    }catch{return err(id,-32001,'Canonical resource denied or unavailable');}
+  }
+  if(msg.method==='prompts/list')return ok(id,{prompts:canonicalOwner(principal,env)?[
+    {name:'atax-introduction',description:'Orient an agent to ATAX strategic planning, graph navigation and on-demand preemptive guidance',arguments:[]},
+    {name:'atax-system-prompt',description:'Ready-to-copy system instructions for configuring an MCP client with ATAX',arguments:[]},
+    {name:'atax-github-workflow',description:'Guide for permanent GitHub repository creation and disposable FMRL private CI',arguments:[]},
+    {name:'atax-theme-pack',description:'Guide an AI agent through creating and storing a complete ATAX theme pack in Supabase Storage',arguments:[]}
+  ]:[]});
+  if(msg.method==='prompts/get'){
+    if(!canonicalOwner(principal,env))return err(id,-32003,'Canonical ATAX owner required');
+    if(params.name==='atax-introduction')return ok(id,{description:ATAX_INTRO_DOCUMENTATION.title,messages:[{role:'user',content:{type:'text',text:JSON.stringify(ATAX_INTRO_DOCUMENTATION)}}]});
+    if(params.name==='atax-system-prompt')return ok(id,{description:'ATAX MCP Client System Instructions',messages:[{role:'user',content:{type:'text',text:buildClientSystemPrompt({format:'full'}).systemPrompt}}]});
+    if(params.name==='atax-theme-pack')return ok(id,{description:THEME_PACK_GUIDE.title,messages:[{role:'user',content:{type:'text',text:JSON.stringify(THEME_PACK_GUIDE)}}]});
+    if(params.name!=='atax-github-workflow')return err(id,-32602,'Unknown prompt');
+    return ok(id,{description:githubGuide.title,messages:[{role:'user',content:{type:'text',text:JSON.stringify(githubGuide)}}]});
+  }
+  return err(id,-32601,'Method not found');
+}
+const DEFAULT_FETCHER=(u,i)=>fetch(u,i);
+export function createHandler(fetcher=DEFAULT_FETCHER,configLoader=loadMcpRuntimeConfig){
+  const jwksCache=new Map();
+  async function dispatch(req,env={},ctx=null){
+    const url=new URL(req.url);
+    if(url.pathname==='/health'&&req.method==='GET')return json({service:'atax-mcp',status:'ok',protocol:PROTOCOL,databaseTransport:'supabase-data-api'});
+    // Claude/Gemini connector discovery: HEAD /mcp -> 200 (server reachability probe)
+    if(url.pathname==='/mcp'&&req.method==='HEAD')return new Response(null,{status:200,headers:{...safeHeaders,'allow':'POST, GET, HEAD, OPTIONS'}});
+    if((url.pathname==='/.well-known/oauth-protected-resource'||url.pathname==='/.well-known/oauth-protected-resource/mcp')&&(req.method==='GET'||req.method==='HEAD')){
+      const resource=new URL('/mcp',req.url).toString();
+      const server=String(env.MCP_AUTH_AUTHORIZATION_SERVER||env.MCP_AUTH_ISSUER||'').trim();
+      const metadata={
+        resource,
+        authorization_servers:server?[server]:[],
+        bearer_methods_supported:['header'],
+        scopes_supported:['openid','profile','email','offline_access'],
+        resource_documentation:new URL('/health',req.url).toString(),
+      };
+      if(server){
+        try{
+          const issuerUrl=new URL(server);
+          if(issuerUrl.protocol==='https:'){
+            const basePath=issuerUrl.pathname.replace(/\/+$/,'');
+            metadata.registration_endpoint=new URL(`${basePath}/oauth/clients/register`,issuerUrl.origin).toString();
+          }
+        }catch{/* invalid server URL — omit registration_endpoint */}
+      }
+      if(req.method==='HEAD')return new Response(null,{status:200,headers:safeHeaders});
+      return json(metadata);
+    }
+    if((url.pathname==='/.well-known/oauth-authorization-server'||url.pathname==='/.well-known/oauth-authorization-server/mcp'||url.pathname==='/.well-known/openid-configuration')&&(req.method==='GET'||req.method==='HEAD')){
+      const server=String(env.MCP_AUTH_AUTHORIZATION_SERVER||env.MCP_AUTH_ISSUER||'').trim();
+      if(!server)return json({error:'Authorization server not configured'},404);
+      if(req.method==='HEAD')return new Response(null,{status:200,headers:safeHeaders});
+      try{
+        const issuerUrl=new URL(server);
+        if(issuerUrl.protocol!=='https:')return json({error:'Authorization server must be HTTPS'},400);
+        const basePath=issuerUrl.pathname.replace(/\/+$/,'');
+        const candidates=[
+          new URL(`${basePath}/.well-known/openid-configuration`,issuerUrl.origin).toString(),
+          ...(basePath?[
+            new URL(`${basePath}/.well-known/oauth-authorization-server`,issuerUrl.origin).toString(),
+            new URL('/.well-known/openid-configuration',issuerUrl.origin).toString(),
+          ]:[]),
+        ];
+        for(const discoveryUrl of candidates){
+          try{
+            const disc=await fetcher(discoveryUrl,{redirect:'follow',headers:{accept:'application/json'}});
+            if(disc.ok){
+              const data=await disc.json();
+              return json(data);
+            }
+          }catch{/* try next discovery URL candidate */}
+        }
+        return json({error:'Authorization server discovery unavailable'},502);
+      }catch{return json({error:'Authorization server discovery failed'},502);}
+    }
+    if(url.pathname==='/api/remote'||url.pathname.startsWith('/api/remote/')||url.pathname==='/api/local-workers'||url.pathname.startsWith('/api/local-workers/')){
+      return handleLocalWorkerRequest(req,env,fetcher,authenticate,jwksCache);
+    }
+    if(url.pathname==='/socket'){
+      if(req.method==='OPTIONS')return new Response(null,{status:204,headers:{...safeHeaders,allow:'POST, OPTIONS'}});
+      if(!allowedOrigin(req,env))return json({error:'Origin forbidden'},403);
+      const socketWorker=createConfiguredSocketWorker(env,fetcher);
+      return socketWorker.fetch(req);
+    }
+    if(url.pathname!=='/mcp')return json({error:'Not found'},404);
+    if(!allowedOrigin(req,env))return json({error:'Origin forbidden'},403);
+    if(req.method==='OPTIONS')return new Response(null,{status:204,headers:{...safeHeaders,allow:'POST, GET, HEAD, OPTIONS'}});
+    if(!['POST','GET','DELETE'].includes(req.method))return json({error:'Method not allowed'},405,{allow:'POST, GET, HEAD'});
+    if(!env.__ledgerDb||!(env.MCP_SHARED_TOKEN_SHA256||env.MCP_AUTH_JWKS_URL))return json({error:'ATAX MCP not configured'},503);
+    let principal;try{principal=await authenticate(req,env,fetcher,jwksCache);}catch(e){console.error('[mcp:auth:exception]',e instanceof Error?e.message:String(e));return json({error:'Authentication unavailable'},503);}
+    if(!principal)return json({error:'Unauthorized'},401,{'www-authenticate':'Bearer resource_metadata="'+new URL('/.well-known/oauth-protected-resource/mcp',req.url).toString()+'"'});
+    if(req.method==='GET')return json({error:'Stateless MCP endpoint does not support standalone SSE'},405,{allow:'POST'});
+    if(req.method==='DELETE')return json({error:'No sessions to terminate'},405,{allow:'POST'});
+    if(!req.headers.get('content-type')?.toLowerCase().startsWith('application/json'))return json({error:'Content-Type must be application/json'},415);
+    const length=Number(req.headers.get('content-length')||0);if(length>MAX_BODY_BYTES)return json({error:'Request too large'},413);
+    let body;try{const source=await req.text();if(encoder.encode(source).length>MAX_BODY_BYTES)return json({error:'Request too large'},413);body=JSON.parse(source);}catch{return json(err(null,-32700,'Parse error'),400);}
+    if(Array.isArray(body)&&body.length===0)return json(err(null,-32600,'Empty JSON-RPC batch'),400);
+    const batch=Array.isArray(body)?body:[body];if(batch.length>30)return json(err(null,-32600,'Too many batch requests'),400);
+    const results=[];for(const msg of batch){const reply=await routeRpc(msg,principal,env,fetcher,ctx);if(reply!==undefined)results.push(reply);}
+    if(!results.length)return new Response(null,{status:202,headers:safeHeaders});
+    return json(Array.isArray(body)?results:results[0]);
+  }
+  return async (req,bootstrapEnv={},ctx=null)=>{
+    const path=new URL(req.url).pathname;
+    let env={};
+    if(path==='/mcp'||path==='/socket'||path==='/api/local-workers'||path.startsWith('/api/local-workers/')||path==='/api/remote'||path.startsWith('/api/remote/')||path==='/.well-known/oauth-protected-resource'||
+       path==='/.well-known/oauth-protected-resource/mcp'||path==='/.well-known/oauth-authorization-server'||
+       path==='/.well-known/oauth-authorization-server/mcp'||path==='/.well-known/openid-configuration'){
+      try{
+        env=await configLoader(bootstrapEnv);
+        for(const hook of ['__spawnAndRoamAgents','__executeTaskWorkflow','__isSettingsSessionAuthenticated','__handoffExecuteImmediate','__handoffPeriodicAttend','__handoffEnqueueTrigger','__handoffGetStatus']){
+          if(typeof bootstrapEnv?.[hook]==='function')env[hook]=bootstrapEnv[hook];
+        }
+      }
+      catch(err){console.error('[worker:configLoader]', err);return json({error:'ATAX MCP not configured'},503);}
+    }
+    const response=await dispatch(req,env,ctx);
+    console.log('[mcp:req]',req.method,path,response.status);
+    const origin=req.headers.get('origin');
+    if(!origin||!allowedOrigin(req,env))return response;
+    const headers=new Headers(response.headers);
+    headers.set('Access-Control-Allow-Origin',origin);
+    headers.set('Access-Control-Allow-Methods','POST, GET, OPTIONS');
+    headers.set('Access-Control-Allow-Headers','Authorization, Content-Type, Mcp-Protocol-Version, Mcp-Session-Id, X-Atax-Client-Id');
+    headers.set('Access-Control-Max-Age','600');
+    headers.set('Vary','Origin');
+    return new Response(response.body,{status:response.status,headers});
+  };
+}
+export { routeRpc, authenticate, TOOLS, byName };
+export default {fetch:createHandler()};

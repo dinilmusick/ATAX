@@ -1,20 +1,41 @@
 /**
  * Preemptive Documentation Middleware, Cortex Brain Context-Push Engine & Dual-Modality Server Instructions.
  * Wraps every MCP tool response with:
- *   - `_guidance`: dynamic workflow instructions tailored to the exact inner operation and live queue
- *   - `_cortex`: live Working Brain state (mounts, weights, masks, warped tags), task-matched
- *     Long-Term Brain recommendations, and domain workflow hints so MCP clients always connect
- *     with the right Brain and capabilities for their task.
+ *   - `_guidance`: action-aware next-tool recommendations, pre-filled argument hints, and proactive memory prompts
+ *   - `_cortex`: live Working Brain state, revision-cached action-matched rule sets/memories/visions/capabilities,
+ *     Long-Term Brain resonance recommendations, and proactive `brainActions` for saving discoveries, failures,
+ *     consolidations, and emerging topic Brains.
  */
 
 export const DUAL_MODALITY_INSTRUCTIONS =
   'ATAX is persistent state and governance for externally created, transient agents; it does not spawn or schedule agents. Supabase is the canonical durable substrate; chat history is not canonical. ' +
   'FIRST CONTACT & WORKSPACE SELECTION: Working Brains are persistent, user-named workspaces (each with a mandatory human-readable name and topic description) shared across MCP clients. On connect or first contact, inspect available Working Brains (via _cortex.availableWorkingBrains or atax_visual_brain_working_list). If the user has not specified which Working Brain to use, ask the user which workspace to use—unless you can determine with high confidence from their prompt which Working Brain matches (in which case state it and select it via atax_visual_brain_working_select). Then hydrate the selected Working Brain: read atax_intro_documentation, call atax_domain_space_wake for applicable global/workspace guardrails and open work, and call atax_domain_space_context_pack for focused task context. Discover and load only relevant skills. Use atax_client_system_prompt_get when the user wants a copy-pasteable system prompt for their client. ' +
   'MULTI-BRAIN MODEL: Long-Term Brains are durable reusable context snapshots; Working Brains are persistent user-named topic workspaces. Select the right Working Brain, mount applicable Long-Term Brains into it, perform work there, and consolidate verified durable discoveries back into the appropriate Long-Term Brain. ' +
+  'ACTIVE SECOND BRAIN & PROACTIVE MEMORY: Every non-meta MCP tool response includes action-matched `_cortex` context (`activeRuleSets`, `activeMemories`, `activeVisions`, `matchedCapabilities`) and proactive `_cortex.brainActions` + `_guidance.memoryPrompts`. Treat `_cortex.brainActions` as high-signal persistence prompts: store verified discoveries/decisions via `atax_domain_space_memory_store`, record errors/dead-ends immediately via `atax_domain_space_record_failure`, consolidate Working Brain findings via `atax_visual_brain_working_consolidate`, and create or promote a new Brain (`atax_visual_brain_working_create` / `atax_visual_brain_working_promote`) when an uncaptured topic cluster emerges. ' +
   'WORK MODEL: resolve existing System → Vision → Goal → Task structure; reuse before creating. ATAX does not spawn/schedule agents. The incoming agent executes externally, persists evidence, obtains independent verification, and reassesses. Follow current registered work modalities and skill instructions; never assume deprecated WorkNode/socket operations are current. ' +
   'BRAIN DESIGN: when creating or materially expanding a Brain, build both semantic structure and a human-readable canvas: meaningful Vision/Goal/Task hierarchy, focused titled sticky notes, labeled group boxes, explicit useful relationships, semantic tags, provenance/confidence, readable non-overlapping layout. Inspect the saved Brain definition and graph after changes; successful insertion alone is not verification. ' +
   'PROGRESSIVE DISCLOSURE: this initialization message is intentionally compact. Read atax://documentation/intro for the static orientation; read atax://guidance/preemptive when the next strategic move is unclear; use operation-specific module documentation/schema before unfamiliar or mutating operations. Do not expect a deprecated atax_preemptive_guidance_get tool. ' +
   'Every response may include compact _guidance and task-relevant _cortex context. Treat these as navigational hints; verify authoritative state through the corresponding ATAX read operations.';
+
+const META_OPS = new Set([
+  'operations.list',
+  'state.get',
+  'atax_intro_documentation',
+  'atax_client_system_prompt_get',
+  'atax_context_get',
+  'atax_context_action_register',
+]);
+
+const MEMORY_WRITE_OPS = new Set([
+  'atax_domain_space_memory_store',
+  'atax_domain_space_record_failure',
+  'atax_visual_sticky_note_create',
+  'atax_visual_sticky_note_update',
+  'atax_visual_brain_working_consolidate',
+  'atax_visual_brain_working_promote',
+  'atax_visual_brain_working_create',
+  'atax_visual_brain_create',
+]);
 
 function safeQueueStats(queueState = {}) {
   const m = queueState?.metrics ?? queueState ?? {};
@@ -53,11 +74,189 @@ function tokenizeTaskSignals(toolName, args = {}) {
   );
 }
 
+function inferProviderFromToolName(toolName = '') {
+  const lower = String(toolName || '').toLowerCase();
+  if (lower.includes('github')) return 'github';
+  if (lower.includes('supabase')) return 'supabase';
+  if (lower.includes('vercel')) return 'vercel';
+  if (lower.includes('neon')) return 'neon';
+  if (lower.includes('cloudflare')) return 'cloudflare';
+  if (lower.includes('gmail')) return 'gmail';
+  if (lower.includes('browser') || lower.includes('probe')) return 'browser_probe';
+  if (lower.includes('compute') || lower.includes('local_worker') || lower.includes('remote_machine') || lower.includes('ci_')) return 'compute';
+  if (lower.includes('skill')) return 'skills';
+  if (lower.includes('workflow')) return 'workflows';
+  if (lower.includes('visual') || lower.includes('domain_space') || lower.includes('brain')) return 'atax_brain';
+  return 'atax_mcp';
+}
+
+function sanitizeErrorSummary(raw) {
+  return String(raw || 'Operation failed')
+    .replace(/Bearer\s+[A-Za-z0-9._\-+/=]{12,}/gi, '[REDACTED]')
+    .replace(/(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}/g, '[REDACTED]')
+    .replace(/sk-[A-Za-z0-9_-]{20,}/g, '[REDACTED]')
+    .replace(/sb_secret_[A-Za-z0-9._-]{16,}/g, '[REDACTED]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 220);
+}
+
+function detectFailureSignal(toolName, result = null, errorInfo = null) {
+  if (errorInfo) {
+    return {
+      failed: true,
+      provider: inferProviderFromToolName(toolName),
+      statusCode: Number(errorInfo.statusCode ?? errorInfo.status_code ?? 500) || 500,
+      summary: sanitizeErrorSummary(errorInfo.message || errorInfo.error || 'Tool invocation threw an error'),
+    };
+  }
+  if (!result || typeof result !== 'object') return { failed: false };
+  const statusCode = Number(result.status_code ?? result.statusCode ?? result.http_status ?? (typeof result.status === 'number' ? result.status : 0));
+  const statusStr = typeof result.status === 'string' ? result.status.toLowerCase() : '';
+  const isFailure =
+    result.isError === true ||
+    result.ok === false ||
+    result.passed === false ||
+    (Number.isFinite(statusCode) && statusCode >= 400) ||
+    statusStr === 'failed' ||
+    statusStr === 'error' ||
+    statusStr === 'blocked';
+  if (!isFailure) return { failed: false };
+  const summary = sanitizeErrorSummary(
+    result.error ||
+    result.message ||
+    result.reason ||
+    (statusStr ? `${toolName} returned status "${statusStr}"` : `${toolName} failed with status ${statusCode || 'error'}`),
+  );
+  return {
+    failed: true,
+    provider: String(result.provider || inferProviderFromToolName(toolName)),
+    statusCode: Number.isFinite(statusCode) && statusCode >= 400 ? statusCode : 500,
+    summary,
+  };
+}
+
+function buildProactiveBrainActions(toolName, args = {}, result = null, cortexState = null, errorInfo = null) {
+  const opName = String(toolName || '').trim();
+  const isMeta = META_OPS.has(opName);
+  const actions = [];
+  const working = cortexState?.workingBrain || null;
+  const actionCtx = cortexState?.actionMatchedContext || null;
+  const failure = detectFailureSignal(opName, result, errorInfo);
+  const signalTags = Array.isArray(actionCtx?.signalTokens) ? actionCtx.signalTokens.slice(0, 5) : [];
+
+  // 1. Failure-memory capture nudge (highest priority)
+  if (failure.failed && opName !== 'atax_domain_space_record_failure') {
+    actions.push({
+      action: 'record_failure',
+      priority: 'high',
+      reason: `Capture this ${failure.provider} failure dead-end in ATAX failure memory so future agents avoid repeating it.`,
+      suggestedCall: {
+        module: 'atax_module_visions',
+        operation: 'atax_domain_space_record_failure',
+        input: {
+          provider: failure.provider,
+          operation: opName,
+          status_code: failure.statusCode,
+          error_summary: failure.summary,
+          tags: Array.from(new Set([failure.provider, ...signalTags])).slice(0, 6),
+        },
+      },
+    });
+  }
+
+  if (isMeta) return actions.slice(0, 3);
+
+  const topBrain = actionCtx?.topResonantBrain || null;
+  const unpromotedTotal = Number(actionCtx?.unpromotedWorkingCount?.total ?? 0);
+
+  // 2. Working Brain accumulation -> consolidate or promote nudge
+  if (unpromotedTotal >= 3 && opName !== 'atax_visual_brain_working_consolidate' && opName !== 'atax_visual_brain_working_promote') {
+    const primaryMount = (working?.mounts || []).find((m) => m.op !== 'subtract') || null;
+    if (primaryMount) {
+      actions.push({
+        action: 'consolidate_working_brain',
+        priority: 'medium',
+        reason: `Working Brain has ${unpromotedTotal} unpromoted item(s). Consolidate verified discoveries into "${primaryMount.name}" or promote to a new Long-Term Brain.`,
+        suggestedCall: {
+          module: 'atax_module_visions',
+          operation: 'atax_visual_brain_working_consolidate',
+          input: { target_brain_id: primaryMount.brainId, dry_run: true },
+        },
+      });
+    } else {
+      actions.push({
+        action: 'promote_working_brain',
+        priority: 'medium',
+        reason: `Working Brain has ${unpromotedTotal} unpromoted item(s) and no mounted Long-Term Brain. Promote this workspace to a reusable Long-Term Brain preset.`,
+        suggestedCall: {
+          module: 'atax_module_visions',
+          operation: 'atax_visual_brain_working_promote',
+          input: { name: `${working?.name || 'Working Brain'} Snapshot`, tags: signalTags.slice(0, 6) },
+        },
+      });
+    }
+  }
+
+  // 3. Save discoveries into matching high-resonance Long-Term Brain
+  if (!failure.failed && !MEMORY_WRITE_OPS.has(opName) && topBrain && topBrain.score >= 3) {
+    actions.push({
+      action: 'store_discovery',
+      priority: 'medium',
+      reason: `High resonance with Brain "${topBrain.name}" (score ${topBrain.score}). Store durable facts, decisions, or invariants discovered from "${opName}".`,
+      suggestedCall: {
+        module: 'atax_module_visions',
+        operation: 'atax_domain_space_memory_store',
+        input: {
+          scope_key: topBrain.scopeKey || working?.scopeKey || 'visions:root',
+          note_type: 'context',
+          domain_tags: Array.from(new Set([...(topBrain.matchedTerms || []), ...signalTags])).slice(0, 6),
+        },
+      },
+    });
+  }
+
+  // 4. Uncaptured / novel topic -> create or promote a dedicated Brain
+  if (!failure.failed && !MEMORY_WRITE_OPS.has(opName) && (!topBrain || topBrain.score === 0) && signalTags.length >= 2) {
+    const topicLabel = signalTags.slice(0, 3).join(' ');
+    actions.push({
+      action: 'create_topic_brain',
+      priority: 'low',
+      reason: `Topic "${topicLabel}" has zero resonance with existing Long-Term Brains. If this is an emerging project/domain, create a dedicated Working Brain or promote it as a new Long-Term Brain.`,
+      suggestedCall: {
+        module: 'atax_module_visions',
+        operation: 'atax_visual_brain_working_create',
+        input: {
+          name: topicLabel.replace(/\b\w/g, (c) => c.toUpperCase()),
+          description: `Workspace for ${topicLabel} discovered during ${opName}.`,
+          tags: signalTags.slice(0, 6),
+        },
+      },
+    });
+  }
+
+  // 5. Repeatable orchestration / CI / deploy / probe chain -> save as Workflow
+  if (!failure.failed && /ci_run|pr_verify|probe_run|fmrl_orchestrate|local_job_submit|deploy/i.test(opName)) {
+    actions.push({
+      action: 'save_workflow',
+      priority: 'low',
+      reason: `If this "${opName}" sequence is repeatable, save it as a reusable ATAX Workflow so future sessions can invoke it directly.`,
+      suggestedCall: {
+        module: 'atax_module_workflows',
+        operation: 'atax_workflow_create',
+        input: { name: `${opName} workflow`, tags: signalTags.slice(0, 5) },
+      },
+    });
+  }
+
+  return actions.slice(0, 3);
+}
+
 /**
- * Builds the proactive `_cortex` context-push envelope from the live Brain store
- * and the current MCP operation/arguments.
+ * Builds the proactive `_cortex` context-push envelope from the live Brain store,
+ * revision-cached action-matched context slice, and the current MCP operation/arguments.
  */
-export function buildCortexContextPush(toolName, args = {}, cortexState = null) {
+export function buildCortexContextPush(toolName, args = {}, cortexState = null, result = null, errorInfo = null) {
   if (!cortexState || typeof cortexState !== 'object') return null;
 
   const working = cortexState.workingBrain || null;
@@ -151,10 +350,27 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null) 
   }
 
   const wbCtx = cortexState.workingBrainContext || null;
+  const actionCtx = cortexState.actionMatchedContext || null;
   const routing = cortexState.routingSummary || null;
+
+  const activeVisions = Array.isArray(wbCtx?.activeVisions) && wbCtx.activeVisions.length > 0
+    ? wbCtx.activeVisions
+    : (Array.isArray(actionCtx?.activeVisions) ? actionCtx.activeVisions : []);
+  const activeMemories = Array.isArray(wbCtx?.activeMemories) && wbCtx.activeMemories.length > 0
+    ? wbCtx.activeMemories
+    : (Array.isArray(actionCtx?.activeMemories) ? actionCtx.activeMemories : []);
+  const activeRuleSets = Array.isArray(wbCtx?.activeRuleSets) && wbCtx.activeRuleSets.length > 0
+    ? wbCtx.activeRuleSets
+    : (Array.isArray(actionCtx?.activeRuleSets) ? actionCtx.activeRuleSets : []);
+  const matchedCapabilities = Array.isArray(actionCtx?.matchedCapabilities) ? actionCtx.matchedCapabilities : [];
+  const contextMode = wbCtx
+    ? 'full_working_brain'
+    : (actionCtx ? 'action_matched' : 'lightweight_meta');
+  const brainActions = buildProactiveBrainActions(toolName, args, result, cortexState, errorInfo);
 
   return {
     activeWorkingBrainId: working?.id || null,
+    contextMode,
     workingBrain: working
       ? {
           id: working.id,
@@ -193,9 +409,10 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null) 
             })),
           warpedTagCount: working.distortion?.pinnedTagCount ?? 0,
           topWarpedTags: (working.distortion?.pinnedTags || []).slice(0, 8),
-          activeVisions: Array.isArray(wbCtx?.activeVisions) ? wbCtx.activeVisions : [],
-          activeMemories: Array.isArray(wbCtx?.activeMemories) ? wbCtx.activeMemories : [],
-          activeRuleSets: Array.isArray(wbCtx?.activeRuleSets) ? wbCtx.activeRuleSets : [],
+          activeVisions,
+          activeMemories,
+          activeRuleSets,
+          matchedCapabilities,
           mountedPresetInfluences: Array.isArray(wbCtx?.mountedPresetInfluences) ? wbCtx.mountedPresetInfluences : [],
           voluntaryWires: Array.isArray(wbCtx?.voluntaryWires) ? wbCtx.voluntaryWires : [],
           proximityEdgeCount: Number(wbCtx?.proximityEdgeCount ?? 0),
@@ -203,6 +420,8 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null) 
           distortedTagRelations: Array.isArray(wbCtx?.distortedTagRelations) ? wbCtx.distortedTagRelations : [],
         }
       : null,
+    matchedCapabilities,
+    brainActions,
     recommendedBrainsToMount: scoredBrains.map((s) => ({
       brainId: s.brain.id,
       name: s.brain.name,
@@ -231,12 +450,53 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null) 
   };
 }
 
-/**
- * Computes dynamic `_guidance` for any MCP tool response.
- */
-export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueState = {}) {
-  const stats = safeQueueStats(queueState);
+function attachMemoryPrompts(guidance, brainActions = []) {
+  if (!Array.isArray(brainActions) || brainActions.length === 0) return guidance;
+  const memoryPrompts = brainActions.slice(0, 3).map((a) => `${a.action}: ${a.reason}`);
+  return { ...guidance, memoryPrompts };
+}
 
+/**
+ * Computes dynamic, action-aware `_guidance` for any MCP tool response.
+ */
+export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueState = {}, cortexState = null, errorInfo = null) {
+  const stats = safeQueueStats(queueState);
+  const failure = detectFailureSignal(toolName, result, errorInfo);
+  const actionCtx = cortexState?.actionMatchedContext || null;
+  const working = cortexState?.workingBrain || null;
+
+  // 1. Failure / Error / Blocked path (always prioritized so agents record dead-ends)
+  if (failure.failed && toolName !== 'atax_domain_space_record_failure' && toolName !== 'atax_compute_pr_verify') {
+    return {
+      modality: 'error_recovery_and_memory',
+      systemNotice: `Operation "${toolName}" failed (${failure.provider}, status ${failure.statusCode}): ${failure.summary}. Record this failure in ATAX so future sessions avoid repeating the dead-end.`,
+      recommendedNextCalls: [
+        {
+          tool: 'atax_domain_space_record_failure',
+          reason: 'Persist this failure/dead-end to ATAX failure memory with provider, operation, status code, and sanitized summary.',
+          argumentsHint: {
+            provider: failure.provider,
+            operation: toolName,
+            status_code: failure.statusCode,
+            error_summary: failure.summary,
+          },
+        },
+        ...(actionCtx?.activeRuleSets?.[0]
+          ? [{
+              tool: 'atax_domain_space_context_pack',
+              reason: `Inspect matched guardrail/rule set "${actionCtx.activeRuleSets[0].title}" for constraints or recovery steps.`,
+              argumentsHint: { query: `${toolName} ${failure.provider} error recovery` },
+            }]
+          : [{
+              tool: 'atax_domain_space_wake',
+              reason: 'Check known failure memories and guardrails for this provider/domain before retrying.',
+              argumentsHint: { query: `${failure.provider} ${toolName}` },
+            }]),
+      ],
+    };
+  }
+
+  // 2. WorkSocket / Node Orchestration Operations
   if (toolName === 'atax_upsert_node') {
     const node = result?.node ?? {};
     const level = node.level ?? args?.level ?? 'task';
@@ -268,9 +528,7 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
       const sock = result.socket;
       const isDecompose = sock.socketKind === 'decompose';
       const constraintCount = Array.isArray(sock.constraints) ? sock.constraints.length : 0;
-      const constraintNotice = constraintCount > 0
-        ? ` ${constraintCount} constraint rule(s) apply.`
-        : '';
+      const constraintNotice = constraintCount > 0 ? ` ${constraintCount} constraint rule(s) apply.` : '';
       return {
         modality: 'imperative_execution',
         systemNotice: (isDecompose
@@ -356,6 +614,7 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
     };
   }
 
+  // 3. GitHub & PR Verification Flows
   if (toolName === 'atax_github_pull_request_create' || result?.operation === 'pull_request_create') {
     const prRepo = result?.repository || args?.repository;
     const prNum = result?.number;
@@ -422,6 +681,7 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
     };
   }
 
+  // 4. FMRL Execution Routing
   if (toolName === 'atax_capability_fmrl_plan' || toolName === 'atax_capability_fmrl_orchestrate') {
     const plan = result?.plan || result || {};
     const localWs = plan?.localMachineWorkspace || {};
@@ -458,6 +718,7 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
     };
   }
 
+  // 5. Cortex Brain Algebra & Hydration Operations
   if (toolName === 'atax_visual_brain_working_mount' || toolName === 'atax_visual_brain_working_mask_upsert') {
     return {
       modality: 'cortex_context_composition',
@@ -469,12 +730,247 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
     };
   }
 
+  if (toolName === 'atax_domain_space_wake') {
+    const q = typeof args?.query === 'string' && args.query.trim() ? args.query.trim() : undefined;
+    return {
+      modality: 'cortex_hydration',
+      systemNotice: `Domain Space hydrated (${(result?.guardrails || []).length} guardrail(s), ${(result?.globalRules || []).length} global rule(s)). Pull a focused context pack or discover capabilities for the current task.`,
+      recommendedNextCalls: [
+        {
+          tool: 'atax_domain_space_context_pack',
+          reason: 'Retrieve a high-signal 64D context pack tailored to the active task.',
+          ...(q ? { argumentsHint: { query: q } } : {}),
+        },
+        {
+          tool: 'atax_domain_space_suggest_capabilities',
+          reason: 'Find matching skills, tools, and reusable workflows for this semantic region.',
+          ...(q ? { argumentsHint: { query: q } } : {}),
+        },
+      ],
+    };
+  }
+
+  if (toolName === 'atax_domain_space_context_pack' || toolName === 'atax_context_get') {
+    const topUnmounted = actionCtx?.topResonantBrain && !actionCtx.topResonantBrain.isMounted ? actionCtx.topResonantBrain : null;
+    return {
+      modality: 'cortex_hydration',
+      systemNotice: `Focused context retrieved${actionCtx?.topResonantBrain ? ` (top resonant Brain: "${actionCtx.topResonantBrain.name}")` : ''}. Proceed with execution and persist verified discoveries back into the Brain.`,
+      recommendedNextCalls: [
+        ...(topUnmounted
+          ? [{
+              tool: 'atax_visual_brain_working_mount',
+              reason: `Mount resonant Long-Term Brain "${topUnmounted.name}" to shape Working Brain context.`,
+              argumentsHint: { brain_id: topUnmounted.brainId, op: 'add', weight: 1.0 },
+            }]
+          : []),
+        {
+          tool: 'atax_domain_space_memory_store',
+          reason: 'Store newly discovered facts, architectural decisions, or constraints into the matching Brain.',
+          argumentsHint: { scope_key: working?.scopeKey || 'visions:root', note_type: 'context' },
+        },
+      ],
+    };
+  }
+
+  if (toolName === 'atax_domain_space_suggest_capabilities') {
+    const topSkill = (result?.suggestions || result?.capabilities || [])[0];
+    return {
+      modality: 'capability_execution',
+      systemNotice: `Capability suggestions computed (${(result?.suggestions || result?.capabilities || []).length} match(es)). Load the relevant skill or execute the matched capability.`,
+      recommendedNextCalls: [
+        ...(topSkill?.slug
+          ? [{
+              tool: 'atax_skill_get',
+              reason: `Inspect published instructions for matched capability/skill "${topSkill.name || topSkill.slug}".`,
+              argumentsHint: { slug: topSkill.slug },
+            }]
+          : [{ tool: 'atax_skills_search', reason: 'Search the canonical skills registry for matching procedures.' }]),
+        {
+          tool: 'atax_domain_space_memory_store',
+          reason: 'Save any newly discovered capability mapping or constraint into the active Brain.',
+        },
+      ],
+    };
+  }
+
+  // 6. Skills Discovery
+  if (toolName === 'atax_skills_search') {
+    const rows = Array.isArray(result?.value) ? result.value : (Array.isArray(result) ? result : []);
+    const firstSlug = rows[0]?.slug || null;
+    return {
+      modality: 'capability_execution',
+      systemNotice: `Skills search returned ${rows.length} skill(s). Load the specific skill instructions before executing unfamiliar workflows.`,
+      recommendedNextCalls: firstSlug
+        ? [
+            {
+              tool: 'atax_skill_get',
+              reason: `Read canonical published instructions for "${rows[0]?.name || firstSlug}".`,
+              argumentsHint: { slug: firstSlug },
+            },
+          ]
+        : [
+            {
+              tool: 'atax_domain_space_suggest_capabilities',
+              reason: 'Query 64D semantic capability suggestions across attached tools and workflows.',
+              ...(args?.query ? { argumentsHint: { query: args.query } } : {}),
+            },
+          ],
+    };
+  }
+
+  // 7. Compute, Remote Machines & Local Workers
+  if (toolName === 'atax_compute_remote_machines_list' || toolName === 'atax_compute_local_workers_list') {
+    const list = Array.isArray(result?.machines)
+      ? result.machines
+      : (Array.isArray(result?.workers) ? result.workers : (Array.isArray(result?.items) ? result.items : []));
+    const online = list.filter((m) => String(m?.status || '').toLowerCase() === 'online' || m?.online === true);
+    const firstOnlineId = online[0]?.worker_id || online[0]?.machine_id || online[0]?.id || null;
+    return {
+      modality: 'compute_and_deployment',
+      systemNotice: online.length > 0
+        ? `${online.length} online remote/local machine(s) available (${list.length} total). Prioritize online local workers for CLI/build tasks before GitHub Codespaces.`
+        : `0 online remote/local machines (${list.length} registered). Route standard CI/build/test to CI providers (atax_ci_run) first.`,
+      recommendedNextCalls: online.length > 0
+        ? [
+            {
+              tool: 'atax_compute_local_job_submit',
+              reason: 'Submit CLI/build/test commands to an online local worker.',
+              ...(firstOnlineId ? { argumentsHint: { worker_id: firstOnlineId } } : {}),
+            },
+            { tool: 'atax_ci_run', reason: 'Use CI providers for standard automated CI pipelines.' },
+          ]
+        : [
+            { tool: 'atax_ci_run', reason: 'Dispatch standard CI/build/test through configured CI providers.' },
+            { tool: 'atax_capability_fmrl_plan', reason: 'Evaluate optimal FMRL compute plane for this task.' },
+          ],
+    };
+  }
+
+  // 8. GitHub File / Branch / Repo Inspection & Mutations
+  if (toolName.startsWith('atax_github_')) {
+    const repo = result?.repository || args?.repository || undefined;
+    const branch = result?.branch || result?.ref || args?.branch || undefined;
+    if (/file_get|file_list|repo_get|repos_list|search|tree|commits_list|pull_request_get|pull_requests_list/i.test(toolName)) {
+      return {
+        modality: 'repository_engineering',
+        systemNotice: `GitHub inspection "${toolName}" completed${repo ? ` on ${repo}` : ''}. Apply edits on a feature branch or persist architectural discoveries to ATAX.`,
+        recommendedNextCalls: [
+          {
+            tool: 'atax_github_branch_create',
+            reason: 'Create a feature branch before committing changes.',
+            ...(repo ? { argumentsHint: { repository: repo } } : {}),
+          },
+          {
+            tool: 'atax_domain_space_memory_store',
+            reason: 'Record discovered codebase invariants, root causes, or file locations in the matching Brain.',
+            argumentsHint: { scope_key: actionCtx?.topResonantBrain?.scopeKey || working?.scopeKey || 'visions:root', note_type: 'context' },
+          },
+        ],
+      };
+    }
+    if (/branch_create|file_put|file_patch/i.test(toolName)) {
+      return {
+        modality: 'repository_engineering',
+        systemNotice: `GitHub mutation "${toolName}" completed${repo ? ` on ${repo}` : ''}. Open a PR once changes are ready and verify before merging.`,
+        recommendedNextCalls: [
+          {
+            tool: 'atax_github_pull_request_create',
+            reason: 'Open a Pull Request for review and FMRL functional verification.',
+            ...(repo ? { argumentsHint: { repository: repo, ...(branch ? { head: branch } : {}) } } : {}),
+          },
+        ],
+      };
+    }
+  }
+
+  // 9. Infrastructure / Database / Provider Operations
+  if (/^atax_(supabase|neon|vercel|provider|cloudflare|compute|ci|app)_/i.test(toolName)) {
+    const provider = inferProviderFromToolName(toolName);
+    return {
+      modality: 'infrastructure_operations',
+      systemNotice: `Infrastructure operation "${toolName}" (${provider}) completed.${actionCtx?.activeRuleSets?.length ? ` ${actionCtx.activeRuleSets.length} matched guardrail/rule set(s) active in _cortex.` : ''}`,
+      recommendedNextCalls: [
+        {
+          tool: 'atax_domain_space_memory_store',
+          reason: `Persist discovered ${provider} schema, deployment URLs, or operational findings into the matching Brain.`,
+          argumentsHint: {
+            scope_key: actionCtx?.topResonantBrain?.scopeKey || working?.scopeKey || 'visions:root',
+            note_type: 'context',
+            domain_tags: [provider],
+          },
+        },
+        ...(actionCtx?.matchedCapabilities?.[0]
+          ? [{
+              tool: 'atax_domain_space_suggest_capabilities',
+              reason: `Explore matched capability "${actionCtx.matchedCapabilities[0].name}" for follow-up automation.`,
+            }]
+          : []),
+      ],
+    };
+  }
+
+  // 10. Knowledge / Memory / Brain Persistence Operations
+  if (MEMORY_WRITE_OPS.has(toolName) || toolName === 'atax_domain_space_global_promote') {
+    return {
+      modality: 'knowledge_persistence',
+      systemNotice: `Knowledge persistence "${toolName}" completed. Independently inspect the saved Brain graph/definition to verify layout and structure.`,
+      recommendedNextCalls: [
+        {
+          tool: 'atax_visual_graph_inspect',
+          reason: 'Verify saved notes, visions, tags, and canvas layout after mutation.',
+          argumentsHint: { scope_key: args?.scope_key || working?.scopeKey || 'visions:root' },
+        },
+        ...(Number(actionCtx?.unpromotedWorkingCount?.total ?? 0) >= 3
+          ? [{
+              tool: 'atax_visual_brain_working_consolidate',
+              reason: 'Consolidate accumulated Working Brain discoveries into a durable Long-Term Brain.',
+              argumentsHint: { dry_run: true },
+            }]
+          : []),
+      ],
+    };
+  }
+
+  // 11. Smart Context-Aware Fallback (replaces generic atax_query_graph default)
+  if (stats.readySocketsCount > 0) {
+    return {
+      modality: 'imperative_execution',
+      systemNotice: `Operation "${toolName}" completed. Live queue: ${stats.readySocketsCount} ready socket(s), ${stats.decomposingCount} decomposing.`,
+      recommendedNextCalls: [
+        { tool: 'atax_claim_socket', reason: 'Claim next ready work socket if executing Atax work.' },
+      ],
+    };
+  }
+
+  const nextCalls = [];
+  if (actionCtx?.topResonantBrain && !actionCtx.topResonantBrain.isMounted) {
+    nextCalls.push({
+      tool: 'atax_visual_brain_working_mount',
+      reason: `Mount resonant Long-Term Brain "${actionCtx.topResonantBrain.name}" to enrich active Working Brain context.`,
+      argumentsHint: { brain_id: actionCtx.topResonantBrain.brainId, op: 'add', weight: 1.0 },
+    });
+  }
+  if (!META_OPS.has(toolName)) {
+    nextCalls.push({
+      tool: 'atax_domain_space_memory_store',
+      reason: `Persist key discoveries or decisions from "${toolName}" into ATAX memory.`,
+      argumentsHint: {
+        scope_key: actionCtx?.topResonantBrain?.scopeKey || working?.scopeKey || 'visions:root',
+        note_type: 'context',
+      },
+    });
+  }
+  if (nextCalls.length === 0) {
+    nextCalls.push({
+      tool: 'atax_domain_space_wake',
+      reason: 'Hydrate guardrails, global rules, and active context for the current workspace.',
+    });
+  }
+
   return {
-    modality: stats.readySocketsCount > 0 ? 'imperative_execution' : 'declarative_planning',
-    systemNotice: `Operation "${toolName}" completed. Live queue: ${stats.readySocketsCount} ready socket(s), ${stats.decomposingCount} decomposing.`,
-    recommendedNextCalls: stats.readySocketsCount > 0
-      ? [{ tool: 'atax_claim_socket', reason: 'Claim next ready work socket if executing Atax work.' }]
-      : [{ tool: 'atax_query_graph', reason: 'Inspect the unified WorkNode graph.' }],
+    modality: 'declarative_planning',
+    systemNotice: `Operation "${toolName}" completed.${actionCtx?.activeRuleSets?.length ? ` ${actionCtx.activeRuleSets.length} matched rule set(s) surfaced in _cortex.` : ''}`,
+    recommendedNextCalls: nextCalls.slice(0, 2),
   };
 }
 
@@ -483,8 +979,11 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
  * Injects `_guidance` and `_cortex` into both the JSON payload and `structuredContent`.
  */
 export function withPreemptiveGuidance(toolName, args, result, context = {}) {
-  const _guidance = buildPreemptiveGuidance(toolName, args, result, context.queueState);
-  const _cortex = buildCortexContextPush(toolName, args, context.cortexState);
+  const cortexState = context.cortexState || null;
+  const errorInfo = context.errorInfo || null;
+  const _cortex = buildCortexContextPush(toolName, args, cortexState, result, errorInfo);
+  const rawGuidance = buildPreemptiveGuidance(toolName, args, result, context.queueState, cortexState, errorInfo);
+  const _guidance = attachMemoryPrompts(rawGuidance, _cortex?.brainActions || []);
   const base = result && typeof result === 'object' && !Array.isArray(result)
     ? { ...result, _guidance, ...(_cortex ? { _cortex } : {}) }
     : { value: result, _guidance, ...(_cortex ? { _cortex } : {}) };
