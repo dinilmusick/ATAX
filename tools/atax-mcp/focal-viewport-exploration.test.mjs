@@ -268,3 +268,39 @@ test('Cloudflare Worker CPU budget: viewport & lightweight routing stay fast acr
 
   resetVisualState('all');
 });
+
+test('Competing full-brain retrieval endpoints and flags are completely removed', async () => {
+  resetVisualState('all');
+  const handler = createTestHandler();
+
+  // 1. atax_domain_space_wake and atax_domain_space_context_pack must NOT be registered
+  const opsList = await callVisions(handler, 'operations.list', {});
+  const opNames = (opsList.structuredContent.result.operations || []).map((o) => o.name);
+  assert.ok(!opNames.includes('atax_domain_space_wake'), 'atax_domain_space_wake must be removed');
+  assert.ok(!opNames.includes('atax_domain_space_context_pack'), 'atax_domain_space_context_pack must be removed');
+  assert.ok(opNames.includes('atax_visual_brain_viewport_get'));
+  assert.ok(opNames.includes('atax_visual_brain_viewport_step'));
+  assert.ok(opNames.includes('atax_visual_brain_viewport_back'));
+  assert.ok(opNames.includes('atax_visual_brain_viewport_forward'));
+  assert.ok(opNames.includes('atax_visual_brain_viewport_jump'));
+
+  // 2. atax_visual_brain_working_get returns viewport only (never activeContext full-brain dump)
+  const wbGet = await callVisions(handler, 'atax_visual_brain_working_get', {});
+  assert.ok(wbGet.structuredContent.result.viewport);
+  assert.equal(wbGet.structuredContent.result.activeContext, undefined);
+  assert.equal(wbGet.structuredContent._cortex.contextMode, 'focal_viewport');
+  assert.equal(wbGet.structuredContent._cortex.workingBrain.activeMemories, undefined);
+  assert.equal(wbGet.structuredContent._cortex.workingBrain.activeVisions, undefined);
+
+  // 3. Creating a Vision proactively recommends assisted parallel delegation via atax_work_socket_agent_handoff
+  const vCreate = await callVisions(handler, 'atax_visual_domain_node_create', {
+    domain_kind: 'vision',
+    title: 'Vision 1: Core Pipeline',
+    description: 'Top-level foundation to be decomposed by an internal ATAX agent',
+  });
+  assert.equal(vCreate.structuredContent._guidance.modality, 'assisted_parallel_delegation');
+  assert.equal(vCreate.structuredContent._guidance.recommendedNextCalls[0].tool, 'atax_work_socket_agent_handoff');
+  assert.equal(vCreate.structuredContent._guidance.recommendedNextCalls[0].argumentsHint.executionMode, 'immediate_background');
+
+  resetVisualState('all');
+});
