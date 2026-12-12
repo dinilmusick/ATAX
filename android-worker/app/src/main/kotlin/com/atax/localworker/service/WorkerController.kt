@@ -200,17 +200,11 @@ object WorkerServiceController {
                     pairingActive = true,
                     userCode = started.userCode,
                     verificationUrl = browserUrl,
-                    statusMessage = "Approve code ${started.userCode} via Google Sign-In in browser (or ask ATAX MCP agent). Waiting cleanly via Realtime push…",
+                    statusMessage = "Approve code ${started.userCode} in ATAX Settings (or ask an ATAX MCP client). Waiting cleanly via Realtime push…",
                 )
-                mainHandler.post {
-                    if (onOpenBrowser != null) {
+                if (onOpenBrowser != null) {
+                    mainHandler.post {
                         onOpenBrowser(browserUrl)
-                    } else {
-                        runCatching {
-                            val launch = Intent(Intent.ACTION_VIEW, Uri.parse(browserUrl))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            appCtx.startActivity(launch)
-                        }
                     }
                 }
 
