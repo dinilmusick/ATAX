@@ -771,6 +771,17 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Button
+            type="button"
+            variant="softAccent"
+            size="md"
+            data-testid="download-atax-remote-button"
+            onClick={() => setRemoteDownloadOpen(true)}
+            className="py-2 atax-text-small"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Download ATAX Remote
+          </Button>
           {authenticated && (
             <>
               <input
@@ -980,17 +991,6 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${loadingRemotes ? 'animate-spin' : ''}`} />
                   Refresh
-                </Button>
-                <Button
-                  type="button"
-                  variant="softAccent"
-                  size="md"
-                  data-testid="download-atax-remote-button"
-                  onClick={() => setRemoteDownloadOpen(true)}
-                  className="py-2 atax-text-small"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Download ATAX Remote
                 </Button>
               </div>
             </div>
@@ -1287,12 +1287,10 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
         </div>
       )}
 
-      {authenticated && (
-        <AtaxRemoteDownloadModal
-          open={remoteDownloadOpen}
-          onClose={() => setRemoteDownloadOpen(false)}
-        />
-      )}
+      <AtaxRemoteDownloadModal
+        open={remoteDownloadOpen}
+        onClose={() => setRemoteDownloadOpen(false)}
+      />
 
       <CapabilityDetailDrawer
         providerEntry={drawerState?.entry ?? null}
