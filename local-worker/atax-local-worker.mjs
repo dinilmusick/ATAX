@@ -16,7 +16,9 @@ import { spawn, execFileSync } from 'node:child_process';
 import { createRemoteConfigAgent, loadLocalPolicyCeiling, saveLocalPolicyCeiling } from './remote-config-agent.mjs';
 import { inspectMachineCapabilities } from './macos-trust.mjs';
 import { createAppSupervisor } from './app-supervisor.mjs';
+import { fileURLToPath } from 'node:url';
 import { launchNativeMacApp } from './native-app-manager.mjs';
+import { createSelfUpdater } from './self-updater.mjs';
 
 function normalizeServerUrlList(rawValues) {
   const seen = new Set();
@@ -52,6 +54,8 @@ const STATE_FILE = path.resolve(process.env.ATAX_STATE_FILE || path.join(WORKSPA
 const MESSAGES_FILE = path.resolve(process.env.ATAX_MESSAGES_FILE || path.join(WORKSPACE_ROOT, '.atax-remote-messages.json'));
 const LOCAL_POLICY_FILE = path.resolve(process.env.ATAX_LOCAL_POLICY_FILE || path.join(os.homedir(), '.atax-remote-local-policy.json'));
 const REMOTE_FEATURES_ENABLED = String(process.env.ATAX_REMOTE_CONTROL_PLANE || 'true').toLowerCase() !== 'false';
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const SELF_UPDATE_INTERVAL_MS = Math.max(60_000, Number(process.env.ATAX_SELF_UPDATE_INTERVAL_MS || 15 * 60_000));
 
 fs.mkdirSync(WORKSPACE_ROOT, { recursive: true });
 
@@ -956,6 +960,24 @@ async function runLoop() {
   }, 500);
   drainWatcher.unref?.();
 
+  const selfUpdater = createSelfUpdater({
+    repoDir: REPO_ROOT,
+    workerId: WORKER_ID,
+    platform: process.platform,
+    isBusy: () => Boolean(activeJobId),
+  });
+  selfUpdater.handleStartupBootCheck();
+  selfUpdater.checkAndApplyUpdate().catch((err) => {
+    console.error(`[atax-self-updater] startup update check error: ${err instanceof Error ? err.message : String(err)}`);
+  });
+  const selfUpdateTimer = setInterval(() => {
+    if (stopping || isDraining()) return;
+    selfUpdater.checkAndApplyUpdate().catch((err) => {
+      console.error(`[atax-self-updater] periodic update check error: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }, SELF_UPDATE_INTERVAL_MS);
+  selfUpdateTimer.unref?.();
+
   writePidFile();
   writeWorkerState('starting');
 
@@ -984,6 +1006,7 @@ async function runLoop() {
         await register();
         registered = true;
         offlineMarkedForDrain = false;
+        selfUpdater.markBootHealthy();
         backoffMs = Math.min(POLL_INTERVAL_MS, 2_000);
         writeWorkerState('idle');
         await reconcileRemoteConfig({ forceReconcile: true });
@@ -1022,6 +1045,7 @@ async function runLoop() {
   }
 
   clearInterval(drainWatcher);
+  clearInterval(selfUpdateTimer);
   if (claimLoopPromise) {
     await claimLoopPromise.catch(() => {});
   }
@@ -1203,6 +1227,10 @@ export async function runEnrollment({
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
+  if (args.includes('--self-test')) {
+    console.log(`OK ${WORKER_ID} node=${process.version}`);
+    process.exit(0);
+  }
   if (args.includes('--trusted-machine') || process.env.ATAX_TRUSTED_MACHINE === '1') {
     const current = loadLocalPolicyCeiling(LOCAL_POLICY_FILE);
     saveLocalPolicyCeiling(LOCAL_POLICY_FILE, {
