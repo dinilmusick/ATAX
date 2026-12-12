@@ -5,6 +5,7 @@ export type ActiveTab =
   | 'intelligence'
   | 'skills'
   | 'workflows'
+  | 'messages'
   | 'settings';
 
 export type BranchingNodeKind = 'multi_in_single_out' | 'single_in_multi_out' | 'fan_out';
