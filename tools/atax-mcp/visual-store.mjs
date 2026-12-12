@@ -5186,6 +5186,50 @@ function removeMountedBrainItemsFromWorking(wbScopeKey, sourceBrainId) {
   );
 }
 
+export const MAX_WORKING_BRAIN_MOUNTS = 25;
+const MAX_VIEWPORT_HISTORY = 40;
+const DEFAULT_VIEWPORT_MAX_NEIGHBORS = 6;
+const MAX_VIEWPORT_NEIGHBORS = 10;
+
+function normalizeViewportEntry(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const focusId = typeof entry.focusId === 'string' ? entry.focusId.trim() : '';
+  if (!focusId) return null;
+  return {
+    focusId,
+    focusKind: typeof entry.focusKind === 'string' ? entry.focusKind : 'node',
+    focusScopeKey: typeof entry.focusScopeKey === 'string' ? entry.focusScopeKey : null,
+    focusBrainId: typeof entry.focusBrainId === 'string' ? entry.focusBrainId : null,
+    title: typeof entry.title === 'string' ? entry.title.slice(0, 120) : focusId,
+    visitedAt: typeof entry.visitedAt === 'string' ? entry.visitedAt : new Date().toISOString(),
+  };
+}
+
+function normalizeViewportState(vp) {
+  const raw = vp && typeof vp === 'object' ? vp : {};
+  const history = Array.isArray(raw.history)
+    ? raw.history.map(normalizeViewportEntry).filter(Boolean).slice(-MAX_VIEWPORT_HISTORY)
+    : [];
+  let historyIndex = Number.isInteger(raw.historyIndex) ? raw.historyIndex : history.length - 1;
+  if (history.length === 0) historyIndex = -1;
+  else historyIndex = Math.max(0, Math.min(history.length - 1, historyIndex));
+  const maxNeighbors = Math.max(
+    1,
+    Math.min(MAX_VIEWPORT_NEIGHBORS, Number.isFinite(Number(raw.maxNeighbors)) ? Number(raw.maxNeighbors) : DEFAULT_VIEWPORT_MAX_NEIGHBORS),
+  );
+  return {
+    focusId: typeof raw.focusId === 'string' && raw.focusId.trim() ? raw.focusId.trim() : null,
+    focusKind: typeof raw.focusKind === 'string' && raw.focusKind.trim() ? raw.focusKind.trim() : null,
+    focusScopeKey: typeof raw.focusScopeKey === 'string' && raw.focusScopeKey.trim() ? raw.focusScopeKey.trim() : null,
+    focusBrainId: typeof raw.focusBrainId === 'string' && raw.focusBrainId.trim() ? raw.focusBrainId.trim() : null,
+    radius: raw.radius === 2 ? 2 : 1,
+    maxNeighbors,
+    history,
+    historyIndex,
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : null,
+  };
+}
+
 function createFreshWorkingBrainRecord(overrides = {}) {
   const now = new Date().toISOString();
   const id = overrides.id || randomShortId('working');
@@ -5194,7 +5238,7 @@ function createFreshWorkingBrainRecord(overrides = {}) {
     name: typeof overrides.name === 'string' && overrides.name.trim() ? overrides.name.trim().slice(0, 120) : 'Working Brain',
     description: typeof overrides.description === 'string'
       ? overrides.description.trim().slice(0, 512)
-      : 'Active temporary workspace shaped by mounted Long-Term Brain presets. Save useful Working Brains as new presets for future similar work.',
+      : 'Active temporary workspace shaped by lazy-mounted Long-Term Brain presets and a focal exploration viewport.',
     kind: 'working',
     scopeKey: `${WORKING_BRAIN_SCOPE_PREFIX}${id}`,
     color: typeof overrides.color === 'string' && overrides.color.trim() ? overrides.color.trim().slice(0, 32) : '#38BDF8',
@@ -5206,6 +5250,7 @@ function createFreshWorkingBrainRecord(overrides = {}) {
         : 'auto',
     mounts: Array.isArray(overrides.mounts) ? overrides.mounts.map(normalizeBrainMount).filter(Boolean) : [],
     masks: Array.isArray(overrides.masks) ? overrides.masks.map(normalizeBrainMask).filter(Boolean) : [],
+    viewport: normalizeViewportState(overrides.viewport),
     createdAt: overrides.createdAt || now,
     updatedAt: now,
   };
@@ -5218,6 +5263,7 @@ function normalizeWorkingBrainRecord(wb) {
   if (!['off', 'suggest', 'auto'].includes(wb.autoMountMode)) wb.autoMountMode = 'auto';
   if (typeof wb.name !== 'string' || !wb.name.trim()) wb.name = 'Working Brain';
   if (typeof wb.description !== 'string') wb.description = '';
+  wb.viewport = normalizeViewportState(wb.viewport);
   wb.kind = 'working';
   return wb;
 }
@@ -5378,7 +5424,7 @@ export function selectWorkingBrain(idOrName) {
   return {
     selected: true,
     workingBrain: getWorkingBrain(wb.id),
-    activeContext: getWorkingBrainActiveContext({ workingBrainId: wb.id, persist: false }),
+    viewport: getWorkingBrainViewport({ workingBrainId: wb.id, persist: false }),
     workingBrains: listWorkingBrains(),
   };
 }
@@ -5466,17 +5512,20 @@ export function mountBrainIntoWorking(input = {}) {
     mountedAt: new Date().toISOString(),
   });
 
+  const maxMounts = Math.max(1, Number.isFinite(Number(input.maxMounts)) ? Number(input.maxMounts) : MAX_WORKING_BRAIN_MOUNTS);
   const existingIdx = wb.mounts.findIndex((m) => m.brainId === target.id);
   if (existingIdx >= 0) {
     wb.mounts[existingIdx] = mount;
   } else {
+    if (wb.mounts.length >= maxMounts) {
+      throw new Error(`Working Brain mount limit reached (${maxMounts}). Unmount an unused brain or create a separate Working Brain workspace.`);
+    }
     wb.mounts.push(mount);
   }
-  // Loading/mounting a Long-Term Brain (+add) brings its reusable Visions, Sticky Notes,
-  // Goals, and Node Flows into the Working Brain; switching to subtract removes them.
-  if (mount.op === 'add') {
-    materializeMountedBrainIntoWorking(wb.scopeKey, target);
-  } else {
+  // Lazy reference mounting: attach only the lightweight brain mount pointer so Worker
+  // memory/CPU stay O(local viewport) instead of copying whole graphs into wb.scopeKey.
+  // If any legacy materialized copies exist when switching to subtract, still clean them up.
+  if (mount.op === 'subtract') {
     removeMountedBrainItemsFromWorking(wb.scopeKey, target.id);
   }
   wb.updatedAt = new Date().toISOString();
@@ -5825,16 +5874,26 @@ export function routeWorkingBrainMounts(signal = {}, options = {}) {
   const longTermBrains = listBrains();
   const now = new Date().toISOString();
 
+  // Single-pass index of note domain tags by scopeKey (avoids O(B*N) scans and O(B) 64D fabric recomputations)
+  const noteTagsByScope = new Map();
+  for (const n of storeState.stickyNotes || []) {
+    if (!n || n.archived || n.supersededBy || !Array.isArray(n.domainTags) || n.domainTags.length === 0) continue;
+    let list = noteTagsByScope.get(n.scopeKey);
+    if (!list) {
+      list = [];
+      noteTagsByScope.set(n.scopeKey, list);
+    }
+    if (list.length < 32) {
+      for (const dt of n.domainTags) {
+        if (list.length >= 32) break;
+        list.push(dt);
+      }
+    }
+  }
+
   const scoredBrains = [];
   for (const brain of longTermBrains) {
-    const def = getBrainDefinition(brain.id);
-    const scopeNotes = (storeState.stickyNotes || []).filter(
-      (n) => n.scopeKey === brain.scopeKey && !n.archived && !n.supersededBy,
-    );
-    const memoryTags = [];
-    for (const n of scopeNotes) {
-      if (Array.isArray(n.domainTags)) memoryTags.push(...n.domainTags);
-    }
+    const memoryTags = noteTagsByScope.get(brain.scopeKey) || [];
     const res = computeBrainResonance64(
       signalTags,
       {
@@ -5842,7 +5901,7 @@ export function routeWorkingBrainMounts(signal = {}, options = {}) {
         name: brain.name,
         tags: brain.tags || [],
         topTags: brain.topTags || [],
-        distortion: def?.distortion || null,
+        distortion: brain.distortion || null,
         memoryTags,
         isGuardrail: Boolean(brain.isGuardrail),
         triggerThreshold: brain.triggerThreshold,
@@ -5918,10 +5977,12 @@ export function routeWorkingBrainMounts(signal = {}, options = {}) {
       }
     }
 
-    // 2. Auto-mount newly resonant Brains (guardrails + normal Brains above threshold)
+    // 2. Lazy auto-mount newly resonant Brains (guardrails + normal Brains above threshold, within safety cap)
+    const maxMounts = Math.max(1, Number.isFinite(Number(options.maxMounts)) ? Number(options.maxMounts) : MAX_WORKING_BRAIN_MOUNTS);
     const mountedSet = new Set(nextMounts.map((m) => m.brainId));
     for (const res of scoredBrains) {
       if (!res.meetsThreshold || mountedSet.has(res.brainId)) continue;
+      if (nextMounts.length >= maxMounts) break;
       const newMount = normalizeBrainMount({
         brainId: res.brainId,
         name: res.name,
@@ -5951,12 +6012,8 @@ export function routeWorkingBrainMounts(signal = {}, options = {}) {
     }
 
     if (changed) {
-      // Materialize newly auto-mounted Long-Term Brains' reusable Visions, Sticky Notes & Node Flows
-      for (const am of autoMounted) {
-        const srcBrain = getBrain(am.brainId);
-        if (srcBrain) materializeMountedBrainIntoWorking(wb.scopeKey, srcBrain);
-      }
-      // Cleanly remove items from auto-unmounted (decayed) Long-Term Brains while preserving native Working Brain work
+      // Lazy mounts: never copy Long-Term Brain items into wb.scopeKey.
+      // Still clean up any legacy materialized items when a brain decays/unmounts.
       for (const um of unmounted) {
         removeMountedBrainItemsFromWorking(wb.scopeKey, um.brainId);
       }
@@ -6613,5 +6670,553 @@ export function buildActionMatchedCortexContext(signal = {}, options = {}) {
     topResonantBrain: brainResonance[0] || null,
     brainResonance,
     unpromotedWorkingCount: index.unpromotedWorkingCount,
+  };
+}
+
+
+// ============================================================================
+// FOCAL VIEWPORT EXPLORATION ("Flashlight" Local Neighborhood Navigation)
+// ============================================================================
+// Instead of loading or reconciling entire brains on every MCP call, each
+// Working Brain maintains a lightweight focal cursor (focusId + trail history).
+// Every viewport read/step/back/forward/jump resolves ONLY the focused item and
+// its immediate 1-hop local neighborhood across the Working Brain + lazy-mounted
+// Long-Term Brains — keeping Cloudflare Worker CPU & payload size flat O(local).
+
+function collectAllowedViewportScopes(wb) {
+  const scopes = new Map(); // scopeKey -> { brainId, brainName, isWorking, weight }
+  scopes.set(wb.scopeKey, {
+    brainId: wb.id,
+    brainName: wb.name || 'Working Brain',
+    isWorking: true,
+    weight: 1.0,
+  });
+
+  const subtractedBrainIds = new Set();
+  const mountedAddBrains = [];
+  for (const m of wb.mounts || []) {
+    if (!m || !m.brainId) continue;
+    if (m.op === 'subtract') {
+      subtractedBrainIds.add(m.brainId);
+      continue;
+    }
+    const brain = getBrain(m.brainId);
+    if (!brain || !brain.scopeKey) continue;
+    mountedAddBrains.push({ brain, mount: m });
+    scopes.set(brain.scopeKey, {
+      brainId: brain.id,
+      brainName: brain.name || brain.id,
+      isWorking: false,
+      weight: Number(m.weight) || 1.0,
+    });
+  }
+
+  // Also include child Vision goal scopes (`visions:vision:<visionId>`) for visions inside allowed scopes
+  const baseScopes = new Set(scopes.keys());
+  for (const cn of storeState.customDomainNodes || []) {
+    if (!cn || cn.domainKind !== 'vision' || !baseScopes.has(cn.scopeKey)) continue;
+    const owner = scopes.get(cn.scopeKey);
+    scopes.set(`visions:vision:${cn.id}`, {
+      brainId: owner.brainId,
+      brainName: owner.brainName,
+      isWorking: owner.isWorking,
+      weight: owner.weight,
+      parentVisionId: cn.id,
+    });
+  }
+
+  return { scopes, subtractedBrainIds, mountedAddBrains };
+}
+
+function buildViewportNodeCatalog(wb) {
+  const { scopes, subtractedBrainIds, mountedAddBrains } = collectAllowedViewportScopes(wb);
+  const byId = new Map();
+  const items = [];
+
+  for (const cn of storeState.customDomainNodes || []) {
+    if (!cn || !cn.id || !scopes.has(cn.scopeKey)) continue;
+    if (cn.mountedFromBrainId && subtractedBrainIds.has(cn.mountedFromBrainId)) continue;
+    const owner = scopes.get(cn.scopeKey);
+    const tags = Array.isArray(cn.domainTags) ? cn.domainTags.filter(Boolean).slice(0, 10) : [];
+    const entry = {
+      id: cn.id,
+      kind: cn.domainKind || 'node',
+      title: cn.title || cn.name || cn.id,
+      snippet: String(cn.description || cn.summary || '').slice(0, 240),
+      status: cn.status || 'active',
+      domainTags: tags,
+      scopeKey: cn.scopeKey,
+      sourceBrainId: cn.mountedFromBrainId || owner.brainId,
+      sourceBrain: cn.mountedFromBrainName || owner.brainName,
+      isWorking: owner.isWorking,
+      parentVisionId: owner.parentVisionId || null,
+      updatedAt: cn.updatedAt || cn.createdAt || '',
+    };
+    byId.set(entry.id, entry);
+    items.push(entry);
+  }
+
+  for (const note of storeState.stickyNotes || []) {
+    if (!note || !note.id || note.archived || note.supersededBy || !scopes.has(note.scopeKey)) continue;
+    if (note.mountedFromBrainId && subtractedBrainIds.has(note.mountedFromBrainId)) continue;
+    const owner = scopes.get(note.scopeKey);
+    const isRule = note.noteType === 'rule_set' || note.noteType === 'guardrail';
+    const tags = Array.isArray(note.domainTags) ? note.domainTags.filter(Boolean).slice(0, 10) : [];
+    const rules = Array.isArray(note.rules) ? note.rules.filter(Boolean).slice(0, 10) : [];
+    const entry = {
+      id: note.id,
+      kind: isRule ? note.noteType : 'memory',
+      noteType: note.noteType || 'context',
+      title: note.name || (isRule ? (note.noteType === 'guardrail' ? 'Guardrail' : 'Rule Set') : (String(note.text || '').slice(0, 56) || note.id)),
+      snippet: String(note.text || '').slice(0, 240),
+      ...(rules.length > 0 ? { rules } : {}),
+      domainTags: tags,
+      scopeKey: note.scopeKey,
+      sourceBrainId: note.mountedFromBrainId || owner.brainId,
+      sourceBrain: note.mountedFromBrainName || owner.brainName,
+      isWorking: owner.isWorking,
+      parentVisionId: owner.parentVisionId || null,
+      updatedAt: note.updatedAt || note.createdAt || '',
+    };
+    byId.set(entry.id, entry);
+    items.push(entry);
+  }
+
+  for (const cap of storeState.attachedCapabilities || []) {
+    if (!cap || !cap.id || !scopes.has(cap.scopeKey)) continue;
+    const owner = scopes.get(cap.scopeKey);
+    const tags = Array.isArray(cap.domainTags) ? cap.domainTags.filter(Boolean).slice(0, 8) : (Array.isArray(cap.tags) ? cap.tags.filter(Boolean).slice(0, 8) : []);
+    const entry = {
+      id: cap.id,
+      kind: 'capability',
+      title: cap.name || cap.slug || cap.id,
+      slug: cap.slug || cap.id,
+      snippet: String(cap.description || '').slice(0, 180),
+      domainTags: tags,
+      scopeKey: cap.scopeKey,
+      sourceBrainId: cap.mountedFromBrainId || owner.brainId,
+      sourceBrain: cap.mountedFromBrainName || owner.brainName,
+      isWorking: owner.isWorking,
+      parentVisionId: owner.parentVisionId || null,
+      updatedAt: cap.updatedAt || cap.createdAt || '',
+    };
+    byId.set(entry.id, entry);
+    items.push(entry);
+  }
+
+  return { scopes, mountedAddBrains, byId, items };
+}
+
+function pickDefaultViewportFocus(wb, catalog) {
+  if (catalog.items.length === 0) return null;
+  const rankItem = (it) => {
+    let score = 0;
+    if (it.isWorking) score += 4;
+    if (it.kind === 'vision') score += 3;
+    else if (it.kind === 'goal') score += 2;
+    else if (it.kind === 'memory') score += 1;
+    return score;
+  };
+  let best = catalog.items[0];
+  let bestScore = rankItem(best);
+  for (let i = 1; i < catalog.items.length; i += 1) {
+    const cand = catalog.items[i];
+    const s = rankItem(cand);
+    if (s > bestScore || (s === bestScore && String(cand.updatedAt || '') > String(best.updatedAt || ''))) {
+      best = cand;
+      bestScore = s;
+    }
+  }
+  return best;
+}
+
+function resolveViewportNeighbors(focusItem, catalog, maxNeighbors = DEFAULT_VIEWPORT_MAX_NEIGHBORS) {
+  if (!focusItem) return [];
+  const cap = Math.max(1, Math.min(MAX_VIEWPORT_NEIGHBORS, Number(maxNeighbors) || DEFAULT_VIEWPORT_MAX_NEIGHBORS));
+  const candidates = new Map();
+
+  const addCandidate = (item, score, relation) => {
+    if (!item || item.id === focusItem.id) return;
+    const prev = candidates.get(item.id);
+    if (!prev || score > prev.score) {
+      candidates.set(item.id, { item, score, relation });
+    }
+  };
+
+  for (const edge of storeState.customEdges || []) {
+    if (!edge) continue;
+    if (edge.source === focusItem.id && catalog.byId.has(edge.target)) {
+      addCandidate(catalog.byId.get(edge.target), 100, `edge_out:${edge.label || 'flow'}`);
+    } else if (edge.target === focusItem.id && catalog.byId.has(edge.source)) {
+      addCandidate(catalog.byId.get(edge.source), 95, `edge_in:${edge.label || 'flow'}`);
+    }
+  }
+
+  if (focusItem.kind === 'vision') {
+    const childScope = `visions:vision:${focusItem.id}`;
+    for (const item of catalog.items) {
+      if (item.scopeKey === childScope) {
+        addCandidate(item, 85, 'child_goal');
+      }
+    }
+  }
+  if (focusItem.parentVisionId && catalog.byId.has(focusItem.parentVisionId)) {
+    addCandidate(catalog.byId.get(focusItem.parentVisionId), 88, 'parent_vision');
+  }
+
+  const focusTags = new Set(
+    (focusItem.domainTags || [])
+      .map((t) => normalizeSemanticSlug(String(t || '')))
+      .filter(Boolean),
+  );
+  if (focusTags.size > 0) {
+    for (const item of catalog.items) {
+      if (item.id === focusItem.id) continue;
+      let shared = 0;
+      let firstTag = '';
+      for (const t of item.domainTags || []) {
+        const slug = normalizeSemanticSlug(String(t || ''));
+        if (slug && focusTags.has(slug)) {
+          shared += 1;
+          if (!firstTag) firstTag = slug;
+        }
+      }
+      if (shared > 0) {
+        const bonus = item.scopeKey === focusItem.scopeKey ? 4 : 0;
+        addCandidate(item, 40 + shared * 12 + bonus, `shared_tag:${firstTag}`);
+      }
+    }
+  }
+
+  if (candidates.size < cap) {
+    for (const item of catalog.items) {
+      if (item.id === focusItem.id || candidates.has(item.id)) continue;
+      if (item.scopeKey === focusItem.scopeKey) {
+        addCandidate(item, 15, 'same_scope');
+        if (candidates.size >= cap * 2) break;
+      }
+    }
+  }
+
+  return Array.from(candidates.values())
+    .sort((a, b) => b.score - a.score || String(a.item.title).localeCompare(String(b.item.title)))
+    .slice(0, cap)
+    .map(({ item, relation }) => ({
+      id: item.id,
+      kind: item.kind,
+      title: item.title,
+      relation,
+      sourceBrain: item.sourceBrain,
+      sourceBrainId: item.sourceBrainId,
+      domainTags: (item.domainTags || []).slice(0, 5),
+      ...(item.snippet ? { snippet: item.snippet.slice(0, 110) } : {}),
+    }));
+}
+
+function resolveLocalGuardrailsForFocus(focusItem, catalog, limit = 3) {
+  const focusTags = new Set(
+    (focusItem?.domainTags || [])
+      .map((t) => normalizeSemanticSlug(String(t || '')))
+      .filter(Boolean),
+  );
+  const scored = [];
+  for (const item of catalog.items) {
+    if (item.kind !== 'rule_set' && item.kind !== 'guardrail') continue;
+    let score = item.kind === 'guardrail' ? 2 : 1;
+    let matchedTag = null;
+    for (const dt of item.domainTags || []) {
+      const slug = normalizeSemanticSlug(String(dt || ''));
+      if (slug && focusTags.has(slug)) {
+        score += 4;
+        if (!matchedTag) matchedTag = slug;
+      }
+    }
+    if (focusItem && item.scopeKey === focusItem.scopeKey) score += 1.5;
+    if (score >= 2) {
+      scored.push({
+        id: item.id,
+        noteType: item.kind,
+        title: item.title,
+        rules: (item.rules || []).slice(0, 6),
+        sourceBrain: item.sourceBrain,
+        ...(matchedTag ? { matchedTag } : {}),
+        score,
+      });
+    }
+  }
+
+  const globalPromos = collectGlobalPromotions();
+  if (Array.isArray(globalPromos?.globalRules) && globalPromos.globalRules.length > 0) {
+    scored.push({
+      id: 'global:rules',
+      noteType: 'guardrail',
+      title: 'Global Rules',
+      rules: globalPromos.globalRules.slice(0, 5).map((r) => r.ruleText).filter(Boolean),
+      sourceBrain: 'Global Rules',
+      isGlobal: true,
+      score: 10,
+    });
+  }
+
+  return scored
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map(({ score: _s, ...rest }) => rest);
+}
+
+function buildViewportPayload(wb, focusItem, catalog, options = {}) {
+  const vp = normalizeViewportState(wb.viewport);
+  const maxNeighbors = Math.max(
+    1,
+    Math.min(MAX_VIEWPORT_NEIGHBORS, Number.isFinite(Number(options.maxNeighbors)) ? Number(options.maxNeighbors) : vp.maxNeighbors),
+  );
+  const neighbors = resolveViewportNeighbors(focusItem, catalog, maxNeighbors);
+  const localGuardrails = resolveLocalGuardrailsForFocus(focusItem, catalog, 3);
+  const canGoBack = vp.historyIndex > 0;
+  const canGoForward = vp.historyIndex >= 0 && vp.historyIndex < vp.history.length - 1;
+  const recentTrail = vp.history
+    .slice(Math.max(0, vp.historyIndex - 4), vp.historyIndex + 1)
+    .map((h) => ({ focusId: h.focusId, focusKind: h.focusKind, title: h.title }));
+
+  return {
+    mode: 'focal_viewport',
+    workingBrainId: wb.id,
+    workingBrainName: wb.name,
+    focus: focusItem
+      ? {
+          id: focusItem.id,
+          kind: focusItem.kind,
+          title: focusItem.title,
+          ...(focusItem.snippet ? { snippet: focusItem.snippet } : {}),
+          ...(Array.isArray(focusItem.rules) ? { rules: focusItem.rules } : {}),
+          ...(focusItem.status ? { status: focusItem.status } : {}),
+          ...(focusItem.slug ? { slug: focusItem.slug } : {}),
+          domainTags: focusItem.domainTags || [],
+          scopeKey: focusItem.scopeKey,
+          sourceBrain: focusItem.sourceBrain,
+          sourceBrainId: focusItem.sourceBrainId,
+        }
+      : null,
+    neighbors,
+    localGuardrails,
+    navigation: {
+      canGoBack,
+      canGoForward,
+      historyIndex: vp.historyIndex,
+      trailLength: vp.history.length,
+      recentTrail,
+      commands: {
+        step: 'atax_visual_brain_viewport_step',
+        back: 'atax_visual_brain_viewport_back',
+        forward: 'atax_visual_brain_viewport_forward',
+        jump: 'atax_visual_brain_viewport_jump',
+      },
+    },
+    scopeStats: {
+      mountedBrainsCount: (wb.mounts || []).filter((m) => m.op !== 'subtract').length,
+      maxMounts: MAX_WORKING_BRAIN_MOUNTS,
+      visibleScopesCount: catalog.scopes.size,
+      totalReachableNodes: catalog.items.length,
+    },
+  };
+}
+
+function recordViewportVisit(wb, focusItem, persist = true) {
+  const vp = normalizeViewportState(wb.viewport);
+  const now = new Date().toISOString();
+  const entry = {
+    focusId: focusItem.id,
+    focusKind: focusItem.kind,
+    focusScopeKey: focusItem.scopeKey,
+    focusBrainId: focusItem.sourceBrainId || wb.id,
+    title: focusItem.title || focusItem.id,
+    visitedAt: now,
+  };
+  const current = vp.historyIndex >= 0 ? vp.history[vp.historyIndex] : null;
+  if (!current || current.focusId !== focusItem.id) {
+    const nextHistory = vp.history.slice(0, vp.historyIndex + 1);
+    nextHistory.push(entry);
+    const trimmed = nextHistory.slice(-MAX_VIEWPORT_HISTORY);
+    vp.history = trimmed;
+    vp.historyIndex = trimmed.length - 1;
+  }
+  vp.focusId = entry.focusId;
+  vp.focusKind = entry.focusKind;
+  vp.focusScopeKey = entry.focusScopeKey;
+  vp.focusBrainId = entry.focusBrainId;
+  vp.updatedAt = now;
+  wb.viewport = vp;
+  if (persist) {
+    wb.updatedAt = now;
+    saveStoreToDisk();
+  }
+}
+
+export function getWorkingBrainViewport(options = {}) {
+  const wb = ensureWorkingBrainRecord(options.workingBrainId || options.working_brain_id || null);
+  const catalog = buildViewportNodeCatalog(wb);
+  const vp = normalizeViewportState(wb.viewport);
+  let focusItem = vp.focusId ? catalog.byId.get(vp.focusId) || null : null;
+  if (!focusItem) {
+    focusItem = pickDefaultViewportFocus(wb, catalog);
+    if (focusItem && options.persist !== false) {
+      recordViewportVisit(wb, focusItem, true);
+    } else if (focusItem) {
+      recordViewportVisit(wb, focusItem, false);
+    }
+  }
+  return buildViewportPayload(wb, focusItem, catalog, options);
+}
+
+export function stepWorkingBrainViewport(targetId, options = {}) {
+  const wb = ensureWorkingBrainRecord(options.workingBrainId || options.working_brain_id || null);
+  const cleanTarget = String(targetId || '').trim();
+  if (!cleanTarget) throw new Error('target_id is required to step the focal viewport.');
+  const catalog = buildViewportNodeCatalog(wb);
+  const target = catalog.byId.get(cleanTarget);
+  if (!target) {
+    throw new Error(`Viewport target not found in Working Brain or mounted brains: ${cleanTarget}`);
+  }
+  recordViewportVisit(wb, target, options.persist !== false);
+  return {
+    moved: 'step',
+    viewport: buildViewportPayload(wb, target, catalog, options),
+  };
+}
+
+export function moveWorkingBrainViewportBack(options = {}) {
+  const wb = ensureWorkingBrainRecord(options.workingBrainId || options.working_brain_id || null);
+  const vp = normalizeViewportState(wb.viewport);
+  const catalog = buildViewportNodeCatalog(wb);
+  if (vp.historyIndex <= 0 || vp.history.length === 0) {
+    const current = vp.focusId ? catalog.byId.get(vp.focusId) || pickDefaultViewportFocus(wb, catalog) : pickDefaultViewportFocus(wb, catalog);
+    return {
+      moved: 'none',
+      reason: 'Already at the beginning of the exploration trail.',
+      viewport: buildViewportPayload(wb, current, catalog, options),
+    };
+  }
+  const steps = Math.max(1, Math.min(10, Number(options.steps) || 1));
+  vp.historyIndex = Math.max(0, vp.historyIndex - steps);
+  const entry = vp.history[vp.historyIndex];
+  const focusItem = catalog.byId.get(entry.focusId) || pickDefaultViewportFocus(wb, catalog);
+  vp.focusId = focusItem?.id || null;
+  vp.focusKind = focusItem?.kind || null;
+  vp.focusScopeKey = focusItem?.scopeKey || null;
+  vp.focusBrainId = focusItem?.sourceBrainId || null;
+  vp.updatedAt = new Date().toISOString();
+  wb.viewport = vp;
+  if (options.persist !== false) {
+    wb.updatedAt = vp.updatedAt;
+    saveStoreToDisk();
+  }
+  return {
+    moved: 'back',
+    viewport: buildViewportPayload(wb, focusItem, catalog, options),
+  };
+}
+
+export function moveWorkingBrainViewportForward(options = {}) {
+  const wb = ensureWorkingBrainRecord(options.workingBrainId || options.working_brain_id || null);
+  const vp = normalizeViewportState(wb.viewport);
+  const catalog = buildViewportNodeCatalog(wb);
+  if (vp.historyIndex < 0 || vp.historyIndex >= vp.history.length - 1) {
+    const current = vp.focusId ? catalog.byId.get(vp.focusId) || pickDefaultViewportFocus(wb, catalog) : pickDefaultViewportFocus(wb, catalog);
+    return {
+      moved: 'none',
+      reason: 'Already at the latest point in the exploration trail.',
+      viewport: buildViewportPayload(wb, current, catalog, options),
+    };
+  }
+  const steps = Math.max(1, Math.min(10, Number(options.steps) || 1));
+  vp.historyIndex = Math.min(vp.history.length - 1, vp.historyIndex + steps);
+  const entry = vp.history[vp.historyIndex];
+  const focusItem = catalog.byId.get(entry.focusId) || pickDefaultViewportFocus(wb, catalog);
+  vp.focusId = focusItem?.id || null;
+  vp.focusKind = focusItem?.kind || null;
+  vp.focusScopeKey = focusItem?.scopeKey || null;
+  vp.focusBrainId = focusItem?.sourceBrainId || null;
+  vp.updatedAt = new Date().toISOString();
+  wb.viewport = vp;
+  if (options.persist !== false) {
+    wb.updatedAt = vp.updatedAt;
+    saveStoreToDisk();
+  }
+  return {
+    moved: 'forward',
+    viewport: buildViewportPayload(wb, focusItem, catalog, options),
+  };
+}
+
+export function jumpWorkingBrainViewport(input = {}, options = {}) {
+  const wb = ensureWorkingBrainRecord(options.workingBrainId || input.workingBrainId || input.working_brain_id || null);
+  const catalog = buildViewportNodeCatalog(wb);
+
+  const directNodeId = String(input.nodeId || input.node_id || '').trim();
+  if (directNodeId) {
+    const target = catalog.byId.get(directNodeId);
+    if (!target) throw new Error(`Viewport jump target not found: ${directNodeId}`);
+    recordViewportVisit(wb, target, options.persist !== false);
+    return {
+      moved: 'jump',
+      matchedBy: 'node_id',
+      viewport: buildViewportPayload(wb, target, catalog, options),
+      jumpCandidates: [],
+    };
+  }
+
+  const filterBrainId = String(input.brainId || input.brain_id || '').trim();
+  const filterTag = normalizeSemanticSlug(String(input.tag || '').trim());
+  const queryText = String(input.query || '').trim();
+  const queryTokens = tokenizeActionCortexText(queryText);
+
+  const scored = [];
+  for (const item of catalog.items) {
+    if (filterBrainId && item.sourceBrainId !== filterBrainId) continue;
+    let score = 0;
+    const itemTagSlugs = new Set((item.domainTags || []).map((t) => normalizeSemanticSlug(String(t || ''))).filter(Boolean));
+    if (filterTag) {
+      if (itemTagSlugs.has(filterTag)) score += 6;
+      else continue;
+    }
+    if (queryTokens.size > 0) {
+      const textTokens = tokenizeActionCortexText(`${item.title || ''} ${item.snippet || ''} ${(item.rules || []).join(' ')}`);
+      for (const tok of queryTokens) {
+        if (itemTagSlugs.has(tok)) score += 4;
+        else if (textTokens.has(tok)) score += 1.5;
+      }
+      if (score === 0) continue;
+    } else if (!filterTag && filterBrainId) {
+      score = item.kind === 'vision' ? 4 : item.kind === 'goal' ? 3 : 2;
+    }
+    if (item.isWorking) score += 0.5;
+    if (score > 0) scored.push({ item, score });
+  }
+
+  scored.sort((a, b) => b.score - a.score || String(a.item.title).localeCompare(String(b.item.title)));
+  if (scored.length === 0) {
+    const current = getWorkingBrainViewport({ workingBrainId: wb.id, persist: false, maxNeighbors: options.maxNeighbors });
+    return {
+      moved: 'none',
+      reason: 'No matching node found in Working Brain or mounted brains.',
+      viewport: current,
+      jumpCandidates: [],
+    };
+  }
+
+  const best = scored[0].item;
+  recordViewportVisit(wb, best, options.persist !== false);
+  return {
+    moved: 'jump',
+    matchedBy: queryText ? 'query' : (filterTag ? 'tag' : 'brain_id'),
+    viewport: buildViewportPayload(wb, best, catalog, options),
+    jumpCandidates: scored.slice(1, 6).map(({ item, score }) => ({
+      id: item.id,
+      kind: item.kind,
+      title: item.title,
+      sourceBrain: item.sourceBrain,
+      domainTags: (item.domainTags || []).slice(0, 5),
+      score: Math.round(score * 100) / 100,
+    })),
   };
 }

@@ -350,6 +350,7 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null, 
   }
 
   const wbCtx = cortexState.workingBrainContext || null;
+  const vpCtx = cortexState.viewportContext || null;
   const actionCtx = cortexState.actionMatchedContext || null;
   const routing = cortexState.routingSummary || null;
 
@@ -361,11 +362,15 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null, 
     : (Array.isArray(actionCtx?.activeMemories) ? actionCtx.activeMemories : []);
   const activeRuleSets = Array.isArray(wbCtx?.activeRuleSets) && wbCtx.activeRuleSets.length > 0
     ? wbCtx.activeRuleSets
-    : (Array.isArray(actionCtx?.activeRuleSets) ? actionCtx.activeRuleSets : []);
+    : (Array.isArray(actionCtx?.activeRuleSets) && actionCtx.activeRuleSets.length > 0
+      ? actionCtx.activeRuleSets
+      : (Array.isArray(vpCtx?.localGuardrails) ? vpCtx.localGuardrails : []));
   const matchedCapabilities = Array.isArray(actionCtx?.matchedCapabilities) ? actionCtx.matchedCapabilities : [];
-  const contextMode = wbCtx
-    ? 'full_working_brain'
-    : (actionCtx ? 'action_matched' : 'lightweight_meta');
+  const contextMode = vpCtx
+    ? 'focal_viewport'
+    : (wbCtx
+      ? 'full_working_brain'
+      : (actionCtx ? 'action_matched' : 'lightweight_meta'));
   const brainActions = buildProactiveBrainActions(toolName, args, result, cortexState, errorInfo);
 
   return {
@@ -415,6 +420,7 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null, 
           matchedCapabilities,
           mountedPresetInfluences: Array.isArray(wbCtx?.mountedPresetInfluences) ? wbCtx.mountedPresetInfluences : [],
           voluntaryWires: Array.isArray(wbCtx?.voluntaryWires) ? wbCtx.voluntaryWires : [],
+          ...(vpCtx ? { viewport: vpCtx } : {}),
           proximityEdgeCount: Number(wbCtx?.proximityEdgeCount ?? 0),
           brokenProximityEdgeCount: Number(wbCtx?.brokenProximityEdgeCount ?? 0),
           distortedTagRelations: Array.isArray(wbCtx?.distortedTagRelations) ? wbCtx.distortedTagRelations : [],

@@ -92,6 +92,11 @@ import {
   computeScopeFabricAndGhostWires,
   reconcileScopeSemanticSpace,
   getWorkingBrainActiveContext,
+  getWorkingBrainViewport,
+  stepWorkingBrainViewport,
+  moveWorkingBrainViewportBack,
+  moveWorkingBrainViewportForward,
+  jumpWorkingBrainViewport,
   setWorkingBrainAutoMountMode,
   routeWorkingBrainMounts,
   consolidateWorkingBrainToLongTerm,
@@ -2179,20 +2184,109 @@ export const visualTools = [
   ),
   tool(
     'atax_visual_brain_working_get',
-    'Get the active (or specified) persistent Working Brain with its mounted long-term Brain distortions, all available Working Brains, and 30-day episodic history',
+    'Get the active (or specified) persistent Working Brain with its lazy-mounted long-term Brain pointers, current focal exploration viewport, available Working Brains, and 30-day episodic history',
     'atax:read',
     one('get working brain', {
       working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+      include_full_context: S.bool('Optional: if true, also compute legacy full working brain context (heavier; omit for fast focal viewport)'),
     }, []),
     async (args) => {
       const wb = getWorkingBrain(args.working_brain || null);
       return {
         workingBrain: wb,
         workingBrains: listWorkingBrains(),
-        activeContext: getWorkingBrainActiveContext({ workingBrainId: wb.id, persist: false }),
+        viewport: getWorkingBrainViewport({ workingBrainId: wb.id, persist: false }),
+        ...(args.include_full_context === true
+          ? { activeContext: getWorkingBrainActiveContext({ workingBrainId: wb.id, persist: false }) }
+          : {}),
         history: listWorkingBrainHistory(),
       };
     }
+  ),
+  tool(
+    'atax_visual_brain_viewport_get',
+    'Inspect the small local focal viewport inside the Working Brain (focused node, immediate 1-hop neighbors, local guardrails, and back/forward exploration trail) without loading the entire brain',
+    'atax:read',
+    one('get focal brain viewport', {
+      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+      max_neighbors: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum number of 1-hop neighbors to return (default 6)' },
+    }, []),
+    async (args) => ({
+      viewport: getWorkingBrainViewport({
+        workingBrainId: args.working_brain || null,
+        maxNeighbors: args.max_neighbors,
+        persist: false,
+      }),
+    })
+  ),
+  tool(
+    'atax_visual_brain_viewport_step',
+    'Move the focal viewport cursor to a neighbor or specific node ID inside the Working Brain or its lazy-mounted Long-Term Brains, advancing the exploration trail',
+    'atax:write',
+    one('step focal viewport to node', {
+      target_id: S.text('Node, Vision, Goal, Memory, Rule Set, or Capability ID to focus on', 160),
+      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+      max_neighbors: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum number of 1-hop neighbors to return (default 6)' },
+    }, ['target_id']),
+    async (args) => stepWorkingBrainViewport(args.target_id, {
+      workingBrainId: args.working_brain || null,
+      maxNeighbors: args.max_neighbors,
+    })
+  ),
+  tool(
+    'atax_visual_brain_viewport_back',
+    'Move backward along the Working Brain focal exploration trail to a previously visited node',
+    'atax:write',
+    one('step focal viewport back', {
+      steps: { type: 'integer', minimum: 1, maximum: 10, description: 'Number of trail steps to move back (default 1)' },
+      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+      max_neighbors: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum number of 1-hop neighbors to return (default 6)' },
+    }, []),
+    async (args) => moveWorkingBrainViewportBack({
+      steps: args.steps,
+      workingBrainId: args.working_brain || null,
+      maxNeighbors: args.max_neighbors,
+    })
+  ),
+  tool(
+    'atax_visual_brain_viewport_forward',
+    'Move forward along the Working Brain focal exploration trail after stepping backward',
+    'atax:write',
+    one('step focal viewport forward', {
+      steps: { type: 'integer', minimum: 1, maximum: 10, description: 'Number of trail steps to move forward (default 1)' },
+      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+      max_neighbors: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum number of 1-hop neighbors to return (default 6)' },
+    }, []),
+    async (args) => moveWorkingBrainViewportForward({
+      steps: args.steps,
+      workingBrainId: args.working_brain || null,
+      maxNeighbors: args.max_neighbors,
+    })
+  ),
+  tool(
+    'atax_visual_brain_viewport_jump',
+    'Jump the focal viewport cursor to a new entry point matching a keyword query, tag, brain_id, or node_id across the Working Brain and lazy-mounted Long-Term Brains, returning the new local neighborhood plus alternative jump candidates',
+    'atax:write',
+    one('jump focal viewport', {
+      query: S.optText('Keyword or phrase to locate an entry point in the brain', 200),
+      tag: S.optText('Specific domain tag to jump to', 80),
+      brain_id: S.optText('Optional Long-Term Brain ID to focus within', 120),
+      node_id: S.optText('Optional exact node ID to jump directly to', 160),
+      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+      max_neighbors: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum number of 1-hop neighbors to return (default 6)' },
+    }, []),
+    async (args) => jumpWorkingBrainViewport(
+      {
+        query: args.query,
+        tag: args.tag,
+        brainId: args.brain_id,
+        nodeId: args.node_id,
+      },
+      {
+        workingBrainId: args.working_brain || null,
+        maxNeighbors: args.max_neighbors,
+      },
+    )
   ),
   tool(
     'atax_visual_brain_working_mount',
