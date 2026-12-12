@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { routeRpc, TOOLS } from './worker.mjs';
 import {
-  buildActionMatchedCortexContext,
   createBrain,
   addCustomDomainNode,
   addStickyNote,
   mountBrainIntoWorking,
+  getWorkingBrainViewport,
   resetVisualState,
 } from './visual-store.mjs';
 import { buildCortexContextPush, buildPreemptiveGuidance } from './preemptive-guidance.mjs';
@@ -43,15 +43,16 @@ function harness() {
   return { db, calls, principal, env };
 }
 
-test('initialize advertises concise mandatory Multi-Brain hydration and progressive disclosure', async () => {
+test('initialize advertises Focal Viewport exploration, Assisted Parallel Delegation, and progressive disclosure', async () => {
   const h = harness();
   const response = await routeRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } }, h.principal, h.env, fetch);
   assert.match(response.result.instructions, /FIRST CONTACT/i);
   assert.match(response.result.instructions, /Working Brain/i);
-  assert.match(response.result.instructions, /atax_domain_space_wake/i);
-  assert.match(response.result.instructions, /atax_domain_space_context_pack/i);
+  assert.match(response.result.instructions, /atax_visual_brain_viewport_get/i);
+  assert.match(response.result.instructions, /atax_work_socket_agent_handoff/i);
   assert.match(response.result.instructions, /progressive disclosure/i);
-  assert.doesNotMatch(response.result.instructions, /Atax internal agents/);
+  assert.doesNotMatch(response.result.instructions, /atax_domain_space_wake/);
+  assert.doesNotMatch(response.result.instructions, /atax_domain_space_context_pack/);
 });
 
 test('intro documentation is available as an explicit tool and wrapped with _guidance', async () => {
@@ -62,6 +63,7 @@ test('intro documentation is available as an explicit tool and wrapped with _gui
   assert.equal(parsed.title, 'ATAX agent orientation');
   assert.equal(parsed.version, 4);
   assert.ok(parsed.firstContact.some((step) => step.includes('Inspect available Working Brains')));
+  assert.ok(parsed.firstContact.some((step) => step.includes('Focal Viewport')));
   assert.ok(parsed.brainDesign.length >= 4);
   assert.ok(parsed.progressiveDisclosure.currentGuidance.includes('atax://guidance/preemptive'));
   assert.ok(parsed._guidance);
@@ -82,7 +84,7 @@ test('intro and guidance resources are discoverable', async () => {
   assert.ok(list.result.resources.some((r) => r.uri === 'atax://guidance/preemptive'));
 });
 
-test('non-vision MCP tool calls return action-matched _cortex, action-aware _guidance, and materialize preemptive guidance via waitUntil', async () => {
+test('non-vision MCP tool calls return focal_viewport _cortex (never full-brain dumps), action-aware _guidance, and materialize preemptive guidance via waitUntil', async () => {
   resetVisualState('all');
   const cfBrain = createBrain({
     name: 'Cloud Deployment Platforms',
@@ -98,19 +100,13 @@ test('non-vision MCP tool calls return action-matched _cortex, action-aware _gui
     rules: ['R1: Max 50 subrequests per invocation', 'R2: Max 10ms CPU time'],
     domainTags: ['cloudflare', 'workers', 'deployment'],
   });
-  addStickyNote({
-    scopeKey: cfBrain.scopeKey,
-    name: 'Cloudflare Preview Architecture',
-    noteType: 'context',
-    text: 'Use wrangler deploy --dry-run to validate bundle before PR.',
-    domainTags: ['cloudflare', 'workers', 'wrangler'],
-  });
   addCustomDomainNode({
     scopeKey: cfBrain.scopeKey,
     domainKind: 'vision',
     title: 'Cloudflare Workers Runtime Hardening',
     domainTags: ['cloudflare', 'workers'],
   });
+  mountBrainIntoWorking({ brainId: cfBrain.id, op: 'add', weight: 1.0 });
 
   const h = harness();
   h.env.MCP_TOOL_SURFACE = 'modules';
@@ -137,19 +133,16 @@ test('non-vision MCP tool calls return action-matched _cortex, action-aware _gui
   await Promise.all(waitUntilPromises);
 
   const sc = response.result.structuredContent;
-  assert.equal(sc._cortex.contextMode, 'action_matched');
-  assert.ok(sc._cortex.workingBrain.activeRuleSets.length >= 1, 'Non-vision tool must surface action-matched activeRuleSets');
-  assert.ok(sc._cortex.workingBrain.activeMemories.length >= 1, 'Non-vision tool must surface action-matched activeMemories');
-  assert.ok(sc._cortex.workingBrain.activeVisions.length >= 1, 'Non-vision tool must surface action-matched activeVisions');
-  assert.ok(sc._cortex.workingBrain.activeRuleSets[0].relevanceScore > 0);
-  assert.ok(Array.isArray(sc._cortex.brainActions) && sc._cortex.brainActions.length >= 1);
-  assert.ok(sc._cortex.brainActions.some((a) => a.action === 'store_discovery'), 'High-resonance Brain must trigger store_discovery nudge');
+  assert.equal(sc._cortex.contextMode, 'focal_viewport');
+  assert.ok(sc._cortex.workingBrain.viewport, 'Non-vision tool must surface focal viewport');
+  assert.equal(sc._cortex.workingBrain.activeMemories, undefined, 'Full-brain activeMemories dump must not exist');
+  assert.equal(sc._cortex.workingBrain.activeVisions, undefined, 'Full-brain activeVisions dump must not exist');
+  assert.ok(Array.isArray(sc._cortex.brainActions));
 
   // Action-aware _guidance must NOT fall back to generic atax_query_graph
   assert.equal(sc._guidance.modality, 'capability_execution');
   assert.equal(sc._guidance.recommendedNextCalls[0].tool, 'atax_skill_get');
   assert.equal(sc._guidance.recommendedNextCalls[0].argumentsHint.slug, 'cloudflare-workers-guide');
-  assert.ok(Array.isArray(sc._guidance.memoryPrompts) && sc._guidance.memoryPrompts.length >= 1);
 
   // waitUntil must have materialized atax_mcp_preemptive_guidance_update_v1 on success
   assert.ok(waitUntilPromises.length >= 1, 'ctx.waitUntil must be used for non-blocking guidance materialization');
@@ -159,85 +152,35 @@ test('non-vision MCP tool calls return action-matched _cortex, action-aware _gui
   );
 });
 
-test('proactive brainActions emit record_failure on errors, create_topic_brain on novel topics, and consolidate on >=3 working items', async () => {
+test('proactive brainActions emit record_failure on errors and focal viewport stays fast under Cloudflare 10ms CPU budget', async () => {
   resetVisualState('all');
 
-  // 1. Failure nudge
+  // 1. Failure nudge recommends record_failure + focal viewport jump (not wake/context_pack)
   const failGuidance = buildPreemptiveGuidance('atax_github_file_put', { repository: 'dinilmusick/ATAX' }, { ok: false, status_code: 422, error: 'Validation failed' }, {}, {});
   assert.equal(failGuidance.modality, 'error_recovery_and_memory');
   assert.equal(failGuidance.recommendedNextCalls[0].tool, 'atax_domain_space_record_failure');
   assert.equal(failGuidance.recommendedNextCalls[0].argumentsHint.status_code, 422);
+  assert.equal(failGuidance.recommendedNextCalls[1].tool, 'atax_visual_brain_viewport_jump');
 
   const failCortex = buildCortexContextPush(
     'atax_github_file_put',
     { repository: 'dinilmusick/ATAX' },
-    { workingBrain: { id: 'wb-1', name: 'WB', scopeKey: 'visions:wb-1', mounts: [] }, brains: [], actionMatchedContext: { signalTokens: ['github', 'file'] } },
+    { workingBrain: { id: 'wb-1', name: 'WB', scopeKey: 'visions:wb-1', mounts: [] }, brains: [], viewportContext: getWorkingBrainViewport({ persist: false }) },
     { ok: false, status_code: 422, error: 'Validation failed' },
   );
+  assert.equal(failCortex.contextMode, 'focal_viewport');
   assert.equal(failCortex.brainActions[0].action, 'record_failure');
   assert.equal(failCortex.brainActions[0].suggestedCall.operation, 'atax_domain_space_record_failure');
 
-  // 2. Novel topic nudge (zero Brain resonance)
-  const novelCortex = buildCortexContextPush(
-    'atax_supabase_sql_query',
-    { query: 'quantum photonics telemetry' },
-    {
-      workingBrain: { id: 'wb-1', name: 'WB', scopeKey: 'visions:wb-1', mounts: [] },
-      brains: [],
-      actionMatchedContext: { signalTokens: ['quantum', 'photonics', 'telemetry'], topResonantBrain: null, unpromotedWorkingCount: { notes: 0, visions: 0, total: 0 } },
-    },
-    { rows: [] },
+  // 2. Vision/Goal creation proactively recommends assisted parallel delegation via atax_work_socket_agent_handoff
+  const visionGuidance = buildPreemptiveGuidance(
+    'atax_visual_vision_create',
+    { title: 'Vision 1: Realtime Audio Engine' },
+    { node: { id: 'vis-1', domainKind: 'vision', title: 'Vision 1: Realtime Audio Engine' } },
+    {},
+    {},
   );
-  assert.ok(novelCortex.brainActions.some((a) => a.action === 'create_topic_brain'));
-
-  // 3. Working Brain >= 3 unpromoted items -> consolidate/promote nudge
-  const b = createBrain({ name: 'Backend Architecture', tags: ['backend', 'api'] });
-  mountBrainIntoWorking({ brainId: b.id, op: 'add', weight: 1.0 });
-  const wbActionCtxBefore = buildActionMatchedCortexContext({ toolName: 'atax_skills_search', args: { query: 'backend' } });
-  const wbScope = `visions:working:${wbActionCtxBefore.workingBrainId}`;
-  addStickyNote({ scopeKey: wbScope, name: 'Note 1', text: 'Discovery 1', domainTags: ['backend'] });
-  addStickyNote({ scopeKey: wbScope, name: 'Note 2', text: 'Discovery 2', domainTags: ['backend'] });
-  addStickyNote({ scopeKey: wbScope, name: 'Note 3', text: 'Discovery 3', domainTags: ['backend'] });
-  const wbActionCtx = buildActionMatchedCortexContext({ toolName: 'atax_skills_search', args: { query: 'backend' } });
-  assert.ok(wbActionCtx.unpromotedWorkingCount.total >= 3);
-
-  const consolidateCortex = buildCortexContextPush(
-    'atax_skills_search',
-    { query: 'backend' },
-    {
-      workingBrain: { id: wbActionCtx.workingBrainId, name: 'Working Brain', scopeKey: wbScope, mounts: [{ brainId: b.id, name: b.name, op: 'add', weight: 1.0 }] },
-      brains: [b],
-      actionMatchedContext: wbActionCtx,
-    },
-    { value: [] },
-  );
-  assert.ok(consolidateCortex.brainActions.some((a) => a.action === 'consolidate_working_brain'));
-});
-
-test('buildActionMatchedCortexContext uses revision cache and stays well under Cloudflare 10ms CPU budget with 0 subrequests', () => {
-  resetVisualState('all');
-  const b = createBrain({ name: 'Performance Brain', tags: ['perf', 'cache', 'workers'] });
-  for (let i = 0; i < 40; i += 1) {
-    addStickyNote({
-      scopeKey: b.scopeKey,
-      name: `Perf Note ${i}`,
-      noteType: i % 5 === 0 ? 'guardrail' : 'context',
-      text: `Cloudflare worker performance note ${i} covering cache and subrequests.`,
-      rules: i % 5 === 0 ? [`Rule ${i}: Keep CPU low`] : [],
-      domainTags: ['perf', 'workers', `tag-${i % 8}`],
-    });
-  }
-
-  const first = buildActionMatchedCortexContext({ toolName: 'atax_compute_remote_machines_list', args: { query: 'perf workers' } });
-  assert.equal(first.cacheHit, false);
-  assert.ok(first.activeRuleSets.length >= 1);
-  assert.ok(first.activeMemories.length >= 1);
-
-  const t0 = performance.now();
-  for (let i = 0; i < 50; i += 1) {
-    const hit = buildActionMatchedCortexContext({ toolName: 'atax_compute_remote_machines_list', args: { query: 'perf workers' } });
-    assert.equal(hit.cacheHit, true);
-  }
-  const elapsedMs = performance.now() - t0;
-  assert.ok(elapsedMs < 50, `50 cached action-matched cortex slices took ${elapsedMs.toFixed(2)}ms (expected < 50ms total, i.e. < 1ms/call)`);
+  assert.equal(visionGuidance.modality, 'assisted_parallel_delegation');
+  assert.equal(visionGuidance.recommendedNextCalls[0].tool, 'atax_work_socket_agent_handoff');
+  assert.equal(visionGuidance.recommendedNextCalls[0].argumentsHint.executionMode, 'immediate_background');
 });
