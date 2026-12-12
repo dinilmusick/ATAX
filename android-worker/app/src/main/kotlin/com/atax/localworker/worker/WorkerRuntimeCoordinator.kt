@@ -8,6 +8,8 @@ import com.atax.localworker.model.LogReportRequest
 import com.atax.localworker.model.PollRequest
 import com.atax.localworker.model.SseConnectedEvent
 import com.atax.localworker.model.SseFleetEvent
+import com.atax.localworker.model.AndroidAppInstallEvent
+import com.atax.localworker.model.RemoteMessageDto
 import com.atax.localworker.model.SseJobEvent
 import com.atax.localworker.model.StepReportRequest
 import com.atax.localworker.model.WorkerJobDto
@@ -51,6 +53,8 @@ class WorkerRuntimeCoordinator(
     private val deviceProfileProvider: () -> DeviceRuntimeProfile,
     private val onSnapshotChanged: (WorkerSnapshot) -> Unit = {},
     private val onStoppedCallback: () -> Unit = {},
+    private val onRemoteMessage: (RemoteMessageDto) -> Unit = {},
+    private val onAndroidAppInstall: (AndroidAppInstallEvent) -> Unit = {},
 ) {
     private val _snapshot = MutableStateFlow(
         WorkerSnapshot(
@@ -326,6 +330,20 @@ class WorkerRuntimeCoordinator(
                         appendLog("Job queued push event (${payload.jobId ?: "unknown"}) -> claiming…")
                         schedulePollCycle()
                     }
+                }
+            }
+            "remote_message" -> {
+                val payload = runCatching { ATAX_JSON.decodeFromString(RemoteMessageDto.serializer(), rawData) }.getOrNull()
+                if (payload != null && payload.body.isNotBlank()) {
+                    appendLog("Message from ${payload.senderLabel.ifBlank { payload.senderType }}")
+                    runCatching { onRemoteMessage(payload) }
+                }
+            }
+            "android_app_install" -> {
+                val payload = runCatching { ATAX_JSON.decodeFromString(AndroidAppInstallEvent.serializer(), rawData) }.getOrNull()
+                if (payload != null && payload.apkUrl.isNotBlank()) {
+                    appendLog("APK install prompt received: ${payload.appName}")
+                    runCatching { onAndroidAppInstall(payload) }
                 }
             }
             "stream_error" -> {
