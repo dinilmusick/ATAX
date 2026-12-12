@@ -8,14 +8,12 @@
  */
 
 export const DUAL_MODALITY_INSTRUCTIONS =
-  'ATAX is persistent state and governance for externally created, transient agents; it does not spawn or schedule agents. Supabase is the canonical durable substrate; chat history is not canonical. ' +
-  'FIRST CONTACT & WORKSPACE SELECTION: Working Brains are persistent, user-named workspaces (each with a mandatory human-readable name and topic description) shared across MCP clients. On connect or first contact, inspect available Working Brains (via _cortex.availableWorkingBrains or atax_visual_brain_working_list). If the user has not specified which Working Brain to use, ask the user which workspace to use—unless you can determine with high confidence from their prompt which Working Brain matches (in which case state it and select it via atax_visual_brain_working_select). Then hydrate the selected Working Brain: read atax_intro_documentation, call atax_domain_space_wake for applicable global/workspace guardrails and open work, and call atax_domain_space_context_pack for focused task context. Discover and load only relevant skills. Use atax_client_system_prompt_get when the user wants a copy-pasteable system prompt for their client. ' +
-  'MULTI-BRAIN MODEL: Long-Term Brains are durable reusable context snapshots; Working Brains are persistent user-named topic workspaces. Select the right Working Brain, mount applicable Long-Term Brains into it, perform work there, and consolidate verified durable discoveries back into the appropriate Long-Term Brain. ' +
-  'ACTIVE SECOND BRAIN & PROACTIVE MEMORY: Every non-meta MCP tool response includes action-matched `_cortex` context (`activeRuleSets`, `activeMemories`, `activeVisions`, `matchedCapabilities`) and proactive `_cortex.brainActions` + `_guidance.memoryPrompts`. Treat `_cortex.brainActions` as high-signal persistence prompts: store verified discoveries/decisions via `atax_domain_space_memory_store`, record errors/dead-ends immediately via `atax_domain_space_record_failure`, consolidate Working Brain findings via `atax_visual_brain_working_consolidate`, and create or promote a new Brain (`atax_visual_brain_working_create` / `atax_visual_brain_working_promote`) when an uncaptured topic cluster emerges. ' +
-  'WORK MODEL: resolve existing System → Vision → Goal → Task structure; reuse before creating. ATAX does not spawn/schedule agents. The incoming agent executes externally, persists evidence, obtains independent verification, and reassesses. Follow current registered work modalities and skill instructions; never assume deprecated WorkNode/socket operations are current. ' +
-  'BRAIN DESIGN: when creating or materially expanding a Brain, build both semantic structure and a human-readable canvas: meaningful Vision/Goal/Task hierarchy, focused titled sticky notes, labeled group boxes, explicit useful relationships, semantic tags, provenance/confidence, readable non-overlapping layout. Inspect the saved Brain definition and graph after changes; successful insertion alone is not verification. ' +
-  'PROGRESSIVE DISCLOSURE: this initialization message is intentionally compact. Read atax://documentation/intro for the static orientation; read atax://guidance/preemptive when the next strategic move is unclear; use operation-specific module documentation/schema before unfamiliar or mutating operations. Do not expect a deprecated atax_preemptive_guidance_get tool. ' +
-  'Every response may include compact _guidance and task-relevant _cortex context. Treat these as navigational hints; verify authoritative state through the corresponding ATAX read operations.';
+  'ATAX is persistent state, focal-viewport multi-brain memory, and governance with assisted internal background agents. Supabase is the canonical durable substrate; chat history is not canonical. ' +
+  'FIRST CONTACT & WORKSPACE SELECTION: Working Brains are persistent, user-named workspaces (each with a mandatory human-readable name and topic description) shared across MCP clients. On connect or first contact, inspect available Working Brains (via _cortex.availableWorkingBrains or atax_visual_brain_working_list). If the user has not specified which Working Brain to use, ask the user which workspace to use—unless you can determine with high confidence from their prompt which Working Brain matches (in which case state it and select it via atax_visual_brain_working_select). Use atax_client_system_prompt_get when the user wants a copy-pasteable system prompt for their client. ' +
+  'FOCAL VIEWPORT EXPLORATION (SOLE BRAIN CONTEXT MECHANISM): Full-brain retrieval is disabled. Long-Term Brains are lazy-mounted by reference (zero node copying). Every non-meta MCP tool response includes a compact focal viewport (`_cortex.contextMode: "focal_viewport"`, `_cortex.workingBrain.viewport`) showing only the current focal node, 1-hop neighbors, local guardrails, and back/forward trail. Navigate the brain step-by-step using `atax_visual_brain_viewport_get`, `atax_visual_brain_viewport_jump`, `atax_visual_brain_viewport_step`, `atax_visual_brain_viewport_back`, and `atax_visual_brain_viewport_forward`. ' +
+  'ASSISTED PARALLEL DELEGATION (INTERNAL ATAX AGENTS): When laying down top-level Vision → Goal → Task foundations (e.g., Vision 1, Vision 2, Vision 3), invoke `atax_work_socket_agent_handoff` (in `atax_module_worksockets`, `executionMode: "immediate_background"`) immediately after creating a Vision or Goal so an internal ATAX agent decomposes it into child Goals/Tasks in the background while you move forward to create the next Vision. Check progress with `atax_work_socket_agent_status` and trigger bounded subtree progress with `atax_work_socket_periodic_attend`. Always obtain independent verification. ' +
+  'PROACTIVE MEMORY: Treat `_cortex.brainActions` as high-signal persistence prompts: store verified discoveries/decisions via `atax_domain_space_memory_store`, record errors/dead-ends immediately via `atax_domain_space_record_failure`, consolidate Working Brain findings via `atax_visual_brain_working_consolidate`, and create or promote a new Brain (`atax_visual_brain_working_create` / `atax_visual_brain_working_promote`) when an uncaptured topic cluster emerges. ' +
+  'PROGRESSIVE DISCLOSURE: this initialization message is intentionally compact. Read atax://documentation/intro for static orientation and atax://guidance/preemptive when the next strategic move is unclear.';
 
 const META_OPS = new Set([
   'operations.list',
@@ -318,9 +316,9 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null, 
       'Use group boxes to communicate the human-readable architecture: label each major domain, size and position it to contain related nodes/notes, avoid overlap, and inspect the canvas after arranging elements.',
     );
   }
-  if (/domain_space_wake|context_pack|brain_working_get/.test(operationLower)) {
+  if (/brain_working_get|brain_viewport_/.test(operationLower)) {
     workflowHints.push(
-      'Hydration sequence: inspect Working Brain and mounted Long-Term Brains, wake the relevant semantic region for guardrails/open work/capabilities, then retrieve a focused context pack. Treat Long-Term Brains as durable snapshots and Working Brain as the active workspace.',
+      'Focal Viewport Exploration is the sole brain context mechanism: inspect your local 1-hop neighborhood via atax_visual_brain_viewport_get, jump to an entry point via atax_visual_brain_viewport_jump, and step/back/forward along edges and tags.',
     );
   }
   if (/github|pull_request|branch|file_put|file_patch/.test(opLower)) {
@@ -349,28 +347,9 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null, 
     );
   }
 
-  const wbCtx = cortexState.workingBrainContext || null;
   const vpCtx = cortexState.viewportContext || null;
-  const actionCtx = cortexState.actionMatchedContext || null;
   const routing = cortexState.routingSummary || null;
-
-  const activeVisions = Array.isArray(wbCtx?.activeVisions) && wbCtx.activeVisions.length > 0
-    ? wbCtx.activeVisions
-    : (Array.isArray(actionCtx?.activeVisions) ? actionCtx.activeVisions : []);
-  const activeMemories = Array.isArray(wbCtx?.activeMemories) && wbCtx.activeMemories.length > 0
-    ? wbCtx.activeMemories
-    : (Array.isArray(actionCtx?.activeMemories) ? actionCtx.activeMemories : []);
-  const activeRuleSets = Array.isArray(wbCtx?.activeRuleSets) && wbCtx.activeRuleSets.length > 0
-    ? wbCtx.activeRuleSets
-    : (Array.isArray(actionCtx?.activeRuleSets) && actionCtx.activeRuleSets.length > 0
-      ? actionCtx.activeRuleSets
-      : (Array.isArray(vpCtx?.localGuardrails) ? vpCtx.localGuardrails : []));
-  const matchedCapabilities = Array.isArray(actionCtx?.matchedCapabilities) ? actionCtx.matchedCapabilities : [];
-  const contextMode = vpCtx
-    ? 'focal_viewport'
-    : (wbCtx
-      ? 'full_working_brain'
-      : (actionCtx ? 'action_matched' : 'lightweight_meta'));
+  const contextMode = vpCtx ? 'focal_viewport' : 'lightweight_meta';
   const brainActions = buildProactiveBrainActions(toolName, args, result, cortexState, errorInfo);
 
   return {
@@ -382,7 +361,6 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null, 
           name: working.name,
           description: working.description || '',
           scopeKey: working.scopeKey,
-          autoConnectProximity: wbCtx ? wbCtx.autoConnectProximity : true,
           autoMountMode: working.autoMountMode || 'auto',
           mountedBrains: (working.mounts || []).map((m) => ({
             brainId: m.brainId,
@@ -412,21 +390,9 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null, 
               intensity: mask.intensity,
               targetBrainId: mask.targetBrainId || null,
             })),
-          warpedTagCount: working.distortion?.pinnedTagCount ?? 0,
-          topWarpedTags: (working.distortion?.pinnedTags || []).slice(0, 8),
-          activeVisions,
-          activeMemories,
-          activeRuleSets,
-          matchedCapabilities,
-          mountedPresetInfluences: Array.isArray(wbCtx?.mountedPresetInfluences) ? wbCtx.mountedPresetInfluences : [],
-          voluntaryWires: Array.isArray(wbCtx?.voluntaryWires) ? wbCtx.voluntaryWires : [],
           ...(vpCtx ? { viewport: vpCtx } : {}),
-          proximityEdgeCount: Number(wbCtx?.proximityEdgeCount ?? 0),
-          brokenProximityEdgeCount: Number(wbCtx?.brokenProximityEdgeCount ?? 0),
-          distortedTagRelations: Array.isArray(wbCtx?.distortedTagRelations) ? wbCtx.distortedTagRelations : [],
         }
       : null,
-    matchedCapabilities,
     brainActions,
     recommendedBrainsToMount: scoredBrains.map((s) => ({
       brainId: s.brain.id,
@@ -487,17 +453,11 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
             error_summary: failure.summary,
           },
         },
-        ...(actionCtx?.activeRuleSets?.[0]
-          ? [{
-              tool: 'atax_domain_space_context_pack',
-              reason: `Inspect matched guardrail/rule set "${actionCtx.activeRuleSets[0].title}" for constraints or recovery steps.`,
-              argumentsHint: { query: `${toolName} ${failure.provider} error recovery` },
-            }]
-          : [{
-              tool: 'atax_domain_space_wake',
-              reason: 'Check known failure memories and guardrails for this provider/domain before retrying.',
-              argumentsHint: { query: `${failure.provider} ${toolName}` },
-            }]),
+        {
+          tool: 'atax_visual_brain_viewport_jump',
+          reason: 'Jump the focal viewport to relevant failure memories or local guardrails for this provider/domain before retrying.',
+          argumentsHint: { query: `${failure.provider} ${toolName}` },
+        },
       ],
     };
   }
@@ -507,15 +467,22 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
     const node = result?.node ?? {};
     const level = node.level ?? args?.level ?? 'task';
     if (level === 'vision' || level === 'goal') {
-      const auto = node.autoDecompose !== false;
+      const childLabel = level === 'vision' ? 'Goals' : 'Tasks';
       return {
-        modality: 'declarative_planning',
-        systemNotice: auto
-          ? `${level.toUpperCase()} "${node.title || node.nodeKey}" registered and background decomposition dispatched. Do not manually create child tasks unless switching to imperative execution.`
-          : `${level.toUpperCase()} "${node.title || node.nodeKey}" saved in ${node.status} state.`,
+        modality: 'assisted_parallel_delegation',
+        systemNotice: `${level.toUpperCase()} "${node.title || node.nodeKey}" saved. Assisted Parallel Delegation: spawn an internal ATAX background agent via atax_work_socket_agent_handoff to decompose it into ${childLabel} while you immediately move forward to lay down your next Vision/Goal.`,
         recommendedNextCalls: [
+          {
+            tool: 'atax_work_socket_agent_handoff',
+            reason: `Delegate decomposition of this ${level} into child ${childLabel} to an internal ATAX agent in the background so you can move on to the next Vision/Goal in parallel.`,
+            argumentsHint: {
+              socketType: level,
+              ...(node.id ? { socketId: node.id } : {}),
+              executionMode: 'immediate_background',
+              modelSelection: { selectionStrategy: 'auto_best_fit' },
+            },
+          },
           { tool: 'atax_query_graph', reason: 'Inspect node tree, decomposition status, and rolled-up progress.' },
-          ...(auto ? [{ tool: 'atax_admin_sweep', reason: 'Force an immediate internal agent inference sweep if needed.' }] : []),
         ],
       };
     }
@@ -616,6 +583,100 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
       systemNotice: `Inference sweep executed (dispatched: ${Number(result?.created ?? 0)}).`,
       recommendedNextCalls: [
         { tool: 'atax_query_graph', reason: 'Inspect newly decomposed nodes and updated socket queue.' },
+      ],
+    };
+  }
+
+  // 2b. Assisted Internal Agent Delegation for Vision/Goal Creation
+  if (
+    toolName === 'atax_work_socket_upsert' ||
+    toolName === 'atax_visual_vision_create' ||
+    toolName === 'atax_visual_goal_create' ||
+    (toolName === 'atax_visual_domain_node_create' && ['vision', 'goal'].includes(String(args?.domain_kind || args?.domainKind || result?.node?.domainKind || '').toLowerCase()))
+  ) {
+    const createdNode = result?.node || result?.socket || result?.vision || result?.goal || {};
+    const inferredKind =
+      toolName === 'atax_visual_vision_create'
+        ? 'vision'
+        : toolName === 'atax_visual_goal_create'
+          ? 'goal'
+          : String(args?.socket_type || args?.socketType || args?.domain_kind || args?.domainKind || createdNode.domainKind || createdNode.socketType || 'vision').toLowerCase();
+    if (inferredKind === 'vision' || inferredKind === 'goal') {
+      const childLabel = inferredKind === 'vision' ? 'Goals' : 'Tasks';
+      const title = createdNode.title || args?.title || createdNode.id || inferredKind;
+      const socketId = createdNode.socket_id || createdNode.socketId || createdNode.id || args?.socket_id || args?.socketId || undefined;
+      return {
+        modality: 'assisted_parallel_delegation',
+        systemNotice: `Created ${inferredKind} "${title}". Assisted Parallel Delegation: hand this ${inferredKind} off to an internal ATAX agent via atax_work_socket_agent_handoff (in atax_module_worksockets) so it decomposes into ${childLabel} in the background while you continue laying down the next Vision/Goal.`,
+        recommendedNextCalls: [
+          {
+            tool: 'atax_work_socket_agent_handoff',
+            reason: `Spawn an internal ATAX background agent to decompose "${title}" into child ${childLabel} while you move forward to the next Vision/Goal.`,
+            argumentsHint: socketId
+              ? {
+                  socketType: inferredKind,
+                  socketId,
+                  executionMode: 'immediate_background',
+                  modelSelection: { selectionStrategy: 'auto_best_fit' },
+                }
+              : {
+                  inlineSocket: {
+                    socketType: inferredKind,
+                    title,
+                    description: String(args?.description || createdNode.description || '').slice(0, 400),
+                  },
+                  executionMode: 'immediate_background',
+                  modelSelection: { selectionStrategy: 'auto_best_fit' },
+                },
+          },
+          {
+            tool: 'atax_intelligence_models_available',
+            reason: 'Optional: inspect runnable ATAX models and quotas if you want to pin a specific model for this handoff.',
+          },
+        ],
+      };
+    }
+  }
+
+  if (toolName === 'atax_work_socket_agent_handoff') {
+    const hId = result?.handoffId || undefined;
+    const rId = result?.rootSocketId || result?.socketId || undefined;
+    return {
+      modality: 'assisted_parallel_delegation',
+      systemNotice: `Internal ATAX agent dispatched in background (${result?.selectedModel?.modelId || 'auto_best_fit'}, state: ${result?.dispatchState || 'scheduled_background'}). Continue laying down your next Vision/Goal in parallel and check progress later with atax_work_socket_agent_status.`,
+      recommendedNextCalls: [
+        {
+          tool: 'atax_work_socket_agent_status',
+          reason: 'Check decomposition progress, child Goals/Tasks created, and verification state.',
+          argumentsHint: { ...(hId ? { handoffId: hId } : {}), ...(rId ? { rootSocketId: rId } : {}) },
+        },
+        {
+          tool: 'atax_work_socket_periodic_attend',
+          reason: 'Trigger bounded periodic attendance on the decomposed child Goals/Tasks when ready.',
+          argumentsHint: { ...(rId ? { rootSocketId: rId } : {}) },
+        },
+      ],
+    };
+  }
+
+  if (toolName.startsWith('atax_visual_brain_viewport_')) {
+    const vp = result?.viewport || {};
+    const firstNeighbor = Array.isArray(vp.neighbors) ? vp.neighbors[0] : null;
+    return {
+      modality: 'focal_viewport_exploration',
+      systemNotice: `Focal viewport focused on "${vp?.focus?.title || vp?.focus?.id || 'none'}" (${Array.isArray(vp.neighbors) ? vp.neighbors.length : 0} local neighbor(s), ${Array.isArray(vp.localGuardrails) ? vp.localGuardrails.length : 0} local guardrail(s)). Explore step-by-step without loading the whole brain.`,
+      recommendedNextCalls: [
+        ...(firstNeighbor?.id
+          ? [{
+              tool: 'atax_visual_brain_viewport_step',
+              reason: `Step focus to local neighbor "${firstNeighbor.title || firstNeighbor.id}" (${firstNeighbor.relation || 'adjacent'}).`,
+              argumentsHint: { target_id: firstNeighbor.id },
+            }]
+          : []),
+        {
+          tool: 'atax_visual_brain_viewport_jump',
+          reason: 'Jump the focal viewport to a different topic, tag, or Brain entry point.',
+        },
       ],
     };
   }
@@ -736,27 +797,7 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
     };
   }
 
-  if (toolName === 'atax_domain_space_wake') {
-    const q = typeof args?.query === 'string' && args.query.trim() ? args.query.trim() : undefined;
-    return {
-      modality: 'cortex_hydration',
-      systemNotice: `Domain Space hydrated (${(result?.guardrails || []).length} guardrail(s), ${(result?.globalRules || []).length} global rule(s)). Pull a focused context pack or discover capabilities for the current task.`,
-      recommendedNextCalls: [
-        {
-          tool: 'atax_domain_space_context_pack',
-          reason: 'Retrieve a high-signal 64D context pack tailored to the active task.',
-          ...(q ? { argumentsHint: { query: q } } : {}),
-        },
-        {
-          tool: 'atax_domain_space_suggest_capabilities',
-          reason: 'Find matching skills, tools, and reusable workflows for this semantic region.',
-          ...(q ? { argumentsHint: { query: q } } : {}),
-        },
-      ],
-    };
-  }
-
-  if (toolName === 'atax_domain_space_context_pack' || toolName === 'atax_context_get') {
+  if (toolName === 'atax_context_get') {
     const topUnmounted = actionCtx?.topResonantBrain && !actionCtx.topResonantBrain.isMounted ? actionCtx.topResonantBrain : null;
     return {
       modality: 'cortex_hydration',
@@ -968,8 +1009,8 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
   }
   if (nextCalls.length === 0) {
     nextCalls.push({
-      tool: 'atax_domain_space_wake',
-      reason: 'Hydrate guardrails, global rules, and active context for the current workspace.',
+      tool: 'atax_visual_brain_viewport_get',
+      reason: 'Inspect the local focal viewport (focused node, 1-hop neighbors, and local guardrails) for the active workspace.',
     });
   }
 

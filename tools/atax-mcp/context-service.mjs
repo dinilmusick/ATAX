@@ -47,7 +47,6 @@ import {
   collectGlobalPromotions,
   computeScopeFabricAndGhostWires,
   getBrain,
-  getBrainDefinition,
   getVisualState,
   getWorkingBrain,
   listBrains,
@@ -843,16 +842,24 @@ export async function retrieveContext({
 
   // --- Cache Miss: Perform full 64D semantic resonance, composite Brain calculation, and spatial retrieval ---
   const visualState = getVisualState();
+  const tagsByScope = new Map();
+  for (const n of visualState.stickyNotes || []) {
+    if (!n || n.archived || n.supersededBy || !n.scopeKey) continue;
+    if (!Array.isArray(n.domainTags) || n.domainTags.length === 0) continue;
+    let bucket = tagsByScope.get(n.scopeKey);
+    if (!bucket) {
+      bucket = [];
+      tagsByScope.set(n.scopeKey, bucket);
+    }
+    if (bucket.length < 32) {
+      for (const t of n.domainTags) {
+        if (bucket.length < 32) bucket.push(t);
+      }
+    }
+  }
   const scoredBrains = [];
   for (const brain of longTermBrains) {
-    const def = getBrainDefinition(brain.id);
-    const scopeNotes = (visualState.stickyNotes || []).filter(
-      (n) => n.scopeKey === brain.scopeKey && !n.archived && !n.supersededBy,
-    );
-    const memoryTags = [];
-    for (const n of scopeNotes) {
-      if (Array.isArray(n.domainTags)) memoryTags.push(...n.domainTags);
-    }
+    const memoryTags = tagsByScope.get(brain.scopeKey) || [];
     const resonance = computeBrainResonance64(
       normalizedTags.length > 0 ? normalizedTags : allQueryTags,
       {
@@ -860,7 +867,7 @@ export async function retrieveContext({
         name: brain.name,
         tags: brain.tags || [],
         topTags: brain.topTags || [],
-        distortion: def?.distortion || null,
+        distortion: brain.distortion || null,
         memoryTags,
         isGuardrail: Boolean(brain.isGuardrail),
         triggerThreshold: brain.triggerThreshold,
@@ -868,7 +875,7 @@ export async function retrieveContext({
       },
       { defaultThreshold: 0.42, guardrailThreshold: 0.30 },
     );
-    scoredBrains.push({ ...resonance, brain, definition: def });
+    scoredBrains.push({ ...resonance, brain, definition: { id: brain.id, distortion: brain.distortion || null } });
   }
   scoredBrains.sort((a, b) => b.score - a.score || a.brainId.localeCompare(b.brainId));
 

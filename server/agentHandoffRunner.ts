@@ -144,11 +144,32 @@ const PRIORITY_SCORE: Record<HandoffPriority, number> = {
   low: 20,
 };
 
-function ownerPrincipal(env: Record<string, unknown>) {
-  const ownerId = String(env.MCP_OWNER_SUB || env.ATAX_OWNER_SUB || 'atax-internal-handoff');
+export function ownerPrincipal(env: Record<string, unknown>) {
+  const jwtOwner = String(env.MCP_ATAX_OWNER_JWT_SUBJECT || '').trim();
+  if (jwtOwner.length >= 3) {
+    return {
+      authMethod: 'jwt' as const,
+      id: jwtOwner,
+      sub: jwtOwner,
+      scopes: ['atax:read', 'atax:write', 'atax:admin'],
+      authType: 'internal',
+    };
+  }
+  const sharedSubject = String(env.MCP_SHARED_SUBJECT || 'atax-mcp-operator').trim();
+  if (env.MCP_SHARED_TOKEN_SHA256) {
+    return {
+      authMethod: 'shared' as const,
+      id: sharedSubject,
+      sub: sharedSubject,
+      scopes: ['atax:read', 'atax:write', 'atax:admin'],
+      authType: 'internal',
+    };
+  }
+  const fallbackId = String(env.MCP_OWNER_SUB || env.ATAX_OWNER_SUB || 'atax-internal-handoff');
   return {
-    id: ownerId,
-    sub: ownerId,
+    authMethod: 'jwt' as const,
+    id: fallbackId,
+    sub: fallbackId,
     scopes: ['atax:read', 'atax:write', 'atax:admin'],
     authType: 'internal',
   };
@@ -602,6 +623,15 @@ export async function executeTargetedAgentHandoff(
     } else {
       await commitWorkSocketOutcome(commitArgs).catch(() => undefined);
     }
+    if (payload.triggerId && db && typeof db.rpc === 'function' && env.__skipTriggerFinish !== true) {
+      await db.rpc('atax_work_trigger_finish_v1', {
+        trigger_id_in: payload.triggerId,
+        worker_id_in: actorId,
+        success_in: false,
+        error_in: { message },
+        metadata_in: { handoffId: payload.handoffId, stage: 'inference_failed' },
+      }).catch(() => undefined);
+    }
     return {
       ok: false,
       handoffId: payload.handoffId,
@@ -702,6 +732,19 @@ export async function executeTargetedAgentHandoff(
       ? await enqueueChildSocketsForPeriodicAttendance(env, payload, committedChildSockets)
       : 0;
 
+  if (payload.triggerId && db && typeof db.rpc === 'function' && env.__skipTriggerFinish !== true) {
+    await db.rpc('atax_work_trigger_finish_v1', {
+      trigger_id_in: payload.triggerId,
+      worker_id_in: actorId,
+      success_in: true,
+      error_in: null,
+      metadata_in: {
+        handoffId: payload.handoffId,
+        decomposedChildCount: committedChildSockets.length,
+        enqueuedFollowUpTriggers,
+      },
+    }).catch(() => undefined);
+  }
   return {
     ok: true,
     handoffId: payload.handoffId,
