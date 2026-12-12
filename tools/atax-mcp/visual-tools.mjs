@@ -91,7 +91,6 @@ import {
   getNodeAnimationSeeds,
   computeScopeFabricAndGhostWires,
   reconcileScopeSemanticSpace,
-  getWorkingBrainActiveContext,
   getWorkingBrainViewport,
   stepWorkingBrainViewport,
   moveWorkingBrainViewportBack,
@@ -343,7 +342,7 @@ function buildWorkflowExecutionGuidance(workflow, graph = null) {
       ...(status !== 'active' ? ['Workflow should be promoted from draft to active after verification.'] : []),
     ],
     requiredContext: [
-      'Hydrate relevant Vision/Goal/Task context and applicable rule_sets via atax_domain_space_context_pack.',
+      'Explore relevant Vision/Goal/Task context and local guardrails via the focal viewport (atax_visual_brain_viewport_get / jump / step).',
       ...(aspectNodes.length > 0 ? [`Inspect ${aspectNodes.length} workflow aspect node(s) for domain parameters.`] : []),
     ],
     relevantBrains: wf.brainIds || ['visions:root'],
@@ -2184,11 +2183,10 @@ export const visualTools = [
   ),
   tool(
     'atax_visual_brain_working_get',
-    'Get the active (or specified) persistent Working Brain with its lazy-mounted long-term Brain pointers, current focal exploration viewport, available Working Brains, and 30-day episodic history',
+    'Get the active (or specified) persistent Working Brain metadata, lazy-mounted long-term Brain pointers, current focal exploration viewport (the sole brain context mechanism), available Working Brains, and 30-day episodic history',
     'atax:read',
     one('get working brain', {
       working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
-      include_full_context: S.bool('Optional: if true, also compute legacy full working brain context (heavier; omit for fast focal viewport)'),
     }, []),
     async (args) => {
       const wb = getWorkingBrain(args.working_brain || null);
@@ -2196,9 +2194,6 @@ export const visualTools = [
         workingBrain: wb,
         workingBrains: listWorkingBrains(),
         viewport: getWorkingBrainViewport({ workingBrainId: wb.id, persist: false }),
-        ...(args.include_full_context === true
-          ? { activeContext: getWorkingBrainActiveContext({ workingBrainId: wb.id, persist: false }) }
-          : {}),
         history: listWorkingBrainHistory(),
       };
     }
