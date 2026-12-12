@@ -391,7 +391,11 @@ export function createSelfUpdater({
       await reportUpdateEvent({ fromSha: currentSha, toSha: targetSha, status: 'started' });
 
       try {
-        runGit(['fetch', 'origin', gitRef]);
+        try {
+          runGit(['fetch', '--depth', '1', 'origin', targetSha]);
+        } catch {
+          runGit(['fetch', '--depth', '5', 'origin', gitRef]);
+        }
         runGit(['reset', '--hard', targetSha]);
         runPreFlightVerification();
       } catch (err) {
@@ -415,6 +419,31 @@ export function createSelfUpdater({
             execFileSync('bash', [installUiScript], { cwd: repoDir, stdio: 'ignore', timeout: 15_000 });
           } catch {
             // Non-fatal UI refresh error
+          }
+        }
+      }
+
+      // Refresh macOS Menu Bar app (ATAX Remote.app) if installed and macOS UI files changed
+      if (platform === 'darwin') {
+        const installMacScript = path.join(repoDir, 'local-worker', 'macos', 'install-macos-menubar.sh');
+        const hasInstalledApp =
+          fs.existsSync('/Applications/ATAX Remote.app') ||
+          fs.existsSync(path.join(os.homedir(), 'Applications', 'ATAX Remote.app'));
+        if (hasInstalledApp && fs.existsSync(installMacScript)) {
+          let macUiChanged = true;
+          try {
+            const changedFiles = runGit(['diff', '--name-only', currentSha, targetSha]);
+            macUiChanged = changedFiles.split('\n').some((f) => f.startsWith('local-worker/macos/'));
+          } catch {
+            // Shallow checkout may not have full diff history; refresh safely
+            macUiChanged = true;
+          }
+          if (macUiChanged) {
+            try {
+              execFileSync('bash', [installMacScript], { cwd: repoDir, stdio: 'ignore', timeout: 60_000 });
+            } catch {
+              // Non-fatal macOS menu bar UI refresh error
+            }
           }
         }
       }

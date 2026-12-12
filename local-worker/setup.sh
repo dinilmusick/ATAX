@@ -307,9 +307,13 @@ if [[ -d "${ATAX_REPO_DIR}/.git" ]]; then
     fi
   fi
 else
-  echo "==> Cloning ${DEFAULT_REPO_URL} into ${ATAX_REPO_DIR}..."
+  echo "==> Cloning lightweight ATAX Remote files (local-worker + shared) from ${DEFAULT_REPO_URL} into ${ATAX_REPO_DIR}..."
   mkdir -p "$(dirname "${ATAX_REPO_DIR}")"
-  git clone --branch main --single-branch "${DEFAULT_REPO_URL}" "${ATAX_REPO_DIR}"
+  if git clone --depth 1 --filter=blob:none --sparse --branch main --single-branch "${DEFAULT_REPO_URL}" "${ATAX_REPO_DIR}" 2>/dev/null; then
+    git -C "${ATAX_REPO_DIR}" sparse-checkout set local-worker shared
+  else
+    git clone --depth 1 --branch main --single-branch "${DEFAULT_REPO_URL}" "${ATAX_REPO_DIR}"
+  fi
 fi
 
 LOCAL_WORKER_DIR="${ATAX_REPO_DIR}/local-worker"
