@@ -756,7 +756,16 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       });
     }
 
-    // Owner-only device pairing approval / denial & per-device token management
+    // Owner-only device pairing queue, approval / denial & per-device token management
+    if (req.method === 'GET' && url.pathname === '/api/local-workers/enroll/pending') {
+      const owner = await authorizeOwnerForEnrollment(req, env, fetcher, authenticate, jwksCache);
+      if (!owner.authorized) {
+        return json({ error: 'Owner Google sign-in or Dashboard passkey required' }, 401);
+      }
+      const enrollments = await store.listPendingEnrollments();
+      return json({ ok: true, count: enrollments.length, enrollments });
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/local-workers/enroll/approve') {
       const owner = await authorizeOwnerForEnrollment(req, env, fetcher, authenticate, jwksCache);
       if (!owner.authorized) {
