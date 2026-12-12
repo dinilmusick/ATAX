@@ -41,6 +41,10 @@ ATAX_WORKSPACE_DIR="${ATAX_WORKSPACE_DIR:-${HOME}/atax-workspaces}"
 ATAX_PNPM_STORE_DIR="${ATAX_PNPM_STORE_DIR:-${HOME}/.local/share/pnpm/store}"
 ATAX_BUN_CACHE_DIR="${ATAX_BUN_CACHE_DIR:-${HOME}/.bun/install/cache}"
 ATAX_POLL_INTERVAL_MS="${ATAX_POLL_INTERVAL_MS:-3000}"
+ATAX_SUPABASE_URL="${ATAX_SUPABASE_URL:-${SUPABASE_URL:-}}"
+ATAX_SUPABASE_ANON_KEY="${ATAX_SUPABASE_ANON_KEY:-${SUPABASE_ANON_KEY:-}}"
+ATAX_AUTO_UPDATE="${ATAX_AUTO_UPDATE:-true}"
+ATAX_UPDATE_CHANNEL="${ATAX_UPDATE_CHANNEL:-stable}"
 
 mkdir -p "${ATAX_WORKSPACE_DIR}"
 rm -f "${ATAX_WORKSPACE_DIR}/.atax-worker-drain"
@@ -89,6 +93,14 @@ if [[ "${OS_NAME}" == "Darwin" ]]; then
     <string>${ATAX_BUN_CACHE_DIR}</string>
     <key>ATAX_POLL_INTERVAL_MS</key>
     <string>${ATAX_POLL_INTERVAL_MS}</string>
+    <key>ATAX_SUPABASE_URL</key>
+    <string>${ATAX_SUPABASE_URL}</string>
+    <key>ATAX_SUPABASE_ANON_KEY</key>
+    <string>${ATAX_SUPABASE_ANON_KEY}</string>
+    <key>ATAX_AUTO_UPDATE</key>
+    <string>${ATAX_AUTO_UPDATE}</string>
+    <key>ATAX_UPDATE_CHANNEL</key>
+    <string>${ATAX_UPDATE_CHANNEL}</string>
   </dict>
   <key>WorkingDirectory</key>
   <string>${ATAX_WORKSPACE_DIR}</string>
@@ -144,6 +156,10 @@ Environment=ATAX_WORKSPACE_DIR=${ATAX_WORKSPACE_DIR}
 Environment=ATAX_PNPM_STORE_DIR=${ATAX_PNPM_STORE_DIR}
 Environment=ATAX_BUN_CACHE_DIR=${ATAX_BUN_CACHE_DIR}
 Environment=ATAX_POLL_INTERVAL_MS=${ATAX_POLL_INTERVAL_MS}
+Environment=ATAX_SUPABASE_URL=${ATAX_SUPABASE_URL}
+Environment=ATAX_SUPABASE_ANON_KEY=${ATAX_SUPABASE_ANON_KEY}
+Environment=ATAX_AUTO_UPDATE=${ATAX_AUTO_UPDATE}
+Environment=ATAX_UPDATE_CHANNEL=${ATAX_UPDATE_CHANNEL}
 ExecStart=${NODE_BIN} ${WORKER_SCRIPT}
 Restart=always
 RestartSec=5
