@@ -46,6 +46,35 @@ enum ResolvedWorkerPhase {
     case error
 }
 
+
+struct RemoteMessageItem: Decodable {
+    let id: String
+    let workerId: String?
+    let senderType: String
+    let senderLabel: String?
+    let body: String
+    let createdAt: String?
+    let expiresAt: String?
+}
+
+struct RemoteMessagesSnapshot: Decodable {
+    let workerId: String?
+    let retentionDays: Int?
+    let updatedAt: String?
+    let messages: [RemoteMessageItem]?
+}
+
+struct RemoteMessagesApiResponse: Decodable {
+    let ok: Bool?
+    let messages: [RemoteMessageItem]?
+}
+
+struct RemoteMessagePostResponse: Decodable {
+    let ok: Bool?
+    let message: RemoteMessageItem?
+    let error: String?
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var menu = NSMenu()
@@ -56,6 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let stateFilePath: String
     private let pidFilePath: String
     private let hostedAppsFilePath: String
+    private let messagesFilePath: String
     private let defaultDashboardUrl = "https://atax.todadjp.workers.dev"
     private let loginAgentLabel = "com.atax.remote.menubar"
 
@@ -70,6 +100,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var phase: ResolvedWorkerPhase = .offline
     private var snapshot: WorkerStateSnapshot?
     private var hostedApps: [HostedAppInstance] = []
+    private var remoteMessages: [RemoteMessageItem] = []
+    private var lastSeenMessageId: String? = nil
+    private var messageBoardWindow: NSWindow? = nil
+    private var messageBoardTextView: NSTextView? = nil
+    private var messageBoardInput: NSTextField? = nil
+    private var messageBoardStatusLabel: NSTextField? = nil
     private var transitionInFlight: String? = nil // "starting" | "stopping" | nil
 
     override init() {
@@ -84,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.stateFilePath = Self.resolvePlistEnvValue(key: "ATAX_STATE_FILE", agentsDir: agentsDir) ?? "\(self.workspaceDir)/.atax-remote-state.json"
         self.pidFilePath = Self.resolvePlistEnvValue(key: "ATAX_PID_FILE", agentsDir: agentsDir) ?? "\(self.workspaceDir)/.atax-remote.pid"
         self.hostedAppsFilePath = "\(self.workspaceDir)/.atax-remote-apps.json"
+        self.messagesFilePath = Self.resolvePlistEnvValue(key: "ATAX_MESSAGES_FILE", agentsDir: agentsDir) ?? "\(self.workspaceDir)/.atax-remote-messages.json"
 
         super.init()
     }
@@ -425,6 +462,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func readRemoteMessages() -> [RemoteMessageItem] {
+        guard let data = FileManager.default.contents(atPath: messagesFilePath) else { return remoteMessages }
+        if let decoded = try? JSONDecoder().decode(RemoteMessagesSnapshot.self, from: data),
+           let list = decoded.messages {
+            return list
+        }
+        return remoteMessages
+    }
+
+    private func unreadMessageCount() -> Int {
+        let incoming = remoteMessages.filter { $0.senderType != "device_user" }
+        guard let lastSeen = lastSeenMessageId else { return incoming.count }
+        if let idx = remoteMessages.lastIndex(where: { $0.id == lastSeen }) {
+            return remoteMessages.suffix(from: idx + 1).filter { $0.senderType != "device_user" }.count
+        }
+        return incoming.count
+    }
+
+    private func resolveWorkerAuthToken() -> String? {
+        if let envToken = Self.resolvePlistEnvValue(key: "ATAX_LOCAL_WORKER_TOKEN", agentsDir: launchAgentsDir), !envToken.isEmpty {
+            return envToken
+        }
+        let tokenPath = Self.resolvePlistEnvValue(key: "ATAX_TOKEN_FILE", agentsDir: launchAgentsDir) ?? "\(homeDir)/.atax-worker-token"
+        if let raw = try? String(contentsOfFile: tokenPath, encoding: .utf8) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return nil
+    }
+
     private func isAppRunning(_ app: HostedAppInstance) -> Bool {
         let state = (app.state ?? "").lowercased()
         if state != "running" { return false }
@@ -440,6 +507,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let snap = readSnapshot(preferredPid: livePid) ?? initialSnap
         self.snapshot = snap
         self.hostedApps = readHostedApps()
+        self.remoteMessages = readRemoteMessages()
+        if messageBoardWindow?.isVisible == true {
+            renderMessageBoardContents()
+        }
         updatePidWatcher(livePid)
 
         let nextPhase: ResolvedWorkerPhase
@@ -731,6 +802,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 4. Essential Utilities
         menu.addItem(NSMenuItem.separator())
 
+        let unread = unreadMessageCount()
+        let boardTitle = unread > 0 ? "Message Board (\(unread) new)" : "Message Board"
+        let boardItem = NSMenuItem(title: boardTitle, action: #selector(menuOpenMessageBoard), keyEquivalent: "m")
+        boardItem.target = self
+        boardItem.image = menuIcon("bubble.left.and.bubble.right", color: unread > 0 ? NSColor.systemOrange : NSColor.systemBlue)
+        menu.addItem(boardItem)
+
         let dashItem = NSMenuItem(title: "Dashboard", action: #selector(menuOpenDashboard), keyEquivalent: "d")
         dashItem.target = self
         dashItem.image = menuIcon("globe", color: NSColor.systemBlue)
@@ -756,6 +834,184 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // MARK: - Actions
+
+    @objc private func menuOpenMessageBoard() {
+        if messageBoardWindow == nil {
+            let win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 460, height: 520),
+                styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                backing: .buffered,
+                defer: false
+            )
+            win.title = "ATAX Message Board · 30-Day History"
+            win.center()
+            win.isReleasedWhenClosed = false
+
+            let content = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 520))
+            content.autoresizingMask = [.width, .height]
+
+            let header = NSTextField(labelWithString: "Unified 30-day message board with ATAX MCP agents. Older messages clear automatically.")
+            header.font = NSFont.systemFont(ofSize: 11)
+            header.textColor = NSColor.secondaryLabelColor
+            header.frame = NSRect(x: 14, y: 488, width: 350, height: 20)
+            header.autoresizingMask = [.width, .minYMargin]
+            content.addSubview(header)
+
+            let refreshBtn = NSButton(title: "Refresh", target: self, action: #selector(menuRefreshMessageBoard))
+            refreshBtn.bezelStyle = .rounded
+            refreshBtn.frame = NSRect(x: 374, y: 484, width: 72, height: 26)
+            refreshBtn.autoresizingMask = [.minXMargin, .minYMargin]
+            content.addSubview(refreshBtn)
+
+            let scrollView = NSScrollView(frame: NSRect(x: 14, y: 74, width: 432, height: 404))
+            scrollView.hasVerticalScroller = true
+            scrollView.borderType = .bezelBorder
+            scrollView.autoresizingMask = [.width, .height]
+
+            let textView = NSTextView(frame: scrollView.bounds)
+            textView.isEditable = false
+            textView.isSelectable = true
+            textView.font = NSFont.systemFont(ofSize: 13)
+            textView.textContainerInset = NSSize(width: 8, height: 8)
+            textView.autoresizingMask = [.width]
+            scrollView.documentView = textView
+            content.addSubview(scrollView)
+            self.messageBoardTextView = textView
+
+            let statusLbl = NSTextField(labelWithString: "")
+            statusLbl.font = NSFont.systemFont(ofSize: 11)
+            statusLbl.textColor = NSColor.secondaryLabelColor
+            statusLbl.frame = NSRect(x: 14, y: 50, width: 432, height: 18)
+            statusLbl.autoresizingMask = [.width, .maxYMargin]
+            content.addSubview(statusLbl)
+            self.messageBoardStatusLabel = statusLbl
+
+            let input = NSTextField(frame: NSRect(x: 14, y: 14, width: 352, height: 28))
+            input.placeholderString = "Reply to ATAX MCP agents..."
+            input.target = self
+            input.action = #selector(menuSendMessageBoardReply)
+            input.autoresizingMask = [.width, .maxYMargin]
+            content.addSubview(input)
+            self.messageBoardInput = input
+
+            let sendBtn = NSButton(title: "Send", target: self, action: #selector(menuSendMessageBoardReply))
+            sendBtn.bezelStyle = .rounded
+            sendBtn.keyEquivalent = "\r"
+            sendBtn.frame = NSRect(x: 374, y: 13, width: 72, height: 30)
+            sendBtn.autoresizingMask = [.minXMargin, .maxYMargin]
+            content.addSubview(sendBtn)
+
+            win.contentView = content
+            self.messageBoardWindow = win
+        }
+
+        lastSeenMessageId = remoteMessages.last?.id
+        renderMessageBoardContents()
+        messageBoardWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        refreshMessagesFromServer()
+        rebuildMenu()
+    }
+
+    @objc private func menuRefreshMessageBoard() {
+        refreshMessagesFromServer()
+    }
+
+    private func renderMessageBoardContents() {
+        guard let textView = messageBoardTextView else { return }
+        if remoteMessages.isEmpty {
+            textView.string = "No messages yet in the last 30 days.\nMessages pushed from ATAX MCP clients will appear here, and you can reply directly below."
+            return
+        }
+        let formatted = remoteMessages.map { msg -> String in
+            let who = msg.senderType == "device_user" ? "You" : (msg.senderLabel?.isEmpty == false ? msg.senderLabel! : "ATAX Agent")
+            let ts = (msg.createdAt ?? "").replacingOccurrences(of: "T", with: " ").prefix(16)
+            return "[\(ts)] \(who):\n\(msg.body)"
+        }.joined(separator: "\n\n")
+        textView.string = formatted
+        textView.scrollToEndOfDocument(nil)
+        lastSeenMessageId = remoteMessages.last?.id
+    }
+
+    private func refreshMessagesFromServer() {
+        guard let token = resolveWorkerAuthToken(),
+              let workerId = snapshot?.workerId ?? Self.resolvePlistEnvValue(key: "ATAX_WORKER_ID", agentsDir: launchAgentsDir),
+              let encodedId = workerId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "\(activeServerBaseUrl)/api/remote/messages?workerId=\(encodedId)&limit=100") else {
+            messageBoardStatusLabel?.stringValue = "Pair this Mac worker to sync live messages."
+            return
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.timeoutInterval = 15
+
+        messageBoardStatusLabel?.stringValue = "Syncing messages…"
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, err in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if let err = err {
+                    self.messageBoardStatusLabel?.stringValue = "Sync failed: \(err.localizedDescription)"
+                    return
+                }
+                guard let data = data,
+                      let decoded = try? JSONDecoder().decode(RemoteMessagesApiResponse.self, from: data),
+                      let list = decoded.messages else {
+                    self.messageBoardStatusLabel?.stringValue = "Unable to decode messages."
+                    return
+                }
+                self.remoteMessages = list
+                self.messageBoardStatusLabel?.stringValue = "\(list.count) message(s) · 30-day rolling history"
+                self.renderMessageBoardContents()
+                self.rebuildMenu()
+            }
+        }.resume()
+    }
+
+    @objc private func menuSendMessageBoardReply() {
+        guard let input = messageBoardInput else { return }
+        let body = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return }
+        guard let token = resolveWorkerAuthToken(),
+              let workerId = snapshot?.workerId ?? Self.resolvePlistEnvValue(key: "ATAX_WORKER_ID", agentsDir: launchAgentsDir),
+              let url = URL(string: "\(activeServerBaseUrl)/api/remote/messages") else {
+            messageBoardStatusLabel?.stringValue = "Cannot send: worker token or ID unavailable."
+            return
+        }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 15
+        let payload: [String: Any] = ["workerId": workerId, "body": body, "senderLabel": Host.current().localizedName ?? workerId]
+        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        input.isEnabled = false
+        messageBoardStatusLabel?.stringValue = "Sending…"
+        URLSession.shared.dataTask(with: req) { [weak self] data, _, err in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                input.isEnabled = true
+                if let err = err {
+                    self.messageBoardStatusLabel?.stringValue = "Send failed: \(err.localizedDescription)"
+                    return
+                }
+                if let data = data,
+                   let decoded = try? JSONDecoder().decode(RemoteMessagePostResponse.self, from: data),
+                   let msg = decoded.message {
+                    input.stringValue = ""
+                    if !self.remoteMessages.contains(where: { $0.id == msg.id }) {
+                        self.remoteMessages.append(msg)
+                    }
+                    self.messageBoardStatusLabel?.stringValue = "Sent"
+                    self.renderMessageBoardContents()
+                } else {
+                    self.messageBoardStatusLabel?.stringValue = "Send failed."
+                }
+            }
+        }.resume()
+    }
 
     @objc private func menuOpenDashboard() {
         if let url = URL(string: activeServerBaseUrl) {
