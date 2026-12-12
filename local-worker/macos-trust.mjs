@@ -14,7 +14,7 @@ import { execFileSync } from 'node:child_process';
 import { pingPrivilegedHelper } from './macos-privileged-helper.mjs';
 
 export function detectInstalledTools(execFn = execFileSync) {
-  const candidates = ['git', 'node', 'npm', 'pnpm', 'bun', 'python3', 'docker', 'codesign', 'plutil', 'launchctl', 'systemctl'];
+  const candidates = ['git', 'node', 'npm', 'pnpm', 'bun', 'python3', 'docker', 'codesign', 'plutil', 'launchctl', 'systemctl', 'apt-get', 'dpkg', 'snap', 'flatpak', 'notify-send', 'gtk-launch', 'gio', 'code', 'gh', 'curl'];
   const found = [];
   for (const bin of candidates) {
     try {
@@ -85,7 +85,18 @@ export function detectGuiUserSession({
     return Boolean(env.TERM_PROGRAM || env.Apple_PubSub_Socket_Render);
   }
   if (platform === 'linux') {
-    return Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
+    if (env.DISPLAY || env.WAYLAND_DISPLAY) return true;
+    try {
+      if (fs.existsSync('/tmp/.X11-unix')) {
+        const sockets = fs.readdirSync('/tmp/.X11-unix');
+        if (sockets.some((s) => s.startsWith('X'))) return true;
+      }
+      const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+      if (uid !== null && fs.existsSync(`/run/user/${uid}/wayland-0`)) return true;
+    } catch {
+      // Ignore probe errors
+    }
+    return false;
   }
   return false;
 }
