@@ -49,6 +49,7 @@ const BUN_CACHE_DIR = process.env.ATAX_BUN_CACHE_DIR || process.env.BUN_INSTALL_
 const DRAIN_FILE = path.resolve(process.env.ATAX_DRAIN_FILE || path.join(WORKSPACE_ROOT, '.atax-worker-drain'));
 const PID_FILE = path.resolve(process.env.ATAX_PID_FILE || path.join(WORKSPACE_ROOT, '.atax-worker.pid'));
 const STATE_FILE = path.resolve(process.env.ATAX_STATE_FILE || path.join(WORKSPACE_ROOT, '.atax-worker-state.json'));
+const MESSAGES_FILE = path.resolve(process.env.ATAX_MESSAGES_FILE || path.join(WORKSPACE_ROOT, '.atax-remote-messages.json'));
 const LOCAL_POLICY_FILE = path.resolve(process.env.ATAX_LOCAL_POLICY_FILE || path.join(os.homedir(), '.atax-remote-local-policy.json'));
 const REMOTE_FEATURES_ENABLED = String(process.env.ATAX_REMOTE_CONTROL_PLANE || 'true').toLowerCase() !== 'false';
 
@@ -306,6 +307,87 @@ const appSupervisor = createAppSupervisor({
   deregisterEndpoints: (instanceId) =>
     apiDelete(`/api/remote/apps/${encodeURIComponent(instanceId)}/endpoints?workerId=${encodeURIComponent(WORKER_ID)}`),
 });
+
+const MESSAGE_RETENTION_DAYS = 30;
+let cachedRemoteMessages = [];
+
+function writeLocalMessagesSnapshot(messages) {
+  try {
+    const now = Date.now();
+    const active = (Array.isArray(messages) ? messages : [])
+      .filter((m) => m && m.id && (!m.expiresAt || Date.parse(m.expiresAt) > now))
+      .slice(-200);
+    cachedRemoteMessages = active;
+    fs.mkdirSync(path.dirname(MESSAGES_FILE), { recursive: true });
+    const tmp = `${MESSAGES_FILE}.tmp.${process.pid}`;
+    fs.writeFileSync(
+      tmp,
+      JSON.stringify(
+        {
+          workerId: WORKER_ID,
+          retentionDays: MESSAGE_RETENTION_DAYS,
+          updatedAt: new Date().toISOString(),
+          messages: active,
+        },
+        null,
+        2
+      ),
+      { mode: 0o600 }
+    );
+    fs.renameSync(tmp, MESSAGES_FILE);
+  } catch {
+    // Non-fatal local snapshot write
+  }
+}
+
+function notifyDesktopMessage(msg) {
+  if (!msg || msg.senderType === 'device_user') return;
+  const title = `ATAX · ${String(msg.senderLabel || 'Agent').slice(0, 60)}`;
+  const body = String(msg.body || '').replace(/[\r\n]+/g, ' ').slice(0, 180);
+  try {
+    if (process.platform === 'darwin') {
+      const script = `display notification ${JSON.stringify(body)} with title ${JSON.stringify(title)}`;
+      const child = spawn('osascript', ['-e', script], { stdio: 'ignore', detached: true });
+      child.unref?.();
+    } else if (process.platform === 'linux') {
+      const env = { ...process.env };
+      if (!env.DISPLAY && !env.WAYLAND_DISPLAY) env.DISPLAY = ':0';
+      const child = spawn('notify-send', ['-a', 'ATAX Remote', title, body], {
+        env,
+        stdio: 'ignore',
+        detached: true,
+      });
+      child.unref?.();
+    }
+  } catch {
+    // Non-fatal notification failure
+  }
+}
+
+async function syncRemoteMessages() {
+  try {
+    const res = await ataxFetch(`/api/remote/messages?workerId=${encodeURIComponent(WORKER_ID)}&limit=100`, {
+      method: 'GET',
+    });
+    if (res && Array.isArray(res.messages)) {
+      writeLocalMessagesSnapshot(res.messages);
+    }
+  } catch {
+    // Best-effort startup sync
+  }
+}
+
+function handleIncomingRemoteMessage(msg) {
+  if (!msg || !msg.id) return;
+  const existingIdx = cachedRemoteMessages.findIndex((m) => m.id === msg.id);
+  const next = existingIdx >= 0
+    ? cachedRemoteMessages.map((m, idx) => (idx === existingIdx ? msg : m))
+    : [...cachedRemoteMessages, msg];
+  writeLocalMessagesSnapshot(next);
+  if (existingIdx < 0) {
+    notifyDesktopMessage(msg);
+  }
+}
 
 async function reconcileRemoteConfig({ forceReconcile = false } = {}) {
   if (!REMOTE_FEATURES_ENABLED) return;
@@ -745,6 +827,11 @@ function handleSseEvent(eventName, rawData, onAuthLost) {
     return;
   }
 
+  if (eventName === 'remote_message') {
+    handleIncomingRemoteMessage(data);
+    return;
+  }
+
   if (eventName === 'gateway_request') {
     handleGatewayRelayRequest(data).catch(() => {});
     return;
@@ -900,6 +987,7 @@ async function runLoop() {
         backoffMs = Math.min(POLL_INTERVAL_MS, 2_000);
         writeWorkerState('idle');
         await reconcileRemoteConfig({ forceReconcile: true });
+        syncRemoteMessages().catch(() => {});
         await reconcilePersistentApps();
         appSupervisor.startHealthLoop();
         triggerClaimLoop(() => {
@@ -1115,14 +1203,14 @@ export async function runEnrollment({
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = process.argv.slice(2);
-  if (args.includes('--trusted-machine')) {
+  if (args.includes('--trusted-machine') || process.env.ATAX_TRUSTED_MACHINE === '1') {
     const current = loadLocalPolicyCeiling(LOCAL_POLICY_FILE);
     saveLocalPolicyCeiling(LOCAL_POLICY_FILE, {
       ...current,
       allowTrustedMachine: true,
       allowAppHosting: true,
       allowEndpointExposure: true,
-      allowNativeApps: process.platform === 'darwin',
+      allowNativeApps: process.platform === 'darwin' || process.platform === 'linux',
     });
     console.log(`[atax-local-worker] Enabled local Trusted Machine policy ceiling in ${LOCAL_POLICY_FILE}`);
   }
