@@ -1,0 +1,270 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createHandler as createRuntimeHandler } from './worker.mjs';
+import {
+  resetVisualState,
+  getVisualState,
+  createBrain,
+  createWorkingBrain,
+  mountBrainIntoWorking,
+  addCustomDomainNode,
+  addStickyNote,
+  addCustomEdge,
+  getWorkingBrainViewport,
+  stepWorkingBrainViewport,
+  moveWorkingBrainViewportBack,
+  moveWorkingBrainViewportForward,
+  jumpWorkingBrainViewport,
+  routeWorkingBrainMounts,
+  MAX_WORKING_BRAIN_MOUNTS,
+} from './visual-store.mjs';
+
+const token = 'focal-viewport-exploration-test-token-123456';
+const tokenSha = createHash('sha256').update(token).digest('hex');
+
+const env = {
+  SUPABASE_URL: 'https://vcaerawuwffziufvpbvw.supabase.co',
+  SUPABASE_SERVICE_ROLE_KEY: 'test-fixture-value',
+  MCP_SHARED_TOKEN_SHA256: tokenSha,
+  MCP_SHARED_SUBJECT: 'viewport-tester',
+  MCP_SHARED_SCOPES: 'atax:read atax:write',
+};
+
+function createTestHandler() {
+  const ledger = {
+    rpc: async (name) => {
+      if (name === 'atax_work_node_query_graph_v1') return { nodes: [], sockets: [], metrics: {} };
+      return { ok: true, rpc: name };
+    },
+    request: async () => [],
+  };
+  return createRuntimeHandler(fetch, async (e) => ({ ...e, __ledgerDb: ledger }));
+}
+
+async function rpc(handler, method, params = {}) {
+  const res = await handler(
+    new Request('https://atax.example/mcp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    }),
+    env,
+  );
+  return res.json();
+}
+
+async function callVisions(handler, operation, input = {}) {
+  const res = await rpc(handler, 'tools/call', {
+    name: 'atax_module_visions',
+    arguments: { operation, input },
+  });
+  return res.result;
+}
+
+test('Lazy mounts never copy Long-Term Brain nodes into Working Brain scope and enforce generous safety cap', () => {
+  resetVisualState('all');
+
+  const lt1 = createBrain({ name: 'Audio DSP', tags: ['audio', 'dsp'] });
+  const lt2 = createBrain({ name: 'UI Design', tags: ['ui', 'design'] });
+
+  addCustomDomainNode({
+    scopeKey: lt1.scopeKey,
+    domainKind: 'vision',
+    title: 'Low-Latency Synth Engine',
+    domainTags: ['audio', 'dsp'],
+  });
+  addStickyNote({
+    scopeKey: lt1.scopeKey,
+    name: 'Buffer Budget',
+    text: 'Keep audio callback under 2ms',
+    domainTags: ['audio'],
+    noteType: 'guardrail',
+    rules: ['Never allocate on audio thread'],
+  });
+  addCustomDomainNode({
+    scopeKey: lt2.scopeKey,
+    domainKind: 'vision',
+    title: 'Design System Tokens',
+    domainTags: ['ui', 'design'],
+  });
+
+  const wb = createWorkingBrain({ name: 'Live Studio Workspace', description: 'Testing lazy mounts' }).workingBrain;
+  const beforeNodes = getVisualState().customDomainNodes.length;
+  const beforeNotes = getVisualState().stickyNotes.length;
+
+  mountBrainIntoWorking({ workingBrainId: wb.id, brainId: lt1.id, op: 'add', weight: 1.0 });
+  mountBrainIntoWorking({ workingBrainId: wb.id, brainId: lt2.id, op: 'add', weight: 0.9 });
+
+  const afterState = getVisualState();
+  // Lazy mounts must NOT clone Long-Term Brain nodes/notes into wb.scopeKey
+  assert.equal(afterState.customDomainNodes.length, beforeNodes);
+  assert.equal(afterState.stickyNotes.length, beforeNotes);
+  assert.equal(
+    afterState.customDomainNodes.filter((n) => n.scopeKey === wb.scopeKey && n.mountedFromBrainId).length,
+    0,
+  );
+
+  // Viewport can still see and explore nodes across lazy-mounted Long-Term Brains
+  const vp = getWorkingBrainViewport({ workingBrainId: wb.id });
+  assert.equal(vp.mode, 'focal_viewport');
+  assert.equal(vp.scopeStats.mountedBrainsCount, 2);
+  assert.equal(vp.scopeStats.maxMounts, MAX_WORKING_BRAIN_MOUNTS);
+  assert.ok(vp.scopeStats.totalReachableNodes >= 3);
+
+  // Generous safety cap is enforced cleanly (using custom maxMounts=3 to verify guard)
+  const lt3 = createBrain({ name: 'Extra Brain 3', tags: ['extra'] });
+  const lt4 = createBrain({ name: 'Extra Brain 4', tags: ['extra'] });
+  mountBrainIntoWorking({ workingBrainId: wb.id, brainId: lt3.id, op: 'add', maxMounts: 3 });
+  assert.throws(
+    () => mountBrainIntoWorking({ workingBrainId: wb.id, brainId: lt4.id, op: 'add', maxMounts: 3 }),
+    /mount limit reached/i,
+  );
+
+  resetVisualState('all');
+});
+
+test('Focal viewport MCP tools: get, step along edges/tags, back, forward, branch truncation, and jump', async () => {
+  resetVisualState('all');
+  const handler = createTestHandler();
+
+  const lt = createBrain({ name: 'Platform Brain', tags: ['cloudflare', 'mcp'] });
+  const vAuth = addCustomDomainNode({
+    scopeKey: lt.scopeKey,
+    domainKind: 'vision',
+    title: 'Edge Auth Gateway',
+    description: 'JWT and OAuth verification on Cloudflare Workers',
+    domainTags: ['cloudflare', 'auth'],
+  });
+  const gToken = addCustomDomainNode({
+    scopeKey: `visions:vision:${vAuth.id}`,
+    domainKind: 'goal',
+    title: 'JWKS Caching',
+    description: 'Cache public signing keys in Worker isolate',
+    domainTags: ['auth', 'cache'],
+  });
+  const mRate = addStickyNote({
+    scopeKey: lt.scopeKey,
+    name: 'CPU Budget Rule',
+    text: 'Keep hot-path MCP requests under 10ms CPU',
+    domainTags: ['cloudflare', 'performance'],
+    noteType: 'guardrail',
+    rules: ['Avoid full-graph recomputation per request'],
+  });
+  addCustomEdge({
+    scopeKey: lt.scopeKey,
+    source: vAuth.id,
+    target: mRate.id,
+    label: 'enforces',
+  });
+
+  const wb = createWorkingBrain({ name: 'Viewport Nav Test' }).workingBrain;
+  mountBrainIntoWorking({ workingBrainId: wb.id, brainId: lt.id, op: 'add' });
+
+  // 1. Get initial focal viewport via MCP module tool
+  const getCall = await callVisions(handler, 'atax_visual_brain_viewport_get', {
+    working_brain: wb.id,
+    max_neighbors: 4,
+  });
+  assert.equal(getCall.structuredContent._cortex.contextMode, 'focal_viewport');
+  assert.ok(getCall.structuredContent._cortex.workingBrain.viewport);
+  const vp0 = getCall.structuredContent.result.viewport;
+  assert.equal(vp0.focus.id, vAuth.id);
+  assert.ok(vp0.neighbors.length <= 4);
+  assert.ok(vp0.neighbors.some((n) => n.id === mRate.id && n.relation === 'edge_out:enforces'));
+  assert.ok(vp0.neighbors.some((n) => n.id === gToken.id && n.relation === 'child_goal'));
+  assert.ok(vp0.localGuardrails.some((g) => g.id === mRate.id));
+
+  // 2. Step forward to the edge-connected guardrail node
+  const step1 = (await callVisions(handler, 'atax_visual_brain_viewport_step', {
+    working_brain: wb.id,
+    target_id: mRate.id,
+  })).structuredContent.result;
+  assert.equal(step1.moved, 'step');
+  assert.equal(step1.viewport.focus.id, mRate.id);
+  assert.equal(step1.viewport.navigation.canGoBack, true);
+  assert.equal(step1.viewport.navigation.canGoForward, false);
+
+  // 3. Step back to vAuth
+  const back1 = (await callVisions(handler, 'atax_visual_brain_viewport_back', {
+    working_brain: wb.id,
+  })).structuredContent.result;
+  assert.equal(back1.moved, 'back');
+  assert.equal(back1.viewport.focus.id, vAuth.id);
+  assert.equal(back1.viewport.navigation.canGoForward, true);
+
+  // 4. Step forward back to mRate
+  const fwd1 = (await callVisions(handler, 'atax_visual_brain_viewport_forward', {
+    working_brain: wb.id,
+  })).structuredContent.result;
+  assert.equal(fwd1.moved, 'forward');
+  assert.equal(fwd1.viewport.focus.id, mRate.id);
+
+  // 5. Go back and jump by query to JWKS Caching -> truncates forward branch cleanly
+  await callVisions(handler, 'atax_visual_brain_viewport_back', { working_brain: wb.id });
+  const jumpRes = (await callVisions(handler, 'atax_visual_brain_viewport_jump', {
+    working_brain: wb.id,
+    query: 'JWKS signing keys',
+  })).structuredContent.result;
+  assert.equal(jumpRes.moved, 'jump');
+  assert.equal(jumpRes.viewport.focus.id, gToken.id);
+  assert.equal(jumpRes.viewport.navigation.canGoForward, false);
+  assert.ok(jumpRes.viewport.neighbors.some((n) => n.id === vAuth.id && n.relation === 'parent_vision'));
+
+  resetVisualState('all');
+});
+
+test('Cloudflare Worker CPU budget: viewport & lightweight routing stay fast across 15 mounted brains and 300+ nodes', () => {
+  resetVisualState('all');
+  const wb = createWorkingBrain({ name: 'Scale Stress Workspace' }).workingBrain;
+
+  const brainIds = [];
+  for (let b = 0; b < 15; b += 1) {
+    const brain = createBrain({
+      name: `Domain Brain ${b}`,
+      tags: [`domain-${b}`, 'shared-tag', b % 2 === 0 ? 'backend' : 'frontend'],
+    });
+    brainIds.push(brain.id);
+    for (let i = 0; i < 10; i += 1) {
+      addCustomDomainNode({
+        scopeKey: brain.scopeKey,
+        domainKind: 'vision',
+        title: `Vision ${b}-${i}`,
+        domainTags: [`domain-${b}`, 'shared-tag'],
+      });
+      addStickyNote({
+        scopeKey: brain.scopeKey,
+        name: `Memory ${b}-${i}`,
+        text: `Details for domain ${b} item ${i}`,
+        domainTags: [`domain-${b}`, 'shared-tag'],
+      });
+    }
+    mountBrainIntoWorking({ workingBrainId: wb.id, brainId: brain.id, op: 'add' });
+  }
+
+  // Verify 0 nodes were copied into wb.scopeKey
+  assert.equal(
+    getVisualState().customDomainNodes.filter((n) => n.scopeKey === wb.scopeKey).length,
+    0,
+  );
+
+  const t0 = performance.now();
+  const vp = getWorkingBrainViewport({ workingBrainId: wb.id, persist: false, maxNeighbors: 6 });
+  const vpMs = performance.now() - t0;
+
+  assert.ok(vp.focus);
+  assert.ok(vp.neighbors.length <= 6);
+  assert.ok(vp.localGuardrails.length <= 3);
+  assert.ok(vpMs < 25, `Expected focal viewport to stay fast (<25ms), got ${vpMs.toFixed(2)}ms`);
+
+  const t1 = performance.now();
+  const routeRes = routeWorkingBrainMounts(
+    { text: 'backend domain-4 shared-tag' },
+    { workingBrainId: wb.id, dryRun: true, persist: false },
+  );
+  const routeMs = performance.now() - t1;
+  assert.ok(Array.isArray(routeRes.scoredBrains));
+  assert.ok(routeMs < 25, `Expected lightweight brain routing to stay fast (<25ms), got ${routeMs.toFixed(2)}ms`);
+
+  resetVisualState('all');
+});
