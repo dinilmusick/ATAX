@@ -380,7 +380,7 @@ private fun StatusCard(
 
             if (!isActive && !hasSavedToken) {
                 Text(
-                    text = "Ready to pair with your ATAX account. Tap below to sign in via Google and automatically fetch a scoped token for this phone.",
+                    text = "Ready to pair with your ATAX account. Tap below to generate a pairing code for this device, then approve it in ATAX Settings or via an ATAX MCP client.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
