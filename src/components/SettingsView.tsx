@@ -6,11 +6,15 @@ import {
   Laptop,
   Moon,
   Palette,
+  ShieldCheck,
+  Smartphone,
   Sun,
   Lock,
   RefreshCw,
+  Trash2,
   Unlock,
   Upload,
+  XCircle,
 } from 'lucide-react';
 import {
   PROVIDER_CATALOG,
@@ -32,6 +36,29 @@ import { SelectInput, TextInput } from './ui/Surface';
 interface SettingsViewProps {
   refreshTick?: number;
   onLoadingChange?: (loading: boolean) => void;
+}
+
+interface PendingRemoteEnrollment {
+  sessionId: string;
+  userCode: string;
+  workerId: string;
+  hostname?: string | null;
+  platform?: string | null;
+  arch?: string | null;
+  status: string;
+  expiresAt?: string | null;
+  createdAt?: string | null;
+}
+
+interface RemoteDeviceToken {
+  tokenId: string;
+  workerId: string;
+  platform?: string | null;
+  deviceName?: string | null;
+  approvedBy?: string | null;
+  revokedAt?: string | null;
+  createdAt?: string | null;
+  lastUsedAt?: string | null;
 }
 
 async function jsonResponse<T>(response: Response): Promise<T> {
@@ -95,6 +122,13 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
   const [importing, setImporting] = useState(false);
   const [transferNotice, setTransferNotice] = useState<string | null>(null);
   const [remoteDownloadOpen, setRemoteDownloadOpen] = useState(false);
+  const [pendingEnrollments, setPendingEnrollments] = useState<PendingRemoteEnrollment[]>([]);
+  const [pairedTokens, setPairedTokens] = useState<RemoteDeviceToken[]>([]);
+  const [loadingRemotes, setLoadingRemotes] = useState(false);
+  const [remoteActionKey, setRemoteActionKey] = useState<string | null>(null);
+  const [remoteCodeInput, setRemoteCodeInput] = useState('');
+  const [remoteNotice, setRemoteNotice] = useState<string | null>(null);
+  const [remoteError, setRemoteError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadStatus = useCallback(async (): Promise<SettingsStatusResponse | null> => {
@@ -148,6 +182,40 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
     }
   }, [authenticated, loadStatus]);
 
+  const loadRemotePairingState = useCallback(async () => {
+    if (!authenticated) {
+      setPendingEnrollments([]);
+      setPairedTokens([]);
+      return;
+    }
+    setLoadingRemotes(true);
+    setRemoteError(null);
+    try {
+      const [pendingRes, tokensRes] = await Promise.all([
+        fetch('/api/local-workers/enroll/pending', { cache: 'no-store', credentials: 'include' }),
+        fetch('/api/local-workers/tokens', { cache: 'no-store', credentials: 'include' }),
+      ]);
+      if (pendingRes.status === 401 || tokensRes.status === 401) {
+        await loadStatus();
+        return;
+      }
+      const pendingData = await jsonResponse<{ enrollments?: PendingRemoteEnrollment[]; error?: string }>(pendingRes);
+      const tokensData = await jsonResponse<{ tokens?: RemoteDeviceToken[]; error?: string }>(tokensRes);
+      if (!pendingRes.ok) {
+        throw new Error(pendingData.error || `Pending enrollments unavailable (HTTP ${pendingRes.status})`);
+      }
+      setPendingEnrollments(Array.isArray(pendingData.enrollments) ? pendingData.enrollments : []);
+      if (tokensRes.ok) {
+        const list = Array.isArray(tokensData.tokens) ? tokensData.tokens : [];
+        setPairedTokens(list.filter((t) => !t.revokedAt));
+      }
+    } catch (err) {
+      setRemoteError(err instanceof Error ? err.message : 'Unable to load ATAX Remote pairing state.');
+    } finally {
+      setLoadingRemotes(false);
+    }
+  }, [authenticated, loadStatus]);
+
   useEffect(() => {
     void loadStatus();
   }, [loadStatus, refreshTick]);
@@ -155,6 +223,105 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
   useEffect(() => {
     void loadAccounts();
   }, [loadAccounts, refreshTick]);
+
+  useEffect(() => {
+    void loadRemotePairingState();
+  }, [loadRemotePairingState, refreshTick]);
+
+  const handleApproveEnrollment = async (payload: { sessionId?: string; userCode?: string }) => {
+    const code = (payload.userCode || '').trim().toUpperCase();
+    const sessionId = (payload.sessionId || '').trim();
+    if (!code && !sessionId) {
+      setRemoteError('Enter a pairing code to approve.');
+      return;
+    }
+    const key = sessionId || code;
+    setRemoteActionKey(`approve:${key}`);
+    setRemoteError(null);
+    setRemoteNotice(null);
+    try {
+      const res = await fetch('/api/local-workers/enroll/approve', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(sessionId ? { sessionId } : {}),
+          ...(code ? { userCode: code } : {}),
+        }),
+      });
+      const data = await jsonResponse<{ workerId?: string; userCode?: string; error?: string }>(res);
+      if (res.status === 401) {
+        await loadStatus();
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(data.error || `Approval failed (HTTP ${res.status})`);
+      }
+      setRemoteCodeInput('');
+      setRemoteNotice(`Approved device ${data.workerId || code || sessionId}. Scoped key pushed automatically.`);
+      await loadRemotePairingState();
+    } catch (err) {
+      setRemoteError(err instanceof Error ? err.message : 'Unable to approve device.');
+    } finally {
+      setRemoteActionKey(null);
+    }
+  };
+
+  const handleDenyEnrollment = async (enrollment: PendingRemoteEnrollment) => {
+    setRemoteActionKey(`deny:${enrollment.sessionId}`);
+    setRemoteError(null);
+    setRemoteNotice(null);
+    try {
+      const res = await fetch('/api/local-workers/enroll/deny', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: enrollment.sessionId, userCode: enrollment.userCode }),
+      });
+      const data = await jsonResponse<{ error?: string }>(res);
+      if (res.status === 401) {
+        await loadStatus();
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(data.error || `Deny failed (HTTP ${res.status})`);
+      }
+      setRemoteNotice(`Denied pairing request for ${enrollment.workerId} (${enrollment.userCode}).`);
+      await loadRemotePairingState();
+    } catch (err) {
+      setRemoteError(err instanceof Error ? err.message : 'Unable to deny device.');
+    } finally {
+      setRemoteActionKey(null);
+    }
+  };
+
+  const handleRevokeRemoteToken = async (token: RemoteDeviceToken) => {
+    setRemoteActionKey(`revoke:${token.tokenId}`);
+    setRemoteError(null);
+    setRemoteNotice(null);
+    try {
+      const res = await fetch('/api/local-workers/tokens/revoke', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tokenId: token.tokenId }),
+      });
+      const data = await jsonResponse<{ error?: string }>(res);
+      if (res.status === 401) {
+        await loadStatus();
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(data.error || `Revoke failed (HTTP ${res.status})`);
+      }
+      setRemoteNotice(`Revoked device token for ${token.workerId}.`);
+      await loadRemotePairingState();
+    } catch (err) {
+      setRemoteError(err instanceof Error ? err.message : 'Unable to revoke device token.');
+    } finally {
+      setRemoteActionKey(null);
+    }
+  };
 
   const handleUnlock = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -189,6 +356,12 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
   const handleLock = async () => {
     await fetch('/api/settings/auth/logout', { method: 'POST' }).catch(() => undefined);
     setAccounts([]);
+    setPendingEnrollments([]);
+    setPairedTokens([]);
+    setRemoteDownloadOpen(false);
+    setRemoteNotice(null);
+    setRemoteError(null);
+    setRemoteCodeInput('');
     setDrawerState(null);
     setRotateTarget(null);
     setPasskey('');
@@ -628,7 +801,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
                 <Upload className="w-4 h-4 text-[#6EE7A8]" />
               </IconButton>
               <IconButton
-                label="Lock Vault"
+                label="Lock Settings"
                 size="icon"
                 onClick={() => void handleLock()}
                 className="text-[var(--atax-theme-text)]"
@@ -663,118 +836,23 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
         </div>
       )}
 
-      <section data-theme-surface="section" className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2 atax-text-label text-[var(--atax-theme-text-muted)]">
-              <Palette className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
-              Appearance
-            </div>
-            <h2 className="mt-1 atax-text-h2 text-[var(--atax-theme-node-text)]">Themes</h2>
-            <p className="mt-1 atax-text-body text-[var(--atax-theme-text-muted)]">
-              Theme packs are discovered from Supabase Storage using canonical filenames. No mapping file is required.
-            </p>
-          </div>
-          <Button
-            variant="secondary"
-            size="md"
-            onClick={() => void refreshThemes()}
-            className="py-2 atax-text-small"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Refresh packs
-          </Button>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <label className="space-y-1.5">
-            <span className="atax-text-label text-[var(--atax-theme-text-muted)]">Theme pack</span>
-            <SelectInput
-              aria-label="Theme pack"
-              value={themeId}
-              onChange={(event) => setThemeId(event.target.value)}
-              className="w-full h-9 atax-text-body"
-            >
-              {availableThemes.map((themeOption) => (
-                <option key={themeOption.id} value={themeOption.id}>{themeOption.label}</option>
-              ))}
-            </SelectInput>
-          </label>
-
-          <div className="space-y-1.5">
-            <span className="atax-text-label text-[var(--atax-theme-text-muted)]">Appearance mode</span>
-            <div className="grid grid-cols-2 gap-2">
-              <Button
-                variant="tab"
-                size="md"
-                active={mode === 'light'}
-                aria-pressed={mode === 'light'}
-                onClick={() => setMode('light')}
-                className={`h-9 atax-text-small ${mode === 'light' ? '' : 'opacity-80 hover:opacity-100'}`}
-              >
-                <Sun className="w-3.5 h-3.5" />
-                <span>Light</span>
-              </Button>
-              <Button
-                variant="tab"
-                size="md"
-                active={mode === 'dark'}
-                aria-pressed={mode === 'dark'}
-                onClick={() => setMode('dark')}
-                className={`h-9 atax-text-small ${mode === 'dark' ? '' : 'opacity-80 hover:opacity-100'}`}
-              >
-                <Moon className="w-3.5 h-3.5" />
-                <span>Dark</span>
-              </Button>
-            </div>
-          </div>
-        </div>
-
-        <div className="atax-text-mono text-[var(--atax-theme-text-muted)]">
-          {availableThemes.length} theme pack(s) available · mode: {mode} · fonts: {theme.fontPack.label}
-        </div>
-      </section>
-
-      <section
-        data-theme-surface="section"
-        data-testid="settings-atax-remote-section"
-        className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4"
-      >
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2 atax-text-label text-[var(--atax-theme-text-muted)]">
-              <Laptop className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
-              Connected Compute Clients
-            </div>
-            <h2 className="mt-1 atax-text-h2 text-[var(--atax-theme-node-text)]">ATAX Remote</h2>
-            <p className="mt-1 atax-text-body text-[var(--atax-theme-text-muted)]">
-              Install ATAX Remote on your Mac, Linux machine, or mobile device to connect local hardware directly to ATAX.
-            </p>
-          </div>
-          <Button
-            type="button"
-            variant="softAccent"
-            size="md"
-            data-testid="download-atax-remote-button"
-            onClick={() => setRemoteDownloadOpen(true)}
-            className="py-2 atax-text-small shrink-0"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Download ATAX Remote
-          </Button>
-        </div>
-      </section>
-
       {!authenticated ? (
-        <section data-theme-surface="section" className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] px-5 py-6 rounded-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <section
+          data-theme-surface="section"
+          data-testid="settings-locked-gate"
+          className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] px-5 py-6 rounded-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+        >
           <div className="space-y-1">
             <div className="flex items-center gap-2 atax-text-label text-[var(--atax-theme-text-muted)]">
               <KeyRound className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
-              Vault Locked
+              Settings Locked
             </div>
             <h2 className="atax-text-h2 text-[var(--atax-theme-node-text)]">
-              Unlock Vault
+              Unlock Settings
             </h2>
+            <p className="atax-text-body text-[var(--atax-theme-text-muted)] max-w-xl">
+              Enter your instance passkey to access Settings, Appearance, ATAX Remote device approvals, and the Accounts Vault. Authenticated ATAX MCP clients can manage accounts and approve devices directly without this passkey.
+            </p>
           </div>
           <div className="space-y-2">
             <form onSubmit={handleUnlock} className="flex flex-wrap items-center gap-2">
@@ -802,19 +880,280 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
           </div>
         </section>
       ) : (
-        <div className="space-y-4">
-          <div className="flex items-center gap-2 border-b border-[var(--atax-theme-grid)] pb-2" role="tablist" aria-label="Settings tabs">
-            <Button
-              variant="tab"
-              size="md"
-              role="tab"
-              active={true}
-              aria-selected={true}
-              className="px-3.5 py-2"
+        <div className="space-y-5">
+          <section data-theme-surface="section" className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2 atax-text-label text-[var(--atax-theme-text-muted)]">
+                  <Palette className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
+                  Appearance
+                </div>
+                <h2 className="mt-1 atax-text-h2 text-[var(--atax-theme-node-text)]">Themes</h2>
+                <p className="mt-1 atax-text-body text-[var(--atax-theme-text-muted)]">
+                  Theme packs are discovered from Supabase Storage using canonical filenames. No mapping file is required.
+                </p>
+              </div>
+              <Button
+                variant="secondary"
+                size="md"
+                onClick={() => void refreshThemes()}
+                className="py-2 atax-text-small"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Refresh packs
+              </Button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="space-y-1.5">
+                <span className="atax-text-label text-[var(--atax-theme-text-muted)]">Theme pack</span>
+                <SelectInput
+                  aria-label="Theme pack"
+                  value={themeId}
+                  onChange={(event) => setThemeId(event.target.value)}
+                  className="w-full h-9 atax-text-body"
+                >
+                  {availableThemes.map((themeOption) => (
+                    <option key={themeOption.id} value={themeOption.id}>{themeOption.label}</option>
+                  ))}
+                </SelectInput>
+              </label>
+
+              <div className="space-y-1.5">
+                <span className="atax-text-label text-[var(--atax-theme-text-muted)]">Appearance mode</span>
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    variant="tab"
+                    size="md"
+                    active={mode === 'light'}
+                    aria-pressed={mode === 'light'}
+                    onClick={() => setMode('light')}
+                    className={`h-9 atax-text-small ${mode === 'light' ? '' : 'opacity-80 hover:opacity-100'}`}
+                  >
+                    <Sun className="w-3.5 h-3.5" />
+                    <span>Light</span>
+                  </Button>
+                  <Button
+                    variant="tab"
+                    size="md"
+                    active={mode === 'dark'}
+                    aria-pressed={mode === 'dark'}
+                    onClick={() => setMode('dark')}
+                    className={`h-9 atax-text-small ${mode === 'dark' ? '' : 'opacity-80 hover:opacity-100'}`}
+                  >
+                    <Moon className="w-3.5 h-3.5" />
+                    <span>Dark</span>
+                  </Button>
+                </div>
+              </div>
+            </div>
+
+            <div className="atax-text-mono text-[var(--atax-theme-text-muted)]">
+              {availableThemes.length} theme pack(s) available · mode: {mode} · fonts: {theme.fontPack.label}
+            </div>
+          </section>
+
+          <section
+            data-theme-surface="section"
+            data-testid="settings-atax-remote-section"
+            className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm p-4 space-y-4"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <div className="flex items-center gap-2 atax-text-label text-[var(--atax-theme-text-muted)]">
+                  <Laptop className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
+                  Connected Compute Clients
+                </div>
+                <h2 className="mt-1 atax-text-h2 text-[var(--atax-theme-node-text)]">ATAX Remote</h2>
+                <p className="mt-1 atax-text-body text-[var(--atax-theme-text-muted)]">
+                  Install ATAX Remote on your Mac, Linux machine, or phone, then approve pending device pairing codes here (or via an authenticated ATAX MCP client). Each approved device receives a key scoped strictly to its device name.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="md"
+                  onClick={() => void loadRemotePairingState()}
+                  disabled={loadingRemotes}
+                  className="py-2 atax-text-small"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingRemotes ? 'animate-spin' : ''}`} />
+                  Refresh
+                </Button>
+                <Button
+                  type="button"
+                  variant="softAccent"
+                  size="md"
+                  data-testid="download-atax-remote-button"
+                  onClick={() => setRemoteDownloadOpen(true)}
+                  className="py-2 atax-text-small"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download ATAX Remote
+                </Button>
+              </div>
+            </div>
+
+            {remoteError && (
+              <div role="alert" className="border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-canvas-panel-strong)] px-3 py-2 text-xs text-[var(--atax-theme-text)] rounded-sm">
+                {remoteError}
+              </div>
+            )}
+
+            {remoteNotice && (
+              <div role="status" className="border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-canvas-panel-strong)] px-3 py-2 text-xs text-[var(--atax-theme-text)] rounded-sm flex items-center gap-2">
+                <CheckCircle2 className="w-3.5 h-3.5 text-[var(--atax-theme-accent)] shrink-0" />
+                <span>{remoteNotice}</span>
+              </div>
+            )}
+
+            <div
+              data-testid="settings-remote-approvals"
+              className="border border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas-panel-strong)] rounded-sm p-3 space-y-3"
             >
-              Accounts
-            </Button>
-          </div>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2 atax-text-label text-[var(--atax-theme-text-muted)]">
+                  <ShieldCheck className="w-3.5 h-3.5 text-[var(--atax-theme-accent)]" />
+                  Pending Device Approvals ({pendingEnrollments.length})
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleApproveEnrollment({ userCode: remoteCodeInput });
+                  }}
+                  className="flex flex-wrap items-center gap-2"
+                >
+                  <TextInput
+                    aria-label="Approve pairing code"
+                    value={remoteCodeInput}
+                    onChange={(e) => setRemoteCodeInput(e.target.value.toUpperCase())}
+                    placeholder="Pairing code (e.g. ABCD-EFGH)"
+                    className="w-52 atax-text-small font-mono"
+                  />
+                  <Button
+                    type="submit"
+                    variant="softAccent"
+                    size="sm"
+                    disabled={!remoteCodeInput.trim() || remoteActionKey !== null}
+                  >
+                    Approve Code
+                  </Button>
+                </form>
+              </div>
+
+              {pendingEnrollments.length === 0 ? (
+                <p className="atax-text-small text-[var(--atax-theme-text-muted)]">
+                  No pending devices waiting for approval. Start pairing from ATAX Remote on a phone or computer to see it here.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {pendingEnrollments.map((item) => {
+                    const approving = remoteActionKey === `approve:${item.sessionId}`;
+                    const denying = remoteActionKey === `deny:${item.sessionId}`;
+                    return (
+                      <div
+                        key={item.sessionId}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas-panel)] rounded-sm px-3 py-2"
+                      >
+                        <div className="space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <Smartphone className="w-3.5 h-3.5 text-[var(--atax-theme-accent)] shrink-0" />
+                            <span className="atax-text-small font-mono text-[var(--atax-theme-node-text)]">
+                              {item.workerId}
+                            </span>
+                            <span className="px-1.5 py-0.5 rounded-sm bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-grid)] text-[11px] font-mono text-[var(--atax-theme-accent)]">
+                              {item.userCode}
+                            </span>
+                          </div>
+                          <div className="atax-text-small text-[var(--atax-theme-text-muted)]">
+                            {[item.platform, item.hostname, item.arch].filter(Boolean).join(' · ') || 'Remote device'}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <Button
+                            type="button"
+                            variant="softAccent"
+                            size="sm"
+                            disabled={remoteActionKey !== null}
+                            onClick={() => void handleApproveEnrollment({ sessionId: item.sessionId, userCode: item.userCode })}
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            {approving ? 'Approving…' : 'Approve'}
+                          </Button>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={remoteActionKey !== null}
+                            onClick={() => void handleDenyEnrollment(item)}
+                          >
+                            <XCircle className="w-3.5 h-3.5" />
+                            {denying ? 'Denying…' : 'Deny'}
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {pairedTokens.length > 0 && (
+              <div
+                data-testid="settings-remote-tokens"
+                className="border border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas-panel-strong)] rounded-sm p-3 space-y-2"
+              >
+                <div className="atax-text-label text-[var(--atax-theme-text-muted)]">
+                  Paired Devices ({pairedTokens.length})
+                </div>
+                <div className="space-y-1.5">
+                  {pairedTokens.map((tok) => {
+                    const revoking = remoteActionKey === `revoke:${tok.tokenId}`;
+                    return (
+                      <div
+                        key={tok.tokenId}
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas-panel)] rounded-sm px-3 py-2"
+                      >
+                        <div className="space-y-0.5">
+                          <div className="atax-text-small font-mono text-[var(--atax-theme-node-text)]">
+                            {tok.workerId}
+                          </div>
+                          <div className="atax-text-small text-[var(--atax-theme-text-muted)]">
+                            {[tok.platform, tok.deviceName, tok.approvedBy ? `approved by ${tok.approvedBy}` : null].filter(Boolean).join(' · ')}
+                          </div>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={remoteActionKey !== null}
+                          onClick={() => void handleRevokeRemoteToken(tok)}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          {revoking ? 'Revoking…' : 'Revoke'}
+                        </Button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </section>
+
+          <div className="space-y-4">
+            <div className="flex items-center gap-2 border-b border-[var(--atax-theme-grid)] pb-2" role="tablist" aria-label="Settings tabs">
+              <Button
+                variant="tab"
+                size="md"
+                role="tab"
+                active={true}
+                aria-selected={true}
+                className="px-3.5 py-2"
+              >
+                Accounts
+              </Button>
+            </div>
 
           <AccountsTilesView
             accounts={accounts}
@@ -944,13 +1283,16 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
               </div>
             )}
           </section>
+          </div>
         </div>
       )}
 
-      <AtaxRemoteDownloadModal
-        open={remoteDownloadOpen}
-        onClose={() => setRemoteDownloadOpen(false)}
-      />
+      {authenticated && (
+        <AtaxRemoteDownloadModal
+          open={remoteDownloadOpen}
+          onClose={() => setRemoteDownloadOpen(false)}
+        />
+      )}
 
       <CapabilityDetailDrawer
         providerEntry={drawerState?.entry ?? null}

@@ -971,3 +971,72 @@ test('atax-local-worker fails git-checkout when git pull --ff-only cannot advanc
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('GET /api/local-workers/enroll/pending requires owner/Settings auth and MCP tools list/approve without passkey', async () => {
+  let settingsUnlocked = false;
+  const env = {
+    ...makeTestEnv(),
+    __isSettingsSessionAuthenticated: async () => settingsUnlocked,
+  };
+  const handler = createHandler(fetch, async () => env);
+
+  // Start an Android device pairing session (public)
+  const startRes = await handler(
+    new Request('https://atax.example/api/local-workers/enroll/start', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        workerId: 'pixel-9-phone',
+        hostname: 'pixel-9',
+        platform: 'android',
+        arch: 'arm64-v8a',
+      }),
+    }),
+    env
+  );
+  assert.equal(startRes.status, 200);
+  const started = await startRes.json();
+  assert.ok(started.userCode);
+
+  // Unauthenticated browser cannot view pending enrollments
+  const unauthPending = await handler(
+    new Request('https://atax.example/api/local-workers/enroll/pending', { method: 'GET' }),
+    env
+  );
+  assert.equal(unauthPending.status, 401);
+
+  // Unlocked Settings passkey session can list pending enrollments
+  settingsUnlocked = true;
+  const authedPending = await handler(
+    new Request('https://atax.example/api/local-workers/enroll/pending', { method: 'GET' }),
+    env
+  );
+  assert.equal(authedPending.status, 200);
+  const pendingBody = await authedPending.json();
+  assert.equal(pendingBody.ok, true);
+  assert.equal(pendingBody.count, 1);
+  assert.equal(pendingBody.enrollments[0].workerId, 'pixel-9-phone');
+  assert.equal(pendingBody.enrollments[0].userCode, started.userCode);
+
+  // MCP clients can list and approve without any Settings passkey session
+  settingsUnlocked = false;
+  const listTool = ataxRemoteTools.find((t) => t.name === 'atax_compute_remote_enrollments_list');
+  const approveTool = ataxRemoteTools.find((t) => t.name === 'atax_compute_remote_enrollment_approve');
+  assert.ok(listTool, 'atax_compute_remote_enrollments_list tool should exist');
+  assert.ok(approveTool, 'atax_compute_remote_enrollment_approve tool should exist');
+
+  const mcpList = await listTool.invoke({}, null, { id: 'mcp-owner' }, { env, fetcher: fetch });
+  assert.equal(mcpList.ok, true);
+  assert.equal(mcpList.count, 1);
+  assert.equal(mcpList.enrollments[0].workerId, 'pixel-9-phone');
+
+  const mcpApproved = await approveTool.invoke(
+    { userCode: started.userCode },
+    null,
+    { id: 'mcp-owner' },
+    { env, fetcher: fetch }
+  );
+  assert.equal(mcpApproved.ok, true);
+  assert.equal(mcpApproved.status, 'approved');
+  assert.equal(mcpApproved.workerId, 'pixel-9-phone');
+});

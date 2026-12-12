@@ -297,6 +297,7 @@ export function defaultDesiredRemoteConfig(workerId, overrides = {}) {
     nativeAppPolicy: {
       enabled: false,
       allowInteractiveLaunch: true,
+      allowAnyInstalled: false,
       allowlist: [],
     },
     endpointExposurePolicy: {
@@ -459,8 +460,8 @@ export function validateDesiredRemoteConfig(input, expectedWorkerId = null) {
           continue;
         }
         const appPath = item.path ? normalizeAbsoluteDirPath(item.path) : null;
-        if (item.path && (!appPath || !appPath.endsWith('.app'))) {
-          errors.push(`Native app path must be an absolute .app bundle path for "${appId}"`);
+        if (item.path && !appPath) {
+          errors.push(`Native app path must be an absolute path for "${appId}"`);
           continue;
         }
         nativeAllowlist.push({
@@ -555,6 +556,7 @@ export function validateDesiredRemoteConfig(input, expectedWorkerId = null) {
       nativeAppPolicy: {
         enabled: Boolean(rawNative.enabled),
         allowInteractiveLaunch: rawNative.allowInteractiveLaunch !== false,
+        allowAnyInstalled: Boolean(rawNative.allowAnyInstalled),
         allowlist: nativeAllowlist,
       },
       endpointExposurePolicy: {
@@ -679,14 +681,18 @@ export function evaluateEffectiveConfiguration(desiredConfig, localCeiling = {},
       remediation: 'Authorize native app launching in the local ATAX Remote policy file or enrollment.',
     });
   }
-  if (effectiveNativeEnabled && caps.platform !== 'darwin') {
+  if (effectiveNativeEnabled && caps.platform !== 'darwin' && caps.platform !== 'linux') {
     effectiveNativeEnabled = false;
-    deniedReasons.push(`Native macOS app launching is unsupported on platform "${caps.platform}".`);
+    deniedReasons.push(`Native desktop app launching is unsupported on platform "${caps.platform}".`);
   } else if (effectiveNativeEnabled && !caps.hasGuiSession) {
     pendingOwnerApproval.push({
-      capability: 'macos_gui_session',
-      reason: 'No logged-in macOS Aqua GUI user session detected; interactive native app launches require a user session.',
-      remediation: 'Ensure the ATAX Remote LaunchAgent runs in the logged-in user GUI session.',
+      capability: caps.platform === 'linux' ? 'linux_gui_session' : 'macos_gui_session',
+      reason: caps.platform === 'linux'
+        ? 'No active Linux X11/Wayland desktop session detected; interactive GUI app launches require an active display session.'
+        : 'No logged-in macOS Aqua GUI user session detected; interactive native app launches require a user session.',
+      remediation: caps.platform === 'linux'
+        ? 'Run the ATAX Remote worker with DISPLAY or WAYLAND_DISPLAY set in the logged-in desktop session.'
+        : 'Ensure the ATAX Remote LaunchAgent runs in the logged-in user GUI session.',
     });
   }
   const effectiveNativeAllowlist = effectiveNativeEnabled

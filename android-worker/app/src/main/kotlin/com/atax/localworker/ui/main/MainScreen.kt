@@ -40,6 +40,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
@@ -67,6 +69,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavKey
 import com.atax.localworker.R
 import com.atax.localworker.model.PairingState
+import com.atax.localworker.model.PendingAppInstallState
+import com.atax.localworker.model.RemoteMessageDto
 import com.atax.localworker.model.WorkerRuntimeStatus
 import com.atax.localworker.model.WorkerSnapshot
 import com.atax.localworker.ui.theme.ATAXWorkerTheme
@@ -81,6 +85,8 @@ fun MainScreen(
     val runtime by viewModel.runtimeSnapshot.collectAsStateWithLifecycle()
     val pairing by viewModel.pairingState.collectAsStateWithLifecycle()
     val form by viewModel.formState.collectAsStateWithLifecycle()
+    val messages by viewModel.messages.collectAsStateWithLifecycle()
+    val pendingAppInstall by viewModel.pendingAppInstall.collectAsStateWithLifecycle()
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -139,6 +145,14 @@ fun MainScreen(
                 context.startActivity(intent)
             }
         },
+        messages = messages,
+        pendingAppInstall = pendingAppInstall,
+        onSelectTab = viewModel::selectTab,
+        onMessageDraftChange = viewModel::updateMessageDraft,
+        onSendMessage = viewModel::sendMessageReply,
+        onRefreshMessages = viewModel::refreshMessages,
+        onInstallPendingApp = viewModel::installPendingApp,
+        onDismissPendingApp = viewModel::dismissPendingAppInstall,
         onClearLogs = viewModel::clearLogs,
     )
 }
@@ -165,6 +179,14 @@ internal fun MainScreenContent(
     onGracefulStopClick: () -> Unit = {},
     onForceStopClick: () -> Unit = {},
     onRequestUnrestrictedBattery: () -> Unit = {},
+    messages: List<RemoteMessageDto> = emptyList(),
+    pendingAppInstall: PendingAppInstallState? = null,
+    onSelectTab: (Int) -> Unit = {},
+    onMessageDraftChange: (String) -> Unit = {},
+    onSendMessage: () -> Unit = {},
+    onRefreshMessages: () -> Unit = {},
+    onInstallPendingApp: () -> Unit = {},
+    onDismissPendingApp: () -> Unit = {},
     onClearLogs: () -> Unit = {},
 ) {
     val isActive = runtime.status != WorkerRuntimeStatus.STOPPED &&
@@ -197,11 +219,55 @@ internal fun MainScreenContent(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+                .padding(innerPadding),
         ) {
+            TabRow(selectedTabIndex = form.selectedTab) {
+                Tab(
+                    selected = form.selectedTab == 0,
+                    onClick = { onSelectTab(0) },
+                    text = { Text("Worker") },
+                )
+                Tab(
+                    selected = form.selectedTab == 1,
+                    onClick = { onSelectTab(1) },
+                    text = {
+                        Text(
+                            if (messages.isNotEmpty()) "Messages (${messages.size})" else "Messages",
+                        )
+                    },
+                )
+            }
+
+            if (pendingAppInstall != null) {
+                PendingAppInstallBanner(
+                    install = pendingAppInstall,
+                    onInstallClick = onInstallPendingApp,
+                    onDismissClick = onDismissPendingApp,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                )
+            }
+
+            if (form.selectedTab == 1) {
+                MessageBoardTab(
+                    messages = messages,
+                    draft = form.messageDraft,
+                    sending = form.sendingMessage,
+                    statusMessage = form.messageStatus,
+                    hasSavedToken = form.token.isNotBlank(),
+                    onDraftChange = onMessageDraftChange,
+                    onSendClick = onSendMessage,
+                    onRefreshClick = onRefreshMessages,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
             StatusCard(
                 runtime = runtime,
                 pairing = pairing,
@@ -263,6 +329,181 @@ internal fun MainScreenContent(
             )
 
             Spacer(modifier = Modifier.height(16.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PendingAppInstallBanner(
+    install: PendingAppInstallState,
+    onInstallClick: () -> Unit,
+    onDismissClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "ATAX App Install: ${install.appName}${install.versionName?.let { " v$it" } ?: ""}",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+            val detail = when (install.status) {
+                "downloading" -> "Downloading and verifying APK…"
+                "error" -> "Install failed: ${install.error ?: "unknown error"}"
+                else -> install.notes?.ifBlank { null } ?: "Ready to install via Android system installer."
+            }
+            Text(
+                text = detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (install.status == "ready") {
+                    Button(onClick = onInstallClick) {
+                        Text("Install Now")
+                    }
+                }
+                OutlinedButton(onClick = onDismissClick) {
+                    Text("Dismiss")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageBoardTab(
+    messages: List<RemoteMessageDto>,
+    draft: String,
+    sending: Boolean,
+    statusMessage: String?,
+    hasSavedToken: Boolean,
+    onDraftChange: (String) -> Unit,
+    onSendClick: () -> Unit,
+    onRefreshClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier.padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Message Board",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = "Rolling 30-day history · older messages clear automatically",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            OutlinedButton(onClick = onRefreshClick, enabled = hasSavedToken) {
+                Text("Refresh")
+            }
+        }
+
+        statusMessage?.let { msg ->
+            Text(
+                text = msg,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (!hasSavedToken) {
+                Text(
+                    text = "Pair this device on the Worker tab to receive messages from ATAX MCP agents and reply back.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else if (messages.isEmpty()) {
+                Text(
+                    text = "No messages in the last 30 days. Messages sent by ATAX MCP agents appear here.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                messages.forEach { msg ->
+                    val isSelf = msg.senderType == "device_user"
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelf) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = if (isSelf) "You" else msg.senderLabel.ifBlank { "ATAX Agent" },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                msg.createdAt?.take(16)?.replace("T", " ")?.let { ts ->
+                                    Text(
+                                        text = ts,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = msg.body,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = onDraftChange,
+                placeholder = { Text("Reply to ATAX MCP agents…") },
+                enabled = hasSavedToken && !sending,
+                modifier = Modifier.weight(1f),
+                maxLines = 3,
+            )
+            Button(
+                onClick = onSendClick,
+                enabled = hasSavedToken && !sending && draft.trim().isNotEmpty(),
+            ) {
+                Text(if (sending) "…" else "Send")
+            }
         }
     }
 }
@@ -380,7 +621,7 @@ private fun StatusCard(
 
             if (!isActive && !hasSavedToken) {
                 Text(
-                    text = "Ready to pair with your ATAX account. Tap below to sign in via Google and automatically fetch a scoped token for this phone.",
+                    text = "Ready to pair with your ATAX account. Tap below to generate a pairing code for this device, then approve it in ATAX Settings or via an ATAX MCP client.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

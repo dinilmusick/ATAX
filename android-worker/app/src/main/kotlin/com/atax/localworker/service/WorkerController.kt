@@ -1,6 +1,9 @@
 package com.atax.localworker.service
 
 import android.content.Context
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
 import android.os.BatteryManager
@@ -8,7 +11,10 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.atax.localworker.MainActivity
+import com.atax.localworker.R
 import com.atax.localworker.config.WorkerConfig
 import com.atax.localworker.config.WorkerConfigStore
 import com.atax.localworker.model.ATAX_JSON
@@ -16,12 +22,17 @@ import com.atax.localworker.model.DEFAULT_ATAX_FLEET_URLS
 import com.atax.localworker.model.EnrollApprovedEvent
 import com.atax.localworker.model.EnrollStartRequest
 import com.atax.localworker.model.FleetResponse
+import com.atax.localworker.model.AndroidAppInstallEvent
 import com.atax.localworker.model.PairingState
+import com.atax.localworker.model.PendingAppInstallState
+import com.atax.localworker.model.RemoteMessageDto
+import com.atax.localworker.model.SendMessageRequest
 import com.atax.localworker.model.WorkerRuntimeStatus
 import com.atax.localworker.model.WorkerSnapshot
 import com.atax.localworker.model.buildPairBrowserUrl
 import com.atax.localworker.network.OkHttpAtaxWorkerApiClient
 import com.atax.localworker.worker.DeviceRuntimeProfile
+import com.atax.localworker.worker.ApkInstaller
 import com.atax.localworker.worker.JobRunner
 import com.atax.localworker.worker.WorkerRuntimeCoordinator
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +56,21 @@ object WorkerServiceController {
 
     private val _pairingState = MutableStateFlow(PairingState())
     val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
+
+    private val _messages = MutableStateFlow<List<RemoteMessageDto>>(emptyList())
+    val messages: StateFlow<List<RemoteMessageDto>> = _messages.asStateFlow()
+
+    private val _pendingAppInstall = MutableStateFlow<PendingAppInstallState?>(null)
+    val pendingAppInstall: StateFlow<PendingAppInstallState?> = _pendingAppInstall.asStateFlow()
+
+    private val messageExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "atax-messages").apply { isDaemon = true }
+    }
+    private val installExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "atax-apk-install").apply { isDaemon = true }
+    }
+    private const val CHANNEL_MESSAGES = "atax_remote_messages"
+    private const val CHANNEL_INSTALLS = "atax_remote_app_installs" 
 
     @Volatile
     private var coordinator: WorkerRuntimeCoordinator? = null
@@ -200,17 +226,11 @@ object WorkerServiceController {
                     pairingActive = true,
                     userCode = started.userCode,
                     verificationUrl = browserUrl,
-                    statusMessage = "Approve code ${started.userCode} via Google Sign-In in browser (or ask ATAX MCP agent). Waiting cleanly via Realtime push…",
+                    statusMessage = "Approve code ${started.userCode} in ATAX Settings (or ask an ATAX MCP client). Waiting cleanly via Realtime push…",
                 )
-                mainHandler.post {
-                    if (onOpenBrowser != null) {
+                if (onOpenBrowser != null) {
+                    mainHandler.post {
                         onOpenBrowser(browserUrl)
-                    } else {
-                        runCatching {
-                            val launch = Intent(Intent.ACTION_VIEW, Uri.parse(browserUrl))
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            appCtx.startActivity(launch)
-                        }
                     }
                 }
 
@@ -340,6 +360,12 @@ object WorkerServiceController {
             onStoppedCallback = {
                 onStopped()
             },
+            onRemoteMessage = { msg ->
+                handleIncomingMessage(appCtx, msg)
+            },
+            onAndroidAppInstall = { event ->
+                handleIncomingAppInstall(appCtx, event)
+            },
         )
         coordinator = created
         _snapshot.value = created.snapshot.value
@@ -357,5 +383,194 @@ object WorkerServiceController {
             currentStepName = null,
             draining = false,
         )
+    }
+
+    fun refreshMessages(context: Context, onComplete: ((Result<List<RemoteMessageDto>>) -> Unit)? = null) {
+        val appCtx = context.applicationContext
+        messageExecutor.execute {
+            val config = WorkerConfigStore(appCtx).load()
+            if (config.token.isBlank()) {
+                onComplete?.invoke(Result.success(_messages.value))
+                return@execute
+            }
+            val result = runCatching {
+                val client = OkHttpAtaxWorkerApiClient(
+                    initialUrls = config.serverUrls.ifEmpty { DEFAULT_ATAX_FLEET_URLS },
+                    tokenProvider = { config.token },
+                )
+                client.listMessages(config.workerId, limit = 100).messages
+            }
+            result.onSuccess { list ->
+                _messages.value = list
+            }
+            onComplete?.invoke(result)
+        }
+    }
+
+    fun sendMessage(context: Context, body: String, onComplete: (Result<RemoteMessageDto>) -> Unit) {
+        val trimmed = body.trim()
+        if (trimmed.isEmpty()) return
+        val appCtx = context.applicationContext
+        messageExecutor.execute {
+            val config = WorkerConfigStore(appCtx).load()
+            if (config.token.isBlank()) {
+                onComplete(Result.failure(IllegalStateException("Pair this device before sending messages.")))
+                return@execute
+            }
+            val result = runCatching {
+                val client = OkHttpAtaxWorkerApiClient(
+                    initialUrls = config.serverUrls.ifEmpty { DEFAULT_ATAX_FLEET_URLS },
+                    tokenProvider = { config.token },
+                )
+                val label = listOf(Build.MANUFACTURER, Build.MODEL)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" ")
+                    .ifBlank { config.workerId }
+                val res = client.sendMessage(
+                    SendMessageRequest(
+                        workerId = config.workerId,
+                        body = trimmed,
+                        senderLabel = label,
+                    ),
+                )
+                res.message ?: throw IllegalStateException("Server returned empty message")
+            }
+            result.onSuccess { msg ->
+                val current = _messages.value
+                if (current.none { it.id == msg.id }) {
+                    _messages.value = (current + msg).takeLast(200)
+                }
+            }
+            onComplete(result)
+        }
+    }
+
+    private fun handleIncomingMessage(context: Context, msg: RemoteMessageDto) {
+        val current = _messages.value
+        val updated = if (current.any { it.id == msg.id }) {
+            current.map { if (it.id == msg.id) msg else it }
+        } else {
+            (current + msg).takeLast(200)
+        }
+        _messages.value = updated
+        if (msg.senderType != "device_user") {
+            postMessageNotification(context, msg)
+        }
+    }
+
+    private fun handleIncomingAppInstall(context: Context, event: AndroidAppInstallEvent) {
+        val appCtx = context.applicationContext
+        _pendingAppInstall.value = PendingAppInstallState(
+            installId = event.installId,
+            appName = event.appName,
+            versionName = event.versionName,
+            packageName = event.packageName,
+            notes = event.notes,
+            status = "downloading",
+        )
+        installExecutor.execute {
+            runCatching {
+                val apkFile = ApkInstaller.downloadAndVerifyApk(appCtx, event)
+                _pendingAppInstall.value = PendingAppInstallState(
+                    installId = event.installId,
+                    appName = event.appName,
+                    versionName = event.versionName,
+                    packageName = event.packageName,
+                    notes = event.notes,
+                    status = "ready",
+                    apkFilePath = apkFile.absolutePath,
+                )
+                postAppInstallNotification(appCtx, event, apkFile)
+            }.onFailure { err ->
+                _pendingAppInstall.value = PendingAppInstallState(
+                    installId = event.installId,
+                    appName = event.appName,
+                    versionName = event.versionName,
+                    packageName = event.packageName,
+                    notes = event.notes,
+                    status = "error",
+                    error = err.message ?: "APK download failed",
+                )
+            }
+        }
+    }
+
+    fun launchPendingAppInstall(context: Context): Boolean {
+        val pending = _pendingAppInstall.value ?: return false
+        val path = pending.apkFilePath ?: return false
+        val file = File(path)
+        if (!file.exists()) return false
+        return runCatching { ApkInstaller.launchSystemInstaller(context, file) }.getOrDefault(false)
+    }
+
+    fun dismissPendingAppInstall() {
+        _pendingAppInstall.value = null
+    }
+
+    private fun ensureAlertChannel(context: Context, id: String, name: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (mgr.getNotificationChannel(id) == null) {
+                mgr.createNotificationChannel(
+                    NotificationChannel(id, name, NotificationManager.IMPORTANCE_HIGH),
+                )
+            }
+        }
+    }
+
+    private fun postMessageNotification(context: Context, msg: RemoteMessageDto) {
+        runCatching {
+            ensureAlertChannel(context, CHANNEL_MESSAGES, "ATAX Messages")
+            val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            val pi = PendingIntent.getActivity(
+                context,
+                msg.id.hashCode(),
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val title = "ATAX · ${msg.senderLabel.ifBlank { "Agent" }}"
+            val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+                .setSmallIcon(R.drawable.ic_worker_notify)
+                .setContentTitle(title)
+                .setContentText(msg.body.take(160))
+                .setStyle(NotificationCompat.BigTextStyle().bigText(msg.body))
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(pi)
+                .build()
+            mgr.notify(2000 + (msg.id.hashCode() and 0x3FF), notification)
+        }
+    }
+
+    private fun postAppInstallNotification(context: Context, event: AndroidAppInstallEvent, apkFile: File) {
+        runCatching {
+            ensureAlertChannel(context, CHANNEL_INSTALLS, "ATAX App Installs")
+            val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val installIntent = if (ApkInstaller.canRequestPackageInstalls(context)) {
+                ApkInstaller.buildInstallIntent(context, apkFile)
+            } else {
+                ApkInstaller.buildManageUnknownSourcesIntent(context)
+            }
+            val pi = PendingIntent.getActivity(
+                context,
+                event.installId.hashCode(),
+                installIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val subtitle = listOfNotNull(event.versionName?.let { "v$it" }, event.notes).joinToString(" · ")
+                .ifBlank { "Tap to install via Android system installer" }
+            val notification = NotificationCompat.Builder(context, CHANNEL_INSTALLS)
+                .setSmallIcon(R.drawable.ic_worker_notify)
+                .setContentTitle("Install ATAX App: ${event.appName}")
+                .setContentText(subtitle)
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setContentIntent(pi)
+                .build()
+            mgr.notify(3000 + (event.installId.hashCode() and 0x3FF), notification)
+        }
     }
 }

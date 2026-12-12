@@ -6,6 +6,9 @@ import com.atax.localworker.model.CompleteJobRequest
 import com.atax.localworker.model.DEFAULT_ATAX_FLEET_URLS
 import com.atax.localworker.model.EnrollStartRequest
 import com.atax.localworker.model.EnrollStartResponse
+import com.atax.localworker.model.MessagesResponse
+import com.atax.localworker.model.SendMessageRequest
+import com.atax.localworker.model.SendMessageResponse
 import com.atax.localworker.model.FleetResponse
 import com.atax.localworker.model.HeartbeatRequest
 import com.atax.localworker.model.LogReportRequest
@@ -138,6 +141,9 @@ interface WorkerApiClient {
     fun openEnrollEventStream(sessionId: String, pairSecret: String, baseUrl: String, listener: EventSourceListener): EventSource =
         throw UnsupportedOperationException("openEnrollEventStream not implemented")
     fun openEventStream(workerId: String, baseUrl: String, listener: EventSourceListener): EventSource
+    fun listMessages(workerId: String, limit: Int = 100): MessagesResponse = MessagesResponse(workerId = workerId)
+    fun sendMessage(request: SendMessageRequest): SendMessageResponse =
+        throw UnsupportedOperationException("sendMessage not implemented")
     fun downloadBytes(url: String, onStream: (java.io.InputStream) -> Unit)
 }
 
@@ -292,6 +298,26 @@ class OkHttpAtaxWorkerApiClient(
             .build()
         return EventSources.createFactory(sseClient).newEventSource(req, listener)
     }
+
+    override fun listMessages(workerId: String, limit: Int): MessagesResponse {
+        val encodedId = URLEncoder.encode(workerId, "UTF-8")
+        val raw = executeRequest(
+            method = "GET",
+            path = "/api/local-workers/messages?workerId=$encodedId&limit=$limit",
+            jsonBody = null,
+            rotate = false,
+        )
+        return ATAX_JSON.decodeFromString(MessagesResponse.serializer(), raw)
+    }
+
+    override fun sendMessage(request: SendMessageRequest): SendMessageResponse =
+        postJson(
+            path = "/api/local-workers/messages",
+            body = request,
+            reqSerializer = SendMessageRequest.serializer(),
+            resSerializer = SendMessageResponse.serializer(),
+            rotate = false,
+        )
 
     override fun downloadBytes(url: String, onStream: (java.io.InputStream) -> Unit) {
         val req = Request.Builder().url(url).get().build()

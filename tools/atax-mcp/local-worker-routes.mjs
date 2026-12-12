@@ -12,7 +12,7 @@
  * Runs identically on Cloudflare Workers (no Durable Objects required) and Node.js.
  */
 import { createLocalWorkerStore } from './local-worker-store.mjs';
-import { createRemoteControlStore } from './remote-control-store.mjs';
+import { createRemoteControlStore, REMOTE_MESSAGE_TTL_DAYS } from './remote-control-store.mjs';
 import { resolveVaultAccountForBroker } from './provider-accounts.mjs';
 import {
   extractVaultBindingsFromAppRow,
@@ -756,7 +756,16 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       });
     }
 
-    // Owner-only device pairing approval / denial & per-device token management
+    // Owner-only device pairing queue, approval / denial & per-device token management
+    if (req.method === 'GET' && url.pathname === '/api/local-workers/enroll/pending') {
+      const owner = await authorizeOwnerForEnrollment(req, env, fetcher, authenticate, jwksCache);
+      if (!owner.authorized) {
+        return json({ error: 'Owner Google sign-in or Dashboard passkey required' }, 401);
+      }
+      const enrollments = await store.listPendingEnrollments();
+      return json({ ok: true, count: enrollments.length, enrollments });
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/local-workers/enroll/approve') {
       const owner = await authorizeOwnerForEnrollment(req, env, fetcher, authenticate, jwksCache);
       if (!owner.authorized) {
@@ -1092,6 +1101,26 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
               safeSend(encodeSse('native_app_event', rec));
               return;
             }
+            if (table === 'atax_remote_android_app_install') {
+              if (workerId && rec?.workerId && rec.workerId !== workerId) return;
+              safeSend(encodeSse('android_app_install', rec));
+              return;
+            }
+            if (table === 'atax_remote_messages') {
+              const msgWorkerId = rec?.worker_id || rec?.workerId || null;
+              if (workerId && msgWorkerId && msgWorkerId !== workerId) return;
+              safeSend(encodeSse('remote_message', {
+                id: rec?.id || null,
+                workerId: msgWorkerId,
+                senderType: rec?.sender_type || rec?.senderType || 'mcp_agent',
+                senderLabel: rec?.sender_label || rec?.senderLabel || '',
+                body: rec?.body || '',
+                metadata: rec?.metadata || {},
+                createdAt: rec?.created_at || rec?.createdAt || change.commitTimestamp || new Date().toISOString(),
+                expiresAt: rec?.expires_at || rec?.expiresAt || null,
+              }));
+              return;
+            }
             if (table === 'atax_remote_gateway_request') {
               if (workerId && rec?.workerId && rec.workerId !== workerId) return;
               safeSend(encodeSse('gateway_request', rec));
@@ -1111,7 +1140,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
           if (useRealtime) {
             try {
               realtimeSub = await env.__ledgerDb.openRealtimeChannel({
-                tables: ['atax_workers', 'atax_local_workers', 'atax_local_worker_jobs', 'atax_remote_configs', 'atax_remote_app_instances'],
+                tables: ['atax_workers', 'atax_local_workers', 'atax_local_worker_jobs', 'atax_remote_configs', 'atax_remote_app_instances', 'atax_remote_messages'],
                 onOpen: () => {
                   safeSend(encodeSse('connected', {
                     mode: 'supabase_realtime',
@@ -1127,6 +1156,20 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
                     handleChange({
                       table: 'atax_remote_gateway_request',
                       eventType: 'REQUEST',
+                      record: payload,
+                      commitTimestamp: new Date().toISOString(),
+                    });
+                  } else if (event === 'atax_remote_native_launch' && payload) {
+                    handleChange({
+                      table: 'atax_remote_native_launch',
+                      eventType: 'INSERT',
+                      record: payload,
+                      commitTimestamp: new Date().toISOString(),
+                    });
+                  } else if (event === 'atax_remote_android_app_install' && payload) {
+                    handleChange({
+                      table: 'atax_remote_android_app_install',
+                      eventType: 'INSERT',
                       record: payload,
                       commitTimestamp: new Date().toISOString(),
                     });
@@ -1321,6 +1364,36 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         env: brokeredEnv,
         bindings: bindingSummaries,
       });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/local-workers/messages') {
+      const workerId = String(url.searchParams.get('workerId') || authResult.boundWorkerId || '').trim();
+      if (!workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(workerId);
+      const limit = Number(url.searchParams.get('limit') || 100);
+      const since = url.searchParams.get('since') || null;
+      const messages = await controlStore.listMessages(workerId, { limit, since });
+      return json({
+        ok: true,
+        workerId,
+        retentionDays: REMOTE_MESSAGE_TTL_DAYS,
+        count: messages.length,
+        messages,
+      });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/local-workers/messages') {
+      const body = await readJson(req);
+      const workerId = String(body.workerId || authResult.boundWorkerId || '').trim();
+      if (!workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(workerId);
+      const message = await controlStore.postMessage(workerId, {
+        senderType: 'device_user',
+        senderLabel: body.senderLabel || workerId,
+        body: body.body,
+        metadata: body.metadata && typeof body.metadata === 'object' ? body.metadata : {},
+      });
+      return json({ ok: true, retentionDays: REMOTE_MESSAGE_TTL_DAYS, message });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/local-workers/heartbeat') {

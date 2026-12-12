@@ -201,6 +201,66 @@ data class EnrollApprovedEvent(
     val fleetUrls: List<String> = emptyList(),
 )
 
+
+@Serializable
+data class RemoteMessageDto(
+    val id: String = "",
+    val workerId: String = "",
+    val senderType: String = "mcp_agent",
+    val senderLabel: String = "",
+    val body: String = "",
+    val createdAt: String? = null,
+    val expiresAt: String? = null,
+)
+
+@Serializable
+data class MessagesResponse(
+    val ok: Boolean = true,
+    val workerId: String = "",
+    val retentionDays: Int = 30,
+    val count: Int = 0,
+    val messages: List<RemoteMessageDto> = emptyList(),
+)
+
+@Serializable
+data class SendMessageRequest(
+    val workerId: String,
+    val body: String,
+    val senderLabel: String? = null,
+)
+
+@Serializable
+data class SendMessageResponse(
+    val ok: Boolean = true,
+    val retentionDays: Int = 30,
+    val message: RemoteMessageDto? = null,
+)
+
+@Serializable
+data class AndroidAppInstallEvent(
+    val installId: String = "",
+    val workerId: String = "",
+    val appName: String = "",
+    val apkUrl: String = "",
+    val packageName: String? = null,
+    val versionName: String? = null,
+    val sha256: String? = null,
+    val notes: String? = null,
+    val requestedBy: String? = null,
+    val createdAt: String? = null,
+)
+
+data class PendingAppInstallState(
+    val installId: String,
+    val appName: String,
+    val versionName: String? = null,
+    val packageName: String? = null,
+    val notes: String? = null,
+    val status: String = "downloading", // downloading | ready | error
+    val apkFilePath: String? = null,
+    val error: String? = null,
+)
+
 data class PairingState(
     val pairingActive: Boolean = false,
     val userCode: String? = null,

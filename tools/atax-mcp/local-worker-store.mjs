@@ -709,6 +709,31 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
       };
     },
 
+    async listPendingEnrollments() {
+      const now = Date.now();
+      const isPendingActive = (rec) =>
+        rec &&
+        rec.status === 'pending' &&
+        (!rec.expires_at || Date.parse(rec.expires_at) > now);
+
+      if (!cfg) {
+        return Array.from(mem.enrollments.values())
+          .filter(isPendingActive)
+          .sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0))
+          .slice(0, 50)
+          .map(sanitizePublicEnrollment);
+      }
+
+      const rows = await sbRequest(
+        cfg,
+        fetcher,
+        'atax_worker_enrollments?select=session_id,user_code,worker_id,hostname,platform,arch,status,token_id,approved_by,expires_at,created_at,updated_at&status=eq.pending&order=created_at.desc&limit=50'
+      );
+      return (Array.isArray(rows) ? rows : [])
+        .filter(isPendingActive)
+        .map(sanitizePublicEnrollment);
+    },
+
     async getEnrollmentByCode(userCode) {
       const clean = String(userCode || '').trim().toUpperCase();
       if (!clean) return null;
