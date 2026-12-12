@@ -711,7 +711,7 @@ test('9. MCP management tools enforce caller authorization and SQL migration def
   assert.equal(got.inSync, false); // Supabase write alone is not proof Remote applied it!
 
   // Legacy aliases preserved
-  assert.equal(localWorkerTools.length, 7);
+  assert.equal(localWorkerTools.length, 8);
   assert.ok(ataxRemoteTools.length >= 18);
 
   // Migration file defines all 6 control-plane tables with RLS and Realtime
