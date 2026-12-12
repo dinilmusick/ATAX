@@ -30,7 +30,7 @@ import {createModuleTools} from './module-tools.mjs';
 import {createWorkingBrainSessionService} from './working-brain-session-service.mjs';
 import {createWorkingBrainSessionTools} from './working-brain-session-tools.mjs';
 import {getVisualState, getWorkingBrain, createWorkingBrain,
-  getWorkingBrainSummary, listWorkingBrains, getWorkingBrainViewport, buildActionMatchedCortexContext, routeWorkingBrainMounts, listBrains, listWorkingBrainHistory, collectGlobalPromotions} from './visual-store.mjs';
+  getWorkingBrainSummary, listWorkingBrains, getWorkingBrainViewport, routeWorkingBrainMounts, listBrains, listWorkingBrainHistory, collectGlobalPromotions} from './visual-store.mjs';
 import {createNodeOrchestrator} from './node-orchestrator.mjs';
 import {DUAL_MODALITY_INSTRUCTIONS, withPreemptiveGuidance} from './preemptive-guidance.mjs';
 /** ATAX MCP adapter: stateless JSON-RPC 2.0 / Streamable HTTP, no resident agents. */
@@ -59,18 +59,17 @@ const getOrchestrator = (db, env) => {
 const ATAX_INTRO_DOCUMENTATION = {
   title: 'ATAX agent orientation',
   version: 4,
-  purpose: 'ATAX is a persistent state and governance substrate for externally created, transient agents. Supabase is canonical durable state; ATAX does not spawn or schedule agents.',
+  purpose: 'ATAX is a persistent state, focal-viewport multi-brain memory, and governance substrate with assisted internal background agents (atax_work_socket_agent_handoff) that decompose Visions/Goals in parallel while external MCP clients keep building top-level foundations. Supabase is canonical durable state.',
   architecture: {
     substrate: 'Supabase stores canonical systems, goals, tasks, dependencies, constraints, memories, skills, evidence, work priority and verification state. Chat history is not durable state.',
     multiBrain: 'Long-Term Brains are durable reusable context snapshots. Working Brains are persistent, user-named workspaces (each with a mandatory human-readable name and topic description) shared across MCP clients for a subject. Select the user-specified or high-confidence matching Working Brain, mount applicable Long-Term Brains into it, work there, and consolidate verified durable discoveries back into the appropriate Long-Term Brain.',
-    execution: 'Agents are created externally. Incoming agents hydrate context and skills, resolve applicable work, execute externally, persist evidence, obtain independent verification, reassess, and leave.',
+    execution: 'External MCP clients lay down top-level Visions/Goals and can delegate decomposition/execution to internal ATAX background agents via atax_work_socket_agent_handoff (in atax_module_worksockets), moving immediately to the next Vision/Goal while internal agents decompose child Goals/Tasks in parallel. Independent verification is always required.',
   },
   firstContact: [
     'Inspect available Working Brains (atax_visual_brain_working_list or _cortex.availableWorkingBrains) before interpreting or acting on a turn.',
     'If the user has not specified which Working Brain/workspace to use, ask the user which Working Brain to use—unless you can determine with high confidence from their prompt which Working Brain matches (state it and call atax_visual_brain_working_select).',
     'Read this orientation and hydrate the selected Working Brain and mounted Long-Term Brains.',
-    'Call atax_domain_space_wake with the current request to retrieve applicable global context/rules, guardrails, failures, open/blocked work, Visions/Goals and capabilities.',
-    'Call atax_domain_space_context_pack for focused high-dimensional context; discover and load only the relevant canonical skills.',
+    'Explore brain context EXCLUSIVELY through the Focal Viewport: call atax_visual_brain_viewport_get / atax_visual_brain_viewport_jump to position your flashlight, then navigate step-by-step via atax_visual_brain_viewport_step / back / forward. Full-brain retrieval is disabled.',
     'Resolve the relevant System/Brain and existing Vision/Goal/Task structure before deciding whether the turn is conversational or requires work.',
   ],
   brainDesign: [
@@ -111,7 +110,7 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
 
   const globalRuleLines = globalRules.length > 0
     ? globalRules.map((r) => `- ${r.ruleText}${r.label ? ` (${r.label})` : ''}`).join('\n')
-    : '- Follow all guardrails returned by `atax_domain_space_wake` and `atax_domain_space_global_inspect`.';
+    : '- Follow all local guardrails surfaced in `_cortex.workingBrain.viewport.localGuardrails` and `atax_domain_space_global_inspect`.';
 
   const globalCtxLines = globalContext.length > 0
     ? globalContext.map((c) => `- ${c.label ? `**${c.label}**: ` : ''}${c.excerpt}`).join('\n')
@@ -121,7 +120,7 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
     `# ATAX System Instructions for ${targetLabel}`,
     '',
     '## 1. What ATAX Is',
-    'ATAX is your persistent state, multi-brain semantic memory, and governance substrate. Chat history is ephemeral; ATAX (backed by Supabase) is the canonical durable source of truth. ATAX does not spawn or schedule agents—you execute externally, persist evidence, and verify results.',
+    'ATAX is your persistent state, focal-viewport multi-brain memory, and governance substrate. Chat history is ephemeral; ATAX (backed by Supabase) is the canonical durable source of truth. When creating top-level Visions or Goals, you can invoke internal ATAX background agents via `atax_work_socket_agent_handoff` (in `atax_module_worksockets`) to decompose them into Goals/Tasks in parallel while you continue laying down subsequent Visions.',
     '',
     '## 2. Persistent Working Brains (Workspaces) & Long-Term Brains',
     '- **Working Brains** are **persistent, user-named workspaces** (each with a mandatory human-readable `name` and topic `description`). Different MCP clients (e.g., Gemini, ChatGPT, Claude) can work on the **same** Working Brain across sessions.',
@@ -134,7 +133,7 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
     '   - If the user named a Working Brain, select it with `atax_visual_brain_working_select`.',
     '   - If the user did **not** specify a Working Brain, check their prompt against the Working Brains\' names and descriptions. **Only** auto-select if it is a high-confidence match (and state which workspace you selected).',
     '   - Otherwise, **ask the user** which Working Brain/workspace to use (listing available names and descriptions, or offering to create a new named Working Brain via `atax_visual_brain_working_create` with a `name` and `description`).',
-    '3. **Hydrate**: Read `atax_intro_documentation`, call `atax_domain_space_wake` for guardrails, global rules/context, and open work, and call `atax_domain_space_context_pack` for focused task context.',
+    '3. **Explore via Focal Viewport (Sole Context Mechanism)**: Read `atax_intro_documentation`, then inspect your local focal neighborhood via `atax_visual_brain_viewport_get` or `atax_visual_brain_viewport_jump` and move through the brain step-by-step with `atax_visual_brain_viewport_step` / `back` / `forward`. Never attempt full-brain dumps.',
     '',
     '## 4. Current Working Brains Snapshot (Query Live for Updates)',
     wbLines,
@@ -160,7 +159,8 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
       '- Never claim a file, PR, CI check, or Brain element was created, updated, or verified without re-reading the saved state from ATAX.',
       '',
       '## 7. Active Second Brain (`_cortex` & `_guidance`) Proactive Persistence',
-      '- Every non-meta MCP tool response includes action-matched `_cortex` context (`activeRuleSets`, `activeMemories`, `activeVisions`, `matchedCapabilities`) and proactive `_cortex.brainActions` + `_guidance.memoryPrompts`.',
+      '- Every non-meta MCP tool response includes a compact **Focal Viewport** (`_cortex.contextMode: "focal_viewport"`, `_cortex.workingBrain.viewport`) showing only the current focal node, 1-hop neighbors, local guardrails, and back/forward navigation handles—never a full-brain dump.',
+      '- **Assisted Parallel Delegation**: When laying down multiple Visions or Goals, hand off each Vision/Goal to an internal ATAX agent via `atax_work_socket_agent_handoff` (`executionMode: "immediate_background"`) so it decomposes into child Goals/Tasks while you move on to the next Vision.',
       '- Treat `_cortex.brainActions` as high-signal persistence prompts: store verified discoveries/decisions with `atax_domain_space_memory_store`, record errors or dead-ends immediately with `atax_domain_space_record_failure`, consolidate Working Brain findings via `atax_visual_brain_working_consolidate`, and create or promote a new Brain (`atax_visual_brain_working_create` / `atax_visual_brain_working_promote`) when an uncaptured topic emerges.',
     );
   }
@@ -585,8 +585,7 @@ async function runCall(name,args,principal,env,fetcher,options={}){
         errCortexState = {
           workingBrain: getWorkingBrainSummary(),
           workingBrains: listWorkingBrains(),
-          workingBrainContext: null,
-          actionMatchedContext: buildActionMatchedCortexContext({ toolName: effectiveToolName, args: effectiveArgs, result: { error: safeErrText } }, { maxPerCategory: 3 }),
+          viewportContext: getWorkingBrainViewport({ persist: false, maxNeighbors: 4 }),
           routingSummary: null,
           brains: listBrains(),
           episodicHistoryCount: listWorkingBrainHistory().length,
@@ -662,21 +661,13 @@ async function runCall(name,args,principal,env,fetcher,options={}){
       const routingSummary = !skipAutoRoute
         ? routeWorkingBrainMounts({ args: effectiveArgs }, { persist: true })
         : null;
-      const actionMatchedContext = !isLightweightMetaOp
-        ? buildActionMatchedCortexContext(
-            { toolName: effectiveToolName, args: effectiveArgs, result },
-            { maxPerCategory: 4 },
-          )
-        : null;
-      const viewportContext = isVisionOrBrainOp
-        ? getWorkingBrainViewport({ persist: false, maxNeighbors: 6 })
+      const viewportContext = !isLightweightMetaOp
+        ? getWorkingBrainViewport({ persist: false, maxNeighbors: isVisionOrBrainOp ? 6 : 4 })
         : null;
       cortexState = {
         workingBrain: getWorkingBrainSummary(),
         workingBrains: listWorkingBrains(),
-        workingBrainContext: null,
         viewportContext,
-        actionMatchedContext,
         routingSummary,
         brains: listBrains(),
         episodicHistoryCount: listWorkingBrainHistory().length,
@@ -746,8 +737,7 @@ async function runCall(name,args,principal,env,fetcher,options={}){
       errCortexState = {
         workingBrain: getWorkingBrainSummary(),
         workingBrains: listWorkingBrains(),
-        workingBrainContext: null,
-        actionMatchedContext: buildActionMatchedCortexContext({ toolName: effectiveToolName, args: effectiveArgs, result: { error: safeMessage } }, { maxPerCategory: 3 }),
+        viewportContext: getWorkingBrainViewport({ persist: false, maxNeighbors: 4 }),
         routingSummary: null,
         brains: listBrains(),
         episodicHistoryCount: listWorkingBrainHistory().length,
