@@ -51,6 +51,10 @@ import {
   updateCapabilityInStore,
   updateWorkflow,
 } from './tools/atax-mcp/visual-store.mjs';
+import {
+  createRemoteControlStore,
+  REMOTE_MESSAGE_TTL_DAYS,
+} from './tools/atax-mcp/remote-control-store.mjs';
 
 function json(value: unknown, status = 200, extraHeaders: Record<string, string> = {}) {
   return new Response(JSON.stringify(value), {
@@ -708,6 +712,51 @@ export function createDashboardWorker(
 
       if (url.pathname === '/api/substrate/events' && request.method === 'GET') {
         return createSubstrateEventsResponse(request, env as Record<string, string | undefined>);
+      }
+
+      if (url.pathname === '/api/substrate/remote-worker-messages') {
+        const controlStore = createRemoteControlStore(env as Record<string, string | undefined>, fetch);
+        try {
+          if (request.method === 'GET') {
+            const workerId = String(url.searchParams.get('workerId') || '').trim();
+            if (!workerId) return json({ error: 'workerId is required' }, 400);
+            const limit = Number(url.searchParams.get('limit') || 100);
+            const messages = await controlStore.listMessages(workerId, { limit });
+            return json({
+              ok: true,
+              workerId,
+              retentionDays: REMOTE_MESSAGE_TTL_DAYS,
+              count: messages.length,
+              messages,
+            });
+          }
+          if (request.method === 'POST') {
+            const payload = (await request.json().catch(() => ({}))) as {
+              workerId?: string;
+              body?: string;
+              senderLabel?: string;
+            };
+            const workerId = String(payload.workerId || '').trim();
+            const msgBody = String(payload.body || '').trim();
+            if (!workerId) return json({ error: 'workerId is required' }, 400);
+            if (!msgBody) return json({ error: 'body is required' }, 400);
+            const message = await controlStore.postMessage(workerId, {
+              senderType: 'owner',
+              senderLabel: String(payload.senderLabel || 'ATAX Dashboard').trim(),
+              body: msgBody,
+            });
+            return json({
+              ok: true,
+              retentionDays: REMOTE_MESSAGE_TTL_DAYS,
+              message,
+            });
+          }
+          return json({ error: 'Method not allowed' }, 405);
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : 'Unable to access remote worker messages.';
+          const status = Number((error as { status?: number })?.status) || 502;
+          return json({ error: msg }, status);
+        }
       }
 
       if (url.pathname.startsWith('/api/')) {
