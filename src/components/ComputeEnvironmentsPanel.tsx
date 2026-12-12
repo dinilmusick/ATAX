@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Cloud, Cpu, Loader2, Monitor, Server } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { AlertTriangle, Cloud, Cpu, Loader2, MessageSquare, Monitor, RefreshCw, Send, Server, X } from 'lucide-react';
 import type {
   ComputeEnvironmentAccount,
   ComputeUsageSnapshot,
@@ -20,6 +21,240 @@ const NON_COMPUTE_PROVIDER_IDS = new Set(['gmail', 'meta', 'local_daemon', 'neon
 export interface ComputeTileUsage {
   percent: number | null;
   state: 'measured' | 'unavailable' | 'offline' | 'unconnected';
+}
+
+interface RemoteWorkerMessageItem {
+  id: string;
+  workerId: string;
+  senderType: 'mcp_agent' | 'device_user' | 'owner' | string;
+  senderLabel?: string;
+  body: string;
+  createdAt?: string;
+}
+
+function RemoteWorkerMessagesModal({
+  worker,
+  onClose,
+}: {
+  worker: LocalComputeWorkerRecord | null;
+  onClose: () => void;
+}) {
+  const [messages, setMessages] = useState<RemoteWorkerMessageItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [draft, setDraft] = useState('');
+  const listEndRef = useRef<HTMLDivElement | null>(null);
+
+  const workerId = worker ? (worker.worker_id || worker.hostname || '') : '';
+  const title = worker ? (worker.hostname || workerId) : '';
+
+  const loadMessages = useCallback(async () => {
+    if (!workerId) return;
+    setLoading(true);
+    try {
+      const res = await fetch(
+        `/api/substrate/remote-worker-messages?workerId=${encodeURIComponent(workerId)}&limit=100`,
+        { cache: 'no-store' }
+      );
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(payload?.error || `Failed to load messages (HTTP ${res.status})`);
+      } else {
+        setMessages(Array.isArray(payload?.messages) ? payload.messages : []);
+        setError(null);
+      }
+    } catch {
+      setError('Unable to reach ATAX message board.');
+    } finally {
+      setLoading(false);
+    }
+  }, [workerId]);
+
+  useEffect(() => {
+    if (!workerId) return;
+    void loadMessages();
+  }, [workerId, loadMessages]);
+
+  useEffect(() => {
+    if (!worker) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [worker, onClose]);
+
+  useEffect(() => {
+    listEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages.length]);
+
+  useSubstrateEvents({
+    tables: ['atax_remote_messages'],
+    onEvent: () => {
+      if (workerId) void loadMessages();
+    },
+  });
+
+  const handleSend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = draft.trim();
+    if (!workerId || !text || sending) return;
+    setSending(true);
+    setError(null);
+    try {
+      const res = await fetch('/api/substrate/remote-worker-messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workerId,
+          body: text,
+          senderLabel: 'ATAX Dashboard',
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(payload?.error || `Failed to send message (HTTP ${res.status})`);
+      } else {
+        setDraft('');
+        if (payload?.message) {
+          setMessages((prev) =>
+            prev.some((m) => m.id === payload.message.id) ? prev : [...prev, payload.message]
+          );
+        } else {
+          void loadMessages();
+        }
+      }
+    } catch {
+      setError('Failed to send message to worker.');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  if (!worker || typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Messages with ${title}`}
+      data-testid="remote-worker-messages-modal"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-xl max-h-[82vh] flex flex-col rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] shadow-2xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[var(--atax-theme-node-border)]">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <MessageSquare className="w-4 h-4 text-[var(--atax-theme-accent)] shrink-0" />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-semibold text-[var(--atax-theme-node-text)] truncate">
+                  {title}
+                </h3>
+                <span
+                  className={`inline-block w-2 h-2 rounded-full shrink-0 ${
+                    worker.online ? 'bg-[#6CC48E]' : 'bg-[#89776B]'
+                  }`}
+                  title={worker.online ? 'Online' : 'Offline'}
+                />
+              </div>
+              <p className="text-[11px] font-mono text-[var(--atax-theme-text-muted)] truncate">
+                {workerId} · 30-day two-way message board
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void loadMessages()}
+              disabled={loading}
+              title="Refresh messages"
+              className="p-1.5 rounded-sm border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)] hover:border-[var(--atax-theme-accent)] transition-colors"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close messages"
+              className="p-1.5 rounded-sm border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)] hover:border-[var(--atax-theme-accent)] transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-2.5 min-h-[260px] bg-[var(--atax-theme-canvas)]">
+          {error && (
+            <div role="alert" className="px-3 py-2 text-xs font-mono border border-[var(--atax-theme-accent)] bg-[var(--atax-theme-canvas-panel-strong)] text-[#F2A28F] rounded-sm">
+              {error}
+            </div>
+          )}
+          {!loading && messages.length === 0 && !error && (
+            <div className="py-10 text-center text-xs text-[var(--atax-theme-text-muted)]">
+              No messages yet in the last 30 days. Send a message below to reach {title}.
+            </div>
+          )}
+          {messages.map((msg) => {
+            const isFromDevice = msg.senderType === 'device_user';
+            const label = isFromDevice
+              ? (msg.senderLabel || title)
+              : (msg.senderLabel || (msg.senderType === 'owner' ? 'ATAX Dashboard' : 'ATAX MCP Agent'));
+            const ts = msg.createdAt ? msg.createdAt.replace('T', ' ').slice(0, 16) : '';
+            return (
+              <div
+                key={msg.id}
+                className={`rounded-sm border p-2.5 text-xs space-y-1 ${
+                  isFromDevice
+                    ? 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] mr-6'
+                    : 'border-[var(--atax-theme-accent)]/50 bg-[var(--atax-theme-canvas-panel-strong)] ml-6'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-[var(--atax-theme-text-muted)]">
+                  <span className="font-semibold text-[var(--atax-theme-node-text)]">{label}</span>
+                  <span>{ts}</span>
+                </div>
+                <div className="text-[var(--atax-theme-node-text)] whitespace-pre-wrap break-words">
+                  {msg.body}
+                </div>
+              </div>
+            );
+          })}
+          <div ref={listEndRef} />
+        </div>
+
+        <form
+          onSubmit={(e) => void handleSend(e)}
+          className="flex items-center gap-2 p-3 border-t border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)]"
+        >
+          <input
+            type="text"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder={`Send a message to ${title}...`}
+            disabled={sending}
+            autoFocus
+            data-testid="remote-worker-message-input"
+            className="flex-1 h-9 px-3 text-xs rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-node-text)] placeholder:text-[var(--atax-theme-text-muted)] focus:outline-none focus:border-[var(--atax-theme-accent)]"
+          />
+          <button
+            type="submit"
+            disabled={sending || !draft.trim()}
+            data-testid="remote-worker-message-send"
+            className="h-9 px-3.5 text-xs font-medium rounded-sm bg-[var(--atax-theme-accent)] text-white disabled:opacity-45 flex items-center gap-1.5 transition-opacity"
+          >
+            {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
+            <span>Send</span>
+          </button>
+        </form>
+      </div>
+    </div>,
+    document.body
+  );
 }
 
 function finiteNumber(value: unknown): number | null {
@@ -145,6 +380,7 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
   const [snapshotError, setSnapshotError] = useState<string | null>(null);
   const [remoteError, setRemoteError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [selectedWorkerForMessages, setSelectedWorkerForMessages] = useState<LocalComputeWorkerRecord | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -235,21 +471,26 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
         key={workerId}
         data-testid={`atax-remote-machine-${workerId}`}
         data-online={worker.online ? 'true' : 'false'}
-        className={`h-[88px] rounded-sm border bg-[var(--atax-theme-canvas-panel-strong)] p-3 flex flex-col justify-between gap-2 transition-colors ${
+        onDoubleClick={() => setSelectedWorkerForMessages(worker)}
+        title={`Double-click to open messages with ${title}`}
+        className={`h-[88px] rounded-sm border bg-[var(--atax-theme-canvas-panel-strong)] p-3 flex flex-col justify-between gap-2 transition-colors cursor-pointer select-none ${
           worker.online
             ? 'border-[var(--atax-theme-node-border)] hover:border-[var(--atax-theme-accent)]'
             : 'border-[var(--atax-theme-node-border)]/60 opacity-65'
         }`}
       >
-        <div className="flex items-center gap-2.5 min-w-0">
-          <Monitor
-            className={`w-6 h-6 shrink-0 ${
-              worker.online ? 'text-[var(--atax-theme-accent)]' : 'text-[var(--atax-theme-text-muted)]'
-            }`}
-          />
-          <div className="text-xs font-semibold text-[var(--atax-theme-node-text)] truncate">
-            {title}
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Monitor
+              className={`w-6 h-6 shrink-0 ${
+                worker.online ? 'text-[var(--atax-theme-accent)]' : 'text-[var(--atax-theme-text-muted)]'
+              }`}
+            />
+            <div className="text-xs font-semibold text-[var(--atax-theme-node-text)] truncate">
+              {title}
+            </div>
           </div>
+          <MessageSquare className="w-3.5 h-3.5 shrink-0 text-[var(--atax-theme-text-muted)]" />
         </div>
         <ComputeUsageBar usage={usage} label={title} />
       </div>
@@ -332,6 +573,10 @@ export function ComputeEnvironmentsPanel({ refreshTick = 0, onLoadingChange }: C
           </div>
         )}
       </div>
+      <RemoteWorkerMessagesModal
+        worker={selectedWorkerForMessages}
+        onClose={() => setSelectedWorkerForMessages(null)}
+      />
     </section>
   );
 }
