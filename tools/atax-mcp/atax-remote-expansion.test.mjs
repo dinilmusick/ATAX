@@ -23,7 +23,7 @@ import {
   callPrivilegedHelper,
   startPrivilegedHelperServer,
 } from '../../local-worker/macos-privileged-helper.mjs';
-import { launchNativeMacApp } from '../../local-worker/native-app-manager.mjs';
+import { launchNativeMacApp, listInstalledLinuxApps } from '../../local-worker/native-app-manager.mjs';
 import { createAppSupervisor } from '../../local-worker/app-supervisor.mjs';
 import { createRemoteControlStore } from './remote-control-store.mjs';
 import { createLocalWorkerStore } from './local-worker-store.mjs';
@@ -352,13 +352,13 @@ test('6. Native macOS app manager enforces allowlist, .app path, bundleId, codes
     },
   };
 
-  // Non-macOS rejected honestly
-  const onLinux = await launchNativeMacApp(
+  // Unsupported OS (Windows) rejected honestly
+  const onWindows = await launchNativeMacApp(
     { appId: 'demo-tool' },
-    { effectiveConfig, machineCapabilities: { hasGuiSession: true }, platform: 'linux', homeDir: tmpDir }
+    { effectiveConfig, machineCapabilities: { hasGuiSession: true }, platform: 'win32', homeDir: tmpDir }
   );
-  assert.equal(onLinux.ok, false);
-  assert.equal(onLinux.status, 'unsupported_platform');
+  assert.equal(onWindows.ok, false);
+  assert.equal(onWindows.status, 'unsupported_platform');
 
   // Headless macOS reports requires_interactive_session
   const headless = await launchNativeMacApp(
@@ -1130,4 +1130,210 @@ test('Application Gateway returns HTML sign-in page for unauthenticated browsers
   assert.match(offlineHtmlRes.headers.get('content-type') || '', /text\/html/i);
   const offlineBody = await offlineHtmlRes.text();
   assert.match(offlineBody, /offline-demo is offline/);
+});
+
+test('14. Unified 30-day two-way message board: MCP send, worker reply, SSE push, and 30-day rolling expiration', async () => {
+  const env = {
+    ATAX_LOCAL_WORKER_TOKEN: 'test-token-msg-board-123456',
+    __localWorkerMemoryStore: { workers: new Map(), jobs: new Map() },
+  };
+  const sendTool = ataxRemoteTools.find((t) => t.name === 'atax_compute_remote_message_send');
+  const listTool = ataxRemoteTools.find((t) => t.name === 'atax_compute_remote_messages_list');
+  assert.ok(sendTool, 'atax_compute_remote_message_send should exist');
+  assert.ok(listTool, 'atax_compute_remote_messages_list should exist');
+
+  // Seed an expired message (31 days ago) directly in store to verify 30-day rolling pruning
+  const { createRemoteControlStore } = await import('./remote-control-store.mjs');
+  const control = createRemoteControlStore(env, fetch);
+  const thirtyOneDaysAgo = Date.now() - 31 * 24 * 60 * 60 * 1000;
+  await control.postMessage('pixel-9-worker', {
+    senderType: 'mcp_agent',
+    senderLabel: 'Old Agent',
+    body: 'This message should expire after 30 days',
+    nowMs: thirtyOneDaysAgo,
+  });
+
+  // MCP client pushes a fresh message to the device
+  const sent = await sendTool.invoke(
+    { workerId: 'pixel-9-worker', body: 'Hey, can you confirm the studio audio levels?', senderLabel: 'Gemini' },
+    null,
+    { id: 'owner-1', authMethod: 'shared', scopes: new Set(['atax:read', 'atax:write']) },
+    { env, fetcher: fetch }
+  );
+  assert.equal(sent.ok, true);
+  assert.equal(sent.retentionDays, 30);
+  assert.equal(sent.message.senderType, 'mcp_agent');
+  assert.equal(sent.message.senderLabel, 'Gemini');
+
+  // Device reads its own messages over worker-authenticated /api/remote/messages
+  const getRes = await handleLocalWorkerRequest(
+    new Request('https://atax.local/api/remote/messages?workerId=pixel-9-worker', {
+      method: 'GET',
+      headers: { authorization: 'Bearer test-token-msg-board-123456' },
+    }),
+    env,
+    fetch
+  );
+  assert.equal(getRes.status, 200);
+  const getBody = await getRes.json();
+  assert.equal(getBody.ok, true);
+  assert.equal(getBody.retentionDays, 30);
+  assert.equal(getBody.count, 1); // 31-day-old message was pruned!
+  assert.equal(getBody.messages[0].body, 'Hey, can you confirm the studio audio levels?');
+
+  // Device user replies back
+  const postRes = await handleLocalWorkerRequest(
+    new Request('https://atax.local/api/remote/messages', {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer test-token-msg-board-123456',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({
+        workerId: 'pixel-9-worker',
+        body: 'Levels look clean, peaking at -6 dB.',
+        senderLabel: 'Pixel 9',
+      }),
+    }),
+    env,
+    fetch
+  );
+  assert.equal(postRes.status, 200);
+  const postBody = await postRes.json();
+  assert.equal(postBody.ok, true);
+  assert.equal(postBody.message.senderType, 'device_user');
+
+  // MCP client reads the full 2-way rolling thread
+  const listed = await listTool.invoke(
+    { workerId: 'pixel-9-worker' },
+    null,
+    { id: 'owner-1' },
+    { env, fetcher: fetch }
+  );
+  assert.equal(listed.ok, true);
+  assert.equal(listed.count, 2);
+  assert.equal(listed.messages[0].senderType, 'mcp_agent');
+  assert.equal(listed.messages[1].senderType, 'device_user');
+  assert.equal(listed.messages[1].body, 'Levels look clean, peaking at -6 dB.');
+
+  // Verify SQL migration defines atax_remote_messages with 30-day expiration & Realtime
+  const msgMigrationSql = fs.readFileSync(
+    path.resolve(process.cwd(), 'supabase/migrations/20261212120000_atax_remote_message_board.sql'),
+    'utf8'
+  );
+  assert.ok(msgMigrationSql.includes('create table if not exists public.atax_remote_messages'));
+  assert.ok(msgMigrationSql.includes("interval '30 days'"));
+  assert.ok(msgMigrationSql.includes('alter publication supabase_realtime add table public.atax_remote_messages'));
+});
+
+test('15. Android APK install dispatch validates HTTPS URL and SHA-256 and emits SSE event', async () => {
+  const env = {
+    ATAX_LOCAL_WORKER_TOKEN: 'test-token-apk-install-123456',
+    __localWorkerMemoryStore: { workers: new Map(), jobs: new Map() },
+  };
+  const installTool = ataxRemoteTools.find((t) => t.name === 'atax_compute_remote_android_app_install');
+  assert.ok(installTool, 'atax_compute_remote_android_app_install should exist');
+
+  // Rejects non-HTTPS URL
+  await assert.rejects(
+    () =>
+      installTool.invoke(
+        { workerId: 'pixel-9-worker', appName: 'ATAX Companion', apkUrl: 'http://example.com/app.apk' },
+        null,
+        { id: 'owner-1', authMethod: 'shared', scopes: new Set(['atax:write']) },
+        { env, fetcher: fetch }
+      ),
+    /HTTPS/
+  );
+
+  // Rejects loopback/private URL
+  await assert.rejects(
+    () =>
+      installTool.invoke(
+        { workerId: 'pixel-9-worker', appName: 'ATAX Companion', apkUrl: 'https://127.0.0.1/app.apk' },
+        null,
+        { id: 'owner-1', authMethod: 'shared', scopes: new Set(['atax:write']) },
+        { env, fetcher: fetch }
+      ),
+    /private|loopback/
+  );
+
+  // Dispatches valid HTTPS APK install with SHA-256
+  const validSha = 'a'.repeat(64);
+  const res = await installTool.invoke(
+    {
+      workerId: 'pixel-9-worker',
+      appName: 'ATAX Studio Controller',
+      apkUrl: 'https://github.com/dinilmusick/ATAX/releases/download/v1.0.0/studio.apk',
+      packageName: 'com.atax.studio',
+      versionName: '1.0.0',
+      sha256: validSha,
+    },
+    null,
+    { id: 'owner-1', authMethod: 'shared', scopes: new Set(['atax:write']) },
+    { env, fetcher: fetch }
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.command.appName, 'ATAX Studio Controller');
+  assert.equal(res.command.sha256, validSha);
+  assert.equal(res.command.workerId, 'pixel-9-worker');
+});
+
+test('16. Linux desktop parity: trusted_machine native app discovery, .desktop launch, and allowAnyInstalled', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atax-linux-native-'));
+  const desktopDir = path.join(tmpDir, '.local', 'share', 'applications');
+  fs.mkdirSync(desktopDir, { recursive: true });
+  const desktopFile = path.join(desktopDir, 'code.desktop');
+  fs.writeFileSync(
+    desktopFile,
+    '[Desktop Entry]\nType=Application\nName=Visual Studio Code\nExec=/usr/bin/code %F\n',
+    'utf8'
+  );
+
+  const discovered = listInstalledLinuxApps({ platform: 'linux', homeDir: tmpDir });
+  assert.ok(discovered.some((a) => a.appId === 'code' && a.name === 'Visual Studio Code'));
+
+  const validated = validateDesiredRemoteConfig({
+    workerId: 'todadjp-hunter-linux-x64',
+    revision: 1,
+    accessMode: 'trusted_machine',
+    workspaceRoots: ['/home/todadjp/atax-workspaces'],
+    additionalAuthorizedDirs: ['/home/todadjp'],
+    nativeAppPolicy: {
+      enabled: true,
+      allowAnyInstalled: true,
+      allowlist: [{ appId: 'code', name: 'Visual Studio Code', path: desktopFile }],
+    },
+  });
+  assert.equal(validated.valid, true);
+
+  const { effectiveConfig } = evaluateEffectiveConfiguration(
+    validated.config,
+    { allowTrustedMachine: true, allowNativeApps: true, allowAppHosting: true, allowEndpointExposure: true },
+    { platform: 'linux', arch: 'x64', hasGuiSession: true, fullDiskAccess: 'not_applicable' }
+  );
+  assert.equal(effectiveConfig.accessMode, 'trusted_machine');
+  assert.equal(effectiveConfig.nativeAppPolicy.enabled, true);
+  assert.equal(effectiveConfig.nativeAppPolicy.allowAnyInstalled, true);
+
+  const spawned = [];
+  const res = await launchNativeMacApp(
+    { appId: 'code', args: ['/home/todadjp/project'] },
+    {
+      effectiveConfig,
+      machineCapabilities: { hasGuiSession: true },
+      platform: 'linux',
+      homeDir: tmpDir,
+      spawnFn: (cmd, args) => {
+        spawned.push({ cmd, args });
+        return { unref() {} };
+      },
+    }
+  );
+  assert.equal(res.ok, true);
+  assert.equal(res.platform, 'linux');
+  assert.equal(res.status, 'launched');
+  assert.equal(spawned[0].cmd, 'gio');
+  assert.equal(spawned[0].args[0], 'launch');
+  assert.equal(spawned[0].args[1], desktopFile);
 });
