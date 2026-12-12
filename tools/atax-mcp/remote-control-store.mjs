@@ -31,6 +31,10 @@ import {
 
 const MAX_APP_LOG_ENTRIES = 200;
 const MAX_APP_LOG_CHARS = 4096;
+export const REMOTE_MESSAGE_TTL_DAYS = 30;
+const REMOTE_MESSAGE_TTL_MS = REMOTE_MESSAGE_TTL_DAYS * 24 * 60 * 60 * 1000;
+const MAX_REMOTE_MESSAGE_BODY_CHARS = 8000;
+const ALLOWED_MESSAGE_SENDERS = new Set(['mcp_agent', 'device_user', 'owner']);
 
 const fallbackControlMemory = {
   configs: new Map(),
@@ -40,6 +44,8 @@ const fallbackControlMemory = {
   endpoints: new Map(),
   auditLogs: [],
   nativeLaunchQueue: new Map(), // workerId -> array of pending launches
+  androidInstallQueue: new Map(), // workerId -> array of pending APK install prompts
+  messages: new Map(), // workerId -> array of 30-day rolling messages
   gatewayPending: new Map(), // requestId -> { resolve, reject, timer, workerId, appId }
   lbCursors: new Map(), // appId -> integer
   listeners: new Set(),
@@ -57,6 +63,8 @@ function getControlMemory(env) {
         endpoints: new Map(),
         auditLogs: [],
         nativeLaunchQueue: new Map(),
+        androidInstallQueue: new Map(),
+        messages: new Map(),
         gatewayPending: new Map(),
         lbCursors: new Map(),
       };
@@ -138,6 +146,50 @@ function randomId(prefix) {
   }
   const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   return `${prefix}_${hex}`;
+}
+
+function normalizeRemoteMessageRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    workerId: row.worker_id || row.workerId,
+    senderType: row.sender_type || row.senderType || 'mcp_agent',
+    senderLabel: row.sender_label || row.senderLabel || '',
+    body: row.body || '',
+    metadata: row.metadata && typeof row.metadata === 'object' ? row.metadata : {},
+    createdAt: row.created_at || row.createdAt || null,
+    expiresAt: row.expires_at || row.expiresAt || null,
+  };
+}
+
+function validateHttpsApkUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || trimmed.length > 2048) {
+    throw Object.assign(new Error('apkUrl must be a valid HTTPS URL (max 2048 chars)'), { status: 400 });
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw Object.assign(new Error('apkUrl is not a valid URL'), { status: 400 });
+  }
+  if (parsed.protocol !== 'https:') {
+    throw Object.assign(new Error('apkUrl must use HTTPS'), { status: 400 });
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) ||
+    /^169\.254\./.test(host)
+  ) {
+    throw Object.assign(new Error('apkUrl cannot target loopback or private network addresses'), { status: 400 });
+  }
+  return parsed.toString();
 }
 
 export function createRemoteControlStore(env = {}, fetcher = fetch) {
@@ -1028,6 +1080,10 @@ export function createRemoteControlStore(env = {}, fetcher = fetch) {
         commitTimestamp: command.createdAt,
       });
 
+      if (cfg && env?.__ledgerDb && typeof env.__ledgerDb.broadcastRealtime === 'function') {
+        await env.__ledgerDb.broadcastRealtime('public', 'atax_remote_native_launch', command).catch(() => {});
+      }
+
       await recordAudit({
         workerId,
         actor,
@@ -1039,6 +1095,178 @@ export function createRemoteControlStore(env = {}, fetcher = fetch) {
       });
 
       return command;
+    },
+
+    // -------------------------------------------------------------------------
+    // Android APK App Installation Dispatch (user confirms via Android OS prompt)
+    // -------------------------------------------------------------------------
+
+    async queueAndroidAppInstall(workerId, installReq, { actor = 'atax' } = {}) {
+      if (!isValidWorkerId(workerId)) {
+        throw Object.assign(new Error('Invalid workerId'), { status: 400 });
+      }
+      const apkUrl = validateHttpsApkUrl(installReq?.apkUrl);
+      const appName = String(installReq?.appName || '').trim().slice(0, 120);
+      if (!appName) {
+        throw Object.assign(new Error('appName is required'), { status: 400 });
+      }
+      const packageName = installReq?.packageName ? String(installReq.packageName).trim().slice(0, 160) : null;
+      const versionName = installReq?.versionName ? String(installReq.versionName).trim().slice(0, 64) : null;
+      const notes = installReq?.notes ? String(installReq.notes).trim().slice(0, 500) : null;
+      let sha256 = null;
+      if (installReq?.sha256 !== undefined && installReq?.sha256 !== null && String(installReq.sha256).trim() !== '') {
+        const cleanHash = String(installReq.sha256).trim().toLowerCase();
+        if (!/^[a-f0-9]{64}$/.test(cleanHash)) {
+          throw Object.assign(new Error('sha256 must be a 64-character lowercase hex digest'), { status: 400 });
+        }
+        sha256 = cleanHash;
+      }
+
+      const command = {
+        installId: randomId('apk'),
+        workerId,
+        appName,
+        apkUrl,
+        packageName,
+        versionName,
+        sha256,
+        notes,
+        requestedBy: actor,
+        createdAt: nowIso(),
+      };
+
+      const queue = mem.androidInstallQueue.get(workerId) || [];
+      queue.push(command);
+      mem.androidInstallQueue.set(workerId, queue.slice(-20));
+
+      emitEvent(mem, {
+        table: 'atax_remote_android_app_install',
+        eventType: 'INSERT',
+        record: command,
+        commitTimestamp: command.createdAt,
+      });
+
+      if (cfg && env?.__ledgerDb && typeof env.__ledgerDb.broadcastRealtime === 'function') {
+        await env.__ledgerDb.broadcastRealtime('public', 'atax_remote_android_app_install', command).catch(() => {});
+      }
+
+      await recordAudit({
+        workerId,
+        actor,
+        action: 'remote_android_app_install',
+        targetType: 'android_apk',
+        targetId: packageName || appName,
+        outcome: 'dispatched',
+        details: { installId: command.installId, apkUrl, versionName, hasSha256: Boolean(sha256) },
+      });
+
+      return command;
+    },
+
+    // -------------------------------------------------------------------------
+    // Unified 30-Day Two-Way Message Board (macOS + Android + ATAX MCP)
+    // -------------------------------------------------------------------------
+
+    async postMessage(workerId, { senderType = 'mcp_agent', senderLabel = '', body = '', metadata = {}, nowMs = Date.now() } = {}) {
+      if (!isValidWorkerId(workerId)) {
+        throw Object.assign(new Error('Invalid workerId'), { status: 400 });
+      }
+      const cleanSenderType = String(senderType || 'mcp_agent').trim();
+      if (!ALLOWED_MESSAGE_SENDERS.has(cleanSenderType)) {
+        throw Object.assign(new Error('senderType must be mcp_agent, device_user, or owner'), { status: 400 });
+      }
+      const cleanBody = String(body || '').trim();
+      if (!cleanBody || cleanBody.length > MAX_REMOTE_MESSAGE_BODY_CHARS) {
+        throw Object.assign(
+          new Error(`Message body must be between 1 and ${MAX_REMOTE_MESSAGE_BODY_CHARS} characters`),
+          { status: 400 }
+        );
+      }
+      const cleanLabel = String(senderLabel || (cleanSenderType === 'device_user' ? workerId : 'ATAX')).trim().slice(0, 120);
+      const safeMetadata = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {};
+      const createdAt = new Date(nowMs).toISOString();
+      const expiresAt = new Date(nowMs + REMOTE_MESSAGE_TTL_MS).toISOString();
+
+      const row = {
+        id: randomId('msg'),
+        worker_id: workerId,
+        sender_type: cleanSenderType,
+        sender_label: cleanLabel,
+        body: cleanBody,
+        metadata: safeMetadata,
+        created_at: createdAt,
+        expires_at: expiresAt,
+      };
+
+      if (!cfg) {
+        const existing = (mem.messages.get(workerId) || []).filter(
+          (m) => !m.expires_at || Date.parse(m.expires_at) > nowMs
+        );
+        existing.push(row);
+        mem.messages.set(workerId, existing.slice(-500));
+        emitEvent(mem, {
+          table: 'atax_remote_messages',
+          eventType: 'INSERT',
+          record: row,
+          commitTimestamp: createdAt,
+        });
+        return normalizeRemoteMessageRow(row);
+      }
+
+      // Opportunistically prune expired messages (>30 days) for this worker
+      await sbRequest(
+        cfg,
+        fetcher,
+        `atax_remote_messages?worker_id=eq.${encodeURIComponent(workerId)}&expires_at=lte.${encodeURIComponent(createdAt)}`,
+        { method: 'DELETE' }
+      ).catch(() => {});
+
+      const inserted = await sbRequest(cfg, fetcher, 'atax_remote_messages', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: row,
+      });
+      const saved = Array.isArray(inserted) ? inserted[0] || row : inserted || row;
+      return normalizeRemoteMessageRow(saved);
+    },
+
+    async listMessages(workerId, { limit = 100, since = null, nowMs = Date.now() } = {}) {
+      if (!isValidWorkerId(workerId)) {
+        throw Object.assign(new Error('Invalid workerId'), { status: 400 });
+      }
+      const cap = Math.max(1, Math.min(200, Number(limit) || 100));
+      const nowIsoStr = new Date(nowMs).toISOString();
+      const sinceMs = since ? Date.parse(String(since)) : NaN;
+
+      if (!cfg) {
+        const active = (mem.messages.get(workerId) || []).filter(
+          (m) => !m.expires_at || Date.parse(m.expires_at) > nowMs
+        );
+        mem.messages.set(workerId, active);
+        const filtered = Number.isFinite(sinceMs)
+          ? active.filter((m) => Date.parse(m.created_at) > sinceMs)
+          : active;
+        return filtered
+          .slice(-cap)
+          .map(normalizeRemoteMessageRow);
+      }
+
+      // Prune expired rows (>30 days) non-blockingly
+      await sbRequest(
+        cfg,
+        fetcher,
+        `atax_remote_messages?worker_id=eq.${encodeURIComponent(workerId)}&expires_at=lte.${encodeURIComponent(nowIsoStr)}`,
+        { method: 'DELETE' }
+      ).catch(() => {});
+
+      let query = `atax_remote_messages?worker_id=eq.${encodeURIComponent(workerId)}&expires_at=gt.${encodeURIComponent(nowIsoStr)}&order=created_at.desc&limit=${cap}`;
+      if (Number.isFinite(sinceMs)) {
+        query += `&created_at=gt.${encodeURIComponent(new Date(sinceMs).toISOString())}`;
+      }
+      const rows = await sbRequest(cfg, fetcher, query);
+      const list = Array.isArray(rows) ? rows : [];
+      // Return in chronological order (oldest -> newest) for natural chat display
+      return list.reverse().map(normalizeRemoteMessageRow);
     },
 
     // -------------------------------------------------------------------------
