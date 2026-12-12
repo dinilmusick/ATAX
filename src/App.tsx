@@ -4,7 +4,7 @@ import {
   BookOpen,
   Gauge,
   Brain,
-  GitBranch,
+  MessageSquare,
   RefreshCw,
   Server,
   Settings,
@@ -20,6 +20,7 @@ import { WorkSocketsView } from './components/WorkSocketsView';
 import { ActiveAtaxDeploymentsView } from './components/ActiveAtaxDeploymentsView';
 import { IntelligenceRouterView } from './components/IntelligenceRouterView';
 import { SettingsView } from './components/SettingsView';
+import { RemoteMessagingView } from './components/RemoteMessagingView';
 import { ATAXThemeProvider } from './theme/ATAXTheme';
 
 const TAB_ICONS = {
@@ -77,7 +78,30 @@ function AppContent() {
           </div>
 
           <nav aria-label="Primary Substrate Views" className="flex items-center gap-1.5 sm:gap-2">
-            {ATAX_MODULES.map((module) => {
+            {ATAX_MODULES.filter((m) => m.id !== 'settings').map((module) => {
+              const Icon = TAB_ICONS[module.id];
+              return (
+                <IconButton
+                  key={module.id}
+                  label={module.label}
+                  active={activeTab === module.id}
+                  variant="accent"
+                  onClick={() => setActiveTab(module.id as ActiveTab)}
+                >
+                  <Icon className="w-4 h-4" />
+                </IconButton>
+              );
+            })}
+            <IconButton
+              key="messages"
+              label="Worker Messages"
+              active={activeTab === 'messages'}
+              variant="accent"
+              onClick={() => setActiveTab('messages')}
+            >
+              <MessageSquare className="w-4 h-4" />
+            </IconButton>
+            {ATAX_MODULES.filter((m) => m.id === 'settings').map((module) => {
               const Icon = TAB_ICONS[module.id];
               return (
                 <IconButton
@@ -124,6 +148,9 @@ function AppContent() {
         )}
         {activeTab === 'workflows' && (
           <WorkflowsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
+        )}
+        {activeTab === 'messages' && (
+          <RemoteMessagingView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}
         {activeTab === 'settings' && (
           <SettingsView
