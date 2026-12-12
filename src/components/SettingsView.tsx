@@ -39,26 +39,26 @@ interface SettingsViewProps {
 }
 
 interface PendingRemoteEnrollment {
-  session_id: string;
-  user_code: string;
-  worker_id: string;
+  sessionId: string;
+  userCode: string;
+  workerId: string;
   hostname?: string | null;
   platform?: string | null;
   arch?: string | null;
   status: string;
-  expires_at?: string | null;
-  created_at?: string | null;
+  expiresAt?: string | null;
+  createdAt?: string | null;
 }
 
 interface RemoteDeviceToken {
-  token_id: string;
-  worker_id: string;
+  tokenId: string;
+  workerId: string;
   platform?: string | null;
-  hostname?: string | null;
-  approved_by?: string | null;
-  revoked?: boolean;
-  created_at?: string | null;
-  last_used_at?: string | null;
+  deviceName?: string | null;
+  approvedBy?: string | null;
+  revokedAt?: string | null;
+  createdAt?: string | null;
+  lastUsedAt?: string | null;
 }
 
 async function jsonResponse<T>(response: Response): Promise<T> {
@@ -207,7 +207,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
       setPendingEnrollments(Array.isArray(pendingData.enrollments) ? pendingData.enrollments : []);
       if (tokensRes.ok) {
         const list = Array.isArray(tokensData.tokens) ? tokensData.tokens : [];
-        setPairedTokens(list.filter((t) => !t.revoked));
+        setPairedTokens(list.filter((t) => !t.revokedAt));
       }
     } catch (err) {
       setRemoteError(err instanceof Error ? err.message : 'Unable to load ATAX Remote pairing state.');
@@ -249,7 +249,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
           ...(code ? { userCode: code } : {}),
         }),
       });
-      const data = await jsonResponse<{ worker_id?: string; user_code?: string; error?: string }>(res);
+      const data = await jsonResponse<{ workerId?: string; userCode?: string; error?: string }>(res);
       if (res.status === 401) {
         await loadStatus();
         return;
@@ -258,7 +258,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
         throw new Error(data.error || `Approval failed (HTTP ${res.status})`);
       }
       setRemoteCodeInput('');
-      setRemoteNotice(`Approved device ${data.worker_id || code || sessionId}. Scoped key pushed automatically.`);
+      setRemoteNotice(`Approved device ${data.workerId || code || sessionId}. Scoped key pushed automatically.`);
       await loadRemotePairingState();
     } catch (err) {
       setRemoteError(err instanceof Error ? err.message : 'Unable to approve device.');
@@ -268,7 +268,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
   };
 
   const handleDenyEnrollment = async (enrollment: PendingRemoteEnrollment) => {
-    setRemoteActionKey(`deny:${enrollment.session_id}`);
+    setRemoteActionKey(`deny:${enrollment.sessionId}`);
     setRemoteError(null);
     setRemoteNotice(null);
     try {
@@ -276,7 +276,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId: enrollment.session_id, userCode: enrollment.user_code }),
+        body: JSON.stringify({ sessionId: enrollment.sessionId, userCode: enrollment.userCode }),
       });
       const data = await jsonResponse<{ error?: string }>(res);
       if (res.status === 401) {
@@ -286,7 +286,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
       if (!res.ok) {
         throw new Error(data.error || `Deny failed (HTTP ${res.status})`);
       }
-      setRemoteNotice(`Denied pairing request for ${enrollment.worker_id} (${enrollment.user_code}).`);
+      setRemoteNotice(`Denied pairing request for ${enrollment.workerId} (${enrollment.userCode}).`);
       await loadRemotePairingState();
     } catch (err) {
       setRemoteError(err instanceof Error ? err.message : 'Unable to deny device.');
@@ -296,7 +296,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
   };
 
   const handleRevokeRemoteToken = async (token: RemoteDeviceToken) => {
-    setRemoteActionKey(`revoke:${token.token_id}`);
+    setRemoteActionKey(`revoke:${token.tokenId}`);
     setRemoteError(null);
     setRemoteNotice(null);
     try {
@@ -304,7 +304,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ tokenId: token.token_id }),
+        body: JSON.stringify({ tokenId: token.tokenId }),
       });
       const data = await jsonResponse<{ error?: string }>(res);
       if (res.status === 401) {
@@ -314,7 +314,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
       if (!res.ok) {
         throw new Error(data.error || `Revoke failed (HTTP ${res.status})`);
       }
-      setRemoteNotice(`Revoked device token for ${token.worker_id}.`);
+      setRemoteNotice(`Revoked device token for ${token.workerId}.`);
       await loadRemotePairingState();
     } catch (err) {
       setRemoteError(err instanceof Error ? err.message : 'Unable to revoke device token.');
@@ -1049,21 +1049,21 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
               ) : (
                 <div className="space-y-2">
                   {pendingEnrollments.map((item) => {
-                    const approving = remoteActionKey === `approve:${item.session_id}`;
-                    const denying = remoteActionKey === `deny:${item.session_id}`;
+                    const approving = remoteActionKey === `approve:${item.sessionId}`;
+                    const denying = remoteActionKey === `deny:${item.sessionId}`;
                     return (
                       <div
-                        key={item.session_id}
+                        key={item.sessionId}
                         className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas-panel)] rounded-sm px-3 py-2"
                       >
                         <div className="space-y-0.5">
                           <div className="flex items-center gap-2">
                             <Smartphone className="w-3.5 h-3.5 text-[var(--atax-theme-accent)] shrink-0" />
                             <span className="atax-text-small font-mono text-[var(--atax-theme-node-text)]">
-                              {item.worker_id}
+                              {item.workerId}
                             </span>
                             <span className="px-1.5 py-0.5 rounded-sm bg-[var(--atax-theme-canvas-panel-strong)] border border-[var(--atax-theme-grid)] text-[11px] font-mono text-[var(--atax-theme-accent)]">
-                              {item.user_code}
+                              {item.userCode}
                             </span>
                           </div>
                           <div className="atax-text-small text-[var(--atax-theme-text-muted)]">
@@ -1076,7 +1076,7 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
                             variant="softAccent"
                             size="sm"
                             disabled={remoteActionKey !== null}
-                            onClick={() => void handleApproveEnrollment({ sessionId: item.session_id, userCode: item.user_code })}
+                            onClick={() => void handleApproveEnrollment({ sessionId: item.sessionId, userCode: item.userCode })}
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
                             {approving ? 'Approving…' : 'Approve'}
@@ -1109,18 +1109,18 @@ export function SettingsView({ refreshTick = 0, onLoadingChange }: SettingsViewP
                 </div>
                 <div className="space-y-1.5">
                   {pairedTokens.map((tok) => {
-                    const revoking = remoteActionKey === `revoke:${tok.token_id}`;
+                    const revoking = remoteActionKey === `revoke:${tok.tokenId}`;
                     return (
                       <div
-                        key={tok.token_id}
+                        key={tok.tokenId}
                         className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border border-[var(--atax-theme-grid)] bg-[var(--atax-theme-canvas-panel)] rounded-sm px-3 py-2"
                       >
                         <div className="space-y-0.5">
                           <div className="atax-text-small font-mono text-[var(--atax-theme-node-text)]">
-                            {tok.worker_id}
+                            {tok.workerId}
                           </div>
                           <div className="atax-text-small text-[var(--atax-theme-text-muted)]">
-                            {[tok.platform, tok.hostname, tok.approved_by ? `approved by ${tok.approved_by}` : null].filter(Boolean).join(' · ')}
+                            {[tok.platform, tok.deviceName, tok.approvedBy ? `approved by ${tok.approvedBy}` : null].filter(Boolean).join(' · ')}
                           </div>
                         </div>
                         <Button
