@@ -7,6 +7,8 @@ import com.atax.localworker.config.WorkerConfig
 import com.atax.localworker.config.WorkerConfigStore
 import com.atax.localworker.model.DEFAULT_ATAX_FLEET_URLS
 import com.atax.localworker.model.PairingState
+import com.atax.localworker.model.PendingAppInstallState
+import com.atax.localworker.model.RemoteMessageDto
 import com.atax.localworker.model.WorkerSnapshot
 import com.atax.localworker.service.WorkerServiceController
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,6 +27,10 @@ data class WorkerFormState(
     val statusIsError: Boolean = false,
     val testingConnection: Boolean = false,
     val ignoringBatteryOptimizations: Boolean = true,
+    val selectedTab: Int = 0,
+    val messageDraft: String = "",
+    val sendingMessage: Boolean = false,
+    val messageStatus: String? = null,
 )
 
 class MainScreenViewModel(
@@ -34,6 +40,8 @@ class MainScreenViewModel(
 
     val runtimeSnapshot: StateFlow<WorkerSnapshot> = WorkerServiceController.snapshot
     val pairingState: StateFlow<PairingState> = WorkerServiceController.pairingState
+    val messages: StateFlow<List<RemoteMessageDto>> = WorkerServiceController.messages
+    val pendingAppInstall: StateFlow<PendingAppInstallState?> = WorkerServiceController.pendingAppInstall
 
     private val _formState = MutableStateFlow(loadInitialFormState())
     val formState: StateFlow<WorkerFormState> = _formState.asStateFlow()
@@ -177,6 +185,54 @@ class MainScreenViewModel(
 
     fun clearLogs() {
         WorkerServiceController.clearLogs()
+    }
+
+    fun selectTab(index: Int) {
+        _formState.update { it.copy(selectedTab = index) }
+        if (index == 1) {
+            refreshMessages()
+        }
+    }
+
+    fun updateMessageDraft(text: String) {
+        _formState.update { it.copy(messageDraft = text, messageStatus = null) }
+    }
+
+    fun refreshMessages() {
+        WorkerServiceController.refreshMessages(appContext) { res ->
+            res.onFailure { err ->
+                _formState.update { it.copy(messageStatus = "Sync failed: ${err.message ?: "unknown error"}") }
+            }
+        }
+    }
+
+    fun sendMessageReply() {
+        val draft = _formState.value.messageDraft.trim()
+        if (draft.isEmpty()) return
+        _formState.update { it.copy(sendingMessage = true, messageStatus = null) }
+        WorkerServiceController.sendMessage(appContext, draft) { res ->
+            res.fold(
+                onSuccess = {
+                    _formState.update { it.copy(sendingMessage = false, messageDraft = "", messageStatus = null) }
+                },
+                onFailure = { err ->
+                    _formState.update {
+                        it.copy(
+                            sendingMessage = false,
+                            messageStatus = err.message ?: "Failed to send message.",
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun installPendingApp() {
+        WorkerServiceController.launchPendingAppInstall(appContext)
+    }
+
+    fun dismissPendingAppInstall() {
+        WorkerServiceController.dismissPendingAppInstall()
     }
 
     class Factory(private val context: Context) : ViewModelProvider.Factory {
