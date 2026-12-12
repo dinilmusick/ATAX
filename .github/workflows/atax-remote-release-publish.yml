@@ -1,0 +1,71 @@
+name: Publish ATAX Remote Release to Supabase
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'local-worker/**'
+      - 'shared/atax-remote-contracts.mjs'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Release channel (stable, beta, main)
+        required: false
+        default: stable
+
+jobs:
+  publish-supabase-release:
+    name: Upsert active ATAX Remote release in Supabase
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout ATAX
+        uses: actions/checkout@v4
+
+      - name: Publish release manifest directly to Supabase
+        env:
+          ATAX_SUPABASE_URL: ${{ secrets.ATAX_SUPABASE_URL }}
+          ATAX_SUPABASE_SECRET_KEY: ${{ secrets.ATAX_SUPABASE_SECRET_KEY }}
+          RELEASE_CHANNEL: ${{ github.event.inputs.channel || 'stable' }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          if [[ -z "${ATAX_SUPABASE_URL:-}" || -z "${ATAX_SUPABASE_SECRET_KEY:-}" ]]; then
+            echo "ATAX_SUPABASE_URL or ATAX_SUPABASE_SECRET_KEY secret not set; skipping Supabase release publish."
+            exit 0
+          fi
+
+          export VERSION="main-$(date -u +%Y%m%d%H%M%S)-${COMMIT_SHA:0:7}"
+          export NOTES="$(git log -1 --pretty=%s)"
+
+          node -e '
+            const url = process.env.ATAX_SUPABASE_URL.replace(/\/+$/, "") + "/rest/v1/atax_remote_releases?on_conflict=channel,platform,commit_sha";
+            const payload = {
+              channel: process.env.RELEASE_CHANNEL || "stable",
+              platform: "all",
+              version: process.env.VERSION,
+              git_ref: "main",
+              commit_sha: process.env.COMMIT_SHA,
+              repo_url: "https://github.com/dinilmusick/ATAX.git",
+              min_node_major: 18,
+              release_notes: process.env.NOTES || "",
+              is_active: true,
+              published_at: new Date().toISOString(),
+            };
+            fetch(url, {
+              method: "POST",
+              headers: {
+                apikey: process.env.ATAX_SUPABASE_SECRET_KEY,
+                authorization: "Bearer " + process.env.ATAX_SUPABASE_SECRET_KEY,
+                "content-type": "application/json",
+                prefer: "resolution=merge-duplicates,return=representation",
+              },
+              body: JSON.stringify(payload),
+            }).then(async (res) => {
+              const text = await res.text();
+              if (!res.ok) {
+                console.error("Failed to publish Supabase release:", res.status, text);
+                process.exit(1);
+              }
+              console.log("Published ATAX Remote release to Supabase:", text);
+            });
+          '
