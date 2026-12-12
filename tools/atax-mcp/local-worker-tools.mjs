@@ -5,7 +5,7 @@
  * alongside cloud compute providers without adding a new top-level module.
  */
 import { createLocalWorkerStore } from './local-worker-store.mjs';
-import { createRemoteControlStore } from './remote-control-store.mjs';
+import { createRemoteControlStore, REMOTE_MESSAGE_TTL_DAYS } from './remote-control-store.mjs';
 import { REMOTE_ACCESS_MODES, isValidWorkerId } from '../../shared/atax-remote-contracts.mjs';
 
 const schema = (properties, required = []) => ({
@@ -626,7 +626,7 @@ const remoteManagementTools = [
 
   tool(
     'atax_compute_remote_native_app_launch',
-    'Request launching an allowlisted native macOS application in the logged-in user session on a target ATAX Remote machine.',
+    'Request launching a native macOS or Linux desktop application in the logged-in user session on a target ATAX Remote machine.',
     'atax:write',
     schema(
       {
@@ -646,6 +646,87 @@ const remoteManagementTools = [
       const control = createRemoteControlStore(ctx.env, ctx.fetcher);
       const command = await control.queueNativeAppLaunch(workerId, args, { actor });
       return { ok: true, command };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_android_app_install',
+    'Push an HTTPS Android APK installation prompt to a connected ATAX Remote Android device. The device downloads and verifies the APK and prompts the user via Android system installer.',
+    'atax:write',
+    schema(
+      {
+        workerId: { type: 'string', minLength: 2, maxLength: 80 },
+        appName: { type: 'string', minLength: 1, maxLength: 120 },
+        apkUrl: { type: 'string', minLength: 10, maxLength: 2048 },
+        packageName: { type: 'string', minLength: 3, maxLength: 160 },
+        versionName: { type: 'string', minLength: 1, maxLength: 64 },
+        sha256: { type: 'string', minLength: 64, maxLength: 64 },
+        notes: { type: 'string', maxLength: 500 },
+      },
+      ['workerId', 'appName', 'apkUrl']
+    ),
+    async (args, _db, principal, ctx) => {
+      const actor = assertMutationAuthorized(principal, ctx);
+      const workerId = assertTargetWorkerId(args.workerId);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const command = await control.queueAndroidAppInstall(workerId, args, { actor });
+      return { ok: true, command };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_message_send',
+    'Send a message to a specific ATAX Remote worker (macOS desktop or Android device) message board. Messages live in a single rolling 30-day thread where the device user can read and reply back.',
+    'atax:write',
+    schema(
+      {
+        workerId: { type: 'string', minLength: 2, maxLength: 80 },
+        body: { type: 'string', minLength: 1, maxLength: 8000 },
+        senderLabel: { type: 'string', minLength: 1, maxLength: 120 },
+        metadata: { type: 'object' },
+      },
+      ['workerId', 'body']
+    ),
+    async (args, _db, principal, ctx) => {
+      const actor = assertMutationAuthorized(principal, ctx);
+      const workerId = assertTargetWorkerId(args.workerId);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const message = await control.postMessage(workerId, {
+        senderType: 'mcp_agent',
+        senderLabel: args.senderLabel || actor || 'ATAX Agent',
+        body: args.body,
+        metadata: args.metadata || {},
+      });
+      return { ok: true, retentionDays: REMOTE_MESSAGE_TTL_DAYS, message };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_messages_list',
+    'Read the unified rolling 30-day message board history (including replies from the device user) for a specific ATAX Remote worker.',
+    'atax:read',
+    schema(
+      {
+        workerId: { type: 'string', minLength: 2, maxLength: 80 },
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+        since: { type: 'string', maxLength: 64 },
+      },
+      ['workerId']
+    ),
+    async (args, _db, _principal, ctx) => {
+      const workerId = assertTargetWorkerId(args.workerId);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const messages = await control.listMessages(workerId, {
+        limit: args.limit || 100,
+        since: args.since || null,
+      });
+      return {
+        ok: true,
+        workerId,
+        retentionDays: REMOTE_MESSAGE_TTL_DAYS,
+        count: messages.length,
+        messages,
+      };
     }
   ),
 
