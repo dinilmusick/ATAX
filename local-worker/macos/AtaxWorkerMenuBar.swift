@@ -75,7 +75,12 @@ struct RemoteMessagePostResponse: Decodable {
     let error: String?
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+private final class KeyableMessageBoardWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private var statusItem: NSStatusItem!
     private var menu = NSMenu()
 
@@ -837,7 +842,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func menuOpenMessageBoard() {
         if messageBoardWindow == nil {
-            let win = NSWindow(
+            let win = KeyableMessageBoardWindow(
                 contentRect: NSRect(x: 0, y: 0, width: 460, height: 520),
                 styleMask: [.titled, .closable, .resizable, .miniaturizable],
                 backing: .buffered,
@@ -846,6 +851,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             win.title = "ATAX Message Board · 30-Day History"
             win.center()
             win.isReleasedWhenClosed = false
+            win.delegate = self
 
             let content = NSView(frame: NSRect(x: 0, y: 0, width: 460, height: 520))
             content.autoresizingMask = [.width, .height]
@@ -888,6 +894,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
             let input = NSTextField(frame: NSRect(x: 14, y: 14, width: 352, height: 28))
             input.placeholderString = "Reply to ATAX MCP agents..."
+            input.isEditable = true
+            input.isSelectable = true
+            input.isEnabled = true
+            input.focusRingType = .default
             input.target = self
             input.action = #selector(menuSendMessageBoardReply)
             input.autoresizingMask = [.width, .maxYMargin]
@@ -907,10 +917,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         lastSeenMessageId = remoteMessages.last?.id
         renderMessageBoardContents()
-        messageBoardWindow?.makeKeyAndOrderFront(nil)
+        NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
+        messageBoardWindow?.makeKeyAndOrderFront(nil)
+        messageBoardWindow?.orderFrontRegardless()
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, let win = self.messageBoardWindow else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            win.makeKeyAndOrderFront(nil)
+            if let input = self.messageBoardInput {
+                win.makeFirstResponder(input)
+            }
+        }
         refreshMessagesFromServer()
         rebuildMenu()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let closedWin = notification.object as? NSWindow, closedWin == messageBoardWindow {
+            NSApp.setActivationPolicy(.accessory)
+        }
     }
 
     @objc private func menuRefreshMessageBoard() {
