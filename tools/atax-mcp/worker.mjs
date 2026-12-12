@@ -30,7 +30,7 @@ import {createModuleTools} from './module-tools.mjs';
 import {createWorkingBrainSessionService} from './working-brain-session-service.mjs';
 import {createWorkingBrainSessionTools} from './working-brain-session-tools.mjs';
 import {getVisualState, getWorkingBrain, createWorkingBrain,
-  getWorkingBrainSummary, listWorkingBrains, getWorkingBrainActiveContext, buildActionMatchedCortexContext, routeWorkingBrainMounts, listBrains, listWorkingBrainHistory, collectGlobalPromotions} from './visual-store.mjs';
+  getWorkingBrainSummary, listWorkingBrains, getWorkingBrainViewport, buildActionMatchedCortexContext, routeWorkingBrainMounts, listBrains, listWorkingBrainHistory, collectGlobalPromotions} from './visual-store.mjs';
 import {createNodeOrchestrator} from './node-orchestrator.mjs';
 import {DUAL_MODALITY_INSTRUCTIONS, withPreemptiveGuidance} from './preemptive-guidance.mjs';
 /** ATAX MCP adapter: stateless JSON-RPC 2.0 / Streamable HTTP, no resident agents. */
@@ -650,6 +650,7 @@ async function runCall(name,args,principal,env,fetcher,options={}){
           effectiveToolName === 'atax_module_visions');
       const skipAutoRoute =
         !isVisionOrBrainOp ||
+        effectiveToolName.startsWith('atax_visual_brain_viewport_') ||
         effectiveToolName === 'atax_visual_brain_working_eject' ||
         effectiveToolName === 'atax_visual_brain_working_unmount' ||
         effectiveToolName === 'atax_visual_brain_working_route' ||
@@ -667,12 +668,14 @@ async function runCall(name,args,principal,env,fetcher,options={}){
             { maxPerCategory: 4 },
           )
         : null;
+      const viewportContext = isVisionOrBrainOp
+        ? getWorkingBrainViewport({ persist: false, maxNeighbors: 6 })
+        : null;
       cortexState = {
         workingBrain: getWorkingBrainSummary(),
         workingBrains: listWorkingBrains(),
-        workingBrainContext: isVisionOrBrainOp
-          ? getWorkingBrainActiveContext({ persist: false })
-          : null,
+        workingBrainContext: null,
+        viewportContext,
         actionMatchedContext,
         routingSummary,
         brains: listBrains(),
