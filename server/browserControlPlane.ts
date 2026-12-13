@@ -58,6 +58,7 @@ export interface BrowserControlPlaneDeps {
   onboarding: ProviderOnboardingService;
   authenticate: (request: Request) => Promise<BrowserControlPlaneAuthResult>;
   rateLimiter?: RateLimiter;
+  cloudflareAccountAlias?: string | null;
 }
 
 export interface DispatchResult {
@@ -68,25 +69,74 @@ export interface DispatchResult {
 
 const DEFAULT_SIGNING_SECRET = "atax-ephemeral-viewer-signing-secret-change-in-env";
 
+export function resolveCloudflareBrowserRunCredentials(
+  env: Record<string, string | undefined> = {},
+  preferredAlias?: string
+): { accountId: string; apiToken: string; alias: string } | null {
+  const directAccountId = (env.CLOUDFLARE_ACCOUNT_ID || env.CF_ACCOUNT_ID || "").trim();
+  const directToken = (env.CLOUDFLARE_BROWSER_RUN_TOKEN || env.CLOUDFLARE_API_TOKEN || "").trim();
+  if (directAccountId && directToken) {
+    return { accountId: directAccountId, apiToken: directToken, alias: "ENV" };
+  }
+
+  const candidates = new Map<string, { token?: string; accountId?: string }>();
+  for (const [key, rawVal] of Object.entries(env)) {
+    const val = typeof rawVal === "string" ? rawVal.trim() : "";
+    if (!val) continue;
+    let match = /^(?:CF_KEY|CLOUDFLARE_TOKEN)_([A-Z0-9_]+)$/.exec(key);
+    if (match) {
+      const alias = match[1];
+      const entry = candidates.get(alias) || {};
+      if (!entry.token || key.startsWith("CF_KEY_")) entry.token = val;
+      candidates.set(alias, entry);
+      continue;
+    }
+    match = /^CLOUDFLARE_ACCOUNT_ID_([A-Z0-9_]+)$/.exec(key);
+    if (match) {
+      const alias = match[1];
+      const entry = candidates.get(alias) || {};
+      entry.accountId = val;
+      candidates.set(alias, entry);
+    }
+  }
+
+  const complete = Array.from(candidates.entries())
+    .filter(([, v]) => Boolean(v.token && v.accountId))
+    .map(([alias, v]) => ({ alias, accountId: v.accountId!, apiToken: v.token! }))
+    .sort((a, b) => a.alias.localeCompare(b.alias));
+
+  if (complete.length === 0) return null;
+  if (preferredAlias) {
+    const normalized = preferredAlias.trim().toUpperCase().replace(/[^A-Z0-9_]/g, "_");
+    const exact = complete.find((c) => c.alias === normalized);
+    if (exact) return exact;
+  }
+  const preferredOrder = ["TODADJP", "PRIMARY", "MAIN", "DEFAULT"];
+  for (const alias of preferredOrder) {
+    const found = complete.find((c) => c.alias === alias);
+    if (found) return found;
+  }
+  return complete[0];
+}
+
 export function createBrowserAndAccountsRuntime(
   env: Record<string, string | undefined> = {},
   options: {
     authenticate?: (request: Request) => Promise<BrowserControlPlaneAuthResult>;
     fetcher?: typeof fetch;
     now?: () => number;
+    preferredCloudflareAccount?: string;
   } = {}
 ): BrowserControlPlaneDeps {
   const remoteAdapter = new RemoteWorkerBrowserAdapter();
-  const cfAccountId = env.CLOUDFLARE_ACCOUNT_ID || env.CF_ACCOUNT_ID || "";
-  const cfToken = env.CLOUDFLARE_BROWSER_RUN_TOKEN || env.CLOUDFLARE_API_TOKEN || "";
-  const cloudflareAdapter =
-    cfAccountId && cfToken
-      ? new CloudflareBrowserRunAdapter({
-          accountId: cfAccountId,
-          apiToken: cfToken,
-          fetcher: options.fetcher,
-        })
-      : null;
+  const cfCreds = resolveCloudflareBrowserRunCredentials(env, options.preferredCloudflareAccount);
+  const cloudflareAdapter = cfCreds
+    ? new CloudflareBrowserRunAdapter({
+        accountId: cfCreds.accountId,
+        apiToken: cfCreds.apiToken,
+        fetcher: options.fetcher,
+      })
+    : null;
 
   const signingSecret =
     env.ATAX_BROWSER_VIEWER_SECRET ||
@@ -117,6 +167,7 @@ export function createBrowserAndAccountsRuntime(
     onboarding,
     authenticate,
     rateLimiter: createRateLimiter({ maxRequests: 120, windowMs: 60_000 }),
+    cloudflareAccountAlias: cfCreds?.alias || null,
   };
 }
 
@@ -270,6 +321,46 @@ export async function dispatchBrowserAndAccountsRequest(
         ttlSeconds: typeof body.ttlSeconds === "number" ? body.ttlSeconds : undefined,
       });
       return { status: 200, body: { grant } };
+    }
+
+    const sessionLiveViewStreamMatch = /^\/api\/browser\/sessions\/([^/]+)\/live-view\/stream$/.exec(path);
+    if (sessionLiveViewStreamMatch && request.method === "GET") {
+      const sessionId = decodeURIComponent(sessionLiveViewStreamMatch[1]);
+      const capabilityToken =
+        url.searchParams.get("token") ||
+        request.headers.get("x-atax-viewer-token") ||
+        "";
+      const stream = await deps.coordinator.resolveLiveViewStream({
+        sessionId,
+        ownerSubject,
+        capabilityToken,
+      });
+      if (url.searchParams.get("redirect") === "1" && stream.embedUrl && /^https:\/\//i.test(stream.embedUrl)) {
+        return {
+          status: 302,
+          body: { redirected: true },
+          headers: { Location: stream.embedUrl },
+        };
+      }
+      return { status: 200, body: { stream } };
+    }
+
+    const sessionReattachMatch = /^\/api\/browser\/sessions\/([^/]+)\/reattach$/.exec(path);
+    if (sessionReattachMatch && request.method === "POST") {
+      const sessionId = decodeURIComponent(sessionReattachMatch[1]);
+      const body = await readJson();
+      const providerSessionId = typeof body.providerSessionId === "string" ? body.providerSessionId.trim() : "";
+      if (!providerSessionId) {
+        return { status: 400, body: { error: "providerSessionId is required." } };
+      }
+      const session = await deps.coordinator.reattachCloudflareSession({
+        sessionId,
+        ownerSubject,
+        providerSessionId,
+        startUrl: typeof body.startUrl === "string" ? body.startUrl : undefined,
+        currentIntent: typeof body.currentIntent === "string" ? body.currentIntent : undefined,
+      });
+      return { status: 200, body: { session } };
     }
 
     const sessionInterventionsMatch = /^\/api\/browser\/sessions\/([^/]+)\/interventions$/.exec(path);

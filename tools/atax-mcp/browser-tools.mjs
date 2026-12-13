@@ -289,6 +289,260 @@ async function browserProbeReport(a, _db, p, ctx) {
   };
 }
 
+const CANONICAL_BROWSER_OWNER = 'atax-operator';
+
+async function resolveBrowserControlPlane(ctx, preferredCloudflareAccount) {
+  if (typeof ctx.env?.__getBrowserControlPlane === 'function') {
+    const runtime = await ctx.env.__getBrowserControlPlane(preferredCloudflareAccount);
+    if (runtime?.coordinator) return runtime;
+  }
+  if (ctx.env?.__browserControlPlane?.coordinator) {
+    return ctx.env.__browserControlPlane;
+  }
+  throw new Error(
+    'Hybrid Browser Workspace runtime is not attached to this MCP host. Invoke via the ATAX Worker dashboard gateway (/mcp).'
+  );
+}
+
+function resolveAppOrigin(ctx) {
+  const raw = String(ctx.env?.__appOrigin || ctx.env?.APP_URL || '').trim();
+  if (!raw) return 'https://atax.todadjp.workers.dev';
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return raw.replace(/\/+$/, '');
+  }
+}
+
+function buildHandoffUrl(ctx, session, options = {}) {
+  const origin = resolveAppOrigin(ctx);
+  const params = new URLSearchParams();
+  params.set('tab', 'browser');
+  params.set('session', session.sessionId);
+  if (options.autolive) {
+    params.set('autolive', options.autolive === 'view' ? 'view' : 'interact');
+  }
+  if (session.provider === 'cloudflare_browser_run' && session.providerSessionId) {
+    params.set('providerSessionId', session.providerSessionId);
+  }
+  const startUrl = options.startUrl || session.checkpoint?.url;
+  if (startUrl && /^https?:\/\//i.test(startUrl)) {
+    params.set('startUrl', startUrl);
+  }
+  return `${origin}/?${params.toString()}`;
+}
+
+async function browserSessionCreate(a, _db, _p, ctx) {
+  const runtime = await resolveBrowserControlPlane(ctx, a.account);
+  const coordinator = runtime.coordinator;
+  const startUrl = a.start_url ? assertPublicHttpsUrl(a.start_url) : undefined;
+  const requirements = {
+    requireLiveView: a.require_live_view !== false,
+    ...(a.require_input_control !== undefined ? { requireInputControl: Boolean(a.require_input_control) } : {}),
+    ...(a.require_headful ? { requireHeadful: true } : {}),
+    ...(a.require_persistent_profile ? { requirePersistentProfile: true } : {}),
+    ...(a.preferred_platform && a.preferred_platform !== 'auto' ? { preferredPlatform: a.preferred_platform } : {}),
+    ...(Array.isArray(a.allowed_providers) && a.allowed_providers.length > 0
+      ? { allowedProviders: a.allowed_providers }
+      : {}),
+  };
+
+  let session = await coordinator.createSession({
+    ownerSubject: CANONICAL_BROWSER_OWNER,
+    workSocketId: a.work_socket_id ? String(a.work_socket_id) : undefined,
+    startUrl,
+    currentIntent: a.intent ? String(a.intent) : 'Interactive MCP browser session',
+    requirements,
+    credentialRefs: Array.isArray(a.credential_refs) ? a.credential_refs.map(String) : [],
+  });
+
+  // For Cloudflare Browser Run, open startUrl in an active tab so Live View lands directly on the target page.
+  let navigationResult = null;
+  if (startUrl && session.provider === 'cloudflare_browser_run') {
+    const alreadyOpen = Array.isArray(session.tabs) && session.tabs.some((t) => t.url === startUrl);
+    if (!alreadyOpen && session.lease?.epoch) {
+      navigationResult = await coordinator.executeCommand(CANONICAL_BROWSER_OWNER, {
+        commandId: `cmd_${crypto.randomUUID().slice(0, 12)}`,
+        sessionId: session.sessionId,
+        leaseEpoch: session.lease.epoch,
+        type: 'new_tab',
+        payload: { url: startUrl },
+      });
+      if (navigationResult?.tab) {
+        const refreshed = coordinator.getSession(session.sessionId, CANONICAL_BROWSER_OWNER);
+        session = refreshed.session;
+        if (Array.isArray(session.tabs)) {
+          const existingIds = new Set(session.tabs.map((t) => t.targetId));
+          if (!existingIds.has(navigationResult.tab.targetId)) {
+            session.tabs.forEach((t) => { t.active = false; });
+            session.tabs.push({ ...navigationResult.tab, active: true });
+          }
+        }
+      }
+    }
+  }
+
+  const pauseForUser = Boolean(a.pause_for_user || a.intervention_instructions);
+  let intervention = null;
+  if (pauseForUser) {
+    intervention = await coordinator.requestIntervention({
+      sessionId: session.sessionId,
+      ownerSubject: CANONICAL_BROWSER_OWNER,
+      reason: a.intervention_reason || 'authentication',
+      instructions:
+        a.intervention_instructions ||
+        `Please sign in or complete the interactive step at ${startUrl || 'the open page'}, then click Done in ATAX Browser Workspace.`,
+      ttlSeconds: typeof a.ttl_seconds === 'number' ? a.ttl_seconds : 600,
+    });
+  }
+
+  const shouldMintLiveView = a.open_live_view !== undefined ? Boolean(a.open_live_view) : pauseForUser;
+  const scope = a.live_view_scope === 'view' ? 'view' : 'interact';
+  let liveView = null;
+  if (shouldMintLiveView) {
+    liveView = await coordinator.mintLiveViewGrant({
+      sessionId: session.sessionId,
+      ownerSubject: CANONICAL_BROWSER_OWNER,
+      scope,
+      ttlSeconds: typeof a.ttl_seconds === 'number' ? a.ttl_seconds : 600,
+    });
+  }
+
+  return {
+    operation: 'browser_session_create',
+    cloudflare_account: runtime.cloudflareAccountAlias || null,
+    session,
+    navigation_result: navigationResult,
+    intervention,
+    live_view: liveView,
+    handoff_url: buildHandoffUrl(ctx, session, {
+      autolive: shouldMintLiveView ? scope : 'interact',
+      startUrl,
+    }),
+  };
+}
+
+async function browserSessionsList(_a, _db, _p, ctx) {
+  const runtime = await resolveBrowserControlPlane(ctx);
+  const coordinator = runtime.coordinator;
+  const sessions = coordinator.listSessions(CANONICAL_BROWSER_OWNER);
+  const workers = coordinator.listWorkers();
+  return {
+    operation: 'browser_sessions_list',
+    cloudflare_account: runtime.cloudflareAccountAlias || null,
+    cloudflare_available: coordinator.hasCloudflareAdapter(),
+    sessions: sessions.map((s) => ({
+      ...s,
+      handoff_url: buildHandoffUrl(ctx, s, { autolive: 'interact' }),
+    })),
+    workers,
+  };
+}
+
+async function browserSessionGet(a, _db, _p, ctx) {
+  const runtime = await resolveBrowserControlPlane(ctx);
+  const detail = runtime.coordinator.getSession(String(a.session_id), CANONICAL_BROWSER_OWNER);
+  return {
+    operation: 'browser_session_get',
+    ...detail,
+    handoff_url: buildHandoffUrl(ctx, detail.session, { autolive: 'interact' }),
+  };
+}
+
+async function browserSessionCommand(a, _db, _p, ctx) {
+  const runtime = await resolveBrowserControlPlane(ctx);
+  const coordinator = runtime.coordinator;
+  const detail = coordinator.getSession(String(a.session_id), CANONICAL_BROWSER_OWNER);
+  const leaseEpoch =
+    typeof a.lease_epoch === 'number' ? a.lease_epoch : detail.session.lease?.epoch ?? 0;
+  const result = await coordinator.executeCommand(CANONICAL_BROWSER_OWNER, {
+    commandId: `cmd_${crypto.randomUUID().slice(0, 12)}`,
+    sessionId: String(a.session_id),
+    leaseEpoch,
+    type: String(a.type),
+    payload: a.payload && typeof a.payload === 'object' ? a.payload : {},
+    idempotencyKey: a.idempotency_key ? String(a.idempotency_key) : undefined,
+  });
+  return {
+    operation: 'browser_session_command',
+    result,
+  };
+}
+
+async function browserSessionHandoff(a, _db, _p, ctx) {
+  const runtime = await resolveBrowserControlPlane(ctx);
+  const coordinator = runtime.coordinator;
+  const sessionId = String(a.session_id);
+  const ttlSeconds = typeof a.ttl_seconds === 'number' ? a.ttl_seconds : 600;
+  const intervention = await coordinator.requestIntervention({
+    sessionId,
+    ownerSubject: CANONICAL_BROWSER_OWNER,
+    reason: a.reason || 'authentication',
+    instructions: String(a.instructions || 'Please complete the required interactive step in the browser.'),
+    ttlSeconds,
+  });
+  const scope = a.scope === 'view' ? 'view' : 'interact';
+  const liveView = await coordinator.mintLiveViewGrant({
+    sessionId,
+    ownerSubject: CANONICAL_BROWSER_OWNER,
+    scope,
+    ttlSeconds,
+  });
+  const detail = coordinator.getSession(sessionId, CANONICAL_BROWSER_OWNER);
+  return {
+    operation: 'browser_session_handoff',
+    session: detail.session,
+    intervention,
+    live_view: liveView,
+    handoff_url: buildHandoffUrl(ctx, detail.session, { autolive: scope }),
+  };
+}
+
+async function browserSessionResume(a, _db, _p, ctx) {
+  const runtime = await resolveBrowserControlPlane(ctx);
+  const coordinator = runtime.coordinator;
+  const sessionId = String(a.session_id);
+  const detail = coordinator.getSession(sessionId, CANONICAL_BROWSER_OWNER);
+  const interventionId = a.intervention_id
+    ? String(a.intervention_id)
+    : detail.interventions.find((i) => i.status === 'pending' || i.status === 'in_progress')?.interventionId;
+  if (!interventionId) {
+    throw new Error('No pending or in-progress intervention found for this session.');
+  }
+  const verifiedCheckpoint = a.verified_url
+    ? {
+        url: assertPublicHttpsUrl(a.verified_url),
+        title: a.verified_title ? String(a.verified_title) : detail.session.checkpoint?.title || 'Verified Browser State',
+        capturedAt: new Date().toISOString(),
+      }
+    : undefined;
+  const outcome = await coordinator.resolveIntervention({
+    sessionId,
+    interventionId,
+    ownerSubject: CANONICAL_BROWSER_OWNER,
+    action: a.action === 'failed' ? 'failed' : 'done',
+    note: a.note ? String(a.note) : undefined,
+    verifiedCheckpoint,
+  });
+  return {
+    operation: 'browser_session_resume',
+    ...outcome,
+  };
+}
+
+async function browserSessionClose(a, _db, _p, ctx) {
+  const runtime = await resolveBrowserControlPlane(ctx);
+  const session = await runtime.coordinator.closeSession(
+    String(a.session_id),
+    CANONICAL_BROWSER_OWNER,
+    a.reason ? String(a.reason) : 'closed_from_mcp'
+  );
+  return {
+    operation: 'browser_session_close',
+    session,
+  };
+}
+
 export const browserTools = [
   tool(
     'atax_browser_render',
@@ -351,5 +605,96 @@ export const browserTools = [
       run_id: {type: 'integer', minimum: 1, maximum: 9007199254740991, description: 'Optional exact GitHub Actions workflow run ID (defaults to latest run)'},
     }),
     browserProbeReport
+  ),
+  tool(
+    'atax_browser_session_create',
+    'Start an interactive Hybrid Browser Workspace session (on an ATAX Remote worker or Cloudflare Browser Run), open start_url, optionally pause for human sign-in/intervention with a scoped Live View grant, and return a direct handoff_url to the ATAX Browser Workspace.',
+    'atax:write',
+    schema({
+      start_url: {type: 'string', minLength: 10, maxLength: 2048, description: 'Public HTTPS URL to open in the interactive browser session'},
+      intent: {type: 'string', maxLength: 280, description: 'Human-readable description of what this browser session is for'},
+      preferred_platform: {type: 'string', enum: ['auto', 'cloudflare', 'macos', 'linux', 'windows', 'android'], description: 'Preferred browser runtime platform (default auto)'},
+      allowed_providers: {type: 'array', items: {type: 'string', enum: ['atax_remote', 'cloudflare_browser_run']}, maxItems: 2, description: 'Optional provider filter'},
+      account: {type: 'string', maxLength: 48, description: 'Optional Cloudflare account alias (CF_KEY_<ALIAS>) for Cloudflare Browser Run'},
+      work_socket_id: {type: 'string', maxLength: 128, description: 'Optional WorkSocket ID associated with this browser session'},
+      credential_refs: {type: 'array', items: {type: 'string', maxLength: 128}, maxItems: 10, description: 'Optional vault credential references'},
+      require_live_view: {type: 'boolean', description: 'Require Live View support (default true)'},
+      require_input_control: {type: 'boolean', description: 'Require interactive input control'},
+      require_headful: {type: 'boolean', description: 'Require a headful local desktop browser'},
+      require_persistent_profile: {type: 'boolean', description: 'Require a persistent local browser profile'},
+      pause_for_user: {type: 'boolean', description: 'Immediately pause the session for human interaction/sign-in and mint an interactive Live View grant'},
+      intervention_reason: {type: 'string', enum: ['authentication', 'mfa', 'captcha', 'oauth_consent', 'payment_confirmation', 'sensitive_confirmation', 'custom'], description: 'Reason for human intervention when pause_for_user is true'},
+      intervention_instructions: {type: 'string', maxLength: 1000, description: 'Instructions shown to the user in ATAX Browser Workspace when paused'},
+      open_live_view: {type: 'boolean', description: 'Mint a scoped Live View capability grant (defaults to true when pause_for_user is true)'},
+      live_view_scope: {type: 'string', enum: ['view', 'interact'], description: 'Live View scope (default interact)'},
+      ttl_seconds: {type: 'integer', minimum: 60, maximum: 1800, description: 'Intervention/Live View TTL in seconds (default 600)'},
+    }),
+    browserSessionCreate
+  ),
+  tool(
+    'atax_browser_sessions_list',
+    'List active and recent Hybrid Browser Workspace sessions and connected browser workers, including direct handoff URLs.',
+    'atax:read',
+    schema({}),
+    browserSessionsList
+  ),
+  tool(
+    'atax_browser_session_get',
+    'Inspect a Hybrid Browser Workspace session, its tabs, checkpoint, pending human interventions, and audit events.',
+    'atax:read',
+    schema({
+      session_id: {type: 'string', minLength: 3, maxLength: 128, description: 'Browser session ID (bsess_...)'},
+    }, ['session_id']),
+    browserSessionGet
+  ),
+  tool(
+    'atax_browser_session_command',
+    'Execute a fenced browser command (navigate, new_tab, close_tab, click, type, press, scroll, screenshot, checkpoint) on an active Hybrid Browser Workspace session.',
+    'atax:write',
+    schema({
+      session_id: {type: 'string', minLength: 3, maxLength: 128, description: 'Browser session ID'},
+      type: {type: 'string', enum: ['navigate', 'click', 'type', 'press', 'scroll', 'wait', 'screenshot', 'new_tab', 'close_tab', 'checkpoint'], description: 'Browser command type'},
+      payload: {type: 'object', description: 'Command payload (e.g. { url } for navigate/new_tab, { selector } for click)'},
+      lease_epoch: {type: 'integer', minimum: 1, description: 'Optional lease epoch (defaults to current session lease epoch)'},
+      idempotency_key: {type: 'string', maxLength: 128, description: 'Optional idempotency key'},
+    }, ['session_id', 'type']),
+    browserSessionCommand
+  ),
+  tool(
+    'atax_browser_session_handoff',
+    'Pause an active Hybrid Browser Workspace session for human intervention (login, MFA, CAPTCHA, secret entry), mint an interactive Live View grant, and return the direct handoff_url.',
+    'atax:write',
+    schema({
+      session_id: {type: 'string', minLength: 3, maxLength: 128, description: 'Browser session ID'},
+      reason: {type: 'string', enum: ['authentication', 'mfa', 'captcha', 'oauth_consent', 'payment_confirmation', 'sensitive_confirmation', 'custom'], description: 'Intervention reason (default authentication)'},
+      instructions: {type: 'string', minLength: 3, maxLength: 1000, description: 'Clear instructions for the user'},
+      scope: {type: 'string', enum: ['view', 'interact'], description: 'Live View scope (default interact)'},
+      ttl_seconds: {type: 'integer', minimum: 60, maximum: 1800, description: 'Handoff TTL in seconds (default 600)'},
+    }, ['session_id', 'instructions']),
+    browserSessionHandoff
+  ),
+  tool(
+    'atax_browser_session_resume',
+    'Resolve a pending human intervention on a Hybrid Browser Workspace session as done (with verified checkpoint) or failed.',
+    'atax:write',
+    schema({
+      session_id: {type: 'string', minLength: 3, maxLength: 128, description: 'Browser session ID'},
+      intervention_id: {type: 'string', maxLength: 128, description: 'Optional intervention ID (defaults to active pending/in_progress intervention)'},
+      action: {type: 'string', enum: ['done', 'failed'], description: 'Resolution action (default done)'},
+      verified_url: {type: 'string', minLength: 10, maxLength: 2048, description: 'Optional verified page URL after human completion'},
+      verified_title: {type: 'string', maxLength: 280, description: 'Optional verified page title'},
+      note: {type: 'string', maxLength: 500, description: 'Optional handoff resolution note'},
+    }, ['session_id']),
+    browserSessionResume
+  ),
+  tool(
+    'atax_browser_session_close',
+    'Close an active or paused Hybrid Browser Workspace session and release its worker/Cloudflare resources.',
+    'atax:write',
+    schema({
+      session_id: {type: 'string', minLength: 3, maxLength: 128, description: 'Browser session ID'},
+      reason: {type: 'string', maxLength: 280, description: 'Optional close reason'},
+    }, ['session_id']),
+    browserSessionClose
   ),
 ];

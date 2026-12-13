@@ -54,8 +54,46 @@ function HayateCrest() {
   );
 }
 
+const VALID_TABS: readonly ActiveTab[] = [
+  'visions',
+  'worksockets',
+  'deployments',
+  'intelligence',
+  'skills',
+  'workflows',
+  'messages',
+  'browser',
+  'settings',
+];
+
+function readInitialUrlDeepLink() {
+  if (typeof window === 'undefined') {
+    return { tab: 'visions' as ActiveTab, session: null, autolive: null as 'view' | 'interact' | null, providerSessionId: null, startUrl: null };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const rawTab = params.get('tab') as ActiveTab | null;
+  const session = params.get('session');
+  const rawAuto = params.get('autolive');
+  const autolive: 'view' | 'interact' | null =
+    rawAuto === 'interact' ? 'interact' : rawAuto === 'view' ? 'view' : null;
+  const tab: ActiveTab =
+    rawTab && VALID_TABS.includes(rawTab)
+      ? rawTab
+      : session
+        ? 'browser'
+        : 'visions';
+  return {
+    tab,
+    session: session || null,
+    autolive,
+    providerSessionId: params.get('providerSessionId') || null,
+    startUrl: params.get('startUrl') || null,
+  };
+}
+
 function AppContent() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('visions');
+  const [deepLink] = useState(readInitialUrlDeepLink);
+  const [activeTab, setActiveTab] = useState<ActiveTab>(deepLink.tab);
   const [refreshTick, setRefreshTick] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const handleRefresh = useCallback(() => {
@@ -164,7 +202,14 @@ function AppContent() {
           <RemoteMessagingView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}
         {activeTab === 'browser' && (
-          <BrowserWorkspaceView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
+          <BrowserWorkspaceView
+            refreshTick={refreshTick}
+            onLoadingChange={handleLoadingChange}
+            initialSessionId={deepLink.session}
+            initialAutoLive={deepLink.autolive}
+            initialProviderSessionId={deepLink.providerSessionId}
+            initialStartUrl={deepLink.startUrl}
+          />
         )}
         {activeTab === 'settings' && (
           <SettingsView

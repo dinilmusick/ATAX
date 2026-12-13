@@ -636,6 +636,189 @@ export class BrowserSessionCoordinator {
     });
   }
 
+  hasCloudflareAdapter(): boolean {
+    return Boolean(this.cloudflareAdapter);
+  }
+
+  async resolveLiveViewStream(input: {
+    sessionId: string;
+    ownerSubject: string;
+    capabilityToken: string;
+  }): Promise<{
+    sessionId: string;
+    provider: BrowserProviderKind;
+    workerId: string | null;
+    scope: "view" | "interact";
+    readonly: boolean;
+    embedUrl: string | null;
+    expiresAt: string;
+    activeUrl: string | null;
+    message?: string;
+  }> {
+    const verified = await verifyViewerCapabilityToken(input.capabilityToken, this.viewerSigningSecret, {
+      sessionId: input.sessionId,
+      ownerSubject: input.ownerSubject,
+      requiredScope: "view",
+      nowMs: this.now(),
+    });
+    if (!verified.valid || !verified.payload) {
+      throw new BrowserCoordinatorError(
+        verified.reason || "Invalid or expired viewer capability token.",
+        403,
+        "INVALID_VIEWER_GRANT"
+      );
+    }
+
+    const session = this.requireOwnerSession(input.sessionId, input.ownerSubject);
+    if (session.status === "closed" || session.status === "failed") {
+      throw new BrowserCoordinatorError("Cannot stream Live View for a closed or failed session.", 409);
+    }
+
+    const scope = verified.payload.scope;
+    const readonly = scope === "view";
+    const expiresAt = new Date(verified.payload.exp * 1000).toISOString();
+    const tabs = session.tabs || [];
+    const activeTab = tabs.find((t) => t.active) || tabs[tabs.length - 1];
+    const activeUrl = session.checkpoint?.url || activeTab?.url || null;
+
+    if (session.provider === "cloudflare_browser_run") {
+      if (!this.cloudflareAdapter) {
+        throw new BrowserCoordinatorError(
+          "Cloudflare Browser Run adapter is not configured.",
+          503,
+          "BROWSER_RUN_UNCONFIGURED"
+        );
+      }
+      const providerSession = this.providerSessions.get(session.sessionId);
+      if (!providerSession) {
+        throw new BrowserCoordinatorError("Provider session handle missing.", 500, "PROVIDER_SESSION_MISSING");
+      }
+
+      const activeIntervention = (this.interventions.get(session.sessionId) || []).find(
+        (i) => (i.status === "pending" || i.status === "in_progress") && i.viewerCapabilityRef
+      );
+      if (activeIntervention?.viewerCapabilityRef) {
+        const cached = this.cloudflareAdapter.resolveEphemeralLiveView(activeIntervention.viewerCapabilityRef);
+        if (cached && cached.readonly === readonly) {
+          return {
+            sessionId: session.sessionId,
+            provider: session.provider,
+            workerId: null,
+            scope,
+            readonly,
+            embedUrl: cached.devtoolsFrontendUrl,
+            expiresAt: cached.expiresAt,
+            activeUrl,
+          };
+        }
+      }
+
+      const ttlMs = Math.max(60_000, verified.payload.exp * 1000 - this.now());
+      const created = await this.cloudflareAdapter.createLiveView(providerSession, {
+        mode: "tab",
+        readonly,
+        expiresInMs: ttlMs,
+        targetId: activeTab?.targetId,
+      });
+      const resolved = this.cloudflareAdapter.resolveEphemeralLiveView(created.viewerCapabilityRef);
+      return {
+        sessionId: session.sessionId,
+        provider: session.provider,
+        workerId: null,
+        scope,
+        readonly,
+        embedUrl: resolved?.devtoolsFrontendUrl || null,
+        expiresAt: resolved?.expiresAt || created.expiresAt,
+        activeUrl,
+      };
+    }
+
+    return {
+      sessionId: session.sessionId,
+      provider: session.provider,
+      workerId: session.workerId,
+      scope,
+      readonly,
+      embedUrl: null,
+      expiresAt,
+      activeUrl,
+      message: `Interactive browser session is running on ATAX Remote worker ${session.workerId || "remote"}.`,
+    };
+  }
+
+  async reattachCloudflareSession(input: {
+    sessionId: string;
+    ownerSubject: string;
+    providerSessionId: string;
+    startUrl?: string;
+    currentIntent?: string;
+  }): Promise<BrowserSessionRecord> {
+    const existing = this.sessions.get(input.sessionId);
+    if (existing) {
+      return this.requireOwnerSession(input.sessionId, input.ownerSubject);
+    }
+    if (!this.cloudflareAdapter) {
+      throw new BrowserCoordinatorError(
+        "Cloudflare Browser Run adapter is not configured.",
+        503,
+        "BROWSER_RUN_UNCONFIGURED"
+      );
+    }
+    const nowMs = this.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const reconnected = await this.cloudflareAdapter.reconnectSession({
+      provider: "cloudflare_browser_run",
+      providerSessionId: input.providerSessionId,
+      workerId: null,
+      tabs: [],
+      createdAt: nowIso,
+      expiresAt: new Date(nowMs + this.sessionTtlMs).toISOString(),
+    });
+    const reconnectedTabs = reconnected.tabs || [];
+    const activeTab = reconnectedTabs.find((t) => t.active && t.url !== "about:blank") || reconnectedTabs[0];
+    const checkpointUrl = input.startUrl || (activeTab?.url && activeTab.url !== "about:blank" ? activeTab.url : undefined);
+    const checkpoint: BrowserSessionCheckpoint | null =
+      checkpointUrl && isSafeBrowserCheckpoint({ url: checkpointUrl, capturedAt: nowIso })
+        ? { url: checkpointUrl, title: activeTab?.title, capturedAt: nowIso }
+        : null;
+
+    const record: BrowserSessionRecord = {
+      sessionId: input.sessionId,
+      ownerSubject: input.ownerSubject,
+      provider: "cloudflare_browser_run",
+      workerId: null,
+      providerSessionId: reconnected.providerSessionId,
+      status: "active",
+      lease: {
+        workerId: "cloudflare-browser-run",
+        epoch: 1,
+        acquiredAt: nowIso,
+        expiresAt: new Date(nowMs + this.leaseDurationMs).toISOString(),
+      },
+      checkpoint,
+      currentIntent: input.currentIntent ? redactSensitiveText(input.currentIntent).slice(0, 280) : "Reattached browser session",
+      workflowSteps: [],
+      completedStepKeys: [],
+      credentialRefs: [],
+      tabs: reconnected.tabs,
+      recoveryMetadata: {
+        failoverCount: 0,
+        migrationMode: "logical_checkpoint_recovery",
+      },
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      expiresAt: new Date(nowMs + this.sessionTtlMs).toISOString(),
+    };
+
+    this.sessions.set(input.sessionId, record);
+    this.providerSessions.set(input.sessionId, reconnected);
+    this.emitEvent(input.sessionId, 1, "session_reattached", "coordinator", "coordinator", {
+      provider: "cloudflare_browser_run",
+      providerSessionId: reconnected.providerSessionId,
+    });
+    return record;
+  }
+
   async resolveIntervention(input: {
     sessionId: string;
     interventionId: string;
