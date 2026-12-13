@@ -50,3 +50,33 @@ test('service refuses fake durability when persistence adapters are absent', asy
 // deterministic pagination, idempotency and concurrent budget reservation/reconciliation.
 // TODO(handoff): End-to-end tests for sequential agent resume, interruption recovery,
 // bounded journal hydration, claim fencing, budget exhaustion and external-only lifecycle.
+
+test('service adapters receive trusted principal scope for every durable operation', async () => {
+  const seen = [];
+  const service = createAgentWorkContinuityService({
+    appendJournalEntry: async ({ entry }) => { seen.push(entry.principal_id); return { ok: true }; },
+    listJournalEntries: async ({ principalId }) => { seen.push(principalId); return []; },
+    checkpointBudget: async ({ principalId, budget }) => { seen.push(principalId); return budget; },
+  });
+  const principal = { id: 'principal-123' };
+  await service.appendJournalEntry({
+    socket_type: 'task', socket_id: 'task-1', agent_id: 'agent-a', agent_run_id: 'run-a', summary: 'checkpoint',
+  }, { principal });
+  await service.getJournal({ socket_type: 'task', socket_id: 'task-1' }, { principal });
+  await service.checkpointBudget({
+    socket_type: 'task', socket_id: 'task-1', agent_id: 'agent-a', agent_run_id: 'run-a', max_tokens: 1000,
+  }, { principal });
+  assert.deepEqual(seen, ['principal-123', 'principal-123', 'principal-123']);
+});
+
+test('service rejects durable journal access without an authenticated principal', async () => {
+  const service = createAgentWorkContinuityService({
+    appendJournalEntry: async () => ({ ok: true }),
+  });
+  await assert.rejects(
+    service.appendJournalEntry({
+      socket_type: 'task', socket_id: 'task-1', agent_id: 'agent-a', agent_run_id: 'run-a', summary: 'checkpoint',
+    }),
+    (error) => error.code === 'principal_required',
+  );
+});
