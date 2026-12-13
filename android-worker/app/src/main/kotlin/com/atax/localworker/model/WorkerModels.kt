@@ -209,6 +209,8 @@ data class RemoteMessageDto(
     val senderType: String = "mcp_agent",
     val senderLabel: String = "",
     val body: String = "",
+    val contentFormat: String = RemoteMessageContentFormats.PLAIN_TEXT,
+    val metadata: JsonObject? = null,
     val createdAt: String? = null,
     val expiresAt: String? = null,
 )
@@ -226,6 +228,7 @@ data class MessagesResponse(
 data class SendMessageRequest(
     val workerId: String,
     val body: String,
+    val contentFormat: String = RemoteMessageContentFormats.PLAIN_TEXT,
     val senderLabel: String? = null,
 )
 
