@@ -1138,3 +1138,373 @@ export function validatePrivilegedHelperRequest(req) {
   }
   return { valid: true, operation: op, params };
 }
+
+// ---------------------------------------------------------------------------
+// Android Remote Phone Automation & Rich Message Contracts
+// ---------------------------------------------------------------------------
+
+export const REMOTE_MESSAGE_CONTENT_FORMATS = Object.freeze([
+  'plain_text',
+  'markdown',
+  'html',
+]);
+
+const REMOTE_MESSAGE_CONTENT_FORMAT_SET = new Set(REMOTE_MESSAGE_CONTENT_FORMATS);
+
+export function normalizeMessageContentFormat(rawFormat, metadata = null) {
+  const candidate = rawFormat ?? metadata?.contentFormat ?? metadata?.content_format ?? 'plain_text';
+  const normalized = String(candidate || 'plain_text').trim().toLowerCase();
+  if (REMOTE_MESSAGE_CONTENT_FORMAT_SET.has(normalized)) {
+    return normalized;
+  }
+  return 'plain_text';
+}
+
+export function validateMessageContentFormat(rawFormat) {
+  if (rawFormat === undefined || rawFormat === null || String(rawFormat).trim() === '') {
+    return { valid: true, contentFormat: 'plain_text' };
+  }
+  const normalized = String(rawFormat).trim().toLowerCase();
+  if (!REMOTE_MESSAGE_CONTENT_FORMAT_SET.has(normalized)) {
+    return {
+      valid: false,
+      error: `Unsupported contentFormat "${normalized}"; allowed: ${REMOTE_MESSAGE_CONTENT_FORMATS.join(', ')}`,
+    };
+  }
+  return { valid: true, contentFormat: normalized };
+}
+
+export const ANDROID_AUTOMATION_ACTIONS = Object.freeze([
+  'list_apps',
+  'launch_app',
+  'open_url',
+  'accessibility_status',
+  'ui_inspect',
+  'ui_click',
+  'ui_scroll',
+  'ui_swipe',
+  'ui_input_text',
+  'ui_focus',
+  'ui_navigate',
+  'ui_wait_for',
+]);
+
+export const ANDROID_ACCESSIBILITY_ACTIONS = Object.freeze([
+  'ui_inspect',
+  'ui_click',
+  'ui_scroll',
+  'ui_swipe',
+  'ui_input_text',
+  'ui_focus',
+  'ui_navigate',
+  'ui_wait_for',
+]);
+
+export const ANDROID_COMMAND_STATUSES = Object.freeze([
+  'queued',
+  'dispatched',
+  'accepted',
+  'running',
+  'succeeded',
+  'failed',
+  'expired',
+  'cancelled',
+  'requires_user_action',
+]);
+
+export const ANDROID_TERMINAL_STATUSES = Object.freeze([
+  'succeeded',
+  'failed',
+  'expired',
+  'cancelled',
+  'requires_user_action',
+]);
+
+export const ANDROID_NAVIGATION_ACTIONS = Object.freeze([
+  'back',
+  'home',
+  'recents',
+  'notifications',
+  'quick_settings',
+]);
+
+export const ANDROID_SCROLL_DIRECTIONS = Object.freeze([
+  'up',
+  'down',
+  'left',
+  'right',
+  'forward',
+  'backward',
+]);
+
+const ANDROID_AUTOMATION_ACTION_SET = new Set(ANDROID_AUTOMATION_ACTIONS);
+const ANDROID_ACCESSIBILITY_ACTION_SET = new Set(ANDROID_ACCESSIBILITY_ACTIONS);
+const ANDROID_COMMAND_STATUS_SET = new Set(ANDROID_COMMAND_STATUSES);
+const ANDROID_TERMINAL_STATUS_SET = new Set(ANDROID_TERMINAL_STATUSES);
+const ANDROID_NAVIGATION_ACTION_SET = new Set(ANDROID_NAVIGATION_ACTIONS);
+const ANDROID_SCROLL_DIRECTION_SET = new Set(ANDROID_SCROLL_DIRECTIONS);
+const ANDROID_PACKAGE_NAME_RE = /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/;
+const ANDROID_IDEMPOTENCY_KEY_RE = /^[a-zA-Z0-9._:-]{1,120}$/;
+
+const FORBIDDEN_URL_SCHEMES = [
+  'javascript:',
+  'file:',
+  'content:',
+  'data:',
+  'intent:',
+  'vbscript:',
+  'blob:',
+  'about:',
+];
+
+export function isAndroidAccessibilityAction(action) {
+  return ANDROID_ACCESSIBILITY_ACTION_SET.has(String(action || '').trim());
+}
+
+export function isAndroidCommandTerminalStatus(status) {
+  return ANDROID_TERMINAL_STATUS_SET.has(String(status || '').trim());
+}
+
+export function isValidAndroidCommandStatus(status) {
+  return ANDROID_COMMAND_STATUS_SET.has(String(status || '').trim());
+}
+
+export function isValidAndroidPackageName(packageName) {
+  if (typeof packageName !== 'string') return false;
+  const trimmed = packageName.trim();
+  return trimmed.length >= 3 && trimmed.length <= 160 && ANDROID_PACKAGE_NAME_RE.test(trimmed);
+}
+
+/**
+ * Validates a URL for Android browser opening or rich-message clickable links.
+ * Strictly allows validated HTTPS URLs and rejects dangerous schemes.
+ */
+export function validateHttpsNavigationUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || trimmed.length > 2048) {
+    return { valid: false, error: 'url must be a non-empty HTTPS URL (max 2048 chars)' };
+  }
+  if (/[\u0000-\u001F\u007F\s]/.test(trimmed)) {
+    return { valid: false, error: 'url must not contain whitespace or control characters' };
+  }
+  const lower = trimmed.toLowerCase();
+  for (const scheme of FORBIDDEN_URL_SCHEMES) {
+    if (lower.startsWith(scheme)) {
+      return { valid: false, error: `Rejected unsafe URL scheme "${scheme}"` };
+    }
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { valid: false, error: 'url is not a valid URL' };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { valid: false, error: `Only HTTPS URLs are permitted (got "${parsed.protocol}")` };
+  }
+  if (!parsed.hostname || parsed.hostname.length > 253) {
+    return { valid: false, error: 'url must include a valid hostname' };
+  }
+  return { valid: true, url: parsed.toString() };
+}
+
+function normalizeUiSelector(rawArgs, errors, required = false) {
+  const nodeId = rawArgs.nodeId !== undefined && rawArgs.nodeId !== null ? String(rawArgs.nodeId).trim().slice(0, 120) : '';
+  const viewId = rawArgs.viewId !== undefined && rawArgs.viewId !== null ? String(rawArgs.viewId).trim().slice(0, 160) : '';
+  const text = rawArgs.text !== undefined && rawArgs.text !== null ? String(rawArgs.text).trim().slice(0, 200) : '';
+  const contentDescription = rawArgs.contentDescription !== undefined && rawArgs.contentDescription !== null
+    ? String(rawArgs.contentDescription).trim().slice(0, 200)
+    : '';
+  const hasAny = Boolean(nodeId || viewId || text || contentDescription);
+  if (required && !hasAny) {
+    errors.push('At least one selector (nodeId, viewId, text, or contentDescription) is required');
+  }
+  const out = {};
+  if (nodeId) out.nodeId = nodeId;
+  if (viewId) out.viewId = viewId;
+  if (text) out.text = text;
+  if (contentDescription) out.contentDescription = contentDescription;
+  return out;
+}
+
+/**
+ * Validates and normalizes an Android automation command against the typed allowlist.
+ * Returns { valid: true, command } or { valid: false, errors }.
+ */
+export function validateAndroidAutomationCommand(input) {
+  const errors = [];
+  if (!isPlainObject(input)) {
+    return { valid: false, errors: ['Android automation command must be a JSON object'] };
+  }
+
+  const workerId = String(input.workerId || '').trim();
+  if (!isValidWorkerId(workerId)) {
+    errors.push('workerId is required and must be a valid ATAX Remote worker ID');
+  }
+
+  const action = String(input.action || '').trim();
+  if (!ANDROID_AUTOMATION_ACTION_SET.has(action)) {
+    errors.push(`Unsupported Android automation action "${action}"; allowed: ${ANDROID_AUTOMATION_ACTIONS.join(', ')}`);
+  }
+
+  const timeoutMs = input.timeoutMs === undefined || input.timeoutMs === null ? 15000 : Number(input.timeoutMs);
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 60000) {
+    errors.push('timeoutMs must be an integer between 1000 and 60000');
+  }
+
+  const expiresInMs = input.expiresInMs === undefined || input.expiresInMs === null ? 120000 : Number(input.expiresInMs);
+  if (!Number.isInteger(expiresInMs) || expiresInMs < 5000 || expiresInMs > 600000) {
+    errors.push('expiresInMs must be an integer between 5000 and 600000');
+  }
+
+  let idempotencyKey = null;
+  if (input.idempotencyKey !== undefined && input.idempotencyKey !== null && String(input.idempotencyKey).trim() !== '') {
+    idempotencyKey = String(input.idempotencyKey).trim();
+    if (!ANDROID_IDEMPOTENCY_KEY_RE.test(idempotencyKey)) {
+      errors.push('idempotencyKey must match ^[a-zA-Z0-9._:-]{1,120}$');
+    }
+  }
+
+  const rawArgs = isPlainObject(input.args) ? input.args : {};
+  const normalizedArgs = {};
+
+  if (action === 'list_apps') {
+    const query = rawArgs.query !== undefined && rawArgs.query !== null ? String(rawArgs.query).trim().slice(0, 120) : '';
+    const limit = rawArgs.limit === undefined || rawArgs.limit === null ? 50 : Number(rawArgs.limit);
+    const offset = rawArgs.offset === undefined || rawArgs.offset === null ? 0 : Number(rawArgs.offset);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+      errors.push('list_apps args.limit must be an integer between 1 and 200');
+    }
+    if (!Number.isInteger(offset) || offset < 0 || offset > 5000) {
+      errors.push('list_apps args.offset must be an integer between 0 and 5000');
+    }
+    normalizedArgs.query = query;
+    normalizedArgs.limit = limit;
+    normalizedArgs.offset = offset;
+    normalizedArgs.includeSystem = rawArgs.includeSystem !== false;
+  } else if (action === 'launch_app') {
+    const packageName = String(rawArgs.packageName || '').trim();
+    if (!isValidAndroidPackageName(packageName)) {
+      errors.push('launch_app requires a valid Android packageName (e.g., com.example.app)');
+    } else {
+      normalizedArgs.packageName = packageName;
+    }
+  } else if (action === 'open_url') {
+    const checked = validateHttpsNavigationUrl(rawArgs.url);
+    if (!checked.valid) {
+      errors.push(checked.error);
+    } else {
+      normalizedArgs.url = checked.url;
+    }
+  } else if (action === 'accessibility_status') {
+    // No required arguments
+  } else if (action === 'ui_inspect') {
+    const maxDepth = rawArgs.maxDepth === undefined || rawArgs.maxDepth === null ? 8 : Number(rawArgs.maxDepth);
+    const maxNodes = rawArgs.maxNodes === undefined || rawArgs.maxNodes === null ? 100 : Number(rawArgs.maxNodes);
+    if (!Number.isInteger(maxDepth) || maxDepth < 1 || maxDepth > 15) {
+      errors.push('ui_inspect args.maxDepth must be an integer between 1 and 15');
+    }
+    if (!Number.isInteger(maxNodes) || maxNodes < 1 || maxNodes > 250) {
+      errors.push('ui_inspect args.maxNodes must be an integer between 1 and 250');
+    }
+    normalizedArgs.maxDepth = maxDepth;
+    normalizedArgs.maxNodes = maxNodes;
+    normalizedArgs.includeInvisible = Boolean(rawArgs.includeInvisible);
+  } else if (action === 'ui_click' || action === 'ui_focus') {
+    Object.assign(normalizedArgs, normalizeUiSelector(rawArgs, errors, true));
+    if (action === 'ui_click') {
+      normalizedArgs.allowGestureFallback = Boolean(rawArgs.allowGestureFallback);
+    }
+  } else if (action === 'ui_scroll') {
+    const direction = String(rawArgs.direction || 'down').trim().toLowerCase();
+    if (!ANDROID_SCROLL_DIRECTION_SET.has(direction)) {
+      errors.push(`ui_scroll args.direction must be one of: ${ANDROID_SCROLL_DIRECTIONS.join(', ')}`);
+    }
+    const maxSteps = rawArgs.maxSteps === undefined || rawArgs.maxSteps === null ? 1 : Number(rawArgs.maxSteps);
+    if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 5) {
+      errors.push('ui_scroll args.maxSteps must be an integer between 1 and 5');
+    }
+    Object.assign(normalizedArgs, normalizeUiSelector(rawArgs, errors, false));
+    normalizedArgs.direction = direction;
+    normalizedArgs.maxSteps = maxSteps;
+  } else if (action === 'ui_swipe') {
+    const direction = rawArgs.direction ? String(rawArgs.direction).trim().toLowerCase() : null;
+    const durationMs = rawArgs.durationMs === undefined || rawArgs.durationMs === null ? 300 : Number(rawArgs.durationMs);
+    if (!Number.isInteger(durationMs) || durationMs < 100 || durationMs > 1500) {
+      errors.push('ui_swipe args.durationMs must be an integer between 100 and 1500');
+    }
+    if (direction) {
+      if (!['up', 'down', 'left', 'right'].includes(direction)) {
+        errors.push('ui_swipe args.direction must be up, down, left, or right');
+      }
+      normalizedArgs.direction = direction;
+    } else {
+      const coords = ['startX', 'startY', 'endX', 'endY'].map((k) => Number(rawArgs[k]));
+      if (coords.some((n) => !Number.isFinite(n) || n < 0.05 || n > 0.95)) {
+        errors.push('ui_swipe requires direction (up/down/left/right) or normalized startX/startY/endX/endY in [0.05, 0.95]');
+      } else {
+        normalizedArgs.startX = coords[0];
+        normalizedArgs.startY = coords[1];
+        normalizedArgs.endX = coords[2];
+        normalizedArgs.endY = coords[3];
+      }
+    }
+    normalizedArgs.durationMs = durationMs;
+  } else if (action === 'ui_input_text') {
+    Object.assign(normalizedArgs, normalizeUiSelector(rawArgs, errors, true));
+    if (typeof rawArgs.inputText !== 'string') {
+      errors.push('ui_input_text requires args.inputText string');
+    } else if (rawArgs.inputText.length > 1000) {
+      errors.push('ui_input_text args.inputText cannot exceed 1000 characters');
+    } else {
+      normalizedArgs.inputText = rawArgs.inputText;
+    }
+    normalizedArgs.clearExisting = Boolean(rawArgs.clearExisting);
+    normalizedArgs.submit = Boolean(rawArgs.submit);
+  } else if (action === 'ui_navigate') {
+    const navigationAction = String(rawArgs.navigationAction || '').trim().toLowerCase();
+    if (!ANDROID_NAVIGATION_ACTION_SET.has(navigationAction)) {
+      errors.push(`ui_navigate args.navigationAction must be one of: ${ANDROID_NAVIGATION_ACTIONS.join(', ')}`);
+    } else {
+      normalizedArgs.navigationAction = navigationAction;
+    }
+  } else if (action === 'ui_wait_for') {
+    const packageName = rawArgs.packageName ? String(rawArgs.packageName).trim() : '';
+    if (packageName && !isValidAndroidPackageName(packageName)) {
+      errors.push('ui_wait_for args.packageName must be a valid Android package name');
+    }
+    const sel = normalizeUiSelector(rawArgs, errors, false);
+    if (!packageName && Object.keys(sel).length === 0) {
+      errors.push('ui_wait_for requires at least one condition (packageName, nodeId, viewId, text, or contentDescription)');
+    }
+    const pollIntervalMs = rawArgs.pollIntervalMs === undefined || rawArgs.pollIntervalMs === null ? 400 : Number(rawArgs.pollIntervalMs);
+    const waitTimeoutMs = rawArgs.waitTimeoutMs === undefined || rawArgs.waitTimeoutMs === null ? 5000 : Number(rawArgs.waitTimeoutMs);
+    if (!Number.isInteger(pollIntervalMs) || pollIntervalMs < 200 || pollIntervalMs > 2000) {
+      errors.push('ui_wait_for args.pollIntervalMs must be an integer between 200 and 2000');
+    }
+    if (!Number.isInteger(waitTimeoutMs) || waitTimeoutMs < 500 || waitTimeoutMs > 15000) {
+      errors.push('ui_wait_for args.waitTimeoutMs must be an integer between 500 and 15000');
+    }
+    if (packageName) normalizedArgs.packageName = packageName;
+    Object.assign(normalizedArgs, sel);
+    normalizedArgs.pollIntervalMs = pollIntervalMs;
+    normalizedArgs.waitTimeoutMs = waitTimeoutMs;
+  }
+
+  if (errors.length > 0) {
+    return { valid: false, errors };
+  }
+
+  return {
+    valid: true,
+    command: {
+      workerId,
+      action,
+      args: normalizedArgs,
+      timeoutMs,
+      expiresInMs,
+      idempotencyKey,
+      requiresConfirmation: Boolean(input.requiresConfirmation),
+    },
+  };
+}
