@@ -64,11 +64,11 @@ const getOrchestrator = (db, env) => {
 const ATAX_INTRO_DOCUMENTATION = {
   title: 'ATAX agent orientation',
   version: 4,
-  purpose: 'ATAX is a persistent state, multi-brain memory, and governance substrate. Supabase is canonical durable state; chat history is not canonical. ATAX never spawns, schedules, or hosts agents; agents are externally created transient workers.',
+  purpose: 'ATAX is a persistent state, multi-brain memory, governance, and quota-aware agent handoff substrate. Supabase is canonical durable state; chat history is not canonical. External MCP clients and ATAX-spawned agents (dispatched using available AI inference provider quota) finish WorkSockets in Working Brains; Persistent Brains are frozen and can be loaded into a Working Brain with Vision flows reset for repeated/scheduled execution.',
   architecture: {
     substrate: 'Supabase stores canonical systems, goals, tasks, dependencies, constraints, memories, skills, evidence, work priority and verification state. Chat history is not durable state.',
     multiBrain: 'Long-Term Brains are durable reusable context snapshots. Working Brains are persistent, user-named workspaces (each with a mandatory human-readable name and topic description) shared across MCP clients for a subject. Select the user-specified or high-confidence matching Working Brain, mount applicable Long-Term Brains into it, work there, and consolidate verified durable discoveries back into the appropriate Long-Term Brain.',
-    execution: 'Conversation retrieves relevant memories/context and responds without graph mutations. Planning creates or updates Visions, Goals, Tasks, dependencies, Workflows, acceptance criteria and verification requirements without claiming or executing WorkSockets. Work advances existing objectives through WorkSocket discovery, atomic claims, bounded execution/decomposition, evidence, independent verification and finalization. A direct task is Work targeting an existing Task, not a fourth modality. ATAX never spawns or schedules agents.',
+    execution: 'Conversation retrieves relevant memories/context and responds without graph mutations. Planning creates or updates Visions, Goals, Tasks, dependencies, Workflows, acceptance criteria and verification requirements without claiming or executing WorkSockets. Work advances existing objectives through WorkSocket discovery, atomic claims, bounded execution/decomposition, evidence, independent verification and finalization. A direct task is Work targeting an existing Task, not a fourth modality. ATAX can also spawn agents periodically or via handoff using available AI inference provider quota to finish open WorkSockets in Working Brains.',
   },
   firstContact: [
     'Inspect available Working Brains and resolve the authenticated MCP session-bound Working Brain before any context-bearing operation; never inherit a global active/default Brain.',
@@ -125,7 +125,7 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
     `# ATAX System Instructions for ${targetLabel}`,
     '',
     '## 1. What ATAX Is',
-    'ATAX is your persistent state, multi-brain memory, and governance substrate. Chat history is ephemeral; Supabase is the canonical durable source of truth. ATAX never spawns or schedules agents; agents are externally created transient workers.',
+    'ATAX is your persistent state, multi-brain memory, governance, and quota-aware agent handoff substrate. Chat history is ephemeral; Supabase is the canonical durable source of truth. External MCP clients and ATAX-spawned agents (dispatched using available AI inference provider quota) collaborate to finish WorkSockets in Working Brains; Persistent Brains are frozen snapshots that can be loaded into a Working Brain with Vision flows reset for repeated/scheduled runs.',
     '',
     '## 2. Persistent Working Brains (Workspaces) & Long-Term Brains',
     '- **Working Brains** are named topic workspaces. A Working Brain is bound explicitly to an authenticated principal plus MCP session/client identity; a new session must select independently. Never infer selection from a global active Brain or another agent.',
