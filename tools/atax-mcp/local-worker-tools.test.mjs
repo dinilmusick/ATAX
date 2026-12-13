@@ -874,6 +874,58 @@ test('GET /api/remote/downloads reports honest availability and macOS script fal
   assert.equal(byId.android.downloadUrl, null);
 });
 
+test('GET /api/remote/downloads resolves Android and iOS download URLs from dinilsmobileapps/apps manifests', async () => {
+  const { handleLocalWorkerRequest } = await import('./local-worker-routes.mjs');
+  const mockFetcher = async (url) => {
+    const s = String(url);
+    if (s.includes('raw.githubusercontent.com/test-mobile/apps/main/android-latest.json')) {
+      return new Response(
+        JSON.stringify({
+          versionCode: 2,
+          versionName: '1.0.1',
+          downloadUrl: 'https://github.com/test-mobile/apps/releases/download/v1.0.1/atax-remote-android.apk',
+          releaseNotes: 'Signed Android release',
+          sha256: 'abc123',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    if (s.includes('raw.githubusercontent.com/test-mobile/apps/main/ios-latest.json')) {
+      return new Response(
+        JSON.stringify({
+          version: '1.0.1',
+          buildNumber: 2,
+          downloadUrl: 'https://testflight.apple.com/join/example',
+          releaseNotes: 'iOS TestFlight build',
+          sha256: '',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    return new Response('Not Found', { status: 404 });
+  };
+  const env = {
+    ATAX_REMOTE_RELEASES_REPO: 'test-owner/atax-remote-test-mobile',
+    ATAX_MOBILE_APPS_REPO: 'test-mobile/apps',
+  };
+  const req = new Request('https://atax.local/api/remote/downloads', { method: 'GET' });
+  const res = await handleLocalWorkerRequest(req, env, mockFetcher);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.mobileRepository, 'test-mobile/apps');
+  assert.equal(body.mobileReleasesUrl, 'https://github.com/test-mobile/apps/releases');
+
+  const byId = Object.fromEntries(body.downloads.map((d) => [d.id, d]));
+  assert.equal(byId.android.available, true);
+  assert.equal(byId.android.downloadUrl, 'https://github.com/test-mobile/apps/releases/download/v1.0.1/atax-remote-android.apk');
+  assert.equal(byId.android.releasesUrl, 'https://github.com/test-mobile/apps/releases');
+  assert.equal(byId.android.sha256, 'abc123');
+
+  assert.equal(byId.ios.available, true);
+  assert.equal(byId.ios.downloadUrl, 'https://testflight.apple.com/join/example');
+  assert.equal(byId.ios.releasesUrl, 'https://github.com/test-mobile/apps/releases');
+});
+
 test('atax-local-worker fails git-checkout when git pull --ff-only cannot advance and supports detached SHA checkouts', async () => {
   const env = makeTestEnv();
   const handler = createHandler(fetch, async () => env);
