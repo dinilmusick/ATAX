@@ -62,6 +62,19 @@ ATAX **never spawns or schedules agents**. External systems (such as ChatGPT or 
 11. Commit WorkSocket results and verification evidence via `atax_commit_socket` (or release claim cleanly on unrecoverable blocker).
 12. Refresh context (`hydration_stage: "refresh"`) before picking up subsequent work.
 
+## WorkSocket Hierarchical Delegation, Append-Only Checkpoints & Context-Budget Continuation
+
+Six scoped operations under `atax_module_worksockets` implement the canonical external-only WorkSocket delegation and context-budget contract (`docs/work-socket-delegation-and-context-budget.md`) without adding new public MCP modules or parallel state tables:
+
+- **`atax_work_socket_delegation_inspect`** (`atax_module_worksockets`, `atax:read`): returns the WorkSocket snapshot, abstraction-level delegation guidance (Vision -> Goals, Goal -> Tasks, Task -> canonical atomisation), authoritative server-side context budget, latest checkpoint, and bounded `public.task_events` journal slice.
+- **`atax_work_socket_delegation_budget_check`** (`atax_module_worksockets`, `atax:read`): evaluates authoritative server-side context-budget usage (`<80%` continue, `>=80%` prepare checkpoint/handoff, hard limit stop admitting new context/output, unknown budget report unconfigured) combining `tools/socket-budget/index.mjs` conservative UTF-8 byte upper-bound accounting with optional native provider usage guards.
+- **`atax_work_socket_delegation_checkpoint`** (`atax_module_worksockets`, `atax:write`): validates active claim ownership and fencing token, then appends a structured progress checkpoint to `public.task_events` via `task_ledger_heartbeat_claim`.
+- **`atax_work_socket_delegation_handoff`** (`atax_module_worksockets`, `atax:write`): executes the fenced voluntary handoff lifecycle (validate claim -> persist checkpoint -> confirm persistence before releasing via `task_ledger_release_claim` -> return bounded external continuation envelope). Never releases on checkpoint failure; never marks ready for reassignment on unconfirmed release.
+- **`atax_work_socket_delegation_continuation`** (`atax_module_worksockets`, `atax:read`): hydrates bounded, lazy continuation context (relationships, latest checkpoint, bounded journal tail, completed/remaining work, findings, blockers, evidence references, acceptance criteria, dependencies, budget capacity, independent verification gate) with principal and Working Brain isolation.
+- **`atax_work_socket_former_lease_handoff`** (`atax_module_worksockets`, `atax:write`): records a lost-lease audit handoff via `task_ledger_record_handoff` strictly after lease loss; rejects active-claim callers so voluntary handoffs always use the fenced checkpoint + release lifecycle.
+
+> Note: ATAX never spawns, schedules, or hosts agents. Any legacy internal-agent handoff/attendance endpoints below are retained strictly for backward compatibility and are superseded by the external-agent continuation contract above.
+
 ## MCP WorkSocket Agent Handoff & Runnable Model Discovery
 
 Four scoped operations extend the existing 7-module surface without adding a new module or exposing un-fenced raw spawn/sweep endpoints:
