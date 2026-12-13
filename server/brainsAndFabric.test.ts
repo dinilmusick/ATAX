@@ -36,7 +36,8 @@ import {
   createCapabilityInStore,
   deleteCapabilityFromStore,
   getWorkingBrain,
-  getWorkingBrainActiveContext,
+  getWorkingBrainViewport,
+  jumpWorkingBrainViewport,
   reconcileScopeSemanticSpace,
   resolveBrainScopeKey,
   ejectWorkingBrain,
@@ -704,21 +705,22 @@ test('Working Brain MCP semantic space: creating a Vision immediately binds matc
     assert.ok(distVisionK8sAfter < distVisionK8sBefore, `expected wired capability to move closer (${distVisionK8sBefore} -> ${distVisionK8sAfter})`);
     assert.ok(distVisionFinanceAfter < distVisionFinanceBefore, `expected wired sticky note to move closer (${distVisionFinanceBefore} -> ${distVisionFinanceAfter})`);
 
-    // 3. Full Working Brain context injection into _cortex.workingBrain
-    const wbActiveCtx = getWorkingBrainActiveContext({ persist: false });
+    // 3. Focal-viewport Working Brain context injection into _cortex.workingBrain
+    const jumped = jumpWorkingBrainViewport({ nodeId: dogVision.id, targetId: dogVision.id, query: 'Dog Companion App' }, { persist: false });
+    const wbViewport = jumped.viewport || getWorkingBrainViewport({ persist: false });
     const cortex = buildCortexContextPush('atax_visual_domain_node_create', { title: 'Dog Companion App' }, {
       workingBrain: getWorkingBrain(),
-      workingBrainContext: wbActiveCtx,
+      viewportContext: wbViewport,
       brains: [],
       episodicHistoryCount: 0,
     });
     assert.ok(cortex?.workingBrain, '_cortex.workingBrain must be populated');
-    assert.equal(cortex.workingBrain.autoConnectProximity, true);
-    assert.ok(cortex.workingBrain.activeVisions.some((v: any) => v.id === dogVision.id && v.boundCapabilities.some((c: any) => c.slug === 'test-dog-trainer')));
-    assert.ok(cortex.workingBrain.activeMemories.some((m: any) => m.id === dogMemory.id));
-    assert.ok(cortex.workingBrain.activeRuleSets.some((r: any) => r.id === dogRuleSet.id));
-    assert.ok(cortex.workingBrain.voluntaryWires.length >= 3);
-    assert.ok(cortex.workingBrain.distortedTagRelations.length >= 1);
+    assert.equal(cortex.contextMode, 'focal_viewport');
+    assert.equal(cortex.workingBrain.viewport?.focus?.id, dogVision.id);
+    assert.ok(
+      (cortex.workingBrain.viewport?.neighbors || []).length >= 2,
+      'Focal viewport should expose wired neighbors around the focused Vision',
+    );
   } finally {
     deleteCapabilityFromStore('test-dog-trainer');
     deleteCapabilityFromStore('test-k8s-deployer');
