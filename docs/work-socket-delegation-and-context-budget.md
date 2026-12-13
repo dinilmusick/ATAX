@@ -1,6 +1,6 @@
 # WorkSocket Delegation and Context-Budget Contract
 
-Status: foundation contract and integration seam. Runtime wiring, durable journal adapter, and end-to-end verification remain follow-up work.
+Status: implemented and wired across the canonical MCP module surface (`atax_module_worksockets`), preemptive guidance, `atax_request` hydration, and Supabase task-ledger / socket-budget adapters. No new database migration is required.
 
 ## Purpose
 
@@ -64,7 +64,27 @@ The envelope contains the WorkSocket identity/level, latest checkpoint, bounded 
 
 The envelope is a handoff artifact, not an agent-dispatch command. The external orchestrator determines the next agent and supplies the envelope through its supported agent-creation mechanism.
 
-## Integration map for the completing agent
+## Implemented Runtime Surface
+
+All delegation and context-budget operations are exposed through the existing `atax_module_worksockets` MCP module (preserving the 7-module public surface):
+
+| Operation | Scope | Purpose |
+|---|---|---|
+| `atax_work_socket_delegation_inspect` | `atax:read` | Inspect a WorkSocket's abstraction level, delegation guidance, authoritative server-side budget snapshot, latest checkpoint, and bounded append-only journal slice. |
+| `atax_work_socket_delegation_budget_check` | `atax:read` | Evaluate authoritative server-side context budget (`socket_task_budgets` + `socket_usage_events` + `tools/socket-budget/index.mjs` UTF-8 upper-bound meter + optional native provider usage guard). Never trusts caller-supplied snapshots as authorization. |
+| `atax_work_socket_delegation_checkpoint` | `atax:write` | Persist an append-only structured progress checkpoint via canonical fenced `task_ledger_heartbeat_claim` (preserving all prior `public.task_events` entries and rejecting stale fencing tokens). |
+| `atax_work_socket_delegation_handoff` | `atax:write` | Execute the voluntary fenced handoff lifecycle: validate active claim -> persist checkpoint -> confirm persistence (never release on failure) -> release claim via `task_ledger_release_claim` (never mark ready for reassignment if release is unconfirmed) -> return bounded external continuation envelope. |
+| `atax_work_socket_delegation_continuation` | `atax:read` | Hydrate bounded, lazy continuation context for the next externally created agent (parent/child relationships, socket snapshot, latest checkpoint, bounded journal tail, completed/remaining work, findings, blockers, evidence references, acceptance criteria, dependencies, budget usage/remaining capacity, and independent-verification gate) with strict principal and Working Brain isolation. |
+| `atax_work_socket_former_lease_handoff` | `atax:write` | Record a bounded append-only lost-lease handoff note via `task_ledger_record_handoff` strictly when the caller's lease has been lost (rejects active-claim misuse with `active_claim_use_fenced_checkpoint`). |
+
+### Deterministic Guidance Wiring
+
+- `tools/atax-mcp/preemptive-guidance.mjs` composes deterministic `delegationGuidance` via `buildDelegationGuidance` on `atax_upsert_node`, `atax_claim_socket`, `atax_commit_socket`, `atax_query_graph`, `atax_work_socket_discover`, `atax_request`, `atax_work_socket_upsert`, `atax_visual_vision_create`, `atax_visual_goal_create`, `atax_visual_domain_node_create`, and all 6 delegation operations.
+- `tools/atax-mcp/request-orchestration.mjs` attaches `delegation_guidance` to `atax_request` responses aligned with PR #1968's Conversation / Planning / Work three-modality boundaries.
+- `tools/atax-mcp/worker.mjs` registers the 6 delegation operations and reconciles `ATAX_INTRO_DOCUMENTATION`, `DUAL_MODALITY_INSTRUCTIONS`, and `buildClientSystemPrompt` with the external-only agent architecture.
+- Canonical Supabase RPCs (`task_ledger_check_claim`, `task_ledger_heartbeat_claim`, `task_ledger_release_claim`, `task_ledger_record_handoff`) and tables (`public.task_events`, `public.socket_task_budgets`, `public.socket_usage_events`, `public.socket_overflow_reports`) are reused directly; no new database migration or parallel table is introduced.
+
+## Integration map
 
 1. Integrate shared/work-socket-delegation-contract.mjs with the canonical action-aware preemptive guidance and atax_request hydration. Keep this deterministic contextual guidance separate from opportunistic tips.
 2. Reconcile with PR #1968's Conversation/Planning/Work boundary and external-only transient-agent rule. Do not restore legacy autoDecompose, internal agent handoff, waitUntil LLM dispatch, or periodic agent scheduling behavior.
