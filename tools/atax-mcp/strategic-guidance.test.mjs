@@ -49,7 +49,7 @@ test('initialize advertises Focal Viewport exploration, Assisted Parallel Delega
   assert.match(response.result.instructions, /FIRST CONTACT/i);
   assert.match(response.result.instructions, /Working Brain/i);
   assert.match(response.result.instructions, /atax_visual_brain_viewport_get/i);
-  assert.match(response.result.instructions, /atax_work_socket_agent_handoff/i);
+  assert.match(response.result.instructions, /HIERARCHICAL DELEGATION/i);
   assert.match(response.result.instructions, /progressive disclosure/i);
   assert.doesNotMatch(response.result.instructions, /atax_domain_space_wake/);
   assert.doesNotMatch(response.result.instructions, /atax_domain_space_context_pack/);
@@ -180,7 +180,7 @@ test('proactive brainActions emit record_failure on errors and focal viewport st
     {},
     {},
   );
-  assert.equal(visionGuidance.modality, 'assisted_parallel_delegation');
-  assert.equal(visionGuidance.recommendedNextCalls[0].tool, 'atax_work_socket_agent_handoff');
-  assert.equal(visionGuidance.recommendedNextCalls[0].argumentsHint.executionMode, 'immediate_background');
+  assert.equal(visionGuidance.modality, 'hierarchical_delegation');
+  assert.equal(visionGuidance.recommendedNextCalls[0].tool, 'atax_work_socket_agent_journal_append');
+  assert.equal(visionGuidance.recommendedNextCalls[0].argumentsHint.socket_type, 'vision');
 });
