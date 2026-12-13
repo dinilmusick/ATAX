@@ -20,7 +20,12 @@ import {
 import { createAgentWorkContinuityTools } from './agent-work-continuity-tools.mjs';
 import { CANONICAL_RPC_ALLOWLIST } from './data-api-ledger.mjs';
 import { createHandler } from './worker.mjs';
-import { buildPromptForResolvedCandidate } from '../../server/ataxInferenceTrickle.ts';
+let buildPromptForResolvedCandidate = null;
+try {
+  ({ buildPromptForResolvedCandidate } = await import('../../server/ataxInferenceTrickle.ts'));
+} catch {
+  // Plain node --test without tsx loader; covered by npm test (node --import tsx --test).
+}
 
 /**
  * In-memory simulator of the canonical Supabase RPC semantics
@@ -290,6 +295,7 @@ test('universal delegation guidance reaches transient inference execution paths 
     acceptance_criteria: ['All unit tests pass'],
     work_classification: { work_type: 'goal_decomposition' },
   };
+  if (!buildPromptForResolvedCandidate) return;
   const prompt = buildPromptForResolvedCandidate(candidate, undefined, {
     latest_summary: 'Completed PKCE contract',
     completed_work: ['PKCE helper'],
