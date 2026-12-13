@@ -392,11 +392,16 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
   const selfOrigin = url.origin.startsWith('https://') ? url.origin.replace(/\/+$/, '') : '';
 
   try {
-    // Public ATAX Remote client download catalog (hosted on dinilsdesktopapps/atax-remote-apps Releases)
+    // Public ATAX Remote client download catalog (desktop/CLI on ATAX Releases; mobile APKs/IPAs on dinilsmobileapps/apps)
     if (req.method === 'GET' && url.pathname === '/api/local-workers/downloads') {
       const repo = String(env?.ATAX_REMOTE_RELEASES_REPO || 'dinilmusick/ATAX').trim();
+      const mobileRepo = String(env?.ATAX_MOBILE_APPS_REPO || 'dinilsmobileapps/apps').trim();
       const baseDownloadUrl = `https://github.com/${repo}/releases/latest/download`;
       const releasesUrl = `https://github.com/${repo}/releases`;
+      const mobilePortalUrl = `https://github.com/${mobileRepo}`;
+      const mobileReleasesUrl = `https://github.com/${mobileRepo}/releases`;
+      const androidManifestUrl = `https://raw.githubusercontent.com/${mobileRepo}/main/android-latest.json`;
+      const iosManifestUrl = `https://raw.githubusercontent.com/${mobileRepo}/main/ios-latest.json`;
       const now = Date.now();
       const cached = remoteDownloadsCache.get(repo);
 
@@ -405,27 +410,31 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       let releaseChecked = false;
       let releaseAssets = new Map();
 
+      const ghCandidates = listVaultGithubCandidates(env);
+      const ghToken = String(env?.GITHUB_TOKEN || ghCandidates[0]?.token || '').trim();
+      const ghHeaders = {
+        accept: 'application/vnd.github+json',
+        'user-agent': 'ATAX-MCP-Server',
+      };
+      if (ghToken) {
+        ghHeaders.authorization = `Bearer ${ghToken}`;
+      }
+      const makeFetchOpts = (headers) => {
+        const opts = { headers };
+        if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+          opts.signal = AbortSignal.timeout(4000);
+        }
+        return opts;
+      };
+
       if (cached && now - cached.fetchedAt < REMOTE_DOWNLOADS_CACHE_TTL_MS) {
         latestVersion = cached.latestVersion;
         publishedAt = cached.publishedAt;
         releaseChecked = cached.releaseChecked;
         releaseAssets = new Map(cached.releaseAssets);
       } else {
-        const ghCandidates = listVaultGithubCandidates(env);
-        const ghToken = String(env?.GITHUB_TOKEN || ghCandidates[0]?.token || '').trim();
-        const headers = {
-          accept: 'application/vnd.github+json',
-          'user-agent': 'ATAX-MCP-Server',
-        };
-        if (ghToken) {
-          headers.authorization = `Bearer ${ghToken}`;
-        }
         try {
-          const fetchOpts = { headers };
-          if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
-            fetchOpts.signal = AbortSignal.timeout(4000);
-          }
-          const resp = await fetcher(`https://api.github.com/repos/${repo}/releases/latest`, fetchOpts);
+          const resp = await fetcher(`https://api.github.com/repos/${repo}/releases/latest`, makeFetchOpts(ghHeaders));
           if (resp && resp.ok) {
             const data = await resp.json();
             releaseChecked = true;
@@ -452,6 +461,46 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         } catch {
           // Keep conservative fallback below so unpublished binaries never 404
         }
+      }
+
+      // Fetch public mobile manifests + releases from dinilsmobileapps/apps
+      const mobileCacheKey = `mobile:${mobileRepo}`;
+      const cachedMobile = remoteDownloadsCache.get(mobileCacheKey);
+      let mobileState = null;
+      if (cachedMobile && now - cachedMobile.fetchedAt < REMOTE_DOWNLOADS_CACHE_TTL_MS) {
+        mobileState = cachedMobile.state;
+      } else {
+        const fetchJsonSafe = async (targetUrl, headers) => {
+          try {
+            const resp = await fetcher(targetUrl, makeFetchOpts(headers));
+            if (resp && resp.ok) return await resp.json();
+          } catch {
+            // ignore
+          }
+          return null;
+        };
+        const rawHeaders = { accept: 'application/json', 'user-agent': 'ATAX-MCP-Server' };
+        const [androidManifest, iosManifest, mobileLatestRelease] = await Promise.all([
+          fetchJsonSafe(androidManifestUrl, rawHeaders),
+          fetchJsonSafe(iosManifestUrl, rawHeaders),
+          fetchJsonSafe(`https://api.github.com/repos/${mobileRepo}/releases/latest`, ghHeaders),
+        ]);
+        const mobileReleaseAssets = Array.isArray(mobileLatestRelease?.assets)
+          ? mobileLatestRelease.assets
+              .filter((a) => a?.name && a?.browser_download_url)
+              .map((a) => ({
+                name: String(a.name),
+                url: String(a.browser_download_url),
+                size: typeof a.size === 'number' ? a.size : null,
+              }))
+          : [];
+        mobileState = {
+          androidManifest: androidManifest && typeof androidManifest === 'object' ? androidManifest : null,
+          iosManifest: iosManifest && typeof iosManifest === 'object' ? iosManifest : null,
+          releaseTag: mobileLatestRelease?.tag_name ? String(mobileLatestRelease.tag_name) : null,
+          releaseAssets: mobileReleaseAssets,
+        };
+        remoteDownloadsCache.set(mobileCacheKey, { fetchedAt: now, state: mobileState });
       }
 
       const resolveAsset = (filename, { allowUncheckedFallback = false } = {}) => {
@@ -482,14 +531,43 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
 
       const cliAsset = resolveAsset('install-atax-remote.sh', { allowUncheckedFallback: true });
       const macosAsset = resolveAsset('ATAX-Remote-macOS.zip');
-      const androidAsset = resolveAsset('ATAX-Remote-Android.apk');
+      const legacyAndroidAsset = resolveAsset('ATAX-Remote-Android.apk');
       const cliUrl = cliAsset.downloadUrl || `${baseDownloadUrl}/install-atax-remote.sh`;
       const cliCommand = `curl -fsSL ${cliUrl} | bash`;
+
+      const androidManifest = mobileState?.androidManifest || null;
+      const iosManifest = mobileState?.iosManifest || null;
+      const mobileAssets = Array.isArray(mobileState?.releaseAssets) ? mobileState.releaseAssets : [];
+      const mobileApkAsset = mobileAssets.find((a) => /\.apk$/i.test(a.name)) || null;
+      const mobileIpaAsset = mobileAssets.find((a) => /\.ipa$/i.test(a.name)) || null;
+
+      const manifestAndroidUrl = typeof androidManifest?.downloadUrl === 'string' && /^https?:\/\//i.test(androidManifest.downloadUrl.trim())
+        ? androidManifest.downloadUrl.trim()
+        : null;
+      const androidDownloadUrl = manifestAndroidUrl || mobileApkAsset?.url || legacyAndroidAsset.downloadUrl || null;
+      const androidAvailable = Boolean(androidDownloadUrl);
+      const androidFilename = mobileApkAsset?.name || 'atax-remote-android.apk';
+      const androidVersion = androidManifest?.versionName ? String(androidManifest.versionName) : (mobileState?.releaseTag || null);
+      const androidSha256 = typeof androidManifest?.sha256 === 'string' && androidManifest.sha256.trim() ? androidManifest.sha256.trim() : null;
+      const androidReleaseNotes = typeof androidManifest?.releaseNotes === 'string' && androidManifest.releaseNotes.trim() ? androidManifest.releaseNotes.trim() : null;
+
+      const manifestIosUrl = typeof iosManifest?.downloadUrl === 'string' && /^https?:\/\//i.test(iosManifest.downloadUrl.trim())
+        ? iosManifest.downloadUrl.trim()
+        : null;
+      const iosDownloadUrl = manifestIosUrl || mobileIpaAsset?.url || null;
+      const iosAvailable = Boolean(iosDownloadUrl);
+      const iosFilename = mobileIpaAsset?.name || 'atax-remote-ios.ipa';
+      const iosVersion = iosManifest?.version ? String(iosManifest.version) : (mobileState?.releaseTag || null);
+      const iosSha256 = typeof iosManifest?.sha256 === 'string' && iosManifest.sha256.trim() ? iosManifest.sha256.trim() : null;
+      const iosReleaseNotes = typeof iosManifest?.releaseNotes === 'string' && iosManifest.releaseNotes.trim() ? iosManifest.releaseNotes.trim() : null;
 
       return json({
         ok: true,
         repository: repo,
         releasesUrl,
+        mobileRepository: mobileRepo,
+        mobilePortalUrl,
+        mobileReleasesUrl,
         latestVersion,
         publishedAt,
         releaseChecked,
@@ -504,6 +582,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
               ? 'Native menu bar app · Auto-starts daemon · Shows active hosted apps'
               : 'Install via the macOS shell script while the prebuilt .app bundle is pending release',
             ...macosAsset,
+            releasesUrl,
             ...(!macosAsset.available
               ? {
                   fallbackDownloadUrl: cliUrl,
@@ -527,19 +606,58 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
             id: 'android',
             platform: 'Android',
             title: 'Android App (APK)',
-            badge: 'Android 8.0+',
-            subtitle: androidAsset.available
-              ? 'Native Android ATAX Remote client · Direct APK install'
-              : 'Native Android APK build is not yet published in GitHub Releases',
-            ...androidAsset,
-            ...(!androidAsset.available
+            badge: androidVersion ? `Android 8.0+ · v${androidVersion}` : 'Android 8.0+',
+            subtitle: androidAvailable
+              ? `Native Android ATAX Remote client · Published in ${mobileRepo}`
+              : `Public mobile release channel hosted in ${mobileRepo}`,
+            filename: androidFilename,
+            downloadUrl: androidDownloadUrl,
+            sizeBytes: mobileApkAsset?.size ?? legacyAndroidAsset.sizeBytes ?? null,
+            available: androidAvailable,
+            repository: mobileRepo,
+            portalUrl: mobilePortalUrl,
+            releasesUrl: mobileReleasesUrl,
+            manifestUrl: androidManifestUrl,
+            ...(androidVersion ? { version: androidVersion } : {}),
+            ...(androidSha256 ? { sha256: androidSha256 } : {}),
+            ...(!androidAvailable
               ? {
-                  unavailableReason: `Android APK is not published in ${latestVersion} yet.`,
+                  unavailableReason:
+                    androidReleaseNotes || `Signed Android APK is pending release in ${mobileRepo}.`,
                 }
               : {}),
             steps: [
-              'Download the APK onto your Android phone or tablet.',
-              'Open the APK to install (allow installs from your browser if prompted).',
+              `Download the signed APK directly (or from ${mobileRepo} Releases).`,
+              'Open the APK on your Android device to install (enable Install unknown apps if prompted).',
+              'Launch ATAX Remote and pair with your ATAX server.',
+            ],
+          },
+          {
+            id: 'ios',
+            platform: 'iOS',
+            title: 'iOS App (IPA / TestFlight)',
+            badge: iosVersion ? `iOS · v${iosVersion}` : 'iOS',
+            subtitle: iosAvailable
+              ? `Native iOS ATAX Remote client · Published in ${mobileRepo}`
+              : `Public mobile release channel hosted in ${mobileRepo}`,
+            filename: iosFilename,
+            downloadUrl: iosDownloadUrl,
+            sizeBytes: mobileIpaAsset?.size ?? null,
+            available: iosAvailable,
+            repository: mobileRepo,
+            portalUrl: mobilePortalUrl,
+            releasesUrl: mobileReleasesUrl,
+            manifestUrl: iosManifestUrl,
+            ...(iosVersion ? { version: iosVersion } : {}),
+            ...(iosSha256 ? { sha256: iosSha256 } : {}),
+            ...(!iosAvailable
+              ? {
+                  unavailableReason:
+                    iosReleaseNotes || `iOS build / TestFlight link is pending release in ${mobileRepo}.`,
+                }
+              : {}),
+            steps: [
+              `Install via TestFlight or download the .ipa from ${mobileRepo} Releases when published.`,
               'Launch ATAX Remote and pair with your ATAX server.',
             ],
           },
@@ -550,6 +668,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
             badge: 'Bash / systemd / launchd',
             subtitle: 'One-command installer for Linux servers, Raspberry Pi, or headless macOS',
             ...cliAsset,
+            releasesUrl,
             cliCommand,
             steps: [
               'Run the one-line installer in your terminal or download the script.',
