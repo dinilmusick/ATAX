@@ -16,6 +16,7 @@ import com.atax.localworker.MainActivity
 import com.atax.localworker.R
 import com.atax.localworker.config.WorkerConfigStore
 import com.atax.localworker.model.WorkerRuntimeStatus
+import com.atax.localworker.model.AndroidAutomationUiState
 import com.atax.localworker.model.WorkerSnapshot
 import com.atax.localworker.worker.WorkerRuntimeCoordinator
 import kotlinx.coroutines.CoroutineScope
@@ -24,6 +25,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class AtaxWorkerService : Service() {
@@ -42,6 +44,10 @@ class AtaxWorkerService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_STOP_AUTOMATION -> {
+                WorkerServiceController.stopAutomation(this)
+                return START_STICKY
+            }
             ACTION_GRACEFUL_STOP -> {
                 WorkerServiceController.cancelPairing()
                 val active = coordinator
@@ -130,8 +136,10 @@ class AtaxWorkerService : Service() {
 
         notificationJob?.cancel()
         notificationJob = serviceScope.launch {
-            activeCoord.snapshot.collectLatest { snap ->
-                mgr.notify(NOTIFICATION_ID, buildNotification(snap))
+            combine(activeCoord.snapshot, WorkerServiceController.automationState) { snap, auto ->
+                snap to auto
+            }.collectLatest { (snap, auto) ->
+                mgr.notify(NOTIFICATION_ID, buildNotification(snap, auto))
             }
         }
 
@@ -158,7 +166,10 @@ class AtaxWorkerService : Service() {
         }
     }
 
-    private fun buildNotification(snapshot: WorkerSnapshot): Notification {
+    private fun buildNotification(
+        snapshot: WorkerSnapshot,
+        automation: AndroidAutomationUiState = WorkerServiceController.automationState.value,
+    ): Notification {
         val openAppIntent = PendingIntent.getActivity(
             this,
             0,
@@ -173,7 +184,14 @@ class AtaxWorkerService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val subtitle = when (snapshot.status) {
+        val stopAutomationIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, AtaxWorkerService::class.java).apply { action = ACTION_STOP_AUTOMATION },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val baseStatus = when (snapshot.status) {
             WorkerRuntimeStatus.RUNNING_JOB ->
                 "Running ${snapshot.currentRepoName ?: snapshot.currentJobId ?: "job"}${snapshot.currentStepName?.let { " · $it" } ?: ""}"
             WorkerRuntimeStatus.DRAINING ->
@@ -182,8 +200,18 @@ class AtaxWorkerService : Service() {
                 "Listening via Realtime SSE (${snapshot.activeServerUrl ?: "connected"})"
             else -> snapshot.status.label
         }
+        val automationSuffix = when {
+            automation.activeAction != null ->
+                "Automation active: ${automation.activeAction}"
+            automation.automationStoppedByUser ->
+                "Automation paused by user"
+            automation.accessibilityEnabled && automation.accessibilityServiceRunning ->
+                "Accessibility automation enabled"
+            else -> null
+        }
+        val subtitle = listOfNotNull(baseStatus, automationSuffix).joinToString(" · ")
 
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_worker_notify)
             .setContentTitle("ATAX Worker · ${snapshot.workerId.ifBlank { "Android" }}")
             .setContentText(subtitle)
@@ -192,7 +220,10 @@ class AtaxWorkerService : Service() {
             .setOnlyAlertOnce(true)
             .setContentIntent(openAppIntent)
             .addAction(0, "Graceful Stop", stopIntent)
-            .build()
+        if ((automation.accessibilityEnabled || automation.activeAction != null) && !automation.automationStoppedByUser) {
+            builder.addAction(0, "Stop Automation", stopAutomationIntent)
+        }
+        return builder.build()
     }
 
     private fun createNotificationChannel() {
@@ -231,6 +262,7 @@ class AtaxWorkerService : Service() {
         const val ACTION_PAIR = "com.atax.localworker.action.PAIR"
         const val ACTION_GRACEFUL_STOP = "com.atax.localworker.action.GRACEFUL_STOP"
         const val ACTION_FORCE_STOP = "com.atax.localworker.action.FORCE_STOP"
+        const val ACTION_STOP_AUTOMATION = "com.atax.localworker.action.STOP_AUTOMATION"
         private const val CHANNEL_ID = "atax_worker_channel"
         private const val NOTIFICATION_ID = 4201
     }
