@@ -19,6 +19,12 @@ test("rejects credential-bearing checkpoint fields", () => {
   }), false);
 });
 
+test("rejects URLs that could persist authentication material", () => {
+  assert.equal(isSafeBrowserCheckpoint({ url: "https://example.com/callback?access_token=secret" }), false);
+  assert.equal(isSafeBrowserCheckpoint({ url: "https://user:pass@example.com/" }), false);
+  assert.equal(isSafeBrowserCheckpoint({ url: "https://example.com/#session-secret" }), false);
+});
+
 test("rejects unbounded or malformed checkpoint values", () => {
   assert.equal(isSafeBrowserCheckpoint({ url: "x".repeat(4097) }), false);
   assert.equal(isSafeBrowserCheckpoint({ url: "https://example.com", workflowState: { nested: {} } }), false);
