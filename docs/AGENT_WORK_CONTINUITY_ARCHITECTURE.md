@@ -6,9 +6,13 @@
 
 Keep every agent at its assigned abstraction level while making delegation, bounded context use, and cross-agent continuity the default ATAX operating pattern. A coordinator may establish a Vision, delegate its Goals, and continue shaping the larger plan. Goal-level agents define strategy and acceptance criteria, then delegate Tasks. Task-level agents complete bounded leaf work and report when the parent Goal needs additional sibling Tasks.
 
-## Lifecycle boundary
+## Agent Spawning, Working Brains & Persistent Brains
 
-ATAX is the durable work substrate, not an agent host or scheduler. Agents are created externally by ChatGPT, IDE, or orchestrator runtimes. ATAX must never spawn, schedule, or keep resident agents. ATAX exposes structured delegation guidance and a durable handoff packet that an external host may use to route or instantiate an agent. A handoff request is not proof that an agent was spawned.
+ATAX supports both externally invoked MCP clients (ChatGPT, Gemini, IDEs, etc.) **and** ATAX-spawned agents driven by available quota/usage across configured AI inference providers:
+
+- **Periodic & handoff-driven spawning**: ATAX spawns agents via `atax_work_socket_agent_handoff` and `atax_work_socket_periodic_attend` (using available inference-provider quota) to complete open WorkSockets left by MCP clients inside **Working Brains (temporary brains)**.
+- **Frozen Persistent Brains & repeatable Vision flows**: A **Persistent Brain** is frozen and all work inside its sockets is considered complete. Loading a Persistent Brain into a **Working Brain (temporary brain)** allows resetting its Vision flows to incomplete so the entire Vision flow can be executed again (including on a schedule).
+- **Continuity across both external and ATAX-spawned agents**: Append-only WorkSocket journals, per-run token budgets, and handoff envelopes ensure any agent (external MCP client or ATAX-spawned inference agent) can pick up unfinished work cleanly without repeating verified steps.
 
 ## Existing infrastructure reused
 
