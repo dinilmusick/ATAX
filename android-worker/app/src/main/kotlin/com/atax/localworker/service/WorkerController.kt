@@ -23,6 +23,7 @@ import com.atax.localworker.model.EnrollApprovedEvent
 import com.atax.localworker.model.EnrollStartRequest
 import com.atax.localworker.model.FleetResponse
 import com.atax.localworker.model.AndroidAppInstallEvent
+import com.atax.localworker.model.AndroidAutomationUiState
 import com.atax.localworker.model.PairingState
 import com.atax.localworker.model.PendingAppInstallState
 import com.atax.localworker.model.RemoteMessageDto
@@ -34,7 +35,9 @@ import com.atax.localworker.network.OkHttpAtaxWorkerApiClient
 import com.atax.localworker.worker.DeviceRuntimeProfile
 import com.atax.localworker.worker.ApkInstaller
 import com.atax.localworker.worker.JobRunner
+import com.atax.localworker.worker.AndroidAutomationExecutor
 import com.atax.localworker.worker.WorkerRuntimeCoordinator
+import com.atax.localworker.network.WorkerApiClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -62,6 +65,16 @@ object WorkerServiceController {
 
     private val _pendingAppInstall = MutableStateFlow<PendingAppInstallState?>(null)
     val pendingAppInstall: StateFlow<PendingAppInstallState?> = _pendingAppInstall.asStateFlow()
+
+    private val _automationState = MutableStateFlow(AndroidAutomationUiState())
+    val automationState: StateFlow<AndroidAutomationUiState> = _automationState.asStateFlow()
+
+    @Volatile
+    private var automationExecutorRef: AndroidAutomationExecutor? = null
+    @Volatile
+    private var activeApiClientRef: WorkerApiClient? = null
+    @Volatile
+    private var activeWorkerIdRef: String = ""
 
     private val messageExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "atax-messages").apply { isDaemon = true }
@@ -96,7 +109,7 @@ object WorkerServiceController {
             .filter { it.isNotBlank() }
             .joinToString(" ")
             .ifBlank { "Android Device" }
-        val capabilities = JobRunner.detectCapabilities()
+        val capabilities = (JobRunner.detectCapabilities() + listOf("android_automation", "rich_messages", "accessibility_opt_in")).distinct()
         val metadata = buildJsonObject {
             put("deviceModel", manufacturerModel)
             put("androidSdk", Build.VERSION.SDK_INT)
@@ -338,6 +351,60 @@ object WorkerServiceController {
         _pairingState.value = PairingState()
     }
 
+    fun getOrCreateAutomationExecutor(context: Context): AndroidAutomationExecutor {
+        automationExecutorRef?.let { return it }
+        val appCtx = context.applicationContext
+        val created = AndroidAutomationExecutor(
+            context = appCtx,
+            workerIdProvider = { activeWorkerIdRef.ifBlank { WorkerConfigStore(appCtx).load().workerId } },
+            apiProvider = {
+                activeApiClientRef ?: run {
+                    val cfg = WorkerConfigStore(appCtx).load()
+                    if (cfg.token.isBlank()) null
+                    else OkHttpAtaxWorkerApiClient(
+                        initialUrls = cfg.serverUrls.ifEmpty { DEFAULT_ATAX_FLEET_URLS },
+                        tokenProvider = { WorkerConfigStore(appCtx).load().token },
+                    )
+                }
+            },
+            onActivityLog = { msg ->
+                _snapshot.value = _snapshot.value.copy(
+                    logs = (_snapshot.value.logs + "[automation] $msg").takeLast(200),
+                )
+            },
+        )
+        automationExecutorRef = created
+        _automationState.value = created.uiState.value
+        // Mirror updates into controller StateFlow
+        Executors.newSingleThreadExecutor { r -> Thread(r, "atax-auto-state").apply { isDaemon = true } }.execute {
+            kotlinx.coroutines.runBlocking {
+                created.uiState.collect { st -> _automationState.value = st }
+            }
+        }
+        return created
+    }
+
+    fun refreshAutomationState(context: Context) {
+        val exec = getOrCreateAutomationExecutor(context)
+        exec.refreshLocalStatus()
+        exec.reportCapabilitiesAsync()
+    }
+
+    fun stopAutomation(context: Context) {
+        getOrCreateAutomationExecutor(context).stopAutomationByUser()
+    }
+
+    fun resumeAutomation(context: Context) {
+        getOrCreateAutomationExecutor(context).resumeAutomation()
+    }
+
+    fun resolvePendingConfirmation(context: Context, commandId: String, approved: Boolean) {
+        getOrCreateAutomationExecutor(context).resolvePendingConfirmation(commandId, approved)
+    }
+
+    fun launchInstalledAppLocally(context: Context, packageName: String): Result<String> =
+        getOrCreateAutomationExecutor(context).launchInstalledAppLocally(packageName)
+
     internal fun createOrGetCoordinator(
         context: Context,
         onStopped: () -> Unit,
@@ -349,6 +416,9 @@ object WorkerServiceController {
             initialUrls = config.serverUrls,
             tokenProvider = { WorkerConfigStore(appCtx).load().token },
         )
+        activeApiClientRef = apiClient
+        activeWorkerIdRef = config.workerId
+        val autoExec = getOrCreateAutomationExecutor(appCtx)
         val jobRunner = JobRunner { url, onStream -> apiClient.downloadBytes(url, onStream) }
         val created = WorkerRuntimeCoordinator(
             config = config,
@@ -365,6 +435,20 @@ object WorkerServiceController {
             },
             onAndroidAppInstall = { event ->
                 handleIncomingAppInstall(appCtx, event)
+            },
+            onAndroidAutomationCommand = { cmd ->
+                autoExec.enqueueCommand(cmd)
+            },
+            onRealtimeConnected = {
+                autoExec.reportCapabilitiesAsync()
+                messageExecutor.execute {
+                    runCatching {
+                        val pending = apiClient.listAndroidCommands(config.workerId, pendingOnly = true, limit = 20)
+                        for (cmd in pending.commands.reversed()) {
+                            autoExec.enqueueCommand(cmd)
+                        }
+                    }
+                }
             },
         )
         coordinator = created
