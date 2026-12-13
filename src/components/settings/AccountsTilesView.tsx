@@ -21,6 +21,7 @@ import { DndTileGrid, SortableTile } from '../DndTileGrid';
 import { ServiceBrandIcon } from '../ServiceBrandIcon';
 import { Button } from '../ui/Button';
 import { SelectInput, Surface, TextInput } from '../ui/Surface';
+import { AccountGroupsPanel } from './AccountGroupsPanel';
 
 interface AccountsTilesViewProps {
   accounts: ProviderAccountSummary[];
@@ -206,6 +207,7 @@ export function AccountsTilesView({
 
   return (
     <div className="space-y-4">
+      <AccountGroupsPanel />
       {loadingAccounts && (
         <div className="flex items-center justify-end">
           <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#8F7B70]" />
