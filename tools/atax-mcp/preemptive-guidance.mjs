@@ -8,7 +8,7 @@
  */
 
 export const DUAL_MODALITY_INSTRUCTIONS =
-  'ATAX is persistent state, focal-viewport multi-brain memory, and governance with assisted internal background agents. Supabase is the canonical durable substrate; chat history is not canonical. ' +
+  'ATAX is persistent state, focal-viewport multi-brain memory, and governance for external agents (ATAX never spawns or schedules agents). Supabase is the canonical durable substrate; chat history is not canonical. ' +
   'FIRST CONTACT & WORKSPACE SELECTION: Working Brains are persistent, user-named workspaces (each with a mandatory human-readable name and topic description) shared across MCP clients. On connect or first contact, inspect available Working Brains (via _cortex.availableWorkingBrains or atax_visual_brain_working_list). If the user has not specified which Working Brain to use, ask the user which workspace to use—unless you can determine with high confidence from their prompt which Working Brain matches (in which case state it and select it via atax_visual_brain_working_select). Use atax_client_system_prompt_get when the user wants a copy-pasteable system prompt for their client. ' +
   'FOCAL VIEWPORT EXPLORATION (SOLE BRAIN CONTEXT MECHANISM): Full-brain retrieval is disabled. Long-Term Brains are lazy-mounted by reference (zero node copying). Every non-meta MCP tool response includes a compact focal viewport (`_cortex.contextMode: "focal_viewport"`, `_cortex.workingBrain.viewport`) showing only the current focal node, 1-hop neighbors, local guardrails, and back/forward trail. Navigate the brain step-by-step using `atax_visual_brain_viewport_get`, `atax_visual_brain_viewport_jump`, `atax_visual_brain_viewport_step`, `atax_visual_brain_viewport_back`, and `atax_visual_brain_viewport_forward`. ' +
   'HIERARCHICAL DELEGATION & CONTINUITY: Stay at the abstraction level of the assigned WorkSocket. Vision owners define outcomes and delegate Goals; Goal owners define strategy/acceptance and delegate Tasks; Task owners complete bounded leaf work and request sibling Task decomposition from the parent Goal if oversized. Prefer selective parallel delegation when work is separable, dependencies/acceptance are explicit, and coordination cost is justified. ATAX never spawns or schedules agents: use the returned delegation guidance and handoff packet with the external agent host. Before releasing or exhausting context, append a durable WorkSocket journal checkpoint containing completed work, remaining work, findings, blockers, usage and next action. The next agent must read the journal and acquire the canonical atomic claim before execution. At the per-agent/per-WorkSocket context budget warning threshold, prepare handoff; at exhaustion, stop new execution, checkpoint and release the claim. Preserve independent verification. ' +
@@ -469,17 +469,17 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
     if (level === 'vision' || level === 'goal') {
       const childLabel = level === 'vision' ? 'Goals' : 'Tasks';
       return {
-        modality: 'assisted_parallel_delegation',
-        systemNotice: `${level.toUpperCase()} "${node.title || node.nodeKey}" saved. Assisted Parallel Delegation: spawn an internal ATAX background agent via atax_work_socket_agent_handoff to decompose it into ${childLabel} while you immediately move forward to lay down your next Vision/Goal.`,
+        modality: 'hierarchical_delegation',
+        systemNotice: `${level.toUpperCase()} "${node.title || node.nodeKey}" saved. Stay at the ${level} level and selectively delegate separable ${childLabel} through your external agent host (ATAX never spawns or schedules agents). Record a durable journal checkpoint before handoff or release.`,
         recommendedNextCalls: [
           {
-            tool: 'atax_work_socket_agent_handoff',
-            reason: `Delegate decomposition of this ${level} into child ${childLabel} to an internal ATAX agent in the background so you can move on to the next Vision/Goal in parallel.`,
+            tool: 'atax_work_socket_agent_journal_append',
+            reason: `Record durable ${level} scope, acceptance criteria, and recommended next action so an external agent can resume or decompose ${childLabel} safely.`,
             argumentsHint: {
-              socketType: level,
-              ...(node.id ? { socketId: node.id } : {}),
-              executionMode: 'immediate_background',
-              modelSelection: { selectionStrategy: 'auto_best_fit' },
+              socket_type: level,
+              ...(node.id ? { socket_id: node.id } : {}),
+              event_type: 'handoff_prepared',
+              status: 'ready_for_handoff',
             },
           },
           { tool: 'atax_query_graph', reason: 'Inspect node tree, decomposition status, and rolled-up progress.' },
@@ -606,32 +606,22 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
       const title = createdNode.title || args?.title || createdNode.id || inferredKind;
       const socketId = createdNode.socket_id || createdNode.socketId || createdNode.id || args?.socket_id || args?.socketId || undefined;
       return {
-        modality: 'assisted_parallel_delegation',
-        systemNotice: `Created ${inferredKind} "${title}". Assisted Parallel Delegation: hand this ${inferredKind} off to an internal ATAX agent via atax_work_socket_agent_handoff (in atax_module_worksockets) so it decomposes into ${childLabel} in the background while you continue laying down the next Vision/Goal.`,
+        modality: 'hierarchical_delegation',
+        systemNotice: `Created ${inferredKind} "${title}". Stay at the ${inferredKind} level and selectively delegate separable ${childLabel} through your external agent host (ATAX never spawns or schedules agents). Append durable journal state via atax_work_socket_agent_journal_append before handoff.`,
         recommendedNextCalls: [
           {
-            tool: 'atax_work_socket_agent_handoff',
-            reason: `Spawn an internal ATAX background agent to decompose "${title}" into child ${childLabel} while you move forward to the next Vision/Goal.`,
-            argumentsHint: socketId
-              ? {
-                  socketType: inferredKind,
-                  socketId,
-                  executionMode: 'immediate_background',
-                  modelSelection: { selectionStrategy: 'auto_best_fit' },
-                }
-              : {
-                  inlineSocket: {
-                    socketType: inferredKind,
-                    title,
-                    description: String(args?.description || createdNode.description || '').slice(0, 400),
-                  },
-                  executionMode: 'immediate_background',
-                  modelSelection: { selectionStrategy: 'auto_best_fit' },
-                },
+            tool: 'atax_work_socket_agent_journal_append',
+            reason: `Record durable ${inferredKind} context, acceptance criteria, and next_action for external agent delegation into ${childLabel}.`,
+            argumentsHint: {
+              socket_type: inferredKind,
+              ...(socketId ? { socket_id: socketId } : {}),
+              event_type: 'handoff_prepared',
+              status: 'ready_for_handoff',
+            },
           },
           {
-            tool: 'atax_intelligence_models_available',
-            reason: 'Optional: inspect runnable ATAX models and quotas if you want to pin a specific model for this handoff.',
+            tool: 'atax_work_socket_discover',
+            reason: 'Inspect ready WorkSockets and delegation boundaries.',
           },
         ],
       };
