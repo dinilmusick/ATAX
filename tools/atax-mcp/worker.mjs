@@ -29,6 +29,8 @@ import {registerActionContext} from './context-service.mjs';
 import {createModuleTools} from './module-tools.mjs';
 import {createWorkingBrainSessionService} from './working-brain-session-service.mjs';
 import {createWorkingBrainSessionTools} from './working-brain-session-tools.mjs';
+import {createAgentWorkContinuityService, createSupabaseContinuityAdapters} from './agent-work-continuity-service.mjs';
+import {createAgentWorkContinuityTools} from './agent-work-continuity-tools.mjs';
 import {getVisualState, getWorkingBrain, createWorkingBrain,
   getWorkingBrainSummary, listWorkingBrains, getWorkingBrainViewport, routeWorkingBrainMounts, listBrains, listWorkingBrainHistory, collectGlobalPromotions} from './visual-store.mjs';
 import {createNodeOrchestrator} from './node-orchestrator.mjs';
@@ -59,11 +61,11 @@ const getOrchestrator = (db, env) => {
 const ATAX_INTRO_DOCUMENTATION = {
   title: 'ATAX agent orientation',
   version: 4,
-  purpose: 'ATAX is a persistent state, focal-viewport multi-brain memory, and governance substrate with assisted internal background agents (atax_work_socket_agent_handoff) that decompose Visions/Goals in parallel while external MCP clients keep building top-level foundations. Supabase is canonical durable state.',
+  purpose: 'ATAX is a persistent state, focal-viewport multi-brain memory, and governance substrate for external agents. ATAX never spawns or schedules agents; it provides durable WorkSocket hierarchy, delegation guidance, append-only progress journals, per-run context budgets, and handoff packets. Supabase is canonical durable state.',
   architecture: {
     substrate: 'Supabase stores canonical systems, goals, tasks, dependencies, constraints, memories, skills, evidence, work priority and verification state. Chat history is not durable state.',
     multiBrain: 'Long-Term Brains are durable reusable context snapshots. Working Brains are persistent, user-named workspaces (each with a mandatory human-readable name and topic description) shared across MCP clients for a subject. Select the user-specified or high-confidence matching Working Brain, mount applicable Long-Term Brains into it, work there, and consolidate verified durable discoveries back into the appropriate Long-Term Brain.',
-    execution: 'External MCP clients lay down top-level Visions/Goals and can delegate decomposition/execution to internal ATAX background agents via atax_work_socket_agent_handoff (in atax_module_worksockets), moving immediately to the next Vision/Goal while internal agents decompose child Goals/Tasks in parallel. Independent verification is always required.',
+    execution: 'External hosts (ChatGPT, IDE, or orchestrator runtimes) instantiate and route agents. Agents remain at their assigned WorkSocket level (Vision -> Goals, Goal -> Tasks, Task -> bounded leaf execution), append durable journal checkpoints, honor per-agent-run context budgets, and acquire the canonical atomic claim before execution. Independent verification is always required.',
   },
   firstContact: [
     'Inspect available Working Brains (atax_visual_brain_working_list or _cortex.availableWorkingBrains) before interpreting or acting on a turn.',
@@ -120,7 +122,7 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
     `# ATAX System Instructions for ${targetLabel}`,
     '',
     '## 1. What ATAX Is',
-    'ATAX is your persistent state, focal-viewport multi-brain memory, and governance substrate. Chat history is ephemeral; ATAX (backed by Supabase) is the canonical durable source of truth. When creating top-level Visions or Goals, you can invoke internal ATAX background agents via `atax_work_socket_agent_handoff` (in `atax_module_worksockets`) to decompose them into Goals/Tasks in parallel while you continue laying down subsequent Visions.',
+    'ATAX is your persistent state, focal-viewport multi-brain memory, and governance substrate. Chat history is ephemeral; ATAX (backed by Supabase) is the canonical durable source of truth. ATAX never spawns or schedules agents: external hosts instantiate and route agents using ATAX delegation guidance, append-only WorkSocket journals, context budgets, and handoff packets.',
     '',
     '## 2. Persistent Working Brains (Workspaces) & Long-Term Brains',
     '- **Working Brains** are **persistent, user-named workspaces** (each with a mandatory human-readable `name` and topic `description`). Different MCP clients (e.g., Gemini, ChatGPT, Claude) can work on the **same** Working Brain across sessions.',
@@ -160,7 +162,7 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
       '',
       '## 7. Active Second Brain (`_cortex` & `_guidance`) Proactive Persistence',
       '- Every non-meta MCP tool response includes a compact **Focal Viewport** (`_cortex.contextMode: "focal_viewport"`, `_cortex.workingBrain.viewport`) showing only the current focal node, 1-hop neighbors, local guardrails, and back/forward navigation handles—never a full-brain dump.',
-      '- **Assisted Parallel Delegation**: When laying down multiple Visions or Goals, hand off each Vision/Goal to an internal ATAX agent via `atax_work_socket_agent_handoff` (`executionMode: "immediate_background"`) so it decomposes into child Goals/Tasks while you move on to the next Vision.',
+      '- **Hierarchical Delegation & Continuity**: Remain at your assigned WorkSocket level (Vision -> Goals, Goal -> Tasks, Task -> bounded leaf work). Delegate separable lower-level work through your external agent host, read `atax_work_socket_agent_journal_get` before claiming, append progress via `atax_work_socket_agent_journal_append`, and checkpoint budgets via `atax_work_socket_agent_budget_checkpoint`.',
       '- Treat `_cortex.brainActions` as high-signal persistence prompts: store verified discoveries/decisions with `atax_domain_space_memory_store`, record errors or dead-ends immediately with `atax_domain_space_record_failure`, consolidate Working Brain findings via `atax_visual_brain_working_consolidate`, and create or promote a new Brain (`atax_visual_brain_working_create` / `atax_visual_brain_working_promote`) when an uncaptured topic emerges.',
     );
   }
@@ -326,7 +328,9 @@ const workingBrainSessionService = createWorkingBrainSessionService({
   },
 });
 const workingBrainSessionTools = createWorkingBrainSessionTools(workingBrainSessionService);
-TOOLS.push(...githubTools,...githubCodespacesTools,...providerTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...gmailTools,...verificationTools,...visualTools,...workingBrainSessionTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools,...contextTools,requestOrchestrationTool,requestCommitTool);
+const agentWorkContinuityService = createAgentWorkContinuityService(createSupabaseContinuityAdapters());
+const agentWorkContinuityTools = createAgentWorkContinuityTools(agentWorkContinuityService);
+TOOLS.push(...agentWorkContinuityTools,...githubTools,...githubCodespacesTools,...providerTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...gmailTools,...verificationTools,...visualTools,...workingBrainSessionTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools,...contextTools,requestOrchestrationTool,requestCommitTool);
 const byName = new Map(TOOLS.map(t=>[t.name,t]));
 const resourceDefs = [
   {uri:'atax://documentation/intro',name:'ATAX agent introduction',mimeType:'application/json',description:'Concise strategy-first operating manual for agents'},
