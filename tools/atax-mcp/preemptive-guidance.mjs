@@ -10,12 +10,12 @@
 import { buildDelegationGuidance } from '../../shared/work-socket-delegation-contract.mjs';
 
 export const DUAL_MODALITY_INSTRUCTIONS =
-  'ATAX is a persistent state, multi-brain memory, and governance substrate. Supabase is canonical durable state; chat history is not canonical. ATAX never spawns, schedules, or hosts agents; agents are externally created transient workers. ' +
-  'INTERACTION MODALITIES: use exactly three public modalities. CONVERSATION retrieves relevant memories/context and responds without creating or mutating planning graph nodes. PLANNING collaborates with the user and creates or updates Visions, Goals, Tasks, dependencies, Workflows, acceptance criteria, and verification requirements; it does not claim or execute WorkSockets. WORK advances existing objectives through WorkSocket discovery, atomic claims, bounded execution/decomposition, evidence, independent verification, and finalization. A direct task is a Work request targeting an existing task, not a fourth modality. If intent is ambiguous, ask the user whether they want Conversation, Planning, or Work; do not guess. ' +
-  'WORKING BRAIN ISOLATION: resolve a session-bound Working Brain before context-bearing operations. Never inherit a global active/default Brain. If no selection exists, return the compact options and require explicit selection; reject a caller-supplied Brain ID that conflicts with the session binding. Use semantic relevance to present candidate Working Brains and allow creation of a topic-specific Brain. ' +
-  'FOCAL VIEWPORT: hydrate only the selected Working Brain and relevant persistent context within the context budget. Use the focal viewport and action-matched retrieval; do not dump every Brain or mount unrelated Brains. ' +
-  'AGENT GUIDANCE: contextual preemptive documentation is deterministic and action-aware. Opportunistic tips are a separate, occasional, chance-based advisory channel. Tips must be relevant, session-rate-limited, and must never change Brain selection, mutate plans, authorize actions, or interrupt claimed work. Encourage evidence-backed memory consolidation into the correct Working/Persistent Brain and evidence-backed ATAX self-improvement when appropriate. ' +
-  'Use atax://documentation/intro for concise orientation and atax://guidance/preemptive when the next strategic move is unclear.';
+  'ATAX is a persistent state substrate, focal-viewport multi-brain memory, and governance plane—NOT an agent scheduler. Agents are created externally; ATAX never spawns, schedules, or hosts agents. Supabase is the canonical durable substrate; chat history is not canonical. ' +
+  'FIRST CONTACT & WORKSPACE SELECTION: Working Brains are persistent, user-named workspaces (each with a mandatory human-readable name and topic description) shared across MCP clients. On connect or first contact, inspect available Working Brains (via _cortex.availableWorkingBrains or atax_visual_brain_working_list). If the user has not specified which Working Brain to use, ask the user which workspace to use—unless you can determine with high confidence from their prompt which Working Brain matches (in which case state it and select it via atax_visual_brain_working_select). Use atax_client_system_prompt_get when the user wants a copy-pasteable system prompt for their client. ' +
+  'FOCAL VIEWPORT EXPLORATION (SOLE BRAIN CONTEXT MECHANISM): Full-brain retrieval is disabled. Long-Term Brains are lazy-mounted by reference (zero node copying). Every non-meta MCP tool response includes a compact focal viewport (`_cortex.contextMode: "focal_viewport"`, `_cortex.workingBrain.viewport`) showing only the current focal node, 1-hop neighbors, local guardrails, and back/forward trail. Navigate the brain step-by-step using `atax_visual_brain_viewport_get`, `atax_visual_brain_viewport_jump`, `atax_visual_brain_viewport_step`, `atax_visual_brain_viewport_back`, and `atax_visual_brain_viewport_forward`. ' +
+  'HIERARCHICAL DELEGATION & CONTEXT-BUDGET CONTINUATION (EXTERNAL AGENTS ONLY): Operate within Conversation, Planning, or Work modalities without starting WorkSocket execution during pure conversation. Respect your assigned abstraction level: Vision agents decompose into Goals; Goal agents decompose into Tasks; Task agents execute bounded work and use canonical task atomisation when further subdivision is needed. Persist child WorkSockets, dependencies, and acceptance criteria so external orchestrators can assign transient agents. Monitor authoritative server-side budget (`atax_work_socket_delegation_budget_check`): below 80% continue; at or above 80% persist an append-only progress checkpoint (`atax_work_socket_delegation_checkpoint`) and release via `atax_work_socket_delegation_handoff` to prepare a bounded continuation envelope (`atax_work_socket_delegation_continuation`); at the hard limit stop admitting new context/output immediately. If a claim lease is lost, stop writing and record a former-lease handoff via `atax_work_socket_former_lease_handoff`. Always obtain independent verification. ' +
+  'PROACTIVE MEMORY: Treat `_cortex.brainActions` as high-signal persistence prompts: store verified discoveries/decisions via `atax_domain_space_memory_store`, record errors/dead-ends immediately via `atax_domain_space_record_failure`, consolidate Working Brain findings via `atax_visual_brain_working_consolidate`, and create or promote a new Brain (`atax_visual_brain_working_create` / `atax_visual_brain_working_promote`) when an uncaptured topic cluster emerges. ' +
+  'PROGRESSIVE DISCLOSURE: this initialization message is intentionally compact. Read atax://documentation/intro for static orientation and atax://guidance/preemptive when the next strategic move is unclear.';
 
 const META_OPS = new Set([
   'operations.list',
@@ -494,16 +494,15 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
       const childLabel = level === 'vision' ? 'Goals' : 'Tasks';
       return {
         modality: 'declarative_planning',
-        systemNotice: `${level.toUpperCase()} "${node.title || node.nodeKey}" saved. Stay at the ${level} level and selectively delegate separable ${childLabel} through your external agent host (ATAX never spawns or schedules agents). Record a durable journal checkpoint before handoff or release.`,
+        systemNotice: `${level.toUpperCase()} "${node.title || node.nodeKey}" saved. Stay at the ${level} abstraction level: decompose into child ${childLabel} with explicit dependencies and acceptance criteria so externally created agents can claim and execute them. ATAX does not spawn or schedule agents.`,
+        delegationGuidance,
         recommendedNextCalls: [
           {
-            tool: 'atax_work_socket_agent_journal_append',
-            reason: `Record durable ${level} scope, acceptance criteria, and recommended next action so an external agent can resume or decompose ${childLabel} safely.`,
+            tool: 'atax_upsert_node',
+            reason: `Persist child ${childLabel} under "${node.title || node.nodeKey}" with dependencies and acceptance criteria for external agent execution.`,
             argumentsHint: {
-              socket_type: level,
-              ...(node.id ? { socket_id: node.id } : {}),
-              event_type: 'handoff_prepared',
-              status: 'ready_for_handoff',
+              level: childLevel,
+              ...(node.id ? { parentId: node.id } : {}),
             },
           },
           { tool: 'atax_query_graph', reason: 'Inspect node tree, decomposition status, and rolled-up progress.' },
@@ -795,22 +794,17 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
         modality: 'planning',
       });
       return {
-        modality: 'declarative_planning',
-        systemNotice: `Created ${inferredKind} "${title}". Stay at the ${inferredKind} level and selectively delegate separable ${childLabel} through your external agent host (ATAX never spawns or schedules agents). Append durable journal state via atax_work_socket_agent_journal_append before handoff.`,
+        modality: 'hierarchical_delegation',
+        systemNotice: `Created ${inferredKind} "${title}". Hierarchical Delegation: decompose this ${inferredKind} into child ${childLabel} with explicit dependencies and acceptance criteria so externally created agents can claim and execute them. ATAX does not spawn or schedule internal agents.`,
+        delegationGuidance,
         recommendedNextCalls: [
           {
-            tool: 'atax_work_socket_agent_journal_append',
-            reason: `Record durable ${inferredKind} context, acceptance criteria, and next_action for external agent delegation into ${childLabel}.`,
+            tool: 'atax_upsert_node',
+            reason: `Create child ${childLabel} under "${title}" with explicit dependencies and acceptance criteria for external agent execution.`,
             argumentsHint: {
-              socket_type: inferredKind,
-              ...(socketId ? { socket_id: socketId } : {}),
-              event_type: 'handoff_prepared',
-              status: 'ready_for_handoff',
+              level: childLevel,
+              ...(socketId ? { parentId: socketId } : {}),
             },
-          },
-          {
-            tool: 'atax_work_socket_discover',
-            reason: 'Inspect ready WorkSockets and delegation boundaries.',
           },
           ...(socketId
             ? [{
@@ -829,20 +823,19 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
 
   if (toolName === 'atax_work_socket_agent_handoff') {
     const rId = result?.rootSocketId || result?.socketId || undefined;
-    const sType = result?.socketType || args?.socketType || undefined;
     return {
-      modality: 'declarative_planning',
-      systemNotice: `Handoff packet prepared for external agent execution (ATAX never spawns or schedules agents). Route this packet through your external host; the receiving agent must read the durable journal and acquire the canonical atomic claim before executing.`,
+      modality: 'hierarchical_delegation',
+      systemNotice: `Legacy handoff operation completed. Note: ATAX is a durable state substrate and does not spawn or schedule agents—use atax_work_socket_delegation_handoff to persist fenced checkpoints and prepare bounded continuation envelopes for external orchestrators.`,
+      delegationGuidance: composeDelegationGuidance(result?.socketType || 'goal', {
+        socketId: rId || null,
+        claimActive: false,
+        modality: 'work',
+      }),
       recommendedNextCalls: [
         {
-          tool: 'atax_work_socket_agent_journal_get',
-          reason: 'Rehydrate bounded durable journal history, completed/remaining work, blockers, and next action.',
-          argumentsHint: { ...(sType ? { socket_type: sType } : {}), ...(rId ? { socket_id: rId } : {}), limit: 20 },
-        },
-        {
-          tool: 'atax_work_socket_agent_journal_append',
-          reason: 'Append a durable checkpoint before releasing, pausing, or handing off execution.',
-          argumentsHint: { ...(sType ? { socket_type: sType } : {}), ...(rId ? { socket_id: rId } : {}), event_type: 'handoff_prepared', status: 'ready_for_handoff' },
+          tool: 'atax_work_socket_delegation_continuation',
+          reason: 'Hydrate the bounded continuation context for an externally created agent.',
+          ...(rId ? { argumentsHint: { socketId: rId } } : {}),
         },
       ],
     };
