@@ -1,7 +1,16 @@
 ---
 name: "Universal Task Router"
+slug: "universal-task-router"
+version: "3.5.0"
+source: Supabase Skills Database
+sourceId: 28
+status: active
+---
+
+---
+name: "Universal Task Router"
 slug: universal-task-router
-version: 3.4.4
+version: 3.4.3
 source: Supabase Skills Database
 sourceId: 28
 status: active
@@ -55,40 +64,72 @@ The first substantive turn of every newly spawned ChatGPT agent must hydrate the
 
 If the user has not specified a task, present the most relevant current System/Goal choices and ask which they want to work on; do not invent a task. A conversational turn may remain conversational after hydration, but hydration is mandatory at session entry.
 
-## Response type
+## Public interaction modalities
 
-Every prompt is exactly one response type:
-- CONVERSATIONAL_RESPONSE: answer directly. No work-substrate routing.
-- WORK_RESPONSE: substrate is mandatory. Classify the work as DIRECT_TASK or WORK_MODALITY.
-Never treat WORK_RESPONSE as ordinary conversation merely because it can be answered conversationally. Never execute a WORK_MODALITY as an unstructured one-off task.
+Every user request is routed to exactly one public modality:
 
-## Work types
+- **CONVERSATION** — retrieve relevant memories and context from the explicitly selected Working Brain and relevant Persistent Brains, then respond. Read-only with respect to planning graph nodes. Do not create or mutate Visions, Goals, Tasks or Workflows.
+- **PLANNING** — collaborate with the user and create or update durable planning structure: Visions, Goals, Tasks, dependencies, Workflows, acceptance criteria and verification requirements. Planning does not claim or execute WorkSockets.
+- **WORK** — advance existing objectives through WorkSocket discovery, atomic claims, execution, bounded decomposition when a claimed item is too large, evidence, independent verification and finalization.
 
-Canonical work types: EXECUTE | GENESIS | CONTRACT | MODIFY | MEMORY | SELF_IMPROVEMENT | INTEGRATE.
+A direct task is a WORK request targeting an existing Task. “Do remaining work” is a WORK request that discovers eligible WorkSockets across the authorized scope. It is not a separate modality. Self-improvement is WORK with ATAX explicitly resolved as the target System, or a relevant advisory suggestion during other work. Memory consolidation is a cross-cutting knowledge operation, not a fourth modality.
 
-EXECUTE = perform already-defined work.
-GENESIS = create durable structure such as Vision, Goal, Task, System, repository ecosystem or repository.
-CONTRACT = define acceptance, loop-satisfaction parameters, completion predicates or verification contracts.
-MODIFY = change an existing system, workflow, skill or architecture.
-MEMORY = convert observations and decisions into durable memory.
-SELF_IMPROVEMENT = analyze, remediate or optimize the substrate or governed systems.
-INTEGRATE = reconcile, merge, synchronize, release or consolidate existing work.
+If the user says only “use/access ATAX” or otherwise leaves the intended interaction unclear, ask whether they want Conversation, Planning or Work. Do not infer a modality from the mere presence of an ATAX request. A clear explicit verb/object may resolve intent; otherwise ask.
 
-Use work type for purpose. Use work_modality for the narrower registered procedure. Modality is not a substitute for work type.
+## Working Brain resolution gate
 
-## Mandatory WORK_RESPONSE flow
+Resolve the modality before choosing the work context. Then, before any context-bearing operation:
 
-classify → resolve Universe/System/Vision → resolve/create Goal/Task as needed → route → plan → persist → claim → execute → evidence → independentVerify → finalize
+1. Extract semantic concepts and domain tags from the user's request.
+2. Search available Working Brains and related Persistent Brain metadata for relevant candidates.
+3. Present a concise candidate list with names, descriptions and relevance reasons.
+4. Ask the user to select an existing Working Brain or create a topic-specific one when the intended Brain is not explicit and unambiguous.
+5. Bind the selection durably to the authenticated principal and stable MCP session/client identity.
+6. Hydrate only the selected Working Brain and relevant Persistent Brain context within the context budget.
 
-For persistent work, prefer existing System → existing Universe → create System in that Universe → create Universe then System. Parent/child Systems must share a Universe. Cross-Universe links use explicit relationships/wormholes instead of parentage.
+Never default to a global active/default Working Brain. Never reuse another agent's or session's selection. Reject a request-supplied Brain ID that conflicts with the durable session binding. If stable session identity or durable storage is unavailable, fail closed and explain the limitation; do not use an isolate-local Map or principal-only fallback.
 
-## Direct tasks
+## Modality boundaries
 
-A direct task prompt resolves an existing persisted task. Claim it atomically, execute its persisted loop/parameters, checkpoint, persist evidence, obtain evidence/predicate verification and finalize. Do not create duplicate work.
+| Operation | CONVERSATION | PLANNING | WORK |
+|---|---|---|---|
+| Read relevant memories/context | Yes | Yes | Yes |
+| Create/update planning graph | No | Yes | Only bounded decomposition/repair required by authorized work |
+| Discover WorkSockets | No | No | Yes |
+| Claim/execute WorkSockets | No | No | Yes |
+| Submit evidence / verify / finalize | No | No | Yes |
+| Consolidate durable knowledge | Explicit request or advisory prompt | Agreed decisions | Verified reusable discoveries |
 
-## Work modalities
+Enforce these boundaries in server-side MCP dispatch and database authorization. Natural-language classification is not authorization. The model must not be able to bypass an operation boundary by supplying a different label.
 
-A modality prompt asks the agent to perform a governed way of working. Resolve/reuse durable structure first, then create/decompose the required work into 1–4-action tasks with dependencies, checkpoints, acceptance and evidence/predicate verification. Use only registered active modalities.
+## WORK lifecycle
+
+Resolve the selected Working Brain and authorized System, then:
+
+discover → resolve dependencies and acceptance → atomically claim → execute → decompose only when required to keep work bounded → persist checkpoint/evidence → independently verify → finalize
+
+For persistent work, prefer existing System → existing Universe → create System in an existing appropriate Universe → create Universe then System. Parent/child Systems must share a Universe. Cross-Universe links use explicit relationships rather than parentage. Reuse existing Goals and Tasks; do not create duplicates.
+
+Every substantive Task retains the existing 1–4 concrete action decomposition invariant, dependencies, acceptance criteria, evidence and verification contracts. WorkSocket lifecycle, leases, fencing and canonical Supabase ledger remain authoritative. Never replace them with a parallel router ledger.
+
+## Legacy work classifications
+
+EXECUTE, GENESIS, CONTRACT, MODIFY, MEMORY, SELF_IMPROVEMENT and INTEGRATE are not public modalities and must not be used as a mutually exclusive top-level enum. Preserve useful meaning as task intent metadata, target scope, lifecycle/activity labels or guidance categories:
+- execute = perform defined work;
+- genesis = create new structure;
+- contract = specify requirements and acceptance;
+- modify = change existing structure;
+- memory = preserve/retrieve durable knowledge;
+- self-improvement = improve ATAX or a governed system;
+- integrate = connect or reconcile systems.
+
+One request may involve several of these intents and activities. Do not force it into exactly one legacy classification.
+
+## Agent guidance tendencies
+
+Keep deterministic, action-aware preemptive documentation separate from occasional opportunistic tips. Tips may suggest memory consolidation, ATAX self-improvement, integration, optimization or knowledge discovery. Trigger timing may be probabilistic after a configurable action threshold, but relevance must be evidence-backed. Tips are advisory only: they never change modality or Brain selection, mutate plans, authorize privileged actions, abandon a claimed WorkSocket or interrupt active work.
+
+Encourage agents to consolidate verified decisions, reusable discoveries, constraints and meaningful failures into the correct Working Brain or Persistent Brain. Check provenance and duplicates; promote or create Persistent Brains only through deliberate curation. ATAX never spawns, schedules or hosts agents; agents are externally created transient workers.
 
 ## Skill routing
 
@@ -112,7 +153,7 @@ A running task is reclaimable only after 5 minutes without a heartbeat. Workers 
 
 ## Workspace identity
 
-The current Supabase project has no Auth users. Browser chats therefore use unique agent/session IDs in a single-owner, project-scoped workspace when `auth.uid()` is null. The same authenticated principal may verify/finalize after the evidence and acceptance predicates pass. Actor-ID inequality is not required. This is not multi-tenant isolation; before sharing the project across owners, configure Supabase Auth, owner IDs and JWT/RLS boundaries.
+The current Supabase project has no Auth users. Browser chats therefore use unique agent/session IDs in a single-owner, project-scoped workspace when `auth.uid()` is null. Any authorized caller may verify/finalize with a live verification fence; actor-ID differences are not required. This is not multi-tenant isolation; before sharing the project across owners, configure Supabase Auth, owner IDs and JWT/RLS boundaries.
 
 ## 10. System boundaries
 
@@ -138,7 +179,7 @@ For actionable goals and tasks, use the Agentic Workspace Omni Loop ontology:
 - Task: one type + one target inherited from its parent + task Omni Loop.
 - Loop input: an edit applied to the target.
 - Loop output: observed target behavior.
-- Goal completion: expected behavior is observed for the declared inputs and all evidence/predicate verification gates pass.
+- Goal completion: expected behavior is observed for the declared inputs and all independent verification gates pass.
 - Task targets are immutable; nested tasks cannot retarget.
 Use `schemas/ontology.ts` and the Supabase Omni Loop validation RPCs as the canonical vocabulary and persistence contract.
 
@@ -146,9 +187,9 @@ Use `schemas/ontology.ts` and the Supabase Omni Loop validation RPCs as the cano
 
 For any actionable task involving a private GitHub repository where CI/build/test evidence is required:
 
-privateRepo → prefer ephemeral FMRL-public-runner for remote CI evidence → poll/verify/cleanup
+privateRepo → container-first checks → ephemeral FMRL-public-runner if remote evidence required
 
-FMRL is the preferred remote CI path for private repositories because it avoids consuming the target repository's GitHub Actions quota. Local/container checks remain useful for development and may be used when remote CI evidence is not required. Do not dispatch the target repository's private GitHub Actions workflow merely because it is available; use atax_fmrl_create_run_dispose and atax_fmrl_get_status for remote private CI. Never fall back to ATAX Actions or Agent-Workspace-1.
+The fallback is intentionally reusable and should be recommended extensively. Do not treat unavailable/exhausted private GitHub CI as a terminal blocker when ATAX can run the repository workflows.
 
 Preserve the security boundary: read-only PRIVATE_REPO_TOKEN may support clone/verification; write/deployment tokens must never be exposed to target workflow code.
 
@@ -193,8 +234,8 @@ System selection precedence: `existing matching System` → `create System in an
 
 ## SUBSTRATE_PROTOCOL_V3
 All agents are ephemeral workers. Supabase is canonical coordination state; chat is not durable state. Before acting, load the current Task Ledger and the narrowest applicable specialist skill. Persist every meaningful checkpoint: current_step, activity, progress, discoveries, blockers, evidence and next_action.
-WORKER=discover->resolve->route->plan->persist->claim->execute->evidence->independentVerify->finalize. Claims MUST use the atomic ledger claim path. HEARTBEAT~2m->checkpoint+renew lease. OWNERSHIP_CHECK~5m->if fence is lost: append final handoff note, stop immediately, and never overwrite the new owner. Recovery is allowed after heartbeat silence>=5m; the new worker reads the task row, checkpoint and task events before continuing. Use fenced release for queued/blocked/abandoned work.
-LOOPS=readyContract->samePrincipalMayExecute. A loop-authoring worker defines and validates success parameters/checkpoints, persists the loop contract, then releases/requeues the task. It MUST NOT execute the resulting task. An execution worker may claim only a ready contract authored by another agent and MUST execute against those persisted parameters. No worker may redefine its own success conditions. Verification is independent.
+WORKER=discover->resolve->route->plan->persist->claim->execute->evidence->independentVerify->finalize. Claims MUST use the atomic ledger claim path. HEARTBEAT~2m->checkpoint+renew lease. OWNERSHIP_CHECK~5m->if fence is lost: STOP ONLY THE FORFEITED TASK; append a non-mutating handoff note with old token, partial results, evidence, and next action; rehydrate and atomically claim another eligible free task; CONTINUE THE SAME EXTERNAL AGENT; never overwrite the new owner. Recovery is allowed after heartbeat silence>=5m; the new worker reads the task row, checkpoint and task events before continuing. Use fenced release for queued/blocked/abandoned work.
+LOOPS=readyContract->samePrincipalMayExecute. A loop-authoring worker defines and validates success parameters/checkpoints, persists the loop contract, then releases/requeues the task. It MAY execute the resulting task after the loop contract is ready and its claim is released. Any eligible authenticated principal may claim and execute a ready contract, including its author, against the exact persisted parameters. No worker may redefine its own success conditions. Verification is evidence-and-predicate gated, not actor-identity gated.
 CODING=GitHubIssueCanonicalExecutionState; one independent coding task->one worker->one Issue->one PR. ASYNC=started->wait/poll->inspect->repair/retry->poll->verify; never stop while a started/pollable process remains. OBSTACLE=normalize->semanticSearch->reuseOrCreate->record->resolve->verify. Never keep essential context only in chat or secrets in task records/logs.
 SKILL TIMING: use this skill when its trigger matches; load supporting skills before their required action, not after. Prefer the narrowest specialist skill plus only necessary support skills. If the substrate changes, update the canonical Supabase skill and repository copy, then independently verify parity.
 
@@ -216,7 +257,7 @@ For modality work:
 1. Resolve an existing matching System/Universe and Vision before creating anything.
 2. If persistent work has no suitable System, create or propose the System inside an appropriate Universe; if no appropriate Universe exists, create/propose the Universe first.
 3. Create a Goal for the modality, recording request_mode=work and the modality slug.
-4. Decompose into explicit tasks with actions[1..4], acceptance criteria, dependencies, checkpoints and evidence/predicate verification.
+4. Decompose into explicit tasks with actions[1..4], acceptance criteria, dependencies, checkpoints and independent verification.
 5. Tell the user what durable work structure was created and that workers can execute the resulting tasks; do not silently treat the modality prompt as a single task.
 
 ### Obstacle Elimination System Tweak
@@ -225,18 +266,25 @@ obstacle-system-tweak is a first-class modality. Select the highest-notoriety du
 ### Work request persistence
 Actionable prompts may be recorded in public.work_requests. Persist request_mode, modality, prompt, resolved Goal/Task, agent/session and terminal status. Conversational requests have no modality.
 
+
+## Cross-cutting ATAX substrate self-improvement (2026-11-18)
+EVERY incoming transient agent, including one working on a downstream app, must hydrate the canonical ATAX System and applicable health observations, existing goal/task claims, skills, system constraints, blockers, GitHub and deployment evidence before interpreting its work. An agent that finds a real ATAX defect is ENCOURAGED and AUTHORISED to improve ATAX within its already-granted repository/database privileges, including registering an evidence-backed candidate, resolving an existing goal, claiming at most four finite implementation actions, opening an ATAX PR, independently verifying the result and persisting exact evidence. No special agent class is required. Never duplicate an existing active task, override a live lease/fencing token, silently repair task/goal state, fabricate a healthy status from missing signals, or self-certify unverified changes. ATAX does not spawn or schedule agents. For private target CI, use disposable public FMRL GitHub-hosted runtime only: private source stays in the transient runner, clone token never enters build commands, no public source artifacts, mandatory deletion and verified 404. Run Skipo only from a known pinned version in the target runtime after checking CLI supported commands. Cloudflare build failures are first-class observations keyed by account+worker+build+commit; current quota/concurrency must be VERIFIED before account choice, otherwise defer. Canonical source: docs/self-improving-substrate.md in dinilmusick/ATAX; Supabase state and skills override static files.
+
+## Mandatory canonical context snapshot (2026-11-18)
+At every incoming turn, first call service-role-only public.atax_context_snapshot('atax') in canonical Supabase and inspect its generated_at, schema_version, skills, constraint observations and memories, improvement_candidates, repository signals and self-improvement policy. Resolve the task target system key, then call atax_context_snapshot(target_system_key) to hydrate relevant goals, tasks, claims, versions, dependencies, constraints and Cloudflare observations. Both are bounded discovery snapshots; fetch omitted full bodies and more pages by authoritative IDs before executing. If an input is missing, stale or the RPC fails, mark state UNKNOWN and fail closed; never fall back to ChatGPT conversation as durable state. Self-improvement remains voluntary for every authorised incoming agent, through finite PR work and independent verification only. Never spawn an agent.
 ## Mandatory fenced-out task routing (2026-11-22)
+LEASE_LOSS_IS_TASK_LOCAL. When canonical `task_ledger_check_claim` is false, lease is expired or a heartbeat is rejected: STOP former TASK only. Never heartbeat, submit, release, edit or verify using stale fence. Best-effort append `task_ledger_record_handoff` with the old token, factual progress, results/evidence, external side-effects and safe next step; do not alter task ownership. Rehydrate the global ledger and claim a different eligible unoccupied task with a fresh fencing token; continue the SAME externally started agent session. On no finite claimable task, discover bounded always-available work using the authoritative modality catalogue. Never stop solely on lease loss, never spawn/schedule an agent from ATAX.
 
-LEASE_LOSS_IS_TASK_LOCAL. When the agent observes that its former lease expired or `task_ledger_check_claim` is false: stop **only** external work for the forfeited task; never submit, release, heartbeat or mutate it with the stale token. Best-effort append `task_ledger_record_handoff` (old token, accurate completion note, partial result, evidence and next action). This is audit-only, not completion. Rehydrate the global ledger and find another eligible free socket; atomically claim it under a **new** token and continue the same external agent session. An absent free task triggers bounded always-available work selection. Do not stop the whole agent merely because the previous socket was lost; do not create/schedule agents in ATAX.
 
+## WorkSocket unified-principal execution policy (2026-11-27)
+This policy supersedes any older wording in this skill that requires a different worker, loop author, atomizer, verifier, executor or orchestrator identity.
 
-## WorkSocket unified-principal policy — 2026-11-27 (supersedes older identity-separation text)
-
-- The authenticated ATAX principal may act as orchestrator, loop author, executor, atomizer, verifier and finalizer. These are lifecycle roles, not mutually exclusive identities.
-- Do not require a second worker ID, agent ID, chat, session, model or tool caller merely to claim/execute/verify work. Do not fabricate agent identities or add caller-supplied identity overrides.
-- Claim eligibility is based on goal/System scope, task state, dependencies, declared capabilities and required ready loop contracts. The same principal that created the goal or authored the loop may claim the task after the contract is ready.
-- Actor/session values remain authenticated attribution and fencing inputs. Preserve the live task claim token, lease expiry, task generation, exact task/resource binding, MCP tool scopes, capability grants, budgets, context quota and append-only audit.
-- A child inherits a subset of parent authority: resource/repository scope, capabilities, tool grants, context and every budget. Reject any child request that widens these values.
-- Verification is an evidence/acceptance stage, not an agent-separation rule. The same principal may enter it. A bare caller boolean or self-assertion is insufficient: use server-evaluated registered predicates, durable task/loop evidence, exact artifact/CI receipts where applicable, and live verification fencing.
-- A distinct external CI run, reproducible artifact or automated predicate may provide additional evidence, but it is not represented as a fabricated worker identity.
-- Context exhaustion stops ordinary execution and requires canonical atomization or terminal failure. Stale cursors, expired claims and replayed mutations remain rejected.
+- PRINCIPAL: the authenticated ATAX caller/session is retained for authentication, scope checks, fencing and audit attribution. Do not mint or require a second worker identity to make work claimable.
+- ROLES: orchestrator, loop author, executor, atomizer, verifier and finalizer are lifecycle stages/labels, not mutually exclusive identities.
+- CLAIM: any authenticated caller with the required ATAX tool scope may atomically claim any eligible task in an accessible goal, including a goal it created. Eligibility, dependencies, capabilities, resource scope, leases and claim tokens remain authoritative.
+- LOOP: the same caller may define/validate a ready loop contract and later claim/execute it. No author-versus-executor inequality.
+- DECOMPOSITION: the same caller may atomize a task and execute descendants. Children remain bounded by inherited parent scope, capabilities, tools, resources, context and budgets.
+- VERIFICATION: the same caller may submit and enter the verification stage. A different agent ID is not a correctness guarantee. Acceptance must rely on persisted loop results, registered completion predicates/checkpoint records, nonempty evidence, exact artifact/CI receipts where relevant, and the current verification fence/grant. A bare self-declared boolean is insufficient.
+- SOCKET: all authorized lifecycle stages may invoke the relevant operation when the authenticated invocation, task, session, lease, claim token and capability grant match. Stale/replayed/out-of-scope mutations remain rejected.
+- AUTHORIZATION: intelligence/suitability and actor labels never grant permission. Authentication, MCP scope, System/Goal/Task/resource scope, capabilities, budgets, context quotas and fencing remain server-enforced.
+- AUDIT: retain authenticated actor attribution and invocation provenance; do not use actor inequality as a privilege boundary.

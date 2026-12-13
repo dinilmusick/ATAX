@@ -1,5 +1,12 @@
 # Multi-Working-Brain MCP Session Architecture
 
+## Routing model alignment — PR #1968
+
+The public interaction model is exactly **Conversation, Planning and Work**. Resolve intent first; if the user only says to access ATAX or the intended action is unclear, ask which modality they want. Resolve and explicitly bind a Working Brain after modality selection and before context hydration. Semantic matching is used to present candidates and explain relevance, not to silently choose a Brain. Conversation is read-only with respect to planning graph nodes; Planning creates/updates planning structure but does not execute WorkSockets; Work uses the existing atomic WorkSocket lifecycle. A direct task is a Work request, not another modality.
+
+The former EXECUTE, GENESIS, CONTRACT, MODIFY, MEMORY, SELF_IMPROVEMENT and INTEGRATE labels are retained only as descriptive intent/activity metadata where useful. They are not public modality choices or mutually exclusive classifications. Self-improvement and memory consolidation are cross-cutting tendencies, with occasional advisory Agent Guidance separate from deterministic action-aware documentation.
+
+
 Status: foundation contract / implementation handoff  
 Target: ATAX MCP Server and Brain UI  
 Related foundation: PR #1939 (canonical `atax_request` / lineage), PR #1950 (action-aware Cortex push), PR #1949 (WorkSocket handoff)
@@ -43,7 +50,7 @@ MCP initialization itself does not provide an interactive question/answer UI. Th
 - Resolve the Brain from the authenticated session first. If a supplied Brain ID conflicts with the session binding, reject with `working_brain_session_mismatch`.
 - Creating a new plan should create a new named Temporary Brain, then create the root Vision and its descendants in that Brain's graph scope.
 - Existing plan continuation must explicitly select the Brain that owns the Vision flow.
-- Do not use one global Working Brain as a shared workspace for unrelated external or internal agents. Internal agents must receive an explicit Brain binding from the originating WorkSocket/trigger, not inherit a global active Brain.
+- Do not use one global Working Brain as a shared workspace for unrelated agent sessions. Agents are externally created transient workers; ATAX never spawns or schedules internal agents. Every MCP session must receive its own explicit durable Brain binding and must never inherit another session's selection.
 
 ## Deadline model
 

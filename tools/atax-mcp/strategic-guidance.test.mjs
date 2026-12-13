@@ -43,13 +43,14 @@ function harness() {
   return { db, calls, principal, env };
 }
 
-test('initialize advertises Focal Viewport exploration, Assisted Parallel Delegation, and progressive disclosure', async () => {
+test('initialize advertises session-bound Brain selection, three modalities and progressive disclosure', async () => {
   const h = harness();
   const response = await routeRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } }, h.principal, h.env, fetch);
   assert.match(response.result.instructions, /FIRST CONTACT/i);
   assert.match(response.result.instructions, /Working Brain/i);
   assert.match(response.result.instructions, /atax_visual_brain_viewport_get/i);
-  assert.match(response.result.instructions, /atax_work_socket_agent_handoff/i);
+  assert.match(response.result.instructions, /Conversation.*Planning.*Work/i);
+  assert.doesNotMatch(response.result.instructions, /atax_work_socket_agent_handoff/i);
   assert.match(response.result.instructions, /progressive disclosure/i);
   assert.doesNotMatch(response.result.instructions, /atax_domain_space_wake/);
   assert.doesNotMatch(response.result.instructions, /atax_domain_space_context_pack/);
@@ -62,7 +63,7 @@ test('intro documentation is available as an explicit tool and wrapped with _gui
   const parsed = JSON.parse(response.result.content[0].text);
   assert.equal(parsed.title, 'ATAX agent orientation');
   assert.equal(parsed.version, 4);
-  assert.ok(parsed.firstContact.some((step) => step.includes('Inspect available Working Brains')));
+  assert.ok(parsed.firstContact.some((step) => step.includes('session-bound Working Brain')));
   assert.ok(parsed.firstContact.some((step) => step.includes('Focal Viewport')));
   assert.ok(parsed.brainDesign.length >= 4);
   assert.ok(parsed.progressiveDisclosure.currentGuidance.includes('atax://guidance/preemptive'));
@@ -172,7 +173,7 @@ test('proactive brainActions emit record_failure on errors and focal viewport st
   assert.equal(failCortex.brainActions[0].action, 'record_failure');
   assert.equal(failCortex.brainActions[0].suggestedCall.operation, 'atax_domain_space_record_failure');
 
-  // 2. Vision/Goal creation proactively recommends assisted parallel delegation via atax_work_socket_agent_handoff
+  // 2. Planning guidance must not suggest ATAX internal agent spawning or handoff
   const visionGuidance = buildPreemptiveGuidance(
     'atax_visual_vision_create',
     { title: 'Vision 1: Realtime Audio Engine' },
@@ -180,7 +181,5 @@ test('proactive brainActions emit record_failure on errors and focal viewport st
     {},
     {},
   );
-  assert.equal(visionGuidance.modality, 'assisted_parallel_delegation');
-  assert.equal(visionGuidance.recommendedNextCalls[0].tool, 'atax_work_socket_agent_handoff');
-  assert.equal(visionGuidance.recommendedNextCalls[0].argumentsHint.executionMode, 'immediate_background');
+  assert.doesNotMatch(JSON.stringify(visionGuidance), /atax_work_socket_agent_handoff/i);
 });

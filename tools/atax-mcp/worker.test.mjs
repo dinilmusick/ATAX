@@ -110,6 +110,7 @@ test('tools: list includes pruned dual-modality tools and scope-gates writes',as
   for(const name of ['atax_intro_documentation','atax_upsert_node','atax_query_graph','atax_claim_socket','atax_commit_socket','atax_skill_get'])assert.ok(names.includes(name),name);
   assert.ok(!names.includes('atax_agents_spawn'));
   assert.ok(!names.includes('atax_admin_sweep'));
+  for(const retired of ['atax_work_socket_agent_handoff','atax_work_socket_agent_status','atax_work_socket_periodic_attend']) assert.ok(!names.includes(retired),`retired internal agent tool still exposed: ${retired}`);
   for(const deprecated of ['atax_vision_create','atax_vision_list','atax_goal_create_bounded','atax_goal_create_omni','atax_task_claim_next','atax_task_submit','atax_strategy_resolve','atax_preemptive_guidance_get'])assert.ok(!names.includes(deprecated),`deprecated tool still exposed: ${deprecated}`);
   const reduced={...env,MCP_SHARED_SCOPES:'atax:read'};
   const filtered=await(await post('tools/list',{}, {env:reduced})).json();
@@ -126,7 +127,8 @@ test('Multi-Brain first-contact instructions and preemptive _guidance envelope a
   assert.match(init.result.instructions,/FIRST CONTACT/i);
   assert.match(init.result.instructions,/Working Brain/i);
   assert.match(init.result.instructions,/atax_visual_brain_viewport_get/i);
-  assert.match(init.result.instructions,/atax_work_socket_agent_handoff/i);
+  assert.match(init.result.instructions,/Conversation.*Planning.*Work/i);
+  assert.doesNotMatch(init.result.instructions,/atax_work_socket_agent_handoff/i);
   const intro=await call('atax_intro_documentation');
   assert.equal(intro.status,200);
   assert.equal(intro.payload.result.structuredContent.result.title,'ATAX agent orientation');

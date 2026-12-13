@@ -13,7 +13,7 @@ import {localWorkerTools, ataxRemoteTools} from './local-worker-tools.mjs';
 import {handleLocalWorkerRequest} from './local-worker-routes.mjs';
 import {appRunnerTools} from './app-runner-tools.mjs';
 import {inferenceTools} from './inference-tools.mjs';
-import {agentHandoffTools} from './agent-handoff-tools.mjs';
+import {intelligenceHandoffTools} from './agent-handoff-tools.mjs';
 import {createConfiguredSocketWorker} from './socket-worker.mjs';
 import {visualTools, visualResourceDefs} from './visual-tools.mjs';
 import {skillTools} from './skill-tools.mjs';
@@ -59,18 +59,18 @@ const getOrchestrator = (db, env) => {
 const ATAX_INTRO_DOCUMENTATION = {
   title: 'ATAX agent orientation',
   version: 4,
-  purpose: 'ATAX is a persistent state, focal-viewport multi-brain memory, and governance substrate with assisted internal background agents (atax_work_socket_agent_handoff) that decompose Visions/Goals in parallel while external MCP clients keep building top-level foundations. Supabase is canonical durable state.',
+  purpose: 'ATAX is a persistent state, multi-brain memory, and governance substrate. Supabase is canonical durable state; chat history is not canonical. ATAX never spawns, schedules, or hosts agents; agents are externally created transient workers.',
   architecture: {
     substrate: 'Supabase stores canonical systems, goals, tasks, dependencies, constraints, memories, skills, evidence, work priority and verification state. Chat history is not durable state.',
     multiBrain: 'Long-Term Brains are durable reusable context snapshots. Working Brains are persistent, user-named workspaces (each with a mandatory human-readable name and topic description) shared across MCP clients for a subject. Select the user-specified or high-confidence matching Working Brain, mount applicable Long-Term Brains into it, work there, and consolidate verified durable discoveries back into the appropriate Long-Term Brain.',
-    execution: 'External MCP clients lay down top-level Visions/Goals and can delegate decomposition/execution to internal ATAX background agents via atax_work_socket_agent_handoff (in atax_module_worksockets), moving immediately to the next Vision/Goal while internal agents decompose child Goals/Tasks in parallel. Independent verification is always required.',
+    execution: 'Conversation retrieves relevant memories/context and responds without graph mutations. Planning creates or updates Visions, Goals, Tasks, dependencies, Workflows, acceptance criteria and verification requirements without claiming or executing WorkSockets. Work advances existing objectives through WorkSocket discovery, atomic claims, bounded execution/decomposition, evidence, independent verification and finalization. A direct task is Work targeting an existing Task, not a fourth modality. ATAX never spawns or schedules agents.',
   },
   firstContact: [
-    'Inspect available Working Brains (atax_visual_brain_working_list or _cortex.availableWorkingBrains) before interpreting or acting on a turn.',
-    'If the user has not specified which Working Brain/workspace to use, ask the user which Working Brain to use—unless you can determine with high confidence from their prompt which Working Brain matches (state it and call atax_visual_brain_working_select).',
+    'Resolve the authenticated MCP session-bound Working Brain before any context-bearing operation; never inherit a global active/default Brain.',
+    'Use semantic relevance to present matching Working Brains and ask the user to select one or create a topic-specific Brain when selection is ambiguous; reject conflicting caller-supplied Brain IDs.',
     'Read this orientation and hydrate the selected Working Brain and mounted Long-Term Brains.',
     'Explore brain context EXCLUSIVELY through the Focal Viewport: call atax_visual_brain_viewport_get / atax_visual_brain_viewport_jump to position your flashlight, then navigate step-by-step via atax_visual_brain_viewport_step / back / forward. Full-brain retrieval is disabled.',
-    'Resolve the relevant System/Brain and existing Vision/Goal/Task structure before deciding whether the turn is conversational or requires work.',
+    'Resolve exactly one public modality per request: Conversation, Planning or Work. Ask the user when intent is ambiguous; do not silently infer a modality.',
   ],
   brainDesign: [
     'Treat Brain creation as both semantic knowledge architecture and human-readable canvas design.',
@@ -120,20 +120,16 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
     `# ATAX System Instructions for ${targetLabel}`,
     '',
     '## 1. What ATAX Is',
-    'ATAX is your persistent state, focal-viewport multi-brain memory, and governance substrate. Chat history is ephemeral; ATAX (backed by Supabase) is the canonical durable source of truth. When creating top-level Visions or Goals, you can invoke internal ATAX background agents via `atax_work_socket_agent_handoff` (in `atax_module_worksockets`) to decompose them into Goals/Tasks in parallel while you continue laying down subsequent Visions.',
+    'ATAX is your persistent state, multi-brain memory, and governance substrate. Chat history is ephemeral; Supabase is the canonical durable source of truth. ATAX never spawns or schedules agents; agents are externally created transient workers.',
     '',
     '## 2. Persistent Working Brains (Workspaces) & Long-Term Brains',
-    '- **Working Brains** are **persistent, user-named workspaces** (each with a mandatory human-readable `name` and topic `description`). Different MCP clients (e.g., Gemini, ChatGPT, Claude) can work on the **same** Working Brain across sessions.',
+    '- **Working Brains** are named topic workspaces. A Working Brain is bound explicitly to an authenticated principal plus MCP session/client identity; a new session must select independently. Never infer selection from a global active Brain or another agent.',
     '- **Long-Term Brains** are durable reusable context snapshots mounted (`+add` / `-subtract`) into a Working Brain.',
     '',
     '## 3. Mandatory First-Contact & Workspace Selection Protocol',
-    'Before interpreting or acting on any turn (including greetings or clarifications):',
-    '1. **List Working Brains**: Inspect available Working Brains via `atax_visual_brain_working_list` (in `atax_module_visions`).',
-    '2. **Select Workspace (Ask Unless High Confidence)**:',
-    '   - If the user named a Working Brain, select it with `atax_visual_brain_working_select`.',
-    '   - If the user did **not** specify a Working Brain, check their prompt against the Working Brains\' names and descriptions. **Only** auto-select if it is a high-confidence match (and state which workspace you selected).',
-    '   - Otherwise, **ask the user** which Working Brain/workspace to use (listing available names and descriptions, or offering to create a new named Working Brain via `atax_visual_brain_working_create` with a `name` and `description`).',
-    '3. **Explore via Focal Viewport (Sole Context Mechanism)**: Read `atax_intro_documentation`, then inspect your local focal neighborhood via `atax_visual_brain_viewport_get` or `atax_visual_brain_viewport_jump` and move through the brain step-by-step with `atax_visual_brain_viewport_step` / `back` / `forward`. Never attempt full-brain dumps.',
+    'Resolve the request modality first: Conversation, Planning or Work. If ambiguous, ask the user; “use ATAX” alone is not a modality.',
+    'Call `atax_session_brain_options` to retrieve available Working Brain candidates. Use semantic relevance to present names, descriptions and reasons, then ask the user to select an existing Brain or create a topic-specific one. Do not silently auto-select based only on semantic confidence.',
+    'Call `atax_session_brain_select` to bind the explicit choice to the authenticated MCP session. If durable session identity or storage is unavailable, fail closed; never fall back to the global active Brain.',
     '',
     '## 4. Current Working Brains Snapshot (Query Live for Updates)',
     wbLines,
@@ -158,9 +154,9 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
       '- Separate verified repository/tool facts from user-stated claims and unknowns.',
       '- Never claim a file, PR, CI check, or Brain element was created, updated, or verified without re-reading the saved state from ATAX.',
       '',
-      '## 7. Active Second Brain (`_cortex` & `_guidance`) Proactive Persistence',
-      '- Every non-meta MCP tool response includes a compact **Focal Viewport** (`_cortex.contextMode: "focal_viewport"`, `_cortex.workingBrain.viewport`) showing only the current focal node, 1-hop neighbors, local guardrails, and back/forward navigation handles—never a full-brain dump.',
-      '- **Assisted Parallel Delegation**: When laying down multiple Visions or Goals, hand off each Vision/Goal to an internal ATAX agent via `atax_work_socket_agent_handoff` (`executionMode: "immediate_background"`) so it decomposes into child Goals/Tasks while you move on to the next Vision.',
+      '## 7. Agent Guidance and Memory Consolidation',
+      '- After explicit Working Brain selection, context-bearing responses may include a compact, session-scoped **Focal Viewport**. Before selection, do not hydrate or return any Working Brain content.',
+      '- Contextual preemptive documentation is deterministic and action-aware. Opportunistic tips are a separate occasional, probabilistic and relevant advisory channel; they never mutate plans, change Brain selection, authorize actions or interrupt claimed work.',
       '- Treat `_cortex.brainActions` as high-signal persistence prompts: store verified discoveries/decisions with `atax_domain_space_memory_store`, record errors or dead-ends immediately with `atax_domain_space_record_failure`, consolidate Working Brain findings via `atax_visual_brain_working_consolidate`, and create or promote a new Brain (`atax_visual_brain_working_create` / `atax_visual_brain_working_promote`) when an uncaptured topic emerges.',
     );
   }
@@ -184,14 +180,14 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
   };
 }
 
-const TOOLS = [...computeTools, ...ataxRemoteTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...agentHandoffTools, ...unifiedTools,
+const TOOLS = [...computeTools, ...ataxRemoteTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...intelligenceHandoffTools, ...unifiedTools,
 
   tool('atax_intro_documentation', 'Read the concise current ATAX operating orientation and mandatory first-contact protocol.', 'atax:read', one('intro', {}), () => ATAX_INTRO_DOCUMENTATION),
   tool('atax_client_system_prompt_get', 'Generate a ready-to-copy system prompt / memory instructions for any MCP client (explaining ATAX, workspace selection rules, first-contact hydration, and active global rules).', 'atax:read', one('client system prompt', {
     format: { type: 'string', enum: ['full', 'compact'], description: 'Prompt detail level (default full)' },
     client_name: S.text('Optional target MCP client name (e.g. Gemini, ChatGPT, Claude)', 80),
   }), (a) => buildClientSystemPrompt({ format: a.format || 'full', clientName: a.client_name || null })),
-  tool('atax_upsert_node', 'Create or update any WorkNode (vision, goal, or task). Visions and goals with autoDecompose=true immediately dispatch background decomposition.', 'atax:write', one('upsert node', {
+  tool('atax_upsert_node', 'Create or update a WorkNode (vision, goal, or task). Planning writes structure; ATAX does not spawn or schedule background agents.', 'atax:write', one('upsert node', {
     id: S.text('Optional existing WorkNode UUID to update', 36),
     nodeKey: S.text('Optional readable WorkNode key', 160),
     level: { type: 'string', enum: ['vision', 'goal', 'task'], description: 'Node hierarchy level' },
@@ -200,7 +196,7 @@ const TOOLS = [...computeTools, ...ataxRemoteTools, ...localWorkerTools, ...appR
     title: S.text('Node title', 240),
     description: S.text('Node description', 4000),
     status: { type: 'string', enum: ['draft', 'decomposing', 'ready', 'in_progress', 'completed', 'blocked', 'failed'] },
-    autoDecompose: S.bool('Automatically enqueue/dispatch internal agent decomposition for vision/goal nodes (default true)'),
+    autoDecompose: S.bool('Deprecated compatibility field; must remain false because ATAX does not spawn or schedule agents.'),
     metadata: { type: 'object', description: 'Optional structured metadata' },
   }, ['level']), (a, db, p, ctx) => getOrchestrator(db, ctx?.env).upsertNode({...a, autoDecompose:false}, p.id)),
 
@@ -283,12 +279,16 @@ const TOOLS = [...computeTools, ...ataxRemoteTools, ...localWorkerTools, ...appR
   }),
   tool('atax_skill_get', 'Fetch the current published canonical instructions of a skill', 'atax:read', one('read skill',{slug:S.text('Skill slug',120)}, ['slug']), (a,db) => db.skill(a.slug)),
 ];
-const WORKING_BRAIN_SESSION_BINDINGS_MAX = 256;
-const workingBrainSessionBindings = new Map();
-function workingBrainSessionKey(principal, sessionId) {
-  const pid = principal?.id || principal?.subject || principal?.sub || '';
-  const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
-  return pid && sid ? `${pid}::${sid}` : '';
+function principalSubject(principal) {
+  return principal?.id || principal?.subject || principal?.sub || null;
+}
+async function requireSessionRpc(db, operation, args) {
+  if (!db || typeof db.rpc !== 'function') {
+    throw new Error('Durable Working Brain session storage is unavailable; refusing process-local fallback.');
+  }
+  const result = await db.rpc(operation, args);
+  if (result?.error) throw new Error(result.error.message || 'Working Brain session storage failed.');
+  return result?.data ?? result ?? null;
 }
 const workingBrainSessionService = createWorkingBrainSessionService({
   listWorkingBrains: () => listWorkingBrains(),
@@ -305,23 +305,24 @@ const workingBrainSessionService = createWorkingBrainSessionService({
     if (!workingBrainId) return null;
     try { return getWorkingBrain(workingBrainId); } catch { return null; }
   },
-  getSessionBinding: ({ principal, sessionId } = {}) => {
-    const key = workingBrainSessionKey(principal, sessionId);
-    if (!key) return null;
-    return workingBrainSessionBindings.get(key) || null;
+  getSessionBinding: async ({ principal, sessionId, db } = {}) => {
+    const owner = principalSubject(principal);
+    if (!owner || !sessionId) return null;
+    return requireSessionRpc(db, 'atax_working_brain_session_get_v1', {
+      owner_subject_in: owner,
+      session_id_in: sessionId,
+    });
   },
-  saveSessionBinding: ({ principal, sessionId, binding } = {}) => {
-    const key = workingBrainSessionKey(principal, sessionId);
-    if (!key) return;
-    if (workingBrainSessionBindings.size >= WORKING_BRAIN_SESSION_BINDINGS_MAX && !workingBrainSessionBindings.has(key)) {
-      const oldestKey = workingBrainSessionBindings.keys().next().value;
-      if (oldestKey !== undefined) workingBrainSessionBindings.delete(oldestKey);
+  saveSessionBinding: async ({ principal, sessionId, binding, db } = {}) => {
+    const owner = principalSubject(principal);
+    const workingBrainId = binding?.working_brain_id || binding?.workingBrainId || null;
+    if (!owner || !sessionId || !workingBrainId) {
+      throw new Error('Principal, stable MCP session identity, and Working Brain ID are required.');
     }
-    const wbId = binding?.working_brain_id || binding?.workingBrainId || null;
-    workingBrainSessionBindings.set(key, {
-      ...binding,
-      workingBrainId: wbId,
-      working_brain_id: wbId,
+    return requireSessionRpc(db, 'atax_working_brain_session_select_v1', {
+      owner_subject_in: owner,
+      session_id_in: sessionId,
+      working_brain_id_in: workingBrainId,
     });
   },
 });
@@ -568,7 +569,7 @@ async function runCall(name,args,principal,env,fetcher,options={}){
   const effectiveArgs = (name.startsWith('atax_module_') && isObj(args?.input)) ? args.input : args;
   const executionCtx = options?.executionCtx ?? options?.execCtx ?? env?.__executionCtx ?? null;
   const execCtx = executionCtx;
-  const sessionId = options?.sessionId || options?.clientSessionId || principal?.clientId || principal?.id || null;
+  const sessionId = options?.sessionId || options?.clientSessionId || null;
   let db = null;
   try{
     db=supabase(env,fetcher);
@@ -949,7 +950,7 @@ export function createHandler(fetcher=DEFAULT_FETCHER,configLoader=loadMcpRuntim
     let body;try{const source=await req.text();if(encoder.encode(source).length>MAX_BODY_BYTES)return json({error:'Request too large'},413);body=JSON.parse(source);}catch{return json(err(null,-32700,'Parse error'),400);}
     if(Array.isArray(body)&&body.length===0)return json(err(null,-32600,'Empty JSON-RPC batch'),400);
     const batch=Array.isArray(body)?body:[body];if(batch.length>30)return json(err(null,-32600,'Too many batch requests'),400);
-    const rawSessionId=String(req.headers.get('mcp-session-id')||req.headers.get('x-atax-client-id')||principal?.clientId||principal?.id||'').trim();
+    const rawSessionId=String(req.headers.get('mcp-session-id')||req.headers.get('x-atax-client-id')||'').trim();
     const sessionId=rawSessionId.slice(0,160)||null;
     const results=[];for(const msg of batch){const reply=await routeRpc(msg,principal,env,fetcher,ctx,{sessionId});if(reply!==undefined)results.push(reply);}
     if(!results.length)return new Response(null,{status:202,headers:safeHeaders});
