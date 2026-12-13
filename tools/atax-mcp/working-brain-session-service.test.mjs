@@ -52,3 +52,20 @@ test('two sessions can resolve different Brains independently', async () => {
     (error) => error.code === 'working_brain_session_mismatch',
   );
 });
+
+test('session service forwards the canonical database adapter to persistence hooks', async () => {
+  const db = { rpc() {} };
+  let readDb;
+  let writeDb;
+  const service = createWorkingBrainSessionService({
+    listWorkingBrains: async () => [{ id: 'wb-a', name: 'Audio' }],
+    createWorkingBrain: async () => null,
+    getSessionBinding: async ({ db: received }) => { readDb = received; return null; },
+    saveSessionBinding: async ({ db: received }) => { writeDb = received; },
+    getWorkingBrain: async () => ({ id: 'wb-a', name: 'Audio' }),
+  });
+  await service.options({ principal: { id: 'p1' }, sessionId: 's1', db });
+  await service.select({ principal: { id: 'p1' }, sessionId: 's1', workingBrainId: 'wb-a', db });
+  assert.equal(readDb, db);
+  assert.equal(writeDb, db);
+});

@@ -43,13 +43,14 @@ function harness() {
   return { db, calls, principal, env };
 }
 
-test('initialize advertises Focal Viewport exploration, Assisted Parallel Delegation, and progressive disclosure', async () => {
+test('initialize advertises Focal Viewport exploration, Hierarchical External-Agent Delegation, and progressive disclosure', async () => {
   const h = harness();
   const response = await routeRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } }, h.principal, h.env, fetch);
   assert.match(response.result.instructions, /FIRST CONTACT/i);
   assert.match(response.result.instructions, /Working Brain/i);
   assert.match(response.result.instructions, /atax_visual_brain_viewport_get/i);
-  assert.match(response.result.instructions, /atax_work_socket_agent_handoff/i);
+  assert.match(response.result.instructions, /atax_work_socket_delegation_handoff/i);
+  assert.match(response.result.instructions, /never spawns, schedules, or hosts agents/i);
   assert.match(response.result.instructions, /progressive disclosure/i);
   assert.doesNotMatch(response.result.instructions, /atax_domain_space_wake/);
   assert.doesNotMatch(response.result.instructions, /atax_domain_space_context_pack/);
@@ -172,7 +173,7 @@ test('proactive brainActions emit record_failure on errors and focal viewport st
   assert.equal(failCortex.brainActions[0].action, 'record_failure');
   assert.equal(failCortex.brainActions[0].suggestedCall.operation, 'atax_domain_space_record_failure');
 
-  // 2. Vision/Goal creation proactively recommends assisted parallel delegation via atax_work_socket_agent_handoff
+  // 2. Vision/Goal creation proactively recommends hierarchical external-agent delegation (never internal agent spawning)
   const visionGuidance = buildPreemptiveGuidance(
     'atax_visual_vision_create',
     { title: 'Vision 1: Realtime Audio Engine' },
@@ -180,7 +181,9 @@ test('proactive brainActions emit record_failure on errors and focal viewport st
     {},
     {},
   );
-  assert.equal(visionGuidance.modality, 'assisted_parallel_delegation');
-  assert.equal(visionGuidance.recommendedNextCalls[0].tool, 'atax_work_socket_agent_handoff');
-  assert.equal(visionGuidance.recommendedNextCalls[0].argumentsHint.executionMode, 'immediate_background');
+  assert.equal(visionGuidance.modality, 'hierarchical_delegation');
+  assert.equal(visionGuidance.recommendedNextCalls[0].tool, 'atax_upsert_node');
+  assert.equal(visionGuidance.recommendedNextCalls[0].argumentsHint.level, 'goal');
+  assert.equal(visionGuidance.delegationGuidance.childLevel, 'goal');
+  assert.equal(visionGuidance.delegationGuidance.ataxSpawnsAgents, false);
 });

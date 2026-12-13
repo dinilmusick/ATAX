@@ -1,5 +1,8 @@
 # MCP Agent WorkSocket Handoff Architecture
 
+> **Superseded by PR #1968.** ATAX does not spawn, schedule or host agents. This document describes a retired internal-agent handoff design and is retained only as historical migration reference. Do not implement or expose the handoff flow. The supported execution path is an externally created transient agent using the canonical WorkSocket claim/evidence/verification lifecycle.
+
+
 > **Status:** Foundation PR scaffold (`feat/mcp-agent-socket-handoff`).  
 > This document defines the architecture, contracts, invariants, and integration seams for allowing external ATAX MCP clients to inspect runnable models, hand off a WorkSocket (`vision`, `goal`, `task`, `system`, `subsystem`) to an ATAX-spawned internal background agent, execute immediately via Cloudflare `ctx.waitUntil(...)`, decompose top-level nodes into child WorkSockets, and continue attending remaining subtree work via ATAX's periodic mechanism.
 

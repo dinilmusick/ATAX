@@ -19,6 +19,7 @@ import { createAppSupervisor } from './app-supervisor.mjs';
 import { fileURLToPath } from 'node:url';
 import { launchNativeMacApp } from './native-app-manager.mjs';
 import { createSelfUpdater } from './self-updater.mjs';
+import { createLocalBrowserRuntime } from './browser-runtime.mjs';
 
 function normalizeServerUrlList(rawValues) {
   const seen = new Set();
@@ -244,6 +245,11 @@ async function apiGet(endpoint, opts = {}) {
 async function apiDelete(endpoint, opts = {}) {
   return apiRequest('DELETE', endpoint, undefined, opts);
 }
+
+const localBrowserRuntime = createLocalBrowserRuntime({
+  workerId: WORKER_ID,
+  workspaceRoot: WORKSPACE_ROOT,
+});
 
 const remoteConfigAgent = createRemoteConfigAgent({
   workerId: WORKER_ID,
@@ -683,8 +689,10 @@ async function register() {
       osRelease: os.release(),
       cpus: os.cpus().length,
       workspaceRoot: WORKSPACE_ROOT,
-      capabilities,
+      capabilities: [...new Set([...capabilities, 'browser'])],
       metadata: {
+        browserCapabilities: localBrowserRuntime.getCapabilities(),
+        browserHeartbeat: localBrowserRuntime.buildHeartbeat(),
         nodeVersion: process.version,
         sharedPnpmStore: Boolean(PNPM_STORE_DIR),
         sharedBunCache: Boolean(BUN_CACHE_DIR),
@@ -703,6 +711,7 @@ async function register() {
 
 async function markOffline() {
   try {
+    await localBrowserRuntime.shutdown().catch(() => {});
     await apiPost('/api/local-workers/heartbeat', {
       workerId: WORKER_ID,
       status: 'offline',

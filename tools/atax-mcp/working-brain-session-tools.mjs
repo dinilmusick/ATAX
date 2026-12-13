@@ -17,7 +17,8 @@ export function createWorkingBrainSessionTools(service) {
       description: 'Mandatory MCP session bootstrap: list available Temporary Working Brains and return the required explicit selection menu. Does not hydrate context.',
       scope: 'atax:read',
       inputSchema: schema({}),
-      invoke: async (_args, _db, principal, ctx = {}) => service.options({
+      invoke: async (_args, db, principal, ctx = {}) => service.options({
+        db,
         principal,
         sessionId: ctx.sessionId || ctx.clientSessionId,
       }),
@@ -39,7 +40,7 @@ export function createWorkingBrainSessionTools(service) {
           additionalProperties: false,
         },
       }),
-      invoke: async (args, _db, principal, ctx = {}) => {
+      invoke: async (args, db, principal, ctx = {}) => {
         try {
           if (Boolean(args.create) === Boolean(args.working_brain_id)) {
             throw new WorkingBrainSessionError('invalid_brain_selection', 'Provide exactly one of working_brain_id or create.');
@@ -47,6 +48,7 @@ export function createWorkingBrainSessionTools(service) {
           return await service.select({
             principal,
             sessionId: ctx.sessionId || ctx.clientSessionId,
+            db,
             workingBrainId: args.working_brain_id || null,
             create: args.create || null,
           });

@@ -21,6 +21,10 @@ import {
 } from '../tools/atax-mcp/agent-work-resolution.mjs';
 import { openControlPlaneLedger } from '../tools/atax-mcp/data-api-ledger.mjs';
 import { executeWeightedInference } from '../tools/atax-mcp/inference-tools.mjs';
+import {
+  buildDelegationGuidance,
+  formatDelegationGuidancePrompt,
+} from '../shared/agent-work-continuity-contract.mjs';
 import { validateDecompositionFlow } from '../tools/atax-mcp/intelligence-routing.mjs';
 import { loadMcpRuntimeConfig } from '../tools/atax-mcp/ledger-config.mjs';
 
@@ -181,12 +185,17 @@ function buildTargetedPrompt(
 ): { system: string; prompt: string } {
   const title = targetMeta.title || `${payload.socketType}:${payload.socketId}`;
   const description = targetMeta.description || '';
+  const guidanceLevel = payload.socketType === 'vision' || payload.socketType === 'goal' ? payload.socketType : 'task';
+  const universalGuidance = formatDelegationGuidancePrompt(
+    buildDelegationGuidance({ socketType: guidanceLevel, socketId: payload.socketId }),
+  );
 
   if (payload.socketType === 'vision' || payload.socketType === 'goal') {
     const childType = payload.socketType === 'vision' ? 'goal' : 'task';
     return {
       system:
-        `You are an internal ATAX planning and decomposition agent. Decompose the ${payload.socketType} WorkSocket into concrete ${childType} child WorkSockets. ` +
+        `${universalGuidance}\n` +
+        `Decompose the ${payload.socketType} WorkSocket into concrete ${childType} child WorkSockets. ` +
         `Respond ONLY with valid JSON matching: {"summary":"...","childNodes":[{"id":"${childType}-1","socketType":"${childType}","title":"...","description":"...","priority":"high|normal|low","dependencies":[]}],"decompositionFlow":{"kind":"sequence|parallel|join|conditional","edges":[]}}. ` +
         `Every child socketType MUST be "${childType}". Never self-verify.`,
       prompt: [
@@ -204,7 +213,8 @@ function buildTargetedPrompt(
 
   return {
     system:
-      'You are an internal ATAX execution agent. Perform the bounded WorkSocket concisely and report verifiable evidence. Never mark work as self-verified.',
+      `${universalGuidance}\n` +
+      'Perform the bounded WorkSocket concisely and report verifiable evidence. Never mark work as self-verified.',
     prompt: [
       `Target WorkSocket: ${payload.socketType}:${payload.socketId}`,
       `Root WorkSocket: ${payload.rootSocketType}:${payload.rootSocketId}`,

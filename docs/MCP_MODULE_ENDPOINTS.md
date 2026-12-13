@@ -62,14 +62,17 @@ ATAX **never spawns or schedules agents**. External systems (such as ChatGPT or 
 11. Commit WorkSocket results and verification evidence via `atax_commit_socket` (or release claim cleanly on unrecoverable blocker).
 12. Refresh context (`hydration_stage: "refresh"`) before picking up subsequent work.
 
-## MCP WorkSocket Agent Handoff & Runnable Model Discovery
+## Runnable Model Discovery and Retired Internal Handoff
 
-Four scoped operations extend the existing 7-module surface without adding a new module or exposing un-fenced raw spawn/sweep endpoints:
+- **`atax_intelligence_models_available`** (`atax_module_intelligence`, `atax:read`) remains available. It cross-references configured inference accounts, live remaining quota and the model catalogue, returning runnable provider/model/account candidates.
+- The former `atax_work_socket_agent_handoff`, `atax_work_socket_agent_status`, and `atax_work_socket_periodic_attend` operations are retired from the public MCP surface. Their historical implementation is temporarily retained for migration/tests only and must not be invoked.
+- ATAX does not create, spawn, schedule, host or periodically attend agents. External systems create transient agents; those agents discover, claim and execute WorkSockets through the canonical ledger lifecycle.
 
-- **`atax_intelligence_models_available`** (`atax_module_intelligence`, `atax:read`): cross-references configured active inference accounts, live `atax_inference_capacity` remaining safe quota, and `atax_intelligence_model_catalog_v2`, returning a compact ranked list of runnable `(providerId, modelId, accountAlias)` triplets optionally scored against a target WorkSocket's effective intelligence requirement.
-- **`atax_work_socket_agent_handoff`** (`atax_module_worksockets`, `atax:write`): resolves an existing WorkSocket or atomically upserts an `inlineSocket`, validates an explicit or auto best-fit runnable model, persists durable handoff/trigger records via `atax_work_socket_handoff_enqueue_v1`, schedules immediate background execution via Cloudflare `ctx.waitUntil(...)` (`executionMode: "immediate_background"`), and returns a non-blocking receipt immediately. Internal agents always acquire an atomic claim lease (`claimWorkSocketAtomically`) before executing and commit with `verification_status: "pending_independent_verification"` and `self_verification_allowed: false`.
-- **`atax_work_socket_agent_status`** (`atax_module_worksockets`, `atax:read`): aggregates handoff state (`atax_work_socket_handoffs`), queued/completed triggers (`atax_work_triggers`), attached agents (`atax_agent_instances`), subtree child socket counts by status, and independent verification progress.
-- **`atax_work_socket_periodic_attend`** (`atax_module_worksockets`, `atax:write`): supports `dry_run` preview, `enqueue_triggers`, and `immediate_waituntil` bounded subtree attendance (`maxAgents <= 5`, `maxCyclesPerAgent <= 10`) so decomposed child goals and tasks continue progressing across background cycles and cron ticks.
+## Public Interaction and Brain Selection
+
+The only public interaction modalities are Conversation, Planning and Work. Conversation retrieves relevant context without graph mutations. Planning creates or updates planning nodes without executing WorkSockets. Work advances existing objectives through atomic WorkSocket claims, execution, evidence and independent verification. A direct task is Work targeting an existing Task, not another modality.
+
+Resolve intent before Brain selection. If a user only says “use ATAX” or otherwise leaves the desired action unclear, ask which modality they want. Then use semantic matching to present relevant Working Brain candidates and ask the user to select an existing Brain or create a topic-specific one. Bind that selection durably to the authenticated principal and stable MCP session/client identity. Never inherit a global active/default Brain or another agent's selection.
 
 ## Security Invariants
 
@@ -85,3 +88,35 @@ npm test
 npm run lint
 npm run build
 ```
+
+## WorkSocket Hierarchical Delegation, Append-Only Checkpoints & Context-Budget Continuation
+
+Six scoped operations under `atax_module_worksockets` implement the canonical external-only WorkSocket delegation and context-budget contract (`docs/work-socket-delegation-and-context-budget.md`):
+
+- `atax_work_socket_delegation_inspect` (`atax:read`)
+- `atax_work_socket_delegation_budget_check` (`atax:read`)
+- `atax_work_socket_delegation_checkpoint` (`atax:write`)
+- `atax_work_socket_delegation_handoff` (`atax:write`)
+- `atax_work_socket_delegation_continuation` (`atax:read`)
+- `atax_work_socket_former_lease_handoff` (`atax:write`)
+
+## Agent Work Continuity
+
+Three additive operations under `atax_module_worksockets` provide durable append-only progress journals and per-run budget checkpoints:
+
+- `atax_work_socket_agent_journal_append` (`atax:write`)
+- `atax_work_socket_agent_journal_get` (`atax:read`)
+- `atax_work_socket_agent_budget_checkpoint` (`atax:write`)
+
+## Delegated Execution Control Plane & Worker Telemetry
+
+ATAX acts as a delegation control plane separating authorization/grant lifecycle from direct client-to-provider data-plane execution:
+
+- `atax_module_settings`:
+  - `atax_direct_capabilities_list` — Discover provider operations, preferred execution mode (`direct_delegated`, `direct_signed_operation`, `mediated`), provider-enforced boundaries, max TTLs, and mediation reasons.
+  - `atax_direct_grant_issue` — Authorize and issue short-lived provider-native grants (Mode A/B) or return structured `mediated` routing decisions (Mode C); persists only secret-free metadata to Supabase.
+  - `atax_direct_grant_renew` — Extend an active renewable grant within capability TTL limits.
+  - `atax_direct_grant_revoke` — Explicitly revoke an active grant and record a redacted audit event.
+  - `atax_direct_grant_audit` — Inspect durable grant metadata and secret-redacted audit history.
+- `atax_module_workers`:
+  - `atax_worker_telemetry_summary` — Inspect Cloudflare Worker latency percentiles (`p50`/`p95`/`p99`), subrequest counts, execution-mode distribution, and classified HTTP 503 root causes.

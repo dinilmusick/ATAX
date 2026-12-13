@@ -52,6 +52,10 @@ import { downloadThemeAsset } from './server/themeAssets.ts';
 import { createNodeOrchestrator } from './server/nodeOrchestrator.ts';
 import { spawnAndRoamAgents } from './server/ataxInferenceTrickle.ts';
 import { dispatchDomainSpaceRequest } from './server/domainSpaceService.ts';
+import {
+  createBrowserAndAccountsRuntime,
+  dispatchBrowserAndAccountsRequest,
+} from './server/browserControlPlane.ts';
 
 const rootDir = dirname(fileURLToPath(import.meta.url));
 
@@ -174,6 +178,40 @@ async function handleSettings(req: express.Request, res: express.Response) {
 
 app.use('/api/settings', (req, res) => {
   void handleSettings(req, res);
+});
+
+const nodeBrowserRuntime = createBrowserAndAccountsRuntime(process.env as Record<string, string | undefined>);
+async function handleBrowserAndAccounts(req: express.Request, res: express.Response) {
+  const request = toWebRequest(req);
+  const controller = createSettingsControlPlane(process.env);
+  try {
+    const result = await dispatchBrowserAndAccountsRequest(request, {
+      ...nodeBrowserRuntime,
+      authenticate: async (r) => {
+        const ok = await controller.authenticated(r);
+        return ok ? { authenticated: true, ownerSubject: 'atax-operator' } : { authenticated: false };
+      },
+    });
+    if (!result) {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
+    res.status(result.status);
+    if (result.headers) {
+      for (const [k, v] of Object.entries(result.headers)) res.setHeader(k, v);
+    }
+    res.json(result.body);
+  } catch (err) {
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Browser/Accounts request failed.' });
+  }
+}
+
+app.use('/api/browser', (req, res) => {
+  void handleBrowserAndAccounts(req, res);
+});
+
+app.use('/api/accounts', (req, res) => {
+  void handleBrowserAndAccounts(req, res);
 });
 
 app.post('/api/data-types/vectorize', (req, res) => {

@@ -32,6 +32,13 @@ import { createHandler as createMcpHandler } from './tools/atax-mcp/worker.mjs';
 import { createNodeOrchestrator } from './server/nodeOrchestrator.ts';
 import { dispatchDomainSpaceRequest } from './server/domainSpaceService.ts';
 import {
+  createBrowserAndAccountsRuntime,
+  dispatchBrowserAndAccountsRequest,
+  type BrowserControlPlaneDeps,
+} from './server/browserControlPlane.ts';
+import { listProviderCapabilities, summarizeProviderCapabilities } from './shared/provider-capability-registry.mjs';
+import { globalWorkerTelemetry } from './tools/atax-mcp/worker-telemetry.mjs';
+import {
   addWorkflowAspectNode,
   addWorkflowCapabilityNode,
   addWorkflowSubWorkflowNode,
@@ -108,6 +115,7 @@ export function createDashboardWorker(
   let workerState: { workerId: string; db: any; lastCapacitySync: number; lastHeartbeatAt: number } | null = null;
   let workerRegistration: Promise<void> | null = null;
   let activeWorkTriggers = 0;
+  let browserRuntime: BrowserControlPlaneDeps | null = null;
 
   const ensureWorkerRegistered = async (env: Record<string, unknown>, cfColo?: string | null) => {
     const rawAppUrl = String(env.APP_URL || '').trim();
@@ -301,6 +309,50 @@ export function createDashboardWorker(
         if (!result) return json({ error: 'Not found' }, 404);
         const extraHeaders = result.headers ? Object.fromEntries(result.headers.entries()) : {};
         return json(result.body, result.status, extraHeaders);
+      }
+
+      if (url.pathname.startsWith('/api/browser/') || url.pathname.startsWith('/api/accounts/')) {
+        const typedEnv = env as Record<string, string | undefined>;
+        const controller = settingsFactory(typedEnv);
+        if (!browserRuntime) {
+          browserRuntime = createBrowserAndAccountsRuntime(typedEnv, {
+            authenticate: async (req) => {
+              const ok = await controller.authenticated(req);
+              return ok ? { authenticated: true, ownerSubject: 'atax-operator' } : { authenticated: false };
+            },
+          });
+        }
+        const result = await dispatchBrowserAndAccountsRequest(request, {
+          ...browserRuntime,
+          authenticate: async (req) => {
+            const ok = await controller.authenticated(req);
+            return ok ? { authenticated: true, ownerSubject: 'atax-operator' } : { authenticated: false };
+          },
+        });
+        if (!result) return json({ error: 'Not found' }, 404);
+        return json(result.body, result.status, result.headers || {});
+      }
+
+      if (url.pathname === '/api/delegated/capabilities' && request.method === 'GET') {
+        const provider = url.searchParams.get('provider') || undefined;
+        const mode = url.searchParams.get('mode') || undefined;
+        const directOnly = url.searchParams.get('directOnly') === 'true';
+        return json({
+          capabilities: listProviderCapabilities({ provider, mode, directOnly }),
+          summary: summarizeProviderCapabilities(),
+        });
+      }
+
+      if (url.pathname === '/api/telemetry/worker' && request.method === 'GET') {
+        const provider = url.searchParams.get('provider') || null;
+        const executionMode = url.searchParams.get('executionMode') || null;
+        const includeRecent = url.searchParams.get('includeRecent') === 'true';
+        return json({
+          summary: globalWorkerTelemetry.summarize({ provider, executionMode }),
+          ...(includeRecent
+            ? { recentEvents: globalWorkerTelemetry.listEvents({ provider, executionMode, limit: 25 }) }
+            : {}),
+        });
       }
 
       if (url.pathname.startsWith('/api/domain-space/')) {

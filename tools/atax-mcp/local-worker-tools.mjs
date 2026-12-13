@@ -6,6 +6,10 @@
  */
 import { createLocalWorkerStore } from './local-worker-store.mjs';
 import { createRemoteControlStore, REMOTE_MESSAGE_TTL_DAYS } from './remote-control-store.mjs';
+import {
+  ANDROID_ACCESSIBILITY_ACTIONS,
+  REMOTE_MESSAGE_CONTENT_FORMATS,
+} from '../../shared/atax-remote-contracts.mjs';
 import { REMOTE_ACCESS_MODES, isValidWorkerId } from '../../shared/atax-remote-contracts.mjs';
 
 const schema = (properties, required = []) => ({
@@ -682,6 +686,7 @@ const remoteManagementTools = [
       {
         workerId: { type: 'string', minLength: 2, maxLength: 80 },
         body: { type: 'string', minLength: 1, maxLength: 8000 },
+        contentFormat: { type: 'string', enum: [...REMOTE_MESSAGE_CONTENT_FORMATS] },
         senderLabel: { type: 'string', minLength: 1, maxLength: 120 },
         metadata: { type: 'object' },
       },
@@ -695,6 +700,7 @@ const remoteManagementTools = [
         senderType: 'mcp_agent',
         senderLabel: args.senderLabel || actor || 'ATAX Agent',
         body: args.body,
+        contentFormat: args.contentFormat,
         metadata: args.metadata || {},
       });
       return { ok: true, retentionDays: REMOTE_MESSAGE_TTL_DAYS, message };
@@ -763,6 +769,208 @@ const remoteManagementTools = [
         routableCount: enriched.filter((e) => e.routable).length,
         endpoints: enriched,
       };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_android_apps_list',
+    'Discover launchable installed Android applications on a target ATAX Remote Android phone via PackageManager (distinct from ATAX supervised server apps). Returns a durable command receipt; inspect results via atax_compute_remote_android_command_inspect.',
+    'atax:write',
+    schema(
+      {
+        workerId: { type: 'string', minLength: 2, maxLength: 80 },
+        query: { type: 'string', maxLength: 120 },
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+        offset: { type: 'integer', minimum: 0, maximum: 5000 },
+        includeSystem: { type: 'boolean' },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 60000 },
+        idempotencyKey: { type: 'string', minLength: 1, maxLength: 120 },
+      },
+      ['workerId']
+    ),
+    async (args, _db, principal, ctx) => {
+      const actor = assertMutationAuthorized(principal, ctx);
+      const workerId = assertTargetWorkerId(args.workerId);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const { command, deduplicated } = await control.submitAndroidAutomationCommand(
+        workerId,
+        {
+          action: 'list_apps',
+          args: {
+            query: args.query ?? '',
+            limit: args.limit ?? 50,
+            offset: args.offset ?? 0,
+            includeSystem: args.includeSystem !== false,
+          },
+          timeoutMs: args.timeoutMs ?? 15000,
+          idempotencyKey: args.idempotencyKey ?? null,
+        },
+        { actor }
+      );
+      return { ok: true, deduplicated, command };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_android_app_launch',
+    'Request launching an installed Android application by exact package name on a target ATAX Remote Android phone. Handles background-launch restrictions transparently (returning requires_user_action with a notification action when Android blocks background Activity start).',
+    'atax:write',
+    schema(
+      {
+        workerId: { type: 'string', minLength: 2, maxLength: 80 },
+        packageName: { type: 'string', minLength: 3, maxLength: 160 },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 60000 },
+        idempotencyKey: { type: 'string', minLength: 1, maxLength: 120 },
+      },
+      ['workerId', 'packageName']
+    ),
+    async (args, _db, principal, ctx) => {
+      const actor = assertMutationAuthorized(principal, ctx);
+      const workerId = assertTargetWorkerId(args.workerId);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const { command, deduplicated } = await control.submitAndroidAutomationCommand(
+        workerId,
+        {
+          action: 'launch_app',
+          args: { packageName: args.packageName },
+          timeoutMs: args.timeoutMs ?? 15000,
+          idempotencyKey: args.idempotencyKey ?? null,
+        },
+        { actor }
+      );
+      return { ok: true, deduplicated, command };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_android_open_url',
+    'Open a validated HTTPS URL in the browser on a target ATAX Remote Android phone. Rejects javascript:, file:, content:, data:, intent:, and non-HTTPS URLs.',
+    'atax:write',
+    schema(
+      {
+        workerId: { type: 'string', minLength: 2, maxLength: 80 },
+        url: { type: 'string', minLength: 10, maxLength: 2048 },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 60000 },
+        idempotencyKey: { type: 'string', minLength: 1, maxLength: 120 },
+      },
+      ['workerId', 'url']
+    ),
+    async (args, _db, principal, ctx) => {
+      const actor = assertMutationAuthorized(principal, ctx);
+      const workerId = assertTargetWorkerId(args.workerId);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const { command, deduplicated } = await control.submitAndroidAutomationCommand(
+        workerId,
+        {
+          action: 'open_url',
+          args: { url: args.url },
+          timeoutMs: args.timeoutMs ?? 15000,
+          idempotencyKey: args.idempotencyKey ?? null,
+        },
+        { actor }
+      );
+      return { ok: true, deduplicated, command };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_android_accessibility_status',
+    'Inspect the reported Android AccessibilityService consent/enabled status, active automation state, and supported automation capabilities for a target ATAX Remote Android phone. Optionally set refresh=true to dispatch a live accessibility_status probe.',
+    'atax:read',
+    schema(
+      {
+        workerId: { type: 'string', minLength: 2, maxLength: 80 },
+        refresh: { type: 'boolean' },
+      },
+      ['workerId']
+    ),
+    async (args, _db, principal, ctx) => {
+      const workerId = assertTargetWorkerId(args.workerId);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const capabilities = await control.getAndroidCapabilities(workerId);
+      let refreshCommand = null;
+      if (args.refresh) {
+        const actor = assertMutationAuthorized(principal, ctx);
+        const submitted = await control.submitAndroidAutomationCommand(
+          workerId,
+          { action: 'accessibility_status', args: {}, timeoutMs: 10000 },
+          { actor }
+        );
+        refreshCommand = submitted.command;
+      }
+      return {
+        ok: true,
+        workerId,
+        capabilities,
+        ...(refreshCommand ? { refreshCommand } : {}),
+      };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_android_accessibility_command',
+    'Dispatch a typed, user-authorized Android AccessibilityService UI automation command (ui_inspect, ui_click, ui_scroll, ui_swipe, ui_input_text, ui_focus, ui_navigate, ui_wait_for) to a target ATAX Remote Android phone. Requires the user to have manually enabled the ATAX AccessibilityService in Android Settings.',
+    'atax:write',
+    schema(
+      {
+        workerId: { type: 'string', minLength: 2, maxLength: 80 },
+        action: { type: 'string', enum: [...ANDROID_ACCESSIBILITY_ACTIONS] },
+        args: { type: 'object' },
+        requiresConfirmation: { type: 'boolean' },
+        timeoutMs: { type: 'integer', minimum: 1000, maximum: 60000 },
+        expiresInMs: { type: 'integer', minimum: 5000, maximum: 600000 },
+        idempotencyKey: { type: 'string', minLength: 1, maxLength: 120 },
+      },
+      ['workerId', 'action']
+    ),
+    async (args, _db, principal, ctx) => {
+      const actor = assertMutationAuthorized(principal, ctx);
+      const workerId = assertTargetWorkerId(args.workerId);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const { command, deduplicated } = await control.submitAndroidAutomationCommand(
+        workerId,
+        {
+          action: args.action,
+          args: args.args || {},
+          requiresConfirmation: Boolean(args.requiresConfirmation),
+          timeoutMs: args.timeoutMs ?? 15000,
+          expiresInMs: args.expiresInMs ?? 120000,
+          idempotencyKey: args.idempotencyKey ?? null,
+        },
+        { actor }
+      );
+      return { ok: true, deduplicated, command };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_android_command_inspect',
+    'Inspect the lifecycle status and structured result of a specific Android automation command (by commandId) or list recent Android automation commands for a target workerId.',
+    'atax:read',
+    schema({
+      commandId: { type: 'string', minLength: 4, maxLength: 80 },
+      workerId: { type: 'string', minLength: 2, maxLength: 80 },
+      status: { type: 'string', maxLength: 40 },
+      limit: { type: 'integer', minimum: 1, maximum: 100 },
+    }),
+    async (args, _db, _principal, ctx) => {
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      if (args.commandId) {
+        const command = await control.getAndroidAutomationCommand(args.commandId);
+        if (!command) {
+          throw Object.assign(new Error(`Android automation command "${args.commandId}" not found`), { status: 404 });
+        }
+        return { ok: true, command };
+      }
+      if (!args.workerId) {
+        throw Object.assign(new Error('Either commandId or workerId is required'), { status: 400 });
+      }
+      const workerId = assertTargetWorkerId(args.workerId);
+      const commands = await control.listAndroidAutomationCommands(workerId, {
+        status: args.status || null,
+        limit: args.limit ?? 25,
+      });
+      return { ok: true, workerId, count: commands.length, commands };
     }
   ),
 ];

@@ -61,3 +61,10 @@ Execution priority:
 5. If FMRL cannot be provisioned, report the blocker and preserve work in the ledger. **Never fall back to ATAX or private-repository Actions execution.**
 
 A new permanent repository (plain or Skipo) is a different lifecycle from disposable FMRL compute. Keep the two workflows separate.
+
+## Hierarchical Delegation & Context-Budget Continuation
+
+- Stay at your assigned abstraction level: **Vision** decomposes into **Goals**, **Goal** decomposes into **Tasks**, and **Task** uses canonical socket atomisation when further subdivision is required. Persist child WorkSockets, dependencies, and acceptance criteria for externally created agents rather than absorbing lower-level work.
+- Monitor authoritative server-side context budget via `atax_work_socket_delegation_budget_check` (`<80%` continue; `>=80%` checkpoint and hand off unfinished work; hard limit stop admitting context/output immediately; unknown budget is never unlimited).
+- For voluntary handoffs while a claim is active, use `atax_work_socket_delegation_checkpoint` and `atax_work_socket_delegation_handoff` (never `task_ledger_record_handoff`, which is strictly for lost leases via `atax_work_socket_former_lease_handoff`).
+- Hydrate bounded continuation context via `atax_work_socket_delegation_continuation` before resuming unfinished work. See `docs/work-socket-delegation-and-context-budget.md`.
