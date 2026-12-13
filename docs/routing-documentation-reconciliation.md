@@ -14,11 +14,11 @@
 | Source | Conflict | Required disposition |
 |---|---|---|
 | skills/work-modality-routing/SKILL.md | Declares WORK_RESPONSE plus seven legacy work types. | Update canonical Supabase skill and repository mirror; migrate useful concepts to metadata, activities or guidance. |
-| skills/universal-task-router/SKILL.md | Separates conversation, direct-task and structured work-modality routes. | Reconcile with Conversation/Planning/Work; direct tasks are Work requests with a resolved target. |
-| skills/agent-systems-engineering/SKILL.md | Uses conversation/work and a work-modality request that creates/plans work. | Align with the three-modality contract and side-effect boundaries. |
+| skills/universal-task-router/SKILL.md | Previously separated conversation, direct-task and structured work-modality routes. | **Updated:** canonical Supabase v3.5.0 and repository mirror now define Conversation/Planning/Work, explicit Brain selection and modality boundaries. |
+| skills/agent-systems-engineering/SKILL.md | Previously used conversation/work and a work-modality request that creates/plans work. | **Updated:** canonical Supabase v2.4.0 and repository mirror now receive the resolved modality and preserve external-only transient agents. |
 | skills/task-ledger/SKILL.md | Uses conversational/work request modes and registered work modalities. | Preserve ledger task metadata while removing contradictory public routing terminology. |
-| docs/MULTI_BRAIN_SESSION_ARCHITECTURE.md and related runtime prose | Contains older internal-agent handoff/delegation language. | Preserve Brain isolation; remove claims that ATAX creates/schedules internal agents. |
-| tools/atax-mcp/preemptive-guidance.mjs and worker.mjs | Existing initialization text describes assisted/internal ATAX background agents. | Align runtime instructions and intro documentation with external-only transient agents. |
+| docs/MULTI_BRAIN_SESSION_ARCHITECTURE.md and related runtime prose | Contains older internal-agent handoff/delegation language. | **Partially updated:** architecture document and Worker orientation now state external-only transient agents; legacy handoff implementation, tests and remaining docs still require audit/removal or compatibility treatment. |
+| tools/atax-mcp/preemptive-guidance.mjs and worker.mjs | Existing initialization text described assisted/internal ATAX background agents and global Brain assumptions. | **Partially updated:** preemptive instructions and generated client prompt are aligned; remaining global Cortex reads and handoff tool surfaces require server-side integration/removal. |
 | docs/chat-agent-workflow.md | Already declares itself non-authoritative and delegates detailed procedure to the Supabase skill. | Retain as a short pointer; do not create a competing procedure. |
 
 ## Safe migration order
