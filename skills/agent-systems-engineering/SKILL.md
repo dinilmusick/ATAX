@@ -1,7 +1,16 @@
 ---
 name: "AI Agent and Tooling Engineering"
+slug: "agent-systems-engineering"
+version: "2.4.0"
+source: Supabase Skills Database
+sourceId: 23
+status: active
+---
+
+---
+name: "AI Agent and Tooling Engineering"
 slug: agent-systems-engineering
-version: 2.3.1
+version: 2.3.3
 source: Supabase Skills Database
 sourceId: 23
 status: active
@@ -62,7 +71,7 @@ Security boundary: PRIVATE_REPO_TOKEN is read-only clone/verification access. CO
 
 ## Deterministic execution bootstrap
 
-For any substantive repository task, establish the execution substrate before editing: use a usable local container/runtime first; clone the target directly; if local execution cannot satisfy the request, provision and run a disposable FMRL public repository through ATAX tools. Discover and run all repository-defined build, test, typecheck, lint and custom build scripts that participate in the real build. Use GitHub Actions only when local execution is unavailable, insufficient for the target environment, or remote evidence is explicitly required. Capture command results as evidence and require evidence/predicate verification before completion.
+For any substantive repository task, establish the execution substrate before editing: use a usable local container/runtime first; clone the target directly; if local execution cannot satisfy the request, provision and run a disposable FMRL public repository through ATAX tools. Discover and run all repository-defined build, test, typecheck, lint and custom build scripts that participate in the real build. Use GitHub Actions only when local execution is unavailable, insufficient for the target environment, or remote evidence is explicitly required. Capture command results as evidence and require independent verification before completion.
 
 The canonical local preflight is `python tools/agent-bootstrap/bootstrap.py plan`; use `prepare` to establish the workspace and target checkout. Never place credentials in source, logs or task metadata.
 
@@ -93,26 +102,37 @@ System selection precedence: `existing matching System` → `create System in an
 
 ## SUBSTRATE_PROTOCOL_V3
 All agents are ephemeral workers. Supabase is canonical coordination state; chat is not durable state. Before acting, load the current Task Ledger and the narrowest applicable specialist skill. Persist every meaningful checkpoint: current_step, activity, progress, discoveries, blockers, evidence and next_action.
-WORKER=discover->resolve->route->plan->persist->claim->execute->evidence->independentVerify->finalize. Claims MUST use the atomic ledger claim path. HEARTBEAT~2m->checkpoint+renew lease. OWNERSHIP_CHECK~5m->if fence is lost: append final handoff note, stop immediately, and never overwrite the new owner. Recovery is allowed after heartbeat silence>=5m; the new worker reads the task row, checkpoint and task events before continuing. Use fenced release for queued/blocked/abandoned work.
-LOOPS=readyContract->samePrincipalMayExecute. A loop-authoring worker defines and validates success parameters/checkpoints, persists the loop contract, then releases/requeues the task. It MUST NOT execute the resulting task. An execution worker may claim only a ready contract authored by another agent and MUST execute against those persisted parameters. No worker may redefine its own success conditions. Verification is independent.
+WORKER=discover->resolve->route->plan->persist->claim->execute->evidence->independentVerify->finalize. Claims MUST use the atomic ledger claim path. HEARTBEAT~2m->checkpoint+renew lease. OWNERSHIP_CHECK~5m->if fence is lost: STOP ONLY THE FORFEITED TASK; append a non-mutating handoff note with old token, partial results, evidence, and next action; rehydrate and atomically claim another eligible free task; CONTINUE THE SAME EXTERNAL AGENT; never overwrite the new owner. Recovery is allowed after heartbeat silence>=5m; the new worker reads the task row, checkpoint and task events before continuing. Use fenced release for queued/blocked/abandoned work.
+LOOPS=readyContract->samePrincipalMayExecute. A loop-authoring worker defines and validates success parameters/checkpoints, persists the loop contract, then releases/requeues the task. It MAY execute the resulting task after the loop contract is ready and its claim is released. Any eligible authenticated principal may claim and execute a ready contract, including its author, against the exact persisted parameters. No worker may redefine its own success conditions. Verification is evidence-and-predicate gated, not actor-identity gated.
 CODING=GitHubIssueCanonicalExecutionState; one independent coding task->one worker->one Issue->one PR. ASYNC=started->wait/poll->inspect->repair/retry->poll->verify; never stop while a started/pollable process remains. OBSTACLE=normalize->semanticSearch->reuseOrCreate->record->resolve->verify. Never keep essential context only in chat or secrets in task records/logs.
 SKILL TIMING: use this skill when its trigger matches; load supporting skills before their required action, not after. Prefer the narrowest specialist skill plus only necessary support skills. If the substrate changes, update the canonical Supabase skill and repository copy, then independently verify parity.
-## Work modality contract
-Treat every prompt as either conversation or work. Work has two forms: direct task and work modality. Direct task execution consumes an already-defined task. A modality is a request for a structured way of accomplishing a class of work and therefore creates/plans work before execution.
+## Three-modality execution contract
 
-The deterministic state machine is:
-classify → resolve context → route modality → create/reuse Universe/System/Vision → create Goal → decompose Tasks → persist → dispatch → execute → evidence → independentVerify → finalize.
+The public interaction model is Conversation, Planning and Work. This specialist skill does not reclassify requests; it receives an already-resolved modality from the Universal Task Router.
 
-Never collapse a modality into one task. A modality Goal owns the decomposition and worker dispatch. Registered modalities live in public.work_modalities; their planning contracts are data, while agents remain responsible for evidence and verification.
+- Conversation: retrieve relevant context and respond without planning-graph mutations.
+- Planning: create or update durable Visions, Goals, Tasks, dependencies, Workflows and acceptance/verification structure; do not claim or execute WorkSockets.
+- Work: discover and atomically claim eligible WorkSockets, execute bounded work, decompose only when required, persist evidence, independently verify and finalize.
 
+A direct task is Work targeting an existing Task. Existing registered work-modality catalogue records, if retained, are internal work procedures/playbooks and must not be presented as additional public interaction modalities. The seven legacy labels are descriptive intent/activity metadata only and are not a mutually exclusive enum.
 
-## WorkSocket unified-principal policy — 2026-11-27 (supersedes older identity-separation text)
+Resolve an explicit session-bound Working Brain before context-bearing work. Never use a process-global active Brain, principal-only session fallback or process-local Map as durable session storage. Enforce side-effect permissions in server-side dispatch and database authorization; model classification is not authorization.
 
-- The authenticated ATAX principal may act as orchestrator, loop author, executor, atomizer, verifier and finalizer. These are lifecycle roles, not mutually exclusive identities.
-- Do not require a second worker ID, agent ID, chat, session, model or tool caller merely to claim/execute/verify work. Do not fabricate agent identities or add caller-supplied identity overrides.
-- Claim eligibility is based on goal/System scope, task state, dependencies, declared capabilities and required ready loop contracts. The same principal that created the goal or authored the loop may claim the task after the contract is ready.
-- Actor/session values remain authenticated attribution and fencing inputs. Preserve the live task claim token, lease expiry, task generation, exact task/resource binding, MCP tool scopes, capability grants, budgets, context quota and append-only audit.
-- A child inherits a subset of parent authority: resource/repository scope, capabilities, tool grants, context and every budget. Reject any child request that widens these values.
-- Verification is an evidence/acceptance stage, not an agent-separation rule. The same principal may enter it. A bare caller boolean or self-assertion is insufficient: use server-evaluated registered predicates, durable task/loop evidence, exact artifact/CI receipts where applicable, and live verification fencing.
-- A distinct external CI run, reproducible artifact or automated predicate may provide additional evidence, but it is not represented as a fabricated worker identity.
-- Context exhaustion stops ordinary execution and requires canonical atomization or terminal failure. Stale cursors, expired claims and replayed mutations remain rejected.
+ATAX never spawns, schedules or hosts agents. Agents are externally created transient workers. Do not implement internal agent handoff/delegation as an execution mechanism. A Planning operation persists structure; a Work operation uses the existing WorkSocket lifecycle and atomic claim path.
+
+## Cross-cutting ATAX substrate self-improvement (2026-11-18)
+EVERY incoming transient agent, including one working on a downstream app, must hydrate the canonical ATAX System and applicable health observations, existing goal/task claims, skills, system constraints, blockers, GitHub and deployment evidence before interpreting its work. An agent that finds a real ATAX defect is ENCOURAGED and AUTHORISED to improve ATAX within its already-granted repository/database privileges, including registering an evidence-backed candidate, resolving an existing goal, claiming at most four finite implementation actions, opening an ATAX PR, independently verifying the result and persisting exact evidence. No special agent class is required. Never duplicate an existing active task, override a live lease/fencing token, silently repair task/goal state, fabricate a healthy status from missing signals, or self-certify unverified changes. ATAX does not spawn or schedule agents. For private target CI, use disposable public FMRL GitHub-hosted runtime only: private source stays in the transient runner, clone token never enters build commands, no public source artifacts, mandatory deletion and verified 404. Run Skipo only from a known pinned version in the target runtime after checking CLI supported commands. Cloudflare build failures are first-class observations keyed by account+worker+build+commit; current quota/concurrency must be VERIFIED before account choice, otherwise defer. Canonical source: docs/self-improving-substrate.md in dinilmusick/ATAX; Supabase state and skills override static files.
+
+## WorkSocket unified-principal execution policy (2026-11-27)
+This policy supersedes any older wording in this skill that requires a different worker, loop author, atomizer, verifier, executor or orchestrator identity.
+
+- PRINCIPAL: the authenticated ATAX caller/session is retained for authentication, scope checks, fencing and audit attribution. Do not mint or require a second worker identity to make work claimable.
+- ROLES: orchestrator, loop author, executor, atomizer, verifier and finalizer are lifecycle stages/labels, not mutually exclusive identities.
+- CLAIM: any authenticated caller with the required ATAX tool scope may atomically claim any eligible task in an accessible goal, including a goal it created. Eligibility, dependencies, capabilities, resource scope, leases and claim tokens remain authoritative.
+- LOOP: the same caller may define/validate a ready loop contract and later claim/execute it. No author-versus-executor inequality.
+- DECOMPOSITION: the same caller may atomize a task and execute descendants. Children remain bounded by inherited parent scope, capabilities, tools, resources, context and budgets.
+- VERIFICATION: the same caller may submit and enter the verification stage. A different agent ID is not a correctness guarantee. Acceptance must rely on persisted loop results, registered completion predicates/checkpoint records, nonempty evidence, exact artifact/CI receipts where relevant, and the current verification fence/grant. A bare self-declared boolean is insufficient.
+- SOCKET: all authorized lifecycle stages may invoke the relevant operation when the authenticated invocation, task, session, lease, claim token and capability grant match. Stale/replayed/out-of-scope mutations remain rejected.
+- AUTHORIZATION: intelligence/suitability and actor labels never grant permission. Authentication, MCP scope, System/Goal/Task/resource scope, capabilities, budgets, context quotas and fencing remain server-enforced.
+- AUDIT: retain authenticated actor attribution and invocation provenance; do not use actor inequality as a privilege boundary.
+
