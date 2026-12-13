@@ -1,96 +1,88 @@
 # ATAX Agent Work Continuity & Hierarchical Delegation
 
-**Status:** Foundation contract and durable-schema scaffold. Runtime wiring and independent verification remain follow-up work.
+**Status:** Implemented end-to-end (contract, durable Supabase schema/RPCs, RPC allowlisting, MCP WorkSockets operations, universal delegation guidance across MCP and transient runners, per-run budget enforcement, and comprehensive tests). Independent verification and PR review remain before merge.
 
 ## Objective
 
-Keep every agent at its assigned abstraction level while making delegation, bounded context use and cross-agent continuity the default ATAX operating pattern. A coordinator may establish a Vision, delegate its Goals, and continue shaping the larger plan. Goal-level agents define strategy and acceptance criteria, then delegate Tasks. Task-level agents complete bounded leaf work and report when the parent Goal needs additional sibling Tasks.
+Keep every agent at its assigned abstraction level while making delegation, bounded context use, and cross-agent continuity the default ATAX operating pattern. A coordinator may establish a Vision, delegate its Goals, and continue shaping the larger plan. Goal-level agents define strategy and acceptance criteria, then delegate Tasks. Task-level agents complete bounded leaf work and report when the parent Goal needs additional sibling Tasks.
 
 ## Lifecycle boundary
 
-ATAX is the durable work substrate, not an agent host or scheduler. Agents are created externally by ChatGPT, IDE or orchestrator runtimes. ATAX must never spawn, schedule or keep resident agents. ATAX exposes structured delegation guidance and a durable handoff packet that an external host may use to route or instantiate an agent. A handoff request is not proof that an agent was spawned.
+ATAX is the durable work substrate, not an agent host or scheduler. Agents are created externally by ChatGPT, IDE, or orchestrator runtimes. ATAX must never spawn, schedule, or keep resident agents. ATAX exposes structured delegation guidance and a durable handoff packet that an external host may use to route or instantiate an agent. A handoff request is not proof that an agent was spawned.
 
-## Existing infrastructure to reuse
+## Existing infrastructure reused
 
-- Canonical atax_request and atax_request_commit hydration/lineage.
-- resolveAgentWork for shared work resolution.
-- claimWorkSocketAtomically and commitWorkSocketOutcome for exclusive claims, fencing and outcome persistence.
+- Canonical `atax_request` and `atax_request_commit` hydration/lineage.
+- `resolveAgentWork` for shared work resolution.
+- `claimWorkSocketAtomically` and `commitWorkSocketOutcome` for exclusive claims, fencing, and outcome persistence.
 - Existing WorkSocket/WorkNode hierarchy and decomposition validation: Vision -> Goal -> Task; Task is a leaf.
-- Existing Cortex/preemptive guidance middleware.
-- Existing durable WorkSocket/agent records only where compatible with external agent ownership. Do not create another scheduler or WorkSocket graph.
+- Existing Cortex/preemptive guidance middleware (`tools/atax-mcp/preemptive-guidance.mjs`).
+- Existing 7-module MCP surface (`shared/atax-module-registry.mjs`, `tools/atax-mcp/module-tools.mjs`) and PR #1968 Working Brain session-isolation contract.
 
 ## Hierarchical delegation guidance
 
-Every context-bearing request and WorkSocket execution hydration should include compact delegation_guidance derived from the assigned socket level.
+Every context-bearing request (`atax_request` in `work`, `hydrate`, `inspect`, and `continue` modes), preemptive Vision/Goal guidance, and transient inference execution path (`server/ataxInferenceTrickle.ts`, `server/agentHandoffRunner.ts`) uses the shared `buildDelegationGuidance` / `buildGeneralHierarchyGuidance` / `formatDelegationGuidancePrompt` builders from `shared/agent-work-continuity-contract.mjs`.
 
 | Level | Owns | Delegates |
 |---|---|---|
-| Vision | Outcome, scope, constraints and success definition | Goals |
-| Goal | Strategy, milestones, dependencies and acceptance criteria | Tasks |
-| Task | One bounded executable unit and evidence | No Task children; request sibling Task decomposition from the parent Goal if oversized |
+| Vision | Outcome, scope, constraints, and success definition | Goals |
+| Goal | Strategy, milestones, dependencies, and acceptance criteria | Tasks |
+| Task | One bounded executable unit and evidence | No Task children; record decomposition need and return to the parent Goal for sibling Task decomposition if oversized |
 
-The instruction is normative: remain accountable for the assigned level, but do not personally implement every lower-level detail. Delegation is selective, not indiscriminate fan-out. Require separable work, explicit dependencies and acceptance, parent accountability, and coordination-cost justification. Respect concurrency, quota, deadlines and claim leases.
+Delegation is selective and parallel where work is genuinely separable, dependencies and acceptance criteria are explicit, parent accountability is preserved, and coordination cost is justified.
 
 ## Append-only WorkSocket journal
 
-The journal is separate from mutable WorkSocket description/status/result fields. Each agent run appends events; it never overwrites another agent's notes.
+The journal (`public.atax_work_socket_agent_journal`) is separate from mutable WorkSocket fields and protected by a `BEFORE UPDATE OR DELETE` immutability trigger, RLS, and `service_role`-only grants.
 
-Required fields: WorkSocket type/ID, agent identity, unique agent-run identity, event type/status/timestamp, concise summary, completed and remaining items, findings, blockers, next action, observed token usage and handoff lineage.
+- **Required fields**: WorkSocket type/ID, agent identity, unique agent-run identity, event type/status/timestamp, concise summary, completed and remaining items, findings, blockers, next action, observed token usage, and handoff lineage.
+- **Corrections & idempotency**: Corrections are appended as new events referencing `supersedes_entry_id` (verified within the same principal and WorkSocket scope). Optional `idempotency_key` deduplicates retries without creating duplicate rows.
+- **Secret scrubbing**: `scrubSensitiveText` and `scrubSensitiveMetadata` redact bearer tokens, API keys, JWTs, and secret assignments prior to persistence.
+- **Bounded hydration & stable pagination**: `atax_work_socket_agent_journal_list_v1` uses deterministic keyset pagination on `(created_at DESC, entry_id DESC)`. `buildBoundedJournalSummary` provides a bounded recent window, accumulated completed work and findings, latest remaining work/blockers/next action, and a continuation cursor.
 
-A later agent must receive the relevant ordered journal before executing. Hydration must be bounded: provide a recent window plus compact summary and continuation cursor. Pagination must be stable and deterministic. Corrections are new events referencing prior events; no silent update/delete. Scrub secrets and enforce payload limits before persistence.
+## Per-agent-run, per-WorkSocket context budget
 
-## Per-agent, per-WorkSocket context budget
+Budgets (`public.atax_work_socket_agent_budgets`) are scoped to `(principal_id, work_socket_type, work_socket_id, agent_run_id)`—never to a Worker isolate or global agent profile.
 
-A budget belongs to one agent run on one WorkSocket, never to a Worker isolate or global agent profile. Track maximum tokens, actual observed usage, reserved/in-flight tokens, remaining budget, warning threshold and last checkpoint.
-
-At the warning threshold (initial contract target: 20% remaining), the agent checkpoints progress, summarizes unfinished work and prepares handoff. At exhaustion, it must not begin another model/tool execution cycle; it records a final checkpoint and releases/expires its claim through the canonical lease path. Budget exhaustion never authorizes another agent to bypass the atomic claim.
-
-Provider-reported usage is authoritative when available. Estimated counts must be labeled estimates. If reliable accounting is unavailable, use a conservative bounded-turn/character fallback and expose the accounting mode. Child budgets are bounded by parent remaining budget and child profile cap. Never double-count physical token usage across parent/child records.
+- **Accounting modes**: `provider_reported` (authoritative), `estimated` (explicitly labeled `is_estimate: true`), and `bounded_turn_fallback` (conservative turn-based fallback when provider usage and estimates are unavailable).
+- **Reservation & reconciliation**: `createRunBudgetTracker` tracks in-flight `reserved_tokens`, reconciles actual or labeled estimated usage on completion, releases reservations on failure/cancel without phantom consumption, and deduplicates increments via `usage_event_id` (enforced both in `createRunBudgetTracker` and in `atax_work_socket_agent_budget_checkpoint_v1`).
+- **Parent/child propagation**: Child budgets are capped at `min(requested_max_tokens, parent_remaining_tokens)` without mutating parent `consumed_tokens` (preventing physical token double-counting).
+- **Warning & hard stop**: At the warning threshold (default 20% remaining), `state` becomes `handoff_recommended` and agents checkpoint and prepare handoff. At exhaustion (`remaining_tokens === 0`), `state` becomes `exhausted`, `can_initiate_execution` becomes `false`, and `stop_policy` enforces stopping new execution, persisting a checkpoint, and releasing the claim through the canonical lease lifecycle without ever bypassing atomic claim enforcement.
 
 ## Handoff and recovery
 
-A handoff packet includes exact WorkSocket identity and claim state, outgoing agent/run identity, latest status, bounded journal continuation, completed/remaining/findings/blockers/next action, budget state, acceptance criteria, dependencies and evidence references.
+`buildContinuityHandoffEnvelope` and `service.prepareRecoveryContext` enforce the 6-step receiving-agent protocol:
+1. Rehydrate the canonical WorkSocket and verify claimability.
+2. Read the bounded WorkSocket journal history.
+3. Understand completed and remaining work.
+4. Inspect blockers and the recommended next action.
+5. Acquire the canonical atomic claim (handoff packets are context, never authorization).
+6. Continue without repeating verified work, checkpointing before release, failure, timeout, cancellation, or budget handoff.
 
-The receiving agent rehydrates the canonical WorkSocket, verifies handoff and claimability, reads the journal, acquires the atomic claim, then continues. The packet is context, not authorization. On unexpected stop, the existing lease/recovery mechanism remains authoritative; a journal cannot revive an expired claim.
+Independent verification remains mandatory (`independent_verification_required: true`, `self_verification_allowed: false`).
 
-## Proposed MCP surface
+## Registered MCP surface & allowlisted RPCs
 
-Preserve the existing seven top-level module tools. Add operations under the existing WorkSockets module:
-- atax_work_socket_agent_journal_append
-- atax_work_socket_agent_journal_get
-- atax_work_socket_agent_budget_checkpoint
+The seven top-level MCP module tools are preserved unchanged. Three operations are registered under `atax_module_worksockets` via `tools/atax-mcp/worker.mjs`:
+- `atax_work_socket_agent_journal_append` (`atax:write`)
+- `atax_work_socket_agent_journal_get` (`atax:read`)
+- `atax_work_socket_agent_budget_checkpoint` (`atax:write`)
 
-Existing handoff/status responses should later include journal cursor and budget summary. atax_request should return delegation_guidance for resolved WorkSockets; hydrate-only requests without a selected socket should return the compact general hierarchy rule. External and internal transient-agent adapters must call the same guidance builder. No raw spawn/scheduler endpoint is added.
+Four canonical RPCs are registered in `CANONICAL_RPC_ALLOWLIST` (`tools/atax-mcp/data-api-ledger.mjs`):
+- `atax_work_socket_agent_journal_append_v1`
+- `atax_work_socket_agent_journal_list_v1`
+- `atax_work_socket_agent_budget_checkpoint_v1`
+- `atax_work_socket_agent_budget_get_v1`
 
-## Foundation files
+## Implemented files
 
-- shared/agent-work-continuity-contract.mjs — pure normalization, hierarchy guidance, budget projection and handoff envelope.
-- tools/atax-mcp/agent-work-continuity-service.mjs — adapter-injected service seam with no in-memory persistence fallback.
-- tools/atax-mcp/agent-work-continuity-tools.mjs — scoped MCP operation definitions for journal append/read and budget checkpoints.
-- tools/atax-mcp/request-orchestration.mjs — adds level-specific guidance to resolved candidates and the recommended WorkSocket.
-- tools/atax-mcp/preemptive-guidance.mjs — replaces internal-agent spawning instructions with external-host delegation, journaling and budget handoff rules.
-- tools/atax-mcp/agent-work-continuity.test.mjs — pure contract coverage and integration TODOs.
-- supabase/migrations/20261213140000_agent_work_continuity_foundation.sql — append-only journal and per-run budget schema/RPC foundation.
-
-## Required completion work
-
-1. Finish and validate the migration against the canonical schema, including RPC allowlisting, principal-scoped ownership checks and safe grants.
-2. Implement/register MCP operations, preserving seven-module surface and module scope checks.
-3. Integrate guidance into atax_request hydration, WorkSocket resolution and every transient-agent execution prompt.
-4. Persist checkpoints before release, timeout, cancellation, failure and budget handoff; receiving agents must read the journal before claim/execute.
-5. Implement usage accounting, budget reservation/reconciliation, hard stop and parent/child budget propagation without bypassing leases.
-6. Add end-to-end tests for sequential resume, interrupted-agent recovery, concurrency races, principal isolation, bounded journal hydration, budget exhaustion and no double-counting.
-7. Run focused tests, full npm test, npm run lint, frontend build and Worker bundle checks on the exact PR head. Verify migration/RPCs in an isolated database; do not apply experimental migrations to production.
-8. Keep this PR open until all gates pass and independent verification is recorded.
-
-## Acceptance criteria
-
-- Every agent receives the same hierarchy/delegation instruction at its correct level.
-- No execution occurs without the canonical atomic claim.
-- Progress is append-only and durable across agent runs and Worker restarts.
-- Successive agents receive completed/remaining work, findings, blockers and next action.
-- Budgets are per agent-run/socket, measured honestly, and stop new work at exhaustion.
-- Budget handoff never silently marks work complete.
-- ATAX never spawns or schedules agents.
-- No second WorkSocket graph, scheduler or process-local durable-state cache is introduced.
-- Independent verification remains mandatory.
+- `shared/agent-work-continuity-contract.mjs` — universal hierarchy guidance, prompt formatter, secret scrubbing, journal normalization, bounded hydration, `createRunBudgetTracker`, and handoff envelope.
+- `tools/atax-mcp/agent-work-continuity-service.mjs` — adapter-injected continuity service, `createSupabaseContinuityAdapters`, `prepareRecoveryContext`, and `checkpointBeforeRelease` with zero in-memory persistence fallback.
+- `tools/atax-mcp/agent-work-continuity-tools.mjs` — scoped MCP operation definitions for journal append/get and budget checkpoints.
+- `tools/atax-mcp/data-api-ledger.mjs` — `CANONICAL_RPC_ALLOWLIST` entries for all four continuity RPCs.
+- `tools/atax-mcp/worker.mjs` — registers continuity tools in `atax_module_worksockets` and updates orientation/system prompt to external-only agent lifecycle.
+- `tools/atax-mcp/request-orchestration.mjs` — attaches level-specific or general `delegation_guidance` across all request modes and continuity steps in `work` mode.
+- `tools/atax-mcp/preemptive-guidance.mjs` — enforces external-host hierarchical delegation, journaling, and budget-handoff guidance.
+- `server/ataxInferenceTrickle.ts` & `server/agentHandoffRunner.ts` — inject the shared universal delegation guidance and continuity/budget hooks into transient execution paths.
+- `supabase/migrations/20261213140000_agent_work_continuity_foundation.sql` — append-only journal table/trigger, per-run budget table, and all four `service_role`-only RPCs.
+- `tools/atax-mcp/agent-work-continuity.test.mjs` — comprehensive contract, service, concurrency, pagination, budget, principal-isolation, and live 7-module MCP tests.
