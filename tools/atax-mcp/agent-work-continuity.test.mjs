@@ -7,6 +7,7 @@ test('Vision and Goal guidance delegates only to the next canonical level', () =
   assert.equal(buildDelegationGuidance({ socketType: 'vision' }).delegation.child_socket_type, 'goal');
   assert.equal(buildDelegationGuidance({ socketType: 'goal' }).delegation.child_socket_type, 'task');
   assert.equal(buildDelegationGuidance({ socketType: 'task' }).delegation.child_socket_type, null);
+  assert.equal(buildDelegationGuidance({ socketType: 'task' }).budget.handoff_recommended, false);
 });
 test('ATAX returns external handoff guidance and never claims to spawn agents', () => {
   const result = buildDelegationGuidance({ socketType: 'goal' });
@@ -41,6 +42,7 @@ test('handoff carries latest journal state and external-host dispatch contract',
   assert.equal(envelope.latest_progress.remaining[0], 'Persistence');
   assert.equal(envelope.dispatch.mode, 'external_agent_handoff_request');
   assert.equal(envelope.dispatch.atax_spawns_or_schedules_agent, false);
+  assert.deepEqual(envelope.acceptance_criteria, []);
 });
 test('service refuses fake durability when persistence adapters are absent', async () => {
   const service = createAgentWorkContinuityService();
