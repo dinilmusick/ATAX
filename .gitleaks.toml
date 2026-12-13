@@ -202,3 +202,10 @@ condition = "AND"
 regexTarget = "match"
 paths = ['''tools/atax-mcp/capability-tools\.test\.mjs$''']
 regexes = ['''ghp[_]1234567890abcdef1234567890abcdef1234''']
+
+[[allowlists]]
+description = "Historical provider-manifests.mjs commit contains a public Tigris S3 endpoint URL flagged as generic-api-key"
+condition = "AND"
+regexTarget = "match"
+commits = ["9830a16c223773e459c0d783cacf76e4c8fd5d4d"]
+paths = ['''tools/atax-mcp/provider-manifests\.mjs$''']
