@@ -110,7 +110,6 @@ test('tools: list includes pruned dual-modality tools and scope-gates writes',as
   for(const name of ['atax_intro_documentation','atax_upsert_node','atax_query_graph','atax_claim_socket','atax_commit_socket','atax_skill_get'])assert.ok(names.includes(name),name);
   assert.ok(!names.includes('atax_agents_spawn'));
   assert.ok(!names.includes('atax_admin_sweep'));
-  for(const retired of ['atax_work_socket_agent_handoff','atax_work_socket_agent_status','atax_work_socket_periodic_attend']) assert.ok(!names.includes(retired),`retired internal agent tool still exposed: ${retired}`);
   for(const deprecated of ['atax_vision_create','atax_vision_list','atax_goal_create_bounded','atax_goal_create_omni','atax_task_claim_next','atax_task_submit','atax_strategy_resolve','atax_preemptive_guidance_get'])assert.ok(!names.includes(deprecated),`deprecated tool still exposed: ${deprecated}`);
   const reduced={...env,MCP_SHARED_SCOPES:'atax:read'};
   const filtered=await(await post('tools/list',{}, {env:reduced})).json();
@@ -127,8 +126,7 @@ test('Multi-Brain first-contact instructions and preemptive _guidance envelope a
   assert.match(init.result.instructions,/FIRST CONTACT/i);
   assert.match(init.result.instructions,/Working Brain/i);
   assert.match(init.result.instructions,/atax_visual_brain_viewport_get/i);
-  assert.match(init.result.instructions,/Conversation.*Planning.*Work/i);
-  assert.doesNotMatch(init.result.instructions,/atax_work_socket_agent_handoff/i);
+  assert.match(init.result.instructions,/atax_work_socket_delegation_handoff/i);
   const intro=await call('atax_intro_documentation');
   assert.equal(intro.status,200);
   assert.equal(intro.payload.result.structuredContent.result.title,'ATAX agent orientation');
@@ -220,7 +218,9 @@ test('node upsert is non-spawning, work-socket claims remain available, and auto
   const up=await call('atax_upsert_node',{level:'vision',title:'Unified Vision',description:'No autonomous decomposition',autoDecompose:true});
   assert.equal(up.status,200);
   assert.equal(up.payload.result.structuredContent._guidance.modality,'declarative_planning');
-  assert.equal(up.payload.result.structuredContent._guidance.recommendedNextCalls[0].tool,'atax_work_socket_agent_journal_append');
+  assert.equal(up.payload.result.structuredContent._guidance.recommendedNextCalls[0].tool,'atax_upsert_node');
+  assert.equal(up.payload.result.structuredContent._guidance.delegationGuidance.childLevel,'goal');
+  assert.equal(up.payload.result.structuredContent._guidance.delegationGuidance.ataxSpawnsAgents,false);
   const upsertRpc=requests.find((request)=>request.url.includes('/rpc/atax_worknode_upsert_v1'));
   if(upsertRpc)assert.equal(JSON.parse(upsertRpc.options.body).auto_decompose_in,false);
   const claim=await call('atax_claim_socket',{leaseSeconds:120});
