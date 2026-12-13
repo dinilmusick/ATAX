@@ -1,5 +1,0 @@
-<resources>
-    <string name="app_name">ATAX Remote</string>
-    <string name="accessibility_service_label">ATAX Remote Automation</string>
-    <string name="accessibility_service_description">Optional user-authorized automation service. When enabled by you, ATAX can inspect visible UI elements (with passwords redacted) and perform typed actions (tap, scroll, swipe, text input, navigation) only when requested through your authenticated ATAX account. Disabled by default and revocable at any time.</string>
-</resources>
