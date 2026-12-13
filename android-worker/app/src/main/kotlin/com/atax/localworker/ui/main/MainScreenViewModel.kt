@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.atax.localworker.config.WorkerConfig
 import com.atax.localworker.config.WorkerConfigStore
+import com.atax.localworker.model.AndroidAutomationUiState
 import com.atax.localworker.model.DEFAULT_ATAX_FLEET_URLS
 import com.atax.localworker.model.PairingState
 import com.atax.localworker.model.PendingAppInstallState
@@ -31,6 +32,8 @@ data class WorkerFormState(
     val messageDraft: String = "",
     val sendingMessage: Boolean = false,
     val messageStatus: String? = null,
+    val appSearchQuery: String = "",
+    val automationBanner: String? = null,
 )
 
 class MainScreenViewModel(
@@ -42,6 +45,7 @@ class MainScreenViewModel(
     val pairingState: StateFlow<PairingState> = WorkerServiceController.pairingState
     val messages: StateFlow<List<RemoteMessageDto>> = WorkerServiceController.messages
     val pendingAppInstall: StateFlow<PendingAppInstallState?> = WorkerServiceController.pendingAppInstall
+    val automationState: StateFlow<AndroidAutomationUiState> = WorkerServiceController.automationState
 
     private val _formState = MutableStateFlow(loadInitialFormState())
     val formState: StateFlow<WorkerFormState> = _formState.asStateFlow()
@@ -67,6 +71,7 @@ class MainScreenViewModel(
                 ignoringBatteryOptimizations = WorkerServiceController.isIgnoringBatteryOptimizations(appContext),
             )
         }
+        WorkerServiceController.refreshAutomationState(appContext)
     }
 
     fun updateWorkerId(value: String) {
@@ -191,7 +196,44 @@ class MainScreenViewModel(
         _formState.update { it.copy(selectedTab = index) }
         if (index == 1) {
             refreshMessages()
+        } else if (index == 2) {
+            refreshAutomationState()
         }
+    }
+
+    fun refreshAutomationState() {
+        WorkerServiceController.refreshAutomationState(appContext)
+        _formState.update { it.copy(automationBanner = null) }
+    }
+
+    fun stopAutomation() {
+        WorkerServiceController.stopAutomation(appContext)
+        _formState.update { it.copy(automationBanner = "Automation paused. Incoming automation commands will be rejected until resumed.") }
+    }
+
+    fun resumeAutomation() {
+        WorkerServiceController.resumeAutomation(appContext)
+        _formState.update { it.copy(automationBanner = "Automation resumed.") }
+    }
+
+    fun approveConfirmation(commandId: String) {
+        WorkerServiceController.resolvePendingConfirmation(appContext, commandId, approved = true)
+    }
+
+    fun denyConfirmation(commandId: String) {
+        WorkerServiceController.resolvePendingConfirmation(appContext, commandId, approved = false)
+    }
+
+    fun updateAppSearchQuery(query: String) {
+        _formState.update { it.copy(appSearchQuery = query) }
+    }
+
+    fun launchInstalledAppLocally(packageName: String) {
+        val res = WorkerServiceController.launchInstalledAppLocally(appContext, packageName)
+        res.fold(
+            onSuccess = { msg -> _formState.update { it.copy(automationBanner = msg) } },
+            onFailure = { err -> _formState.update { it.copy(automationBanner = "Launch failed: ${err.message ?: "unknown error"}") } },
+        )
     }
 
     fun updateMessageDraft(text: String) {
