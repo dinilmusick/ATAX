@@ -32,7 +32,8 @@ export function normalizeSocketLevel(value) {
 export function buildDelegationGuidance({ socketType, socketId = null, remainingBudgetRatio = null } = {}) {
   const level = normalizeSocketLevel(socketType);
   const childLevel = SOCKET_CHILD_LEVEL[level];
-  const lowBudget = Number.isFinite(Number(remainingBudgetRatio)) && Number(remainingBudgetRatio) <= 0.2;
+  const hasBudgetObservation = remainingBudgetRatio !== null && remainingBudgetRatio !== undefined && remainingBudgetRatio !== '';
+  const lowBudget = hasBudgetObservation && Number.isFinite(Number(remainingBudgetRatio)) && Number(remainingBudgetRatio) <= 0.2;
   return {
     contract_version: AGENT_WORK_CONTINUITY_VERSION,
     socket_type: level,
@@ -107,10 +108,11 @@ export function normalizeContextBudget(input = {}) {
   };
 }
 
-export function buildContinuityHandoffEnvelope({ socketType, socketId, agentId, agentRunId, budget, journal = [] } = {}) {
+export function buildContinuityHandoffEnvelope({ socketType, socketId, agentId, agentRunId, budget, journal = [], claimState = null, acceptanceCriteria = [], dependencies = [], evidenceRefs = [], journalCursor = null } = {}) {
   const normalizedBudget = normalizeContextBudget(budget || {});
   const entries = (Array.isArray(journal) ? journal : []).map(normalizeJournalEntry);
-  const latest = entries.length ? entries[entries.length - 1] : null;
+  // Journal pages are newest-first, matching the canonical Supabase list RPC.
+  const latest = entries.length ? entries[0] : null;
   return {
     contract_version: AGENT_WORK_CONTINUITY_VERSION,
     socket_type: normalizeSocketLevel(socketType),
@@ -120,6 +122,11 @@ export function buildContinuityHandoffEnvelope({ socketType, socketId, agentId, 
     status: latest?.status || 'in_progress',
     latest_progress: latest,
     journal_count: entries.length,
+    journal_cursor: journalCursor,
+    claim_state: claimState,
+    acceptance_criteria: listField(acceptanceCriteria, 'acceptance_criteria'),
+    dependencies: listField(dependencies, 'dependencies'),
+    evidence_refs: listField(evidenceRefs, 'evidence_refs'),
     context_budget: normalizedBudget,
     next_agent_instructions: [
       'Read the relevant WorkSocket journal before acting.',
