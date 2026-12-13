@@ -109,4 +109,13 @@ declare module '*.mjs' {
   export const commitWorkSocketOutcome: (options?: any) => Promise<any>;
   export const openControlPlaneLedger: (env?: any, fetcher?: any) => Promise<any>;
   export const listAvailableModelsForSocket: (args?: any, context?: any) => Promise<any>;
+  export const buildDelegationGuidance: (input?: any) => any;
+  export const buildGeneralHierarchyGuidance: () => any;
+  export const formatDelegationGuidancePrompt: (guidance: any) => string;
+  export const createRunBudgetTracker: (input?: any) => any;
+  export const buildContinuityHandoffEnvelope: (input?: any) => any;
+  export const normalizeContextBudget: (input?: any) => any;
+  export const normalizeJournalEntry: (input?: any) => any;
+  export const createAgentWorkContinuityService: (adapters?: any) => any;
+  export const createSupabaseContinuityAdapters: () => any;
 }

@@ -29,6 +29,8 @@ import {registerActionContext} from './context-service.mjs';
 import {createModuleTools} from './module-tools.mjs';
 import {createWorkingBrainSessionService} from './working-brain-session-service.mjs';
 import {createWorkingBrainSessionTools} from './working-brain-session-tools.mjs';
+import {createAgentWorkContinuityService, createSupabaseContinuityAdapters} from './agent-work-continuity-service.mjs';
+import {createAgentWorkContinuityTools} from './agent-work-continuity-tools.mjs';
 import {getVisualState, getWorkingBrain, createWorkingBrain,
   getWorkingBrainSummary, listWorkingBrains, getWorkingBrainViewport, routeWorkingBrainMounts, listBrains, listWorkingBrainHistory, collectGlobalPromotions} from './visual-store.mjs';
 import {createNodeOrchestrator} from './node-orchestrator.mjs';
@@ -327,7 +329,9 @@ const workingBrainSessionService = createWorkingBrainSessionService({
   },
 });
 const workingBrainSessionTools = createWorkingBrainSessionTools(workingBrainSessionService);
-TOOLS.push(...githubTools,...githubCodespacesTools,...providerTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...gmailTools,...verificationTools,...visualTools,...workingBrainSessionTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools,...contextTools,requestOrchestrationTool,requestCommitTool);
+const agentWorkContinuityService = createAgentWorkContinuityService(createSupabaseContinuityAdapters());
+const agentWorkContinuityTools = createAgentWorkContinuityTools(agentWorkContinuityService);
+TOOLS.push(...agentWorkContinuityTools,...githubTools,...githubCodespacesTools,...providerTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...gmailTools,...verificationTools,...visualTools,...workingBrainSessionTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools,...contextTools,requestOrchestrationTool,requestCommitTool);
 const byName = new Map(TOOLS.map(t=>[t.name,t]));
 const resourceDefs = [
   {uri:'atax://documentation/intro',name:'ATAX agent introduction',mimeType:'application/json',description:'Concise strategy-first operating manual for agents'},

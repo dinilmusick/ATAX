@@ -469,17 +469,17 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
     if (level === 'vision' || level === 'goal') {
       const childLabel = level === 'vision' ? 'Goals' : 'Tasks';
       return {
-        modality: 'assisted_parallel_delegation',
-        systemNotice: `${level.toUpperCase()} "${node.title || node.nodeKey}" saved. Assisted Parallel Delegation: spawn an internal ATAX background agent via atax_work_socket_agent_handoff to decompose it into ${childLabel} while you immediately move forward to lay down your next Vision/Goal.`,
+        modality: 'declarative_planning',
+        systemNotice: `${level.toUpperCase()} "${node.title || node.nodeKey}" saved. Stay at the ${level} level and selectively delegate separable ${childLabel} through your external agent host (ATAX never spawns or schedules agents). Record a durable journal checkpoint before handoff or release.`,
         recommendedNextCalls: [
           {
-            tool: 'atax_work_socket_agent_handoff',
-            reason: `Delegate decomposition of this ${level} into child ${childLabel} to an internal ATAX agent in the background so you can move on to the next Vision/Goal in parallel.`,
+            tool: 'atax_work_socket_agent_journal_append',
+            reason: `Record durable ${level} scope, acceptance criteria, and recommended next action so an external agent can resume or decompose ${childLabel} safely.`,
             argumentsHint: {
-              socketType: level,
-              ...(node.id ? { socketId: node.id } : {}),
-              executionMode: 'immediate_background',
-              modelSelection: { selectionStrategy: 'auto_best_fit' },
+              socket_type: level,
+              ...(node.id ? { socket_id: node.id } : {}),
+              event_type: 'handoff_prepared',
+              status: 'ready_for_handoff',
             },
           },
           { tool: 'atax_query_graph', reason: 'Inspect node tree, decomposition status, and rolled-up progress.' },
@@ -606,32 +606,22 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
       const title = createdNode.title || args?.title || createdNode.id || inferredKind;
       const socketId = createdNode.socket_id || createdNode.socketId || createdNode.id || args?.socket_id || args?.socketId || undefined;
       return {
-        modality: 'assisted_parallel_delegation',
-        systemNotice: `Created ${inferredKind} "${title}". Assisted Parallel Delegation: hand this ${inferredKind} off to an internal ATAX agent via atax_work_socket_agent_handoff (in atax_module_worksockets) so it decomposes into ${childLabel} in the background while you continue laying down the next Vision/Goal.`,
+        modality: 'declarative_planning',
+        systemNotice: `Created ${inferredKind} "${title}". Stay at the ${inferredKind} level and selectively delegate separable ${childLabel} through your external agent host (ATAX never spawns or schedules agents). Append durable journal state via atax_work_socket_agent_journal_append before handoff.`,
         recommendedNextCalls: [
           {
-            tool: 'atax_work_socket_agent_handoff',
-            reason: `Spawn an internal ATAX background agent to decompose "${title}" into child ${childLabel} while you move forward to the next Vision/Goal.`,
-            argumentsHint: socketId
-              ? {
-                  socketType: inferredKind,
-                  socketId,
-                  executionMode: 'immediate_background',
-                  modelSelection: { selectionStrategy: 'auto_best_fit' },
-                }
-              : {
-                  inlineSocket: {
-                    socketType: inferredKind,
-                    title,
-                    description: String(args?.description || createdNode.description || '').slice(0, 400),
-                  },
-                  executionMode: 'immediate_background',
-                  modelSelection: { selectionStrategy: 'auto_best_fit' },
-                },
+            tool: 'atax_work_socket_agent_journal_append',
+            reason: `Record durable ${inferredKind} context, acceptance criteria, and next_action for external agent delegation into ${childLabel}.`,
+            argumentsHint: {
+              socket_type: inferredKind,
+              ...(socketId ? { socket_id: socketId } : {}),
+              event_type: 'handoff_prepared',
+              status: 'ready_for_handoff',
+            },
           },
           {
-            tool: 'atax_intelligence_models_available',
-            reason: 'Optional: inspect runnable ATAX models and quotas if you want to pin a specific model for this handoff.',
+            tool: 'atax_work_socket_discover',
+            reason: 'Inspect ready WorkSockets and delegation boundaries.',
           },
         ],
       };
@@ -639,21 +629,21 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
   }
 
   if (toolName === 'atax_work_socket_agent_handoff') {
-    const hId = result?.handoffId || undefined;
     const rId = result?.rootSocketId || result?.socketId || undefined;
+    const sType = result?.socketType || args?.socketType || undefined;
     return {
-      modality: 'assisted_parallel_delegation',
-      systemNotice: `Internal ATAX agent dispatched in background (${result?.selectedModel?.modelId || 'auto_best_fit'}, state: ${result?.dispatchState || 'scheduled_background'}). Continue laying down your next Vision/Goal in parallel and check progress later with atax_work_socket_agent_status.`,
+      modality: 'declarative_planning',
+      systemNotice: `Handoff packet prepared for external agent execution (ATAX never spawns or schedules agents). Route this packet through your external host; the receiving agent must read the durable journal and acquire the canonical atomic claim before executing.`,
       recommendedNextCalls: [
         {
-          tool: 'atax_work_socket_agent_status',
-          reason: 'Check decomposition progress, child Goals/Tasks created, and verification state.',
-          argumentsHint: { ...(hId ? { handoffId: hId } : {}), ...(rId ? { rootSocketId: rId } : {}) },
+          tool: 'atax_work_socket_agent_journal_get',
+          reason: 'Rehydrate bounded durable journal history, completed/remaining work, blockers, and next action.',
+          argumentsHint: { ...(sType ? { socket_type: sType } : {}), ...(rId ? { socket_id: rId } : {}), limit: 20 },
         },
         {
-          tool: 'atax_work_socket_periodic_attend',
-          reason: 'Trigger bounded periodic attendance on the decomposed child Goals/Tasks when ready.',
-          argumentsHint: { ...(rId ? { rootSocketId: rId } : {}) },
+          tool: 'atax_work_socket_agent_journal_append',
+          reason: 'Append a durable checkpoint before releasing, pausing, or handing off execution.',
+          argumentsHint: { ...(sType ? { socket_type: sType } : {}), ...(rId ? { socket_id: rId } : {}), event_type: 'handoff_prepared', status: 'ready_for_handoff' },
         },
       ],
     };

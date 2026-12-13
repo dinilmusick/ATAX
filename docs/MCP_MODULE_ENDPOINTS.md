@@ -88,3 +88,14 @@ npm test
 npm run lint
 npm run build
 ```
+
+
+## Agent Work Continuity (foundation)
+
+The existing `atax_module_worksockets` module is the intended home for three additive operations; the seven top-level module tools remain unchanged:
+
+- `atax_work_socket_agent_journal_append` (`atax:write`): append an immutable, principal-scoped progress/handoff event with completed, remaining, findings, blockers, usage and next action.
+- `atax_work_socket_agent_journal_get` (`atax:read`): read a bounded, deterministically ordered journal page before continuing a WorkSocket.
+- `atax_work_socket_agent_budget_checkpoint` (`atax:write`): persist a per-agent-run/per-WorkSocket context budget observation and warning/exhaustion state.
+
+These are foundation definitions and are not yet registered in the live worker dispatch. The completing implementation must add them through the existing module prefix/scope registry, canonical RPC allowlist and service adapter. They do not spawn agents; they provide durable state and a handoff packet for an external agent host.

@@ -14,6 +14,7 @@ import { createDurableContextStore, registerActionContext, retrieveContext } fro
 import { extractPrincipalIdentity } from './context-contract.mjs';
 import { domainSpaceTools } from './domain-space-tools.mjs';
 import { resolveAgentWork } from './agent-work-resolution.mjs';
+import { buildDelegationGuidance, buildGeneralHierarchyGuidance } from '../../shared/agent-work-continuity-contract.mjs';
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const modes = new Set(['hydrate', 'work', 'inspect', 'continue']);
@@ -272,6 +273,21 @@ export async function ataxRequest({
   });
 
   const durableStore = envelope?.storage || 'existing_context_ledger';
+  const delegationGuidance = workResolution?.recommended_candidate
+    ? buildDelegationGuidance({
+      socketType: workResolution.recommended_candidate.socket_type,
+      socketId: workResolution.recommended_candidate.socket_id,
+      remainingBudgetRatio: null,
+    })
+    : buildGeneralHierarchyGuidance();
+  if (workResolution && Array.isArray(workResolution.candidates)) {
+    for (const candidate of workResolution.candidates) {
+      candidate.delegation_guidance = buildDelegationGuidance({
+        socketType: candidate.socket_type,
+        socketId: candidate.socket_id,
+      });
+    }
+  }
 
   return {
     contract_version: 'atax-request-v1',
@@ -292,6 +308,7 @@ export async function ataxRequest({
       expires_at: envelope.expires_at || null,
     },
     lineage,
+    ...(delegationGuidance ? { delegation_guidance: delegationGuidance } : {}),
     provenance: {
       source: 'ATAX canonical MCP primitives',
       hydration: mode === 'continue'
@@ -328,8 +345,10 @@ export async function ataxRequest({
     ...(mode === 'continue' ? { prior_request: envelope } : {}),
     next: mode === 'work'
       ? [
+        'atax_work_socket_agent_journal_get (read bounded WorkSocket journal history before claiming)',
         'atax_claim_socket (mandatory live atomic claim before execution)',
         'execute externally or decompose via atax_decomposition_validate + atax_decomposition_commit',
+        'atax_work_socket_agent_journal_append + atax_work_socket_agent_budget_checkpoint (record durable progress and context budget before release/handoff)',
         'atax_commit_socket (persist execution outcome and evidence)',
         'atax_verify_task_evidence (independent verification)',
         'atax_request_commit (record request lineage closeout)',
