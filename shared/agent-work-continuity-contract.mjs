@@ -267,7 +267,7 @@ export function formatDelegationGuidancePrompt(guidance) {
     `[ATAX HIERARCHICAL DELEGATION & CONTINUITY — ${level}]`,
     guidance.responsibility || 'Remain at your assigned abstraction level.',
     guidance.delegation?.instruction || '',
-    'Lifecycle rule: ATAX never spawns or schedules agents; external hosts instantiate and route agents.',
+    'Lifecycle rule: Both external hosts and ATAX quota-aware handoff/periodic agents can claim and continue open WorkSockets in Working Brains.',
     'Continuity rule: Read the WorkSocket journal before acting, never overwrite prior progress, append completed/remaining/findings/blockers/next_action/usage before release, and preserve independent verification (executor cannot verify its own work).',
     'Budget rule: Checkpoint and prepare handoff at the warning threshold; hard-stop new execution, checkpoint, and release the canonical claim at exhaustion.',
   ].filter(Boolean);
