@@ -304,7 +304,7 @@ test('universal delegation guidance reaches transient inference execution paths 
     recommended_next_action: 'Create sibling token refresh task',
   });
   assert.match(prompt, /ATAX HIERARCHICAL DELEGATION & CONTINUITY — GOAL/);
-  assert.match(prompt, /ATAX never spawns or schedules agents/i);
+  assert.match(prompt, /ATAX quota-aware handoff\/periodic agents/i);
   assert.match(prompt, /Completed \(do not repeat\): PKCE helper/);
   assert.match(prompt, /Remaining: Token refresh task/);
   const expectedGuidance = formatDelegationGuidancePrompt(buildDelegationGuidance({ socketType: 'goal', socketId: 'goal-auth' }));
