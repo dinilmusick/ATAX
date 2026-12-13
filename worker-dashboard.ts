@@ -28,6 +28,7 @@ import {
   syncWorkflowRecordsDiffToSupabase,
 } from './server/visualStateSync.ts';
 import { openControlPlaneLedger } from './tools/atax-mcp/data-api-ledger.mjs';
+import { loadMcpRuntimeConfig } from './tools/atax-mcp/ledger-config.mjs';
 import { createHandler as createMcpHandler } from './tools/atax-mcp/worker.mjs';
 import { createNodeOrchestrator } from './server/nodeOrchestrator.ts';
 import { dispatchDomainSpaceRequest } from './server/domainSpaceService.ts';
@@ -116,6 +117,44 @@ export function createDashboardWorker(
   let workerRegistration: Promise<void> | null = null;
   let activeWorkTriggers = 0;
   let browserRuntime: BrowserControlPlaneDeps | null = null;
+
+  const ensureBrowserRuntime = async (
+    env: Record<string, string | undefined>,
+    controller?: ReturnType<SettingsFactory>,
+    preferredCloudflareAccount?: string
+  ): Promise<BrowserControlPlaneDeps> => {
+    const authFn = async (req: Request) => {
+      const ctrl = controller || settingsFactory(env);
+      const ok = await ctrl.authenticated(req);
+      return ok ? { authenticated: true, ownerSubject: 'atax-operator' } : { authenticated: false };
+    };
+    const normalizedPreferred = preferredCloudflareAccount
+      ? preferredCloudflareAccount.trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_')
+      : undefined;
+    if (
+      browserRuntime &&
+      browserRuntime.coordinator.hasCloudflareAdapter() &&
+      (!normalizedPreferred || browserRuntime.cloudflareAccountAlias === normalizedPreferred)
+    ) {
+      return { ...browserRuntime, authenticate: authFn };
+    }
+    const hydratedEnv = await loadMcpRuntimeConfig(env).catch(() => env) as Record<string, string | undefined>;
+    if (!browserRuntime) {
+      browserRuntime = createBrowserAndAccountsRuntime(hydratedEnv, {
+        authenticate: authFn,
+        preferredCloudflareAccount: normalizedPreferred,
+      });
+    } else if (!browserRuntime.coordinator.hasCloudflareAdapter()) {
+      const upgraded = createBrowserAndAccountsRuntime(hydratedEnv, {
+        authenticate: authFn,
+        preferredCloudflareAccount: normalizedPreferred,
+      });
+      if (upgraded.coordinator.hasCloudflareAdapter()) {
+        browserRuntime = upgraded;
+      }
+    }
+    return { ...browserRuntime, authenticate: authFn };
+  };
 
   const ensureWorkerRegistered = async (env: Record<string, unknown>, cfColo?: string | null) => {
     const rawAppUrl = String(env.APP_URL || '').trim();
@@ -251,6 +290,9 @@ export function createDashboardWorker(
             evalScript?: string;
             actorLabel?: string;
           }) => executeStoredTaskWorkflow(typedEnv, opts),
+          __getBrowserControlPlane: (preferredCloudflareAccount?: string) =>
+            ensureBrowserRuntime(typedEnv, undefined, preferredCloudflareAccount),
+          __appOrigin: canonicalizeAppUrl(String(typedEnv.APP_URL || url.origin)),
         };
         const response = await mcpHandler(request, mcpEnv, ctx);
         if (url.pathname === '/mcp' && request.method === 'POST' && getVisualStateUpdatedAt() !== beforeUpdatedAt) {
@@ -314,22 +356,12 @@ export function createDashboardWorker(
       if (url.pathname.startsWith('/api/browser/') || url.pathname.startsWith('/api/accounts/')) {
         const typedEnv = env as Record<string, string | undefined>;
         const controller = settingsFactory(typedEnv);
-        if (!browserRuntime) {
-          browserRuntime = createBrowserAndAccountsRuntime(typedEnv, {
-            authenticate: async (req) => {
-              const ok = await controller.authenticated(req);
-              return ok ? { authenticated: true, ownerSubject: 'atax-operator' } : { authenticated: false };
-            },
-          });
-        }
-        const result = await dispatchBrowserAndAccountsRequest(request, {
-          ...browserRuntime,
-          authenticate: async (req) => {
-            const ok = await controller.authenticated(req);
-            return ok ? { authenticated: true, ownerSubject: 'atax-operator' } : { authenticated: false };
-          },
-        });
+        const runtime = await ensureBrowserRuntime(typedEnv, controller);
+        const result = await dispatchBrowserAndAccountsRequest(request, runtime);
         if (!result) return json({ error: 'Not found' }, 404);
+        if (result.status === 302 && result.headers?.Location) {
+          return new Response(null, { status: 302, headers: result.headers });
+        }
         return json(result.body, result.status, result.headers || {});
       }
 
