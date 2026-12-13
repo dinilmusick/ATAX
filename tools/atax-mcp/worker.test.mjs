@@ -126,7 +126,8 @@ test('Multi-Brain first-contact instructions and preemptive _guidance envelope a
   assert.match(init.result.instructions,/FIRST CONTACT/i);
   assert.match(init.result.instructions,/Working Brain/i);
   assert.match(init.result.instructions,/atax_visual_brain_viewport_get/i);
-  assert.match(init.result.instructions,/HIERARCHICAL DELEGATION/i);
+  assert.match(init.result.instructions,/Conversation.*Planning.*Work/i);
+  assert.doesNotMatch(init.result.instructions,/atax_work_socket_agent_handoff/i);
   const intro=await call('atax_intro_documentation');
   assert.equal(intro.status,200);
   assert.equal(intro.payload.result.structuredContent.result.title,'ATAX agent orientation');
