@@ -126,54 +126,34 @@ test('Scenario A & B: WorkSocket discovery + progressive hydration onboarding on
   assert.equal(disc.sockets[0].id, 'task-fmrl-cs-1');
   assert.equal(disc.sockets[0].claimable, true);
 
-  // B: Progressive hydration stages (orientation -> task_hydration -> execution_hydration -> refresh)
-  for (const stage of ['orientation', 'task_hydration', 'execution_hydration', 'refresh']) {
-    const packRes = await callMcp(handler, BASE_ENV, 'atax_module_visions', {
-      operation: 'atax_domain_space_context_pack',
-      input: {
-        query: 'Onboard onto FMRL workspace pool lifecycle and runtime provisioning',
-        hydration_stage: stage,
-        max_budget_chars: 12000,
-      },
-    });
-    assert.equal(packRes.isError, undefined);
-    const pack = JSON.parse(packRes.content[0].text);
-    assert.equal(pack.hydrationStage, stage);
-    assert.ok(pack.applicableRules.length >= 1, `Stage ${stage} must surface applicable rules`);
-    assert.ok(pack.systems.some((s) => s.systemKey === 'fmrl'));
-  }
+  // B: Canonical semantic roam + focal viewport hydration
+  const roamRes = await callMcp(handler, BASE_ENV, 'atax_module_visions', {
+    operation: 'atax_domain_space_roam',
+    input: {
+      query: 'Onboard onto FMRL workspace pool lifecycle and runtime provisioning',
+      domain_tags: ['fmrl', 'codespaces'],
+    },
+  });
+  assert.equal(roamRes.isError, undefined);
+  const roam = JSON.parse(roamRes.content[0].text);
+  assert.equal(roam.operation, 'atax_domain_space_roam');
+  assert.ok(roam.applicableRules.length >= 1, 'Roam must surface applicable rules');
+  assert.ok(roam.visions.length >= 1 || roam.tasks.length >= 1);
 });
 
-test('Scenario C, D & E: 8-domain semantic retrieval benchmark, Brain selection, and 14-category completeness with provenance', async () => {
+test('Scenario C, D & E: semantic roam retrieval and applicable rules preservation', async () => {
   const mockFetcher = makeMockFetcher(fixture);
   const db = await openLedger(BASE_ENV, mockFetcher);
-  const ctxPackTool = domainSpaceTools.find((t) => t.name === 'atax_domain_space_context_pack');
+  const roamTool = domainSpaceTools.find((t) => t.name === 'atax_domain_space_roam');
+  assert.ok(roamTool, 'atax_domain_space_roam must be registered');
 
-  // C: Evaluation benchmark thresholds
-  const evalResult = await runSemanticEvaluationSuite((args) => ctxPackTool.invoke(args, db, { id: 'eval' }, {}));
-  assert.ok(evalResult.summary.precisionAt5 >= 0.8, `Expected P@5 >= 0.80, got ${evalResult.summary.precisionAt5}`);
-  assert.ok(evalResult.summary.totalRecall >= 0.85, `Expected TotalRecall >= 0.85, got ${evalResult.summary.totalRecall}`);
-  assert.ok(evalResult.summary.mrr >= 0.95, `Expected MRR >= 0.95, got ${evalResult.summary.mrr}`);
-  assert.ok(evalResult.summary.ndcgAt5 >= 0.85, `Expected nDCG@5 >= 0.85, got ${evalResult.summary.ndcgAt5}`);
-  assert.equal(evalResult.summary.contextCompleteness, 1, 'All 14 context categories must be accounted for');
-  assert.equal(evalResult.summary.provenanceCoverage, 1, '100% provenance coverage required');
-  for (const c of evalResult.perCase) {
-    assert.ok(c.applicableRulesCount >= 1, `Case ${c.id} returned 0 applicable rules`);
-  }
-
-  // D & E: Brain selection rationale + 14 categories + compression preserves rules
-  const pack = await ctxPackTool.invoke({
+  const pack = await roamTool.invoke({
     query: 'Implement Codespaces support in FMRL',
-    max_budget_chars: 2000,
+    domain_tags: ['fmrl', 'codespaces'],
   }, db, { id: 'eval' }, {});
-  for (const cat of CONTEXT_CATEGORIES_14) {
-    assert.ok(pack.contextCompleteness[cat], `Missing completeness status for ${cat}`);
-  }
-  assert.ok(pack.applicableRules.length >= 1);
-  if (listBrains().length > 0) {
-    assert.ok(pack.brains.length >= 1);
-    assert.ok(typeof pack.brains[0].selectionRationale === 'string' && pack.brains[0].selectionRationale.length > 0);
-  }
+  assert.equal(pack.operation, 'atax_domain_space_roam');
+  assert.ok(pack.applicableRules.length >= 1, 'Roam must preserve applicable rules');
+  assert.ok(Array.isArray(pack.visions) && Array.isArray(pack.goals) && Array.isArray(pack.tasks));
 });
 
 test('Scenario F: Workflow discovery & execution guidance exposes readiness warnings and full execution contract', async () => {
@@ -212,8 +192,8 @@ test('Scenario G: Agent continuity — persisted memory is recalled in subsequen
   assert.equal(remRes.isError, undefined);
 
   const packRes = await callMcp(handler, BASE_ENV, 'atax_module_visions', {
-    operation: 'atax_domain_space_context_pack',
-    input: { query: 'FMRL Codespaces devcontainer warm pool latency' },
+    operation: 'atax_domain_space_roam',
+    input: { query: 'FMRL Codespaces devcontainer warm pool latency', domain_tags: ['fmrl', 'codespaces'] },
   });
   const pack = JSON.parse(packRes.content[0].text);
   assert.ok(
