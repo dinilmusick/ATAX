@@ -469,7 +469,7 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
     if (level === 'vision' || level === 'goal') {
       const childLabel = level === 'vision' ? 'Goals' : 'Tasks';
       return {
-        modality: 'hierarchical_delegation',
+        modality: 'declarative_planning',
         systemNotice: `${level.toUpperCase()} "${node.title || node.nodeKey}" saved. Stay at the ${level} level and selectively delegate separable ${childLabel} through your external agent host (ATAX never spawns or schedules agents). Record a durable journal checkpoint before handoff or release.`,
         recommendedNextCalls: [
           {
@@ -606,7 +606,7 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
       const title = createdNode.title || args?.title || createdNode.id || inferredKind;
       const socketId = createdNode.socket_id || createdNode.socketId || createdNode.id || args?.socket_id || args?.socketId || undefined;
       return {
-        modality: 'hierarchical_delegation',
+        modality: 'declarative_planning',
         systemNotice: `Created ${inferredKind} "${title}". Stay at the ${inferredKind} level and selectively delegate separable ${childLabel} through your external agent host (ATAX never spawns or schedules agents). Append durable journal state via atax_work_socket_agent_journal_append before handoff.`,
         recommendedNextCalls: [
           {
@@ -629,21 +629,21 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
   }
 
   if (toolName === 'atax_work_socket_agent_handoff') {
-    const hId = result?.handoffId || undefined;
     const rId = result?.rootSocketId || result?.socketId || undefined;
+    const sType = result?.socketType || args?.socketType || undefined;
     return {
-      modality: 'assisted_parallel_delegation',
-      systemNotice: `Internal ATAX agent dispatched in background (${result?.selectedModel?.modelId || 'auto_best_fit'}, state: ${result?.dispatchState || 'scheduled_background'}). Continue laying down your next Vision/Goal in parallel and check progress later with atax_work_socket_agent_status.`,
+      modality: 'declarative_planning',
+      systemNotice: `Handoff packet prepared for external agent execution (ATAX never spawns or schedules agents). Route this packet through your external host; the receiving agent must read the durable journal and acquire the canonical atomic claim before executing.`,
       recommendedNextCalls: [
         {
-          tool: 'atax_work_socket_agent_status',
-          reason: 'Check decomposition progress, child Goals/Tasks created, and verification state.',
-          argumentsHint: { ...(hId ? { handoffId: hId } : {}), ...(rId ? { rootSocketId: rId } : {}) },
+          tool: 'atax_work_socket_agent_journal_get',
+          reason: 'Rehydrate bounded durable journal history, completed/remaining work, blockers, and next action.',
+          argumentsHint: { ...(sType ? { socket_type: sType } : {}), ...(rId ? { socket_id: rId } : {}), limit: 20 },
         },
         {
-          tool: 'atax_work_socket_periodic_attend',
-          reason: 'Trigger bounded periodic attendance on the decomposed child Goals/Tasks when ready.',
-          argumentsHint: { ...(rId ? { rootSocketId: rId } : {}) },
+          tool: 'atax_work_socket_agent_journal_append',
+          reason: 'Append a durable checkpoint before releasing, pausing, or handing off execution.',
+          argumentsHint: { ...(sType ? { socket_type: sType } : {}), ...(rId ? { socket_id: rId } : {}), event_type: 'handoff_prepared', status: 'ready_for_handoff' },
         },
       ],
     };
