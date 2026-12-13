@@ -25,24 +25,24 @@ export function createWorkingBrainSessionService({
   }
 
   return {
-    async options({ principal, sessionId } = {}) {
-      const brains = await listWorkingBrains({ principal });
-      const binding = await getSessionBinding({ principal, sessionId });
+    async options({ principal, sessionId, db } = {}) {
+      const brains = await listWorkingBrains({ principal, db });
+      const binding = await getSessionBinding({ principal, sessionId, db });
       return {
         ...buildWorkingBrainSelectionMenu(brains),
         selected_working_brain_id: binding?.workingBrainId || null,
       };
     },
 
-    async select({ principal, sessionId, workingBrainId, create } = {}) {
+    async select({ principal, sessionId, workingBrainId, create, db } = {}) {
       if (!principal || !sessionId) {
         throw new WorkingBrainSessionError('session_identity_required', 'Authenticated principal and MCP session identity are required.');
       }
       let brain;
       if (create) {
-        brain = await createWorkingBrain({ principal, ...create });
+        brain = await createWorkingBrain({ principal, db, ...create });
       } else {
-        brain = await getWorkingBrain({ principal, workingBrainId });
+        brain = await getWorkingBrain({ principal, workingBrainId, db });
       }
       if (!brain?.id) {
         throw new WorkingBrainSessionError('working_brain_not_found', 'The requested Working Brain is unavailable to this principal.');
@@ -53,14 +53,14 @@ export function createWorkingBrainSessionService({
         working_brain_id: brain.id,
         selected_at: new Date().toISOString(),
       };
-      await saveSessionBinding({ principal, sessionId, binding });
+      await saveSessionBinding({ principal, sessionId, binding, db });
       return { selected: true, working_brain: brain, session_binding: binding };
     },
 
-    async resolve({ principal, sessionId, requestedWorkingBrainId = null } = {}) {
-      const binding = await getSessionBinding({ principal, sessionId });
+    async resolve({ principal, sessionId, requestedWorkingBrainId = null, db } = {}) {
+      const binding = await getSessionBinding({ principal, sessionId, db });
       const workingBrainId = assertWorkingBrainSessionMatch(binding, requestedWorkingBrainId);
-      const brain = await getWorkingBrain({ principal, workingBrainId });
+      const brain = await getWorkingBrain({ principal, workingBrainId, db });
       if (!brain?.id) {
         throw new WorkingBrainSessionError('selected_working_brain_unavailable', 'The session-selected Working Brain no longer exists or is not accessible.');
       }
