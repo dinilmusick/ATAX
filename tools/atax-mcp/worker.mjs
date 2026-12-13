@@ -283,12 +283,16 @@ const TOOLS = [...computeTools, ...ataxRemoteTools, ...localWorkerTools, ...appR
   }),
   tool('atax_skill_get', 'Fetch the current published canonical instructions of a skill', 'atax:read', one('read skill',{slug:S.text('Skill slug',120)}, ['slug']), (a,db) => db.skill(a.slug)),
 ];
-const WORKING_BRAIN_SESSION_BINDINGS_MAX = 256;
-const workingBrainSessionBindings = new Map();
-function workingBrainSessionKey(principal, sessionId) {
-  const pid = principal?.id || principal?.subject || principal?.sub || '';
-  const sid = typeof sessionId === 'string' ? sessionId.trim() : '';
-  return pid && sid ? `${pid}::${sid}` : '';
+function principalSubject(principal) {
+  return principal?.id || principal?.subject || principal?.sub || null;
+}
+async function requireSessionRpc(db, operation, args) {
+  if (!db || typeof db.rpc !== 'function') {
+    throw new Error('Durable Working Brain session storage is unavailable; refusing process-local fallback.');
+  }
+  const result = await db.rpc(operation, args);
+  if (result?.error) throw new Error(result.error.message || 'Working Brain session storage failed.');
+  return result?.data ?? result ?? null;
 }
 const workingBrainSessionService = createWorkingBrainSessionService({
   listWorkingBrains: () => listWorkingBrains(),
@@ -305,23 +309,24 @@ const workingBrainSessionService = createWorkingBrainSessionService({
     if (!workingBrainId) return null;
     try { return getWorkingBrain(workingBrainId); } catch { return null; }
   },
-  getSessionBinding: ({ principal, sessionId } = {}) => {
-    const key = workingBrainSessionKey(principal, sessionId);
-    if (!key) return null;
-    return workingBrainSessionBindings.get(key) || null;
+  getSessionBinding: async ({ principal, sessionId, db } = {}) => {
+    const owner = principalSubject(principal);
+    if (!owner || !sessionId) return null;
+    return requireSessionRpc(db, 'atax_working_brain_session_get_v1', {
+      owner_subject_in: owner,
+      session_id_in: sessionId,
+    });
   },
-  saveSessionBinding: ({ principal, sessionId, binding } = {}) => {
-    const key = workingBrainSessionKey(principal, sessionId);
-    if (!key) return;
-    if (workingBrainSessionBindings.size >= WORKING_BRAIN_SESSION_BINDINGS_MAX && !workingBrainSessionBindings.has(key)) {
-      const oldestKey = workingBrainSessionBindings.keys().next().value;
-      if (oldestKey !== undefined) workingBrainSessionBindings.delete(oldestKey);
+  saveSessionBinding: async ({ principal, sessionId, binding, db } = {}) => {
+    const owner = principalSubject(principal);
+    const workingBrainId = binding?.working_brain_id || binding?.workingBrainId || null;
+    if (!owner || !sessionId || !workingBrainId) {
+      throw new Error('Principal, stable MCP session identity, and Working Brain ID are required.');
     }
-    const wbId = binding?.working_brain_id || binding?.workingBrainId || null;
-    workingBrainSessionBindings.set(key, {
-      ...binding,
-      workingBrainId: wbId,
-      working_brain_id: wbId,
+    return requireSessionRpc(db, 'atax_working_brain_session_select_v1', {
+      owner_subject_in: owner,
+      session_id_in: sessionId,
+      working_brain_id_in: workingBrainId,
     });
   },
 });
@@ -568,7 +573,7 @@ async function runCall(name,args,principal,env,fetcher,options={}){
   const effectiveArgs = (name.startsWith('atax_module_') && isObj(args?.input)) ? args.input : args;
   const executionCtx = options?.executionCtx ?? options?.execCtx ?? env?.__executionCtx ?? null;
   const execCtx = executionCtx;
-  const sessionId = options?.sessionId || options?.clientSessionId || principal?.clientId || principal?.id || null;
+  const sessionId = options?.sessionId || options?.clientSessionId || principal?.clientId || null;
   let db = null;
   try{
     db=supabase(env,fetcher);
@@ -949,7 +954,7 @@ export function createHandler(fetcher=DEFAULT_FETCHER,configLoader=loadMcpRuntim
     let body;try{const source=await req.text();if(encoder.encode(source).length>MAX_BODY_BYTES)return json({error:'Request too large'},413);body=JSON.parse(source);}catch{return json(err(null,-32700,'Parse error'),400);}
     if(Array.isArray(body)&&body.length===0)return json(err(null,-32600,'Empty JSON-RPC batch'),400);
     const batch=Array.isArray(body)?body:[body];if(batch.length>30)return json(err(null,-32600,'Too many batch requests'),400);
-    const rawSessionId=String(req.headers.get('mcp-session-id')||req.headers.get('x-atax-client-id')||principal?.clientId||principal?.id||'').trim();
+    const rawSessionId=String(req.headers.get('mcp-session-id')||req.headers.get('x-atax-client-id')||principal?.clientId||'').trim();
     const sessionId=rawSessionId.slice(0,160)||null;
     const results=[];for(const msg of batch){const reply=await routeRpc(msg,principal,env,fetcher,ctx,{sessionId});if(reply!==undefined)results.push(reply);}
     if(!results.length)return new Response(null,{status:202,headers:safeHeaders});
