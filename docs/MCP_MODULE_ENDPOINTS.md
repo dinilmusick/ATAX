@@ -65,7 +65,7 @@ ATAX **never spawns or schedules agents**. External systems (such as ChatGPT or 
 ## Runnable Model Discovery and Retired Internal Handoff
 
 - **`atax_intelligence_models_available`** (`atax_module_intelligence`, `atax:read`) remains available. It cross-references configured inference accounts, live remaining quota and the model catalogue, returning runnable provider/model/account candidates.
-- The former `atax_work_socket_agent_handoff`, `atax_work_socket_agent_status`, and `atax_work_socket_periodic_attend` operations are retired from the public MCP surface. Their historical implementation is temporarily retained for migration/tests only and must not be invoked.
+- `atax_work_socket_agent_handoff`, `atax_work_socket_agent_status`, and `atax_work_socket_periodic_attend` are active public MCP operations under `atax_module_worksockets` for handing off open WorkSockets in Working Brains to ATAX-spawned agents using available AI inference provider quota.
 - ATAX does not create, spawn, schedule, host or periodically attend agents. External systems create transient agents; those agents discover, claim and execute WorkSockets through the canonical ledger lifecycle.
 
 ## Public Interaction and Brain Selection
