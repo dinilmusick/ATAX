@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
   Cloud,
+  ExternalLink,
   Globe,
   Hand,
   Laptop,
@@ -74,17 +75,43 @@ interface BrowserWorkerInfo {
   };
 }
 
+interface LiveViewStreamInfo {
+  sessionId: string;
+  provider: 'atax_remote' | 'cloudflare_browser_run';
+  workerId: string | null;
+  scope: 'view' | 'interact';
+  readonly: boolean;
+  embedUrl: string | null;
+  expiresAt: string;
+  activeUrl: string | null;
+  message?: string;
+}
+
 interface BrowserWorkspaceViewProps {
   refreshTick: number;
   onLoadingChange?: (loading: boolean) => void;
+  initialSessionId?: string | null;
+  initialAutoLive?: 'view' | 'interact' | null;
+  initialProviderSessionId?: string | null;
+  initialStartUrl?: string | null;
 }
 
-export function BrowserWorkspaceView({ refreshTick, onLoadingChange }: BrowserWorkspaceViewProps) {
+export function BrowserWorkspaceView({
+  refreshTick,
+  onLoadingChange,
+  initialSessionId = null,
+  initialAutoLive = null,
+  initialProviderSessionId = null,
+  initialStartUrl = null,
+}: BrowserWorkspaceViewProps) {
   const [sessions, setSessions] = useState<BrowserSessionSummary[]>([]);
   const [workers, setWorkers] = useState<BrowserWorkerInfo[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialSessionId);
   const [interventions, setInterventions] = useState<BrowserIntervention[]>([]);
   const [liveGrant, setLiveGrant] = useState<LiveViewGrant | null>(null);
+  const [liveStream, setLiveStream] = useState<LiveViewStreamInfo | null>(null);
+  const reattachAttemptedRef = useRef(false);
+  const autoLiveAttemptedRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [authRequired, setAuthRequired] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -116,10 +143,38 @@ export function BrowserWorkspaceView({ refreshTick, onLoadingChange }: BrowserWo
       setAuthRequired(false);
       const sessData = await sessRes.json().catch(() => ({}));
       const workerData = await workerRes.json().catch(() => ({}));
-      const list = Array.isArray(sessData.sessions) ? (sessData.sessions as BrowserSessionSummary[]) : [];
+      let list = Array.isArray(sessData.sessions) ? (sessData.sessions as BrowserSessionSummary[]) : [];
+      if (
+        initialSessionId &&
+        initialProviderSessionId &&
+        !reattachAttemptedRef.current &&
+        !list.some((s) => s.sessionId === initialSessionId)
+      ) {
+        reattachAttemptedRef.current = true;
+        const reattachRes = await fetch(
+          `/api/browser/sessions/${encodeURIComponent(initialSessionId)}/reattach`,
+          {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              providerSessionId: initialProviderSessionId,
+              startUrl: initialStartUrl || undefined,
+            }),
+          }
+        );
+        if (reattachRes.ok) {
+          const reattached = await reattachRes.json().catch(() => ({}));
+          if (reattached.session) {
+            list = [reattached.session as BrowserSessionSummary, ...list];
+          }
+        }
+      }
       setSessions(list);
       setWorkers(Array.isArray(workerData.workers) ? (workerData.workers as BrowserWorkerInfo[]) : []);
-      if (list.length > 0 && !selectedId) {
+      if (initialSessionId && list.some((s) => s.sessionId === initialSessionId)) {
+        setSelectedId(initialSessionId);
+      } else if (list.length > 0 && !selectedId) {
         setSelectedId(list[0].sessionId);
       }
     } catch (err) {
@@ -127,7 +182,7 @@ export function BrowserWorkspaceView({ refreshTick, onLoadingChange }: BrowserWo
     } finally {
       onLoadingChange?.(false);
     }
-  }, [onLoadingChange, selectedId]);
+  }, [onLoadingChange, selectedId, initialSessionId, initialProviderSessionId, initialStartUrl]);
 
   const loadSessionDetail = useCallback(async (sessionId: string) => {
     try {
@@ -152,6 +207,7 @@ export function BrowserWorkspaceView({ refreshTick, onLoadingChange }: BrowserWo
   useEffect(() => {
     if (selectedId) {
       setLiveGrant(null);
+      setLiveStream(null);
       void loadSessionDetail(selectedId);
     }
   }, [selectedId, loadSessionDetail]);
@@ -195,7 +251,7 @@ export function BrowserWorkspaceView({ refreshTick, onLoadingChange }: BrowserWo
     }
   };
 
-  const handleOpenLiveView = async (scope: 'view' | 'interact') => {
+  const handleOpenLiveView = useCallback(async (scope: 'view' | 'interact') => {
     if (!selectedSession) return;
     setBusy(true);
     setError(null);
@@ -204,17 +260,41 @@ export function BrowserWorkspaceView({ refreshTick, onLoadingChange }: BrowserWo
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scope, ttlSeconds: 300 }),
+        body: JSON.stringify({ scope, ttlSeconds: 600 }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-      setLiveGrant(data.grant);
+      const grant = data.grant as LiveViewGrant;
+      setLiveGrant(grant);
+      const streamRes = await fetch(
+        `${grant.viewerEndpoint}?token=${encodeURIComponent(grant.capabilityToken)}`,
+        { credentials: 'include' }
+      );
+      const streamData = await streamRes.json().catch(() => ({}));
+      if (!streamRes.ok) {
+        throw new Error(streamData.error || `Failed to resolve Live View stream (HTTP ${streamRes.status})`);
+      }
+      setLiveStream((streamData.stream as LiveViewStreamInfo) || null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to open live view.');
     } finally {
       setBusy(false);
     }
-  };
+  }, [selectedSession]);
+
+  useEffect(() => {
+    if (
+      initialAutoLive &&
+      selectedSession &&
+      selectedSession.sessionId === initialSessionId &&
+      !autoLiveAttemptedRef.current &&
+      selectedSession.status !== 'closed' &&
+      selectedSession.status !== 'failed'
+    ) {
+      autoLiveAttemptedRef.current = true;
+      void handleOpenLiveView(initialAutoLive);
+    }
+  }, [initialAutoLive, initialSessionId, selectedSession, handleOpenLiveView]);
 
   const handlePauseForUser = async () => {
     if (!selectedSession) return;
@@ -311,6 +391,7 @@ export function BrowserWorkspaceView({ refreshTick, onLoadingChange }: BrowserWo
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       setLiveGrant(null);
+      setLiveStream(null);
       await loadOverview();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to close session.');
@@ -595,26 +676,51 @@ export function BrowserWorkspaceView({ refreshTick, onLoadingChange }: BrowserWo
                 )}
 
                 {/* Scoped Live View Surface */}
-                <div className="mt-4 border border-[var(--atax-theme-node-border)] rounded-xs bg-black/40 p-4 min-h-[260px] flex flex-col justify-between">
+                <div className="mt-4 border border-[var(--atax-theme-node-border)] rounded-xs bg-black/40 p-4 min-h-[260px] flex flex-col gap-3">
                   {liveGrant ? (
                     <>
-                      <div className="flex items-center justify-between text-[11px] font-mono text-[var(--atax-theme-text-muted)]">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-[var(--atax-theme-text-muted)]">
                         <span>
                           Live View Active · Scope: <strong>{liveGrant.scope}</strong> ({liveGrant.readonly ? 'read-only' : 'interactive'})
                         </span>
-                        <span>Capability expires {new Date(liveGrant.expiresAt).toLocaleTimeString()}</span>
+                        <div className="flex items-center gap-3">
+                          <span>Expires {new Date(liveGrant.expiresAt).toLocaleTimeString()}</span>
+                          {liveStream?.embedUrl && (
+                            <a
+                              href={`${liveGrant.viewerEndpoint}?token=${encodeURIComponent(liveGrant.capabilityToken)}&redirect=1`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[var(--atax-theme-accent)] hover:underline"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              Open in New Tab
+                            </a>
+                          )}
+                        </div>
                       </div>
-                      <div className="my-6 text-center">
-                        <div className="font-mono text-xs text-[var(--atax-theme-accent)]">
-                          Authenticated Scoped Viewer Channel Ready
+                      {liveStream?.embedUrl ? (
+                        <div className="w-full border border-[var(--atax-theme-node-border)] rounded-xs overflow-hidden bg-black">
+                          <iframe
+                            src={liveStream.embedUrl}
+                            title={`ATAX Live Browser View (${selectedSession.sessionId})`}
+                            className="w-full h-[560px] border-0 bg-black"
+                            allow="clipboard-read; clipboard-write; fullscreen"
+                          />
                         </div>
-                        <div className="text-[11px] text-[var(--atax-theme-text-muted)] mt-1">
-                          Endpoint: {liveGrant.viewerEndpoint} · Provider: {liveGrant.provider}
+                      ) : (
+                        <div className="my-6 text-center">
+                          <div className="font-mono text-xs text-[var(--atax-theme-accent)]">
+                            {liveStream?.message || 'Authenticated Scoped Viewer Channel Ready'}
+                          </div>
+                          <div className="text-[11px] text-[var(--atax-theme-text-muted)] mt-1">
+                            Endpoint: {liveGrant.viewerEndpoint} · Provider: {liveGrant.provider}
+                            {liveStream?.activeUrl ? ` · URL: ${liveStream.activeUrl}` : ''}
+                          </div>
+                          <div className="text-[10px] font-mono text-[var(--atax-theme-text-muted)] mt-2">
+                            Short-lived signed capability token issued (privileged provider credentials remain server-side).
+                          </div>
                         </div>
-                        <div className="text-[10px] font-mono text-[var(--atax-theme-text-muted)] mt-2">
-                          Short-lived signed capability token issued (privileged provider credentials remain server-side).
-                        </div>
-                      </div>
+                      )}
                     </>
                   ) : (
                     <div className="my-auto text-center text-xs text-[var(--atax-theme-text-muted)]">
