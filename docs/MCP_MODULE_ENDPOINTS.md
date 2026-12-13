@@ -89,13 +89,34 @@ npm run lint
 npm run build
 ```
 
+## WorkSocket Hierarchical Delegation, Append-Only Checkpoints & Context-Budget Continuation
 
-## Agent Work Continuity (foundation)
+Six scoped operations under `atax_module_worksockets` implement the canonical external-only WorkSocket delegation and context-budget contract (`docs/work-socket-delegation-and-context-budget.md`):
 
-The existing `atax_module_worksockets` module is the intended home for three additive operations; the seven top-level module tools remain unchanged:
+- `atax_work_socket_delegation_inspect` (`atax:read`)
+- `atax_work_socket_delegation_budget_check` (`atax:read`)
+- `atax_work_socket_delegation_checkpoint` (`atax:write`)
+- `atax_work_socket_delegation_handoff` (`atax:write`)
+- `atax_work_socket_delegation_continuation` (`atax:read`)
+- `atax_work_socket_former_lease_handoff` (`atax:write`)
 
-- `atax_work_socket_agent_journal_append` (`atax:write`): append an immutable, principal-scoped progress/handoff event with completed, remaining, findings, blockers, usage and next action.
-- `atax_work_socket_agent_journal_get` (`atax:read`): read a bounded, deterministically ordered journal page before continuing a WorkSocket.
-- `atax_work_socket_agent_budget_checkpoint` (`atax:write`): persist a per-agent-run/per-WorkSocket context budget observation and warning/exhaustion state.
+## Agent Work Continuity
 
-These are foundation definitions and are not yet registered in the live worker dispatch. The completing implementation must add them through the existing module prefix/scope registry, canonical RPC allowlist and service adapter. They do not spawn agents; they provide durable state and a handoff packet for an external agent host.
+Three additive operations under `atax_module_worksockets` provide durable append-only progress journals and per-run budget checkpoints:
+
+- `atax_work_socket_agent_journal_append` (`atax:write`)
+- `atax_work_socket_agent_journal_get` (`atax:read`)
+- `atax_work_socket_agent_budget_checkpoint` (`atax:write`)
+
+## Delegated Execution Control Plane & Worker Telemetry
+
+ATAX acts as a delegation control plane separating authorization/grant lifecycle from direct client-to-provider data-plane execution:
+
+- `atax_module_settings`:
+  - `atax_direct_capabilities_list` — Discover provider operations, preferred execution mode (`direct_delegated`, `direct_signed_operation`, `mediated`), provider-enforced boundaries, max TTLs, and mediation reasons.
+  - `atax_direct_grant_issue` — Authorize and issue short-lived provider-native grants (Mode A/B) or return structured `mediated` routing decisions (Mode C); persists only secret-free metadata to Supabase.
+  - `atax_direct_grant_renew` — Extend an active renewable grant within capability TTL limits.
+  - `atax_direct_grant_revoke` — Explicitly revoke an active grant and record a redacted audit event.
+  - `atax_direct_grant_audit` — Inspect durable grant metadata and secret-redacted audit history.
+- `atax_module_workers`:
+  - `atax_worker_telemetry_summary` — Inspect Cloudflare Worker latency percentiles (`p50`/`p95`/`p99`), subrequest counts, execution-mode distribution, and classified HTTP 503 root causes.
