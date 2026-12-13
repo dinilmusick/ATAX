@@ -19,6 +19,9 @@
 | skills/task-ledger/SKILL.md | Uses conversational/work request modes and registered work modalities. | Preserve ledger task metadata while removing contradictory public routing terminology. |
 | docs/MULTI_BRAIN_SESSION_ARCHITECTURE.md and related runtime prose | Contains older internal-agent handoff/delegation language. | **Partially updated:** architecture document and Worker orientation now state external-only transient agents; legacy handoff implementation, tests and remaining docs still require audit/removal or compatibility treatment. |
 | tools/atax-mcp/preemptive-guidance.mjs and worker.mjs | Existing initialization text described assisted/internal ATAX background agents and global Brain assumptions. | **Partially updated:** preemptive instructions and generated client prompt are aligned; remaining global Cortex reads and handoff tool surfaces require server-side integration/removal. |
+| docs/MCP_MODULE_ENDPOINTS.md | Previously documented internal WorkSocket handoff and periodic attendance as supported operations. | **Updated:** internal handoff operations are marked retired; only runnable model discovery remains. |
+| docs/MCP_AGENT_SOCKET_HANDOFF_ARCHITECTURE.md | Described ATAX-managed background agents and periodic subtree execution. | **Marked superseded:** retained as historical migration reference only; do not implement or expose the flow. |
+| tools/atax-mcp/agent-handoff-tools.mjs | Exposes handoff/status/periodic-attend tool definitions. | **Partially retired:** worker no longer registers these tools publicly; historical code/tests remain pending safe removal and persisted-trigger audit. |
 | docs/chat-agent-workflow.md | Already declares itself non-authoritative and delegates detailed procedure to the Supabase skill. | Retain as a short pointer; do not create a competing procedure. |
 
 ## Safe migration order
