@@ -379,7 +379,7 @@ test('MCP Android automation tools enforce owner authorization and end-to-end co
 
 test('Supabase migration enables strict RLS and Realtime publication for Android automation tables', () => {
   const sql = fs.readFileSync(
-    path.resolve('supabase/migrations/20261213120000_atax_remote_android_automation.sql'),
+    path.resolve('supabase/migrations/20261213121000_atax_remote_android_automation.sql'),
     'utf8'
   );
   assert.match(sql, /create table if not exists public\.atax_remote_android_commands/i);
