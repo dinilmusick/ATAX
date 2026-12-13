@@ -288,4 +288,3 @@ This policy supersedes any older wording in this skill that requires a different
 - SOCKET: all authorized lifecycle stages may invoke the relevant operation when the authenticated invocation, task, session, lease, claim token and capability grant match. Stale/replayed/out-of-scope mutations remain rejected.
 - AUTHORIZATION: intelligence/suitability and actor labels never grant permission. Authentication, MCP scope, System/Goal/Task/resource scope, capabilities, budgets, context quotas and fencing remain server-enforced.
 - AUDIT: retain authenticated actor attribution and invocation provenance; do not use actor inequality as a privilege boundary.
-
