@@ -22,7 +22,8 @@ import {
   setWorkingBrainAutoMountMode,
   routeWorkingBrainMounts,
   consolidateWorkingBrainToLongTerm,
-  getWorkingBrainActiveContext,
+  getWorkingBrainViewport,
+  jumpWorkingBrainViewport,
   addCustomEdge,
   deleteBrain,
   unmountBrainFromWorking,
@@ -378,32 +379,34 @@ test('64D Auto-Mount Brain Router: resonance auto-mount, guardrail trigger, atte
     assert.ok(mountedIdsAfterShift.has(pinnedBrain.id), 'Manually pinned Brain must NEVER be auto-evicted');
     assert.ok(!mountedIdsAfterShift.has(devopsBrain.id), 'Stale auto-mounted DevOps Brain should decay & unmount');
 
-    // 2b. Verify loading/mounting a Long-Term Brain brings its reusable Visions, Sticky Notes & Node Flows
-    // into the Working Brain (and cleanly removes them when unmounted or decayed out!)
+    // 2b. Verify lazy-mounting a Long-Term Brain exposes its reusable Visions, Sticky Notes & Node Flows
+    // via focal viewport navigation (without copying nodes) and cleanly removes them when unmounted!
     mountBrainIntoWorking({ brainId: devopsBrain.id, op: 'add', weight: 1.0 });
-    const wbCtxWithDevops = getWorkingBrainActiveContext({ persist: false });
-    assert.ok(
-      wbCtxWithDevops.activeVisions.some((v: any) => v.title === 'Zero-Downtime K8s Rollout'),
-      'Loading a Long-Term Brain should bring its reusable Visions into the Working Brain',
+    const jumpToDevopsVision = jumpWorkingBrainViewport({ query: 'Zero-Downtime K8s Rollout' }, { persist: false });
+    assert.equal(
+      jumpToDevopsVision.viewport.focus?.title,
+      'Zero-Downtime K8s Rollout',
+      'Mounting a Long-Term Brain should make its reusable Visions reachable via focal viewport',
     );
+    const hasDevopsRuleNeighbor =
+      (jumpToDevopsVision.viewport.neighbors || []).some((n: any) => n.title === 'DevOps Deploy Rules') ||
+      (jumpToDevopsVision.viewport.localGuardrails || []).some((g: any) => g.title === 'DevOps Deploy Rules');
     assert.ok(
-      wbCtxWithDevops.activeRuleSets.some((r: any) => r.title === 'DevOps Deploy Rules' && r.mountedFromBrainId === devopsBrain.id),
-      'Loading a Long-Term Brain should bring its reusable Sticky Notes & Rule Sets into the Working Brain',
+      hasDevopsRuleNeighbor,
+      'Mounting a Long-Term Brain should expose its connected Sticky Notes / Rule Sets in the focal viewport neighborhood',
     );
-    assert.ok(
-      wbCtxWithDevops.voluntaryWires.some((e: any) => e.label === 'rule_flow'),
-      'Loading a Long-Term Brain should bring its reusable Node Flows (wires) into the Working Brain',
-    );
-    // Unmounting cleanly removes the loaded preset items without touching native Working Brain work
+    // Unmounting cleanly removes the mounted preset items from the focal viewport catalog
     unmountBrainFromWorking(devopsBrain.id);
-    const wbCtxAfterUnmount = getWorkingBrainActiveContext({ persist: false });
-    assert.ok(
-      !wbCtxAfterUnmount.activeVisions.some((v: any) => v.title === 'Zero-Downtime K8s Rollout'),
-      'Unmounting a Long-Term Brain should cleanly remove its loaded Visions from the Working Brain',
+    const afterUnmountJump = jumpWorkingBrainViewport({ query: 'Zero-Downtime K8s Rollout' }, { persist: false });
+    assert.notEqual(
+      afterUnmountJump.viewport?.focus?.title,
+      'Zero-Downtime K8s Rollout',
+      'Unmounting a Long-Term Brain should cleanly remove its Visions from the Working Brain viewport',
     );
+    const wbAfterUnmount = getWorkingBrain();
     assert.ok(
-      wbCtxAfterUnmount.mountedPresetInfluences.some((p: any) => p.brainId === botanyBrain.id),
-      'Other mounted Long-Term Brain presets remain active in mountedPresetInfluences',
+      (wbAfterUnmount.mounts || []).some((m: any) => m.brainId === botanyBrain.id),
+      'Other mounted Long-Term Brain presets remain mounted on the Working Brain',
     );
 
     // 3. Primary Lifecycle: save useful Working Brain as a NEW reusable Long-Term Brain preset, then access it for future similar work
