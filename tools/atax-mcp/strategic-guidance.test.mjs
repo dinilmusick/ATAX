@@ -50,7 +50,7 @@ test('initialize advertises Focal Viewport exploration, Hierarchical External-Ag
   assert.match(response.result.instructions, /Working Brain/i);
   assert.match(response.result.instructions, /atax_visual_brain_viewport_get/i);
   assert.match(response.result.instructions, /atax_work_socket_delegation_handoff/i);
-  assert.match(response.result.instructions, /never spawns, schedules, or hosts agents/i);
+  assert.match(response.result.instructions, /quota-aware agent handoff|ATAX-spawned agents/i);
   assert.match(response.result.instructions, /progressive disclosure/i);
   assert.doesNotMatch(response.result.instructions, /atax_domain_space_wake/);
   assert.doesNotMatch(response.result.instructions, /atax_domain_space_context_pack/);
