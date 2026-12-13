@@ -14,7 +14,7 @@ import { createDurableContextStore, registerActionContext, retrieveContext } fro
 import { extractPrincipalIdentity } from './context-contract.mjs';
 import { domainSpaceTools } from './domain-space-tools.mjs';
 import { resolveAgentWork } from './agent-work-resolution.mjs';
-import { buildDelegationGuidance } from '../../shared/work-socket-delegation-contract.mjs';
+import { buildDelegationGuidance, buildGeneralHierarchyGuidance } from '../../shared/agent-work-continuity-contract.mjs';
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const modes = new Set(['hydrate', 'work', 'inspect', 'continue']);
@@ -273,25 +273,21 @@ export async function ataxRequest({
   });
 
   const durableStore = envelope?.storage || 'existing_context_ledger';
-  const delegationModality = mode === 'work' || (mode === 'continue' && shouldResolveWork)
-    ? 'work'
-    : mode === 'inspect'
-      ? 'planning'
-      : 'conversation';
-  const delegationLevel = workResolution?.recommended_candidate?.socket_type
-    || socket_type
-    || lineage.socket_type
-    || 'task';
-  const delegationGuidance = buildDelegationGuidance({
-    level: ['vision', 'goal', 'task'].includes(String(delegationLevel || '').toLowerCase())
-      ? String(delegationLevel).toLowerCase()
-      : 'task',
-    socketId: workResolution?.recommended_candidate?.socket_id || lineage.socket_id || null,
-    title: workResolution?.recommended_candidate?.title || '',
-    budget: workResolution?.budget ?? null,
-    claimActive: false,
-    modality: delegationModality,
-  });
+  const delegationGuidance = workResolution?.recommended_candidate
+    ? buildDelegationGuidance({
+      socketType: workResolution.recommended_candidate.socket_type,
+      socketId: workResolution.recommended_candidate.socket_id,
+      remainingBudgetRatio: null,
+    })
+    : buildGeneralHierarchyGuidance();
+  if (workResolution && Array.isArray(workResolution.candidates)) {
+    for (const candidate of workResolution.candidates) {
+      candidate.delegation_guidance = buildDelegationGuidance({
+        socketType: candidate.socket_type,
+        socketId: candidate.socket_id,
+      });
+    }
+  }
 
   return {
     contract_version: 'atax-request-v1',
