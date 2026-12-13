@@ -298,11 +298,9 @@ test('Competing full-brain retrieval endpoints and flags are completely removed'
     title: 'Vision 1: Core Pipeline',
     description: 'Top-level foundation to be decomposed into child Goals for external agent execution',
   });
-  assert.equal(vCreate.structuredContent._guidance.modality, 'hierarchical_delegation');
-  assert.equal(vCreate.structuredContent._guidance.recommendedNextCalls[0].tool, 'atax_upsert_node');
-  assert.equal(vCreate.structuredContent._guidance.recommendedNextCalls[0].argumentsHint.level, 'goal');
-  assert.equal(vCreate.structuredContent._guidance.delegationGuidance.childLevel, 'goal');
-  assert.equal(vCreate.structuredContent._guidance.delegationGuidance.ataxSpawnsAgents, false);
+  assert.equal(vCreate.structuredContent._guidance.modality, 'declarative_planning');
+  assert.equal(vCreate.structuredContent._guidance.recommendedNextCalls[0].tool, 'atax_work_socket_agent_journal_append');
+  assert.equal(vCreate.structuredContent._guidance.recommendedNextCalls[0].argumentsHint.socket_type, 'vision');
 
   resetVisualState('all');
 });
