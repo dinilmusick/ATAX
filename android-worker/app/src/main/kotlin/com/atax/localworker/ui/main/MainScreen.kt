@@ -68,7 +68,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavKey
 import com.atax.localworker.R
+import com.atax.localworker.accessibility.AtaxAccessibilityService
+import com.atax.localworker.message.RichMessageBody
+import com.atax.localworker.model.AndroidAutomationUiState
 import com.atax.localworker.model.PairingState
+import com.atax.localworker.model.RemoteMessageContentFormats
 import com.atax.localworker.model.PendingAppInstallState
 import com.atax.localworker.model.RemoteMessageDto
 import com.atax.localworker.model.WorkerRuntimeStatus
@@ -87,6 +91,7 @@ fun MainScreen(
     val form by viewModel.formState.collectAsStateWithLifecycle()
     val messages by viewModel.messages.collectAsStateWithLifecycle()
     val pendingAppInstall by viewModel.pendingAppInstall.collectAsStateWithLifecycle()
+    val automationState by viewModel.automationState.collectAsStateWithLifecycle()
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -147,7 +152,20 @@ fun MainScreen(
         },
         messages = messages,
         pendingAppInstall = pendingAppInstall,
+        automationState = automationState,
         onSelectTab = viewModel::selectTab,
+        onOpenAccessibilitySettings = {
+            runCatching {
+                context.startActivity(AtaxAccessibilityService.buildOpenAccessibilitySettingsIntent())
+            }
+        },
+        onStopAutomation = viewModel::stopAutomation,
+        onResumeAutomation = viewModel::resumeAutomation,
+        onRefreshAutomation = viewModel::refreshAutomationState,
+        onApproveConfirmation = viewModel::approveConfirmation,
+        onDenyConfirmation = viewModel::denyConfirmation,
+        onAppSearchQueryChange = viewModel::updateAppSearchQuery,
+        onLaunchInstalledApp = viewModel::launchInstalledAppLocally,
         onMessageDraftChange = viewModel::updateMessageDraft,
         onSendMessage = viewModel::sendMessageReply,
         onRefreshMessages = viewModel::refreshMessages,
@@ -181,7 +199,16 @@ internal fun MainScreenContent(
     onRequestUnrestrictedBattery: () -> Unit = {},
     messages: List<RemoteMessageDto> = emptyList(),
     pendingAppInstall: PendingAppInstallState? = null,
+    automationState: AndroidAutomationUiState = AndroidAutomationUiState(),
     onSelectTab: (Int) -> Unit = {},
+    onOpenAccessibilitySettings: () -> Unit = {},
+    onStopAutomation: () -> Unit = {},
+    onResumeAutomation: () -> Unit = {},
+    onRefreshAutomation: () -> Unit = {},
+    onApproveConfirmation: (String) -> Unit = {},
+    onDenyConfirmation: (String) -> Unit = {},
+    onAppSearchQueryChange: (String) -> Unit = {},
+    onLaunchInstalledApp: (String) -> Unit = {},
     onMessageDraftChange: (String) -> Unit = {},
     onSendMessage: () -> Unit = {},
     onRefreshMessages: () -> Unit = {},
@@ -236,6 +263,18 @@ internal fun MainScreenContent(
                         )
                     },
                 )
+                Tab(
+                    selected = form.selectedTab == 2,
+                    onClick = { onSelectTab(2) },
+                    text = {
+                        val badge = when {
+                            automationState.pendingConfirmation != null -> "!"
+                            automationState.activeAction != null -> "•"
+                            else -> ""
+                        }
+                        Text("Automation$badge")
+                    },
+                )
             }
 
             if (pendingAppInstall != null) {
@@ -257,6 +296,22 @@ internal fun MainScreenContent(
                     onDraftChange = onMessageDraftChange,
                     onSendClick = onSendMessage,
                     onRefreshClick = onRefreshMessages,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            } else if (form.selectedTab == 2) {
+                AutomationTab(
+                    state = automationState,
+                    workerId = form.workerId,
+                    appSearchQuery = form.appSearchQuery,
+                    statusBanner = form.automationBanner,
+                    onOpenAccessibilitySettings = onOpenAccessibilitySettings,
+                    onStopAutomation = onStopAutomation,
+                    onResumeAutomation = onResumeAutomation,
+                    onRefreshAutomation = onRefreshAutomation,
+                    onApproveConfirmation = onApproveConfirmation,
+                    onDenyConfirmation = onDenyConfirmation,
+                    onAppSearchQueryChange = onAppSearchQueryChange,
+                    onLaunchApp = onLaunchInstalledApp,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                 )
             } else {
@@ -475,9 +530,19 @@ private fun MessageBoardTab(
                                     )
                                 }
                             }
-                            Text(
-                                text = msg.body,
-                                style = MaterialTheme.typography.bodyMedium,
+                            val resolvedFormat = RemoteMessageContentFormats.normalize(
+                                msg.contentFormat.takeIf { it != RemoteMessageContentFormats.PLAIN_TEXT }
+                                    ?: msg.metadata?.get("contentFormat")?.toString()?.trim('"'),
+                            )
+                            RichMessageBody(
+                                body = msg.body,
+                                contentFormat = resolvedFormat,
+                                textColor = if (isSelf) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
