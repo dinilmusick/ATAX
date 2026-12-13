@@ -14,6 +14,9 @@ import {handleLocalWorkerRequest} from './local-worker-routes.mjs';
 import {appRunnerTools} from './app-runner-tools.mjs';
 import {inferenceTools} from './inference-tools.mjs';
 import {intelligenceHandoffTools} from './agent-handoff-tools.mjs';
+import {workSocketDelegationTools} from './work-socket-delegation-tools.mjs';
+import {delegatedExecutionTools} from './delegated-execution-tools.mjs';
+import {globalWorkerTelemetry} from './worker-telemetry.mjs';
 import {createConfiguredSocketWorker} from './socket-worker.mjs';
 import {visualTools, visualResourceDefs} from './visual-tools.mjs';
 import {skillTools} from './skill-tools.mjs';
@@ -63,12 +66,12 @@ const ATAX_INTRO_DOCUMENTATION = {
   version: 4,
   purpose: 'ATAX is a persistent state, multi-brain memory, and governance substrate. Supabase is canonical durable state; chat history is not canonical. ATAX never spawns, schedules, or hosts agents; agents are externally created transient workers.',
   architecture: {
-    substrate: 'Supabase stores canonical systems, goals, tasks, dependencies, constraints, memories, skills, evidence, append-only task_events progress journals, server-side socket_task_budgets, and verification state. Chat history is not durable state.',
+    substrate: 'Supabase stores canonical systems, goals, tasks, dependencies, constraints, memories, skills, evidence, work priority and verification state. Chat history is not durable state.',
     multiBrain: 'Long-Term Brains are durable reusable context snapshots. Working Brains are persistent, user-named workspaces (each with a mandatory human-readable name and topic description) shared across MCP clients for a subject. Select the user-specified or high-confidence matching Working Brain, mount applicable Long-Term Brains into it, work there, and consolidate verified durable discoveries back into the appropriate Long-Term Brain.',
     execution: 'Conversation retrieves relevant memories/context and responds without graph mutations. Planning creates or updates Visions, Goals, Tasks, dependencies, Workflows, acceptance criteria and verification requirements without claiming or executing WorkSockets. Work advances existing objectives through WorkSocket discovery, atomic claims, bounded execution/decomposition, evidence, independent verification and finalization. A direct task is Work targeting an existing Task, not a fourth modality. ATAX never spawns or schedules agents.',
   },
   firstContact: [
-    'Resolve the authenticated MCP session-bound Working Brain before any context-bearing operation; never inherit a global active/default Brain.',
+    'Inspect available Working Brains and resolve the authenticated MCP session-bound Working Brain before any context-bearing operation; never inherit a global active/default Brain.',
     'Use semantic relevance to present matching Working Brains and ask the user to select one or create a topic-specific Brain when selection is ambiguous; reject conflicting caller-supplied Brain IDs.',
     'Read this orientation and hydrate the selected Working Brain and mounted Long-Term Brains.',
     'Explore brain context EXCLUSIVELY through the Focal Viewport: call atax_visual_brain_viewport_get / atax_visual_brain_viewport_jump to position your flashlight, then navigate step-by-step via atax_visual_brain_viewport_step / back / forward. Full-brain retrieval is disabled.',
@@ -182,7 +185,7 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
   };
 }
 
-const TOOLS = [...computeTools, ...ataxRemoteTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...intelligenceHandoffTools, ...unifiedTools,
+const TOOLS = [...computeTools, ...ataxRemoteTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...intelligenceHandoffTools, ...workSocketDelegationTools, ...delegatedExecutionTools, ...unifiedTools,
 
   tool('atax_intro_documentation', 'Read the concise current ATAX operating orientation and mandatory first-contact protocol.', 'atax:read', one('intro', {}), () => ATAX_INTRO_DOCUMENTATION),
   tool('atax_client_system_prompt_get', 'Generate a ready-to-copy system prompt / memory instructions for any MCP client (explaining ATAX, workspace selection rules, first-contact hydration, and active global rules).', 'atax:read', one('client system prompt', {
