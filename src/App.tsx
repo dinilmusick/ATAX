@@ -3,6 +3,7 @@ import {
   Activity,
   BookOpen,
   Gauge,
+  Globe,
   Brain,
   MessageSquare,
   RefreshCw,
@@ -21,6 +22,7 @@ import { ActiveAtaxDeploymentsView } from './components/ActiveAtaxDeploymentsVie
 import { IntelligenceRouterView } from './components/IntelligenceRouterView';
 import { SettingsView } from './components/SettingsView';
 import { RemoteMessagingView } from './components/RemoteMessagingView';
+import { BrowserWorkspaceView } from './components/BrowserWorkspaceView';
 import { ATAXThemeProvider } from './theme/ATAXTheme';
 
 const TAB_ICONS = {
@@ -101,6 +103,15 @@ function AppContent() {
             >
               <MessageSquare className="w-4 h-4" />
             </IconButton>
+            <IconButton
+              key="browser"
+              label="Browser Workspace"
+              active={activeTab === 'browser'}
+              variant="accent"
+              onClick={() => setActiveTab('browser')}
+            >
+              <Globe className="w-4 h-4" />
+            </IconButton>
             {ATAX_MODULES.filter((m) => m.id === 'settings').map((module) => {
               const Icon = TAB_ICONS[module.id];
               return (
@@ -151,6 +162,9 @@ function AppContent() {
         )}
         {activeTab === 'messages' && (
           <RemoteMessagingView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
+        )}
+        {activeTab === 'browser' && (
+          <BrowserWorkspaceView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}
         {activeTab === 'settings' && (
           <SettingsView
