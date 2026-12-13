@@ -9,6 +9,7 @@ import com.atax.localworker.model.PollRequest
 import com.atax.localworker.model.SseConnectedEvent
 import com.atax.localworker.model.SseFleetEvent
 import com.atax.localworker.model.AndroidAppInstallEvent
+import com.atax.localworker.model.AndroidAutomationCommandEvent
 import com.atax.localworker.model.RemoteMessageDto
 import com.atax.localworker.model.SseJobEvent
 import com.atax.localworker.model.StepReportRequest
@@ -55,6 +56,8 @@ class WorkerRuntimeCoordinator(
     private val onStoppedCallback: () -> Unit = {},
     private val onRemoteMessage: (RemoteMessageDto) -> Unit = {},
     private val onAndroidAppInstall: (AndroidAppInstallEvent) -> Unit = {},
+    private val onAndroidAutomationCommand: (AndroidAutomationCommandEvent) -> Unit = {},
+    private val onRealtimeConnected: () -> Unit = {},
 ) {
     private val _snapshot = MutableStateFlow(
         WorkerSnapshot(
@@ -304,6 +307,7 @@ class WorkerRuntimeCoordinator(
                     if (payload.hasQueuedJob && !draining.get()) {
                         schedulePollCycle()
                     }
+                    runCatching { onRealtimeConnected() }
                 }
             }
             "fleet_event" -> {
@@ -344,6 +348,13 @@ class WorkerRuntimeCoordinator(
                 if (payload != null && payload.apkUrl.isNotBlank()) {
                     appendLog("APK install prompt received: ${payload.appName}")
                     runCatching { onAndroidAppInstall(payload) }
+                }
+            }
+            "android_automation_command" -> {
+                val payload = runCatching { ATAX_JSON.decodeFromString(AndroidAutomationCommandEvent.serializer(), rawData) }.getOrNull()
+                if (payload != null && payload.commandId.isNotBlank()) {
+                    appendLog("Android automation command received: ${payload.resolvedAction()} (${payload.commandId})")
+                    runCatching { onAndroidAutomationCommand(payload) }
                 }
             }
             "stream_error" -> {
