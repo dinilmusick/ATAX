@@ -84,7 +84,8 @@ declare module '*.mjs' {
   export const makeSemanticCapabilityNodeId: (slugOrId: string) => string;
   export const buildAmbientCapabilityFabricNodes: (baseCapabilities?: any[]) => any[];
   export const reconcileScopeSemanticSpace: (scopeKey: string, options?: any) => any;
-  export const getWorkingBrainActiveContext: (options?: any) => any;
+  export const getWorkingBrainViewport: (options?: any) => any;
+  export const jumpWorkingBrainViewport: (input?: any, options?: any) => any;
   export const resolveParentGoalContext: (goalId: string, options?: any) => any;
   export const setWorkingBrainAutoMountMode: (mode: string, workingBrainId?: string | null) => any;
   export const routeWorkingBrainMounts: (signal?: any, options?: any) => any;
