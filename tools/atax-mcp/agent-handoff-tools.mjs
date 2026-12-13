@@ -1,4 +1,9 @@
 /**
+ * @deprecated Historical internal-agent handoff implementation. These tools are intentionally
+ * not registered in the public MCP surface; ATAX never spawns or schedules agents.
+ * Retain temporarily for migration/tests only, then remove after legacy references and
+ * persisted trigger dependencies have been audited.
+ *
  * @fileoverview MCP tool definitions for inspecting runnable ATAX models and
  * handing WorkSockets (`vision`, `goal`, `task`, `system`, `subsystem`) over to
  * ATAX-managed background agents with periodic subtree continuation.
