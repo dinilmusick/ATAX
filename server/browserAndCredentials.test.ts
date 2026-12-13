@@ -364,3 +364,126 @@ test("HTTP control plane security (401 auth, 403 CSRF, 429 rate limit) and GitHu
   );
   assert.equal(r2?.status, 429);
 });
+
+test("Cloudflare vault credential resolution, Live View stream resolution, and session reattach", async () => {
+  let nextTabNum = 2;
+  const cfFetcher: typeof fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const method = (init?.method || "GET").toUpperCase();
+    if (method === "GET" && url.endsWith("/devtools/session")) {
+      return new Response(JSON.stringify([{ sessionId: "cf_live_1" }]), { status: 200 });
+    }
+    if (method === "POST" && url.includes("/devtools/browser?")) {
+      return new Response(
+        JSON.stringify({ sessionId: "cf_live_1", targets: [{ id: "t1", type: "page", url: "about:blank" }] }),
+        { status: 200 }
+      );
+    }
+    if (method === "GET" && url.includes("/json/list")) {
+      return new Response(
+        JSON.stringify([{ id: "t2", type: "page", url: "https://github.com/dinilsmobileapps/atax-remote-android/settings/secrets/actions", title: "Actions secrets" }]),
+        { status: 200 }
+      );
+    }
+    if (method === "PUT" && url.includes("/json/new")) {
+      const targetId = `t${nextTabNum++}`;
+      const rawUrl = url.includes("?") ? decodeURIComponent(url.split("?")[1]) : "about:blank";
+      return new Response(JSON.stringify({ id: targetId, url: rawUrl, title: "Opened Tab" }), { status: 200 });
+    }
+    if (method === "POST" && url.endsWith("/live_view")) {
+      return new Response(
+        JSON.stringify({ devtoolsFrontendUrl: "https://browser-run.cloudflare.com/live/ephemeral-jwt-token" }),
+        { status: 200 }
+      );
+    }
+    return new Response(JSON.stringify({ ok: true }), { status: 200 });
+  };
+
+  const runtime = createBrowserAndAccountsRuntime(
+    {
+      CF_KEY_TODADJP: "cf-vault-token-todadjp",
+      CLOUDFLARE_ACCOUNT_ID_TODADJP: "66d0445d1a4373ff430e092c2ffb8f87",
+    },
+    {
+      fetcher: cfFetcher,
+      authenticate: async () => ({ authenticated: true, ownerSubject: "atax-operator" }),
+    }
+  );
+  assert.equal(runtime.cloudflareAccountAlias, "TODADJP");
+  assert.equal(runtime.coordinator.hasCloudflareAdapter(), true);
+
+  const createRes = await dispatchBrowserAndAccountsRequest(
+    new Request("https://atax.local/api/browser/sessions", {
+      method: "POST",
+      headers: { Origin: "https://atax.local", "Content-Type": "application/json" },
+      body: JSON.stringify({
+        startUrl: "https://github.com/dinilsmobileapps/atax-remote-android/settings/secrets/actions",
+        currentIntent: "Open GitHub Actions secrets page",
+        requirements: { preferredPlatform: "cloudflare", requireLiveView: true },
+      }),
+    }),
+    runtime
+  );
+  assert.equal(createRes?.status, 201);
+  const sessionId = (createRes?.body.session as { sessionId: string }).sessionId;
+
+  const lvRes = await dispatchBrowserAndAccountsRequest(
+    new Request(`https://atax.local/api/browser/sessions/${sessionId}/live-view`, {
+      method: "POST",
+      headers: { Origin: "https://atax.local", "Content-Type": "application/json" },
+      body: JSON.stringify({ scope: "interact", ttlSeconds: 300 }),
+    }),
+    runtime
+  );
+  assert.equal(lvRes?.status, 200);
+  const grant = lvRes?.body.grant as { capabilityToken: string; viewerEndpoint: string };
+  assert.ok(grant.capabilityToken.startsWith("vcap."));
+
+  const badStream = await dispatchBrowserAndAccountsRequest(
+    new Request(`https://atax.local${grant.viewerEndpoint}?token=invalid`, { method: "GET" }),
+    runtime
+  );
+  assert.equal(badStream?.status, 403);
+
+  const goodStream = await dispatchBrowserAndAccountsRequest(
+    new Request(`https://atax.local${grant.viewerEndpoint}?token=${encodeURIComponent(grant.capabilityToken)}`, {
+      method: "GET",
+    }),
+    runtime
+  );
+  assert.equal(goodStream?.status, 200);
+  const stream = goodStream?.body.stream as { embedUrl: string; readonly: boolean };
+  assert.equal(stream.embedUrl, "https://browser-run.cloudflare.com/live/ephemeral-jwt-token");
+  assert.equal(stream.readonly, false);
+
+  const redirectStream = await dispatchBrowserAndAccountsRequest(
+    new Request(
+      `https://atax.local${grant.viewerEndpoint}?token=${encodeURIComponent(grant.capabilityToken)}&redirect=1`,
+      { method: "GET" }
+    ),
+    runtime
+  );
+  assert.equal(redirectStream?.status, 302);
+  assert.equal(redirectStream?.headers?.Location, "https://browser-run.cloudflare.com/live/ephemeral-jwt-token");
+
+  const coldRuntime = createBrowserAndAccountsRuntime(
+    {
+      CF_KEY_TODADJP: "cf-vault-token-todadjp",
+      CLOUDFLARE_ACCOUNT_ID_TODADJP: "66d0445d1a4373ff430e092c2ffb8f87",
+    },
+    {
+      fetcher: cfFetcher,
+      authenticate: async () => ({ authenticated: true, ownerSubject: "atax-operator" }),
+    }
+  );
+  const reattachRes = await dispatchBrowserAndAccountsRequest(
+    new Request(`https://atax.local/api/browser/sessions/${sessionId}/reattach`, {
+      method: "POST",
+      headers: { Origin: "https://atax.local", "Content-Type": "application/json" },
+      body: JSON.stringify({ providerSessionId: "cf_live_1" }),
+    }),
+    coldRuntime
+  );
+  assert.equal(reattachRes?.status, 200);
+  assert.equal((reattachRes?.body.session as { sessionId: string }).sessionId, sessionId);
+});
