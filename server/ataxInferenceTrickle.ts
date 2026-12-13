@@ -53,6 +53,15 @@ import {
   executeStoredTaskWorkflow,
   hasStoredTaskWorkflow,
 } from './taskWorkflowService.ts';
+import {
+  buildDelegationGuidance,
+  createRunBudgetTracker,
+  formatDelegationGuidancePrompt,
+} from '../shared/agent-work-continuity-contract.mjs';
+import {
+  createAgentWorkContinuityService,
+  createSupabaseContinuityAdapters,
+} from '../tools/atax-mcp/agent-work-continuity-service.mjs';
 
 export interface AtaxTriggerExecutionResult {
   ok: boolean;
@@ -65,20 +74,52 @@ export interface AtaxTriggerExecutionResult {
 }
 
 const DEFAULT_SAFETY_FRACTION = 0.70;
-function buildPromptForResolvedCandidate(candidate: ResolvedWorkCandidate, overridePrompt?: string): string {
-  if (overridePrompt && overridePrompt.trim()) return overridePrompt;
+export function buildPromptForResolvedCandidate(
+  candidate: ResolvedWorkCandidate,
+  overridePrompt?: string,
+  journalSummary?: {
+    latest_summary?: string | null;
+    completed_work?: string[];
+    remaining_work?: string[];
+    blockers?: string[];
+    recommended_next_action?: string | null;
+  } | null,
+): string {
+  const socketType = candidate.socket_type === 'vision' || candidate.socket_type === 'goal' ? candidate.socket_type : 'task';
+  const guidanceBlock = formatDelegationGuidancePrompt(
+    buildDelegationGuidance({
+      socketType,
+      socketId: candidate.socket_id,
+    }),
+  );
+  const journalContext = journalSummary && (journalSummary.latest_summary || (journalSummary.remaining_work && journalSummary.remaining_work.length))
+    ? [
+        '[WORKSOCKET CONTINUITY JOURNAL]',
+        journalSummary.latest_summary ? `Latest progress: ${journalSummary.latest_summary}` : '',
+        journalSummary.completed_work?.length ? `Completed (do not repeat): ${journalSummary.completed_work.join('; ')}` : '',
+        journalSummary.remaining_work?.length ? `Remaining: ${journalSummary.remaining_work.join('; ')}` : '',
+        journalSummary.blockers?.length ? `Blockers: ${journalSummary.blockers.join('; ')}` : '',
+        journalSummary.recommended_next_action ? `Recommended next action: ${journalSummary.recommended_next_action}` : '',
+      ].filter(Boolean).join('\n')
+    : '';
+
+  if (overridePrompt && overridePrompt.trim()) {
+    return [guidanceBlock, journalContext, overridePrompt.trim()].filter(Boolean).join('\n\n');
+  }
   const workType = candidate.work_classification.work_type;
   const caps = candidate.required_capabilities.join(', ') || 'standard';
   const criteria = candidate.acceptance_criteria.length
     ? ` Acceptance criteria: ${candidate.acceptance_criteria.join('; ')}.`
     : '';
+  let corePrompt: string;
   if (workType === 'vision_decomposition') {
-    return `Decompose ATAX Vision WorkSocket vision:${candidate.socket_id} ("${candidate.title}") into a validated Goal Flow (goals only; never tasks). Domain tags: ${candidate.domain_tags.join(', ') || 'none'}.${criteria}`;
+    corePrompt = `Decompose ATAX Vision WorkSocket vision:${candidate.socket_id} ("${candidate.title}") into a validated Goal Flow (goals only; never tasks). Domain tags: ${candidate.domain_tags.join(', ') || 'none'}.${criteria}`;
+  } else if (workType === 'goal_decomposition') {
+    corePrompt = `Decompose ATAX Goal WorkSocket goal:${candidate.socket_id} ("${candidate.title}") into a validated Task Flow (tasks only) with dependencies and acceptance criteria. Domain tags: ${candidate.domain_tags.join(', ') || 'none'}.${criteria}`;
+  } else {
+    corePrompt = `Execute canonical ATAX Task WorkSocket task:${candidate.socket_id} ("${candidate.title}"). Required capabilities: ${caps}. Domain tags: ${candidate.domain_tags.join(', ') || 'none'}.${criteria} Return the bounded result and concise evidence for independent verification.`;
   }
-  if (workType === 'goal_decomposition') {
-    return `Decompose ATAX Goal WorkSocket goal:${candidate.socket_id} ("${candidate.title}") into a validated Task Flow (tasks only) with dependencies and acceptance criteria. Domain tags: ${candidate.domain_tags.join(', ') || 'none'}.${criteria}`;
-  }
-  return `Execute canonical ATAX Task WorkSocket task:${candidate.socket_id} ("${candidate.title}"). Required capabilities: ${caps}. Domain tags: ${candidate.domain_tags.join(', ') || 'none'}.${criteria} Return the bounded result and concise evidence for independent verification.`;
+  return [guidanceBlock, journalContext, corePrompt].filter(Boolean).join('\n\n');
 }
 
 
@@ -675,7 +716,24 @@ export async function executeAtaxWorkTrigger(
         claimedBy: claim.claimedBy ?? agentId,
       });
 
-      const workPrompt = buildPromptForResolvedCandidate(candidate, cycle === 0 ? prompt : undefined);
+      const continuityService = createAgentWorkContinuityService(createSupabaseContinuityAdapters());
+      const continuityLevel = candidate.socket_type === 'vision' || candidate.socket_type === 'goal' ? candidate.socket_type : 'task';
+      const agentRunId = `${triggerId}:${candidate.socket_id}:c${cycle}`;
+      const configuredMaxTokens = Number(payload.maxContextTokens ?? payload.max_context_tokens ?? 32768);
+      const budgetTracker = createRunBudgetTracker({
+        maxTokens: Number.isSafeInteger(configuredMaxTokens) && configuredMaxTokens > 0 ? configuredMaxTokens : 32768,
+        warningRatio: 0.2,
+      });
+      const priorJournal = await continuityService
+        .getJournal({ socket_type: continuityLevel, socket_id: candidate.socket_id, limit: 10 }, { principal, db })
+        .catch(() => null);
+      const workPrompt = buildPromptForResolvedCandidate(
+        candidate,
+        cycle === 0 ? prompt : undefined,
+        priorJournal?.bounded_summary ?? null,
+      );
+      const reservationId = `${agentRunId}:exec`;
+      budgetTracker.reserve(Math.min(4096, budgetTracker.snapshot().remaining_tokens), reservationId);
 
       try {
         const res = await bound.performWork(async () => {
@@ -725,6 +783,38 @@ export async function executeAtaxWorkTrigger(
 
         if (!firstResult) firstResult = res;
         lastClosingMessage = res.text.slice(0, 2000);
+        const rawUsage = (res as unknown as { usage?: { input_tokens?: number; output_tokens?: number; total_tokens?: number } })?.usage ?? null;
+        const estimatedTokens = Math.max(1, Math.ceil((workPrompt.length + res.text.length) / 4));
+        const reconciled = budgetTracker.reconcile(reservationId, {
+          actualUsage: rawUsage,
+          estimatedTokens: rawUsage ? null : estimatedTokens,
+          usageEventId: `${agentRunId}:complete`,
+        });
+        await continuityService.checkpointBeforeRelease({
+          socketType: continuityLevel,
+          socketId: candidate.socket_id,
+          agentId,
+          agentRunId,
+          reason: reconciled.must_stop ? 'budget_exhausted' : reconciled.should_checkpoint ? 'budget_warning' : 'agent_released',
+          status: reconciled.must_stop ? 'ready_for_handoff' : 'completed',
+          summary: lastClosingMessage.slice(0, 1000) || 'WorkSocket execution completed.',
+          completed: [`Executed ${continuityLevel}:${candidate.socket_id} (cycle ${cycle})`],
+          remaining: reconciled.must_stop ? ['Continue remaining work under fresh agent run'] : [],
+          nextAction: reconciled.must_stop ? 'Rehydrate journal, acquire canonical claim, and continue remaining work.' : 'Await independent verification.',
+          usage: {
+            total_tokens: reconciled.delta_tokens,
+            accounting_mode: reconciled.budget.accounting_mode,
+          },
+          budget: {
+            max_tokens: reconciled.budget.max_tokens,
+            consumed_tokens: reconciled.budget.consumed_tokens,
+            reserved_tokens: reconciled.budget.reserved_tokens,
+            warning_ratio: reconciled.budget.warning_ratio,
+            accounting_mode: reconciled.budget.accounting_mode,
+            usage_event_id: `${agentRunId}:complete`,
+          },
+          idempotencyKey: `${agentRunId}:complete`,
+        }, { principal, db }).catch(() => undefined);
         await commitWorkSocketOutcome({
           db,
           env: resolvedEnv,
@@ -759,6 +849,28 @@ export async function executeAtaxWorkTrigger(
       } catch (workErr) {
         const errMsg = workErr instanceof Error ? workErr.message : 'BoundAgent work failed';
         lastClosingMessage = `Failed: ${errMsg}`;
+        budgetTracker.releaseReservation(reservationId);
+        const failBudget = budgetTracker.snapshot();
+        await continuityService.checkpointBeforeRelease({
+          socketType: continuityLevel,
+          socketId: candidate.socket_id,
+          agentId,
+          agentRunId,
+          reason: 'agent_released',
+          status: 'failed',
+          summary: `Execution failed before completion: ${errMsg.slice(0, 500)}`,
+          remaining: [`Retry or remediate ${continuityLevel}:${candidate.socket_id}`],
+          blockers: [errMsg.slice(0, 500)],
+          nextAction: 'Inspect failure blocker in journal, acquire canonical claim, and retry safely.',
+          budget: {
+            max_tokens: failBudget.max_tokens,
+            consumed_tokens: failBudget.consumed_tokens,
+            reserved_tokens: 0,
+            warning_ratio: failBudget.warning_ratio,
+            accounting_mode: failBudget.accounting_mode,
+          },
+          idempotencyKey: `${agentRunId}:failed`,
+        }, { principal, db }).catch(() => undefined);
         await commitWorkSocketOutcome({
           db,
           env: resolvedEnv,
