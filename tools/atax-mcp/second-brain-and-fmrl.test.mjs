@@ -166,16 +166,19 @@ test('Second-Brain Cortex: wake, guardrails, error-triggered failure memory, and
   });
   assert.equal(f2.supersededId, f1.diagnostic.id, 'second failure for same provider+op+account must supersede prior diagnostic');
 
-  // Wake the Second Brain cortex
-  const wake = await callModule(handler, 'atax_module_visions', 'atax_domain_space_wake', {
+  // Roam the Second Brain cortex via canonical atax_domain_space_roam
+  const wake = await callModule(handler, 'atax_module_visions', 'atax_domain_space_roam', {
     query: 'cloudflare deploy ci build logs',
     domain_tags: ['ci-cd', 'deploy'],
   });
-  assert.ok(wake.guardrails.some((g) => g.id === guard.memory.id), 'wake must surface guardrail');
-  assert.ok(wake.diagnostics.some((d) => d.id === f2.diagnostic.id), 'wake must surface latest diagnostic');
-  assert.ok(!wake.diagnostics.some((d) => d.id === f1.diagnostic.id), 'superseded diagnostic must not surface');
-  assert.ok(wake.workingContext.openOrBlockedTasks.some((t) => t.id === 'task-fmrl-blocked'));
-  assert.ok(wake.hebbianEdgesUpdated >= 1, 'wake must record Hebbian co-recall edges');
+  assert.equal(wake.operation, 'atax_domain_space_roam');
+  assert.ok(
+    wake.memories.some((m) => m.id === guard.memory.id) || wake.applicableRules.some((r) => r.id === guard.memory.id),
+    'roam must surface guardrail',
+  );
+  assert.ok(wake.memories.some((d) => d.id === f2.diagnostic.id), 'roam must surface latest diagnostic');
+  assert.ok(!wake.memories.some((d) => d.id === f1.diagnostic.id), 'superseded diagnostic must not surface');
+  assert.ok(wake.tasks.some((t) => t.id === 'task-fmrl-blocked'));
 
   resetVisualState('all');
 });
@@ -362,17 +365,13 @@ test('Global Context & Global Rule inline promotion: single source of truth, unc
   assert.equal(promoRule1.ruleHighlight.ruleIndex, 0);
   assert.equal(promoRule1.ruleHighlight.ruleText, 'Always use external CI runners for private repository builds.');
 
-  // 3. Wake with a completely unrelated query -> globalContext & globalRules STILL surface unconditionally!
-  const unrelatedWake = await callModule(handler, 'atax_module_visions', 'atax_domain_space_wake', {
-    query: 'quantum chemistry protein folding',
-    record_hebbian_edges: false,
-  });
-  assert.equal(unrelatedWake.workingContext.visions.length, 0);
-  assert.equal(unrelatedWake.globalContext.length, 1);
-  assert.equal(unrelatedWake.globalContext[0].sourceNoteId, ctxNote.memory.id);
-  assert.equal(unrelatedWake.globalRules.length, 1);
-  assert.equal(unrelatedWake.globalRules[0].ruleText, 'Always use external CI runners for private repository builds.');
-  assert.equal(unrelatedWake.globalAuditSummary.status, 'clean');
+  // 3. Inspect global promotions unconditionally via atax_domain_space_global_inspect
+  const globalState = await callModule(handler, 'atax_module_visions', 'atax_domain_space_global_inspect', {});
+  assert.equal(globalState.globalContext.length, 1);
+  assert.equal(globalState.globalContext[0].sourceNoteId, ctxNote.memory.id);
+  assert.equal(globalState.globalRules.length, 1);
+  assert.equal(globalState.globalRules[0].ruleText, 'Always use external CI runners for private repository builds.');
+  assert.equal(globalState.audit.status, 'clean');
 
   // 4. Promote a conflicting rule from a second rule_set -> inspect must flag contradiction
   const rs2 = await callModule(handler, 'atax_module_visions', 'atax_domain_space_memory_store', {
