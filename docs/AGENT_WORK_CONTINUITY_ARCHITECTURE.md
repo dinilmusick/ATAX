@@ -66,12 +66,15 @@ Existing handoff/status responses should later include journal cursor and budget
 
 - shared/agent-work-continuity-contract.mjs — pure normalization, hierarchy guidance, budget projection and handoff envelope.
 - tools/atax-mcp/agent-work-continuity-service.mjs — adapter-injected service seam with no in-memory persistence fallback.
+- tools/atax-mcp/agent-work-continuity-tools.mjs — scoped MCP operation definitions for journal append/read and budget checkpoints.
+- tools/atax-mcp/request-orchestration.mjs — adds level-specific guidance to resolved candidates and the recommended WorkSocket.
+- tools/atax-mcp/preemptive-guidance.mjs — replaces internal-agent spawning instructions with external-host delegation, journaling and budget handoff rules.
 - tools/atax-mcp/agent-work-continuity.test.mjs — pure contract coverage and integration TODOs.
 - supabase/migrations/20261213140000_agent_work_continuity_foundation.sql — append-only journal and per-run budget schema/RPC foundation.
 
 ## Required completion work
 
-1. Finish and validate the migration against the canonical schema, including RPC allowlisting and safe grants.
+1. Finish and validate the migration against the canonical schema, including RPC allowlisting, principal-scoped ownership checks and safe grants.
 2. Implement/register MCP operations, preserving seven-module surface and module scope checks.
 3. Integrate guidance into atax_request hydration, WorkSocket resolution and every transient-agent execution prompt.
 4. Persist checkpoints before release, timeout, cancellation, failure and budget handoff; receiving agents must read the journal before claim/execute.
