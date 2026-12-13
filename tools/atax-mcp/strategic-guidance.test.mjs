@@ -180,7 +180,7 @@ test('proactive brainActions emit record_failure on errors and focal viewport st
     {},
     {},
   );
-  assert.equal(visionGuidance.modality, 'hierarchical_delegation');
+  assert.equal(visionGuidance.modality, 'declarative_planning');
   assert.equal(visionGuidance.recommendedNextCalls[0].tool, 'atax_work_socket_agent_journal_append');
   assert.equal(visionGuidance.recommendedNextCalls[0].argumentsHint.socket_type, 'vision');
 });
