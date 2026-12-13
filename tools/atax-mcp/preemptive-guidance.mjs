@@ -494,15 +494,16 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
       const childLabel = level === 'vision' ? 'Goals' : 'Tasks';
       return {
         modality: 'declarative_planning',
-        systemNotice: `${level.toUpperCase()} "${node.title || node.nodeKey}" saved. Stay at the ${level} abstraction level: decompose into child ${childLabel} with explicit dependencies and acceptance criteria so externally created agents can claim and execute them. ATAX does not spawn or schedule agents.`,
-        delegationGuidance,
+        systemNotice: `${level.toUpperCase()} "${node.title || node.nodeKey}" saved. Stay at the ${level} level and selectively delegate separable ${childLabel} through your external agent host (ATAX never spawns or schedules agents). Record a durable journal checkpoint before handoff or release.`,
         recommendedNextCalls: [
           {
-            tool: 'atax_upsert_node',
-            reason: `Persist child ${childLabel} under "${node.title || node.nodeKey}" with dependencies and acceptance criteria for external agent execution.`,
+            tool: 'atax_work_socket_agent_journal_append',
+            reason: `Record durable ${level} scope, acceptance criteria, and recommended next action so an external agent can resume or decompose ${childLabel} safely.`,
             argumentsHint: {
-              level: childLevel,
-              ...(node.id ? { parentId: node.id } : {}),
+              socket_type: level,
+              ...(node.id ? { socket_id: node.id } : {}),
+              event_type: 'handoff_prepared',
+              status: 'ready_for_handoff',
             },
           },
           { tool: 'atax_query_graph', reason: 'Inspect node tree, decomposition status, and rolled-up progress.' },
@@ -794,17 +795,22 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
         modality: 'planning',
       });
       return {
-        modality: 'hierarchical_delegation',
-        systemNotice: `Created ${inferredKind} "${title}". Hierarchical Delegation: decompose this ${inferredKind} into child ${childLabel} with explicit dependencies and acceptance criteria so externally created agents can claim and execute them. ATAX does not spawn or schedule internal agents.`,
-        delegationGuidance,
+        modality: 'declarative_planning',
+        systemNotice: `Created ${inferredKind} "${title}". Stay at the ${inferredKind} level and selectively delegate separable ${childLabel} through your external agent host (ATAX never spawns or schedules agents). Append durable journal state via atax_work_socket_agent_journal_append before handoff.`,
         recommendedNextCalls: [
           {
-            tool: 'atax_upsert_node',
-            reason: `Create child ${childLabel} under "${title}" with explicit dependencies and acceptance criteria for external agent execution.`,
+            tool: 'atax_work_socket_agent_journal_append',
+            reason: `Record durable ${inferredKind} context, acceptance criteria, and next_action for external agent delegation into ${childLabel}.`,
             argumentsHint: {
-              level: childLevel,
-              ...(socketId ? { parentId: socketId } : {}),
+              socket_type: inferredKind,
+              ...(socketId ? { socket_id: socketId } : {}),
+              event_type: 'handoff_prepared',
+              status: 'ready_for_handoff',
             },
+          },
+          {
+            tool: 'atax_work_socket_discover',
+            reason: 'Inspect ready WorkSockets and delegation boundaries.',
           },
           ...(socketId
             ? [{
@@ -824,18 +830,18 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
   if (toolName === 'atax_work_socket_agent_handoff') {
     const rId = result?.rootSocketId || result?.socketId || undefined;
     return {
-      modality: 'hierarchical_delegation',
-      systemNotice: `Legacy handoff operation completed. Note: ATAX is a durable state substrate and does not spawn or schedule agents—use atax_work_socket_delegation_handoff to persist fenced checkpoints and prepare bounded continuation envelopes for external orchestrators.`,
-      delegationGuidance: composeDelegationGuidance(result?.socketType || 'goal', {
-        socketId: rId || null,
-        claimActive: false,
-        modality: 'work',
-      }),
+      modality: 'declarative_planning',
+      systemNotice: `Handoff packet prepared for external agent execution (ATAX never spawns or schedules agents). Route this packet through your external host; the receiving agent must read the durable journal and acquire the canonical atomic claim before executing.`,
       recommendedNextCalls: [
         {
-          tool: 'atax_work_socket_delegation_continuation',
-          reason: 'Hydrate the bounded continuation context for an externally created agent.',
-          ...(rId ? { argumentsHint: { socketId: rId } } : {}),
+          tool: 'atax_work_socket_agent_journal_get',
+          reason: 'Rehydrate bounded durable journal history, completed/remaining work, blockers, and next action.',
+          argumentsHint: { ...(sType ? { socket_type: sType } : {}), ...(rId ? { socket_id: rId } : {}), limit: 20 },
+        },
+        {
+          tool: 'atax_work_socket_agent_journal_append',
+          reason: 'Append a durable checkpoint before releasing, pausing, or handing off execution.',
+          argumentsHint: { ...(sType ? { socket_type: sType } : {}), ...(rId ? { socket_id: rId } : {}), event_type: 'handoff_prepared', status: 'ready_for_handoff' },
         },
       ],
     };
