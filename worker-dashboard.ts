@@ -36,6 +36,8 @@ import {
   dispatchBrowserAndAccountsRequest,
   type BrowserControlPlaneDeps,
 } from './server/browserControlPlane.ts';
+import { listProviderCapabilities, summarizeProviderCapabilities } from './shared/provider-capability-registry.mjs';
+import { globalWorkerTelemetry } from './tools/atax-mcp/worker-telemetry.mjs';
 import {
   addWorkflowAspectNode,
   addWorkflowCapabilityNode,
@@ -329,6 +331,28 @@ export function createDashboardWorker(
         });
         if (!result) return json({ error: 'Not found' }, 404);
         return json(result.body, result.status, result.headers || {});
+      }
+
+      if (url.pathname === '/api/delegated/capabilities' && request.method === 'GET') {
+        const provider = url.searchParams.get('provider') || undefined;
+        const mode = url.searchParams.get('mode') || undefined;
+        const directOnly = url.searchParams.get('directOnly') === 'true';
+        return json({
+          capabilities: listProviderCapabilities({ provider, mode, directOnly }),
+          summary: summarizeProviderCapabilities(),
+        });
+      }
+
+      if (url.pathname === '/api/telemetry/worker' && request.method === 'GET') {
+        const provider = url.searchParams.get('provider') || null;
+        const executionMode = url.searchParams.get('executionMode') || null;
+        const includeRecent = url.searchParams.get('includeRecent') === 'true';
+        return json({
+          summary: globalWorkerTelemetry.summarize({ provider, executionMode }),
+          ...(includeRecent
+            ? { recentEvents: globalWorkerTelemetry.listEvents({ provider, executionMode, limit: 25 }) }
+            : {}),
+        });
       }
 
       if (url.pathname.startsWith('/api/domain-space/')) {
