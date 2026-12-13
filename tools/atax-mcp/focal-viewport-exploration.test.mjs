@@ -292,11 +292,11 @@ test('Competing full-brain retrieval endpoints and flags are completely removed'
   assert.equal(wbGet.structuredContent._cortex.workingBrain.activeMemories, undefined);
   assert.equal(wbGet.structuredContent._cortex.workingBrain.activeVisions, undefined);
 
-  // 3. Creating a Vision proactively recommends assisted parallel delegation via atax_work_socket_agent_handoff
+  // 3. Creating a Vision proactively recommends hierarchical external-agent delegation into child Goals
   const vCreate = await callVisions(handler, 'atax_visual_domain_node_create', {
     domain_kind: 'vision',
     title: 'Vision 1: Core Pipeline',
-    description: 'Top-level foundation to be decomposed by an internal ATAX agent',
+    description: 'Top-level foundation to be decomposed into child Goals for external agent execution',
   });
   assert.equal(vCreate.structuredContent._guidance.modality, 'declarative_planning');
   assert.equal(vCreate.structuredContent._guidance.recommendedNextCalls[0].tool, 'atax_work_socket_agent_journal_append');

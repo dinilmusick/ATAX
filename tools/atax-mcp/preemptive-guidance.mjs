@@ -7,6 +7,8 @@
  *     consolidations, and emerging topic Brains.
  */
 
+import { buildDelegationGuidance } from '../../shared/work-socket-delegation-contract.mjs';
+
 export const DUAL_MODALITY_INSTRUCTIONS =
   'ATAX is a persistent state, multi-brain memory, and governance substrate. Supabase is canonical durable state; chat history is not canonical. ATAX never spawns, schedules, or hosts agents; agents are externally created transient workers. ' +
   'INTERACTION MODALITIES: use exactly three public modalities. CONVERSATION retrieves relevant memories/context and responds without creating or mutating planning graph nodes. PLANNING collaborates with the user and creates or updates Visions, Goals, Tasks, dependencies, Workflows, acceptance criteria, and verification requirements; it does not claim or execute WorkSockets. WORK advances existing objectives through WorkSocket discovery, atomic claims, bounded execution/decomposition, evidence, independent verification, and finalization. A direct task is a Work request targeting an existing task, not a fourth modality. If intent is ambiguous, ask the user whether they want Conversation, Planning, or Work; do not guess. ' +
@@ -422,6 +424,21 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null, 
   };
 }
 
+function composeDelegationGuidance(level, options = {}) {
+  const normalizedLevel = ['vision', 'goal', 'task'].includes(String(level || '').toLowerCase())
+    ? String(level).toLowerCase()
+    : 'task';
+  return buildDelegationGuidance({
+    level: normalizedLevel,
+    socketId: options.socketId || null,
+    title: options.title || '',
+    budget: options.budget ?? null,
+    claimActive: options.claimActive !== false,
+    unfinishedWorkCount: Number(options.unfinishedWorkCount ?? 0),
+    modality: options.modality || null,
+  });
+}
+
 function attachMemoryPrompts(guidance, brainActions = []) {
   if (!Array.isArray(brainActions) || brainActions.length === 0) return guidance;
   const memoryPrompts = brainActions.slice(0, 3).map((a) => `${a.action}: ${a.reason}`);
@@ -462,11 +479,18 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
     };
   }
 
-  // 2. WorkSocket / Node Orchestration Operations
+  // 2. WorkSocket / Node Orchestration & Hierarchical Delegation Operations
   if (toolName === 'atax_upsert_node') {
     const node = result?.node ?? {};
-    const level = node.level ?? args?.level ?? 'task';
+    const level = String(node.level ?? args?.level ?? 'task').toLowerCase();
+    const delegationGuidance = composeDelegationGuidance(level, {
+      socketId: node.id || null,
+      title: node.title || node.nodeKey || '',
+      budget: result?.budget ?? null,
+      modality: level === 'task' ? 'work' : 'planning',
+    });
     if (level === 'vision' || level === 'goal') {
+      const childLevel = level === 'vision' ? 'goal' : 'task';
       const childLabel = level === 'vision' ? 'Goals' : 'Tasks';
       return {
         modality: 'declarative_planning',
@@ -483,15 +507,29 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
             },
           },
           { tool: 'atax_query_graph', reason: 'Inspect node tree, decomposition status, and rolled-up progress.' },
+          ...(node.id
+            ? [{
+                tool: 'atax_work_socket_delegation_inspect',
+                reason: 'Inspect authoritative budget, progress journal, and continuation state for this WorkSocket.',
+                argumentsHint: { socketId: node.id },
+              }]
+            : []),
         ],
       };
     }
     return {
       modality: 'imperative_execution',
-      systemNotice: `Task "${node.title || node.nodeKey}" upserted (status: ${node.status}). ${stats.readySocketsCount} ready work socket(s) in queue.`,
+      systemNotice: `Task "${node.title || node.nodeKey}" upserted (status: ${node.status}). ${stats.readySocketsCount} ready work socket(s) in queue. Execute within bounded scope or use canonical task atomisation if subdivision is needed.`,
+      delegationGuidance,
       recommendedNextCalls: [
-        { tool: 'atax_claim_socket', reason: 'Claim the next ready work socket for execution.' },
-        { tool: 'atax_query_graph', reason: 'Verify parent rollup and remaining sockets.' },
+        { tool: 'atax_claim_socket', reason: 'Claim the next ready work socket for bounded external execution.' },
+        ...(node.id
+          ? [{
+              tool: 'atax_work_socket_delegation_budget_check',
+              reason: 'Verify authoritative server-side context budget before admitting large payloads.',
+              argumentsHint: { socketId: node.id },
+            }]
+          : [{ tool: 'atax_query_graph', reason: 'Verify parent rollup and remaining sockets.' }]),
       ],
     };
   }
@@ -502,25 +540,49 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
       const isDecompose = sock.socketKind === 'decompose';
       const constraintCount = Array.isArray(sock.constraints) ? sock.constraints.length : 0;
       const constraintNotice = constraintCount > 0 ? ` ${constraintCount} constraint rule(s) apply.` : '';
+      const delegationGuidance = composeDelegationGuidance(sock.level || 'task', {
+        socketId: sock.id || null,
+        title: sock.title || '',
+        budget: result?.budget ?? sock.budget ?? null,
+        claimActive: true,
+        unfinishedWorkCount: 1,
+        modality: 'work',
+      });
+      const pressure = delegationGuidance.decision?.budget?.status || 'unknown';
+      const nextCalls = [];
+      if (pressure === 'approaching_limit' || pressure === 'exceeded') {
+        nextCalls.push({
+          tool: 'atax_work_socket_delegation_handoff',
+          reason: 'Context budget is at/above threshold: persist a fenced progress checkpoint and release the claim cleanly for external continuation.',
+          argumentsHint: { socketId: sock.id, claimToken: sock.claimToken },
+        });
+      } else {
+        nextCalls.push({
+          tool: 'atax_work_socket_delegation_budget_check',
+          reason: 'Check authoritative server-side context budget before admitting large context or output.',
+          argumentsHint: { socketId: sock.id },
+        });
+        nextCalls.push({
+          tool: 'atax_commit_socket',
+          reason: isDecompose
+            ? 'Commit subdivided childNodes to advance decomposition.'
+            : 'Commit execution result and evidence to trigger bottom-up parent rollup.',
+          argumentsHint: { nodeId: sock.id, claimToken: sock.claimToken },
+        });
+      }
       return {
         modality: 'imperative_execution',
         systemNotice: (isDecompose
-          ? `Claimed decompose socket "${sock.title}" (${sock.level}). Subdivide it into child nodes and call atax_commit_socket with childNodes.`
-          : `Claimed leaf execute socket "${sock.title}". Complete the work externally and call atax_commit_socket with result and evidence.`) + constraintNotice,
-        recommendedNextCalls: [
-          {
-            tool: 'atax_commit_socket',
-            reason: isDecompose
-              ? 'Commit subdivided childNodes to advance decomposition.'
-              : 'Commit execution result and evidence to trigger bottom-up parent rollup.',
-            argumentsHint: { nodeId: sock.id, claimToken: sock.claimToken },
-          },
-        ],
+          ? `Claimed decompose socket "${sock.title}" (${sock.level}). Subdivide it into child nodes at the next level down and commit via atax_commit_socket; checkpoint and hand off via atax_work_socket_delegation_handoff if context budget reaches 80%.`
+          : `Claimed leaf execute socket "${sock.title}". Complete bounded work externally, monitor authoritative context budget, and commit via atax_commit_socket (or checkpoint and hand off via atax_work_socket_delegation_handoff if unfinished work remains).`) + constraintNotice,
+        delegationGuidance,
+        recommendedNextCalls: nextCalls,
       };
     }
     return {
       modality: 'imperative_execution',
       systemNotice: 'No ready work sockets available to claim.',
+      delegationGuidance: composeDelegationGuidance('task', { claimActive: false, modality: 'work' }),
       recommendedNextCalls: [
         { tool: 'atax_query_graph', reason: 'Inspect current graph state and decomposition progress.' },
         { tool: 'atax_upsert_node', reason: 'Create a new vision or goal to generate new work.' },
@@ -532,11 +594,17 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
     const node = result?.node ?? {};
     const childrenCreated = Array.isArray(result?.createdChildren) ? result.createdChildren.length : 0;
     const notice = childrenCreated > 0
-      ? `Committed ${childrenCreated} child node(s) under "${node.title || node.id}". ${stats.readySocketsCount} socket(s) ready.`
-      : `Committed leaf node "${node.title || node.id}" (${node.status}) and rolled up parent progress. ${stats.readySocketsCount} socket(s) ready.`;
+      ? `Committed ${childrenCreated} child node(s) under "${node.title || node.id}". ${stats.readySocketsCount} socket(s) ready for external agent claim.`
+      : `Committed leaf node "${node.title || node.id}" (${node.status}) and rolled up parent progress. ${stats.readySocketsCount} socket(s) ready. Independent verification is required before final closure.`;
     return {
       modality: 'imperative_execution',
       systemNotice: notice,
+      delegationGuidance: composeDelegationGuidance(node.level || 'task', {
+        socketId: node.id || null,
+        title: node.title || '',
+        claimActive: false,
+        modality: 'work',
+      }),
       recommendedNextCalls: stats.readySocketsCount > 0
         ? [
             { tool: 'atax_claim_socket', reason: 'Claim the next ready work socket in the queue.' },
@@ -554,6 +622,7 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
       return {
         modality: 'imperative_execution',
         systemNotice: `${qStats.readySocketsCount} ready socket(s) available (overall progress: ${Math.round(qStats.overallProgress * 100)}%).`,
+        delegationGuidance: composeDelegationGuidance('task', { claimActive: false, modality: 'work' }),
         recommendedNextCalls: [
           { tool: 'atax_claim_socket', reason: 'Claim the next ready work socket to make progress.' },
         ],
@@ -562,9 +631,10 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
     if (qStats.decomposingCount > 0) {
       return {
         modality: 'declarative_planning',
-        systemNotice: `${qStats.decomposingCount} node(s) currently decomposing in background.`,
+        systemNotice: `${qStats.decomposingCount} node(s) are marked decomposing. ATAX does not spawn internal agents; inspect and claim decomposing sockets from an external agent.`,
+        delegationGuidance: composeDelegationGuidance('goal', { claimActive: false, modality: 'planning' }),
         recommendedNextCalls: [
-          { tool: 'atax_admin_sweep', reason: 'Trigger an immediate internal agent inference sweep.' },
+          { tool: 'atax_claim_socket', reason: 'Claim a decomposing socket externally to persist child nodes.' },
         ],
       };
     }
@@ -577,17 +647,130 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
     };
   }
 
-  if (toolName === 'atax_admin_sweep') {
+  if (toolName === 'atax_work_socket_discover' || toolName === 'atax_request') {
+    const topCandidate = result?.work_resolution?.recommended_candidate
+      || result?.recommended_candidate
+      || (Array.isArray(result?.candidates) ? result.candidates[0] : null)
+      || (Array.isArray(result?.sockets) ? result.sockets[0] : null)
+      || null;
+    const candidateLevel = topCandidate?.socket_type || topCandidate?.socketType || topCandidate?.level || args?.socket_type || 'task';
+    const candidateId = topCandidate?.socket_id || topCandidate?.socketId || topCandidate?.id || null;
+    const readyCount = Number(result?.metrics?.readySocketsCount ?? result?.readySocketsCount ?? stats.readySocketsCount ?? 0);
+    const modality = args?.mode === 'hydrate' ? 'conversation' : (args?.mode === 'inspect' ? 'planning' : 'work');
+    const delegationGuidance = composeDelegationGuidance(candidateLevel, {
+      socketId: candidateId,
+      title: topCandidate?.title || '',
+      budget: result?.work_resolution?.budget ?? result?.budget ?? null,
+      claimActive: false,
+      modality,
+    });
+    const discoverNotice = toolName === 'atax_work_socket_discover'
+      ? `Discovered ${readyCount} ready socket(s).${candidateId ? ` Top WorkSocket "${topCandidate?.title || candidateId}" (${candidateLevel}).` : ''} Acquire an atomic claim before executing, respect your abstraction level, and monitor context budget for checkpoint/handoff.`
+      : (candidateId
+        ? `Resolved WorkSocket "${topCandidate?.title || candidateId}" (${candidateLevel}). Acquire an atomic claim before executing, respect your abstraction level, and monitor context budget for checkpoint/handoff.`
+        : `Request hydrated in ${args?.mode || 'work'} mode. Follow Conversation/Planning/Work boundaries and keep ATAX as the durable state substrate for externally created agents.`);
     return {
-      modality: 'admin_sweep',
-      systemNotice: `Inference sweep executed (dispatched: ${Number(result?.created ?? 0)}).`,
-      recommendedNextCalls: [
-        { tool: 'atax_query_graph', reason: 'Inspect newly decomposed nodes and updated socket queue.' },
-      ],
+      modality: modality === 'work' ? 'imperative_execution' : 'declarative_planning',
+      systemNotice: discoverNotice,
+      delegationGuidance,
+      recommendedNextCalls: candidateId
+        ? [
+            {
+              tool: 'atax_work_socket_delegation_continuation',
+              reason: 'Hydrate bounded continuation context (latest checkpoint, journal slice, budget, acceptance criteria) before continuing.',
+              argumentsHint: { socketId: candidateId },
+            },
+            { tool: 'atax_claim_socket', reason: 'Acquire an atomic claim before mutating or executing the socket.' },
+          ]
+        : [
+            { tool: 'atax_query_graph', reason: 'Inspect active Vision/Goal/Task hierarchy and ready WorkSockets.' },
+          ],
     };
   }
 
-  // 2b. Assisted Internal Agent Delegation for Vision/Goal Creation
+  if (
+    toolName === 'atax_work_socket_delegation_inspect' ||
+    toolName === 'atax_work_socket_delegation_budget_check' ||
+    toolName === 'atax_work_socket_delegation_checkpoint' ||
+    toolName === 'atax_work_socket_delegation_handoff' ||
+    toolName === 'atax_work_socket_delegation_continuation' ||
+    toolName === 'atax_work_socket_former_lease_handoff'
+  ) {
+    const socketId = result?.socket?.id || result?.envelope?.socketId || args?.socketId || undefined;
+    const level = result?.socket?.level || result?.envelope?.level || 'task';
+    const budget = result?.budget || result?.envelope?.budget || null;
+    const delegationGuidance = result?.guidance || composeDelegationGuidance(level, {
+      socketId,
+      budget,
+      claimActive: toolName !== 'atax_work_socket_delegation_handoff' && toolName !== 'atax_work_socket_former_lease_handoff',
+      modality: 'work',
+    });
+    const budgetStatus = delegationGuidance?.decision?.budget?.status || budget?.status || 'unknown';
+    if (toolName === 'atax_work_socket_delegation_handoff') {
+      return {
+        modality: 'hierarchical_delegation',
+        systemNotice: result?.readyForReassignment
+          ? `Checkpoint persisted and claim released for socket "${socketId || 'unknown'}". Bounded continuation envelope is ready for an external orchestrator to assign the next transient agent (ATAX does not dispatch agents).`
+          : `Handoff for socket "${socketId || 'unknown'}" is not ready for reassignment. Inspect checkpoint and release confirmation state before handing off.`,
+        delegationGuidance,
+        recommendedNextCalls: [
+          {
+            tool: 'atax_work_socket_delegation_continuation',
+            reason: 'Hydrate the bounded continuation context for the next externally assigned agent.',
+            ...(socketId ? { argumentsHint: { socketId } } : {}),
+          },
+        ],
+      };
+    }
+    if (toolName === 'atax_work_socket_former_lease_handoff') {
+      return {
+        modality: 'hierarchical_delegation',
+        systemNotice: `Former-lease handoff recorded for socket "${socketId || 'unknown'}". Stop all further writes using the stale fencing token.`,
+        delegationGuidance,
+        recommendedNextCalls: [
+          {
+            tool: 'atax_work_socket_delegation_inspect',
+            reason: 'Inspect current authoritative socket state without mutating.',
+            ...(socketId ? { argumentsHint: { socketId } } : {}),
+          },
+        ],
+      };
+    }
+    const nextCalls = [];
+    if (budgetStatus === 'approaching_limit' || budgetStatus === 'exceeded') {
+      nextCalls.push({
+        tool: 'atax_work_socket_delegation_handoff',
+        reason: budgetStatus === 'exceeded'
+          ? 'Hard budget limit reached: stop admitting new context/output, preserve checkpoint, and release the claim.'
+          : 'Budget >= 80%: persist an append-only progress checkpoint and release the claim for external continuation.',
+        ...(socketId ? { argumentsHint: { socketId } } : {}),
+      });
+    } else if (toolName === 'atax_work_socket_delegation_continuation') {
+      nextCalls.push({
+        tool: 'atax_claim_socket',
+        reason: 'Acquire an atomic claim before resuming remaining work from the latest checkpoint.',
+      });
+      nextCalls.push({
+        tool: 'atax_work_socket_delegation_budget_check',
+        reason: 'Verify authoritative server-side context budget before admitting new context.',
+        ...(socketId ? { argumentsHint: { socketId } } : {}),
+      });
+    } else {
+      nextCalls.push({
+        tool: 'atax_work_socket_delegation_checkpoint',
+        reason: 'Record an append-only progress checkpoint while the claim fencing token is active.',
+        ...(socketId ? { argumentsHint: { socketId } } : {}),
+      });
+    }
+    return {
+      modality: 'hierarchical_delegation',
+      systemNotice: `Delegation operation "${toolName}" completed for ${level} socket "${socketId || 'unknown'}" (budget status: ${budgetStatus}).`,
+      delegationGuidance,
+      recommendedNextCalls: nextCalls,
+    };
+  }
+
+  // 2b. Hierarchical External-Agent Delegation for Vision/Goal Creation
   if (
     toolName === 'atax_work_socket_upsert' ||
     toolName === 'atax_visual_vision_create' ||
@@ -602,9 +785,15 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
           ? 'goal'
           : String(args?.socket_type || args?.socketType || args?.domain_kind || args?.domainKind || createdNode.domainKind || createdNode.socketType || 'vision').toLowerCase();
     if (inferredKind === 'vision' || inferredKind === 'goal') {
+      const childLevel = inferredKind === 'vision' ? 'goal' : 'task';
       const childLabel = inferredKind === 'vision' ? 'Goals' : 'Tasks';
       const title = createdNode.title || args?.title || createdNode.id || inferredKind;
       const socketId = createdNode.socket_id || createdNode.socketId || createdNode.id || args?.socket_id || args?.socketId || undefined;
+      const delegationGuidance = composeDelegationGuidance(inferredKind, {
+        socketId: socketId || null,
+        title,
+        modality: 'planning',
+      });
       return {
         modality: 'declarative_planning',
         systemNotice: `Created ${inferredKind} "${title}". Stay at the ${inferredKind} level and selectively delegate separable ${childLabel} through your external agent host (ATAX never spawns or schedules agents). Append durable journal state via atax_work_socket_agent_journal_append before handoff.`,
@@ -623,6 +812,16 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
             tool: 'atax_work_socket_discover',
             reason: 'Inspect ready WorkSockets and delegation boundaries.',
           },
+          ...(socketId
+            ? [{
+                tool: 'atax_work_socket_delegation_inspect',
+                reason: 'Inspect delegation boundary, authoritative budget, and continuation readiness for this WorkSocket.',
+                argumentsHint: { socketId },
+              }]
+            : [{
+                tool: 'atax_query_graph',
+                reason: 'Inspect WorkNode hierarchy and ready WorkSockets.',
+              }]),
         ],
       };
     }

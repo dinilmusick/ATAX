@@ -358,6 +358,7 @@ export async function ataxRequest({
         : mode === 'inspect'
           ? ['atax_context_get for lazy expansion', 'atax_request(mode: "work") for work discovery']
           : ['atax_context_get for lazy expansion', 'atax_request(mode: "work") for work discovery', 'execute externally'],
+    delegation_guidance: delegationGuidance,
     execution_policy: 'ATAX does not spawn or schedule agents; intelligence matching and attachment never authorize execution; a live atomic claim is required before mutating or executing work.',
   };
 }
