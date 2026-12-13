@@ -19,8 +19,40 @@ const SETTINGS=new Set([
 ]);
 const obj=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 
+const RUNTIME_CONFIG_CACHE_TTL_MS = 20_000;
+let _runtimeConfigCache = null;
+let _runtimeConfigInFlight = null;
+
+export function invalidateMcpRuntimeConfigCache() {
+  _runtimeConfigCache = null;
+  _runtimeConfigInFlight = null;
+}
+
+function runtimeConfigCacheKey(bootstrapEnv) {
+  const url = String(bootstrapEnv?.ATAX_SUPABASE_URL || bootstrapEnv?.SUPABASE_URL || '').trim();
+  const key = String(
+    bootstrapEnv?.ATAX_SUPABASE_SECRET_KEY ||
+    bootstrapEnv?.SUPABASE_SECRET_KEY ||
+    bootstrapEnv?.SUPABASE_SERVICE_ROLE_KEY ||
+    ''
+  ).trim();
+  if (!url || !key) return null;
+  return `${url}|${key.slice(0, 8)}:${key.length}`;
+}
+
 /** Use openLedger() by default, inject a fake for isolated tests only. */
 export async function loadMcpRuntimeConfig(bootstrapEnv,open=openLedger) {
+  const canUseCache = open === openLedger && bootstrapEnv?.__bypassConfigCache !== true;
+  const cacheKey = canUseCache ? runtimeConfigCacheKey(bootstrapEnv) : null;
+  const now = Date.now();
+  if (cacheKey && _runtimeConfigCache && _runtimeConfigCache.key === cacheKey && (now - _runtimeConfigCache.ts) < RUNTIME_CONFIG_CACHE_TTL_MS) {
+    return { ..._runtimeConfigCache.resolved };
+  }
+  if (cacheKey && _runtimeConfigInFlight && _runtimeConfigInFlight.key === cacheKey) {
+    const resolved = await _runtimeConfigInFlight.promise;
+    return { ...resolved };
+  }
+  const loader = (async () => {
   const db=await open(bootstrapEnv);
   const config=await db.rpc('atax_mcp_runtime_config_v1',{});
   if(!obj(config)||!obj(config.settings)||!Array.isArray(config.accounts))
@@ -70,7 +102,21 @@ export async function loadMcpRuntimeConfig(bootstrapEnv,open=openLedger) {
       }
     }
   }
+  if (cacheKey) {
+    _runtimeConfigCache = { key: cacheKey, ts: Date.now(), resolved };
+  }
   return resolved;
+  })();
+  if (cacheKey) {
+    _runtimeConfigInFlight = { key: cacheKey, promise: loader };
+    try {
+      const resolved = await loader;
+      return { ...resolved };
+    } finally {
+      if (_runtimeConfigInFlight?.promise === loader) _runtimeConfigInFlight = null;
+    }
+  }
+  return loader;
 }
 
 /** Restricted sockets receive ONLY socket policy and a narrowly granted DB RPC adapter.
