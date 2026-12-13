@@ -1,6 +1,11 @@
 package com.atax.localworker.network
 
 import com.atax.localworker.model.ATAX_JSON
+import com.atax.localworker.model.AndroidAutomationResultRequest
+import com.atax.localworker.model.AndroidAutomationResultResponse
+import com.atax.localworker.model.AndroidCapabilitiesReportRequest
+import com.atax.localworker.model.AndroidCapabilitiesResponse
+import com.atax.localworker.model.AndroidCommandsResponse
 import com.atax.localworker.model.CancelAwareResponse
 import com.atax.localworker.model.CompleteJobRequest
 import com.atax.localworker.model.DEFAULT_ATAX_FLEET_URLS
@@ -144,6 +149,12 @@ interface WorkerApiClient {
     fun listMessages(workerId: String, limit: Int = 100): MessagesResponse = MessagesResponse(workerId = workerId)
     fun sendMessage(request: SendMessageRequest): SendMessageResponse =
         throw UnsupportedOperationException("sendMessage not implemented")
+    fun listAndroidCommands(workerId: String, pendingOnly: Boolean = true, limit: Int = 25): AndroidCommandsResponse =
+        AndroidCommandsResponse(workerId = workerId)
+    fun reportAndroidCommandResult(commandId: String, request: AndroidAutomationResultRequest): AndroidAutomationResultResponse =
+        AndroidAutomationResultResponse(ok = true)
+    fun reportAndroidCapabilities(request: AndroidCapabilitiesReportRequest): AndroidCapabilitiesResponse =
+        AndroidCapabilitiesResponse(ok = true)
     fun downloadBytes(url: String, onStream: (java.io.InputStream) -> Unit)
 }
 
@@ -316,6 +327,40 @@ class OkHttpAtaxWorkerApiClient(
             body = request,
             reqSerializer = SendMessageRequest.serializer(),
             resSerializer = SendMessageResponse.serializer(),
+            rotate = false,
+        )
+
+    override fun listAndroidCommands(workerId: String, pendingOnly: Boolean, limit: Int): AndroidCommandsResponse {
+        val encodedId = URLEncoder.encode(workerId, "UTF-8")
+        val raw = executeRequest(
+            method = "GET",
+            path = "/api/local-workers/android/commands?workerId=$encodedId&pendingOnly=$pendingOnly&limit=$limit",
+            jsonBody = null,
+            rotate = false,
+        )
+        return ATAX_JSON.decodeFromString(AndroidCommandsResponse.serializer(), raw)
+    }
+
+    override fun reportAndroidCommandResult(
+        commandId: String,
+        request: AndroidAutomationResultRequest,
+    ): AndroidAutomationResultResponse =
+        postJson(
+            path = "/api/local-workers/android/commands/${encodeSegment(commandId)}/result",
+            body = request,
+            reqSerializer = AndroidAutomationResultRequest.serializer(),
+            resSerializer = AndroidAutomationResultResponse.serializer(),
+            rotate = false,
+        )
+
+    override fun reportAndroidCapabilities(
+        request: AndroidCapabilitiesReportRequest,
+    ): AndroidCapabilitiesResponse =
+        postJson(
+            path = "/api/local-workers/android/capabilities",
+            body = request,
+            reqSerializer = AndroidCapabilitiesReportRequest.serializer(),
+            resSerializer = AndroidCapabilitiesResponse.serializer(),
             rotate = false,
         )
 
