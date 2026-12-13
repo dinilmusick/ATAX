@@ -62,10 +62,28 @@ function unwrapToolResult(result) {
 
 function findDomainOperation(name) {
   const entry = domainSpaceTools.find((tool) => tool.name === name);
-  if (!entry || typeof entry.invoke !== 'function') {
-    throw new Error(`Required ATAX primitive is unavailable: ${name}`);
+  if (entry && typeof entry.invoke === 'function') return entry;
+  // Focal viewport + atax_domain_space_roam superseded legacy wake/context_pack public operations.
+  if (name === 'atax_domain_space_wake' || name === 'atax_domain_space_context_pack') {
+    const roam = domainSpaceTools.find((tool) => tool.name === 'atax_domain_space_roam');
+    if (roam && typeof roam.invoke === 'function') {
+      return {
+        name,
+        invoke: async (args, db, principal, ctx) => {
+          const res = await roam.invoke({
+            query: args?.query,
+            domain_tags: args?.domain_tags,
+            entity_id: args?.entity_id,
+            parent_id: args?.parent_id,
+            limit: args?.limit_per_type ?? args?.limit ?? 10,
+            reinforce: args?.record_hebbian_edges !== false,
+          }, db, principal, ctx);
+          return res;
+        },
+      };
+    }
   }
-  return entry;
+  throw new Error(`Required ATAX primitive is unavailable: ${name}`);
 }
 
 /**
