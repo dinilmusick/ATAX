@@ -113,7 +113,7 @@ function normalizeJournalRow(row) {
     next_action: row.next_action ?? null,
     usage: row.usage && typeof row.usage === 'object' ? row.usage : {},
     metadata: row.metadata && typeof row.metadata === 'object' ? row.metadata : {},
-    created_at: row.created_at ?? null,
+    created_at: row.created_at instanceof Date ? row.created_at.toISOString() : (row.created_at ?? null),
     ...(row.idempotent_replay !== undefined ? { idempotent_replay: Boolean(row.idempotent_replay) } : {}),
   };
 }
