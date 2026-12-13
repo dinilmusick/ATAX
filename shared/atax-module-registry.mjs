@@ -25,7 +25,7 @@ export const ATAX_MODULES = Object.freeze([
     description: 'Canonical ATAX application deployment registry, active deployment status, and compute environment operations.',
     toolName: 'atax_module_workers',
     toolPrefixes: ['atax_agent_', 'atax_compute_', 'atax_local_worker_'],
-    toolNames: [],
+    toolNames: ['atax_worker_telemetry_summary'],
     stateTools: ['atax_compute_status', 'atax_compute_account_usage'],
     frontendStatePath: '/api/atax-deployments',
   },
