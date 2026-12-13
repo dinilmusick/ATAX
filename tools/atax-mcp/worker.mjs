@@ -1,4 +1,4 @@
-import {loadMcpRuntimeConfig} from './ledger-config.mjs';
+import {loadMcpRuntimeConfig, invalidateMcpRuntimeConfigCache} from './ledger-config.mjs';
 import {githubTools, githubGuide} from './github-tools.mjs';
 import {githubCodespacesTools} from './github-codespaces-tools.mjs';
 import {providerTools,isOwnerPrincipal} from './provider-accounts.mjs';
@@ -13,7 +13,7 @@ import {localWorkerTools, ataxRemoteTools} from './local-worker-tools.mjs';
 import {handleLocalWorkerRequest} from './local-worker-routes.mjs';
 import {appRunnerTools} from './app-runner-tools.mjs';
 import {inferenceTools} from './inference-tools.mjs';
-import {intelligenceHandoffTools} from './agent-handoff-tools.mjs';
+import {agentHandoffTools} from './agent-handoff-tools.mjs';
 import {workSocketDelegationTools} from './work-socket-delegation-tools.mjs';
 import {delegatedExecutionTools} from './delegated-execution-tools.mjs';
 import {globalWorkerTelemetry} from './worker-telemetry.mjs';
@@ -27,7 +27,7 @@ import {themeTools, THEME_PACK_GUIDE} from './theme-tools.mjs';
 import {domainSpaceTools} from './domain-space-tools.mjs';
 import {contextTools} from './context-tools.mjs';
 import {requestOrchestrationTool, requestCommitTool} from './request-orchestration.mjs';
-import {attachContextRef} from './context-contract.mjs';
+import {attachContextRef, createActionContextRef} from './context-contract.mjs';
 import {registerActionContext} from './context-service.mjs';
 import {createModuleTools} from './module-tools.mjs';
 import {createWorkingBrainSessionService} from './working-brain-session-service.mjs';
@@ -185,7 +185,7 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
   };
 }
 
-const TOOLS = [...computeTools, ...ataxRemoteTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...intelligenceHandoffTools, ...workSocketDelegationTools, ...delegatedExecutionTools, ...unifiedTools,
+const TOOLS = [...computeTools, ...ataxRemoteTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...agentHandoffTools, ...workSocketDelegationTools, ...delegatedExecutionTools, ...unifiedTools,
 
   tool('atax_intro_documentation', 'Read the concise current ATAX operating orientation and mandatory first-contact protocol.', 'atax:read', one('intro', {}), () => ATAX_INTRO_DOCUMENTATION),
   tool('atax_client_system_prompt_get', 'Generate a ready-to-copy system prompt / memory instructions for any MCP client (explaining ATAX, workspace selection rules, first-contact hydration, and active global rules).', 'atax:read', one('client system prompt', {
@@ -382,46 +382,62 @@ async function resolveJwk(jwksUrl, head, fetcher, jwksCache){
   }
   return findMatchingJwk(jwks,head);
 }
-function scrubSecrets(text, env){
-  let clean=String(text);
-  for(const [key,val] of Object.entries(env||{})){
-    if(typeof val!=='string'||val.length<12)continue;
-    if(key==='FRNES_COMPUTE_ACCOUNTS_JSON'||key==='AI_INFERENCE_ACCOUNTS_JSON'||key==='MCP_UNIFIED_ACCOUNTS_JSON'){
-      try{
-        const parsed=JSON.parse(val);
-        if(Array.isArray(parsed)){
-          for(const item of parsed){
-            if(item&&typeof item.token==='string'&&item.token.length>=12){
-              clean=clean.split(item.token).join('[REDACTED]');
+const _envSecretTokensCache = new WeakMap();
+const SECRET_ENV_PREFIXES = [
+  'GH_KEY_', 'GH_TOKEN_', 'CF_KEY_', 'CF_USER_TOKEN_', 'CLOUDFLARE_TOKEN_',
+  'NEON_KEY_', 'NEON_TOKEN_', 'VERCEL_KEY_', 'VERCEL_TOKEN_',
+  'SUPABASE_KEY_', 'SUPABASE_ACCESS_TOKEN_',
+  'GITLAB_KEY_', 'GITLAB_TOKEN_', 'CIRCLECI_KEY_', 'CIRCLECI_TOKEN_',
+  'AZURE_DEVOPS_KEY_', 'AZURE_DEVOPS_TOKEN_', 'BITBUCKET_KEY_', 'BITBUCKET_TOKEN_',
+  'GOOGLE_CLOUD_KEY_', 'GOOGLE_CLOUD_TOKEN_', 'GMAIL_KEY_', 'GMAIL_TOKEN_',
+  'META_KEY_', 'META_TOKEN_', 'MODAL_KEY_', 'MODAL_TOKEN_',
+  'BLAXEL_KEY_', 'BLAXEL_TOKEN_', 'DAYTONA_KEY_', 'DAYTONA_TOKEN_',
+  'E2B_KEY_', 'E2B_TOKEN_', 'SNAPDEPLOY_KEY_', 'SNAPDEPLOY_TOKEN_',
+  'TURSO_KEY_', 'TURSO_TOKEN_', 'ORACLE_CLOUD_KEY_', 'ORACLE_CLOUD_TOKEN_',
+  'OCI_KEY_', 'OCI_TOKEN_', 'CAPABILITY_AUTH_', 'FRNES_KEY_', 'AI_KEY_',
+];
+const SECRET_ENV_EXACT_KEYS = new Set([
+  'CODESPACES_EXEC_BRIDGE_TOKEN', 'FRNES_SERVICE_TOKEN',
+  'ATAX_SUPABASE_SECRET_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_SECRET_KEY',
+  'MCP_SHARED_TOKEN_SHA256', 'ATAX_LOCAL_WORKER_TOKEN_SHA256', 'ATAX_LOCAL_WORKER_TOKEN',
+]);
+
+function extractSecretTokens(env) {
+  if (!env || typeof env !== 'object') return [];
+  const cached = _envSecretTokensCache.get(env);
+  if (cached) return cached;
+  const tokens = new Set();
+  for (const [key, val] of Object.entries(env)) {
+    if (typeof val !== 'string' || val.length < 12) continue;
+    if (key === 'FRNES_COMPUTE_ACCOUNTS_JSON' || key === 'AI_INFERENCE_ACCOUNTS_JSON' || key === 'MCP_UNIFIED_ACCOUNTS_JSON') {
+      try {
+        const parsed = JSON.parse(val);
+        if (Array.isArray(parsed)) {
+          for (const item of parsed) {
+            if (item && typeof item.token === 'string' && item.token.length >= 12) {
+              tokens.add(item.token);
             }
           }
         }
-      }catch{}
+      } catch {}
       continue;
     }
-    if(key.startsWith('GH_KEY_')||key.startsWith('GH_TOKEN_')||key.startsWith('CF_KEY_')||key.startsWith('CF_USER_TOKEN_')||key.startsWith('CLOUDFLARE_TOKEN_')||
-       key.startsWith('NEON_KEY_')||key.startsWith('NEON_TOKEN_')||key.startsWith('VERCEL_KEY_')||key.startsWith('VERCEL_TOKEN_')||
-       key.startsWith('SUPABASE_KEY_')||key.startsWith('SUPABASE_ACCESS_TOKEN_')||
-       key.startsWith('GITLAB_KEY_')||key.startsWith('GITLAB_TOKEN_')||
-       key.startsWith('CIRCLECI_KEY_')||key.startsWith('CIRCLECI_TOKEN_')||
-       key.startsWith('AZURE_DEVOPS_KEY_')||key.startsWith('AZURE_DEVOPS_TOKEN_')||
-       key.startsWith('BITBUCKET_KEY_')||key.startsWith('BITBUCKET_TOKEN_')||
-       key.startsWith('GOOGLE_CLOUD_KEY_')||key.startsWith('GOOGLE_CLOUD_TOKEN_')||
-       key.startsWith('GMAIL_KEY_')||key.startsWith('GMAIL_TOKEN_')||
-       key.startsWith('META_KEY_')||key.startsWith('META_TOKEN_')||
-       key.startsWith('MODAL_KEY_')||key.startsWith('MODAL_TOKEN_')||
-       key.startsWith('BLAXEL_KEY_')||key.startsWith('BLAXEL_TOKEN_')||
-       key.startsWith('DAYTONA_KEY_')||key.startsWith('DAYTONA_TOKEN_')||
-       key.startsWith('E2B_KEY_')||key.startsWith('E2B_TOKEN_')||
-       key.startsWith('SNAPDEPLOY_KEY_')||key.startsWith('SNAPDEPLOY_TOKEN_')||
-       key.startsWith('TURSO_KEY_')||key.startsWith('TURSO_TOKEN_')||
-       key.startsWith('ORACLE_CLOUD_KEY_')||key.startsWith('ORACLE_CLOUD_TOKEN_')||
-       key.startsWith('OCI_KEY_')||key.startsWith('OCI_TOKEN_')||
-       key.startsWith('CAPABILITY_AUTH_')||
-       key==='CODESPACES_EXEC_BRIDGE_TOKEN'||
-       key.startsWith('FRNES_KEY_')||key.startsWith('AI_KEY_')||key==='FRNES_SERVICE_TOKEN'||
-       key==='ATAX_SUPABASE_SECRET_KEY'||key==='SUPABASE_SERVICE_ROLE_KEY'||key==='SUPABASE_SECRET_KEY'||key==='MCP_SHARED_TOKEN_SHA256'||key==='ATAX_LOCAL_WORKER_TOKEN_SHA256'||key==='ATAX_LOCAL_WORKER_TOKEN'){
-      clean=clean.split(val).join('[REDACTED]');
+    if (SECRET_ENV_EXACT_KEYS.has(key) || SECRET_ENV_PREFIXES.some((p) => key.startsWith(p))) {
+      tokens.add(val);
+    }
+  }
+  const list = Array.from(tokens);
+  _envSecretTokensCache.set(env, list);
+  return list;
+}
+
+function scrubSecrets(text, env){
+  let clean=String(text);
+  const tokens=extractSecretTokens(env);
+  for(let i=0;i<tokens.length;i++){
+    const tok=tokens[i];
+    if(clean.includes(tok)){
+      clean=clean.split(tok).join('[REDACTED]');
     }
   }
   return clean;
@@ -581,6 +597,9 @@ async function runCall(name,args,principal,env,fetcher,options={}){
   try{
     db=supabase(env,fetcher);
     const result=await match.invoke(args,db,principal,{env,fetcher,executionCtx,sessionId,clientSessionId:sessionId});
+    if (match.scope === 'atax:write' && (effectiveToolName.includes('account') || effectiveToolName.includes('settings') || effectiveToolName.includes('credential') || effectiveToolName.includes('vault'))) {
+      invalidateMcpRuntimeConfigCache();
+    }
     if (options && options.skipEnvelope === true) {
       if (result && typeof result === 'object' && result.isError === true) return result;
       return { structuredContent: { result } };
@@ -693,16 +712,35 @@ async function runCall(name,args,principal,env,fetcher,options={}){
       !payloadWithRef?.context_ref;
     if (isEligibleForAutoContextRef && principal?.id) {
       try {
-        const registered = await registerActionContext({
-          actionName: effectiveToolName,
-          actionResult: result,
-          actionArgs: effectiveArgs,
-          workingBrainId: cortexState?.workingBrain?.id || null,
-          principal,
-          db: (fetcher === fetch || fetcher === DEFAULT_FETCHER || Boolean(env?.__enableDurableContextInTest)) && db && typeof db.rpc === 'function' ? db : null,
-          env,
-        });
-        payloadWithRef = attachContextRef(payloadWithRef, registered.context_ref);
+        const remoteDb = (fetcher === fetch || fetcher === DEFAULT_FETCHER || Boolean(env?.__enableDurableContextInTest)) && db && typeof db.rpc === 'function' ? db : null;
+        if (remoteDb && typeof execCtx?.waitUntil === 'function' && env?.__enableDurableContextInTest !== true) {
+          const preRef = createActionContextRef({});
+          payloadWithRef = attachContextRef(payloadWithRef, preRef);
+          const bgTask = registerActionContext({
+            actionName: effectiveToolName,
+            actionResult: result,
+            actionArgs: effectiveArgs,
+            workingBrainId: cortexState?.workingBrain?.id || null,
+            principal,
+            db: remoteDb,
+            env,
+            actionId: preRef.action_id,
+          }).catch((ctxErr) => {
+            console.warn('[mcp:context:register]', ctxErr instanceof Error ? ctxErr.message : String(ctxErr));
+          });
+          execCtx.waitUntil(bgTask);
+        } else {
+          const registered = await registerActionContext({
+            actionName: effectiveToolName,
+            actionResult: result,
+            actionArgs: effectiveArgs,
+            workingBrainId: cortexState?.workingBrain?.id || null,
+            principal,
+            db: remoteDb,
+            env,
+          });
+          payloadWithRef = attachContextRef(payloadWithRef, registered.context_ref);
+        }
       } catch (ctxErr) {
         console.warn('[mcp:context:register]', ctxErr instanceof Error ? ctxErr.message : String(ctxErr));
       }
