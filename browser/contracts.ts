@@ -149,6 +149,16 @@ export function isSafeBrowserCheckpoint(value: unknown): value is BrowserSession
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const candidate = value as Record<string, unknown>;
   if (typeof candidate.url !== "string" || candidate.url.length > 4096) return false;
+  try {
+    const parsed = new URL(candidate.url);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
+    if (parsed.username || parsed.password || parsed.hash) return false;
+    for (const key of parsed.searchParams.keys()) {
+      if (/token|secret|password|code|auth|session|credential|key/i.test(key)) return false;
+    }
+  } catch {
+    return false;
+  }
   if (candidate.title !== undefined && (typeof candidate.title !== "string" || candidate.title.length > 512)) return false;
   if (candidate.capturedAt !== undefined && typeof candidate.capturedAt !== "string") return false;
   if (candidate.workflowState !== undefined) {
