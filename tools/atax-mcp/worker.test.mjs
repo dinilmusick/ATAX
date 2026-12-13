@@ -126,7 +126,7 @@ test('Multi-Brain first-contact instructions and preemptive _guidance envelope a
   assert.match(init.result.instructions,/FIRST CONTACT/i);
   assert.match(init.result.instructions,/Working Brain/i);
   assert.match(init.result.instructions,/atax_visual_brain_viewport_get/i);
-  assert.match(init.result.instructions,/atax_work_socket_agent_handoff/i);
+  assert.match(init.result.instructions,/HIERARCHICAL DELEGATION/i);
   const intro=await call('atax_intro_documentation');
   assert.equal(intro.status,200);
   assert.equal(intro.payload.result.structuredContent.result.title,'ATAX agent orientation');
@@ -217,8 +217,8 @@ test('browser CORS preflight for allowlisted origins and resource template list'
 test('node upsert is non-spawning, work-socket claims remain available, and autonomous sweep is not exposed', async()=>{
   const up=await call('atax_upsert_node',{level:'vision',title:'Unified Vision',description:'No autonomous decomposition',autoDecompose:true});
   assert.equal(up.status,200);
-  assert.equal(up.payload.result.structuredContent._guidance.modality,'assisted_parallel_delegation');
-  assert.equal(up.payload.result.structuredContent._guidance.recommendedNextCalls[0].tool,'atax_work_socket_agent_handoff');
+  assert.equal(up.payload.result.structuredContent._guidance.modality,'hierarchical_delegation');
+  assert.equal(up.payload.result.structuredContent._guidance.recommendedNextCalls[0].tool,'atax_work_socket_agent_journal_append');
   const upsertRpc=requests.find((request)=>request.url.includes('/rpc/atax_worknode_upsert_v1'));
   if(upsertRpc)assert.equal(JSON.parse(upsertRpc.options.body).auto_decompose_in,false);
   const claim=await call('atax_claim_socket',{leaseSeconds:120});
