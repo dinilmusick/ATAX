@@ -569,7 +569,7 @@ async function runCall(name,args,principal,env,fetcher,options={}){
   const effectiveArgs = (name.startsWith('atax_module_') && isObj(args?.input)) ? args.input : args;
   const executionCtx = options?.executionCtx ?? options?.execCtx ?? env?.__executionCtx ?? null;
   const execCtx = executionCtx;
-  const sessionId = options?.sessionId || options?.clientSessionId || principal?.clientId || null;
+  const sessionId = options?.sessionId || options?.clientSessionId || null;
   let db = null;
   try{
     db=supabase(env,fetcher);
@@ -950,7 +950,7 @@ export function createHandler(fetcher=DEFAULT_FETCHER,configLoader=loadMcpRuntim
     let body;try{const source=await req.text();if(encoder.encode(source).length>MAX_BODY_BYTES)return json({error:'Request too large'},413);body=JSON.parse(source);}catch{return json(err(null,-32700,'Parse error'),400);}
     if(Array.isArray(body)&&body.length===0)return json(err(null,-32600,'Empty JSON-RPC batch'),400);
     const batch=Array.isArray(body)?body:[body];if(batch.length>30)return json(err(null,-32600,'Too many batch requests'),400);
-    const rawSessionId=String(req.headers.get('mcp-session-id')||req.headers.get('x-atax-client-id')||principal?.clientId||'').trim();
+    const rawSessionId=String(req.headers.get('mcp-session-id')||req.headers.get('x-atax-client-id')||'').trim();
     const sessionId=rawSessionId.slice(0,160)||null;
     const results=[];for(const msg of batch){const reply=await routeRpc(msg,principal,env,fetcher,ctx,{sessionId});if(reply!==undefined)results.push(reply);}
     if(!results.length)return new Response(null,{status:202,headers:safeHeaders});
