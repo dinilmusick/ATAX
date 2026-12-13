@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 
 export interface RemoteDownloadOption {
-  id: 'macos' | 'android' | 'linux' | string;
+  id: 'macos' | 'android' | 'ios' | 'linux' | string;
   platform: string;
   title: string;
   badge: string;
@@ -23,6 +23,12 @@ export interface RemoteDownloadOption {
   downloadUrl: string | null;
   fallbackDownloadUrl?: string | null;
   fallbackFilename?: string | null;
+  repository?: string | null;
+  portalUrl?: string | null;
+  releasesUrl?: string | null;
+  manifestUrl?: string | null;
+  version?: string | null;
+  sha256?: string | null;
   unavailableReason?: string | null;
   sizeBytes: number | null;
   available: boolean;
@@ -34,6 +40,9 @@ interface DownloadsCatalogResponse {
   ok: boolean;
   repository: string;
   releasesUrl: string;
+  mobileRepository?: string;
+  mobilePortalUrl?: string;
+  mobileReleasesUrl?: string;
   latestVersion: string;
   publishedAt: string | null;
   serverUrl: string;
@@ -41,14 +50,20 @@ interface DownloadsCatalogResponse {
 }
 
 const DEFAULT_REPO = 'dinilmusick/ATAX';
+const DEFAULT_MOBILE_REPO = 'dinilsmobileapps/apps';
 const DEFAULT_BASE = `https://github.com/${DEFAULT_REPO}/releases/latest/download`;
 const DEFAULT_CLI_URL = `${DEFAULT_BASE}/install-atax-remote.sh`;
 const DEFAULT_CLI_CMD = `curl -fsSL ${DEFAULT_CLI_URL} | bash`;
+const DEFAULT_MOBILE_PORTAL_URL = `https://github.com/${DEFAULT_MOBILE_REPO}`;
+const DEFAULT_MOBILE_RELEASES_URL = `https://github.com/${DEFAULT_MOBILE_REPO}/releases`;
 
 const FALLBACK_CATALOG: DownloadsCatalogResponse = {
   ok: true,
   repository: DEFAULT_REPO,
   releasesUrl: `https://github.com/${DEFAULT_REPO}/releases`,
+  mobileRepository: DEFAULT_MOBILE_REPO,
+  mobilePortalUrl: DEFAULT_MOBILE_PORTAL_URL,
+  mobileReleasesUrl: DEFAULT_MOBILE_RELEASES_URL,
   latestVersion: 'latest',
   publishedAt: null,
   serverUrl: typeof window !== 'undefined' ? window.location.origin : 'https://atax.todadjp.workers.dev',
@@ -63,6 +78,7 @@ const FALLBACK_CATALOG: DownloadsCatalogResponse = {
       downloadUrl: null,
       fallbackDownloadUrl: DEFAULT_CLI_URL,
       fallbackFilename: 'install-atax-remote.sh',
+      releasesUrl: `https://github.com/${DEFAULT_REPO}/releases`,
       unavailableReason: 'Prebuilt macOS .app zip is not published yet — use the macOS installer script below.',
       sizeBytes: null,
       available: false,
@@ -77,15 +93,39 @@ const FALLBACK_CATALOG: DownloadsCatalogResponse = {
       platform: 'Android',
       title: 'Android App (APK)',
       badge: 'Android 8.0+',
-      subtitle: 'Native Android APK build is not yet published in GitHub Releases',
-      filename: 'ATAX-Remote-Android.apk',
+      subtitle: `Public mobile release channel hosted in ${DEFAULT_MOBILE_REPO}`,
+      filename: 'atax-remote-android.apk',
       downloadUrl: null,
-      unavailableReason: 'Android APK is not published yet.',
+      repository: DEFAULT_MOBILE_REPO,
+      portalUrl: DEFAULT_MOBILE_PORTAL_URL,
+      releasesUrl: DEFAULT_MOBILE_RELEASES_URL,
+      manifestUrl: `https://raw.githubusercontent.com/${DEFAULT_MOBILE_REPO}/main/android-latest.json`,
+      unavailableReason: `Signed Android APK is pending release in ${DEFAULT_MOBILE_REPO}.`,
       sizeBytes: null,
       available: false,
       steps: [
-        'Download the APK onto your Android phone or tablet once published.',
-        'Open the APK to install (allow installs from your browser if prompted).',
+        `Download the signed APK directly (or from ${DEFAULT_MOBILE_REPO} Releases).`,
+        'Open the APK on your Android device to install (enable Install unknown apps if prompted).',
+        'Launch ATAX Remote and pair with your ATAX server.',
+      ],
+    },
+    {
+      id: 'ios',
+      platform: 'iOS',
+      title: 'iOS App (IPA / TestFlight)',
+      badge: 'iOS',
+      subtitle: `Public mobile release channel hosted in ${DEFAULT_MOBILE_REPO}`,
+      filename: 'atax-remote-ios.ipa',
+      downloadUrl: null,
+      repository: DEFAULT_MOBILE_REPO,
+      portalUrl: DEFAULT_MOBILE_PORTAL_URL,
+      releasesUrl: DEFAULT_MOBILE_RELEASES_URL,
+      manifestUrl: `https://raw.githubusercontent.com/${DEFAULT_MOBILE_REPO}/main/ios-latest.json`,
+      unavailableReason: `iOS build / TestFlight link is pending release in ${DEFAULT_MOBILE_REPO}.`,
+      sizeBytes: null,
+      available: false,
+      steps: [
+        `Install via TestFlight or download the .ipa from ${DEFAULT_MOBILE_REPO} Releases when published.`,
         'Launch ATAX Remote and pair with your ATAX server.',
       ],
     },
@@ -97,6 +137,7 @@ const FALLBACK_CATALOG: DownloadsCatalogResponse = {
       subtitle: 'One-command installer for Linux servers, Raspberry Pi, or headless macOS',
       filename: 'install-atax-remote.sh',
       downloadUrl: DEFAULT_CLI_URL,
+      releasesUrl: `https://github.com/${DEFAULT_REPO}/releases`,
       sizeBytes: null,
       available: true,
       cliCommand: DEFAULT_CLI_CMD,
@@ -108,10 +149,11 @@ const FALLBACK_CATALOG: DownloadsCatalogResponse = {
   ],
 };
 
-function detectPlatformId(): 'macos' | 'android' | 'linux' {
+function detectPlatformId(): 'macos' | 'android' | 'ios' | 'linux' {
   if (typeof navigator === 'undefined') return 'macos';
   const ua = navigator.userAgent.toLowerCase();
   if (ua.includes('android')) return 'android';
+  if (ua.includes('iphone') || ua.includes('ipad') || ua.includes('ipod')) return 'ios';
   if (ua.includes('mac os') || ua.includes('macintosh')) return 'macos';
   return 'linux';
 }
@@ -125,6 +167,7 @@ function formatBytes(bytes: number | null): string | null {
 function PlatformIcon({ id }: { id: string }) {
   if (id === 'macos') return <Laptop className="w-5 h-5 text-[var(--atax-theme-accent)]" />;
   if (id === 'android') return <Smartphone className="w-5 h-5 text-[#6CC48E]" />;
+  if (id === 'ios') return <Smartphone className="w-5 h-5 text-[#60A5FA]" />;
   return <Terminal className="w-5 h-5 text-[#E09F3E]" />;
 }
 
@@ -213,7 +256,7 @@ export function AtaxRemoteDownloadModal({ open, onClose }: AtaxRemoteDownloadMod
               {loading && <Loader2 className="w-3.5 h-3.5 text-[var(--atax-theme-accent)] animate-spin" />}
             </div>
             <p className="atax-text-small text-[var(--atax-theme-text-muted)] mt-1">
-              Choose the ATAX Remote client for your device. Binaries are published to{' '}
+              Choose the ATAX Remote client for your device. Desktop/CLI builds are published to{' '}
               <a
                 href={catalog.releasesUrl}
                 target="_blank"
@@ -222,6 +265,19 @@ export function AtaxRemoteDownloadModal({ open, onClose }: AtaxRemoteDownloadMod
               >
                 {catalog.repository}
               </a>
+              {catalog.mobileRepository && (
+                <>
+                  {' · Mobile apps to '}
+                  <a
+                    href={catalog.mobilePortalUrl || catalog.mobileReleasesUrl || DEFAULT_MOBILE_PORTAL_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline hover:text-[var(--atax-theme-node-text)]"
+                  >
+                    {catalog.mobileRepository}
+                  </a>
+                </>
+              )}
               .
             </p>
           </div>
@@ -295,6 +351,17 @@ export function AtaxRemoteDownloadModal({ open, onClose }: AtaxRemoteDownloadMod
                       <Download className="w-3.5 h-3.5" />
                       Download Installer (.sh)
                     </a>
+                  ) : item.portalUrl || item.releasesUrl ? (
+                    <a
+                      href={item.releasesUrl || item.portalUrl || '#'}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid={`remote-download-portal-${item.id}`}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xs text-xs font-mono border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-node-text)] hover:border-[var(--atax-theme-accent)] transition-colors shrink-0"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Open {item.repository || 'Releases'}
+                    </a>
                   ) : (
                     <span
                       data-testid={`remote-download-unavailable-${item.id}`}
@@ -348,14 +415,26 @@ export function AtaxRemoteDownloadModal({ open, onClose }: AtaxRemoteDownloadMod
         </div>
 
         <div className="flex items-center justify-between gap-3 px-5 py-3 border-t border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)]/50">
-          <a
-            href={catalog.releasesUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 text-xs font-mono text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)]"
-          >
-            View all releases on GitHub <ExternalLink className="w-3.5 h-3.5" />
-          </a>
+          <div className="flex flex-wrap items-center gap-4">
+            <a
+              href={catalog.releasesUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 text-xs font-mono text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)]"
+            >
+              Desktop releases <ExternalLink className="w-3.5 h-3.5" />
+            </a>
+            {catalog.mobileReleasesUrl && (
+              <a
+                href={catalog.mobileReleasesUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-xs font-mono text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)]"
+              >
+                Mobile apps ({catalog.mobileRepository || DEFAULT_MOBILE_REPO}) <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            )}
+          </div>
           <button
             type="button"
             onClick={onClose}
