@@ -42,7 +42,7 @@ test("issues a provider-native grant for direct client-to-provider execution", a
   const broker = new DirectProviderExecutionBroker({
     adapters: [createAdapter(() => clock)],
     now: () => clock,
-    auditSink: (event) => audit.push(event),
+    auditSink: (event) => { audit.push(event); },
   });
 
   const grant = await broker.issue(request);
@@ -52,7 +52,8 @@ test("issues a provider-native grant for direct client-to-provider execution", a
   assert.equal(grant.resource, request.resource);
   assert.equal(grant.maxUses, 1);
   assert.equal(Date.parse(grant.expiresAt), clock + 90_000);
-  assert.equal(grant.authorization.value, "ghs_ephemeral_test_token");
+  assert.equal(grant.authorization.kind, "bearer");
+  if (grant.authorization.kind === "bearer") assert.equal(grant.authorization.value, "ghs_ephemeral_test_token");
 
   const auditText = JSON.stringify(audit);
   assert.equal(auditText.includes("ghs_ephemeral_test_token"), false);
