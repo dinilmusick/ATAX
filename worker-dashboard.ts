@@ -32,6 +32,11 @@ import { createHandler as createMcpHandler } from './tools/atax-mcp/worker.mjs';
 import { createNodeOrchestrator } from './server/nodeOrchestrator.ts';
 import { dispatchDomainSpaceRequest } from './server/domainSpaceService.ts';
 import {
+  createBrowserAndAccountsRuntime,
+  dispatchBrowserAndAccountsRequest,
+  type BrowserControlPlaneDeps,
+} from './server/browserControlPlane.ts';
+import {
   addWorkflowAspectNode,
   addWorkflowCapabilityNode,
   addWorkflowSubWorkflowNode,
@@ -108,6 +113,7 @@ export function createDashboardWorker(
   let workerState: { workerId: string; db: any; lastCapacitySync: number; lastHeartbeatAt: number } | null = null;
   let workerRegistration: Promise<void> | null = null;
   let activeWorkTriggers = 0;
+  let browserRuntime: BrowserControlPlaneDeps | null = null;
 
   const ensureWorkerRegistered = async (env: Record<string, unknown>, cfColo?: string | null) => {
     const rawAppUrl = String(env.APP_URL || '').trim();
@@ -301,6 +307,28 @@ export function createDashboardWorker(
         if (!result) return json({ error: 'Not found' }, 404);
         const extraHeaders = result.headers ? Object.fromEntries(result.headers.entries()) : {};
         return json(result.body, result.status, extraHeaders);
+      }
+
+      if (url.pathname.startsWith('/api/browser/') || url.pathname.startsWith('/api/accounts/')) {
+        const typedEnv = env as Record<string, string | undefined>;
+        const controller = settingsFactory(typedEnv);
+        if (!browserRuntime) {
+          browserRuntime = createBrowserAndAccountsRuntime(typedEnv, {
+            authenticate: async (req) => {
+              const ok = await controller.authenticated(req);
+              return ok ? { authenticated: true, ownerSubject: 'atax-operator' } : { authenticated: false };
+            },
+          });
+        }
+        const result = await dispatchBrowserAndAccountsRequest(request, {
+          ...browserRuntime,
+          authenticate: async (req) => {
+            const ok = await controller.authenticated(req);
+            return ok ? { authenticated: true, ownerSubject: 'atax-operator' } : { authenticated: false };
+          },
+        });
+        if (!result) return json({ error: 'Not found' }, 404);
+        return json(result.body, result.status, result.headers || {});
       }
 
       if (url.pathname.startsWith('/api/domain-space/')) {
