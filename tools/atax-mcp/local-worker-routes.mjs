@@ -18,6 +18,7 @@ import {
   extractVaultBindingsFromAppRow,
   isForbiddenAppEnvKey,
   isPublicGatewaySubpathAllowed,
+  normalizeMessageContentFormat,
 } from '../../shared/atax-remote-contracts.mjs';
 
 const encoder = new TextEncoder();
@@ -1109,13 +1110,36 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
             if (table === 'atax_remote_messages') {
               const msgWorkerId = rec?.worker_id || rec?.workerId || null;
               if (workerId && msgWorkerId && msgWorkerId !== workerId) return;
+              const meta = rec?.metadata && typeof rec.metadata === 'object' ? rec.metadata : {};
+              const contentFormat = normalizeMessageContentFormat(rec?.content_format || rec?.contentFormat, meta);
               safeSend(encodeSse('remote_message', {
                 id: rec?.id || null,
                 workerId: msgWorkerId,
                 senderType: rec?.sender_type || rec?.senderType || 'mcp_agent',
                 senderLabel: rec?.sender_label || rec?.senderLabel || '',
                 body: rec?.body || '',
-                metadata: rec?.metadata || {},
+                contentFormat,
+                metadata: { ...meta, contentFormat },
+                createdAt: rec?.created_at || rec?.createdAt || change.commitTimestamp || new Date().toISOString(),
+                expiresAt: rec?.expires_at || rec?.expiresAt || null,
+              }));
+              return;
+            }
+            if (table === 'atax_remote_android_commands') {
+              const cmdWorkerId = rec?.worker_id || rec?.workerId || null;
+              if (workerId && cmdWorkerId && cmdWorkerId !== workerId) return;
+              const status = rec?.status || 'queued';
+              if (change.eventType !== 'INSERT' && status !== 'queued' && status !== 'dispatched') return;
+              safeSend(encodeSse('android_automation_command', {
+                commandId: rec?.command_id || rec?.commandId || null,
+                workerId: cmdWorkerId,
+                action: rec?.action || null,
+                args: rec?.args && typeof rec.args === 'object' ? rec.args : {},
+                status,
+                requestedBy: rec?.requested_by || rec?.requestedBy || 'atax',
+                idempotencyKey: rec?.idempotency_key ?? rec?.idempotencyKey ?? null,
+                timeoutMs: Number(rec?.timeout_ms ?? rec?.timeoutMs ?? 15000),
+                requiresConfirmation: Boolean(rec?.requires_confirmation ?? rec?.requiresConfirmation),
                 createdAt: rec?.created_at || rec?.createdAt || change.commitTimestamp || new Date().toISOString(),
                 expiresAt: rec?.expires_at || rec?.expiresAt || null,
               }));
@@ -1140,7 +1164,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
           if (useRealtime) {
             try {
               realtimeSub = await env.__ledgerDb.openRealtimeChannel({
-                tables: ['atax_workers', 'atax_local_workers', 'atax_local_worker_jobs', 'atax_remote_configs', 'atax_remote_app_instances', 'atax_remote_messages'],
+                tables: ['atax_workers', 'atax_local_workers', 'atax_local_worker_jobs', 'atax_remote_configs', 'atax_remote_app_instances', 'atax_remote_messages', 'atax_remote_android_commands'],
                 onOpen: () => {
                   safeSend(encodeSse('connected', {
                     mode: 'supabase_realtime',
@@ -1169,6 +1193,13 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
                   } else if (event === 'atax_remote_android_app_install' && payload) {
                     handleChange({
                       table: 'atax_remote_android_app_install',
+                      eventType: 'INSERT',
+                      record: payload,
+                      commitTimestamp: new Date().toISOString(),
+                    });
+                  } else if (event === 'atax_remote_android_command' && payload) {
+                    handleChange({
+                      table: 'atax_remote_android_commands',
                       eventType: 'INSERT',
                       record: payload,
                       commitTimestamp: new Date().toISOString(),
@@ -1391,9 +1422,48 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         senderType: 'device_user',
         senderLabel: body.senderLabel || workerId,
         body: body.body,
+        contentFormat: body.contentFormat,
         metadata: body.metadata && typeof body.metadata === 'object' ? body.metadata : {},
       });
       return json({ ok: true, retentionDays: REMOTE_MESSAGE_TTL_DAYS, message });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/local-workers/android/commands') {
+      const workerId = String(url.searchParams.get('workerId') || authResult.boundWorkerId || '').trim();
+      if (!workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(workerId);
+      const pendingOnly = String(url.searchParams.get('pendingOnly') || '').toLowerCase() === 'true';
+      const status = url.searchParams.get('status') || null;
+      const limit = Number(url.searchParams.get('limit') || 25);
+      const commands = await controlStore.listAndroidAutomationCommands(workerId, {
+        pendingOnly,
+        status,
+        limit,
+      });
+      return json({ ok: true, workerId, count: commands.length, commands });
+    }
+
+    const androidCmdResultMatch = url.pathname.match(/^\/api\/local-workers\/android\/commands\/([a-zA-Z0-9._-]+)\/result$/);
+    if (req.method === 'POST' && androidCmdResultMatch) {
+      const body = await readJson(req);
+      const workerId = String(body.workerId || authResult.boundWorkerId || '').trim();
+      if (!workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(workerId);
+      const command = await controlStore.reportAndroidAutomationResult(
+        workerId,
+        androidCmdResultMatch[1],
+        body
+      );
+      return json({ ok: true, command });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/local-workers/android/capabilities') {
+      const body = await readJson(req);
+      const workerId = String(body.workerId || authResult.boundWorkerId || '').trim();
+      if (!workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(workerId);
+      const capabilities = await controlStore.reportAndroidCapabilities(workerId, body);
+      return json({ ok: true, capabilities });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/local-workers/heartbeat') {
