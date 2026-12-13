@@ -17,6 +17,6 @@ export function buildAgentGuidance({ actionCount, lastTipActionCount, candidates
 export function attachAgentGuidance(response, guidance) {
   const base = response && typeof response === 'object' && !Array.isArray(response)
     ? { ...response } : { value: response };
-  if (guidance && guidance.delivered && guidance.tip) base._agent_guidance = guidance.tip;
+  if (guidance && guidance.delivered && guidance.tip) base._agent_guidance = { ...guidance.tip, advisory: true };
   return base;
 }
