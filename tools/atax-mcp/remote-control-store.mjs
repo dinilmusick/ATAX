@@ -27,6 +27,12 @@ import {
   extractVaultBindingsFromAppRow,
   stripInternalAppEnvKeys,
   validateEndpointDeclaration,
+  isAndroidAccessibilityAction,
+  isAndroidCommandTerminalStatus,
+  isValidAndroidCommandStatus,
+  normalizeMessageContentFormat,
+  validateMessageContentFormat,
+  validateAndroidAutomationCommand,
 } from '../../shared/atax-remote-contracts.mjs';
 
 const MAX_APP_LOG_ENTRIES = 200;
@@ -45,6 +51,8 @@ const fallbackControlMemory = {
   auditLogs: [],
   nativeLaunchQueue: new Map(), // workerId -> array of pending launches
   androidInstallQueue: new Map(), // workerId -> array of pending APK install prompts
+  androidCommands: new Map(), // commandId -> row
+  androidCapabilities: new Map(), // workerId -> capability row
   messages: new Map(), // workerId -> array of 30-day rolling messages
   gatewayPending: new Map(), // requestId -> { resolve, reject, timer, workerId, appId }
   lbCursors: new Map(), // appId -> integer
@@ -64,6 +72,8 @@ function getControlMemory(env) {
         auditLogs: [],
         nativeLaunchQueue: new Map(),
         androidInstallQueue: new Map(),
+        androidCommands: new Map(),
+        androidCapabilities: new Map(),
         messages: new Map(),
         gatewayPending: new Map(),
         lbCursors: new Map(),
@@ -150,15 +160,83 @@ function randomId(prefix) {
 
 function normalizeRemoteMessageRow(row) {
   if (!row) return null;
+  const metadata = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
+  const contentFormat = normalizeMessageContentFormat(row.content_format || row.contentFormat, metadata);
   return {
     id: row.id,
     workerId: row.worker_id || row.workerId,
     senderType: row.sender_type || row.senderType || 'mcp_agent',
     senderLabel: row.sender_label || row.senderLabel || '',
     body: row.body || '',
-    metadata: row.metadata && typeof row.metadata === 'object' ? row.metadata : {},
+    contentFormat,
+    metadata: { ...metadata, contentFormat },
     createdAt: row.created_at || row.createdAt || null,
     expiresAt: row.expires_at || row.expiresAt || null,
+  };
+}
+
+function normalizeAndroidCommandRow(row) {
+  if (!row) return null;
+  return {
+    commandId: row.command_id || row.commandId,
+    workerId: row.worker_id || row.workerId,
+    action: row.action,
+    args: row.args && typeof row.args === 'object' ? row.args : {},
+    status: row.status || 'queued',
+    requestedBy: row.requested_by || row.requestedBy || 'atax',
+    idempotencyKey: row.idempotency_key ?? row.idempotencyKey ?? null,
+    timeoutMs: Number(row.timeout_ms ?? row.timeoutMs ?? 15000),
+    requiresConfirmation: Boolean(row.requires_confirmation ?? row.requiresConfirmation),
+    result: row.result ?? null,
+    errorCode: row.error_code ?? row.errorCode ?? null,
+    errorMessage: row.error_message ?? row.errorMessage ?? null,
+    createdAt: row.created_at || row.createdAt || null,
+    expiresAt: row.expires_at || row.expiresAt || null,
+    dispatchedAt: row.dispatched_at ?? row.dispatchedAt ?? null,
+    startedAt: row.started_at ?? row.startedAt ?? null,
+    completedAt: row.completed_at ?? row.completedAt ?? null,
+    retentionExpiresAt: row.retention_expires_at ?? row.retentionExpiresAt ?? null,
+  };
+}
+
+function normalizeAndroidCapabilitiesRow(row, fallbackWorkerId = null) {
+  if (!row) {
+    return {
+      workerId: fallbackWorkerId,
+      accessibilityEnabled: false,
+      accessibilityServiceRunning: false,
+      foregroundActive: false,
+      activeCommandId: null,
+      activeAction: null,
+      installedAppCount: 0,
+      supportedActions: [],
+      messageFormats: ['plain_text', 'markdown', 'html'],
+      androidSdk: null,
+      deviceModel: null,
+      revokedAt: null,
+      reportedAt: null,
+      updatedAt: null,
+    };
+  }
+  return {
+    workerId: row.worker_id || row.workerId || fallbackWorkerId,
+    accessibilityEnabled: Boolean(row.accessibility_enabled ?? row.accessibilityEnabled),
+    accessibilityServiceRunning: Boolean(row.accessibility_service_running ?? row.accessibilityServiceRunning),
+    foregroundActive: Boolean(row.foreground_active ?? row.foregroundActive),
+    activeCommandId: row.active_command_id ?? row.activeCommandId ?? null,
+    activeAction: row.active_action ?? row.activeAction ?? null,
+    installedAppCount: Math.max(0, Number(row.installed_app_count ?? row.installedAppCount ?? 0) || 0),
+    supportedActions: Array.isArray(row.supported_actions ?? row.supportedActions)
+      ? (row.supported_actions ?? row.supportedActions)
+      : [],
+    messageFormats: Array.isArray(row.message_formats ?? row.messageFormats)
+      ? (row.message_formats ?? row.messageFormats)
+      : ['plain_text', 'markdown', 'html'],
+    androidSdk: row.android_sdk ?? row.androidSdk ?? null,
+    deviceModel: row.device_model ?? row.deviceModel ?? null,
+    revokedAt: row.revoked_at ?? row.revokedAt ?? null,
+    reportedAt: row.reported_at ?? row.reportedAt ?? null,
+    updatedAt: row.updated_at ?? row.updatedAt ?? null,
   };
 }
 
@@ -1167,7 +1245,7 @@ export function createRemoteControlStore(env = {}, fetcher = fetch) {
     // Unified 30-Day Two-Way Message Board (macOS + Android + ATAX MCP)
     // -------------------------------------------------------------------------
 
-    async postMessage(workerId, { senderType = 'mcp_agent', senderLabel = '', body = '', metadata = {}, nowMs = Date.now() } = {}) {
+    async postMessage(workerId, { senderType = 'mcp_agent', senderLabel = '', body = '', contentFormat = undefined, metadata = {}, nowMs = Date.now() } = {}) {
       if (!isValidWorkerId(workerId)) {
         throw Object.assign(new Error('Invalid workerId'), { status: 400 });
       }
@@ -1183,7 +1261,12 @@ export function createRemoteControlStore(env = {}, fetcher = fetch) {
         );
       }
       const cleanLabel = String(senderLabel || (cleanSenderType === 'device_user' ? workerId : 'ATAX')).trim().slice(0, 120);
-      const safeMetadata = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {};
+      const rawMetadata = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? { ...metadata } : {};
+      const formatCheck = validateMessageContentFormat(contentFormat ?? rawMetadata.contentFormat ?? rawMetadata.content_format);
+      if (!formatCheck.valid) {
+        throw Object.assign(new Error(formatCheck.error), { status: 400 });
+      }
+      const safeMetadata = { ...rawMetadata, contentFormat: formatCheck.contentFormat };
       const createdAt = new Date(nowMs).toISOString();
       const expiresAt = new Date(nowMs + REMOTE_MESSAGE_TTL_MS).toISOString();
 
@@ -1267,6 +1350,336 @@ export function createRemoteControlStore(env = {}, fetcher = fetch) {
       const list = Array.isArray(rows) ? rows : [];
       // Return in chronological order (oldest -> newest) for natural chat display
       return list.reverse().map(normalizeRemoteMessageRow);
+    },
+
+    // -------------------------------------------------------------------------
+    // Durable Android Phone Automation Commands & Capabilities
+    // -------------------------------------------------------------------------
+
+    async submitAndroidAutomationCommand(workerId, payload, { actor = 'atax', nowMs = Date.now() } = {}) {
+      const checked = validateAndroidAutomationCommand({
+        ...(payload && typeof payload === 'object' ? payload : {}),
+        workerId,
+      });
+      if (!checked.valid) {
+        throw Object.assign(new Error(checked.errors.join('; ')), { status: 400, errors: checked.errors });
+      }
+      const cmd = checked.command;
+      const createdAt = new Date(nowMs).toISOString();
+      const expiresAt = new Date(nowMs + cmd.expiresInMs).toISOString();
+      // Bounded retention: 1 hour for accessibility UI snapshots, 24 hours for app/URL commands
+      const retentionMs = isAndroidAccessibilityAction(cmd.action)
+        ? 60 * 60 * 1000
+        : 24 * 60 * 60 * 1000;
+      const retentionExpiresAt = new Date(nowMs + retentionMs).toISOString();
+
+      // Idempotency deduplication by (workerId, idempotencyKey)
+      if (cmd.idempotencyKey) {
+        if (!cfg) {
+          for (const existing of mem.androidCommands.values()) {
+            if (existing.worker_id === workerId && existing.idempotency_key === cmd.idempotencyKey) {
+              return { command: normalizeAndroidCommandRow(existing), deduplicated: true };
+            }
+          }
+        } else {
+          const existingRows = await sbRequest(
+            cfg,
+            fetcher,
+            `atax_remote_android_commands?worker_id=eq.${encodeURIComponent(workerId)}&idempotency_key=eq.${encodeURIComponent(cmd.idempotencyKey)}&limit=1`
+          ).catch(() => []);
+          if (Array.isArray(existingRows) && existingRows.length > 0) {
+            return { command: normalizeAndroidCommandRow(existingRows[0]), deduplicated: true };
+          }
+        }
+      }
+
+      const row = {
+        command_id: randomId('acmd'),
+        worker_id: workerId,
+        action: cmd.action,
+        args: cmd.args,
+        status: 'queued',
+        requested_by: String(actor || 'atax').slice(0, 120),
+        idempotency_key: cmd.idempotencyKey,
+        timeout_ms: cmd.timeoutMs,
+        requires_confirmation: cmd.requiresConfirmation,
+        result: null,
+        error_code: null,
+        error_message: null,
+        created_at: createdAt,
+        expires_at: expiresAt,
+        dispatched_at: null,
+        started_at: null,
+        completed_at: null,
+        retention_expires_at: retentionExpiresAt,
+      };
+
+      let saved = row;
+      if (!cfg) {
+        mem.androidCommands.set(row.command_id, row);
+        // Bound memory map size
+        if (mem.androidCommands.size > 1000) {
+          const oldestKey = mem.androidCommands.keys().next().value;
+          if (oldestKey) mem.androidCommands.delete(oldestKey);
+        }
+        emitEvent(mem, {
+          table: 'atax_remote_android_commands',
+          eventType: 'INSERT',
+          record: row,
+          commitTimestamp: createdAt,
+        });
+      } else {
+        const inserted = await sbRequest(cfg, fetcher, 'atax_remote_android_commands', {
+          method: 'POST',
+          prefer: 'return=representation',
+          body: row,
+        });
+        saved = Array.isArray(inserted) ? inserted[0] || row : inserted || row;
+        if (env?.__ledgerDb && typeof env.__ledgerDb.broadcastRealtime === 'function') {
+          await env.__ledgerDb.broadcastRealtime('public', 'atax_remote_android_command', saved).catch(() => {});
+        }
+      }
+
+      await recordAudit({
+        workerId,
+        actor,
+        action: `android_automation_${cmd.action}`,
+        targetType: 'android_command',
+        targetId: saved.command_id,
+        outcome: 'queued',
+        details: {
+          action: cmd.action,
+          timeoutMs: cmd.timeoutMs,
+          requiresConfirmation: cmd.requiresConfirmation,
+          hasIdempotencyKey: Boolean(cmd.idempotencyKey),
+        },
+      });
+
+      return { command: normalizeAndroidCommandRow(saved), deduplicated: false };
+    },
+
+    async getAndroidAutomationCommand(commandId, { nowMs = Date.now() } = {}) {
+      const id = String(commandId || '').trim();
+      if (!id) throw Object.assign(new Error('commandId is required'), { status: 400 });
+
+      let row = null;
+      if (!cfg) {
+        row = mem.androidCommands.get(id) || null;
+      } else {
+        const rows = await sbRequest(
+          cfg,
+          fetcher,
+          `atax_remote_android_commands?command_id=eq.${encodeURIComponent(id)}&limit=1`
+        );
+        row = Array.isArray(rows) ? rows[0] || null : null;
+      }
+      if (!row) return null;
+
+      // Auto-expire stale in-flight commands
+      if (
+        !isAndroidCommandTerminalStatus(row.status) &&
+        row.expires_at &&
+        Date.parse(row.expires_at) <= nowMs
+      ) {
+        const expiredAt = new Date(nowMs).toISOString();
+        const patch = {
+          status: 'expired',
+          error_code: row.error_code || 'COMMAND_EXPIRED',
+          error_message: row.error_message || 'Command expired before completion',
+          completed_at: row.completed_at || expiredAt,
+        };
+        if (!cfg) {
+          Object.assign(row, patch);
+        } else {
+          await sbRequest(
+            cfg,
+            fetcher,
+            `atax_remote_android_commands?command_id=eq.${encodeURIComponent(id)}`,
+            { method: 'PATCH', body: patch }
+          ).catch(() => {});
+          row = { ...row, ...patch };
+        }
+      }
+
+      return normalizeAndroidCommandRow(row);
+    },
+
+    async listAndroidAutomationCommands(workerId, { status = null, pendingOnly = false, limit = 50, nowMs = Date.now() } = {}) {
+      if (!isValidWorkerId(workerId)) {
+        throw Object.assign(new Error('Invalid workerId'), { status: 400 });
+      }
+      const cap = Math.max(1, Math.min(100, Number(limit) || 50));
+      const nowIsoStr = new Date(nowMs).toISOString();
+
+      if (!cfg) {
+        const out = [];
+        for (const row of mem.androidCommands.values()) {
+          if (row.worker_id !== workerId) continue;
+          if (!isAndroidCommandTerminalStatus(row.status) && row.expires_at && Date.parse(row.expires_at) <= nowMs) {
+            row.status = 'expired';
+            row.error_code = row.error_code || 'COMMAND_EXPIRED';
+            row.error_message = row.error_message || 'Command expired before completion';
+            row.completed_at = row.completed_at || nowIsoStr;
+          }
+          if (pendingOnly && !['queued', 'dispatched'].includes(row.status)) continue;
+          if (status && row.status !== status) continue;
+          out.push(row);
+        }
+        out.sort((a, b) => Date.parse(b.created_at || 0) - Date.parse(a.created_at || 0));
+        return out.slice(0, cap).map(normalizeAndroidCommandRow);
+      }
+
+      let query = `atax_remote_android_commands?worker_id=eq.${encodeURIComponent(workerId)}&order=created_at.desc&limit=${cap}`;
+      if (pendingOnly) {
+        query += `&status=in.(queued,dispatched)&expires_at=gt.${encodeURIComponent(nowIsoStr)}`;
+      } else if (status && isValidAndroidCommandStatus(status)) {
+        query += `&status=eq.${encodeURIComponent(status)}`;
+      }
+      const rows = await sbRequest(cfg, fetcher, query);
+      return (Array.isArray(rows) ? rows : []).map(normalizeAndroidCommandRow);
+    },
+
+    async reportAndroidAutomationResult(workerId, commandId, payload = {}, { nowMs = Date.now() } = {}) {
+      if (!isValidWorkerId(workerId)) {
+        throw Object.assign(new Error('Invalid workerId'), { status: 400 });
+      }
+      const id = String(commandId || '').trim();
+      if (!id) throw Object.assign(new Error('commandId is required'), { status: 400 });
+
+      const nextStatus = String(payload?.status || '').trim();
+      if (!isValidAndroidCommandStatus(nextStatus)) {
+        throw Object.assign(new Error(`Invalid command status "${nextStatus}"`), { status: 400 });
+      }
+
+      let existing = null;
+      if (!cfg) {
+        existing = mem.androidCommands.get(id) || null;
+      } else {
+        const rows = await sbRequest(
+          cfg,
+          fetcher,
+          `atax_remote_android_commands?command_id=eq.${encodeURIComponent(id)}&limit=1`
+        );
+        existing = Array.isArray(rows) ? rows[0] || null : null;
+      }
+      if (!existing) {
+        throw Object.assign(new Error(`Android automation command "${id}" not found`), { status: 404 });
+      }
+      if (existing.worker_id !== workerId) {
+        throw Object.assign(new Error('Cross-worker Android command result spoofing denied'), { status: 403 });
+      }
+      if (isAndroidCommandTerminalStatus(existing.status)) {
+        if (existing.status === nextStatus) {
+          return normalizeAndroidCommandRow(existing);
+        }
+        throw Object.assign(
+          new Error(`Command "${id}" is already in terminal state "${existing.status}"`),
+          { status: 409 }
+        );
+      }
+
+      const ts = new Date(nowMs).toISOString();
+      const patch = {
+        status: nextStatus,
+        ...(payload.result !== undefined ? { result: payload.result } : {}),
+        ...(payload.errorCode !== undefined ? { error_code: payload.errorCode ? String(payload.errorCode).slice(0, 80) : null } : {}),
+        ...(payload.errorMessage !== undefined ? { error_message: payload.errorMessage ? String(payload.errorMessage).slice(0, 500) : null } : {}),
+      };
+      if (nextStatus === 'dispatched' && !existing.dispatched_at) patch.dispatched_at = ts;
+      if ((nextStatus === 'accepted' || nextStatus === 'running') && !existing.started_at) patch.started_at = ts;
+      if (isAndroidCommandTerminalStatus(nextStatus) && !existing.completed_at) patch.completed_at = ts;
+
+      let updated = { ...existing, ...patch };
+      if (!cfg) {
+        Object.assign(existing, patch);
+        updated = existing;
+        emitEvent(mem, {
+          table: 'atax_remote_android_commands',
+          eventType: 'UPDATE',
+          record: updated,
+          commitTimestamp: ts,
+        });
+      } else {
+        const saved = await sbRequest(
+          cfg,
+          fetcher,
+          `atax_remote_android_commands?command_id=eq.${encodeURIComponent(id)}`,
+          { method: 'PATCH', prefer: 'return=representation', body: patch }
+        );
+        updated = Array.isArray(saved) ? saved[0] || updated : saved || updated;
+      }
+
+      if (isAndroidCommandTerminalStatus(nextStatus)) {
+        await recordAudit({
+          workerId,
+          actor: 'android_worker',
+          action: `android_automation_${existing.action}_result`,
+          targetType: 'android_command',
+          targetId: id,
+          outcome: nextStatus,
+          details: {
+            errorCode: updated.error_code || null,
+          },
+        });
+      }
+
+      return normalizeAndroidCommandRow(updated);
+    },
+
+    async reportAndroidCapabilities(workerId, payload = {}, { nowMs = Date.now() } = {}) {
+      if (!isValidWorkerId(workerId)) {
+        throw Object.assign(new Error('Invalid workerId'), { status: 400 });
+      }
+      const ts = new Date(nowMs).toISOString();
+      const row = {
+        worker_id: workerId,
+        accessibility_enabled: Boolean(payload.accessibilityEnabled ?? payload.accessibility_enabled),
+        accessibility_service_running: Boolean(payload.accessibilityServiceRunning ?? payload.accessibility_service_running),
+        foreground_active: Boolean(payload.foregroundActive ?? payload.foreground_active),
+        active_command_id: payload.activeCommandId ? String(payload.activeCommandId).slice(0, 80) : null,
+        active_action: payload.activeAction ? String(payload.activeAction).slice(0, 60) : null,
+        installed_app_count: Math.max(0, Math.min(5000, Number(payload.installedAppCount ?? payload.installed_app_count ?? 0) || 0)),
+        supported_actions: Array.isArray(payload.supportedActions)
+          ? payload.supportedActions.slice(0, 32).map((a) => String(a).trim()).filter(Boolean)
+          : [],
+        message_formats: Array.isArray(payload.messageFormats) && payload.messageFormats.length > 0
+          ? payload.messageFormats.slice(0, 8).map((f) => String(f).trim()).filter(Boolean)
+          : ['plain_text', 'markdown', 'html'],
+        android_sdk: Number.isInteger(Number(payload.androidSdk)) ? Number(payload.androidSdk) : null,
+        device_model: payload.deviceModel ? String(payload.deviceModel).slice(0, 120) : null,
+        revoked_at: payload.revokedAt ? String(payload.revokedAt).slice(0, 64) : null,
+        reported_at: ts,
+        updated_at: ts,
+      };
+
+      if (!cfg) {
+        mem.androidCapabilities.set(workerId, row);
+        return normalizeAndroidCapabilitiesRow(row, workerId);
+      }
+
+      const saved = await sbRequest(cfg, fetcher, 'atax_remote_android_capabilities', {
+        method: 'POST',
+        prefer: 'resolution=merge-duplicates,return=representation',
+        body: row,
+      });
+      const rec = Array.isArray(saved) ? saved[0] || row : saved || row;
+      return normalizeAndroidCapabilitiesRow(rec, workerId);
+    },
+
+    async getAndroidCapabilities(workerId) {
+      if (!isValidWorkerId(workerId)) {
+        throw Object.assign(new Error('Invalid workerId'), { status: 400 });
+      }
+      if (!cfg) {
+        return normalizeAndroidCapabilitiesRow(mem.androidCapabilities.get(workerId) || null, workerId);
+      }
+      const rows = await sbRequest(
+        cfg,
+        fetcher,
+        `atax_remote_android_capabilities?worker_id=eq.${encodeURIComponent(workerId)}&limit=1`
+      );
+      const row = Array.isArray(rows) ? rows[0] || null : null;
+      return normalizeAndroidCapabilitiesRow(row, workerId);
     },
 
     // -------------------------------------------------------------------------
