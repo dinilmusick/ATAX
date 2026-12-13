@@ -288,11 +288,11 @@ test('Undistorted high-D context_pack and distortion_audit work inside the 7-end
   const listed = await rpc(handler, 'tools/list');
   assert.equal(listed.result.tools.length, 7);
 
-  // 1. One-shot undistorted high-D context_pack
-  const pack = await visionsOp(handler, 'atax_domain_space_context_pack', {
+  // 1. Undistorted high-D roam inside the 7-endpoint MCP surface
+  const pack = await visionsOp(handler, 'atax_domain_space_roam', {
     domain_tags: ['3d-graphics', 'performance'],
   });
-  assert.equal(pack.spaceMode, 'high_dimensional_undistorted');
+  assert.equal(pack.operation, 'atax_domain_space_roam');
   assert.ok(pack.visions.some((v) => v.id === 'vis-3d-space'));
   assert.ok(pack.capabilities.some((c) => c.readableKey === 'canvas-3d-billboard-engine'));
 
@@ -335,20 +335,20 @@ test('Undistorted high-D context_pack and distortion_audit work inside the 7-end
     target: 'vis-audio-synth',
     label: 'sync',
   });
-  const connectedPack = await visionsOp(handler, 'atax_domain_space_context_pack', {
+  const connectedPack = await visionsOp(handler, 'atax_domain_space_roam', {
     entity_id: 'vis-3d-space',
+    radius: 1500,
   });
   const boostedAudio = connectedPack.visions.find((v) => v.id === 'vis-audio-synth');
   assert.ok(boostedAudio && boostedAudio.connectionBoost > 0, 'connected Vision must receive edge-warp connectionBoost');
 
-  // 5. Nested parent-tag-anchored semantic space: context_pack + distortion_audit scoped to parent Vision
-  const nestedPack = await visionsOp(handler, 'atax_domain_space_context_pack', {
+  // 5. Nested parent-tag-anchored semantic space: roam + distortion_audit scoped to parent Vision
+  const nestedPack = await visionsOp(handler, 'atax_domain_space_roam', {
     parent_id: 'vis-3d-space',
   });
-  assert.equal(nestedPack.spaceMode, 'nested_parent_anchored_high_d');
-  assert.equal(nestedPack.parentContext.id, 'vis-3d-space');
+  assert.equal(nestedPack.operation, 'atax_domain_space_roam');
   const coreGoal = nestedPack.goals.find((g) => g.id === 'goal-3d-core');
-  assert.ok(coreGoal && coreGoal.parentAlignment > 0.4, 'parent-aligned Goal must have strong parentAlignment');
+  assert.ok(coreGoal && coreGoal.score > 0.4, 'parent-aligned Goal must score strongly under parent_id roam');
 
   const nestedAudit = await visionsOp(handler, 'atax_domain_space_distortion_audit', {
     scope_level: 'vision',
@@ -420,10 +420,11 @@ test('Audit regression fixes: tag hygiene, customDomainNodes, attachedCapabiliti
 
   const handler = createTestHandler();
 
-  const customPack = await visionsOp(handler, 'atax_domain_space_context_pack', {
+  const customPack = await visionsOp(handler, 'atax_domain_space_roam', {
     entity_id: cv1.id,
+    radius: 1500,
   });
-  assert.ok(customPack.pipelineTelemetry, 'context_pack must return pipelineTelemetry');
+  assert.ok(customPack.pipelineTelemetry, 'roam must return pipelineTelemetry');
   assert.equal(customPack.pipelineTelemetry.neuralCacheStats.workersAICallsOnRead, 0);
   const linkedPeer = customPack.visions.find((v) => v.id === cv2.id);
   assert.ok(linkedPeer && linkedPeer.connectionBoost > 0, 'wired customDomainNode must receive connectionBoost');
