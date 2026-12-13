@@ -102,7 +102,7 @@ export class CloudflareBrowserRunAdapter implements BrowserProviderAdapter {
     this.apiBaseUrl = (config.apiBaseUrl || "https://api.cloudflare.com/client/v4").replace(/\/+$/, "");
     this.maxConcurrentSessions = Math.max(1, config.maxConcurrentSessions ?? 10);
     this.defaultKeepAliveMs = Math.max(10_000, Math.min(config.defaultKeepAliveMs ?? 300_000, 1_200_000));
-    this.fetcher = config.fetcher || fetch;
+    this.fetcher = config.fetcher || ((input, init) => globalThis.fetch(input, init));
     this.cdpCommandSender = config.cdpCommandSender;
   }
 
