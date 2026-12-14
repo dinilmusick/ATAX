@@ -63,6 +63,10 @@ import {
   createRemoteControlStore,
   REMOTE_MESSAGE_TTL_DAYS,
 } from './tools/atax-mcp/remote-control-store.mjs';
+import {
+  listChatMentionModels,
+  maybeInvokeMentionedModel,
+} from './tools/atax-mcp/remote-messaging-llm.mjs';
 
 function json(value: unknown, status = 200, extraHeaders: Record<string, string> = {}) {
   return new Response(JSON.stringify(value), {
@@ -800,6 +804,51 @@ export function createDashboardWorker(
         return createSubstrateEventsResponse(request, env as Record<string, string | undefined>);
       }
 
+      if (url.pathname === '/api/substrate/remote-worker-messages/models') {
+        if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
+        try {
+          const q = String(url.searchParams.get('q') || '').trim();
+          const limit = Number(url.searchParams.get('limit') || 60);
+          const result = await listChatMentionModels(
+            env as Record<string, string | undefined>,
+            fetch,
+            { query: q, limit }
+          );
+          return json({ ok: true, ...result });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : 'Unable to list chat LLM models.';
+          return json({ error: msg }, 502);
+        }
+      }
+
+      if (url.pathname === '/api/substrate/remote-worker-messages/poll-vote') {
+        if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+        const controlStore = createRemoteControlStore(env as Record<string, string | undefined>, fetch);
+        try {
+          const payload = (await request.json().catch(() => ({}))) as {
+            workerId?: string;
+            messageId?: string;
+            pollId?: string;
+            optionId?: string;
+            voterId?: string;
+            voterLabel?: string;
+          };
+          const workerId = String(payload.workerId || '').trim();
+          if (!workerId) return json({ error: 'workerId is required' }, 400);
+          const message = await controlStore.voteOnMessagePoll(workerId, payload.messageId, {
+            pollId: payload.pollId,
+            optionId: payload.optionId,
+            voterId: String(payload.voterId || 'owner:dashboard').trim(),
+            voterLabel: String(payload.voterLabel || 'ATAX Dashboard').trim(),
+          });
+          return json({ ok: true, message });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : 'Unable to record poll vote.';
+          const status = Number((error as { status?: number })?.status) || 502;
+          return json({ error: msg }, status);
+        }
+      }
+
       if (url.pathname === '/api/substrate/remote-worker-messages') {
         const controlStore = createRemoteControlStore(env as Record<string, string | undefined>, fetch);
         try {
@@ -821,20 +870,53 @@ export function createDashboardWorker(
               workerId?: string;
               body?: string;
               senderLabel?: string;
+              contentFormat?: string;
+              metadata?: Record<string, unknown>;
+              mentionModelId?: string;
+              mentionProviderId?: string;
+              replyToMessageId?: string;
+              anchorMessageId?: string;
             };
             const workerId = String(payload.workerId || '').trim();
             const msgBody = String(payload.body || '').trim();
             if (!workerId) return json({ error: 'workerId is required' }, 400);
             if (!msgBody) return json({ error: 'body is required' }, 400);
+            const extraMeta: Record<string, unknown> =
+              payload.metadata && typeof payload.metadata === 'object' && !Array.isArray(payload.metadata)
+                ? { ...payload.metadata }
+                : {};
+            if (payload.replyToMessageId) extraMeta.replyToMessageId = String(payload.replyToMessageId).trim();
+            if (payload.anchorMessageId) extraMeta.anchorMessageId = String(payload.anchorMessageId).trim();
+            if (payload.mentionModelId) {
+              extraMeta.mentionedModel = {
+                modelId: String(payload.mentionModelId).trim(),
+                providerId: String(payload.mentionProviderId || '').trim().toLowerCase() || undefined,
+              };
+            }
             const message = await controlStore.postMessage(workerId, {
               senderType: 'owner',
               senderLabel: String(payload.senderLabel || 'ATAX Dashboard').trim(),
               body: msgBody,
+              contentFormat: payload.contentFormat || 'markdown',
+              metadata: extraMeta,
+            });
+            const llmOutcome = await maybeInvokeMentionedModel({
+              env: env as Record<string, string | undefined>,
+              fetcher: fetch,
+              controlStore,
+              workerId,
+              triggerMessage: message,
+              mentionModelId: payload.mentionModelId,
+              mentionProviderId: payload.mentionProviderId,
+              anchorMessageId: payload.anchorMessageId || payload.replyToMessageId || message.id,
             });
             return json({
               ok: true,
               retentionDays: REMOTE_MESSAGE_TTL_DAYS,
               message,
+              aiReply: llmOutcome.aiReply || null,
+              aiError: llmOutcome.error || null,
+              contextWindow: llmOutcome.contextWindow || null,
             });
           }
           return json({ error: 'Method not allowed' }, 405);
