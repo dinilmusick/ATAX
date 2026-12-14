@@ -2137,7 +2137,7 @@ export const visualTools = [
   ),
   tool(
     'atax_visual_brain_working_list',
-    'List all persistent Working Brains (independent peers) with their identity, description, metadata, mounted Long-Term Brains, and node counts. This catalogue does not select a Brain; bind the chosen entry to this MCP client session with atax_session_brain_select.',
+    'List all persistent Working Brains (independent peers) with their identity, description, metadata, mounted Long-Term Brains, and node counts. This catalogue does not select a Brain; bind the chosen entry to this MCP client session with atax_module_visions operation atax_session_brain_select (or the standalone session tool on a legacy surface).',
     'atax:read',
     one('list working brains', {}, []),
     async () => {
@@ -2197,7 +2197,7 @@ export const visualTools = [
   ),
   tool(
     'atax_visual_brain_working_select',
-    'Legacy validation/inspection helper only. It does not change the durable MCP session binding. Use atax_session_brain_select to bind a Working Brain to this client session; the server propagates the validated ID to brain-scoped calls.',
+    'Legacy validation/inspection helper only. It does not change the durable MCP session binding. Use atax_module_visions operation atax_session_brain_select (or the standalone session tool on a legacy surface) to bind a Working Brain to this client session; the server propagates the validated ID to brain-scoped calls.',
     'atax:write',
     one('select client working brain', {
       workingBrainId: S.optText('Explicit Working Brain ID (mandatory unless working_brain_id or working_brain is provided)', 160),
