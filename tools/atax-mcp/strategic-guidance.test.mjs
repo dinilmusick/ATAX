@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { routeRpc, TOOLS } from './worker.mjs';
 import {
   createBrain,
+  createWorkingBrain,
   addCustomDomainNode,
   addStickyNote,
   mountBrainIntoWorking,
@@ -10,12 +11,16 @@ import {
   resetVisualState,
 } from './visual-store.mjs';
 import { buildCortexContextPush, buildPreemptiveGuidance } from './preemptive-guidance.mjs';
+import { createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 
 function harness() {
   const calls = [];
+  const handleSessionRpc = createSessionBindingRpcHandler();
   const db = {
     async rpc(name, args) {
       calls.push({ name, args });
+      const o = handleSessionRpc(name, args);
+      if (o.handled) return o.value;
       if (name === 'atax_work_node_query_graph_v1') {
         return {
           nodes: [],
@@ -50,7 +55,7 @@ test('initialize advertises Focal Viewport exploration, Hierarchical External-Ag
   assert.match(response.result.instructions, /Working Brain/i);
   assert.match(response.result.instructions, /atax_visual_brain_viewport_get/i);
   assert.match(response.result.instructions, /atax_work_socket_delegation_handoff/i);
-  assert.match(response.result.instructions, /quota-aware agent handoff|ATAX-spawned agents/i);
+  assert.match(response.result.instructions, /agent handoff|does not spawn or schedule agents/i);
   assert.match(response.result.instructions, /progressive disclosure/i);
   assert.doesNotMatch(response.result.instructions, /atax_domain_space_wake/);
   assert.doesNotMatch(response.result.instructions, /atax_domain_space_context_pack/);
@@ -59,7 +64,9 @@ test('initialize advertises Focal Viewport exploration, Hierarchical External-Ag
 test('intro documentation is available as an explicit tool and wrapped with _guidance', async () => {
   const h = harness();
   assert.ok(TOOLS.some((t) => t.name === 'atax_intro_documentation'));
-  const response = await routeRpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'atax_intro_documentation', arguments: {} } }, h.principal, h.env, fetch);
+  const sgWb2 = createWorkingBrain({ name: 'SG Intro Workspace', description: 'Fixture' }).workingBrain;
+  await routeRpc({ jsonrpc: '2.0', id: 'sel2', method: 'tools/call', params: { name: 'atax_session_brain_select', arguments: { working_brain_id: sgWb2.id } } }, h.principal, h.env, fetch, null, { sessionId: 'sg-session-2' });
+  const response = await routeRpc({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'atax_intro_documentation', arguments: {} } }, h.principal, h.env, fetch, null, { sessionId: 'sg-session-2' });
   const parsed = JSON.parse(response.result.content[0].text);
   assert.equal(parsed.title, 'ATAX agent orientation');
   assert.equal(parsed.version, 4);
@@ -73,7 +80,9 @@ test('intro documentation is available as an explicit tool and wrapped with _gui
 
 test('tool calls return dynamic _guidance reflecting live graph state', async () => {
   const h = harness();
-  const response = await routeRpc({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'atax_query_graph', arguments: {} } }, h.principal, h.env, fetch);
+  const sgWb3 = createWorkingBrain({ name: 'SG Query Workspace', description: 'Fixture' }).workingBrain;
+  await routeRpc({ jsonrpc: '2.0', id: 'sel3', method: 'tools/call', params: { name: 'atax_session_brain_select', arguments: { working_brain_id: sgWb3.id } } }, h.principal, h.env, fetch, null, { sessionId: 'sg-session-3' });
+  const response = await routeRpc({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'atax_query_graph', arguments: {} } }, h.principal, h.env, fetch, null, { sessionId: 'sg-session-3' });
   assert.equal(response.result.structuredContent._guidance.modality, 'graph_observation');
   assert.equal(h.calls.filter((x) => x.name === 'atax_work_node_query_graph_v1').length, 1);
 });
@@ -107,7 +116,8 @@ test('non-vision MCP tool calls return focal_viewport _cortex (never full-brain 
     title: 'Cloudflare Workers Runtime Hardening',
     domainTags: ['cloudflare', 'workers'],
   });
-  mountBrainIntoWorking({ brainId: cfBrain.id, op: 'add', weight: 1.0 });
+  const sgWb5 = createWorkingBrain({ name: 'SG Cortex Workspace', description: 'Fixture' }).workingBrain;
+  mountBrainIntoWorking({ workingBrainId: sgWb5.id, brainId: cfBrain.id, op: 'add', weight: 1.0 });
 
   const h = harness();
   h.env.MCP_TOOL_SURFACE = 'modules';
@@ -115,6 +125,7 @@ test('non-vision MCP tool calls return focal_viewport _cortex (never full-brain 
   const waitUntilPromises = [];
   const execCtx = { waitUntil: (p) => waitUntilPromises.push(p) };
 
+  await routeRpc({ jsonrpc: '2.0', id: 'sel5', method: 'tools/call', params: { name: 'atax_module_visions', arguments: { operation: 'atax_session_brain_select', input: { working_brain_id: sgWb5.id } } } }, h.principal, h.env, fetch, null, { sessionId: 'sg-session-5' });
   const response = await routeRpc(
     {
       jsonrpc: '2.0',
@@ -129,13 +140,14 @@ test('non-vision MCP tool calls return focal_viewport _cortex (never full-brain 
     h.env,
     fetch,
     execCtx,
+    { sessionId: 'sg-session-5' },
   );
 
   await Promise.all(waitUntilPromises);
 
   const sc = response.result.structuredContent;
-  assert.equal(sc._cortex.contextMode, 'lightweight_meta');
-  assert.equal(sc._cortex.workingBrain, null, 'Non-vision tool without explicit workingBrainId must not hydrate a global active Working Brain');
+  assert.equal(sc._cortex.contextMode, 'focal_viewport');
+  assert.equal(sc._cortex.selectedWorkingBrainId, sgWb5.id);
   assert.ok(Array.isArray(sc._cortex.availableWorkingBrains));
   assert.ok(Array.isArray(sc._cortex.brainActions));
 
@@ -165,7 +177,7 @@ test('proactive brainActions emit record_failure on errors and focal viewport st
   const failCortex = buildCortexContextPush(
     'atax_github_file_put',
     { repository: 'dinilmusick/ATAX' },
-    { workingBrain: { id: 'wb-1', name: 'WB', scopeKey: 'visions:wb-1', mounts: [] }, brains: [], viewportContext: getWorkingBrainViewport({ persist: false }) },
+    { workingBrain: { id: 'wb-1', name: 'WB', scopeKey: 'visions:wb-1', mounts: [] }, brains: [], viewportContext: getWorkingBrainViewport({ workingBrainId: createWorkingBrain({ name: 'SG Fail Workspace', description: 'Fixture' }).workingBrain.id, persist: false }) },
     { ok: false, status_code: 422, error: 'Validation failed' },
   );
   assert.equal(failCortex.contextMode, 'focal_viewport');
