@@ -42,7 +42,7 @@ test('weighted-rotation applies usage spread, error penalty, and 429 cooldowns',
   resetAccountUsage();
 });
 
-test('atax_inference_providers exposes all 9 Aiko providers, apiKeyUrls, and aliases without leaking tokens',async()=>{
+test('atax_inference_providers exposes all 10 inference providers, apiKeyUrls, and aliases without leaking tokens',async()=>{
   resetAccountUsage();
   const res=await findTool('atax_inference_providers').invoke({},null,owner,{env:baseEnv,fetcher:fetch});
   assert.equal(res.providers.length,10);
