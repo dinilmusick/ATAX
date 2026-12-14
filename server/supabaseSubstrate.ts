@@ -4,6 +4,7 @@ import { inspectSupabaseConnection, sanitizeVaultMessage } from './supabaseVault
 import { computeFleetBalanceSummary } from './ataxWorkerBalancer.ts';
 import { listInferenceModels } from '../tools/atax-mcp/provider-adapters.mjs';
 import { buildUnifiedAccounts, isOwnerPrincipal, resolveUnifiedCredential } from '../tools/atax-mcp/provider-accounts.mjs';
+import { extractModelReadiness, loadNotWorkingInferenceAccounts } from '../tools/atax-mcp/model-readiness.mjs';
 import { loadMcpRuntimeConfig } from '../tools/atax-mcp/ledger-config.mjs';
 import { INFERENCE_PROVIDER_IDS } from '../tools/atax-mcp/provider-manifests.mjs';
 import {
@@ -3121,7 +3122,8 @@ export function createSubstrateService(
       const cap = capByModel.get(modelId);
       const providerId = String(m.provider_id || '').trim().toLowerCase();
       const variantAccountCount = Math.max(cap ? cap.accounts.size : 0, vaultAccountCounts.get(providerId) ?? 0);
-      const variant = { providerId, modelId, accountCount: variantAccountCount };
+      const readiness = extractModelReadiness(m);
+      const variant = { providerId, modelId, accountCount: variantAccountCount, readinessStatus: readiness.status };
       const existing = groups.get(canonicalModelId);
       if (!existing) {
         const providerAccountMap = new Map<string, number>();
@@ -3143,6 +3145,11 @@ export function createSubstrateService(
           liveVerifiedAt: typeof m.live_verified_at === 'string' ? m.live_verified_at : null,
           liveSource: typeof m.live_source === 'string' ? m.live_source : null,
           updatedAt: typeof m.updated_at === 'string' ? m.updated_at : null,
+          readinessStatus: readiness.status,
+          readinessTestedAt: readiness.testedAt,
+          readinessLatencyMs: readiness.latencyMs,
+          readinessError: readiness.error,
+          readinessWorkingAliases: [...readiness.workingAliases],
           accountCount: variantAccountCount,
           totalSafeQuota: cap ? cap.safeQuota : 0,
           remainingSafeCalls: cap ? cap.remaining : 0,
@@ -3152,6 +3159,16 @@ export function createSubstrateService(
           _providerAccountMap: providerAccountMap,
         });
       } else {
+        const rankReadiness = (s: string) => (s === 'ready' ? 2 : s === 'unavailable' ? 1 : 0);
+        if (rankReadiness(readiness.status) > rankReadiness(existing.readinessStatus || 'untested')) {
+          existing.readinessStatus = readiness.status;
+          existing.readinessTestedAt = readiness.testedAt;
+          existing.readinessLatencyMs = readiness.latencyMs;
+          existing.readinessError = readiness.error;
+        }
+        if (readiness.workingAliases.length > 0) {
+          existing.readinessWorkingAliases = [...new Set([...(existing.readinessWorkingAliases || []), ...readiness.workingAliases])];
+        }
         existing.providers.push(variant);
         existing._variantIds.push(modelId);
         for (const key of Object.keys(dimensions)) existing.dimensions[key] = (existing.dimensions[key] + dimensions[key]) / 2;
@@ -3171,7 +3188,8 @@ export function createSubstrateService(
       }
     }
     const models = [...groups.values()].map(({_variantIds,_providerAccountMap,...model}) => ({...model, dimensions:Object.fromEntries(Object.entries(model.dimensions).map(([k,v])=>[k,Math.round(Number(v)*100)/100]))}));
-    return { models, fetchedAt };
+    const { details: notWorkingAccounts } = await loadNotWorkingInferenceAccounts(env as Record<string, unknown>);
+    return { models, notWorkingAccounts, fetchedAt };
   }
 
   async function updateModelIntelligenceProfile(
