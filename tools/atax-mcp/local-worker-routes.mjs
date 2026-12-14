@@ -13,6 +13,7 @@
  */
 import { createLocalWorkerStore } from './local-worker-store.mjs';
 import { createRemoteControlStore, REMOTE_MESSAGE_TTL_DAYS } from './remote-control-store.mjs';
+import { listChatMentionModels, maybeInvokeMentionedModel } from './remote-messaging-llm.mjs';
 import { resolveVaultAccountForBroker } from './provider-accounts.mjs';
 import {
   extractVaultBindingsFromAppRow,
@@ -1532,19 +1533,68 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       });
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/local-workers/messages/models') {
+      const q = String(url.searchParams.get('q') || '').trim();
+      const limit = Number(url.searchParams.get('limit') || 60);
+      const result = await listChatMentionModels(env, fetcher, { query: q, limit });
+      return json({ ok: true, ...result });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/local-workers/messages/poll-vote') {
+      const body = await readJson(req);
+      const workerId = String(body.workerId || authResult.boundWorkerId || '').trim();
+      if (!workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(workerId);
+      const message = await controlStore.voteOnMessagePoll(workerId, body.messageId, {
+        pollId: body.pollId,
+        optionId: body.optionId,
+        voterId: String(body.voterId || `device:${workerId}`).trim(),
+        voterLabel: String(body.voterLabel || body.senderLabel || workerId).trim(),
+      });
+      return json({ ok: true, message });
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/local-workers/messages') {
       const body = await readJson(req);
       const workerId = String(body.workerId || authResult.boundWorkerId || '').trim();
       if (!workerId) return json({ error: 'workerId is required' }, 400);
       assertWorkerIdentity(workerId);
+      const extraMeta = body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata)
+        ? { ...body.metadata }
+        : {};
+      if (body.replyToMessageId) extraMeta.replyToMessageId = String(body.replyToMessageId).trim();
+      if (body.anchorMessageId) extraMeta.anchorMessageId = String(body.anchorMessageId).trim();
+      if (body.mentionModelId) {
+        extraMeta.mentionedModel = {
+          modelId: String(body.mentionModelId).trim(),
+          providerId: String(body.mentionProviderId || '').trim().toLowerCase() || undefined,
+        };
+      }
       const message = await controlStore.postMessage(workerId, {
         senderType: 'device_user',
         senderLabel: body.senderLabel || workerId,
         body: body.body,
-        contentFormat: body.contentFormat,
-        metadata: body.metadata && typeof body.metadata === 'object' ? body.metadata : {},
+        contentFormat: body.contentFormat || 'markdown',
+        metadata: extraMeta,
       });
-      return json({ ok: true, retentionDays: REMOTE_MESSAGE_TTL_DAYS, message });
+      const llmOutcome = await maybeInvokeMentionedModel({
+        env,
+        fetcher,
+        controlStore,
+        workerId,
+        triggerMessage: message,
+        mentionModelId: body.mentionModelId,
+        mentionProviderId: body.mentionProviderId,
+        anchorMessageId: body.anchorMessageId || body.replyToMessageId || message.id,
+      });
+      return json({
+        ok: true,
+        retentionDays: REMOTE_MESSAGE_TTL_DAYS,
+        message,
+        aiReply: llmOutcome.aiReply || null,
+        aiError: llmOutcome.error || null,
+        contextWindow: llmOutcome.contextWindow || null,
+      });
     }
 
     if (req.method === 'GET' && url.pathname === '/api/local-workers/android/commands') {
