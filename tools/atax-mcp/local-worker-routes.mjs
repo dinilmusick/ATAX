@@ -12,8 +12,13 @@
  * Runs identically on Cloudflare Workers (no Durable Objects required) and Node.js.
  */
 import { createLocalWorkerStore } from './local-worker-store.mjs';
-import { createRemoteControlStore, REMOTE_MESSAGE_TTL_DAYS } from './remote-control-store.mjs';
-import { listChatMentionModels, maybeInvokeMentionedModel } from './remote-messaging-llm.mjs';
+import { createRemoteControlStore, isGroupChannelId, REMOTE_MESSAGE_TTL_DAYS } from './remote-control-store.mjs';
+import {
+  listChatMentionModels,
+  listChatMentionsCatalog,
+  maybeInvokeMentionedModel,
+  resolveMessageEntityMentions,
+} from './remote-messaging-llm.mjs';
 import { resolveVaultAccountForBroker } from './provider-accounts.mjs';
 import {
   extractVaultBindingsFromAppRow,
@@ -1116,6 +1121,10 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       const discovered = await store.listFleetUrls();
       const initialFleetUrls = Array.from(new Set([...(selfOrigin ? [selfOrigin] : []), ...discovered]));
       const hasQueuedJob = await store.hasQueuedJob(workerId).catch(() => false);
+      const initialGroups = workerId
+        ? await controlStore.listChatGroups({ memberWorkerId: workerId }).catch(() => [])
+        : [];
+      const memberGroupIds = new Set(initialGroups.map((g) => g.groupId));
       const useRealtime = typeof env?.__ledgerDb?.openRealtimeChannel === 'function' && !env?.__localWorkerMemoryStore;
 
       let closed = false;
@@ -1227,14 +1236,40 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
               safeSend(encodeSse('android_app_install', rec));
               return;
             }
+            if (table === 'atax_remote_chat_groups') {
+              const gid = rec?.group_id || rec?.groupId || null;
+              const members = Array.isArray(rec?.member_worker_ids || rec?.memberWorkerIds)
+                ? (rec.member_worker_ids || rec.memberWorkerIds)
+                : [];
+              if (workerId && gid) {
+                if (change.eventType === 'DELETE' || !members.includes(workerId)) {
+                  memberGroupIds.delete(gid);
+                } else {
+                  memberGroupIds.add(gid);
+                }
+              }
+              if (!workerId || (gid && (members.includes(workerId) || change.eventType === 'DELETE'))) {
+                safeSend(encodeSse('chat_group_event', {
+                  eventType: change.eventType || 'UPDATE',
+                  groupId: gid,
+                  name: rec?.name || '',
+                  topic: rec?.topic || '',
+                  memberWorkerIds: members,
+                  ts: change.commitTimestamp || new Date().toISOString(),
+                }));
+              }
+              return;
+            }
             if (table === 'atax_remote_messages') {
               const msgWorkerId = rec?.worker_id || rec?.workerId || null;
-              if (workerId && msgWorkerId && msgWorkerId !== workerId) return;
+              if (workerId && msgWorkerId && msgWorkerId !== workerId && !memberGroupIds.has(msgWorkerId)) return;
               const meta = rec?.metadata && typeof rec.metadata === 'object' ? rec.metadata : {};
               const contentFormat = normalizeMessageContentFormat(rec?.content_format || rec?.contentFormat, meta);
               safeSend(encodeSse('remote_message', {
                 id: rec?.id || null,
                 workerId: msgWorkerId,
+                channelId: msgWorkerId,
+                isGroup: isGroupChannelId(msgWorkerId),
                 senderType: rec?.sender_type || rec?.senderType || 'mcp_agent',
                 senderLabel: rec?.sender_label || rec?.senderLabel || '',
                 body: rec?.body || '',
@@ -1284,7 +1319,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
           if (useRealtime) {
             try {
               realtimeSub = await env.__ledgerDb.openRealtimeChannel({
-                tables: ['atax_workers', 'atax_local_workers', 'atax_local_worker_jobs', 'atax_remote_configs', 'atax_remote_app_instances', 'atax_remote_messages', 'atax_remote_android_commands'],
+                tables: ['atax_workers', 'atax_local_workers', 'atax_local_worker_jobs', 'atax_remote_configs', 'atax_remote_app_instances', 'atax_remote_messages', 'atax_remote_chat_groups', 'atax_remote_android_commands'],
                 onOpen: () => {
                   safeSend(encodeSse('connected', {
                     mode: 'supabase_realtime',
@@ -1517,8 +1552,46 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       });
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/local-workers/chat-groups') {
+      const workerId = String(url.searchParams.get('workerId') || authResult.boundWorkerId || '').trim();
+      if (workerId) assertWorkerIdentity(workerId);
+      const limit = Number(url.searchParams.get('limit') || 100);
+      const groups = await controlStore.listChatGroups({
+        memberWorkerId: workerId || null,
+        limit,
+      });
+      return json({
+        ok: true,
+        workerId: workerId || null,
+        count: groups.length,
+        groups,
+      });
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/local-workers/messages') {
       const workerId = String(url.searchParams.get('workerId') || authResult.boundWorkerId || '').trim();
+      const groupId = String(url.searchParams.get('groupId') || url.searchParams.get('channelId') || '').trim();
+      if (groupId && isGroupChannelId(groupId)) {
+        if (workerId) assertWorkerIdentity(workerId);
+        const group = await controlStore.getChatGroup(groupId);
+        if (!group) return json({ error: `Chat group "${groupId}" not found` }, 404);
+        const callerWorker = workerId || authResult.boundWorkerId || '';
+        if (callerWorker && !group.memberWorkerIds.includes(callerWorker)) {
+          return json({ error: 'Remote worker is not a member of this group chat' }, 403);
+        }
+        const limit = Number(url.searchParams.get('limit') || 100);
+        const since = url.searchParams.get('since') || null;
+        const messages = await controlStore.listMessages(groupId, { limit, since });
+        return json({
+          ok: true,
+          workerId: groupId,
+          channelId: groupId,
+          group,
+          retentionDays: REMOTE_MESSAGE_TTL_DAYS,
+          count: messages.length,
+          messages,
+        });
+      }
       if (!workerId) return json({ error: 'workerId is required' }, 400);
       assertWorkerIdentity(workerId);
       const limit = Number(url.searchParams.get('limit') || 100);
@@ -1527,6 +1600,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       return json({
         ok: true,
         workerId,
+        channelId: workerId,
         retentionDays: REMOTE_MESSAGE_TTL_DAYS,
         count: messages.length,
         messages,
@@ -1540,16 +1614,35 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       return json({ ok: true, ...result });
     }
 
+    if (req.method === 'GET' && url.pathname === '/api/local-workers/messages/mentions') {
+      const q = String(url.searchParams.get('q') || '').trim();
+      const kind = String(url.searchParams.get('kind') || '').trim() || null;
+      const limit = Number(url.searchParams.get('limit') || 120);
+      const result = await listChatMentionsCatalog(env, fetcher, { query: q, kind, limit });
+      return json({ ok: true, ...result });
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/local-workers/messages/poll-vote') {
       const body = await readJson(req);
       const workerId = String(body.workerId || authResult.boundWorkerId || '').trim();
-      if (!workerId) return json({ error: 'workerId is required' }, 400);
-      assertWorkerIdentity(workerId);
-      const message = await controlStore.voteOnMessagePoll(workerId, body.messageId, {
+      const groupId = String(body.groupId || body.channelId || '').trim();
+      const targetChannelId = groupId && isGroupChannelId(groupId) ? groupId : workerId;
+      if (!targetChannelId) return json({ error: 'workerId or groupId is required' }, 400);
+      if (workerId) assertWorkerIdentity(workerId);
+      if (isGroupChannelId(targetChannelId)) {
+        const group = await controlStore.getChatGroup(targetChannelId);
+        if (!group) return json({ error: `Chat group "${targetChannelId}" not found` }, 404);
+        const callerWorker = workerId || authResult.boundWorkerId || '';
+        if (callerWorker && !group.memberWorkerIds.includes(callerWorker)) {
+          return json({ error: 'Remote worker is not a member of this group chat' }, 403);
+        }
+      }
+      const voterWorker = workerId || authResult.boundWorkerId || targetChannelId;
+      const message = await controlStore.voteOnMessagePoll(targetChannelId, body.messageId, {
         pollId: body.pollId,
         optionId: body.optionId,
-        voterId: String(body.voterId || `device:${workerId}`).trim(),
-        voterLabel: String(body.voterLabel || body.senderLabel || workerId).trim(),
+        voterId: String(body.voterId || `device:${voterWorker}`).trim(),
+        voterLabel: String(body.voterLabel || body.senderLabel || voterWorker).trim(),
       });
       return json({ ok: true, message });
     }
@@ -1557,22 +1650,48 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
     if (req.method === 'POST' && url.pathname === '/api/local-workers/messages') {
       const body = await readJson(req);
       const workerId = String(body.workerId || authResult.boundWorkerId || '').trim();
-      if (!workerId) return json({ error: 'workerId is required' }, 400);
-      assertWorkerIdentity(workerId);
+      const groupId = String(body.groupId || body.channelId || '').trim();
+      const isGroupTarget = Boolean(groupId && isGroupChannelId(groupId));
+      const targetChannelId = isGroupTarget ? groupId : workerId;
+      if (!targetChannelId) return json({ error: 'workerId or groupId is required' }, 400);
+      if (workerId) assertWorkerIdentity(workerId);
+      let groupInfo = null;
+      if (isGroupTarget) {
+        groupInfo = await controlStore.getChatGroup(groupId);
+        if (!groupInfo) return json({ error: `Chat group "${groupId}" not found` }, 404);
+        const callerWorker = workerId || authResult.boundWorkerId || '';
+        if (callerWorker && !groupInfo.memberWorkerIds.includes(callerWorker)) {
+          return json({ error: 'Remote worker is not a member of this group chat' }, 403);
+        }
+      }
       const extraMeta = body.metadata && typeof body.metadata === 'object' && !Array.isArray(body.metadata)
         ? { ...body.metadata }
         : {};
       if (body.replyToMessageId) extraMeta.replyToMessageId = String(body.replyToMessageId).trim();
       if (body.anchorMessageId) extraMeta.anchorMessageId = String(body.anchorMessageId).trim();
+      if (isGroupTarget) {
+        extraMeta.groupId = groupId;
+        extraMeta.groupName = groupInfo?.name || groupId;
+        if (workerId) extraMeta.senderWorkerId = workerId;
+      }
       if (body.mentionModelId) {
         extraMeta.mentionedModel = {
           modelId: String(body.mentionModelId).trim(),
           providerId: String(body.mentionProviderId || '').trim().toLowerCase() || undefined,
         };
       }
-      const message = await controlStore.postMessage(workerId, {
+      const mentionedEntities = await resolveMessageEntityMentions(
+        env,
+        fetcher,
+        body.body,
+        Array.isArray(body.mentionedEntities) ? body.mentionedEntities : extraMeta.mentionedEntities
+      );
+      if (mentionedEntities.length > 0) {
+        extraMeta.mentionedEntities = mentionedEntities;
+      }
+      const message = await controlStore.postMessage(targetChannelId, {
         senderType: 'device_user',
-        senderLabel: body.senderLabel || workerId,
+        senderLabel: body.senderLabel || workerId || 'ATAX Remote',
         body: body.body,
         contentFormat: body.contentFormat || 'markdown',
         metadata: extraMeta,
@@ -1581,16 +1700,19 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         env,
         fetcher,
         controlStore,
-        workerId,
+        workerId: targetChannelId,
         triggerMessage: message,
         mentionModelId: body.mentionModelId,
         mentionProviderId: body.mentionProviderId,
         anchorMessageId: body.anchorMessageId || body.replyToMessageId || message.id,
+        mentionedEntities,
+        groupInfo,
       });
       return json({
         ok: true,
         retentionDays: REMOTE_MESSAGE_TTL_DAYS,
         message,
+        mentionedEntities,
         aiReply: llmOutcome.aiReply || null,
         aiError: llmOutcome.error || null,
         contextWindow: llmOutcome.contextWindow || null,
