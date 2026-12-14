@@ -103,6 +103,15 @@ test('Multiple named Working Brains: bind per-client sessions, isolate mounts, a
   assert.equal(wb1.description, 'Recovering the KONE live music performance platform');
   assert.equal(wb2.name, 'ULTRST Armada');
 
+  // Resource reads are session-bound, and the visual/state resource exposes metadata only.
+  const unselectedResource = await rpc(handler, 'resources/read', { uri: 'atax://visual/state' }, 'unselected-client');
+  assert.equal(unselectedResource.error?.data?.code, 'WORKING_BRAIN_SELECTION_REQUIRED');
+  const selectedResource = await rpc(handler, 'resources/read', { uri: 'atax://visual/state' }, 'client-kone');
+  const selectedVisualState = JSON.parse(selectedResource.result.contents[0].text);
+  assert.equal(selectedVisualState.selectedWorkingBrainId, wb1.id);
+  assert.equal(selectedVisualState.contextMode, 'lazy');
+  assert.equal('stickyNotes' in selectedVisualState, false);
+
   // Create Persistent Brains inside their respective selected sessions.
   const ltAudio = (await callModule(handler, 'atax_module_visions', 'atax_visual_brain_create', {
     name: 'Audio Engine',
