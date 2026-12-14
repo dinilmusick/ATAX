@@ -948,6 +948,8 @@ async function routeRpc(msg,principal,env,fetcher,ctx=null,rpcOptions={}){
     if(!canonicalOwner(principal,env)||!allowedScope(principal,'atax:read'))return err(id,-32003,'Canonical ATAX owner and read scope required');
     try {
       const db=supabase(env,fetcher);
+      const sessionId = rpcOptions?.sessionId || null;
+      const selectedWorkingBrain = await workingBrainSessionService.resolve({ principal, sessionId, db });
       let result;
       if(params.uri==='atax://context/overview')result=await db.rpc('agent_context_overview',{});
       else if(params.uri==='atax://goals/overview')result=await db.rpc('goal_ledger_overview',{tags_in:null});
@@ -957,10 +959,27 @@ async function routeRpc(msg,principal,env,fetcher,ctx=null,rpcOptions={}){
       else if(params.uri==='atax://guides/github-workflows')result=githubGuide;
       else if(params.uri==='atax://guides/theme-packs')result=THEME_PACK_GUIDE;
       else if(params.uri==='atax://skills/catalog')result=await db.request('skills?select=id,slug,name,description,status,current_version_id&status=eq.active&limit=200');
-      else if(params.uri==='atax://visual/state')result=getVisualState();
+      else if(params.uri==='atax://visual/state') {
+        const selected = getWorkingBrain(selectedWorkingBrain.workingBrainId);
+        result = {
+          selectedWorkingBrainId: selected.id,
+          contextMode: 'lazy',
+          workingBrain: {
+            id: selected.id,
+            name: selected.name,
+            description: selected.description,
+            scopeKey: selected.scopeKey,
+            mounts: selected.mounts || [],
+            updatedAt: selected.updatedAt,
+          },
+          nextStep: 'Use atax_context_get with an action reference when full focal context is needed; do not request the full visual store.',
+        };
+      }
       else if(params.uri==='atax://visual/summary'){
         const vState=getVisualState();
         result={
+          selectedWorkingBrainId: selectedWorkingBrain.workingBrainId,
+          contextMode: 'summary_only',
           updatedAt:vState.updatedAt,
           stickyNotesCount:vState.stickyNotes.length,
           groupBoxesCount:vState.groupBoxes.length,
@@ -982,7 +1001,12 @@ async function routeRpc(msg,principal,env,fetcher,ctx=null,rpcOptions={}){
       else if(/^atax:\/\/skills\/[a-z0-9-]+$/.test(params.uri))result=await db.skill(params.uri.slice('atax://skills/'.length));
       else return err(id,-32002,'Unknown resource URI');
       return ok(id,{contents:[{uri:params.uri,mimeType:'application/json',text:JSON.stringify(result)}]});
-    }catch{return err(id,-32001,'Canonical resource denied or unavailable');}
+    }catch(error){
+      if (error instanceof WorkingBrainSessionError) {
+        return err(id, -32003, error.message, { code: error.code, ...(error.details || {}) });
+      }
+      return err(id,-32001,'Canonical resource denied or unavailable');
+    }
   }
   if(msg.method==='prompts/list')return ok(id,{prompts:canonicalOwner(principal,env)?[
     {name:'atax-introduction',description:'Orient an agent to ATAX strategic planning, graph navigation and on-demand preemptive guidance',arguments:[]},
