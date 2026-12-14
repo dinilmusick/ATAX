@@ -136,16 +136,18 @@ test('headerless OAuth MCP clients receive stable principal-plus-client scoped W
     create:{name:'Gemini Headerless Session Test',description:'Verifies OAuth-derived session identity without transport headers',domain_tags:['gemini','session-bootstrap']},
   });
   assert.equal(selected.isError,undefined,JSON.stringify(selected));
-  const selectedText=JSON.stringify(selected);
-  const selectedId=selectedText.match(/working-[a-z0-9-]+/)?.[0];
+  const selectedResult=selected.structuredContent?.result || selected;
+  const selectedId=selectedResult.session_binding?.working_brain_id || selectedResult.working_brain?.id;
   assert.ok(selectedId,'Selection response must return the created Working Brain ID');
 
   const after=await callWithoutSessionHeaders(geminiToken,'atax_session_brain_options');
   assert.equal(after.isError,undefined);
-  assert.ok(JSON.stringify(after).includes(selectedId),'The same OAuth client must recover its durable session binding');
+  const afterResult=after.structuredContent?.result || after;
+  assert.equal(afterResult.selected_working_brain_id,selectedId,'The same OAuth client must recover its durable session binding');
 
   const otherClientToken=await jwt({azp:'different-headerless-client'});
   const otherClient=await callWithoutSessionHeaders(otherClientToken,'atax_session_brain_options');
   assert.equal(otherClient.isError,undefined);
-  assert.ok(!JSON.stringify(otherClient).includes(selectedId),'A different OAuth client must not inherit the first client selection');
+  const otherClientResult=otherClient.structuredContent?.result || otherClient;
+  assert.equal(otherClientResult.selected_working_brain_id,null,'A different OAuth client must not inherit the first client selection');
 });
