@@ -82,10 +82,11 @@ test('Multiple named persistent Working Brains: create, list, update, select by 
   assert.equal(wb1Res.created, true);
   assert.equal(wb1Res.workingBrain.name, 'KONE Live Performance');
   assert.equal(wb1Res.workingBrain.description, 'Recovering the KONE live music performance platform');
-  assert.equal(wb1Res.activeWorkingBrainId, wb1Res.workingBrain.id);
+  assert.equal(wb1Res.activeWorkingBrainId, undefined);
 
-  // Mount ltAudio into KONE Live Performance
+  // Mount ltAudio into KONE Live Performance (explicit workingBrainId)
   await callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_mount', {
+    workingBrainId: wb1Res.workingBrain.id,
     brain_id: ltAudio.id,
   });
 
@@ -96,10 +97,11 @@ test('Multiple named persistent Working Brains: create, list, update, select by 
     tags: ['ultrst', 'libraries'],
   })).structuredContent.result;
   assert.equal(wb2Res.created, true);
-  assert.equal(wb2Res.activeWorkingBrainId, wb2Res.workingBrain.id);
+  assert.equal(wb2Res.activeWorkingBrainId, undefined);
 
-  // Mount ltWeb into ULTRST Armada
+  // Mount ltWeb into ULTRST Armada (explicit workingBrainId)
   await callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_mount', {
+    workingBrainId: wb2Res.workingBrain.id,
     brain_id: ltWeb.id,
   });
 

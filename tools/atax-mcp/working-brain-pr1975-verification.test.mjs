@@ -1,0 +1,257 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { createHandler as createRuntimeHandler } from './worker.mjs';
+import { resetVisualState } from './visual-store.mjs';
+import { callInferenceProvider, inferenceTools } from './inference-tools.mjs';
+import { resetAccountUsage } from './weighted-rotation.mjs';
+import { agentBridgeTools } from './agent-bridge-tools.mjs';
+
+const token = 'pr1975-verification-token-987654';
+const tokenSha = createHash('sha256').update(token).digest('hex');
+
+const baseEnv = {
+  SUPABASE_URL: 'https://vcaerawuwffziufvpbvw.supabase.co',
+  SUPABASE_SERVICE_ROLE_KEY: 'test-fixture-value',
+  MCP_SHARED_TOKEN_SHA256: tokenSha,
+  MCP_SHARED_SUBJECT: 'pr1975-owner',
+  MCP_SHARED_SCOPES: 'atax:read atax:write',
+};
+
+function createTestHandler(extraEnv = {}) {
+  const ledger = {
+    rpc: async (name) => {
+      if (name === 'atax_work_node_query_graph_v1') return { nodes: [], sockets: [], metrics: {} };
+      return { ok: true, rpc: name };
+    },
+    request: async () => [],
+  };
+  return createRuntimeHandler(fetch, async (e) => ({ ...e, ...extraEnv, __ledgerDb: ledger }));
+}
+
+async function callModule(handler, moduleTool, operation, input = {}, { sessionId = null, env = baseEnv } = {}) {
+  const headers = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+    ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
+  };
+  const res = await handler(
+    new Request('https://atax.example/mcp', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: moduleTool, arguments: { operation, input } },
+      }),
+    }),
+    env,
+  );
+  const payload = await res.json();
+  return payload.result;
+}
+
+test('Missing workingBrainId returns structured WORKING_BRAIN_SELECTION_REQUIRED across brain-scoped MCP tools', async () => {
+  resetVisualState('all');
+  const handler = createTestHandler({
+    __ataxAgentBridge: {
+      listAgents: async () => [{ id: 'agent-live-1', status: 'online', online: true }],
+      sendMessage: async () => ({ accepted: true }),
+    },
+  });
+
+  // Create a Long-Term Brain so mount/unmount test missing workingBrainId (not missing brain_id)
+  const lt = (await callModule(handler, 'atax_module_visions', 'atax_visual_brain_create', {
+    name: 'Core Docs',
+    description: 'Docs preset',
+  })).structuredContent.result.brain;
+
+  const missingChecks = [
+    ['atax_module_visions', 'atax_visual_brain_working_get', {}],
+    ['atax_module_visions', 'atax_visual_brain_viewport_get', {}],
+    ['atax_module_visions', 'atax_visual_brain_working_mount', { brain_id: lt.id }],
+    ['atax_module_visions', 'atax_visual_brain_working_unmount', { brain_id: lt.id }],
+    ['atax_module_visions', 'atax_visual_brain_working_mask_upsert', { anchor_tags: ['mcp'] }],
+    ['atax_module_visions', 'atax_visual_brain_working_route', { tags: ['mcp'] }],
+    ['atax_module_visions', 'atax_context_get', { query: 'How do Working Brains work?' }],
+    ['atax_module_workers', 'atax_agent_message', { agentId: 'agent-live-1', message: 'Hello agent' }],
+  ];
+
+  for (const [mod, op, input] of missingChecks) {
+    const res = await callModule(handler, mod, op, input);
+    assert.equal(res.isError, true, `${op} must return isError=true when workingBrainId is missing`);
+    assert.equal(
+      res.structuredContent?.error?.code,
+      'WORKING_BRAIN_SELECTION_REQUIRED',
+      `${op} must return WORKING_BRAIN_SELECTION_REQUIRED`,
+    );
+  }
+
+  // Unknown Working Brain ID must fail closed with WORKING_BRAIN_NOT_FOUND
+  const unknownRes = await callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_get', {
+    workingBrainId: 'wb-does-not-exist-999',
+  });
+  assert.equal(unknownRes.isError, true);
+  assert.equal(unknownRes.structuredContent?.error?.code, 'WORKING_BRAIN_NOT_FOUND');
+
+  resetVisualState('all');
+});
+
+test('Two concurrent MCP clients operate on two distinct Working Brains with complete isolation', async () => {
+  resetVisualState('all');
+  const deliveredMessages = [];
+  const handler = createTestHandler({
+    __ataxAgentBridge: {
+      listAgents: async () => [{ id: 'agent-alpha', status: 'online', online: true }],
+      sendMessage: async (msg) => {
+        deliveredMessages.push(msg);
+        return { accepted: true };
+      },
+    },
+  });
+
+  const ltA = (await callModule(handler, 'atax_module_visions', 'atax_visual_brain_create', {
+    name: 'Preset Alpha',
+    description: 'Alpha domain',
+    tags: ['alpha'],
+  })).structuredContent.result.brain;
+
+  const ltB = (await callModule(handler, 'atax_module_visions', 'atax_visual_brain_create', {
+    name: 'Preset Beta',
+    description: 'Beta domain',
+    tags: ['beta'],
+  })).structuredContent.result.brain;
+
+  // Create two Working Brains concurrently — neither becomes globally active
+  const [wbARes, wbBRes] = await Promise.all([
+    callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_create', {
+      name: 'Client Alpha Workspace',
+      description: 'Alpha work',
+    }, { sessionId: 'mcp-client-alpha' }),
+    callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_create', {
+      name: 'Client Beta Workspace',
+      description: 'Beta work',
+    }, { sessionId: 'mcp-client-beta' }),
+  ]);
+
+  const wbAId = wbARes.structuredContent.result.workingBrain.id;
+  const wbBId = wbBRes.structuredContent.result.workingBrain.id;
+  assert.notEqual(wbAId, wbBId);
+  assert.equal(wbARes.structuredContent.result.activeWorkingBrainId, undefined);
+  assert.equal(wbBRes.structuredContent.result.activeWorkingBrainId, undefined);
+
+  // Concurrently mount different Persistent Brains & message agents on each Working Brain
+  const [mountA, mountB, msgA, msgB] = await Promise.all([
+    callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_mount', {
+      workingBrainId: wbAId,
+      brain_id: ltA.id,
+      op: 'add',
+    }, { sessionId: 'mcp-client-alpha' }),
+    callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_mount', {
+      workingBrainId: wbBId,
+      brain_id: ltB.id,
+      op: 'add',
+    }, { sessionId: 'mcp-client-beta' }),
+    callModule(handler, 'atax_module_workers', 'atax_agent_message', {
+      agentId: 'agent-alpha',
+      workingBrainId: wbAId,
+      message: 'Alpha task',
+      correlationId: 'corr-alpha-1',
+    }, { sessionId: 'mcp-client-alpha' }),
+    callModule(handler, 'atax_module_workers', 'atax_agent_message', {
+      agentId: 'agent-alpha',
+      workingBrainId: wbBId,
+      message: 'Beta task',
+      correlationId: 'corr-beta-1',
+    }, { sessionId: 'mcp-client-beta' }),
+  ]);
+
+  assert.equal(mountA.structuredContent.result.workingBrain.id, wbAId);
+  assert.equal(mountB.structuredContent.result.workingBrain.id, wbBId);
+  assert.equal(msgA.structuredContent.result.correlationId, 'corr-alpha-1');
+  assert.equal(msgB.structuredContent.result.correlationId, 'corr-beta-1');
+
+  // Verify strict isolation of mounts and delivered messages
+  const [getA, getB] = await Promise.all([
+    callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_get', { workingBrainId: wbAId }, { sessionId: 'mcp-client-alpha' }),
+    callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_get', { workingBrainId: wbBId }, { sessionId: 'mcp-client-beta' }),
+  ]);
+  assert.deepEqual(getA.structuredContent.result.workingBrain.mounts.map((m) => m.brainId), [ltA.id]);
+  assert.deepEqual(getB.structuredContent.result.workingBrain.mounts.map((m) => m.brainId), [ltB.id]);
+
+  const alphaDelivery = deliveredMessages.find((m) => m.correlationId === 'corr-alpha-1');
+  const betaDelivery = deliveredMessages.find((m) => m.correlationId === 'corr-beta-1');
+  assert.equal(alphaDelivery.workingBrainId, wbAId);
+  assert.equal(alphaDelivery.sessionId, 'mcp-client-alpha');
+  assert.equal(betaDelivery.workingBrainId, wbBId);
+  assert.equal(betaDelivery.sessionId, 'mcp-client-beta');
+
+  resetVisualState('all');
+});
+
+test('Agent bridge enforces bounded timeout and correlation IDs', async () => {
+  const msgTool = agentBridgeTools.find((t) => t.name === 'atax_agent_message');
+  await assert.rejects(
+    msgTool.invoke(
+      { agentId: 'slow-agent', message: 'Ping', workingBrainId: 'wb-1', timeoutMs: 1000 },
+      null,
+      { id: 'owner' },
+      {
+        env: {
+          __ataxAgentBridge: {
+            sendMessage: () => new Promise((resolve) => setTimeout(() => resolve({ accepted: true }), 2500)),
+          },
+        },
+      },
+    ),
+    (err) => err.code === 'AGENT_MESSAGE_TIMEOUT',
+  );
+});
+
+test('Cloudflare provider composes PR #1974 multi-message/toolCalls with AI Gateway and neuron-vs-token separation', async () => {
+  resetAccountUsage();
+  const bindingCalls = [];
+  const env = {
+    ...baseEnv,
+    CLOUDFLARE_AI_GATEWAY_ID: 'atax-prod-gw',
+    AI: {
+      run: async (model, payload, options) => {
+        bindingCalls.push({ model, payload, options });
+        return {
+          response: '',
+          tool_calls: [{ id: 'cf_tc_1', name: 'atax_visual_brain_working_list', arguments: {} }],
+          usage: { prompt_tokens: 42, completion_tokens: 18 },
+        };
+      },
+    },
+  };
+
+  const out = await callInferenceProvider(
+    { providerId: 'cloudflare', alias: 'WORKERS_AI', source: 'workers_ai_binding', token: null },
+    {
+      model: '@cf/meta/llama-3.1-8b-instruct',
+      system: 'Be concise.',
+      messages: [{ role: 'user', content: 'List Working Brains.' }],
+      tools: [{ name: 'atax_visual_brain_working_list', description: 'List Working Brains', inputSchema: { type: 'object', properties: {} } }],
+    },
+    fetch,
+    env,
+  );
+
+  assert.equal(bindingCalls.length, 1);
+  assert.deepEqual(bindingCalls[0].options, { gateway: { id: 'atax-prod-gw' } });
+  assert.equal(out.toolCalls.length, 1);
+  assert.equal(out.toolCalls[0].name, 'atax_visual_brain_working_list');
+  // Tokens must NOT be falsely reported as Cloudflare neurons
+  assert.equal(out.inputTokens, 42);
+  assert.equal(out.outputTokens, 18);
+  assert.equal(out.quotaUnit, 'neurons');
+  assert.equal(out.neuronUsage, null);
+  assert.equal(out.quotaUsage, null);
+  assert.equal(out.gatewayId, 'atax-prod-gw');
+
+  // Verify PR #1974 atax_inference_models_test is registered alongside PR #1975 tools
+  assert.ok(inferenceTools.some((t) => t.name === 'atax_inference_models_test'));
+  resetAccountUsage();
+});

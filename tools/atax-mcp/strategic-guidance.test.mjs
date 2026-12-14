@@ -134,10 +134,9 @@ test('non-vision MCP tool calls return focal_viewport _cortex (never full-brain 
   await Promise.all(waitUntilPromises);
 
   const sc = response.result.structuredContent;
-  assert.equal(sc._cortex.contextMode, 'focal_viewport');
-  assert.ok(sc._cortex.workingBrain.viewport, 'Non-vision tool must surface focal viewport');
-  assert.equal(sc._cortex.workingBrain.activeMemories, undefined, 'Full-brain activeMemories dump must not exist');
-  assert.equal(sc._cortex.workingBrain.activeVisions, undefined, 'Full-brain activeVisions dump must not exist');
+  assert.equal(sc._cortex.contextMode, 'lightweight_meta');
+  assert.equal(sc._cortex.workingBrain, null, 'Non-vision tool without explicit workingBrainId must not hydrate a global active Working Brain');
+  assert.ok(Array.isArray(sc._cortex.availableWorkingBrains));
   assert.ok(Array.isArray(sc._cortex.brainActions));
 
   // Action-aware _guidance must NOT fall back to generic atax_query_graph

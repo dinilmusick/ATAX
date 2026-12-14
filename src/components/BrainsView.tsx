@@ -18,6 +18,7 @@ import { VisionsGoalsGraphView } from './VisionsGoalsGraphView';
 import { WorkingBrainMixerPanel } from './WorkingBrainMixerPanel';
 import type { BrainDistortionMask, BrainGraphRecord, BrainMountOp } from '../types/substrate';
 import { Button } from './ui/Button';
+import { WorkingBrainsPanel } from './WorkingBrainsPanel';
 
 interface BrainSummaryRecord extends BrainGraphRecord {
   stickyNoteCount?: number;
@@ -63,6 +64,8 @@ export interface BrainsViewProps {
 export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps) {
   const [brains, setBrains] = useState<BrainSummaryRecord[]>([FALLBACK_DEFAULT_BRAIN]);
   const [workingBrain, setWorkingBrain] = useState<BrainSummaryRecord>(FALLBACK_WORKING_BRAIN);
+  const [workingBrains, setWorkingBrains] = useState<BrainSummaryRecord[]>([FALLBACK_WORKING_BRAIN]);
+  const [workingBrainsLoading, setWorkingBrainsLoading] = useState(false);
   const [history, setHistory] = useState<BrainSummaryRecord[]>([]);
   const [showHistory, setShowHistory] = useState(false);
   const [showMixer, setShowMixer] = useState(false);
@@ -79,8 +82,20 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
   const [newColor, setNewColor] = useState(BRAIN_ACCENT_SWATCHES[1]);
   const [error, setError] = useState<string | null>(null);
 
+  const syncUpdatedWorkingBrain = useCallback((updated: BrainSummaryRecord) => {
+    setWorkingBrain(updated);
+    setWorkingBrains((prev) => {
+      const idx = prev.findIndex((b) => b.id === updated.id);
+      if (idx === -1) return [...prev, updated];
+      const next = [...prev];
+      next[idx] = updated;
+      return next;
+    });
+  }, []);
+
   const loadBrains = useCallback(async () => {
     onLoadingChange?.(true);
+    setWorkingBrainsLoading(true);
     setError(null);
     try {
       const res = await fetch('/api/domain-space/brains');
@@ -91,15 +106,22 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
       } else {
         setBrains([FALLBACK_DEFAULT_BRAIN]);
       }
-      if (data?.workingBrain) {
-        setWorkingBrain(data.workingBrain);
-      }
+      const nextWorkingList: BrainSummaryRecord[] = Array.isArray(data?.workingBrains)
+        ? (data.workingBrains.length ? data.workingBrains : (data?.workingBrain ? [data.workingBrain] : []))
+        : (data?.workingBrain ? [data.workingBrain] : []);
+      setWorkingBrains(nextWorkingList);
+      setWorkingBrain((prev) => {
+        const preserved = nextWorkingList.find((b) => b.id === prev.id);
+        return preserved || nextWorkingList[0] || data?.workingBrain || FALLBACK_WORKING_BRAIN;
+      });
       if (Array.isArray(data?.history)) {
         setHistory(data.history);
       }
-    } catch {
+    } catch (err) {
       setBrains((prev) => (prev.length > 0 ? prev : [FALLBACK_DEFAULT_BRAIN]));
+      setError(err instanceof Error ? err.message : 'Unable to load Brains');
     } finally {
+      setWorkingBrainsLoading(false);
       onLoadingChange?.(false);
     }
   }, [onLoadingChange]);
@@ -107,6 +129,57 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
   useEffect(() => {
     void loadBrains();
   }, [loadBrains, refreshTick]);
+
+  useEffect(() => {
+    const refreshOnFocus = () => { void loadBrains(); };
+    window.addEventListener('focus', refreshOnFocus);
+    return () => window.removeEventListener('focus', refreshOnFocus);
+  }, [loadBrains]);
+
+  // This is a local UI view choice only. Working Brains are independent peers;
+  // there is no globally active/authoritative Working Brain to mutate.
+  const handleSelectWorkingBrain = async (workingBrainId: string) => {
+    const selected = workingBrains.find((brain) => brain.id === workingBrainId);
+    if (!selected) {
+      setError('Working Brain is no longer in the current collection. Refresh and try again.');
+      return;
+    }
+    setWorkingBrain(selected);
+    setError(null);
+  };
+
+  const handleCreateWorkingBrain = async (input: { name: string; description: string; tags?: string[] }) => {
+    setError(null);
+    const res = await fetch('/api/domain-space/brains/working/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...input, select: false }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to create Working Brain');
+    if (Array.isArray(data?.workingBrains)) setWorkingBrains(data.workingBrains);
+    else await loadBrains();
+  };
+
+  const handleUpdateWorkingBrain = async (
+    id: string,
+    patch: { name?: string; description?: string; tags?: string[] },
+  ) => {
+    setError(null);
+    const res = await fetch('/api/domain-space/brains/working/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workingBrainId: id, ...patch }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to update Working Brain');
+    if (Array.isArray(data?.workingBrains)) {
+      setWorkingBrains(data.workingBrains);
+    }
+    if (data?.workingBrain && data.workingBrain.id === workingBrain.id) {
+      setWorkingBrain(data.workingBrain);
+    }
+  };
 
   const handleCreateBrain = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -179,11 +252,11 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
       const res = await fetch('/api/domain-space/brains/working/mount', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ brainId, op, weight }),
+        body: JSON.stringify({ workingBrainId: workingBrain.id, brainId, op, weight }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Failed to mount Brain');
-      if (data?.workingBrain) setWorkingBrain(data.workingBrain);
+      if (data?.workingBrain) syncUpdatedWorkingBrain(data.workingBrain);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to mount Brain');
     }
@@ -196,11 +269,11 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
       const res = await fetch('/api/domain-space/brains/working/unmount', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ brainId }),
+        body: JSON.stringify({ workingBrainId: workingBrain.id, brainId }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Failed to unmount Brain');
-      if (data?.workingBrain) setWorkingBrain(data.workingBrain);
+      if (data?.workingBrain) syncUpdatedWorkingBrain(data.workingBrain);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to unmount Brain');
     }
@@ -212,11 +285,11 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
       const res = await fetch('/api/domain-space/brains/working/masks', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(mask),
+        body: JSON.stringify({ ...mask, workingBrainId: workingBrain.id }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Failed to save mask');
-      if (data?.workingBrain) setWorkingBrain(data.workingBrain);
+      if (data?.workingBrain) syncUpdatedWorkingBrain(data.workingBrain);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to save semantic zone mask');
     }
@@ -225,12 +298,12 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
   const handleDeleteMask = async (maskId: string) => {
     setError(null);
     try {
-      const res = await fetch(`/api/domain-space/brains/working/masks/${encodeURIComponent(maskId)}`, {
+      const res = await fetch(`/api/domain-space/brains/working/masks/${encodeURIComponent(maskId)}?workingBrainId=${encodeURIComponent(workingBrain.id)}`, {
         method: 'DELETE',
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Failed to delete mask');
-      if (data?.workingBrain) setWorkingBrain(data.workingBrain);
+      if (data?.workingBrain) syncUpdatedWorkingBrain(data.workingBrain);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to delete semantic zone mask');
     }
@@ -243,11 +316,11 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
       const res = await fetch('/api/domain-space/brains/working/eject', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ workingBrainId: workingBrain.id }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Failed to eject Working Brain');
-      if (data?.workingBrain) setWorkingBrain(data.workingBrain);
+      if (data?.workingBrain) syncUpdatedWorkingBrain(data.workingBrain);
       if (Array.isArray(data?.history)) setHistory(data.history);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to eject Working Brain');
@@ -264,6 +337,7 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          workingBrainId: workingBrain.id,
           name: trimmed,
           description: promoteDesc.trim(),
           isGuardrail: promoteIsGuardrail,
@@ -288,11 +362,11 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
       const res = await fetch('/api/domain-space/brains/working/route', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ autoMountMode: mode }),
+        body: JSON.stringify({ workingBrainId: workingBrain.id, autoMountMode: mode }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Failed to update Brain Router mode');
-      if (data?.workingBrain) setWorkingBrain(data.workingBrain);
+      if (data?.workingBrain) syncUpdatedWorkingBrain(data.workingBrain);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to update Brain Router mode');
     }
@@ -306,7 +380,7 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
       const res = await fetch('/api/domain-space/brains/working/consolidate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ targetBrainId }),
+        body: JSON.stringify({ workingBrainId: workingBrain.id, targetBrainId }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Failed to update Long-Term Brain preset');
@@ -328,7 +402,7 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Failed to restore episodic Brain');
-      if (data?.workingBrain) setWorkingBrain(data.workingBrain);
+      if (data?.workingBrain) syncUpdatedWorkingBrain(data.workingBrain);
       if (Array.isArray(data?.history)) setHistory(data.history);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to restore episodic Brain');
@@ -397,6 +471,17 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
           {error}
         </div>
       )}
+
+      <WorkingBrainsPanel
+        brains={workingBrains}
+        selectedId={workingBrain.id}
+        loading={workingBrainsLoading}
+        error={error}
+        onSelect={handleSelectWorkingBrain}
+        onCreate={handleCreateWorkingBrain}
+        onUpdate={handleUpdateWorkingBrain}
+        onRefresh={loadBrains}
+      />
 
       {/* Working Brain (Short-Term Composable Workspace) */}
       <div

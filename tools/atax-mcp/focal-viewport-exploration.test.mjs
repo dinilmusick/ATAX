@@ -285,7 +285,8 @@ test('Competing full-brain retrieval endpoints and flags are completely removed'
   assert.ok(opNames.includes('atax_visual_brain_viewport_jump'));
 
   // 2. atax_visual_brain_working_get returns viewport only (never activeContext full-brain dump)
-  const wbGet = await callVisions(handler, 'atax_visual_brain_working_get', {});
+  const wbCreated = createWorkingBrain({ name: 'Viewport Removal Check', description: 'Explicit scope' }).workingBrain;
+  const wbGet = await callVisions(handler, 'atax_visual_brain_working_get', { working_brain: wbCreated.id });
   assert.ok(wbGet.structuredContent.result.viewport);
   assert.equal(wbGet.structuredContent.result.activeContext, undefined);
   assert.equal(wbGet.structuredContent._cortex.contextMode, 'focal_viewport');
@@ -294,6 +295,7 @@ test('Competing full-brain retrieval endpoints and flags are completely removed'
 
   // 3. Creating a Vision proactively recommends hierarchical external-agent delegation into child Goals
   const vCreate = await callVisions(handler, 'atax_visual_domain_node_create', {
+    scope_key: wbCreated.scopeKey,
     domain_kind: 'vision',
     title: 'Vision 1: Core Pipeline',
     description: 'Top-level foundation to be decomposed into child Goals for external agent execution',

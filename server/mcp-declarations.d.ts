@@ -62,7 +62,7 @@ declare module '*.mjs' {
   export const ejectWorkingBrain: (options?: any) => any;
   export const promoteWorkingBrainToLongTerm: (input?: any) => any;
   export const listWorkingBrainHistory: () => any[];
-  export const restoreWorkingBrainFromHistory: (historyId: string) => any;
+  export const restoreWorkingBrainFromHistory: (historyId: string, workingBrainId?: string | null) => any;
   export const upsertWorkingBrainMask: (input: any) => any;
   export const deleteWorkingBrainMask: (maskId: string, workingBrainId?: string | null) => any;
   export const getAutoConnectProximity: () => boolean;
