@@ -188,7 +188,6 @@ export async function dispatchDomainSpaceRequest(
   if (url.pathname === '/api/domain-space/brains' && method === 'GET') {
     await hydrateVisualStateFromSupabase(env).catch(() => undefined);
     const brains = listBrains();
-    const workingBrain = getWorkingBrain();
     const workingBrains = listWorkingBrains();
     const history = listWorkingBrainHistory();
     return {
@@ -196,9 +195,9 @@ export async function dispatchDomainSpaceRequest(
       body: {
         brains,
         count: brains.length,
-        workingBrain,
+        workingBrain: null,
+        selectedWorkingBrainId: null,
         workingBrains,
-        activeWorkingBrainId: workingBrain.id,
         history,
       },
     };
@@ -208,8 +207,18 @@ export async function dispatchDomainSpaceRequest(
   if (url.pathname === '/api/domain-space/brains/working' && method === 'GET') {
     await hydrateVisualStateFromSupabase(env).catch(() => undefined);
     const requestedWbId = (url.searchParams.get('workingBrainId') || url.searchParams.get('working_brain_id') || url.searchParams.get('working_brain') || '').trim() || null;
+    if (!requestedWbId) {
+      return {
+        status: 400,
+        body: {
+          error: 'An explicit workingBrainId is required. Select a Working Brain; no default fallback exists.',
+          code: 'WORKING_BRAIN_SELECTION_REQUIRED',
+          workingBrains: listWorkingBrains(),
+        },
+      };
+    }
     try {
-      const workingBrain = requestedWbId ? getWorkingBrain(requestedWbId) : getWorkingBrain();
+      const workingBrain = getWorkingBrain(requestedWbId);
       return {
         status: 200,
         body: {
@@ -219,7 +228,7 @@ export async function dispatchDomainSpaceRequest(
         },
       };
     } catch (err) {
-      return { status: 404, body: { error: err instanceof Error ? err.message : 'Working Brain not found.' } };
+      return { status: 404, body: { error: err instanceof Error ? err.message : 'Working Brain not found.', code: 'WORKING_BRAIN_NOT_FOUND' } };
     }
   }
 
