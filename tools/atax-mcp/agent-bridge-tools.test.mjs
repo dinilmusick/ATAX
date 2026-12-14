@@ -5,7 +5,7 @@ import { agentBridgeTools } from './agent-bridge-tools.mjs';
 const find = name => agentBridgeTools.find(tool => tool.name === name);
 
 test('agent bridge lists only registered externally-created sessions', async () => {
-  const out = await find('atax_agents_list').invoke({}, null, null, {
+  const out = await find('atax_agent_sessions_list').invoke({}, null, null, {
     env: { __ataxAgentBridge: { listAgents: async () => [{ id: 'agent-session-1' }] } },
   });
   assert.equal(out.count, 1);
@@ -46,6 +46,6 @@ test('agent-assisted Working Brain route is request-scoped and never globally se
 });
 
 test('agent bridge fails closed when host adapter is missing; no spawn fallback exists', async () => {
-  await assert.rejects(find('atax_agents_list').invoke({}, null, null, { env: {} }), /adapter is not configured/);
+  await assert.rejects(find('atax_agent_sessions_list').invoke({}, null, null, { env: {} }), /adapter is not configured/);
   assert.equal(agentBridgeTools.some(tool => /spawn|schedule/i.test(tool.name)), false);
 });
