@@ -768,6 +768,8 @@ async function runCall(name,args,principal,env,fetcher,options={}){
       effectiveToolName !== 'state.get' &&
       effectiveToolName !== 'atax_context_get' &&
       effectiveToolName !== 'atax_context_action_register' &&
+      effectiveToolName !== 'atax_session_brain_options' &&
+      effectiveToolName !== 'atax_visual_brain_working_list' &&
       !payloadWithRef?.context_ref;
     if (isEligibleForAutoContextRef && principal?.id) {
       try {
