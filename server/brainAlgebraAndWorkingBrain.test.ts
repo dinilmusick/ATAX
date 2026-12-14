@@ -157,7 +157,8 @@ test('Working Brain mount/unmount, composed fabric, promote to long-term, eject 
   assert.ok(hist.some((h) => h.id === ejected.archived.id));
 
   // Restore from 30-day episodic history
-  const restored = restoreWorkingBrainFromHistory(ejected.archived.id, testWorkingBrainId);
+  const restored = restoreWorkingBrainFromHistory(ejected.archived.id, ejected.workingBrain.id);
+  if (restored?.workingBrain?.id) testWorkingBrainId = restored.workingBrain.id;
   assert.ok(restored?.restored);
   assert.equal(restored.workingBrain.name, 'Session 1 Mix');
   assert.equal(restored.workingBrain.mounts.length, 1);
@@ -244,7 +245,8 @@ test('Working Brain masks persist via REST/store, carry into promoted Long-Term 
   // Eject & Restore -> masks preserved across 30-day episodic history
   const ejected = ejectWorkingBrain({ workingBrainId: testWorkingBrainId, archiveName: 'Masked Session' });
   assert.equal(ejected.workingBrain.masks.length, 0);
-  const restored = restoreWorkingBrainFromHistory(ejected.archived.id, testWorkingBrainId);
+  const restored = restoreWorkingBrainFromHistory(ejected.archived.id, ejected.workingBrain.id);
+  if (restored?.workingBrain?.id) testWorkingBrainId = restored.workingBrain.id;
   assert.equal(restored?.workingBrain.masks.length, 1);
   assert.equal(restored?.workingBrain.masks[0].intensity, 1.85);
 
@@ -295,7 +297,8 @@ test('Cortex context-push engine matches task signals to Long-Term Brains and in
 });
 
 test('64D Auto-Mount Brain Router: resonance auto-mount, guardrail trigger, attention decay, pinned protection, rule conflicts, consolidation & REST routes', async () => {
-  ejectWorkingBrain({ workingBrainId: testWorkingBrainId, skipArchive: true });
+  const ejectedFresh = ejectWorkingBrain({ workingBrainId: testWorkingBrainId, skipArchive: true });
+  testWorkingBrainId = ejectedFresh.workingBrain.id;
   setWorkingBrainAutoMountMode('auto', testWorkingBrainId);
 
   const devopsBrain = createBrain({
@@ -440,6 +443,7 @@ test('64D Auto-Mount Brain Router: resonance auto-mount, guardrail trigger, atte
     });
 
     const savedPreset = promoteWorkingBrainToLongTerm({
+      workingBrainId: testWorkingBrainId,
       name: 'Orchid Greenhouse Preset',
       description: 'Reusable preset saved from orchid greenhouse work session',
       tags: ['orchids', 'humidity', 'greenhouse'],
