@@ -1052,8 +1052,13 @@ export function buildRichChatSystemPrompt(
   }
   if (Array.isArray(mentionedEntities) && mentionedEntities.length > 0) {
     lines.push(
-      `The message references ${mentionedEntities.length} ATAX workspace entity/entities (Brains, Visions, Goals, or Tasks). Treat their exact IDs, handles, node keys, titles, and descriptions in the user message as authoritative references; do not silently drop or replace them.`
+      `The message references ${mentionedEntities.length} ATAX workspace entity/entities (Brains, Visions, Goals, or Tasks). Treat their exact IDs, handles, node keys, titles, and descriptions as authoritative references; do not silently drop or replace them.`
     );
+    for (const entity of mentionedEntities) {
+      lines.push(
+        `- ${String(entity.kind || 'entity').toUpperCase()} ${entity.title || entity.id} | id=${entity.id} | handle=${entity.handle || 'n/a'} | subtype=${entity.subkind || 'n/a'} | nodeKey=${entity.nodeKey || 'n/a'} | scopeKey=${entity.scopeKey || 'n/a'}${entity.description ? ` | description=${String(entity.description).slice(0, 320)}` : ''}`
+      );
+    }
     lines.push(
       'Resolve the referenced entities through the live ATAX MCP tools when their full graph or workspace content is needed. A mention summary is a pointer, not a substitute for reading the referenced entity.'
     );
