@@ -1214,6 +1214,20 @@ export async function maybeInvokeMentionedModel({
     }
   }
 
+  const hasBrainEntityTools = mcpTools.some((tool) =>
+    tool?.name === 'atax_module_visions' ||
+    tool?.name === 'atax_session_brain_options' ||
+    tool?.name === 'atax_session_brain_select' ||
+    String(tool?.name || '').startsWith('atax_visual_brain_')
+  );
+  if (resolvedEntities.length > 0 && (!effectiveMcpRouteRpc || !hasBrainEntityTools)) {
+    return {
+      invoked: true,
+      model: parsedMention.model,
+      error: 'Live ATAX Brain/Vision tools are unavailable for this chat session. The mentioned entities were not passed to the model as usable context, so the request was stopped rather than answered speculatively.',
+    };
+  }
+
   const userPromptParts = [];
   if (resolvedEntities.length > 0) {
     userPromptParts.push('--- REFERENCED ATAX ENTITIES (BRAINS / VISIONS / GOALS / TASKS) ---');
