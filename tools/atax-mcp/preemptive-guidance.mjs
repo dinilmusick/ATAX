@@ -410,7 +410,6 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null, 
       id: wb.id,
       name: wb.name,
       description: wb.description || '',
-      isActive: Boolean(wb.isActive || (working && wb.id === working.id)),
       mountedBrainsCount: Array.isArray(wb.mounts) ? wb.mounts.length : 0,
     })),
     availableLongTermBrains: brains.slice(0, 12).map((b) => ({
