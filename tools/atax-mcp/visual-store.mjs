@@ -4981,11 +4981,10 @@ function ensureWorkingBrainRecord(workingBrainId = null) {
 }
 
 export function listWorkingBrains() {
-  const active = ensureWorkingBrainRecord();
+  ensureWorkingBrainRecord();
   return (storeState.workingBrains || []).map((wb) => ({
     ...buildBrainSummary(wb),
     kind: 'working',
-    isActive: wb.id === active.id,
     autoMountMode: wb.autoMountMode || 'auto',
     mounts: wb.mounts || [],
     masks: wb.masks || [],
@@ -5044,15 +5043,11 @@ export function createWorkingBrain(input = {}) {
     autoMountMode: input.autoMountMode ?? input.auto_mount_mode,
   });
   storeState.workingBrains.push(created);
-  if (input.select !== false) {
-    syncActiveWorkingBrain(created);
-  }
   saveStoreToDisk();
   return {
     created: true,
     workingBrain: getWorkingBrain(created.id),
     workingBrains: listWorkingBrains(),
-    activeWorkingBrainId: storeState.activeWorkingBrainId,
   };
 }
 
@@ -5091,10 +5086,10 @@ export function updateWorkingBrain(idOrName, updates = {}) {
 
 export function selectWorkingBrain(idOrName) {
   const wb = ensureWorkingBrainRecord(idOrName);
-  syncActiveWorkingBrain(wb);
-  saveStoreToDisk();
   return {
     selected: true,
+    clientScoped: true,
+    workingBrainId: wb.id,
     workingBrain: getWorkingBrain(wb.id),
     viewport: getWorkingBrainViewport({ workingBrainId: wb.id, persist: false }),
     workingBrains: listWorkingBrains(),
@@ -5142,7 +5137,6 @@ export function getWorkingBrainSummary(workingBrainId = null) {
   return {
     ...summary,
     kind: 'working',
-    isActive: wb.id === storeState.activeWorkingBrainId,
     autoMountMode: wb.autoMountMode || 'auto',
     mounts: wb.mounts || [],
     masks: wb.masks || [],
@@ -5156,7 +5150,6 @@ export function getWorkingBrain(workingBrainId = null) {
   return {
     ...summary,
     kind: 'working',
-    isActive: wb.id === storeState.activeWorkingBrainId,
     autoMountMode: wb.autoMountMode || 'auto',
     mounts: wb.mounts || [],
     masks: wb.masks || [],
@@ -5393,36 +5386,13 @@ export function promoteWorkingBrainToLongTerm(input = {}) {
   };
 }
 
-export function restoreWorkingBrainFromHistory(historyId) {
+export function restoreWorkingBrainFromHistory(historyId, workingBrainId = null) {
   const cleanId = String(historyId || '').trim();
   const pruned = pruneEpisodicHistory(storeState.workingBrainHistory || []);
   const target = pruned.find((h) => h.id === cleanId);
   if (!target) return null;
 
-  // Archive current working brain if it has content
-  const current = ensureWorkingBrainRecord();
-  const currentDef = getBrainDefinition(current.id);
-  const currentHasContent =
-    (current.mounts && current.mounts.length > 0) ||
-    (currentDef?.graph?.customNodes?.length || 0) > 0 ||
-    (currentDef?.graph?.stickyNotes?.length || 0) > 0 ||
-    (currentDef?.graph?.edges?.length || 0) > 0;
-
   let nextHistory = pruned.filter((h) => h.id !== cleanId);
-  if (currentHasContent) {
-    const nowMs = Date.now();
-    nextHistory = pruneEpisodicHistory([
-      {
-        ...currentDef,
-        kind: 'episodic',
-        archivedAt: new Date(nowMs).toISOString(),
-        expiresAt: new Date(nowMs + EPISODIC_RETENTION_MS).toISOString(),
-      },
-      ...nextHistory,
-    ], nowMs, EPISODIC_RETENTION_DAYS);
-  }
-
-  clearScopeGraphData(current.scopeKey);
   const restored = createFreshWorkingBrainRecord({
     name: target.name || 'Working Brain',
     description: target.description || '',
@@ -5431,13 +5401,38 @@ export function restoreWorkingBrainFromHistory(historyId) {
     mounts: target.mounts || [],
     masks: target.masks || [],
   });
-  const restoreIdx = (storeState.workingBrains || []).findIndex((w) => w.id === current.id);
-  if (restoreIdx >= 0) {
-    storeState.workingBrains[restoreIdx] = restored;
+
+  if (workingBrainId) {
+    const current = ensureWorkingBrainRecord(workingBrainId);
+    const currentDef = getBrainDefinition(current.id);
+    const currentHasContent =
+      (current.mounts && current.mounts.length > 0) ||
+      (currentDef?.graph?.customNodes?.length || 0) > 0 ||
+      (currentDef?.graph?.stickyNotes?.length || 0) > 0 ||
+      (currentDef?.graph?.edges?.length || 0) > 0;
+    if (currentHasContent) {
+      const nowMs = Date.now();
+      nextHistory = pruneEpisodicHistory([
+        {
+          ...currentDef,
+          kind: 'episodic',
+          archivedAt: new Date(nowMs).toISOString(),
+          expiresAt: new Date(nowMs + EPISODIC_RETENTION_MS).toISOString(),
+        },
+        ...nextHistory,
+      ], nowMs, EPISODIC_RETENTION_DAYS);
+    }
+    clearScopeGraphData(current.scopeKey);
+    const restoreIdx = (storeState.workingBrains || []).findIndex((w) => w.id === current.id);
+    if (restoreIdx >= 0) {
+      storeState.workingBrains[restoreIdx] = restored;
+    } else {
+      storeState.workingBrains.push(restored);
+    }
   } else {
+    storeState.workingBrains = Array.isArray(storeState.workingBrains) ? storeState.workingBrains : [];
     storeState.workingBrains.push(restored);
   }
-  syncActiveWorkingBrain(restored);
   storeState.workingBrainHistory = nextHistory;
   if (target.graph) {
     hydrateScopeGraphData(restored.scopeKey, target.graph);
