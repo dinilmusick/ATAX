@@ -17,6 +17,12 @@ import {
 } from './inference-tools.mjs';
 import { isOwnerPrincipal } from './provider-accounts.mjs';
 import { getVisualState, listBrains, listWorkingBrains } from './visual-store.mjs';
+import { openControlPlaneLedger } from './data-api-ledger.mjs';
+import {
+  extractModelReadiness,
+  filterVerifiedReadyModels,
+  loadNotWorkingInferenceAccounts,
+} from './model-readiness.mjs';
 
 const PROVIDER_LABELS = Object.freeze({
   google: 'Google AI Studio',
@@ -87,24 +93,36 @@ function humanizeModelName(modelId, displayName) {
 export async function listChatMentionModels(
   env,
   fetcher = fetch,
-  { query = '', limit = 60 } = {}
+  { query = '', limit = 60, includeUnavailable = false } = {}
 ) {
   const runtimeEnv = await hydrateRuntimeEnv(env, fetcher);
+  const { notWorkingKeys } = await loadNotWorkingInferenceAccounts(runtimeEnv, fetcher);
 
   const accountCountByProvider = new Map();
+  const workingProviders = new Set();
   for (const providerId of INFERENCE_PROVIDER_IDS) {
     const accounts = configuredInferenceAccounts(runtimeEnv, providerId);
     if (accounts.size > 0) {
-      accountCountByProvider.set(providerId, accounts.size);
+      let workingCount = 0;
+      for (const acc of accounts.values()) {
+        if (!notWorkingKeys.has(`${providerId}:${acc.alias.toLowerCase()}`)) {
+          workingCount += 1;
+        }
+      }
+      if (workingCount > 0 || includeUnavailable) {
+        accountCountByProvider.set(providerId, workingCount > 0 ? workingCount : accounts.size);
+        if (workingCount > 0) workingProviders.add(providerId);
+      }
     }
   }
 
   const catalogRows = [];
+  const testedProviders = new Set();
   const sb = getSupabaseRestConfig(runtimeEnv);
   if (sb && !runtimeEnv.__localWorkerMemoryStore) {
     try {
       const res = await fetcher(
-        `${sb.url}/rest/v1/atax_intelligence_models?enabled=eq.true&select=model_id,provider_id,runtime_model_id,display_name,confidence,dimensions,enabled&order=confidence.desc,display_name.asc&limit=500`,
+        `${sb.url}/rest/v1/atax_intelligence_models?enabled=eq.true&select=model_id,provider_id,runtime_model_id,display_name,confidence,dimensions,capabilities,enabled,provider_model_metadata&order=confidence.desc,display_name.asc&limit=500`,
         {
           method: 'GET',
           headers: {
@@ -118,7 +136,19 @@ export async function listChatMentionModels(
       if (res.ok) {
         const rows = await res.json().catch(() => []);
         if (Array.isArray(rows)) {
-          for (const row of rows) {
+          for (const r of rows) {
+            const pid = String(r?.provider_id || '').trim().toLowerCase();
+            const rd = extractModelReadiness(r);
+            if (pid && (rd.status === 'ready' || rd.status === 'unavailable')) {
+              testedProviders.add(pid);
+            }
+          }
+          const verifiedRows = filterVerifiedReadyModels(rows, {
+            includeUnavailable,
+            notWorkingAccountKeys: notWorkingKeys,
+            workingProviders: includeUnavailable ? null : workingProviders,
+          });
+          for (const row of verifiedRows) {
             const providerId = String(row?.provider_id || '').trim().toLowerCase();
             const modelId = String(row?.runtime_model_id || row?.model_id || '').trim();
             if (!providerId || !modelId) continue;
@@ -129,11 +159,15 @@ export async function listChatMentionModels(
             const avgDim = dims.length > 0 ? dims.reduce((a, b) => a + b, 0) / dims.length : 0;
             const conf = Number.isFinite(Number(row?.confidence)) ? Number(row.confidence) : 0;
             const score = avgDim > 0 ? Math.round(avgDim * 100) / 100 : Math.round(conf * 100);
+            const readiness = extractModelReadiness(row);
             catalogRows.push({
               providerId,
               modelId,
               displayName: humanizeModelName(modelId, row?.display_name),
               intelligenceScore: score,
+              readinessStatus: readiness.status,
+              readinessTestedAt: readiness.testedAt,
+              readinessLatencyMs: readiness.latencyMs,
             });
           }
         }
@@ -143,9 +177,10 @@ export async function listChatMentionModels(
     }
   }
 
-  // Ensure each configured provider has at least its default model available.
+  // Only inject default model fallback for working providers that have NOT yet been readiness-tested.
   const seenKey = new Set(catalogRows.map((r) => `${r.providerId}::${r.modelId.toLowerCase()}`));
   for (const [providerId] of accountCountByProvider.entries()) {
+    if (!includeUnavailable && testedProviders.has(providerId)) continue;
     const spec = AI_PROVIDER_ENDPOINTS[providerId];
     if (!spec?.defaultModel) continue;
     const key = `${providerId}::${spec.defaultModel.toLowerCase()}`;
@@ -156,6 +191,9 @@ export async function listChatMentionModels(
         modelId: spec.defaultModel,
         displayName: humanizeModelName(spec.defaultModel, ''),
         intelligenceScore: 50,
+        readinessStatus: 'untested',
+        readinessTestedAt: null,
+        readinessLatencyMs: null,
       });
     }
   }
@@ -182,6 +220,9 @@ export async function listChatMentionModels(
       accountCount: accountCountByProvider.get(row.providerId) || 1,
       intelligenceScore: row.intelligenceScore,
       isFreeTier: Boolean(AI_PROVIDER_ENDPOINTS[row.providerId]?.isFreeTier),
+      readinessStatus: row.readinessStatus || 'untested',
+      readinessTestedAt: row.readinessTestedAt || null,
+      readinessLatencyMs: row.readinessLatencyMs ?? null,
     };
   });
 
@@ -928,9 +969,79 @@ export function parseRichAiResponse(rawText, { explicitPolls = [], explicitQuest
   };
 }
 
-function buildRichChatSystemPrompt(model, contextWindow, { groupInfo = null, mentionedEntities = [] } = {}) {
+const MAX_CHAT_MCP_ROUNDS = 6;
+const MAX_CHAT_TOOL_RESULT_CHARS = 14000;
+
+function buildOwnerChatPrincipal(runtimeEnv, owner) {
+  const scopes = new Set(['atax:read', 'atax:write', 'atax:verify', 'atax:admin']);
+  if (typeof runtimeEnv?.MCP_AUTH_OWNER_SCOPES === 'string') {
+    for (const s of runtimeEnv.MCP_AUTH_OWNER_SCOPES.split(/\s+/)) {
+      if (s.trim()) scopes.add(s.trim());
+    }
+  }
+  return {
+    authMethod: 'jwt',
+    id: owner,
+    clientId: 'atax-chat-agent',
+    scopes,
+  };
+}
+
+function parseFallbackMcpCalls(text) {
+  if (!text || typeof text !== 'string') return [];
+  const calls = [];
+  const re = /```atax-mcp-call\s*([\s\S]*?)```/gi;
+  let match;
+  while ((match = re.exec(text)) !== null) {
+    try {
+      const parsed = JSON.parse(match[1].trim());
+      if (parsed && typeof parsed === 'object' && typeof parsed.name === 'string' && parsed.name.trim()) {
+        calls.push({
+          id: `fcall_${Date.now()}_${calls.length}`,
+          name: parsed.name.trim(),
+          arguments: parsed.arguments && typeof parsed.arguments === 'object' ? parsed.arguments : {},
+        });
+      }
+    } catch {
+      // Ignore malformed fallback block
+    }
+  }
+  return calls;
+}
+
+function stripFallbackMcpBlocks(text) {
+  return String(text || '').replace(/```atax-mcp-call\s*[\s\S]*?```/gi, '').trim();
+}
+
+function extractRpcToolResultText(rpcReply) {
+  if (!rpcReply || typeof rpcReply !== 'object') {
+    return JSON.stringify({ error: 'Empty MCP response' });
+  }
+  if (rpcReply.error) {
+    return JSON.stringify({ error: rpcReply.error.message || 'MCP error', code: rpcReply.error.code });
+  }
+  const content = rpcReply.result?.content;
+  if (Array.isArray(content) && content.length > 0) {
+    const joined = content
+      .map((item) => (typeof item?.text === 'string' ? item.text : JSON.stringify(item)))
+      .join('\n');
+    return joined.length > MAX_CHAT_TOOL_RESULT_CHARS
+      ? `${joined.slice(0, MAX_CHAT_TOOL_RESULT_CHARS)}\n...[truncated]`
+      : joined;
+  }
+  const serialized = JSON.stringify(rpcReply.result ?? {});
+  return serialized.length > MAX_CHAT_TOOL_RESULT_CHARS
+    ? `${serialized.slice(0, MAX_CHAT_TOOL_RESULT_CHARS)}...[truncated]`
+    : serialized;
+}
+
+function buildRichChatSystemPrompt(
+  model,
+  contextWindow,
+  { groupInfo = null, mentionedEntities = [], mcpTools = [] } = {}
+) {
   const lines = [
-    `You are ${model.displayName} (${model.providerId}), an AI assistant summoned via @mention inside an ATAX Messaging conversation.`,
+    `You are ${model.displayName} (${model.providerId}), an AI agent summoned via @mention inside an ATAX Messaging conversation.`,
     'Participants include the ATAX owner (Web Dashboard), ATAX Remote app users (Android/iOS/Desktop), MCP client agents, and other registered AI models collaborating in text.',
     `You have visibility into up to ${CHAT_CONTEXT_PRIOR_LIMIT} messages prior and ${CHAT_CONTEXT_FORWARD_LIMIT} messages forward around the referenced message (${contextWindow.priorCount} prior, ${contextWindow.forwardCount} forward provided).`,
   ];
@@ -942,6 +1053,21 @@ function buildRichChatSystemPrompt(model, contextWindow, { groupInfo = null, men
   if (Array.isArray(mentionedEntities) && mentionedEntities.length > 0) {
     lines.push(
       `The message references ${mentionedEntities.length} ATAX workspace entity/entities (Brains, Visions, Goals, or Tasks). Use their attached context directly in your answer.`
+    );
+  }
+  if (Array.isArray(mcpTools) && mcpTools.length > 0) {
+    lines.push(
+      '',
+      'ATAX MCP Tool Access (Live Canonical Pipeline):',
+      'You have direct access to the exact same ATAX MCP module tools as an external MCP client. Whenever the user asks about Brains, Visions, Goals, Tasks, Sticky Notes, WorkSockets, Workers, Models, Skills, Workflows, Accounts, or Settings, CALL the appropriate ATAX MCP tool instead of guessing or saying you cannot access ATAX:',
+      ...mcpTools.map((t) => `- ${t.name}: ${t.description}`),
+      'Each module tool takes `{ "operation": "<op_name>", "input": { ... } }`. Useful starting operations:',
+      '- Brains & Visions (`atax_module_visions`): `state.get`, `operations.list`, `atax_visual_brain_list`, `atax_visual_brain_working_list`, `atax_visual_brain_viewport_get`, `atax_query_graph`, `atax_domain_space_search`',
+      '- WorkSockets (`atax_module_worksockets`): `state.get`, `operations.list`',
+      '- Workers & Deployments (`atax_module_workers`): `state.get`, `operations.list`',
+      '- Models & Intelligence (`atax_module_intelligence`): `state.get`, `operations.list`, `atax_intelligence_models`, `atax_inference_models_test`',
+      '- Capabilities/Skills (`atax_module_skills`), Workflows (`atax_module_workflows`), Settings/Accounts (`atax_module_settings`): `state.get`, `operations.list`',
+      'Use native function calling when available; otherwise you may emit a fenced ```atax-mcp-call block containing JSON `{"name":"atax_module_visions","arguments":{"operation":"atax_visual_brain_list","input":{}}}` and you will receive the live result before writing your final reply.'
     );
   }
   lines.push(
@@ -957,15 +1083,16 @@ function buildRichChatSystemPrompt(model, contextWindow, { groupInfo = null, men
     '```atax-questionnaire',
     '{"title":"Architecture Planning Check-In","description":"Quick structured input before we lock the plan.","questions":[{"id":"q_1","prompt":"Preferred deployment target?","type":"single_choice","required":true,"options":["Cloudflare Workers","Vercel","Local Worker"]},{"id":"q_2","prompt":"Priority areas","type":"multi_choice","options":["Latency","Cost","Offline Support"]},{"id":"q_3","prompt":"Confidence in current scope (1-5)","type":"rating","scaleMin":1,"scaleMax":5},{"id":"q_4","prompt":"Ready to ship this sprint?","type":"boolean"},{"id":"q_5","prompt":"Key risks or constraints","type":"text","placeholder":"Notes..."}]}',
     '```',
-    '- Keep replies concise, helpful, and directly grounded in the conversation and referenced ATAX workspace context.'
+    '- Keep replies concise, helpful, and directly grounded in live ATAX MCP tool results and the conversation.'
   );
   return lines.join('\n');
 }
 
 /**
  * Detect whether a posted chat message mentions a registered LLM model and,
- * if so, invoke that model with 10-prior / 10-forward message context and
- * persist its rich Markdown/HTML/Poll reply into the same worker chat thread.
+ * if so, invoke that model with 10-prior / 10-forward message context AND full
+ * canonical ATAX MCP tool access (via the exact same `routeRpc` pipeline as
+ * external MCP clients), then persist its rich Markdown/HTML/Poll reply.
  */
 export async function maybeInvokeMentionedModel({
   env,
@@ -981,12 +1108,26 @@ export async function maybeInvokeMentionedModel({
   mentionedEntities = null,
   groupInfo = null,
   db = null,
+  mcpRouteRpc = null,
 }) {
   if (!triggerMessage?.body || !workerId || !controlStore) {
     return { invoked: false };
   }
 
   const runtimeEnv = await hydrateRuntimeEnv(env, fetcher);
+  if (db && !runtimeEnv.__ledgerDb) {
+    runtimeEnv.__ledgerDb = db;
+  }
+  const effectiveMcpRouteRpc =
+    typeof mcpRouteRpc === 'function'
+      ? mcpRouteRpc
+      : typeof runtimeEnv.__mcpRouteRpc === 'function'
+        ? runtimeEnv.__mcpRouteRpc
+        : typeof env?.__mcpRouteRpc === 'function'
+          ? env.__mcpRouteRpc
+          : null;
+
+  const { notWorkingKeys } = await loadNotWorkingInferenceAccounts(runtimeEnv, fetcher);
   const catalog = await listChatMentionModels(runtimeEnv, fetcher, { limit: 500 });
   const parsedMention = parseModelMention(triggerMessage.body, catalog.models, {
     mentionModelId: mentionModelId || explicitModelId,
@@ -1005,13 +1146,22 @@ export async function maybeInvokeMentionedModel({
       model: parsedMention.model,
     };
   }
-  const principal = { authMethod: 'jwt', id: owner };
+  const principal = buildOwnerChatPrincipal(runtimeEnv, owner);
   if (!isOwnerPrincipal(runtimeEnv, principal)) {
     return {
       invoked: true,
       error: 'Inference principal is not authorized for chat LLM execution.',
       model: parsedMention.model,
     };
+  }
+
+  // Ensure canonical ledger DB is attached so routeRpc executes identically to /mcp
+  if (!runtimeEnv.__ledgerDb && !runtimeEnv.__localWorkerMemoryStore) {
+    try {
+      runtimeEnv.__ledgerDb = await openControlPlaneLedger(runtimeEnv);
+    } catch {
+      // Continue; routeRpc will report ledger unavailability only for DB-backed calls
+    }
   }
 
   const allMessages = await controlStore.listMessages(workerId, { limit: 200 });
@@ -1030,6 +1180,27 @@ export async function maybeInvokeMentionedModel({
   let resolvedGroupInfo = groupInfo || null;
   if (!resolvedGroupInfo && String(workerId).startsWith('grp_') && typeof controlStore.getChatGroup === 'function') {
     resolvedGroupInfo = await controlStore.getChatGroup(workerId).catch(() => null);
+  }
+
+  // Discover live MCP module tools via the EXACT same routeRpc tools/list pipeline
+  const chatSessionId = `chat:${workerId}:${parsedMention.model.handle}`;
+  let mcpTools = [];
+  if (effectiveMcpRouteRpc) {
+    try {
+      const listRes = await effectiveMcpRouteRpc(
+        { jsonrpc: '2.0', id: 'chat-tools-list', method: 'tools/list', params: {} },
+        principal,
+        runtimeEnv,
+        fetcher,
+        null,
+        { sessionId: chatSessionId }
+      );
+      if (Array.isArray(listRes?.result?.tools)) {
+        mcpTools = listRes.result.tools;
+      }
+    } catch {
+      mcpTools = [];
+    }
   }
 
   const userPromptParts = [];
@@ -1052,29 +1223,146 @@ export async function maybeInvokeMentionedModel({
   );
   userPromptParts.push(parsedMention.question);
 
-  try {
-    const completion = await executeWeightedInference(
-      {
-        providerId: parsedMention.model.providerId,
-        model: parsedMention.model.modelId,
-        system: buildRichChatSystemPrompt(parsedMention.model, contextWindow, {
-          groupInfo: resolvedGroupInfo,
-          mentionedEntities: resolvedEntities,
-        }),
-        prompt: userPromptParts.join('\n'),
-        temperature: 0.6,
-        maxTokens: 2048,
-        includePaid: true,
-      },
-      principal,
-      runtimeEnv,
-      fetcher,
-      db || runtimeEnv.__ledgerDb || null,
-      null,
-      workerId
-    );
+  const systemPrompt = buildRichChatSystemPrompt(parsedMention.model, contextWindow, {
+    groupInfo: resolvedGroupInfo,
+    mentionedEntities: resolvedEntities,
+    mcpTools,
+  });
 
-    const rich = parseRichAiResponse(completion.text);
+  const conversation = [{ role: 'user', content: userPromptParts.join('\n') }];
+  const mcpToolsUsed = [];
+
+  try {
+    let finalCompletion = null;
+    for (let round = 0; round < MAX_CHAT_MCP_ROUNDS; round += 1) {
+      const isLastRound = round === MAX_CHAT_MCP_ROUNDS - 1;
+      const allowTools = Boolean(effectiveMcpRouteRpc && mcpTools.length > 0 && !isLastRound);
+
+      let completion;
+      try {
+        completion = await executeWeightedInference(
+          {
+            providerId: parsedMention.model.providerId,
+            model: parsedMention.model.modelId,
+            system: systemPrompt,
+            prompt: userPromptParts.join('\n'),
+            messages: conversation,
+            tools: allowTools ? mcpTools : null,
+            temperature: 0.5,
+            maxTokens: 2048,
+            includePaid: true,
+            excludeAccountKeys: notWorkingKeys,
+          },
+          principal,
+          runtimeEnv,
+          fetcher,
+          db || runtimeEnv.__ledgerDb || null,
+          null,
+          workerId
+        );
+      } catch (toolErr) {
+        // Some models/providers reject native `tools` payloads; retry once without native tools
+        // so the model can still use the ```atax-mcp-call block fallback or answer directly.
+        if (allowTools && round === 0) {
+          completion = await executeWeightedInference(
+            {
+              providerId: parsedMention.model.providerId,
+              model: parsedMention.model.modelId,
+              system: systemPrompt,
+              prompt: userPromptParts.join('\n'),
+              messages: conversation,
+              tools: null,
+              temperature: 0.5,
+              maxTokens: 2048,
+              includePaid: true,
+              excludeAccountKeys: notWorkingKeys,
+            },
+            principal,
+            runtimeEnv,
+            fetcher,
+            db || runtimeEnv.__ledgerDb || null,
+            null,
+            workerId
+          );
+        } else {
+          throw toolErr;
+        }
+      }
+
+      const nativeCalls = Array.isArray(completion.toolCalls) ? completion.toolCalls : [];
+      const fallbackCalls = nativeCalls.length === 0 ? parseFallbackMcpCalls(completion.text) : [];
+      const requestedCalls = nativeCalls.length > 0 ? nativeCalls : fallbackCalls;
+
+      if (!effectiveMcpRouteRpc || requestedCalls.length === 0 || isLastRound) {
+        finalCompletion = {
+          ...completion,
+          text: fallbackCalls.length > 0 ? stripFallbackMcpBlocks(completion.text) : completion.text,
+        };
+        break;
+      }
+
+      // Append assistant turn with its tool calls
+      conversation.push({
+        role: 'assistant',
+        content: nativeCalls.length > 0 ? completion.text || '' : stripFallbackMcpBlocks(completion.text),
+        ...(nativeCalls.length > 0 ? { toolCalls: nativeCalls } : {}),
+      });
+
+      // Execute every requested tool call strictly through the canonical routeRpc MCP pipeline
+      const fallbackToolSummaries = [];
+      for (let idx = 0; idx < requestedCalls.length; idx += 1) {
+        const call = requestedCalls[idx];
+        const rpcReply = await effectiveMcpRouteRpc(
+          {
+            jsonrpc: '2.0',
+            id: `chat-call-${round}-${idx}`,
+            method: 'tools/call',
+            params: {
+              name: call.name,
+              arguments: call.arguments && typeof call.arguments === 'object' ? call.arguments : {},
+            },
+          },
+          principal,
+          runtimeEnv,
+          fetcher,
+          null,
+          { sessionId: chatSessionId }
+        );
+        const resultText = extractRpcToolResultText(rpcReply);
+        const isError = Boolean(rpcReply?.error || rpcReply?.result?.isError);
+        mcpToolsUsed.push({
+          tool: call.name,
+          operation: typeof call.arguments?.operation === 'string' ? call.arguments.operation : null,
+          ok: !isError,
+        });
+
+        if (nativeCalls.length > 0) {
+          conversation.push({
+            role: 'tool',
+            toolCallId: call.id,
+            name: call.name,
+            content: resultText,
+          });
+        } else {
+          fallbackToolSummaries.push(
+            `Result of ${call.name}(${JSON.stringify(call.arguments || {})}):\n${resultText}`
+          );
+        }
+      }
+
+      if (fallbackToolSummaries.length > 0) {
+        conversation.push({
+          role: 'user',
+          content: `${fallbackToolSummaries.join('\n\n')}\n\nNow use these live ATAX tool results to answer the user (or emit another atax-mcp-call if needed).`,
+        });
+      }
+    }
+
+    if (!finalCompletion) {
+      throw new Error('Chat agent reached maximum MCP tool rounds without producing a final response');
+    }
+
+    const rich = parseRichAiResponse(finalCompletion.text);
     const aiReply = await controlStore.postMessage(workerId, {
       senderType: 'mcp_agent',
       senderLabel: `${parsedMention.model.displayName} (${parsedMention.model.providerId})`,
@@ -1084,10 +1372,10 @@ export async function maybeInvokeMentionedModel({
         contentFormat: rich.contentFormat,
         aiModel: {
           handle: parsedMention.model.handle,
-          modelId: completion.model || parsedMention.model.modelId,
-          providerId: completion.providerId || parsedMention.model.providerId,
+          modelId: finalCompletion.model || parsedMention.model.modelId,
+          providerId: finalCompletion.providerId || parsedMention.model.providerId,
           displayName: parsedMention.model.displayName,
-          alias: completion.alias || null,
+          alias: finalCompletion.alias || null,
         },
         replyToMessageId: triggerMessage.id,
         anchorMessageId: targetAnchorId,
@@ -1097,6 +1385,7 @@ export async function maybeInvokeMentionedModel({
           priorLimit: CHAT_CONTEXT_PRIOR_LIMIT,
           forwardLimit: CHAT_CONTEXT_FORWARD_LIMIT,
         },
+        ...(mcpToolsUsed.length > 0 ? { mcpToolsUsed } : {}),
         ...(rich.polls.length > 0 ? { polls: rich.polls } : {}),
         ...(rich.questionnaires.length > 0 ? { questionnaires: rich.questionnaires } : {}),
       },
@@ -1106,6 +1395,7 @@ export async function maybeInvokeMentionedModel({
       invoked: true,
       model: parsedMention.model,
       aiReply,
+      mcpToolsUsed,
       contextWindow: {
         priorCount: contextWindow.priorCount,
         forwardCount: contextWindow.forwardCount,
