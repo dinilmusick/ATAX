@@ -118,5 +118,9 @@ declare module '*.mjs' {
   export const normalizeContextBudget: (input?: any) => any;
   export const normalizeJournalEntry: (input?: any) => any;
   export const createAgentWorkContinuityService: (adapters?: any) => any;
+  export const filterVerifiedReadyModels: (...args: any[]) => any;
+  export const loadNotWorkingInferenceAccounts: (...args: any[]) => Promise<any>;
+  export const extractModelReadiness: (...args: any[]) => any;
+  export const runModelReadinessTest: (...args: any[]) => Promise<any>;
   export const createSupabaseContinuityAdapters: () => any;
 }
