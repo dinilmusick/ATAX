@@ -699,6 +699,7 @@ async function runCall(name,args,principal,env,fetcher,options={}){
       }
     }
     let cortexState = null;
+    let explicitWbId = selectedWorkingBrain?.workingBrainId || null;
     try {
       const isLightweightMetaOp =
         effectiveToolName === 'operations.list' ||
@@ -720,7 +721,6 @@ async function runCall(name,args,principal,env,fetcher,options={}){
         effectiveToolName === 'atax_visual_brain_working_create' ||
         effectiveToolName === 'atax_visual_brain_working_list' ||
         effectiveToolName === 'atax_visual_brain_working_update';
-      let explicitWbId = null;
       try {
         explicitWbId = extractExplicitWorkingBrainId(effectiveArgs);
       } catch {
