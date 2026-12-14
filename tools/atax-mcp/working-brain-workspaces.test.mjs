@@ -16,8 +16,22 @@ const env = {
 };
 
 function createTestHandler() {
+  const sessionBindings = new Map();
   const ledger = {
-    rpc: async (name) => {
+    rpc: async (name, params = {}) => {
+      if (name === 'atax_working_brain_session_get_v1') {
+        return sessionBindings.get(`${params.owner_subject_in}::${params.session_id_in}`) || null;
+      }
+      if (name === 'atax_working_brain_session_select_v1') {
+        const binding = {
+          principal_id: params.owner_subject_in,
+          session_id: params.session_id_in,
+          working_brain_id: params.working_brain_id_in,
+          selected_at: new Date().toISOString(),
+        };
+        sessionBindings.set(`${params.owner_subject_in}::${params.session_id_in}`, binding);
+        return binding;
+      }
       if (name === 'atax_work_node_query_graph_v1') return { nodes: [], sockets: [], metrics: {} };
       return { ok: true, rpc: name };
     },
@@ -26,11 +40,15 @@ function createTestHandler() {
   return createRuntimeHandler(fetch, async (e) => ({ ...e, __ledgerDb: ledger }));
 }
 
-async function rpc(handler, method, params = {}) {
+async function rpc(handler, method, params = {}, sessionId = 'workspace-test-client') {
   const res = await handler(
     new Request('https://atax.example/mcp', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'Mcp-Session-Id': sessionId,
+      },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     }),
     env,
@@ -38,11 +56,11 @@ async function rpc(handler, method, params = {}) {
   return res.json();
 }
 
-async function callModule(handler, moduleTool, operation, input = {}) {
+async function callModule(handler, moduleTool, operation, input = {}, sessionId = 'workspace-test-client') {
   const res = await rpc(handler, 'tools/call', {
     name: moduleTool,
     arguments: { operation, input },
-  });
+  }, sessionId);
   return res.result;
 }
 
@@ -60,84 +78,80 @@ test('Multiple named persistent Working Brains: create, list, update, select by 
   assert.match(initRes.result.instructions, /atax_visual_brain_working_list/);
   assert.match(initRes.result.instructions, /atax_client_system_prompt_get/);
 
-  // Create two Long-Term Brains to mount into separate Working Brains
+  // Each client explicitly creates/selects its own Working Brain session.
+  const wb1Res = await callModule(handler, 'atax_module_visions', 'atax_session_brain_select', {
+    create: {
+      name: 'KONE Live Performance',
+      description: 'Recovering the KONE live music performance platform',
+      domain_tags: ['kone', 'audio'],
+    },
+  }, 'client-kone');
+  const wb2Res = await callModule(handler, 'atax_module_visions', 'atax_session_brain_select', {
+    create: {
+      name: 'ULTRST Armada',
+      description: 'Cross-repository ecosystem and shared libraries',
+      domain_tags: ['ultrst', 'libraries'],
+    },
+  }, 'client-ultrst');
+  const wb1 = wb1Res.structuredContent.result.working_brain;
+  const wb2 = wb2Res.structuredContent.result.working_brain;
+  assert.equal(wb1.name, 'KONE Live Performance');
+  assert.equal(wb1.description, 'Recovering the KONE live music performance platform');
+  assert.equal(wb2.name, 'ULTRST Armada');
+
+  // Create Persistent Brains inside their respective selected sessions.
   const ltAudio = (await callModule(handler, 'atax_module_visions', 'atax_visual_brain_create', {
     name: 'Audio Engine',
     description: 'DSP and synth presets',
     tags: ['audio', 'dsp'],
-  })).structuredContent.result.brain;
-
+  }, 'client-kone')).structuredContent.result.brain;
   const ltWeb = (await callModule(handler, 'atax_module_visions', 'atax_visual_brain_create', {
     name: 'Web Frontend',
     description: 'React and UI architecture',
     tags: ['react', 'ui'],
-  })).structuredContent.result.brain;
+  }, 'client-ultrst')).structuredContent.result.brain;
 
-  // Create two named Working Brains (user workspaces)
-  const wb1Res = (await callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_create', {
-    name: 'KONE Live Performance',
-    description: 'Recovering the KONE live music performance platform',
-    tags: ['kone', 'audio'],
-  })).structuredContent.result;
-  assert.equal(wb1Res.created, true);
-  assert.equal(wb1Res.workingBrain.name, 'KONE Live Performance');
-  assert.equal(wb1Res.workingBrain.description, 'Recovering the KONE live music performance platform');
-  assert.equal(wb1Res.activeWorkingBrainId, undefined);
-
-  // Mount ltAudio into KONE Live Performance (explicit workingBrainId)
+  // Mount each Persistent Brain only into the Working Brain bound to that client session.
   await callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_mount', {
-    workingBrainId: wb1Res.workingBrain.id,
+    workingBrainId: wb1.id,
     brain_id: ltAudio.id,
-  });
-
-  // Create second workspace and auto-select it
-  const wb2Res = (await callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_create', {
-    name: 'ULTRST Armada',
-    description: 'Cross-repository ecosystem and shared libraries',
-    tags: ['ultrst', 'libraries'],
-  })).structuredContent.result;
-  assert.equal(wb2Res.created, true);
-  assert.equal(wb2Res.activeWorkingBrainId, undefined);
-
-  // Mount ltWeb into ULTRST Armada (explicit workingBrainId)
+  }, 'client-kone');
   await callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_mount', {
-    workingBrainId: wb2Res.workingBrain.id,
+    workingBrainId: wb2.id,
     brain_id: ltWeb.id,
-  });
+  }, 'client-ultrst');
 
-  // Duplicate Working Brain name must fail
-  const dupRes = await callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_create', {
-    name: 'kone live performance',
-    description: 'Duplicate name',
-  });
-  assert.equal(Boolean(dupRes.isError || dupRes.structuredContent?.result?.isError), true);
+  // Duplicate Working Brain names are rejected during explicit session creation.
+  const dupRes = await callModule(handler, 'atax_module_visions', 'atax_session_brain_select', {
+    create: { name: 'kone live performance', description: 'Duplicate name' },
+  }, 'duplicate-client');
+  assert.equal(dupRes.isError, true);
 
-  // List Working Brains and verify _cortex exposes availableWorkingBrains
-  const listCall = await callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_list', {});
+  // Catalogue remains available and contains both independent workspaces.
+  const listCall = await callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_list', {}, 'client-kone');
   const listOut = listCall.structuredContent.result;
-  assert.ok(listOut.count >= 3);
+  assert.ok(listOut.count >= 2);
   assert.ok(listOut.workingBrains.some((w) => w.name === 'KONE Live Performance'));
   assert.ok(listOut.workingBrains.some((w) => w.name === 'ULTRST Armada'));
-  assert.ok(listCall.structuredContent._cortex.availableWorkingBrains.length >= 3);
 
-  // Switch back to KONE Live Performance by human-readable name -> ltAudio mount is preserved!
-  const selRes = (await callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_select', {
-    working_brain: 'KONE Live Performance',
-  })).structuredContent.result;
-  assert.equal(selRes.selected, true);
-  assert.equal(selRes.workingBrain.name, 'KONE Live Performance');
-  assert.equal(selRes.workingBrain.mounts.length, 1);
-  assert.equal(selRes.workingBrain.mounts[0].brainId, ltAudio.id);
+  // Selecting an existing Working Brain is a durable session binding, not a global active switch.
+  const selRes = await callModule(handler, 'atax_module_visions', 'atax_session_brain_select', {
+    working_brain_id: wb1.id,
+  }, 'client-ultrst');
+  assert.equal(selRes.structuredContent.result.selected, true);
+  assert.equal(selRes.structuredContent.result.working_brain.name, 'KONE Live Performance');
+  assert.equal(selRes.structuredContent.result.working_brain.mounts.length, 1);
+  assert.equal(selRes.structuredContent.result.working_brain.mounts[0].brainId, ltAudio.id);
 
-  // Update description
-  const updRes = (await callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_update', {
-    working_brain: 'KONE Live Performance',
+  // Update by explicit Working Brain ID; no name-based/global selection.
+  const updRes = await callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_update', {
+    workingBrainId: wb1.id,
     description: 'Updated KONE live music performance workspace',
-  })).structuredContent.result;
-  assert.equal(updRes.updated, true);
-  assert.equal(updRes.workingBrain.description, 'Updated KONE live music performance workspace');
+  }, 'client-kone');
+  assert.equal(updRes.structuredContent.result.updated, true);
+  assert.equal(updRes.structuredContent.result.workingBrain.description, 'Updated KONE live music performance workspace');
 
-  // Legacy single-workingBrain state migration
+  // Legacy single-workingBrain state migrates into the collection without inventing a global active Brain.
   setVisualState({
     workingBrain: {
       id: 'working-legacy-1',
@@ -148,12 +162,11 @@ test('Multiple named persistent Working Brains: create, list, update, select by 
       masks: [],
     },
     workingBrains: [],
-    activeWorkingBrainId: null,
   });
   const migratedState = getVisualState();
   assert.equal(migratedState.workingBrains.length, 1);
   assert.equal(migratedState.workingBrains[0].name, 'Legacy Workspace');
-  assert.equal(migratedState.activeWorkingBrainId, 'working-legacy-1');
+  assert.equal('activeWorkingBrainId' in migratedState, false);
 
   resetVisualState('all');
 });
@@ -162,11 +175,10 @@ test('Client system prompt endpoint: returns ready-to-copy prompt with workspace
   resetVisualState('all');
   const handler = createTestHandler();
 
-  // Create a named Working Brain and a Global Rule
-  await callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_create', {
-    name: 'ATAX Core',
-    description: 'ATAX MCP server and multi-brain architecture',
-  });
+  // Create and bind a named Working Brain for this prompt-client session.
+  await callModule(handler, 'atax_module_visions', 'atax_session_brain_select', {
+    create: { name: 'ATAX Core', description: 'ATAX MCP server and multi-brain architecture' },
+  }, 'prompt-client');
 
   const rs = (await callModule(handler, 'atax_module_visions', 'atax_domain_space_memory_store', {
     name: 'Core Verification Rule',
@@ -174,19 +186,19 @@ test('Client system prompt endpoint: returns ready-to-copy prompt with workspace
     text: '1. Always verify saved state via ATAX read operations.',
     rules: ['Always verify saved state via ATAX read operations.'],
     domain_tags: ['verification'],
-  })).structuredContent.result;
+  }, 'prompt-client')).structuredContent.result;
 
   await callModule(handler, 'atax_module_visions', 'atax_domain_space_global_promote', {
     note_id: rs.memory.id,
     rule_number: 1,
     label: 'Verify State',
-  });
+  }, 'prompt-client');
 
   // Query atax_client_system_prompt_get via atax_module_settings
   const promptCall = await callModule(handler, 'atax_module_settings', 'atax_client_system_prompt_get', {
     client_name: 'Gemini',
     format: 'full',
-  });
+  }, 'prompt-client');
   const promptOut = promptCall.structuredContent.result;
   assert.equal(promptOut.clientName, 'Gemini');
   assert.equal(promptOut.format, 'full');
@@ -199,11 +211,11 @@ test('Client system prompt endpoint: returns ready-to-copy prompt with workspace
   // Compact format & resource/prompt endpoints also work
   const compactOut = (await callModule(handler, 'atax_module_settings', 'atax_client_system_prompt_get', {
     format: 'compact',
-  })).structuredContent.result;
+  }, 'prompt-client')).structuredContent.result;
   assert.equal(compactOut.format, 'compact');
   assert.ok(compactOut.systemPrompt.length < promptOut.systemPrompt.length);
 
-  const resRead = await rpc(handler, 'resources/read', { uri: 'atax://documentation/system-prompt' });
+  const resRead = await rpc(handler, 'resources/read', { uri: 'atax://documentation/system-prompt' }, 'prompt-client');
   const parsedRes = JSON.parse(resRead.result.contents[0].text);
   assert.match(parsedRes.systemPrompt, /ATAX Core/);
 
