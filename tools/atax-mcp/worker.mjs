@@ -15,6 +15,7 @@ import {handleLocalWorkerRequest} from './local-worker-routes.mjs';
 import {appRunnerTools} from './app-runner-tools.mjs';
 import {inferenceTools} from './inference-tools.mjs';
 import {agentHandoffTools} from './agent-handoff-tools.mjs';
+import {agentBridgeTools} from './agent-bridge-tools.mjs';
 import {workSocketDelegationTools} from './work-socket-delegation-tools.mjs';
 import {delegatedExecutionTools} from './delegated-execution-tools.mjs';
 import {globalWorkerTelemetry} from './worker-telemetry.mjs';
@@ -186,7 +187,7 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
   };
 }
 
-const TOOLS = [...computeTools, ...ataxRemoteTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...agentHandoffTools, ...workSocketDelegationTools, ...delegatedExecutionTools, ...unifiedTools,
+const TOOLS = [...computeTools, ...ataxRemoteTools, ...localWorkerTools, ...appRunnerTools, ...inferenceTools, ...agentHandoffTools, ...agentBridgeTools, ...workSocketDelegationTools, ...delegatedExecutionTools, ...unifiedTools,
 
   tool('atax_intro_documentation', 'Read the concise current ATAX operating orientation and mandatory first-contact protocol.', 'atax:read', one('intro', {}), () => ATAX_INTRO_DOCUMENTATION),
   tool('atax_client_system_prompt_get', 'Generate a ready-to-copy system prompt / memory instructions for any MCP client (explaining ATAX, workspace selection rules, first-contact hydration, and active global rules).', 'atax:read', one('client system prompt', {
@@ -335,7 +336,7 @@ const workingBrainSessionService = createWorkingBrainSessionService({
 const workingBrainSessionTools = createWorkingBrainSessionTools(workingBrainSessionService);
 const agentWorkContinuityService = createAgentWorkContinuityService(createSupabaseContinuityAdapters());
 const agentWorkContinuityTools = createAgentWorkContinuityTools(agentWorkContinuityService);
-TOOLS.push(...agentWorkContinuityTools,...githubTools,...githubCodespacesTools,...providerTools,...secretWriterTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...gmailTools,...verificationTools,...visualTools,...workingBrainSessionTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools,...contextTools,requestOrchestrationTool,requestCommitTool);
+TOOLS.push(...agentBridgeTools,...agentWorkContinuityTools,...githubTools,...githubCodespacesTools,...providerTools,...secretWriterTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...gmailTools,...verificationTools,...visualTools,...workingBrainSessionTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools,...contextTools,requestOrchestrationTool,requestCommitTool);
 const byName = new Map(TOOLS.map(t=>[t.name,t]));
 const resourceDefs = [
   {uri:'atax://documentation/intro',name:'ATAX agent introduction',mimeType:'application/json',description:'Concise strategy-first operating manual for agents'},
