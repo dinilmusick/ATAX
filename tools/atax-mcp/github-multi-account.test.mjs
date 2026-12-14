@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {createHandler as createRuntimeHandler} from './worker.mjs';
+import {ensureTestWorkingBrainSession, createSessionBindingRpcHandler} from './test-session-bootstrap.mjs';
 import {resolveProviderAccount,availableAccounts,isOwnerPrincipal} from './provider-accounts.mjs';
 import {ensureGithubFmrlPool} from './fmrl-pool.mjs';
 import {seal} from './vendor/sealed-box.mjs';
@@ -137,8 +138,10 @@ const ghFetcher = async (url,options={}) => {
   throw Error('Unexpected upstream: '+url);
 };
 
+const ghSessionRpc=createSessionBindingRpcHandler();
 const ghHandler=createRuntimeHandler(ghFetcher,async env=>({
   ...env,__ledgerDb:{rpc:async(name,params)=>{
+    const o=ghSessionRpc(name,params); if(o.handled) return o.value;
     const r=await ghFetcher('https://synthetic.supabase.co/rest/v1/rpc/'+name,{method:'POST',body:JSON.stringify(params)});
     return r.json();
   }}
@@ -146,8 +149,10 @@ const ghHandler=createRuntimeHandler(ghFetcher,async env=>({
 
 async function ghCall(toolName,args,token,extraEnv={}){
   const env={...multiAccountEnv,...extraEnv};
+  const sessionId='gh-multi-acc-session';
+  await ensureTestWorkingBrainSession(ghHandler,env,{token,sessionId,workspaceName:'GitHub Multi Account Workspace',url:resource}).catch(()=>{});
   const req=new Request(resource,{method:'POST',
-    headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
+    headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,'Mcp-Session-Id':sessionId},
     body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:toolName,arguments:args}})});
   const res=await ghHandler(req,env);
   const body=await res.json();
@@ -181,13 +186,16 @@ test('Phase3: GitHub repo inspect accepts repository-name casing differences',as
       return Response.json({full_name:'dinilmusick/Frnes',html_url:'https://github.com/dinilmusick/Frnes',private:true,default_branch:'main'});
     throw Error('Unexpected upstream: '+url);
   };
+  const caseSessionRpc=createSessionBindingRpcHandler();
   const handler=createRuntimeHandler(caseFetcher,async env=>({
     ...env,__ledgerDb:{rpc:async(name,params)=>{
+      const o=caseSessionRpc(name,params); if(o.handled) return o.value;
       const r=await caseFetcher('https://synthetic.supabase.co/rest/v1/rpc/'+name,{method:'POST',body:JSON.stringify(params)});
       return r.json();
     }}
   }));
-  const req=new Request(resource,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
+  await ensureTestWorkingBrainSession(handler,multiAccountEnv,{token,sessionId:'gh-case-session',workspaceName:'GitHub Multi Account Workspace',url:resource});
+  const req=new Request(resource,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,'Mcp-Session-Id':'gh-case-session'},
     body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'atax_github_repository_inspect',arguments:{repository:'dinilmusick/FRNES',account:'PERSONAL'}}})});
   const r=await handler(req,multiAccountEnv);
   const body=await r.json();
@@ -284,13 +292,16 @@ test('Phase4: pooled FMRL dispatch & status enforce account consistency and non-
     if(name==='atax_fmrl_run_register_v1'){requestId=params.request_id_in;return {status:'dispatched',request_id:requestId,pool_id:pool.pool_id};}
     if(name==='atax_fmrl_run_get_v1')return {request_id:params.request_id_in,account_alias:'WORK',repository_full_name:pool.repository_full_name,pool_expires_at:pool.expires_at};
     if(name==='atax_fmrl_run_update_v1')return {status:params.status_in};
+    const so=altSessionRpc(name,params); if(so.handled) return so.value;
     throw Error('Unexpected RPC '+name);
   }};
+  const altSessionRpc=createSessionBindingRpcHandler();
   const altHandler=createRuntimeHandler(fmrlFetcher,async e=>({...e,__ledgerDb:db}));
   const altEnv={...multiAccountEnv,MCP_GITHUB_OWNER:'alt-owner',__testFmrlSecretWriter:async()=>{}};
   const callAlt=async(name,args)=>{
     const tok=await makeJwt('owner-1');
-    const req=new Request(resource,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+tok},
+    await ensureTestWorkingBrainSession(altHandler,altEnv,{token:tok,sessionId:'gh-alt-session',workspaceName:'GitHub Multi Account Workspace',url:resource});
+    const req=new Request(resource,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+tok,'Mcp-Session-Id':'gh-alt-session'},
       body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})});
     return (await altHandler(req,altEnv)).json();
   };
