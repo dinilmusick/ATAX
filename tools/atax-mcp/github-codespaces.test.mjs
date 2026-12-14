@@ -40,6 +40,7 @@ import {
   buildFmrlCloudWorkspacePlan,
 } from './fmrl-orchestrator.mjs';
 import { createHandler } from './worker.mjs';
+import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 
 const noopSleep = async () => {};
 
@@ -455,14 +456,19 @@ test('MCP Gateway: Codespaces tools live inside atax_module_settings without inc
     GH_KEY_DINILMUSICK: 'ghp_secret_codespaces_test_token_1234567890',
     CODESPACES_EXEC_BRIDGE_TOKEN: 'bridge_super_secret_token_1234567890',
   };
-  const ledger = { rpc: async () => ({ ok: true }), request: async () => [], skills: async () => [], skill: async () => null };
+  const handleSessionRpc = createSessionBindingRpcHandler();
+  const ledger = { rpc: async (n, p = {}) => { const o = handleSessionRpc(n, p); return o.handled ? o.value : { ok: true }; }, request: async () => [], skills: async () => [], skill: async () => null };
   const handler = createHandler(fetch, async (e) => ({ ...e, __ledgerDb: ledger }));
 
   const rpc = async (method, params = {}) => {
+    const sessionId = 'gh-codespaces-session-1';
+    if (method === 'tools/call') {
+      await ensureTestWorkingBrainSession(handler, env, { token, sessionId, workspaceName: 'GitHub Codespaces Workspace' });
+    }
     const res = await handler(
       new Request('https://atax.example/mcp', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'Mcp-Session-Id': sessionId },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
       }),
       env,
@@ -542,14 +548,17 @@ test('Area F: atax_github_codespace_create deterministically blocks when an elig
     GH_KEY_DINILMUSICK: 'ghp_secret_codespaces_test_token_1234567890',
     __localWorkerMemoryStore: memStore,
   };
-  const ledger = { rpc: async () => ({ ok: true }), request: async () => [], skills: async () => [], skill: async () => null };
+  const handleSessionRpc = createSessionBindingRpcHandler();
+  const ledger = { rpc: async (n, p = {}) => { const o = handleSessionRpc(n, p); return o.handled ? o.value : { ok: true }; }, request: async () => [], skills: async () => [], skill: async () => null };
   const handler = createHandler(mockFetch, async (e) => ({ ...e, __ledgerDb: ledger }));
 
   const callOp = async (moduleName, operation, input = {}) => {
+    const sessionId = 'gh-codespaces-session-2';
+    await ensureTestWorkingBrainSession(handler, env, { token, sessionId, workspaceName: 'GitHub Codespaces Workspace 2' });
     const res = await handler(
       new Request('https://atax.example/mcp', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'Mcp-Session-Id': sessionId },
         body: JSON.stringify({
           jsonrpc: '2.0',
           id: 1,
