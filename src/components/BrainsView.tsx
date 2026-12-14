@@ -516,7 +516,7 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
           const selected = workingBrains.find((brain) => brain.id === id);
           if (!selected) return;
           setWorkingBrain(selected);
-          setPromoteName((selected.mounts || []).length > 0 ? selected.mounts.map((mount) => mount.name).join(' + ') : 'Custom Brain');
+          setPromoteName((selected.mounts || []).length > 0 ? (selected.mounts || []).map((mount) => mount.name).join(' + ') : 'Custom Brain');
           setPromoteDesc(selected.description || '');
           setIsPromoting((value) => !value);
         }}
