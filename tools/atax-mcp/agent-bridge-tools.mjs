@@ -24,7 +24,7 @@ function adapterFrom(ctx, key) {
 
 export const agentBridgeTools = [
   {
-    name: 'atax_agents_list',
+    name: 'atax_agent_sessions_list',
     description: 'List externally-created ATAX agent sessions that are currently registered and reachable. This does not spawn or schedule agents.',
     scope: 'atax:read',
     inputSchema: emptySchema,
@@ -44,7 +44,7 @@ export const agentBridgeTools = [
       const input = normalizeAgentBridgeMessage(args);
       const adapter = adapterFrom(ctx, '__ataxAgentBridge');
       if (typeof adapter.sendMessage !== 'function') throw new Error('Agent bridge does not implement sendMessage.');
-      return adapter.sendMessage(input, { principal: ctx?.principal ?? null });
+      return adapter.sendMessage(input, { principal: ctx?.principal ?? null, sessionId: ctx?.sessionId || ctx?.clientSessionId || null });
     },
   },
   {
@@ -56,7 +56,7 @@ export const agentBridgeTools = [
       const input = normalizeWorkingBrainAgentRouteInput(args);
       const adapter = adapterFrom(ctx, '__workingBrainAgentRouter');
       if (typeof adapter.route !== 'function') throw new Error('Working Brain agent router does not implement route.');
-      const result = await adapter.route(input, { principal: ctx?.principal ?? null });
+      const result = await adapter.route(input, { principal: ctx?.principal ?? null, sessionId: ctx?.sessionId || ctx?.clientSessionId || null });
       return validateWorkingBrainAgentRouteResult(result);
     },
   },
