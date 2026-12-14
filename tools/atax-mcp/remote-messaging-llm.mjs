@@ -1220,7 +1220,7 @@ export async function maybeInvokeMentionedModel({
     tool?.name === 'atax_session_brain_select' ||
     String(tool?.name || '').startsWith('atax_visual_brain_')
   );
-  const hasInlineBrainOrVisionReference = /(?:^|\\s)@brain:[A-Za-z0-9._:/-]+|(?:^|\\s)#vision:[A-Za-z0-9._:/-]+/i.test(
+  const hasInlineBrainOrVisionReference = /(?:^|\s)@brain:[A-Za-z0-9._:/-]+|(?:^|\s)#vision:[A-Za-z0-9._:/-]+/i.test(
     String(triggerMessage.body || ''),
   );
   if (hasInlineBrainOrVisionReference && resolvedEntities.length === 0) {
