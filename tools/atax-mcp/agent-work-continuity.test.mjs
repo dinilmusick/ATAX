@@ -317,7 +317,7 @@ test('journal records agent-run identity, completed/remaining work, and scrubs s
   const syntheticBearer = ['secret', 'token', '123456789012345'].join('_');
   const syntheticGh = ['ghp', 'abcdefghijklmnopqrstuvwxyz1234'].join('_');
   const syntheticSk = ['sk', '1234567890123456789012345'].join('-');
-  const syntheticSb = ['sb', 'secret', 'abcdef1234567890xyz'].join('_');
+  const syntheticSb = ['sb', 'secret', '0'.repeat(19)].join('_');
   const entry = normalizeJournalEntry({
     socket_type: 'task',
     socket_id: 'task-1',
