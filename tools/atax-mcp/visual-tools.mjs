@@ -1,3 +1,4 @@
+import { resolveExplicitWorkingBrain, WorkingBrainScopeError, WORKING_BRAIN_SELECTION_REQUIRED, WORKING_BRAIN_SELECTION_PROTOCOL } from './working-brain-scope.mjs';
 /**
  * tools/atax-mcp/visual-tools.mjs
  * MCP tools and resources for ATAX Visual Substrate & Control Plane:
@@ -140,13 +141,32 @@ const tool = (name, description, scope, inputSchema, invoke) => ({
   invoke,
 });
 
+function resolveWbScope(args, operation) {
+  return resolveExplicitWorkingBrain(args, {
+    listWorkingBrains,
+    getWorkingBrainById: getWorkingBrain,
+    operation,
+  });
+}
+
 function resolveTargetScopeKey(rawScopeKey, defaultToWorking = false) {
   if (!rawScopeKey || !String(rawScopeKey).trim()) {
-    return defaultToWorking ? resolveBrainScopeKey('working') : 'visions:root';
+    if (defaultToWorking) {
+      throw new WorkingBrainScopeError(
+        WORKING_BRAIN_SELECTION_REQUIRED,
+        'Explicit workingBrainId or working_brain scopeKey is required. No global active Working Brain fallback exists.',
+        { protocol: WORKING_BRAIN_SELECTION_PROTOCOL },
+      );
+    }
+    return 'visions:root';
   }
   const clean = String(rawScopeKey).trim();
   if (clean === 'working' || clean === 'working_brain' || clean === 'working-brain') {
-    return resolveBrainScopeKey('working');
+    throw new WorkingBrainScopeError(
+      WORKING_BRAIN_SELECTION_REQUIRED,
+      'Generic "working" alias is not allowed. Supply an explicit workingBrainId or visions:working:<id> scopeKey.',
+      { protocol: WORKING_BRAIN_SELECTION_PROTOCOL },
+    );
   }
   return clean;
 }
@@ -2117,31 +2137,29 @@ export const visualTools = [
   ),
   tool(
     'atax_visual_brain_working_list',
-    'List all persistent named Working Brains (user workspaces) with their descriptions, active status, mounted Long-Term Brains, and node counts',
+    'List all persistent Working Brains (independent peers) with their identity, description, metadata, mounted Long-Term Brains, and node counts. There is no global active Working Brain; clients must select one and retain its ID.',
     'atax:read',
     one('list working brains', {}, []),
     async () => {
       const workingBrains = listWorkingBrains();
-      const active = workingBrains.find((w) => w.isActive) || workingBrains[0] || null;
       return {
         count: workingBrains.length,
-        activeWorkingBrainId: active?.id || null,
         workingBrains,
         history: listWorkingBrainHistory(),
+        selectionProtocol: WORKING_BRAIN_SELECTION_PROTOCOL,
       };
     }
   ),
   tool(
     'atax_visual_brain_working_create',
-    'Create a new persistent, named Working Brain (user workspace) with a mandatory human-readable name and topic description',
+    'Create a new persistent Working Brain with a mandatory name and topic description. Creating a Working Brain never globally activates it; retain the returned workingBrain.id in client state.',
     'atax:write',
     one('create working brain workspace', {
-      name: S.text('Mandatory human-readable workspace name (easy to mention to MCP clients)', 120),
+      name: S.text('Mandatory human-readable workspace name', 120),
       description: S.text('Description of the topic/subject worked on in this Working Brain', 512),
       color: S.optText('Optional hex accent color', 32),
       tags: { type: 'array', maxItems: 16, items: { type: 'string', maxLength: 80 }, description: 'Optional workspace tags' },
       auto_mount_mode: { type: 'string', enum: ['off', 'suggest', 'auto'], description: 'Auto-mount mode (default auto)' },
-      select: S.bool('Whether to immediately activate this Working Brain (default true)'),
     }, ['name', 'description']),
     async (args) => createWorkingBrain({
       name: args.name,
@@ -2149,47 +2167,60 @@ export const visualTools = [
       color: args.color,
       tags: args.tags,
       autoMountMode: args.auto_mount_mode,
-      select: args.select,
+      select: false,
     })
   ),
   tool(
     'atax_visual_brain_working_update',
-    'Update an existing Working Brain name, description, color, tags, or auto_mount_mode',
+    'Update an existing Working Brain name, description, color, tags, or auto_mount_mode using its explicit Working Brain ID.',
     'atax:write',
     one('update working brain workspace', {
-      working_brain: S.text('Working Brain ID, scopeKey, or current name', 120),
+      workingBrainId: S.optText('Explicit Working Brain ID (mandatory unless working_brain_id or working_brain is provided)', 160),
+      working_brain_id: S.optText('Explicit Working Brain ID (mandatory unless workingBrainId or working_brain is provided)', 160),
+      working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
       name: S.optText('Updated human-readable workspace name', 120),
       description: S.optText('Updated topic/subject description', 512),
       color: S.optText('Updated hex accent color', 32),
       tags: { type: 'array', maxItems: 16, items: { type: 'string', maxLength: 80 }, description: 'Updated workspace tags' },
       auto_mount_mode: { type: 'string', enum: ['off', 'suggest', 'auto'], description: 'Updated auto-mount mode' },
-    }, ['working_brain']),
-    async (args) => updateWorkingBrain(args.working_brain, {
-      name: args.name,
-      description: args.description,
-      color: args.color,
-      tags: args.tags,
-      autoMountMode: args.auto_mount_mode,
-    })
+    }, []),
+    async (args) => {
+      const scope = resolveWbScope(args, 'atax_visual_brain_working_update');
+      return updateWorkingBrain(scope.workingBrainId, {
+        name: args.name,
+        description: args.description,
+        color: args.color,
+        tags: args.tags,
+        autoMountMode: args.auto_mount_mode,
+      });
+    }
   ),
   tool(
     'atax_visual_brain_working_select',
-    'Select/activate a persistent Working Brain workspace by ID, scopeKey, or human-readable name',
+    'Validate and inspect a Working Brain for client-owned selection. Does NOT set a global active Working Brain; retain the returned workingBrainId in your client session and pass it explicitly on every brain-scoped call.',
     'atax:write',
-    one('select active working brain', {
-      working_brain: S.text('Working Brain ID, scopeKey, or human-readable name', 120),
-    }, ['working_brain']),
-    async (args) => selectWorkingBrain(args.working_brain)
+    one('select client working brain', {
+      workingBrainId: S.optText('Explicit Working Brain ID (mandatory unless working_brain_id or working_brain is provided)', 160),
+      working_brain_id: S.optText('Explicit Working Brain ID (mandatory unless workingBrainId or working_brain is provided)', 160),
+      working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
+    }, []),
+    async (args) => {
+      const scope = resolveWbScope(args, 'atax_visual_brain_working_select');
+      return selectWorkingBrain(scope.workingBrainId);
+    }
   ),
   tool(
     'atax_visual_brain_working_get',
-    'Get the active (or specified) persistent Working Brain metadata, lazy-mounted long-term Brain pointers, current focal exploration viewport (the sole brain context mechanism), available Working Brains, and 30-day episodic history',
+    'Get a specific persistent Working Brain by explicit ID, including its lazy-mounted long-term Brain pointers, current focal exploration viewport, available Working Brains catalogue, and 30-day episodic history.',
     'atax:read',
     one('get working brain', {
-      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+      workingBrainId: S.optText('Explicit Working Brain ID (mandatory unless working_brain_id or working_brain is provided)', 160),
+      working_brain_id: S.optText('Explicit Working Brain ID (mandatory unless workingBrainId or working_brain is provided)', 160),
+      working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
     }, []),
     async (args) => {
-      const wb = getWorkingBrain(args.working_brain || null);
+      const scope = resolveWbScope(args, 'atax_visual_brain_working_get');
+      const wb = scope.workingBrain;
       return {
         workingBrain: wb,
         workingBrains: listWorkingBrains(),
@@ -2200,170 +2231,220 @@ export const visualTools = [
   ),
   tool(
     'atax_visual_brain_viewport_get',
-    'Inspect the small local focal viewport inside the Working Brain (focused node, immediate 1-hop neighbors, local guardrails, and back/forward exploration trail) without loading the entire brain',
+    'Inspect the local focal viewport inside an explicitly identified Working Brain (focused node, immediate 1-hop neighbors, local guardrails, and back/forward exploration trail).',
     'atax:read',
     one('get focal brain viewport', {
-      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+      workingBrainId: S.optText('Explicit Working Brain ID (mandatory unless working_brain_id or working_brain is provided)', 160),
+      working_brain_id: S.optText('Explicit Working Brain ID (mandatory unless workingBrainId or working_brain is provided)', 160),
+      working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
       max_neighbors: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum number of 1-hop neighbors to return (default 6)' },
     }, []),
-    async (args) => ({
-      viewport: getWorkingBrainViewport({
-        workingBrainId: args.working_brain || null,
-        maxNeighbors: args.max_neighbors,
-        persist: false,
-      }),
-    })
+    async (args) => {
+      const scope = resolveWbScope(args, 'atax_visual_brain_viewport_get');
+      return {
+        workingBrainId: scope.workingBrainId,
+        viewport: getWorkingBrainViewport({
+          workingBrainId: scope.workingBrainId,
+          maxNeighbors: args.max_neighbors,
+          persist: false,
+        }),
+      };
+    }
   ),
   tool(
     'atax_visual_brain_viewport_step',
-    'Move the focal viewport cursor to a neighbor or specific node ID inside the Working Brain or its lazy-mounted Long-Term Brains, advancing the exploration trail',
+    'Move the focal viewport cursor to a neighbor or specific node ID inside an explicitly identified Working Brain or its lazy-mounted Long-Term Brains.',
     'atax:write',
     one('step focal viewport to node', {
       target_id: S.text('Node, Vision, Goal, Memory, Rule Set, or Capability ID to focus on', 160),
-      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+      workingBrainId: S.optText('Explicit Working Brain ID (mandatory unless working_brain_id or working_brain is provided)', 160),
+      working_brain_id: S.optText('Explicit Working Brain ID (mandatory unless workingBrainId or working_brain is provided)', 160),
+      working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
       max_neighbors: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum number of 1-hop neighbors to return (default 6)' },
     }, ['target_id']),
-    async (args) => stepWorkingBrainViewport(args.target_id, {
-      workingBrainId: args.working_brain || null,
-      maxNeighbors: args.max_neighbors,
-    })
+    async (args) => {
+      const scope = resolveWbScope(args, 'atax_visual_brain_viewport_step');
+      return stepWorkingBrainViewport(args.target_id, {
+        workingBrainId: scope.workingBrainId,
+        maxNeighbors: args.max_neighbors,
+      });
+    }
   ),
   tool(
     'atax_visual_brain_viewport_back',
-    'Move backward along the Working Brain focal exploration trail to a previously visited node',
+    'Move backward along an explicitly identified Working Brain focal exploration trail.',
     'atax:write',
     one('step focal viewport back', {
       steps: { type: 'integer', minimum: 1, maximum: 10, description: 'Number of trail steps to move back (default 1)' },
-      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+      workingBrainId: S.optText('Explicit Working Brain ID (mandatory unless working_brain_id or working_brain is provided)', 160),
+      working_brain_id: S.optText('Explicit Working Brain ID (mandatory unless workingBrainId or working_brain is provided)', 160),
+      working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
       max_neighbors: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum number of 1-hop neighbors to return (default 6)' },
     }, []),
-    async (args) => moveWorkingBrainViewportBack({
-      steps: args.steps,
-      workingBrainId: args.working_brain || null,
-      maxNeighbors: args.max_neighbors,
-    })
+    async (args) => {
+      const scope = resolveWbScope(args, 'atax_visual_brain_viewport_back');
+      return moveWorkingBrainViewportBack({
+        steps: args.steps,
+        workingBrainId: scope.workingBrainId,
+        maxNeighbors: args.max_neighbors,
+      });
+    }
   ),
   tool(
     'atax_visual_brain_viewport_forward',
-    'Move forward along the Working Brain focal exploration trail after stepping backward',
+    'Move forward along an explicitly identified Working Brain focal exploration trail.',
     'atax:write',
     one('step focal viewport forward', {
       steps: { type: 'integer', minimum: 1, maximum: 10, description: 'Number of trail steps to move forward (default 1)' },
-      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+      workingBrainId: S.optText('Explicit Working Brain ID (mandatory unless working_brain_id or working_brain is provided)', 160),
+      working_brain_id: S.optText('Explicit Working Brain ID (mandatory unless workingBrainId or working_brain is provided)', 160),
+      working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
       max_neighbors: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum number of 1-hop neighbors to return (default 6)' },
     }, []),
-    async (args) => moveWorkingBrainViewportForward({
-      steps: args.steps,
-      workingBrainId: args.working_brain || null,
-      maxNeighbors: args.max_neighbors,
-    })
+    async (args) => {
+      const scope = resolveWbScope(args, 'atax_visual_brain_viewport_forward');
+      return moveWorkingBrainViewportForward({
+        steps: args.steps,
+        workingBrainId: scope.workingBrainId,
+        maxNeighbors: args.max_neighbors,
+      });
+    }
   ),
   tool(
     'atax_visual_brain_viewport_jump',
-    'Jump the focal viewport cursor to a new entry point matching a keyword query, tag, brain_id, or node_id across the Working Brain and lazy-mounted Long-Term Brains, returning the new local neighborhood plus alternative jump candidates',
+    'Jump the focal viewport cursor inside an explicitly identified Working Brain to a matching keyword query, tag, brain_id, or node_id.',
     'atax:write',
     one('jump focal viewport', {
       query: S.optText('Keyword or phrase to locate an entry point in the brain', 200),
       tag: S.optText('Specific domain tag to jump to', 80),
       brain_id: S.optText('Optional Long-Term Brain ID to focus within', 120),
       node_id: S.optText('Optional exact node ID to jump directly to', 160),
-      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+      workingBrainId: S.optText('Explicit Working Brain ID (mandatory unless working_brain_id or working_brain is provided)', 160),
+      working_brain_id: S.optText('Explicit Working Brain ID (mandatory unless workingBrainId or working_brain is provided)', 160),
+      working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
       max_neighbors: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum number of 1-hop neighbors to return (default 6)' },
     }, []),
-    async (args) => jumpWorkingBrainViewport(
-      {
-        query: args.query,
-        tag: args.tag,
-        brainId: args.brain_id,
-        nodeId: args.node_id,
-      },
-      {
-        workingBrainId: args.working_brain || null,
-        maxNeighbors: args.max_neighbors,
-      },
-    )
+    async (args) => {
+      const scope = resolveWbScope(args, 'atax_visual_brain_viewport_jump');
+      return jumpWorkingBrainViewport(
+        {
+          query: args.query,
+          tag: args.tag,
+          brainId: args.brain_id,
+          nodeId: args.node_id,
+        },
+        {
+          workingBrainId: scope.workingBrainId,
+          maxNeighbors: args.max_neighbors,
+        },
+      );
+    }
   ),
   tool(
     'atax_visual_brain_working_mount',
-    'Mount a long-term Brain into the active (or specified) Working Brain to add (+weight) or subtract (-weight) its 64D semantic distortion',
+    'Mount a long-term Brain into an explicitly identified Working Brain to add (+weight) or subtract (-weight) its 64D semantic distortion.',
     'atax:write',
     one('mount brain into working brain', {
       brain_id: S.text('Long-term Brain ID to mount', 120),
-      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+      workingBrainId: S.optText('Explicit Working Brain ID (mandatory unless working_brain_id or working_brain is provided)', 160),
+      working_brain_id: S.optText('Explicit Working Brain ID (mandatory unless workingBrainId or working_brain is provided)', 160),
+      working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
       op: { type: 'string', enum: ['add', 'subtract'], description: 'Combine distortion ("add") or remove/oppose it ("subtract")' },
       weight: { type: 'number', minimum: 0.1, maximum: 2.0, description: 'Distortion blend weight (default 1.0)' },
     }, ['brain_id']),
-    async (args) => ({
-      mounted: true,
-      workingBrain: mountBrainIntoWorking({
-        brainId: args.brain_id,
-        workingBrainId: args.working_brain || null,
-        op: args.op || 'add',
-        weight: args.weight ?? 1.0,
-      }),
-    })
+    async (args) => {
+      const scope = resolveWbScope(args, 'atax_visual_brain_working_mount');
+      return {
+        mounted: true,
+        workingBrainId: scope.workingBrainId,
+        workingBrain: mountBrainIntoWorking({
+          brainId: args.brain_id,
+          workingBrainId: scope.workingBrainId,
+          op: args.op || 'add',
+          weight: args.weight ?? 1.0,
+        }),
+      };
+    }
   ),
   tool(
     'atax_visual_brain_working_unmount',
-    'Unmount a previously mounted long-term Brain from the active (or specified) Working Brain',
+    'Unmount a previously mounted long-term Brain from an explicitly identified Working Brain.',
     'atax:write',
     one('unmount brain from working brain', {
       brain_id: S.text('Mounted Brain ID to remove', 120),
-      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+      workingBrainId: S.optText('Explicit Working Brain ID (mandatory unless working_brain_id or working_brain is provided)', 160),
+      working_brain_id: S.optText('Explicit Working Brain ID (mandatory unless workingBrainId or working_brain is provided)', 160),
+      working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
     }, ['brain_id']),
-    async (args) => ({
-      unmounted: true,
-      workingBrain: unmountBrainFromWorking(args.brain_id, args.working_brain || null),
-    })
+    async (args) => {
+      const scope = resolveWbScope(args, 'atax_visual_brain_working_unmount');
+      return {
+        unmounted: true,
+        workingBrainId: scope.workingBrainId,
+        workingBrain: unmountBrainFromWorking(args.brain_id, scope.workingBrainId),
+      };
+    }
   ),
   tool(
     'atax_visual_brain_working_eject',
-    'Eject/archive the active (or specified) Working Brain into 30-day episodic history and reset or remove the workspace',
+    'Eject/archive an explicitly identified Working Brain into 30-day episodic history and reset or remove the workspace.',
     'atax:write',
     one('eject working brain', {
-      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+      workingBrainId: S.optText('Explicit Working Brain ID (mandatory unless working_brain_id or working_brain is provided)', 160),
+      working_brain_id: S.optText('Explicit Working Brain ID (mandatory unless workingBrainId or working_brain is provided)', 160),
+      working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
       archive_name: S.optText('Optional episodic archive title', 120),
       next_name: S.optText('Optional name for the fresh Working Brain', 120),
       next_description: S.optText('Optional description for the fresh Working Brain', 512),
       delete_workspace: S.bool('If true and multiple Working Brains exist, remove this workspace instead of resetting it'),
     }, []),
-    async (args) => ejectWorkingBrain({
-      workingBrainId: args.working_brain || null,
-      archiveName: args.archive_name,
-      nextName: args.next_name,
-      nextDescription: args.next_description,
-      deleteWorkspace: Boolean(args.delete_workspace),
-    })
+    async (args) => {
+      const scope = resolveWbScope(args, 'atax_visual_brain_working_eject');
+      return ejectWorkingBrain({
+        workingBrainId: scope.workingBrainId,
+        archiveName: args.archive_name,
+        nextName: args.next_name,
+        nextDescription: args.next_description,
+        deleteWorkspace: Boolean(args.delete_workspace),
+      });
+    }
   ),
   tool(
     'atax_visual_brain_working_promote',
-    'Save the active (or specified) Working Brain as a new reusable Long-Term Brain preset (context preset & work-history record for future similar work), preserving its 64D semantic space, visions/goals, memories, voluntary wires, broken-proximity feedback, and mount lineage',
+    'Save an explicitly identified Working Brain as a new reusable Long-Term Brain preset, preserving its 64D semantic space, visions/goals, memories, voluntary wires, broken-proximity feedback, and mount lineage.',
     'atax:write',
     one('save working brain as long-term preset', {
       name: S.text('Name for the new reusable Long-Term Brain preset', 120),
-      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+      workingBrainId: S.optText('Explicit Working Brain ID (mandatory unless working_brain_id or working_brain is provided)', 160),
+      working_brain_id: S.optText('Explicit Working Brain ID (mandatory unless workingBrainId or working_brain is provided)', 160),
+      working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
       description: S.optText('Optional description of the work domain or context preset', 512),
       color: S.optText('Optional hex accent color', 32),
       tags: { type: 'array', maxItems: 16, items: { type: 'string', maxLength: 80 }, description: 'Optional tags' },
       is_guardrail: S.bool('Save as a Guardrail Long-Term Brain preset with lower 64D auto-mount threshold'),
       trigger_threshold: { type: 'number', minimum: 0.15, maximum: 0.95, description: 'Optional custom 64D auto-mount resonance threshold (0.15..0.95)' },
     }, ['name']),
-    async (args) => promoteWorkingBrainToLongTerm({
-      name: args.name,
-      workingBrainId: args.working_brain || null,
-      description: args.description,
-      color: args.color,
-      tags: args.tags,
-      isGuardrail: args.is_guardrail,
-      triggerThreshold: args.trigger_threshold,
-    })
+    async (args) => {
+      const scope = resolveWbScope(args, 'atax_visual_brain_working_promote');
+      return promoteWorkingBrainToLongTerm({
+        name: args.name,
+        workingBrainId: scope.workingBrainId,
+        description: args.description,
+        color: args.color,
+        tags: args.tags,
+        isGuardrail: args.is_guardrail,
+        triggerThreshold: args.trigger_threshold,
+      });
+    }
   ),
   tool(
     'atax_visual_brain_working_route',
-    'Evaluate 64D semantic resonance across Long-Term Brains to auto-mount matching Brains into the active (or specified) Working Brain, decay/unmount stale auto-mounts, detect rule-set conflicts, or update auto_mount_mode (off | suggest | auto)',
+    'Evaluate 64D semantic resonance across Long-Term Brains to auto-mount matching Persistent Brains into an explicitly identified Working Brain, decay/unmount stale auto-mounts, detect rule-set conflicts, or update auto_mount_mode.',
     'atax:write',
     one('route working brain mounts', {
-      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+      workingBrainId: S.optText('Explicit Working Brain ID (mandatory unless working_brain_id or working_brain is provided)', 160),
+      working_brain_id: S.optText('Explicit Working Brain ID (mandatory unless workingBrainId or working_brain is provided)', 160),
+      working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
       auto_mount_mode: { type: 'string', enum: ['off', 'suggest', 'auto'], description: 'Optional mode update: auto (mount & decay automatically), suggest (score only), or off' },
       tags: { type: 'array', maxItems: 32, items: S.text('Signal tag', 80), description: 'Optional explicit semantic signal tags to route against' },
       text: S.optText('Optional task/prompt text to extract semantic signal tags from', 1000),
@@ -2372,8 +2453,9 @@ export const visualTools = [
       override_signal_only: S.bool('Evaluate only the passed tags/text/focus_vision_id without merging existing Working Brain nodes'),
     }, []),
     async (args) => {
+      const scope = resolveWbScope(args, 'atax_visual_brain_working_route');
       if (args.auto_mount_mode) {
-        setWorkingBrainAutoMountMode(args.auto_mount_mode, args.working_brain || null);
+        setWorkingBrainAutoMountMode(args.auto_mount_mode, scope.workingBrainId);
       }
       return routeWorkingBrainMounts(
         {
@@ -2382,24 +2464,29 @@ export const visualTools = [
           focusVisionId: args.focus_vision_id,
           overrideSignalOnly: Boolean(args.override_signal_only),
         },
-        { dryRun: Boolean(args.dry_run), persist: true, workingBrainId: args.working_brain || null },
+        { dryRun: Boolean(args.dry_run), persist: true, workingBrainId: scope.workingBrainId },
       );
     }
   ),
   tool(
     'atax_visual_brain_working_consolidate',
-    'Explicitly merge new Working Brain memories, rule sets, voluntary wires, broken-proximity feedback, and tags into a specific existing Long-Term Brain preset (target_brain_id is required; use atax_visual_brain_working_promote to save as a new Long-Term Brain preset instead)',
+    'Explicitly merge new memories, rule sets, voluntary wires, broken-proximity feedback, and tags from an explicitly identified Working Brain into a specific existing Long-Term Brain preset.',
     'atax:write',
     one('update specific long-term brain preset from working brain', {
       target_brain_id: S.text('Explicit ID of the existing Long-Term Brain preset to update', 120),
-      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+      workingBrainId: S.optText('Explicit Working Brain ID (mandatory unless working_brain_id or working_brain is provided)', 160),
+      working_brain_id: S.optText('Explicit Working Brain ID (mandatory unless workingBrainId or working_brain is provided)', 160),
+      working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
       dry_run: S.bool('If true, return the diff preview without mutating the target Brain preset'),
     }, ['target_brain_id']),
-    async (args) => consolidateWorkingBrainToLongTerm(args.target_brain_id, { dryRun: Boolean(args.dry_run), workingBrainId: args.working_brain || null })
+    async (args) => {
+      const scope = resolveWbScope(args, 'atax_visual_brain_working_consolidate');
+      return consolidateWorkingBrainToLongTerm(args.target_brain_id, { dryRun: Boolean(args.dry_run), workingBrainId: scope.workingBrainId });
+    }
   ),
   tool(
     'atax_visual_brain_history_list',
-    'List ejected Working Brains stored in the rolling 30-day episodic memory history',
+    'List ejected Working Brains stored in the rolling 30-day episodic memory history.',
     'atax:read',
     one('list episodic brain history', {}, []),
     async () => {
@@ -2409,22 +2496,31 @@ export const visualTools = [
   ),
   tool(
     'atax_visual_brain_history_restore',
-    'Restore an archived episodic Working Brain from the 30-day history back into the active Working Brain',
+    'Restore an archived episodic Working Brain from the 30-day history into an explicitly identified Working Brain (or as a new independent Working Brain when omitted).',
     'atax:write',
-    one('restore episodic brain', { id: S.text('Episodic archive Brain ID', 120) }, ['id']),
+    one('restore episodic brain', {
+      id: S.text('Episodic archive Brain ID', 120),
+      workingBrainId: S.optText('Explicit Working Brain ID (mandatory unless working_brain_id or working_brain is provided)', 160),
+      working_brain_id: S.optText('Explicit Working Brain ID (mandatory unless workingBrainId or working_brain is provided)', 160),
+      working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
+    }, ['id']),
     async (args) => {
-      const res = restoreWorkingBrainFromHistory(args.id);
+      const hasTarget = Boolean(args.workingBrainId || args.working_brain_id || args.working_brain);
+      const targetWbId = hasTarget ? resolveWbScope(args, 'atax_visual_brain_history_restore').workingBrainId : null;
+      const res = restoreWorkingBrainFromHistory(args.id, targetWbId);
       if (!res) throw new Error(`Episodic brain not found: ${args.id}`);
       return res;
     }
   ),
   tool(
     'atax_visual_brain_working_mask_upsert',
-    'Create or update a Semantic Zone Mask in the Working Brain to amplify (>1.0), attenuate (<1.0), or mute (0.0) distortion intensity around specific anchor tags (globally or for one mounted Brain)',
+    'Create or update a Semantic Zone Mask in an explicitly identified Working Brain to amplify (>1.0), attenuate (<1.0), or mute (0.0) distortion intensity around anchor tags.',
     'atax:write',
     one('upsert working brain semantic zone mask', {
       id: S.optText('Optional existing mask ID to update', 120),
-      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+      workingBrainId: S.optText('Explicit Working Brain ID (mandatory unless working_brain_id or working_brain is provided)', 160),
+      working_brain_id: S.optText('Explicit Working Brain ID (mandatory unless workingBrainId or working_brain is provided)', 160),
+      working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
       name: S.optText('Human-readable mask label', 120),
       anchor_tags: { type: 'array', minItems: 1, maxItems: 16, items: { type: 'string', maxLength: 80 }, description: 'Tags defining the 64D semantic zone center' },
       intensity: { type: 'number', minimum: 0.0, maximum: 2.5, description: 'Intensity multiplier in zone (0.0=mute, 1.0=neutral, 2.5=max boost)' },
@@ -2433,28 +2529,34 @@ export const visualTools = [
       target_brain_id: S.optText('Optional mounted Brain ID to target (omit for global mask)', 120),
       enabled: { type: 'boolean', description: 'Whether the mask is active (default true)' },
     }, ['anchor_tags']),
-    async (args) => upsertWorkingBrainMask({
-      id: args.id,
-      workingBrainId: args.working_brain || null,
-      name: args.name,
-      anchorTags: args.anchor_tags,
-      intensity: args.intensity ?? 1.5,
-      radius: args.radius ?? 0.45,
-      invert: Boolean(args.invert),
-      targetBrainId: args.target_brain_id || null,
-      enabled: args.enabled !== false,
-    })
+    async (args) => {
+      const scope = resolveWbScope(args, 'atax_visual_brain_working_mask_upsert');
+      return upsertWorkingBrainMask({
+        id: args.id,
+        workingBrainId: scope.workingBrainId,
+        name: args.name,
+        anchorTags: args.anchor_tags,
+        intensity: args.intensity ?? 1.5,
+        radius: args.radius ?? 0.45,
+        invert: Boolean(args.invert),
+        targetBrainId: args.target_brain_id || null,
+        enabled: args.enabled !== false,
+      });
+    }
   ),
   tool(
     'atax_visual_brain_working_mask_delete',
-    'Delete a Semantic Zone Mask from the Working Brain by mask ID',
+    'Delete a Semantic Zone Mask from an explicitly identified Working Brain by mask ID.',
     'atax:write',
     one('delete working brain mask', {
       mask_id: S.text('Mask ID to delete', 120),
-      working_brain: S.optText('Optional Working Brain ID, scopeKey, or name (defaults to active Working Brain)', 120),
+      workingBrainId: S.optText('Explicit Working Brain ID (mandatory unless working_brain_id or working_brain is provided)', 160),
+      working_brain_id: S.optText('Explicit Working Brain ID (mandatory unless workingBrainId or working_brain is provided)', 160),
+      working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
     }, ['mask_id']),
     async (args) => {
-      const res = deleteWorkingBrainMask(args.mask_id, args.working_brain || null);
+      const scope = resolveWbScope(args, 'atax_visual_brain_working_mask_delete');
+      const res = deleteWorkingBrainMask(args.mask_id, scope.workingBrainId);
       if (!res) throw new Error(`Mask not found: ${args.mask_id}`);
       return res;
     }
