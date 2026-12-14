@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  AtSign,
   Bot,
+  CornerUpLeft,
   Loader2,
   MessageSquare,
   Monitor,
@@ -10,13 +12,38 @@ import {
   Send,
   Server,
   Smartphone,
+  Sparkles,
+  X,
 } from 'lucide-react';
 import type { LocalComputeWorkerRecord } from '../types/substrate';
 import { useSubstrateEvents } from '../hooks/useSubstrateEvents';
+import {
+  AiModelBadge,
+  RichChatMessage,
+  type ChatPoll,
+} from './RichChatMessage';
 
 interface RemoteMessagingViewProps {
   refreshTick?: number;
   onLoadingChange?: (loading: boolean) => void;
+}
+
+interface RemoteMessageMetadata {
+  contentFormat?: 'plain_text' | 'markdown' | 'html' | string;
+  polls?: ChatPoll[];
+  aiModel?: {
+    handle?: string;
+    modelId?: string;
+    providerId?: string;
+    displayName?: string;
+    alias?: string | null;
+  };
+  replyToMessageId?: string;
+  anchorMessageId?: string;
+  contextWindow?: {
+    priorCount?: number;
+    forwardCount?: number;
+  };
 }
 
 interface RemoteWorkerMessageItem {
@@ -25,7 +52,21 @@ interface RemoteWorkerMessageItem {
   senderType: 'mcp_agent' | 'device_user' | 'owner' | string;
   senderLabel?: string;
   body: string;
+  contentFormat?: 'plain_text' | 'markdown' | 'html' | string;
+  metadata?: RemoteMessageMetadata;
   createdAt?: string;
+}
+
+interface ChatMentionModel {
+  handle: string;
+  modelId: string;
+  providerId: string;
+  providerLabel: string;
+  displayName: string;
+  shortName?: string;
+  accountCount?: number;
+  intelligenceScore?: number;
+  isFreeTier?: boolean;
 }
 
 function getWorkerId(worker: LocalComputeWorkerRecord): string {
@@ -53,7 +94,7 @@ function deduplicateWorkers(workers: LocalComputeWorkerRecord[]): LocalComputeWo
 
 function WorkerPlatformIcon({ platform, className }: { platform?: string; className?: string }) {
   const p = String(platform || '').toLowerCase();
-  if (p.includes('android')) {
+  if (p.includes('android') || p.includes('ios')) {
     return <Smartphone className={className} />;
   }
   if (p.includes('darwin') || p.includes('mac') || p.includes('win')) {
@@ -97,6 +138,15 @@ function formatDateDivider(iso?: string): string {
   return d.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
+function detectActiveMentionQuery(text: string, caretPos: number): { start: number; query: string } | null {
+  const before = text.slice(0, caretPos);
+  const match = /(?:^|\s)@([A-Za-z0-9._:/-]*)$/.exec(before);
+  if (!match) return null;
+  const query = match[1] || '';
+  const start = before.length - query.length - 1;
+  return { start, query };
+}
+
 export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: RemoteMessagingViewProps) {
   const [workers, setWorkers] = useState<LocalComputeWorkerRecord[]>([]);
   const [workersLoading, setWorkersLoading] = useState(true);
@@ -113,11 +163,45 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
 
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [thinkingModelLabel, setThinkingModelLabel] = useState<string | null>(null);
+
+  // @model mention state
+  const [availableModels, setAvailableModels] = useState<ChatMentionModel[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [selectedModel, setSelectedModel] = useState<ChatMentionModel | null>(null);
+  const [mentionTrigger, setMentionTrigger] = useState<{ start: number; query: string } | null>(null);
+  const [mentionPickerOpen, setMentionPickerOpen] = useState(false);
+  const [mentionHighlightIdx, setMentionHighlightIdx] = useState(0);
+
+  // Reply / historical context anchor (for 10-prior & 10-forward AI context)
+  const [replyAnchor, setReplyAnchor] = useState<RemoteWorkerMessageItem | null>(null);
+  const [votingPollKey, setVotingPollKey] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const selectedWorkerIdRef = useRef<string | null>(null);
   selectedWorkerIdRef.current = selectedWorkerId;
+
+  const loadMentionModels = useCallback(async () => {
+    setModelsLoading(true);
+    try {
+      const res = await fetch('/api/substrate/remote-worker-messages/models?limit=100', {
+        cache: 'no-store',
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(payload?.models)) {
+        setAvailableModels(payload.models);
+      }
+    } catch {
+      // Keep existing list on transient failure
+    } finally {
+      setModelsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadMentionModels();
+  }, [loadMentionModels, refreshTick]);
 
   const fetchMessagesForWorker = useCallback(async (workerId: string, opts?: { silent?: boolean }) => {
     if (!workerId) return;
@@ -170,7 +254,6 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
           if (firstId) setSelectedWorkerId(firstId);
         }
 
-        // Prefetch latest message previews for up to 12 workers in parallel
         const idsToPrefetch = deduped.map(getWorkerId).filter(Boolean).slice(0, 12);
         await Promise.allSettled(
           idsToPrefetch.map((id) => fetchMessagesForWorker(id, { silent: true }))
@@ -200,6 +283,7 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
       delete next[selectedWorkerId];
       return next;
     });
+    setReplyAnchor(null);
     void fetchMessagesForWorker(selectedWorkerId);
   }, [selectedWorkerId, fetchMessagesForWorker]);
 
@@ -215,7 +299,6 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
       if (activeId) {
         void fetchMessagesForWorker(activeId, { silent: true });
       }
-      // Refresh previews for other workers as well and mark unread if needed
       const rowWorkerId = String(
         (event as { record?: { worker_id?: string }; payload?: { worker_id?: string } })?.record?.worker_id ||
           (event as { payload?: { worker_id?: string } })?.payload?.worker_id ||
@@ -259,9 +342,24 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
     [messagesByWorker, selectedWorkerId]
   );
 
+  const filteredMentionModels = useMemo(() => {
+    const q = (mentionTrigger?.query || '').trim().toLowerCase();
+    if (!q) return availableModels.slice(0, 12);
+    return availableModels
+      .filter((m) => {
+        const hay = `${m.handle} ${m.displayName} ${m.modelId} ${m.providerId} ${m.providerLabel}`.toLowerCase();
+        return hay.includes(q);
+      })
+      .slice(0, 12);
+  }, [availableModels, mentionTrigger]);
+
+  useEffect(() => {
+    setMentionHighlightIdx(0);
+  }, [mentionTrigger?.query, mentionPickerOpen]);
+
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [activeMessages.length, selectedWorkerId]);
+  }, [activeMessages.length, selectedWorkerId, thinkingModelLabel]);
 
   const handleSelectWorker = (workerId: string) => {
     setSelectedWorkerId(workerId);
@@ -270,14 +368,103 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
     setTimeout(() => textareaRef.current?.focus(), 60);
   };
 
+  const applySelectedMention = (model: ChatMentionModel) => {
+    setSelectedModel(model);
+    if (mentionTrigger && textareaRef.current) {
+      const caret = textareaRef.current.selectionStart ?? draft.length;
+      const before = draft.slice(0, mentionTrigger.start);
+      const after = draft.slice(caret);
+      const inserted = `@${model.handle} `;
+      const next = `${before}${inserted}${after}`;
+      setDraft(next);
+      setTimeout(() => {
+        if (textareaRef.current) {
+          const nextPos = before.length + inserted.length;
+          textareaRef.current.focus();
+          textareaRef.current.setSelectionRange(nextPos, nextPos);
+        }
+      }, 20);
+    } else {
+      const prefix = `@${model.handle} `;
+      setDraft((prev) => (prev.includes(`@${model.handle}`) ? prev : `${prefix}${prev}`));
+      setTimeout(() => textareaRef.current?.focus(), 20);
+    }
+    setMentionTrigger(null);
+    setMentionPickerOpen(false);
+  };
+
+  const handleDraftChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const nextVal = e.target.value;
+    const caret = e.target.selectionStart ?? nextVal.length;
+    setDraft(nextVal);
+    const detected = detectActiveMentionQuery(nextVal, caret);
+    setMentionTrigger(detected);
+    setMentionPickerOpen(Boolean(detected));
+  };
+
+  const handleVotePoll = async (messageId: string, pollId: string, optionId: string) => {
+    if (!selectedWorkerId) return;
+    const key = `${messageId}:${pollId}:${optionId}`;
+    setVotingPollKey(key);
+    try {
+      const res = await fetch('/api/substrate/remote-worker-messages/poll-vote', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workerId: selectedWorkerId,
+          messageId,
+          pollId,
+          optionId,
+          voterId: 'owner:dashboard',
+          voterLabel: 'ATAX Dashboard',
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setChatError(payload?.error || `Failed to vote on poll (HTTP ${res.status})`);
+        return;
+      }
+      if (payload?.message) {
+        setMessagesByWorker((prev) => {
+          const existing = prev[selectedWorkerId] || [];
+          return {
+            ...prev,
+            [selectedWorkerId]: existing.map((m) => (m.id === payload.message.id ? payload.message : m)),
+          };
+        });
+      }
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Unable to record poll vote');
+    } finally {
+      setVotingPollKey(null);
+    }
+  };
+
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const targetId = selectedWorkerId;
     const text = draft.trim();
     if (!targetId || !text || sending) return;
 
+    const inlineMention = /(?:^|\s)@([A-Za-z0-9._:/-]{2,128})/.exec(text);
+    const activeModel =
+      selectedModel ||
+      (inlineMention
+        ? availableModels.find(
+            (m) =>
+              m.handle.toLowerCase() === inlineMention[1].toLowerCase() ||
+              m.modelId.toLowerCase() === inlineMention[1].toLowerCase()
+          ) || null
+        : null);
+
     setSending(true);
     setChatError(null);
+    setMentionPickerOpen(false);
+    setMentionTrigger(null);
+    if (activeModel || inlineMention) {
+      setThinkingModelLabel(activeModel ? `@${activeModel.handle}` : `@${inlineMention?.[1]}`);
+    }
+
     try {
       const res = await fetch('/api/substrate/remote-worker-messages', {
         method: 'POST',
@@ -286,6 +473,19 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
           workerId: targetId,
           body: text,
           senderLabel: 'ATAX Dashboard',
+          contentFormat: 'markdown',
+          ...(selectedModel
+            ? {
+                mentionModelId: selectedModel.modelId,
+                mentionProviderId: selectedModel.providerId,
+              }
+            : {}),
+          ...(replyAnchor
+            ? {
+                replyToMessageId: replyAnchor.id,
+                anchorMessageId: replyAnchor.id,
+              }
+            : {}),
         }),
       });
       const payload = await res.json().catch(() => ({}));
@@ -294,11 +494,23 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
         return;
       }
       setDraft('');
-      if (payload?.message) {
+      setSelectedModel(null);
+      setReplyAnchor(null);
+
+      if (payload?.aiError) {
+        setChatError(String(payload.aiError));
+      }
+
+      if (payload?.message || payload?.aiReply) {
         setMessagesByWorker((prev) => {
-          const existing = prev[targetId] || [];
-          if (existing.some((m) => m.id === payload.message.id)) return prev;
-          return { ...prev, [targetId]: [...existing, payload.message] };
+          const next = [...(prev[targetId] || [])];
+          if (payload?.message && !next.some((m) => m.id === payload.message.id)) {
+            next.push(payload.message);
+          }
+          if (payload?.aiReply && !next.some((m) => m.id === payload.aiReply.id)) {
+            next.push(payload.aiReply);
+          }
+          return { ...prev, [targetId]: next };
         });
       } else {
         await fetchMessagesForWorker(targetId, { silent: true });
@@ -307,10 +519,36 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
       setChatError(err instanceof Error ? err.message : 'Unable to send message');
     } finally {
       setSending(false);
+      setThinkingModelLabel(null);
     }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentionPickerOpen && filteredMentionModels.length > 0) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setMentionHighlightIdx((prev) => (prev + 1) % filteredMentionModels.length);
+        return;
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setMentionHighlightIdx((prev) => (prev - 1 + filteredMentionModels.length) % filteredMentionModels.length);
+        return;
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault();
+        const chosen = filteredMentionModels[mentionHighlightIdx] || filteredMentionModels[0];
+        if (chosen) applySelectedMention(chosen);
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setMentionPickerOpen(false);
+        setMentionTrigger(null);
+        return;
+      }
+    }
+
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       void handleSend();
@@ -320,11 +558,9 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
   const onlineCount = useMemo(() => workers.filter((w) => w.online).length, [workers]);
 
   return (
-    <div
-      data-testid="remote-messaging-view"
-      className="flex-1 flex flex-col min-h-[540px] h-[calc(100vh-7.25rem)] border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] rounded-sm overflow-hidden shadow-lg"
-    >
-      <div className="flex-1 flex min-h-0 overflow-hidden">
+    <div className="h-full w-full flex flex-col bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] overflow-hidden">
+      {/* Main Split Messaging Layout */}
+      <div className="flex-1 min-h-0 flex overflow-hidden">
         {/* Left Sidebar: Worker Conversations List */}
         <aside
           className={`${
@@ -332,54 +568,80 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
           } w-full md:w-80 lg:w-96 shrink-0 flex-col border-r border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)]`}
         >
           {/* Sidebar Header */}
-          <div className="px-4 py-3.5 border-b border-[var(--atax-theme-node-border)] flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <MessageSquare className="w-4 h-4 text-[var(--atax-theme-accent)] shrink-0" />
-              <div className="min-w-0">
-                <h1 className="font-display text-sm font-bold tracking-wider uppercase text-[var(--atax-theme-node-text)] truncate">
-                  Worker Messages
+          <div className="p-3.5 border-b border-[var(--atax-theme-node-border)] space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <MessageSquare className="w-4 h-4 text-[var(--atax-theme-accent)] shrink-0" />
+                <h1 className="font-display text-sm font-bold uppercase tracking-wider text-[var(--atax-theme-node-text)] truncate">
+                  ATAX Messaging
                 </h1>
-                <p className="text-[11px] font-mono text-[var(--atax-theme-text)]/70">
-                  {onlineCount} online · {workers.length} total
-                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded-xs border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)]/75">
+                  {onlineCount}/{workers.length} online
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void loadWorkers();
+                    void loadMentionModels();
+                  }}
+                  title="Refresh workers & AI models"
+                  className="p-1.5 rounded-xs border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] hover:text-[var(--atax-theme-accent)] hover:border-[var(--atax-theme-accent)] transition-colors cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${workersLoading ? 'animate-spin' : ''}`} />
+                </button>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => void loadWorkers()}
-              title="Refresh workers & chats"
-              className="p-1.5 rounded-xs border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] hover:text-[var(--atax-theme-accent)] hover:border-[var(--atax-theme-accent)] transition-colors cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${workersLoading ? 'animate-spin' : ''}`} />
-            </button>
-          </div>
 
-          {/* Search Input */}
-          <div className="p-3 border-b border-[var(--atax-theme-node-border)]/70">
+            {/* Search Input */}
             <div className="relative">
-              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--atax-theme-text)]/50 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-[var(--atax-theme-text)]/50 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search workers…"
+                placeholder="Search remote workers…"
                 className="w-full pl-8 pr-3 py-1.5 text-xs bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] rounded-xs text-[var(--atax-theme-node-text)] placeholder:text-[var(--atax-theme-text)]/45 focus:outline-none focus:border-[var(--atax-theme-accent)]"
               />
             </div>
+
+            {/* Model readiness strip */}
+            <div className="flex items-center justify-between text-[10px] font-mono text-[var(--atax-theme-text)]/65">
+              <span className="inline-flex items-center gap-1">
+                <Sparkles className="w-3 h-3 text-indigo-400" />
+                Type <span className="text-indigo-300">@model</span> in chat to summon AI
+              </span>
+              <span>{modelsLoading ? '…' : `${availableModels.length} models`}</span>
+            </div>
           </div>
 
-          {/* Workers List */}
-          <div className="flex-1 overflow-y-auto divide-y divide-[var(--atax-theme-node-border)]/40">
+          {/* Conversations List */}
+          <div className="flex-1 overflow-y-auto divide-y divide-[var(--atax-theme-node-border)]/50">
             {workersError && (
-              <div className="p-4 text-xs text-rose-400 font-mono">{workersError}</div>
-            )}
-            {!workersLoading && sortedFilteredWorkers.length === 0 && !workersError && (
-              <div className="p-6 text-center text-xs text-[var(--atax-theme-text)]/65">
-                {workers.length === 0
-                  ? 'No ATAX Remote workers registered yet.'
-                  : 'No workers match your search.'}
+              <div className="p-3 m-3 text-xs font-mono text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xs">
+                {workersError}
               </div>
             )}
+
+            {workersLoading && workers.length === 0 && (
+              <div className="p-6 flex items-center justify-center gap-2 text-xs text-[var(--atax-theme-text)]/70">
+                <Loader2 className="w-4 h-4 animate-spin text-[var(--atax-theme-accent)]" />
+                Loading ATAX Remote workers…
+              </div>
+            )}
+
+            {!workersLoading && sortedFilteredWorkers.length === 0 && (
+              <div className="p-6 text-center space-y-1.5">
+                <p className="text-xs font-mono text-[var(--atax-theme-text)]/70">
+                  {workers.length === 0 ? 'No ATAX Remote devices paired yet.' : 'No workers match your search.'}
+                </p>
+                <p className="text-[11px] text-[var(--atax-theme-text)]/50">
+                  Pair an Android, iOS, macOS, or Linux worker to chat with it and summon LLMs.
+                </p>
+              </div>
+            )}
+
             {sortedFilteredWorkers.map((worker) => {
               const id = getWorkerId(worker);
               const isSelected = id === selectedWorkerId;
@@ -387,28 +649,22 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
               const lastMsg = msgs.length > 0 ? msgs[msgs.length - 1] : null;
               const hasUnread = Boolean(unreadWorkerIds[id]);
               const displayName = worker.hostname || id;
-
-              let preview = `${worker.platform || 'remote'} · ${worker.arch || 'unknown'}`;
-              if (lastMsg) {
-                const prefix =
-                  lastMsg.senderType === 'owner'
-                    ? 'You: '
-                    : lastMsg.senderType === 'mcp_agent'
-                    ? `${lastMsg.senderLabel || 'Agent'}: `
-                    : '';
-                preview = `${prefix}${lastMsg.body}`;
-              }
+              const preview = lastMsg
+                ? `${lastMsg.senderType === 'owner' ? 'You: ' : lastMsg.senderType === 'mcp_agent' ? 'AI: ' : ''}${lastMsg.body}`
+                : worker.online
+                ? 'Ready — tap to chat or @mention a model'
+                : 'Offline · 30-day message history';
 
               return (
                 <button
                   key={id}
                   type="button"
-                  data-testid={`worker-chat-item-${id}`}
                   onClick={() => handleSelectWorker(id)}
+                  data-testid={`remote-chat-worker-${id}`}
                   className={`w-full text-left px-3.5 py-3 flex items-center gap-3 transition-colors cursor-pointer ${
                     isSelected
-                      ? 'bg-[var(--atax-theme-accent)]/12 border-l-2 border-l-[var(--atax-theme-accent)]'
-                      : 'hover:bg-[var(--atax-theme-canvas)]/70 border-l-2 border-l-transparent'
+                      ? 'bg-[var(--atax-theme-accent)]/15 border-l-2 border-l-[var(--atax-theme-accent)]'
+                      : 'hover:bg-[var(--atax-theme-canvas)]/60 border-l-2 border-l-transparent'
                   }`}
                 >
                   <div className="relative shrink-0">
@@ -461,7 +717,7 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
                 Select a Worker Chat
               </h2>
               <p className="text-xs text-[var(--atax-theme-text)]/65 mt-1 max-w-sm">
-                Choose any connected Mac, Linux, or Android ATAX Remote worker on the left to read its 30-day message history and send messages directly.
+                Choose any connected Mac, Linux, iOS, or Android ATAX Remote worker on the left to chat directly or type <span className="font-mono text-indigo-300">@model</span> to bring registered LLMs into the thread.
               </p>
             </div>
           ) : (
@@ -503,7 +759,7 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
                       </span>
                     </div>
                     <p className="text-[11px] font-mono text-[var(--atax-theme-text)]/60 truncate">
-                      {getWorkerId(selectedWorker)} · {selectedWorker.platform || 'remote'} {selectedWorker.arch || ''}
+                      {getWorkerId(selectedWorker)} · Markdown, HTML & Polls · @LLM reads 10 prior / 10 forward
                     </p>
                   </div>
                 </div>
@@ -521,8 +777,15 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
               {/* Message Thread */}
               <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-3">
                 {chatError && (
-                  <div className="p-3 text-xs font-mono text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xs">
-                    {chatError}
+                  <div className="p-3 text-xs font-mono text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xs flex items-center justify-between gap-2">
+                    <span>{chatError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setChatError(null)}
+                      className="text-rose-200 hover:text-white cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 )}
 
@@ -537,24 +800,31 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
                       No messages in the last 30 days with {selectedWorker.hostname || getWorkerId(selectedWorker)}.
                     </p>
                     <p className="text-[11px] text-[var(--atax-theme-text)]/45 mt-1">
-                      Send a message below to start the conversation.
+                      Chat with this device or type <span className="font-mono text-indigo-300">@</span> to ask any registered AI model.
                     </p>
                   </div>
                 ) : (
                   activeMessages.map((msg, idx) => {
-                    const isOutgoing = msg.senderType === 'owner' || msg.senderType === 'mcp_agent';
+                    const isOwner = msg.senderType === 'owner';
                     const isMcpAgent = msg.senderType === 'mcp_agent';
+                    const isOutgoing = isOwner;
                     const prevMsg = idx > 0 ? activeMessages[idx - 1] : null;
                     const currDay = formatDateDivider(msg.createdAt);
                     const prevDay = prevMsg ? formatDateDivider(prevMsg.createdAt) : null;
                     const showDateDivider = currDay !== prevDay;
 
-                    const senderTitle =
-                      msg.senderType === 'owner'
-                        ? msg.senderLabel || 'You'
-                        : msg.senderType === 'mcp_agent'
-                        ? msg.senderLabel || 'ATAX MCP Agent'
-                        : msg.senderLabel || selectedWorker.hostname || 'Remote Worker';
+                    const senderTitle = isOwner
+                      ? msg.senderLabel || 'You'
+                      : isMcpAgent
+                      ? msg.senderLabel || 'ATAX AI'
+                      : msg.senderLabel || selectedWorker.hostname || 'Remote Worker';
+
+                    const contentFormat =
+                      msg.contentFormat || msg.metadata?.contentFormat || 'markdown';
+                    const polls = Array.isArray(msg.metadata?.polls) ? msg.metadata?.polls : [];
+                    const aiModel = msg.metadata?.aiModel;
+                    const contextWindow = msg.metadata?.contextWindow;
+                    const isAnchorTarget = replyAnchor?.id === msg.id;
 
                     return (
                       <React.Fragment key={msg.id}>
@@ -565,65 +835,233 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
                             </span>
                           </div>
                         )}
-                        <div className={`flex ${isOutgoing ? 'justify-end' : 'justify-start'}`}>
+                        <div className={`group flex ${isOutgoing ? 'justify-end' : 'justify-start'}`}>
                           <div
-                            className={`max-w-[82%] sm:max-w-[70%] rounded-lg px-3.5 py-2.5 border shadow-xs ${
-                              isOutgoing
+                            className={`max-w-[88%] sm:max-w-[76%] rounded-xl px-3.5 py-2.5 border shadow-xs transition ${
+                              isAnchorTarget
+                                ? 'ring-2 ring-indigo-400/70'
+                                : ''
+                            } ${
+                              isOwner
                                 ? 'bg-[var(--atax-theme-accent)]/15 border-[var(--atax-theme-accent)]/40 text-[var(--atax-theme-node-text)] rounded-br-xs'
+                                : isMcpAgent
+                                ? 'bg-indigo-950/35 border-indigo-400/35 text-[var(--atax-theme-node-text)] rounded-bl-xs'
                                 : 'bg-[var(--atax-theme-canvas-panel)] border-[var(--atax-theme-node-border)] text-[var(--atax-theme-node-text)] rounded-bl-xs'
                             }`}
                           >
-                            <div className="flex items-center justify-between gap-3 mb-1">
-                              <span className="inline-flex items-center gap-1 text-[10px] font-mono uppercase tracking-wide text-[var(--atax-theme-text)]/70">
-                                {isMcpAgent && <Bot className="w-3 h-3 text-[var(--atax-theme-accent)]" />}
-                                {senderTitle}
-                              </span>
-                              <span className="text-[10px] font-mono text-[var(--atax-theme-text)]/50">
-                                {formatShortTime(msg.createdAt)}
-                              </span>
+                            <div className="flex items-center justify-between gap-2 mb-1.5 flex-wrap">
+                              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                                <span className="inline-flex items-center gap-1 text-[10px] font-mono uppercase tracking-wide text-[var(--atax-theme-text)]/75">
+                                  {isMcpAgent && <Bot className="w-3 h-3 text-indigo-300" />}
+                                  {senderTitle}
+                                </span>
+                                {aiModel && (
+                                  <AiModelBadge
+                                    displayName={aiModel.displayName || aiModel.handle}
+                                    providerId={aiModel.providerId}
+                                    contextWindow={contextWindow}
+                                  />
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReplyAnchor(msg);
+                                    textareaRef.current?.focus();
+                                  }}
+                                  title="Reply or anchor @model context on this message (reads 10 prior & 10 forward)"
+                                  className="opacity-0 group-hover:opacity-100 focus:opacity-100 inline-flex items-center gap-1 text-[10px] font-mono text-[var(--atax-theme-text)]/65 hover:text-indigo-300 transition cursor-pointer"
+                                >
+                                  <CornerUpLeft className="w-3 h-3" />
+                                  Anchor
+                                </button>
+                                <span className="text-[10px] font-mono text-[var(--atax-theme-text)]/50">
+                                  {formatShortTime(msg.createdAt)}
+                                </span>
+                              </div>
                             </div>
-                            <p className="text-xs sm:text-[13px] leading-relaxed whitespace-pre-wrap break-words">
-                              {msg.body}
-                            </p>
+
+                            <RichChatMessage
+                              messageId={msg.id}
+                              body={msg.body}
+                              contentFormat={contentFormat}
+                              polls={polls}
+                              currentVoterId="owner:dashboard"
+                              votingPollKey={votingPollKey}
+                              onVotePoll={(mId, pId, oId) => void handleVotePoll(mId, pId, oId)}
+                              isOwnBubble={false}
+                            />
                           </div>
                         </div>
                       </React.Fragment>
                     );
                   })
                 )}
+
+                {thinkingModelLabel && (
+                  <div className="flex justify-start">
+                    <div className="rounded-xl px-3.5 py-2.5 border border-indigo-400/35 bg-indigo-950/35 text-indigo-200 text-xs inline-flex items-center gap-2">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-300" />
+                      <span>
+                        <span className="font-mono font-semibold">{thinkingModelLabel}</span> is reading 10 prior &amp; 10 forward messages…
+                      </span>
+                    </div>
+                  </div>
+                )}
+
                 <div ref={messagesEndRef} />
               </div>
 
-              {/* Message Composer */}
-              <form
-                onSubmit={(e) => void handleSend(e)}
-                className="p-3 border-t border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] flex items-end gap-2.5 shrink-0"
-              >
-                <textarea
-                  ref={textareaRef}
-                  rows={1}
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  onKeyDown={handleKeyDown}
-                  placeholder={`Message ${selectedWorker.hostname || getWorkerId(selectedWorker)}… (Enter to send)`}
-                  disabled={sending}
-                  data-testid="remote-messaging-composer"
-                  className="flex-1 resize-none max-h-32 px-3.5 py-2 text-xs sm:text-sm bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] rounded-sm text-[var(--atax-theme-node-text)] placeholder:text-[var(--atax-theme-text)]/45 focus:outline-none focus:border-[var(--atax-theme-accent)]"
-                />
-                <button
-                  type="submit"
-                  disabled={sending || !draft.trim()}
-                  data-testid="remote-messaging-send"
-                  className="px-4 py-2 rounded-sm bg-[var(--atax-theme-accent)] text-[#140D0B] font-mono text-xs font-semibold uppercase tracking-wider inline-flex items-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shrink-0"
+              {/* Message Composer + @Model Autosuggestions */}
+              <div className="relative border-t border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] shrink-0">
+                {/* @Model Autocomplete Popover */}
+                {mentionPickerOpen && (
+                  <div
+                    data-testid="remote-messaging-model-suggestions"
+                    className="absolute bottom-full left-3 right-3 sm:left-4 sm:right-auto sm:w-[28rem] mb-2 rounded-xl border border-indigo-400/40 bg-slate-950/95 backdrop-blur-md shadow-2xl overflow-hidden z-30"
+                  >
+                    <div className="px-3 py-2 border-b border-slate-800 flex items-center justify-between text-[11px] text-slate-300">
+                      <span className="inline-flex items-center gap-1.5 font-semibold">
+                        <Sparkles className="w-3.5 h-3.5 text-indigo-400" />
+                        Mention a Registered AI Model
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        ↑↓ navigate · Enter select · Esc close
+                      </span>
+                    </div>
+                    <div className="max-h-64 overflow-y-auto divide-y divide-slate-800/70">
+                      {filteredMentionModels.length === 0 ? (
+                        <div className="px-3 py-4 text-xs text-slate-400 text-center">
+                          No matching models found. Check Tab 4 provider connections.
+                        </div>
+                      ) : (
+                        filteredMentionModels.map((model, idx) => {
+                          const isHighlighted = idx === mentionHighlightIdx;
+                          return (
+                            <button
+                              key={`${model.providerId}:${model.modelId}`}
+                              type="button"
+                              onMouseDown={(ev) => {
+                                ev.preventDefault();
+                                applySelectedMention(model);
+                              }}
+                              onMouseEnter={() => setMentionHighlightIdx(idx)}
+                              className={`w-full text-left px-3 py-2 flex items-center justify-between gap-2 transition cursor-pointer ${
+                                isHighlighted ? 'bg-indigo-500/20 text-white' : 'text-slate-200 hover:bg-slate-900'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold truncate">
+                                  {model.displayName}
+                                </div>
+                                <div className="text-[10.5px] font-mono text-indigo-300 truncate">
+                                  @{model.handle}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                                  {model.providerLabel}
+                                </span>
+                                {model.isFreeTier && (
+                                  <span className="text-[9.5px] font-mono px-1 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                                    FREE
+                                  </span>
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Active Reply/Anchor or Selected Model Chips */}
+                {(replyAnchor || selectedModel) && (
+                  <div className="px-3 pt-2.5 flex flex-wrap items-center gap-2">
+                    {selectedModel && (
+                      <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-[11px] bg-indigo-500/20 text-indigo-200 border border-indigo-400/35">
+                        <Sparkles className="w-3 h-3 text-indigo-300" />
+                        <span className="font-mono">@{selectedModel.handle}</span>
+                        <span className="opacity-70">({selectedModel.providerLabel})</span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedModel(null)}
+                          className="hover:text-white cursor-pointer"
+                          aria-label="Clear selected model"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    )}
+                    {replyAnchor && (
+                      <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full text-[11px] bg-cyan-500/15 text-cyan-200 border border-cyan-400/30 max-w-full">
+                        <CornerUpLeft className="w-3 h-3 shrink-0" />
+                        <span className="truncate max-w-[260px]">
+                          Anchor: {replyAnchor.senderLabel || replyAnchor.senderType} — “{replyAnchor.body.slice(0, 48)}”
+                        </span>
+                        <span className="text-[10px] opacity-70 shrink-0">(10 prior / 10 fwd)</span>
+                        <button
+                          type="button"
+                          onClick={() => setReplyAnchor(null)}
+                          className="hover:text-white cursor-pointer shrink-0"
+                          aria-label="Clear reply anchor"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <form
+                  onSubmit={(e) => void handleSend(e)}
+                  className="p-3 flex items-end gap-2"
                 >
-                  {sending ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Send className="w-3.5 h-3.5" />
-                  )}
-                  Send
-                </button>
-              </form>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMentionPickerOpen((prev) => !prev);
+                      setMentionTrigger(null);
+                      textareaRef.current?.focus();
+                    }}
+                    title="Pick an @model to ask in this chat"
+                    data-testid="remote-messaging-model-picker-btn"
+                    className={`p-2 rounded-sm border transition cursor-pointer shrink-0 ${
+                      mentionPickerOpen || selectedModel
+                        ? 'border-indigo-400 bg-indigo-500/20 text-indigo-200'
+                        : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] hover:border-indigo-400 hover:text-indigo-300'
+                    }`}
+                  >
+                    <AtSign className="w-4 h-4" />
+                  </button>
+                  <textarea
+                    ref={textareaRef}
+                    rows={1}
+                    value={draft}
+                    onChange={handleDraftChange}
+                    onKeyDown={handleKeyDown}
+                    placeholder={`Message ${selectedWorker.hostname || getWorkerId(selectedWorker)} or type @ to ask an AI model…`}
+                    disabled={sending}
+                    data-testid="remote-messaging-composer"
+                    className="flex-1 resize-none max-h-32 px-3.5 py-2 text-xs sm:text-sm bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] rounded-sm text-[var(--atax-theme-node-text)] placeholder:text-[var(--atax-theme-text)]/45 focus:outline-none focus:border-[var(--atax-theme-accent)]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sending || !draft.trim()}
+                    data-testid="remote-messaging-send"
+                    className="px-4 py-2 rounded-sm bg-[var(--atax-theme-accent)] text-[#140D0B] font-mono text-xs font-semibold uppercase tracking-wider inline-flex items-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                  >
+                    {sending ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Send className="w-3.5 h-3.5" />
+                    )}
+                    Send
+                  </button>
+                </form>
+              </div>
             </>
           )}
         </section>
