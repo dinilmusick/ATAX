@@ -1,5 +1,18 @@
 import React, { useMemo, useState } from 'react';
-import { BarChart3, Brain, Check, CheckSquare, Copy, Eye, Sparkles, Target } from 'lucide-react';
+import {
+  BarChart3,
+  Brain,
+  Check,
+  CheckSquare,
+  ClipboardList,
+  Copy,
+  Eye,
+  Loader2,
+  Sparkles,
+  Square,
+  Target,
+  Users,
+} from 'lucide-react';
 
 export interface MentionedEntityRef {
   id: string;
@@ -32,15 +45,50 @@ export interface ChatPoll {
   options: ChatPollOption[];
 }
 
+export interface ChatQuestionnaireQuestion {
+  id: string;
+  prompt: string;
+  type: 'single_choice' | 'multi_choice' | 'text' | 'rating' | 'boolean';
+  required?: boolean;
+  options?: string[];
+  scaleMin?: number;
+  scaleMax?: number;
+  placeholder?: string;
+}
+
+export interface ChatQuestionnaireSubmission {
+  respondentId: string;
+  respondentLabel?: string;
+  submittedAt?: string;
+  answers: Record<string, string | string[] | number | boolean>;
+}
+
+export interface ChatQuestionnaire {
+  id: string;
+  title: string;
+  description?: string;
+  status?: 'open' | 'closed';
+  questions: ChatQuestionnaireQuestion[];
+  submissions?: ChatQuestionnaireSubmission[];
+}
+
 export interface RichChatMessageProps {
   messageId: string;
   body: string;
   contentFormat?: 'plain_text' | 'markdown' | 'html' | string;
   polls?: ChatPoll[];
+  questionnaires?: ChatQuestionnaire[];
   mentionedEntities?: MentionedEntityRef[];
   currentVoterId: string;
   votingPollKey?: string | null;
+  submittingQuestionnaireKey?: string | null;
   onVotePoll?: (messageId: string, pollId: string, optionId: string) => void;
+  onSubmitQuestionnaire?: (
+    messageId: string,
+    questionnaireId: string,
+    answers: Record<string, string | string[] | number | boolean>
+  ) => void;
+  onSelectEntityMention?: (entity: MentionedEntityRef) => void;
   isOwnBubble?: boolean;
 }
 
@@ -48,14 +96,25 @@ const ALLOWED_HTML_TAGS = new Set([
   'div', 'span', 'p', 'br', 'hr',
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
   'ul', 'ol', 'li', 'dl', 'dt', 'dd',
-  'strong', 'b', 'em', 'i', 'u', 's', 'del', 'mark', 'small', 'sub', 'sup',
+  'strong', 'b', 'em', 'i', 'u', 's', 'del', 'mark', 'small', 'sub', 'sup', 'kbd', 'abbr', 'cite', 'time',
   'code', 'pre', 'blockquote',
-  'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td',
-  'a', 'details', 'summary', 'section', 'article', 'header', 'footer',
+  'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td', 'caption', 'colgroup', 'col',
+  'a', 'img', 'figure', 'figcaption', 'details', 'summary', 'section', 'article', 'header', 'footer',
+  'main', 'aside', 'nav', 'progress', 'meter', 'fieldset', 'legend', 'label',
 ]);
 
 const ALLOWED_HTML_ATTRS = new Set([
-  'href', 'title', 'colspan', 'rowspan', 'open', 'align',
+  'href', 'src', 'alt', 'title', 'colspan', 'rowspan', 'open', 'align', 'style', 'width', 'height',
+  'value', 'max', 'min', 'datetime',
+]);
+
+const ALLOWED_CSS_PROPS = new Set([
+  'color', 'background', 'background-color', 'border', 'border-top', 'border-right', 'border-bottom', 'border-left',
+  'border-color', 'border-radius', 'padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
+  'margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+  'font-size', 'font-weight', 'font-style', 'font-family', 'text-align', 'text-decoration', 'line-height',
+  'letter-spacing', 'text-transform', 'display', 'flex-direction', 'flex-wrap', 'align-items', 'justify-content',
+  'gap', 'grid-template-columns', 'width', 'max-width', 'min-width', 'opacity', 'vertical-align', 'white-space',
 ]);
 
 function isSafeHref(url: string): boolean {
@@ -65,6 +124,53 @@ function isSafeHref(url: string): boolean {
     trimmed.startsWith('http://') ||
     trimmed.startsWith('mailto:')
   );
+}
+
+function isSafeImageSrc(url: string): boolean {
+  const trimmed = url.trim().toLowerCase();
+  return (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    /^data:image\/(png|jpeg|jpg|gif|webp);base64,[a-z0-9+/=]+$/i.test(url.trim())
+  );
+}
+
+function sanitizeCssStyle(rawStyle: string): string {
+  const out: string[] = [];
+  for (const decl of String(rawStyle || '').split(';')) {
+    const colonIdx = decl.indexOf(':');
+    if (colonIdx <= 0) continue;
+    const prop = decl.slice(0, colonIdx).trim().toLowerCase();
+    const val = decl.slice(colonIdx + 1).trim();
+    if (!ALLOWED_CSS_PROPS.has(prop) || !val) continue;
+    const lowerVal = val.toLowerCase();
+    if (
+      lowerVal.includes('url(') ||
+      lowerVal.includes('expression(') ||
+      lowerVal.includes('javascript:') ||
+      lowerVal.includes('@import') ||
+      lowerVal.includes('behavior:')
+    ) {
+      continue;
+    }
+    out.push(`${prop}: ${val.replace(/"/g, "'")}`);
+  }
+  return out.join('; ');
+}
+
+export function looksLikeHtmlFragment(rawText: string): boolean {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return false;
+  if (/^<!doctype\s+html\b/i.test(trimmed) || /^<html\b/i.test(trimmed)) return true;
+  if (
+    /^<(?:div|section|article|table|header|footer|main|aside|nav|ul|ol|dl|h[1-6]|p|blockquote|figure|details|fieldset|pre|hr)\b[^>]*>/i.test(
+      trimmed
+    ) &&
+    /<\/[a-z][a-z0-9-]*>\s*$/i.test(trimmed)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function sanitizeHtmlFragment(rawHtml: string): string {
@@ -88,7 +194,18 @@ export function sanitizeHtmlFragment(rawHtml: string): string {
     if (node.nodeType !== Node.ELEMENT_NODE) return '';
     const el = node as Element;
     const tag = el.tagName.toLowerCase();
-    if (tag === 'script' || tag === 'style' || tag === 'iframe' || tag === 'object' || tag === 'embed' || tag === 'form') {
+    if (
+      tag === 'script' ||
+      tag === 'style' ||
+      tag === 'iframe' ||
+      tag === 'object' ||
+      tag === 'embed' ||
+      tag === 'form' ||
+      tag === 'input' ||
+      tag === 'button' ||
+      tag === 'textarea' ||
+      tag === 'select'
+    ) {
       return '';
     }
     const childrenHtml = Array.from(el.childNodes).map(walk).join('');
@@ -104,12 +221,19 @@ export function sanitizeHtmlFragment(rawHtml: string): string {
         attrs.push(`href="${attr.value.replace(/"/g, '&quot;')}"`);
         attrs.push('target="_blank"');
         attrs.push('rel="noopener noreferrer nofollow"');
+      } else if (name === 'src') {
+        if (tag !== 'img' || !isSafeImageSrc(attr.value)) continue;
+        attrs.push(`src="${attr.value.replace(/"/g, '&quot;')}"`);
+        attrs.push('loading="lazy"');
+      } else if (name === 'style') {
+        const cleanStyle = sanitizeCssStyle(attr.value);
+        if (cleanStyle) attrs.push(`style="${cleanStyle.replace(/"/g, '&quot;')}"`);
       } else {
         attrs.push(`${name}="${attr.value.replace(/"/g, '&quot;')}"`);
       }
     }
     const attrStr = attrs.length > 0 ? ` ${attrs.join(' ')}` : '';
-    if (tag === 'br' || tag === 'hr') {
+    if (tag === 'br' || tag === 'hr' || tag === 'img') {
       return `<${tag}${attrStr} />`;
     }
     return `<${tag}${attrStr}>${childrenHtml}</${tag}>`;
@@ -120,9 +244,8 @@ export function sanitizeHtmlFragment(rawHtml: string): string {
 
 function renderInlineMarkdown(text: string, keyPrefix: string, isOwnBubble: boolean): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
-  // Matches: `code`, **bold**, *italic*, ~~strike~~, [label](url), @model / @brain:id, or #vision:/#goal:/#task:
   const tokenRegex =
-    /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*|\[[^\]]+\]\((https?:\/\/[^\s)]+)\)|(^|\s)[@#][A-Za-z0-9._:/-]{2,96})/g;
+    /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*|!\[[^\]]*\]\((https?:\/\/[^\s)]+)\)|\[[^\]]+\]\((https?:\/\/[^\s)]+)\)|<(?:b|strong|i|em|u|s|del|mark|small|sub|sup|kbd|span|a)\b[^>]*>[^<\n]*<\/(?:b|strong|i|em|u|s|del|mark|small|sub|sup|kbd|span|a)>|<br\s*\/?>|(^|\s)[@#][A-Za-z0-9._:/-]{2,96})/gi;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -166,6 +289,21 @@ function renderInlineMarkdown(text: string, keyPrefix: string, isOwnBubble: bool
           {token.slice(1, -1)}
         </em>
       );
+    } else if (token.startsWith('![')) {
+      const imgMatch = /^!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)$/.exec(token);
+      if (imgMatch && isSafeImageSrc(imgMatch[2])) {
+        nodes.push(
+          <img
+            key={key}
+            src={imgMatch[2]}
+            alt={imgMatch[1] || 'image'}
+            loading="lazy"
+            className="my-1.5 max-h-64 rounded-lg border border-slate-700/50 object-contain"
+          />
+        );
+      } else {
+        nodes.push(token);
+      }
     } else if (token.startsWith('[')) {
       const linkMatch = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(token);
       if (linkMatch) {
@@ -185,6 +323,15 @@ function renderInlineMarkdown(text: string, keyPrefix: string, isOwnBubble: bool
       } else {
         nodes.push(token);
       }
+    } else if (token.startsWith('<')) {
+      const safeInline = sanitizeHtmlFragment(token);
+      nodes.push(
+        <span
+          key={key}
+          className="atax-inline-html"
+          dangerouslySetInnerHTML={{ __html: safeInline }}
+        />
+      );
     } else if (token.includes('@') || token.includes('#')) {
       const leadSpace = token.startsWith(' ') ? ' ' : '';
       const mention = token.trim();
@@ -224,6 +371,9 @@ function renderInlineMarkdown(text: string, keyPrefix: string, isOwnBubble: bool
   return nodes;
 }
 
+const HTML_RENDER_CLASSES =
+  'atax-rich-html prose-sm max-w-none break-words [&_h1]:text-base [&_h1]:font-bold [&_h1]:my-1.5 [&_h2]:text-sm [&_h2]:font-bold [&_h2]:my-1.5 [&_h3]:text-[13px] [&_h3]:font-semibold [&_h3]:my-1 [&_table]:w-full [&_table]:border-collapse [&_table]:my-2 [&_th]:border [&_th]:border-slate-700/50 [&_th]:px-2 [&_th]:py-1 [&_th]:text-left [&_td]:border [&_td]:border-slate-700/40 [&_td]:px-2 [&_td]:py-1 [&_a]:underline [&_a]:text-cyan-300 [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:list-decimal [&_ol]:pl-4 [&_hr]:my-2 [&_hr]:border-slate-700/60 [&_blockquote]:border-l-2 [&_blockquote]:border-cyan-400/50 [&_blockquote]:pl-3 [&_blockquote]:italic [&_img]:max-h-64 [&_img]:rounded-lg';
+
 function CodeBlock({
   lang,
   code,
@@ -239,7 +389,7 @@ function CodeBlock({
     const safeHtml = sanitizeHtmlFragment(code);
     return (
       <div
-        className={`my-2 rounded-xl border p-3 text-xs leading-relaxed atax-rich-html ${
+        className={`my-2 rounded-xl border p-3 text-xs leading-relaxed ${HTML_RENDER_CLASSES} ${
           isOwnBubble
             ? 'bg-white/85 text-slate-900 border-slate-900/15'
             : 'bg-slate-950/80 text-slate-100 border-cyan-500/25'
@@ -263,7 +413,7 @@ function CodeBlock({
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex items-center gap-1 hover:text-cyan-300 transition"
+          className="inline-flex items-center gap-1 hover:text-cyan-300 transition cursor-pointer"
         >
           {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
           {copied ? 'Copied' : 'Copy'}
@@ -276,6 +426,9 @@ function CodeBlock({
   );
 }
 
+const RAW_HTML_BLOCK_START =
+  /^<(?:div|section|article|table|header|footer|main|aside|nav|ul|ol|dl|h[1-6]|p|blockquote|figure|details|fieldset|pre|hr)\b/i;
+
 function renderMarkdownBlocks(markdown: string, isOwnBubble: boolean): React.ReactNode[] {
   const lines = markdown.replace(/\r\n/g, '\n').split('\n');
   const blocks: React.ReactNode[] = [];
@@ -283,9 +436,9 @@ function renderMarkdownBlocks(markdown: string, isOwnBubble: boolean): React.Rea
 
   while (i < lines.length) {
     const line = lines[i];
+    const trimmed = line.trim();
 
-    // Fenced code block
-    const fenceMatch = /^```([A-Za-z0-9_-]*)\s*$/.exec(line.trim());
+    const fenceMatch = /^```([A-Za-z0-9_-]*)\s*$/.exec(trimmed);
     if (fenceMatch) {
       const lang = fenceMatch[1] || '';
       const codeLines: string[] = [];
@@ -301,14 +454,42 @@ function renderMarkdownBlocks(markdown: string, isOwnBubble: boolean): React.Rea
       continue;
     }
 
-    // Blank line
-    if (!line.trim()) {
+    if (!trimmed) {
       i += 1;
       continue;
     }
 
-    // Heading
-    const headingMatch = /^(#{1,4})\s+(.+)$/.exec(line.trim());
+    if (RAW_HTML_BLOCK_START.test(trimmed)) {
+      const htmlLines: string[] = [];
+      while (i < lines.length && lines[i].trim() !== '') {
+        htmlLines.push(lines[i]);
+        i += 1;
+      }
+      const safeHtml = sanitizeHtmlFragment(htmlLines.join('\n'));
+      blocks.push(
+        <div
+          key={`html-${i}`}
+          className={`my-1.5 ${HTML_RENDER_CLASSES} ${
+            isOwnBubble ? 'text-slate-950' : 'text-slate-100'
+          }`}
+          dangerouslySetInnerHTML={{ __html: safeHtml }}
+        />
+      );
+      continue;
+    }
+
+    if (/^(?:[-*_]\s*){3,}$/.test(trimmed)) {
+      blocks.push(
+        <hr
+          key={`hr-${i}`}
+          className={`my-2 border-t ${isOwnBubble ? 'border-slate-900/25' : 'border-slate-700/70'}`}
+        />
+      );
+      i += 1;
+      continue;
+    }
+
+    const headingMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed);
     if (headingMatch) {
       const level = headingMatch[1].length;
       const content = renderInlineMarkdown(headingMatch[2], `h-${i}`, isOwnBubble);
@@ -327,7 +508,6 @@ function renderMarkdownBlocks(markdown: string, isOwnBubble: boolean): React.Rea
       continue;
     }
 
-    // Table (header | separator | rows)
     if (
       line.includes('|') &&
       i + 1 < lines.length &&
@@ -376,8 +556,7 @@ function renderMarkdownBlocks(markdown: string, isOwnBubble: boolean): React.Rea
       continue;
     }
 
-    // Blockquote
-    if (line.trim().startsWith('>')) {
+    if (trimmed.startsWith('>')) {
       const quoteLines: string[] = [];
       while (i < lines.length && lines[i].trim().startsWith('>')) {
         quoteLines.push(lines[i].trim().replace(/^>\s?/, ''));
@@ -398,10 +577,35 @@ function renderMarkdownBlocks(markdown: string, isOwnBubble: boolean): React.Rea
       continue;
     }
 
-    // Unordered list
+    if (/^\s*[-*]\s+\[([ xX])\]\s+/.test(line)) {
+      const items: Array<{ checked: boolean; text: string }> = [];
+      while (i < lines.length && /^\s*[-*]\s+\[([ xX])\]\s+/.test(lines[i])) {
+        const m = /^\s*[-*]\s+\[([ xX])\]\s+(.*)$/.exec(lines[i]);
+        if (m) items.push({ checked: m[1].toLowerCase() === 'x', text: m[2] });
+        i += 1;
+      }
+      blocks.push(
+        <ul key={`chk-${i}`} className="my-1.5 space-y-1">
+          {items.map((item, idx) => (
+            <li key={idx} className="flex items-start gap-1.5">
+              {item.checked ? (
+                <CheckSquare className="w-3.5 h-3.5 mt-0.5 text-emerald-400 shrink-0" />
+              ) : (
+                <Square className="w-3.5 h-3.5 mt-0.5 opacity-60 shrink-0" />
+              )}
+              <span className={item.checked ? 'line-through opacity-75' : ''}>
+                {renderInlineMarkdown(item.text, `chk-${i}-${idx}`, isOwnBubble)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      );
+      continue;
+    }
+
     if (/^\s*[-*•]\s+/.test(line)) {
       const items: string[] = [];
-      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i]) && !/^\s*[-*]\s+\[[ xX]\]\s+/.test(lines[i])) {
         items.push(lines[i].replace(/^\s*[-*•]\s+/, ''));
         i += 1;
       }
@@ -415,7 +619,6 @@ function renderMarkdownBlocks(markdown: string, isOwnBubble: boolean): React.Rea
       continue;
     }
 
-    // Ordered list
     if (/^\s*\d+\.\s+/.test(line)) {
       const items: string[] = [];
       while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
@@ -432,13 +635,14 @@ function renderMarkdownBlocks(markdown: string, isOwnBubble: boolean): React.Rea
       continue;
     }
 
-    // Paragraph (collect consecutive plain lines)
     const paraLines: string[] = [];
     while (
       i < lines.length &&
       lines[i].trim() &&
       !/^```/.test(lines[i].trim()) &&
-      !/^(#{1,4})\s+/.test(lines[i].trim()) &&
+      !RAW_HTML_BLOCK_START.test(lines[i].trim()) &&
+      !/^(?:[-*_]\s*){3,}$/.test(lines[i].trim()) &&
+      !/^(#{1,6})\s+/.test(lines[i].trim()) &&
       !/^\s*[-*•]\s+/.test(lines[i]) &&
       !/^\s*\d+\.\s+/.test(lines[i]) &&
       !lines[i].trim().startsWith('>')
@@ -461,40 +665,336 @@ function renderMarkdownBlocks(markdown: string, isOwnBubble: boolean): React.Rea
   return blocks;
 }
 
+const QuestionnaireCard: React.FC<{
+  messageId: string;
+  questionnaire: ChatQuestionnaire;
+  currentVoterId: string;
+  isBusy: boolean;
+  isOwnBubble: boolean;
+  onSubmit?: (
+    messageId: string,
+    questionnaireId: string,
+    answers: Record<string, string | string[] | number | boolean>
+  ) => void;
+}> = ({ messageId, questionnaire, currentVoterId, isBusy, isOwnBubble, onSubmit }) => {
+  const submissions = Array.isArray(questionnaire.submissions) ? questionnaire.submissions : [];
+  const existingMine = useMemo(
+    () => submissions.find((s) => s.respondentId === currentVoterId) || null,
+    [submissions, currentVoterId]
+  );
+
+  const [tab, setTab] = useState<'form' | 'results'>(existingMine ? 'results' : 'form');
+  const [answers, setAnswers] = useState<Record<string, string | string[] | number | boolean>>(
+    () => (existingMine?.answers ? { ...existingMine.answers } : {})
+  );
+  const [localError, setLocalError] = useState<string | null>(null);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSubmit || isBusy) return;
+    for (const q of questionnaire.questions) {
+      if (!q.required) continue;
+      const val = answers[q.id];
+      const missing =
+        val === undefined ||
+        val === null ||
+        val === '' ||
+        (Array.isArray(val) && val.length === 0);
+      if (missing) {
+        setLocalError(`Please answer: "${q.prompt}"`);
+        return;
+      }
+    }
+    setLocalError(null);
+    onSubmit(messageId, questionnaire.id, answers);
+    setTab('results');
+  };
+
+  return (
+    <div
+      className={`rounded-xl border p-3.5 ${
+        isOwnBubble
+          ? 'bg-slate-950/15 border-slate-900/20 text-slate-950'
+          : 'bg-slate-950/80 border-cyan-400/35 text-slate-100'
+      }`}
+    >
+      <div className="flex items-start justify-between gap-2 mb-2.5">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5 text-xs font-semibold">
+            <ClipboardList className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <span>{questionnaire.title}</span>
+          </div>
+          {questionnaire.description && (
+            <p className="text-[11px] opacity-75 mt-0.5">{questionnaire.description}</p>
+          )}
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setTab('form')}
+            className={`px-2 py-0.5 rounded text-[10px] font-mono transition cursor-pointer ${
+              tab === 'form'
+                ? 'bg-cyan-500/25 text-cyan-100 border border-cyan-400/45'
+                : 'bg-slate-900/70 text-slate-400 border border-slate-700/70 hover:text-slate-200'
+            }`}
+          >
+            {existingMine ? 'Edit' : 'Respond'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('results')}
+            className={`px-2 py-0.5 rounded text-[10px] font-mono inline-flex items-center gap-1 transition cursor-pointer ${
+              tab === 'results'
+                ? 'bg-cyan-500/25 text-cyan-100 border border-cyan-400/45'
+                : 'bg-slate-900/70 text-slate-400 border border-slate-700/70 hover:text-slate-200'
+            }`}
+          >
+            <Users className="w-2.5 h-2.5" />
+            Results ({submissions.length})
+          </button>
+        </div>
+      </div>
+
+      {tab === 'form' ? (
+        <form onSubmit={handleSubmit} className="space-y-3">
+          {questionnaire.questions.map((q, idx) => {
+            const val = answers[q.id];
+            return (
+              <div
+                key={q.id}
+                className="rounded-lg border border-slate-800/80 bg-slate-900/50 p-2.5 space-y-1.5"
+              >
+                <div className="text-xs font-medium flex items-center gap-1">
+                  <span className="font-mono text-[10px] text-cyan-300/80">{idx + 1}.</span>
+                  <span>{q.prompt}</span>
+                  {q.required && <span className="text-rose-400">*</span>}
+                </div>
+
+                {q.type === 'single_choice' && Array.isArray(q.options) && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {q.options.map((opt) => {
+                      const active = val === opt;
+                      return (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() => setAnswers((prev) => ({ ...prev, [q.id]: opt }))}
+                          className={`px-2.5 py-1 rounded-md border text-[11px] transition cursor-pointer ${
+                            active
+                              ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100 font-semibold'
+                              : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-cyan-400/50'
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {q.type === 'multi_choice' && Array.isArray(q.options) && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {q.options.map((opt) => {
+                      const selectedArr = Array.isArray(val) ? val : [];
+                      const active = selectedArr.includes(opt);
+                      return (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() => {
+                            const next = active
+                              ? selectedArr.filter((v) => v !== opt)
+                              : [...selectedArr, opt];
+                            setAnswers((prev) => ({ ...prev, [q.id]: next }));
+                          }}
+                          className={`px-2.5 py-1 rounded-md border text-[11px] inline-flex items-center gap-1 transition cursor-pointer ${
+                            active
+                              ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100 font-semibold'
+                              : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-cyan-400/50'
+                          }`}
+                        >
+                          {active ? <Check className="w-3 h-3" /> : null}
+                          {opt}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {q.type === 'rating' && (
+                  <div className="flex items-center gap-1.5">
+                    {Array.from(
+                      { length: Math.max(2, (q.scaleMax ?? 5) - (q.scaleMin ?? 1) + 1) },
+                      (_, i) => (q.scaleMin ?? 1) + i
+                    ).map((num) => {
+                      const active = Number(val) === num;
+                      return (
+                        <button
+                          key={num}
+                          type="button"
+                          onClick={() => setAnswers((prev) => ({ ...prev, [q.id]: num }))}
+                          className={`w-7 h-7 rounded-md border font-mono text-xs transition cursor-pointer ${
+                            active
+                              ? 'border-cyan-400 bg-cyan-500/25 text-cyan-100 font-bold'
+                              : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-cyan-400/50'
+                          }`}
+                        >
+                          {num}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {q.type === 'boolean' && (
+                  <div className="flex items-center gap-1.5">
+                    {[
+                      { label: 'Yes', v: true },
+                      { label: 'No', v: false },
+                    ].map((opt) => {
+                      const active = val === opt.v;
+                      return (
+                        <button
+                          key={opt.label}
+                          type="button"
+                          onClick={() => setAnswers((prev) => ({ ...prev, [q.id]: opt.v }))}
+                          className={`px-3 py-1 rounded-md border text-[11px] transition cursor-pointer ${
+                            active
+                              ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100 font-semibold'
+                              : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-cyan-400/50'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {q.type === 'text' && (
+                  <input
+                    type="text"
+                    value={typeof val === 'string' ? val : ''}
+                    onChange={(e) => setAnswers((prev) => ({ ...prev, [q.id]: e.target.value }))}
+                    placeholder={q.placeholder || 'Type your answer…'}
+                    className="w-full px-2.5 py-1.5 rounded-md border border-slate-700 bg-slate-950/80 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-400"
+                  />
+                )}
+              </div>
+            );
+          })}
+
+          {localError && <div className="text-[11px] text-rose-400">{localError}</div>}
+
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="submit"
+              disabled={!onSubmit || isBusy || questionnaire.status === 'closed'}
+              className="px-3 py-1.5 rounded-md bg-cyan-500 text-slate-950 text-[11px] font-mono font-semibold uppercase tracking-wider inline-flex items-center gap-1.5 disabled:opacity-45 cursor-pointer"
+            >
+              {isBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Check className="w-3 h-3" />}
+              {existingMine ? 'Update Response' : 'Submit Response'}
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="space-y-2.5">
+          {submissions.length === 0 ? (
+            <div className="text-xs opacity-70 py-2">No responses yet — be the first to respond.</div>
+          ) : (
+            questionnaire.questions.map((q, idx) => {
+              const answered = submissions
+                .map((s) => ({
+                  label: s.respondentLabel || s.respondentId,
+                  val: s.answers?.[q.id],
+                }))
+                .filter((x) => x.val !== undefined && x.val !== null && x.val !== '');
+
+              return (
+                <div
+                  key={q.id}
+                  className="rounded-lg border border-slate-800/80 bg-slate-900/40 p-2.5 space-y-1.5"
+                >
+                  <div className="text-[11.5px] font-medium">
+                    <span className="font-mono text-[10px] text-cyan-300/80 mr-1">{idx + 1}.</span>
+                    {q.prompt}
+                  </div>
+                  {q.type === 'rating' && answered.length > 0 && (
+                    <div className="text-[11px] font-mono text-cyan-300">
+                      Avg:{' '}
+                      {(
+                        answered.reduce((acc, a) => acc + Number(a.val || 0), 0) / answered.length
+                      ).toFixed(1)}{' '}
+                      / {q.scaleMax ?? 5} ({answered.length} response{answered.length === 1 ? '' : 's'})
+                    </div>
+                  )}
+                  <div className="space-y-1">
+                    {answered.map((item, aIdx) => (
+                      <div key={aIdx} className="text-[11px] flex items-start justify-between gap-2">
+                        <span className="font-mono text-[10px] text-slate-400 shrink-0">
+                          {item.label}:
+                        </span>
+                        <span className="text-right text-slate-100 break-words">
+                          {Array.isArray(item.val)
+                            ? item.val.join(', ')
+                            : typeof item.val === 'boolean'
+                              ? item.val
+                                ? 'Yes'
+                                : 'No'
+                              : String(item.val)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const RichChatMessage: React.FC<RichChatMessageProps> = ({
   messageId,
   body,
   contentFormat = 'markdown',
   polls = [],
+  questionnaires = [],
   mentionedEntities = [],
   currentVoterId,
   votingPollKey,
+  submittingQuestionnaireKey,
   onVotePoll,
+  onSubmitQuestionnaire,
+  onSelectEntityMention,
   isOwnBubble = false,
 }) => {
-  const sanitizedHtml = useMemo(() => {
-    if (contentFormat !== 'html') return '';
-    return sanitizeHtmlFragment(body);
+  const effectiveFormat = useMemo(() => {
+    if (contentFormat === 'html' || looksLikeHtmlFragment(body)) return 'html';
+    return 'markdown';
   }, [body, contentFormat]);
 
+  const sanitizedHtml = useMemo(() => {
+    if (effectiveFormat !== 'html') return '';
+    return sanitizeHtmlFragment(body);
+  }, [body, effectiveFormat]);
+
   const markdownNodes = useMemo(() => {
-    if (contentFormat === 'html' || contentFormat === 'plain_text') return null;
+    if (effectiveFormat === 'html') return null;
     return renderMarkdownBlocks(body, isOwnBubble);
-  }, [body, contentFormat, isOwnBubble]);
+  }, [body, effectiveFormat, isOwnBubble]);
 
   return (
     <div className="space-y-2.5 text-sm leading-relaxed">
-      {contentFormat === 'html' ? (
+      {effectiveFormat === 'html' ? (
         <div
-          className={`atax-rich-html prose-sm max-w-none break-words [&_table]:w-full [&_table]:border-collapse [&_th]:border [&_th]:border-slate-700/50 [&_th]:px-2 [&_th]:py-1 [&_td]:border [&_td]:border-slate-700/40 [&_td]:px-2 [&_td]:py-1 [&_a]:underline [&_ul]:list-disc [&_ul]:pl-4 [&_ol]:list-decimal [&_ol]:pl-4 ${
+          className={`${HTML_RENDER_CLASSES} ${
             isOwnBubble ? 'text-slate-950' : 'text-slate-100'
           }`}
           dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
         />
-      ) : contentFormat === 'plain_text' ? (
-        <div className="whitespace-pre-wrap break-words">
-          {renderInlineMarkdown(body, `plain-${messageId}`, isOwnBubble)}
-        </div>
       ) : (
         <div className="space-y-1">{markdownNodes}</div>
       )}
@@ -512,19 +1012,25 @@ export const RichChatMessage: React.FC<RichChatMessageProps> = ({
                     ? Target
                     : CheckSquare;
             const tone = isOwnBubble
-              ? 'bg-slate-950/15 border-slate-900/25 text-slate-950'
+              ? 'bg-slate-950/15 border-slate-900/25 text-slate-950 hover:bg-slate-950/25'
               : kind === 'brain'
-                ? 'bg-violet-500/15 border-violet-400/35 text-violet-100'
+                ? 'bg-violet-500/15 border-violet-400/35 text-violet-100 hover:bg-violet-500/25'
                 : kind === 'vision'
-                  ? 'bg-amber-500/15 border-amber-400/35 text-amber-100'
+                  ? 'bg-amber-500/15 border-amber-400/35 text-amber-100 hover:bg-amber-500/25'
                   : kind === 'goal'
-                    ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-100'
-                    : 'bg-sky-500/15 border-sky-400/35 text-sky-100';
+                    ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-100 hover:bg-emerald-500/25'
+                    : 'bg-sky-500/15 border-sky-400/35 text-sky-100 hover:bg-sky-500/25';
             return (
-              <div
+              <button
                 key={`${ent.kind}:${ent.id}`}
-                title={ent.description ? `${ent.title} — ${ent.description}` : `${ent.kind}: ${ent.title}`}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] max-w-full ${tone}`}
+                type="button"
+                onClick={() => onSelectEntityMention?.(ent)}
+                title={
+                  ent.description
+                    ? `${ent.title} — ${ent.description} (click to reference in composer)`
+                    : `${ent.kind}: ${ent.title} (click to reference in composer)`
+                }
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] max-w-full transition cursor-pointer ${tone}`}
               >
                 <Icon className="w-3 h-3 shrink-0 opacity-85" />
                 <span className="uppercase tracking-wider text-[9px] font-bold opacity-75 shrink-0">
@@ -536,7 +1042,7 @@ export const RichChatMessage: React.FC<RichChatMessageProps> = ({
                     {ent.status}
                   </span>
                 )}
-              </div>
+              </button>
             );
           })}
         </div>
@@ -586,7 +1092,7 @@ export const RichChatMessage: React.FC<RichChatMessageProps> = ({
                         type="button"
                         disabled={!onVotePoll || isBusy}
                         onClick={() => onVotePoll?.(messageId, poll.id, opt.id)}
-                        className={`relative w-full text-left rounded-lg border px-2.5 py-2 overflow-hidden transition ${
+                        className={`relative w-full text-left rounded-lg border px-2.5 py-2 overflow-hidden transition cursor-pointer ${
                           hasVoted
                             ? 'border-indigo-400 bg-indigo-500/15'
                             : isOwnBubble
@@ -624,6 +1130,22 @@ export const RichChatMessage: React.FC<RichChatMessageProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {Array.isArray(questionnaires) && questionnaires.length > 0 && (
+        <div className="space-y-2.5 pt-1">
+          {questionnaires.map((qnr) => (
+            <QuestionnaireCard
+              key={qnr.id}
+              messageId={messageId}
+              questionnaire={qnr}
+              currentVoterId={currentVoterId}
+              isBusy={submittingQuestionnaireKey === `${messageId}:${qnr.id}`}
+              isOwnBubble={isOwnBubble}
+              onSubmit={onSubmitQuestionnaire}
+            />
+          ))}
         </div>
       )}
     </div>
