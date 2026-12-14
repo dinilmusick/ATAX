@@ -42,10 +42,10 @@ test('weighted-rotation applies usage spread, error penalty, and 429 cooldowns',
   resetAccountUsage();
 });
 
-test('atax_inference_providers exposes all 9 Aiko providers, apiKeyUrls, and aliases without leaking tokens',async()=>{
+test('atax_inference_providers exposes all 10 inference providers, apiKeyUrls, and aliases without leaking tokens',async()=>{
   resetAccountUsage();
   const res=await findTool('atax_inference_providers').invoke({},null,owner,{env:baseEnv,fetcher:fetch});
-  assert.equal(res.providers.length,9);
+  assert.equal(res.providers.length,10);
   assert.deepEqual(res.providers.map(p=>p.providerId),INFERENCE_PROVIDER_IDS);
   const groq=res.providers.find(p=>p.providerId==='groq');
   assert.deepEqual(groq.aliases,['GROUP_A','GROUP_B']);
@@ -137,5 +137,80 @@ test('atax_inference_execute preserves zero remainingRequests, token usage, and 
   assert.equal(observed[0].remaining_requests_in,0);
   assert.equal(observed[0].input_tokens_in,12);
   assert.equal(observed[0].output_tokens_in,34);
+  resetAccountUsage();
+});
+
+test('Cloudflare Workers AI native binding is available without an API token',async()=>{
+  resetAccountUsage();
+  const calls=[];
+  const env={...baseEnv,AI:{run:async(model,input)=>{calls.push({model,input});return {response:'Workers AI binding ok'};}}};
+  const out=await findTool('atax_inference_execute').invoke({
+    providerId:'cloudflare',
+    alias:'WORKERS_AI',
+    prompt:'Ping',
+  },null,owner,{env,fetcher:fetch});
+  assert.equal(out.providerId,'cloudflare');
+  assert.equal(out.text,'Workers AI binding ok');
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].model,'@cf/zai-org/glm-4.7-flash');
+  assert.equal(out.quotaUnit,'neurons');
+  assert.equal(out.quotaUsage,null);
+  resetAccountUsage();
+});
+
+test('Cloudflare Workers AI REST path uses account ID and scoped token',async()=>{
+  resetAccountUsage();
+  const env={
+    ...baseEnv,
+    CLOUDFLARE_ACCOUNT_ID:'cf-account-123',
+    AI_KEY_cloudflare__PRIMARY:'cf-secret-token',
+  };
+  let request;
+  const fetcher=async(url,init)=>{
+    request={url,headers:init.headers,body:JSON.parse(init.body)};
+    return Response.json({choices:[{message:{content:'Workers AI REST ok'}}]});
+  };
+  const out=await findTool('atax_inference_execute').invoke({
+    providerId:'cloudflare',
+    alias:'PRIMARY',
+    model:'@cf/meta/llama-3.1-8b-instruct',
+    prompt:'Ping',
+  },null,owner,{env,fetcher});
+  assert.equal(out.text,'Workers AI REST ok');
+  assert.equal(request.url,'https://api.cloudflare.com/client/v4/accounts/cf-account-123/ai/v1/chat/completions');
+  assert.equal(request.headers.authorization,'Bearer cf-secret-token');
+  assert.equal(request.headers['cf-aig-gateway-id'],'default');
+  assert.equal(JSON.stringify(out).includes('cf-secret-token'),false);
+  resetAccountUsage();
+});
+
+test('Cloudflare inference reuses the canonical provider-account vault and gateway metadata',async()=>{
+  resetAccountUsage();
+  const env={
+    ...baseEnv,
+    MCP_UNIFIED_ACCOUNTS_JSON:JSON.stringify([{
+      provider:'cloudflare',
+      alias:'PRIMARY',
+      token:'cf-unified-secret',
+      accountId:'cf-unified-account',
+      metadata:{ai_gateway_id:'atax-gateway'},
+    }]),
+  };
+  const listed=await findTool('atax_inference_providers').invoke({},null,owner,{env,fetcher:fetch});
+  const cloudflare=listed.providers.find(provider=>provider.providerId==='cloudflare');
+  assert.deepEqual(cloudflare.aliases,['PRIMARY']);
+  let request;
+  const fetcher=async(url,init)=>{
+    request={url,headers:init.headers};
+    return Response.json({choices:[{message:{content:'Unified Cloudflare account ok'}}]});
+  };
+  const out=await findTool('atax_inference_execute').invoke({
+    providerId:'cloudflare',alias:'PRIMARY',prompt:'Ping',
+  },null,owner,{env,fetcher});
+  assert.equal(out.text,'Unified Cloudflare account ok');
+  assert.equal(request.url,'https://api.cloudflare.com/client/v4/accounts/cf-unified-account/ai/v1/chat/completions');
+  assert.equal(request.headers.authorization,'Bearer cf-unified-secret');
+  assert.equal(request.headers['cf-aig-gateway-id'],'atax-gateway');
+  assert.equal(JSON.stringify(out).includes('cf-unified-secret'),false);
   resetAccountUsage();
 });

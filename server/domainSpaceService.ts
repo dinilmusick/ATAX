@@ -207,28 +207,30 @@ export async function dispatchDomainSpaceRequest(
   // 1b-2. GET /api/domain-space/brains/working
   if (url.pathname === '/api/domain-space/brains/working' && method === 'GET') {
     await hydrateVisualStateFromSupabase(env).catch(() => undefined);
-    const workingBrain = getWorkingBrain();
-    return {
-      status: 200,
-      body: {
-        workingBrain,
-        workingBrains: listWorkingBrains(),
-        activeWorkingBrainId: workingBrain.id,
-        history: listWorkingBrainHistory(),
-      },
-    };
+    const requestedWbId = (url.searchParams.get('workingBrainId') || url.searchParams.get('working_brain_id') || url.searchParams.get('working_brain') || '').trim() || null;
+    try {
+      const workingBrain = requestedWbId ? getWorkingBrain(requestedWbId) : getWorkingBrain();
+      return {
+        status: 200,
+        body: {
+          workingBrain,
+          workingBrains: listWorkingBrains(),
+          history: listWorkingBrainHistory(),
+        },
+      };
+    } catch (err) {
+      return { status: 404, body: { error: err instanceof Error ? err.message : 'Working Brain not found.' } };
+    }
   }
 
   // 1b-2a. GET /api/domain-space/brains/working/list
   if (url.pathname === '/api/domain-space/brains/working/list' && method === 'GET') {
     await hydrateVisualStateFromSupabase(env).catch(() => undefined);
     const workingBrains = listWorkingBrains();
-    const active = workingBrains.find((w: { isActive?: boolean }) => w.isActive) || workingBrains[0] || null;
     return {
       status: 200,
       body: {
         count: workingBrains.length,
-        activeWorkingBrainId: active?.id || null,
         workingBrains,
         history: listWorkingBrainHistory(),
       },
@@ -241,7 +243,7 @@ export async function dispatchDomainSpaceRequest(
     try { payload = (await request.json()) as Record<string, unknown>; } catch { return { status: 400, body: { error: 'Invalid JSON payload.' } }; }
     await hydrateVisualStateFromSupabase(env).catch(() => undefined);
     try {
-      const result = createWorkingBrain(payload);
+      const result = createWorkingBrain({ ...payload, select: false });
       await persistVisualStateToSupabase(env).catch(() => undefined);
       return { status: 201, body: result };
     } catch (err) {
@@ -255,8 +257,8 @@ export async function dispatchDomainSpaceRequest(
     try { payload = (await request.json()) as Record<string, unknown>; } catch { return { status: 400, body: { error: 'Invalid JSON payload.' } }; }
     await hydrateVisualStateFromSupabase(env).catch(() => undefined);
     try {
-      const target = String(payload.workingBrain || payload.working_brain || payload.id || '').trim();
-      if (!target) return { status: 400, body: { error: 'workingBrain (id or name) is required.' } };
+      const target = String(payload.workingBrainId || payload.working_brain_id || payload.workingBrain || payload.working_brain || payload.id || '').trim();
+      if (!target) return { status: 400, body: { error: 'workingBrainId is required.' } };
       const result = updateWorkingBrain(target, payload);
       await persistVisualStateToSupabase(env).catch(() => undefined);
       return { status: 200, body: result };
@@ -302,7 +304,8 @@ export async function dispatchDomainSpaceRequest(
     await hydrateVisualStateFromSupabase(env).catch(() => undefined);
     const brainId = String(payload.brainId || payload.id || '').trim();
     if (!brainId) return { status: 400, body: { error: 'brainId is required.' } };
-    const workingBrain = unmountBrainFromWorking(brainId);
+    const workingBrainId = String(payload.workingBrainId || payload.working_brain_id || payload.working_brain || '').trim() || null;
+    const workingBrain = unmountBrainFromWorking(brainId, workingBrainId);
     await persistVisualStateToSupabase(env).catch(() => undefined);
     return { status: 200, body: { unmounted: true, workingBrain } };
   }
@@ -326,7 +329,8 @@ export async function dispatchDomainSpaceRequest(
     const maskId = decodeURIComponent(url.pathname.slice('/api/domain-space/brains/working/masks/'.length)).trim();
     if (!maskId) return { status: 400, body: { error: 'Mask ID is required.' } };
     await hydrateVisualStateFromSupabase(env).catch(() => undefined);
-    const result = deleteWorkingBrainMask(maskId);
+    const workingBrainId = (url.searchParams.get('workingBrainId') || url.searchParams.get('working_brain_id') || url.searchParams.get('working_brain') || '').trim() || null;
+    const result = deleteWorkingBrainMask(maskId, workingBrainId);
     if (!result) return { status: 404, body: { error: `Mask not found: ${maskId}` } };
     await persistVisualStateToSupabase(env).catch(() => undefined);
     return { status: 200, body: result };
@@ -362,9 +366,10 @@ export async function dispatchDomainSpaceRequest(
     try { payload = (await request.json()) as Record<string, unknown>; } catch { payload = {}; }
     await hydrateVisualStateFromSupabase(env).catch(() => undefined);
     try {
+      const workingBrainId = String(payload.workingBrainId || payload.working_brain_id || payload.working_brain || '').trim() || null;
       const modeVal = typeof payload.autoMountMode === 'string' ? payload.autoMountMode : typeof payload.auto_mount_mode === 'string' ? payload.auto_mount_mode : null;
       if (modeVal && ['off', 'suggest', 'auto'].includes(modeVal)) {
-        setWorkingBrainAutoMountMode(modeVal);
+        setWorkingBrainAutoMountMode(modeVal, workingBrainId);
       }
       const result = routeWorkingBrainMounts(
         {
@@ -373,7 +378,7 @@ export async function dispatchDomainSpaceRequest(
           focusVisionId: typeof payload.focusVisionId === 'string' ? payload.focusVisionId : typeof payload.focus_vision_id === 'string' ? payload.focus_vision_id : undefined,
           overrideSignalOnly: Boolean(payload.overrideSignalOnly ?? payload.override_signal_only),
         },
-        { dryRun: Boolean(payload.dryRun ?? payload.dry_run), persist: true },
+        { dryRun: Boolean(payload.dryRun ?? payload.dry_run), persist: true, workingBrainId },
       );
       if (result.changed || modeVal) {
         await persistVisualStateToSupabase(env).catch(() => undefined);
@@ -391,8 +396,9 @@ export async function dispatchDomainSpaceRequest(
     await hydrateVisualStateFromSupabase(env).catch(() => undefined);
     try {
       const targetId = String(payload.targetBrainId || payload.target_brain_id || '').trim();
+      const workingBrainId = String(payload.workingBrainId || payload.working_brain_id || payload.working_brain || '').trim() || null;
       const dryRun = Boolean(payload.dryRun ?? payload.dry_run);
-      const result = consolidateWorkingBrainToLongTerm(targetId, { dryRun });
+      const result = consolidateWorkingBrainToLongTerm(targetId, { dryRun, workingBrainId });
       if (!dryRun) {
         await persistVisualStateToSupabase(env).catch(() => undefined);
       }
@@ -416,7 +422,8 @@ export async function dispatchDomainSpaceRequest(
     ).trim();
     if (!historyId) return { status: 400, body: { error: 'History ID is required.' } };
     await hydrateVisualStateFromSupabase(env).catch(() => undefined);
-    const result = restoreWorkingBrainFromHistory(historyId);
+    const workingBrainId = (url.searchParams.get('workingBrainId') || url.searchParams.get('working_brain_id') || '').trim() || null;
+    const result = restoreWorkingBrainFromHistory(historyId, workingBrainId);
     if (!result) return { status: 404, body: { error: `Episodic brain not found: ${historyId}` } };
     await persistVisualStateToSupabase(env).catch(() => undefined);
     return { status: 200, body: result };

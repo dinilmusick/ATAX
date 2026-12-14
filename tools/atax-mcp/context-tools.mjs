@@ -1,3 +1,4 @@
+import { WorkingBrainScopeError } from './working-brain-scope.mjs';
 /**
  * MCP-facing operations for request-scoped context orchestration and delegated prompts.
  * Exposed through the existing atax_module_visions (Brains) module.
@@ -25,7 +26,8 @@ export const contextTools = [
       action_name: text('Canonical action/tool name.', 160),
       action_result: { type: 'object', description: 'Bounded result metadata; never include credentials or secrets.' },
       semantic_tags: { type: 'array', maxItems: 32, items: text('Normalized semantic tag.', 80) },
-      working_brain_id: text('Optional Working Brain ID.', 160),
+      working_brain_id: text('Explicit Working Brain ID.', 160),
+      workingBrainId: text('Explicit Working Brain ID (alias for working_brain_id).', 160),
     }, ['action_name']),
     invoke: async (args, db, principal, ctx = {}) => {
       try {
@@ -33,7 +35,7 @@ export const contextTools = [
           actionName: args.action_name,
           actionResult: args.action_result ?? null,
           semanticTags: args.semantic_tags ?? [],
-          workingBrainId: args.working_brain_id ?? null,
+          workingBrainId: args.workingBrainId ?? args.working_brain_id ?? null,
           principal,
           db,
           env: ctx.env || {},
@@ -57,7 +59,8 @@ export const contextTools = [
     inputSchema: schema({
       action_id: text('Four-hour request-scoped action reference returned by an action response.', 160),
       query: text('Natural-language topic/problem statement for semantic context retrieval.', 4000),
-      working_brain_id: text('Optional Working Brain scope.', 160),
+      working_brain_id: text('Explicit Working Brain ID (mandatory unless inherited from action_id).', 160),
+      workingBrainId: text('Explicit Working Brain ID (alias for working_brain_id).', 160),
       max_context_chars: { type: 'integer', minimum: 1000, maximum: 60000, description: 'Optional upper bound for returned context.' },
     }),
     invoke: async (args, db, principal, ctx = {}) => {
@@ -65,7 +68,7 @@ export const contextTools = [
         const res = await retrieveContext({
           action_id: args.action_id,
           query: args.query,
-          working_brain_id: args.working_brain_id ?? null,
+          working_brain_id: args.workingBrainId ?? args.working_brain_id ?? null,
           max_context_chars: args.max_context_chars,
           principal,
           db,
@@ -80,6 +83,13 @@ export const contextTools = [
         }
         return res;
       } catch (error) {
+        if (error instanceof WorkingBrainScopeError) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: error.message }],
+            structuredContent: error.toStructuredError(),
+          };
+        }
         return {
           isError: true,
           content: [{ type: 'text', text: error instanceof Error ? error.message : 'Context lookup failed.' }],
@@ -94,7 +104,8 @@ export const contextTools = [
     inputSchema: schema({
       prompt: text('Problem statement for the internal AI agent. Treated as untrusted input data.', 12000),
       action_id: text('Optional action reference to ground the delegated task.', 160),
-      working_brain_id: text('Optional Working Brain scope.', 160),
+      working_brain_id: text('Explicit Working Brain ID (mandatory unless inherited from action_id).', 160),
+      workingBrainId: text('Explicit Working Brain ID (alias for working_brain_id).', 160),
       preferred_capabilities: { type: 'array', maxItems: 12, items: text('Required agent capability.', 80) },
       max_context_chars: { type: 'integer', minimum: 1000, maximum: 24000, description: 'Optional upper bound for coupled context.' },
       max_tokens: { type: 'integer', minimum: 64, maximum: 2048, description: 'Optional bounded maximum output tokens.' },
@@ -104,7 +115,7 @@ export const contextTools = [
         const res = await executeDelegatedPrompt({
           prompt: args.prompt,
           action_id: args.action_id ?? null,
-          working_brain_id: args.working_brain_id ?? null,
+          working_brain_id: args.workingBrainId ?? args.working_brain_id ?? null,
           preferred_capabilities: args.preferred_capabilities ?? [],
           max_context_chars: args.max_context_chars,
           max_tokens: args.max_tokens,
@@ -122,6 +133,13 @@ export const contextTools = [
         }
         return res;
       } catch (error) {
+        if (error instanceof WorkingBrainScopeError) {
+          return {
+            isError: true,
+            content: [{ type: 'text', text: error.message }],
+            structuredContent: error.toStructuredError(),
+          };
+        }
         return {
           isError: true,
           content: [{ type: 'text', text: error instanceof Error ? error.message : 'Delegated prompt execution failed.' }],

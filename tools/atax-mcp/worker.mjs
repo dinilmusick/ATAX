@@ -15,6 +15,8 @@ import {handleLocalWorkerRequest} from './local-worker-routes.mjs';
 import {appRunnerTools} from './app-runner-tools.mjs';
 import {inferenceTools} from './inference-tools.mjs';
 import {agentHandoffTools} from './agent-handoff-tools.mjs';
+import {agentBridgeTools, AgentBridgeError} from './agent-bridge-tools.mjs';
+import {extractExplicitWorkingBrainId, WorkingBrainScopeError, WORKING_BRAIN_SELECTION_PROTOCOL} from './working-brain-scope.mjs';
 import {workSocketDelegationTools} from './work-socket-delegation-tools.mjs';
 import {delegatedExecutionTools} from './delegated-execution-tools.mjs';
 import {globalWorkerTelemetry} from './worker-telemetry.mjs';
@@ -96,7 +98,6 @@ const ATAX_INTRO_DOCUMENTATION = {
 
 function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
   const workingBrains = listWorkingBrains();
-  const activeWb = workingBrains.find((w) => w.isActive) || workingBrains[0] || null;
   const longTermBrains = listBrains();
   const { globalContext = [], globalRules = [] } = collectGlobalPromotions();
   const isCompact = format === 'compact';
@@ -105,8 +106,7 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
   const wbLines = workingBrains.length > 0
     ? workingBrains.map((wb) => {
         const desc = wb.description ? ` — ${wb.description}` : '';
-        const activeTag = wb.isActive ? ' [ACTIVE]' : '';
-        return `- **${wb.name}**${activeTag}${desc}`;
+        return `- **${wb.name}** (\`${wb.id}\`)${desc}`;
       }).join('\n')
     : '- (No named Working Brains created yet; ask the user to name one or create one with `atax_visual_brain_working_create`.)';
 
@@ -132,10 +132,13 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
     '- **Working Brains** are named topic workspaces. A Working Brain is bound explicitly to an authenticated principal plus MCP session/client identity; a new session must select independently. Never infer selection from a global active Brain or another agent.',
     '- **Long-Term Brains** are durable reusable context snapshots mounted (`+add` / `-subtract`) into a Working Brain.',
     '',
-    '## 3. Mandatory First-Contact & Workspace Selection Protocol',
-    'Resolve the request modality first: Conversation, Planning or Work. If ambiguous, ask the user; “use ATAX” alone is not a modality.',
-    'Call `atax_session_brain_options` to retrieve available Working Brain candidates. Use semantic relevance to present names, descriptions and reasons, then ask the user to select an existing Brain or create a topic-specific one. Do not silently auto-select based only on semantic confidence.',
-    'Call `atax_session_brain_select` to bind the explicit choice to the authenticated MCP session. If durable session identity or storage is unavailable, fail closed; never fall back to the global active Brain.',
+    '## 3. Mandatory Working Brain Selection Protocol',
+    'Working Brains are independent peers with NO global active Working Brain, NO authoritative default, NO implicit fallback, and NO semantic Working Brain router. Every MCP client must follow this mandatory protocol:',
+    '1. Retrieve the complete Working Brain catalogue (`atax_visual_brain_working_list` or `atax_session_brain_options`) and ask the user which workspace to use when ambiguous.',
+    '2. Prefer reusing an existing suitable Working Brain from the catalogue.',
+    '3. Create a new Working Brain (`atax_visual_brain_working_create`) only if no suitable existing Working Brain exists. Creating a Working Brain never globally activates it.',
+    '4. Retain the selected `workingBrainId` in your own client session or request state (and optionally bind via `atax_session_brain_select`).',
+    '5. Supply that explicit `workingBrainId` (or `working_brain_id` / `working_brain`) on every brain-scoped operation. Missing IDs return `WORKING_BRAIN_SELECTION_REQUIRED` and unknown IDs fail closed.',
     '',
     '## 4. Current Working Brains Snapshot (Query Live for Updates)',
     wbLines,
@@ -172,14 +175,13 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
     version: 1,
     format: isCompact ? 'compact' : 'full',
     clientName: clientName || null,
-    activeWorkingBrainId: activeWb?.id || null,
     workingBrainsCount: workingBrains.length,
     workingBrains: workingBrains.map((w) => ({
       id: w.id,
       name: w.name,
       description: w.description || '',
-      isActive: Boolean(w.isActive),
     })),
+    selectionProtocol: WORKING_BRAIN_SELECTION_PROTOCOL,
     globalContextCount: globalContext.length,
     globalRulesCount: globalRules.length,
     systemPrompt: sections.join('\n'),
@@ -335,7 +337,7 @@ const workingBrainSessionService = createWorkingBrainSessionService({
 const workingBrainSessionTools = createWorkingBrainSessionTools(workingBrainSessionService);
 const agentWorkContinuityService = createAgentWorkContinuityService(createSupabaseContinuityAdapters());
 const agentWorkContinuityTools = createAgentWorkContinuityTools(agentWorkContinuityService);
-TOOLS.push(...agentWorkContinuityTools,...githubTools,...githubCodespacesTools,...providerTools,...secretWriterTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...gmailTools,...verificationTools,...visualTools,...workingBrainSessionTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools,...contextTools,requestOrchestrationTool,requestCommitTool);
+TOOLS.push(...agentBridgeTools,...agentWorkContinuityTools,...githubTools,...githubCodespacesTools,...providerTools,...secretWriterTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...gmailTools,...verificationTools,...visualTools,...workingBrainSessionTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools,...contextTools,requestOrchestrationTool,requestCommitTool);
 const byName = new Map(TOOLS.map(t=>[t.name,t]));
 const resourceDefs = [
   {uri:'atax://documentation/intro',name:'ATAX agent introduction',mimeType:'application/json',description:'Concise strategy-first operating manual for agents'},
@@ -611,9 +613,10 @@ async function runCall(name,args,principal,env,fetcher,options={}){
       let errCortexState = null;
       try {
         errCortexState = {
-          workingBrain: getWorkingBrainSummary(),
+          workingBrain: null,
           workingBrains: listWorkingBrains(),
-          viewportContext: getWorkingBrainViewport({ persist: false, maxNeighbors: 4 }),
+          workingBrainSelectionRequired: true,
+          viewportContext: null,
           routingSummary: null,
           brains: listBrains(),
           episodicHistoryCount: listWorkingBrainHistory().length,
@@ -686,15 +689,34 @@ async function runCall(name,args,principal,env,fetcher,options={}){
         effectiveToolName === 'atax_visual_brain_working_create' ||
         effectiveToolName === 'atax_visual_brain_working_list' ||
         effectiveToolName === 'atax_visual_brain_working_update';
-      const routingSummary = !skipAutoRoute
-        ? routeWorkingBrainMounts({ args: effectiveArgs }, { persist: true })
+      let explicitWbId = null;
+      try {
+        explicitWbId = extractExplicitWorkingBrainId(effectiveArgs);
+      } catch {
+        explicitWbId = null;
+      }
+      if (!explicitWbId && result && typeof result === 'object') {
+        if (typeof result.workingBrainId === 'string' && result.workingBrainId.trim()) {
+          explicitWbId = result.workingBrainId.trim();
+        } else if (typeof result.workingBrain?.id === 'string' && result.workingBrain.id.trim()) {
+          explicitWbId = result.workingBrain.id.trim();
+        }
+      }
+      const allWorkingBrains = listWorkingBrains();
+      const matchedWb = explicitWbId
+        ? allWorkingBrains.find((w) => w.id === explicitWbId || w.scopeKey === explicitWbId || String(w.name || '').trim().toLowerCase() === explicitWbId.toLowerCase())
         : null;
-      const viewportContext = !isLightweightMetaOp
-        ? getWorkingBrainViewport({ persist: false, maxNeighbors: isVisionOrBrainOp ? 6 : 4 })
+      const resolvedWbId = matchedWb?.id || null;
+      const routingSummary = !skipAutoRoute && resolvedWbId
+        ? routeWorkingBrainMounts({ args: effectiveArgs }, { persist: true, workingBrainId: resolvedWbId })
+        : null;
+      const viewportContext = !isLightweightMetaOp && resolvedWbId
+        ? getWorkingBrainViewport({ workingBrainId: resolvedWbId, persist: false, maxNeighbors: isVisionOrBrainOp ? 6 : 4 })
         : null;
       cortexState = {
-        workingBrain: getWorkingBrainSummary(),
-        workingBrains: listWorkingBrains(),
+        workingBrain: resolvedWbId ? getWorkingBrainSummary(resolvedWbId) : null,
+        workingBrains: allWorkingBrains,
+        workingBrainSelectionRequired: !resolvedWbId,
         viewportContext,
         routingSummary,
         brains: listBrains(),
@@ -777,14 +799,22 @@ async function runCall(name,args,principal,env,fetcher,options={}){
     };
   }
   catch(err){
+    if (err instanceof WorkingBrainScopeError || err instanceof AgentBridgeError) {
+      return {
+        isError: true,
+        content: [{ type: 'text', text: err.message }],
+        structuredContent: err.toStructuredError(),
+      };
+    }
     const rawMessage=err instanceof Error?err.message:String(err||'Canonical operation denied or unavailable');
     const safeMessage=scrubSecrets(rawMessage,env).slice(0,500)||'Canonical operation denied or unavailable';
     let errCortexState = null;
     try {
       errCortexState = {
-        workingBrain: getWorkingBrainSummary(),
+        workingBrain: null,
         workingBrains: listWorkingBrains(),
-        viewportContext: getWorkingBrainViewport({ persist: false, maxNeighbors: 4 }),
+        workingBrainSelectionRequired: true,
+        viewportContext: null,
         routingSummary: null,
         brains: listBrains(),
         episodicHistoryCount: listWorkingBrainHistory().length,
@@ -998,6 +1028,7 @@ export function createHandler(fetcher=DEFAULT_FETCHER,configLoader=loadMcpRuntim
     const batch=Array.isArray(body)?body:[body];if(batch.length>30)return json(err(null,-32600,'Too many batch requests'),400);
     const rawSessionId=String(req.headers.get('mcp-session-id')||req.headers.get('x-atax-client-id')||'').trim();
     const sessionId=rawSessionId.slice(0,160)||null;
+    env.__mcpRouteRpc=routeRpc;
     const results=[];for(const msg of batch){const reply=await routeRpc(msg,principal,env,fetcher,ctx,{sessionId});if(reply!==undefined)results.push(reply);}
     if(!results.length)return new Response(null,{status:202,headers:safeHeaders});
     return json(Array.isArray(body)?results:results[0]);
@@ -1010,10 +1041,11 @@ export function createHandler(fetcher=DEFAULT_FETCHER,configLoader=loadMcpRuntim
        path==='/.well-known/oauth-authorization-server/mcp'||path==='/.well-known/openid-configuration'){
       try{
         env=await configLoader(bootstrapEnv);
-        env.__mcpRouteRpc=routeRpc;
         for(const hook of ['__spawnAndRoamAgents','__executeTaskWorkflow','__isSettingsSessionAuthenticated','__handoffExecuteImmediate','__handoffPeriodicAttend','__handoffEnqueueTrigger','__handoffGetStatus','__getBrowserControlPlane','__persistVisualState','__hydrateVisualState']){
           if(typeof bootstrapEnv?.[hook]==='function')env[hook]=bootstrapEnv[hook];
         }
+        if(bootstrapEnv?.__ataxAgentBridge&&typeof bootstrapEnv.__ataxAgentBridge==='object')env.__ataxAgentBridge=bootstrapEnv.__ataxAgentBridge;
+        if(bootstrapEnv?.AI&&typeof bootstrapEnv.AI.run==='function')env.AI=bootstrapEnv.AI;
         if(typeof bootstrapEnv?.__appOrigin==='string'&&bootstrapEnv.__appOrigin)env.__appOrigin=bootstrapEnv.__appOrigin;
       }
       catch(err){console.error('[worker:configLoader]', err);return json({error:'ATAX MCP not configured'},503);}

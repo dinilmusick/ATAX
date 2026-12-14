@@ -282,7 +282,7 @@ test('Unified Capability Intent Resolver, Multi-Cloud FMRL Plan, and FMRL CLI Ru
   const rot = await callModule(handler, 'atax_module_settings', 'atax_account_rotate_select', {
     capability: 'inference',
   });
-  assert.ok(rot.selected && ['google', 'groq'].includes(rot.selected.provider));
+  assert.ok(rot.selected && ['google', 'groq', 'cloudflare'].includes(rot.selected.provider));
   assert.ok(rot.failover_chain.length >= 2);
 
   // 3. Full 5-plane FMRL Zero-Local-Machine Cloud Workspace Plan inside atax_module_skills

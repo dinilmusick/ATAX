@@ -1,3 +1,4 @@
+import { createWorkingBrain, resetVisualState } from './visual-store.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -465,6 +466,8 @@ test('10. expired lease blocks stale holder and allows atomic recovery with rota
 
 // 11. Request continuation across independent sessions
 test('11. request continuation restores durable work lineage across independent sessions and isolates principals', async () => {
+  resetVisualState('all');
+  const audioWb = createWorkingBrain({ name: 'Working Audio', description: 'Audio DSP workspace' }).workingBrain;
   const { graphNodes, taskReadyId } = buildSampleHierarchy();
   const sharedEnv = { __forceEnvContextStore: true };
 
@@ -472,7 +475,7 @@ test('11. request continuation restores durable work lineage across independent 
   const session1 = await ataxRequest({
     intent: 'Work on audio DSP biquad filter',
     mode: 'work',
-    working_brain_id: 'working-audio',
+    working_brain_id: audioWb.id,
     domain_tags: ['audio-dsp', 'realtime', 'filters', 'cpp'],
     agent_profile: STRONG_AGENT,
     raw_sockets: [],
@@ -487,7 +490,7 @@ test('11. request continuation restores durable work lineage across independent 
   assert.equal(session1.provenance.work_discovery_executed, true);
   assert.ok(session1.work_resolution.recommended_candidate);
   assert.equal(session1.lineage.request_id, session1.request_id);
-  assert.equal(session1.lineage.working_brain_id, 'working-audio');
+  assert.equal(session1.lineage.working_brain_id, audioWb.id);
 
   // Session 2 (same principal, fresh call): continue restores durable request and refreshes work resolution
   const session2 = await ataxRequest({

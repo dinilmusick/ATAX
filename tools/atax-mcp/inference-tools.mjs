@@ -1,6 +1,6 @@
 /** Aiko-aligned AI inference providers with usage-based weighted account rotation and failover. */
 import { discoverWorkSocketsProjection } from './node-orchestrator.mjs';
-import { isOwnerPrincipal } from './provider-accounts.mjs';
+import { isOwnerPrincipal, buildUnifiedAccounts, resolveUnifiedCredential } from './provider-accounts.mjs';
 import { validateDecompositionFlow, WORK_SOCKET_TYPES } from './intelligence-routing.mjs';
 import {
   getAccountUsage,
@@ -12,9 +12,19 @@ import {
 const AI_PREFIX = 'AI_KEY_';
 const AI_JSON = 'AI_INFERENCE_ACCOUNTS_JSON';
 const ALIAS = /^[A-Z][A-Z0-9_]{0,47}$/;
-const MODEL_ID = /^[A-Za-z0-9._:/-]{1,128}$/;
+const MODEL_ID = /^[@A-Za-z0-9._:/-]{1,128}$/;
 
 export const AI_PROVIDER_ENDPOINTS = Object.freeze({
+  cloudflare: {
+    name: 'Cloudflare Workers AI',
+    defaultModel: '@cf/zai-org/glm-4.7-flash',
+    apiKeyUrl: 'https://dash.cloudflare.com/?to=/:account/ai/workers-ai',
+    format: 'cloudflare',
+    isFreeTier: true,
+    quotaUnit: 'neurons',
+    quotaWindow: 'daily',
+    quotaNotes: 'Workers AI quota is measured in neurons; allocation and model availability depend on the current Cloudflare plan.',
+  },
   google: {
     name: 'Google AI Studio',
     defaultModel: 'gemini-2.5-flash',
@@ -116,7 +126,7 @@ function parseInferenceJsonEntries(env) {
   return parsed;
 }
 
-export function configuredInferenceAccounts(env, providerId) {
+export function configuredInferenceAccounts(env, providerId, principal = null) {
   if (!Object.prototype.hasOwnProperty.call(AI_PROVIDER_ENDPOINTS, providerId)) {
     throw new Error('Unknown AI inference provider');
   }
@@ -147,17 +157,41 @@ export function configuredInferenceAccounts(env, providerId) {
       modelIds: Array.isArray(item.modelIds) ? item.modelIds.filter(x => typeof x === 'string') : undefined,
     });
   }
+  if (providerId === 'cloudflare' && typeof env?.AI?.run === 'function' && !accounts.has('WORKERS_AI')) {
+    accounts.set('WORKERS_AI', {
+      providerId,
+      alias: 'WORKERS_AI',
+      token: null,
+      weight: 1,
+      remainingFraction: null,
+      enabled: true,
+      source: 'workers_ai_binding',
+    });
+  }
   for (const key of Object.keys(env || {})) {
     if (!key.startsWith(prefix)) continue;
     const alias = key.slice(prefix.length);
     if (ALIAS.test(alias) && typeof env[key] === 'string' && env[key].trim()) {
       if (accounts.has(alias)) throw new Error('Duplicate AI inference account alias: ' + alias);
-      accounts.set(alias, {
-        providerId,
-        alias,
-        token: env[key],
-        weight: 1,
-        remainingFraction: null,
+      accounts.set(alias, { providerId, alias, token: env[key], weight: 1, remainingFraction: null });
+    }
+  }
+
+  // Reuse the canonical provider-account vault for Cloudflare credentials.
+  // This avoids duplicating a Cloudflare token in AI_INFERENCE_ACCOUNTS_JSON.
+  if (providerId === 'cloudflare' && principal && isOwnerPrincipal(env, principal)) {
+    for (const account of buildUnifiedAccounts(env, principal)) {
+      if (account.provider !== 'cloudflare' || account.enabled === false || account.capabilities?.inference?.supported !== true) continue;
+      const credential = resolveUnifiedCredential(env, principal, 'cloudflare', account.alias);
+      const existing = accounts.get(account.alias);
+      if (existing && existing.token !== credential.token) {
+        throw new Error('Conflicting Cloudflare inference credentials for account alias: ' + account.alias);
+      }
+      accounts.set(account.alias, {
+        providerId, alias: account.alias, token: credential.token,
+        accountId: credential.accountId || null,
+        gatewayId: credential.metadata?.ai_gateway_id || null,
+        weight: 1, remainingFraction: null, source: 'provider_account',
       });
     }
   }
@@ -168,7 +202,7 @@ export function availableInferenceAccounts(env, principal, providerId) {
   if (!Object.prototype.hasOwnProperty.call(AI_PROVIDER_ENDPOINTS, providerId) || !isOwnerPrincipal(env, principal)) {
     return [];
   }
-  return [...configuredInferenceAccounts(env, providerId).keys()].sort();
+  return [...configuredInferenceAccounts(env, providerId, principal).keys()].sort();
 }
 
 export function listInferenceProviders(env, principal) {
@@ -182,6 +216,9 @@ export function listInferenceProviders(env, principal) {
       defaultModel: meta.defaultModel,
       apiKeyUrl: meta.apiKeyUrl,
       isFreeTier: meta.isFreeTier,
+      ...(meta.quotaUnit ? { quotaUnit: meta.quotaUnit } : {}),
+      ...(meta.quotaWindow ? { quotaWindow: meta.quotaWindow } : {}),
+      ...(meta.quotaNotes ? { quotaNotes: meta.quotaNotes } : {}),
       aliases,
       accounts: aliases.map((alias) => {
         const stats = getAccountUsage(providerId, alias);
@@ -428,10 +465,34 @@ function buildAnthropicMessages(messages, fallbackPrompt) {
   return out.length > 0 ? out : [{ role: 'user', content: String(fallbackPrompt || '') }];
 }
 
+function extractOpenAiToolCalls(rawToolCalls) {
+  const toolCalls = [];
+  if (!Array.isArray(rawToolCalls)) return toolCalls;
+  for (let i = 0; i < rawToolCalls.length; i += 1) {
+    const tc = rawToolCalls[i];
+    const fnName = tc?.function?.name || tc?.name;
+    if (typeof fnName !== 'string' || !fnName) continue;
+    const rawArgs = tc?.function?.arguments ?? tc?.arguments;
+    let parsedArgs = {};
+    try {
+      parsedArgs = typeof rawArgs === 'string' ? JSON.parse(rawArgs) : rawArgs || {};
+    } catch {
+      parsedArgs = {};
+    }
+    toolCalls.push({
+      id: String(tc.id || `ocall_${i}`),
+      name: fnName,
+      arguments: parsedArgs && typeof parsedArgs === 'object' ? parsedArgs : {},
+    });
+  }
+  return toolCalls;
+}
+
 export async function callInferenceProvider(
   candidate,
   { prompt, system, model, temperature, maxTokens, messages = null, tools = null, timeoutMs = 45000 },
-  fetcher
+  fetcher,
+  env = {}
 ) {
   const spec = AI_PROVIDER_ENDPOINTS[candidate.providerId];
   if (!spec) throw new Error('Unsupported AI inference provider');
@@ -439,6 +500,61 @@ export async function callInferenceProvider(
   if (!MODEL_ID.test(targetModel)) throw new Error('Invalid model identifier');
 
   const toolDefs = Array.isArray(tools) && tools.length > 0 ? tools : null;
+
+  if (spec.format === 'cloudflare' && candidate.source === 'workers_ai_binding') {
+    if (typeof env?.AI?.run !== 'function') throw new Error('Cloudflare Workers AI binding is unavailable.');
+    const cfMessages = buildOpenAiMessages(messages, system, prompt);
+    const cfPayload = {
+      messages: cfMessages,
+      ...(temperature !== undefined ? { temperature } : {}),
+      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+      ...(toolDefs
+        ? {
+            tools: toolDefs.map((t) => ({
+              type: 'function',
+              function: {
+                name: String(t.name),
+                description: String(t.description || '').slice(0, 512),
+                parameters: t.inputSchema || { type: 'object', properties: {} },
+              },
+            })),
+          }
+        : {}),
+    };
+    const gatewayId = String(candidate.gatewayId || env?.CLOUDFLARE_AI_GATEWAY_ID || '').trim();
+    const runOptions = gatewayId ? { gateway: { id: gatewayId } } : undefined;
+    const result = runOptions
+      ? await env.AI.run(targetModel, cfPayload, runOptions)
+      : await env.AI.run(targetModel, cfPayload);
+
+    const text = typeof result === 'string'
+      ? result
+      : String(result?.response ?? result?.result?.response ?? result?.choices?.[0]?.message?.content ?? result?.generated_text ?? '').trim();
+    const toolCalls = extractOpenAiToolCalls(result?.tool_calls || result?.choices?.[0]?.message?.tool_calls);
+    if (!text && toolCalls.length === 0) throw new Error('Cloudflare Workers AI binding returned an empty completion.');
+
+    const reportedNeurons = Number.isFinite(result?.usage?.neurons) ? result.usage.neurons : null;
+    return {
+      providerId: candidate.providerId,
+      alias: candidate.alias,
+      model: targetModel,
+      text: text.slice(0, 65536),
+      toolCalls,
+      ok: true,
+      httpStatus: 200,
+      rateLimited: false,
+      inputTokens: Number.isFinite(result?.usage?.prompt_tokens) ? result.usage.prompt_tokens : null,
+      outputTokens: Number.isFinite(result?.usage?.completion_tokens) ? result.usage.completion_tokens : null,
+      quotaUnit: 'neurons',
+      quotaWindow: 'daily',
+      neuronUsage: reportedNeurons,
+      quotaUsage: reportedNeurons,
+      quotaRemaining: null,
+      quotaResetAt: null,
+      ...(gatewayId ? { gatewayId } : {}),
+    };
+  }
+
   let url;
   const headers = {
     'content-type': 'application/json',
@@ -447,7 +563,38 @@ export async function callInferenceProvider(
   };
   let body;
 
-  if (spec.format === 'google') {
+  if (spec.format === 'cloudflare') {
+    const accountId = String(candidate.accountId || env?.CLOUDFLARE_ACCOUNT_ID || env?.CF_ACCOUNT_ID || '').trim();
+    if (!accountId) throw new Error('CLOUDFLARE_ACCOUNT_ID is required for the Cloudflare REST inference path.');
+    if (!candidate.token) throw new Error('A Cloudflare API token is required when the native AI binding is unavailable.');
+    url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/v1/chat/completions`;
+    headers.authorization = 'Bearer ' + candidate.token;
+    const configuredGateway = String(candidate.gatewayId || env?.CLOUDFLARE_AI_GATEWAY_ID || '').trim();
+    if (configuredGateway) {
+      headers['cf-aig-gateway-id'] = configuredGateway;
+    } else if (targetModel.startsWith('@cf/') || targetModel.startsWith('dynamic/')) {
+      headers['cf-aig-gateway-id'] = 'default';
+    }
+    body = {
+      model: targetModel,
+      messages: buildOpenAiMessages(messages, system, prompt),
+      ...(temperature !== undefined ? { temperature } : {}),
+      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+      ...(toolDefs
+        ? {
+            tools: toolDefs.map((t) => ({
+              type: 'function',
+              function: {
+                name: String(t.name),
+                description: String(t.description || '').slice(0, 512),
+                parameters: t.inputSchema || { type: 'object', properties: {} },
+              },
+            })),
+            tool_choice: 'auto',
+          }
+        : {}),
+    };
+  } else if (spec.format === 'google') {
     url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent`;
     headers['x-goog-api-key'] = candidate.token;
     body = {
@@ -593,31 +740,22 @@ export async function callInferenceProvider(
   } else {
     const msgObj = data?.choices?.[0]?.message || {};
     text = String(msgObj.content ?? '').trim();
-    if (Array.isArray(msgObj.tool_calls)) {
-      for (let i = 0; i < msgObj.tool_calls.length; i += 1) {
-        const tc = msgObj.tool_calls[i];
-        const fnName = tc?.function?.name;
-        if (typeof fnName !== 'string' || !fnName) continue;
-        let parsedArgs = {};
-        try {
-          parsedArgs =
-            typeof tc.function.arguments === 'string'
-              ? JSON.parse(tc.function.arguments)
-              : tc.function.arguments || {};
-        } catch {
-          parsedArgs = {};
-        }
-        toolCalls.push({
-          id: String(tc.id || `ocall_${i}`),
-          name: fnName,
-          arguments: parsedArgs && typeof parsedArgs === 'object' ? parsedArgs : {},
-        });
-      }
-    }
+    toolCalls = extractOpenAiToolCalls(msgObj.tool_calls);
     inputTokens = Number.isFinite(data?.usage?.prompt_tokens) ? data.usage.prompt_tokens : null;
     outputTokens = Number.isFinite(data?.usage?.completion_tokens) ? data.usage.completion_tokens : null;
   }
   if (!text && toolCalls.length === 0) throw new Error('Inference provider returned empty completion');
+
+  const cloudflareQuotaFields = spec.format === 'cloudflare'
+    ? {
+        quotaUnit: 'neurons',
+        quotaWindow: 'daily',
+        neuronUsage: Number.isFinite(data?.usage?.neurons) ? data.usage.neurons : null,
+        quotaUsage: Number.isFinite(data?.usage?.neurons) ? data.usage.neurons : null,
+        quotaRemaining: null,
+        quotaResetAt: rateMeta.resetAt ?? null,
+      }
+    : {};
 
   return {
     providerId: candidate.providerId,
@@ -631,6 +769,7 @@ export async function callInferenceProvider(
     inputTokens,
     outputTokens,
     ...rateMeta,
+    ...cloudflareQuotaFields,
   };
 }
 
@@ -660,7 +799,7 @@ export async function executeWeightedInference(args, principal, env, fetcher, db
     if (!Object.prototype.hasOwnProperty.call(AI_PROVIDER_ENDPOINTS, pid)) {
       throw new Error('Unknown AI inference provider');
     }
-    const map = configuredInferenceAccounts(env, pid);
+    const map = configuredInferenceAccounts(env, pid, principal);
     for (const acc of map.values()) {
       if (requestedAlias && acc.alias !== requestedAlias) continue;
       if (!args.includeNotWorking && excludedKeys.has(`${pid}:${acc.alias.toLowerCase()}`)) continue;
@@ -684,7 +823,7 @@ export async function executeWeightedInference(args, principal, env, fetcher, db
   let lastError = null;
   for (const candidate of ordered) {
     try {
-      const result = await callInferenceProvider(candidate, args, fetcher);
+      const result = await callInferenceProvider(candidate, args, fetcher, env);
       recordAccountUsage(candidate.providerId, candidate.alias, { ok: true });
       await recordInferenceCapacity(db, result, triggerId, workerId, args.capacityModelId || null);
       return {
@@ -860,9 +999,14 @@ export const inferenceTools = [...intelligenceTools,
       []
     ),
     async (a, db, p, ctx) => {
-      const { runModelReadinessTest } = await import('./model-readiness.mjs');
+      let mod;
+      try {
+        mod = await import('./model-readiness.mjs');
+      } catch {
+        throw new Error('Model readiness module (PR #1974) is not installed in this build.');
+      }
       const runtimeEnv = db && !ctx.env?.__ledgerDb ? { ...ctx.env, __ledgerDb: db } : ctx.env;
-      return runModelReadinessTest({
+      return mod.runModelReadinessTest({
         env: runtimeEnv,
         principal: p,
         fetcher: ctx.fetcher,
