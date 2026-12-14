@@ -5,6 +5,7 @@ import {
   CHAT_CONTEXT_FORWARD_LIMIT,
   CHAT_CONTEXT_PRIOR_LIMIT,
   buildChatContextWindow,
+  buildRichChatSystemPrompt,
   listChatMentionModels,
   maybeInvokeMentionedModel,
   parseModelMention,
@@ -121,6 +122,32 @@ test('parseRichAiResponse extracts atax-poll blocks and detects html vs markdown
 
   const htmlReply = parseRichAiResponse('<div class="card"><h3>Status</h3><p>All green</p></div>');
   assert.equal(htmlReply.contentFormat, 'html');
+});
+
+test('mentioned models receive mandatory Working Brain bootstrap and exact entity-access instructions', () => {
+  const prompt = buildRichChatSystemPrompt(
+    { displayName: 'Test Model', providerId: 'groq' },
+    { priorCount: 0, forwardCount: 0 },
+    {
+      mentionedEntities: [
+        { id: 'working-123', kind: 'brain', subkind: 'working', handle: 'brain:working-123', title: 'ATAX PR Workspace' },
+        { id: 'vision-456', kind: 'vision', handle: 'vision:vision-456', title: 'Mandatory selection' },
+      ],
+      mcpTools: [
+        { name: 'atax_session_brain_options', description: 'List Working Brains for this session.' },
+        { name: 'atax_session_brain_select', description: 'Select a Working Brain for this session.' },
+        { name: 'atax_module_visions', description: 'Read and mutate Brain and Vision data.' },
+      ],
+    },
+  );
+
+  assert.match(prompt, /MANDATORY SESSION BOOTSTRAP/);
+  assert.match(prompt, /atax_session_brain_options/);
+  assert.match(prompt, /atax_session_brain_select/);
+  assert.match(prompt, /Prefer reusing the most relevant existing Working Brain/);
+  assert.match(prompt, /working-123/);
+  assert.match(prompt, /vision-456/);
+  assert.match(prompt, /exact entity ID or node key/);
 });
 
 test('maybeInvokeMentionedModel invokes LLM with 10-prior/10-forward context and persists rich poll reply + voting works', async () => {
