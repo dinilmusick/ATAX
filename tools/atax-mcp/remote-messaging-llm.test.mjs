@@ -5,6 +5,8 @@ import {
   CHAT_CONTEXT_FORWARD_LIMIT,
   CHAT_CONTEXT_PRIOR_LIMIT,
   buildChatContextWindow,
+  buildRichChatSystemPrompt,
+  parseEntityMentions,
   listChatMentionModels,
   maybeInvokeMentionedModel,
   parseModelMention,
@@ -121,6 +123,211 @@ test('parseRichAiResponse extracts atax-poll blocks and detects html vs markdown
 
   const htmlReply = parseRichAiResponse('<div class="card"><h3>Status</h3><p>All green</p></div>');
   assert.equal(htmlReply.contentFormat, 'html');
+});
+
+test('inline @brain and #vision references resolve to exact workspace entity IDs', () => {
+  const entities = [
+    { id: 'working-123', kind: 'brain', subkind: 'working', handle: 'brain:working-123', title: 'ATAX PR Workspace' },
+    { id: 'vision-456', kind: 'vision', handle: 'vision:vision-456', title: 'Mandatory selection' },
+  ];
+  const resolved = parseEntityMentions(
+    'Use @brain:working-123 as the workspace and inspect #vision:vision-456.',
+    entities,
+  );
+  assert.deepEqual(
+    resolved.map(({ kind, id }) => ({ kind, id })),
+    [
+      { kind: 'brain', id: 'working-123' },
+      { kind: 'vision', id: 'vision-456' },
+    ],
+  );
+});
+
+test('mentioned models receive mandatory Working Brain bootstrap and exact entity-access instructions', () => {
+  const prompt = buildRichChatSystemPrompt(
+    { displayName: 'Test Model', providerId: 'groq' },
+    { priorCount: 0, forwardCount: 0 },
+    {
+      mentionedEntities: [
+        { id: 'working-123', kind: 'brain', subkind: 'working', handle: 'brain:working-123', title: 'ATAX PR Workspace' },
+        { id: 'vision-456', kind: 'vision', handle: 'vision:vision-456', title: 'Mandatory selection' },
+      ],
+      mcpTools: [
+        { name: 'atax_module_visions', description: 'List and select Working Brains and read or mutate Brain and Vision data through named operations.' },
+      ],
+    },
+  );
+
+  assert.match(prompt, /MANDATORY SESSION BOOTSTRAP/);
+  assert.match(prompt, /atax_session_brain_options/);
+  assert.match(prompt, /atax_session_brain_select/);
+  assert.match(prompt, /Prefer reusing the most relevant existing Working Brain/);
+  assert.match(prompt, /working-123/);
+  assert.match(prompt, /vision-456/);
+  assert.match(prompt, /exact entity ID or node key/);
+});
+
+test('mentioned model does not guess when an inline Brain or Vision handle cannot be resolved', async () => {
+  const env = {
+    __localWorkerMemoryStore: {},
+    MCP_ATAX_OWNER_JWT_SUBJECT: 'owner-test-subject',
+    AI_KEY_groq__PRIMARY: 'gsk_test_1234567890abcdef',
+  };
+  const store = createRemoteControlStore(env);
+  const trigger = await store.postMessage('android-test-unresolved', {
+    senderType: 'device_user',
+    senderLabel: 'Pixel 9',
+    body: '@openai/gpt-oss-120b inspect #vision:missing-vision-999',
+  });
+  let inferenceCalls = 0;
+  const outcome = await maybeInvokeMentionedModel({
+    env,
+    controlStore: store,
+    workerId: 'android-test-unresolved',
+    triggerMessage: trigger,
+    fetcher: async () => {
+      inferenceCalls += 1;
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'speculative answer' } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+
+  assert.equal(outcome.invoked, true);
+  assert.match(outcome.error, /could not be resolved to an ATAX entity/);
+  assert.equal(inferenceCalls, 0);
+});
+
+test('mentioned model fails closed when the live Brain/Vision MCP route is unavailable', async () => {
+  const env = {
+    __localWorkerMemoryStore: {},
+    MCP_ATAX_OWNER_JWT_SUBJECT: 'owner-test-subject',
+    AI_KEY_groq__PRIMARY: 'gsk_test_1234567890abcdef',
+  };
+  const store = createRemoteControlStore(env);
+  const trigger = await store.postMessage('android-test-no-mcp', {
+    senderType: 'device_user',
+    senderLabel: 'Pixel 9',
+    body: '@openai/gpt-oss-120b inspect #vision:vision-456',
+  });
+  let inferenceCalls = 0;
+  const outcome = await maybeInvokeMentionedModel({
+    env,
+    controlStore: store,
+    workerId: 'android-test-no-mcp',
+    triggerMessage: trigger,
+    mentionedEntities: [
+      { id: 'vision-456', kind: 'vision', handle: 'vision:vision-456', title: 'Unavailable Vision' },
+    ],
+    fetcher: async () => {
+      inferenceCalls += 1;
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'speculative answer' } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+
+  assert.equal(outcome.invoked, true);
+  assert.match(outcome.error, /Live ATAX Brain\/Vision tools are unavailable/);
+  assert.equal(inferenceCalls, 0);
+});
+
+test('mentioned model routes Working Brain selection through one durable chat session and receives exact Brain/Vision references', async () => {
+  const env = {
+    __localWorkerMemoryStore: {},
+    MCP_ATAX_OWNER_JWT_SUBJECT: 'owner-test-subject',
+    AI_KEY_groq__PRIMARY: 'gsk_test_1234567890abcdef',
+  };
+  const store = createRemoteControlStore(env);
+  const workerId = 'grp_pr-context-01';
+  const trigger = await store.postMessage(workerId, {
+    senderType: 'device_user',
+    senderLabel: 'Group Member',
+    body: '@openai/gpt-oss-120b inspect @brain:working-123, @brain:persistent-789, and #vision:vision-456',
+    contentFormat: 'markdown',
+  });
+
+  const mentionedEntities = [
+    { id: 'working-123', kind: 'brain', subkind: 'working', handle: 'brain:working-123', title: 'PR Working Brain', description: 'Workspace for the mandatory selection PR.' },
+    { id: 'persistent-789', kind: 'brain', subkind: 'long_term', handle: 'brain:persistent-789', title: 'Persistent Reference Brain', description: 'Long-term reference context.' },
+    { id: 'vision-456', kind: 'vision', handle: 'vision:vision-456', title: 'Mandatory selection vision', nodeKey: 'vision-456' },
+  ];
+  const routeCalls = [];
+  const mcpRouteRpc = async (message, _principal, _env, _fetcher, _db, options = {}) => {
+    routeCalls.push({
+      method: message.method,
+      name: message.params?.name || null,
+      operation: message.params?.arguments?.operation || null,
+      input: message.params?.arguments?.input || null,
+      sessionId: options.sessionId || null,
+    });
+    if (message.method === 'tools/list') {
+      return { result: { tools: [{ name: 'atax_module_visions', description: 'Brain and Vision module operations.' }] } };
+    }
+    return {
+      result: {
+        isError: false,
+        content: [{ type: 'text', text: JSON.stringify({ ok: true, operation: message.params?.arguments?.operation }) }],
+      },
+    };
+  };
+
+  let inferenceRound = 0;
+  const capturedRequests = [];
+  const mockFetch = async (_url, opts) => {
+    const requestBody = JSON.parse(opts.body);
+    capturedRequests.push(JSON.stringify(requestBody));
+    inferenceRound += 1;
+    const content = inferenceRound === 1
+      ? '```atax-mcp-call\n{"name":"atax_module_visions","arguments":{"operation":"atax_session_brain_options","input":{}}}\n```'
+      : inferenceRound === 2
+        ? '```atax-mcp-call\n{"name":"atax_module_visions","arguments":{"operation":"atax_session_brain_select","input":{"working_brain_id":"working-123"}}}\n```'
+        : inferenceRound === 3
+          ? '```atax-mcp-call\n{"name":"atax_module_visions","arguments":{"operation":"atax_visual_brain_working_mount","input":{"brain_id":"persistent-789"}}}\n```'
+          : inferenceRound === 4
+            ? '```atax-mcp-call\n{"name":"atax_module_visions","arguments":{"operation":"atax_visual_brain_viewport_jump","input":{"node_id":"vision-456"}}}\n```'
+            : inferenceRound === 5
+              ? '```atax-mcp-call\n{"name":"atax_module_visions","arguments":{"operation":"atax_visual_brain_viewport_get","input":{}}}\n```'
+              : 'I used the selected Working Brain session, mounted the Persistent Brain, and inspected the exact referenced Vision.';
+    return new Response(
+      JSON.stringify({ choices: [{ message: { content } }] }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+
+  const outcome = await maybeInvokeMentionedModel({
+    env,
+    fetcher: mockFetch,
+    controlStore: store,
+    workerId,
+    triggerMessage: trigger,
+    mentionedEntities,
+    mcpRouteRpc,
+  });
+
+  assert.equal(outcome.invoked, true);
+  assert.equal(outcome.error, undefined);
+  assert.equal(outcome.mcpToolsUsed.length, 5);
+  assert.deepEqual(outcome.mcpToolsUsed.map((item) => item.operation), [
+    'atax_session_brain_options',
+    'atax_session_brain_select',
+    'atax_visual_brain_working_mount',
+    'atax_visual_brain_viewport_jump',
+    'atax_visual_brain_viewport_get',
+  ]);
+  assert.equal(routeCalls[0].method, 'tools/list');
+  assert.deepEqual(routeCalls.slice(1).map((call) => call.method), ['tools/call', 'tools/call', 'tools/call', 'tools/call', 'tools/call']);
+  assert.equal(routeCalls[3].input.brain_id, 'persistent-789');
+  assert.equal(routeCalls[4].input.node_id, 'vision-456');
+  assert.ok(routeCalls.every((call) => call.sessionId === routeCalls[0].sessionId));
+  assert.ok(routeCalls[0].sessionId.length <= 160);
+  assert.match(capturedRequests[0], /working-123/);
+  assert.match(capturedRequests[0], /vision-456/);
+  assert.match(capturedRequests[0], /persistent-789/);
+  assert.match(capturedRequests[0], /atax_session_brain_options/);
+  assert.match(capturedRequests[0], /atax_session_brain_select/);
 });
 
 test('maybeInvokeMentionedModel invokes LLM with 10-prior/10-forward context and persists rich poll reply + voting works', async () => {

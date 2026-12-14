@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createHandler } from './worker.mjs';
+import { ensureTestWorkingBrainSession } from './test-session-bootstrap.mjs';
 import { createNodeOrchestrator } from './node-orchestrator.mjs';
 import { addStickyNote, resetVisualState } from './visual-store.mjs';
 
@@ -17,19 +18,44 @@ function makeMcpCaller(orchestrator) {
     MCP_SHARED_SCOPES: 'atax:read atax:write atax:verify',
     MCP_TOOL_SURFACE: 'legacy',
     __orchestrator: orchestrator,
-    __ledgerDb: { __isLocalVisualOverlay: true, rpc: async () => ({}), skills: async () => [], skill: async () => ({}), request: async () => [] },
+    __ledgerDb: (() => {
+      const bindings = new Map();
+      return {
+        __isLocalVisualOverlay: true,
+        rpc: async (name, params = {}) => {
+          if (name === 'atax_working_brain_session_select_v1') {
+            const rec = { principal_id: params.principal_id_in, session_id: params.session_id_in, working_brain_id: params.working_brain_id_in, selected_at: params.selected_at_in || new Date().toISOString() };
+            bindings.set(`${params.principal_id_in}::${params.session_id_in}`, rec);
+            return rec;
+          }
+          if (name === 'atax_working_brain_session_get_v1') {
+            return bindings.get(`${params.principal_id_in}::${params.session_id_in}`) || null;
+          }
+          return {};
+        },
+        skills: async () => [],
+        skill: async () => ({}),
+        request: async () => [],
+      };
+    })(),
   };
   const handler = createHandler(fetch, async (e) => e);
   return async (method, params = {}, actorSubject = 'test-agent-1') => {
+    const sessionId = `dual-modality-${actorSubject}`;
+    const callEnv = { ...env, MCP_SHARED_SUBJECT: actorSubject };
+    if (method === 'tools/call') {
+      await ensureTestWorkingBrainSession(handler, callEnv, { token, sessionId, workspaceName: 'Dual Modality Workspace' });
+    }
     const req = new Request('https://atax.example/mcp', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
+        'Mcp-Session-Id': sessionId,
       },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     });
-    const res = await handler(req, { ...env, MCP_SHARED_SUBJECT: actorSubject });
+    const res = await handler(req, callEnv);
     return res.json();
   };
 }

@@ -20,6 +20,7 @@ import {
 import { createAgentWorkContinuityTools } from './agent-work-continuity-tools.mjs';
 import { CANONICAL_RPC_ALLOWLIST } from './data-api-ledger.mjs';
 import { createHandler } from './worker.mjs';
+import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 let buildPromptForResolvedCandidate = null;
 try {
   ({ buildPromptForResolvedCandidate } = await import('../../server/ataxInferenceTrickle.ts'));
@@ -1004,16 +1005,32 @@ test('CANONICAL_RPC_ALLOWLIST includes all 4 continuity RPCs and tools preserve 
       }
       return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'content-type': 'application/json' } });
     },
-    async (rawEnv) => ({ ...rawEnv, __ledgerDb: db }),
+    (() => {
+      const handleSessionRpc = createSessionBindingRpcHandler();
+      const wrappedDb = {
+        ...db,
+        rpc: async (name, params = {}) => {
+          const out = handleSessionRpc(name, params);
+          if (out.handled) return out.value;
+          return db.rpc(name, params);
+        },
+      };
+      return async (rawEnv) => ({ ...rawEnv, __ledgerDb: wrappedDb });
+    })(),
   );
 
   const mcpCall = async (method, params = {}, scopes = 'atax:read atax:write') => {
+    const sessionId = 'continuity-test-session';
+    if (method === 'tools/call') {
+      await ensureTestWorkingBrainSession(handler, makeEnv('atax:read atax:write'), { token: testToken, sessionId, workspaceName: 'Continuity Test Workspace', url: 'https://atax.test/mcp' });
+    }
     const res = await handler(
       new Request('https://atax.test/mcp', {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
           authorization: `Bearer ${testToken}`,
+          'Mcp-Session-Id': sessionId,
         },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
       }),

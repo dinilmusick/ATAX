@@ -81,7 +81,7 @@ test('MCP context operations execute live registration, retrieval, and delegated
   assert.ok(capture.context_ref?.action_id);
   assert.deepEqual(capture.action_result, { ok: true, count: 3 });
 
-  const byAction = await get.invoke({ action_id: capture.context_ref.action_id }, null, principal, { env });
+  const byAction = await get.invoke({ action_id: capture.context_ref.action_id, working_brain_id: contractWb.id }, null, principal, { env });
   assert.equal(byAction.status, 'ok');
   assert.equal(byAction.mode, 'action');
   assert.equal(byAction.action_id, capture.context_ref.action_id);

@@ -1063,16 +1063,16 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
       : '';
 
   return (
-    <div className="h-full w-full flex flex-col bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] overflow-hidden">
+    <div data-testid="remote-messaging-root" className="h-full min-h-0 w-full flex flex-col bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] overflow-hidden">
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {/* Left Slack-Style Sidebar: Group Channels + Direct Messages */}
         <aside
           className={`${
             mobileShowChat ? 'hidden md:flex' : 'flex'
-          } w-full md:w-80 lg:w-96 shrink-0 flex-col border-r border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)]`}
+          } w-full md:w-80 lg:w-96 shrink-0 min-h-0 overflow-hidden flex-col border-r border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)]`}
         >
           {/* Sidebar Header */}
-          <div className="p-3.5 border-b border-[var(--atax-theme-node-border)] space-y-2.5">
+          <div className="p-3.5 shrink-0 border-b border-[var(--atax-theme-node-border)] space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <MessageSquare className="w-4 h-4 text-[var(--atax-theme-accent)] shrink-0" />
@@ -1127,7 +1127,7 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
           </div>
 
           {/* Channels + DMs List */}
-          <div className="flex-1 overflow-y-auto">
+          <div data-testid="remote-messaging-contact-list" className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
             {/* Group Chats Section */}
             <div className="px-3.5 pt-3 pb-1.5 flex items-center justify-between">
               <span className="text-[10px] font-mono uppercase tracking-wider text-[var(--atax-theme-text)]/60 font-semibold flex items-center gap-1.5">
@@ -1296,7 +1296,7 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
         <section
           className={`${
             mobileShowChat ? 'flex' : 'hidden md:flex'
-          } flex-1 flex-col min-w-0 bg-[var(--atax-theme-canvas)] relative`}
+          } flex-1 min-w-0 min-h-0 h-full overflow-hidden flex-col bg-[var(--atax-theme-canvas)] relative`}
         >
           {!selectedGroup && !selectedWorker ? (
             <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
@@ -1476,7 +1476,7 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
               )}
 
               {/* Message Thread */}
-              <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-3">
+              <div data-testid="remote-messaging-thread" className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 space-y-3">
                 {chatError && (
                   <div className="p-3 text-xs font-mono text-rose-300 bg-rose-500/10 border border-rose-500/30 rounded-xs flex items-center justify-between gap-2">
                     <span>{chatError}</span>
@@ -1627,7 +1627,7 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
               </div>
 
               {/* Message Composer + Unified @ / # Autosuggestions */}
-              <div className="relative border-t border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] shrink-0">
+              <div data-testid="remote-messaging-composer-dock" className="relative border-t border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] shrink-0">
                 {mentionPickerOpen && (
                   <div
                     data-testid="remote-messaging-model-suggestions"

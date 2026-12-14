@@ -92,7 +92,7 @@ export function createModuleTools({ tools, invokeTool, canUseScope }) {
               sources[toolName] = { status: 'unavailable', reason: 'No registered read operation is available for this module state source.' };
               continue;
             }
-            const result = await invokeTool(toolName, {}, principal, context.env, context.fetcher, { skipEnvelope: true });
+            const result = await invokeTool(toolName, {}, principal, context.env, context.fetcher, { skipEnvelope: true, sessionId: context.sessionId, clientSessionId: context.clientSessionId, executionCtx: context.executionCtx });
             sources[toolName] = unwrapToolResult(result);
           }
           const statuses = Object.values(sources).map((source) => source.status);

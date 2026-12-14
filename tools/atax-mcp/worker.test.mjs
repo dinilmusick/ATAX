@@ -1,3 +1,4 @@
+import { ensureTestWorkingBrainSession } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash, webcrypto} from 'node:crypto';
@@ -26,6 +27,7 @@ const upstream=async (url, options={})=>{
 };
 // In-memory REST fixture for historical MCP protocol tests only.
 function testLedger(fetcher){
+  const sessionBindings = new Map();
   const request=async (path,method='GET',body)=>{
     const res=await fetcher('https://project.supabase.co/rest/v1/'+path,{
       method,headers:{apikey:'synthetic-unit-test',accept:'application/json'},
@@ -34,7 +36,15 @@ function testLedger(fetcher){
     return res.json();
   };
   return {
-    rpc:(name,params)=>request('rpc/'+name,'POST',params),
+    rpc:async (name,params={})=>{
+      if(name==='atax_working_brain_session_get_v1') return sessionBindings.get(`${params.owner_subject_in}::${params.session_id_in}`) || null;
+      if(name==='atax_working_brain_session_select_v1'){
+        const binding={principal_id:params.owner_subject_in,session_id:params.session_id_in,working_brain_id:params.working_brain_id_in,selected_at:new Date().toISOString()};
+        sessionBindings.set(`${params.owner_subject_in}::${params.session_id_in}`,binding);
+        return binding;
+      }
+      return request('rpc/'+name,'POST',params);
+    },
     skills:query=>request('skills?select=id,name,slug,description,status,current_version_id&status=eq.active&or=(slug.ilike.*'+encodeURIComponent(String(query))+'*,name.ilike.*'+encodeURIComponent(String(query))+'*)&limit=30'),
     skill:async slug=>{
       const records=await request('skills?select=id,name,slug,status,current_version_id&slug=eq.'+encodeURIComponent(slug)+'&limit=1');
@@ -46,12 +56,59 @@ function testLedger(fetcher){
   };
 }
 function createHandler(fetcher){
-  return createRuntimeHandler(fetcher,async env=>({...env,__ledgerDb:testLedger(fetcher)}));
+  const ledger=testLedger(fetcher);
+  return createRuntimeHandler(fetcher,async env=>({...env,__ledgerDb:ledger}));
 }
 const handler=createHandler(upstream);
-function post(method,params={},config={}){
+const selectedTestSessions = new Set();
+async function ensureTestSession(targetEnv=env, sessionId='worker-test-session'){
+  const owner=String(targetEnv.MCP_SHARED_SUBJECT||env.MCP_SHARED_SUBJECT);
+  const key=`${owner}::${sessionId}`;
+  if(selectedTestSessions.has(key)) return;
+  const selectionEnv={...targetEnv,MCP_SHARED_SCOPES:'atax:read atax:write atax:verify'};
+  const moduleSurface = String(selectionEnv.MCP_TOOL_SURFACE || 'modules').toLowerCase() !== 'legacy';
+  const optionsCall = moduleSurface
+    ? { name:'atax_module_visions', arguments:{ operation:'atax_session_brain_options', input:{} } }
+    : { name:'atax_session_brain_options', arguments:{} };
+  const optionsResponse = await handler(new Request('https://atax.example/mcp',{
+    method:'POST',
+    headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,'Mcp-Session-Id':sessionId},
+    body:JSON.stringify({jsonrpc:'2.0',id:'test-session-options',method:'tools/call',params:optionsCall})
+  }),selectionEnv);
+  const available = optionsResponse.result?.structuredContent?.result?.options || [];
+  const reusable = Array.isArray(available) ? available[0] : null;
+  const selectionInput = reusable
+    ? { working_brain_id: reusable.id }
+    : { create:{name:`MCP Worker Test Workspace ${sessionId.slice(-12)}`,description:'Explicit session fixture for isolated worker tests'} };
+  const selectionCall = moduleSurface
+    ? { name:'atax_module_visions', arguments:{ operation:'atax_session_brain_select', input:selectionInput } }
+    : { name:'atax_session_brain_select', arguments:selectionInput };
+  const response=await handler(new Request('https://atax.example/mcp',{
+    method:'POST',
+    headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,'Mcp-Session-Id':sessionId},
+    body:JSON.stringify({jsonrpc:'2.0',id:'test-session-bootstrap',method:'tools/call',params:selectionCall})
+  }),selectionEnv);
+  const payload=await response.json();
+  if(payload.error||payload.result?.isError) throw new Error('Unable to select MCP test Working Brain: '+JSON.stringify(payload));
+  selectedTestSessions.add(key);
+}
+async function post(method,params={},config={}){
+  const targetEnv=config.env||env;
+  const sessionId=config.sessionId||'worker-test-session';
+  const isBootstrap=method==='tools/call' && (
+    ['atax_session_brain_options','atax_session_brain_select','atax_visual_brain_working_list'].includes(params?.name) ||
+    (params?.name==='atax_module_visions' && ['atax_session_brain_options','atax_session_brain_select','atax_visual_brain_working_list'].includes(params?.arguments?.operation))
+  );
+  if(method==='tools/call' && !config.skipSessionBootstrap && !isBootstrap){
+    await ensureTestSession(targetEnv,sessionId);
+  }
   const body=JSON.stringify(config.body||{jsonrpc:'2.0',id:config.id??1,method,params});
-  return handler(new Request('https://atax.example/mcp', {method:'POST',headers:{'Content-Type':'application/json',...(config.auth===false?{}:{Authorization:'Bearer '+token}),...(config.headers||{})},body}),config.env||env);
+  return handler(new Request('https://atax.example/mcp', {method:'POST',headers:{
+    'Content-Type':'application/json',
+    'Mcp-Session-Id':sessionId,
+    ...(config.auth===false?{}:{Authorization:'Bearer '+token}),
+    ...(config.headers||{})
+  },body}),targetEnv);
 }
 async function call(name,args={},config={}){const res=await post('tools/call',{name,arguments:args},config);return {status:res.status,payload:await res.json()};}
 
@@ -177,10 +234,16 @@ test('JWKS bearer validation verifies RSA signature, issuer, audience, expiry an
   assert.ok(!scopedNames.includes('atax_query_graph'));
   assert.ok(!scopedNames.includes('atax_claim_socket'));
   assert.ok(!scopedNames.includes('atax_github_repository_inspect'));
-  const rpc=async(method,params={},config=jwksEnv)=>h(new Request('https://atax.example/mcp',{
-    method:'POST',headers:{Authorization:'Bearer '+jwt,'Content-Type':'application/json'},
-    body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})
-  }),config);
+  const jwksSessionId='jwks-test-session';
+  const rpc=async(method,params={},config=jwksEnv)=>{
+    if(config!==jwksEnv && (method==='resources/read' || method==='tools/call')){
+      await ensureTestWorkingBrainSession(h,config,{token:await sign({scope:'atax:read atax:write'}),sessionId:jwksSessionId,workspaceName:'MCP Worker Test Workspace'});
+    }
+    return h(new Request('https://atax.example/mcp',{
+      method:'POST',headers:{Authorization:'Bearer '+jwt,'Content-Type':'application/json','Mcp-Session-Id':jwksSessionId},
+      body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})
+    }),config);
+  };
   const resources=await(await rpc('resources/list')).json();
   assert.deepEqual(resources.result.resources,[]);
   const denied=await(await rpc('resources/read',{uri:'atax://context/overview'})).json();
@@ -256,10 +319,15 @@ const fakeGitHub=(records=[])=>async(url,options={})=>{
 };
 const makeGitCall=async(name,args={},config={})=>{
   const fetcher=config.fetcher||fakeGitHub();
-  const runtime=createRuntimeHandler(fetcher,async env=>({...env,__ledgerDb:config.ledgerDb||testLedger(fetcher)}));
-  const req=new Request('https://atax.example/mcp',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+  const fallbackLedger=testLedger(fetcher);
+  const ledger=config.ledgerDb?{...fallbackLedger,...config.ledgerDb,rpc:async(rpcName,params)=>String(rpcName).startsWith('atax_fmrl_')?config.ledgerDb.rpc(rpcName,params):fallbackLedger.rpc(rpcName,params)}:fallbackLedger;
+  const runtime=createRuntimeHandler(fetcher,async env=>({...env,__ledgerDb:ledger}));
+  const targetEnv=config.env||gitEnv;
+  const sessionId=config.sessionId||'worker-git-test-session';
+  await ensureTestWorkingBrainSession(runtime,targetEnv,{token,sessionId,workspaceName:'MCP Worker Test Workspace',force:true});
+  const req=new Request('https://atax.example/mcp',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','Mcp-Session-Id':sessionId},
     body:JSON.stringify({jsonrpc:'2.0',id:19,method:'tools/call',params:{name,arguments:args}})});
-  const res=await runtime(req,config.env||gitEnv);
+  const res=await runtime(req,targetEnv);
   const payload=await res.json();return payload.result;
 };
 

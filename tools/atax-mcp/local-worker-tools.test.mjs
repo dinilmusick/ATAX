@@ -6,6 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import { spawn, execFileSync } from 'node:child_process';
 import { createHandler } from './worker.mjs';
+import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 import { ataxRemoteTools, localWorkerTools } from './local-worker-tools.mjs';
 import { PROVIDER_MANIFESTS } from './provider-manifests.mjs';
 import { normalizeProviderManifestToServices } from './service-environment-adapter.mjs';
@@ -671,13 +672,15 @@ test('device auto-enrollment: CLI --enroll fetches scoped token via Realtime SSE
     MCP_SHARED_SUBJECT: 'owner-admin',
     MCP_SHARED_SCOPES: 'atax:read atax:write',
     MCP_OWNER_SUBJECT: 'owner-admin',
-    __ledgerDb: {
-      rpc: async () => null,
+    __ledgerDb: (() => {
+      const handleSessionRpc = createSessionBindingRpcHandler();
+      return {
+      rpc: async (n, p = {}) => { const o = handleSessionRpc(n, p); return o.handled ? o.value : null; },
       skills: async () => [],
       skill: async () => null,
       request: async () => [],
       ping: async () => true,
-    },
+    }; })(),
   };
   const handler = createHandler(fetch, async () => env);
   const { port, close: closeServer } = await startStreamingTestServer(handler, env);
@@ -735,11 +738,13 @@ test('device auto-enrollment: CLI --enroll fetches scoped token via Realtime SSE
     assert.equal(infoBody.enrollment.issued_token, undefined);
 
     // Owner approves via MCP RPC -> Realtime SSE delivers token automatically
+    await ensureTestWorkingBrainSession(handler, env, { token: ownerToken, sessionId: 'enroll-test-session', workspaceName: 'Local Worker Enroll Workspace', url: `http://127.0.0.1:${port}/mcp` });
     const mcpApproveRes = await fetch(`http://127.0.0.1:${port}/mcp`, {
       method: 'POST',
       headers: {
         authorization: `Bearer ${ownerToken}`,
         'content-type': 'application/json',
+        'Mcp-Session-Id': 'enroll-test-session',
       },
       body: JSON.stringify({
         jsonrpc: '2.0',

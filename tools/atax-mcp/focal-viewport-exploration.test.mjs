@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createHandler as createRuntimeHandler } from './worker.mjs';
+import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 import {
   resetVisualState,
   getVisualState,
@@ -32,8 +33,11 @@ const env = {
 };
 
 function createTestHandler() {
+  const handleSessionRpc = createSessionBindingRpcHandler();
   const ledger = {
-    rpc: async (name) => {
+    rpc: async (name, params = {}) => {
+      const out = handleSessionRpc(name, params);
+      if (out.handled) return out.value;
       if (name === 'atax_work_node_query_graph_v1') return { nodes: [], sockets: [], metrics: {} };
       return { ok: true, rpc: name };
     },
@@ -43,10 +47,31 @@ function createTestHandler() {
 }
 
 async function rpc(handler, method, params = {}) {
+  const explicitWb = params?.arguments?.input?.working_brain || params?.arguments?.input?.working_brain_id || params?.arguments?.input?.workingBrainId || null;
+  const sessionId = explicitWb ? `focal-viewport-${explicitWb}` : 'focal-viewport-test-session';
+  if (method === 'tools/call') {
+    if (explicitWb) {
+      await handler(
+        new Request('https://atax.example/mcp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'Mcp-Session-Id': sessionId },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 'bind-explicit',
+            method: 'tools/call',
+            params: { name: 'atax_module_visions', arguments: { operation: 'atax_session_brain_select', input: { working_brain_id: explicitWb } } },
+          }),
+        }),
+        env,
+      );
+    } else {
+      await ensureTestWorkingBrainSession(handler, env, { token, sessionId, workspaceName: 'Focal Viewport Test Workspace' });
+    }
+  }
   const res = await handler(
     new Request('https://atax.example/mcp', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'Mcp-Session-Id': sessionId },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     }),
     env,

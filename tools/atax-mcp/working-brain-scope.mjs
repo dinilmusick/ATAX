@@ -19,11 +19,12 @@ export const WORKING_BRAIN_NOT_FOUND = 'WORKING_BRAIN_NOT_FOUND';
 export const WORKING_BRAIN_SCOPE_MISMATCH = 'WORKING_BRAIN_SCOPE_MISMATCH';
 
 export const WORKING_BRAIN_SELECTION_PROTOCOL = Object.freeze([
-  '1. Retrieve the complete Working Brain catalogue via atax_visual_brain_working_list or atax_working_brain_options.',
-  '2. Prefer reusing an existing suitable Working Brain from the catalogue.',
-  '3. Create a new Working Brain via atax_visual_brain_working_create only if no suitable existing Working Brain exists.',
-  '4. Retain the selected workingBrainId in your own client session or request state.',
-  '5. Supply that explicit workingBrainId (or working_brain_id / working_brain) on every brain-scoped operation.',
+  '1. Establish a stable MCP client session identity with Mcp-Session-Id or X-Atax-Client-Id.',
+  '2. Inspect the Working Brain catalogue for this session via atax_module_visions operation atax_session_brain_options (or atax_visual_brain_working_list where exposed).',
+  '3. Prefer reusing the most relevant existing Working Brain from the catalogue.',
+  '4. Bind the chosen Working Brain to this session via atax_module_visions operation atax_session_brain_select; if none is suitable, use its create input to create and bind one atomically.',
+  '5. The server durably binds and propagates the selected Working Brain ID to brain-scoped operations. Do not pass a conflicting ID; any explicit ID must match the session binding.',
+  '6. Selection does not hydrate Brain contents. Retrieve additional context only through the returned action reference and atax_context_get.',
 ]);
 
 export class WorkingBrainScopeError extends Error {

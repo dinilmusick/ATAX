@@ -6,12 +6,9 @@ import {
   Trash2,
   Sparkles,
   History,
-  LogOut,
   BookmarkPlus,
   RotateCcw,
   X,
-  Cpu,
-  Sliders,
 } from 'lucide-react';
 import { DndTileGrid, SortableTile } from './DndTileGrid';
 import { VisionsGoalsGraphView } from './VisionsGoalsGraphView';
@@ -42,20 +39,6 @@ const FALLBACK_DEFAULT_BRAIN: BrainSummaryRecord = {
   updatedAt: new Date(0).toISOString(),
 };
 
-const FALLBACK_WORKING_BRAIN: BrainSummaryRecord = {
-  id: 'working-default',
-  name: 'Working Brain',
-  description: 'Active temporary workspace shaped by mounted Long-Term Brain presets. Save useful Working Brains as new presets for future similar work.',
-  kind: 'working',
-  scopeKey: 'visions:working:working-default',
-  color: '#38BDF8',
-  tags: [],
-  mounts: [],
-  isDefault: false,
-  createdAt: new Date(0).toISOString(),
-  updatedAt: new Date(0).toISOString(),
-};
-
 export interface BrainsViewProps {
   refreshTick?: number;
   onLoadingChange?: (loading: boolean) => void;
@@ -63,8 +46,8 @@ export interface BrainsViewProps {
 
 export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps) {
   const [brains, setBrains] = useState<BrainSummaryRecord[]>([FALLBACK_DEFAULT_BRAIN]);
-  const [workingBrain, setWorkingBrain] = useState<BrainSummaryRecord>(FALLBACK_WORKING_BRAIN);
-  const [workingBrains, setWorkingBrains] = useState<BrainSummaryRecord[]>([FALLBACK_WORKING_BRAIN]);
+  const [workingBrain, setWorkingBrain] = useState<BrainSummaryRecord | null>(null);
+  const [workingBrains, setWorkingBrains] = useState<BrainSummaryRecord[]>([]);
   const [workingBrainsLoading, setWorkingBrainsLoading] = useState(false);
   const [history, setHistory] = useState<BrainSummaryRecord[]>([]);
   const [showHistory, setShowHistory] = useState(false);
@@ -83,7 +66,7 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
   const [error, setError] = useState<string | null>(null);
 
   const syncUpdatedWorkingBrain = useCallback((updated: BrainSummaryRecord) => {
-    setWorkingBrain(updated);
+    setWorkingBrain((prev) => (prev?.id === updated.id ? updated : prev));
     setWorkingBrains((prev) => {
       const idx = prev.findIndex((b) => b.id === updated.id);
       if (idx === -1) return [...prev, updated];
@@ -111,8 +94,8 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
         : (data?.workingBrain ? [data.workingBrain] : []);
       setWorkingBrains(nextWorkingList);
       setWorkingBrain((prev) => {
-        const preserved = nextWorkingList.find((b) => b.id === prev.id);
-        return preserved || nextWorkingList[0] || data?.workingBrain || FALLBACK_WORKING_BRAIN;
+        if (!prev) return null;
+        return nextWorkingList.find((brain) => brain.id === prev.id) || null;
       });
       if (Array.isArray(data?.history)) {
         setHistory(data.history);
@@ -176,7 +159,7 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
     if (Array.isArray(data?.workingBrains)) {
       setWorkingBrains(data.workingBrains);
     }
-    if (data?.workingBrain && data.workingBrain.id === workingBrain.id) {
+    if (data?.workingBrain && data.workingBrain.id === workingBrain?.id) {
       setWorkingBrain(data.workingBrain);
     }
   };
@@ -247,6 +230,10 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
     weight = 1.0,
   ) => {
     e.stopPropagation();
+    if (!workingBrain) {
+      setError('Select a Working Brain tile before composing its context.');
+      return;
+    }
     setError(null);
     try {
       const res = await fetch('/api/domain-space/brains/working/mount', {
@@ -264,6 +251,10 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
 
   const handleUnmountFromWorking = async (e: React.MouseEvent, brainId: string) => {
     e.stopPropagation();
+    if (!workingBrain) {
+      setError('Select a Working Brain tile before changing its mounted brains.');
+      return;
+    }
     setError(null);
     try {
       const res = await fetch('/api/domain-space/brains/working/unmount', {
@@ -280,6 +271,10 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
   };
 
   const handleUpsertMask = async (mask: Partial<BrainDistortionMask> & { anchorTags: string[] }) => {
+    if (!workingBrain) {
+      setError('Select a Working Brain tile before editing its masks.');
+      return;
+    }
     setError(null);
     try {
       const res = await fetch('/api/domain-space/brains/working/masks', {
@@ -296,6 +291,10 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
   };
 
   const handleDeleteMask = async (maskId: string) => {
+    if (!workingBrain) {
+      setError('Select a Working Brain tile before editing its masks.');
+      return;
+    }
     setError(null);
     try {
       const res = await fetch(`/api/domain-space/brains/working/masks/${encodeURIComponent(maskId)}?workingBrainId=${encodeURIComponent(workingBrain.id)}`, {
@@ -309,18 +308,20 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
     }
   };
 
-  const handleEjectWorking = async (e: React.MouseEvent) => {
-    e.stopPropagation();
+  const handleEjectWorking = async (workingBrainId: string) => {
+    if (!workingBrainId) return;
     setError(null);
     try {
       const res = await fetch('/api/domain-space/brains/working/eject', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workingBrainId: workingBrain.id }),
+        body: JSON.stringify({ workingBrainId }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Failed to eject Working Brain');
-      if (data?.workingBrain) syncUpdatedWorkingBrain(data.workingBrain);
+      setWorkingBrain((prev) => (prev?.id === workingBrainId ? null : prev));
+      if (Array.isArray(data?.workingBrains)) setWorkingBrains(data.workingBrains);
+      else setWorkingBrains((prev) => prev.filter((brain) => brain.id !== workingBrainId));
       if (Array.isArray(data?.history)) setHistory(data.history);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to eject Working Brain');
@@ -329,6 +330,10 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
 
   const handlePromoteWorking = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!workingBrain) {
+      setError('Select a Working Brain tile before saving it as a Persistent Brain.');
+      return;
+    }
     const trimmed = promoteName.trim();
     if (!trimmed) return;
     setError(null);
@@ -356,13 +361,17 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
     }
   };
 
-  const handleSetAutoMountMode = async (mode: 'off' | 'suggest' | 'auto') => {
+  const handleSetAutoMountMode = async (mode: 'off' | 'suggest' | 'auto', workingBrainId = workingBrain?.id) => {
+    if (!workingBrainId) {
+      setError('Select a Working Brain tile before changing its router mode.');
+      return;
+    }
     setError(null);
     try {
       const res = await fetch('/api/domain-space/brains/working/route', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workingBrainId: workingBrain.id, autoMountMode: mode }),
+        body: JSON.stringify({ workingBrainId, autoMountMode: mode }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Failed to update Brain Router mode');
@@ -374,6 +383,10 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
 
   const handleUpdatePresetFromWorking = async (e: React.MouseEvent, targetBrainId: string) => {
     e.stopPropagation();
+    if (!workingBrain) {
+      setError('Select a Working Brain tile before consolidating it into a Persistent Brain.');
+      return;
+    }
     setError(null);
     setConsolidateNotice(null);
     try {
@@ -402,7 +415,10 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data?.error || 'Failed to restore episodic Brain');
-      if (data?.workingBrain) syncUpdatedWorkingBrain(data.workingBrain);
+      if (data?.workingBrain) {
+        setWorkingBrain(data.workingBrain);
+        setWorkingBrains((prev) => [...prev.filter((brain) => brain.id !== data.workingBrain.id), data.workingBrain]);
+      }
       if (Array.isArray(data?.history)) setHistory(data.history);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to restore episodic Brain');
@@ -418,7 +434,7 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
         brainName={activeBrain.name}
         brainScopeKey={activeBrain.scopeKey}
         activeBrain={activeBrain}
-        allBrains={[...brains, workingBrain]}
+        allBrains={[...brains, ...(workingBrain ? [workingBrain] : [])]}
         onBackToBrains={() => {
           setActiveBrain(null);
           void loadBrains();
@@ -427,7 +443,7 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
     );
   }
 
-  const mountedList = workingBrain.mounts || [];
+  const mountedList = workingBrain?.mounts || [];
 
   return (
     <div className="flex-1 flex flex-col gap-4" data-testid="brains-tile-menu">
@@ -474,168 +490,39 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
 
       <WorkingBrainsPanel
         brains={workingBrains}
-        selectedId={workingBrain.id}
+        selectedId={workingBrain?.id || null}
         loading={workingBrainsLoading}
         error={error}
         onSelect={handleSelectWorkingBrain}
         onCreate={handleCreateWorkingBrain}
         onUpdate={handleUpdateWorkingBrain}
         onRefresh={loadBrains}
+        notice={consolidateNotice}
+        onOpen={(id) => {
+          const selected = workingBrains.find((brain) => brain.id === id);
+          if (selected) {
+            setWorkingBrain(selected);
+            setActiveBrain(selected);
+          }
+        }}
+        onMixer={(id) => {
+          const selected = workingBrains.find((brain) => brain.id === id);
+          if (selected) {
+            setWorkingBrain(selected);
+            setShowMixer(true);
+          }
+        }}
+        onPromote={(id) => {
+          const selected = workingBrains.find((brain) => brain.id === id);
+          if (!selected) return;
+          setWorkingBrain(selected);
+          setPromoteName((selected.mounts || []).length > 0 ? (selected.mounts || []).map((mount) => mount.name).join(' + ') : 'Custom Brain');
+          setPromoteDesc(selected.description || '');
+          setIsPromoting((value) => !value);
+        }}
+        onEject={(id) => handleEjectWorking(id)}
+        onSetAutoMountMode={(id, mode) => handleSetAutoMountMode(mode, id)}
       />
-
-      {/* Working Brain (Short-Term Composable Workspace) */}
-      <div
-        data-testid="working-brain-deck"
-        onDoubleClick={() => setActiveBrain(workingBrain)}
-        className="border border-sky-500/45 bg-[var(--atax-theme-canvas-panel)] rounded-sm p-3.5 flex flex-col gap-3 cursor-pointer hover:border-sky-400 transition-colors"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-sm border border-sky-400/50 bg-sky-500/15 flex items-center justify-center text-sky-400 shrink-0">
-              <Cpu className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="font-display text-sm font-bold uppercase tracking-wider text-[var(--atax-theme-node-text)] truncate">
-                  {workingBrain.name}
-                </span>
-                <span className="font-mono text-[9px] uppercase px-1.5 py-0.5 rounded-xs border border-sky-400/40 bg-sky-500/10 text-sky-300">
-                  Short-Term
-                </span>
-                {(workingBrain.distortion?.pinnedTagCount ?? 0) > 0 && (
-                  <span className="font-mono text-[9px] uppercase text-[var(--atax-theme-text-muted)]">
-                    {workingBrain.distortion?.pinnedTagCount} warped tags
-                  </span>
-                )}
-              </div>
-              <p className="font-mono text-[10px] text-[var(--atax-theme-text-muted)] truncate">
-                {workingBrain.description}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setActiveBrain(workingBrain)}
-              className="font-mono text-[11px] uppercase"
-            >
-              Open
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => setShowMixer(true)}
-              title="Open Working Brain Weight Mixer & Semantic Zone Masks"
-              className="gap-1 font-mono text-[11px] uppercase text-sky-300"
-            >
-              <Sliders className="w-3.5 h-3.5" />
-              Mixer &amp; Masks ({(workingBrain.masks || []).filter((m) => m.enabled).length})
-            </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                setPromoteName(mountedList.length > 0 ? mountedList.map((m) => m.name).join(' + ') : 'Custom Brain');
-                setPromoteDesc(workingBrain.description || '');
-                setIsPromoting((v) => !v);
-              }}
-              title="Save this Working Brain as a new reusable Long-Term Brain preset for future similar work"
-              className="gap-1 font-mono text-[11px] uppercase text-emerald-300"
-            >
-              <BookmarkPlus className="w-3.5 h-3.5" />
-              Save as Preset
-            </Button>
-            <div className="flex items-center border border-[var(--atax-theme-node-border)] rounded-xs overflow-hidden">
-              {(['auto', 'suggest', 'off'] as const).map((mode) => {
-                const active = (workingBrain.autoMountMode || 'auto') === mode;
-                return (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => void handleSetAutoMountMode(mode)}
-                    title={`64D Spatial Brain Router mode: ${mode.toUpperCase()} — automatically mounts matching Long-Term Brain presets into Working Brain`}
-                    className={`px-2 py-1 font-mono text-[10px] uppercase transition-colors ${
-                      active
-                        ? 'bg-sky-500/25 text-sky-200 font-semibold'
-                        : 'text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)]'
-                    }`}
-                  >
-                    {mode}
-                  </button>
-                );
-              })}
-            </div>
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={(e) => void handleEjectWorking(e)}
-              title="Eject Working Brain into 30-day episodic history and start fresh"
-              className="gap-1 font-mono text-[11px] uppercase"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Eject
-            </Button>
-          </div>
-        </div>
-
-        {consolidateNotice && (
-          <div className="font-mono text-[10px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1.5 rounded-xs">
-            {consolidateNotice}
-          </div>
-        )}
-
-        {/* Mounted Long-Term Brain Distortions (Add / Subtract Algebra) */}
-        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-[var(--atax-theme-node-border)]" onClick={(e) => e.stopPropagation()}>
-          <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--atax-theme-text-muted)] mr-1">
-            Mounted Distortions:
-          </span>
-          {mountedList.length === 0 ? (
-            <span className="font-mono text-[10px] text-[var(--atax-theme-text-muted)]/80">
-              None — use + or − on any Long-Term Brain tile below to compose context
-            </span>
-          ) : (
-            mountedList.map((m) => {
-              const isSub = m.op === 'subtract';
-              return (
-                <span
-                  key={m.brainId}
-                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-xs border font-mono text-[10px] ${
-                    isSub
-                      ? 'border-rose-500/50 bg-rose-500/10 text-rose-200'
-                      : 'border-emerald-500/50 bg-emerald-500/10 text-emerald-200'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    title={isSub ? 'Switch to Add (+)' : 'Switch to Subtract (−)'}
-                    onClick={(e) => void handleMountIntoWorking(e, m.brainId, isSub ? 'add' : 'subtract', m.weight)}
-                    className="font-bold cursor-pointer hover:underline"
-                  >
-                    {isSub ? '−' : '+'}
-                  </button>
-                  <span>{m.name}</span>
-                  <span className="opacity-75">{m.weight.toFixed(1)}x</span>
-                  {m.source === 'auto' && (
-                    <span className="px-1 rounded-xs bg-sky-500/20 text-sky-300 text-[9px] uppercase">
-                      AUTO{typeof m.resonanceScore === 'number' ? ` ${Math.round(m.resonanceScore * 100)}%` : ''}
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    aria-label={`Unmount ${m.name}`}
-                    onClick={(e) => void handleUnmountFromWorking(e, m.brainId)}
-                    className="opacity-70 hover:opacity-100 cursor-pointer"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </span>
-              );
-            })
-          )}
-        </div>
-      </div>
 
       {isPromoting && (
         <form
@@ -928,7 +815,7 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
         />
       </div>
 
-      {showMixer && (
+      {showMixer && workingBrain && (
         <WorkingBrainMixerPanel
           workingBrain={workingBrain}
           longTermBrains={brains}

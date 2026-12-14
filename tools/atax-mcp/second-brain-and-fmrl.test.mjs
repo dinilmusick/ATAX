@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createHandler as createRuntimeHandler } from './worker.mjs';
+import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 import { resetVisualState } from './visual-store.mjs';
 import {
   createAccountRotatorState,
@@ -56,8 +57,11 @@ function createTestHandler() {
       metadata: { domainTags: ['ci-cd', 'cloudflare', 'deploy'] },
     },
   ];
+  const handleSessionRpc = createSessionBindingRpcHandler();
   const ledger = {
-    rpc: async (name) => {
+    rpc: async (name, params = {}) => {
+      const o = handleSessionRpc(name, params);
+      if (o.handled) return o.value;
       if (name === 'atax_work_node_query_graph_v1') return { nodes: mockNodes, sockets: [], metrics: {} };
       if (name === 'atax_mcp_capability_usage_list_v1') return [];
       return { ok: true, rpc: name };
@@ -109,10 +113,14 @@ function createTestHandler() {
 }
 
 async function rpc(handler, method, params = {}) {
+  const sessionId = 'second-brain-fmrl-session';
+  if (method === 'tools/call') {
+    await ensureTestWorkingBrainSession(handler, env, { token, sessionId, workspaceName: 'Second Brain FMRL Workspace' });
+  }
   const res = await handler(
     new Request('https://atax.example/mcp', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'Mcp-Session-Id': sessionId },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     }),
     env,

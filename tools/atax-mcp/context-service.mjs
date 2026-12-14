@@ -535,17 +535,11 @@ export async function registerActionContext({
     maxTags: 24,
   });
 
-  let resolvedWorkingBrainId = typeof workingBrainId === 'string' && workingBrainId.trim()
-    ? workingBrainId.trim().slice(0, 160)
-    : null;
-  if (!resolvedWorkingBrainId) {
-    try {
-      const activeWb = getWorkingBrain();
-      resolvedWorkingBrainId = activeWb?.id || null;
-    } catch {
-      resolvedWorkingBrainId = null;
-    }
-  }
+  const resolvedScope = resolveExplicitWorkingBrain(
+    { working_brain_id: workingBrainId },
+    { listWorkingBrains, getWorkingBrainById: getWorkingBrain, operation: 'atax_context_action_register' },
+  );
+  const resolvedWorkingBrainId = resolvedScope.workingBrainId;
 
   const store = createDurableContextStore(db, env);
   const persisted = await store.registerAction(
@@ -765,12 +759,19 @@ export async function retrieveContext({
   const allQueryTags = Array.from(new Set([...normalizedTags, ...expandedTags]));
 
   // Enforce explicit Working Brain identification (no global active Working Brain fallback)
-  const targetWbId = working_brain_id || actionRecord?.working_brain_id || null;
+  const targetWbId = working_brain_id || null;
   const resolvedScope = resolveExplicitWorkingBrain(
     { working_brain_id: targetWbId },
     { listWorkingBrains, getWorkingBrainById: getWorkingBrain, operation: 'atax_context_get' },
   );
   const workingBrain = resolvedScope.workingBrain;
+  if (actionRecord?.working_brain_id && actionRecord.working_brain_id !== workingBrain.id) {
+    throw new WorkingBrainScopeError(
+      'WORKING_BRAIN_SCOPE_MISMATCH',
+      'The action reference belongs to a different Working Brain than the one selected for this request.',
+      { action_working_brain_id: actionRecord.working_brain_id, requested_working_brain_id: workingBrain.id },
+    );
+  }
   const longTermBrains = listBrains();
   const sourceRevisions = buildSourceRevisions(workingBrain, longTermBrains);
 

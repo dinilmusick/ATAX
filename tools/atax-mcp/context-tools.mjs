@@ -28,7 +28,7 @@ export const contextTools = [
       semantic_tags: { type: 'array', maxItems: 32, items: text('Normalized semantic tag.', 80) },
       working_brain_id: text('Explicit Working Brain ID.', 160),
       workingBrainId: text('Explicit Working Brain ID (alias for working_brain_id).', 160),
-    }, ['action_name']),
+    }, ['action_name', 'working_brain_id']),
     invoke: async (args, db, principal, ctx = {}) => {
       try {
         const registered = await registerActionContext({
@@ -62,7 +62,7 @@ export const contextTools = [
       working_brain_id: text('Explicit Working Brain ID (mandatory unless inherited from action_id).', 160),
       workingBrainId: text('Explicit Working Brain ID (alias for working_brain_id).', 160),
       max_context_chars: { type: 'integer', minimum: 1000, maximum: 60000, description: 'Optional upper bound for returned context.' },
-    }),
+    }, ['working_brain_id']),
     invoke: async (args, db, principal, ctx = {}) => {
       try {
         const res = await retrieveContext({
@@ -109,7 +109,7 @@ export const contextTools = [
       preferred_capabilities: { type: 'array', maxItems: 12, items: text('Required agent capability.', 80) },
       max_context_chars: { type: 'integer', minimum: 1000, maximum: 24000, description: 'Optional upper bound for coupled context.' },
       max_tokens: { type: 'integer', minimum: 64, maximum: 2048, description: 'Optional bounded maximum output tokens.' },
-    }, ['prompt']),
+    }, ['prompt', 'working_brain_id']),
     invoke: async (args, db, principal, ctx = {}) => {
       try {
         const res = await executeDelegatedPrompt({

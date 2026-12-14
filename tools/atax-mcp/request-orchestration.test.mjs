@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ataxRequest, requestOrchestrationTool } from './request-orchestration.mjs';
+import { createWorkingBrain } from './visual-store.mjs';
 
 const principal = { id: 'request-envelope-test-owner', clientId: 'request-envelope-test-client' };
+const testWorkingBrainId = createWorkingBrain({ name: 'Request Envelope Test Brain', description: 'Fixture' }).workingBrain.id;
 
 test('canonical request tool is exposed as a read-scoped bounded MCP operation', () => {
   assert.equal(requestOrchestrationTool.name, 'atax_request');
@@ -22,6 +24,7 @@ test('request envelope validates request identifiers and requires one to continu
   await assert.rejects(() => ataxRequest({
     intent: 'Continue ATAX work',
     mode: 'continue',
+    working_brain_id: testWorkingBrainId,
     request_id: 'not-a-uuid',
     principal,
   }), /request_id must be a UUID/i);
@@ -29,6 +32,7 @@ test('request envelope validates request identifiers and requires one to continu
   await assert.rejects(() => ataxRequest({
     intent: 'Continue ATAX work',
     mode: 'continue',
+    working_brain_id: testWorkingBrainId,
     principal,
   }), /continue mode requires/i);
 });
@@ -38,6 +42,7 @@ test('continuation is principal-bound and refuses an unknown request', async () 
   await assert.rejects(() => ataxRequest({
     intent: 'Continue ATAX work',
     mode: 'continue',
+    working_brain_id: testWorkingBrainId,
     request_id: '6f67a3d4-7d13-4e0d-8e55-9e1f23f03e77',
     principal,
     env,

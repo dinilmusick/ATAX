@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   EPISODIC_RETENTION_DAYS,
@@ -12,6 +12,7 @@ import {
   addStickyNote,
   computeScopeFabricAndGhostWires,
   createBrain,
+  createWorkingBrain,
   ejectWorkingBrain,
   getBrainDefinition,
   getWorkingBrain,
@@ -22,7 +23,6 @@ import {
   setWorkingBrainAutoMountMode,
   routeWorkingBrainMounts,
   consolidateWorkingBrainToLongTerm,
-  getWorkingBrainViewport,
   jumpWorkingBrainViewport,
   addCustomEdge,
   deleteBrain,
@@ -31,6 +31,17 @@ import {
   deleteWorkingBrainMask,
 } from '../tools/atax-mcp/visual-store.mjs';
 import { dispatchDomainSpaceRequest } from './domainSpaceService.ts';
+
+let workingBrainFixtureIndex = 0;
+let testWorkingBrainId = '';
+beforeEach(() => {
+  const created = createWorkingBrain({
+    name: `Explicit Test Working Brain ${++workingBrainFixtureIndex}`,
+    description: 'Per-test explicit Working Brain fixture',
+  });
+  testWorkingBrainId = created.workingBrain.id;
+});
+
 
 test('composeBrainDistortions combines (+add) and cancels (-subtract) sparse 64D deltas over shared base space', () => {
   const audioFabric = computeSemanticFabricDistortion(
@@ -115,8 +126,8 @@ test('Working Brain mount/unmount, composed fabric, promote to long-term, eject 
   assert.equal(audioDef.graph.stickyNotes.length, 1);
 
   // Mount audioBrain (+add) and synthBrain (-subtract) into Working Brain
-  mountBrainIntoWorking({ brainId: audioBrain.id, op: 'add', weight: 1.0 });
-  const wb = mountBrainIntoWorking({ brainId: synthBrain.id, op: 'subtract', weight: 0.75 });
+  mountBrainIntoWorking({ workingBrainId: testWorkingBrainId, brainId: audioBrain.id, op: 'add', weight: 1.0 });
+  const wb = mountBrainIntoWorking({ workingBrainId: testWorkingBrainId, brainId: synthBrain.id, op: 'subtract', weight: 0.75 });
   assert.equal(wb.mounts.length, 2);
   assert.equal(wb.mounts[0].op, 'add');
   assert.equal(wb.mounts[1].op, 'subtract');
@@ -127,16 +138,16 @@ test('Working Brain mount/unmount, composed fabric, promote to long-term, eject 
   assert.equal(scopeFabric.fabric.composedFromCount, 2);
 
   // Unmount synthBrain
-  const afterUnmount = unmountBrainFromWorking(synthBrain.id);
+  const afterUnmount = unmountBrainFromWorking(synthBrain.id, testWorkingBrainId);
   assert.equal(afterUnmount.mounts.length, 1);
 
   // Promote Working Brain to permanent Long-Term Brain
-  const promoted = promoteWorkingBrainToLongTerm({ name: 'Promoted Audio Mix' });
+  const promoted = promoteWorkingBrainToLongTerm({ workingBrainId: testWorkingBrainId, name: 'Promoted Audio Mix' });
   assert.equal(promoted.promoted, true);
   assert.equal(promoted.brain.name, 'Promoted Audio Mix');
 
   // Eject Working Brain -> archived in 30-day episodic history & fresh Working Brain created
-  const ejected = ejectWorkingBrain({ archiveName: 'Session 1 Mix' });
+  const ejected = ejectWorkingBrain({ workingBrainId: testWorkingBrainId, archiveName: 'Session 1 Mix' });
   assert.equal(ejected.ejected, true);
   assert.ok(ejected.archived);
   assert.equal(ejected.archived.kind, 'episodic');
@@ -146,7 +157,8 @@ test('Working Brain mount/unmount, composed fabric, promote to long-term, eject 
   assert.ok(hist.some((h) => h.id === ejected.archived.id));
 
   // Restore from 30-day episodic history
-  const restored = restoreWorkingBrainFromHistory(ejected.archived.id);
+  const restored = restoreWorkingBrainFromHistory(ejected.archived.id, ejected.workingBrain.id);
+  if (restored?.workingBrain?.id) testWorkingBrainId = restored.workingBrain.id;
   assert.ok(restored?.restored);
   assert.equal(restored.workingBrain.name, 'Session 1 Mix');
   assert.equal(restored.workingBrain.mounts.length, 1);
@@ -163,7 +175,7 @@ test('pruneEpisodicHistory enforces the rolling 30-day retention window', () => 
 });
 
 test('REST dispatcher serves Working Brain, mount/eject/promote, history, and singular BrainDefinition', async () => {
-  const getRes = await dispatchDomainSpaceRequest(new Request('http://localhost/api/domain-space/brains/working'), {});
+  const getRes = await dispatchDomainSpaceRequest(new Request(`http://localhost/api/domain-space/brains/working?workingBrainId=${testWorkingBrainId}`), {});
   assert.equal(getRes?.status, 200);
   const body = getRes?.body as { workingBrain: { id: string } };
   assert.ok(body.workingBrain.id);
@@ -214,6 +226,7 @@ test('Semantic Zone Masks amplify, mute, and invert 64D distortions selectively 
 
 test('Working Brain masks persist via REST/store, carry into promoted Long-Term Brains, and survive eject/restore', async () => {
   const created = upsertWorkingBrainMask({
+    workingBrainId: testWorkingBrainId,
     name: 'Focus DSP',
     anchorTags: ['audio', 'dsp'],
     intensity: 1.85,
@@ -225,14 +238,15 @@ test('Working Brain masks persist via REST/store, carry into promoted Long-Term 
   assert.equal(created.workingBrain.masks.length, 1);
 
   // Promote -> masks saved onto permanent Long-Term Brain definition
-  const promoted = promoteWorkingBrainToLongTerm({ name: 'Masked Audio Preset' });
+  const promoted = promoteWorkingBrainToLongTerm({ workingBrainId: testWorkingBrainId, name: 'Masked Audio Preset' });
   assert.equal(promoted.definition.masks.length, 1);
   assert.equal(promoted.definition.masks[0].name, 'Focus DSP');
 
   // Eject & Restore -> masks preserved across 30-day episodic history
-  const ejected = ejectWorkingBrain({ archiveName: 'Masked Session' });
+  const ejected = ejectWorkingBrain({ workingBrainId: testWorkingBrainId, archiveName: 'Masked Session' });
   assert.equal(ejected.workingBrain.masks.length, 0);
-  const restored = restoreWorkingBrainFromHistory(ejected.archived.id);
+  const restored = restoreWorkingBrainFromHistory(ejected.archived.id, ejected.workingBrain.id);
+  if (restored?.workingBrain?.id) testWorkingBrainId = restored.workingBrain.id;
   assert.equal(restored?.workingBrain.masks.length, 1);
   assert.equal(restored?.workingBrain.masks[0].intensity, 1.85);
 
@@ -241,7 +255,7 @@ test('Working Brain masks persist via REST/store, carry into promoted Long-Term 
     new Request('http://localhost/api/domain-space/brains/working/masks', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: 'Mute UI', anchorTags: ['css', 'ui'], intensity: 0.0, radius: 0.4 }),
+      body: JSON.stringify({ workingBrainId: testWorkingBrainId, name: 'Mute UI', anchorTags: ['css', 'ui'], intensity: 0.0, radius: 0.4 }),
     }),
     {},
   );
@@ -249,13 +263,13 @@ test('Working Brain masks persist via REST/store, carry into promoted Long-Term 
   const maskId = (postRes?.body as { mask: { id: string } }).mask.id;
 
   const delRes = await dispatchDomainSpaceRequest(
-    new Request(`http://localhost/api/domain-space/brains/working/masks/${encodeURIComponent(maskId)}`, {
+    new Request(`http://localhost/api/domain-space/brains/working/masks/${encodeURIComponent(maskId)}?workingBrainId=${encodeURIComponent(testWorkingBrainId)}`, {
       method: 'DELETE',
     }),
     {},
   );
   assert.equal(delRes?.status, 200);
-  assert.equal(deleteWorkingBrainMask(maskId), null);
+  assert.equal(deleteWorkingBrainMask(maskId, testWorkingBrainId), null);
 });
 
 test('Cortex context-push engine matches task signals to Long-Term Brains and injects _cortex + workflow hints', async () => {
@@ -283,8 +297,9 @@ test('Cortex context-push engine matches task signals to Long-Term Brains and in
 });
 
 test('64D Auto-Mount Brain Router: resonance auto-mount, guardrail trigger, attention decay, pinned protection, rule conflicts, consolidation & REST routes', async () => {
-  ejectWorkingBrain({ skipArchive: true });
-  setWorkingBrainAutoMountMode('auto');
+  const ejectedFresh = ejectWorkingBrain({ workingBrainId: testWorkingBrainId, skipArchive: true });
+  testWorkingBrainId = ejectedFresh.workingBrain.id;
+  setWorkingBrainAutoMountMode('auto', testWorkingBrainId);
 
   const devopsBrain = createBrain({
     name: 'DevOps Infra Brain',
@@ -342,12 +357,12 @@ test('64D Auto-Mount Brain Router: resonance auto-mount, guardrail trigger, atte
 
   try {
     // Pin one Brain manually so we can verify manual mounts are NEVER auto-evicted
-    mountBrainIntoWorking({ brainId: pinnedBrain.id, op: 'add', weight: 1.0 });
+    mountBrainIntoWorking({ workingBrainId: testWorkingBrainId, brainId: pinnedBrain.id, op: 'add', weight: 1.0 });
 
     // 1. Route against Kubernetes + Deploy signal -> auto-mounts DevOps + Production Guardrail, NOT Botany
     const r1 = routeWorkingBrainMounts(
       { tags: ['kubernetes', 'deploy'], overrideSignalOnly: true },
-      { persist: true },
+      { workingBrainId: testWorkingBrainId, persist: true },
     );
     assert.ok(
       r1.autoMounted.some((m: any) => m.brainId === devopsBrain.id),
@@ -371,7 +386,7 @@ test('64D Auto-Mount Brain Router: resonance auto-mount, guardrail trigger, atte
     for (let turn = 0; turn < 3; turn += 1) {
       rShift = routeWorkingBrainMounts(
         { tags: ['botany', 'orchids', 'greenhouse'], overrideSignalOnly: true },
-        { persist: true, decayTurns: 3 },
+        { workingBrainId: testWorkingBrainId, persist: true, decayTurns: 3 },
       );
     }
     const mountedIdsAfterShift = new Set((rShift.workingBrain.mounts || []).map((m: any) => m.brainId));
@@ -381,8 +396,8 @@ test('64D Auto-Mount Brain Router: resonance auto-mount, guardrail trigger, atte
 
     // 2b. Verify lazy-mounting a Long-Term Brain exposes its reusable Visions, Sticky Notes & Node Flows
     // via focal viewport navigation (without copying nodes) and cleanly removes them when unmounted!
-    mountBrainIntoWorking({ brainId: devopsBrain.id, op: 'add', weight: 1.0 });
-    const jumpToDevopsVision = jumpWorkingBrainViewport({ query: 'Zero-Downtime K8s Rollout' }, { persist: false });
+    mountBrainIntoWorking({ workingBrainId: testWorkingBrainId, brainId: devopsBrain.id, op: 'add', weight: 1.0 });
+    const jumpToDevopsVision = jumpWorkingBrainViewport({ query: 'Zero-Downtime K8s Rollout' }, { workingBrainId: testWorkingBrainId, persist: false });
     assert.equal(
       jumpToDevopsVision.viewport.focus?.title,
       'Zero-Downtime K8s Rollout',
@@ -396,21 +411,21 @@ test('64D Auto-Mount Brain Router: resonance auto-mount, guardrail trigger, atte
       'Mounting a Long-Term Brain should expose its connected Sticky Notes / Rule Sets in the focal viewport neighborhood',
     );
     // Unmounting cleanly removes the mounted preset items from the focal viewport catalog
-    unmountBrainFromWorking(devopsBrain.id);
-    const afterUnmountJump = jumpWorkingBrainViewport({ query: 'Zero-Downtime K8s Rollout' }, { persist: false });
+    unmountBrainFromWorking(devopsBrain.id, testWorkingBrainId);
+    const afterUnmountJump = jumpWorkingBrainViewport({ query: 'Zero-Downtime K8s Rollout' }, { workingBrainId: testWorkingBrainId, persist: false });
     assert.notEqual(
       afterUnmountJump.viewport?.focus?.title,
       'Zero-Downtime K8s Rollout',
       'Unmounting a Long-Term Brain should cleanly remove its Visions from the Working Brain viewport',
     );
-    const wbAfterUnmount = getWorkingBrain();
+    const wbAfterUnmount = getWorkingBrain(testWorkingBrainId);
     assert.ok(
       (wbAfterUnmount.mounts || []).some((m: any) => m.brainId === botanyBrain.id),
       'Other mounted Long-Term Brain presets remain mounted on the Working Brain',
     );
 
     // 3. Primary Lifecycle: save useful Working Brain as a NEW reusable Long-Term Brain preset, then access it for future similar work
-    const wb = getWorkingBrain();
+    const wb = getWorkingBrain(testWorkingBrainId);
     const newMem = addStickyNote({
       scopeKey: wb.scopeKey,
       noteType: 'memory',
@@ -428,6 +443,7 @@ test('64D Auto-Mount Brain Router: resonance auto-mount, guardrail trigger, atte
     });
 
     const savedPreset = promoteWorkingBrainToLongTerm({
+      workingBrainId: testWorkingBrainId,
       name: 'Orchid Greenhouse Preset',
       description: 'Reusable preset saved from orchid greenhouse work session',
       tags: ['orchids', 'humidity', 'greenhouse'],
@@ -437,20 +453,20 @@ test('64D Auto-Mount Brain Router: resonance auto-mount, guardrail trigger, atte
     try {
       // Explicit targetBrainId is required when updating an existing preset (no silent fallback to a single default Brain)
       assert.throws(
-        () => consolidateWorkingBrainToLongTerm(''),
+        () => consolidateWorkingBrainToLongTerm('', { workingBrainId: testWorkingBrainId }),
         /explicit targetBrainId is required/i,
       );
     } finally {
       deleteBrain(savedPreset.brain.id);
     }
 
-    const preview = consolidateWorkingBrainToLongTerm(botanyBrain.id, { dryRun: true });
+    const preview = consolidateWorkingBrainToLongTerm(botanyBrain.id, { dryRun: true, workingBrainId: testWorkingBrainId });
     assert.equal(preview.dryRun, true);
     assert.equal(preview.consolidated, false);
     assert.ok(preview.diff.newMemoriesCount >= 1);
     assert.ok(preview.diff.newVoluntaryWiresCount >= 1);
 
-    const applied = consolidateWorkingBrainToLongTerm(botanyBrain.id, { dryRun: false });
+    const applied = consolidateWorkingBrainToLongTerm(botanyBrain.id, { dryRun: false, workingBrainId: testWorkingBrainId });
     assert.equal(applied.consolidated, true);
     assert.ok(applied.updatedTargetBrain.stickyNoteCount >= 1);
     assert.ok((applied.updatedTargetBrain.tags || []).includes('humidity'));
@@ -460,7 +476,7 @@ test('64D Auto-Mount Brain Router: resonance auto-mount, guardrail trigger, atte
       new Request('http://localhost/api/domain-space/brains/working/route', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ autoMountMode: 'suggest', tags: ['kubernetes'], dryRun: true }),
+        body: JSON.stringify({ workingBrainId: testWorkingBrainId, autoMountMode: 'suggest', tags: ['kubernetes'], dryRun: true }),
       }),
       {},
     );
@@ -471,15 +487,15 @@ test('64D Auto-Mount Brain Router: resonance auto-mount, guardrail trigger, atte
       new Request('http://localhost/api/domain-space/brains/working/consolidate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ targetBrainId: botanyBrain.id, dryRun: true }),
+        body: JSON.stringify({ workingBrainId: testWorkingBrainId, targetBrainId: botanyBrain.id, dryRun: true }),
       }),
       {},
     );
     assert.equal(restConsolidate?.status, 200);
     assert.equal((restConsolidate?.body as any)?.dryRun, true);
   } finally {
-    setWorkingBrainAutoMountMode('auto');
-    ejectWorkingBrain({ skipArchive: true });
+    setWorkingBrainAutoMountMode('auto', testWorkingBrainId);
+    ejectWorkingBrain({ workingBrainId: testWorkingBrainId, skipArchive: true });
     deleteBrain(devopsBrain.id);
     deleteBrain(guardrailBrain.id);
     deleteBrain(botanyBrain.id);

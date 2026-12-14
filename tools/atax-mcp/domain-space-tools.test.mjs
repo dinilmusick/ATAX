@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createHandler as createRuntimeHandler } from './worker.mjs';
+import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 import { addAttachedCapability, addCustomDomainNode, addCustomEdge, addStickyNote, resetVisualState } from './visual-store.mjs';
 import { distance3D, extractTagsFromText, normalizeSlug, projectTagsTo3D, tagSimilarity } from './domain-space-tools.mjs';
 import {
@@ -83,8 +84,11 @@ const mockCaps = [
 ];
 
 function createTestHandler() {
+  const handleSessionRpc = createSessionBindingRpcHandler();
   const ledger = {
-    rpc: async (name) => {
+    rpc: async (name, params = {}) => {
+      const out = handleSessionRpc(name, params);
+      if (out.handled) return out.value;
       if (name === 'atax_work_node_query_graph_v1') return { nodes: mockNodes, sockets: [], metrics: {} };
       return { ok: true, rpc: name };
     },
@@ -97,10 +101,14 @@ function createTestHandler() {
 }
 
 async function rpc(handler, method, params = {}) {
+  const sessionId = 'domain-space-test-session';
+  if (method === 'tools/call') {
+    await ensureTestWorkingBrainSession(handler, env, { token, sessionId, workspaceName: 'Domain Space Test Workspace' });
+  }
   const res = await handler(
     new Request('https://atax.example/mcp', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, 'Mcp-Session-Id': sessionId },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     }),
     env,

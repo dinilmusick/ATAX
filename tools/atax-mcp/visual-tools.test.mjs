@@ -16,9 +16,22 @@ const env = {
   MCP_TOOL_SURFACE: 'legacy',
 };
 
-function testLedger() {
+function testLedger(sessionBindings = new Map()) {
   return {
-    rpc: async (name, params) => {
+    rpc: async (name, params = {}) => {
+      if (name === 'atax_working_brain_session_get_v1') {
+        return sessionBindings.get(`${params.owner_subject_in}::${params.session_id_in}`) || null;
+      }
+      if (name === 'atax_working_brain_session_select_v1') {
+        const binding = {
+          principal_id: params.owner_subject_in,
+          session_id: params.session_id_in,
+          working_brain_id: params.working_brain_id_in,
+          selected_at: new Date().toISOString(),
+        };
+        sessionBindings.set(`${params.owner_subject_in}::${params.session_id_in}`, binding);
+        return binding;
+      }
       if (name === 'agent_context_overview') {
         return {
           visions: [
@@ -76,28 +89,69 @@ function testLedger() {
   };
 }
 
+const sessionBindings = new Map();
+const ledger = testLedger(sessionBindings);
 const handler = createRuntimeHandler(
   async () => new Response('{}'),
-  async (e) => ({ ...e, __ledgerDb: testLedger() })
+  async (e) => ({ ...e, __ledgerDb: ledger })
 );
 
-async function post(method, params = {}) {
-  const res = await handler(
+async function sendRequest(targetHandler, targetEnv, method, params, sessionId) {
+  const res = await targetHandler(
     new Request('https://atax.example/mcp', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: 'Bearer ' + token,
+        'Mcp-Session-Id': sessionId,
       },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     }),
-    env
+    targetEnv
   );
   return res.json();
 }
 
-async function callTool(name, args = {}) {
-  const res = await post('tools/call', { name, arguments: args });
+async function ensureSessionSelected(targetHandler = handler, targetEnv = env, sessionId = 'visual-test-client') {
+  const optionsResponse = await sendRequest(targetHandler, targetEnv, 'tools/call', {
+    name: 'atax_session_brain_options',
+    arguments: {},
+  }, sessionId);
+  const options = optionsResponse.result?.structuredContent?.result;
+  const available = Array.isArray(options?.options) ? options.options : [];
+  const selectedId = options?.selected_working_brain_id;
+  if (selectedId && available.some((brain) => brain.id === selectedId)) return;
+
+  const reusable = available[0] || null;
+  const selectionArguments = reusable
+    ? { working_brain_id: reusable.id }
+    : { create: {
+        name: `Visual Tools Test Workspace ${sessionId.slice(-12)}`,
+        description: 'Explicit session fixture for visual MCP tests',
+      } };
+  const selectionResponse = await sendRequest(targetHandler, targetEnv, 'tools/call', {
+    name: 'atax_session_brain_select',
+    arguments: selectionArguments,
+  }, sessionId);
+  if (selectionResponse.error || selectionResponse.result?.isError) {
+    throw new Error('Unable to bootstrap visual test Working Brain: ' + JSON.stringify(selectionResponse));
+  }
+}
+
+async function post(method, params = {}, config = {}) {
+  const sessionId = config.sessionId || 'visual-test-client';
+  if (
+    !config.skipSessionBootstrap &&
+    (method === 'tools/call' || method === 'resources/read' || method === 'prompts/get') &&
+    !(method === 'tools/call' && ['atax_session_brain_options', 'atax_session_brain_select', 'atax_visual_brain_working_list'].includes(params?.name))
+  ) {
+    await ensureSessionSelected(handler, config.env || env, sessionId);
+  }
+  return sendRequest(handler, config.env || env, method, params, sessionId);
+}
+
+async function callTool(name, args = {}, config = {}) {
+  const res = await post('tools/call', { name, arguments: args }, config);
   return res.result;
 }
 
@@ -374,7 +428,9 @@ test('visual MCP resources: atax://visual/state and atax://visual/summary', asyn
   const stateRead = await post('resources/read', { uri: 'atax://visual/state' });
   assert.equal(stateRead.error, undefined);
   const parsedState = JSON.parse(stateRead.result.contents[0].text);
-  assert.equal(parsedState.stickyNotes.length, 1);
+  assert.equal(parsedState.contextMode, 'lazy');
+  assert.ok(parsedState.workingBrain?.id);
+  assert.equal(parsedState.stickyNotes, undefined);
 
   const summaryRead = await post('resources/read', { uri: 'atax://visual/summary' });
   assert.equal(summaryRead.error, undefined);
@@ -650,12 +706,22 @@ test('visual MCP ScriptNode (<=200L, no imports), TaskStep checklist CRUD, and t
 test('visual MCP workflows persist to and hydrate from Supabase RPCs across cold starts', async () => {
   resetVisualState('all');
   const persistedRows = new Map();
-  const coldHandler = createRuntimeHandler(
-    async () => new Response('{}'),
-    async (e) => ({
-      ...e,
-      __ledgerDb: {
-        rpc: async (name, params) => {
+  const coldSessionBindings = new Map();
+  const coldLedger = {
+    rpc: async (name, params = {}) => {
+      if (name === 'atax_working_brain_session_get_v1') {
+        return coldSessionBindings.get(`${params.owner_subject_in}::${params.session_id_in}`) || null;
+      }
+      if (name === 'atax_working_brain_session_select_v1') {
+        const binding = {
+          principal_id: params.owner_subject_in,
+          session_id: params.session_id_in,
+          working_brain_id: params.working_brain_id_in,
+          selected_at: new Date().toISOString(),
+        };
+        coldSessionBindings.set(`${params.owner_subject_in}::${params.session_id_in}`, binding);
+        return binding;
+      }
           if (name === 'atax_mcp_workflow_upsert_v1') {
             const p = params.payload;
             persistedRows.set(p.slug, {
@@ -674,27 +740,26 @@ test('visual MCP workflows persist to and hydrate from Supabase RPCs across cold
             return Array.from(persistedRows.values());
           }
           return {};
-        },
-        skills: async () => [],
-        skill: async () => ({}),
-        request: async () => [],
-      },
-    })
+    },
+    skills: async () => [],
+    skill: async () => ({}),
+    request: async () => [],
+  };
+  const coldHandler = createRuntimeHandler(
+    async () => new Response('{}'),
+    async (e) => ({ ...e, __ledgerDb: coldLedger })
   );
 
   const callCold = async (name, args = {}) => {
-    const res = await coldHandler(
-      new Request('https://atax.example/mcp', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: 'Bearer ' + token,
-        },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
-      }),
-      env
+    await ensureSessionSelected(coldHandler, env, 'visual-cold-test-client');
+    const response = await sendRequest(
+      coldHandler,
+      env,
+      'tools/call',
+      { name, arguments: args },
+      'visual-cold-test-client',
     );
-    return (await res.json()).result;
+    return response.result;
   };
 
   const created = await callCold('atax_workflow_create', {

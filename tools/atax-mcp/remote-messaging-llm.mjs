@@ -1035,7 +1035,7 @@ function extractRpcToolResultText(rpcReply) {
     : serialized;
 }
 
-function buildRichChatSystemPrompt(
+export function buildRichChatSystemPrompt(
   model,
   contextWindow,
   { groupInfo = null, mentionedEntities = [], mcpTools = [] } = {}
@@ -1052,7 +1052,15 @@ function buildRichChatSystemPrompt(
   }
   if (Array.isArray(mentionedEntities) && mentionedEntities.length > 0) {
     lines.push(
-      `The message references ${mentionedEntities.length} ATAX workspace entity/entities (Brains, Visions, Goals, or Tasks). Use their attached context directly in your answer.`
+      `The message references ${mentionedEntities.length} ATAX workspace entity/entities (Brains, Visions, Goals, or Tasks). Treat their exact IDs, handles, node keys, titles, and descriptions as authoritative references; do not silently drop or replace them.`
+    );
+    for (const entity of mentionedEntities) {
+      lines.push(
+        `- ${String(entity.kind || 'entity').toUpperCase()} ${entity.title || entity.id} | id=${entity.id} | handle=${entity.handle || 'n/a'} | subtype=${entity.subkind || 'n/a'} | nodeKey=${entity.nodeKey || 'n/a'} | scopeKey=${entity.scopeKey || 'n/a'}${entity.description ? ` | description=${String(entity.description).slice(0, 320)}` : ''}`
+      );
+    }
+    lines.push(
+      'Resolve the referenced entities through the live ATAX MCP tools when their full graph or workspace content is needed. A mention summary is a pointer, not a substitute for reading the referenced entity.'
     );
   }
   if (Array.isArray(mcpTools) && mcpTools.length > 0) {
@@ -1060,6 +1068,8 @@ function buildRichChatSystemPrompt(
       '',
       'ATAX MCP Tool Access (Live Canonical Pipeline):',
       'You have direct access to the exact same ATAX MCP module tools as an external MCP client. Whenever the user asks about Brains, Visions, Goals, Tasks, Sticky Notes, WorkSockets, Workers, Models, Skills, Workflows, Accounts, or Settings, CALL the appropriate ATAX MCP tool instead of guessing or saying you cannot access ATAX:',
+      'MANDATORY SESSION BOOTSTRAP — before any context-bearing or operational tool call, call atax_module_visions with arguments {operation:"atax_session_brain_options",input:{}}; inspect the returned options, then call atax_module_visions with {operation:"atax_session_brain_select",input:{working_brain_id:"..."}} for an existing Brain or {operation:"atax_session_brain_select",input:{create:{name,description,domain_tags}}} to create and bind one. If the tool list exposes the session operations directly on a legacy surface, call those standalone tools instead. Prefer reusing the most relevant existing Working Brain; create a new topic-specific Working Brain only when none is suitable. Never assume a default or infer a global active Working Brain. This selection is scoped to your own chat MCP session.',
+      'If a referenced Brain is a Working Brain (subkind=working), select that exact Working Brain for this chat session through atax_module_visions/atax_session_brain_select. If multiple Working Brains are mentioned, bind only the one most relevant to this request; if no clear choice exists, ask the user rather than silently switching. If a referenced Brain is a Persistent Brain (subkind=long_term), select a suitable Working Brain first, then call atax_module_visions with operation=atax_visual_brain_working_mount and the exact brain_id to mount/reference that Persistent Brain in the selected workspace. Resolve each #vision, #goal, and #task by its exact entity ID or node key using the available graph/read operations. Do not treat a display name alone as an entity identifier.',
       ...mcpTools.map((t) => `- ${t.name}: ${t.description}`),
       'Each module tool takes `{ "operation": "<op_name>", "input": { ... } }`. Useful starting operations:',
       '- Brains & Visions (`atax_module_visions`): `state.get`, `operations.list`, `atax_visual_brain_list`, `atax_visual_brain_working_list`, `atax_visual_brain_viewport_get`, `atax_query_graph`, `atax_domain_space_search`',
@@ -1183,7 +1193,8 @@ export async function maybeInvokeMentionedModel({
   }
 
   // Discover live MCP module tools via the EXACT same routeRpc tools/list pipeline
-  const chatSessionId = `chat:${workerId}:${parsedMention.model.handle}`;
+  // Keep the durable session key within the Supabase contract's 160-character limit.
+  const chatSessionId = `chat:${String(workerId).slice(0, 80)}:${String(parsedMention.model.handle).slice(0, 74)}`;
   let mcpTools = [];
   if (effectiveMcpRouteRpc) {
     try {
@@ -1201,6 +1212,30 @@ export async function maybeInvokeMentionedModel({
     } catch {
       mcpTools = [];
     }
+  }
+
+  const hasBrainEntityTools = mcpTools.some((tool) =>
+    tool?.name === 'atax_module_visions' ||
+    tool?.name === 'atax_session_brain_options' ||
+    tool?.name === 'atax_session_brain_select' ||
+    String(tool?.name || '').startsWith('atax_visual_brain_')
+  );
+  const hasInlineBrainOrVisionReference = /(?:^|\s)@brain:[A-Za-z0-9._:/-]+|(?:^|\s)#vision:[A-Za-z0-9._:/-]+/i.test(
+    String(triggerMessage.body || ''),
+  );
+  if (hasInlineBrainOrVisionReference && resolvedEntities.length === 0) {
+    return {
+      invoked: true,
+      model: parsedMention.model,
+      error: 'An @brain or #vision reference could not be resolved to an ATAX entity. The request was stopped rather than allowing the model to guess which Brain or Vision was intended.',
+    };
+  }
+  if ((resolvedEntities.length > 0 || hasInlineBrainOrVisionReference) && (!effectiveMcpRouteRpc || !hasBrainEntityTools)) {
+    return {
+      invoked: true,
+      model: parsedMention.model,
+      error: 'Live ATAX Brain/Vision tools are unavailable for this chat session. The mentioned entities were not passed to the model as usable context, so the request was stopped rather than answered speculatively.',
+    };
   }
 
   const userPromptParts = [];

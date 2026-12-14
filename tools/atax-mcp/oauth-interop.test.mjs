@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {createHandler as createRuntimeHandler} from './worker.mjs';
+import {ensureTestWorkingBrainSession, createSessionBindingRpcHandler} from './test-session-bootstrap.mjs';
 
 const resource = 'https://atax.example/mcp';
 const issuer = 'https://issuer.example/oauth';
@@ -13,9 +14,11 @@ const fetcher = async (url,options={}) => {
   if (String(url).includes('/rpc/'))return Response.json({ok:true,params:JSON.parse(options.body||'{}')});
   throw Error('Unexpected upstream request');
 };
+const oauthSessionRpc=createSessionBindingRpcHandler();
 const handler=createRuntimeHandler(fetcher,async env=>({
   ...env,__ledgerDb:{
     rpc:async (name,params)=>{
+      const o=oauthSessionRpc(name,params); if(o.handled) return o.value;
       const result=await fetcher('https://synthetic.supabase.co/rest/v1/rpc/'+name,{
         method:'POST',body:JSON.stringify(params)});
       return result.json();
@@ -100,7 +103,10 @@ test('independent verification cannot be conferred by read/write owner OAuth pol
 
 test('same owner across OAuth clients uses identical substrate identity and fenced claims',async()=>{
   const args={jsonrpc:'2.0',id:101,method:'tools/call',params:{name:'atax_claim_socket',arguments:{leaseSeconds:120}}};
-  const call=async(token)=>handler(new Request(resource,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(args)}),config);
+  const call=async(token, sessionId='oauth-interop-session')=>{
+    await ensureTestWorkingBrainSession(handler,config,{token,sessionId,workspaceName:'OAuth Interop Workspace',url:resource}).catch(()=>{});
+    return handler(new Request(resource,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','Mcp-Session-Id':sessionId},body:JSON.stringify(args)}),config);
+  };
   const clientA=await (await call(await jwt({azp:'oauth-client-a'}))).json();
   const clientB=await (await call(await jwt({azp:'oauth-client-b'}))).json();
   assert.equal(clientA.result.isError,undefined);

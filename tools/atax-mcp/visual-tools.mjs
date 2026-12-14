@@ -2137,7 +2137,7 @@ export const visualTools = [
   ),
   tool(
     'atax_visual_brain_working_list',
-    'List all persistent Working Brains (independent peers) with their identity, description, metadata, mounted Long-Term Brains, and node counts. There is no global active Working Brain; clients must select one and retain its ID.',
+    'List all persistent Working Brains (independent peers) with their identity, description, metadata, mounted Long-Term Brains, and node counts. This catalogue does not select a Brain; bind the chosen entry to this MCP client session with atax_module_visions operation atax_session_brain_select (or the standalone session tool on a legacy surface).',
     'atax:read',
     one('list working brains', {}, []),
     async () => {
@@ -2152,7 +2152,7 @@ export const visualTools = [
   ),
   tool(
     'atax_visual_brain_working_create',
-    'Create a new persistent Working Brain with a mandatory name and topic description. Creating a Working Brain never globally activates it; retain the returned workingBrain.id in client state.',
+    'Create a new persistent Working Brain catalogue entry with a mandatory name and topic description. It is not selected. Prefer atax_session_brain_select with its create input to create and bind atomically; otherwise follow this operation with atax_session_brain_select using the returned workingBrain.id.',
     'atax:write',
     one('create working brain workspace', {
       name: S.text('Mandatory human-readable workspace name', 120),
@@ -2197,7 +2197,7 @@ export const visualTools = [
   ),
   tool(
     'atax_visual_brain_working_select',
-    'Validate and inspect a Working Brain for client-owned selection. Does NOT set a global active Working Brain; retain the returned workingBrainId in your client session and pass it explicitly on every brain-scoped call.',
+    'Legacy validation/inspection helper only. It does not change the durable MCP session binding. Use atax_module_visions operation atax_session_brain_select (or the standalone session tool on a legacy surface) to bind a Working Brain to this client session; the server propagates the validated ID to brain-scoped calls.',
     'atax:write',
     one('select client working brain', {
       workingBrainId: S.optText('Explicit Working Brain ID (mandatory unless working_brain_id or working_brain is provided)', 160),
@@ -2704,7 +2704,7 @@ export const visualResourceDefs = [
     uri: 'atax://visual/state',
     name: 'Visual substrate configuration state',
     mimeType: 'application/json',
-    description: 'Complete visual layout, annotations, branching logic, workflows, variables, custom edges, and styling',
+    description: 'Session-bound Working Brain identity and metadata only; full graph/context hydration remains lazy and must use atax_context_get action references',
   },
   {
     uri: 'atax://visual/summary',

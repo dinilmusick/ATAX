@@ -24,7 +24,7 @@ test('selection menu is compact and offers explicit create-new path', () => {
 test('context-bearing operation is blocked until a session selects a Brain', () => {
   assert.throws(
     () => assertWorkingBrainSelected({}),
-    (error) => error instanceof WorkingBrainSessionError && error.code === 'brain_selection_required',
+    (error) => error instanceof WorkingBrainSessionError && error.code === 'WORKING_BRAIN_SELECTION_REQUIRED',
   );
 });
 

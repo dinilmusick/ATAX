@@ -129,6 +129,7 @@ export async function ataxRequest({
   const query = typeof intent === 'string' ? intent.trim() : '';
   if (!query || query.length > 500) throw new TypeError('intent is required (maximum 500 characters).');
   if (!modes.has(mode)) throw new TypeError('mode must be hydrate, work, inspect, or continue.');
+  if (typeof working_brain_id !== 'string' || !working_brain_id.trim()) throw new TypeError('working_brain_id is required. Select a Working Brain before submitting an ATAX request.');
   const requestedId = request_id || context_ref?.action_id || null;
   if (requestedId && !uuidPattern.test(requestedId)) throw new TypeError('request_id must be a UUID.');
   if (mode === 'continue' && !requestedId) throw new TypeError('continue mode requires request_id or context_ref.');
@@ -420,10 +421,13 @@ export async function ataxRequestCommit({
   if (!request_id || !uuidPattern.test(String(request_id))) {
     throw new TypeError('request_id must be a valid UUID.');
   }
+  if (typeof working_brain_id !== 'string' || !working_brain_id.trim()) {
+    throw new TypeError('working_brain_id is required for every request commit.');
+  }
   const { principalId, clientId } = extractPrincipalIdentity(principal);
   const store = createDurableContextStore(db, env);
   const rawLookup = await store.getAction(request_id, principalId, clientId);
-  const prior = await retrieveContext({ action_id: request_id, principal, db, env });
+  const prior = await retrieveContext({ action_id: request_id, working_brain_id, principal, db, env });
   if (!prior?.ok) {
     throw new Error(prior?.error || 'Request context is unavailable to this principal/client.');
   }
@@ -547,7 +551,7 @@ export const requestOrchestrationTool = {
       limit: { type: 'integer', minimum: 1, maximum: 100 },
       offset: { type: 'integer', minimum: 0, maximum: 10000 },
     },
-    required: ['intent'],
+    required: ['intent', 'working_brain_id'],
     additionalProperties: false,
   },
   invoke: async (args, db, principal, ctx = {}) => {
@@ -580,7 +584,7 @@ export const requestCommitTool = {
       verification: { type: 'object' },
       evidence: { type: 'array', maxItems: 50, items: { type: 'object' } },
     },
-    required: ['request_id'],
+    required: ['request_id', 'working_brain_id'],
     additionalProperties: false,
   },
   invoke: async (args, db, principal, ctx = {}) => {

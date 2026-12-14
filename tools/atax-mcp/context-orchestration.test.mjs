@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { createHandler } from './worker.mjs';
+import { ensureTestWorkingBrainSession } from './test-session-bootstrap.mjs';
 import { CANONICAL_RPC_ALLOWLIST } from './data-api-ledger.mjs';
 import {
   ACTION_CONTEXT_TTL_MS,
@@ -36,13 +37,31 @@ function makeEnv(extra = {}) {
     MCP_SHARED_SUBJECT: 'owner-primary',
     MCP_OWNER_SUBJECT: 'owner-primary',
     MCP_SHARED_SCOPES: 'atax:read atax:write',
-    __ledgerDb: {
-      rpc: async (name) => {
-        throw new Error(`RPC not mocked: ${name}`);
-      },
-      request: async () => [],
-      skills: async () => [],
-    },
+    __ledgerDb: (() => {
+      const bindings = new Map();
+      return {
+        rpc: async (name, params = {}) => {
+          if (name === 'atax_working_brain_session_select_v1') {
+            const key = `${params.principal_id_in || ''}::${params.session_id_in || ''}`;
+            const rec = {
+              principal_id: params.principal_id_in,
+              session_id: params.session_id_in,
+              working_brain_id: params.working_brain_id_in,
+              selected_at: params.selected_at_in || new Date().toISOString(),
+            };
+            bindings.set(key, rec);
+            return rec;
+          }
+          if (name === 'atax_working_brain_session_get_v1') {
+            const key = `${params.principal_id_in || ''}::${params.session_id_in || ''}`;
+            return bindings.get(key) || null;
+          }
+          throw new Error(`RPC not mocked: ${name}`);
+        },
+        request: async () => [],
+        skills: async () => [],
+      };
+    })(),
     ...extra,
   };
 }
@@ -119,8 +138,10 @@ test('action references enforce four-hour expiry, principal ownership, and cross
   const sameOwnerOtherClient = { id: 'owner-alpha', clientId: 'client-2' };
   const t0 = Date.parse('2026-12-10T10:00:00.000Z');
 
+  const testWb = createWorkingBrain({ name: 'Action Ref Expiry Brain', description: 'Fixture' }).workingBrain;
   const reg = await registerActionContext({
     actionName: 'atax_supabase_migration_apply',
+    workingBrainId: testWb.id,
     actionResult: { ok: true, migration: 'rls_v2', api_token: 'super-secret-value-12345' },
     semanticTags: ['supabase', 'rls', 'migration'],
     principal: principalA,
@@ -140,6 +161,7 @@ test('action references enforce four-hour expiry, principal ownership, and cross
   await assert.rejects(
     () => registerActionContext({
       actionName: 'spoofed_action',
+      workingBrainId: testWb.id,
       actionId: reg.action_id,
       principal: principalB,
       env,
@@ -151,6 +173,7 @@ test('action references enforce four-hour expiry, principal ownership, and cross
   // IDOR prevention: different principal is forbidden
   const crossPrincipal = await retrieveContext({
     action_id: reg.action_id,
+    working_brain_id: testWb.id,
     principal: principalB,
     env,
     now: t0 + 5000,
@@ -161,6 +184,7 @@ test('action references enforce four-hour expiry, principal ownership, and cross
   // IDOR prevention: same principal, different client is forbidden
   const crossClient = await retrieveContext({
     action_id: reg.action_id,
+    working_brain_id: testWb.id,
     principal: sameOwnerOtherClient,
     env,
     now: t0 + 5000,
@@ -181,6 +205,7 @@ test('action references enforce four-hour expiry, principal ownership, and cross
   // Valid just before 4-hour expiry
   const validJustBefore = await retrieveContext({
     action_id: reg.action_id,
+    working_brain_id: testWb.id,
     principal: principalA,
     env,
     now: t0 + ACTION_CONTEXT_TTL_MS - 1000,
@@ -191,6 +216,7 @@ test('action references enforce four-hour expiry, principal ownership, and cross
   // Expired after 4-hour rolling window
   const expired = await retrieveContext({
     action_id: reg.action_id,
+    working_brain_id: testWb.id,
     principal: principalA,
     env,
     now: t0 + ACTION_CONTEXT_TTL_MS + 1000,
@@ -412,6 +438,9 @@ test('End-to-end MCP Worker: automatic context_ref, concurrent multi-client isol
   assert.equal(listRes.status, 200);
   assert.equal(listRes.json.result.tools.length, 7);
 
+  await ensureTestWorkingBrainSession(handler, env, { token: TOKEN, sessionId: 'mcp-client-alpha', workspaceName: 'Context Orch Alpha' });
+  await ensureTestWorkingBrainSession(handler, env, { token: TOKEN, sessionId: 'mcp-client-beta', workspaceName: 'Context Orch Beta' });
+
   // 2. Two concurrent MCP clients share the exact same Worker & env
   const [clientACall, clientBCall] = await Promise.all([
     callMcp(
@@ -426,7 +455,7 @@ test('End-to-end MCP Worker: automatic context_ref, concurrent multi-client isol
           arguments: { operation: 'atax_intro_documentation', input: {} },
         },
       },
-      { 'x-atax-client-id': 'mcp-client-alpha' },
+      { 'x-atax-client-id': 'mcp-client-alpha', 'Mcp-Session-Id': 'mcp-client-alpha' },
     ),
     callMcp(
       handler,
@@ -440,7 +469,7 @@ test('End-to-end MCP Worker: automatic context_ref, concurrent multi-client isol
           arguments: { operation: 'atax_intro_documentation', input: {} },
         },
       },
-      { 'x-atax-client-id': 'mcp-client-beta' },
+      { 'x-atax-client-id': 'mcp-client-beta', 'Mcp-Session-Id': 'mcp-client-beta' },
     ),
   ]);
 
@@ -471,7 +500,7 @@ test('End-to-end MCP Worker: automatic context_ref, concurrent multi-client isol
         },
       },
     },
-    { 'x-atax-client-id': 'mcp-client-alpha' },
+    { 'x-atax-client-id': 'mcp-client-alpha', 'Mcp-Session-Id': 'mcp-client-alpha' },
   );
   assert.equal(getA.status, 200);
   assert.equal(getA.json.result.isError, undefined);
@@ -494,7 +523,7 @@ test('End-to-end MCP Worker: automatic context_ref, concurrent multi-client isol
         },
       },
     },
-    { 'x-atax-client-id': 'mcp-client-beta' },
+    { 'x-atax-client-id': 'mcp-client-beta', 'Mcp-Session-Id': 'mcp-client-beta' },
   );
   assert.equal(crossGet.status, 200);
   assert.equal(crossGet.json.result.isError, true);
@@ -558,9 +587,11 @@ test('Supabase RPC adapter path routes register, getAction, getCache, and putCac
     },
   };
 
+  const supaWb = createWorkingBrain({ name: 'Supabase RPC Context Brain', description: 'Fixture' }).workingBrain;
   const principal = { id: 'owner-supa', clientId: 'client-supa' };
   const reg = await registerActionContext({
     actionName: 'atax_query_graph',
+    workingBrainId: supaWb.id,
     semanticTags: ['supabase', 'rpc'],
     principal,
     db: mockSupabaseDb,
@@ -570,6 +601,7 @@ test('Supabase RPC adapter path routes register, getAction, getCache, and putCac
 
   const miss = await retrieveContext({
     action_id: reg.action_id,
+    working_brain_id: supaWb.id,
     principal,
     db: mockSupabaseDb,
     env: {},
@@ -580,6 +612,7 @@ test('Supabase RPC adapter path routes register, getAction, getCache, and putCac
 
   const hit = await retrieveContext({
     action_id: reg.action_id,
+    working_brain_id: supaWb.id,
     principal,
     db: mockSupabaseDb,
     env: {},
@@ -599,6 +632,7 @@ test('Cross-request context_ref.action_id persists via default createHandler() a
   const cache = new Map();
   const rpcCalls = [];
 
+  const bindings = new Map();
   const sharedSupabaseDb = {
     rpc: async (name, params) => {
       rpcCalls.push(name);
@@ -633,6 +667,21 @@ test('Cross-request context_ref.action_id persists via default createHandler() a
         cache.set(params.cache_key_in, { cache_key: params.cache_key_in, context_payload: params.context_payload_in });
         return { ok: true, cache_key: params.cache_key_in };
       }
+      if (name === 'atax_working_brain_session_select_v1') {
+        const key = `${params.principal_id_in || ''}::${params.session_id_in || ''}`;
+        const rec = {
+          principal_id: params.principal_id_in,
+          session_id: params.session_id_in,
+          working_brain_id: params.working_brain_id_in,
+          selected_at: params.selected_at_in || new Date().toISOString(),
+        };
+        bindings.set(key, rec);
+        return rec;
+      }
+      if (name === 'atax_working_brain_session_get_v1') {
+        const key = `${params.principal_id_in || ''}::${params.session_id_in || ''}`;
+        return bindings.get(key) || null;
+      }
       if (name === 'atax_mcp_preemptive_guidance_update_v1') {
         return { ok: true, version: 1 };
       }
@@ -645,6 +694,8 @@ test('Cross-request context_ref.action_id persists via default createHandler() a
   // Use default fetcher (undefined -> DEFAULT_FETCHER), creating a fresh env per HTTP request just like production Worker!
   const handler = createHandler(undefined, async () => makeEnv({ __ledgerDb: sharedSupabaseDb }));
 
+  await ensureTestWorkingBrainSession(handler, makeEnv({ __ledgerDb: sharedSupabaseDb }), { token: TOKEN, sessionId: 'gemini-prod-client', workspaceName: 'Cross Request Context Brain' });
+
   // Request #1: non-vision skills search issues a durable context_ref.action_id
   const req1 = await callMcp(handler, {}, {
     jsonrpc: '2.0',
@@ -654,7 +705,7 @@ test('Cross-request context_ref.action_id persists via default createHandler() a
       name: 'atax_module_skills',
       arguments: { operation: 'atax_skills_search', input: { query: 'cloudflare' } },
     },
-  }, { 'x-atax-client-id': 'gemini-prod-client' });
+  }, { 'x-atax-client-id': 'gemini-prod-client', 'Mcp-Session-Id': 'gemini-prod-client' });
 
   assert.equal(req1.status, 200);
   const actionId = req1.json.result?.structuredContent?.result?.context_ref?.action_id;
@@ -670,7 +721,7 @@ test('Cross-request context_ref.action_id persists via default createHandler() a
       name: 'atax_module_visions',
       arguments: { operation: 'atax_context_get', input: { action_id: actionId } },
     },
-  }, { 'x-atax-client-id': 'gemini-prod-client' });
+  }, { 'x-atax-client-id': 'gemini-prod-client', 'Mcp-Session-Id': 'gemini-prod-client' });
 
   assert.equal(req2.status, 200);
   assert.notEqual(req2.json.result?.isError, true, 'Request #2 atax_context_get(action_id) must succeed across requests');

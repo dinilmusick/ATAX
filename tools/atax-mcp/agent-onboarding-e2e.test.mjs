@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 
 import { createHandler } from './worker.mjs';
+import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 import { openLedger } from './data-api-ledger.mjs';
 import { domainSpaceTools } from './domain-space-tools.mjs';
 import { addStickyNote, addCustomEdge, createWorkflow, addWorkflowCapabilityNode, listBrains } from './visual-store.mjs';
@@ -18,8 +19,15 @@ const BASE_ENV = {
 };
 
 function makeMockFetcher(fixture) {
+  const handleSessionRpc = createSessionBindingRpcHandler();
   return async (url, opts = {}) => {
     const u = String(url);
+    if (u.includes('/rpc/atax_working_brain_session_')) {
+      const rpcName = u.split('/rpc/')[1].split('?')[0];
+      const body = opts?.body ? JSON.parse(opts.body) : {};
+      const out = handleSessionRpc(rpcName, body);
+      return Response.json(out.value);
+    }
     if (u.includes('/rpc/atax_work_socket_discover_v1')) {
       return Response.json([
         {
@@ -75,11 +83,14 @@ function makeMockFetcher(fixture) {
 }
 
 async function callMcp(handler, env, toolName, args) {
+  const sessionId = 'onboarding-e2e-session';
+  await ensureTestWorkingBrainSession(handler, env, { token: TEST_TOKEN, sessionId, workspaceName: 'Onboarding E2E Workspace', url: 'https://atax-mcp.example.com/mcp' });
   const req = new Request('https://atax-mcp.example.com/mcp', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       authorization: `Bearer ${TEST_TOKEN}`,
+      'Mcp-Session-Id': sessionId,
     },
     body: JSON.stringify({
       jsonrpc: '2.0',
