@@ -1,0 +1,214 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  CHAT_CONTEXT_FORWARD_LIMIT,
+  CHAT_CONTEXT_PRIOR_LIMIT,
+  buildChatContextWindow,
+  listChatMentionModels,
+  maybeInvokeMentionedModel,
+  parseModelMention,
+  parseRichAiResponse,
+} from './remote-messaging-llm.mjs';
+import { createRemoteControlStore } from './remote-control-store.mjs';
+
+test('listChatMentionModels returns models for configured providers and supports filtering', async () => {
+  const env = {
+    __localWorkerMemoryStore: {},
+    AI_KEY_groq__PRIMARY: 'gsk_test_1234567890abcdef',
+    AI_KEY_google__PRIMARY: 'AIzaSyTestKey1234567890abcdef',
+  };
+
+  const all = await listChatMentionModels(env);
+  assert.ok(all.models.length >= 2);
+  assert.ok(all.providers.includes('groq'));
+  assert.ok(all.providers.includes('google'));
+
+  const filtered = await listChatMentionModels(env, fetch, { query: 'groq' });
+  assert.ok(filtered.models.length >= 1);
+  assert.ok(filtered.models.every((m) => m.providerId === 'groq'));
+});
+
+test('parseModelMention resolves both explicit UI selection and inline @handle mentions', () => {
+  const models = [
+    {
+      handle: 'gemini-2.5-flash',
+      modelId: 'gemini-2.5-flash',
+      providerId: 'google',
+      providerLabel: 'Google AI Studio',
+      displayName: 'Gemini 2.5 Flash',
+      shortName: 'gemini-2.5-flash',
+    },
+    {
+      handle: 'llama-3.3-70b-versatile',
+      modelId: 'llama-3.3-70b-versatile',
+      providerId: 'groq',
+      providerLabel: 'Groq',
+      displayName: 'Llama 3.3 70B',
+      shortName: 'llama-3.3-70b-versatile',
+    },
+  ];
+
+  const inline = parseModelMention('Hey @gemini-2.5-flash summarize the last discussion', models);
+  assert.equal(inline.matched, true);
+  assert.equal(inline.model.providerId, 'google');
+  assert.equal(inline.question, 'Hey  summarize the last discussion'.replace(/\s+/g, ' ').trim());
+
+  const explicit = parseModelMention('Compare our options and make a poll', models, {
+    mentionModelId: 'llama-3.3-70b-versatile',
+    mentionProviderId: 'groq',
+  });
+  assert.equal(explicit.matched, true);
+  assert.equal(explicit.model.providerId, 'groq');
+  assert.equal(explicit.question, 'Compare our options and make a poll');
+
+  const none = parseModelMention('Just chatting with the remote device', models);
+  assert.equal(none.matched, false);
+});
+
+test('buildChatContextWindow captures exactly 10 prior and 10 forward messages around an anchor', () => {
+  const messages = Array.from({ length: 30 }, (_, i) => ({
+    id: `msg_${i + 1}`,
+    senderType: i % 2 === 0 ? 'owner' : 'device_user',
+    senderLabel: i % 2 === 0 ? 'Owner' : 'Phone',
+    body: `Message number ${i + 1}`,
+    createdAt: new Date(1700000000000 + i * 1000).toISOString(),
+  }));
+
+  // Anchor right in the middle: msg_15 (index 14)
+  const mid = buildChatContextWindow(messages, 'msg_15', {
+    prior: CHAT_CONTEXT_PRIOR_LIMIT,
+    forward: CHAT_CONTEXT_FORWARD_LIMIT,
+  });
+  assert.equal(mid.priorCount, 10);
+  assert.equal(mid.forwardCount, 10);
+  assert.equal(mid.anchor.id, 'msg_15');
+  assert.equal(mid.priorMessages[0].id, 'msg_5');
+  assert.equal(mid.priorMessages[9].id, 'msg_14');
+  assert.equal(mid.forwardMessages[0].id, 'msg_16');
+  assert.equal(mid.forwardMessages[9].id, 'msg_25');
+  assert.match(mid.transcript, /Message number 5/);
+  assert.match(mid.transcript, /Message number 25/);
+  assert.doesNotMatch(mid.transcript, /Message number 4\b/);
+  assert.doesNotMatch(mid.transcript, /Message number 26\b/);
+
+  // Anchor at the latest message: msg_30 (index 29)
+  const tip = buildChatContextWindow(messages, 'msg_30', { prior: 10, forward: 10 });
+  assert.equal(tip.priorCount, 10);
+  assert.equal(tip.forwardCount, 0);
+  assert.equal(tip.priorMessages[0].id, 'msg_20');
+});
+
+test('parseRichAiResponse extracts atax-poll blocks and detects html vs markdown', () => {
+  const mdWithPoll = [
+    'Here is a quick comparison and a poll:',
+    '',
+    '```atax-poll',
+    JSON.stringify({
+      question: 'Which deployment window works best?',
+      allowMultiple: false,
+      options: ['Tonight 9 PM', 'Tomorrow 8 AM', 'Weekend'],
+    }),
+    '```',
+  ].join('\n');
+
+  const parsed = parseRichAiResponse(mdWithPoll);
+  assert.equal(parsed.contentFormat, 'markdown');
+  assert.equal(parsed.polls.length, 1);
+  assert.equal(parsed.polls[0].question, 'Which deployment window works best?');
+  assert.equal(parsed.polls[0].options.length, 3);
+  assert.doesNotMatch(parsed.body, /atax-poll/);
+
+  const htmlReply = parseRichAiResponse('<div class="card"><h3>Status</h3><p>All green</p></div>');
+  assert.equal(htmlReply.contentFormat, 'html');
+});
+
+test('maybeInvokeMentionedModel invokes LLM with 10-prior/10-forward context and persists rich poll reply + voting works', async () => {
+  const env = {
+    __localWorkerMemoryStore: {},
+    MCP_ATAX_OWNER_JWT_SUBJECT: 'owner-test-subject',
+    AI_KEY_groq__PRIMARY: 'gsk_test_1234567890abcdef',
+  };
+  const store = createRemoteControlStore(env);
+  const workerId = 'android-test-01';
+
+  // Seed 15 messages
+  const seeded = [];
+  for (let i = 1; i <= 15; i += 1) {
+    seeded.push(
+      await store.postMessage(workerId, {
+        senderType: i % 2 === 0 ? 'device_user' : 'owner',
+        senderLabel: i % 2 === 0 ? 'Pixel 9' : 'ATAX Dashboard',
+        body: `Thread entry #${i}`,
+        nowMs: Date.now() - 60_000 + i * 1000,
+      })
+    );
+  }
+
+  // Trigger message asking @openai/gpt-oss-120b anchored on message #6 (so it sees prior #1-#5 and forward #7-#15!)
+  const trigger = await store.postMessage(workerId, {
+    senderType: 'device_user',
+    senderLabel: 'Pixel 9',
+    body: '@openai/gpt-oss-120b summarize around entry 6 and create a vote',
+    contentFormat: 'markdown',
+    metadata: { anchorMessageId: seeded[5].id },
+    nowMs: Date.now() - 1000,
+  });
+
+  let capturedPrompt = '';
+  const mockFetch = async (_url, opts) => {
+    const reqBody = JSON.parse(opts.body);
+    capturedPrompt = reqBody.messages.map((m) => m.content).join('\n');
+    return new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              content:
+                '### Summary around #6\nEverything looks aligned.\n\n```atax-poll\n{"question":"Ship v2 now?","options":["Yes","Wait"]}\n```',
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  };
+
+  const outcome = await maybeInvokeMentionedModel({
+    env,
+    fetcher: mockFetch,
+    controlStore: store,
+    workerId,
+    triggerMessage: trigger,
+    anchorMessageId: seeded[5].id,
+  });
+
+  assert.equal(outcome.invoked, true);
+  assert.equal(outcome.error, undefined);
+  assert.ok(outcome.aiReply);
+  assert.equal(outcome.aiReply.senderType, 'mcp_agent');
+  assert.equal(outcome.aiReply.metadata.polls.length, 1);
+  assert.equal(outcome.aiReply.metadata.contextWindow.priorCount, 5);
+  assert.equal(outcome.aiReply.metadata.contextWindow.forwardCount, 10);
+  assert.match(capturedPrompt, /Thread entry #1/);
+  assert.match(capturedPrompt, /Thread entry #15/);
+
+  // Test interactive poll voting (single choice switches vote, re-click toggles off)
+  const poll = outcome.aiReply.metadata.polls[0];
+  const voted1 = await store.voteOnMessagePoll(workerId, outcome.aiReply.id, {
+    pollId: poll.id,
+    optionId: poll.options[0].id,
+    voterId: 'device:android-test-01',
+    voterLabel: 'Pixel 9',
+  });
+  assert.equal(voted1.metadata.polls[0].options[0].votes.length, 1);
+
+  const voted2 = await store.voteOnMessagePoll(workerId, outcome.aiReply.id, {
+    pollId: poll.id,
+    optionId: poll.options[1].id,
+    voterId: 'device:android-test-01',
+    voterLabel: 'Pixel 9',
+  });
+  assert.equal(voted2.metadata.polls[0].options[0].votes.length, 0);
+  assert.equal(voted2.metadata.polls[0].options[1].votes.length, 1);
+});
