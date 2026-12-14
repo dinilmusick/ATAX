@@ -1352,6 +1352,112 @@ export function createRemoteControlStore(env = {}, fetcher = fetch) {
       return list.reverse().map(normalizeRemoteMessageRow);
     },
 
+    async voteOnMessagePoll(
+      workerId,
+      messageId,
+      { pollId, optionId, voterId, voterLabel = '', nowMs = Date.now() } = {}
+    ) {
+      if (!isValidWorkerId(workerId)) {
+        throw Object.assign(new Error('Invalid workerId'), { status: 400 });
+      }
+      const cleanMessageId = String(messageId || '').trim();
+      const cleanPollId = String(pollId || '').trim();
+      const cleanOptionId = String(optionId || '').trim();
+      const cleanVoterId = String(voterId || '').trim().slice(0, 120);
+      const cleanVoterLabel = String(voterLabel || cleanVoterId).trim().slice(0, 120);
+      if (!cleanMessageId || !cleanPollId || !cleanOptionId || !cleanVoterId) {
+        throw Object.assign(
+          new Error('messageId, pollId, optionId, and voterId are required'),
+          { status: 400 }
+        );
+      }
+
+      const applyVoteToMetadata = (rawMetadata) => {
+        const meta =
+          rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata)
+            ? JSON.parse(JSON.stringify(rawMetadata))
+            : {};
+        const polls = Array.isArray(meta.polls) ? meta.polls : [];
+        const poll = polls.find((p) => p && String(p.id) === cleanPollId);
+        if (!poll || !Array.isArray(poll.options)) {
+          throw Object.assign(new Error(`Poll "${cleanPollId}" not found on message`), { status: 404 });
+        }
+        const targetOption = poll.options.find((opt) => opt && String(opt.id) === cleanOptionId);
+        if (!targetOption) {
+          throw Object.assign(new Error(`Option "${cleanOptionId}" not found in poll`), { status: 404 });
+        }
+
+        const allowMultiple = Boolean(poll.allowMultiple);
+        const alreadyVoted = Array.isArray(targetOption.votes)
+          ? targetOption.votes.some((v) => String(v?.voterId || v) === cleanVoterId)
+          : false;
+
+        for (const opt of poll.options) {
+          const votes = Array.isArray(opt.votes) ? opt.votes : [];
+          if (String(opt.id) === cleanOptionId) {
+            if (alreadyVoted) {
+              opt.votes = votes.filter((v) => String(v?.voterId || v) !== cleanVoterId);
+            } else {
+              opt.votes = [
+                ...votes.filter((v) => String(v?.voterId || v) !== cleanVoterId),
+                { voterId: cleanVoterId, voterLabel: cleanVoterLabel, votedAt: new Date(nowMs).toISOString() },
+              ];
+            }
+          } else if (!allowMultiple && !alreadyVoted) {
+            opt.votes = votes.filter((v) => String(v?.voterId || v) !== cleanVoterId);
+          } else {
+            opt.votes = votes;
+          }
+        }
+        meta.polls = polls;
+        return meta;
+      };
+
+      if (!cfg) {
+        const list = mem.messages.get(workerId) || [];
+        const idx = list.findIndex((m) => m.id === cleanMessageId);
+        if (idx === -1) {
+          throw Object.assign(new Error('Message not found'), { status: 404 });
+        }
+        const updatedRow = {
+          ...list[idx],
+          metadata: applyVoteToMetadata(list[idx].metadata),
+        };
+        list[idx] = updatedRow;
+        mem.messages.set(workerId, list);
+        emitEvent(mem, {
+          table: 'atax_remote_messages',
+          eventType: 'UPDATE',
+          record: updatedRow,
+          commitTimestamp: new Date(nowMs).toISOString(),
+        });
+        return normalizeRemoteMessageRow(updatedRow);
+      }
+
+      const existingRows = await sbRequest(
+        cfg,
+        fetcher,
+        `atax_remote_messages?worker_id=eq.${encodeURIComponent(workerId)}&id=eq.${encodeURIComponent(cleanMessageId)}&limit=1`
+      );
+      const current = Array.isArray(existingRows) ? existingRows[0] : existingRows;
+      if (!current) {
+        throw Object.assign(new Error('Message not found'), { status: 404 });
+      }
+      const nextMetadata = applyVoteToMetadata(current.metadata);
+      const patched = await sbRequest(
+        cfg,
+        fetcher,
+        `atax_remote_messages?worker_id=eq.${encodeURIComponent(workerId)}&id=eq.${encodeURIComponent(cleanMessageId)}`,
+        {
+          method: 'PATCH',
+          prefer: 'return=representation',
+          body: { metadata: nextMetadata },
+        }
+      );
+      const saved = Array.isArray(patched) ? patched[0] || { ...current, metadata: nextMetadata } : patched || { ...current, metadata: nextMetadata };
+      return normalizeRemoteMessageRow(saved);
+    },
+
     // -------------------------------------------------------------------------
     // Durable Android Phone Automation Commands & Capabilities
     // -------------------------------------------------------------------------
