@@ -17,6 +17,8 @@ import {
 } from './work-socket-delegation-service.mjs';
 import { buildPreemptiveGuidance } from './preemptive-guidance.mjs';
 import { routeRpc } from './worker.mjs';
+import { createWorkingBrain } from './visual-store.mjs';
+import { createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 
 function makeInMemoryHarness(overrides = {}) {
   const state = {
@@ -676,9 +678,13 @@ test('18. External-only agent lifecycle, three-modality guard, and MCP module ro
   const workCheck = validateDelegationModality('work', 'checkpoint');
   assert.equal(workCheck.allowed, true);
 
+  const wsdWb = createWorkingBrain({ name: 'WorkSocket Delegation Workspace', description: 'Fixture' }).workingBrain;
   const restCalls = [];
+  const handleSessionRpc = createSessionBindingRpcHandler();
   const fakeDb = {
     async rpc(name, args) {
+      const o = handleSessionRpc(name, args);
+      if (o.handled) return o.value;
       if (name === 'task_ledger_check_claim') return true;
       if (name === 'task_ledger_heartbeat_claim') return { id: args.task_id_in, status: 'in_progress' };
       if (name === 'task_ledger_release_claim') return { id: args.task_id_in, status: args.release_status_in };
@@ -693,7 +699,7 @@ test('18. External-only agent lifecycle, three-modality guard, and MCP module ro
           title: 'Canonical Task',
           description: 'Task stored in Supabase',
           status: 'in_progress',
-          metadata: { working_brain_id: 'wb-alpha', acceptance: ['Verified'] },
+          metadata: { working_brain_id: wsdWb.id, acceptance: ['Verified'] },
         }];
       }
       if (path.startsWith('socket_task_budgets?')) {
@@ -709,12 +715,12 @@ test('18. External-only agent lifecycle, three-modality guard, and MCP module ro
   const canonicalAdapters = createCanonicalWorkSocketDelegationAdapters({
     db: fakeDb,
     principal: { id: 'owner' },
-    workingBrainId: 'wb-alpha',
+    workingBrainId: wsdWb.id,
   });
   const canonicalService = createWorkSocketDelegationService(canonicalAdapters);
   const inspected = await canonicalService.inspect('11111111-1111-4111-8111-111111111111', {
     principalId: 'owner',
-    workingBrainId: 'wb-alpha',
+    workingBrainId: wsdWb.id,
   });
   assert.equal(inspected.budget.status, 'approaching_limit');
   assert.equal(inspected.guidance.ataxSpawnsAgents, false);
@@ -734,12 +740,19 @@ test('18. External-only agent lifecycle, three-modality guard, and MCP module ro
     MCP_TOOL_SURFACE: 'modules',
   };
 
+  await routeRpc({
+    jsonrpc: '2.0',
+    id: 100,
+    method: 'tools/call',
+    params: { name: 'atax_module_visions', arguments: { operation: 'atax_session_brain_select', input: { working_brain_id: wsdWb.id } } },
+  }, principal, env, fetch, null, { sessionId: 'wsd-session-18' });
+
   const listOps = await routeRpc({
     jsonrpc: '2.0',
     id: 101,
     method: 'tools/call',
     params: { name: 'atax_module_worksockets', arguments: { operation: 'operations.list', input: {} } },
-  }, principal, env, fetch);
+  }, principal, env, fetch, null, { sessionId: 'wsd-session-18' });
   const opNames = (listOps.result.structuredContent.result.operations || []).map((o) => o.name);
   assert.ok(opNames.includes('atax_work_socket_delegation_inspect'));
   assert.ok(opNames.includes('atax_work_socket_delegation_budget_check'));
@@ -756,10 +769,10 @@ test('18. External-only agent lifecycle, three-modality guard, and MCP module ro
       name: 'atax_module_worksockets',
       arguments: {
         operation: 'atax_work_socket_delegation_inspect',
-        input: { socketId: '11111111-1111-4111-8111-111111111111', workingBrainId: 'wb-alpha' },
+        input: { socketId: '11111111-1111-4111-8111-111111111111', workingBrainId: wsdWb.id },
       },
     },
-  }, principal, env, fetch);
+  }, principal, env, fetch, null, { sessionId: 'wsd-session-18' });
   assert.equal(inspectRpc.result.isError, undefined);
   assert.equal(inspectRpc.result.structuredContent.result.budget.status, 'approaching_limit');
   assert.equal(inspectRpc.result.structuredContent._guidance.modality, 'hierarchical_delegation');
