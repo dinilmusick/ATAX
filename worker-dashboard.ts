@@ -691,7 +691,9 @@ export function createDashboardWorker(
 
       if (url.pathname === '/api/substrate/intelligence-models/refresh' && request.method === 'POST') {
         try {
-          const service = createSubstrateService(env as Record<string, string | undefined>);
+          const hydratedEnv = await loadMcpRuntimeConfig(env).catch(() => env) as Record<string, string | undefined>;
+          const mergedEnv = { ...(env as Record<string, string | undefined>), ...hydratedEnv };
+          const service = createSubstrateService(mergedEnv);
           const result = await service.refreshInferenceModelCatalog();
           return json(result);
         } catch (error) {
