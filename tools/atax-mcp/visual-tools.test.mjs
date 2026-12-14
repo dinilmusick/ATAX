@@ -140,7 +140,7 @@ async function post(method, params = {}, config = {}) {
   if (
     !config.skipSessionBootstrap &&
     (method === 'tools/call' || method === 'resources/read' || method === 'prompts/get') &&
-    !(method === 'tools/call' && ['atax_session_brain_options', 'atax_session_brain_select'].includes(params?.name))
+    !(method === 'tools/call' && ['atax_session_brain_options', 'atax_session_brain_select', 'atax_visual_brain_working_list'].includes(params?.name))
   ) {
     await ensureSessionSelected(handler, config.env || env, sessionId);
   }
