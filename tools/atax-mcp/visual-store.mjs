@@ -153,7 +153,6 @@ function defaultState() {
     brains: [],
     workingBrain: null,
     workingBrains: [],
-    activeWorkingBrainId: null,
     workingBrainHistory: [],
     nodeSeeds: {},
     ataxGitHubAccount: {
@@ -358,7 +357,7 @@ function normalizeFullState(parsed) {
         ? parsed.workingBrains.filter((w) => w && typeof w === 'object' && !Array.isArray(w) && w.id)
         : [];
       const workingBrains = rawList.length > 0 ? rawList : (rawSingle ? [rawSingle] : []);
-      return { workingBrain: null, workingBrains, activeWorkingBrainId: null };
+      return { workingBrain: null, workingBrains };
     })(),
     workingBrainHistory: pruneEpisodicHistory(Array.isArray(parsed.workingBrainHistory) ? parsed.workingBrainHistory : []),
     nodeSeeds:
@@ -499,7 +498,7 @@ export function setVisualState(incoming) {
         : (Array.isArray(storeState.workingBrains) ? storeState.workingBrains : []);
       const nextSingle = incoming.workingBrain !== undefined ? incoming.workingBrain : storeState.workingBrain;
       const mergedList = nextList.length > 0 ? nextList : (nextSingle && nextSingle.id ? [nextSingle] : []);
-      return { workingBrain: null, workingBrains: mergedList, activeWorkingBrainId: null };
+      return { workingBrain: null, workingBrains: mergedList };
     })(),
     workingBrainHistory: Array.isArray(incoming.workingBrainHistory)
       ? pruneEpisodicHistory(incoming.workingBrainHistory)
