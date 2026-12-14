@@ -29,7 +29,8 @@ import {
 } from './server/visualStateSync.ts';
 import { openControlPlaneLedger } from './tools/atax-mcp/data-api-ledger.mjs';
 import { loadMcpRuntimeConfig } from './tools/atax-mcp/ledger-config.mjs';
-import { createHandler as createMcpHandler } from './tools/atax-mcp/worker.mjs';
+import { createHandler as createMcpHandler, routeRpc as mcpRouteRpc } from './tools/atax-mcp/worker.mjs';
+import { runModelReadinessTest } from './tools/atax-mcp/model-readiness.mjs';
 import { createNodeOrchestrator } from './server/nodeOrchestrator.ts';
 import { dispatchDomainSpaceRequest } from './server/domainSpaceService.ts';
 import {
@@ -307,7 +308,11 @@ export function createDashboardWorker(
           __appOrigin: canonicalizeAppUrl(String(typedEnv.APP_URL || url.origin)),
         };
         const response = await mcpHandler(request, mcpEnv, ctx);
-        if (url.pathname === '/mcp' && request.method === 'POST' && getVisualStateUpdatedAt() !== beforeUpdatedAt) {
+        if (
+          (url.pathname === '/mcp' || url.pathname.endsWith('/messages')) &&
+          request.method === 'POST' &&
+          getVisualStateUpdatedAt() !== beforeUpdatedAt
+        ) {
           await persistVisualStateToSupabase(typedEnv);
         }
         return response;
@@ -715,6 +720,35 @@ export function createDashboardWorker(
         }
       }
 
+      if (url.pathname === '/api/substrate/intelligence-models/readiness-test' && request.method === 'POST') {
+        try {
+          const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+          const hydratedEnv = await loadMcpRuntimeConfig(env).catch(() => env) as Record<string, unknown>;
+          const mergedEnv = { ...(env as Record<string, unknown>), ...hydratedEnv };
+          const owner = String(mergedEnv.MCP_ATAX_OWNER_JWT_SUBJECT || '').trim();
+          if (!owner) {
+            return json({ error: 'MCP_ATAX_OWNER_JWT_SUBJECT is required for live model readiness testing.' }, 403);
+          }
+          const principal = { authMethod: 'jwt' as const, id: owner };
+          const result = await runModelReadinessTest({
+            env: mergedEnv,
+            principal,
+            fetcher: fetch,
+            providerId: typeof body.providerId === 'string' && body.providerId.trim() ? body.providerId.trim() : null,
+            alias: typeof body.alias === 'string' && body.alias.trim() ? body.alias.trim() : null,
+            maxModelsPerProvider:
+              typeof body.maxModelsPerProvider === 'number' ? body.maxModelsPerProvider : null,
+            concurrency: typeof body.concurrency === 'number' ? body.concurrency : 4,
+            retestOnlyNotWorking: body.retestOnlyNotWorking === true,
+          });
+          return json(result);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : 'Unable to run model readiness test.';
+          const status = message.includes('authorization') || message.includes('not authorized') ? 403 : 502;
+          return json({ error: message }, status);
+        }
+      }
+
       if (url.pathname === '/api/substrate/intelligence-models/profile' && request.method === 'POST') {
         try {
           const body = (await request.json()) as Record<string, unknown>;
@@ -1075,8 +1109,32 @@ export function createDashboardWorker(
               contentFormat: richMsg.contentFormat,
               metadata: extraMeta,
             });
+            await hydrateVisualStateFromSupabase(typedEnv);
+            const beforeChatVisualUpdatedAt = getVisualStateUpdatedAt();
+            const chatMcpEnv = {
+              ...typedEnv,
+              __mcpRouteRpc: mcpRouteRpc,
+              __isSettingsSessionAuthenticated: () =>
+                settingsFactory(typedEnv).authenticated(request),
+              __spawnAndRoamAgents: (opts: { maxAgents?: number; maxCyclesPerAgent?: number } = {}) =>
+                spawnAndRoamAgents(env, opts),
+              __handoffExecuteImmediate: (handoffPayload: TargetedHandoffTriggerPayload) =>
+                executeTargetedAgentHandoff(env, handoffPayload),
+              __handoffPeriodicAttend: (opts: PeriodicAttendanceOptions = {}) =>
+                runPeriodicAttendanceCycle(env, opts),
+              __executeTaskWorkflow: (opts: {
+                taskId: string;
+                onlyStepId?: string | null;
+                taskTitle?: string;
+                evalScript?: string;
+                actorLabel?: string;
+              }) => executeStoredTaskWorkflow(typedEnv, opts),
+              __getBrowserControlPlane: (preferredCloudflareAccount?: string) =>
+                ensureBrowserRuntime(typedEnv, undefined, preferredCloudflareAccount),
+              __appOrigin: canonicalizeAppUrl(String(typedEnv.APP_URL || url.origin)),
+            };
             const llmOutcome = await maybeInvokeMentionedModel({
-              env: typedEnv,
+              env: chatMcpEnv,
               fetcher: fetch,
               controlStore,
               workerId: channelId,
@@ -1086,7 +1144,11 @@ export function createDashboardWorker(
               anchorMessageId: payload.anchorMessageId || payload.replyToMessageId || message.id,
               mentionedEntities,
               groupInfo,
+              mcpRouteRpc,
             });
+            if (getVisualStateUpdatedAt() !== beforeChatVisualUpdatedAt) {
+              await persistVisualStateToSupabase(typedEnv);
+            }
             return json({
               ok: true,
               retentionDays: REMOTE_MESSAGE_TTL_DAYS,
@@ -1094,6 +1156,7 @@ export function createDashboardWorker(
               mentionedEntities,
               aiReply: llmOutcome.aiReply || null,
               aiError: llmOutcome.error || null,
+              mcpToolsUsed: llmOutcome.mcpToolsUsed || [],
               contextWindow: llmOutcome.contextWindow || null,
             });
           }
