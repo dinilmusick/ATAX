@@ -22,6 +22,10 @@ import {
   configuredInferenceAccounts,
 } from './inference-tools.mjs';
 import {
+  filterVerifiedReadyModels,
+  loadNotWorkingInferenceAccounts,
+} from './model-readiness.mjs';
+import {
   normalizeIntelligenceRequirement,
   rankIntelligenceCandidates,
   resolveEffectiveSocketRequirement,
@@ -219,10 +223,12 @@ export async function listAvailableModelsForSocket(args = {}, context = {}) {
   const env = context.env && typeof context.env === 'object' ? context.env : {};
   const db = resolveDb(context);
 
-  const [catalog, capacityRows] = await Promise.all([
+  const [rawCatalog, capacityRows, readinessAccounts] = await Promise.all([
     loadModelCatalog(db, env),
     loadInferenceCapacity(db, env),
+    loadNotWorkingInferenceAccounts(env, context.fetcher || fetch),
   ]);
+  const notWorkingKeys = readinessAccounts.notWorkingKeys;
 
   const capacityMap = new Map();
   for (const row of capacityRows) {
@@ -240,12 +246,19 @@ export async function listAvailableModelsForSocket(args = {}, context = {}) {
     } catch {
       accountsMap = new Map();
     }
-    const activeAccounts = [...accountsMap.values()].filter((acc) => acc.enabled !== false);
+    const activeAccounts = [...accountsMap.values()].filter(
+      (acc) => acc.enabled !== false && !notWorkingKeys.has(`${providerId}:${String(acc.alias || '').toLowerCase()}`)
+    );
     if (activeAccounts.length > 0) {
       configuredByProvider.set(providerId, activeAccounts);
       configuredProviders.push(providerId);
     }
   }
+
+  const catalog = filterVerifiedReadyModels(rawCatalog, {
+    notWorkingAccountKeys: notWorkingKeys,
+    workingProviders: new Set(configuredProviders),
+  });
 
   let socketRequirement = null;
   if (filter.socketType || filter.socketId) {

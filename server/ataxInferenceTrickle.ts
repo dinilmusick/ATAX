@@ -2,6 +2,10 @@ import { openControlPlaneLedger } from '../tools/atax-mcp/data-api-ledger.mjs';
 import * as providerAccounts from '../tools/atax-mcp/provider-accounts.mjs';
 import { getProviderManifest } from '../tools/atax-mcp/provider-manifests.mjs';
 import { normalizeUsageSnapshot } from '../tools/atax-mcp/gravity-router.mjs';
+import {
+  filterVerifiedReadyModels,
+  loadNotWorkingInferenceAccounts,
+} from '../tools/atax-mcp/model-readiness.mjs';
 
 const { isOwnerPrincipal } = providerAccounts;
 const buildUnifiedAccountsFn = (
@@ -997,10 +1001,14 @@ export async function spawnAndRoamAgents(
       limit_in: 100,
     }),
   ]);
-  const catalog: Array<Record<string, unknown>> = Array.isArray(catalogRaw) ? catalogRaw : [];
+  const rawCatalog: Array<Record<string, unknown>> = Array.isArray(catalogRaw) ? catalogRaw : [];
   const allSockets: Array<Record<string, unknown>> = Array.isArray(socketsRaw) ? socketsRaw : [];
+  const { notWorkingKeys } = await loadNotWorkingInferenceAccounts(resolvedEnv);
+  const catalog = filterVerifiedReadyModels(rawCatalog, {
+    notWorkingAccountKeys: notWorkingKeys,
+  }) as Array<Record<string, unknown>>;
   if (!catalog.length || !allSockets.length) {
-    return { spawned: 0, cyclesCompleted: 0, reason: !catalog.length ? 'empty_catalog' : 'no_ready_sockets' };
+    return { spawned: 0, cyclesCompleted: 0, reason: !catalog.length ? 'no_verified_ready_models' : 'no_ready_sockets' };
   }
 
   const visitedSockets = new Set<string>();
@@ -1010,7 +1018,9 @@ export async function spawnAndRoamAgents(
   for (const providerId of INFERENCE_PROVIDER_IDS) {
     if (spawned >= maxAgents) break;
     const accounts = configuredInferenceAccounts(resolvedEnv, providerId);
-    const enabledAccount = [...accounts.values()].find((a) => a.enabled !== false);
+    const enabledAccount = [...accounts.values()].find(
+      (a) => a.enabled !== false && !notWorkingKeys.has(`${providerId}:${String(a.alias || '').toLowerCase()}`)
+    );
     if (!enabledAccount) continue;
 
     const providerModels = catalog.filter((m) => String(m.provider_id || '').toLowerCase() === providerId);

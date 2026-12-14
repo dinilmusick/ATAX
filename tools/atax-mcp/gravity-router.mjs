@@ -170,8 +170,8 @@ export function evaluateCapabilityEligibility(account, capability, request = {},
   }
 
   const usage = getEffectiveUsage(account, capability, manifest, nowMs);
-  if (usage.health_state === 'unhealthy') {
-    reasons.push('usage_health_unhealthy');
+  if (usage.health_state === 'unhealthy' || usage.health_state === 'not_working') {
+    reasons.push(usage.health_state === 'not_working' ? 'key_not_working' : 'usage_health_unhealthy');
   }
 
   // Exhaustion / hard limit / concurrency / rate-limit checks
