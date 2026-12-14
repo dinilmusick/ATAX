@@ -40,7 +40,6 @@ import {
   getWorkingBrainViewport,
   jumpWorkingBrainViewport,
   reconcileScopeSemanticSpace,
-  resolveBrainScopeKey,
   ejectWorkingBrain,
 } from '../tools/atax-mcp/visual-store.mjs';
 import { buildCortexContextPush } from '../tools/atax-mcp/preemptive-guidance.mjs';
