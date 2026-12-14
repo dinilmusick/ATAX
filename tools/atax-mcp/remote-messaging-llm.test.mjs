@@ -6,6 +6,7 @@ import {
   CHAT_CONTEXT_PRIOR_LIMIT,
   buildChatContextWindow,
   buildRichChatSystemPrompt,
+  parseEntityMentions,
   listChatMentionModels,
   maybeInvokeMentionedModel,
   parseModelMention,
@@ -122,6 +123,24 @@ test('parseRichAiResponse extracts atax-poll blocks and detects html vs markdown
 
   const htmlReply = parseRichAiResponse('<div class="card"><h3>Status</h3><p>All green</p></div>');
   assert.equal(htmlReply.contentFormat, 'html');
+});
+
+test('inline @brain and #vision references resolve to exact workspace entity IDs', () => {
+  const entities = [
+    { id: 'working-123', kind: 'brain', subkind: 'working', handle: 'brain:working-123', title: 'ATAX PR Workspace' },
+    { id: 'vision-456', kind: 'vision', handle: 'vision:vision-456', title: 'Mandatory selection' },
+  ];
+  const resolved = parseEntityMentions(
+    'Use @brain:working-123 as the workspace and inspect #vision:vision-456.',
+    entities,
+  );
+  assert.deepEqual(
+    resolved.map(({ kind, id }) => ({ kind, id })),
+    [
+      { kind: 'brain', id: 'working-123' },
+      { kind: 'vision', id: 'vision-456' },
+    ],
+  );
 });
 
 test('mentioned models receive mandatory Working Brain bootstrap and exact entity-access instructions', () => {
