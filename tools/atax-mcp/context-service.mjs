@@ -1,3 +1,4 @@
+import { resolveExplicitWorkingBrain, WorkingBrainScopeError } from './working-brain-scope.mjs';
 /**
  * Request-Scoped Context Orchestration Service.
  *
@@ -763,14 +764,13 @@ export async function retrieveContext({
   const expandedTags = tagExtraction.expandedTags;
   const allQueryTags = Array.from(new Set([...normalizedTags, ...expandedTags]));
 
-  // Resolve selected persistent Working Brain (preserving multi-Working-Brain architecture)
+  // Enforce explicit Working Brain identification (no global active Working Brain fallback)
   const targetWbId = working_brain_id || actionRecord?.working_brain_id || null;
-  let workingBrain;
-  try {
-    workingBrain = getWorkingBrain(targetWbId);
-  } catch {
-    workingBrain = getWorkingBrain(null);
-  }
+  const resolvedScope = resolveExplicitWorkingBrain(
+    { working_brain_id: targetWbId },
+    { listWorkingBrains, getWorkingBrainById: getWorkingBrain, operation: 'atax_context_get' },
+  );
+  const workingBrain = resolvedScope.workingBrain;
   const longTermBrains = listBrains();
   const sourceRevisions = buildSourceRevisions(workingBrain, longTermBrains);
 
