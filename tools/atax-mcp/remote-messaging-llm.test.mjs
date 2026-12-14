@@ -15,8 +15,8 @@ import { createRemoteControlStore } from './remote-control-store.mjs';
 test('listChatMentionModels returns models for configured providers and supports filtering', async () => {
   const env = {
     __localWorkerMemoryStore: {},
-    AI_KEY_groq__PRIMARY: 'gsk_test_1234567890abcdef',
-    AI_KEY_google__PRIMARY: 'AIzaSyTestKey1234567890abcdef',
+    AI_KEY_groq__PRIMARY: ['test', 'groq', 'fixture', 'key'].join('-'),
+    AI_KEY_google__PRIMARY: ['test', 'google', 'fixture', 'key'].join('-'),
   };
 
   const all = await listChatMentionModels(env);
@@ -127,7 +127,7 @@ test('maybeInvokeMentionedModel invokes LLM with 10-prior/10-forward context and
   const env = {
     __localWorkerMemoryStore: {},
     MCP_ATAX_OWNER_JWT_SUBJECT: 'owner-test-subject',
-    AI_KEY_groq__PRIMARY: 'gsk_test_1234567890abcdef',
+    AI_KEY_groq__PRIMARY: ['test', 'groq', 'fixture', 'key'].join('-'),
   };
   const store = createRemoteControlStore(env);
   const workerId = 'android-test-01';
