@@ -66,20 +66,26 @@ async function ensureTestSession(targetEnv=env, sessionId='worker-test-session')
   if(selectedTestSessions.has(key)) return;
   const selectionEnv={...targetEnv,MCP_SHARED_SCOPES:'atax:read atax:write atax:verify'};
   const moduleSurface = String(selectionEnv.MCP_TOOL_SURFACE || 'modules').toLowerCase() !== 'legacy';
+  const optionsCall = moduleSurface
+    ? { name:'atax_module_visions', arguments:{ operation:'atax_session_brain_options', input:{} } }
+    : { name:'atax_session_brain_options', arguments:{} };
+  const optionsResponse = await handler(new Request('https://atax.example/mcp',{
+    method:'POST',
+    headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,'Mcp-Session-Id':sessionId},
+    body:JSON.stringify({jsonrpc:'2.0',id:'test-session-options',method:'tools/call',params:optionsCall})
+  }),selectionEnv);
+  const available = optionsResponse.result?.structuredContent?.result?.options || [];
+  const reusable = Array.isArray(available) ? available[0] : null;
+  const selectionInput = reusable
+    ? { working_brain_id: reusable.id }
+    : { create:{name:`MCP Worker Test Workspace ${sessionId.slice(-12)}`,description:'Explicit session fixture for isolated worker tests'} };
   const selectionCall = moduleSurface
-    ? { name:'atax_module_visions', arguments:{ operation:'atax_session_brain_select', input:{
-        create:{name:'MCP Worker Test Workspace',description:'Explicit session fixture for isolated worker tests'}
-      }}}
-    : { name:'atax_session_brain_select', arguments:{
-        create:{name:'MCP Worker Test Workspace',description:'Explicit session fixture for isolated worker tests'}
-      }};
+    ? { name:'atax_module_visions', arguments:{ operation:'atax_session_brain_select', input:selectionInput } }
+    : { name:'atax_session_brain_select', arguments:selectionInput };
   const response=await handler(new Request('https://atax.example/mcp',{
     method:'POST',
     headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,'Mcp-Session-Id':sessionId},
-    body:JSON.stringify({
-      jsonrpc:'2.0',id:'test-session-bootstrap',method:'tools/call',
-      params:selectionCall
-    })
+    body:JSON.stringify({jsonrpc:'2.0',id:'test-session-bootstrap',method:'tools/call',params:selectionCall})
   }),selectionEnv);
   const payload=await response.json();
   if(payload.error||payload.result?.isError) throw new Error('Unable to select MCP test Working Brain: '+JSON.stringify(payload));
