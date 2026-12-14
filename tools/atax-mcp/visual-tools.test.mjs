@@ -428,7 +428,9 @@ test('visual MCP resources: atax://visual/state and atax://visual/summary', asyn
   const stateRead = await post('resources/read', { uri: 'atax://visual/state' });
   assert.equal(stateRead.error, undefined);
   const parsedState = JSON.parse(stateRead.result.contents[0].text);
-  assert.equal(parsedState.stickyNotes.length, 1);
+  assert.equal(parsedState.contextMode, 'lazy');
+  assert.ok(parsedState.workingBrain?.id);
+  assert.equal(parsedState.stickyNotes, undefined);
 
   const summaryRead = await post('resources/read', { uri: 'atax://visual/summary' });
   assert.equal(summaryRead.error, undefined);
