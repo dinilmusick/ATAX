@@ -837,9 +837,18 @@ async function runCall(name,args,principal,env,fetcher,options={}){
         : `Call atax_context_get with a natural-language query and working_brain_id "${responseWorkingBrainId}" to retrieve additional context when needed.`;
       const memoryCall = `Record durable discoveries, decisions, and useful execution knowledge in this same Working Brain using atax_domain_space_memory_store with scope_key "visions:working:${responseWorkingBrainId}".`;
       const notice = `This action is associated with Working Brain "${selectedRecord?.name || 'Working Brain'}" (${responseWorkingBrainId}). ${contextCall} ${memoryCall} Context remains lazy and has not been automatically hydrated.`;
+      const existingWb = (payloadWithRef.working_brain && typeof payloadWithRef.working_brain === 'object')
+        ? payloadWithRef.working_brain
+        : {};
       payloadWithRef = {
         ...payloadWithRef,
-        working_brain: { id: responseWorkingBrainId, name: selectedRecord?.name || null, context_retrieval: 'lazy' },
+        working_brain: {
+          ...existingWb,
+          id: responseWorkingBrainId,
+          name: existingWb.name || selectedRecord?.name || null,
+          ...(existingWb.description == null && selectedRecord?.description != null ? { description: selectedRecord.description } : {}),
+          context_retrieval: 'lazy',
+        },
         working_brain_guidance: notice,
       };
     }
