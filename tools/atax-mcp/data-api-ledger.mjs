@@ -183,6 +183,10 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   'atax_work_socket_agent_journal_list_v1',
   'atax_work_socket_agent_budget_checkpoint_v1',
   'atax_work_socket_agent_budget_get_v1',
+
+  // Mandatory Working Brain Session Binding (2)
+  'atax_working_brain_session_get_v1',
+  'atax_working_brain_session_select_v1',
 ]));
 
 export const ALLOWED_RPCS = CANONICAL_RPC_ALLOWLIST;
