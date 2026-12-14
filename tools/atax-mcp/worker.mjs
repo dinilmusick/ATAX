@@ -34,6 +34,7 @@ import {attachContextRef, createActionContextRef} from './context-contract.mjs';
 import {registerActionContext} from './context-service.mjs';
 import {createModuleTools} from './module-tools.mjs';
 import {createWorkingBrainSessionService} from './working-brain-session-service.mjs';
+import {WorkingBrainSessionError} from '../../shared/working-brain-session-contract.mjs';
 import {createWorkingBrainSessionTools} from './working-brain-session-tools.mjs';
 import {createAgentWorkContinuityService, createSupabaseContinuityAdapters} from './agent-work-continuity-service.mjs';
 import {createAgentWorkContinuityTools} from './agent-work-continuity-tools.mjs';
@@ -592,14 +593,44 @@ async function runCall(name,args,principal,env,fetcher,options={}){
   const effectiveToolName = (name.startsWith('atax_module_') && typeof args?.operation === 'string' && args.operation.trim())
     ? args.operation.trim()
     : name;
-  const effectiveArgs = (name.startsWith('atax_module_') && isObj(args?.input)) ? args.input : args;
+  let effectiveArgs = (name.startsWith('atax_module_') && isObj(args?.input)) ? args.input : args;
   const executionCtx = options?.executionCtx ?? options?.execCtx ?? env?.__executionCtx ?? null;
   const execCtx = executionCtx;
   const sessionId = options?.sessionId || options?.clientSessionId || null;
   let db = null;
+  let selectedWorkingBrain = null;
   try{
     db=supabase(env,fetcher);
-    const result=await match.invoke(args,db,principal,{env,fetcher,executionCtx,sessionId,clientSessionId:sessionId});
+    const bootstrapOperations = new Set([
+      'operations.list',
+      'atax_session_brain_options',
+      'atax_session_brain_select',
+      'atax_visual_brain_working_list',
+    ]);
+    if (!bootstrapOperations.has(effectiveToolName)) {
+      if (!sessionId) {
+        throw new WorkingBrainSessionError(
+          'MCP_SESSION_ID_REQUIRED',
+          'A stable MCP client session identity is required. Send Mcp-Session-Id or X-Atax-Client-Id, then select a Working Brain with atax_session_brain_select.',
+          { selection_required: true },
+        );
+      }
+      const requestedWorkingBrainId = extractExplicitWorkingBrainId(effectiveArgs);
+      selectedWorkingBrain = await workingBrainSessionService.resolve({ principal, sessionId, requestedWorkingBrainId, db });
+      const selectedId = selectedWorkingBrain.workingBrainId;
+      const targetEntry = name.startsWith('atax_module_') ? byName.get(effectiveToolName) : match;
+      const targetProperties = targetEntry?.inputSchema?.properties || {};
+      const idKey = ['working_brain_id', 'workingBrainId', 'working_brain'].find((key) => targetProperties[key]);
+      if (idKey && name.startsWith('atax_module_') && isObj(args.input)) {
+        args = { ...args, input: { ...args.input, [idKey]: args.input[idKey] || selectedId } };
+        effectiveArgs = args.input;
+      } else if (idKey && !name.startsWith('atax_module_')) {
+        args = { ...args, [idKey]: args[idKey] || selectedId };
+        effectiveArgs = args;
+      }
+      effectiveArgs = { ...effectiveArgs, working_brain_id: selectedId };
+    }
+    const result=await match.invoke(args,db,principal,{env,fetcher,executionCtx,sessionId,clientSessionId:sessionId,workingBrainId:selectedWorkingBrain?.workingBrainId || null});
     if (match.scope === 'atax:write' && (effectiveToolName.includes('account') || effectiveToolName.includes('settings') || effectiveToolName.includes('credential') || effectiveToolName.includes('vault'))) {
       invalidateMcpRuntimeConfigCache();
     }
@@ -695,11 +726,16 @@ async function runCall(name,args,principal,env,fetcher,options={}){
       } catch {
         explicitWbId = null;
       }
+      if (!explicitWbId && selectedWorkingBrain?.workingBrainId) explicitWbId = selectedWorkingBrain.workingBrainId;
       if (!explicitWbId && result && typeof result === 'object') {
         if (typeof result.workingBrainId === 'string' && result.workingBrainId.trim()) {
           explicitWbId = result.workingBrainId.trim();
         } else if (typeof result.workingBrain?.id === 'string' && result.workingBrain.id.trim()) {
           explicitWbId = result.workingBrain.id.trim();
+        } else if (typeof result.working_brain?.id === 'string' && result.working_brain.id.trim()) {
+          explicitWbId = result.working_brain.id.trim();
+        } else if (typeof result.session_binding?.working_brain_id === 'string') {
+          explicitWbId = result.session_binding.working_brain_id;
         }
       }
       const allWorkingBrains = listWorkingBrains();
@@ -743,7 +779,7 @@ async function runCall(name,args,principal,env,fetcher,options={}){
             actionName: effectiveToolName,
             actionResult: result,
             actionArgs: effectiveArgs,
-            workingBrainId: cortexState?.workingBrain?.id || null,
+            workingBrainId: cortexState?.workingBrain?.id || selectedWorkingBrain?.workingBrainId || explicitWbId || null,
             principal,
             db: remoteDb,
             env,
@@ -757,7 +793,7 @@ async function runCall(name,args,principal,env,fetcher,options={}){
             actionName: effectiveToolName,
             actionResult: result,
             actionArgs: effectiveArgs,
-            workingBrainId: cortexState?.workingBrain?.id || null,
+            workingBrainId: cortexState?.workingBrain?.id || selectedWorkingBrain?.workingBrainId || explicitWbId || null,
             principal,
             db: remoteDb,
             env,
@@ -778,7 +814,7 @@ async function runCall(name,args,principal,env,fetcher,options={}){
       context: {
         scope: match.scope,
         modality: wrapped._guidance?.modality || 'active_second_brain',
-        workingBrainId: cortexState?.workingBrain?.id || null,
+        workingBrainId: cortexState?.workingBrain?.id || selectedWorkingBrain?.workingBrainId || explicitWbId || null,
         recommendedNextCalls: (wrapped._guidance?.recommendedNextCalls || []).slice(0, 3),
         error: false,
       },
@@ -788,6 +824,22 @@ async function runCall(name,args,principal,env,fetcher,options={}){
     });
     if (guidanceUpdateTask && env?.__awaitGuidanceUpdateForTest === true) {
       await guidanceUpdateTask;
+    }
+    const responseWorkingBrainId = selectedWorkingBrain?.workingBrainId
+      || (result && typeof result === 'object' ? result.working_brain?.id || result.session_binding?.working_brain_id || result.workingBrain?.id || result.workingBrainId : null);
+    if (responseWorkingBrainId && payloadWithRef && typeof payloadWithRef === 'object' && !Array.isArray(payloadWithRef)) {
+      const selectedRecord = selectedWorkingBrain?.workingBrain || getWorkingBrainSummary(responseWorkingBrainId);
+      const actionId = payloadWithRef?.context_ref?.action_id || null;
+      const contextCall = actionId
+        ? `Call atax_context_get with action_id "${actionId}" and working_brain_id "${responseWorkingBrainId}" to retrieve additional context when needed.`
+        : `Call atax_context_get with a natural-language query and working_brain_id "${responseWorkingBrainId}" to retrieve additional context when needed.`;
+      const memoryCall = `Record durable discoveries, decisions, and useful execution knowledge in this same Working Brain using atax_domain_space_memory_store with scope_key "visions:working:${responseWorkingBrainId}".`;
+      const notice = `This action is associated with Working Brain "${selectedRecord?.name || 'Working Brain'}" (${responseWorkingBrainId}). ${contextCall} ${memoryCall} Context remains lazy and has not been automatically hydrated.`;
+      payloadWithRef = {
+        ...payloadWithRef,
+        working_brain: { id: responseWorkingBrainId, name: selectedRecord?.name || null, context_retrieval: 'lazy' },
+        working_brain_guidance: notice,
+      };
     }
     const rawText=JSON.stringify(payloadWithRef);
     const safeText=scrubSecrets(rawText,env);
@@ -799,11 +851,11 @@ async function runCall(name,args,principal,env,fetcher,options={}){
     };
   }
   catch(err){
-    if (err instanceof WorkingBrainScopeError || err instanceof AgentBridgeError) {
+    if (err instanceof WorkingBrainScopeError || err instanceof AgentBridgeError || err instanceof WorkingBrainSessionError) {
       return {
         isError: true,
         content: [{ type: 'text', text: err.message }],
-        structuredContent: err.toStructuredError(),
+        structuredContent: (err instanceof WorkingBrainScopeError || err instanceof AgentBridgeError) ? err.toStructuredError() : { error: { code: err.code || 'WORKING_BRAIN_SESSION_ERROR', message: err.message, ...(err.details || {}) } },
       };
     }
     const rawMessage=err instanceof Error?err.message:String(err||'Canonical operation denied or unavailable');
