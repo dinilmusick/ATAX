@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { inspectSupabaseConnection, sanitizeVaultMessage } from './supabaseVault.ts';
 import { computeFleetBalanceSummary } from './ataxWorkerBalancer.ts';
 import { listInferenceModels } from '../tools/atax-mcp/provider-adapters.mjs';
-import { buildUnifiedAccounts, isOwnerPrincipal } from '../tools/atax-mcp/provider-accounts.mjs';
+import { buildUnifiedAccounts, isOwnerPrincipal, resolveUnifiedCredential } from '../tools/atax-mcp/provider-accounts.mjs';
 import { loadMcpRuntimeConfig } from '../tools/atax-mcp/ledger-config.mjs';
 import { INFERENCE_PROVIDER_IDS } from '../tools/atax-mcp/provider-manifests.mjs';
 import {
@@ -3227,15 +3227,23 @@ export function createSubstrateService(
     const probedProviders = new Set<string>();
     const failures:any[] = [];
     const settled = await Promise.allSettled(
-      inference.map(async (account:any) => ({
-        account,
-        result: await listInferenceModels({
-          provider:String(account.provider),
-          alias:String(account.alias),
-          token:String(account.token),
-          metadata:account.metadata || {},
-        }),
-      }))
+      inference.map(async (account:any) => {
+        const resolved = resolveUnifiedCredential(
+          runtimeEnv,
+          principal,
+          String(account.provider),
+          String(account.alias),
+        );
+        return {
+          account,
+          result: await listInferenceModels({
+            provider:String(account.provider),
+            alias:String(account.alias),
+            token:String(resolved.token || ''),
+            metadata:(resolved.metadata as Record<string, unknown>) || account.metadata || {},
+          }),
+        };
+      })
     );
     for (const item of settled) {
       if (item.status === 'rejected') {
