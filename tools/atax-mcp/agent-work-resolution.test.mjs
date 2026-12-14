@@ -496,6 +496,7 @@ test('11. request continuation restores durable work lineage across independent 
   const session2 = await ataxRequest({
     intent: 'Resume audio DSP work',
     mode: 'continue',
+    working_brain_id: audioWb.id,
     request_id: session1.request_id,
     raw_sockets: [],
     graph_nodes: graphNodes,
@@ -514,6 +515,7 @@ test('11. request continuation restores durable work lineage across independent 
   await assert.rejects(() => ataxRequest({
     intent: 'Hijack session',
     mode: 'continue',
+    working_brain_id: audioWb.id,
     request_id: session1.request_id,
     principal: PRINCIPAL_B,
     env: sharedEnv,
@@ -522,11 +524,14 @@ test('11. request continuation restores durable work lineage across independent 
 
 // 12. Evidence and independent verification
 test('12. execution commit records non-self-verified evidence and atax_request_commit enforces independent verification', async () => {
+  resetVisualState('all');
+  const wb = createWorkingBrain({ name: 'Evidence Test Brain', description: 'Evidence fixture' }).workingBrain;
   const { graphNodes } = buildSampleHierarchy();
   const sharedEnv = { __forceEnvContextStore: true };
 
   const req = await ataxRequest({
     intent: 'Execute and verify biquad task',
+    working_brain_id: wb.id,
     mode: 'work',
     agent_profile: STRONG_AGENT,
     raw_sockets: [],
@@ -539,6 +544,7 @@ test('12. execution commit records non-self-verified evidence and atax_request_c
   // Self-verification is rejected
   await assert.rejects(() => ataxRequestCommit({
     request_id: req.request_id,
+    working_brain_id: wb.id,
     socket_id: req.work_resolution.recommended_candidate.socket_id,
     socket_type: req.work_resolution.recommended_candidate.socket_type,
     execution: { executed_by: 'agent-executor-1', status: 'completed' },
@@ -551,6 +557,7 @@ test('12. execution commit records non-self-verified evidence and atax_request_c
   // Independent verifier succeeds and links full lineage
   const committed = await ataxRequestCommit({
     request_id: req.request_id,
+    working_brain_id: wb.id,
     socket_id: req.work_resolution.recommended_candidate.socket_id,
     socket_type: req.work_resolution.recommended_candidate.socket_type,
     execution: { executed_by: 'agent-executor-1', status: 'completed' },
@@ -598,9 +605,12 @@ test('14. hydrate/inspect never invoke WorkSocket discovery and existing 7 MCP m
     },
   };
 
+  resetVisualState('all');
+  const wb14 = createWorkingBrain({ name: 'Hydrate Test Brain', description: 'Hydrate fixture' }).workingBrain;
   const hydrated = await ataxRequest({
     intent: 'Hydrate context only',
     mode: 'hydrate',
+    working_brain_id: wb14.id,
     principal: PRINCIPAL_A,
     db: mockDb,
     env: sharedEnv,
@@ -613,6 +623,7 @@ test('14. hydrate/inspect never invoke WorkSocket discovery and existing 7 MCP m
   const inspected = await ataxRequest({
     intent: 'Inspect context only',
     mode: 'inspect',
+    working_brain_id: wb14.id,
     principal: PRINCIPAL_A,
     db: mockDb,
     env: sharedEnv,
