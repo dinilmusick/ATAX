@@ -52,6 +52,7 @@ export function normalizeWorkingBrainAgentRouteInput(input = {}) {
     candidateWorkingBrainIds: [...new Set(ids.map(id => id.trim()))],
     createIfNoMatch: mode === 'create_or_select',
     requestScoped: true,
+    sessionScoped: true,
     mutateGlobalSelection: false,
   };
 }
@@ -76,6 +77,7 @@ export function validateWorkingBrainAgentRouteResult(result) {
   return {
     ...result,
     requestScoped: true,
+    sessionScoped: true,
     mutateGlobalSelection: false,
   };
 }
