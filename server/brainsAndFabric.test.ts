@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeSemanticFabricDistortion,
@@ -13,6 +13,7 @@ import {
 } from '../src/utils/domainSpace.ts';
 import {
   createBrain,
+  createWorkingBrain,
   breakProximityEdge,
   deleteBrain,
   deleteCustomEdge,
@@ -45,6 +46,17 @@ import {
 import { buildCortexContextPush } from '../tools/atax-mcp/preemptive-guidance.mjs';
 import { dispatchDomainSpaceRequest } from './domainSpaceService.ts';
 import { ATAX_MODULES } from '../shared/atax-module-registry.mjs';
+
+let workingBrainFixtureIndex = 0;
+let testWorkingBrainId = '';
+beforeEach(() => {
+  const created = createWorkingBrain({
+    name: `Explicit Fabric Test Working Brain ${++workingBrainFixtureIndex}`,
+    description: 'Per-test explicit Working Brain fixture',
+  });
+  testWorkingBrainId = created.workingBrain.id;
+});
+
 
 test('Module registry renames Visions tab label to Brains while keeping fixed 7-endpoint MCP surface', () => {
   assert.equal(ATAX_MODULES.length, 7);
@@ -589,8 +601,8 @@ test('Explicit breaking & restoring of proximity connections works via MCP visua
 
 
 test('Working Brain MCP semantic space: creating a Vision immediately binds matching Capabilities & Memories, voluntary wires pull distant nodes/tags closer in 64D & 2D, and _cortex injects full Working Brain context', () => {
-  ejectWorkingBrain({ skipArchive: true, nextName: 'Test Working Brain' });
-  const wbScope = resolveBrainScopeKey('working');
+  ejectWorkingBrain({ workingBrainId: testWorkingBrainId, skipArchive: true, nextName: 'Test Working Brain' });
+  const wbScope = getWorkingBrain(testWorkingBrainId).scopeKey;
   assert.ok(wbScope.startsWith('visions:working:'), `expected working brain scope, got ${wbScope}`);
 
   const dogCap = createCapabilityInStore({
@@ -706,10 +718,10 @@ test('Working Brain MCP semantic space: creating a Vision immediately binds matc
     assert.ok(distVisionFinanceAfter < distVisionFinanceBefore, `expected wired sticky note to move closer (${distVisionFinanceBefore} -> ${distVisionFinanceAfter})`);
 
     // 3. Focal-viewport Working Brain context injection into _cortex.workingBrain
-    const jumped = jumpWorkingBrainViewport({ nodeId: dogVision.id, targetId: dogVision.id, query: 'Dog Companion App' }, { persist: false });
-    const wbViewport = jumped.viewport || getWorkingBrainViewport({ persist: false });
+    const jumped = jumpWorkingBrainViewport({ nodeId: dogVision.id, targetId: dogVision.id, query: 'Dog Companion App' }, { workingBrainId: testWorkingBrainId, persist: false });
+    const wbViewport = jumped.viewport || getWorkingBrainViewport({ workingBrainId: testWorkingBrainId, persist: false });
     const cortex = buildCortexContextPush('atax_visual_domain_node_create', { title: 'Dog Companion App' }, {
-      workingBrain: getWorkingBrain(),
+      workingBrain: getWorkingBrain(testWorkingBrainId),
       viewportContext: wbViewport,
       brains: [],
       episodicHistoryCount: 0,
@@ -724,12 +736,12 @@ test('Working Brain MCP semantic space: creating a Vision immediately binds matc
   } finally {
     deleteCapabilityFromStore('test-dog-trainer');
     deleteCapabilityFromStore('test-k8s-deployer');
-    ejectWorkingBrain({ skipArchive: true });
+    ejectWorkingBrain({ workingBrainId: testWorkingBrainId, skipArchive: true });
   }
 });
 
 test('3-level hierarchy: Vision inner space scopes capabilities/notes & seeds parent tag distortion; Goal task space uses plain graph', () => {
-  const wb = getWorkingBrain();
+  const wb = getWorkingBrain(testWorkingBrainId);
 
   // Register two capabilities: one matching Vision tags ("canine"), one unrelated ("astrophysics")
   const caps = [
