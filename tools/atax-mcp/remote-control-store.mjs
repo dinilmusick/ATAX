@@ -38,9 +38,14 @@ import {
 const MAX_APP_LOG_ENTRIES = 200;
 const MAX_APP_LOG_CHARS = 4096;
 export const REMOTE_MESSAGE_TTL_DAYS = 30;
+export const GROUP_CHANNEL_PREFIX = 'grp_';
 const REMOTE_MESSAGE_TTL_MS = REMOTE_MESSAGE_TTL_DAYS * 24 * 60 * 60 * 1000;
 const MAX_REMOTE_MESSAGE_BODY_CHARS = 8000;
 const ALLOWED_MESSAGE_SENDERS = new Set(['mcp_agent', 'device_user', 'owner']);
+
+export function isGroupChannelId(channelId) {
+  return typeof channelId === 'string' && channelId.startsWith(GROUP_CHANNEL_PREFIX) && isValidWorkerId(channelId);
+}
 
 const fallbackControlMemory = {
   configs: new Map(),
@@ -53,7 +58,8 @@ const fallbackControlMemory = {
   androidInstallQueue: new Map(), // workerId -> array of pending APK install prompts
   androidCommands: new Map(), // commandId -> row
   androidCapabilities: new Map(), // workerId -> capability row
-  messages: new Map(), // workerId -> array of 30-day rolling messages
+  messages: new Map(), // workerId or grp_* -> array of 30-day rolling messages
+  chatGroups: new Map(), // groupId -> chat group row
   gatewayPending: new Map(), // requestId -> { resolve, reject, timer, workerId, appId }
   lbCursors: new Map(), // appId -> integer
   listeners: new Set(),
@@ -75,6 +81,7 @@ function getControlMemory(env) {
         androidCommands: new Map(),
         androidCapabilities: new Map(),
         messages: new Map(),
+        chatGroups: new Map(),
         gatewayPending: new Map(),
         lbCursors: new Map(),
       };
@@ -162,9 +169,12 @@ function normalizeRemoteMessageRow(row) {
   if (!row) return null;
   const metadata = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
   const contentFormat = normalizeMessageContentFormat(row.content_format || row.contentFormat, metadata);
+  const channelId = row.worker_id || row.workerId;
   return {
     id: row.id,
-    workerId: row.worker_id || row.workerId,
+    workerId: channelId,
+    channelId,
+    isGroup: isGroupChannelId(channelId),
     senderType: row.sender_type || row.senderType || 'mcp_agent',
     senderLabel: row.sender_label || row.senderLabel || '',
     body: row.body || '',
@@ -172,6 +182,35 @@ function normalizeRemoteMessageRow(row) {
     metadata: { ...metadata, contentFormat },
     createdAt: row.created_at || row.createdAt || null,
     expiresAt: row.expires_at || row.expiresAt || null,
+  };
+}
+
+function normalizeMemberWorkerIds(input) {
+  if (!Array.isArray(input)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const raw of input) {
+    const clean = String(raw || '').trim();
+    if (!clean || seen.has(clean) || !isValidWorkerId(clean) || isGroupChannelId(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= 100) break;
+  }
+  return out;
+}
+
+function normalizeChatGroupRow(row) {
+  if (!row) return null;
+  return {
+    groupId: row.group_id || row.groupId,
+    name: String(row.name || '').trim(),
+    description: String(row.description || ''),
+    topic: String(row.topic || ''),
+    memberWorkerIds: normalizeMemberWorkerIds(row.member_worker_ids || row.memberWorkerIds || []),
+    createdBy: String(row.created_by || row.createdBy || 'owner'),
+    metadata: row.metadata && typeof row.metadata === 'object' && !Array.isArray(row.metadata) ? row.metadata : {},
+    createdAt: row.created_at || row.createdAt || null,
+    updatedAt: row.updated_at || row.updatedAt || null,
   };
 }
 
@@ -1456,6 +1495,190 @@ export function createRemoteControlStore(env = {}, fetcher = fetch) {
       );
       const saved = Array.isArray(patched) ? patched[0] || { ...current, metadata: nextMetadata } : patched || { ...current, metadata: nextMetadata };
       return normalizeRemoteMessageRow(saved);
+    },
+
+    // -------------------------------------------------------------------------
+    // Group Chats / Channels (Slack-like Multi-Remote + Multi-Model Channels)
+    // -------------------------------------------------------------------------
+
+    async createChatGroup({
+      groupId = null,
+      name = '',
+      description = '',
+      topic = '',
+      memberWorkerIds = [],
+      createdBy = 'owner',
+      metadata = {},
+    } = {}) {
+      const cleanName = String(name || '').trim().slice(0, 120);
+      if (!cleanName) {
+        throw Object.assign(new Error('Group chat name is required'), { status: 400 });
+      }
+      let resolvedId = groupId ? String(groupId).trim() : randomId('grp');
+      if (!resolvedId.startsWith(GROUP_CHANNEL_PREFIX)) {
+        resolvedId = `${GROUP_CHANNEL_PREFIX}${resolvedId}`;
+      }
+      if (!isValidWorkerId(resolvedId)) {
+        throw Object.assign(new Error('Invalid groupId format'), { status: 400 });
+      }
+      const members = normalizeMemberWorkerIds(memberWorkerIds);
+      const ts = nowIso();
+      const row = {
+        group_id: resolvedId,
+        name: cleanName,
+        description: String(description || '').trim().slice(0, 500),
+        topic: String(topic || '').trim().slice(0, 240),
+        member_worker_ids: members,
+        created_by: String(createdBy || 'owner').trim().slice(0, 120),
+        metadata: metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata : {},
+        created_at: ts,
+        updated_at: ts,
+      };
+      if (!cfg) {
+        if (!mem.chatGroups) mem.chatGroups = new Map();
+        mem.chatGroups.set(resolvedId, row);
+        emitEvent(mem, {
+          table: 'atax_remote_chat_groups',
+          eventType: 'INSERT',
+          record: row,
+          commitTimestamp: ts,
+        });
+        return normalizeChatGroupRow(row);
+      }
+      const inserted = await sbRequest(cfg, fetcher, 'atax_remote_chat_groups', {
+        method: 'POST',
+        prefer: 'return=representation',
+        body: row,
+      });
+      const saved = Array.isArray(inserted) ? inserted[0] || row : inserted || row;
+      return normalizeChatGroupRow(saved);
+    },
+
+    async listChatGroups({ memberWorkerId = null, limit = 100 } = {}) {
+      const cap = Math.max(1, Math.min(200, Number(limit) || 100));
+      const cleanMember = memberWorkerId ? String(memberWorkerId).trim() : null;
+      if (!cfg) {
+        const all = Array.from((mem.chatGroups || new Map()).values());
+        const filtered = cleanMember
+          ? all.filter((g) => Array.isArray(g.member_worker_ids) && g.member_worker_ids.includes(cleanMember))
+          : all;
+        filtered.sort((a, b) => Date.parse(b.updated_at || 0) - Date.parse(a.updated_at || 0));
+        return filtered.slice(0, cap).map(normalizeChatGroupRow);
+      }
+      let query = `atax_remote_chat_groups?order=updated_at.desc&limit=${cap}`;
+      if (cleanMember) {
+        query = `atax_remote_chat_groups?member_worker_ids=cs.${encodeURIComponent(`{${cleanMember}}`)}&order=updated_at.desc&limit=${cap}`;
+      }
+      try {
+        const rows = await sbRequest(cfg, fetcher, query);
+        return (Array.isArray(rows) ? rows : []).map(normalizeChatGroupRow);
+      } catch (err) {
+        if (err?.status === 404) return [];
+        throw err;
+      }
+    },
+
+    async getChatGroup(groupId) {
+      const cleanId = String(groupId || '').trim();
+      if (!isGroupChannelId(cleanId)) {
+        throw Object.assign(new Error('Invalid groupId (must start with grp_)'), { status: 400 });
+      }
+      if (!cfg) {
+        const row = mem.chatGroups?.get(cleanId) || null;
+        return normalizeChatGroupRow(row);
+      }
+      const rows = await sbRequest(
+        cfg,
+        fetcher,
+        `atax_remote_chat_groups?group_id=eq.${encodeURIComponent(cleanId)}&limit=1`
+      );
+      const row = Array.isArray(rows) ? rows[0] || null : null;
+      return normalizeChatGroupRow(row);
+    },
+
+    async updateChatGroup(
+      groupId,
+      { name, description, topic, memberWorkerIds, addWorkerIds, removeWorkerIds, metadata } = {}
+    ) {
+      const existing = await this.getChatGroup(groupId);
+      if (!existing) {
+        throw Object.assign(new Error(`Chat group "${groupId}" not found`), { status: 404 });
+      }
+      let nextMembers = [...existing.memberWorkerIds];
+      if (Array.isArray(memberWorkerIds)) {
+        nextMembers = normalizeMemberWorkerIds(memberWorkerIds);
+      }
+      if (Array.isArray(addWorkerIds) && addWorkerIds.length > 0) {
+        nextMembers = normalizeMemberWorkerIds([...nextMembers, ...addWorkerIds]);
+      }
+      if (Array.isArray(removeWorkerIds) && removeWorkerIds.length > 0) {
+        const dropSet = new Set(removeWorkerIds.map((w) => String(w || '').trim()));
+        nextMembers = nextMembers.filter((w) => !dropSet.has(w));
+      }
+      const ts = nowIso();
+      const nextName =
+        name !== undefined ? String(name || '').trim().slice(0, 120) : existing.name;
+      if (!nextName) {
+        throw Object.assign(new Error('Group chat name cannot be empty'), { status: 400 });
+      }
+      const patch = {
+        name: nextName,
+        description: description !== undefined ? String(description || '').trim().slice(0, 500) : existing.description,
+        topic: topic !== undefined ? String(topic || '').trim().slice(0, 240) : existing.topic,
+        member_worker_ids: nextMembers,
+        metadata:
+          metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+            ? { ...existing.metadata, ...metadata }
+            : existing.metadata,
+        updated_at: ts,
+      };
+      if (!cfg) {
+        const updatedRow = {
+          group_id: existing.groupId,
+          created_by: existing.createdBy,
+          created_at: existing.createdAt,
+          ...patch,
+        };
+        mem.chatGroups.set(existing.groupId, updatedRow);
+        emitEvent(mem, {
+          table: 'atax_remote_chat_groups',
+          eventType: 'UPDATE',
+          record: updatedRow,
+          commitTimestamp: ts,
+        });
+        return normalizeChatGroupRow(updatedRow);
+      }
+      const rows = await sbRequest(
+        cfg,
+        fetcher,
+        `atax_remote_chat_groups?group_id=eq.${encodeURIComponent(existing.groupId)}`,
+        {
+          method: 'PATCH',
+          prefer: 'return=representation',
+          body: patch,
+        }
+      );
+      const saved = Array.isArray(rows) && rows[0] ? rows[0] : { group_id: existing.groupId, ...patch };
+      return normalizeChatGroupRow(saved);
+    },
+
+    async deleteChatGroup(groupId) {
+      const cleanId = String(groupId || '').trim();
+      if (!isGroupChannelId(cleanId)) {
+        throw Object.assign(new Error('Invalid groupId (must start with grp_)'), { status: 400 });
+      }
+      if (!cfg) {
+        const existed = Boolean(mem.chatGroups?.delete(cleanId));
+        mem.messages.delete(cleanId);
+        return { ok: true, deleted: existed, groupId: cleanId };
+      }
+      await sbRequest(
+        cfg,
+        fetcher,
+        `atax_remote_chat_groups?group_id=eq.${encodeURIComponent(cleanId)}`,
+        { method: 'DELETE' }
+      );
+      return { ok: true, deleted: true, groupId: cleanId };
     },
 
     // -------------------------------------------------------------------------
