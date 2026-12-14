@@ -119,22 +119,16 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
     return () => window.removeEventListener('focus', refreshOnFocus);
   }, [loadBrains]);
 
+  // This is a local UI view choice only. Working Brains are independent peers;
+  // there is no globally active/authoritative Working Brain to mutate.
   const handleSelectWorkingBrain = async (workingBrainId: string) => {
-    setError(null);
-    try {
-      const res = await fetch('/api/domain-space/brains/working/select', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ workingBrain: workingBrainId }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.error || 'Failed to select Working Brain');
-      if (data?.workingBrain) setWorkingBrain(data.workingBrain);
-      if (Array.isArray(data?.workingBrains)) setWorkingBrains(data.workingBrains);
-      else void loadBrains();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to select Working Brain');
+    const selected = workingBrains.find((brain) => brain.id === workingBrainId);
+    if (!selected) {
+      setError('Working Brain is no longer in the current collection. Refresh and try again.');
+      return;
     }
+    setWorkingBrain(selected);
+    setError(null);
   };
 
   const handleCreateWorkingBrain = async (input: { name: string; description: string }) => {
