@@ -152,7 +152,7 @@ test('Cloudflare Workers AI native binding is available without an API token',as
   assert.equal(out.providerId,'cloudflare');
   assert.equal(out.text,'Workers AI binding ok');
   assert.equal(calls.length,1);
-  assert.equal(calls[0].model,'@cf/meta/llama-3.1-8b-instruct');
+  assert.equal(calls[0].model,'@cf/zai-org/glm-4.7-flash');
   assert.equal(out.quotaUnit,'neurons');
   assert.equal(out.quotaUsage,null);
   resetAccountUsage();
@@ -179,6 +179,7 @@ test('Cloudflare Workers AI REST path uses account ID and scoped token',async()=
   assert.equal(out.text,'Workers AI REST ok');
   assert.equal(request.url,'https://api.cloudflare.com/client/v4/accounts/cf-account-123/ai/v1/chat/completions');
   assert.equal(request.headers.authorization,'Bearer cf-secret-token');
+  assert.equal(request.headers['cf-aig-gateway-id'],'default');
   assert.equal(JSON.stringify(out).includes('cf-secret-token'),false);
   resetAccountUsage();
 });
