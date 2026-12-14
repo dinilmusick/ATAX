@@ -646,7 +646,7 @@ app.post('/api/substrate/intelligence-models/refresh', async (_req, res) => {
   try {
     const hydratedEnv = await loadMcpRuntimeConfig(process.env as Record<string, string | undefined>).catch(() => process.env) as Record<string, string | undefined>;
     const mergedEnv = { ...(process.env as Record<string, string | undefined>), ...hydratedEnv };
-    res.json(await createSupabaseSubstrateService(mergedEnv).refreshInferenceModelCatalog());
+    res.json(await createSubstrateService(mergedEnv).refreshInferenceModelCatalog());
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unable to refresh inference model catalog.';
     const status = message.includes('required for live inference') || message.includes('not authorized') ? 403 : 502;
