@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import { createHandler as createRuntimeHandler } from './worker.mjs';
+import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 
 const issuer = 'https://issuer.example/oauth';
 const resource = 'https://atax.example/mcp';
@@ -61,12 +62,17 @@ test('ATAX MCP branch create/delete, PR list/merge, and file delete', async () =
     throw new Error('Unexpected URL: ' + url);
   };
 
-  const handler = createRuntimeHandler(fetcher, async (e) => ({ ...e, __ledgerDb: { rpc: async () => ({ ok: true }) } }));
+  const handler = (() => {
+    const handleSessionRpc = createSessionBindingRpcHandler();
+    const ledger = { rpc: async (n, p = {}) => { const o = handleSessionRpc(n, p); return o.handled ? o.value : { ok: true }; } };
+    return createRuntimeHandler(fetcher, async (e) => ({ ...e, __ledgerDb: ledger }));
+  })();
   const callTool = async (name, args) => {
     const tok = await makeJwt('owner-1');
+    await ensureTestWorkingBrainSession(handler, env, { token: tok, sessionId: 'gh-bpr-1', workspaceName: 'GitHub BPR Workspace', url: resource });
     const req = new Request(resource, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok, 'Mcp-Session-Id': 'gh-bpr-1' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
     });
     return (await handler(req, env)).json();
@@ -113,11 +119,16 @@ test('ATAX MCP PR merge falls back to branch merge on 403/405', async () => {
     throw new Error('Unexpected URL: ' + url);
   };
 
-  const handler = createRuntimeHandler(fetcher, async (e) => ({ ...e, __ledgerDb: { rpc: async () => ({ ok: true }) } }));
+  const handler = (() => {
+    const handleSessionRpc = createSessionBindingRpcHandler();
+    const ledger = { rpc: async (n, p = {}) => { const o = handleSessionRpc(n, p); return o.handled ? o.value : { ok: true }; } };
+    return createRuntimeHandler(fetcher, async (e) => ({ ...e, __ledgerDb: ledger }));
+  })();
   const tok = await makeJwt('owner-1');
+  await ensureTestWorkingBrainSession(handler, env, { token: tok, sessionId: 'gh-bpr-1', workspaceName: 'GitHub BPR Workspace', url: resource });
   const req = new Request(resource, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok },
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok, 'Mcp-Session-Id': 'gh-bpr-1' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'atax_github_pull_request_merge', arguments: { repository: 'dinilmusick/Aiko', pull_number: 12, sha: headSha } } }),
   });
   const res = await (await handler(req, env)).json();
@@ -165,11 +176,16 @@ test('ATAX MCP branch merge resolves 409 conflicts with 2-parent Git Data commit
     throw new Error('Unexpected URL: ' + url);
   };
 
-  const handler = createRuntimeHandler(fetcher, async (e) => ({ ...e, __ledgerDb: { rpc: async () => ({ ok: true }) } }));
+  const handler = (() => {
+    const handleSessionRpc = createSessionBindingRpcHandler();
+    const ledger = { rpc: async (n, p = {}) => { const o = handleSessionRpc(n, p); return o.handled ? o.value : { ok: true }; } };
+    return createRuntimeHandler(fetcher, async (e) => ({ ...e, __ledgerDb: ledger }));
+  })();
   const tok = await makeJwt('owner-1');
+  await ensureTestWorkingBrainSession(handler, env, { token: tok, sessionId: 'gh-bpr-1', workspaceName: 'GitHub BPR Workspace', url: resource });
   const req = new Request(resource, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok },
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok, 'Mcp-Session-Id': 'gh-bpr-1' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'atax_github_branch_merge', arguments: { repository: 'dinilmusick/Aiko', base: 'feat/x', head: 'main', resolved_files: { 'package.json': '{"name":"aiko"}\n' } } } }),
   });
   const res = await (await handler(req, env)).json();
@@ -200,12 +216,17 @@ test('ATAX MCP file patch applies unique edits and rejects missing or ambiguous 
     throw new Error('Unexpected URL: ' + url);
   };
 
-  const handler = createRuntimeHandler(fetcher, async (e) => ({ ...e, __ledgerDb: { rpc: async () => ({ ok: true }) } }));
+  const handler = (() => {
+    const handleSessionRpc = createSessionBindingRpcHandler();
+    const ledger = { rpc: async (n, p = {}) => { const o = handleSessionRpc(n, p); return o.handled ? o.value : { ok: true }; } };
+    return createRuntimeHandler(fetcher, async (e) => ({ ...e, __ledgerDb: ledger }));
+  })();
   const callPatch = async (edits) => {
     const tok = await makeJwt('owner-1');
+    await ensureTestWorkingBrainSession(handler, env, { token: tok, sessionId: 'gh-bpr-1', workspaceName: 'GitHub BPR Workspace', url: resource });
     const req = new Request(resource, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok },
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok, 'Mcp-Session-Id': 'gh-bpr-1' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'atax_github_file_patch', arguments: { repository: 'dinilmusick/Aiko', path: 'package-lock.json', branch: 'feat/x', message: 'chore: patch lockfile', edits } } }),
     });
     return (await handler(req, env)).json();
