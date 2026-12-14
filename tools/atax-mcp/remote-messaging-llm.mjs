@@ -1035,7 +1035,7 @@ function extractRpcToolResultText(rpcReply) {
     : serialized;
 }
 
-function buildRichChatSystemPrompt(
+export function buildRichChatSystemPrompt(
   model,
   contextWindow,
   { groupInfo = null, mentionedEntities = [], mcpTools = [] } = {}
@@ -1052,7 +1052,10 @@ function buildRichChatSystemPrompt(
   }
   if (Array.isArray(mentionedEntities) && mentionedEntities.length > 0) {
     lines.push(
-      `The message references ${mentionedEntities.length} ATAX workspace entity/entities (Brains, Visions, Goals, or Tasks). Use their attached context directly in your answer.`
+      `The message references ${mentionedEntities.length} ATAX workspace entity/entities (Brains, Visions, Goals, or Tasks). Treat their exact IDs, handles, node keys, titles, and descriptions in the user message as authoritative references; do not silently drop or replace them.`
+    );
+    lines.push(
+      'Resolve the referenced entities through the live ATAX MCP tools when their full graph or workspace content is needed. A mention summary is a pointer, not a substitute for reading the referenced entity.'
     );
   }
   if (Array.isArray(mcpTools) && mcpTools.length > 0) {
@@ -1060,6 +1063,8 @@ function buildRichChatSystemPrompt(
       '',
       'ATAX MCP Tool Access (Live Canonical Pipeline):',
       'You have direct access to the exact same ATAX MCP module tools as an external MCP client. Whenever the user asks about Brains, Visions, Goals, Tasks, Sticky Notes, WorkSockets, Workers, Models, Skills, Workflows, Accounts, or Settings, CALL the appropriate ATAX MCP tool instead of guessing or saying you cannot access ATAX:',
+      'MANDATORY SESSION BOOTSTRAP — before any context-bearing or operational tool call, call atax_session_brain_options, inspect the available Working Brains, then call atax_session_brain_select with exactly one existing working_brain_id or a create object. Prefer reusing the most relevant existing Working Brain; create a new topic-specific Working Brain only when none is suitable. Never assume a default or infer a global active Working Brain. This selection is scoped to your own chat MCP session.',
+      'If a referenced Brain is a Working Brain (subkind=working), select that exact Working Brain for this chat session. If a referenced Brain is a Persistent Brain (subkind=long_term), select a suitable Working Brain first, then use the live visions tools to mount/reference that exact Persistent Brain in the selected workspace. Resolve each #vision, #goal, and #task by its exact entity ID or node key using the available graph/read operations. Do not treat a display name alone as an entity identifier.',
       ...mcpTools.map((t) => `- ${t.name}: ${t.description}`),
       'Each module tool takes `{ "operation": "<op_name>", "input": { ... } }`. Useful starting operations:',
       '- Brains & Visions (`atax_module_visions`): `state.get`, `operations.list`, `atax_visual_brain_list`, `atax_visual_brain_working_list`, `atax_visual_brain_viewport_get`, `atax_query_graph`, `atax_domain_space_search`',
