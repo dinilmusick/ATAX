@@ -15,6 +15,16 @@ const ALIAS = /^[A-Z][A-Z0-9_]{0,47}$/;
 const MODEL_ID = /^[A-Za-z0-9._:/-]{1,128}$/;
 
 export const AI_PROVIDER_ENDPOINTS = Object.freeze({
+  cloudflare: {
+    name: 'Cloudflare Workers AI',
+    defaultModel: '@cf/meta/llama-3.1-8b-instruct',
+    apiKeyUrl: 'https://dash.cloudflare.com/?to=/:account/ai/workers-ai',
+    format: 'cloudflare',
+    isFreeTier: true,
+    quotaUnit: 'neurons',
+    quotaWindow: 'daily',
+    quotaNotes: 'Workers AI quota is measured in neurons; allocation and model availability depend on the current Cloudflare plan.',
+  },
   google: {
     name: 'Google AI Studio',
     defaultModel: 'gemini-2.5-flash',
@@ -147,6 +157,17 @@ export function configuredInferenceAccounts(env, providerId) {
       modelIds: Array.isArray(item.modelIds) ? item.modelIds.filter(x => typeof x === 'string') : undefined,
     });
   }
+  if (providerId === 'cloudflare' && typeof env?.AI?.run === 'function' && !accounts.has('WORKERS_AI')) {
+    accounts.set('WORKERS_AI', {
+      providerId,
+      alias: 'WORKERS_AI',
+      token: null,
+      weight: 1,
+      remainingFraction: null,
+      enabled: true,
+      source: 'workers_ai_binding',
+    });
+  }
   for (const key of Object.keys(env || {})) {
     if (!key.startsWith(prefix)) continue;
     const alias = key.slice(prefix.length);
@@ -182,6 +203,9 @@ export function listInferenceProviders(env, principal) {
       defaultModel: meta.defaultModel,
       apiKeyUrl: meta.apiKeyUrl,
       isFreeTier: meta.isFreeTier,
+      ...(meta.quotaUnit ? { quotaUnit: meta.quotaUnit } : {}),
+      ...(meta.quotaWindow ? { quotaWindow: meta.quotaWindow } : {}),
+      ...(meta.quotaNotes ? { quotaNotes: meta.quotaNotes } : {}),
       aliases,
       accounts: aliases.map((alias) => {
         const stats = getAccountUsage(providerId, alias);
@@ -272,11 +296,42 @@ async function recordInferenceCapacity(db, result, triggerId = null, workerId = 
   }
 }
 
-async function callInferenceProvider(candidate, { prompt, system, model, temperature, maxTokens }, fetcher) {
+async function callInferenceProvider(candidate, { prompt, system, model, temperature, maxTokens }, fetcher, env = {}) {
   const spec = AI_PROVIDER_ENDPOINTS[candidate.providerId];
   if (!spec) throw new Error('Unsupported AI inference provider');
   const targetModel = model || spec.defaultModel;
   if (!MODEL_ID.test(targetModel)) throw new Error('Invalid model identifier');
+
+  if (spec.format === 'cloudflare' && candidate.source === 'workers_ai_binding') {
+    if (typeof env?.AI?.run !== 'function') throw new Error('Cloudflare Workers AI binding is unavailable.');
+    const messages = [];
+    if (system) messages.push({ role: 'system', content: system });
+    messages.push({ role: 'user', content: prompt });
+    const result = await env.AI.run(targetModel, {
+      messages,
+      ...(temperature !== undefined ? { temperature } : {}),
+      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+    });
+    const text = typeof result === 'string'
+      ? result
+      : String(result?.response ?? result?.result?.response ?? result?.generated_text ?? '');
+    if (!text) throw new Error('Cloudflare Workers AI binding returned an empty completion.');
+    return {
+      providerId: candidate.providerId,
+      alias: candidate.alias,
+      model: targetModel,
+      text: text.slice(0, 65536),
+      ok: true,
+      httpStatus: 200,
+      rateLimited: false,
+      inputTokens: Number.isFinite(result?.usage?.prompt_tokens) ? result.usage.prompt_tokens : null,
+      outputTokens: Number.isFinite(result?.usage?.completion_tokens) ? result.usage.completion_tokens : null,
+      quotaUnit: 'neurons',
+      quotaUsage: null,
+      quotaRemaining: null,
+      quotaResetAt: null,
+    };
+  }
 
   let url;
   const headers = {
@@ -286,7 +341,22 @@ async function callInferenceProvider(candidate, { prompt, system, model, tempera
   };
   let body;
 
-  if (spec.format === 'google') {
+  if (spec.format === 'cloudflare') {
+    const accountId = String(env?.CLOUDFLARE_ACCOUNT_ID || env?.CF_ACCOUNT_ID || '').trim();
+    if (!accountId) throw new Error('CLOUDFLARE_ACCOUNT_ID is required for the Cloudflare REST inference path.');
+    if (!candidate.token) throw new Error('A Cloudflare API token is required when the native AI binding is unavailable.');
+    url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/v1/chat/completions`;
+    headers.authorization = 'Bearer ' + candidate.token;
+    const messages = [];
+    if (system) messages.push({ role: 'system', content: system });
+    messages.push({ role: 'user', content: prompt });
+    body = {
+      model: targetModel,
+      messages,
+      ...(temperature !== undefined ? { temperature } : {}),
+      ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+    };
+  } else if (spec.format === 'google') {
     url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent`;
     headers['x-goog-api-key'] = candidate.token;
     body = {
@@ -418,7 +488,7 @@ export async function executeWeightedInference(args, principal, env, fetcher, db
   let lastError = null;
   for (const candidate of ordered) {
     try {
-      const result = await callInferenceProvider(candidate, args, fetcher);
+      const result = await callInferenceProvider(candidate, args, fetcher, env);
       recordAccountUsage(candidate.providerId, candidate.alias, { ok: true });
       await recordInferenceCapacity(db, result, triggerId, workerId, args.capacityModelId || null);
       return {
