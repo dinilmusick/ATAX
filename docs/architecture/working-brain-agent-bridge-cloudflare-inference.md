@@ -30,13 +30,13 @@ The ordinary deterministic Working Brain routing path remains available and is t
 - `src/components/BrainsView.tsx` currently hydrates and renders only a singular `workingBrain` card. The new `WorkingBrainsPanel` is a reusable foundation; integrate it into the existing page and wire it to the canonical endpoints.
 - `tools/atax-mcp/worker.mjs` registers tools from module arrays. Add the new agent bridge tools to that registry and the canonical module routing/discovery manifest.
 - `tools/atax-mcp/inference-tools.mjs` currently has nine providers and weighted account failover. Cloudflare should be added without changing existing provider semantics.
-- Open PR #1974 modifies `server/ataxInferenceTrickle.ts`, `server/supabaseSubstrate.ts`, `src/components/IntelligenceRouterView.tsx`, `src/components/settings/ProvidersAccountsView.tsx`, and related readiness files. This PR intentionally branches from `main` and does not include or alter PR #1974.
+- Open PR #1974 modifies `server/ataxInferenceTrickle.ts`, `server/supabaseSubstrate.ts`, `src/components/IntelligenceRouterView.tsx`, `src/components/settings/ProvidersAccountsView.tsx`, `tools/atax-mcp/inference-tools.mjs`, `tools/atax-mcp/worker.mjs`, and related readiness files. This PR intentionally branches from `main` and does not include or alter PR #1974. There are intentional overlapping edits in `inference-tools.mjs`; the handoff agent must compose both patches, preserving PR #1974's multi-message/tool-call/readiness behavior and this PR's Cloudflare provider path. The `worker.mjs` changes are in separate regions but must be merged and revalidated together.
 
 ## MCP agent bridge contract
 
 The foundational tool module defines:
 
-- `atax_agents_list`: list registered live agent sessions.
+- `atax_agent_sessions_list`: list registered live agent sessions.
 - `atax_agent_message`: message one registered agent session.
 - `atax_working_brain_route_agent`: ask an agent to recommend an existing Working Brain or propose a new one.
 
@@ -56,7 +56,7 @@ Support two execution paths under the same provider ID:
 - Native Worker binding `env.AI.run(model, input)` when available.
 - Cloudflare account REST API for external runtimes, using account ID plus a scoped API token.
 
-Use the official OpenAI-compatible chat-completions route for REST. The handoff agent must verify current model IDs, supported request fields, output shape, API token scopes, and Cloudflare's then-current pricing/quota details against official documentation before enabling production defaults. The free allocation is a daily neuron budget; it is not an unlimited or guaranteed free model tier. Do not synthesize neuron accounting from token counts. Persist only confirmed quota observations.
+Use the official OpenAI-compatible chat-completions route for REST. The REST integration uses the official OpenAI-compatible `/ai/v1/chat/completions` endpoint and optionally sends `cf-aig-gateway-id` for Workers AI and dynamic routes. The current default model is a configurable example, not a permanent catalog guarantee. Cloudflare's newer `createAI` provider in the Agents SDK also exposes AI Gateway catalog models, dynamic routes, streaming, structured outputs and agentic tool use, but it requires the Agents SDK and AI SDK peer dependencies; retain the lightweight fetch adapter unless the completed design demonstrates that those SDK features are needed. The handoff agent must verify current model IDs, supported request fields, output shape, API token scopes, and Cloudflare's then-current pricing/quota details against official documentation before enabling production defaults. The free allocation is a daily neuron budget; it is not an unlimited or guaranteed free model tier. Do not synthesize neuron accounting from token counts. Persist only confirmed quota observations.
 
 Required configuration:
 - `CLOUDFLARE_ACCOUNT_ID`
