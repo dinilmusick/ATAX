@@ -116,3 +116,36 @@ test('same owner across OAuth clients uses identical substrate identity and fenc
   const unauthorized=await (await call(await jwt({sub:'someone-else'}))).json();
   assert.equal(unauthorized.result.isError,true);
 });
+
+
+test('headerless OAuth MCP clients receive stable principal-plus-client scoped Working Brain sessions', async()=>{
+  async function callWithoutSessionHeaders(token, name, args={}) {
+    const response=await handler(new Request(resource,{
+      method:'POST',
+      headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},
+      body:JSON.stringify({jsonrpc:'2.0',id:77,method:'tools/call',params:{name,arguments:args}}),
+    }),config);
+    assert.equal(response.status,200);
+    return (await response.json()).result;
+  }
+
+  const geminiToken=await jwt({azp:'gemini-headerless-client'});
+  const before=await callWithoutSessionHeaders(geminiToken,'atax_session_brain_options');
+  assert.equal(before.isError,undefined);
+  const selected=await callWithoutSessionHeaders(geminiToken,'atax_session_brain_select',{
+    create:{name:'Gemini Headerless Session Test',description:'Verifies OAuth-derived session identity without transport headers',domain_tags:['gemini','session-bootstrap']},
+  });
+  assert.equal(selected.isError,undefined,JSON.stringify(selected));
+  const selectedText=JSON.stringify(selected);
+  const selectedId=selectedText.match(/working-[a-z0-9-]+/)?.[0];
+  assert.ok(selectedId,'Selection response must return the created Working Brain ID');
+
+  const after=await callWithoutSessionHeaders(geminiToken,'atax_session_brain_options');
+  assert.equal(after.isError,undefined);
+  assert.ok(JSON.stringify(after).includes(selectedId),'The same OAuth client must recover its durable session binding');
+
+  const otherClientToken=await jwt({azp:'different-headerless-client'});
+  const otherClient=await callWithoutSessionHeaders(otherClientToken,'atax_session_brain_options');
+  assert.equal(otherClient.isError,undefined);
+  assert.ok(!JSON.stringify(otherClient).includes(selectedId),'A different OAuth client must not inherit the first client selection');
+});
