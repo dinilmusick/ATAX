@@ -167,6 +167,38 @@ test('mentioned models receive mandatory Working Brain bootstrap and exact entit
   assert.match(prompt, /exact entity ID or node key/);
 });
 
+test('mentioned model does not guess when an inline Brain or Vision handle cannot be resolved', async () => {
+  const env = {
+    __localWorkerMemoryStore: {},
+    MCP_ATAX_OWNER_JWT_SUBJECT: 'owner-test-subject',
+    AI_KEY_groq__PRIMARY: 'gsk_test_1234567890abcdef',
+  };
+  const store = createRemoteControlStore(env);
+  const trigger = await store.postMessage('android-test-unresolved', {
+    senderType: 'device_user',
+    senderLabel: 'Pixel 9',
+    body: '@openai/gpt-oss-120b inspect #vision:missing-vision-999',
+  });
+  let inferenceCalls = 0;
+  const outcome = await maybeInvokeMentionedModel({
+    env,
+    controlStore: store,
+    workerId: 'android-test-unresolved',
+    triggerMessage: trigger,
+    fetcher: async () => {
+      inferenceCalls += 1;
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'speculative answer' } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+
+  assert.equal(outcome.invoked, true);
+  assert.match(outcome.error, /could not be resolved to an ATAX entity/);
+  assert.equal(inferenceCalls, 0);
+});
+
 test('mentioned model fails closed when the live Brain/Vision MCP route is unavailable', async () => {
   const env = {
     __localWorkerMemoryStore: {},
