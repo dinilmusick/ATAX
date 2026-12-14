@@ -65,7 +65,7 @@ async function callModule(handler, moduleTool, operation, input = {}, session = 
   return res.result;
 }
 
-test('Multiple named persistent Working Brains: create, list, update, select by name, isolate mounts, and migrate legacy state', async () => {
+test('Multiple named Working Brains: bind per-client sessions, isolate mounts, and migrate legacy state', async () => {
   resetVisualState('all');
   const handler = createTestHandler();
 
@@ -77,6 +77,9 @@ test('Multiple named persistent Working Brains: create, list, update, select by 
   const initRes = await rpc(handler, 'initialize', { protocolVersion: '2025-06-18' });
   assert.match(initRes.result.instructions, /ask the user which workspace/i);
   assert.match(initRes.result.instructions, /atax_visual_brain_working_list/);
+  assert.match(initRes.result.instructions, /atax_session_brain_options/);
+  assert.match(initRes.result.instructions, /atax_session_brain_select/);
+  assert.match(initRes.result.instructions, /NO global active fallback/);
   assert.match(initRes.result.instructions, /atax_client_system_prompt_get/);
 
   // Each client explicitly creates/selects its own Working Brain session.
