@@ -2704,7 +2704,7 @@ export const visualResourceDefs = [
     uri: 'atax://visual/state',
     name: 'Visual substrate configuration state',
     mimeType: 'application/json',
-    description: 'Complete visual layout, annotations, branching logic, workflows, variables, custom edges, and styling',
+    description: 'Session-bound Working Brain identity and metadata only; full graph/context hydration remains lazy and must use atax_context_get action references',
   },
   {
     uri: 'atax://visual/summary',
