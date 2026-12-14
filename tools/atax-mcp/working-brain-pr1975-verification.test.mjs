@@ -19,8 +19,22 @@ const baseEnv = {
 };
 
 function createTestHandler(extraEnv = {}) {
+  const sessionBindings = new Map();
   const ledger = {
-    rpc: async (name) => {
+    rpc: async (name, params = {}) => {
+      if (name === 'atax_working_brain_session_get_v1') {
+        return sessionBindings.get(`${params.owner_subject_in}::${params.session_id_in}`) || null;
+      }
+      if (name === 'atax_working_brain_session_select_v1') {
+        const binding = {
+          principal_id: params.owner_subject_in,
+          session_id: params.session_id_in,
+          working_brain_id: params.working_brain_id_in,
+          selected_at: new Date().toISOString(),
+        };
+        sessionBindings.set(`${params.owner_subject_in}::${params.session_id_in}`, binding);
+        return binding;
+      }
       if (name === 'atax_work_node_query_graph_v1') return { nodes: [], sockets: [], metrics: {} };
       return { ok: true, rpc: name };
     },
@@ -29,11 +43,11 @@ function createTestHandler(extraEnv = {}) {
   return createRuntimeHandler(fetch, async (e) => ({ ...e, ...extraEnv, __ledgerDb: ledger }));
 }
 
-async function callModule(handler, moduleTool, operation, input = {}, { sessionId = null, env = baseEnv } = {}) {
+async function callModule(handler, moduleTool, operation, input = {}, { sessionId = 'mcp-client-default', env = baseEnv } = {}) {
   const headers = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${token}`,
-    ...(sessionId ? { 'Mcp-Session-Id': sessionId } : {}),
+    'Mcp-Session-Id': sessionId,
   };
   const res = await handler(
     new Request('https://atax.example/mcp', {
@@ -61,11 +75,18 @@ test('Missing workingBrainId returns structured WORKING_BRAIN_SELECTION_REQUIRED
     },
   });
 
-  // Create a Long-Term Brain so mount/unmount test missing workingBrainId (not missing brain_id)
+  // Establish a separate setup client's explicit Working Brain selection before creating a Persistent Brain.
+  const setupSessionId = 'setup-client';
+  const setupSelection = await callModule(handler, 'atax_module_visions', 'atax_session_brain_select', {
+    create: { name: 'Selection Test Workspace', description: 'Fixture for selection-gate tests' },
+  }, { sessionId: setupSessionId });
+  assert.equal(setupSelection.structuredContent.result.selected, true);
+
+  // Create a Persistent Brain so mount/unmount checks can distinguish selection from missing brain_id.
   const lt = (await callModule(handler, 'atax_module_visions', 'atax_visual_brain_create', {
     name: 'Core Docs',
     description: 'Docs preset',
-  })).structuredContent.result.brain;
+  }, { sessionId: setupSessionId })).structuredContent.result.brain;
 
   const missingChecks = [
     ['atax_module_visions', 'atax_visual_brain_working_get', {}],
@@ -79,7 +100,7 @@ test('Missing workingBrainId returns structured WORKING_BRAIN_SELECTION_REQUIRED
   ];
 
   for (const [mod, op, input] of missingChecks) {
-    const res = await callModule(handler, mod, op, input);
+    const res = await callModule(handler, mod, op, input, { sessionId: 'unselected-client' });
     assert.equal(res.isError, true, `${op} must return isError=true when workingBrainId is missing`);
     assert.equal(
       res.structuredContent?.error?.code,
@@ -88,12 +109,12 @@ test('Missing workingBrainId returns structured WORKING_BRAIN_SELECTION_REQUIRED
     );
   }
 
-  // Unknown Working Brain ID must fail closed with WORKING_BRAIN_NOT_FOUND
-  const unknownRes = await callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_get', {
-    workingBrainId: 'wb-does-not-exist-999',
-  });
+  // Selecting an unknown Working Brain must fail closed without changing the setup client's binding.
+  const unknownRes = await callModule(handler, 'atax_module_visions', 'atax_session_brain_select', {
+    working_brain_id: 'wb-does-not-exist-999',
+  }, { sessionId: 'unknown-client' });
   assert.equal(unknownRes.isError, true);
-  assert.equal(unknownRes.structuredContent?.error?.code, 'WORKING_BRAIN_NOT_FOUND');
+  assert.equal(unknownRes.structuredContent?.result?.code, 'working_brain_not_found');
 
   resetVisualState('all');
 });
@@ -111,32 +132,30 @@ test('Two concurrent MCP clients operate on two distinct Working Brains with com
     },
   });
 
+  // Create and select two Working Brains concurrently. Each model/client owns its own durable session binding.
+  const [wbARes, wbBRes] = await Promise.all([
+    callModule(handler, 'atax_module_visions', 'atax_session_brain_select', {
+      create: { name: 'Client Alpha Workspace', description: 'Alpha work', domain_tags: ['alpha'] },
+    }, { sessionId: 'mcp-client-alpha' }),
+    callModule(handler, 'atax_module_visions', 'atax_session_brain_select', {
+      create: { name: 'Client Beta Workspace', description: 'Beta work', domain_tags: ['beta'] },
+    }, { sessionId: 'mcp-client-beta' }),
+  ]);
+
+  const wbAId = wbARes.structuredContent.result.working_brain.id;
+  const wbBId = wbBRes.structuredContent.result.working_brain.id;
+
   const ltA = (await callModule(handler, 'atax_module_visions', 'atax_visual_brain_create', {
     name: 'Preset Alpha',
     description: 'Alpha domain',
     tags: ['alpha'],
-  })).structuredContent.result.brain;
+  }, { sessionId: 'mcp-client-alpha' })).structuredContent.result.brain;
 
   const ltB = (await callModule(handler, 'atax_module_visions', 'atax_visual_brain_create', {
     name: 'Preset Beta',
     description: 'Beta domain',
     tags: ['beta'],
-  })).structuredContent.result.brain;
-
-  // Create two Working Brains concurrently — neither becomes globally active
-  const [wbARes, wbBRes] = await Promise.all([
-    callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_create', {
-      name: 'Client Alpha Workspace',
-      description: 'Alpha work',
-    }, { sessionId: 'mcp-client-alpha' }),
-    callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_create', {
-      name: 'Client Beta Workspace',
-      description: 'Beta work',
-    }, { sessionId: 'mcp-client-beta' }),
-  ]);
-
-  const wbAId = wbARes.structuredContent.result.workingBrain.id;
-  const wbBId = wbBRes.structuredContent.result.workingBrain.id;
+  }, { sessionId: 'mcp-client-beta' })).structuredContent.result.brain;
   assert.notEqual(wbAId, wbBId);
   assert.equal(wbARes.structuredContent.result.activeWorkingBrainId, undefined);
   assert.equal(wbBRes.structuredContent.result.activeWorkingBrainId, undefined);
