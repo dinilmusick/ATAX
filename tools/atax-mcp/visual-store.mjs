@@ -1,3 +1,4 @@
+import { WorkingBrainScopeError } from './working-brain-scope.mjs';
 /**
  * tools/atax-mcp/visual-store.mjs
  * Persistent in-memory and disk-backed store for visual substrate state:
@@ -357,11 +358,7 @@ function normalizeFullState(parsed) {
         ? parsed.workingBrains.filter((w) => w && typeof w === 'object' && !Array.isArray(w) && w.id)
         : [];
       const workingBrains = rawList.length > 0 ? rawList : (rawSingle ? [rawSingle] : []);
-      const activeId = typeof parsed.activeWorkingBrainId === 'string' && workingBrains.some((w) => w.id === parsed.activeWorkingBrainId)
-        ? parsed.activeWorkingBrainId
-        : (rawSingle && workingBrains.some((w) => w.id === rawSingle.id) ? rawSingle.id : (workingBrains[0]?.id || null));
-      const workingBrain = workingBrains.find((w) => w.id === activeId) || rawSingle || null;
-      return { workingBrain, workingBrains, activeWorkingBrainId: activeId };
+      return { workingBrain: null, workingBrains, activeWorkingBrainId: null };
     })(),
     workingBrainHistory: pruneEpisodicHistory(Array.isArray(parsed.workingBrainHistory) ? parsed.workingBrainHistory : []),
     nodeSeeds:
@@ -502,11 +499,7 @@ export function setVisualState(incoming) {
         : (Array.isArray(storeState.workingBrains) ? storeState.workingBrains : []);
       const nextSingle = incoming.workingBrain !== undefined ? incoming.workingBrain : storeState.workingBrain;
       const mergedList = nextList.length > 0 ? nextList : (nextSingle && nextSingle.id ? [nextSingle] : []);
-      const nextActiveId = typeof incoming.activeWorkingBrainId === 'string' && mergedList.some((w) => w.id === incoming.activeWorkingBrainId)
-        ? incoming.activeWorkingBrainId
-        : (nextSingle && mergedList.some((w) => w.id === nextSingle.id) ? nextSingle.id : (storeState.activeWorkingBrainId || mergedList[0]?.id || null));
-      const activeRec = mergedList.find((w) => w.id === nextActiveId) || nextSingle || null;
-      return { workingBrain: activeRec, workingBrains: mergedList, activeWorkingBrainId: nextActiveId };
+      return { workingBrain: null, workingBrains: mergedList, activeWorkingBrainId: null };
     })(),
     workingBrainHistory: Array.isArray(incoming.workingBrainHistory)
       ? pruneEpisodicHistory(incoming.workingBrainHistory)
@@ -3924,7 +3917,7 @@ export function resolveBrainScopeKey(brainId) {
   }
   const clean = assertSafeKey(String(brainId), 'brain id');
   if (clean === 'working' || clean === 'working_brain' || clean === 'working-brain') {
-    return ensureWorkingBrainRecord().scopeKey;
+    throw new WorkingBrainScopeError('WORKING_BRAIN_SELECTION_REQUIRED', 'Generic working scope is not valid. Supply an explicit Working Brain ID or scope key.');
   }
   const matchedWb = (storeState.workingBrains || []).find((w) => w && (clean === w.id || clean === w.scopeKey))
     || (storeState.workingBrain && (clean === storeState.workingBrain.id || clean === storeState.workingBrain.scopeKey) ? storeState.workingBrain : null);
@@ -4940,48 +4933,35 @@ function normalizeWorkingBrainRecord(wb) {
   return wb;
 }
 
-function syncActiveWorkingBrain(wb) {
-  storeState.activeWorkingBrainId = wb.id;
-  storeState.workingBrain = wb;
-  return wb;
-}
-
-function ensureWorkingBrainRecord(workingBrainId = null) {
-  if (!Array.isArray(storeState.workingBrains)) {
-    storeState.workingBrains = [];
-  }
+function ensureWorkingBrainRecord(workingBrainId) {
+  if (!Array.isArray(storeState.workingBrains)) storeState.workingBrains = [];
   if (storeState.workingBrains.length === 0 && storeState.workingBrain && typeof storeState.workingBrain === 'object' && storeState.workingBrain.id) {
     storeState.workingBrains.push(normalizeWorkingBrainRecord(storeState.workingBrain));
   }
-  if (storeState.workingBrains.length === 0) {
-    const fresh = createFreshWorkingBrainRecord();
-    storeState.workingBrains.push(fresh);
-    syncActiveWorkingBrain(fresh);
-  }
-  for (const rec of storeState.workingBrains) {
-    normalizeWorkingBrainRecord(rec);
-  }
+  for (const rec of storeState.workingBrains) normalizeWorkingBrainRecord(rec);
 
   const cleanTarget = typeof workingBrainId === 'string' ? workingBrainId.trim() : '';
-  if (cleanTarget && !['working', 'working_brain', 'working-brain'].includes(cleanTarget)) {
-    const targetLower = cleanTarget.toLowerCase();
-    const matched = storeState.workingBrains.find((w) => w.id === cleanTarget || w.scopeKey === cleanTarget)
-      || storeState.workingBrains.find((w) => String(w.name || '').trim().toLowerCase() === targetLower);
-    if (!matched) {
-      throw new Error(`Working Brain not found: ${cleanTarget}`);
-    }
-    return matched;
+  if (!cleanTarget || ['working', 'working_brain', 'working-brain'].includes(cleanTarget)) {
+    throw new WorkingBrainScopeError(
+      'WORKING_BRAIN_SELECTION_REQUIRED',
+      'An explicit Working Brain ID is required. ATAX does not create or select a default Working Brain.',
+      { availableWorkingBrains: (storeState.workingBrains || []).map((w) => ({ id: w.id, name: w.name, description: w.description || '' })) },
+    );
   }
-
-  let active = storeState.workingBrains.find((w) => w.id === storeState.activeWorkingBrainId)
-    || (storeState.workingBrain?.id ? storeState.workingBrains.find((w) => w.id === storeState.workingBrain.id) : null)
-    || storeState.workingBrains[0];
-  syncActiveWorkingBrain(active);
-  return active;
+  const matched = storeState.workingBrains.find((w) => w.id === cleanTarget || w.scopeKey === cleanTarget);
+  if (!matched) {
+    throw new WorkingBrainScopeError(
+      'WORKING_BRAIN_NOT_FOUND',
+      `Working Brain "${cleanTarget}" was not found. No fallback will be selected.`,
+      { requestedWorkingBrainId: cleanTarget, availableWorkingBrains: (storeState.workingBrains || []).map((w) => ({ id: w.id, name: w.name })) },
+    );
+  }
+  return matched;
 }
 
 export function listWorkingBrains() {
-  ensureWorkingBrainRecord();
+  if (!Array.isArray(storeState.workingBrains)) storeState.workingBrains = [];
+  if (storeState.workingBrains.length === 0 && storeState.workingBrain?.id) storeState.workingBrains.push(normalizeWorkingBrainRecord(storeState.workingBrain));
   return (storeState.workingBrains || []).map((wb) => ({
     ...buildBrainSummary(wb),
     kind: 'working',
@@ -4994,8 +4974,8 @@ export function listWorkingBrains() {
   }));
 }
 
-export function recordWorkingBrainUsage(workingBrainId = null, usage = {}) {
-  const wb = ensureWorkingBrainRecord(workingBrainId || null);
+export function recordWorkingBrainUsage(workingBrainId, usage = {}) {
+  const wb = ensureWorkingBrainRecord(workingBrainId);
   const usedAt = typeof usage.usedAt === 'string' && usage.usedAt ? usage.usedAt : new Date().toISOString();
   const nowMs = Number.isFinite(Date.parse(usedAt)) ? Date.parse(usedAt) : Date.now();
   const cutoffMs = nowMs - EPISODIC_RETENTION_MS;
@@ -5026,7 +5006,6 @@ export function recordWorkingBrainUsage(workingBrainId = null, usage = {}) {
 }
 
 export function createWorkingBrain(input = {}) {
-  ensureWorkingBrainRecord();
   const name = typeof input.name === 'string' ? input.name.trim().slice(0, 120) : '';
   if (!name) {
     throw new Error('Working Brain name is required.');
@@ -5103,10 +5082,9 @@ export function getBrainDefinition(idOrScopeKey) {
   if (_brainDefCache.has(key)) return _brainDefCache.get(key);
 
   const wbList = Array.isArray(storeState.workingBrains) ? storeState.workingBrains : [];
-  const wb = key === 'working'
-    ? ensureWorkingBrainRecord()
-    : (wbList.find((w) => w.id === key || w.scopeKey === key)
-      || (storeState.workingBrain && (storeState.workingBrain.id === key || storeState.workingBrain.scopeKey === key) ? storeState.workingBrain : null));
+  if (key === 'working' || key === 'working_brain' || key === 'working-brain') throw new WorkingBrainScopeError('WORKING_BRAIN_SELECTION_REQUIRED', 'Generic working scope is not valid. Supply an explicit Working Brain ID.');
+  const wb = wbList.find((w) => w.id === key || w.scopeKey === key)
+    || (storeState.workingBrain && (storeState.workingBrain.id === key || storeState.workingBrain.scopeKey === key) ? storeState.workingBrain : null);
   if (wb) {
     const graphSlice = collectGraphSliceForScope(wb.scopeKey);
     const { fabric } = computeScopeFabricAndGhostWires(wb.scopeKey);
@@ -5131,7 +5109,7 @@ export function getBrainDefinition(idOrScopeKey) {
   return def;
 }
 
-export function getWorkingBrainSummary(workingBrainId = null) {
+export function getWorkingBrainSummary(workingBrainId) {
   const wb = ensureWorkingBrainRecord(workingBrainId);
   const summary = buildBrainSummary(wb);
   return {
@@ -5143,7 +5121,7 @@ export function getWorkingBrainSummary(workingBrainId = null) {
   };
 }
 
-export function getWorkingBrain(workingBrainId = null) {
+export function getWorkingBrain(workingBrainId) {
   const wb = ensureWorkingBrainRecord(workingBrainId);
   const def = getBrainDefinition(wb.id);
   const summary = buildBrainSummary(wb);
@@ -5300,11 +5278,9 @@ export function ejectWorkingBrain(options = {}) {
 
   clearScopeGraphData(current.scopeKey);
   const idxInList = (storeState.workingBrains || []).findIndex((w) => w.id === current.id);
-  if (options.deleteWorkspace === true && (storeState.workingBrains || []).length > 1) {
-    storeState.workingBrains = storeState.workingBrains.filter((w) => w.id !== current.id);
-    if (storeState.activeWorkingBrainId === current.id) {
-      syncActiveWorkingBrain(storeState.workingBrains[0]);
-    }
+  let replacement = null;
+  if (options.deleteWorkspace === true) {
+    storeState.workingBrains = (storeState.workingBrains || []).filter((w) => w.id !== current.id);
   } else {
     const fresh = createFreshWorkingBrainRecord({
       name: options.nextName || 'Working Brain',
@@ -5315,16 +5291,14 @@ export function ejectWorkingBrain(options = {}) {
     } else {
       storeState.workingBrains.push(fresh);
     }
-    if (storeState.activeWorkingBrainId === current.id || !storeState.activeWorkingBrainId) {
-      syncActiveWorkingBrain(fresh);
-    }
+    replacement = fresh;
   }
   saveStoreToDisk();
 
   return {
     ejected: true,
     archived: archivedEntry,
-    workingBrain: getWorkingBrain(),
+    workingBrain: replacement ? getWorkingBrain(replacement.id) : null,
     workingBrains: listWorkingBrains(),
     history: listWorkingBrainHistory(),
   };
