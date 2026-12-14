@@ -17,6 +17,7 @@ import {
   listChatMentionModels,
   listChatMentionsCatalog,
   maybeInvokeMentionedModel,
+  parseRichAiResponse,
   resolveMessageEntityMentions,
 } from './remote-messaging-llm.mjs';
 import { resolveVaultAccountForBroker } from './provider-accounts.mjs';
@@ -1647,6 +1648,31 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       return json({ ok: true, message });
     }
 
+    if (req.method === 'POST' && url.pathname === '/api/local-workers/messages/questionnaire-submit') {
+      const body = await readJson(req);
+      const workerId = String(body.workerId || authResult.boundWorkerId || '').trim();
+      const groupId = String(body.groupId || body.channelId || '').trim();
+      const targetChannelId = groupId && isGroupChannelId(groupId) ? groupId : workerId;
+      if (!targetChannelId) return json({ error: 'workerId or groupId is required' }, 400);
+      if (workerId) assertWorkerIdentity(workerId);
+      if (isGroupChannelId(targetChannelId)) {
+        const group = await controlStore.getChatGroup(targetChannelId);
+        if (!group) return json({ error: `Chat group "${targetChannelId}" not found` }, 404);
+        const callerWorker = workerId || authResult.boundWorkerId || '';
+        if (callerWorker && !group.memberWorkerIds.includes(callerWorker)) {
+          return json({ error: 'Remote worker is not a member of this group chat' }, 403);
+        }
+      }
+      const respondentWorker = workerId || authResult.boundWorkerId || targetChannelId;
+      const message = await controlStore.submitMessageQuestionnaire(targetChannelId, body.messageId, {
+        questionnaireId: body.questionnaireId,
+        answers: body.answers || {},
+        respondentId: String(body.respondentId || `device:${respondentWorker}`).trim(),
+        respondentLabel: String(body.respondentLabel || body.senderLabel || respondentWorker).trim(),
+      });
+      return json({ ok: true, message });
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/local-workers/messages') {
       const body = await readJson(req);
       const workerId = String(body.workerId || authResult.boundWorkerId || '').trim();
@@ -1689,11 +1715,18 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       if (mentionedEntities.length > 0) {
         extraMeta.mentionedEntities = mentionedEntities;
       }
+      const richMsg = parseRichAiResponse(body.body || '', {
+        explicitPolls: Array.isArray(body.polls) ? body.polls : extraMeta.polls,
+        explicitQuestionnaires: Array.isArray(body.questionnaires) ? body.questionnaires : extraMeta.questionnaires,
+        preferredFormat: body.contentFormat || null,
+      });
+      if (richMsg.polls.length > 0) extraMeta.polls = richMsg.polls;
+      if (richMsg.questionnaires.length > 0) extraMeta.questionnaires = richMsg.questionnaires;
       const message = await controlStore.postMessage(targetChannelId, {
         senderType: 'device_user',
         senderLabel: body.senderLabel || workerId || 'ATAX Remote',
-        body: body.body,
-        contentFormat: body.contentFormat || 'markdown',
+        body: richMsg.body,
+        contentFormat: richMsg.contentFormat,
         metadata: extraMeta,
       });
       const llmOutcome = await maybeInvokeMentionedModel({
