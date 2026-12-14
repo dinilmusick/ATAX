@@ -2,10 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   AtSign,
+  BarChart3,
   Bot,
   Brain,
   Check,
   CheckSquare,
+  ClipboardList,
   CornerUpLeft,
   Eye,
   Hash,
@@ -29,7 +31,10 @@ import { useSubstrateEvents } from '../hooks/useSubstrateEvents';
 import {
   AiModelBadge,
   RichChatMessage,
+  looksLikeHtmlFragment,
   type ChatPoll,
+  type ChatQuestionnaire,
+  type ChatQuestionnaireQuestion,
   type MentionedEntityRef,
 } from './RichChatMessage';
 
@@ -41,6 +46,7 @@ interface RemoteMessagingViewProps {
 interface RemoteMessageMetadata {
   contentFormat?: 'plain_text' | 'markdown' | 'html' | string;
   polls?: ChatPoll[];
+  questionnaires?: ChatQuestionnaire[];
   mentionedEntities?: MentionedEntityRef[];
   aiModel?: {
     handle?: string;
@@ -242,6 +248,30 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
   // Reply / historical context anchor (for 10-prior & 10-forward AI context)
   const [replyAnchor, setReplyAnchor] = useState<RemoteWorkerMessageItem | null>(null);
   const [votingPollKey, setVotingPollKey] = useState<string | null>(null);
+  const [submittingQuestionnaireKey, setSubmittingQuestionnaireKey] = useState<string | null>(null);
+  const [composerPreviewOpen, setComposerPreviewOpen] = useState(false);
+
+  // Poll Builder modal
+  const [pollBuilderOpen, setPollBuilderOpen] = useState(false);
+  const [pollQuestion, setPollQuestion] = useState('');
+  const [pollAllowMultiple, setPollAllowMultiple] = useState(false);
+  const [pollOptions, setPollOptions] = useState<string[]>(['', '']);
+
+  // Questionnaire Builder modal
+  const [qnrBuilderOpen, setQnrBuilderOpen] = useState(false);
+  const [qnrTitle, setQnrTitle] = useState('');
+  const [qnrDescription, setQnrDescription] = useState('');
+  const [qnrQuestions, setQnrQuestions] = useState<
+    Array<{
+      id: string;
+      prompt: string;
+      type: ChatQuestionnaireQuestion['type'];
+      required: boolean;
+      optionsText: string;
+    }>
+  >([
+    { id: 'q_1', prompt: '', type: 'single_choice', required: true, optionsText: 'Option A, Option B' },
+  ]);
 
   // Create / Manage Group modals
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
@@ -707,6 +737,183 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
     }
   };
 
+  const handleSubmitQuestionnaire = async (
+    messageId: string,
+    questionnaireId: string,
+    answers: Record<string, string | string[] | number | boolean>
+  ) => {
+    if (!selectedChannelId) return;
+    const key = `${messageId}:${questionnaireId}`;
+    setSubmittingQuestionnaireKey(key);
+    try {
+      const res = await fetch('/api/substrate/remote-worker-messages/questionnaire-submit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workerId: selectedChannelId,
+          ...(isGroupChannel(selectedChannelId) ? { groupId: selectedChannelId } : {}),
+          messageId,
+          questionnaireId,
+          answers,
+          respondentId: 'owner:dashboard',
+          respondentLabel: 'ATAX Dashboard',
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setChatError(payload?.error || `Failed to submit questionnaire (HTTP ${res.status})`);
+        return;
+      }
+      if (payload?.message) {
+        setMessagesByChannel((prev) => {
+          const existing = prev[selectedChannelId] || [];
+          return {
+            ...prev,
+            [selectedChannelId]: existing.map((m) => (m.id === payload.message.id ? payload.message : m)),
+          };
+        });
+      }
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Unable to submit questionnaire response');
+    } finally {
+      setSubmittingQuestionnaireKey(null);
+    }
+  };
+
+  const handleSendPoll = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetId = selectedChannelId;
+    const question = pollQuestion.trim();
+    const cleanOptions = pollOptions.map((o) => o.trim()).filter(Boolean);
+    if (!targetId || !question || cleanOptions.length < 2 || sending) return;
+
+    setSending(true);
+    setChatError(null);
+    try {
+      const res = await fetch('/api/substrate/remote-worker-messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workerId: targetId,
+          ...(isGroupChannel(targetId) ? { groupId: targetId } : {}),
+          body: draft.trim() || `**Poll:** ${question}`,
+          senderLabel: 'ATAX Dashboard',
+          contentFormat: 'markdown',
+          polls: [{ question, allowMultiple: pollAllowMultiple, options: cleanOptions }],
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setChatError(payload?.error || `Failed to create poll (HTTP ${res.status})`);
+        return;
+      }
+      setPollBuilderOpen(false);
+      setPollQuestion('');
+      setPollAllowMultiple(false);
+      setPollOptions(['', '']);
+      if (draft.trim()) setDraft('');
+      if (payload?.message) {
+        setMessagesByChannel((prev) => {
+          const next = [...(prev[targetId] || [])];
+          if (!next.some((m) => m.id === payload.message.id)) next.push(payload.message);
+          return { ...prev, [targetId]: next };
+        });
+      }
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Unable to create poll');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleSendQuestionnaire = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetId = selectedChannelId;
+    const title = qnrTitle.trim();
+    const builtQuestions = qnrQuestions
+      .map((q, idx) => {
+        const prompt = q.prompt.trim();
+        if (!prompt) return null;
+        const needsOptions = q.type === 'single_choice' || q.type === 'multi_choice';
+        const options = needsOptions
+          ? q.optionsText
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : undefined;
+        if (needsOptions && (!options || options.length < 2)) return null;
+        return {
+          id: q.id || `q_${idx + 1}`,
+          prompt,
+          type: q.type,
+          required: q.required,
+          ...(options ? { options } : {}),
+          ...(q.type === 'rating' ? { scaleMin: 1, scaleMax: 5 } : {}),
+        };
+      })
+      .filter(Boolean);
+
+    if (!targetId || !title || builtQuestions.length === 0 || sending) return;
+
+    setSending(true);
+    setChatError(null);
+    try {
+      const res = await fetch('/api/substrate/remote-worker-messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          workerId: targetId,
+          ...(isGroupChannel(targetId) ? { groupId: targetId } : {}),
+          body: draft.trim() || `**Planning Questionnaire:** ${title}`,
+          senderLabel: 'ATAX Dashboard',
+          contentFormat: 'markdown',
+          questionnaires: [
+            {
+              title,
+              description: qnrDescription.trim() || undefined,
+              questions: builtQuestions,
+            },
+          ],
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setChatError(payload?.error || `Failed to create questionnaire (HTTP ${res.status})`);
+        return;
+      }
+      setQnrBuilderOpen(false);
+      setQnrTitle('');
+      setQnrDescription('');
+      setQnrQuestions([
+        { id: 'q_1', prompt: '', type: 'single_choice', required: true, optionsText: 'Option A, Option B' },
+      ]);
+      if (draft.trim()) setDraft('');
+      if (payload?.message) {
+        setMessagesByChannel((prev) => {
+          const next = [...(prev[targetId] || [])];
+          if (!next.some((m) => m.id === payload.message.id)) next.push(payload.message);
+          return { ...prev, [targetId]: next };
+        });
+      }
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : 'Unable to create questionnaire');
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleSelectEntityFromMessage = (ent: MentionedEntityRef) => {
+    const tokenPrefix = String(ent.kind).toLowerCase() === 'brain' ? '@' : '#';
+    const token = `${tokenPrefix}${ent.handle || `${ent.kind}:${ent.id}`}`;
+    setSelectedEntities((prev) =>
+      prev.some((e) => e.kind === ent.kind && e.id === ent.id)
+        ? prev
+        : [...prev, { ...ent, mentionToken: token }]
+    );
+    setDraft((prev) => (prev.includes(token) ? prev : `${prev ? `${prev.trimEnd()} ` : ''}${token} `));
+    textareaRef.current?.focus();
+  };
+
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
     const targetId = selectedChannelId;
@@ -741,7 +948,7 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
           ...(isGroupChannel(targetId) ? { groupId: targetId } : {}),
           body: text,
           senderLabel: 'ATAX Dashboard',
-          contentFormat: 'markdown',
+          contentFormat: looksLikeHtmlFragment(text) ? 'html' : 'markdown',
           ...(selectedModel
             ? {
                 mentionModelId: selectedModel.modelId,
@@ -775,6 +982,7 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
         return;
       }
       setDraft('');
+      setComposerPreviewOpen(false);
       setSelectedModel(null);
       setSelectedEntities([]);
       setReplyAnchor(null);
@@ -1318,6 +1526,9 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
 
                     const contentFormat = msg.contentFormat || msg.metadata?.contentFormat || 'markdown';
                     const polls = Array.isArray(msg.metadata?.polls) ? msg.metadata?.polls : [];
+                    const questionnaires = Array.isArray(msg.metadata?.questionnaires)
+                      ? msg.metadata?.questionnaires
+                      : [];
                     const mentionedEntities = Array.isArray(msg.metadata?.mentionedEntities)
                       ? msg.metadata?.mentionedEntities
                       : [];
@@ -1384,10 +1595,14 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
                               body={msg.body}
                               contentFormat={contentFormat}
                               polls={polls}
+                              questionnaires={questionnaires}
                               mentionedEntities={mentionedEntities}
                               currentVoterId="owner:dashboard"
                               votingPollKey={votingPollKey}
+                              submittingQuestionnaireKey={submittingQuestionnaireKey}
                               onVotePoll={(mId, pId, oId) => void handleVotePoll(mId, pId, oId)}
+                              onSubmitQuestionnaire={(mId, qId, ans) => void handleSubmitQuestionnaire(mId, qId, ans)}
+                              onSelectEntityMention={handleSelectEntityFromMessage}
                               isOwnBubble={false}
                             />
                           </div>
@@ -1607,7 +1822,31 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
                   </div>
                 )}
 
-                <form onSubmit={(e) => void handleSend(e)} className="p-3 flex items-end gap-2">
+                {/* Live Markdown / HTML Paste Preview */}
+                {composerPreviewOpen && draft.trim() && (
+                  <div className="mx-3 mt-2.5 rounded-lg border border-cyan-400/35 bg-slate-950/85 p-3">
+                    <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider text-cyan-300 mb-1.5">
+                      <span>
+                        Live Preview ({looksLikeHtmlFragment(draft) ? 'HTML' : 'Markdown'})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setComposerPreviewOpen(false)}
+                        className="text-slate-400 hover:text-white cursor-pointer"
+                      >
+                        Close
+                      </button>
+                    </div>
+                    <RichChatMessage
+                      messageId="draft-preview"
+                      body={draft}
+                      contentFormat={looksLikeHtmlFragment(draft) ? 'html' : 'markdown'}
+                      currentVoterId="owner:dashboard"
+                    />
+                  </div>
+                )}
+
+                <form onSubmit={(e) => void handleSend(e)} className="p-3 flex items-end gap-1.5 sm:gap-2">
                   <button
                     type="button"
                     onClick={() => {
@@ -1644,17 +1883,55 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
                   >
                     <Hash className="w-4 h-4" />
                   </button>
-                  <textarea
-                    ref={textareaRef}
-                    rows={1}
-                    value={draft}
-                    onChange={handleDraftChange}
-                    onKeyDown={handleKeyDown}
-                    placeholder={`Message ${activeHeaderTitle} · type @ for AI models/brains or # for visions/goals/tasks…`}
-                    disabled={sending}
-                    data-testid="remote-messaging-composer"
-                    className="flex-1 resize-none max-h-32 px-3.5 py-2 text-xs sm:text-sm bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] rounded-sm text-[var(--atax-theme-node-text)] placeholder:text-[var(--atax-theme-text)]/45 focus:outline-none focus:border-[var(--atax-theme-accent)]"
-                  />
+                  <button
+                    type="button"
+                    onClick={() => setPollBuilderOpen(true)}
+                    title="Create a planning poll"
+                    data-testid="remote-messaging-poll-btn"
+                    className="p-2 rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] hover:border-indigo-400 hover:text-indigo-300 transition cursor-pointer shrink-0"
+                  >
+                    <BarChart3 className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQnrBuilderOpen(true)}
+                    title="Create a planning questionnaire"
+                    data-testid="remote-messaging-questionnaire-btn"
+                    className="p-2 rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] hover:border-cyan-400 hover:text-cyan-300 transition cursor-pointer shrink-0"
+                  >
+                    <ClipboardList className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setComposerPreviewOpen((p) => !p)}
+                    title="Preview pasted Markdown or HTML"
+                    data-testid="remote-messaging-preview-btn"
+                    className={`p-2 rounded-sm border transition cursor-pointer shrink-0 ${
+                      composerPreviewOpen
+                        ? 'border-cyan-400 bg-cyan-500/20 text-cyan-200'
+                        : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] hover:border-cyan-400 hover:text-cyan-300'
+                    }`}
+                  >
+                    <Eye className="w-4 h-4" />
+                  </button>
+                  <div className="relative flex-1 min-w-0">
+                    <textarea
+                      ref={textareaRef}
+                      rows={1}
+                      value={draft}
+                      onChange={handleDraftChange}
+                      onKeyDown={handleKeyDown}
+                      placeholder={`Message ${activeHeaderTitle} · paste Markdown/HTML, @model, or #vision/#goal/#task…`}
+                      disabled={sending}
+                      data-testid="remote-messaging-composer"
+                      className="w-full resize-none max-h-36 px-3.5 py-2 pr-14 text-xs sm:text-sm bg-[var(--atax-theme-canvas)] border border-[var(--atax-theme-node-border)] rounded-sm text-[var(--atax-theme-node-text)] placeholder:text-[var(--atax-theme-text)]/45 focus:outline-none focus:border-[var(--atax-theme-accent)]"
+                    />
+                    {draft.trim().length > 0 && looksLikeHtmlFragment(draft) && (
+                      <span className="absolute right-2 bottom-2.5 px-1.5 py-0.5 rounded bg-cyan-500/20 border border-cyan-400/40 text-[9px] font-mono text-cyan-200 pointer-events-none">
+                        HTML
+                      </span>
+                    )}
+                  </div>
                   <button
                     type="submit"
                     disabled={sending || !draft.trim()}
@@ -1774,6 +2051,319 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
                 className="px-4 py-1.5 rounded bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-semibold disabled:opacity-45 cursor-pointer"
               >
                 {groupSaving ? 'Creating…' : 'Create Group'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Create Poll Modal */}
+      {pollBuilderOpen && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => void handleSendPoll(e)}
+            className="w-full max-w-md rounded-xl border border-indigo-400/40 bg-slate-950 text-slate-100 shadow-2xl overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <BarChart3 className="w-4 h-4 text-indigo-400" />
+                Create Planning Poll
+              </div>
+              <button
+                type="button"
+                onClick={() => setPollBuilderOpen(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3">
+              <div>
+                <label className="block text-[11px] font-mono uppercase text-slate-400 mb-1">
+                  Question
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={pollQuestion}
+                  onChange={(e) => setPollQuestion(e.target.value)}
+                  placeholder="e.g. Which approach should we ship first?"
+                  className="w-full px-3 py-2 text-xs bg-slate-900 border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-indigo-400"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-mono uppercase text-slate-400">Options</label>
+                  <button
+                    type="button"
+                    onClick={() => pollOptions.length < 8 && setPollOptions((prev) => [...prev, ''])}
+                    className="text-[11px] text-indigo-300 hover:text-indigo-200 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" /> Add Option
+                  </button>
+                </div>
+                {pollOptions.map((opt, idx) => (
+                  <div key={idx} className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      required={idx < 2}
+                      value={opt}
+                      onChange={(e) =>
+                        setPollOptions((prev) => prev.map((v, i) => (i === idx ? e.target.value : v)))
+                      }
+                      placeholder={`Option ${idx + 1}`}
+                      className="flex-1 px-3 py-1.5 text-xs bg-slate-900 border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-indigo-400"
+                    />
+                    {pollOptions.length > 2 && (
+                      <button
+                        type="button"
+                        onClick={() => setPollOptions((prev) => prev.filter((_, i) => i !== idx))}
+                        className="p-1.5 text-slate-400 hover:text-rose-400 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={pollAllowMultiple}
+                  onChange={(e) => setPollAllowMultiple(e.target.checked)}
+                />
+                Allow multiple selections
+              </label>
+            </div>
+            <div className="px-4 py-3 border-t border-slate-800 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPollBuilderOpen(false)}
+                className="px-3 py-1.5 rounded text-xs text-slate-300 hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={sending || !pollQuestion.trim() || pollOptions.filter((o) => o.trim()).length < 2}
+                className="px-4 py-1.5 rounded bg-indigo-500 hover:bg-indigo-400 text-white text-xs font-semibold disabled:opacity-45 cursor-pointer"
+              >
+                Post Poll
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Create Planning Questionnaire Modal */}
+      {qnrBuilderOpen && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => void handleSendQuestionnaire(e)}
+            className="w-full max-w-xl max-h-[85vh] flex flex-col rounded-xl border border-cyan-400/40 bg-slate-950 text-slate-100 shadow-2xl overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <ClipboardList className="w-4 h-4 text-cyan-400" />
+                Create Planning Questionnaire
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQnrTitle('Sprint & Architecture Alignment');
+                    setQnrDescription('Quick structured input from humans and agents before locking the plan.');
+                    setQnrQuestions([
+                      {
+                        id: 'q_1',
+                        prompt: 'Primary priority for this milestone?',
+                        type: 'single_choice',
+                        required: true,
+                        optionsText: 'Speed to ship, Reliability, UX Polish, Cost Efficiency',
+                      },
+                      {
+                        id: 'q_2',
+                        prompt: 'Which areas need agent support?',
+                        type: 'multi_choice',
+                        required: false,
+                        optionsText: 'Backend API, Frontend UI, Mobile Apps, Testing & QA',
+                      },
+                      {
+                        id: 'q_3',
+                        prompt: 'Confidence in current scope (1-5)',
+                        type: 'rating',
+                        required: true,
+                        optionsText: '',
+                      },
+                      {
+                        id: 'q_4',
+                        prompt: 'Any blockers or constraints to note?',
+                        type: 'text',
+                        required: false,
+                        optionsText: '',
+                      },
+                    ]);
+                  }}
+                  className="px-2 py-1 rounded text-[10px] font-mono bg-cyan-500/15 text-cyan-200 border border-cyan-400/35 hover:bg-cyan-500/25 cursor-pointer"
+                >
+                  Load Planning Template
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQnrBuilderOpen(false)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 space-y-3 overflow-y-auto flex-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-mono uppercase text-slate-400 mb-1">
+                    Title
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={qnrTitle}
+                    onChange={(e) => setQnrTitle(e.target.value)}
+                    placeholder="e.g. Release Planning Check-In"
+                    className="w-full px-3 py-2 text-xs bg-slate-900 border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-cyan-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-mono uppercase text-slate-400 mb-1">
+                    Description (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={qnrDescription}
+                    onChange={(e) => setQnrDescription(e.target.value)}
+                    placeholder="Short goal or context…"
+                    className="w-full px-3 py-2 text-xs bg-slate-900 border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-cyan-400"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-mono uppercase text-slate-400">
+                    Questions ({qnrQuestions.length})
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      qnrQuestions.length < 10 &&
+                      setQnrQuestions((prev) => [
+                        ...prev,
+                        {
+                          id: `q_${prev.length + 1}`,
+                          prompt: '',
+                          type: 'text',
+                          required: false,
+                          optionsText: 'Option 1, Option 2',
+                        },
+                      ])
+                    }
+                    className="text-[11px] text-cyan-300 hover:text-cyan-200 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3 h-3" /> Add Question
+                  </button>
+                </div>
+
+                {qnrQuestions.map((q, idx) => (
+                  <div key={idx} className="rounded-lg border border-slate-800 bg-slate-900/60 p-3 space-y-2">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[10px] text-cyan-300">Q{idx + 1}</span>
+                      <input
+                        type="text"
+                        required
+                        value={q.prompt}
+                        onChange={(e) =>
+                          setQnrQuestions((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, prompt: e.target.value } : item))
+                          )
+                        }
+                        placeholder="Question prompt…"
+                        className="flex-1 px-2.5 py-1.5 text-xs bg-slate-950 border border-slate-700 rounded text-slate-100 focus:outline-none focus:border-cyan-400"
+                      />
+                      {qnrQuestions.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setQnrQuestions((prev) => prev.filter((_, i) => i !== idx))}
+                          className="p-1 text-slate-400 hover:text-rose-400 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={q.type}
+                        onChange={(e) =>
+                          setQnrQuestions((prev) =>
+                            prev.map((item, i) =>
+                              i === idx
+                                ? { ...item, type: e.target.value as ChatQuestionnaireQuestion['type'] }
+                                : item
+                            )
+                          )
+                        }
+                        className="px-2 py-1 text-[11px] bg-slate-950 border border-slate-700 rounded text-slate-200"
+                      >
+                        <option value="single_choice">Single Choice</option>
+                        <option value="multi_choice">Multi Choice</option>
+                        <option value="rating">Rating (1–5)</option>
+                        <option value="boolean">Yes / No</option>
+                        <option value="text">Short Text</option>
+                      </select>
+                      <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={q.required}
+                          onChange={(e) =>
+                            setQnrQuestions((prev) =>
+                              prev.map((item, i) => (i === idx ? { ...item, required: e.target.checked } : item))
+                            )
+                          }
+                        />
+                        Required
+                      </label>
+                    </div>
+                    {(q.type === 'single_choice' || q.type === 'multi_choice') && (
+                      <input
+                        type="text"
+                        value={q.optionsText}
+                        onChange={(e) =>
+                          setQnrQuestions((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, optionsText: e.target.value } : item))
+                          )
+                        }
+                        placeholder="Comma-separated options (e.g. Option A, Option B, Option C)"
+                        className="w-full px-2.5 py-1.5 text-[11px] bg-slate-950 border border-slate-700 rounded text-slate-200 focus:outline-none focus:border-cyan-400"
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="px-4 py-3 border-t border-slate-800 flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setQnrBuilderOpen(false)}
+                className="px-3 py-1.5 rounded text-xs text-slate-300 hover:text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={sending || !qnrTitle.trim() || !qnrQuestions.some((q) => q.prompt.trim())}
+                className="px-4 py-1.5 rounded bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-semibold disabled:opacity-45 cursor-pointer"
+              >
+                Post Questionnaire
               </button>
             </div>
           </form>
