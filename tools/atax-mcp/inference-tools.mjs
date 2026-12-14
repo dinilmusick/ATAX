@@ -17,7 +17,7 @@ const MODEL_ID = /^[A-Za-z0-9._:/-]{1,128}$/;
 export const AI_PROVIDER_ENDPOINTS = Object.freeze({
   cloudflare: {
     name: 'Cloudflare Workers AI',
-    defaultModel: '@cf/meta/llama-3.1-8b-instruct',
+    defaultModel: '@cf/zai-org/glm-4.7-flash',
     apiKeyUrl: 'https://dash.cloudflare.com/?to=/:account/ai/workers-ai',
     format: 'cloudflare',
     isFreeTier: true,
@@ -347,6 +347,9 @@ async function callInferenceProvider(candidate, { prompt, system, model, tempera
     if (!candidate.token) throw new Error('A Cloudflare API token is required when the native AI binding is unavailable.');
     url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/v1/chat/completions`;
     headers.authorization = 'Bearer ' + candidate.token;
+    if (targetModel.startsWith('@cf/') || targetModel.startsWith('dynamic/')) {
+      headers['cf-aig-gateway-id'] = String(env?.CLOUDFLARE_AI_GATEWAY_ID || 'default');
+    }
     const messages = [];
     if (system) messages.push({ role: 'system', content: system });
     messages.push({ role: 'user', content: prompt });
