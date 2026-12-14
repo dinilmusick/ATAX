@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createHandler as createRuntimeHandler } from './worker.mjs';
+import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 import {
   GithubManagementError,
   listRepositories,
@@ -521,11 +522,16 @@ test('MCP worker exposes new GitHub management tools with proper scope gating an
     }
     throw new Error('Unexpected URL: ' + url);
   };
-  const handler = createRuntimeHandler(fetcher, async (e) => ({ ...e, __ledgerDb: { rpc: async () => ({}) } }));
+  const handleSessionRpc = createSessionBindingRpcHandler();
+  const handler = createRuntimeHandler(fetcher, async (e) => ({ ...e, __ledgerDb: { rpc: async (n, p = {}) => { const o = handleSessionRpc(n, p); return o.handled ? o.value : {}; } } }));
   const rpc = async (method, params, scopes = mcpEnv.MCP_SHARED_SCOPES) => {
+    const sessionId = 'gh-repo-mgmt-session';
+    if (method === 'tools/call') {
+      await ensureTestWorkingBrainSession(handler, mcpEnv, { token: mcpToken, sessionId, workspaceName: 'GitHub Repo Mgmt Workspace' });
+    }
     const req = new Request('https://atax.example/mcp', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${mcpToken}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${mcpToken}`, 'Mcp-Session-Id': sessionId },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     });
     const res = await handler(req, { ...mcpEnv, MCP_SHARED_SCOPES: scopes });
@@ -740,11 +746,16 @@ test('MCP fork tool requires github:create, exposes read-only verification, and 
     if (url.endsWith('/branches/main')) return jsonRes({ commit: { sha: 'd'.repeat(40) } });
     throw new Error(`Unexpected ${method} ${url}`);
   };
-  const handler = createRuntimeHandler(fetcher, async (e) => ({ ...e, __ledgerDb: { rpc: async () => ({}) } }));
+  const handleSessionRpc = createSessionBindingRpcHandler();
+  const handler = createRuntimeHandler(fetcher, async (e) => ({ ...e, __ledgerDb: { rpc: async (n, p = {}) => { const o = handleSessionRpc(n, p); return o.handled ? o.value : {}; } } }));
   const rpc = async (method, params, scopes = mcpEnv.MCP_SHARED_SCOPES) => {
+    const sessionId = 'gh-repo-mgmt-session';
+    if (method === 'tools/call') {
+      await ensureTestWorkingBrainSession(handler, mcpEnv, { token: mcpToken, sessionId, workspaceName: 'GitHub Repo Mgmt Workspace' });
+    }
     const req = new Request('https://atax.example/mcp', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${mcpToken}` },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${mcpToken}`, 'Mcp-Session-Id': sessionId },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
     });
     const res = await handler(req, { ...mcpEnv, MCP_SHARED_SCOPES: scopes });
