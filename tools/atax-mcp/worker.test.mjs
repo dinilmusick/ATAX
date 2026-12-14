@@ -89,8 +89,8 @@ async function post(method,params={},config={}){
   const targetEnv=config.env||env;
   const sessionId=config.sessionId||'worker-test-session';
   const isBootstrap=method==='tools/call' && (
-    ['atax_session_brain_options','atax_session_brain_select'].includes(params?.name) ||
-    (params?.name==='atax_module_visions' && ['atax_session_brain_options','atax_session_brain_select'].includes(params?.arguments?.operation))
+    ['atax_session_brain_options','atax_session_brain_select','atax_visual_brain_working_list'].includes(params?.name) ||
+    (params?.name==='atax_module_visions' && ['atax_session_brain_options','atax_session_brain_select','atax_visual_brain_working_list'].includes(params?.arguments?.operation))
   );
   if(method==='tools/call' && !config.skipSessionBootstrap && !isBootstrap){
     await ensureTestSession(targetEnv,sessionId);
