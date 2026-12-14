@@ -56,7 +56,8 @@ async function rpc(handler, method, params = {}, sessionId = 'workspace-test-cli
   return res.json();
 }
 
-async function callModule(handler, moduleTool, operation, input = {}, sessionId = 'workspace-test-client') {
+async function callModule(handler, moduleTool, operation, input = {}, session = 'workspace-test-client') {
+  const sessionId = typeof session === 'string' ? session : session?.sessionId || 'workspace-test-client';
   const res = await rpc(handler, 'tools/call', {
     name: moduleTool,
     arguments: { operation, input },
