@@ -1,3 +1,4 @@
+import { ensureTestWorkingBrainSession } from './test-session-bootstrap.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash, webcrypto} from 'node:crypto';
@@ -233,10 +234,16 @@ test('JWKS bearer validation verifies RSA signature, issuer, audience, expiry an
   assert.ok(!scopedNames.includes('atax_query_graph'));
   assert.ok(!scopedNames.includes('atax_claim_socket'));
   assert.ok(!scopedNames.includes('atax_github_repository_inspect'));
-  const rpc=async(method,params={},config=jwksEnv)=>h(new Request('https://atax.example/mcp',{
-    method:'POST',headers:{Authorization:'Bearer '+jwt,'Content-Type':'application/json'},
-    body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})
-  }),config);
+  const jwksSessionId='jwks-test-session';
+  const rpc=async(method,params={},config=jwksEnv)=>{
+    if(config!==jwksEnv && (method==='resources/read' || method==='tools/call')){
+      await ensureTestWorkingBrainSession(h,config,{token:await sign({scope:'atax:read atax:write'}),sessionId:jwksSessionId,workspaceName:'MCP Worker Test Workspace'});
+    }
+    return h(new Request('https://atax.example/mcp',{
+      method:'POST',headers:{Authorization:'Bearer '+jwt,'Content-Type':'application/json','Mcp-Session-Id':jwksSessionId},
+      body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})
+    }),config);
+  };
   const resources=await(await rpc('resources/list')).json();
   assert.deepEqual(resources.result.resources,[]);
   const denied=await(await rpc('resources/read',{uri:'atax://context/overview'})).json();
@@ -312,10 +319,15 @@ const fakeGitHub=(records=[])=>async(url,options={})=>{
 };
 const makeGitCall=async(name,args={},config={})=>{
   const fetcher=config.fetcher||fakeGitHub();
-  const runtime=createRuntimeHandler(fetcher,async env=>({...env,__ledgerDb:config.ledgerDb||testLedger(fetcher)}));
-  const req=new Request('https://atax.example/mcp',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+  const fallbackLedger=testLedger(fetcher);
+  const ledger=config.ledgerDb?{...fallbackLedger,...config.ledgerDb,rpc:async(rpcName,params)=>String(rpcName).startsWith('atax_fmrl_')?config.ledgerDb.rpc(rpcName,params):fallbackLedger.rpc(rpcName,params)}:fallbackLedger;
+  const runtime=createRuntimeHandler(fetcher,async env=>({...env,__ledgerDb:ledger}));
+  const targetEnv=config.env||gitEnv;
+  const sessionId=config.sessionId||'worker-git-test-session';
+  await ensureTestWorkingBrainSession(runtime,targetEnv,{token,sessionId,workspaceName:'MCP Worker Test Workspace',force:true});
+  const req=new Request('https://atax.example/mcp',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json','Mcp-Session-Id':sessionId},
     body:JSON.stringify({jsonrpc:'2.0',id:19,method:'tools/call',params:{name,arguments:args}})});
-  const res=await runtime(req,config.env||gitEnv);
+  const res=await runtime(req,targetEnv);
   const payload=await res.json();return payload.result;
 };
 
