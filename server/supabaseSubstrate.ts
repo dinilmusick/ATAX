@@ -4,6 +4,7 @@ import { inspectSupabaseConnection, sanitizeVaultMessage } from './supabaseVault
 import { computeFleetBalanceSummary } from './ataxWorkerBalancer.ts';
 import { listInferenceModels } from '../tools/atax-mcp/provider-adapters.mjs';
 import { buildUnifiedAccounts, isOwnerPrincipal } from '../tools/atax-mcp/provider-accounts.mjs';
+import { loadMcpRuntimeConfig } from '../tools/atax-mcp/ledger-config.mjs';
 import { INFERENCE_PROVIDER_IDS } from '../tools/atax-mcp/provider-manifests.mjs';
 import {
   deriveTaskActivityState,
@@ -3204,23 +3205,44 @@ export function createSubstrateService(
   }
 
   async function refreshInferenceModelCatalog(): Promise<Record<string, unknown>> {
-    const owner = String((env as Record<string, unknown>).MCP_ATAX_OWNER_JWT_SUBJECT || '').trim();
+    let runtimeEnv = env as Record<string, string | undefined>;
+    let owner = String(runtimeEnv.MCP_ATAX_OWNER_JWT_SUBJECT || '').trim();
+    if (!owner && inspectSupabaseConnection(runtimeEnv).configured) {
+      try {
+        const hydrated = await loadMcpRuntimeConfig(runtimeEnv);
+        if (hydrated && typeof hydrated === 'object') {
+          runtimeEnv = { ...runtimeEnv, ...(hydrated as Record<string, string | undefined>) };
+          owner = String(runtimeEnv.MCP_ATAX_OWNER_JWT_SUBJECT || '').trim();
+        }
+      } catch {
+        // Fall through to explicit owner validation error below.
+      }
+    }
     if (!owner) throw new Error('MCP_ATAX_OWNER_JWT_SUBJECT is required for live inference model probing.');
     const principal = { authMethod:'jwt', id:owner };
-    if (!isOwnerPrincipal(env as Record<string, string | undefined>, principal)) throw new Error('Inference model probe is not authorized.');
-    const accounts = buildUnifiedAccounts(env as Record<string, string | undefined>, principal, []);
-    const inference = accounts.filter((a:any) => INFERENCE_PROVIDER_IDS.has(String(a.provider)));
+    if (!isOwnerPrincipal(runtimeEnv, principal)) throw new Error('Inference model probe is not authorized.');
+    const accounts = buildUnifiedAccounts(runtimeEnv, principal, []);
+    const inference = accounts.filter((a:any) => INFERENCE_PROVIDER_IDS.has(String(a.provider)) && a.enabled !== false);
     const entries:any[] = [];
     const probedProviders = new Set<string>();
     const failures:any[] = [];
-    for (const account of inference) {
-      if (account.enabled === false) continue;
-      const result = await listInferenceModels({
-        provider:String(account.provider),
-        alias:String(account.alias),
-        token:String(account.token),
-        metadata:account.metadata || {},
-      });
+    const settled = await Promise.allSettled(
+      inference.map(async (account:any) => ({
+        account,
+        result: await listInferenceModels({
+          provider:String(account.provider),
+          alias:String(account.alias),
+          token:String(account.token),
+          metadata:account.metadata || {},
+        }),
+      }))
+    );
+    for (const item of settled) {
+      if (item.status === 'rejected') {
+        failures.push({provider:'unknown',alias:'unknown',statusCode:0,summary:item.reason instanceof Error ? item.reason.message : String(item.reason)});
+        continue;
+      }
+      const { account, result } = item.value;
       if (!result.ok) {
         failures.push({provider:account.provider,alias:account.alias,statusCode:result.statusCode,summary:result.summary});
         continue;
