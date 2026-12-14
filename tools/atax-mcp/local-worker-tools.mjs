@@ -13,6 +13,7 @@ import {
 import {
   listChatMentionsCatalog,
   maybeInvokeMentionedModel,
+  parseRichAiResponse,
   resolveMessageEntityMentions,
 } from './remote-messaging-llm.mjs';
 import {
@@ -720,6 +721,18 @@ const remoteManagementTools = [
         },
         anchorMessageId: { type: 'string', minLength: 1, maxLength: 80, description: 'Optional message ID around which to build the -10/+10 LLM context window.' },
         replyToMessageId: { type: 'string', minLength: 1, maxLength: 80 },
+        polls: {
+          type: 'array',
+          maxItems: 4,
+          description: 'Optional interactive planning polls to attach ({ question, allowMultiple?, options: string[] }).',
+          items: { type: 'object' },
+        },
+        questionnaires: {
+          type: 'array',
+          maxItems: 3,
+          description: 'Optional interactive planning questionnaires ({ title, description?, questions: [{ id?, prompt, type: "single_choice"|"multi_choice"|"text"|"rating"|"boolean", required?, options?, scaleMin?, scaleMax? }] }).',
+          items: { type: 'object' },
+        },
         invokeModel: { type: 'boolean', description: 'Whether to invoke an @mentioned LLM model (default true).' },
         metadata: { type: 'object' },
       },
@@ -743,19 +756,27 @@ const remoteManagementTools = [
         args.body,
         args.mentionedEntities || []
       );
+      const rawMeta = args.metadata && typeof args.metadata === 'object' ? args.metadata : {};
+      const richMsg = parseRichAiResponse(args.body, {
+        explicitPolls: Array.isArray(args.polls) ? args.polls : rawMeta.polls,
+        explicitQuestionnaires: Array.isArray(args.questionnaires) ? args.questionnaires : rawMeta.questionnaires,
+        preferredFormat: args.contentFormat || null,
+      });
       const mergedMetadata = {
-        ...(args.metadata && typeof args.metadata === 'object' ? args.metadata : {}),
+        ...rawMeta,
         ...(args.replyToMessageId ? { replyToMessageId: args.replyToMessageId } : {}),
         ...(args.anchorMessageId ? { anchorMessageId: args.anchorMessageId } : {}),
         ...(isGroup ? { groupId: channelId, groupName: groupInfo?.name || channelId } : {}),
         ...(mentionedEntities.length > 0 ? { mentionedEntities } : {}),
+        ...(richMsg.polls.length > 0 ? { polls: richMsg.polls } : {}),
+        ...(richMsg.questionnaires.length > 0 ? { questionnaires: richMsg.questionnaires } : {}),
       };
 
       const message = await control.postMessage(channelId, {
         senderType: 'mcp_agent',
         senderLabel: args.senderLabel || actor || 'ATAX Agent',
-        body: args.body,
-        contentFormat: args.contentFormat,
+        body: richMsg.body,
+        contentFormat: richMsg.contentFormat,
         metadata: mergedMetadata,
       });
 
@@ -965,12 +986,45 @@ const remoteManagementTools = [
       const actor = assertMutationAuthorized(principal, ctx);
       const { channelId } = assertTargetChannelId(args);
       const control = createRemoteControlStore(ctx.env, ctx.fetcher);
-      const message = await control.voteMessagePoll(channelId, {
-        messageId: args.messageId,
+      const message = await control.voteOnMessagePoll(channelId, args.messageId, {
         pollId: args.pollId,
         optionId: args.optionId,
         voterId: args.voterId || `mcp:${actor || 'agent'}`,
         voterLabel: args.voterLabel || actor || 'ATAX Agent',
+      });
+      return { ok: true, channelId, message };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_message_questionnaire_submit',
+    'Submit or update structured answers to an interactive planning questionnaire embedded in an ATAX Messaging direct thread or group chat message.',
+    'atax:write',
+    schema(
+      {
+        workerId: { type: 'string', minLength: 2, maxLength: 80 },
+        groupId: { type: 'string', minLength: 4, maxLength: 80 },
+        channelId: { type: 'string', minLength: 2, maxLength: 80 },
+        messageId: { type: 'string', minLength: 1, maxLength: 80 },
+        questionnaireId: { type: 'string', minLength: 1, maxLength: 80 },
+        answers: {
+          type: 'object',
+          description: 'Map of questionId -> answer (string, string[], number, or boolean).',
+        },
+        respondentId: { type: 'string', minLength: 1, maxLength: 120 },
+        respondentLabel: { type: 'string', minLength: 1, maxLength: 120 },
+      },
+      ['messageId', 'questionnaireId', 'answers']
+    ),
+    async (args, _db, principal, ctx) => {
+      const actor = assertMutationAuthorized(principal, ctx);
+      const { channelId } = assertTargetChannelId(args);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const message = await control.submitMessageQuestionnaire(channelId, args.messageId, {
+        questionnaireId: args.questionnaireId,
+        answers: args.answers || {},
+        respondentId: args.respondentId || `mcp:${actor || 'agent'}`,
+        respondentLabel: args.respondentLabel || actor || 'ATAX Agent',
       });
       return { ok: true, channelId, message };
     }
