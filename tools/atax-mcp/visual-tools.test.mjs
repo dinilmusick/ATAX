@@ -118,17 +118,20 @@ async function ensureSessionSelected(targetHandler = handler, targetEnv = env, s
     arguments: {},
   }, sessionId);
   const options = optionsResponse.result?.structuredContent?.result;
+  const available = Array.isArray(options?.options) ? options.options : [];
   const selectedId = options?.selected_working_brain_id;
-  if (selectedId && Array.isArray(options.options) && options.options.some((brain) => brain.id === selectedId)) return;
+  if (selectedId && available.some((brain) => brain.id === selectedId)) return;
 
+  const reusable = available[0] || null;
+  const selectionArguments = reusable
+    ? { working_brain_id: reusable.id }
+    : { create: {
+        name: `Visual Tools Test Workspace ${sessionId.slice(-12)}`,
+        description: 'Explicit session fixture for visual MCP tests',
+      } };
   const selectionResponse = await sendRequest(targetHandler, targetEnv, 'tools/call', {
     name: 'atax_session_brain_select',
-    arguments: {
-      create: {
-        name: 'Visual Tools Test Workspace',
-        description: 'Explicit session fixture for visual MCP tests',
-      },
-    },
+    arguments: selectionArguments,
   }, sessionId);
   if (selectionResponse.error || selectionResponse.result?.isError) {
     throw new Error('Unable to bootstrap visual test Working Brain: ' + JSON.stringify(selectionResponse));
