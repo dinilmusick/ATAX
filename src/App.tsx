@@ -106,9 +106,9 @@ function AppContent() {
   }, []);
 
   return (
-    <div className="min-h-screen bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] flex flex-col">
+    <div className={`${activeTab === 'messages' ? 'h-dvh min-h-0 overflow-hidden' : 'min-h-screen'} bg-[var(--atax-theme-canvas)] text-[var(--atax-theme-text)] flex flex-col`}>
       {/* Top Bar: Wordmark — Icon-Only Tab Navigation — Icon-Only Primary Action */}
-      <header className="border-b border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] sticky top-0 z-40">
+      <header className="shrink-0 border-b border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] sticky top-0 z-40">
         <div className="max-w-[1440px] mx-auto px-3 sm:px-6 h-16 flex items-center justify-between gap-2 sm:gap-8">
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <HayateCrest />
@@ -179,7 +179,7 @@ function AppContent() {
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 flex flex-col">
+      <main className={`${activeTab === 'messages' ? 'flex-1 min-h-0 overflow-hidden' : 'flex-1 py-5'} max-w-[1440px] w-full mx-auto px-4 sm:px-6 flex flex-col`}>
         {activeTab === 'visions' && (
           <BrainsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}
