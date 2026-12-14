@@ -1220,7 +1220,17 @@ export async function maybeInvokeMentionedModel({
     tool?.name === 'atax_session_brain_select' ||
     String(tool?.name || '').startsWith('atax_visual_brain_')
   );
-  if (resolvedEntities.length > 0 && (!effectiveMcpRouteRpc || !hasBrainEntityTools)) {
+  const hasInlineBrainOrVisionReference = /(?:^|\\s)@brain:[A-Za-z0-9._:/-]+|(?:^|\\s)#vision:[A-Za-z0-9._:/-]+/i.test(
+    String(triggerMessage.body || ''),
+  );
+  if (hasInlineBrainOrVisionReference && resolvedEntities.length === 0) {
+    return {
+      invoked: true,
+      model: parsedMention.model,
+      error: 'An @brain or #vision reference could not be resolved to an ATAX entity. The request was stopped rather than allowing the model to guess which Brain or Vision was intended.',
+    };
+  }
+  if ((resolvedEntities.length > 0 || hasInlineBrainOrVisionReference) && (!effectiveMcpRouteRpc || !hasBrainEntityTools)) {
     return {
       invoked: true,
       model: parsedMention.model,
