@@ -88,8 +88,41 @@ export function ProvidersAccountsView({
   const [metadataInput, setMetadataInput] = useState<Record<string, unknown>>({});
   const [visibleSecretFields, setVisibleSecretFields] = useState<Record<string, boolean>>({});
   const [saving, setSaving] = useState(false);
+  const [retestingKey, setRetestingKey] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'error'; message: string } | null>(null);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+
+  const handleRetestInferenceKey = async (acct: ProviderAccountSummary) => {
+    const key = `${acct.provider}:${acct.alias}`;
+    setRetestingKey(key);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/substrate/intelligence-models/readiness-test', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ providerId: acct.provider, alias: acct.alias }),
+      });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(body?.error || `HTTP ${res.status}`);
+      const ready = Number(body?.readyCount ?? 0);
+      const total = Number(body?.totalTested ?? 0);
+      setFeedback({
+        kind: ready > 0 ? 'success' : 'error',
+        message:
+          ready > 0
+            ? `${acct.provider} / ${acct.alias} verified working (${ready}/${total} models ready).`
+            : `${acct.provider} / ${acct.alias} tagged not_working (0/${total} models responded).`,
+      });
+      await onRefreshUsage(acct);
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        message: err instanceof Error ? err.message : 'Unable to retest inference key.',
+      });
+    } finally {
+      setRetestingKey(null);
+    }
+  };
 
   const filteredCatalog = useMemo(() => {
     if (capabilityFilter === 'all') return PROVIDER_CATALOG;
@@ -470,6 +503,9 @@ export function ProvidersAccountsView({
                   const primaryCap = caps[0];
                   const primaryWeight = primaryCap ? acct.capabilityWeights?.[primaryCap] : undefined;
                   const primarySnap = primaryCap ? acct.usageSnapshots?.[primaryCap] : undefined;
+                  const inferenceSnap = acct.usageSnapshots?.inference;
+                  const isInferenceAccount = Boolean(acct.capabilities?.inference);
+                  const isNotWorking = inferenceSnap?.health_state === 'not_working';
 
                   return (
                     <div
@@ -488,7 +524,12 @@ export function ProvidersAccountsView({
                                 {acct.verifiedIdentity}
                               </span>
                             )}
-                            <StatusLed status={acct.enabled ? 'active' : 'blocked'} size="sm" />
+                            <StatusLed status={!acct.enabled || isNotWorking ? 'blocked' : 'active'} size="sm" />
+                            {isNotWorking && (
+                              <span className="rounded-sm border border-[#C83214]/60 bg-[#C83214]/15 px-1.5 py-0.5 text-[10px] font-mono uppercase text-[#FF9A7B]">
+                                Not Working
+                              </span>
+                            )}
                           </div>
 
                           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#A89688] font-mono">
@@ -539,6 +580,20 @@ export function ProvidersAccountsView({
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
                           </Button>
+                          {isInferenceAccount && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              themeSurface={false}
+                              aria-label="Retest inference models for this key"
+                              title="Run model readiness test on this key"
+                              disabled={busyKey === key || retestingKey === key}
+                              onClick={() => void handleRetestInferenceKey(acct)}
+                              className="border-[#4A362D] bg-transparent text-[#D8CFC2] text-[11px] font-mono px-2"
+                            >
+                              {retestingKey === key ? 'Testing…' : isNotWorking ? 'Retest Key' : 'Test Models'}
+                            </Button>
+                          )}
                           <Button
                             variant="secondary"
                             size="iconSm"
@@ -620,6 +675,11 @@ export function ProvidersAccountsView({
                         </div>
                       </div>
 
+                      {isNotWorking && inferenceSnap?.note && (
+                        <div className="text-[11px] text-[#FF9A7B]">
+                          {inferenceSnap.note}
+                        </div>
+                      )}
                       {(testRes || acct.lastProbeSummary) && (
                         <div
                           className={`text-[11px] ${

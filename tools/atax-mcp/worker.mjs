@@ -1010,7 +1010,8 @@ export function createHandler(fetcher=DEFAULT_FETCHER,configLoader=loadMcpRuntim
        path==='/.well-known/oauth-authorization-server/mcp'||path==='/.well-known/openid-configuration'){
       try{
         env=await configLoader(bootstrapEnv);
-        for(const hook of ['__spawnAndRoamAgents','__executeTaskWorkflow','__isSettingsSessionAuthenticated','__handoffExecuteImmediate','__handoffPeriodicAttend','__handoffEnqueueTrigger','__handoffGetStatus','__getBrowserControlPlane']){
+        env.__mcpRouteRpc=routeRpc;
+        for(const hook of ['__spawnAndRoamAgents','__executeTaskWorkflow','__isSettingsSessionAuthenticated','__handoffExecuteImmediate','__handoffPeriodicAttend','__handoffEnqueueTrigger','__handoffGetStatus','__getBrowserControlPlane','__persistVisualState','__hydrateVisualState']){
           if(typeof bootstrapEnv?.[hook]==='function')env[hook]=bootstrapEnv[hook];
         }
         if(typeof bootstrapEnv?.__appOrigin==='string'&&bootstrapEnv.__appOrigin)env.__appOrigin=bootstrapEnv.__appOrigin;
