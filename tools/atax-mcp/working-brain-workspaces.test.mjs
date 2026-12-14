@@ -219,7 +219,7 @@ test('Client system prompt endpoint: returns ready-to-copy prompt with workspace
   const parsedRes = JSON.parse(resRead.result.contents[0].text);
   assert.match(parsedRes.systemPrompt, /ATAX Core/);
 
-  const promptGet = await rpc(handler, 'prompts/get', { name: 'atax-system-prompt' });
+  const promptGet = await rpc(handler, 'prompts/get', { name: 'atax-system-prompt' }, 'prompt-client');
   assert.match(promptGet.result.messages[0].content.text, /ATAX Core/);
 
   resetVisualState('all');
