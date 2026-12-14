@@ -1497,6 +1497,148 @@ export function createRemoteControlStore(env = {}, fetcher = fetch) {
       return normalizeRemoteMessageRow(saved);
     },
 
+    async submitMessageQuestionnaire(
+      workerId,
+      messageId,
+      { questionnaireId, answers = {}, respondentId, respondentLabel = '', nowMs = Date.now() } = {}
+    ) {
+      if (!isValidWorkerId(workerId)) {
+        throw Object.assign(new Error('Invalid workerId'), { status: 400 });
+      }
+      const cleanMessageId = String(messageId || '').trim();
+      const cleanQuestionnaireId = String(questionnaireId || '').trim();
+      const cleanRespondentId = String(respondentId || '').trim().slice(0, 120);
+      const cleanRespondentLabel = String(respondentLabel || cleanRespondentId).trim().slice(0, 120);
+      if (!cleanMessageId || !cleanQuestionnaireId || !cleanRespondentId) {
+        throw Object.assign(
+          new Error('messageId, questionnaireId, and respondentId are required'),
+          { status: 400 }
+        );
+      }
+      if (!answers || typeof answers !== 'object' || Array.isArray(answers)) {
+        throw Object.assign(new Error('answers must be a key/value object'), { status: 400 });
+      }
+
+      const applySubmissionToMetadata = (rawMetadata) => {
+        const meta =
+          rawMetadata && typeof rawMetadata === 'object' && !Array.isArray(rawMetadata)
+            ? JSON.parse(JSON.stringify(rawMetadata))
+            : {};
+        const questionnaires = Array.isArray(meta.questionnaires) ? meta.questionnaires : [];
+        const qnr = questionnaires.find((q) => q && String(q.id) === cleanQuestionnaireId);
+        if (!qnr || !Array.isArray(qnr.questions)) {
+          throw Object.assign(
+            new Error(`Questionnaire "${cleanQuestionnaireId}" not found on message`),
+            { status: 404 }
+          );
+        }
+        if (qnr.status === 'closed') {
+          throw Object.assign(new Error('This questionnaire is closed'), { status: 409 });
+        }
+
+        const sanitizedAnswers = {};
+        for (const q of qnr.questions) {
+          const qid = String(q?.id || '');
+          if (!qid) continue;
+          const rawVal = answers[qid];
+          if (rawVal === undefined || rawVal === null || rawVal === '') {
+            if (q.required) {
+              throw Object.assign(new Error(`Answer required for "${q.prompt}"`), { status: 400 });
+            }
+            continue;
+          }
+          if (q.type === 'multi_choice') {
+            const arr = Array.isArray(rawVal) ? rawVal.map((v) => String(v).trim()).filter(Boolean) : [String(rawVal).trim()].filter(Boolean);
+            const allowed = Array.isArray(q.options) ? new Set(q.options) : null;
+            const filtered = allowed ? arr.filter((v) => allowed.has(v)) : arr;
+            if (q.required && filtered.length === 0) {
+              throw Object.assign(new Error(`Select at least one option for "${q.prompt}"`), { status: 400 });
+            }
+            sanitizedAnswers[qid] = Array.from(new Set(filtered)).slice(0, 10);
+          } else if (q.type === 'single_choice') {
+            const val = String(rawVal).trim();
+            if (Array.isArray(q.options) && !q.options.includes(val)) {
+              throw Object.assign(new Error(`Invalid option for "${q.prompt}"`), { status: 400 });
+            }
+            sanitizedAnswers[qid] = val;
+          } else if (q.type === 'rating') {
+            const num = Number(rawVal);
+            const min = Number(q.scaleMin ?? 1);
+            const max = Number(q.scaleMax ?? 5);
+            if (!Number.isFinite(num) || num < min || num > max) {
+              throw Object.assign(new Error(`Rating for "${q.prompt}" must be between ${min} and ${max}`), { status: 400 });
+            }
+            sanitizedAnswers[qid] = num;
+          } else if (q.type === 'boolean') {
+            sanitizedAnswers[qid] = rawVal === true || String(rawVal).toLowerCase() === 'true' || String(rawVal).toLowerCase() === 'yes';
+          } else {
+            sanitizedAnswers[qid] = String(rawVal).trim().slice(0, 1000);
+          }
+        }
+
+        const existingSubs = Array.isArray(qnr.submissions) ? qnr.submissions : [];
+        const nextSub = {
+          respondentId: cleanRespondentId,
+          respondentLabel: cleanRespondentLabel,
+          submittedAt: new Date(nowMs).toISOString(),
+          answers: sanitizedAnswers,
+        };
+        const subIdx = existingSubs.findIndex((s) => String(s?.respondentId || '') === cleanRespondentId);
+        if (subIdx >= 0) {
+          existingSubs[subIdx] = nextSub;
+        } else {
+          existingSubs.push(nextSub);
+        }
+        qnr.submissions = existingSubs.slice(-200);
+        meta.questionnaires = questionnaires;
+        return meta;
+      };
+
+      if (!cfg) {
+        const list = mem.messages.get(workerId) || [];
+        const idx = list.findIndex((m) => m.id === cleanMessageId);
+        if (idx === -1) {
+          throw Object.assign(new Error('Message not found'), { status: 404 });
+        }
+        const updatedRow = {
+          ...list[idx],
+          metadata: applySubmissionToMetadata(list[idx].metadata),
+        };
+        list[idx] = updatedRow;
+        mem.messages.set(workerId, list);
+        emitEvent(mem, {
+          table: 'atax_remote_messages',
+          eventType: 'UPDATE',
+          record: updatedRow,
+          commitTimestamp: new Date(nowMs).toISOString(),
+        });
+        return normalizeRemoteMessageRow(updatedRow);
+      }
+
+      const existingRows = await sbRequest(
+        cfg,
+        fetcher,
+        `atax_remote_messages?worker_id=eq.${encodeURIComponent(workerId)}&id=eq.${encodeURIComponent(cleanMessageId)}&limit=1`
+      );
+      const current = Array.isArray(existingRows) ? existingRows[0] : existingRows;
+      if (!current) {
+        throw Object.assign(new Error('Message not found'), { status: 404 });
+      }
+      const nextMetadata = applySubmissionToMetadata(current.metadata);
+      const patched = await sbRequest(
+        cfg,
+        fetcher,
+        `atax_remote_messages?worker_id=eq.${encodeURIComponent(workerId)}&id=eq.${encodeURIComponent(cleanMessageId)}`,
+        {
+          method: 'PATCH',
+          prefer: 'return=representation',
+          body: { metadata: nextMetadata },
+        }
+      );
+      const saved = Array.isArray(patched) ? patched[0] || { ...current, metadata: nextMetadata } : patched || { ...current, metadata: nextMetadata };
+      return normalizeRemoteMessageRow(saved);
+    },
+
     // -------------------------------------------------------------------------
     // Group Chats / Channels (Slack-like Multi-Remote + Multi-Model Channels)
     // -------------------------------------------------------------------------
