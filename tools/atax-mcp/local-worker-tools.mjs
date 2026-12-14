@@ -5,7 +5,16 @@
  * alongside cloud compute providers without adding a new top-level module.
  */
 import { createLocalWorkerStore } from './local-worker-store.mjs';
-import { createRemoteControlStore, REMOTE_MESSAGE_TTL_DAYS } from './remote-control-store.mjs';
+import {
+  createRemoteControlStore,
+  isGroupChannelId,
+  REMOTE_MESSAGE_TTL_DAYS,
+} from './remote-control-store.mjs';
+import {
+  listChatMentionsCatalog,
+  maybeInvokeMentionedModel,
+  resolveMessageEntityMentions,
+} from './remote-messaging-llm.mjs';
 import {
   ANDROID_ACCESSIBILITY_ACTIONS,
   REMOTE_MESSAGE_CONTENT_FORMATS,
@@ -47,6 +56,17 @@ function assertTargetWorkerId(workerId) {
     throw Object.assign(new Error('workerId must be 2-80 chars of letters, digits, ., _, or -'), { status: 400 });
   }
   return clean;
+}
+
+function assertTargetChannelId(args) {
+  const raw = String(args?.groupId || args?.channelId || args?.workerId || '').trim();
+  if (!raw) {
+    throw Object.assign(new Error('Either workerId or groupId (channelId) is required'), { status: 400 });
+  }
+  if (!isValidWorkerId(raw)) {
+    throw Object.assign(new Error('workerId/groupId must be 2-80 chars of letters, digits, ., _, or -'), { status: 400 });
+  }
+  return { channelId: raw, isGroup: isGroupChannelId(raw) };
 }
 
 export const localWorkerTools = [
@@ -680,59 +700,279 @@ const remoteManagementTools = [
 
   tool(
     'atax_compute_remote_message_send',
-    'Send a message to a specific ATAX Remote worker (macOS desktop or Android device) message board. Messages live in a single rolling 30-day thread where the device user can read and reply back.',
+    'Send a message to an ATAX Remote direct thread (workerId) or Group Chat channel (groupId). Supports @model mentions to collaborate/plan in text with other registered LLM models (with -10/+10 message context) and @brain / #vision / #goal / #task mentions that automatically inject workspace entity context.',
     'atax:write',
     schema(
       {
-        workerId: { type: 'string', minLength: 2, maxLength: 80 },
+        workerId: { type: 'string', minLength: 2, maxLength: 80, description: 'Target ATAX Remote device ID (for direct chat) or grp_* group channel ID.' },
+        groupId: { type: 'string', minLength: 4, maxLength: 80, description: 'Target Group Chat ID (grp_*) when posting into a group channel.' },
+        channelId: { type: 'string', minLength: 2, maxLength: 80, description: 'Alias for workerId or groupId.' },
         body: { type: 'string', minLength: 1, maxLength: 8000 },
         contentFormat: { type: 'string', enum: [...REMOTE_MESSAGE_CONTENT_FORMATS] },
         senderLabel: { type: 'string', minLength: 1, maxLength: 120 },
+        mentionModelId: { type: 'string', minLength: 1, maxLength: 160, description: 'Optional explicit registered LLM model ID/handle to summon for a reply in this thread.' },
+        mentionProviderId: { type: 'string', minLength: 1, maxLength: 60, description: 'Optional provider ID paired with mentionModelId.' },
+        mentionedEntities: {
+          type: 'array',
+          maxItems: 16,
+          description: 'Optional list of ATAX entity handles (e.g. brain:working-123, vision:v1, goal:g1, task:t1) or objects to attach to this message.',
+          items: {},
+        },
+        anchorMessageId: { type: 'string', minLength: 1, maxLength: 80, description: 'Optional message ID around which to build the -10/+10 LLM context window.' },
+        replyToMessageId: { type: 'string', minLength: 1, maxLength: 80 },
+        invokeModel: { type: 'boolean', description: 'Whether to invoke an @mentioned LLM model (default true).' },
         metadata: { type: 'object' },
       },
-      ['workerId', 'body']
+      ['body']
     ),
-    async (args, _db, principal, ctx) => {
+    async (args, db, principal, ctx) => {
       const actor = assertMutationAuthorized(principal, ctx);
-      const workerId = assertTargetWorkerId(args.workerId);
+      const { channelId, isGroup } = assertTargetChannelId(args);
       const control = createRemoteControlStore(ctx.env, ctx.fetcher);
-      const message = await control.postMessage(workerId, {
+      let groupInfo = null;
+      if (isGroup) {
+        groupInfo = await control.getChatGroup(channelId);
+        if (!groupInfo) {
+          throw Object.assign(new Error(`Chat group "${channelId}" not found`), { status: 404 });
+        }
+      }
+
+      const mentionedEntities = await resolveMessageEntityMentions(
+        ctx.env,
+        ctx.fetcher,
+        args.body,
+        args.mentionedEntities || []
+      );
+      const mergedMetadata = {
+        ...(args.metadata && typeof args.metadata === 'object' ? args.metadata : {}),
+        ...(args.replyToMessageId ? { replyToMessageId: args.replyToMessageId } : {}),
+        ...(args.anchorMessageId ? { anchorMessageId: args.anchorMessageId } : {}),
+        ...(isGroup ? { groupId: channelId, groupName: groupInfo?.name || channelId } : {}),
+        ...(mentionedEntities.length > 0 ? { mentionedEntities } : {}),
+      };
+
+      const message = await control.postMessage(channelId, {
         senderType: 'mcp_agent',
         senderLabel: args.senderLabel || actor || 'ATAX Agent',
         body: args.body,
         contentFormat: args.contentFormat,
-        metadata: args.metadata || {},
+        metadata: mergedMetadata,
       });
-      return { ok: true, retentionDays: REMOTE_MESSAGE_TTL_DAYS, message };
+
+      let aiResult = { invoked: false };
+      if (args.invokeModel !== false) {
+        aiResult = await maybeInvokeMentionedModel({
+          env: ctx.env,
+          fetcher: ctx.fetcher,
+          controlStore: control,
+          workerId: channelId,
+          triggerMessage: message,
+          mentionModelId: args.mentionModelId || null,
+          mentionProviderId: args.mentionProviderId || null,
+          anchorMessageId: args.anchorMessageId || null,
+          mentionedEntities,
+          groupInfo,
+          db: db || null,
+        });
+      }
+
+      return {
+        ok: true,
+        channelId,
+        isGroup,
+        retentionDays: REMOTE_MESSAGE_TTL_DAYS,
+        message,
+        mentionedEntities,
+        ...(aiResult.aiReply ? { aiReply: aiResult.aiReply, contextWindow: aiResult.contextWindow } : {}),
+        ...(aiResult.error ? { aiError: aiResult.error } : {}),
+      };
     }
   ),
 
   tool(
     'atax_compute_remote_messages_list',
-    'Read the unified rolling 30-day message board history (including replies from the device user) for a specific ATAX Remote worker.',
+    'Read the rolling 30-day message history (including replies from ATAX Remotes, owner, MCP agents, and @mentioned LLM models) for a direct ATAX Remote workerId or a Group Chat groupId.',
     'atax:read',
-    schema(
-      {
-        workerId: { type: 'string', minLength: 2, maxLength: 80 },
-        limit: { type: 'integer', minimum: 1, maximum: 200 },
-        since: { type: 'string', maxLength: 64 },
-      },
-      ['workerId']
-    ),
+    schema({
+      workerId: { type: 'string', minLength: 2, maxLength: 80, description: 'Direct ATAX Remote device ID or grp_* channel ID.' },
+      groupId: { type: 'string', minLength: 4, maxLength: 80, description: 'Group Chat ID (grp_*).' },
+      channelId: { type: 'string', minLength: 2, maxLength: 80, description: 'Alias for workerId or groupId.' },
+      limit: { type: 'integer', minimum: 1, maximum: 200 },
+      since: { type: 'string', maxLength: 64 },
+    }),
     async (args, _db, _principal, ctx) => {
-      const workerId = assertTargetWorkerId(args.workerId);
+      const { channelId, isGroup } = assertTargetChannelId(args);
       const control = createRemoteControlStore(ctx.env, ctx.fetcher);
-      const messages = await control.listMessages(workerId, {
-        limit: args.limit || 100,
-        since: args.since || null,
-      });
+      const [messages, group] = await Promise.all([
+        control.listMessages(channelId, {
+          limit: args.limit || 100,
+          since: args.since || null,
+        }),
+        isGroup ? control.getChatGroup(channelId) : Promise.resolve(null),
+      ]);
       return {
         ok: true,
-        workerId,
+        workerId: channelId,
+        channelId,
+        isGroup,
+        ...(group ? { group } : {}),
         retentionDays: REMOTE_MESSAGE_TTL_DAYS,
         count: messages.length,
         messages,
       };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_chat_groups_list',
+    'List ATAX Messaging group chat channels (optionally filtered to groups containing a specific ATAX Remote workerId).',
+    'atax:read',
+    schema({
+      workerId: { type: 'string', minLength: 2, maxLength: 80, description: 'Optional ATAX Remote workerId filter.' },
+      limit: { type: 'integer', minimum: 1, maximum: 200 },
+    }),
+    async (args, _db, _principal, ctx) => {
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const groups = await control.listChatGroups({
+        workerId: args?.workerId ? assertTargetWorkerId(args.workerId) : null,
+        limit: args?.limit || 100,
+      });
+      return { ok: true, count: groups.length, groups };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_chat_group_create',
+    'Create a new ATAX Messaging group chat channel and add ATAX Remote devices as members so humans, remotes, MCP agents, and @mentioned LLM models can collaborate together.',
+    'atax:write',
+    schema(
+      {
+        name: { type: 'string', minLength: 1, maxLength: 100, description: 'Human-readable channel name (e.g. "release-war-room").' },
+        description: { type: 'string', maxLength: 500 },
+        topic: { type: 'string', maxLength: 240 },
+        memberWorkerIds: {
+          type: 'array',
+          maxItems: 64,
+          description: 'ATAX Remote workerIds to add as channel members.',
+          items: { type: 'string', minLength: 2, maxLength: 80 },
+        },
+        metadata: { type: 'object' },
+      },
+      ['name']
+    ),
+    async (args, _db, principal, ctx) => {
+      const actor = assertMutationAuthorized(principal, ctx);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const group = await control.createChatGroup({
+        name: args.name,
+        description: args.description || '',
+        topic: args.topic || '',
+        memberWorkerIds: Array.isArray(args.memberWorkerIds) ? args.memberWorkerIds : [],
+        createdBy: actor || 'mcp_agent',
+        metadata: args.metadata || {},
+      });
+      return { ok: true, group };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_chat_group_update',
+    'Update an ATAX Messaging group chat channel (rename, set topic/description, replace memberWorkerIds, or add/remove specific ATAX Remote devices).',
+    'atax:write',
+    schema(
+      {
+        groupId: { type: 'string', minLength: 4, maxLength: 80 },
+        name: { type: 'string', minLength: 1, maxLength: 100 },
+        description: { type: 'string', maxLength: 500 },
+        topic: { type: 'string', maxLength: 240 },
+        memberWorkerIds: { type: 'array', maxItems: 64, items: { type: 'string', minLength: 2, maxLength: 80 } },
+        addWorkerIds: { type: 'array', maxItems: 64, items: { type: 'string', minLength: 2, maxLength: 80 } },
+        removeWorkerIds: { type: 'array', maxItems: 64, items: { type: 'string', minLength: 2, maxLength: 80 } },
+        metadata: { type: 'object' },
+      },
+      ['groupId']
+    ),
+    async (args, _db, principal, ctx) => {
+      assertMutationAuthorized(principal, ctx);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const group = await control.updateChatGroup(args.groupId, {
+        name: args.name,
+        description: args.description,
+        topic: args.topic,
+        memberWorkerIds: args.memberWorkerIds,
+        addWorkerIds: args.addWorkerIds,
+        removeWorkerIds: args.removeWorkerIds,
+        metadata: args.metadata,
+      });
+      return { ok: true, group };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_chat_group_delete',
+    'Delete an ATAX Messaging group chat channel by groupId.',
+    'atax:write',
+    schema(
+      {
+        groupId: { type: 'string', minLength: 4, maxLength: 80 },
+      },
+      ['groupId']
+    ),
+    async (args, _db, principal, ctx) => {
+      assertMutationAuthorized(principal, ctx);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      return control.deleteChatGroup(args.groupId);
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_chat_mentions_list',
+    'Discover mentionable registered LLM models (@model) and ATAX workspace entities (@brain:*, #vision:*, #goal:*, #task:*) for use in chat messages and multi-model planning.',
+    'atax:read',
+    schema({
+      query: { type: 'string', maxLength: 120, description: 'Optional search filter across model handles, entity titles, and tags.' },
+      kind: { type: 'string', enum: ['all', 'model', 'brain', 'vision', 'goal', 'task'] },
+      limit: { type: 'integer', minimum: 1, maximum: 250 },
+    }),
+    async (args, _db, _principal, ctx) => {
+      const catalog = await listChatMentionsCatalog(ctx.env, ctx.fetcher, {
+        query: args?.query || '',
+        kind: args?.kind || 'all',
+        limit: args?.limit || 120,
+      });
+      return { ok: true, ...catalog };
+    }
+  ),
+
+  tool(
+    'atax_compute_remote_message_poll_vote',
+    'Cast or toggle a vote on an interactive poll embedded in an ATAX Messaging direct thread or group chat message.',
+    'atax:write',
+    schema(
+      {
+        workerId: { type: 'string', minLength: 2, maxLength: 80 },
+        groupId: { type: 'string', minLength: 4, maxLength: 80 },
+        channelId: { type: 'string', minLength: 2, maxLength: 80 },
+        messageId: { type: 'string', minLength: 1, maxLength: 80 },
+        pollId: { type: 'string', minLength: 1, maxLength: 80 },
+        optionId: { type: 'string', minLength: 1, maxLength: 80 },
+        voterId: { type: 'string', minLength: 1, maxLength: 120 },
+        voterLabel: { type: 'string', minLength: 1, maxLength: 120 },
+      },
+      ['messageId', 'pollId', 'optionId']
+    ),
+    async (args, _db, principal, ctx) => {
+      const actor = assertMutationAuthorized(principal, ctx);
+      const { channelId } = assertTargetChannelId(args);
+      const control = createRemoteControlStore(ctx.env, ctx.fetcher);
+      const message = await control.voteMessagePoll(channelId, {
+        messageId: args.messageId,
+        pollId: args.pollId,
+        optionId: args.optionId,
+        voterId: args.voterId || `mcp:${actor || 'agent'}`,
+        voterLabel: args.voterLabel || actor || 'ATAX Agent',
+      });
+      return { ok: true, channelId, message };
     }
   ),
 
