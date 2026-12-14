@@ -167,6 +167,41 @@ test('mentioned models receive mandatory Working Brain bootstrap and exact entit
   assert.match(prompt, /exact entity ID or node key/);
 });
 
+test('mentioned model fails closed when the live Brain/Vision MCP route is unavailable', async () => {
+  const env = {
+    __localWorkerMemoryStore: {},
+    MCP_ATAX_OWNER_JWT_SUBJECT: 'owner-test-subject',
+    AI_KEY_groq__PRIMARY: 'gsk_test_1234567890abcdef',
+  };
+  const store = createRemoteControlStore(env);
+  const trigger = await store.postMessage('android-test-no-mcp', {
+    senderType: 'device_user',
+    senderLabel: 'Pixel 9',
+    body: '@openai/gpt-oss-120b inspect #vision:vision-456',
+  });
+  let inferenceCalls = 0;
+  const outcome = await maybeInvokeMentionedModel({
+    env,
+    controlStore: store,
+    workerId: 'android-test-no-mcp',
+    triggerMessage: trigger,
+    mentionedEntities: [
+      { id: 'vision-456', kind: 'vision', handle: 'vision:vision-456', title: 'Unavailable Vision' },
+    ],
+    fetcher: async () => {
+      inferenceCalls += 1;
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'speculative answer' } }] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+
+  assert.equal(outcome.invoked, true);
+  assert.match(outcome.error, /Live ATAX Brain\/Vision tools are unavailable/);
+  assert.equal(inferenceCalls, 0);
+});
+
 test('mentioned model routes Working Brain selection through one durable chat session and receives exact Brain/Vision references', async () => {
   const env = {
     __localWorkerMemoryStore: {},
