@@ -70,9 +70,9 @@ async function ensureTestSession(targetEnv=env, sessionId='worker-test-session')
     headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,'Mcp-Session-Id':sessionId},
     body:JSON.stringify({
       jsonrpc:'2.0',id:'test-session-bootstrap',method:'tools/call',
-      params:{name:'atax_module_visions',arguments:{operation:'atax_session_brain_select',input:{
+      params:{name:'atax_session_brain_select',arguments:{
         create:{name:'MCP Worker Test Workspace',description:'Explicit session fixture for isolated worker tests'}
-      }}}
+      }}
     })
   }),selectionEnv);
   const payload=await response.json();
@@ -82,8 +82,7 @@ async function ensureTestSession(targetEnv=env, sessionId='worker-test-session')
 async function post(method,params={},config={}){
   const targetEnv=config.env||env;
   const sessionId=config.sessionId||'worker-test-session';
-  const isBootstrap=method==='tools/call' && params?.name==='atax_module_visions' &&
-    ['atax_session_brain_options','atax_session_brain_select'].includes(params?.arguments?.operation);
+  const isBootstrap=method==='tools/call' && ['atax_session_brain_options','atax_session_brain_select'].includes(params?.name);
   if(method==='tools/call' && !config.skipSessionBootstrap && !isBootstrap){
     await ensureTestSession(targetEnv,sessionId);
   }
