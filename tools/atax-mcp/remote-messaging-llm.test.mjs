@@ -167,6 +167,88 @@ test('mentioned models receive mandatory Working Brain bootstrap and exact entit
   assert.match(prompt, /exact entity ID or node key/);
 });
 
+test('mentioned model routes Working Brain selection through one durable chat session and receives exact Brain/Vision references', async () => {
+  const env = {
+    __localWorkerMemoryStore: {},
+    MCP_ATAX_OWNER_JWT_SUBJECT: 'owner-test-subject',
+    AI_KEY_groq__PRIMARY: 'gsk_test_1234567890abcdef',
+  };
+  const store = createRemoteControlStore(env);
+  const workerId = 'grp_pr-context-01';
+  const trigger = await store.postMessage(workerId, {
+    senderType: 'device_user',
+    senderLabel: 'Group Member',
+    body: '@openai/gpt-oss-120b inspect @brain:working-123 and #vision:vision-456',
+    contentFormat: 'markdown',
+  });
+
+  const mentionedEntities = [
+    { id: 'working-123', kind: 'brain', subkind: 'working', handle: 'brain:working-123', title: 'PR Working Brain', description: 'Workspace for the mandatory selection PR.' },
+    { id: 'vision-456', kind: 'vision', handle: 'vision:vision-456', title: 'Mandatory selection vision', nodeKey: 'vision-456' },
+  ];
+  const routeCalls = [];
+  const mcpRouteRpc = async (message, _principal, _env, _fetcher, _db, options = {}) => {
+    routeCalls.push({
+      method: message.method,
+      name: message.params?.name || null,
+      operation: message.params?.arguments?.operation || null,
+      sessionId: options.sessionId || null,
+    });
+    if (message.method === 'tools/list') {
+      return { result: { tools: [{ name: 'atax_module_visions', description: 'Brain and Vision module operations.' }] } };
+    }
+    return {
+      result: {
+        isError: false,
+        content: [{ type: 'text', text: JSON.stringify({ ok: true, operation: message.params?.arguments?.operation }) }],
+      },
+    };
+  };
+
+  let inferenceRound = 0;
+  const capturedRequests = [];
+  const mockFetch = async (_url, opts) => {
+    const requestBody = JSON.parse(opts.body);
+    capturedRequests.push(JSON.stringify(requestBody));
+    inferenceRound += 1;
+    const content = inferenceRound === 1
+      ? '```atax-mcp-call\n{"name":"atax_module_visions","arguments":{"operation":"atax_session_brain_options","input":{}}}\n```'
+      : inferenceRound === 2
+        ? '```atax-mcp-call\n{"name":"atax_module_visions","arguments":{"operation":"atax_session_brain_select","input":{"working_brain_id":"working-123"}}}\n```'
+        : 'I used the selected Working Brain session and the exact referenced Vision.';
+    return new Response(
+      JSON.stringify({ choices: [{ message: { content } }] }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  };
+
+  const outcome = await maybeInvokeMentionedModel({
+    env,
+    fetcher: mockFetch,
+    controlStore: store,
+    workerId,
+    triggerMessage: trigger,
+    mentionedEntities,
+    mcpRouteRpc,
+  });
+
+  assert.equal(outcome.invoked, true);
+  assert.equal(outcome.error, undefined);
+  assert.equal(outcome.mcpToolsUsed.length, 2);
+  assert.deepEqual(outcome.mcpToolsUsed.map((item) => item.operation), [
+    'atax_session_brain_options',
+    'atax_session_brain_select',
+  ]);
+  assert.equal(routeCalls[0].method, 'tools/list');
+  assert.deepEqual(routeCalls.slice(1).map((call) => call.method), ['tools/call', 'tools/call']);
+  assert.ok(routeCalls.every((call) => call.sessionId === routeCalls[0].sessionId));
+  assert.ok(routeCalls[0].sessionId.length <= 160);
+  assert.match(capturedRequests[0], /working-123/);
+  assert.match(capturedRequests[0], /vision-456/);
+  assert.match(capturedRequests[0], /atax_session_brain_options/);
+  assert.match(capturedRequests[0], /atax_session_brain_select/);
+});
+
 test('maybeInvokeMentionedModel invokes LLM with 10-prior/10-forward context and persists rich poll reply + voting works', async () => {
   const env = {
     __localWorkerMemoryStore: {},
