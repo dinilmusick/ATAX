@@ -2,6 +2,7 @@ import {loadMcpRuntimeConfig, invalidateMcpRuntimeConfigCache} from './ledger-co
 import {githubTools, githubGuide} from './github-tools.mjs';
 import {githubCodespacesTools} from './github-codespaces-tools.mjs';
 import {providerTools,isOwnerPrincipal} from './provider-accounts.mjs';
+import {secretWriterTools} from './secret-writer-tools.mjs';
 import {neonTools} from './neon-tools.mjs';
 import {vercelTools} from './vercel-tools.mjs';
 import {supabaseTools} from './supabase-tools.mjs';
@@ -334,7 +335,7 @@ const workingBrainSessionService = createWorkingBrainSessionService({
 const workingBrainSessionTools = createWorkingBrainSessionTools(workingBrainSessionService);
 const agentWorkContinuityService = createAgentWorkContinuityService(createSupabaseContinuityAdapters());
 const agentWorkContinuityTools = createAgentWorkContinuityTools(agentWorkContinuityService);
-TOOLS.push(...agentWorkContinuityTools,...githubTools,...githubCodespacesTools,...providerTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...gmailTools,...verificationTools,...visualTools,...workingBrainSessionTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools,...contextTools,requestOrchestrationTool,requestCommitTool);
+TOOLS.push(...agentWorkContinuityTools,...githubTools,...githubCodespacesTools,...providerTools,...secretWriterTools,...neonTools,...vercelTools,...supabaseTools,...browserTools,...gmailTools,...verificationTools,...visualTools,...workingBrainSessionTools,...skillTools,...capabilityTools,...codeExecutionTools,...themeTools,...domainSpaceTools,...contextTools,requestOrchestrationTool,requestCommitTool);
 const byName = new Map(TOOLS.map(t=>[t.name,t]));
 const resourceDefs = [
   {uri:'atax://documentation/intro',name:'ATAX agent introduction',mimeType:'application/json',description:'Concise strategy-first operating manual for agents'},
