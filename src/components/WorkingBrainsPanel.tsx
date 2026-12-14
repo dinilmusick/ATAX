@@ -129,7 +129,7 @@ export function WorkingBrainsPanel({
             Working Brains ({brains.length})
           </span>
           <span className="font-mono text-[10px] text-[var(--atax-theme-text-muted)]">
-            Select a workspace for this view. MCP clients maintain their own independent session selections.
+            Select a workspace for this browser view; MCP clients bind their own sessions independently.
           </span>
         </div>
         <div className="flex items-center gap-1.5">
