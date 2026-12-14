@@ -1033,6 +1033,26 @@ async function routeRpc(msg,principal,env,fetcher,ctx=null,rpcOptions={}){
   }
   return err(id,-32601,'Method not found');
 }
+/**
+ * Resolve the durable identity for one authenticated MCP client.
+ * Explicit transport session headers always win. OAuth clients that omit MCP
+ * session headers receive a deterministic identity scoped to BOTH the
+ * authenticated subject and the verified OAuth client ID (azp/client_id).
+ * Never fall back to principal-only identity: that would merge unrelated
+ * clients belonging to the same user into one Working Brain session.
+ */
+async function resolveSessionIdentity(request, principal) {
+  const explicit = String(request.headers.get('mcp-session-id') || request.headers.get('x-atax-client-id') || '').trim();
+  if (explicit) return explicit.slice(0, 160);
+  const subject = principalSubject(principal);
+  const clientId = typeof principal?.clientId === 'string' ? principal.clientId.trim() : '';
+  if (!subject || !clientId) return null;
+  const seed = `atax-mcp-oauth-session:v1\\0${subject}\\0${clientId}`;
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(seed)));
+  const hex = [...digest].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+  return `oauth-${hex}`;
+}
+
 const DEFAULT_FETCHER=(u,i)=>fetch(u,i);
 export function createHandler(fetcher=DEFAULT_FETCHER,configLoader=loadMcpRuntimeConfig){
   const jwksCache=new Map();
@@ -1113,8 +1133,7 @@ export function createHandler(fetcher=DEFAULT_FETCHER,configLoader=loadMcpRuntim
     let body;try{const source=await req.text();if(encoder.encode(source).length>MAX_BODY_BYTES)return json({error:'Request too large'},413);body=JSON.parse(source);}catch{return json(err(null,-32700,'Parse error'),400);}
     if(Array.isArray(body)&&body.length===0)return json(err(null,-32600,'Empty JSON-RPC batch'),400);
     const batch=Array.isArray(body)?body:[body];if(batch.length>30)return json(err(null,-32600,'Too many batch requests'),400);
-    const rawSessionId=String(req.headers.get('mcp-session-id')||req.headers.get('x-atax-client-id')||'').trim();
-    const sessionId=rawSessionId.slice(0,160)||null;
+    const sessionId=await resolveSessionIdentity(req,principal);
     env.__mcpRouteRpc=routeRpc;
     const results=[];for(const msg of batch){const reply=await routeRpc(msg,principal,env,fetcher,ctx,{sessionId});if(reply!==undefined)results.push(reply);}
     if(!results.length)return new Response(null,{status:202,headers:safeHeaders});
