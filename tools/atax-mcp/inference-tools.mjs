@@ -1,6 +1,6 @@
 /** Aiko-aligned AI inference providers with usage-based weighted account rotation and failover. */
 import { discoverWorkSocketsProjection } from './node-orchestrator.mjs';
-import { isOwnerPrincipal } from './provider-accounts.mjs';
+import { isOwnerPrincipal, buildUnifiedAccounts, resolveUnifiedCredential } from './provider-accounts.mjs';
 import { validateDecompositionFlow, WORK_SOCKET_TYPES } from './intelligence-routing.mjs';
 import {
   getAccountUsage,
@@ -126,7 +126,7 @@ function parseInferenceJsonEntries(env) {
   return parsed;
 }
 
-export function configuredInferenceAccounts(env, providerId) {
+export function configuredInferenceAccounts(env, providerId, principal = null) {
   if (!Object.prototype.hasOwnProperty.call(AI_PROVIDER_ENDPOINTS, providerId)) {
     throw new Error('Unknown AI inference provider');
   }
@@ -173,12 +173,25 @@ export function configuredInferenceAccounts(env, providerId) {
     const alias = key.slice(prefix.length);
     if (ALIAS.test(alias) && typeof env[key] === 'string' && env[key].trim()) {
       if (accounts.has(alias)) throw new Error('Duplicate AI inference account alias: ' + alias);
-      accounts.set(alias, {
-        providerId,
-        alias,
-        token: env[key],
-        weight: 1,
-        remainingFraction: null,
+      accounts.set(alias, { providerId, alias, token: env[key], weight: 1, remainingFraction: null });
+    }
+  }
+
+  // Reuse the canonical provider-account vault for Cloudflare credentials.
+  // This avoids duplicating a Cloudflare token in AI_INFERENCE_ACCOUNTS_JSON.
+  if (providerId === 'cloudflare' && principal && isOwnerPrincipal(env, principal)) {
+    for (const account of buildUnifiedAccounts(env, principal)) {
+      if (account.provider !== 'cloudflare' || account.enabled === false || account.capabilities?.inference?.supported !== true) continue;
+      const credential = resolveUnifiedCredential(env, principal, 'cloudflare', account.alias);
+      const existing = accounts.get(account.alias);
+      if (existing && existing.token !== credential.token) {
+        throw new Error('Conflicting Cloudflare inference credentials for account alias: ' + account.alias);
+      }
+      accounts.set(account.alias, {
+        providerId, alias: account.alias, token: credential.token,
+        accountId: credential.accountId || null,
+        gatewayId: credential.metadata?.ai_gateway_id || null,
+        weight: 1, remainingFraction: null, source: 'provider_account',
       });
     }
   }
@@ -189,7 +202,7 @@ export function availableInferenceAccounts(env, principal, providerId) {
   if (!Object.prototype.hasOwnProperty.call(AI_PROVIDER_ENDPOINTS, providerId) || !isOwnerPrincipal(env, principal)) {
     return [];
   }
-  return [...configuredInferenceAccounts(env, providerId).keys()].sort();
+  return [...configuredInferenceAccounts(env, providerId, principal).keys()].sort();
 }
 
 export function listInferenceProviders(env, principal) {
@@ -342,13 +355,13 @@ async function callInferenceProvider(candidate, { prompt, system, model, tempera
   let body;
 
   if (spec.format === 'cloudflare') {
-    const accountId = String(env?.CLOUDFLARE_ACCOUNT_ID || env?.CF_ACCOUNT_ID || '').trim();
+    const accountId = String(candidate.accountId || env?.CLOUDFLARE_ACCOUNT_ID || env?.CF_ACCOUNT_ID || '').trim();
     if (!accountId) throw new Error('CLOUDFLARE_ACCOUNT_ID is required for the Cloudflare REST inference path.');
     if (!candidate.token) throw new Error('A Cloudflare API token is required when the native AI binding is unavailable.');
     url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/v1/chat/completions`;
     headers.authorization = 'Bearer ' + candidate.token;
     if (targetModel.startsWith('@cf/') || targetModel.startsWith('dynamic/')) {
-      headers['cf-aig-gateway-id'] = String(env?.CLOUDFLARE_AI_GATEWAY_ID || 'default');
+      headers['cf-aig-gateway-id'] = String(candidate.gatewayId || env?.CLOUDFLARE_AI_GATEWAY_ID || 'default');
     }
     const messages = [];
     if (system) messages.push({ role: 'system', content: system });
@@ -467,7 +480,7 @@ export async function executeWeightedInference(args, principal, env, fetcher, db
     if (!Object.prototype.hasOwnProperty.call(AI_PROVIDER_ENDPOINTS, pid)) {
       throw new Error('Unknown AI inference provider');
     }
-    const map = configuredInferenceAccounts(env, pid);
+    const map = configuredInferenceAccounts(env, pid, principal);
     for (const acc of map.values()) {
       if (!requestedAlias || acc.alias === requestedAlias) {
         candidates.push(acc);
