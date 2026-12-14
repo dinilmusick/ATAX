@@ -61,11 +61,14 @@ import {
 } from './tools/atax-mcp/visual-store.mjs';
 import {
   createRemoteControlStore,
+  isGroupChannelId,
   REMOTE_MESSAGE_TTL_DAYS,
 } from './tools/atax-mcp/remote-control-store.mjs';
 import {
   listChatMentionModels,
+  listChatMentionsCatalog,
   maybeInvokeMentionedModel,
+  resolveMessageEntityMentions,
 } from './tools/atax-mcp/remote-messaging-llm.mjs';
 
 function json(value: unknown, status = 200, extraHeaders: Record<string, string> = {}) {
@@ -273,7 +276,11 @@ export function createDashboardWorker(
         url.pathname === '/.well-known/openid-configuration'
       ) {
         const typedEnv = env as Record<string, string | undefined>;
-        if (url.pathname === '/mcp' && request.method === 'POST') {
+        if (
+          (url.pathname === '/mcp' && request.method === 'POST') ||
+          url.pathname.includes('/messages/mentions') ||
+          (url.pathname.endsWith('/messages') && request.method === 'POST')
+        ) {
           await hydrateVisualStateFromSupabase(typedEnv);
         }
         const beforeUpdatedAt = getVisualStateUpdatedAt();
@@ -821,21 +828,110 @@ export function createDashboardWorker(
         }
       }
 
+      if (url.pathname === '/api/substrate/remote-worker-messages/mentions') {
+        if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
+        try {
+          const typedEnv = env as Record<string, string | undefined>;
+          await hydrateVisualStateFromSupabase(typedEnv);
+          const q = String(url.searchParams.get('q') || '').trim();
+          const kind = String(url.searchParams.get('kind') || '').trim() || null;
+          const limit = Number(url.searchParams.get('limit') || 150);
+          const result = await listChatMentionsCatalog(typedEnv, fetch, { query: q, kind, limit });
+          return json({ ok: true, ...result });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : 'Unable to list chat mentions catalog.';
+          return json({ error: msg }, 502);
+        }
+      }
+
+      if (
+        url.pathname === '/api/substrate/remote-chat-groups' ||
+        url.pathname.startsWith('/api/substrate/remote-chat-groups/')
+      ) {
+        const controlStore = createRemoteControlStore(env as Record<string, string | undefined>, fetch);
+        try {
+          if (url.pathname === '/api/substrate/remote-chat-groups') {
+            if (request.method === 'GET') {
+              const memberWorkerId = String(url.searchParams.get('workerId') || '').trim() || null;
+              const limit = Number(url.searchParams.get('limit') || 100);
+              const groups = await controlStore.listChatGroups({ memberWorkerId, limit });
+              return json({ ok: true, count: groups.length, groups });
+            }
+            if (request.method === 'POST') {
+              const payload = (await request.json().catch(() => ({}))) as {
+                groupId?: string;
+                name?: string;
+                description?: string;
+                topic?: string;
+                memberWorkerIds?: string[];
+                createdBy?: string;
+                metadata?: Record<string, unknown>;
+              };
+              const group = await controlStore.createChatGroup({
+                groupId: payload.groupId,
+                name: payload.name,
+                description: payload.description,
+                topic: payload.topic,
+                memberWorkerIds: Array.isArray(payload.memberWorkerIds) ? payload.memberWorkerIds : [],
+                createdBy: payload.createdBy || 'owner',
+                metadata: payload.metadata,
+              });
+              return json({ ok: true, group }, 201);
+            }
+            return json({ error: 'Method not allowed' }, 405);
+          }
+
+          const groupIdMatch = /^\/api\/substrate\/remote-chat-groups\/([^/]+)$/.exec(url.pathname);
+          if (groupIdMatch) {
+            const groupId = decodeURIComponent(groupIdMatch[1]);
+            if (request.method === 'GET') {
+              const group = await controlStore.getChatGroup(groupId);
+              if (!group) return json({ error: 'Group chat not found' }, 404);
+              return json({ ok: true, group });
+            }
+            if (request.method === 'PATCH' || request.method === 'PUT') {
+              const payload = (await request.json().catch(() => ({}))) as {
+                name?: string;
+                description?: string;
+                topic?: string;
+                memberWorkerIds?: string[];
+                addWorkerIds?: string[];
+                removeWorkerIds?: string[];
+                metadata?: Record<string, unknown>;
+              };
+              const group = await controlStore.updateChatGroup(groupId, payload);
+              return json({ ok: true, group });
+            }
+            if (request.method === 'DELETE') {
+              const result = await controlStore.deleteChatGroup(groupId);
+              return json(result);
+            }
+          }
+          return json({ error: 'Not found' }, 404);
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : 'Unable to manage chat groups.';
+          const status = Number((error as { status?: number })?.status) || 502;
+          return json({ error: msg }, status);
+        }
+      }
+
       if (url.pathname === '/api/substrate/remote-worker-messages/poll-vote') {
         if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
         const controlStore = createRemoteControlStore(env as Record<string, string | undefined>, fetch);
         try {
           const payload = (await request.json().catch(() => ({}))) as {
             workerId?: string;
+            groupId?: string;
+            channelId?: string;
             messageId?: string;
             pollId?: string;
             optionId?: string;
             voterId?: string;
             voterLabel?: string;
           };
-          const workerId = String(payload.workerId || '').trim();
-          if (!workerId) return json({ error: 'workerId is required' }, 400);
-          const message = await controlStore.voteOnMessagePoll(workerId, payload.messageId, {
+          const channelId = String(payload.groupId || payload.channelId || payload.workerId || '').trim();
+          if (!channelId) return json({ error: 'workerId or groupId is required' }, 400);
+          const message = await controlStore.voteOnMessagePoll(channelId, payload.messageId, {
             pollId: payload.pollId,
             optionId: payload.optionId,
             voterId: String(payload.voterId || 'owner:dashboard').trim(),
@@ -853,47 +949,81 @@ export function createDashboardWorker(
         const controlStore = createRemoteControlStore(env as Record<string, string | undefined>, fetch);
         try {
           if (request.method === 'GET') {
-            const workerId = String(url.searchParams.get('workerId') || '').trim();
-            if (!workerId) return json({ error: 'workerId is required' }, 400);
+            const channelId = String(
+              url.searchParams.get('groupId') ||
+              url.searchParams.get('channelId') ||
+              url.searchParams.get('workerId') ||
+              ''
+            ).trim();
+            if (!channelId) return json({ error: 'workerId or groupId is required' }, 400);
             const limit = Number(url.searchParams.get('limit') || 100);
-            const messages = await controlStore.listMessages(workerId, { limit });
+            const messages = await controlStore.listMessages(channelId, { limit });
             return json({
               ok: true,
-              workerId,
+              workerId: channelId,
+              channelId,
+              isGroup: isGroupChannelId(channelId),
               retentionDays: REMOTE_MESSAGE_TTL_DAYS,
               count: messages.length,
               messages,
             });
           }
           if (request.method === 'POST') {
+            const typedEnv = env as Record<string, string | undefined>;
             const payload = (await request.json().catch(() => ({}))) as {
               workerId?: string;
+              groupId?: string;
+              channelId?: string;
               body?: string;
               senderLabel?: string;
               contentFormat?: string;
               metadata?: Record<string, unknown>;
               mentionModelId?: string;
               mentionProviderId?: string;
+              mentionedEntities?: unknown[];
               replyToMessageId?: string;
               anchorMessageId?: string;
             };
-            const workerId = String(payload.workerId || '').trim();
+            const channelId = String(payload.groupId || payload.channelId || payload.workerId || '').trim();
             const msgBody = String(payload.body || '').trim();
-            if (!workerId) return json({ error: 'workerId is required' }, 400);
+            if (!channelId) return json({ error: 'workerId or groupId is required' }, 400);
             if (!msgBody) return json({ error: 'body is required' }, 400);
+            const isGroup = isGroupChannelId(channelId);
+            const groupInfo = isGroup ? await controlStore.getChatGroup(channelId) : null;
+            if (isGroup && !groupInfo) return json({ error: `Group chat "${channelId}" not found` }, 404);
+            if (/(^|\s)[@#][A-Za-z0-9._:/-]{2,128}/.test(msgBody) || (Array.isArray(payload.mentionedEntities) && payload.mentionedEntities.length > 0)) {
+              await hydrateVisualStateFromSupabase(typedEnv);
+            }
             const extraMeta: Record<string, unknown> =
               payload.metadata && typeof payload.metadata === 'object' && !Array.isArray(payload.metadata)
                 ? { ...payload.metadata }
                 : {};
             if (payload.replyToMessageId) extraMeta.replyToMessageId = String(payload.replyToMessageId).trim();
             if (payload.anchorMessageId) extraMeta.anchorMessageId = String(payload.anchorMessageId).trim();
+            if (isGroup) {
+              extraMeta.groupId = channelId;
+              extraMeta.groupName = groupInfo?.name || channelId;
+            }
             if (payload.mentionModelId) {
               extraMeta.mentionedModel = {
                 modelId: String(payload.mentionModelId).trim(),
                 providerId: String(payload.mentionProviderId || '').trim().toLowerCase() || undefined,
               };
             }
-            const message = await controlStore.postMessage(workerId, {
+            const mentionedEntities = await resolveMessageEntityMentions(
+              typedEnv,
+              fetch,
+              msgBody,
+              Array.isArray(payload.mentionedEntities)
+                ? payload.mentionedEntities
+                : Array.isArray(extraMeta.mentionedEntities)
+                  ? extraMeta.mentionedEntities
+                  : []
+            );
+            if (mentionedEntities.length > 0) {
+              extraMeta.mentionedEntities = mentionedEntities;
+            }
+            const message = await controlStore.postMessage(channelId, {
               senderType: 'owner',
               senderLabel: String(payload.senderLabel || 'ATAX Dashboard').trim(),
               body: msgBody,
@@ -901,19 +1031,22 @@ export function createDashboardWorker(
               metadata: extraMeta,
             });
             const llmOutcome = await maybeInvokeMentionedModel({
-              env: env as Record<string, string | undefined>,
+              env: typedEnv,
               fetcher: fetch,
               controlStore,
-              workerId,
+              workerId: channelId,
               triggerMessage: message,
               mentionModelId: payload.mentionModelId,
               mentionProviderId: payload.mentionProviderId,
               anchorMessageId: payload.anchorMessageId || payload.replyToMessageId || message.id,
+              mentionedEntities,
+              groupInfo,
             });
             return json({
               ok: true,
               retentionDays: REMOTE_MESSAGE_TTL_DAYS,
               message,
+              mentionedEntities,
               aiReply: llmOutcome.aiReply || null,
               aiError: llmOutcome.error || null,
               contextWindow: llmOutcome.contextWindow || null,
