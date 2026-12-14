@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { agentBridgeTools } from './agent-bridge-tools.mjs';
+import { ATAX_MODULES } from '../../shared/atax-module-registry.mjs';
 
 const find = name => agentBridgeTools.find(tool => tool.name === name);
 
@@ -41,6 +42,7 @@ test('agent-assisted Working Brain route is request-scoped and never globally se
   );
   assert.equal(input.mutateGlobalSelection, false);
   assert.equal(out.requestScoped, true);
+  assert.equal(out.sessionScoped, true);
   assert.equal(out.mutateGlobalSelection, false);
   assert.equal(out.action, 'create_working_brain');
 });
@@ -48,4 +50,13 @@ test('agent-assisted Working Brain route is request-scoped and never globally se
 test('agent bridge fails closed when host adapter is missing; no spawn fallback exists', async () => {
   await assert.rejects(find('atax_agent_sessions_list').invoke({}, null, null, { env: {} }), /adapter is not configured/);
   assert.equal(agentBridgeTools.some(tool => /spawn|schedule/i.test(tool.name)), false);
+});
+
+test('agent bridge tool names are discoverable through the fixed seven-module registry', () => {
+  assert.equal(ATAX_MODULES.length, 7);
+  const brains = ATAX_MODULES.find(module => module.id === 'visions');
+  const deployments = ATAX_MODULES.find(module => module.id === 'deployments');
+  assert.ok(brains.toolPrefixes.includes('atax_working_brain_'));
+  assert.ok(deployments.toolPrefixes.includes('atax_agent_'));
+  assert.ok(agentBridgeTools.every(tool => tool.name === 'atax_working_brain_route_agent' || tool.name.startsWith('atax_agent_')));
 });
