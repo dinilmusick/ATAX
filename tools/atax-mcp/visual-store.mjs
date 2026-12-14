@@ -5006,6 +5006,7 @@ export function recordWorkingBrainUsage(workingBrainId, usage = {}) {
 }
 
 export function createWorkingBrain(input = {}) {
+  if (!Array.isArray(storeState.workingBrains)) storeState.workingBrains = [];
   const name = typeof input.name === 'string' ? input.name.trim().slice(0, 120) : '';
   if (!name) {
     throw new Error('Working Brain name is required.');
