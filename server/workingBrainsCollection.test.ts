@@ -1,40 +1,104 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dispatchDomainSpaceRequest } from './domainSpaceService.ts';
+import { test } from 'node:test';
+import { handleDomainSpaceRequest } from './domainSpaceService';
+import { resetVisualState } from '../tools/atax-mcp/visual-store.mjs';
 
-test('Working Brain collection API creates, lists, and selects independent named brains', async () => {
-  const suffix = Math.random().toString(36).slice(2, 9);
-  const names = [`Routing Test Alpha ${suffix}`, `Routing Test Beta ${suffix}`];
-  const created = [];
-  for (const name of names) {
-    const response = await dispatchDomainSpaceRequest(new Request('http://localhost/api/domain-space/brains/working/create', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name, description: `Test workspace for ${name}`, select: false }),
-    }), {});
-    assert.equal(response?.status, 201);
-    const body = response?.body as { workingBrain: { id: string }; workingBrains: Array<{ id: string; name: string }> };
-    assert.ok(body.workingBrain.id);
-    created.push(body.workingBrain.id);
+test('working brains collection exposes every created brain without globally activating new ones', async () => {
+  resetVisualState('all');
+  const created: Array<Record<string, unknown>> = [];
+  for (const item of [
+    { name: 'ATAX Architecture', description: 'Core MCP and Working Brain design', tags: ['atax', 'mcp'] },
+    { name: 'Cloudflare AI', description: 'Workers AI provider integration', tags: ['cloudflare', 'ai'] },
+  ]) {
+    const res = await handleDomainSpaceRequest(
+      new Request('https://atax.local/api/domain-space/brains/working/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(item),
+      }),
+      {},
+    );
+    assert.equal(res.status, 201);
+    const body = res.body as Record<string, unknown>;
+    assert.equal(body.created, true);
+    assert.equal(body.activeWorkingBrainId, undefined);
+    created.push(body.workingBrain as Record<string, unknown>);
   }
 
-  const listResponse = await dispatchDomainSpaceRequest(
-    new Request('http://localhost/api/domain-space/brains/working/list'),
+  const list = await handleDomainSpaceRequest(
+    new Request('https://atax.local/api/domain-space/brains/working/list'),
     {},
   );
-  assert.equal(listResponse?.status, 200);
-  const list = listResponse?.body as { workingBrains: Array<{ id: string; name: string }>; count: number };
-  for (const id of created) assert.ok(list.workingBrains.some(brain => brain.id === id));
-  assert.ok(list.count >= 2);
+  assert.equal(list.status, 200);
+  const listBody = list.body as { workingBrains: Array<Record<string, unknown>>; count: number };
+  assert.equal(listBody.count, listBody.workingBrains.length);
+  const ids = new Set(listBody.workingBrains.map((b) => String(b.id)));
+  for (const brain of created) {
+    assert.ok(ids.has(String(brain.id)), `Expected working brain ${String(brain.id)} in collection`);
+  }
 
-  const selectResponse = await dispatchDomainSpaceRequest(new Request('http://localhost/api/domain-space/brains/working/select', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ workingBrain: created[0] }),
-  }), {});
-  assert.equal(selectResponse?.status, 200);
-  const selected = selectResponse?.body as { workingBrain: { id: string }; workingBrains: Array<{ id: string; isActive?: boolean }> };
-  assert.equal(selected.workingBrain.id, created[0]);
-  assert.ok(selected.workingBrains.some(brain => brain.id === created[0] && brain.isActive));
-  assert.ok(selected.workingBrains.some(brain => brain.id === created[1]));
+  // Independent edit by explicit workingBrainId does not alter the peer Working Brain
+  const firstId = String(created[0].id);
+  const secondId = String(created[1].id);
+  const upd = await handleDomainSpaceRequest(
+    new Request('https://atax.local/api/domain-space/brains/working/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        workingBrainId: firstId,
+        description: 'Updated ATAX Architecture description',
+        tags: ['atax', 'mcp', 'verified'],
+      }),
+    }),
+    {},
+  );
+  assert.equal(upd.status, 200);
+
+  const afterUpd = await handleDomainSpaceRequest(
+    new Request('https://atax.local/api/domain-space/brains/working/list'),
+    {},
+  );
+  const afterList = (afterUpd.body as { workingBrains: Array<Record<string, unknown>> }).workingBrains;
+  const firstAfter = afterList.find((b) => b.id === firstId);
+  const secondAfter = afterList.find((b) => b.id === secondId);
+  assert.equal(firstAfter?.description, 'Updated ATAX Architecture description');
+  assert.equal(secondAfter?.description, 'Workers AI provider integration');
+
+  // Explicit workingBrainId scopes mounts independently across peer Working Brains
+  const ltRes = await handleDomainSpaceRequest(
+    new Request('https://atax.local/api/domain-space/brains', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Cloudflare Docs', description: 'Workers AI reference', tags: ['cloudflare'] }),
+    }),
+    {},
+  );
+  assert.equal(ltRes.status, 201);
+  const ltId = String((ltRes.body as { brain: { id: string } }).brain.id);
+
+  const mountRes = await handleDomainSpaceRequest(
+    new Request('https://atax.local/api/domain-space/brains/working/mount', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workingBrainId: secondId, brainId: ltId, op: 'add', weight: 1.0 }),
+    }),
+    {},
+  );
+  assert.equal(mountRes.status, 200);
+
+  const checkFirst = await handleDomainSpaceRequest(
+    new Request(`https://atax.local/api/domain-space/brains/working?workingBrainId=${encodeURIComponent(firstId)}`),
+    {},
+  );
+  const checkSecond = await handleDomainSpaceRequest(
+    new Request(`https://atax.local/api/domain-space/brains/working?workingBrainId=${encodeURIComponent(secondId)}`),
+    {},
+  );
+  const firstMounts = ((checkFirst.body as { workingBrain: { mounts: unknown[] } }).workingBrain.mounts || []);
+  const secondMounts = ((checkSecond.body as { workingBrain: { mounts: Array<{ brainId: string }> } }).workingBrain.mounts || []);
+  assert.equal(firstMounts.length, 0);
+  assert.equal(secondMounts.length, 1);
+  assert.equal(secondMounts[0].brainId, ltId);
+
+  resetVisualState('all');
 });
