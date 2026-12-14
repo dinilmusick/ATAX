@@ -46,7 +46,7 @@ export function assertWorkingBrainSelected(sessionBinding) {
   const id = sessionBinding?.workingBrainId || sessionBinding?.working_brain_id;
   if (typeof id !== 'string' || !id.trim()) {
     throw new WorkingBrainSessionError(
-      'brain_selection_required',
+      'WORKING_BRAIN_SELECTION_REQUIRED',
       'Select or create a Temporary Working Brain before using context-bearing ATAX operations.',
     );
   }
