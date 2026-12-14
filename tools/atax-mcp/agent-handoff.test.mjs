@@ -23,6 +23,7 @@ import {
 } from './agent-handoff-service.mjs';
 import { CANONICAL_RPC_ALLOWLIST } from './data-api-ledger.mjs';
 import { TOOLS, byName, createHandler } from './worker.mjs';
+import { ensureTestWorkingBrainSession } from './test-session-bootstrap.mjs';
 
 function makeMockCatalog() {
   return [
@@ -541,20 +542,38 @@ describe('MCP Agent WorkSocket Handoff Contract & Runtime', () => {
     const token = 'test-owner-token-handoff';
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
     const tokenSha256 = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    const sessionBindings = new Map();
+    const wrappedDb = {
+      ...db,
+      rpc: async (name, params = {}) => {
+        if (name === 'atax_working_brain_session_select_v1') {
+          const rec = { principal_id: params.principal_id_in, session_id: params.session_id_in, working_brain_id: params.working_brain_id_in, selected_at: params.selected_at_in || new Date().toISOString() };
+          sessionBindings.set(`${params.principal_id_in}::${params.session_id_in}`, rec);
+          return rec;
+        }
+        if (name === 'atax_working_brain_session_get_v1') {
+          return sessionBindings.get(`${params.principal_id_in}::${params.session_id_in}`) || null;
+        }
+        return db.rpc(name, params);
+      },
+    };
+    const testEnv = {
+      __ledgerDb: wrappedDb,
+      MCP_SHARED_TOKEN_SHA256: tokenSha256,
+      MCP_SHARED_SCOPES: 'atax:read atax:write',
+      MCP_ALLOWED_ORIGINS: '*',
+    };
     const handler = createHandler(
       async () => new Response('{}', { status: 200 }),
-      async () => ({
-        __ledgerDb: db,
-        MCP_SHARED_TOKEN_SHA256: tokenSha256,
-        MCP_SHARED_SCOPES: 'atax:read atax:write',
-        MCP_ALLOWED_ORIGINS: '*',
-      }),
+      async () => testEnv,
     );
+    await ensureTestWorkingBrainSession(handler, testEnv, { token, sessionId: 'handoff-test-session', workspaceName: 'Handoff Test Workspace' });
     const req = new Request('https://atax.test/mcp', {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${token}`,
+        'Mcp-Session-Id': 'handoff-test-session',
       },
       body: JSON.stringify({
         jsonrpc: '2.0',
