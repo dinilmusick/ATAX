@@ -3,7 +3,6 @@ export function buildUnifiedAccounts(env: Record<string, unknown>, principal: { 
   id: string | null;
   provider: string;
   alias: string;
-  token: string;
   accountId: string | null;
   metadata: Record<string, unknown>;
   policyConstraints: Record<string, unknown>;
@@ -12,3 +11,16 @@ export function buildUnifiedAccounts(env: Record<string, unknown>, principal: { 
   lastProbeAt: string | null;
   enabled: boolean;
 }>;
+export function resolveUnifiedCredential(
+  env: Record<string, unknown>,
+  principal: { authMethod:string; id:string },
+  providerRaw: string,
+  requestedAlias?: string
+): {
+  provider: string;
+  alias: string;
+  token: string;
+  accountId?: string | null;
+  metadata?: Record<string, unknown>;
+  [key: string]: unknown;
+};
