@@ -28,10 +28,10 @@ export const agentBridgeTools = [
     description: 'List externally-created ATAX agent sessions that are currently registered and reachable. This does not spawn or schedule agents.',
     scope: 'atax:read',
     inputSchema: emptySchema,
-    invoke: async (_args = {}, _db = null, _principal = null, ctx = {}) => {
+    invoke: async (_args = {}, _db = null, principal = null, ctx = {}) => {
       const adapter = adapterFrom(ctx, '__ataxAgentBridge');
       if (typeof adapter.listAgents !== 'function') throw new Error('Agent bridge does not implement listAgents.');
-      const agents = await adapter.listAgents({ principal: ctx?.principal ?? null });
+      const agents = await adapter.listAgents({ principal, sessionId: ctx?.sessionId || ctx?.clientSessionId || null });
       return { agents: Array.isArray(agents) ? agents : [], count: Array.isArray(agents) ? agents.length : 0 };
     },
   },
@@ -40,11 +40,11 @@ export const agentBridgeTools = [
     description: 'Send a message to an already-running, externally-created ATAX agent session and return its response or accepted message receipt. Does not create or schedule an agent.',
     scope: 'atax:write',
     inputSchema: ATAX_AGENT_BRIDGE_MESSAGE_SCHEMA,
-    invoke: async (args = {}, _db = null, _principal = null, ctx = {}) => {
+    invoke: async (args = {}, _db = null, principal = null, ctx = {}) => {
       const input = normalizeAgentBridgeMessage(args);
       const adapter = adapterFrom(ctx, '__ataxAgentBridge');
       if (typeof adapter.sendMessage !== 'function') throw new Error('Agent bridge does not implement sendMessage.');
-      return adapter.sendMessage(input, { principal: ctx?.principal ?? null, sessionId: ctx?.sessionId || ctx?.clientSessionId || null });
+      return adapter.sendMessage(input, { principal, sessionId: ctx?.sessionId || ctx?.clientSessionId || null });
     },
   },
   {
@@ -52,11 +52,11 @@ export const agentBridgeTools = [
     description: 'Ask a registered ATAX agent to recommend or propose creation of the best Working Brain for a request. This is request-scoped and must not change the global active Working Brain.',
     scope: 'atax:write',
     inputSchema: WORKING_BRAIN_AGENT_ROUTE_SCHEMA,
-    invoke: async (args = {}, _db = null, _principal = null, ctx = {}) => {
+    invoke: async (args = {}, _db = null, principal = null, ctx = {}) => {
       const input = normalizeWorkingBrainAgentRouteInput(args);
       const adapter = adapterFrom(ctx, '__workingBrainAgentRouter');
       if (typeof adapter.route !== 'function') throw new Error('Working Brain agent router does not implement route.');
-      const result = await adapter.route(input, { principal: ctx?.principal ?? null, sessionId: ctx?.sessionId || ctx?.clientSessionId || null });
+      const result = await adapter.route(input, { principal, sessionId: ctx?.sessionId || ctx?.clientSessionId || null });
       return validateWorkingBrainAgentRouteResult(result);
     },
   },
