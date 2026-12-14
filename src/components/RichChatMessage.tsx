@@ -1,5 +1,17 @@
 import React, { useMemo, useState } from 'react';
-import { BarChart3, Check, Copy, Sparkles } from 'lucide-react';
+import { BarChart3, Brain, Check, CheckSquare, Copy, Eye, Sparkles, Target } from 'lucide-react';
+
+export interface MentionedEntityRef {
+  id: string;
+  kind: 'brain' | 'vision' | 'goal' | 'task' | string;
+  subkind?: string | null;
+  handle: string;
+  title: string;
+  status?: string | null;
+  nodeKey?: string | null;
+  description?: string;
+  tags?: string[];
+}
 
 export interface ChatPollVote {
   voterId: string;
@@ -25,6 +37,7 @@ export interface RichChatMessageProps {
   body: string;
   contentFormat?: 'plain_text' | 'markdown' | 'html' | string;
   polls?: ChatPoll[];
+  mentionedEntities?: MentionedEntityRef[];
   currentVoterId: string;
   votingPollKey?: string | null;
   onVotePoll?: (messageId: string, pollId: string, optionId: string) => void;
@@ -107,9 +120,9 @@ export function sanitizeHtmlFragment(rawHtml: string): string {
 
 function renderInlineMarkdown(text: string, keyPrefix: string, isOwnBubble: boolean): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
-  // Matches: `code`, **bold**, *italic*, ~~strike~~, [label](url), or @model-handle
+  // Matches: `code`, **bold**, *italic*, ~~strike~~, [label](url), @model / @brain:id, or #vision:/#goal:/#task:
   const tokenRegex =
-    /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*|\[[^\]]+\]\((https?:\/\/[^\s)]+)\)|(^|\s)@[A-Za-z0-9._:/-]{2,80})/g;
+    /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*|\[[^\]]+\]\((https?:\/\/[^\s)]+)\)|(^|\s)[@#][A-Za-z0-9._:/-]{2,96})/g;
 
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -172,18 +185,29 @@ function renderInlineMarkdown(text: string, keyPrefix: string, isOwnBubble: bool
       } else {
         nodes.push(token);
       }
-    } else if (token.includes('@')) {
+    } else if (token.includes('@') || token.includes('#')) {
       const leadSpace = token.startsWith(' ') ? ' ' : '';
       const mention = token.trim();
+      const lower = mention.toLowerCase();
       if (leadSpace) nodes.push(leadSpace);
+      let badgeCls = isOwnBubble
+        ? 'bg-slate-950/20 text-slate-950'
+        : 'bg-indigo-500/20 text-indigo-200 border border-indigo-400/30';
+      if (!isOwnBubble) {
+        if (lower.startsWith('@brain:') || lower.startsWith('#brain:')) {
+          badgeCls = 'bg-violet-500/20 text-violet-200 border border-violet-400/35';
+        } else if (lower.startsWith('#vision:') || lower.startsWith('@vision:')) {
+          badgeCls = 'bg-amber-500/20 text-amber-200 border border-amber-400/35';
+        } else if (lower.startsWith('#goal:') || lower.startsWith('@goal:')) {
+          badgeCls = 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/35';
+        } else if (lower.startsWith('#task:') || lower.startsWith('@task:')) {
+          badgeCls = 'bg-sky-500/20 text-sky-200 border border-sky-400/35';
+        }
+      }
       nodes.push(
         <span
           key={key}
-          className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md font-mono text-[11px] font-semibold ${
-            isOwnBubble
-              ? 'bg-slate-950/20 text-slate-950'
-              : 'bg-indigo-500/20 text-indigo-200 border border-indigo-400/30'
-          }`}
+          className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md font-mono text-[11px] font-semibold ${badgeCls}`}
         >
           {mention}
         </span>
@@ -442,6 +466,7 @@ export const RichChatMessage: React.FC<RichChatMessageProps> = ({
   body,
   contentFormat = 'markdown',
   polls = [],
+  mentionedEntities = [],
   currentVoterId,
   votingPollKey,
   onVotePoll,
@@ -472,6 +497,49 @@ export const RichChatMessage: React.FC<RichChatMessageProps> = ({
         </div>
       ) : (
         <div className="space-y-1">{markdownNodes}</div>
+      )}
+
+      {Array.isArray(mentionedEntities) && mentionedEntities.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 pt-1">
+          {mentionedEntities.map((ent) => {
+            const kind = String(ent.kind || '').toLowerCase();
+            const Icon =
+              kind === 'brain'
+                ? Brain
+                : kind === 'vision'
+                  ? Eye
+                  : kind === 'goal'
+                    ? Target
+                    : CheckSquare;
+            const tone = isOwnBubble
+              ? 'bg-slate-950/15 border-slate-900/25 text-slate-950'
+              : kind === 'brain'
+                ? 'bg-violet-500/15 border-violet-400/35 text-violet-100'
+                : kind === 'vision'
+                  ? 'bg-amber-500/15 border-amber-400/35 text-amber-100'
+                  : kind === 'goal'
+                    ? 'bg-emerald-500/15 border-emerald-400/35 text-emerald-100'
+                    : 'bg-sky-500/15 border-sky-400/35 text-sky-100';
+            return (
+              <div
+                key={`${ent.kind}:${ent.id}`}
+                title={ent.description ? `${ent.title} — ${ent.description}` : `${ent.kind}: ${ent.title}`}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] max-w-full ${tone}`}
+              >
+                <Icon className="w-3 h-3 shrink-0 opacity-85" />
+                <span className="uppercase tracking-wider text-[9px] font-bold opacity-75 shrink-0">
+                  {kind}
+                </span>
+                <span className="font-medium truncate max-w-[200px]">{ent.title}</span>
+                {ent.status && (
+                  <span className="text-[9px] px-1 py-0.2 rounded bg-black/20 opacity-80 shrink-0">
+                    {ent.status}
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </div>
       )}
 
       {Array.isArray(polls) && polls.length > 0 && (
