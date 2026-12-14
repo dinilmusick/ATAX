@@ -10,6 +10,7 @@ import {
 } from './node-orchestrator.mjs';
 import { createHash } from 'node:crypto';
 import { createHandler } from './worker.mjs';
+import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 
 const TEST_TOKEN = 'test-token-1234567890-abcdef';
 const VALID_ENV = {
@@ -212,12 +213,24 @@ test('MCP atax_module_worksockets executes atax_work_socket_discover end-to-end 
     return new Response(JSON.stringify({}), { status: 200, headers: { 'content-type': 'application/json' } });
   };
 
-  const handler = createHandler(mockFetcher, async (env) => ({ ...env, __ledgerDb: await openLedger(env, mockFetcher) }));
+  const handleSessionRpc = createSessionBindingRpcHandler();
+  const wrappedFetcher = async (url, opts = {}) => {
+    const u = String(url);
+    if (u.includes('/rpc/atax_working_brain_session_')) {
+      const rpcName = u.split('/rpc/')[1].split('?')[0];
+      const body = opts?.body ? JSON.parse(opts.body) : {};
+      return new Response(JSON.stringify(handleSessionRpc(rpcName, body).value), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return mockFetcher(url, opts);
+  };
+  const handler = createHandler(wrappedFetcher, async (env) => ({ ...env, __ledgerDb: await openLedger(env, wrappedFetcher) }));
+  await ensureTestWorkingBrainSession(handler, VALID_ENV, { token: TEST_TOKEN, sessionId: 'ws-discover-session', workspaceName: 'WorkSocket Discover Workspace', url: 'https://atax-mcp.example.com/mcp' });
   const req = new Request('https://atax-mcp.example.com/mcp', {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       authorization: `Bearer ${TEST_TOKEN}`,
+      'Mcp-Session-Id': 'ws-discover-session',
     },
     body: JSON.stringify({
       jsonrpc: '2.0',
