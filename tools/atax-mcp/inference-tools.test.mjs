@@ -183,3 +183,34 @@ test('Cloudflare Workers AI REST path uses account ID and scoped token',async()=
   assert.equal(JSON.stringify(out).includes('cf-secret-token'),false);
   resetAccountUsage();
 });
+
+test('Cloudflare inference reuses the canonical provider-account vault and gateway metadata',async()=>{
+  resetAccountUsage();
+  const env={
+    ...baseEnv,
+    MCP_UNIFIED_ACCOUNTS_JSON:JSON.stringify([{
+      provider:'cloudflare',
+      alias:'PRIMARY',
+      token:'cf-unified-secret',
+      accountId:'cf-unified-account',
+      metadata:{ai_gateway_id:'atax-gateway'},
+    }]),
+  };
+  const listed=await findTool('atax_inference_providers').invoke({},null,owner,{env,fetcher:fetch});
+  const cloudflare=listed.providers.find(provider=>provider.providerId==='cloudflare');
+  assert.deepEqual(cloudflare.aliases,['PRIMARY']);
+  let request;
+  const fetcher=async(url,init)=>{
+    request={url,headers:init.headers};
+    return Response.json({choices:[{message:{content:'Unified Cloudflare account ok'}}]});
+  };
+  const out=await findTool('atax_inference_execute').invoke({
+    providerId:'cloudflare',alias:'PRIMARY',prompt:'Ping',
+  },null,owner,{env,fetcher});
+  assert.equal(out.text,'Unified Cloudflare account ok');
+  assert.equal(request.url,'https://api.cloudflare.com/client/v4/accounts/cf-unified-account/ai/v1/chat/completions');
+  assert.equal(request.headers.authorization,'Bearer cf-unified-secret');
+  assert.equal(request.headers['cf-aig-gateway-id'],'atax-gateway');
+  assert.equal(JSON.stringify(out).includes('cf-unified-secret'),false);
+  resetAccountUsage();
+});
