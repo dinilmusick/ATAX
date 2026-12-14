@@ -26,6 +26,7 @@ const upstream=async (url, options={})=>{
 };
 // In-memory REST fixture for historical MCP protocol tests only.
 function testLedger(fetcher){
+  const sessionBindings = new Map();
   const request=async (path,method='GET',body)=>{
     const res=await fetcher('https://project.supabase.co/rest/v1/'+path,{
       method,headers:{apikey:'synthetic-unit-test',accept:'application/json'},
@@ -34,7 +35,15 @@ function testLedger(fetcher){
     return res.json();
   };
   return {
-    rpc:(name,params)=>request('rpc/'+name,'POST',params),
+    rpc:async (name,params={})=>{
+      if(name==='atax_working_brain_session_get_v1') return sessionBindings.get(`${params.owner_subject_in}::${params.session_id_in}`) || null;
+      if(name==='atax_working_brain_session_select_v1'){
+        const binding={principal_id:params.owner_subject_in,session_id:params.session_id_in,working_brain_id:params.working_brain_id_in,selected_at:new Date().toISOString()};
+        sessionBindings.set(`${params.owner_subject_in}::${params.session_id_in}`,binding);
+        return binding;
+      }
+      return request('rpc/'+name,'POST',params);
+    },
     skills:query=>request('skills?select=id,name,slug,description,status,current_version_id&status=eq.active&or=(slug.ilike.*'+encodeURIComponent(String(query))+'*,name.ilike.*'+encodeURIComponent(String(query))+'*)&limit=30'),
     skill:async slug=>{
       const records=await request('skills?select=id,name,slug,status,current_version_id&slug=eq.'+encodeURIComponent(slug)+'&limit=1');
@@ -46,12 +55,45 @@ function testLedger(fetcher){
   };
 }
 function createHandler(fetcher){
-  return createRuntimeHandler(fetcher,async env=>({...env,__ledgerDb:testLedger(fetcher)}));
+  const ledger=testLedger(fetcher);
+  return createRuntimeHandler(fetcher,async env=>({...env,__ledgerDb:ledger}));
 }
 const handler=createHandler(upstream);
-function post(method,params={},config={}){
+const selectedTestSessions = new Set();
+async function ensureTestSession(targetEnv=env, sessionId='worker-test-session'){
+  const owner=String(targetEnv.MCP_SHARED_SUBJECT||env.MCP_SHARED_SUBJECT);
+  const key=`${owner}::${sessionId}`;
+  if(selectedTestSessions.has(key)) return;
+  const selectionEnv={...targetEnv,MCP_SHARED_SCOPES:'atax:read atax:write atax:verify'};
+  const response=await handler(new Request('https://atax.example/mcp',{
+    method:'POST',
+    headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,'Mcp-Session-Id':sessionId},
+    body:JSON.stringify({
+      jsonrpc:'2.0',id:'test-session-bootstrap',method:'tools/call',
+      params:{name:'atax_module_visions',arguments:{operation:'atax_session_brain_select',input:{
+        create:{name:'MCP Worker Test Workspace',description:'Explicit session fixture for isolated worker tests'}
+      }}}
+    })
+  }),selectionEnv);
+  const payload=await response.json();
+  if(payload.error||payload.result?.isError) throw new Error('Unable to select MCP test Working Brain: '+JSON.stringify(payload));
+  selectedTestSessions.add(key);
+}
+async function post(method,params={},config={}){
+  const targetEnv=config.env||env;
+  const sessionId=config.sessionId||'worker-test-session';
+  const isBootstrap=method==='tools/call' && params?.name==='atax_module_visions' &&
+    ['atax_session_brain_options','atax_session_brain_select'].includes(params?.arguments?.operation);
+  if(method==='tools/call' && !config.skipSessionBootstrap && !isBootstrap){
+    await ensureTestSession(targetEnv,sessionId);
+  }
   const body=JSON.stringify(config.body||{jsonrpc:'2.0',id:config.id??1,method,params});
-  return handler(new Request('https://atax.example/mcp', {method:'POST',headers:{'Content-Type':'application/json',...(config.auth===false?{}:{Authorization:'Bearer '+token}),...(config.headers||{})},body}),config.env||env);
+  return handler(new Request('https://atax.example/mcp', {method:'POST',headers:{
+    'Content-Type':'application/json',
+    'Mcp-Session-Id':sessionId,
+    ...(config.auth===false?{}:{Authorization:'Bearer '+token}),
+    ...(config.headers||{})
+  },body}),targetEnv);
 }
 async function call(name,args={},config={}){const res=await post('tools/call',{name,arguments:args},config);return {status:res.status,payload:await res.json()};}
 
