@@ -1193,7 +1193,8 @@ export async function maybeInvokeMentionedModel({
   }
 
   // Discover live MCP module tools via the EXACT same routeRpc tools/list pipeline
-  const chatSessionId = `chat:${workerId}:${parsedMention.model.handle}`;
+  // Keep the durable session key within the Supabase contract's 160-character limit.
+  const chatSessionId = `chat:${String(workerId).slice(0, 80)}:${String(parsedMention.model.handle).slice(0, 74)}`;
   let mcpTools = [];
   if (effectiveMcpRouteRpc) {
     try {
