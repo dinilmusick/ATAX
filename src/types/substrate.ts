@@ -489,7 +489,7 @@ export interface NormalizedUsageSnapshot {
   hard_limit: number | null;
   soft_limit: number | null;
   concurrency_remaining: number | null;
-  health_state: 'healthy' | 'degraded' | 'unhealthy';
+  health_state: 'healthy' | 'degraded' | 'unhealthy' | 'not_working';
   consecutive_errors: number;
   note: string | null;
 }
@@ -1477,6 +1477,11 @@ export interface IntelligenceRouterModelRecord {
   scoreVersion: string;
   enabled: boolean;
   updatedAt: string | null;
+  readinessStatus?: 'ready' | 'unavailable' | 'untested';
+  readinessTestedAt?: string | null;
+  readinessLatencyMs?: number | null;
+  readinessError?: string | null;
+  readinessWorkingAliases?: string[];
   accountCount: number;
   totalSafeQuota: number;
   remainingSafeCalls: number;
@@ -1484,8 +1489,17 @@ export interface IntelligenceRouterModelRecord {
   reservedCalls: number;
 }
 
+export interface NotWorkingInferenceAccountSummary {
+  provider: string;
+  alias: string;
+  health_state: string;
+  note: string | null;
+  testedAt: string | null;
+}
+
 export interface IntelligenceModelsSubstrateResponse {
   models: IntelligenceRouterModelRecord[];
+  notWorkingAccounts?: NotWorkingInferenceAccountSummary[];
   fetchedAt: string;
 }
 
