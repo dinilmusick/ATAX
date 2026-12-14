@@ -12,7 +12,7 @@ import {
 const AI_PREFIX = 'AI_KEY_';
 const AI_JSON = 'AI_INFERENCE_ACCOUNTS_JSON';
 const ALIAS = /^[A-Z][A-Z0-9_]{0,47}$/;
-const MODEL_ID = /^[A-Za-z0-9._:/-]{1,128}$/;
+const MODEL_ID = /^[@A-Za-z0-9._:/-]{1,128}$/;
 
 export const AI_PROVIDER_ENDPOINTS = Object.freeze({
   cloudflare: {
@@ -309,40 +309,249 @@ async function recordInferenceCapacity(db, result, triggerId = null, workerId = 
   }
 }
 
-async function callInferenceProvider(candidate, { prompt, system, model, temperature, maxTokens }, fetcher, env = {}) {
+function sanitizeGoogleSchema(schemaObj) {
+  if (!schemaObj || typeof schemaObj !== 'object') return { type: 'OBJECT', properties: {} };
+  const mapType = (t) => {
+    const u = String(t || 'object').toUpperCase();
+    return ['STRING', 'NUMBER', 'INTEGER', 'BOOLEAN', 'ARRAY', 'OBJECT'].includes(u) ? u : 'STRING';
+  };
+  const out = { type: mapType(schemaObj.type || 'object') };
+  if (typeof schemaObj.description === 'string' && schemaObj.description.trim()) {
+    out.description = schemaObj.description.slice(0, 500);
+  }
+  if (Array.isArray(schemaObj.enum) && schemaObj.enum.length > 0 && out.type === 'STRING') {
+    out.enum = schemaObj.enum.map((v) => String(v)).slice(0, 32);
+  }
+  if (out.type === 'OBJECT') {
+    const props = {};
+    if (schemaObj.properties && typeof schemaObj.properties === 'object') {
+      for (const [k, v] of Object.entries(schemaObj.properties)) {
+        props[k] = sanitizeGoogleSchema(v);
+      }
+    }
+    out.properties = props;
+    if (Array.isArray(schemaObj.required) && schemaObj.required.length > 0) {
+      out.required = schemaObj.required.filter((k) => typeof k === 'string');
+    }
+  } else if (out.type === 'ARRAY') {
+    out.items = sanitizeGoogleSchema(schemaObj.items || { type: 'string' });
+  }
+  return out;
+}
+
+function buildGoogleContents(messages, fallbackPrompt) {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return [{ role: 'user', parts: [{ text: String(fallbackPrompt || '') }] }];
+  }
+  const contents = [];
+  for (const msg of messages) {
+    if (!msg || typeof msg !== 'object') continue;
+    if (msg.role === 'user') {
+      contents.push({ role: 'user', parts: [{ text: String(msg.content || '') }] });
+    } else if (msg.role === 'assistant') {
+      const parts = [];
+      if (msg.content) parts.push({ text: String(msg.content) });
+      if (Array.isArray(msg.toolCalls)) {
+        for (const tc of msg.toolCalls) {
+          parts.push({
+            functionCall: {
+              name: String(tc.name || ''),
+              args: tc.arguments && typeof tc.arguments === 'object' ? tc.arguments : {},
+            },
+          });
+        }
+      }
+      if (parts.length > 0) contents.push({ role: 'model', parts });
+    } else if (msg.role === 'tool') {
+      let parsedResp = msg.content;
+      if (typeof parsedResp === 'string') {
+        try {
+          parsedResp = JSON.parse(parsedResp);
+        } catch {
+          parsedResp = { result: parsedResp };
+        }
+      }
+      if (!parsedResp || typeof parsedResp !== 'object' || Array.isArray(parsedResp)) {
+        parsedResp = { result: parsedResp };
+      }
+      contents.push({
+        role: 'user',
+        parts: [
+          {
+            functionResponse: {
+              name: String(msg.name || 'tool'),
+              response: parsedResp,
+            },
+          },
+        ],
+      });
+    }
+  }
+  return contents.length > 0 ? contents : [{ role: 'user', parts: [{ text: String(fallbackPrompt || '') }] }];
+}
+
+function buildOpenAiMessages(messages, system, fallbackPrompt) {
+  const out = [];
+  if (system) out.push({ role: 'system', content: system });
+  if (!Array.isArray(messages) || messages.length === 0) {
+    out.push({ role: 'user', content: String(fallbackPrompt || '') });
+    return out;
+  }
+  for (const msg of messages) {
+    if (!msg || typeof msg !== 'object') continue;
+    if (msg.role === 'user') {
+      out.push({ role: 'user', content: String(msg.content || '') });
+    } else if (msg.role === 'assistant') {
+      const entry = { role: 'assistant', content: msg.content ? String(msg.content) : null };
+      if (Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0) {
+        entry.tool_calls = msg.toolCalls.map((tc, idx) => ({
+          id: String(tc.id || `call_${idx}`),
+          type: 'function',
+          function: {
+            name: String(tc.name || ''),
+            arguments: JSON.stringify(tc.arguments && typeof tc.arguments === 'object' ? tc.arguments : {}),
+          },
+        }));
+      }
+      out.push(entry);
+    } else if (msg.role === 'tool') {
+      out.push({
+        role: 'tool',
+        tool_call_id: String(msg.toolCallId || 'call_0'),
+        name: String(msg.name || 'tool'),
+        content: typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? {}),
+      });
+    }
+  }
+  return out;
+}
+
+function buildAnthropicMessages(messages, fallbackPrompt) {
+  if (!Array.isArray(messages) || messages.length === 0) {
+    return [{ role: 'user', content: String(fallbackPrompt || '') }];
+  }
+  const out = [];
+  for (const msg of messages) {
+    if (!msg || typeof msg !== 'object') continue;
+    if (msg.role === 'user') {
+      out.push({ role: 'user', content: String(msg.content || '') });
+    } else if (msg.role === 'assistant') {
+      const blocks = [];
+      if (msg.content) blocks.push({ type: 'text', text: String(msg.content) });
+      if (Array.isArray(msg.toolCalls)) {
+        for (const tc of msg.toolCalls) {
+          blocks.push({
+            type: 'tool_use',
+            id: String(tc.id || `toolu_${Math.random().toString(36).slice(2, 10)}`),
+            name: String(tc.name || ''),
+            input: tc.arguments && typeof tc.arguments === 'object' ? tc.arguments : {},
+          });
+        }
+      }
+      if (blocks.length > 0) out.push({ role: 'assistant', content: blocks });
+    } else if (msg.role === 'tool') {
+      out.push({
+        role: 'user',
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: String(msg.toolCallId || 'toolu_0'),
+            content: typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? {}),
+          },
+        ],
+      });
+    }
+  }
+  return out.length > 0 ? out : [{ role: 'user', content: String(fallbackPrompt || '') }];
+}
+
+function extractOpenAiToolCalls(rawToolCalls) {
+  const toolCalls = [];
+  if (!Array.isArray(rawToolCalls)) return toolCalls;
+  for (let i = 0; i < rawToolCalls.length; i += 1) {
+    const tc = rawToolCalls[i];
+    const fnName = tc?.function?.name || tc?.name;
+    if (typeof fnName !== 'string' || !fnName) continue;
+    const rawArgs = tc?.function?.arguments ?? tc?.arguments;
+    let parsedArgs = {};
+    try {
+      parsedArgs = typeof rawArgs === 'string' ? JSON.parse(rawArgs) : rawArgs || {};
+    } catch {
+      parsedArgs = {};
+    }
+    toolCalls.push({
+      id: String(tc.id || `ocall_${i}`),
+      name: fnName,
+      arguments: parsedArgs && typeof parsedArgs === 'object' ? parsedArgs : {},
+    });
+  }
+  return toolCalls;
+}
+
+export async function callInferenceProvider(
+  candidate,
+  { prompt, system, model, temperature, maxTokens, messages = null, tools = null, timeoutMs = 45000 },
+  fetcher,
+  env = {}
+) {
   const spec = AI_PROVIDER_ENDPOINTS[candidate.providerId];
   if (!spec) throw new Error('Unsupported AI inference provider');
   const targetModel = model || spec.defaultModel;
   if (!MODEL_ID.test(targetModel)) throw new Error('Invalid model identifier');
 
+  const toolDefs = Array.isArray(tools) && tools.length > 0 ? tools : null;
+
   if (spec.format === 'cloudflare' && candidate.source === 'workers_ai_binding') {
     if (typeof env?.AI?.run !== 'function') throw new Error('Cloudflare Workers AI binding is unavailable.');
-    const messages = [];
-    if (system) messages.push({ role: 'system', content: system });
-    messages.push({ role: 'user', content: prompt });
-    const result = await env.AI.run(targetModel, {
-      messages,
+    const cfMessages = buildOpenAiMessages(messages, system, prompt);
+    const cfPayload = {
+      messages: cfMessages,
       ...(temperature !== undefined ? { temperature } : {}),
       ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
-    });
+      ...(toolDefs
+        ? {
+            tools: toolDefs.map((t) => ({
+              type: 'function',
+              function: {
+                name: String(t.name),
+                description: String(t.description || '').slice(0, 512),
+                parameters: t.inputSchema || { type: 'object', properties: {} },
+              },
+            })),
+          }
+        : {}),
+    };
+    const gatewayId = String(candidate.gatewayId || env?.CLOUDFLARE_AI_GATEWAY_ID || '').trim();
+    const runOptions = gatewayId ? { gateway: { id: gatewayId } } : undefined;
+    const result = runOptions
+      ? await env.AI.run(targetModel, cfPayload, runOptions)
+      : await env.AI.run(targetModel, cfPayload);
+
     const text = typeof result === 'string'
       ? result
-      : String(result?.response ?? result?.result?.response ?? result?.generated_text ?? '');
-    if (!text) throw new Error('Cloudflare Workers AI binding returned an empty completion.');
+      : String(result?.response ?? result?.result?.response ?? result?.choices?.[0]?.message?.content ?? result?.generated_text ?? '').trim();
+    const toolCalls = extractOpenAiToolCalls(result?.tool_calls || result?.choices?.[0]?.message?.tool_calls);
+    if (!text && toolCalls.length === 0) throw new Error('Cloudflare Workers AI binding returned an empty completion.');
+
+    const reportedNeurons = Number.isFinite(result?.usage?.neurons) ? result.usage.neurons : null;
     return {
       providerId: candidate.providerId,
       alias: candidate.alias,
       model: targetModel,
       text: text.slice(0, 65536),
+      toolCalls,
       ok: true,
       httpStatus: 200,
       rateLimited: false,
       inputTokens: Number.isFinite(result?.usage?.prompt_tokens) ? result.usage.prompt_tokens : null,
       outputTokens: Number.isFinite(result?.usage?.completion_tokens) ? result.usage.completion_tokens : null,
       quotaUnit: 'neurons',
-      quotaUsage: null,
+      quotaWindow: 'daily',
+      neuronUsage: reportedNeurons,
+      quotaUsage: reportedNeurons,
       quotaRemaining: null,
       quotaResetAt: null,
+      ...(gatewayId ? { gatewayId } : {}),
     };
   }
 
@@ -360,24 +569,50 @@ async function callInferenceProvider(candidate, { prompt, system, model, tempera
     if (!candidate.token) throw new Error('A Cloudflare API token is required when the native AI binding is unavailable.');
     url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/v1/chat/completions`;
     headers.authorization = 'Bearer ' + candidate.token;
-    if (targetModel.startsWith('@cf/') || targetModel.startsWith('dynamic/')) {
-      headers['cf-aig-gateway-id'] = String(candidate.gatewayId || env?.CLOUDFLARE_AI_GATEWAY_ID || 'default');
+    const configuredGateway = String(candidate.gatewayId || env?.CLOUDFLARE_AI_GATEWAY_ID || '').trim();
+    if (configuredGateway) {
+      headers['cf-aig-gateway-id'] = configuredGateway;
+    } else if (targetModel.startsWith('@cf/') || targetModel.startsWith('dynamic/')) {
+      headers['cf-aig-gateway-id'] = 'default';
     }
-    const messages = [];
-    if (system) messages.push({ role: 'system', content: system });
-    messages.push({ role: 'user', content: prompt });
     body = {
       model: targetModel,
-      messages,
+      messages: buildOpenAiMessages(messages, system, prompt),
       ...(temperature !== undefined ? { temperature } : {}),
       ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+      ...(toolDefs
+        ? {
+            tools: toolDefs.map((t) => ({
+              type: 'function',
+              function: {
+                name: String(t.name),
+                description: String(t.description || '').slice(0, 512),
+                parameters: t.inputSchema || { type: 'object', properties: {} },
+              },
+            })),
+            tool_choice: 'auto',
+          }
+        : {}),
     };
   } else if (spec.format === 'google') {
     url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(targetModel)}:generateContent`;
     headers['x-goog-api-key'] = candidate.token;
     body = {
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      contents: buildGoogleContents(messages, prompt),
       ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
+      ...(toolDefs
+        ? {
+            tools: [
+              {
+                functionDeclarations: toolDefs.map((t) => ({
+                  name: String(t.name),
+                  description: String(t.description || '').slice(0, 512),
+                  parameters: sanitizeGoogleSchema(t.inputSchema || { type: 'object', properties: {} }),
+                })),
+              },
+            ],
+          }
+        : {}),
       generationConfig: {
         ...(temperature !== undefined ? { temperature } : {}),
         ...(maxTokens !== undefined ? { maxOutputTokens: maxTokens } : {}),
@@ -392,26 +627,46 @@ async function callInferenceProvider(candidate, { prompt, system, model, tempera
       max_tokens: maxTokens ?? 1024,
       ...(system ? { system } : {}),
       ...(temperature !== undefined ? { temperature } : {}),
-      messages: [{ role: 'user', content: prompt }],
+      messages: buildAnthropicMessages(messages, prompt),
+      ...(toolDefs
+        ? {
+            tools: toolDefs.map((t) => ({
+              name: String(t.name),
+              description: String(t.description || '').slice(0, 512),
+              input_schema: t.inputSchema || { type: 'object', properties: {} },
+            })),
+          }
+        : {}),
     };
   } else {
     url = spec.url;
     headers.authorization = 'Bearer ' + candidate.token;
-    const messages = [];
-    if (system) messages.push({ role: 'system', content: system });
-    messages.push({ role: 'user', content: prompt });
     body = {
       model: targetModel,
-      messages,
+      messages: buildOpenAiMessages(messages, system, prompt),
       ...(temperature !== undefined ? { temperature } : {}),
       ...(maxTokens !== undefined ? { max_tokens: maxTokens } : {}),
+      ...(toolDefs
+        ? {
+            tools: toolDefs.map((t) => ({
+              type: 'function',
+              function: {
+                name: String(t.name),
+                description: String(t.description || '').slice(0, 512),
+                parameters: t.inputSchema || { type: 'object', properties: {} },
+              },
+            })),
+            tool_choice: 'auto',
+          }
+        : {}),
     };
   }
 
+  const effectiveTimeout = Math.max(3000, Math.min(60000, Number(timeoutMs) || 45000));
   const res = await fetcher(url, {
     method: 'POST',
     redirect: 'manual',
-    signal: AbortSignal.timeout(45000),
+    signal: AbortSignal.timeout(effectiveTimeout),
     headers,
     body: JSON.stringify(body),
   });
@@ -422,7 +677,13 @@ async function callInferenceProvider(candidate, { prompt, system, model, tempera
   const rateMeta = extractRateLimitMetadata(res.headers);
   const data = await res.json().catch(() => null);
   if (!res.ok) {
-    throw Object.assign(new Error(`Inference provider returned HTTP ${res.status}`), {
+    const providerErrDetail =
+      data?.error?.message ||
+      (typeof data?.error === 'string' ? data.error : null) ||
+      data?.message ||
+      '';
+    const detailSuffix = providerErrDetail ? `: ${String(providerErrDetail).slice(0, 180)}` : '';
+    throw Object.assign(new Error(`Inference provider returned HTTP ${res.status}${detailSuffix}`), {
       status: res.status,
       rateLimited: res.status === 429,
       ...rateMeta,
@@ -430,34 +691,85 @@ async function callInferenceProvider(candidate, { prompt, system, model, tempera
   }
 
   let text = '';
+  let toolCalls = [];
   let inputTokens = null;
   let outputTokens = null;
   if (spec.format === 'google') {
-    text = String(data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '');
+    const parts = Array.isArray(data?.candidates?.[0]?.content?.parts)
+      ? data.candidates[0].content.parts
+      : [];
+    const textParts = [];
+    for (let i = 0; i < parts.length; i += 1) {
+      const part = parts[i];
+      if (!part || typeof part !== 'object') continue;
+      if (part.thought === true) continue;
+      if (typeof part.text === 'string' && part.text.length > 0) {
+        textParts.push(part.text);
+      }
+      if (part.functionCall && typeof part.functionCall.name === 'string') {
+        toolCalls.push({
+          id: `gcall_${Date.now()}_${i}`,
+          name: part.functionCall.name,
+          arguments:
+            part.functionCall.args && typeof part.functionCall.args === 'object'
+              ? part.functionCall.args
+              : {},
+        });
+      }
+    }
+    text = textParts.join('\n').trim();
     inputTokens = Number.isFinite(data?.usageMetadata?.promptTokenCount) ? data.usageMetadata.promptTokenCount : null;
     outputTokens = Number.isFinite(data?.usageMetadata?.candidatesTokenCount) ? data.usageMetadata.candidatesTokenCount : null;
   } else if (spec.format === 'anthropic') {
-    text = String(data?.content?.[0]?.text ?? '');
+    const blocks = Array.isArray(data?.content) ? data.content : [];
+    const textParts = [];
+    for (const block of blocks) {
+      if (block?.type === 'text' && typeof block.text === 'string') {
+        textParts.push(block.text);
+      } else if (block?.type === 'tool_use' && typeof block.name === 'string') {
+        toolCalls.push({
+          id: String(block.id || `acall_${toolCalls.length}`),
+          name: block.name,
+          arguments: block.input && typeof block.input === 'object' ? block.input : {},
+        });
+      }
+    }
+    text = textParts.join('\n').trim();
     inputTokens = Number.isFinite(data?.usage?.input_tokens) ? data.usage.input_tokens : null;
     outputTokens = Number.isFinite(data?.usage?.output_tokens) ? data.usage.output_tokens : null;
   } else {
-    text = String(data?.choices?.[0]?.message?.content ?? '');
+    const msgObj = data?.choices?.[0]?.message || {};
+    text = String(msgObj.content ?? '').trim();
+    toolCalls = extractOpenAiToolCalls(msgObj.tool_calls);
     inputTokens = Number.isFinite(data?.usage?.prompt_tokens) ? data.usage.prompt_tokens : null;
     outputTokens = Number.isFinite(data?.usage?.completion_tokens) ? data.usage.completion_tokens : null;
   }
-  if (!text) throw new Error('Inference provider returned empty completion');
+  if (!text && toolCalls.length === 0) throw new Error('Inference provider returned empty completion');
+
+  const cloudflareQuotaFields = spec.format === 'cloudflare'
+    ? {
+        quotaUnit: 'neurons',
+        quotaWindow: 'daily',
+        neuronUsage: Number.isFinite(data?.usage?.neurons) ? data.usage.neurons : null,
+        quotaUsage: Number.isFinite(data?.usage?.neurons) ? data.usage.neurons : null,
+        quotaRemaining: null,
+        quotaResetAt: rateMeta.resetAt ?? null,
+      }
+    : {};
 
   return {
     providerId: candidate.providerId,
     alias: candidate.alias,
     model: targetModel,
     text: text.slice(0, 65536),
+    toolCalls,
     ok: true,
     httpStatus: res.status,
     rateLimited: false,
     inputTokens,
     outputTokens,
     ...rateMeta,
+    ...cloudflareQuotaFields,
   };
 }
 
@@ -475,6 +787,13 @@ export async function executeWeightedInference(args, principal, env, fetcher, db
     ? [requestedProvider]
     : INFERENCE_PROVIDER_IDS.filter((id) => args.includePaid === true || AI_PROVIDER_ENDPOINTS[id].isFreeTier);
 
+  const excludedKeys = new Set(
+    Array.isArray(args.excludeAccountKeys)
+      ? args.excludeAccountKeys.map((k) => String(k).toLowerCase())
+      : args.excludeAccountKeys instanceof Set
+        ? [...args.excludeAccountKeys].map((k) => String(k).toLowerCase())
+        : []
+  );
   const candidates = [];
   for (const pid of providerList) {
     if (!Object.prototype.hasOwnProperty.call(AI_PROVIDER_ENDPOINTS, pid)) {
@@ -482,9 +801,9 @@ export async function executeWeightedInference(args, principal, env, fetcher, db
     }
     const map = configuredInferenceAccounts(env, pid, principal);
     for (const acc of map.values()) {
-      if (!requestedAlias || acc.alias === requestedAlias) {
-        candidates.push(acc);
-      }
+      if (requestedAlias && acc.alias !== requestedAlias) continue;
+      if (!args.includeNotWorking && excludedKeys.has(`${pid}:${acc.alias.toLowerCase()}`)) continue;
+      candidates.push(acc);
     }
   }
 
@@ -664,5 +983,39 @@ export const inferenceTools = [...intelligenceTools,
       ['prompt']
     ),
     async (a, db, p, ctx) => executeWeightedInference(a, p, ctx.env, ctx.fetcher, db)
+  ),
+  tool(
+    'atax_inference_models_test',
+    'Send the live readiness probe prompt to candidate inference models across configured provider keys, persist verified available models, and tag keys with zero responding models as not_working. Supports targeting a single provider/account or rerunning only not_working keys.',
+    'atax:write',
+    schema(
+      {
+        providerId: { type: 'string', minLength: 1, maxLength: 64 },
+        alias: { type: 'string', minLength: 1, maxLength: 48 },
+        maxModelsPerProvider: { type: 'integer', minimum: 1, maximum: 50 },
+        concurrency: { type: 'integer', minimum: 1, maximum: 8 },
+        retestOnlyNotWorking: { type: 'boolean' },
+      },
+      []
+    ),
+    async (a, db, p, ctx) => {
+      let mod;
+      try {
+        mod = await import('./model-readiness.mjs');
+      } catch {
+        throw new Error('Model readiness module (PR #1974) is not installed in this build.');
+      }
+      const runtimeEnv = db && !ctx.env?.__ledgerDb ? { ...ctx.env, __ledgerDb: db } : ctx.env;
+      return mod.runModelReadinessTest({
+        env: runtimeEnv,
+        principal: p,
+        fetcher: ctx.fetcher,
+        providerId: a.providerId || null,
+        alias: a.alias || null,
+        maxModelsPerProvider: a.maxModelsPerProvider || null,
+        concurrency: a.concurrency || 4,
+        retestOnlyNotWorking: a.retestOnlyNotWorking === true,
+      });
+    }
   ),
 ];
