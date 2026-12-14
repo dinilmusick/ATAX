@@ -700,7 +700,31 @@ export function buildChatContextWindow(
     const role = m?.senderType === 'mcp_agent' ? 'assistant' : m?.senderType || 'user';
     const ts = m?.createdAt ? ` @ ${m.createdAt}` : '';
     const body = String(m?.body || '').slice(0, 1200);
-    return `[${tag}] (${role}: ${who}${ts}): ${body}`;
+    const extras = [];
+    const polls = Array.isArray(m?.metadata?.polls) ? m.metadata.polls : [];
+    for (const poll of polls) {
+      const opts = Array.isArray(poll?.options)
+        ? poll.options.map((o) => `${o.label} (${Array.isArray(o.votes) ? o.votes.length : 0})`).join(', ')
+        : '';
+      if (poll?.question) extras.push(`  [Poll ${poll.id}: "${poll.question}" -> ${opts}]`);
+    }
+    const questionnaires = Array.isArray(m?.metadata?.questionnaires) ? m.metadata.questionnaires : [];
+    for (const qnr of questionnaires) {
+      const subs = Array.isArray(qnr?.submissions) ? qnr.submissions : [];
+      const qList = Array.isArray(qnr?.questions)
+        ? qnr.questions.map((q) => `${q.id}:${q.prompt}`).join(' | ')
+        : '';
+      const subSummary = subs
+        .slice(-6)
+        .map((s) => `${s.respondentLabel || s.respondentId}=${JSON.stringify(s.answers || {})}`)
+        .join('; ');
+      if (qnr?.title) {
+        extras.push(
+          `  [Questionnaire ${qnr.id}: "${qnr.title}" (${subs.length} responses) Questions: ${qList}${subSummary ? ` | Answers: ${subSummary}` : ''}]`
+        );
+      }
+    }
+    return `[${tag}] (${role}: ${who}${ts}): ${body}${extras.length ? '\n' + extras.join('\n') : ''}`;
   };
 
   const lines = [];
@@ -728,40 +752,134 @@ export function buildChatContextWindow(
   };
 }
 
-/**
- * Parse an LLM reply into rich Markdown/HTML content plus optional structured
- * interactive polls emitted via ```atax-poll { ... } ``` fenced blocks.
- */
-export function parseRichAiResponse(rawText) {
-  const source = String(rawText || '').trim();
-  const polls = [];
-  const pollRegex = /```atax-poll\s*([\s\S]*?)```/gi;
+const QUESTIONNAIRE_TYPES = new Set(['single_choice', 'multi_choice', 'text', 'rating', 'boolean']);
 
+/**
+ * Normalize structured poll definitions supplied by UI, MCP tools, or fenced blocks.
+ */
+export function normalizeChatPolls(rawPolls = [], nowMs = Date.now()) {
+  const list = Array.isArray(rawPolls) ? rawPolls : [];
+  const normalized = [];
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const question = String(raw.question || '').trim().slice(0, 280);
+    const rawOptions = Array.isArray(raw.options) ? raw.options : [];
+    const options = rawOptions
+      .map((opt, idx) => {
+        const label = typeof opt === 'string' ? opt.trim() : String(opt?.label || '').trim();
+        if (!label) return null;
+        return {
+          id: String((typeof opt === 'object' && opt?.id) || `opt_${idx + 1}`).trim().slice(0, 48),
+          label: label.slice(0, 160),
+          votes: Array.isArray(opt?.votes) ? opt.votes : [],
+        };
+      })
+      .filter(Boolean)
+      .slice(0, 10);
+    if (!question || options.length < 2) continue;
+    normalized.push({
+      id: String(raw.id || `poll_${normalized.length + 1}_${nowMs.toString(36)}`).trim().slice(0, 64),
+      question,
+      allowMultiple: Boolean(raw.allowMultiple),
+      options,
+    });
+    if (normalized.length >= 4) break;
+  }
+  return normalized;
+}
+
+/**
+ * Normalize structured questionnaire definitions for planning & multi-agent alignment.
+ */
+export function normalizeChatQuestionnaires(rawQuestionnaires = [], nowMs = Date.now()) {
+  const list = Array.isArray(rawQuestionnaires) ? rawQuestionnaires : [];
+  const normalized = [];
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const title = String(raw.title || '').trim().slice(0, 200);
+    const description = String(raw.description || '').trim().slice(0, 600);
+    const rawQuestions = Array.isArray(raw.questions) ? raw.questions : [];
+    const questions = [];
+    for (let i = 0; i < rawQuestions.length && questions.length < 12; i += 1) {
+      const q = rawQuestions[i];
+      if (!q || typeof q !== 'object') continue;
+      const prompt = String(q.prompt || q.question || '').trim().slice(0, 320);
+      if (!prompt) continue;
+      const rawType = String(q.type || 'text').trim().toLowerCase();
+      const type = QUESTIONNAIRE_TYPES.has(rawType) ? rawType : 'text';
+      const options =
+        type === 'single_choice' || type === 'multi_choice'
+          ? (Array.isArray(q.options) ? q.options : [])
+              .map((o) => (typeof o === 'string' ? o.trim() : String(o?.label || '').trim()))
+              .filter(Boolean)
+              .map((o) => o.slice(0, 140))
+              .slice(0, 10)
+          : undefined;
+      if ((type === 'single_choice' || type === 'multi_choice') && (!options || options.length < 2)) {
+        continue;
+      }
+      const scaleMin = type === 'rating' ? Math.max(0, Math.min(5, Number(q.scaleMin ?? 1) || 1)) : undefined;
+      const scaleMax = type === 'rating' ? Math.max((scaleMin || 1) + 1, Math.min(10, Number(q.scaleMax ?? 5) || 5)) : undefined;
+      questions.push({
+        id: String(q.id || `q_${questions.length + 1}`).trim().slice(0, 48),
+        prompt,
+        type,
+        required: Boolean(q.required),
+        ...(options ? { options } : {}),
+        ...(type === 'rating' ? { scaleMin, scaleMax } : {}),
+        ...(q.placeholder ? { placeholder: String(q.placeholder).trim().slice(0, 160) } : {}),
+      });
+    }
+    if (!title || questions.length === 0) continue;
+    normalized.push({
+      id: String(raw.id || `qnr_${normalized.length + 1}_${nowMs.toString(36)}`).trim().slice(0, 64),
+      title,
+      ...(description ? { description } : {}),
+      status: raw.status === 'closed' ? 'closed' : 'open',
+      questions,
+      submissions: Array.isArray(raw.submissions) ? raw.submissions : [],
+    });
+    if (normalized.length >= 3) break;
+  }
+  return normalized;
+}
+
+/**
+ * Detect whether raw pasted or generated text is a standalone HTML fragment/document.
+ */
+export function detectHtmlContent(rawText) {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return false;
+  if (/^<!doctype\s+html\b/i.test(trimmed) || /^<html\b/i.test(trimmed)) return true;
+  if (
+    /^<(?:div|section|article|table|header|footer|main|aside|nav|ul|ol|dl|h[1-6]|p|blockquote|figure|details|fieldset|form|pre|hr)\b[^>]*>/i.test(
+      trimmed
+    ) &&
+    /<\/[a-z][a-z0-9-]*>\s*$/i.test(trimmed)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Parse a chat message or LLM reply into rich Markdown/HTML content plus
+ * optional structured interactive polls (```atax-poll```) and questionnaires
+ * (```atax-questionnaire```).
+ */
+export function parseRichAiResponse(rawText, { explicitPolls = [], explicitQuestionnaires = [], preferredFormat = null } = {}) {
+  const source = String(rawText || '').trim();
+  const nowMs = Date.now();
+  const extractedPolls = [];
+  const extractedQuestionnaires = [];
+
+  const pollRegex = /```atax-poll\s*([\s\S]*?)```/gi;
   let cleaned = source.replace(pollRegex, (fullMatch, jsonBlock) => {
     try {
       const parsed = JSON.parse(String(jsonBlock || '').trim());
-      const question = String(parsed?.question || '').trim().slice(0, 280);
-      const rawOptions = Array.isArray(parsed?.options) ? parsed.options : [];
-      const options = rawOptions
-        .map((opt, idx) => {
-          const label = typeof opt === 'string' ? opt.trim() : String(opt?.label || '').trim();
-          if (!label) return null;
-          return {
-            id: `opt_${idx + 1}`,
-            label: label.slice(0, 160),
-            votes: [],
-          };
-        })
-        .filter(Boolean)
-        .slice(0, 8);
-
-      if (question && options.length >= 2) {
-        polls.push({
-          id: `poll_${polls.length + 1}_${Date.now().toString(36)}`,
-          question,
-          allowMultiple: Boolean(parsed?.allowMultiple),
-          options,
-        });
+      const norm = normalizeChatPolls([parsed], nowMs + extractedPolls.length);
+      if (norm.length > 0) {
+        extractedPolls.push(norm[0]);
         return '';
       }
     } catch {
@@ -770,20 +888,43 @@ export function parseRichAiResponse(rawText) {
     return fullMatch;
   });
 
+  const qnrRegex = /```atax-questionnaire\s*([\s\S]*?)```/gi;
+  cleaned = cleaned.replace(qnrRegex, (fullMatch, jsonBlock) => {
+    try {
+      const parsed = JSON.parse(String(jsonBlock || '').trim());
+      const norm = normalizeChatQuestionnaires([parsed], nowMs + extractedQuestionnaires.length);
+      if (norm.length > 0) {
+        extractedQuestionnaires.push(norm[0]);
+        return '';
+      }
+    } catch {
+      // Leave malformed questionnaire fence untouched so user can still read it.
+    }
+    return fullMatch;
+  });
+
+  const polls = [...normalizeChatPolls(explicitPolls, nowMs), ...extractedPolls].slice(0, 4);
+  const questionnaires = [
+    ...normalizeChatQuestionnaires(explicitQuestionnaires, nowMs),
+    ...extractedQuestionnaires,
+  ].slice(0, 3);
+
   cleaned = cleaned.replace(/\n{3,}/g, '\n\n').trim();
   if (!cleaned && polls.length > 0) {
     cleaned = `**Poll:** ${polls[0].question}`;
+  } else if (!cleaned && questionnaires.length > 0) {
+    cleaned = `**Questionnaire:** ${questionnaires[0].title}`;
   }
 
-  const looksLikeHtml =
-    /^\s*<(?:div|section|article|table|header|main|ul|ol|h[1-6]|p|blockquote|figure|details)\b/i.test(
-      cleaned
-    ) && /<\/[a-z][a-z0-9-]*>\s*$/i.test(cleaned);
+  const looksLikeHtml = detectHtmlContent(cleaned);
+  const contentFormat =
+    preferredFormat === 'html' || looksLikeHtml ? 'html' : 'markdown';
 
   return {
     body: cleaned,
-    contentFormat: looksLikeHtml ? 'html' : 'markdown',
+    contentFormat,
     polls,
+    questionnaires,
   };
 }
 
@@ -805,12 +946,16 @@ function buildRichChatSystemPrompt(model, contextWindow, { groupInfo = null, men
   }
   lines.push(
     '',
-    'Rich rendering capabilities:',
-    '- Your responses are rendered with full Markdown support (headings, bold/italic, lists, tables, blockquotes, inline code, fenced code blocks, and HTTPS links).',
+    'Rich rendering & planning capabilities:',
+    '- Your responses are rendered with full Markdown support (headings, bold/italic, lists, checklists, tables, blockquotes, inline code, fenced code blocks, and HTTPS links).',
     '- You may also output clean, safe HTML fragments (no <script>, <iframe>, or inline event handlers) when structured cards or layouts improve clarity.',
     '- Whenever the user asks for a poll, vote, or quick decision among choices, include a fenced ```atax-poll block with valid JSON:',
     '```atax-poll',
     '{"question":"Your poll question?","allowMultiple":false,"options":["Option 1","Option 2","Option 3"]}',
+    '```',
+    '- Whenever planning requires structured input across multiple questions (requirements, priorities, trade-offs, or sign-off), include a fenced ```atax-questionnaire block with valid JSON:',
+    '```atax-questionnaire',
+    '{"title":"Architecture Planning Check-In","description":"Quick structured input before we lock the plan.","questions":[{"id":"q_1","prompt":"Preferred deployment target?","type":"single_choice","required":true,"options":["Cloudflare Workers","Vercel","Local Worker"]},{"id":"q_2","prompt":"Priority areas","type":"multi_choice","options":["Latency","Cost","Offline Support"]},{"id":"q_3","prompt":"Confidence in current scope (1-5)","type":"rating","scaleMin":1,"scaleMax":5},{"id":"q_4","prompt":"Ready to ship this sprint?","type":"boolean"},{"id":"q_5","prompt":"Key risks or constraints","type":"text","placeholder":"Notes..."}]}',
     '```',
     '- Keep replies concise, helpful, and directly grounded in the conversation and referenced ATAX workspace context.'
   );
@@ -953,6 +1098,7 @@ export async function maybeInvokeMentionedModel({
           forwardLimit: CHAT_CONTEXT_FORWARD_LIMIT,
         },
         ...(rich.polls.length > 0 ? { polls: rich.polls } : {}),
+        ...(rich.questionnaires.length > 0 ? { questionnaires: rich.questionnaires } : {}),
       },
     });
 
