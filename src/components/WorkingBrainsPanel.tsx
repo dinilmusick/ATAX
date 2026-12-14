@@ -1,17 +1,26 @@
-import React, { useState } from 'react';
-import { Pencil, Plus, RefreshCw, Check, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Brain, Pencil, Plus, RefreshCw, Check, X, Sliders, BookmarkPlus, LogOut } from 'lucide-react';
 import type { BrainGraphRecord } from '../types/substrate';
 import { Button } from './ui/Button';
+import { DndTileGrid, SortableTile } from './DndTileGrid';
+
+type AutoMountMode = 'off' | 'suggest' | 'auto';
 
 export interface WorkingBrainsPanelProps {
   brains: BrainGraphRecord[];
   selectedId: string | null;
   loading?: boolean;
   error?: string | null;
+  notice?: string | null;
   onSelect: (id: string) => Promise<void> | void;
+  onOpen?: (id: string) => void;
   onCreate: (input: { name: string; description: string; tags?: string[] }) => Promise<void>;
   onUpdate?: (id: string, patch: { name?: string; description?: string; tags?: string[] }) => Promise<void>;
   onRefresh: () => Promise<void>;
+  onMixer?: (id: string) => void;
+  onPromote?: (id: string) => void;
+  onEject?: (id: string) => Promise<void> | void;
+  onSetAutoMountMode?: (id: string, mode: AutoMountMode) => Promise<void> | void;
 }
 
 export function WorkingBrainsPanel({
@@ -19,10 +28,16 @@ export function WorkingBrainsPanel({
   selectedId,
   loading = false,
   error = null,
+  notice = null,
   onSelect,
+  onOpen,
   onCreate,
   onUpdate,
   onRefresh,
+  onMixer,
+  onPromote,
+  onEject,
+  onSetAutoMountMode,
 }: WorkingBrainsPanelProps) {
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
@@ -34,16 +49,25 @@ export function WorkingBrainsPanel({
   const [editTagsText, setEditTagsText] = useState('');
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [orderedIds, setOrderedIds] = useState<string[]>([]);
+
+  const orderedBrains = useMemo(() => {
+    const order = new Map(orderedIds.map((id, index) => [id, index]));
+    return [...brains].sort(
+      (a, b) => (order.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.id) ?? Number.MAX_SAFE_INTEGER),
+    );
+  }, [brains, orderedIds]);
+  const selectedBrain = brains.find((brain) => brain.id === selectedId) || null;
 
   const parseTags = (raw: string) =>
     raw
       .split(',')
-      .map((t) => t.trim().toLowerCase())
+      .map((tag) => tag.trim().toLowerCase())
       .filter(Boolean)
       .slice(0, 16);
 
-  const submitCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitCreate = async (event: React.FormEvent) => {
+    event.preventDefault();
     if (!name.trim()) return;
     setBusy(true);
     setLocalError(null);
@@ -73,8 +97,8 @@ export function WorkingBrainsPanel({
     setLocalError(null);
   };
 
-  const submitEdit = async (e: React.FormEvent, id: string) => {
-    e.preventDefault();
+  const submitEdit = async (event: React.FormEvent, id: string) => {
+    event.preventDefault();
     if (!onUpdate || !editName.trim()) return;
     setBusy(true);
     setLocalError(null);
@@ -105,7 +129,7 @@ export function WorkingBrainsPanel({
             Working Brains ({brains.length})
           </span>
           <span className="font-mono text-[10px] text-[var(--atax-theme-text-muted)]">
-            Independent peer workspaces — each MCP client selects its own Working Brain by explicit ID.
+            Select a workspace for this view. MCP clients maintain their own independent session selections.
           </span>
         </div>
         <div className="flex items-center gap-1.5">
@@ -114,7 +138,7 @@ export function WorkingBrainsPanel({
             size="sm"
             disabled={loading || busy}
             onClick={() => void onRefresh()}
-            title="Refresh Working Brains catalogue (including MCP-created brains)"
+            title="Refresh Working Brains catalogue"
             className="gap-1 font-mono text-[10px] uppercase"
           >
             <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
@@ -125,7 +149,7 @@ export function WorkingBrainsPanel({
             size="sm"
             disabled={busy}
             onClick={() => {
-              setCreating((v) => !v);
+              setCreating((value) => !value);
               setLocalError(null);
             }}
             className="gap-1 font-mono text-[10px] uppercase"
@@ -145,10 +169,15 @@ export function WorkingBrainsPanel({
           {displayError}
         </div>
       )}
+      {notice && (
+        <div className="font-mono text-[10px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1.5 rounded-xs">
+          {notice}
+        </div>
+      )}
 
       {creating && (
         <form
-          onSubmit={(e) => void submitCreate(e)}
+          onSubmit={(event) => void submitCreate(event)}
           data-testid="working-brain-create-form"
           className="flex flex-wrap items-center gap-2 border border-sky-500/30 bg-[var(--atax-theme-canvas)] p-2.5 rounded-xs"
         >
@@ -156,21 +185,21 @@ export function WorkingBrainsPanel({
             type="text"
             required
             value={name}
-            onChange={(e) => setName(e.target.value)}
+            onChange={(event) => setName(event.target.value)}
             placeholder="Working Brain name..."
             className="flex-1 min-w-[160px] px-2.5 py-1 text-xs font-mono rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-node-text)]"
           />
           <input
             type="text"
             value={description}
-            onChange={(e) => setDescription(e.target.value)}
+            onChange={(event) => setDescription(event.target.value)}
             placeholder="Topic / purpose description..."
             className="flex-1 min-w-[200px] px-2.5 py-1 text-xs font-mono rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-node-text)]"
           />
           <input
             type="text"
             value={tagsText}
-            onChange={(e) => setTagsText(e.target.value)}
+            onChange={(event) => setTagsText(event.target.value)}
             placeholder="Tags (comma-separated, optional)"
             className="flex-1 min-w-[160px] px-2.5 py-1 text-xs font-mono rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-node-text)]"
           />
@@ -205,149 +234,178 @@ export function WorkingBrainsPanel({
           No Working Brains persisted yet. Create one above or refresh after an MCP client creates one.
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
-          {brains.map((brain) => {
+        <DndTileGrid
+          items={orderedBrains}
+          ariaLabel="Working Brains tile menu"
+          onReorder={setOrderedIds}
+          trailingSlot={
+            <Button
+              variant="tile"
+              size="tile"
+              data-add-working-brain-tile="true"
+              onClick={() => setCreating(true)}
+              aria-label="New Working Brain"
+              title="New Working Brain"
+              className="border-dashed text-sky-300 items-center justify-center"
+            >
+              <Plus className="w-7 h-7" />
+            </Button>
+          }
+          renderTile={(brain) => {
             const isSelected = brain.id === selectedId;
-            const isEditing = editingId === brain.id;
-            const mountsCount = Array.isArray(brain.mounts) ? brain.mounts.length : 0;
-            const masksCount = Array.isArray(brain.masks) ? brain.masks.filter((m) => m.enabled !== false).length : 0;
-            const tags = Array.isArray(brain.tags) ? brain.tags : [];
-
-            if (isEditing) {
-              return (
-                <form
-                  key={brain.id}
-                  onSubmit={(e) => void submitEdit(e, brain.id)}
-                  data-testid={`working-brain-edit-${brain.id}`}
-                  className="p-2.5 rounded-xs border border-sky-400 bg-[var(--atax-theme-canvas)] flex flex-col gap-2"
-                >
-                  <div className="font-mono text-[10px] text-sky-300 truncate">Editing {brain.id}</div>
-                  <input
-                    type="text"
-                    required
-                    value={editName}
-                    onChange={(e) => setEditName(e.target.value)}
-                    placeholder="Working Brain name..."
-                    className="px-2 py-1 text-xs font-mono rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-node-text)]"
-                  />
-                  <input
-                    type="text"
-                    value={editDescription}
-                    onChange={(e) => setEditDescription(e.target.value)}
-                    placeholder="Description..."
-                    className="px-2 py-1 text-xs font-mono rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-node-text)]"
-                  />
-                  <input
-                    type="text"
-                    value={editTagsText}
-                    onChange={(e) => setEditTagsText(e.target.value)}
-                    placeholder="Tags (comma-separated)"
-                    className="px-2 py-1 text-xs font-mono rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-node-text)]"
-                  />
-                  <div className="flex items-center justify-end gap-1.5">
-                    <Button type="submit" variant="accent" size="sm" disabled={busy} className="gap-1 font-mono text-[10px] uppercase">
-                      <Check className="w-3 h-3" />
-                      Save
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      size="sm"
-                      disabled={busy}
-                      onClick={() => setEditingId(null)}
-                      className="gap-1 font-mono text-[10px] uppercase"
-                    >
-                      <X className="w-3 h-3" />
-                      Cancel
-                    </Button>
-                  </div>
-                </form>
-              );
-            }
-
             return (
-              <div
+              <SortableTile
                 key={brain.id}
-                data-testid={`working-brain-item-${brain.id}`}
+                id={brain.id}
+                title={brain.name}
+                ariaLabel={`Working Brain tile ${brain.name}`}
+                dataAttributes={{ 'data-working-brain-id': brain.id, 'data-testid': `working-brain-item-${brain.id}` }}
                 onClick={() => void onSelect(brain.id)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    void onSelect(brain.id);
-                  }
+                onDoubleClick={() => {
+                  void onSelect(brain.id);
+                  onOpen?.(brain.id);
                 }}
-                className={`text-left p-2.5 rounded-xs border transition-colors cursor-pointer flex flex-col gap-1.5 ${
-                  isSelected
-                    ? 'border-sky-400 bg-sky-500/15'
-                    : 'border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] hover:border-sky-400/60'
+                className={`bg-[var(--atax-theme-canvas-panel-strong)] transition-colors ${
+                  isSelected ? 'border-sky-400 ring-1 ring-sky-400/35' : 'border-[var(--atax-theme-node-border)] hover:border-sky-400/60'
                 }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-display text-xs font-semibold text-[var(--atax-theme-node-text)] truncate">
-                    {brain.name}
-                  </span>
-                  <div className="flex items-center gap-1 shrink-0">
-                    {isSelected && (
-                      <span className="font-mono text-[9px] uppercase px-1.5 py-0.5 rounded-xs bg-sky-500/20 text-sky-300">
-                        Inspecting
-                      </span>
-                    )}
+                body={
+                  <div className="relative h-full w-full flex flex-row items-center gap-2">
                     {onUpdate && (
-                      <button
-                        type="button"
+                      <span
+                        role="button"
+                        tabIndex={0}
                         aria-label={`Edit ${brain.name}`}
-                        title="Edit Working Brain metadata"
-                        onClick={(e) => {
-                          e.stopPropagation();
+                        title="Edit Working Brain"
+                        onClick={(event) => {
+                          event.stopPropagation();
                           startEdit(brain);
                         }}
-                        className="p-1 rounded-xs text-[var(--atax-theme-text-muted)] hover:text-sky-300 hover:bg-sky-500/10"
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            startEdit(brain);
+                          }
+                        }}
+                        className="absolute top-0 right-0 z-10 p-0.5 text-[var(--atax-theme-text-muted)] hover:text-sky-300 cursor-pointer opacity-80 group-hover:opacity-100"
                       >
                         <Pencil className="w-3 h-3" />
-                      </button>
-                    )}
-                  </div>
-                </div>
-                <div className="font-mono text-[9px] text-[var(--atax-theme-text-muted)] truncate" title={brain.id}>
-                  ID: {brain.id}
-                </div>
-                <div className="font-mono text-[10px] text-[var(--atax-theme-text-muted)] line-clamp-2">
-                  {brain.description || 'No description'}
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5 font-mono text-[9px] text-[var(--atax-theme-text-muted)] pt-0.5">
-                  <span>{mountsCount} mounted</span>
-                  <span>·</span>
-                  <span>{masksCount} masks</span>
-                  {brain.autoMountMode && (
-                    <>
-                      <span>·</span>
-                      <span className="uppercase">{brain.autoMountMode}</span>
-                    </>
-                  )}
-                  {brain.updatedAt && (
-                    <>
-                      <span>·</span>
-                      <span>{new Date(brain.updatedAt).toLocaleDateString()}</span>
-                    </>
-                  )}
-                </div>
-                {tags.length > 0 && (
-                  <div className="flex flex-wrap gap-1 pt-0.5">
-                    {tags.slice(0, 4).map((tag) => (
-                      <span
-                        key={tag}
-                        className="font-mono text-[9px] px-1.5 py-0.5 rounded-xs border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text-muted)]"
-                      >
-                        #{tag}
                       </span>
-                    ))}
+                    )}
+                    <div className="w-1/2 h-full flex items-center justify-center shrink-0 overflow-hidden">
+                      <Brain className="w-10 h-10 shrink-0 text-sky-400" aria-hidden="true" />
+                    </div>
+                    <div className="w-1/2 h-full flex flex-col justify-center min-w-0 overflow-hidden pr-1 text-left gap-1">
+                      <div
+                        className="atax-text-node-title font-semibold text-xs leading-tight text-[var(--atax-theme-node-text)] truncate"
+                        title={brain.name}
+                      >
+                        {brain.name}
+                      </div>
+                      <p className="font-mono text-[10px] leading-snug text-[var(--atax-theme-text-muted)] line-clamp-3">
+                        {brain.description || 'Temporary Working Brain'}
+                      </p>
+                    </div>
                   </div>
-                )}
-              </div>
+                }
+              />
             );
-          })}
+          }}
+        />
+      )}
+
+      {editingId && (
+        <form
+          onSubmit={(event) => void submitEdit(event, editingId)}
+          data-testid={`working-brain-edit-${editingId}`}
+          className="border border-sky-400/50 bg-[var(--atax-theme-canvas)] p-3 rounded-xs flex flex-wrap items-center gap-2"
+        >
+          <input
+            type="text"
+            required
+            value={editName}
+            onChange={(event) => setEditName(event.target.value)}
+            placeholder="Working Brain name..."
+            className="flex-1 min-w-[160px] px-2 py-1 text-xs font-mono rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-node-text)]"
+          />
+          <input
+            type="text"
+            value={editDescription}
+            onChange={(event) => setEditDescription(event.target.value)}
+            placeholder="Description..."
+            className="flex-1 min-w-[200px] px-2 py-1 text-xs font-mono rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-node-text)]"
+          />
+          <input
+            type="text"
+            value={editTagsText}
+            onChange={(event) => setEditTagsText(event.target.value)}
+            placeholder="Tags (comma-separated)"
+            className="flex-1 min-w-[160px] px-2 py-1 text-xs font-mono rounded-xs border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] text-[var(--atax-theme-node-text)]"
+          />
+          <Button type="submit" variant="accent" size="sm" disabled={busy} className="gap-1 font-mono text-[10px] uppercase">
+            <Check className="w-3 h-3" />
+            Save
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={busy}
+            onClick={() => setEditingId(null)}
+            className="gap-1 font-mono text-[10px] uppercase"
+          >
+            <X className="w-3 h-3" />
+            Cancel
+          </Button>
+        </form>
+      )}
+
+      {selectedBrain && (
+        <div className="flex flex-wrap items-center gap-2 border-t border-[var(--atax-theme-node-border)] pt-2">
+          <span className="font-mono text-[10px] uppercase text-[var(--atax-theme-text-muted)] mr-auto">
+            Selected: {selectedBrain.name}
+          </span>
+          {onOpen && (
+            <Button variant="secondary" size="sm" onClick={() => onOpen(selectedBrain.id)} className="font-mono text-[10px] uppercase">
+              Open
+            </Button>
+          )}
+          {onMixer && (
+            <Button variant="secondary" size="sm" onClick={() => onMixer(selectedBrain.id)} className="gap-1 font-mono text-[10px] uppercase">
+              <Sliders className="w-3 h-3" />
+              Mixer &amp; Masks
+            </Button>
+          )}
+          {onPromote && (
+            <Button variant="secondary" size="sm" onClick={() => onPromote(selectedBrain.id)} className="gap-1 font-mono text-[10px] uppercase text-emerald-300">
+              <BookmarkPlus className="w-3 h-3" />
+              Save as Preset
+            </Button>
+          )}
+          {onEject && (
+            <Button variant="secondary" size="sm" onClick={() => void onEject(selectedBrain.id)} className="gap-1 font-mono text-[10px] uppercase">
+              <LogOut className="w-3 h-3" />
+              Eject
+            </Button>
+          )}
+          {onSetAutoMountMode && (
+            <div className="flex items-center border border-[var(--atax-theme-node-border)] rounded-xs overflow-hidden">
+              {(['auto', 'suggest', 'off'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => void onSetAutoMountMode(selectedBrain.id, mode)}
+                  title={`Brain Router mode: ${mode.toUpperCase()}`}
+                  className={`px-2 py-1 font-mono text-[10px] uppercase transition-colors ${
+                    (selectedBrain.autoMountMode || 'auto') === mode
+                      ? 'bg-sky-500/25 text-sky-200 font-semibold'
+                      : 'text-[var(--atax-theme-text-muted)] hover:text-[var(--atax-theme-node-text)]'
+                  }`}
+                >
+                  {mode}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </section>
