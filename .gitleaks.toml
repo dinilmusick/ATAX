@@ -209,3 +209,17 @@ condition = "AND"
 regexTarget = "match"
 commits = ["9830a16c223773e459c0d783cacf76e4c8fd5d4d"]
 paths = ['''tools/atax-mcp/provider-manifests\.mjs$''']
+
+[[allowlists]]
+description = "Historical remote-messaging-llm test commit used deterministic synthetic provider key fixtures; current tests use inert placeholders"
+condition = "AND"
+regexTarget = "match"
+paths = ['''tools/atax-mcp/remote-messaging-llm\.test\.mjs$''']
+regexes = ['''(?:gsk_test_1234567890abcdef|AIzaSyTestKey1234567890abcdef)''']
+
+[[allowlists]]
+description = "Historical agent-work-continuity test commits used deterministic synthetic secret fixtures; current tests generate inert fixtures at runtime"
+condition = "AND"
+regexTarget = "match"
+paths = ['''tools/atax-mcp/agent-work-continuity\.test\.mjs$''']
+regexes = ['''(?:abcdef1234567890xyz|sk-1234567890123456789012345|sb_secret_test_key_0123456789abcdef)''']
