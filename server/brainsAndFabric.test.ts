@@ -600,7 +600,8 @@ test('Explicit breaking & restoring of proximity connections works via MCP visua
 
 
 test('Working Brain MCP semantic space: creating a Vision immediately binds matching Capabilities & Memories, voluntary wires pull distant nodes/tags closer in 64D & 2D, and _cortex injects full Working Brain context', () => {
-  ejectWorkingBrain({ workingBrainId: testWorkingBrainId, skipArchive: true, nextName: 'Test Working Brain' });
+  const ejectedFresh = ejectWorkingBrain({ workingBrainId: testWorkingBrainId, skipArchive: true, nextName: 'Test Working Brain' });
+  testWorkingBrainId = ejectedFresh.workingBrain.id;
   const wbScope = getWorkingBrain(testWorkingBrainId).scopeKey;
   assert.ok(wbScope.startsWith('visions:working:'), `expected working brain scope, got ${wbScope}`);
 
@@ -735,7 +736,8 @@ test('Working Brain MCP semantic space: creating a Vision immediately binds matc
   } finally {
     deleteCapabilityFromStore('test-dog-trainer');
     deleteCapabilityFromStore('test-k8s-deployer');
-    ejectWorkingBrain({ workingBrainId: testWorkingBrainId, skipArchive: true });
+    const cleanupEjected = ejectWorkingBrain({ workingBrainId: testWorkingBrainId, skipArchive: true });
+    testWorkingBrainId = cleanupEjected.workingBrain.id;
   }
 });
 
