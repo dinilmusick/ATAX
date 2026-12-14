@@ -150,4 +150,16 @@ test('headerless OAuth MCP clients receive stable principal-plus-client scoped W
   assert.equal(otherClient.isError,undefined);
   const otherClientResult=otherClient.structuredContent?.result || otherClient;
   assert.equal(otherClientResult.selected_working_brain_id,null,'A different OAuth client must not inherit the first client selection');
+
+  const clientIdClaimToken=await jwt({azp:undefined,client_id:'gemini-client-id-claim'});
+  const clientIdClaimSelection=await callWithoutSessionHeaders(clientIdClaimToken,'atax_session_brain_select',{
+    create:{name:'Gemini Client ID Claim Test',description:'Verifies client_id fallback when azp is omitted'},
+  });
+  assert.equal(clientIdClaimSelection.isError,undefined,'Validated client_id must also establish the fallback identity');
+
+  const noClientIdentityToken=await jwt({azp:undefined,client_id:undefined});
+  const noClientIdentitySelection=await callWithoutSessionHeaders(noClientIdentityToken,'atax_session_brain_select',{
+    create:{name:'Must Not Be Created',description:'Principal-only session fallback must fail closed'},
+  });
+  assert.equal(noClientIdentitySelection.isError,true,'Principal-only fallback must remain forbidden');
 });
