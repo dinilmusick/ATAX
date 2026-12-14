@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { handleDomainSpaceRequest } from './domainSpaceService';
+import { dispatchDomainSpaceRequest } from './domainSpaceService';
+
+async function handleDomainSpaceRequest(request: Request, env: Record<string, string | undefined>) {
+  const res = await dispatchDomainSpaceRequest(request, env);
+  assert.ok(res, `Expected route match for ${request.url}`);
+  return res;
+}
 import { resetVisualState } from '../tools/atax-mcp/visual-store.mjs';
 
 test('working brains collection exposes every created brain without globally activating new ones', async () => {
