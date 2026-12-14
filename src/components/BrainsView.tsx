@@ -18,6 +18,7 @@ import { VisionsGoalsGraphView } from './VisionsGoalsGraphView';
 import { WorkingBrainMixerPanel } from './WorkingBrainMixerPanel';
 import type { BrainDistortionMask, BrainGraphRecord, BrainMountOp } from '../types/substrate';
 import { Button } from './ui/Button';
+import { WorkingBrainsPanel } from './WorkingBrainsPanel';
 
 interface BrainSummaryRecord extends BrainGraphRecord {
   stickyNoteCount?: number;
@@ -63,6 +64,7 @@ export interface BrainsViewProps {
 export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps) {
   const [brains, setBrains] = useState<BrainSummaryRecord[]>([FALLBACK_DEFAULT_BRAIN]);
   const [workingBrain, setWorkingBrain] = useState<BrainSummaryRecord>(FALLBACK_WORKING_BRAIN);
+  const [workingBrains, setWorkingBrains] = useState<BrainSummaryRecord[]>([FALLBACK_WORKING_BRAIN]);
   const [history, setHistory] = useState<BrainSummaryRecord[]>([]);
   const [showHistory, setShowHistory] = useState(false);
   const [showMixer, setShowMixer] = useState(false);
@@ -94,6 +96,9 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
       if (data?.workingBrain) {
         setWorkingBrain(data.workingBrain);
       }
+      if (Array.isArray(data?.workingBrains)) {
+        setWorkingBrains(data.workingBrains.length ? data.workingBrains : (data?.workingBrain ? [data.workingBrain] : []));
+      }
       if (Array.isArray(data?.history)) {
         setHistory(data.history);
       }
@@ -107,6 +112,43 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
   useEffect(() => {
     void loadBrains();
   }, [loadBrains, refreshTick]);
+
+  useEffect(() => {
+    const refreshOnFocus = () => { void loadBrains(); };
+    window.addEventListener('focus', refreshOnFocus);
+    return () => window.removeEventListener('focus', refreshOnFocus);
+  }, [loadBrains]);
+
+  const handleSelectWorkingBrain = async (workingBrainId: string) => {
+    setError(null);
+    try {
+      const res = await fetch('/api/domain-space/brains/working/select', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workingBrain: workingBrainId }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data?.error || 'Failed to select Working Brain');
+      if (data?.workingBrain) setWorkingBrain(data.workingBrain);
+      if (Array.isArray(data?.workingBrains)) setWorkingBrains(data.workingBrains);
+      else void loadBrains();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to select Working Brain');
+    }
+  };
+
+  const handleCreateWorkingBrain = async (input: { name: string; description: string }) => {
+    setError(null);
+    const res = await fetch('/api/domain-space/brains/working/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...input, select: false }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data?.error || 'Failed to create Working Brain');
+    if (Array.isArray(data?.workingBrains)) setWorkingBrains(data.workingBrains);
+    else await loadBrains();
+  };
 
   const handleCreateBrain = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -397,6 +439,14 @@ export function BrainsView({ refreshTick = 0, onLoadingChange }: BrainsViewProps
           {error}
         </div>
       )}
+
+      <WorkingBrainsPanel
+        brains={workingBrains}
+        activeId={workingBrain.id}
+        onSelect={handleSelectWorkingBrain}
+        onCreate={handleCreateWorkingBrain}
+        onRefresh={loadBrains}
+      />
 
       {/* Working Brain (Short-Term Composable Workspace) */}
       <div
