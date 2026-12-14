@@ -153,9 +153,7 @@ test('mentioned models receive mandatory Working Brain bootstrap and exact entit
         { id: 'vision-456', kind: 'vision', handle: 'vision:vision-456', title: 'Mandatory selection' },
       ],
       mcpTools: [
-        { name: 'atax_session_brain_options', description: 'List Working Brains for this session.' },
-        { name: 'atax_session_brain_select', description: 'Select a Working Brain for this session.' },
-        { name: 'atax_module_visions', description: 'Read and mutate Brain and Vision data.' },
+        { name: 'atax_module_visions', description: 'List and select Working Brains and read or mutate Brain and Vision data through named operations.' },
       ],
     },
   );
