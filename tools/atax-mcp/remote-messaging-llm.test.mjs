@@ -245,12 +245,13 @@ test('mentioned model routes Working Brain selection through one durable chat se
   const trigger = await store.postMessage(workerId, {
     senderType: 'device_user',
     senderLabel: 'Group Member',
-    body: '@openai/gpt-oss-120b inspect @brain:working-123 and #vision:vision-456',
+    body: '@openai/gpt-oss-120b inspect @brain:working-123, @brain:persistent-789, and #vision:vision-456',
     contentFormat: 'markdown',
   });
 
   const mentionedEntities = [
     { id: 'working-123', kind: 'brain', subkind: 'working', handle: 'brain:working-123', title: 'PR Working Brain', description: 'Workspace for the mandatory selection PR.' },
+    { id: 'persistent-789', kind: 'brain', subkind: 'long_term', handle: 'brain:persistent-789', title: 'Persistent Reference Brain', description: 'Long-term reference context.' },
     { id: 'vision-456', kind: 'vision', handle: 'vision:vision-456', title: 'Mandatory selection vision', nodeKey: 'vision-456' },
   ];
   const routeCalls = [];
@@ -259,6 +260,7 @@ test('mentioned model routes Working Brain selection through one durable chat se
       method: message.method,
       name: message.params?.name || null,
       operation: message.params?.arguments?.operation || null,
+      input: message.params?.arguments?.input || null,
       sessionId: options.sessionId || null,
     });
     if (message.method === 'tools/list') {
@@ -282,7 +284,13 @@ test('mentioned model routes Working Brain selection through one durable chat se
       ? '```atax-mcp-call\n{"name":"atax_module_visions","arguments":{"operation":"atax_session_brain_options","input":{}}}\n```'
       : inferenceRound === 2
         ? '```atax-mcp-call\n{"name":"atax_module_visions","arguments":{"operation":"atax_session_brain_select","input":{"working_brain_id":"working-123"}}}\n```'
-        : 'I used the selected Working Brain session and the exact referenced Vision.';
+        : inferenceRound === 3
+          ? '```atax-mcp-call\n{"name":"atax_module_visions","arguments":{"operation":"atax_visual_brain_working_mount","input":{"brain_id":"persistent-789"}}}\n```'
+          : inferenceRound === 4
+            ? '```atax-mcp-call\n{"name":"atax_module_visions","arguments":{"operation":"atax_visual_brain_viewport_jump","input":{"node_id":"vision-456"}}}\n```'
+            : inferenceRound === 5
+              ? '```atax-mcp-call\n{"name":"atax_module_visions","arguments":{"operation":"atax_visual_brain_viewport_get","input":{}}}\n```'
+              : 'I used the selected Working Brain session, mounted the Persistent Brain, and inspected the exact referenced Vision.';
     return new Response(
       JSON.stringify({ choices: [{ message: { content } }] }),
       { status: 200, headers: { 'content-type': 'application/json' } },
@@ -301,17 +309,23 @@ test('mentioned model routes Working Brain selection through one durable chat se
 
   assert.equal(outcome.invoked, true);
   assert.equal(outcome.error, undefined);
-  assert.equal(outcome.mcpToolsUsed.length, 2);
+  assert.equal(outcome.mcpToolsUsed.length, 5);
   assert.deepEqual(outcome.mcpToolsUsed.map((item) => item.operation), [
     'atax_session_brain_options',
     'atax_session_brain_select',
+    'atax_visual_brain_working_mount',
+    'atax_visual_brain_viewport_jump',
+    'atax_visual_brain_viewport_get',
   ]);
   assert.equal(routeCalls[0].method, 'tools/list');
-  assert.deepEqual(routeCalls.slice(1).map((call) => call.method), ['tools/call', 'tools/call']);
+  assert.deepEqual(routeCalls.slice(1).map((call) => call.method), ['tools/call', 'tools/call', 'tools/call', 'tools/call', 'tools/call']);
+  assert.equal(routeCalls[3].input.brain_id, 'persistent-789');
+  assert.equal(routeCalls[4].input.node_id, 'vision-456');
   assert.ok(routeCalls.every((call) => call.sessionId === routeCalls[0].sessionId));
   assert.ok(routeCalls[0].sessionId.length <= 160);
   assert.match(capturedRequests[0], /working-123/);
   assert.match(capturedRequests[0], /vision-456/);
+  assert.match(capturedRequests[0], /persistent-789/);
   assert.match(capturedRequests[0], /atax_session_brain_options/);
   assert.match(capturedRequests[0], /atax_session_brain_select/);
 });
