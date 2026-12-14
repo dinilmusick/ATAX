@@ -102,6 +102,8 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange }: Intelli
   const [tagInput,setTagInput] = useState('');
   const [saving,setSaving] = useState(false);
   const [refreshing,setRefreshing] = useState(false);
+  const [testingReadiness,setTestingReadiness] = useState(false);
+  const [readinessFilter,setReadinessFilter] = useState<'all'|'ready'|'unavailable'>('all');
   const [notice,setNotice] = useState<string|null>(null);
   const [tileOrder,setTileOrder] = useState<string[]>([]);
 
@@ -124,11 +126,17 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange }: Intelli
   useEffect(()=>{ void loadModels(); },[loadModels,refreshTick]);
 
   const models=data?.models ?? [];
+  const notWorkingAccounts=data?.notWorkingAccounts ?? [];
+  const readyCount=useMemo(()=>models.filter(m=>m.readinessStatus==='ready').length,[models]);
+  const unavailableCount=useMemo(()=>models.filter(m=>m.readinessStatus==='unavailable').length,[models]);
   const orderedModels=useMemo(()=>{
-    if(!tileOrder.length) return models;
+    const filtered=readinessFilter==='all'
+      ? models
+      : models.filter(m=>m.readinessStatus===readinessFilter);
+    if(!tileOrder.length) return filtered;
     const rank=new Map(tileOrder.map((id,i)=>[id,i]));
-    return [...models].sort((a,b)=>(rank.get(modelTileId(a)) ?? 99999)-(rank.get(modelTileId(b)) ?? 99999));
-  },[models,tileOrder]);
+    return [...filtered].sort((a,b)=>(rank.get(modelTileId(a)) ?? 99999)-(rank.get(modelTileId(b)) ?? 99999));
+  },[models,tileOrder,readinessFilter]);
 
   const openModel=(model:IntelligenceRouterModelRecord)=>{
     setSelected(model);
@@ -184,6 +192,27 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange }: Intelli
     } finally { setRefreshing(false); }
   };
 
+  const runReadinessTest=async(opts:{ retestOnlyNotWorking?: boolean } = {})=>{
+    setTestingReadiness(true); setError(null); setNotice(null);
+    try {
+      const res=await fetch('/api/substrate/intelligence-models/readiness-test',{
+        method:'POST',
+        headers:{'content-type':'application/json'},
+        body:JSON.stringify(opts),
+      });
+      const body=await res.json().catch(()=>null);
+      if(!res.ok) throw new Error(body?.error || `HTTP ${res.status}`);
+      const notWorkingCount = Array.isArray(body?.notWorkingAccounts) ? body.notWorkingAccounts.length : 0;
+      setNotice(
+        `Readiness test complete: ${body?.readyCount ?? 0} ready, ${body?.unavailableCount ?? 0} unavailable` +
+        (notWorkingCount > 0 ? ` (${notWorkingCount} key(s) tagged not_working).` : ' (all tested keys working).')
+      );
+      await loadModels();
+    } catch(e) {
+      setError(e instanceof Error ? e.message : 'Unable to run model readiness test.');
+    } finally { setTestingReadiness(false); }
+  };
+
   return (
     <div className="space-y-5 pb-8">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -194,11 +223,51 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange }: Intelli
             Double-click a model tile to edit its profile.
           </p>
         </div>
-        <Button variant="secondary" size="md" onClick={()=>void refreshCatalog()} disabled={refreshing}>
-          <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-          {refreshing ? 'Probing providers…' : 'Probe providers'}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" size="md" onClick={()=>void runReadinessTest()} disabled={testingReadiness || refreshing}>
+            <Check className={`w-3.5 h-3.5 ${testingReadiness ? 'animate-pulse' : ''}`} />
+            {testingReadiness ? 'Testing models…' : 'Test readiness'}
+          </Button>
+          <Button variant="secondary" size="md" onClick={()=>void refreshCatalog()} disabled={refreshing || testingReadiness}>
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            {refreshing ? 'Probing providers…' : 'Probe providers'}
+          </Button>
+        </div>
       </div>
+
+      <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+        {(['all','ready','unavailable'] as const).map(tab=>(
+          <Button
+            key={tab}
+            variant="tab"
+            size="sm"
+            active={readinessFilter===tab}
+            onClick={()=>setReadinessFilter(tab)}
+          >
+            {tab === 'all' ? `All (${models.length})` : tab === 'ready' ? `Ready (${readyCount})` : `Unavailable (${unavailableCount})`}
+          </Button>
+        ))}
+      </div>
+
+      {notWorkingAccounts.length > 0 && (
+        <div role="alert" className="border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>
+              <strong>{notWorkingAccounts.length} key(s) tagged not_working</strong>:{' '}
+              {notWorkingAccounts.map(a=>`${a.provider}:${a.alias}`).join(', ')}
+            </span>
+          </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={()=>void runReadinessTest({ retestOnlyNotWorking: true })}
+            disabled={testingReadiness}
+          >
+            {testingReadiness ? 'Retesting…' : 'Retest failed keys'}
+          </Button>
+        </div>
+      )}
 
       {error && <div role="alert" className="border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200 flex items-center gap-2"><AlertTriangle className="w-4 h-4"/>{error}</div>}
       {notice && <div role="status" className="border border-emerald-500/40 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-200 flex items-center gap-2"><Check className="w-4 h-4"/>{notice}</div>}
@@ -224,7 +293,17 @@ export function IntelligenceRouterView({ refreshTick, onLoadingChange }: Intelli
                   <div className="flex h-full w-full flex-col items-center justify-center gap-2.5 px-2">
                     <div className="flex w-full items-center gap-2 min-w-0">
                       <IntelligenceTileIcon model={model} />
-                      <div className="truncate text-xs font-semibold leading-tight">{model.displayName}</div>
+                      <div className="truncate text-xs font-semibold leading-tight flex-1">{model.displayName}</div>
+                      {model.readinessStatus === 'ready' && (
+                        <span className="shrink-0 rounded-sm border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-mono uppercase text-emerald-300">
+                          Ready
+                        </span>
+                      )}
+                      {model.readinessStatus === 'unavailable' && (
+                        <span className="shrink-0 rounded-sm border border-rose-500/40 bg-rose-500/15 px-1.5 py-0.5 text-[9px] font-mono uppercase text-rose-300">
+                          Down
+                        </span>
+                      )}
                     </div>
                     <div className="w-full grid grid-cols-5 gap-1 text-[9px] font-mono text-[var(--atax-theme-text-muted)]">
                       {DIMENSIONS.map(d=>(
