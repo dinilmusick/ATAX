@@ -93,3 +93,13 @@ Required configuration:
 - Do not merge or rewrite PR #1974.
 - Before any merge, inspect both PRs' current bases, heads, changed files, overlapping hunks and CI.
 - Rebase/retarget only after the owner explicitly authorizes a merge plan. Preserve both PR branches and resolve conflicts by composing behavior, not choosing one side wholesale.
+
+
+## Official Cloudflare references
+
+- Workers AI OpenAI-compatible endpoints: https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/
+- Cloudflare Agents SDK `createAI` provider: https://developers.cloudflare.com/agents/models/ai-sdk/
+- AI Gateway REST API and gateway routing: https://developers.cloudflare.com/ai-gateway/get-started/
+- Workers AI pricing and daily neuron allocation: https://developers.cloudflare.com/workers-ai/platform/pricing/
+
+The REST endpoint currently used by the scaffold is `/accounts/{account_id}/ai/v1/chat/completions`. Cloudflare documents `/ai/v1/responses` separately for agentic workflows; adding that request/response protocol should be a separate, tested extension rather than pretending the chat-completions schema supports it.
