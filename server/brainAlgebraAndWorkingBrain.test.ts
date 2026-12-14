@@ -23,7 +23,6 @@ import {
   setWorkingBrainAutoMountMode,
   routeWorkingBrainMounts,
   consolidateWorkingBrainToLongTerm,
-  getWorkingBrainViewport,
   jumpWorkingBrainViewport,
   addCustomEdge,
   deleteBrain,
