@@ -611,7 +611,7 @@ async function runCall(name,args,principal,env,fetcher,options={}){
       if (!sessionId) {
         throw new WorkingBrainSessionError(
           'MCP_SESSION_ID_REQUIRED',
-          'A stable MCP client session identity is required. Send Mcp-Session-Id or X-Atax-Client-Id, then select a Working Brain with atax_session_brain_select.',
+          'A stable MCP client session identity is required. Send Mcp-Session-Id or X-Atax-Client-Id, then select a Working Brain with atax_module_visions operation atax_session_brain_select (or the standalone legacy session tool).',
           { selection_required: true },
         );
       }
