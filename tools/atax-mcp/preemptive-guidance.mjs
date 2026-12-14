@@ -355,7 +355,7 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null, 
   const brainActions = buildProactiveBrainActions(toolName, args, result, cortexState, errorInfo);
 
   return {
-    activeWorkingBrainId: working?.id || null,
+    selectedWorkingBrainId: working?.id || null,
     contextMode,
     workingBrain: working
       ? {
