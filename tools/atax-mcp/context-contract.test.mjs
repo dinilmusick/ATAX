@@ -1,3 +1,4 @@
+import { createWorkingBrain, resetVisualState } from './visual-store.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -66,8 +67,10 @@ test('MCP context operations execute live registration, retrieval, and delegated
   const invalid = await get.invoke({}, null, principal, { env });
   assert.equal(invalid.isError, true);
 
+  resetVisualState('all');
+  const contractWb = createWorkingBrain({ name: 'Contract Workspace', description: 'Context contract test workspace' }).workingBrain;
   const capture = await register.invoke(
-    { action_name: 'test_action', action_result: { ok: true, count: 3 }, semantic_tags: ['cloudflare', 'concurrency'] },
+    { action_name: 'test_action', action_result: { ok: true, count: 3 }, semantic_tags: ['cloudflare', 'concurrency'], working_brain_id: contractWb.id },
     null,
     principal,
     { env },
@@ -84,12 +87,12 @@ test('MCP context operations execute live registration, retrieval, and delegated
   assert.equal(byAction.action_id, capture.context_ref.action_id);
   assert.ok(byAction.retrieval_spec?.composite_formula);
 
-  const byQuery = await get.invoke({ query: 'Investigate request-scoped context concurrency' }, null, principal, { env });
+  const byQuery = await get.invoke({ query: 'Investigate request-scoped context concurrency', working_brain_id: contractWb.id }, null, principal, { env });
   assert.equal(byQuery.status, 'ok');
   assert.equal(byQuery.mode, 'query');
 
   const delegated = await prompt.invoke(
-    { prompt: 'Diagnose this Cloudflare Worker concurrency failure' },
+    { prompt: 'Diagnose this Cloudflare Worker concurrency failure', working_brain_id: contractWb.id },
     null,
     principal,
     { env, fetcher: mockFetcher },
