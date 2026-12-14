@@ -255,6 +255,24 @@ test('JWKS bearer validation verifies RSA signature, issuer, audience, expiry an
   const deniedProvider=await(await rpc('tools/call',{name:'atax_provider_accounts_list',arguments:{}})).json();
   assert.equal(deniedProvider.result.isError,true);
   const explicitOwner={...jwksEnv,MCP_ATAX_OWNER_JWT_SUBJECT:'test-jwks-user'};
+  // Headerless OAuth MCP clients (including Gemini transports) must still get
+  // a stable, authenticated session binding derived from sub + azp/client_id.
+  const headerlessJwt=await sign({scope:'atax:read atax:write'});
+  const headerlessCall=async(name,args={})=>h(new Request('https://atax.example/mcp',{
+    method:'POST',
+    headers:{Authorization:'Bearer '+headerlessJwt,'Content-Type':'application/json'},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})
+  }),explicitOwner);
+  const headerlessOptions1=await(await headerlessCall('atax_session_brain_options')).json();
+  assert.equal(headerlessOptions1.result.isError,undefined);
+  const headerlessSelection=await(await headerlessCall('atax_session_brain_select',{
+    create:{name:'Gemini Headerless Session Test',description:'Regression test for OAuth-derived MCP session identity',domain_tags:['test','gemini']}
+  })).json();
+  assert.equal(headerlessSelection.result.isError,undefined);
+  assert.equal(headerlessSelection.result.structuredContent.result.selected,true);
+  const headerlessOptions2=await(await headerlessCall('atax_session_brain_options')).json();
+  assert.equal(headerlessOptions2.result.structuredContent.result.selected_working_brain_id,
+    headerlessSelection.result.structuredContent.result.working_brain.id);
   const admitted=await(await rpc('tools/list',{},explicitOwner)).json();
   assert.ok(admitted.result.tools.some(t=>t.name==='atax_query_graph'));
   assert.ok(admitted.result.tools.some(t=>t.name==='atax_provider_accounts_list'));
