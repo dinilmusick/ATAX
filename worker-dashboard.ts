@@ -68,6 +68,7 @@ import {
   listChatMentionModels,
   listChatMentionsCatalog,
   maybeInvokeMentionedModel,
+  parseRichAiResponse,
   resolveMessageEntityMentions,
 } from './tools/atax-mcp/remote-messaging-llm.mjs';
 
@@ -945,6 +946,36 @@ export function createDashboardWorker(
         }
       }
 
+      if (url.pathname === '/api/substrate/remote-worker-messages/questionnaire-submit') {
+        if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
+        const controlStore = createRemoteControlStore(env as Record<string, string | undefined>, fetch);
+        try {
+          const payload = (await request.json().catch(() => ({}))) as {
+            workerId?: string;
+            groupId?: string;
+            channelId?: string;
+            messageId?: string;
+            questionnaireId?: string;
+            answers?: Record<string, unknown>;
+            respondentId?: string;
+            respondentLabel?: string;
+          };
+          const channelId = String(payload.groupId || payload.channelId || payload.workerId || '').trim();
+          if (!channelId) return json({ error: 'workerId or groupId is required' }, 400);
+          const message = await controlStore.submitMessageQuestionnaire(channelId, payload.messageId, {
+            questionnaireId: payload.questionnaireId,
+            answers: payload.answers || {},
+            respondentId: String(payload.respondentId || 'owner:dashboard').trim(),
+            respondentLabel: String(payload.respondentLabel || 'ATAX Dashboard').trim(),
+          });
+          return json({ ok: true, message });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : 'Unable to submit questionnaire response.';
+          const status = Number((error as { status?: number })?.status) || 502;
+          return json({ error: msg }, status);
+        }
+      }
+
       if (url.pathname === '/api/substrate/remote-worker-messages') {
         const controlStore = createRemoteControlStore(env as Record<string, string | undefined>, fetch);
         try {
@@ -978,6 +1009,8 @@ export function createDashboardWorker(
               senderLabel?: string;
               contentFormat?: string;
               metadata?: Record<string, unknown>;
+              polls?: unknown[];
+              questionnaires?: unknown[];
               mentionModelId?: string;
               mentionProviderId?: string;
               mentionedEntities?: unknown[];
@@ -985,9 +1018,12 @@ export function createDashboardWorker(
               anchorMessageId?: string;
             };
             const channelId = String(payload.groupId || payload.channelId || payload.workerId || '').trim();
-            const msgBody = String(payload.body || '').trim();
+            const rawMsgBody = String(payload.body || '').trim();
+            const hasPolls = Array.isArray(payload.polls) && payload.polls.length > 0;
+            const hasQuestionnaires = Array.isArray(payload.questionnaires) && payload.questionnaires.length > 0;
             if (!channelId) return json({ error: 'workerId or groupId is required' }, 400);
-            if (!msgBody) return json({ error: 'body is required' }, 400);
+            if (!rawMsgBody && !hasPolls && !hasQuestionnaires) return json({ error: 'body, polls, or questionnaires is required' }, 400);
+            const msgBody = rawMsgBody;
             const isGroup = isGroupChannelId(channelId);
             const groupInfo = isGroup ? await controlStore.getChatGroup(channelId) : null;
             if (isGroup && !groupInfo) return json({ error: `Group chat "${channelId}" not found` }, 404);
@@ -1023,11 +1059,20 @@ export function createDashboardWorker(
             if (mentionedEntities.length > 0) {
               extraMeta.mentionedEntities = mentionedEntities;
             }
+            const richMsg = parseRichAiResponse(msgBody, {
+              explicitPolls: Array.isArray(payload.polls) ? payload.polls : (extraMeta.polls as unknown[] | undefined),
+              explicitQuestionnaires: Array.isArray(payload.questionnaires)
+                ? payload.questionnaires
+                : (extraMeta.questionnaires as unknown[] | undefined),
+              preferredFormat: payload.contentFormat || null,
+            });
+            if (richMsg.polls.length > 0) extraMeta.polls = richMsg.polls;
+            if (richMsg.questionnaires.length > 0) extraMeta.questionnaires = richMsg.questionnaires;
             const message = await controlStore.postMessage(channelId, {
               senderType: 'owner',
               senderLabel: String(payload.senderLabel || 'ATAX Dashboard').trim(),
-              body: msgBody,
-              contentFormat: payload.contentFormat || 'markdown',
+              body: richMsg.body,
+              contentFormat: richMsg.contentFormat,
               metadata: extraMeta,
             });
             const llmOutcome = await maybeInvokeMentionedModel({
