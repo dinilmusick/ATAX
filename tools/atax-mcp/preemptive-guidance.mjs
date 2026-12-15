@@ -24,6 +24,10 @@ const META_OPS = new Set([
   'atax_client_system_prompt_get',
   'atax_context_get',
   'atax_context_action_register',
+  'atax_session_brain_options',
+  'atax_session_brain_select',
+  'atax_visual_brain_working_list',
+  'atax_visual_brain_working_select',
 ]);
 
 const MEMORY_WRITE_OPS = new Set([
@@ -258,8 +262,14 @@ function buildProactiveBrainActions(toolName, args = {}, result = null, cortexSt
  */
 export function buildCortexContextPush(toolName, args = {}, cortexState = null, result = null, errorInfo = null) {
   if (!cortexState || typeof cortexState !== 'object') return null;
+  // Discovery/bootstrap calls must stay lean. The catalogue is returned only by
+  // the explicit session-options operation; selection itself never hydrates context.
+  if (META_OPS.has(String(toolName || ''))) return null;
 
   const working = cortexState.workingBrain || null;
+  // Never push a catalogue or speculative Brain matches before this MCP session
+  // has explicitly selected a Working Brain.
+  if (!working) return null;
   const workingBrains = Array.isArray(cortexState.workingBrains) ? cortexState.workingBrains : (working ? [working] : []);
   const brains = Array.isArray(cortexState.brains) ? cortexState.brains : [];
   const historyCount = Number(cortexState.episodicHistoryCount ?? 0);
@@ -406,18 +416,6 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null, 
         input: { brain_id: s.brain.id, op: 'add', weight: 1.0 },
       },
     })),
-    availableWorkingBrains: workingBrains.slice(0, 20).map((wb) => ({
-      id: wb.id,
-      name: wb.name,
-      description: wb.description || '',
-      mountedBrainsCount: Array.isArray(wb.mounts) ? wb.mounts.length : 0,
-    })),
-    availableLongTermBrains: brains.slice(0, 12).map((b) => ({
-      id: b.id,
-      name: b.name,
-      isGuardrail: Boolean(b.isGuardrail),
-      tags: Array.from(new Set([...(b.tags || []), ...(b.topTags || [])])).slice(0, 6),
-    })),
     episodicHistoryCount: historyCount,
     workflowHints,
   };
@@ -452,6 +450,30 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
   const failure = detectFailureSignal(toolName, result, errorInfo);
   const actionCtx = cortexState?.actionMatchedContext || null;
   const working = cortexState?.workingBrain || null;
+
+  // Workspace discovery and binding are control-plane operations, not context
+  // hydration. Keep their guidance short and never suggest viewport inspection.
+  if (toolName === 'atax_session_brain_options' || toolName === 'atax_visual_brain_working_list') {
+    return {
+      modality: 'workspace_selection',
+      systemNotice: 'Choose the most relevant existing Working Brain and bind it to this MCP client session with atax_session_brain_select. Ask the user only if the intended workspace is ambiguous. Selection does not hydrate Brain context.',
+      recommendedNextCalls: [],
+    };
+  }
+  if (toolName === 'atax_session_brain_select') {
+    return {
+      modality: 'conversation',
+      systemNotice: 'Working Brain selected for this MCP client session. Context remains lazy; retrieve only task-relevant context with atax_context_get when needed.',
+      recommendedNextCalls: [],
+    };
+  }
+  if (!working && !META_OPS.has(String(toolName || ''))) {
+    return {
+      modality: 'workspace_selection',
+      systemNotice: 'No Working Brain is bound to this MCP session. Select one before using Brain-scoped operations; do not fall back to a global or default Working Brain.',
+      recommendedNextCalls: [{ tool: 'atax_session_brain_options', reason: 'List eligible Working Brains so the client can select the best existing workspace.' }],
+    };
+  }
 
   // 1. Failure / Error / Blocked path (always prioritized so agents record dead-ends)
   if (failure.failed && toolName !== 'atax_domain_space_record_failure' && toolName !== 'atax_compute_pr_verify') {
