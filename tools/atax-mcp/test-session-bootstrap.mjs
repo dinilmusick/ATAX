@@ -33,7 +33,9 @@ export async function ensureTestWorkingBrainSession(
     ...(env || {}),
     MCP_SHARED_SCOPES: 'atax:read atax:write atax:verify',
   };
-  const isModuleSurface = String(bootstrapEnv.MCP_TOOL_SURFACE || 'workflows').trim().toLowerCase() === 'modules';
+  const surface = String(bootstrapEnv.MCP_TOOL_SURFACE || 'consolidated').trim().toLowerCase();
+  const isModuleSurface = surface === 'modules';
+  const isConsolidatedSurface = surface === 'consolidated';
   const headers = {
     'Content-Type': 'application/json',
     'Mcp-Session-Id': sessionId,
@@ -41,6 +43,11 @@ export async function ensureTestWorkingBrainSession(
   };
 
   const callOp = async (operation, input) => {
+    const params = isModuleSurface
+      ? { name: 'atax_module_visions', arguments: { operation, input } }
+      : isConsolidatedSurface
+        ? { name: 'atax_brains', arguments: { operation, input } }
+        : { name: operation, arguments: input };
     const res = await handler(
       new Request(url, {
         method: 'POST',
@@ -49,9 +56,7 @@ export async function ensureTestWorkingBrainSession(
           jsonrpc: '2.0',
           id: `bootstrap-${operation}`,
           method: 'tools/call',
-          params: isModuleSurface
-            ? { name: 'atax_module_visions', arguments: { operation, input } }
-            : { name: operation, arguments: input },
+          params,
         }),
       }),
       bootstrapEnv,

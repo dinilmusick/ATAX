@@ -35,6 +35,7 @@ import {registerActionContext} from './context-service.mjs';
 import {createModuleTools} from './module-tools.mjs';
 import {createCapabilityWorkflowService} from './capability-workflow-service.mjs';
 import {createCapabilityWorkflowTools, WORKFLOW_SURFACE_ALLOWED_TOOLS} from './capability-workflow-tools.mjs';
+import {createConsolidatedTools, CONSOLIDATED_TOOL_NAMES} from './consolidated-tools.mjs';
 import {createWorkingBrainSessionService} from './working-brain-session-service.mjs';
 import {WorkingBrainSessionError} from '../../shared/working-brain-session-contract.mjs';
 import {createWorkingBrainSessionTools} from './working-brain-session-tools.mjs';
@@ -597,10 +598,10 @@ async function runCall(name,args,principal,env,fetcher,options={}){
     if(spec.type==='object'&&!isObj(val))return {isError:true,content:[{type:'text',text:'Invalid object: '+key}]};
     if(spec.enum&&!spec.enum.includes(val))return {isError:true,content:[{type:'text',text:'Unsupported value: '+key}]};
   }
-  const effectiveToolName = (name.startsWith('atax_module_') && typeof args?.operation === 'string' && args.operation.trim())
+  const effectiveToolName = (isFacadeToolName(name) && typeof args?.operation === 'string' && args.operation.trim())
     ? args.operation.trim()
     : name;
-  let effectiveArgs = (name.startsWith('atax_module_') && isObj(args?.input)) ? args.input : args;
+  let effectiveArgs = (isFacadeToolName(name) && isObj(args?.input)) ? args.input : args;
   const executionCtx = options?.executionCtx ?? options?.execCtx ?? env?.__executionCtx ?? null;
   const execCtx = executionCtx;
   const sessionId = options?.sessionId || options?.clientSessionId || null;
@@ -618,20 +619,20 @@ async function runCall(name,args,principal,env,fetcher,options={}){
       if (!sessionId) {
         throw new WorkingBrainSessionError(
           'MCP_SESSION_ID_REQUIRED',
-          'A stable MCP client session identity is required. Send Mcp-Session-Id or X-Atax-Client-Id, then select a Working Brain with atax_module_visions operation atax_session_brain_select (or the standalone legacy session tool).',
+          'A stable MCP client session identity is required. Send Mcp-Session-Id or X-Atax-Client-Id, then select a Working Brain with the atax_brains endpoint operation atax_session_brain_select.',
           { selection_required: true },
         );
       }
       const requestedWorkingBrainId = extractExplicitWorkingBrainId(effectiveArgs);
       selectedWorkingBrain = await workingBrainSessionService.resolve({ principal, sessionId, requestedWorkingBrainId, db });
       const selectedId = selectedWorkingBrain.workingBrainId;
-      const targetEntry = name.startsWith('atax_module_') ? byName.get(effectiveToolName) : match;
+      const targetEntry = isFacadeToolName(name) ? byName.get(effectiveToolName) : match;
       const targetProperties = targetEntry?.inputSchema?.properties || {};
       const idKey = ['working_brain_id', 'workingBrainId', 'working_brain'].find((key) => targetProperties[key]);
-      if (idKey && name.startsWith('atax_module_') && isObj(args.input)) {
+      if (idKey && isFacadeToolName(name) && isObj(args.input)) {
         args = { ...args, input: { ...args.input, [idKey]: args.input[idKey] || selectedId } };
         effectiveArgs = args.input;
-      } else if (idKey && !name.startsWith('atax_module_')) {
+      } else if (idKey && !isFacadeToolName(name)) {
         args = { ...args, [idKey]: args[idKey] || selectedId };
         effectiveArgs = args;
       }
@@ -940,25 +941,43 @@ for (const wfTool of CAPABILITY_WORKFLOW_TOOLS) {
 const WORKFLOW_SURFACE_ALLOWSET = new Set(WORKFLOW_SURFACE_ALLOWED_TOOLS);
 const UNIFIED_WORKFLOW_SURFACE_TOOLS = TOOLS.filter((entry) => WORKFLOW_SURFACE_ALLOWSET.has(entry.name));
 
+const CONSOLIDATED_TOOLS = createConsolidatedTools({
+  tools: TOOLS,
+  invokeTool: runCall,
+  canUseScope: (principal, scope) => allowedScope(principal, scope),
+});
+const CONSOLIDATED_ALLOWSET = new Set(CONSOLIDATED_TOOL_NAMES);
+for (const consolidatedTool of CONSOLIDATED_TOOLS) byName.set(consolidatedTool.name, consolidatedTool);
+
 const MODULE_TOOLS = createModuleTools({
   tools: TOOLS,
   invokeTool: runCall,
   canUseScope: (principal, scope) => allowedScope(principal, scope),
 });
 for (const moduleTool of MODULE_TOOLS) byName.set(moduleTool.name, moduleTool);
+function mcpToolSurface(env) {
+  const surface = String(env?.MCP_TOOL_SURFACE || 'consolidated').trim().toLowerCase();
+  return ['consolidated', 'workflows', 'modules', 'legacy'].includes(surface) ? surface : 'consolidated';
+}
+function isFacadeToolName(name) {
+  return name.startsWith('atax_module_') || CONSOLIDATED_ALLOWSET.has(name);
+}
 function isWorkflowOnlySurface(env) {
-  if (env?.MCP_WORKFLOW_ONLY_EXECUTION === 'true') return true;
-  const surface = String(env?.MCP_TOOL_SURFACE || 'workflows').trim().toLowerCase();
+  const surface = mcpToolSurface(env);
   return surface !== 'modules' && surface !== 'legacy';
 }
 function activePublicTools(env) {
-  if (isWorkflowOnlySurface(env)) {
+  const surface = mcpToolSurface(env);
+  if (surface === 'consolidated') {
+    return CONSOLIDATED_TOOLS;
+  }
+  if (surface === 'workflows') {
     return UNIFIED_WORKFLOW_SURFACE_TOOLS;
   }
-  if (String(env?.MCP_TOOL_SURFACE || '').trim().toLowerCase() === 'legacy') {
-    return TOOLS.filter((entry) => !['atax_agents_spawn', 'atax_admin_sweep'].includes(entry.name));
+  if (surface === 'modules') {
+    return MODULE_TOOLS;
   }
-  return MODULE_TOOLS;
+  return TOOLS.filter((entry) => !['atax_agents_spawn', 'atax_admin_sweep'].includes(entry.name));
 }
 
 async function routeRpc(msg,principal,env,fetcher,ctx=null,rpcOptions={}){
@@ -979,6 +998,15 @@ async function routeRpc(msg,principal,env,fetcher,ctx=null,rpcOptions={}){
     if(typeof params.name!=='string')return err(id,-32602,'Missing tool name');
     const callable = activePublicTools(env).some((entry) => entry.name === params.name);
     if(!callable){
+      if(mcpToolSurface(env)==='consolidated'){
+        return ok(id,{
+          isError:true,
+          content:[{
+            type:'text',
+            text:'CONSOLIDATED_SURFACE_REQUIRED: The ATAX MCP server exposes exactly five endpoints: atax_core (startup documentation and skills), atax_brains (Working Brain context), atax_work_socket (claim, occupy and commit Work Sockets, including execution-environment delegation), atax_capabilities (capability discovery metadata; execution exclusively via Capability Workflows) and atax_deployment_proxy (route the same endpoints to another registered ATAX deployment). Call the matching endpoint with operations.list to discover its registered operations.',
+          }],
+        });
+      }
       if(isWorkflowOnlySurface(env)){
         return ok(id,{
           isError:true,
