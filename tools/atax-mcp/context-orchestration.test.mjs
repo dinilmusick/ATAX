@@ -37,6 +37,7 @@ function makeEnv(extra = {}) {
     MCP_SHARED_SUBJECT: 'owner-primary',
     MCP_OWNER_SUBJECT: 'owner-primary',
     MCP_SHARED_SCOPES: 'atax:read atax:write',
+    MCP_TOOL_SURFACE: 'modules',
     __ledgerDb: (() => {
       const bindings = new Map();
       return {
