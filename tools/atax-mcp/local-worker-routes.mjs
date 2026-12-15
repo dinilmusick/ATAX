@@ -399,14 +399,22 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
   const selfOrigin = url.origin.startsWith('https://') ? url.origin.replace(/\/+$/, '') : '';
 
   try {
-    // Public ATAX Remote client download catalog (desktop/CLI on ATAX Releases; mobile APKs/IPAs on dinilsmobileapps/apps)
+    // Public ATAX Remote client download catalog (desktop/CLI on dinilsdesktopapps/apps; mobile APKs/IPAs on dinilsmobileapps/apps)
     if (req.method === 'GET' && url.pathname === '/api/local-workers/downloads') {
-      const repo = String(env?.ATAX_REMOTE_RELEASES_REPO || 'dinilmusick/ATAX').trim();
+      const hasCustomReleasesRepo = Boolean(String(env?.ATAX_REMOTE_RELEASES_REPO || '').trim());
+      const repo = String(env?.ATAX_REMOTE_RELEASES_REPO || 'dinilsdesktopapps/apps').trim();
+      const desktopRepo = String(env?.ATAX_DESKTOP_APPS_REPO || repo).trim();
       const mobileRepo = String(env?.ATAX_MOBILE_APPS_REPO || 'dinilsmobileapps/apps').trim();
+      const desktopPortalUrl = `https://github.com/${desktopRepo}`;
       const baseDownloadUrl = `https://github.com/${repo}/releases/latest/download`;
       const releasesUrl = `https://github.com/${repo}/releases`;
+      const cliFallbackDownloadUrl = hasCustomReleasesRepo
+        ? `${baseDownloadUrl}/install-atax-remote.sh`
+        : 'https://github.com/dinilsdesktopapps/atax-remote-apps/releases/latest/download/install-atax-remote.sh';
       const mobilePortalUrl = `https://github.com/${mobileRepo}`;
       const mobileReleasesUrl = `https://github.com/${mobileRepo}/releases`;
+      const macosManifestUrl = `https://raw.githubusercontent.com/${desktopRepo}/main/macos-latest.json`;
+      const linuxManifestUrl = `https://raw.githubusercontent.com/${desktopRepo}/main/linux-latest.json`;
       const androidManifestUrl = `https://raw.githubusercontent.com/${mobileRepo}/main/android-latest.json`;
       const iosManifestUrl = `https://raw.githubusercontent.com/${mobileRepo}/main/ios-latest.json`;
       const now = Date.now();
@@ -432,6 +440,30 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
           opts.signal = AbortSignal.timeout(4000);
         }
         return opts;
+      };
+      const rawHeaders = { accept: 'application/json', 'user-agent': 'ATAX-MCP-Server' };
+      const fetchJsonSafe = async (targetUrl, headers) => {
+        try {
+          const resp = await fetcher(targetUrl, makeFetchOpts(headers));
+          if (resp && resp.ok) return await resp.json();
+        } catch {
+          // Ignore transient upstream failures so cached/conservative fallbacks remain available
+        }
+        return null;
+      };
+      const pickHttpUrl = (...candidates) => {
+        for (const value of candidates) {
+          if (typeof value === 'string') {
+            const trimmed = value.trim();
+            if (/^https?:\/\//i.test(trimmed)) return trimmed;
+          }
+        }
+        return null;
+      };
+      const filenameFromUrl = (targetUrl, fallback) => {
+        if (!targetUrl) return fallback;
+        const last = String(targetUrl).split('?')[0].split('/').filter(Boolean).pop();
+        return last && last.length <= 120 ? last : fallback;
       };
 
       if (cached && now - cached.fetchedAt < REMOTE_DOWNLOADS_CACHE_TTL_MS) {
@@ -470,6 +502,23 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         }
       }
 
+      const desktopCacheKey = `desktop:${desktopRepo}`;
+      const cachedDesktop = remoteDownloadsCache.get(desktopCacheKey);
+      let desktopState = null;
+      if (cachedDesktop && now - cachedDesktop.fetchedAt < REMOTE_DOWNLOADS_CACHE_TTL_MS) {
+        desktopState = cachedDesktop.state;
+      } else {
+        const [macosManifest, linuxManifest] = await Promise.all([
+          fetchJsonSafe(macosManifestUrl, rawHeaders),
+          fetchJsonSafe(linuxManifestUrl, rawHeaders),
+        ]);
+        desktopState = {
+          macosManifest: macosManifest && typeof macosManifest === 'object' ? macosManifest : null,
+          linuxManifest: linuxManifest && typeof linuxManifest === 'object' ? linuxManifest : null,
+        };
+        remoteDownloadsCache.set(desktopCacheKey, { fetchedAt: now, state: desktopState });
+      }
+
       // Fetch public mobile manifests + releases from dinilsmobileapps/apps
       const mobileCacheKey = `mobile:${mobileRepo}`;
       const cachedMobile = remoteDownloadsCache.get(mobileCacheKey);
@@ -477,16 +526,6 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       if (cachedMobile && now - cachedMobile.fetchedAt < REMOTE_DOWNLOADS_CACHE_TTL_MS) {
         mobileState = cachedMobile.state;
       } else {
-        const fetchJsonSafe = async (targetUrl, headers) => {
-          try {
-            const resp = await fetcher(targetUrl, makeFetchOpts(headers));
-            if (resp && resp.ok) return await resp.json();
-          } catch {
-            // ignore
-          }
-          return null;
-        };
-        const rawHeaders = { accept: 'application/json', 'user-agent': 'ATAX-MCP-Server' };
         const [androidManifest, iosManifest, mobileLatestRelease] = await Promise.all([
           fetchJsonSafe(androidManifestUrl, rawHeaders),
           fetchJsonSafe(iosManifestUrl, rawHeaders),
@@ -510,7 +549,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         remoteDownloadsCache.set(mobileCacheKey, { fetchedAt: now, state: mobileState });
       }
 
-      const resolveAsset = (filename, { allowUncheckedFallback = false } = {}) => {
+      const resolveAsset = (filename, { allowUncheckedFallback = false, fallbackUrl = null } = {}) => {
         const hit = releaseAssets.get(filename);
         if (hit) {
           return {
@@ -523,7 +562,7 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         if (!releaseChecked && allowUncheckedFallback) {
           return {
             filename,
-            downloadUrl: `${baseDownloadUrl}/${filename}`,
+            downloadUrl: fallbackUrl || `${baseDownloadUrl}/${filename}`,
             sizeBytes: null,
             available: true,
           };
@@ -536,10 +575,44 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
         };
       };
 
-      const cliAsset = resolveAsset('install-atax-remote.sh', { allowUncheckedFallback: true });
-      const macosAsset = resolveAsset('ATAX-Remote-macOS.zip');
+      const macosManifest = desktopState?.macosManifest || null;
+      const linuxManifest = desktopState?.linuxManifest || null;
+      const macosManifestUrlValue = pickHttpUrl(macosManifest?.downloadUrl);
+      const linuxManifestUrlValue = pickHttpUrl(linuxManifest?.downloadUrl);
+
+      const cliAsset = linuxManifestUrlValue
+        ? {
+            filename: filenameFromUrl(linuxManifestUrlValue, 'atax-remote-linux.tar.gz'),
+            downloadUrl: linuxManifestUrlValue,
+            sizeBytes: null,
+            available: true,
+          }
+        : resolveAsset('atax-remote-linux.tar.gz').available
+          ? resolveAsset('atax-remote-linux.tar.gz')
+          : resolveAsset('install-atax-remote.sh', {
+              allowUncheckedFallback: true,
+              fallbackUrl: cliFallbackDownloadUrl,
+            });
+      const macosReleaseHit = resolveAsset('ATAX-Remote-macOS.zip').available
+        ? resolveAsset('ATAX-Remote-macOS.zip')
+        : resolveAsset('ATAX-Remote-macOS-universal.zip');
+      const macosAsset = macosManifestUrlValue
+        ? {
+            filename: filenameFromUrl(macosManifestUrlValue, 'ATAX-Remote-macOS-universal.zip'),
+            downloadUrl: macosManifestUrlValue,
+            sizeBytes: null,
+            available: true,
+          }
+        : macosReleaseHit.available
+          ? macosReleaseHit
+          : { filename: 'ATAX-Remote-macOS.zip', downloadUrl: null, sizeBytes: null, available: false };
+      const macosVersion = macosManifest?.version ? String(macosManifest.version) : null;
+      const macosSha256 = typeof macosManifest?.sha256 === 'string' && macosManifest.sha256.trim() ? macosManifest.sha256.trim() : null;
+      const linuxVersion = linuxManifest?.version ? String(linuxManifest.version) : null;
+      const linuxSha256 = typeof linuxManifest?.sha256 === 'string' && linuxManifest.sha256.trim() ? linuxManifest.sha256.trim() : null;
+
       const legacyAndroidAsset = resolveAsset('ATAX-Remote-Android.apk');
-      const cliUrl = cliAsset.downloadUrl || `${baseDownloadUrl}/install-atax-remote.sh`;
+      const cliUrl = cliAsset.downloadUrl || cliFallbackDownloadUrl;
       const cliCommand = `curl -fsSL ${cliUrl} | bash`;
 
       const androidManifest = mobileState?.androidManifest || null;
@@ -548,30 +621,39 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       const mobileApkAsset = mobileAssets.find((a) => /\.apk$/i.test(a.name)) || null;
       const mobileIpaAsset = mobileAssets.find((a) => /\.ipa$/i.test(a.name)) || null;
 
-      const manifestAndroidUrl = typeof androidManifest?.downloadUrl === 'string' && /^https?:\/\//i.test(androidManifest.downloadUrl.trim())
-        ? androidManifest.downloadUrl.trim()
-        : null;
+      const manifestAndroidUrl = pickHttpUrl(androidManifest?.downloadUrl, androidManifest?.apkUrl);
       const androidDownloadUrl = manifestAndroidUrl || mobileApkAsset?.url || legacyAndroidAsset.downloadUrl || null;
       const androidAvailable = Boolean(androidDownloadUrl);
-      const androidFilename = mobileApkAsset?.name || 'atax-remote-android.apk';
-      const androidVersion = androidManifest?.versionName ? String(androidManifest.versionName) : (mobileState?.releaseTag || null);
+      const androidFilename = androidDownloadUrl && /\.apk(?:$|\?)/i.test(androidDownloadUrl)
+        ? filenameFromUrl(androidDownloadUrl, 'atax-remote-android.apk')
+        : (mobileApkAsset?.name || 'atax-remote-android.apk');
+      const androidVersion = androidManifest?.versionName
+        ? String(androidManifest.versionName)
+        : androidManifest?.version
+          ? String(androidManifest.version)
+          : (mobileState?.releaseTag || null);
       const androidSha256 = typeof androidManifest?.sha256 === 'string' && androidManifest.sha256.trim() ? androidManifest.sha256.trim() : null;
       const androidReleaseNotes = typeof androidManifest?.releaseNotes === 'string' && androidManifest.releaseNotes.trim() ? androidManifest.releaseNotes.trim() : null;
 
-      const manifestIosUrl = typeof iosManifest?.downloadUrl === 'string' && /^https?:\/\//i.test(iosManifest.downloadUrl.trim())
-        ? iosManifest.downloadUrl.trim()
-        : null;
+      const manifestIosUrl = pickHttpUrl(iosManifest?.downloadUrl, iosManifest?.testFlightUrl, iosManifest?.ipaUrl);
       const iosDownloadUrl = manifestIosUrl || mobileIpaAsset?.url || null;
       const iosAvailable = Boolean(iosDownloadUrl);
-      const iosFilename = mobileIpaAsset?.name || 'atax-remote-ios.ipa';
+      const iosFilename = iosDownloadUrl && /\.ipa(?:$|\?)/i.test(iosDownloadUrl)
+        ? filenameFromUrl(iosDownloadUrl, 'atax-remote-ios.ipa')
+        : (mobileIpaAsset?.name || 'atax-remote-ios.ipa');
       const iosVersion = iosManifest?.version ? String(iosManifest.version) : (mobileState?.releaseTag || null);
       const iosSha256 = typeof iosManifest?.sha256 === 'string' && iosManifest.sha256.trim() ? iosManifest.sha256.trim() : null;
-      const iosReleaseNotes = typeof iosManifest?.releaseNotes === 'string' && iosManifest.releaseNotes.trim() ? iosManifest.releaseNotes.trim() : null;
+      const iosReleaseNotes =
+        typeof (iosManifest?.releaseNotes ?? iosManifest?.notes) === 'string' && String(iosManifest.releaseNotes ?? iosManifest.notes).trim()
+          ? String(iosManifest.releaseNotes ?? iosManifest.notes).trim()
+          : null;
 
       return json({
         ok: true,
         repository: repo,
         releasesUrl,
+        desktopRepository: desktopRepo,
+        desktopPortalUrl,
         mobileRepository: mobileRepo,
         mobilePortalUrl,
         mobileReleasesUrl,
@@ -584,12 +666,17 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
             id: 'macos',
             platform: 'macOS',
             title: 'macOS Desktop App',
-            badge: 'Universal (Intel + Apple Silicon)',
+            badge: macosVersion ? `Universal (Intel + Apple Silicon) · v${macosVersion}` : 'Universal (Intel + Apple Silicon)',
             subtitle: macosAsset.available
               ? 'Native menu bar app · Auto-starts daemon · Shows active hosted apps'
               : 'Install via the macOS shell script while the prebuilt .app bundle is pending release',
             ...macosAsset,
+            repository: desktopRepo,
+            portalUrl: desktopPortalUrl,
             releasesUrl,
+            manifestUrl: macosManifestUrl,
+            ...(macosVersion ? { version: macosVersion } : {}),
+            ...(macosSha256 ? { sha256: macosSha256 } : {}),
             ...(!macosAsset.available
               ? {
                   fallbackDownloadUrl: cliUrl,
@@ -672,10 +759,15 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
             id: 'linux',
             platform: 'Linux / CLI',
             title: 'Linux & Headless CLI Installer',
-            badge: 'Bash / systemd / launchd',
+            badge: linuxVersion ? `Bash / systemd / launchd · v${linuxVersion}` : 'Bash / systemd / launchd',
             subtitle: 'One-command installer for Linux servers, Raspberry Pi, or headless macOS',
             ...cliAsset,
+            repository: desktopRepo,
+            portalUrl: desktopPortalUrl,
             releasesUrl,
+            manifestUrl: linuxManifestUrl,
+            ...(linuxVersion ? { version: linuxVersion } : {}),
+            ...(linuxSha256 ? { sha256: linuxSha256 } : {}),
             cliCommand,
             steps: [
               'Run the one-line installer in your terminal or download the script.',
