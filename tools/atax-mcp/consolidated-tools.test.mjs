@@ -377,3 +377,126 @@ test('deployment proxy endpoint works end-to-end through the MCP handler', async
   assert.equal(result.count >= 1, true, JSON.stringify(result).slice(0, 300));
   assert.equal(result.deployments[0].hostname, 'atax-dextro1n1laevo.workers.dev');
 });
+
+test('deployment proxy matches per-deployment tokens by deployment_id/app_url without leaking other tokens', async () => {
+  const seenAuth = [];
+  const generated = createConsolidatedTools({
+    tools: [],
+    invokeTool: async () => ({}),
+    canUseScope: () => true,
+  });
+  const proxy = generated.find((entry) => entry.name === 'atax_deployment_proxy');
+  const db = {
+    request: async () => ([
+      { worker_id: 'w-alpha', app_url: 'https://alpha.example.workers.dev', status: 'active' },
+      { worker_id: 'w-beta', app_url: 'https://beta.example.workers.dev', status: 'active' },
+    ]),
+  };
+  const fetcher = async (_url, init) => {
+    seenAuth.push(init.headers.authorization);
+    return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { structuredContent: { result: { ok: true } } } }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  const tokensJson = JSON.stringify({ 'w-alpha': 'alpha-secret-token-123456' });
+
+  const matched = await proxy.invoke(
+    { operation: 'proxy', input: { deployment: 'w-alpha', endpoint: 'atax_core', operation: 'operations.list', input: {} } },
+    db,
+    { scopes: new Set(['atax:read']) },
+    { env: { ATAX_DEPLOYMENT_TOKENS: tokensJson }, fetcher },
+  );
+  assert.equal(matched.ok, true);
+  assert.equal(seenAuth[0], 'Bearer alpha-secret-token-123456');
+
+  const unmatched = await proxy.invoke(
+    { operation: 'proxy', input: { deployment: 'w-beta', endpoint: 'atax_core', operation: 'operations.list', input: {} } },
+    db,
+    { scopes: new Set(['atax:read']) },
+    { env: { ATAX_DEPLOYMENT_TOKENS: tokensJson }, fetcher },
+  );
+  assert.equal(unmatched.proxy_configured, false);
+  assert.equal(seenAuth.length, 1);
+});
+
+test('deployment proxy authenticates cross-worker calls using ATAX_PROXY_SHARED_TOKEN forwarded from bootstrapEnv', async () => {
+  const proxyToken = 'shared-proxy-secret-token-0123456789';
+  const sharedLedger = ledger(upstream);
+  const targetHandler = createRuntimeHandler(fetch, async () => ({
+    __ledgerDb: sharedLedger,
+    MCP_SHARED_SUBJECT: 'target-operator',
+    MCP_OWNER_SUBJECT: 'target-operator',
+    MCP_SHARED_SCOPES: 'atax:read atax:write',
+  }));
+  const targetEnv = { ATAX_PROXY_SHARED_TOKEN: proxyToken };
+
+  const sourceHandler = createRuntimeHandler(
+    async (url, init) => targetHandler(new Request(url, init), targetEnv),
+    async () => ({
+      __ledgerDb: sharedLedger,
+      MCP_SHARED_TOKEN_SHA256: tokenSha,
+      MCP_SHARED_SUBJECT: 'source-operator',
+      MCP_OWNER_SUBJECT: 'source-operator',
+      MCP_SHARED_SCOPES: 'atax:read atax:write',
+    }),
+  );
+  const sourceEnv = { ATAX_PROXY_SHARED_TOKEN: proxyToken };
+
+  const listRes = await sourceHandler(
+    new Request('https://atax.local/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'Mcp-Session-Id': 'fresh-unselected-session',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'atax_deployment_proxy', arguments: { operation: 'deployments.list', input: {} } },
+      }),
+    }),
+    sourceEnv,
+  );
+  const listBody = await listRes.json();
+  assert.equal(listBody.result.isError, undefined, JSON.stringify(listBody).slice(0, 400));
+  assert.equal(listBody.result.structuredContent?.result?.count >= 1, true);
+
+  await ensureTestWorkingBrainSession(sourceHandler, sourceEnv, { token, sessionId: 'cross-worker-session' });
+  const proxyRes = await sourceHandler(
+    new Request('https://atax.local/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'Mcp-Session-Id': 'cross-worker-session',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: {
+          name: 'atax_deployment_proxy',
+          arguments: {
+            operation: 'proxy',
+            input: {
+              deployment: 'atax-dextro1n1laevo.workers.dev',
+              endpoint: 'atax_core',
+              operation: 'operations.list',
+              input: {},
+            },
+          },
+        },
+      }),
+    }),
+    sourceEnv,
+  );
+  const proxyBody = await proxyRes.json();
+  assert.equal(proxyBody.result.isError, undefined, JSON.stringify(proxyBody).slice(0, 400));
+  const proxied = proxyBody.result.structuredContent?.result ?? {};
+  assert.equal(proxied.ok, true, JSON.stringify(proxied).slice(0, 400));
+  assert.equal(proxied.result.endpoint, 'atax_core');
+  assert.ok(Array.isArray(proxied.result.operations));
+});
