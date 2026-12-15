@@ -1856,7 +1856,7 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
           {
             method: 'POST',
             headers,
-            body: JSON.stringify({ ref: 'main', inputs: { request_id: requestId, mode: fmrlMode, runner_os: request.runner_os === 'macos-15' ? 'macos-15' : 'ubuntu-latest' } }),
+            body: JSON.stringify({ ref: 'main', inputs: { request_id: requestId, mode: fmrlMode, runner_os: ['macos-15', 'macos-15-intel', 'macos-14'].includes(request.runner_os) ? request.runner_os : 'ubuntu-latest' } }),
           }
         );
         if (!res?.ok) {
