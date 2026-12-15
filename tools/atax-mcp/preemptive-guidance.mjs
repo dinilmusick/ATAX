@@ -286,7 +286,17 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null, 
   if (META_OPS.has(opStr)) return null;
   if (
     opStr === 'atax_compute_local_job_submit' ||
-    opStr === 'atax_compute_local_job_status'
+    opStr === 'atax_compute_local_job_status' ||
+    opStr === 'atax_compute_local_job_cancel' ||
+    opStr === 'atax_github_codespace_exec' ||
+    opStr === 'atax_github_codespace_inspect' ||
+    opStr === 'atax_github_codespace_list' ||
+    opStr === 'atax_ci_inspect' ||
+    opStr === 'atax_workflow_execute' ||
+    opStr === 'atax_workflow_history_list' ||
+    opStr === 'atax_workflow_checkpoint_get' ||
+    opStr === 'atax_workflow_inspect' ||
+    opStr === 'atax_workflow_validate'
   ) {
     return null;
   }
