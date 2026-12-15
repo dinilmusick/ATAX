@@ -322,10 +322,17 @@ export async function resolveCiAccountIdentities(
     probeFn = probeProviderAccount,
     resolveCredentialFn = null,
     resolveMissing = true,
+    timeoutMs = 6000,
   } = {}
 ) {
   if (!Array.isArray(accounts)) return [];
-  const results = await Promise.all(
+  const boundedFetcher = (url, init = {}) => {
+    if (init?.signal || typeof AbortSignal === 'undefined' || typeof AbortSignal.timeout !== 'function') {
+      return fetcher(url, init);
+    }
+    return fetcher(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  };
+  const settled = await Promise.allSettled(
     accounts.map(async (account) => {
       if (!account || !account.provider || !account.alias) return account;
       const manifest = getProviderManifest(account.provider);
@@ -381,7 +388,7 @@ export async function resolveCiAccountIdentities(
             accountId: credAccountId,
             metadata: credMeta,
           },
-          fetcher
+          boundedFetcher
         );
         return {
           ...safeBase,
@@ -411,7 +418,21 @@ export async function resolveCiAccountIdentities(
       }
     })
   );
-  return results;
+  return settled.map((entry, idx) =>
+    entry.status === 'fulfilled'
+      ? entry.value
+      : {
+          ...(accounts[idx] || {}),
+          lastProbeOk: false,
+          lastProbeAt: new Date().toISOString(),
+          health: {
+            ...((accounts[idx] && accounts[idx].health) || {}),
+            ok: false,
+            authVerified: false,
+            state: 'unhealthy',
+          },
+        }
+  );
 }
 
 function supportedOperationsForProvider(provider, contract = {}, manifest = null) {
