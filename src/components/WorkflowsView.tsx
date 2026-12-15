@@ -38,6 +38,9 @@ import {
   StickyNote,
   Terminal,
   Trash2,
+  Clock,
+  History,
+  Save,
   Workflow,
   X,
 } from 'lucide-react';
