@@ -2,6 +2,7 @@ import { validateCapabilityEndpoint } from '../shared/capability-endpoints.mjs';
 import { openControlPlaneLedger, sanitizeErrorMessage, type LedgerDb } from '../tools/atax-mcp/data-api-ledger.mjs';
 import {
   getVisualState,
+  getVisualStateRef,
   getWorkflowGraph,
   hasMeaningfulVisualState,
   hydrateWorkflowFromRemote,
@@ -10,7 +11,7 @@ import {
 import { inspectSupabaseConnection } from './supabaseVault.ts';
 
 export const VISUAL_STATE_ROW_SLUG = '__atax_visual_substrate_state__';
-const SYNC_TTL_MS = 15_000;
+const SYNC_TTL_MS = 60_000;
 
 export type VisualSyncLedger = Pick<LedgerDb, 'request' | 'rpc'>;
 export type VisualSyncLedgerFactory = (
@@ -52,7 +53,7 @@ export async function persistVisualStateToSupabase(
 
   try {
     const ledger = await (opts.ledgerFactory ?? openControlPlaneLedger)(env, opts.fetcher);
-    const snapshot = getVisualState();
+    const snapshot = getVisualStateRef();
     await ledger.rpc('atax_mcp_workflow_upsert_v1', {
       payload: {
         slug: VISUAL_STATE_ROW_SLUG,
@@ -430,25 +431,53 @@ export async function hydrateVisualStateFromSupabase(
   const run = async (): Promise<HydrateVisualStateResult> => {
     try {
       const ledger = await (opts.ledgerFactory ?? openControlPlaneLedger)(env, opts.fetcher);
-      const rows = (await ledger.request(
-        `capability_workflows?slug=eq.${encodeURIComponent(VISUAL_STATE_ROW_SLUG)}&select=slug,metadata,updated_at&limit=1`
-      )) as Array<{ slug?: string; metadata?: Record<string, unknown>; updated_at?: string }>;
+      const localState = getVisualStateRef();
+      const localMeaningful = hasMeaningfulVisualState(localState);
+      const localTs = parseTimestamp(localState.updatedAt);
 
-      const row = Array.isArray(rows) ? rows[0] : null;
+      let row: { slug?: string; metadata?: Record<string, unknown>; updated_at?: string } | null = null;
+      if (localMeaningful && localTs > 0 && !opts.force) {
+        const metaRows = (await ledger.request(
+          `capability_workflows?slug=eq.${encodeURIComponent(VISUAL_STATE_ROW_SLUG)}&select=slug,updated_at&limit=1`
+        )) as Array<{ slug?: string; metadata?: Record<string, unknown>; updated_at?: string }>;
+        const headRow = Array.isArray(metaRows) ? metaRows[0] : null;
+        if (!headRow) {
+          lastHostKey = hostKey;
+          lastCheckedAt = Date.now();
+          const pushResult = await persistVisualStateToSupabase(env, opts);
+          return { hydrated: true, source: 'local_pushed', pushed: pushResult.persisted };
+        }
+        const headTs = parseTimestamp(headRow.updated_at);
+        if (headTs > 0 && headTs <= localTs && !headRow.metadata) {
+          lastHostKey = hostKey;
+          lastCheckedAt = Date.now();
+          if (localTs > headTs) {
+            const pushResult = await persistVisualStateToSupabase(env, opts);
+            return { hydrated: true, source: 'local_pushed', pushed: pushResult.persisted };
+          }
+          return { hydrated: true, source: 'in_sync', pushed: false };
+        }
+        row = headRow.metadata ? headRow : null;
+      }
+
+      if (!row) {
+        const rows = (await ledger.request(
+          `capability_workflows?slug=eq.${encodeURIComponent(VISUAL_STATE_ROW_SLUG)}&select=slug,metadata,updated_at&limit=1`
+        )) as Array<{ slug?: string; metadata?: Record<string, unknown>; updated_at?: string }>;
+        row = Array.isArray(rows) ? rows[0] : null;
+      }
+
       const metadata = row?.metadata && typeof row.metadata === 'object' ? row.metadata : null;
       const remoteState =
         metadata?.state && typeof metadata.state === 'object'
           ? (metadata.state as Record<string, unknown>)
           : null;
 
-      const localState = getVisualState();
-      const localMeaningful = hasMeaningfulVisualState(localState);
       const remoteTs = Math.max(
         parseTimestamp(remoteState?.updatedAt),
         parseTimestamp(metadata?.updatedAt),
         parseTimestamp(row?.updated_at)
       );
-      const localTs = parseTimestamp(localState.updatedAt);
 
       lastHostKey = hostKey;
       lastCheckedAt = Date.now();
@@ -461,7 +490,7 @@ export async function hydrateVisualStateFromSupabase(
               typeof remoteState.updatedAt === 'string' && remoteState.updatedAt.trim()
                 ? remoteState.updatedAt
                 : row?.updated_at || new Date().toISOString(),
-          });
+          }, { returnClone: false });
           return { hydrated: true, source: 'remote', pushed: false };
         }
         if (localMeaningful && localTs > remoteTs) {

@@ -727,6 +727,16 @@ async function runCall(name,args,principal,env,fetcher,options={}){
     const HIGH_FREQ_COMPUTE_OPS = new Set([
       'atax_compute_local_job_submit',
       'atax_compute_local_job_status',
+      'atax_compute_local_job_cancel',
+      'atax_github_codespace_exec',
+      'atax_github_codespace_inspect',
+      'atax_github_codespace_list',
+      'atax_ci_inspect',
+      'atax_workflow_execute',
+      'atax_workflow_history_list',
+      'atax_workflow_checkpoint_get',
+      'atax_workflow_inspect',
+      'atax_workflow_validate',
     ]);
     const isHighFreqComputeOp = HIGH_FREQ_COMPUTE_OPS.has(effectiveToolName);
     let cortexState = null;

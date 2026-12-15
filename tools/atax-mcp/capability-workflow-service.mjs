@@ -502,10 +502,36 @@ export function createCapabilityWorkflowService({
     }
   }
 
-  async function buildEndpointResolver({ db, principal }) {
+  const CUSTOM_CATALOG_TTL_MS = 30_000;
+  let _customCatalogCache = null;
+
+  async function loadCustomCapabilitiesCached({ db, principal }) {
+    if (typeof listCustomCapabilities === 'function') {
+      return loadCustomCapabilities({ db, principal });
+    }
+    const now = Date.now();
+    const cacheKey = String(principal?.id || '');
+    if (_customCatalogCache && _customCatalogCache.key === cacheKey && (now - _customCatalogCache.ts) < CUSTOM_CATALOG_TTL_MS) {
+      return _customCatalogCache.items;
+    }
+    const items = await loadCustomCapabilities({ db, principal });
+    _customCatalogCache = { key: cacheKey, ts: now, items };
+    return items;
+  }
+
+  function definitionUsesCustomEndpoints(definition) {
+    if (!definition || !Array.isArray(definition.nodes)) return true;
+    return definition.nodes.some((n) => {
+      if (!n || typeof n !== 'object') return false;
+      const cat = n.capabilityCategory || n.category;
+      return cat === 'custom' || (!cat && n.kind !== 'subworkflow' && n.kind !== 'transform' && n.kind !== 'condition');
+    });
+  }
+
+  async function buildEndpointResolver({ db, principal, definition = null }) {
     const tools = getTools();
-    const stockCatalog = buildStockCapabilityCatalog({ tools, principal, canUseScope });
-    const customCatalog = await loadCustomCapabilities({ db, principal });
+    const needsCustom = definitionUsesCustomEndpoints(definition);
+    const customCatalog = needsCustom ? await loadCustomCapabilitiesCached({ db, principal }) : [];
 
     const customByKey = new Map();
     for (const cap of customCatalog) {
@@ -616,7 +642,7 @@ export function createCapabilityWorkflowService({
       ...(taskId ? { taskId } : {}),
     };
 
-    const endpointResolver = await buildEndpointResolver({ db, principal });
+    const endpointResolver = await buildEndpointResolver({ db, principal, definition: normalizedDef });
     const validation = validateWorkflowDefinition(normalizedDef, { endpointResolver });
     if (!validation.valid) {
       const err = new Error(`Invalid workflow definition: ${validation.errors.join(' ')}`);
@@ -664,12 +690,27 @@ export function createCapabilityWorkflowService({
       targetDef = existing.definition;
       selfId = existing.id;
     }
-    const endpointResolver = await buildEndpointResolver({ db, principal });
-    const allOwned = await store.listWorkflows(db, { ownerId: principal.id, limit: 100, nowMs });
+    const endpointResolver = await buildEndpointResolver({ db, principal, definition: targetDef });
     const knownMap = new Map();
-    for (const item of allOwned) {
-      const full = await store.getWorkflow(db, { ownerId: principal.id, workflowId: item.id, nowMs }).catch(() => null);
-      if (full) knownMap.set(full.id, full);
+    const queue = [];
+    const seen = new Set();
+    const enqueueRefs = (def) => {
+      for (const n of Array.isArray(def?.nodes) ? def.nodes : []) {
+        const subId = n && (n.kind === 'subworkflow' || n.type === 'subworkflow') ? (n.subworkflowId || n.workflowId || null) : null;
+        if (subId && !seen.has(subId)) {
+          seen.add(subId);
+          queue.push(subId);
+        }
+      }
+    };
+    enqueueRefs(targetDef);
+    while (queue.length > 0 && knownMap.size < 15) {
+      const subId = queue.shift();
+      const full = await store.getWorkflow(db, { ownerId: principal.id, workflowId: subId, nowMs }).catch(() => null);
+      if (full) {
+        knownMap.set(full.id, full);
+        enqueueRefs(full.definition);
+      }
     }
     return validateWorkflowDefinition(targetDef, {
       endpointResolver,
@@ -724,7 +765,7 @@ export function createCapabilityWorkflowService({
       throw err;
     }
 
-    const endpointResolver = await buildEndpointResolver({ db, principal });
+    const endpointResolver = await buildEndpointResolver({ db, principal, definition: workflow.definition });
     const validation = validateWorkflowDefinition(workflow.definition, {
       endpointResolver,
       selfWorkflowId: workflow.id,
@@ -1054,7 +1095,7 @@ export function createCapabilityWorkflowService({
       err.code = 'VALIDATION_FAILED';
       throw err;
     }
-    const endpointResolver = await buildEndpointResolver({ db, principal });
+    const endpointResolver = await buildEndpointResolver({ db, principal, definition: updated.definition });
     const validation = validateWorkflowDefinition(updated.definition, {
       endpointResolver,
       selfWorkflowId: updated.id,
@@ -1151,7 +1192,7 @@ export function createCapabilityWorkflowService({
       tags: normalizeWorkflowTags(Array.isArray(tags) ? tags : (source.tags || source.definition?.tags)),
       promotedFromWorkflowId: source.id,
     };
-    const endpointResolver = await buildEndpointResolver({ db, principal });
+    const endpointResolver = await buildEndpointResolver({ db, principal, definition: promotedDef });
     const validation = validateWorkflowDefinition(promotedDef, { endpointResolver });
     if (!validation.valid) {
       const err = new Error(`Cannot save invalid workflow: ${validation.errors.join(' ')}`);
