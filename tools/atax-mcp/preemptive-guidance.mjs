@@ -118,6 +118,14 @@ function detectFailureSignal(toolName, result = null, errorInfo = null) {
   if (!result || typeof result !== 'object') return { failed: false };
   const statusCode = Number(result.status_code ?? result.statusCode ?? result.http_status ?? (typeof result.status === 'number' ? result.status : 0));
   const statusStr = typeof result.status === 'string' ? result.status.toLowerCase() : '';
+  // Normal script/command non-zero exit codes on local compute are expected user output, not infra 500s
+  const hasExitCode = Number.isFinite(Number(result.exitCode ?? result.exit_code)) && (result.exitCode ?? result.exit_code) !== null;
+  const isComputeScriptExit =
+    (toolName === 'atax_compute_local_job_status' || toolName === 'atax_compute_local_job_submit') &&
+    hasExitCode &&
+    Number(result.exitCode ?? result.exit_code) !== 0 &&
+    !(Number.isFinite(statusCode) && statusCode >= 400);
+  if (isComputeScriptExit) return { failed: false };
   const isFailure =
     result.isError === true ||
     result.ok === false ||
@@ -240,17 +248,26 @@ function buildProactiveBrainActions(toolName, args = {}, result = null, cortexSt
     });
   }
 
-  // 5. Repeatable orchestration / CI / deploy / probe chain -> save as Workflow
-  if (!failure.failed && /ci_run|pr_verify|probe_run|fmrl_orchestrate|local_job_submit|deploy/i.test(opName)) {
+  // 5. Repeatable orchestration / CI / deploy / workflow chain -> record Capability Workflow with proper tags
+  if (!failure.failed && /ci_run|pr_verify|probe_run|fmrl_orchestrate|local_job_submit|deploy|workflow_compose|workflow_execute/i.test(opName)) {
+    const isTempWorkflow = (opName === 'atax_workflow_compose' || opName === 'atax_workflow_execute') && result?.workflowId && result?.kind !== 'saved';
     actions.push({
-      action: 'save_workflow',
-      priority: 'low',
-      reason: `If this "${opName}" sequence is repeatable, save it as a reusable ATAX Workflow so future sessions can invoke it directly.`,
-      suggestedCall: {
-        module: 'atax_module_workflows',
-        operation: 'atax_workflow_create',
-        input: { name: `${opName} workflow`, tags: signalTags.slice(0, 5) },
-      },
+      action: 'save_capability_workflow',
+      priority: isTempWorkflow ? 'medium' : 'low',
+      reason: isTempWorkflow
+        ? `Promote repeatable workflow "${result.workflowId}" with descriptive tags so future MCP sessions can discover it via atax_workflow_history_list.`
+        : `If this "${opName}" sequence is repeatable, record it as a tagged Capability Workflow via atax_capabilities (atax_workflow_compose / atax_workflow_save) so future sessions can find it by tags.`,
+      suggestedCall: isTempWorkflow
+        ? {
+            endpoint: 'atax_capabilities',
+            operation: 'atax_workflow_save',
+            input: { workflow_id: result.workflowId, tags: signalTags.length ? signalTags.slice(0, 6) : ['automation', opName] },
+          }
+        : {
+            endpoint: 'atax_capabilities',
+            operation: 'atax_workflow_compose',
+            input: { kind: 'saved', name: `${opName} workflow`, tags: signalTags.length ? signalTags.slice(0, 6) : ['automation', opName] },
+          },
     });
   }
 
@@ -265,7 +282,14 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null, 
   if (!cortexState || typeof cortexState !== 'object') return null;
   // Discovery/bootstrap calls must stay lean. The catalogue is returned only by
   // the explicit session-options operation; selection itself never hydrates context.
-  if (META_OPS.has(String(toolName || ''))) return null;
+  const opStr = String(toolName || '');
+  if (META_OPS.has(opStr)) return null;
+  if (
+    opStr === 'atax_compute_local_job_submit' ||
+    opStr === 'atax_compute_local_job_status'
+  ) {
+    return null;
+  }
 
   const working = cortexState.workingBrain || null;
   // Never push a catalogue or speculative Brain matches before this MCP session
