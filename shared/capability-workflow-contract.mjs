@@ -1,7 +1,7 @@
 /**
  * Shared contracts for the unified ATAX Capability Workflow execution model.
  *
- * This module is intentionally runtime-agnostic (Cloudflare Workers + Node).
+ * This module is intentionally runtime-agnostic (Cloudflare Workers + Node + Browser).
  * Persistence, authorization, and execution are supplied by the server adapters.
  */
 
@@ -9,8 +9,47 @@ export const TEMPORARY_WORKFLOW_RETENTION_MS = 24 * 60 * 60 * 1000;
 export const WORKFLOW_ID_PREFIX = 'w_';
 export const WORKFLOW_RUN_ID_PREFIX = 'r_';
 export const WORKFLOW_CHECKPOINT_ID_PREFIX = 'c_';
+
+export const CAPABILITY_CATEGORIES = Object.freeze(['stock', 'custom']);
+export const WORKFLOW_KINDS = Object.freeze(['temporary', 'saved', 'task']);
+export const WORKFLOW_STATUSES = Object.freeze([
+  'draft',
+  'queued',
+  'running',
+  'completed',
+  'failed',
+  'blocked',
+  'expired',
+]);
+export const WORKFLOW_NODE_KINDS = Object.freeze([
+  'capability_endpoint',
+  'sub_workflow',
+  'branch',
+  'script',
+  'eval',
+]);
+
+export const MAX_WORKFLOW_NODES = 64;
+export const MAX_WORKFLOW_EDGES = 192;
+export const MAX_WORKFLOW_FAN_OUT = 16;
+export const MAX_SUBWORKFLOW_DEPTH = 4;
+export const MAX_CHECKPOINT_BYTES = 32 * 1024;
+export const MAX_RECEIPT_SUMMARY_CHARS = 512;
+export const DEFAULT_NODE_TIMEOUT_MS = 15_000;
+export const DEFAULT_RUN_TIMEOUT_MS = 60_000;
+
 const COMPACT_ID_BODY_LENGTH = 12;
 const BASE64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+const SECRET_KEY_RE = /(?:^|_|-)(?:secret|token|password|passwd|api_?key|access_?key|private_?key|client_?secret|service_?role|authorization|cookie|credential|bearer|pat)(?:$|_|-)/i;
+const SECRET_VALUE_PATTERNS = [
+  /^Bearer\s+\S{10,}/i,
+  /^gh[pousr]_[A-Za-z0-9_]{20,}$/,
+  /^github_pat_[A-Za-z0-9_]{20,}$/,
+  /^sk-[A-Za-z0-9_-]{20,}$/,
+  /^eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}$/,
+  /^-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+];
 
 function randomCompactBody() {
   const cryptoApi = globalThis.crypto;
@@ -55,10 +94,138 @@ export function isCompactWorkflowId(value) {
   return typeof value === 'string' && /^w_[A-Za-z0-9_-]{12}$/.test(value);
 }
 
+export function isCompactRunId(value) {
+  return typeof value === 'string' && /^r_[A-Za-z0-9_-]{12}$/.test(value);
+}
+
+export function isCompactCheckpointId(value) {
+  return typeof value === 'string' && /^c_[A-Za-z0-9_-]{12}$/.test(value);
+}
+
 export function isTemporaryWorkflowExpired(record, nowMs = Date.now()) {
   if (!record || record.kind !== 'temporary') return false;
   const expiresAtMs = Date.parse(record.expiresAt || '');
   return Number.isFinite(expiresAtMs) && expiresAtMs <= nowMs;
+}
+
+function looksLikeRawSecretString(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (trimmed.length < 12) return false;
+  return SECRET_VALUE_PATTERNS.some((re) => re.test(trimmed));
+}
+
+function isSecretKeyName(key) {
+  if (typeof key !== 'string') return false;
+  if (/^(?:auth_?reference|secret_?ref|credential_?ref|token_?ref)$/i.test(key)) return false;
+  return SECRET_KEY_RE.test(key);
+}
+
+export function containsEmbeddedCredentials(value, seen = new WeakSet()) {
+  if (value === null || value === undefined) return false;
+  if (typeof value === 'string') return looksLikeRawSecretString(value);
+  if (typeof value !== 'object') return false;
+  if (seen.has(value)) return false;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.some((item) => containsEmbeddedCredentials(item, seen));
+  }
+  for (const [key, val] of Object.entries(value)) {
+    if (isSecretKeyName(key) && val !== null && val !== undefined && String(val).trim() !== '') {
+      return true;
+    }
+    if (containsEmbeddedCredentials(val, seen)) return true;
+  }
+  return false;
+}
+
+export function redactSecretFields(value, state = { redacted: false }, seen = new WeakSet()) {
+  if (value === null || value === undefined) return value;
+  if (typeof value === 'string') {
+    if (looksLikeRawSecretString(value)) {
+      state.redacted = true;
+      return '[REDACTED]';
+    }
+    return value;
+  }
+  if (typeof value !== 'object') return value;
+  if (seen.has(value)) return '[Circular]';
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => redactSecretFields(item, state, seen));
+  }
+  const out = {};
+  for (const [key, val] of Object.entries(value)) {
+    if (isSecretKeyName(key)) {
+      state.redacted = true;
+      out[key] = '[REDACTED]';
+    } else {
+      out[key] = redactSecretFields(val, state, seen);
+    }
+  }
+  return out;
+}
+
+export function boundPayloadForCheckpoint(payload, maxBytes = MAX_CHECKPOINT_BYTES) {
+  const redactionState = { redacted: false };
+  const safeValue = redactSecretFields(payload, redactionState);
+  let serialized;
+  try {
+    serialized = JSON.stringify(safeValue);
+  } catch {
+    serialized = JSON.stringify(String(safeValue));
+  }
+  const encoder = new TextEncoder();
+  const bytes = encoder.encode(serialized ?? 'null').length;
+  if (bytes <= maxBytes) {
+    return {
+      payload: safeValue,
+      sizeBytes: bytes,
+      truncated: false,
+      redacted: redactionState.redacted,
+    };
+  }
+  const previewLen = Math.max(64, Math.min(2048, Math.floor(maxBytes / 4)));
+  const preview = (serialized || '').slice(0, previewLen);
+  const bounded = {
+    truncated: true,
+    originalBytes: bytes,
+    maxBytes,
+    preview,
+  };
+  return {
+    payload: bounded,
+    sizeBytes: encoder.encode(JSON.stringify(bounded)).length,
+    truncated: true,
+    redacted: redactionState.redacted,
+  };
+}
+
+export function summarizeBoundedValue(value, maxChars = MAX_RECEIPT_SUMMARY_CHARS) {
+  if (value === undefined) return null;
+  const redactionState = { redacted: false };
+  const safe = redactSecretFields(value, redactionState);
+  if (safe === null || typeof safe === 'boolean' || typeof safe === 'number') {
+    return safe;
+  }
+  if (typeof safe === 'string') {
+    return safe.length <= maxChars ? safe : `${safe.slice(0, maxChars)}… (${safe.length} chars)`;
+  }
+  let serialized;
+  try {
+    serialized = JSON.stringify(safe);
+  } catch {
+    serialized = String(safe);
+  }
+  if (serialized.length <= maxChars) {
+    return safe;
+  }
+  return {
+    truncated: true,
+    type: Array.isArray(safe) ? 'array' : 'object',
+    ...(Array.isArray(safe) ? { length: safe.length } : { keys: Object.keys(safe).slice(0, 12) }),
+    preview: serialized.slice(0, maxChars),
+  };
 }
 
 export function createTemporaryWorkflowRecord({
@@ -88,6 +255,73 @@ export function createTemporaryWorkflowRecord({
   };
 }
 
+export function createSavedWorkflowRecord({
+  ownerId,
+  definition,
+  slug = null,
+  nowMs = Date.now(),
+  idFactory = createTemporaryWorkflowId,
+}) {
+  if (typeof ownerId !== 'string' || !ownerId.trim()) {
+    throw new Error('A principal owner ID is required for a saved workflow.');
+  }
+  if (!definition || typeof definition !== 'object' || Array.isArray(definition)) {
+    throw new Error('A workflow definition object is required.');
+  }
+  const id = idFactory();
+  const createdAt = new Date(nowMs).toISOString();
+  return {
+    id,
+    kind: 'saved',
+    ownerId,
+    slug: slug || definition.slug || null,
+    definition,
+    revision: 1,
+    status: 'draft',
+    createdAt,
+    updatedAt: createdAt,
+    expiresAt: null,
+  };
+}
+
+export function applyWorkflowEdit({
+  workflow,
+  ownerId,
+  patch,
+  nowMs = Date.now(),
+}) {
+  if (!workflow || typeof workflow.id !== 'string') {
+    throw new Error('A valid workflow record is required to edit.');
+  }
+  if (typeof ownerId !== 'string' || !ownerId.trim() || workflow.ownerId !== ownerId) {
+    throw new Error('Workflow owner authorization failed.');
+  }
+  if (isTemporaryWorkflowExpired(workflow, nowMs)) {
+    throw new Error('Temporary workflow has expired and can no longer be edited.');
+  }
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    throw new Error('An edit patch object is required.');
+  }
+  const prevDef = workflow.definition && typeof workflow.definition === 'object' ? workflow.definition : {};
+  const nextDef = {
+    ...prevDef,
+    ...(patch.name !== undefined ? { name: patch.name } : {}),
+    ...(patch.description !== undefined ? { description: patch.description } : {}),
+    ...(patch.nodes !== undefined ? { nodes: patch.nodes } : {}),
+    ...(patch.edges !== undefined ? { edges: patch.edges } : {}),
+    ...(patch.outputNodeId !== undefined ? { outputNodeId: patch.outputNodeId } : {}),
+    ...(patch.policy !== undefined ? { policy: patch.policy } : {}),
+    ...(patch.definition && typeof patch.definition === 'object' ? patch.definition : {}),
+  };
+  const nextRevision = (Number.isInteger(workflow.revision) ? workflow.revision : 1) + 1;
+  return {
+    ...workflow,
+    definition: nextDef,
+    revision: nextRevision,
+    updatedAt: new Date(nowMs).toISOString(),
+  };
+}
+
 export function createWorkflowRunRecord({
   workflow,
   ownerId,
@@ -108,6 +342,7 @@ export function createWorkflowRunRecord({
     id: idFactory(),
     workflowId: workflow.id,
     workflowRevision: Number.isInteger(workflow.revision) ? workflow.revision : 1,
+    definitionSnapshot: workflow.definition ? structuredCloneSafe(workflow.definition) : null,
     ownerId,
     status: 'queued',
     startedAt,
@@ -122,6 +357,8 @@ export function createWorkflowCheckpointRecord({
   nodeId,
   phase,
   payload,
+  ownerId = null,
+  maxBytes = MAX_CHECKPOINT_BYTES,
   nowMs = Date.now(),
   idFactory = createWorkflowCheckpointId,
 }) {
@@ -131,13 +368,400 @@ export function createWorkflowCheckpointRecord({
   if (phase !== 'input' && phase !== 'output') {
     throw new Error('Checkpoint phase must be input or output.');
   }
+  const bounded = boundPayloadForCheckpoint(payload, maxBytes);
   return {
     id: idFactory(),
     workflowId,
     runId,
+    ...(ownerId ? { ownerId } : {}),
     nodeId,
     phase,
-    payload,
+    payload: bounded.payload,
+    sizeBytes: bounded.sizeBytes,
+    truncated: bounded.truncated,
+    redacted: bounded.redacted,
     capturedAt: new Date(nowMs).toISOString(),
+  };
+}
+
+function structuredCloneSafe(value) {
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch {
+    return value;
+  }
+}
+
+export function validateWorkflowDefinition(definition, options = {}) {
+  const errors = [];
+  const warnings = [];
+  const maxNodes = options.maxNodes ?? MAX_WORKFLOW_NODES;
+  const maxEdges = options.maxEdges ?? MAX_WORKFLOW_EDGES;
+  const maxFanOut = options.maxFanOut ?? MAX_WORKFLOW_FAN_OUT;
+  const maxSubworkflowDepth = options.maxSubworkflowDepth ?? MAX_SUBWORKFLOW_DEPTH;
+  const endpointResolver = typeof options.endpointResolver === 'function' ? options.endpointResolver : null;
+  const knownWorkflowsById = options.knownWorkflowsById instanceof Map ? options.knownWorkflowsById : null;
+  const selfWorkflowId = options.selfWorkflowId || definition?.id || null;
+
+  if (!definition || typeof definition !== 'object' || Array.isArray(definition)) {
+    return { valid: false, errors: ['Workflow definition must be an object.'], warnings, topologicalOrder: [], stats: { nodeCount: 0, edgeCount: 0 } };
+  }
+
+  if (containsEmbeddedCredentials(definition)) {
+    errors.push('Workflow definition must not embed raw credentials or secret-bearing configuration.');
+  }
+
+  const rawNodes = Array.isArray(definition.nodes) ? definition.nodes : [];
+  const rawEdges = Array.isArray(definition.edges) ? definition.edges : [];
+
+  if (rawNodes.length === 0) {
+    errors.push('Workflow definition requires at least one node.');
+  }
+  if (rawNodes.length > maxNodes) {
+    errors.push(`Workflow exceeds maximum node limit (${maxNodes}).`);
+  }
+  if (rawEdges.length > maxEdges) {
+    errors.push(`Workflow exceeds maximum edge limit (${maxEdges}).`);
+  }
+
+  const nodeMap = new Map();
+  for (let i = 0; i < rawNodes.length; i += 1) {
+    const node = rawNodes[i];
+    if (!node || typeof node !== 'object' || Array.isArray(node)) {
+      errors.push(`Node at index ${i} must be an object.`);
+      continue;
+    }
+    const id = typeof node.id === 'string' ? node.id.trim() : '';
+    if (!id) {
+      errors.push(`Node at index ${i} is missing a non-empty string id.`);
+      continue;
+    }
+    if (nodeMap.has(id)) {
+      errors.push(`Duplicate node id "${id}".`);
+      continue;
+    }
+    nodeMap.set(id, node);
+
+    const kind = node.kind || 'capability_endpoint';
+    if (!WORKFLOW_NODE_KINDS.includes(kind)) {
+      errors.push(`Node "${id}" has unsupported kind "${kind}".`);
+      continue;
+    }
+
+    if (node.checkpoints !== undefined) {
+      if (!node.checkpoints || typeof node.checkpoints !== 'object' || Array.isArray(node.checkpoints)) {
+        errors.push(`Node "${id}" checkpoints must be an object with optional boolean input/output flags.`);
+      } else {
+        if (node.checkpoints.input !== undefined && typeof node.checkpoints.input !== 'boolean') {
+          errors.push(`Node "${id}" checkpoints.input must be a boolean.`);
+        }
+        if (node.checkpoints.output !== undefined && typeof node.checkpoints.output !== 'boolean') {
+          errors.push(`Node "${id}" checkpoints.output must be a boolean.`);
+        }
+      }
+    }
+
+    if (node.timeoutMs !== undefined && (!Number.isFinite(node.timeoutMs) || node.timeoutMs < 100 || node.timeoutMs > 300_000)) {
+      errors.push(`Node "${id}" timeoutMs must be between 100 and 300000.`);
+    }
+
+    if (kind === 'capability_endpoint') {
+      const category = node.capabilityCategory || node.category || 'stock';
+      if (!CAPABILITY_CATEGORIES.includes(category)) {
+        errors.push(`Node "${id}" has invalid capabilityCategory "${category}". Allowed: stock, custom.`);
+      }
+      const capabilityId = typeof node.capabilityId === 'string' ? node.capabilityId.trim() : '';
+      const endpointId = typeof node.endpointId === 'string' ? node.endpointId.trim() : '';
+      if (!capabilityId) {
+        errors.push(`Node "${id}" requires a distinct capabilityId.`);
+      }
+      if (!endpointId) {
+        errors.push(`Node "${id}" requires a distinct endpointId.`);
+      }
+      if (capabilityId && endpointId && endpointResolver) {
+        const resolved = endpointResolver({ category, capabilityId, endpointId });
+        if (!resolved) {
+          errors.push(`Node "${id}" references unknown ${category} capability endpoint "${capabilityId}/${endpointId}".`);
+        } else if (resolved.status && resolved.status !== 'active') {
+          errors.push(`Node "${id}" references inactive capability endpoint "${capabilityId}/${endpointId}" (status: ${resolved.status}).`);
+        } else if (resolved.inputSchema && Array.isArray(resolved.inputSchema.required)) {
+          const staticInput = node.input && typeof node.input === 'object' ? node.input : {};
+          const bindings = node.inputBindings && typeof node.inputBindings === 'object' ? node.inputBindings : {};
+          for (const reqField of resolved.inputSchema.required) {
+            const hasStatic = Object.prototype.hasOwnProperty.call(staticInput, reqField);
+            const hasBinding = Object.prototype.hasOwnProperty.call(bindings, reqField);
+            const hasIncomingEdge = rawEdges.some((e) => e && e.target === id && (!e.targetField || e.targetField === reqField));
+            if (!hasStatic && !hasBinding && !hasIncomingEdge) {
+              warnings.push(`Node "${id}" may be missing required input field "${reqField}" unless supplied via runtime inputs.`);
+            }
+          }
+        }
+      }
+    } else if (kind === 'sub_workflow') {
+      const subId = typeof node.subWorkflowId === 'string' ? node.subWorkflowId.trim() : '';
+      if (!subId) {
+        errors.push(`Sub-workflow node "${id}" requires subWorkflowId.`);
+      } else if (selfWorkflowId && subId === selfWorkflowId) {
+        errors.push(`Sub-workflow node "${id}" creates a direct self-cycle on workflow "${selfWorkflowId}".`);
+      } else if (knownWorkflowsById) {
+        const cycleErr = detectSubworkflowCycle(subId, new Set(selfWorkflowId ? [selfWorkflowId] : []), knownWorkflowsById, 1, maxSubworkflowDepth);
+        if (cycleErr) errors.push(`Sub-workflow node "${id}": ${cycleErr}`);
+      }
+    }
+  }
+
+  const adjacency = new Map();
+  const inDegree = new Map();
+  for (const id of nodeMap.keys()) {
+    adjacency.set(id, []);
+    inDegree.set(id, 0);
+  }
+
+  for (let i = 0; i < rawEdges.length; i += 1) {
+    const edge = rawEdges[i];
+    if (!edge || typeof edge !== 'object' || Array.isArray(edge)) {
+      errors.push(`Edge at index ${i} must be an object.`);
+      continue;
+    }
+    const source = typeof edge.source === 'string' ? edge.source.trim() : '';
+    const target = typeof edge.target === 'string' ? edge.target.trim() : '';
+    if (!source || !target) {
+      errors.push(`Edge at index ${i} requires source and target node IDs.`);
+      continue;
+    }
+    if (!nodeMap.has(source)) {
+      errors.push(`Edge at index ${i} references unknown source node "${source}".`);
+      continue;
+    }
+    if (!nodeMap.has(target)) {
+      errors.push(`Edge at index ${i} references unknown target node "${target}".`);
+      continue;
+    }
+    if (source === target) {
+      errors.push(`Edge at index ${i} creates a self-loop on node "${source}".`);
+      continue;
+    }
+    adjacency.get(source).push(target);
+    inDegree.set(target, (inDegree.get(target) || 0) + 1);
+  }
+
+  for (const [sourceId, targets] of adjacency.entries()) {
+    if (targets.length > maxFanOut) {
+      errors.push(`Node "${sourceId}" exceeds maximum fan-out limit (${maxFanOut}); found ${targets.length} outgoing edges.`);
+    }
+  }
+
+  for (const [id, node] of nodeMap.entries()) {
+    if (node.inputBindings && typeof node.inputBindings === 'object') {
+      for (const [field, binding] of Object.entries(node.inputBindings)) {
+        if (binding && typeof binding === 'object' && typeof binding.fromNode === 'string') {
+          if (!nodeMap.has(binding.fromNode)) {
+            errors.push(`Node "${id}" inputBinding "${field}" references unknown node "${binding.fromNode}".`);
+          }
+        }
+      }
+    }
+  }
+
+  if (definition.outputNodeId && !nodeMap.has(definition.outputNodeId)) {
+    errors.push(`outputNodeId "${definition.outputNodeId}" does not match any node in the workflow.`);
+  }
+
+  const queue = [];
+  for (const [id, deg] of inDegree.entries()) {
+    if (deg === 0) queue.push(id);
+  }
+  const topologicalOrder = [];
+  while (queue.length > 0) {
+    const current = queue.shift();
+    topologicalOrder.push(current);
+    for (const next of adjacency.get(current) || []) {
+      const nextDeg = (inDegree.get(next) || 0) - 1;
+      inDegree.set(next, nextDeg);
+      if (nextDeg === 0) queue.push(next);
+    }
+  }
+
+  if (topologicalOrder.length !== nodeMap.size && nodeMap.size > 0) {
+    errors.push('Workflow graph contains a dependency cycle.');
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    warnings,
+    topologicalOrder,
+    stats: {
+      nodeCount: nodeMap.size,
+      edgeCount: rawEdges.length,
+    },
+  };
+}
+
+function detectSubworkflowCycle(workflowId, visited, knownWorkflowsById, depth, maxDepth) {
+  if (visited.has(workflowId)) {
+    return `Sub-workflow cycle detected involving "${workflowId}".`;
+  }
+  if (depth > maxDepth) {
+    return `Sub-workflow nesting exceeds maximum depth (${maxDepth}).`;
+  }
+  const target = knownWorkflowsById.get(workflowId);
+  if (!target) return null;
+  const def = target.definition || target;
+  const nodes = Array.isArray(def?.nodes) ? def.nodes : [];
+  const nextVisited = new Set(visited);
+  nextVisited.add(workflowId);
+  for (const node of nodes) {
+    if (node?.kind === 'sub_workflow' && typeof node.subWorkflowId === 'string') {
+      const err = detectSubworkflowCycle(node.subWorkflowId, nextVisited, knownWorkflowsById, depth + 1, maxDepth);
+      if (err) return err;
+    }
+  }
+  return null;
+}
+
+export function buildBoundedExecutionReceipt({
+  workflow,
+  run,
+  nodeSummaries = [],
+  finalOutput = undefined,
+  checkpoints = [],
+  failure = null,
+}) {
+  const startedMs = Date.parse(run.startedAt || '');
+  const completedMs = run.completedAt ? Date.parse(run.completedAt) : Date.now();
+  const durationMs = Number.isFinite(startedMs) && Number.isFinite(completedMs)
+    ? Math.max(0, completedMs - startedMs)
+    : 0;
+
+  return {
+    workflowId: workflow.id,
+    runId: run.id,
+    workflowKind: workflow.kind || 'temporary',
+    workflowRevision: run.workflowRevision ?? workflow.revision ?? 1,
+    status: run.status,
+    steps: nodeSummaries.map((step) => ({
+      nodeId: step.nodeId,
+      kind: step.kind,
+      ...(step.capabilityId ? { capabilityId: step.capabilityId } : {}),
+      ...(step.endpointId ? { endpointId: step.endpointId } : {}),
+      status: step.status,
+      durationMs: step.durationMs ?? 0,
+      ...(step.error ? { error: String(step.error).slice(0, 240) } : {}),
+    })),
+    finalOutputSummary: summarizeBoundedValue(finalOutput),
+    checkpoints: checkpoints.map((cp) => ({
+      checkpointId: cp.id,
+      nodeId: cp.nodeId,
+      phase: cp.phase,
+      sizeBytes: cp.sizeBytes ?? 0,
+      truncated: Boolean(cp.truncated),
+      redacted: Boolean(cp.redacted),
+      capturedAt: cp.capturedAt,
+    })),
+    failure: failure
+      ? {
+          nodeId: failure.nodeId || null,
+          code: failure.code || 'NODE_EXECUTION_FAILED',
+          message: String(failure.message || 'Workflow execution failed.').slice(0, 300),
+        }
+      : null,
+    startedAt: run.startedAt,
+    completedAt: run.completedAt,
+    durationMs,
+    expiresAt: workflow.expiresAt ?? null,
+  };
+}
+
+export function adaptLegacyTaskGraphToWorkflow({
+  task,
+  attachedCapabilities = [],
+  scriptNodes = [],
+  evalNodes = [],
+  branchingNodes = [],
+  edges = [],
+}) {
+  const nodes = [];
+  const includedIds = new Set();
+
+  for (const cap of Array.isArray(attachedCapabilities) ? attachedCapabilities : []) {
+    if (!cap || !cap.id) continue;
+    includedIds.add(cap.id);
+    if (cap.kind === 'workflow') {
+      nodes.push({
+        id: cap.id,
+        kind: 'sub_workflow',
+        label: cap.title || cap.slug || cap.id,
+        subWorkflowId: cap.targetId || cap.slug || cap.id,
+      });
+    } else {
+      nodes.push({
+        id: cap.id,
+        kind: 'capability_endpoint',
+        label: cap.title || cap.slug || cap.id,
+        capabilityCategory: cap.capabilityCategory === 'stock' ? 'stock' : 'custom',
+        capabilityId: cap.slug || cap.targetId || cap.id,
+        endpointId: cap.endpointSlug || 'default',
+      });
+    }
+  }
+
+  for (const sc of Array.isArray(scriptNodes) ? scriptNodes : []) {
+    if (!sc || !sc.id) continue;
+    includedIds.add(sc.id);
+    nodes.push({
+      id: sc.id,
+      kind: 'script',
+      label: sc.title || sc.id,
+      code: sc.code || '',
+      language: sc.language || 'javascript',
+    });
+  }
+
+  for (const ev of Array.isArray(evalNodes) ? evalNodes : []) {
+    if (!ev || !ev.id) continue;
+    includedIds.add(ev.id);
+    nodes.push({
+      id: ev.id,
+      kind: 'eval',
+      label: ev.title || 'Task Evaluator Gate',
+      evaluatorScript: ev.evaluatorScript || 'nonempty',
+      expectedValue: ev.expectedValue ?? '',
+    });
+  }
+
+  for (const br of Array.isArray(branchingNodes) ? branchingNodes : []) {
+    if (!br || !br.id) continue;
+    includedIds.add(br.id);
+    nodes.push({
+      id: br.id,
+      kind: 'branch',
+      label: br.title || br.id,
+      branchKind: br.kind || 'single_in_multi_out',
+    });
+  }
+
+  const canonicalEdges = [];
+  for (const edge of Array.isArray(edges) ? edges : []) {
+    if (!edge || !edge.source || !edge.target) continue;
+    if (!includedIds.has(edge.source) || !includedIds.has(edge.target)) continue;
+    if (edge.source === edge.target) continue;
+    canonicalEdges.push({
+      id: edge.id || `${edge.source}->${edge.target}`,
+      source: edge.source,
+      target: edge.target,
+      ...(edge.sourceHandle ? { sourceHandle: edge.sourceHandle } : {}),
+      ...(edge.targetHandle ? { targetHandle: edge.targetHandle } : {}),
+    });
+  }
+
+  return {
+    schemaVersion: 1,
+    kind: 'task',
+    taskId: task?.id || null,
+    name: task?.title || `Task ${task?.id || 'Workflow'}`,
+    description: `Canonical Capability Workflow adapted from Task ${task?.readableKey || task?.id || ''}`.trim(),
+    nodes,
+    edges: canonicalEdges,
   };
 }
