@@ -30,7 +30,7 @@ export function createWorkingBrainSessionService({
       const binding = await getSessionBinding({ principal, sessionId, db });
       return {
         ...buildWorkingBrainSelectionMenu(brains),
-        selected_working_brain_id: binding?.workingBrainId || null,
+        selected_working_brain_id: binding?.workingBrainId || binding?.working_brain_id || null,
       };
     },
 
