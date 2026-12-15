@@ -54,7 +54,14 @@ export function createWorkingBrainSessionService({
         selected_at: new Date().toISOString(),
       };
       await saveSessionBinding({ principal, sessionId, binding, db });
-      return { selected: true, working_brain: brain, session_binding: binding };
+      const compactBrain = (() => {
+        if (!brain || typeof brain !== 'object') return brain;
+        const { definition: _dropDef, distortion, ...rest } = brain;
+        if (!distortion || typeof distortion !== 'object') return rest;
+        const { tagDeltas64: _dropT64, warpPairs: _dropWp, ...compactDistortion } = distortion;
+        return { ...rest, distortion: compactDistortion };
+      })();
+      return { selected: true, working_brain: compactBrain, session_binding: binding };
     },
 
     async resolve({ principal, sessionId, requestedWorkingBrainId = null, db } = {}) {
