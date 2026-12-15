@@ -387,6 +387,7 @@ test('device auto-enrollment: /api/local-workers/enroll/events delivers scoped t
     MCP_SHARED_SUBJECT: 'owner-admin',
     MCP_SHARED_SCOPES: 'atax:read atax:write',
     MCP_OWNER_SUBJECT: 'owner-admin',
+    MCP_TOOL_SURFACE: 'modules',
     __ledgerDb: (() => {
       const handleSessionRpc = createSessionBindingRpcHandler();
       return {
