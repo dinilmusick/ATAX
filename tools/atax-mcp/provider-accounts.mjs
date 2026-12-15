@@ -48,6 +48,8 @@ export function isOwnerPrincipal(env,principal) {
   if (!env || !principal) return false;
   if (principal.authMethod==='shared')
     return !!env.MCP_SHARED_TOKEN_SHA256 && principal.id===String(env.MCP_SHARED_SUBJECT||'atax-mcp-operator');
+  if (principal.authMethod==='deployment_proxy')
+    return typeof env.ATAX_PROXY_SHARED_TOKEN==='string' && env.ATAX_PROXY_SHARED_TOKEN.trim().length>=12 && principal.id===String(env.MCP_SHARED_SUBJECT||'atax-mcp-operator');
   const owner=String(env.MCP_ATAX_OWNER_JWT_SUBJECT||'').trim();
   return principal.authMethod==='jwt' && owner.length>=3 && principal.id===owner;
 }
