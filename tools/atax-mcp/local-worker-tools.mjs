@@ -153,13 +153,23 @@ export const localWorkerTools = [
           maximum: 3600000,
           description: 'Optional per-step timeout in milliseconds (default 900000).',
         },
+        waitMs: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 15000,
+          description: 'Optional milliseconds to wait for quick job completion before returning.',
+        },
       },
-      ['repoUrl', 'repoName', 'steps']
+      ['repoName', 'steps']
     ),
     async (args, _db, principal, ctx) => {
       const store = createLocalWorkerStore(ctx.env, ctx.fetcher);
+      let repoUrl = args.repoUrl;
+      if (!repoUrl && args.repoName) {
+        repoUrl = `https://github.com/dinilmusick/${args.repoName}.git`;
+      }
       const job = await store.submitJob({
-        repoUrl: args.repoUrl,
+        repoUrl,
         repoName: args.repoName,
         ref: args.ref || 'main',
         steps: args.steps,
@@ -168,6 +178,31 @@ export const localWorkerTools = [
         timeoutMs: args.timeoutMs,
         createdBy: principal?.id || 'atax',
       });
+      const waitMs = Math.max(0, Math.min(15000, Number(args.waitMs || 0)));
+      if (waitMs > 0) {
+        const deadline = Date.now() + waitMs;
+        let current = job;
+        while (Date.now() < deadline && !['succeeded', 'failed', 'cancelled'].includes(current?.status)) {
+          await new Promise((r) => setTimeout(r, 400));
+          const latest = await store.getJob(job.job_id);
+          if (latest) current = latest;
+        }
+        if (['succeeded', 'failed', 'cancelled'].includes(current?.status)) {
+          return {
+            providerId: 'local_daemon',
+            jobId: current.job_id,
+            status: current.status,
+            workerId: current.worker_id,
+            preferredWorkerId: current.preferred_worker_id,
+            exitCode: current.exit_code,
+            error: current.error,
+            stepResults: current.step_results || [],
+            logs: Array.isArray(current.logs) ? current.logs.slice(-100) : [],
+            createdAt: current.created_at,
+            finishedAt: current.finished_at,
+          };
+        }
+      }
       return {
         providerId: 'local_daemon',
         jobId: job.job_id,
@@ -196,6 +231,22 @@ export const localWorkerTools = [
           maximum: 400,
           description: 'Maximum number of trailing log chunks to return (default 100).',
         },
+        headLogs: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 400,
+          description: 'Optional number of leading log chunks to return.',
+        },
+        offset: {
+          type: 'integer',
+          minimum: 0,
+          description: 'Optional log chunk offset for pagination.',
+        },
+        step: {
+          type: 'string',
+          maxLength: 80,
+          description: 'Optional step name filter for logs.',
+        },
       },
       ['jobId']
     ),
@@ -203,13 +254,28 @@ export const localWorkerTools = [
       const store = createLocalWorkerStore(ctx.env, ctx.fetcher);
       const job = await store.getJob(args.jobId);
       if (!job) throw Object.assign(new Error('Local worker job not found'), { status: 404 });
-      const tail = args.tailLogs ?? 100;
-      const logs = Array.isArray(job.logs) ? job.logs.slice(-tail) : [];
+      const rawLogs = Array.isArray(job.logs) ? job.logs : [];
+      const filteredLogs = args.step ? rawLogs.filter((l) => l?.step === args.step) : rawLogs;
+      const totalLogChunks = filteredLogs.length;
+      let logs;
+      if (typeof args.offset === 'number' || typeof args.headLogs === 'number') {
+        const start = args.offset ?? 0;
+        const count = args.headLogs ?? 100;
+        logs = filteredLogs.slice(start, start + count);
+      } else {
+        const tail = args.tailLogs ?? 100;
+        logs = filteredLogs.slice(-tail);
+      }
+      const queueDiagnostics = job.status === 'queued' && typeof store.getQueueDiagnostics === 'function'
+        ? await store.getQueueDiagnostics(job)
+        : null;
       return {
         providerId: 'local_daemon',
         jobId: job.job_id,
         status: job.status,
         workerId: job.worker_id,
+        preferredWorkerId: job.preferred_worker_id || null,
+        ...(queueDiagnostics ? { queueDiagnostics } : {}),
         repoName: job.repo_name,
         ref: job.ref,
         exitCode: job.exit_code,
@@ -217,6 +283,11 @@ export const localWorkerTools = [
         cancelRequested: job.cancel_requested,
         stepResults: job.step_results || [],
         logs,
+        logMeta: {
+          totalChunks: totalLogChunks,
+          returnedChunks: logs.length,
+          truncated: logs.length < totalLogChunks,
+        },
         createdAt: job.created_at,
         startedAt: job.started_at,
         finishedAt: job.finished_at,
