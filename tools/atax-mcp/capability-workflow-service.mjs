@@ -1,0 +1,1150 @@
+/**
+ * Canonical Server-Side Capability Workflow Service & Execution Engine.
+ *
+ * Unifies:
+ *  - Stock Capabilities (native ATAX operations) and Custom Capabilities
+ *  - Temporary Workflows (24-hour principal-scoped TTL), Saved Workflows, and Task Workflows
+ *  - Server-side node-to-node dataflow (no client payload relay)
+ *  - Opt-in bounded/redacted node input/output checkpoints
+ *  - Append-only run history with immutable workflow revision snapshots
+ *  - Principal/tenant authorization, schema/cycle/fan-out validation, and deterministic expiry
+ */
+import {
+  DEFAULT_NODE_TIMEOUT_MS,
+  DEFAULT_RUN_TIMEOUT_MS,
+  MAX_CHECKPOINT_BYTES,
+  MAX_SUBWORKFLOW_DEPTH,
+  applyWorkflowEdit,
+  buildBoundedExecutionReceipt,
+  containsEmbeddedCredentials,
+  createSavedWorkflowRecord,
+  createTemporaryWorkflowId,
+  createTemporaryWorkflowRecord,
+  createWorkflowCheckpointRecord,
+  createWorkflowRunRecord,
+  isTemporaryWorkflowExpired,
+  redactSecretFields,
+  validateWorkflowDefinition,
+} from '../../shared/capability-workflow-contract.mjs';
+import {
+  buildStockCapabilityCatalog,
+  resolveStockCapabilityEndpoint,
+} from '../../shared/stock-capabilities.mjs';
+
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+function readPath(root, pathStr) {
+  if (pathStr === undefined || pathStr === null || pathStr === '' || pathStr === '$') return root;
+  const parts = String(pathStr).split('.').filter(Boolean);
+  let cur = root;
+  for (const part of parts) {
+    if (cur === null || cur === undefined || typeof cur !== 'object') return undefined;
+    if (part === '__proto__' || part === 'constructor' || part === 'prototype') return undefined;
+    cur = cur[part];
+  }
+  return cur;
+}
+
+function unwrapInnerResult(response) {
+  if (response?.isError) {
+    const msg = response.content?.find((c) => c.type === 'text')?.text || 'Capability endpoint failed.';
+    const err = new Error(msg);
+    err.code = 'ENDPOINT_ERROR';
+    throw err;
+  }
+  if (response?.structuredContent && Object.prototype.hasOwnProperty.call(response.structuredContent, 'result')) {
+    return response.structuredContent.result;
+  }
+  const textPart = response?.content?.find((c) => c.type === 'text')?.text;
+  if (typeof textPart === 'string') {
+    try {
+      return JSON.parse(textPart);
+    } catch {
+      return textPart;
+    }
+  }
+  return response;
+}
+
+function resolveTemplateValue(value, { inputs, nodeOutputs }) {
+  if (typeof value === 'string') {
+    const exactMatch = value.match(/^\$(inputs|nodes)\.([A-Za-z0-9_.-]+)$/);
+    if (exactMatch) {
+      const [, scope, path] = exactMatch;
+      if (scope === 'inputs') return readPath(inputs, path);
+      const dotIdx = path.indexOf('.');
+      if (dotIdx === -1) return nodeOutputs.get(path);
+      return readPath(nodeOutputs.get(path.slice(0, dotIdx)), path.slice(dotIdx + 1));
+    }
+    if (value.includes('{{') && value.includes('}}')) {
+      return value.replace(/\{\{\s*\$(inputs|nodes)\.([A-Za-z0-9_.-]+)\s*\}\}/g, (_m, scope, path) => {
+        let resolved;
+        if (scope === 'inputs') {
+          resolved = readPath(inputs, path);
+        } else {
+          const dotIdx = path.indexOf('.');
+          resolved = dotIdx === -1
+            ? nodeOutputs.get(path)
+            : readPath(nodeOutputs.get(path.slice(0, dotIdx)), path.slice(dotIdx + 1));
+        }
+        return resolved === undefined || resolved === null ? '' : typeof resolved === 'object' ? JSON.stringify(resolved) : String(resolved);
+      });
+    }
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => resolveTemplateValue(item, { inputs, nodeOutputs }));
+  }
+  if (isObj(value)) {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      out[k] = resolveTemplateValue(v, { inputs, nodeOutputs });
+    }
+    return out;
+  }
+  return value;
+}
+
+function buildNodeInput(node, { edges, inputs, nodeOutputs }) {
+  const staticInput = isObj(node.input) ? resolveTemplateValue(node.input, { inputs, nodeOutputs }) : {};
+  const merged = { ...staticInput };
+
+  // Wire incoming edges directly from upstream node outputs inside the Worker
+  for (const edge of edges) {
+    if (edge.target !== node.id) continue;
+    const upstreamValue = nodeOutputs.get(edge.source);
+    if (upstreamValue === undefined) continue;
+    const extracted = edge.sourceField ? readPath(upstreamValue, edge.sourceField) : upstreamValue;
+    if (edge.targetField) {
+      merged[edge.targetField] = extracted;
+    } else if (isObj(extracted)) {
+      Object.assign(merged, extracted);
+    } else {
+      merged.input = extracted;
+    }
+  }
+
+  // Apply explicit inputBindings ({ fromNode, path } or { fromInput, path })
+  if (isObj(node.inputBindings)) {
+    for (const [targetKey, binding] of Object.entries(node.inputBindings)) {
+      if (isObj(binding)) {
+        if (typeof binding.fromNode === 'string') {
+          merged[targetKey] = readPath(nodeOutputs.get(binding.fromNode), binding.path);
+        } else if (binding.fromInput === true || typeof binding.fromInput === 'string') {
+          const path = typeof binding.fromInput === 'string' ? binding.fromInput : binding.path || targetKey;
+          merged[targetKey] = readPath(inputs, path);
+        }
+      } else if (typeof binding === 'string') {
+        merged[targetKey] = resolveTemplateValue(binding, { inputs, nodeOutputs });
+      }
+    }
+  }
+
+  return merged;
+}
+
+async function withTimeout(promiseFactory, timeoutMs, label) {
+  let timer = null;
+  try {
+    return await Promise.race([
+      Promise.resolve().then(promiseFactory),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error(`${label} timed out after ${timeoutMs}ms.`);
+          err.code = 'EXECUTION_TIMEOUT';
+          reject(err);
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+/**
+ * Principal-scoped persistence adapter supporting Supabase Data API RPCs with
+ * an isolated fallback store for local tests / non-Supabase unit execution.
+ */
+export function createWorkflowPersistenceStore() {
+  const workflows = new Map(); // id -> workflow record
+  const runsByWorkflow = new Map(); // workflowId -> run[]
+  const checkpoints = new Map(); // `${workflowId}::${runId}::${nodeId}::${phase}` -> checkpoint record
+
+  async function tryRpc(db, rpcName, params) {
+    if (!db || typeof db.rpc !== 'function') return { supported: false, value: null };
+    try {
+      const value = await db.rpc(rpcName, params);
+      return { supported: true, value };
+    } catch (err) {
+      // Allow graceful fallback if migration is not yet applied on a test fixture
+      const msg = String(err?.message || '');
+      if (msg.includes('owner authorization') || msg.includes('expired')) {
+        throw err;
+      }
+      return { supported: false, value: null };
+    }
+  }
+
+  return {
+    async saveWorkflow(db, record) {
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_record_upsert_v1', {
+        owner_subject_in: record.ownerId,
+        payload: record,
+      });
+      workflows.set(record.id, JSON.parse(JSON.stringify(record)));
+      return rpcRes.supported && isObj(rpcRes.value) && rpcRes.value.id ? rpcRes.value : record;
+    },
+
+    async getWorkflow(db, { ownerId, workflowId, nowMs = Date.now() }) {
+      const local = workflows.get(workflowId) || null;
+      if (local) {
+        if (local.ownerId !== ownerId) {
+          const err = new Error('Workflow owner authorization failed.');
+          err.code = 'UNAUTHORIZED';
+          throw err;
+        }
+        if (isTemporaryWorkflowExpired(local, nowMs)) {
+          const err = new Error('Temporary workflow has expired (24-hour retention limit).');
+          err.code = 'WORKFLOW_EXPIRED';
+          throw err;
+        }
+        return JSON.parse(JSON.stringify(local));
+      }
+
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_record_get_v1', {
+        owner_subject_in: ownerId,
+        workflow_id_in: workflowId,
+      });
+      if (rpcRes.supported && isObj(rpcRes.value) && rpcRes.value.id) {
+        if (rpcRes.value.ownerId && rpcRes.value.ownerId !== ownerId) {
+          const err = new Error('Workflow owner authorization failed.');
+          err.code = 'UNAUTHORIZED';
+          throw err;
+        }
+        if (isTemporaryWorkflowExpired(rpcRes.value, nowMs)) {
+          const err = new Error('Temporary workflow has expired (24-hour retention limit).');
+          err.code = 'WORKFLOW_EXPIRED';
+          throw err;
+        }
+        return rpcRes.value;
+      }
+      return null;
+    },
+
+    async listWorkflows(db, { ownerId, kind = null, limit = 50, nowMs = Date.now() }) {
+      const merged = new Map();
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_history_list_v1', {
+        owner_subject_in: ownerId,
+        kind_in: kind,
+        limit_in: limit,
+      });
+      if (rpcRes.supported && Array.isArray(rpcRes.value)) {
+        for (const row of rpcRes.value) {
+          if (row?.id && (!row.ownerId || row.ownerId === ownerId) && !isTemporaryWorkflowExpired(row, nowMs)) {
+            merged.set(row.id, row);
+          }
+        }
+      }
+      for (const wf of workflows.values()) {
+        if (wf.ownerId !== ownerId) continue;
+        if (kind && wf.kind !== kind) continue;
+        if (isTemporaryWorkflowExpired(wf, nowMs)) continue;
+        merged.set(wf.id, {
+          id: wf.id,
+          kind: wf.kind,
+          ownerId: wf.ownerId,
+          taskId: wf.taskId ?? null,
+          slug: wf.slug ?? null,
+          name: wf.definition?.name || wf.name || wf.id,
+          description: wf.definition?.description || wf.description || '',
+          revision: wf.revision,
+          status: wf.status,
+          lastRunId: wf.lastRunId ?? null,
+          createdAt: wf.createdAt,
+          updatedAt: wf.updatedAt,
+          expiresAt: wf.expiresAt ?? null,
+        });
+      }
+      return Array.from(merged.values())
+        .sort((a, b) => Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || ''))
+        .slice(0, limit);
+    },
+
+    async recordRun(db, run) {
+      await tryRpc(db, 'atax_mcp_workflow_run_record_v1', {
+        owner_subject_in: run.ownerId,
+        payload: run,
+      });
+      const existing = runsByWorkflow.get(run.workflowId) || [];
+      existing.unshift(JSON.parse(JSON.stringify(run)));
+      runsByWorkflow.set(run.workflowId, existing);
+      const wf = workflows.get(run.workflowId);
+      if (wf) {
+        wf.status = run.status;
+        wf.lastRunId = run.id;
+        wf.updatedAt = run.completedAt || run.updatedAt;
+      }
+      return run;
+    },
+
+    async listRuns(db, { ownerId, workflowId, limit = 25, nowMs = Date.now() }) {
+      const wf = await this.getWorkflow(db, { ownerId, workflowId, nowMs });
+      if (!wf) return [];
+      const localRuns = (runsByWorkflow.get(workflowId) || []).filter((r) => r.ownerId === ownerId);
+      if (localRuns.length > 0) {
+        return localRuns.slice(0, limit).map((r) => ({
+          id: r.id,
+          workflowId: r.workflowId,
+          workflowRevision: r.workflowRevision,
+          status: r.status,
+          durationMs: r.durationMs ?? 0,
+          startedAt: r.startedAt,
+          completedAt: r.completedAt,
+          stepCount: Array.isArray(r.nodeSummaries) ? r.nodeSummaries.length : 0,
+          failure: r.failure ?? null,
+        }));
+      }
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_runs_list_v1', {
+        owner_subject_in: ownerId,
+        workflow_id_in: workflowId,
+        limit_in: limit,
+      });
+      if (rpcRes.supported && Array.isArray(rpcRes.value)) {
+        return rpcRes.value;
+      }
+      return [];
+    },
+
+    async saveCheckpoint(db, cp) {
+      await tryRpc(db, 'atax_mcp_workflow_checkpoint_put_v1', {
+        owner_subject_in: cp.ownerId,
+        payload: cp,
+      });
+      const key = `${cp.workflowId}::${cp.runId}::${cp.nodeId}::${cp.phase}`;
+      checkpoints.set(key, JSON.parse(JSON.stringify(cp)));
+      return cp;
+    },
+
+    async getCheckpoint(db, { ownerId, workflowId, runId, nodeId, phase, nowMs = Date.now() }) {
+      // Enforce principal ownership + 24h expiry via parent workflow first
+      const wf = await this.getWorkflow(db, { ownerId, workflowId, nowMs });
+      if (!wf) {
+        const err = new Error('Workflow not found.');
+        err.code = 'NOT_FOUND';
+        throw err;
+      }
+      const key = `${workflowId}::${runId}::${nodeId}::${phase}`;
+      const local = checkpoints.get(key) || null;
+      if (local) {
+        if (local.ownerId && local.ownerId !== ownerId) {
+          const err = new Error('Checkpoint owner authorization failed.');
+          err.code = 'UNAUTHORIZED';
+          throw err;
+        }
+        return JSON.parse(JSON.stringify(local));
+      }
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_checkpoint_get_v1', {
+        owner_subject_in: ownerId,
+        workflow_id_in: workflowId,
+        run_id_in: runId,
+        node_id_in: nodeId,
+        phase_in: phase,
+      });
+      if (rpcRes.supported && isObj(rpcRes.value) && rpcRes.value.id) {
+        return rpcRes.value;
+      }
+      return null;
+    },
+
+    async cleanupExpired(db, { ownerId = null, nowMs = Date.now() } = {}) {
+      let deletedLocal = 0;
+      for (const [id, wf] of workflows.entries()) {
+        if (ownerId && wf.ownerId !== ownerId) continue;
+        if (isTemporaryWorkflowExpired(wf, nowMs)) {
+          workflows.delete(id);
+          runsByWorkflow.delete(id);
+          for (const cpKey of checkpoints.keys()) {
+            if (cpKey.startsWith(`${id}::`)) checkpoints.delete(cpKey);
+          }
+          deletedLocal += 1;
+        }
+      }
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_cleanup_expired_v1', {
+        owner_subject_in: ownerId,
+      });
+      const deletedRemote = rpcRes.supported && typeof rpcRes.value?.deletedWorkflows === 'number'
+        ? rpcRes.value.deletedWorkflows
+        : 0;
+      return {
+        deletedWorkflows: Math.max(deletedLocal, deletedRemote),
+        cleanedAt: new Date(nowMs).toISOString(),
+      };
+    },
+
+    // Snapshot for UI dashboard routes
+    listAllActiveForOwner(ownerId, nowMs = Date.now()) {
+      const items = [];
+      for (const wf of workflows.values()) {
+        if (ownerId && wf.ownerId !== ownerId) continue;
+        if (isTemporaryWorkflowExpired(wf, nowMs)) continue;
+        const runs = (runsByWorkflow.get(wf.id) || []).filter((r) => !ownerId || r.ownerId === ownerId);
+        items.push({
+          ...wf,
+          runs: runs.slice(0, 10),
+        });
+      }
+      return items.sort((a, b) => Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || ''));
+    },
+  };
+}
+
+export const defaultWorkflowPersistenceStore = createWorkflowPersistenceStore();
+
+/**
+ * Creates a complete Unified Capability Workflow service bound to the Worker's
+ * Stock Capability registry, Custom Capability resolver, and persistence store.
+ */
+export function createCapabilityWorkflowService({
+  getTools = () => [],
+  invokeTool = async () => {
+    throw new Error('Internal capability tool invoker not configured.');
+  },
+  invokeCustomEndpoint = null,
+  listCustomCapabilities = null,
+  canUseScope = () => true,
+  store = defaultWorkflowPersistenceStore,
+} = {}) {
+  async function loadCustomCapabilities({ db, principal, query = null }) {
+    if (typeof listCustomCapabilities === 'function') {
+      const items = await listCustomCapabilities({ db, principal, query });
+      return Array.isArray(items) ? items : [];
+    }
+    if (!db || typeof db.rpc !== 'function') return [];
+    try {
+      const rows = await db.rpc('atax_mcp_capabilities_search_v1', {
+        query_in: query || null,
+        limit_in: 100,
+      });
+      if (!Array.isArray(rows)) return [];
+      return rows.map((row) => ({
+        id: row.id || row.slug,
+        slug: row.slug || row.id,
+        category: 'custom',
+        name: row.name || row.slug,
+        description: String(row.description || '').slice(0, 280),
+        status: row.status || 'active',
+        endpoints: Array.isArray(row.endpoints)
+          ? row.endpoints.map((ep) => ({
+              id: ep.id || ep.slug,
+              slug: ep.slug || ep.id,
+              capabilityId: row.id || row.slug,
+              capabilitySlug: row.slug || row.id,
+              category: 'custom',
+              name: ep.name || ep.slug,
+              description: String(ep.description || '').slice(0, 280),
+              scope: ep.scope || 'atax:write',
+              sideEffect: ep.side_effect || ep.sideEffect || 'write',
+              confirmationRequired: Boolean(ep.confirmation_required ?? ep.confirmationRequired),
+              status: ep.status || row.status || 'active',
+              executionKind: ep.execution_kind || ep.executionKind || 'api',
+              inputSchema: ep.input_schema || ep.inputSchema || { type: 'object', properties: {} },
+              outputSchema: ep.output_schema || ep.outputSchema || { type: 'object' },
+            }))
+          : [],
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  async function buildEndpointResolver({ db, principal }) {
+    const tools = getTools();
+    const stockCatalog = buildStockCapabilityCatalog({ tools, principal, canUseScope });
+    const customCatalog = await loadCustomCapabilities({ db, principal });
+
+    const customByKey = new Map();
+    for (const cap of customCatalog) {
+      if (cap.id) customByKey.set(cap.id, cap);
+      if (cap.slug) customByKey.set(cap.slug, cap);
+    }
+
+    return ({ category, capabilityId, endpointId }) => {
+      if (category === 'stock') {
+        const found = resolveStockCapabilityEndpoint({
+          tools,
+          capabilityId,
+          endpointId,
+          principal,
+          canUseScope,
+        });
+        return found ? found.endpoint : null;
+      }
+      if (category === 'custom') {
+        const cap = customByKey.get(capabilityId);
+        if (!cap) return null;
+        const ep = (cap.endpoints || []).find((e) => e.id === endpointId || e.slug === endpointId);
+        if (!ep) return null;
+        return { ...ep, status: ep.status || cap.status || 'active' };
+      }
+      return null;
+    };
+  }
+
+  async function discoverCapabilities({ db, principal, category = 'all', query = '', capabilityId = null }) {
+    const q = String(query || '').trim().toLowerCase();
+    const wantStock = category === 'all' || category === 'stock';
+    const wantCustom = category === 'all' || category === 'custom';
+
+    const stock = wantStock
+      ? buildStockCapabilityCatalog({ tools: getTools(), principal, canUseScope })
+      : [];
+    const custom = wantCustom
+      ? await loadCustomCapabilities({ db, principal, query: q || null })
+      : [];
+
+    let combined = [...stock, ...custom];
+    if (capabilityId) {
+      const target = String(capabilityId).trim();
+      combined = combined.filter((c) => c.id === target || c.slug === target);
+    }
+    if (q) {
+      combined = combined
+        .map((cap) => {
+          const capMatches = `${cap.name} ${cap.slug} ${cap.description}`.toLowerCase().includes(q);
+          const matchingEndpoints = (cap.endpoints || []).filter((ep) =>
+            `${ep.name} ${ep.slug} ${ep.description}`.toLowerCase().includes(q)
+          );
+          if (capMatches) return cap;
+          if (matchingEndpoints.length > 0) return { ...cap, endpoints: matchingEndpoints, endpointCount: matchingEndpoints.length };
+          return null;
+        })
+        .filter(Boolean);
+    }
+
+    // Compact metadata by default; include full inputSchema when capabilityId is targeted
+    const includeFullSchemas = Boolean(capabilityId);
+    return {
+      categories: ['stock', 'custom'],
+      count: combined.length,
+      capabilities: combined.map((cap) => ({
+        id: cap.id,
+        slug: cap.slug,
+        category: cap.category,
+        name: cap.name,
+        description: cap.description,
+        status: cap.status || 'active',
+        endpointCount: (cap.endpoints || []).length,
+        endpoints: (cap.endpoints || []).map((ep) => ({
+          id: ep.id,
+          slug: ep.slug,
+          name: ep.name,
+          description: ep.description,
+          sideEffect: ep.sideEffect,
+          confirmationRequired: Boolean(ep.confirmationRequired),
+          scope: ep.scope,
+          ...(includeFullSchemas
+            ? { inputSchema: ep.inputSchema, outputSchema: ep.outputSchema }
+            : { inputKeys: Object.keys(ep.inputSchema?.properties || {}) }),
+        })),
+      })),
+    };
+  }
+
+  async function composeWorkflow({
+    db,
+    principal,
+    definition,
+    kind = 'temporary',
+    name = null,
+    description = null,
+    taskId = null,
+    nowMs = Date.now(),
+  }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+    const normalizedDef = {
+      schemaVersion: 1,
+      ...definition,
+      ...(name ? { name } : {}),
+      ...(description !== null && description !== undefined ? { description } : {}),
+      ...(taskId ? { taskId } : {}),
+    };
+
+    const endpointResolver = await buildEndpointResolver({ db, principal });
+    const validation = validateWorkflowDefinition(normalizedDef, { endpointResolver });
+    if (!validation.valid) {
+      const err = new Error(`Invalid workflow definition: ${validation.errors.join(' ')}`);
+      err.code = 'VALIDATION_FAILED';
+      err.validation = validation;
+      throw err;
+    }
+
+    const baseRecord = kind === 'saved'
+      ? createSavedWorkflowRecord({ ownerId: principal.id, definition: normalizedDef, nowMs })
+      : createTemporaryWorkflowRecord({ ownerId: principal.id, definition: normalizedDef, nowMs });
+
+    const record = {
+      ...baseRecord,
+      kind,
+      name: normalizedDef.name || baseRecord.id,
+      description: normalizedDef.description || '',
+      ...(taskId ? { taskId } : {}),
+    };
+
+    const persisted = await store.saveWorkflow(db, record);
+    return {
+      workflowId: persisted.id,
+      kind: persisted.kind,
+      name: persisted.name || normalizedDef.name || persisted.id,
+      revision: persisted.revision,
+      status: persisted.status,
+      nodeCount: validation.stats.nodeCount,
+      edgeCount: validation.stats.edgeCount,
+      warnings: validation.warnings,
+      createdAt: persisted.createdAt,
+      expiresAt: persisted.expiresAt ?? null,
+    };
+  }
+
+  async function validateWorkflow({ db, principal, workflowId = null, definition = null, nowMs = Date.now() }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+    let targetDef = definition;
+    let selfId = workflowId;
+    if (workflowId && !definition) {
+      const existing = await store.getWorkflow(db, { ownerId: principal.id, workflowId, nowMs });
+      if (!existing) throw new Error(`Workflow "${workflowId}" not found.`);
+      targetDef = existing.definition;
+      selfId = existing.id;
+    }
+    const endpointResolver = await buildEndpointResolver({ db, principal });
+    const allOwned = await store.listWorkflows(db, { ownerId: principal.id, limit: 100, nowMs });
+    const knownMap = new Map();
+    for (const item of allOwned) {
+      const full = await store.getWorkflow(db, { ownerId: principal.id, workflowId: item.id, nowMs }).catch(() => null);
+      if (full) knownMap.set(full.id, full);
+    }
+    return validateWorkflowDefinition(targetDef, {
+      endpointResolver,
+      knownWorkflowsById: knownMap,
+      selfWorkflowId: selfId,
+    });
+  }
+
+  async function executeWorkflow({
+    db,
+    principal,
+    env = {},
+    fetcher = globalThis.fetch,
+    workflowId = null,
+    definition = null,
+    inputs = {},
+    confirmed = false,
+    timeoutMs = DEFAULT_RUN_TIMEOUT_MS,
+    nowMs = Date.now(),
+    context = {},
+    _depth = 0,
+    _visitedSubworkflows = new Set(),
+  }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+    if (_depth > MAX_SUBWORKFLOW_DEPTH) {
+      throw new Error(`Sub-workflow nesting exceeded maximum depth (${MAX_SUBWORKFLOW_DEPTH}).`);
+    }
+
+    let workflow;
+    if (workflowId) {
+      workflow = await store.getWorkflow(db, { ownerId: principal.id, workflowId, nowMs });
+      if (!workflow) {
+        const err = new Error(`Workflow "${workflowId}" not found.`);
+        err.code = 'NOT_FOUND';
+        throw err;
+      }
+    } else if (definition) {
+      const composed = await composeWorkflow({ db, principal, definition, kind: 'temporary', nowMs });
+      workflow = await store.getWorkflow(db, { ownerId: principal.id, workflowId: composed.workflowId, nowMs });
+    } else {
+      throw new Error('Either workflowId or definition is required to execute a workflow.');
+    }
+
+    if (isTemporaryWorkflowExpired(workflow, nowMs)) {
+      const err = new Error('Temporary workflow has expired (24-hour retention limit).');
+      err.code = 'WORKFLOW_EXPIRED';
+      throw err;
+    }
+    if (workflow.ownerId !== principal.id) {
+      const err = new Error('Workflow owner authorization failed.');
+      err.code = 'UNAUTHORIZED';
+      throw err;
+    }
+
+    const endpointResolver = await buildEndpointResolver({ db, principal });
+    const validation = validateWorkflowDefinition(workflow.definition, {
+      endpointResolver,
+      selfWorkflowId: workflow.id,
+    });
+    if (!validation.valid) {
+      const err = new Error(`Workflow validation failed: ${validation.errors.join(' ')}`);
+      err.code = 'VALIDATION_FAILED';
+      err.validation = validation;
+      throw err;
+    }
+
+    const run = createWorkflowRunRecord({ workflow, ownerId: principal.id, nowMs });
+    run.status = 'running';
+
+    const nodes = workflow.definition.nodes || [];
+    const edges = workflow.definition.edges || [];
+    const nodeById = new Map(nodes.map((n) => [n.id, n]));
+    const nodeOutputs = new Map();
+    const nodeSummaries = [];
+    const recordedCheckpoints = [];
+    const runStartMs = Date.now();
+    const effectiveRunTimeout = Math.min(Math.max(Number(timeoutMs) || DEFAULT_RUN_TIMEOUT_MS, 500), 300_000);
+
+    let failure = null;
+    let finalStatus = 'completed';
+
+    for (const nodeId of validation.topologicalOrder) {
+      const elapsed = Date.now() - runStartMs;
+      if (elapsed > effectiveRunTimeout) {
+        finalStatus = 'failed';
+        failure = {
+          nodeId,
+          code: 'RUN_TIMEOUT',
+          message: `Workflow run exceeded timeout (${effectiveRunTimeout}ms).`,
+        };
+        break;
+      }
+
+      const node = nodeById.get(nodeId);
+      const kind = node.kind || 'capability_endpoint';
+      const nodeInput = buildNodeInput(node, { edges, inputs, nodeOutputs });
+      const nodeStart = Date.now();
+
+      // Opt-in input checkpoint
+      if (node.checkpoints?.input === true) {
+        const cp = createWorkflowCheckpointRecord({
+          workflowId: workflow.id,
+          runId: run.id,
+          nodeId: node.id,
+          phase: 'input',
+          payload: nodeInput,
+          ownerId: principal.id,
+          maxBytes: node.checkpoints.maxBytes || MAX_CHECKPOINT_BYTES,
+          nowMs: Date.now(),
+        });
+        await store.saveCheckpoint(db, cp);
+        recordedCheckpoints.push(cp);
+      }
+
+      try {
+        let output;
+        const nodeTimeout = Math.min(
+          Number(node.timeoutMs) || DEFAULT_NODE_TIMEOUT_MS,
+          Math.max(250, effectiveRunTimeout - (Date.now() - runStartMs))
+        );
+
+        if (kind === 'capability_endpoint') {
+          const category = node.capabilityCategory || node.category || 'stock';
+          const resolved = endpointResolver({
+            category,
+            capabilityId: node.capabilityId,
+            endpointId: node.endpointId,
+          });
+          if (!resolved) {
+            const err = new Error(`Unknown ${category} capability endpoint "${node.capabilityId}/${node.endpointId}".`);
+            err.code = 'ENDPOINT_NOT_FOUND';
+            throw err;
+          }
+          if (resolved.status && resolved.status !== 'active') {
+            const err = new Error(`Capability endpoint "${node.capabilityId}/${node.endpointId}" is not active.`);
+            err.code = 'CAPABILITY_INACTIVE';
+            throw err;
+          }
+          if (resolved.scope && !canUseScope(principal, resolved.scope)) {
+            const err = new Error(`Principal not authorized for endpoint scope "${resolved.scope}".`);
+            err.code = 'SCOPE_DENIED';
+            throw err;
+          }
+          if (resolved.confirmationRequired && !confirmed && node.confirmed !== true) {
+            finalStatus = 'blocked';
+            failure = {
+              nodeId: node.id,
+              code: 'CONFIRMATION_REQUIRED',
+              message: `Endpoint "${node.capabilityId}/${node.endpointId}" requires explicit confirmation before executing side effects.`,
+            };
+            nodeSummaries.push({
+              nodeId: node.id,
+              kind,
+              capabilityId: node.capabilityId,
+              endpointId: node.endpointId,
+              status: 'blocked',
+              durationMs: Date.now() - nodeStart,
+              error: failure.message,
+            });
+            break;
+          }
+
+          if (category === 'stock') {
+            output = await withTimeout(async () => {
+              const rawRes = await invokeTool(
+                resolved.id,
+                nodeInput,
+                principal,
+                env,
+                fetcher,
+                {
+                  skipEnvelope: true,
+                  internalWorkflowExecution: true,
+                  workflowId: workflow.id,
+                  runId: run.id,
+                  nodeId: node.id,
+                  sessionId: context.sessionId || null,
+                  clientSessionId: context.clientSessionId || null,
+                  executionCtx: context.executionCtx || null,
+                }
+              );
+              return unwrapInnerResult(rawRes);
+            }, nodeTimeout, `Stock endpoint ${node.capabilityId}/${node.endpointId}`);
+          } else {
+            // Custom capability endpoint execution
+            output = await withTimeout(async () => {
+              if (typeof invokeCustomEndpoint === 'function') {
+                return await invokeCustomEndpoint({
+                  capabilityId: node.capabilityId,
+                  endpointId: node.endpointId,
+                  endpoint: resolved,
+                  input: nodeInput,
+                  principal,
+                  db,
+                  env,
+                  fetcher,
+                  confirmed: Boolean(confirmed || node.confirmed),
+                });
+              }
+              const rawRes = await invokeTool(
+                'atax_capability_endpoint_invoke',
+                {
+                  capability: node.capabilityId,
+                  endpoint: node.endpointId,
+                  input: nodeInput,
+                  confirmed: Boolean(confirmed || node.confirmed),
+                },
+                principal,
+                env,
+                fetcher,
+                {
+                  skipEnvelope: true,
+                  internalWorkflowExecution: true,
+                  workflowId: workflow.id,
+                  runId: run.id,
+                  nodeId: node.id,
+                  sessionId: context.sessionId || null,
+                  clientSessionId: context.clientSessionId || null,
+                  executionCtx: context.executionCtx || null,
+                }
+              );
+              return unwrapInnerResult(rawRes);
+            }, nodeTimeout, `Custom endpoint ${node.capabilityId}/${node.endpointId}`);
+          }
+        } else if (kind === 'sub_workflow') {
+          if (_visitedSubworkflows.has(node.subWorkflowId) || node.subWorkflowId === workflow.id) {
+            const err = new Error(`Sub-workflow cycle detected on "${node.subWorkflowId}".`);
+            err.code = 'SUBWORKFLOW_CYCLE';
+            throw err;
+          }
+          const nextVisited = new Set(_visitedSubworkflows);
+          nextVisited.add(workflow.id);
+          const subReceipt = await executeWorkflow({
+            db,
+            principal,
+            env,
+            fetcher,
+            workflowId: node.subWorkflowId,
+            inputs: nodeInput,
+            confirmed,
+            timeoutMs: nodeTimeout,
+            nowMs: Date.now(),
+            context,
+            _depth: _depth + 1,
+            _visitedSubworkflows: nextVisited,
+          });
+          if (subReceipt.status !== 'completed') {
+            const err = new Error(subReceipt.failure?.message || `Sub-workflow "${node.subWorkflowId}" ended with status ${subReceipt.status}.`);
+            err.code = subReceipt.failure?.code || 'SUBWORKFLOW_FAILED';
+            throw err;
+          }
+          output = subReceipt.finalOutputSummary;
+        } else if (kind === 'branch') {
+          const field = node.conditionField ? readPath(nodeInput, node.conditionField) : nodeInput;
+          const passed = node.equals !== undefined ? field === node.equals : Boolean(field);
+          output = { passed, value: field, branch: passed ? 'true' : 'false' };
+        } else if (kind === 'eval') {
+          const value = node.field ? readPath(nodeInput, node.field) : nodeInput;
+          const passed = node.expectedValue !== undefined && node.expectedValue !== ''
+            ? String(value ?? '') === String(node.expectedValue)
+            : value !== null && value !== undefined && value !== '' && value !== false;
+          if (!passed) {
+            const err = new Error(`Eval gate "${node.label || node.id}" did not pass.`);
+            err.code = 'EVAL_FAILED';
+            throw err;
+          }
+          output = { passed: true, value };
+        } else if (kind === 'script') {
+          // Pure declarative transform for server-side workflow nodes
+          output = nodeInput;
+        }
+
+        nodeOutputs.set(node.id, output);
+
+        // Opt-in output checkpoint
+        if (node.checkpoints?.output === true) {
+          const cp = createWorkflowCheckpointRecord({
+            workflowId: workflow.id,
+            runId: run.id,
+            nodeId: node.id,
+            phase: 'output',
+            payload: output,
+            ownerId: principal.id,
+            maxBytes: node.checkpoints.maxBytes || MAX_CHECKPOINT_BYTES,
+            nowMs: Date.now(),
+          });
+          await store.saveCheckpoint(db, cp);
+          recordedCheckpoints.push(cp);
+        }
+
+        nodeSummaries.push({
+          nodeId: node.id,
+          kind,
+          ...(node.capabilityId ? { capabilityId: node.capabilityId } : {}),
+          ...(node.endpointId ? { endpointId: node.endpointId } : {}),
+          status: 'completed',
+          durationMs: Date.now() - nodeStart,
+        });
+      } catch (err) {
+        finalStatus = 'failed';
+        const safeMsg = redactSecretFields(String(err?.message || 'Node execution failed.'));
+        failure = {
+          nodeId: node.id,
+          code: err?.code || 'NODE_EXECUTION_FAILED',
+          message: safeMsg,
+        };
+        nodeSummaries.push({
+          nodeId: node.id,
+          kind,
+          ...(node.capabilityId ? { capabilityId: node.capabilityId } : {}),
+          ...(node.endpointId ? { endpointId: node.endpointId } : {}),
+          status: 'failed',
+          durationMs: Date.now() - nodeStart,
+          error: safeMsg,
+        });
+        break;
+      }
+    }
+
+    const completedIso = new Date(Math.max(nowMs, Date.now())).toISOString();
+    const terminalNodeId = workflow.definition.outputNodeId
+      || validation.topologicalOrder[validation.topologicalOrder.length - 1];
+    const finalOutput = finalStatus === 'completed' ? nodeOutputs.get(terminalNodeId) : null;
+
+    run.status = finalStatus;
+    run.completedAt = completedIso;
+    run.updatedAt = completedIso;
+    run.nodeSummaries = nodeSummaries;
+    run.failure = failure;
+    run.durationMs = Math.max(0, Date.now() - runStartMs);
+
+    const receipt = buildBoundedExecutionReceipt({
+      workflow,
+      run,
+      nodeSummaries,
+      finalOutput,
+      checkpoints: recordedCheckpoints,
+      failure,
+    });
+    run.finalOutputSummary = receipt.finalOutputSummary;
+
+    await store.recordRun(db, run);
+    return receipt;
+  }
+
+  async function inspectWorkflow({ db, principal, workflowId, nowMs = Date.now() }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+    const wf = await store.getWorkflow(db, { ownerId: principal.id, workflowId, nowMs });
+    if (!wf) {
+      const err = new Error(`Workflow "${workflowId}" not found.`);
+      err.code = 'NOT_FOUND';
+      throw err;
+    }
+    const runs = await store.listRuns(db, { ownerId: principal.id, workflowId: wf.id, nowMs });
+    return {
+      workflowId: wf.id,
+      kind: wf.kind,
+      name: wf.definition?.name || wf.name || wf.id,
+      description: wf.definition?.description || wf.description || '',
+      revision: wf.revision,
+      status: wf.status,
+      definition: wf.definition,
+      runs,
+      createdAt: wf.createdAt,
+      updatedAt: wf.updatedAt,
+      expiresAt: wf.expiresAt ?? null,
+    };
+  }
+
+  async function editWorkflow({ db, principal, workflowId, patch, nowMs = Date.now() }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+    const existing = await store.getWorkflow(db, { ownerId: principal.id, workflowId, nowMs });
+    if (!existing) {
+      const err = new Error(`Workflow "${workflowId}" not found.`);
+      err.code = 'NOT_FOUND';
+      throw err;
+    }
+    const updated = applyWorkflowEdit({ workflow: existing, ownerId: principal.id, patch, nowMs });
+    if (containsEmbeddedCredentials(updated.definition)) {
+      const err = new Error('Edited workflow definition must not embed raw credentials.');
+      err.code = 'VALIDATION_FAILED';
+      throw err;
+    }
+    const endpointResolver = await buildEndpointResolver({ db, principal });
+    const validation = validateWorkflowDefinition(updated.definition, {
+      endpointResolver,
+      selfWorkflowId: updated.id,
+    });
+    if (!validation.valid) {
+      const err = new Error(`Edited workflow validation failed: ${validation.errors.join(' ')}`);
+      err.code = 'VALIDATION_FAILED';
+      err.validation = validation;
+      throw err;
+    }
+    const persisted = await store.saveWorkflow(db, {
+      ...updated,
+      name: updated.definition?.name || updated.name || updated.id,
+      description: updated.definition?.description || updated.description || '',
+    });
+    return {
+      workflowId: persisted.id,
+      kind: persisted.kind,
+      revision: persisted.revision,
+      status: persisted.status,
+      updatedAt: persisted.updatedAt,
+      expiresAt: persisted.expiresAt ?? null,
+      warnings: validation.warnings,
+    };
+  }
+
+  async function rerunWorkflow(params) {
+    if (!params.workflowId) throw new Error('workflowId is required to rerun a workflow.');
+    return executeWorkflow(params);
+  }
+
+  async function getCheckpoint({ db, principal, workflowId, runId, nodeId, phase, nowMs = Date.now() }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+    if (!workflowId || !runId || !nodeId || (phase !== 'input' && phase !== 'output')) {
+      throw new Error('workflowId, runId, nodeId, and phase (input | output) are required.');
+    }
+    const cp = await store.getCheckpoint(db, {
+      ownerId: principal.id,
+      workflowId,
+      runId,
+      nodeId,
+      phase,
+      nowMs,
+    });
+    if (!cp) {
+      const err = new Error(`Checkpoint not found for (${workflowId}, ${runId}, ${nodeId}, ${phase}).`);
+      err.code = 'CHECKPOINT_NOT_FOUND';
+      throw err;
+    }
+    return {
+      checkpointId: cp.id,
+      workflowId: cp.workflowId,
+      runId: cp.runId,
+      nodeId: cp.nodeId,
+      phase: cp.phase,
+      payload: cp.payload,
+      sizeBytes: cp.sizeBytes,
+      truncated: Boolean(cp.truncated),
+      redacted: Boolean(cp.redacted),
+      capturedAt: cp.capturedAt,
+    };
+  }
+
+  async function listWorkflowHistory({ db, principal, kind = null, limit = 50, nowMs = Date.now() }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+    const workflows = await store.listWorkflows(db, {
+      ownerId: principal.id,
+      kind,
+      limit,
+      nowMs,
+    });
+    return {
+      count: workflows.length,
+      workflows,
+    };
+  }
+
+  async function saveWorkflow({ db, principal, workflowId, name = null, description = null, slug = null, nowMs = Date.now() }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+    const source = await store.getWorkflow(db, { ownerId: principal.id, workflowId, nowMs });
+    if (!source) {
+      const err = new Error(`Workflow "${workflowId}" not found.`);
+      err.code = 'NOT_FOUND';
+      throw err;
+    }
+    const promotedDef = {
+      ...source.definition,
+      ...(name ? { name } : {}),
+      ...(description !== null && description !== undefined ? { description } : {}),
+      ...(slug ? { slug } : {}),
+      promotedFromWorkflowId: source.id,
+    };
+    const endpointResolver = await buildEndpointResolver({ db, principal });
+    const validation = validateWorkflowDefinition(promotedDef, { endpointResolver });
+    if (!validation.valid) {
+      const err = new Error(`Cannot save invalid workflow: ${validation.errors.join(' ')}`);
+      err.code = 'VALIDATION_FAILED';
+      throw err;
+    }
+    const saved = createSavedWorkflowRecord({
+      ownerId: principal.id,
+      definition: promotedDef,
+      slug,
+      nowMs,
+      idFactory: createTemporaryWorkflowId,
+    });
+    const persisted = await store.saveWorkflow(db, {
+      ...saved,
+      name: promotedDef.name || saved.id,
+      description: promotedDef.description || '',
+    });
+    return {
+      workflowId: persisted.id,
+      promotedFromWorkflowId: source.id,
+      kind: 'saved',
+      name: persisted.name || promotedDef.name || persisted.id,
+      slug: persisted.slug ?? null,
+      revision: persisted.revision,
+      createdAt: persisted.createdAt,
+      expiresAt: null,
+    };
+  }
+
+  async function cleanupExpiredWorkflows({ db, principal, nowMs = Date.now() }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+    return store.cleanupExpired(db, { ownerId: principal.id, nowMs });
+  }
+
+  return {
+    store,
+    discoverCapabilities,
+    composeWorkflow,
+    validateWorkflow,
+    executeWorkflow,
+    inspectWorkflow,
+    editWorkflow,
+    rerunWorkflow,
+    getCheckpoint,
+    listWorkflowHistory,
+    saveWorkflow,
+    cleanupExpiredWorkflows,
+  };
+}

@@ -33,6 +33,8 @@ import {requestOrchestrationTool, requestCommitTool} from './request-orchestrati
 import {attachContextRef, createActionContextRef} from './context-contract.mjs';
 import {registerActionContext} from './context-service.mjs';
 import {createModuleTools} from './module-tools.mjs';
+import {createCapabilityWorkflowService} from './capability-workflow-service.mjs';
+import {createCapabilityWorkflowTools, WORKFLOW_SURFACE_ALLOWED_TOOLS} from './capability-workflow-tools.mjs';
 import {createWorkingBrainSessionService} from './working-brain-session-service.mjs';
 import {WorkingBrainSessionError} from '../../shared/working-brain-session-contract.mjs';
 import {createWorkingBrainSessionTools} from './working-brain-session-tools.mjs';
@@ -922,13 +924,35 @@ async function runCall(name,args,principal,env,fetcher,options={}){
     };
   }
 }
+const capabilityWorkflowService = createCapabilityWorkflowService({
+  getTools: () => TOOLS,
+  invokeTool: runCall,
+  canUseScope: (principal, scope) => allowedScope(principal, scope),
+});
+const CAPABILITY_WORKFLOW_TOOLS = createCapabilityWorkflowTools(capabilityWorkflowService);
+for (const wfTool of CAPABILITY_WORKFLOW_TOOLS) {
+  const existingIdx = TOOLS.findIndex((t) => t.name === wfTool.name);
+  if (existingIdx >= 0) TOOLS[existingIdx] = wfTool;
+  else TOOLS.push(wfTool);
+  byName.set(wfTool.name, wfTool);
+}
+
+const WORKFLOW_SURFACE_ALLOWSET = new Set(WORKFLOW_SURFACE_ALLOWED_TOOLS);
+const UNIFIED_WORKFLOW_SURFACE_TOOLS = TOOLS.filter((entry) => WORKFLOW_SURFACE_ALLOWSET.has(entry.name));
+
 const MODULE_TOOLS = createModuleTools({
   tools: TOOLS,
   invokeTool: runCall,
   canUseScope: (principal, scope) => allowedScope(principal, scope),
 });
 for (const moduleTool of MODULE_TOOLS) byName.set(moduleTool.name, moduleTool);
+function isWorkflowOnlySurface(env) {
+  return env?.MCP_TOOL_SURFACE === 'workflows' || env?.MCP_WORKFLOW_ONLY_EXECUTION === 'true';
+}
 function activePublicTools(env) {
+  if (isWorkflowOnlySurface(env)) {
+    return UNIFIED_WORKFLOW_SURFACE_TOOLS;
+  }
   if (env?.MCP_TOOL_SURFACE === 'legacy') {
     return TOOLS.filter((entry) => !['atax_agents_spawn', 'atax_admin_sweep'].includes(entry.name));
   }
@@ -952,7 +976,18 @@ async function routeRpc(msg,principal,env,fetcher,ctx=null,rpcOptions={}){
   if(msg.method==='tools/call'){
     if(typeof params.name!=='string')return err(id,-32602,'Missing tool name');
     const callable = activePublicTools(env).some((entry) => entry.name === params.name);
-    if(!callable)return ok(id,{isError:true,content:[{type:'text',text:'Unknown tool'}]});
+    if(!callable){
+      if(isWorkflowOnlySurface(env)){
+        return ok(id,{
+          isError:true,
+          content:[{
+            type:'text',
+            text:'WORKFLOW_ONLY_EXECUTION_REQUIRED: Direct isolated capability or legacy module execution is disabled on the unified Capability Workflow surface. Discover capabilities with atax_capabilities_discover and execute them via atax_workflow_compose + atax_workflow_execute.',
+          }],
+        });
+      }
+      return ok(id,{isError:true,content:[{type:'text',text:'Unknown tool'}]});
+    }
     return ok(id,await runCall(params.name,params.arguments??{},principal,env,fetcher,{execCtx:ctx,executionCtx:ctx,sessionId:rpcOptions?.sessionId||null,clientSessionId:rpcOptions?.sessionId||null}));
   }
   if(msg.method==='resources/list')return ok(id,{resources:canonicalOwner(principal,env)?resourceDefs:[]});

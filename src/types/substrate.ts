@@ -1262,9 +1262,12 @@ export interface CapabilityMcpExportRecord {
   enabled: boolean;
 }
 
+export type CapabilityCategory = 'stock' | 'custom';
+
 export interface CapabilityRecord {
   id: string;
   slug: string;
+  category?: CapabilityCategory;
   name: string;
   description: string;
   status: string;
@@ -1290,9 +1293,61 @@ export interface WorkflowDefinition {
   id: string;
   name: string;
   description: string;
-  status: 'draft' | 'active' | 'archived';
+  kind?: 'temporary' | 'saved' | 'task';
+  revision?: number;
+  status: 'draft' | 'active' | 'archived' | 'queued' | 'running' | 'completed' | 'failed' | 'blocked' | 'expired';
+  lastRunId?: string | null;
+  expiresAt?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface WorkflowRunNodeSummary {
+  nodeId: string;
+  kind: string;
+  capabilityId?: string;
+  endpointId?: string;
+  status: string;
+  durationMs: number;
+  error?: string;
+}
+
+export interface WorkflowCheckpointRef {
+  checkpointId: string;
+  nodeId: string;
+  phase: 'input' | 'output';
+  sizeBytes: number;
+  truncated: boolean;
+  redacted: boolean;
+  capturedAt: string;
+}
+
+export interface WorkflowRunSummary {
+  id: string;
+  workflowId: string;
+  workflowRevision: number;
+  status: string;
+  durationMs: number;
+  startedAt: string;
+  completedAt: string | null;
+  nodeSummaries?: WorkflowRunNodeSummary[];
+  checkpoints?: WorkflowCheckpointRef[];
+  failure?: { nodeId?: string | null; code?: string; message?: string } | null;
+}
+
+export interface TemporaryWorkflowSummary {
+  id: string;
+  kind: 'temporary' | 'saved' | 'task';
+  name: string;
+  description: string;
+  revision: number;
+  status: string;
+  lastRunId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string | null;
+  runs?: WorkflowRunSummary[];
+  definition?: Record<string, unknown>;
 }
 
 export interface WorkflowCapabilityNodeItem {

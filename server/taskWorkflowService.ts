@@ -1,4 +1,5 @@
 import {
+  compileTaskToCanonicalWorkflow,
   executeTaskWorkflow,
   type CapabilityExecutorFn,
   type WorkflowExecutorFn,
@@ -64,6 +65,15 @@ export interface CompactTaskWorkflowExecutionSummary {
   failedNodeId: string | null;
   error: string | null;
   compiledJs: string;
+  canonicalWorkflow: {
+    schemaVersion: number;
+    kind: string;
+    taskId: string | null;
+    name: string;
+    description: string;
+    nodes: unknown[];
+    edges: unknown[];
+  };
 }
 
 export function hasStoredTaskWorkflow(taskId: string): boolean {
@@ -153,14 +163,14 @@ export async function executeStoredTaskWorkflow(
     });
   }
 
-  const runResult = await executeTaskWorkflow({
+  const graphInput = {
     task: {
       id: taskId,
       readableKey: params.readableKey || `TASK-${taskId.slice(0, 8)}`,
       title: params.taskTitle || `Task ${taskId}`,
       status: 'active',
       evalScript: params.evalScript || '',
-      outputType: 'any',
+      outputType: 'any' as const,
     },
     scopeKey,
     checklistNodeId: getTaskChecklistNodeId(taskId),
@@ -177,7 +187,9 @@ export async function executeStoredTaskWorkflow(
     workflowExecutor: params.workflowExecutor,
     capabilityEndpointsBySlug: params.capabilityEndpointsBySlug,
     timeoutMs: params.timeoutMs,
-  });
+  };
+  const canonicalWorkflow = compileTaskToCanonicalWorkflow(graphInput);
+  const runResult = await executeTaskWorkflow(graphInput);
 
   visualStore.recordTaskWorkflowRunInStore(runResult, params.actorLabel || 'agent-workflow-runner');
   if (!params.skipRemoteSync) {
@@ -210,5 +222,6 @@ export async function executeStoredTaskWorkflow(
     failedNodeId: failedStep?.failedNodeId ?? null,
     error: runResult.error ?? null,
     compiledJs: runResult.compiledJs,
+    canonicalWorkflow,
   };
 }

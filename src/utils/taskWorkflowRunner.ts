@@ -17,6 +17,7 @@ import type {
 import { evaluateEvalNode, parseTypedHandle } from './executionProjection';
 import { assembleFieldsToJson, extractFieldPreviewValue, parseFieldHandleRole } from './graphFields';
 import { executeSandboxedScriptAsync, formatScriptValue } from './scriptEngine';
+import { adaptLegacyTaskGraphToWorkflow } from '../../shared/capability-workflow-contract.mjs';
 
 export interface CapabilityExecutionContext {
   capabilitySlug: string;
@@ -1064,4 +1065,19 @@ export async function executeTaskWorkflow(
     compiledJs,
     error: stepResults.find((s) => s.error)?.error || (taskEvalResult?.status === 'fail' ? taskEvalResult.reason : null),
   };
+}
+
+/**
+ * Converts a Task visual graph into the canonical Capability Workflow definition
+ * so Tasks share the exact same workflow schema as temporary and saved workflows.
+ */
+export function compileTaskToCanonicalWorkflow(input: TaskWorkflowGraphInput) {
+  return adaptLegacyTaskGraphToWorkflow({
+    task: input.task,
+    attachedCapabilities: input.attachedCapabilities,
+    scriptNodes: input.scriptNodes,
+    evalNodes: input.evalNodes,
+    branchingNodes: input.branchingNodes,
+    edges: input.edges,
+  });
 }

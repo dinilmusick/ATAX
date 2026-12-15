@@ -1,3 +1,4 @@
+import { defaultWorkflowPersistenceStore } from './tools/atax-mcp/capability-workflow-service.mjs';
 import express from 'express';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -861,6 +862,42 @@ app.post('/api/substrate/workflows', async (req, res) => {
     res.status(201).json({ workflow });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create workflow.' });
+  }
+});
+
+app.get('/api/substrate/workflows/temporary', async (_req, res) => {
+  const workflows = defaultWorkflowPersistenceStore
+    .listAllActiveForOwner(null)
+    .filter((wf: { kind?: string }) => wf.kind === 'temporary');
+  res.json({ workflows, count: workflows.length, retentionHours: 24 });
+});
+
+app.get('/api/substrate/workflows/temporary/:id/runs/:runId/checkpoints/:nodeId/:phase', async (req, res) => {
+  try {
+    const workflowId = decodeURIComponent(req.params.id);
+    const runId = decodeURIComponent(req.params.runId);
+    const nodeId = decodeURIComponent(req.params.nodeId);
+    const phase = decodeURIComponent(req.params.phase);
+    const active = defaultWorkflowPersistenceStore.listAllActiveForOwner(null);
+    const target = active.find((w: { id: string }) => w.id === workflowId);
+    if (!target) {
+      res.status(404).json({ error: 'Temporary workflow not found or expired.' });
+      return;
+    }
+    const checkpoint = await defaultWorkflowPersistenceStore.getCheckpoint(null, {
+      ownerId: target.ownerId,
+      workflowId,
+      runId,
+      nodeId,
+      phase,
+    });
+    if (!checkpoint) {
+      res.status(404).json({ error: 'Checkpoint not found.' });
+      return;
+    }
+    res.json({ checkpoint });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to fetch checkpoint.' });
   }
 });
 

@@ -16,6 +16,7 @@ import {
   type TargetedHandoffTriggerPayload,
 } from './server/agentHandoffRunner';
 import { executeStoredTaskWorkflow } from './server/taskWorkflowService.ts';
+import { defaultWorkflowPersistenceStore } from './tools/atax-mcp/capability-workflow-service.mjs';
 import { inspectSupabaseConnection, createVaultService } from './server/supabaseVault.ts';
 import { handleConsentApi, renderConsentPage } from './server/oauthConsent.ts';
 import { renderWorkerPairPage } from './server/workerPairPage.ts';
@@ -506,6 +507,35 @@ export function createDashboardWorker(
         const typedEnv = env as Record<string, string | undefined>;
         await hydrateVisualStateFromSupabase(typedEnv);
         await hydrateWorkflowRecordsFromSupabase(typedEnv);
+        if (url.pathname === '/api/substrate/workflows/temporary' && request.method === 'GET') {
+          const workflows = defaultWorkflowPersistenceStore
+            .listAllActiveForOwner(null)
+            .filter((wf: { kind?: string }) => wf.kind === 'temporary');
+          return json({ workflows, count: workflows.length, retentionHours: 24 });
+        }
+        const tempCpMatch = /^\/api\/substrate\/workflows\/temporary\/([^/]+)\/runs\/([^/]+)\/checkpoints\/([^/]+)\/(input|output)$/.exec(url.pathname);
+        if (tempCpMatch && request.method === 'GET') {
+          try {
+            const [, rawWfId, rawRunId, rawNodeId, phase] = tempCpMatch;
+            const workflowId = decodeURIComponent(rawWfId);
+            const runId = decodeURIComponent(rawRunId);
+            const nodeId = decodeURIComponent(rawNodeId);
+            const active = defaultWorkflowPersistenceStore.listAllActiveForOwner(null);
+            const target = active.find((w: { id: string }) => w.id === workflowId);
+            if (!target) return json({ error: 'Temporary workflow not found or expired.' }, 404);
+            const checkpoint = await defaultWorkflowPersistenceStore.getCheckpoint(null, {
+              ownerId: target.ownerId,
+              workflowId,
+              runId,
+              nodeId,
+              phase,
+            });
+            if (!checkpoint) return json({ error: 'Checkpoint not found.' }, 404);
+            return json({ checkpoint });
+          } catch (err) {
+            return json({ error: err instanceof Error ? err.message : 'Unable to fetch checkpoint.' }, 400);
+          }
+        }
         if (url.pathname === '/api/substrate/workflows' && request.method === 'GET') {
           const workflows = listWorkflows();
           return json({ workflows, count: workflows.length });
