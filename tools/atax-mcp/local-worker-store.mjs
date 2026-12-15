@@ -390,6 +390,48 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
       return Array.isArray(rows) ? rows[0] : job;
     },
 
+    async getQueueDiagnostics(job) {
+      if (!job || job.status !== 'queued') return null;
+      const targetWorker = job.preferred_worker_id || null;
+      if (!cfg) {
+        const queued = Array.from(mem.jobs.values())
+          .filter((j) => j.status === 'queued' && (!targetWorker || !j.preferred_worker_id || j.preferred_worker_id === targetWorker))
+          .sort((a, b) => a.created_at.localeCompare(b.created_at));
+        const pos = queued.findIndex((j) => j.job_id === job.job_id);
+        const running = Array.from(mem.jobs.values()).find((j) => j.status === 'running' && (!targetWorker || j.worker_id === targetWorker)) || null;
+        return {
+          assignedWorkerId: targetWorker,
+          queuePosition: pos >= 0 ? pos + 1 : 1,
+          blockingJobId: running?.job_id || null,
+          blockingRepoName: running?.repo_name || null,
+        };
+      }
+      try {
+        const qRows = await sbRequest(
+          cfg,
+          fetcher,
+          `atax_local_worker_jobs?select=job_id,preferred_worker_id,created_at&status=eq.queued&order=created_at.asc&limit=50`
+        );
+        const queued = (Array.isArray(qRows) ? qRows : []).filter(
+          (j) => !targetWorker || !j.preferred_worker_id || j.preferred_worker_id === targetWorker
+        );
+        const pos = queued.findIndex((j) => j.job_id === job.job_id);
+        const rFilter = targetWorker
+          ? `status=eq.running&worker_id=eq.${encodeURIComponent(targetWorker)}&limit=1`
+          : `status=eq.running&limit=1`;
+        const rRows = await sbRequest(cfg, fetcher, `atax_local_worker_jobs?select=job_id,worker_id,repo_name&${rFilter}`);
+        const running = Array.isArray(rRows) && rRows.length > 0 ? rRows[0] : null;
+        return {
+          assignedWorkerId: running?.worker_id || targetWorker,
+          queuePosition: pos >= 0 ? pos + 1 : 1,
+          blockingJobId: running?.job_id || null,
+          blockingRepoName: running?.repo_name || null,
+        };
+      } catch {
+        return { assignedWorkerId: targetWorker, queuePosition: null, blockingJobId: null, blockingRepoName: null };
+      }
+    },
+
     async getJob(jobId) {
       if (!cfg) return mem.jobs.get(jobId) || null;
       const rows = await sbRequest(
