@@ -15,6 +15,7 @@ const POOL_WORKFLOW = [
   '    inputs:',
   '      request_id: { required: true, type: string }',
   '      mode: { required: false, default: direct, type: string }',
+  '      runner_os: { required: false, default: ubuntu-latest, type: string }',
   '',
   'concurrency:',
   '  group: fmrl-pool-${{ github.repository }}',
@@ -26,26 +27,23 @@ const POOL_WORKFLOW = [
   '',
   'jobs:',
   '  ci:',
-  '    runs-on: ubuntu-latest',
+  "    runs-on: ${{ inputs.runner_os == 'macos-15' && 'macos-15' || 'ubuntu-latest' }}",
   '    timeout-minutes: 60',
   '    env:',
-  '      FMRL_EXECUTION_MODE: ${{ secrets.FMRL_EXECUTION_MODE }}',
+  '      FMRL_RUN_CONFIG: ${{ secrets.FMRL_RUN_CONFIG }}',
   '    steps:',
   '      - name: Verify secret-bound private identity and exact commit',
-  '        env:',
-  '          TARGET_REPOSITORY: ${{ secrets.FMRL_TARGET_REPOSITORY }}',
-  '          TARGET_REF: ${{ secrets.FMRL_TARGET_REF }}',
   '        shell: bash',
   '        run: |',
   '          set -euo pipefail',
+  "          node -e 'const c=JSON.parse(process.env.FMRL_RUN_CONFIG||\"{}\"); const fs=require(\"fs\"); fs.appendFileSync(process.env.GITHUB_ENV, \"TARGET_REPOSITORY=\"+(c.repository||\"\")+\"\\nTARGET_REF=\"+(c.ref||\"\")+\"\\nFMRL_EXECUTION_MODE=\"+(c.mode||\"direct\")+\"\\nTARGET_EVENT=\"+(c.event||\"push\")+\"\\nTARGET_WORKFLOW=\"+(c.workflow||\"\")+\"\\n\");'",
+  '          source "$GITHUB_ENV" || true',
   '          [[ "$TARGET_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]',
   '          [[ "$TARGET_REF" =~ ^[0-9a-f]{40}$ ]]',
   '          [[ "$FMRL_EXECUTION_MODE" =~ ^(direct|workflow)$ ]]',
   '      - name: Clone exact private target at runtime',
   '        env:',
   '          FMRL_PRIVATE_REPO_TOKEN: ${{ secrets.FMRL_PRIVATE_REPO_TOKEN }}',
-  '          TARGET_REPOSITORY: ${{ secrets.FMRL_TARGET_REPOSITORY }}',
-  '          TARGET_REF: ${{ secrets.FMRL_TARGET_REF }}',
   '        shell: bash',
   '        run: |',
   '          set -euo pipefail',
@@ -103,9 +101,6 @@ const POOL_WORKFLOW = [
   '          exit "$status"',
   '      - name: Execute requested target workflow',
   "        if: env.FMRL_EXECUTION_MODE == 'workflow'",
-  '        env:',
-  '          TARGET_EVENT: ${{ secrets.FMRL_TARGET_EVENT }}',
-  '          TARGET_WORKFLOW: ${{ secrets.FMRL_TARGET_WORKFLOW }}',
   '        shell: bash',
   '        run: |',
   '          set -euo pipefail',
@@ -206,14 +201,15 @@ async function putFile(fetcher, repository, path, content, token, message) {
   });
 }
 
-async function putSecret(fetcher, repository, token, name, value) {
-  const key = await gh(fetcher, API + '/repos/' + repository + '/actions/secrets/public-key', token);
+async function putSecret(fetcher, repository, token, name, value, cachedKey = null) {
+  const key = cachedKey || await gh(fetcher, API + '/repos/' + repository + '/actions/secrets/public-key', token);
   const publicKey = Uint8Array.from(atob(key.key), (c) => c.charCodeAt(0));
   const encrypted = nacl.seal(new TextEncoder().encode(String(value)), publicKey);
   await gh(fetcher, API + '/repos/' + repository + '/actions/secrets/' + encodeURIComponent(name), token, 'PUT', {
     encrypted_value: btoa(String.fromCharCode(...encrypted)),
     key_id: key.key_id,
   });
+  return key;
 }
 
 function poolName(alias) {
@@ -269,9 +265,33 @@ export async function ensureGithubFmrlPool({
   }
 
   if (leased?.status === 'busy') {
-    throw new Error(
-      `FMRL workspace ${leased.repository_full_name} is currently leased by active run ${leased.active_run_id}; refusing concurrent mutation.`
-    );
+    const staleCheckTs = Date.parse(leased.updated_at || leased.leased_at || '');
+    const isStaleAge = Number.isFinite(staleCheckTs) && (Date.now() - staleCheckTs) > 5 * 60 * 1000;
+    let recovered = false;
+    if (isStaleAge && leased.pool_id && leased.active_run_id) {
+      try {
+        const existingRun = await db.rpc('atax_fmrl_run_get_v1', { request_id_in: leased.active_run_id });
+        if (!existingRun) {
+          const released = await db.rpc('atax_fmrl_pool_release_v1', {
+            pool_id_in: leased.pool_id,
+            request_id_in: leased.active_run_id,
+            outcome_in: 'cancelled',
+            checkout_cleaned_in: true,
+          });
+          if (released?.status === 'active' || released?.status === 'idle') {
+            const reLeased = await db.rpc('atax_fmrl_pool_lease_v1', leaseParams);
+            if (reLeased?.status === 'active') {
+              return reLeased;
+            }
+          }
+        }
+      } catch {}
+    }
+    if (!recovered) {
+      throw new Error(
+        `FMRL workspace ${leased.repository_full_name} is currently leased by active run ${leased.active_run_id}; refusing concurrent mutation.`
+      );
+    }
   }
 
   if (
@@ -388,18 +408,16 @@ export async function configureGithubFmrlRun({
   if (pool.source_repository && pool.source_repository.toLowerCase() !== repository.toLowerCase()) {
     throw new Error('Refusing to configure FMRL run: pool is bound to a different source repository');
   }
-  const values = [
-    ['FMRL_TARGET_REPOSITORY', repository],
-    ['FMRL_TARGET_REF', ref],
-    ['FMRL_TARGET_EVENT', event || 'push'],
-    ['FMRL_TARGET_WORKFLOW', workflow || ''],
-    ['FMRL_EXECUTION_MODE', mode || 'direct'],
-    ['FMRL_TARGET_BRANCH', branch || ''],
-    ['FMRL_REQUEST_ID', requestId],
-  ];
-  for (const item of values) {
-    await secretWriter(fetcher, pool.repository_full_name, selected.token, item[0], item[1]);
-  }
+  const runConfig = JSON.stringify({
+    repository,
+    ref,
+    event: event || 'push',
+    workflow: workflow || '',
+    mode: mode || 'direct',
+    branch: branch || '',
+    request_id: requestId,
+  });
+  await secretWriter(fetcher, pool.repository_full_name, selected.token, 'FMRL_RUN_CONFIG', runConfig);
   return db.rpc('atax_fmrl_run_register_v1', {
     request_id_in: requestId,
     pool_id_in: pool.pool_id,
