@@ -314,7 +314,12 @@ export function createDashboardWorker(
           request.method === 'POST' &&
           getVisualStateUpdatedAt() !== beforeUpdatedAt
         ) {
-          await persistVisualStateToSupabase(typedEnv);
+          const persistCtx = ctx as { waitUntil?: (promise: Promise<unknown>) => void } | undefined;
+          if (persistCtx && typeof persistCtx.waitUntil === 'function') {
+            persistCtx.waitUntil(persistVisualStateToSupabase(typedEnv).catch(() => undefined));
+          } else {
+            await persistVisualStateToSupabase(typedEnv);
+          }
         }
         return response;
       }
