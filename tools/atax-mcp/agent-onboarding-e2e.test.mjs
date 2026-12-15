@@ -16,6 +16,7 @@ const BASE_ENV = {
   MCP_SHARED_TOKEN_SHA256: createHash('sha256').update(TEST_TOKEN).digest('hex'),
   MCP_SHARED_SUBJECT: 'external-chatgpt-agent',
   MCP_SHARED_SCOPES: 'atax:read atax:write atax:verify',
+  MCP_TOOL_SURFACE: 'modules',
 };
 
 function makeMockFetcher(fixture) {
