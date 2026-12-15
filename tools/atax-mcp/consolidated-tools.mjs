@@ -429,7 +429,7 @@ export function createConsolidatedTools({ tools, invokeTool, canUseScope }) {
           proxy_configured: false,
           deployment: { deployment_id: target.deployment_id, app_url: target.app_url },
           reason: 'deployment_proxy_token_not_configured',
-          note: 'Configure the ATAX_PROXY_SHARED_TOKEN or ATAX_DEPLOYMENT_TOKENS worker secret to let this deployment call other deployments. Rotate tokens via `wrangler secret put`.',
+          note: 'Configure ATAX_PROXY_SHARED_TOKEN or ATAX_DEPLOYMENT_TOKENS in canonical Supabase settings (atax_private.mcp_server_settings via atax_mcp_set_settings_v1) to let deployments call each other. Cloudflare Workers only require ATAX_SUPABASE_URL and ATAX_SUPABASE_SECRET_KEY.',
           handoff_spec: {
             transport: 'https_mcp_jsonrpc',
             url: `${baseUrl}/mcp`,
