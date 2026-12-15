@@ -991,6 +991,7 @@ test('CANONICAL_RPC_ALLOWLIST includes all 4 continuity RPCs and tools preserve 
     MCP_SHARED_TOKEN_SHA256: testTokenSha,
     MCP_SHARED_SUBJECT: 'mcp-principal-1',
     MCP_SHARED_SCOPES: scopes,
+    MCP_TOOL_SURFACE: 'modules',
     MCP_ALLOWED_ORIGINS: 'https://client.example',
   });
 
