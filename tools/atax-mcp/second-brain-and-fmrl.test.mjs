@@ -23,6 +23,7 @@ const env = {
   MCP_SHARED_TOKEN_SHA256: tokenSha,
   MCP_SHARED_SUBJECT: 'second-brain-tester',
   MCP_SHARED_SCOPES: 'atax:read atax:write atax:github:read atax:cloudflare:read',
+  MCP_TOOL_SURFACE: 'modules',
   GH_KEY_ALPHA: 'test-fixture-gh-a',
   GH_KEY_BETA: 'test-fixture-gh-b',
   CIRCLECI_KEY_MAIN: 'test-fixture-ci',
