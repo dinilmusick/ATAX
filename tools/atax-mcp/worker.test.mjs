@@ -39,9 +39,11 @@ function testLedger(fetcher){
   return {
     rpc:async (name,params={})=>{
       if(name==='atax_working_brain_session_get_v1') {
+        if(String(params.session_id_in).startsWith('oauth-')) assert.equal(params.owner_subject_in,'test-canonical-owner');
         return sessionBindings.get(`${params.owner_subject_in}::${params.session_id_in}`) || null;
       }
       if(name==='atax_working_brain_session_select_v1'){
+        if(String(params.session_id_in).startsWith('oauth-')) assert.equal(params.owner_subject_in,'test-canonical-owner');
         const binding={principal_id:params.owner_subject_in,session_id:params.session_id_in,working_brain_id:params.working_brain_id_in,selected_at:new Date().toISOString()};
         sessionBindings.set(`${params.owner_subject_in}::${params.session_id_in}`,binding);
         return binding;
@@ -273,7 +275,7 @@ test('JWKS bearer validation verifies RSA signature, issuer, audience, expiry an
   })).json();
   assert.equal(headerlessSelection.result.isError,undefined);
   assert.equal(headerlessSelection.result.structuredContent.result.selected,true);
-  assert.equal(headerlessSelection.result.structuredContent.result.session_binding.principal_id,'test-canonical-owner');
+  assert.equal(headerlessSelection.result.structuredContent.result.session_binding.principal_id,'test-jwks-user');
   const headerlessOptions2=await(await headerlessCall('atax_session_brain_options')).json();
   assert.equal(headerlessOptions2.result.structuredContent.result.selected_working_brain_id,
     headerlessSelection.result.structuredContent.result.working_brain.id);
