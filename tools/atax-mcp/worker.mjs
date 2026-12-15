@@ -289,7 +289,7 @@ const TOOLS = [...computeTools, ...ataxRemoteTools, ...localWorkerTools, ...appR
   tool('atax_skill_get', 'Fetch the current published canonical instructions of a skill', 'atax:read', one('read skill',{slug:S.text('Skill slug',120)}, ['slug']), (a,db) => db.skill(a.slug)),
 ];
 function principalSubject(principal) {
-  return principal?.id || principal?.subject || principal?.sub || null;
+  return principal?.ownerSubject || principal?.id || principal?.subject || principal?.sub || null;
 }
 async function requireSessionRpc(db, operation, args) {
   if (!db || typeof db.rpc !== 'function') {
@@ -458,7 +458,7 @@ async function authenticate(request,env, fetcher=fetch, jwksCache=null){
       if(!/^[\w.@:-]{3,120}$/.test(id))throw new Error('Invalid configured subject');
       const rawClientId=String(request.headers.get('x-atax-client-id')||'').trim();
       const clientId=/^[A-Za-z0-9_.:-]{1,120}$/.test(rawClientId)?rawClientId:'';
-      return {id,clientId,authMethod:'shared',scopes:new Set(String(env.MCP_SHARED_SCOPES||'atax:read').split(/\s+/))};
+      return {id,ownerSubject:String(env.MCP_OWNER_SUBJECT||id).trim(),clientId,authMethod:'shared',scopes:new Set(String(env.MCP_SHARED_SCOPES||'atax:read').split(/\s+/))};
     }
   }
   if(!env.MCP_AUTH_JWKS_URL||!env.MCP_AUTH_ISSUER||!env.MCP_AUTH_AUDIENCE)return null;
@@ -507,7 +507,12 @@ async function authenticate(request,env, fetcher=fetch, jwksCache=null){
   // ATAX cares about authorized work, not which app supplies the external agent.
   // Per-task claim tokens enforce ownership without naming Claude or Gemini.
   const clientId=typeof claims.client_id==='string'&&claims.client_id?claims.client_id:(typeof claims.azp==='string'?claims.azp:'');
-  return {id:claims.sub,clientId,authMethod:'jwt',scopes};
+  const pinnedOwnerSubject=String(env.MCP_ATAX_OWNER_JWT_SUBJECT||'').trim();
+  const canonicalOwnerSubject=String(env.MCP_OWNER_SUBJECT||'').trim();
+  // Keep the verified OAuth `sub` as principal.id for authentication and scope checks.
+  // Database ownership uses the distinct canonical ATAX instance owner configured in Supabase.
+  const ownerSubject=claims.sub===pinnedOwnerSubject&&canonicalOwnerSubject?canonicalOwnerSubject:claims.sub;
+  return {id:claims.sub,ownerSubject,clientId,authMethod:'jwt',scopes};
 }
 function allowedOrigin(req, env){
   const origin=req.headers.get('origin'); if(!origin)return true;
