@@ -467,14 +467,6 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
       recommendedNextCalls: [],
     };
   }
-  if (!working && !META_OPS.has(String(toolName || ''))) {
-    return {
-      modality: 'workspace_selection',
-      systemNotice: 'No Working Brain is bound to this MCP session. Select one before using Brain-scoped operations; do not fall back to a global or default Working Brain.',
-      recommendedNextCalls: [{ tool: 'atax_session_brain_options', reason: 'List eligible Working Brains so the client can select the best existing workspace.' }],
-    };
-  }
-
   // 1. Failure / Error / Blocked path (always prioritized so agents record dead-ends)
   if (failure.failed && toolName !== 'atax_domain_space_record_failure' && toolName !== 'atax_compute_pr_verify') {
     return {
