@@ -290,7 +290,9 @@ test('Cortex context-push engine matches task signals to Long-Term Brains and in
     },
   );
   assert.equal(wrapped._guidance.modality, 'pr_functional_verification');
-  assert.ok(wrapped._cortex, '_cortex should be pushed on every response');
+  assert.ok(wrapped._cortex, '_cortex should be pushed for task-relevant operations with a selected Working Brain');
+  assert.equal(wrapped._cortex.availableWorkingBrains, undefined, 'ordinary responses must not repeat the full Working Brain catalogue');
+  assert.equal(wrapped._cortex.availableLongTermBrains, undefined, 'ordinary responses must not repeat the full Long-Term Brain catalogue');
   assert.equal(wrapped._cortex.recommendedBrainsToMount[0].brainId, 'brain-audio');
   assert.equal(wrapped._cortex.recommendedBrainsToMount[0].suggestedCall.operation, 'atax_visual_brain_working_mount');
   assert.ok(wrapped._cortex.workflowHints.some((h: string) => h.includes('atax_compute_pr_verify')));
@@ -501,4 +503,38 @@ test('64D Auto-Mount Brain Router: resonance auto-mount, guardrail trigger, atte
     deleteBrain(botanyBrain.id);
     deleteBrain(pinnedBrain.id);
   }
+});
+
+
+test('MCP bootstrap and discovery guidance stays context-light until a Working Brain is selected', async () => {
+  const { withPreemptiveGuidance } = (await import('../tools/atax-mcp/preemptive-guidance.mjs')) as unknown as { withPreemptiveGuidance: (...a: any[]) => any };
+  const unselectedState = {
+    workingBrain: null,
+    workingBrains: [{ id: 'wb-a', name: 'Workspace A' }, { id: 'wb-b', name: 'Workspace B' }],
+    brains: [{ id: 'brain-a', name: 'Unrelated Brain', tags: ['unrelated'] }],
+    workingBrainSelectionRequired: true,
+  };
+
+  const options = withPreemptiveGuidance(
+    'atax_session_brain_options', {}, { options: [{ id: 'wb-a', name: 'Workspace A' }] },
+    { cortexState: unselectedState },
+  );
+  assert.equal(options._cortex, null, 'the explicit options response is the only place the catalogue should be returned');
+  assert.equal(options._guidance.modality, 'workspace_selection');
+  assert.deepEqual(options._guidance.recommendedNextCalls, [], 'options guidance must not trigger unrelated viewport hydration');
+
+  const selection = withPreemptiveGuidance(
+    'atax_session_brain_select', { working_brain_id: 'wb-a' }, { selected: true },
+    { cortexState: { ...unselectedState, workingBrain: { id: 'wb-a', name: 'Workspace A', scopeKey: 'visions:working:wb-a', mounts: [], masks: [] } } },
+  );
+  assert.equal(selection._cortex, null, 'selection confirms binding but does not hydrate Brain context');
+  assert.equal(selection._guidance.modality, 'conversation');
+  assert.deepEqual(selection._guidance.recommendedNextCalls, [], 'selection must not automatically inspect the viewport');
+
+  const unselectedCall = withPreemptiveGuidance(
+    'atax_visual_brain_viewport_get', {}, {}, { cortexState: unselectedState },
+  );
+  assert.equal(unselectedCall._cortex, null, 'unselected sessions must not receive Brain catalogue/context pushes');
+  assert.equal(unselectedCall._guidance.modality, 'workspace_selection');
+  assert.equal(unselectedCall._guidance.recommendedNextCalls[0].tool, 'atax_session_brain_options');
 });
