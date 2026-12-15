@@ -1248,11 +1248,6 @@ export function createHandler(fetcher=DEFAULT_FETCHER,configLoader=loadMcpRuntim
         if(bootstrapEnv?.__ataxAgentBridge&&typeof bootstrapEnv.__ataxAgentBridge==='object')env.__ataxAgentBridge=bootstrapEnv.__ataxAgentBridge;
         if(bootstrapEnv?.AI&&typeof bootstrapEnv.AI.run==='function')env.AI=bootstrapEnv.AI;
         if(typeof bootstrapEnv?.__appOrigin==='string'&&bootstrapEnv.__appOrigin)env.__appOrigin=bootstrapEnv.__appOrigin;
-        for(const passthroughKey of ['ATAX_PROXY_SHARED_TOKEN','ATAX_DEPLOYMENT_TOKENS','MCP_TOOL_SURFACE']){
-          if(!env[passthroughKey]&&typeof bootstrapEnv?.[passthroughKey]==='string'&&bootstrapEnv[passthroughKey].trim()){
-            env[passthroughKey]=bootstrapEnv[passthroughKey].trim();
-          }
-        }
       }
       catch(err){console.error('[worker:configLoader]', err);return json({error:'ATAX MCP not configured'},503);}
     }
