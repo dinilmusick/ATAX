@@ -1,4 +1,5 @@
 import { ATAX_MODULES, ATAX_EXCLUDED_MCP_TOOLS } from '../../shared/atax-module-registry.mjs';
+import { DIRECT_CAPABILITY_EXECUTION_DENIED_TOOLS } from '../../shared/stock-capabilities.mjs';
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -49,7 +50,7 @@ function unwrapToolResult(response) {
 }
 
 export function createModuleTools({ tools, invokeTool, canUseScope }) {
-  const excluded = new Set(ATAX_EXCLUDED_MCP_TOOLS);
+  const excluded = new Set([...ATAX_EXCLUDED_MCP_TOOLS, ...DIRECT_CAPABILITY_EXECUTION_DENIED_TOOLS]);
   const eligibleTools = tools.filter((entry) => !excluded.has(entry.name));
   const claimed = new Set();
   const modules = ATAX_MODULES.map((module) => {
@@ -111,6 +112,15 @@ export function createModuleTools({ tools, invokeTool, canUseScope }) {
             note: revision
               ? 'This snapshot is assembled from authorized canonical MCP read operations with a deterministic content revision.'
               : 'All backing read sources for this module are currently unavailable.',
+          };
+        }
+        if (DIRECT_CAPABILITY_EXECUTION_DENIED_TOOLS.includes(args.operation)) {
+          return {
+            isError: true,
+            content: [{
+              type: 'text',
+              text: 'WORKFLOW_ONLY_EXECUTION_REQUIRED: Direct isolated capability endpoint execution is disabled. Compose and execute a Capability Workflow instead (atax_workflow_compose + atax_workflow_execute).',
+            }],
           };
         }
         const entry = operationMap.get(args.operation);
