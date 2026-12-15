@@ -6,9 +6,9 @@
 BEGIN;
 
 -- ---------------------------------------------------------------------------
--- 1. Canonical capability_workflows table (temporary | saved | task)
+-- 1. Canonical atax_capability_workflows table (temporary | saved | task)
 -- ---------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS public.capability_workflows (
+CREATE TABLE IF NOT EXISTS public.atax_capability_workflows (
   id text PRIMARY KEY,
   kind text NOT NULL DEFAULT 'temporary'
     CHECK (kind IN ('temporary', 'saved', 'task')),
@@ -27,15 +27,15 @@ CREATE TABLE IF NOT EXISTS public.capability_workflows (
   expires_at timestamptz
 );
 
-CREATE INDEX IF NOT EXISTS idx_capability_workflows_owner_kind
-  ON public.capability_workflows (owner_subject, kind, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_atax_capability_workflows_owner_kind
+  ON public.atax_capability_workflows (owner_subject, kind, updated_at DESC);
 
-CREATE INDEX IF NOT EXISTS idx_capability_workflows_expires_at
-  ON public.capability_workflows (expires_at)
+CREATE INDEX IF NOT EXISTS idx_atax_capability_workflows_expires_at
+  ON public.atax_capability_workflows (expires_at)
   WHERE kind = 'temporary' AND expires_at IS NOT NULL;
 
-CREATE INDEX IF NOT EXISTS idx_capability_workflows_task_id
-  ON public.capability_workflows (task_id)
+CREATE INDEX IF NOT EXISTS idx_atax_capability_workflows_task_id
+  ON public.atax_capability_workflows (task_id)
   WHERE task_id IS NOT NULL;
 
 -- ---------------------------------------------------------------------------
@@ -43,7 +43,7 @@ CREATE INDEX IF NOT EXISTS idx_capability_workflows_task_id
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.capability_workflow_runs (
   id text PRIMARY KEY,
-  workflow_id text NOT NULL REFERENCES public.capability_workflows(id) ON DELETE CASCADE,
+  workflow_id text NOT NULL REFERENCES public.atax_capability_workflows(id) ON DELETE CASCADE,
   workflow_revision integer NOT NULL CHECK (workflow_revision >= 1),
   definition_snapshot jsonb NOT NULL DEFAULT '{}'::jsonb,
   owner_subject text NOT NULL,
@@ -71,7 +71,7 @@ CREATE INDEX IF NOT EXISTS idx_capability_workflow_runs_expires
 -- ---------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.capability_workflow_checkpoints (
   id text PRIMARY KEY,
-  workflow_id text NOT NULL REFERENCES public.capability_workflows(id) ON DELETE CASCADE,
+  workflow_id text NOT NULL REFERENCES public.atax_capability_workflows(id) ON DELETE CASCADE,
   run_id text NOT NULL REFERENCES public.capability_workflow_runs(id) ON DELETE CASCADE,
   owner_subject text NOT NULL,
   node_id text NOT NULL,
@@ -89,7 +89,7 @@ CREATE INDEX IF NOT EXISTS idx_capability_workflow_checkpoints_lookup
   ON public.capability_workflow_checkpoints (owner_subject, workflow_id, run_id, node_id, phase);
 
 -- Enable RLS (service_role bypasses; protects direct anon/authenticated access)
-ALTER TABLE public.capability_workflows ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.atax_capability_workflows ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.capability_workflow_runs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.capability_workflow_checkpoints ENABLE ROW LEVEL SECURITY;
 
@@ -109,9 +109,9 @@ AS $fn$
 DECLARE
   v_id text := nullif(btrim(coalesce(payload->>'id', '')), '');
   v_kind text := coalesce(nullif(btrim(payload->>'kind'), ''), 'temporary');
-  v_existing public.capability_workflows%ROWTYPE;
+  v_existing public.atax_capability_workflows%ROWTYPE;
   v_expires timestamptz;
-  v_row public.capability_workflows%ROWTYPE;
+  v_row public.atax_capability_workflows%ROWTYPE;
 BEGIN
   IF owner_subject_in IS NULL OR btrim(owner_subject_in) = '' THEN
     RAISE EXCEPTION 'owner_subject_in is required';
@@ -123,7 +123,7 @@ BEGIN
     RAISE EXCEPTION 'Invalid workflow kind: %', v_kind;
   END IF;
 
-  SELECT * INTO v_existing FROM public.capability_workflows WHERE id = v_id;
+  SELECT * INTO v_existing FROM public.atax_capability_workflows WHERE id = v_id;
   IF FOUND THEN
     IF v_existing.owner_subject <> owner_subject_in THEN
       RAISE EXCEPTION 'Workflow owner authorization failed';
@@ -138,7 +138,7 @@ BEGIN
     ELSE NULL
   END;
 
-  INSERT INTO public.capability_workflows (
+  INSERT INTO public.atax_capability_workflows (
     id, kind, owner_subject, task_id, slug, name, description,
     definition, revision, status, last_run_id, created_at, updated_at, expires_at
   ) VALUES (
@@ -159,14 +159,14 @@ BEGIN
   )
   ON CONFLICT (id) DO UPDATE SET
     kind = EXCLUDED.kind,
-    task_id = coalesce(EXCLUDED.task_id, public.capability_workflows.task_id),
-    slug = coalesce(EXCLUDED.slug, public.capability_workflows.slug),
+    task_id = coalesce(EXCLUDED.task_id, public.atax_capability_workflows.task_id),
+    slug = coalesce(EXCLUDED.slug, public.atax_capability_workflows.slug),
     name = EXCLUDED.name,
     description = EXCLUDED.description,
     definition = EXCLUDED.definition,
     revision = EXCLUDED.revision,
     status = EXCLUDED.status,
-    last_run_id = coalesce(EXCLUDED.last_run_id, public.capability_workflows.last_run_id),
+    last_run_id = coalesce(EXCLUDED.last_run_id, public.atax_capability_workflows.last_run_id),
     updated_at = EXCLUDED.updated_at,
     expires_at = EXCLUDED.expires_at
   RETURNING * INTO v_row;
@@ -200,13 +200,13 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $fn$
 DECLARE
-  v_row public.capability_workflows%ROWTYPE;
+  v_row public.atax_capability_workflows%ROWTYPE;
 BEGIN
   IF owner_subject_in IS NULL OR btrim(owner_subject_in) = '' THEN
     RAISE EXCEPTION 'owner_subject_in is required';
   END IF;
   SELECT * INTO v_row
-  FROM public.capability_workflows
+  FROM public.atax_capability_workflows
   WHERE id = workflow_id_in
     AND owner_subject = owner_subject_in
     AND (kind <> 'temporary' OR expires_at IS NULL OR expires_at > now());
@@ -263,7 +263,7 @@ AS $fn$
         'updatedAt', updated_at,
         'expiresAt', expires_at
       ) AS item
-    FROM public.capability_workflows
+    FROM public.atax_capability_workflows
     WHERE owner_subject = owner_subject_in
       AND (kind_in IS NULL OR kind = kind_in)
       AND (kind <> 'temporary' OR expires_at IS NULL OR expires_at > now())
@@ -282,14 +282,14 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $fn$
 DECLARE
-  v_wf public.capability_workflows%ROWTYPE;
+  v_wf public.atax_capability_workflows%ROWTYPE;
   v_row public.capability_workflow_runs%ROWTYPE;
 BEGIN
   IF owner_subject_in IS NULL OR btrim(owner_subject_in) = '' THEN
     RAISE EXCEPTION 'owner_subject_in is required';
   END IF;
   SELECT * INTO v_wf
-  FROM public.capability_workflows
+  FROM public.atax_capability_workflows
   WHERE id = payload->>'workflowId'
     AND owner_subject = owner_subject_in;
 
@@ -322,7 +322,7 @@ BEGIN
   )
   RETURNING * INTO v_row;
 
-  UPDATE public.capability_workflows
+  UPDATE public.atax_capability_workflows
   SET status = v_row.status,
       last_run_id = v_row.id,
       updated_at = now()
@@ -392,14 +392,14 @@ SECURITY DEFINER
 SET search_path = pg_catalog, public
 AS $fn$
 DECLARE
-  v_wf public.capability_workflows%ROWTYPE;
+  v_wf public.atax_capability_workflows%ROWTYPE;
   v_row public.capability_workflow_checkpoints%ROWTYPE;
 BEGIN
   IF owner_subject_in IS NULL OR btrim(owner_subject_in) = '' THEN
     RAISE EXCEPTION 'owner_subject_in is required';
   END IF;
   SELECT * INTO v_wf
-  FROM public.capability_workflows
+  FROM public.atax_capability_workflows
   WHERE id = payload->>'workflowId'
     AND owner_subject = owner_subject_in;
 
@@ -498,7 +498,7 @@ AS $fn$
 DECLARE
   v_deleted integer := 0;
 BEGIN
-  DELETE FROM public.capability_workflows
+  DELETE FROM public.atax_capability_workflows
   WHERE kind = 'temporary'
     AND expires_at IS NOT NULL
     AND expires_at <= now()
