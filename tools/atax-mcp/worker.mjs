@@ -315,7 +315,7 @@ const workingBrainSessionService = createWorkingBrainSessionService({
   },
   getWorkingBrain: ({ workingBrainId } = {}) => {
     if (!workingBrainId) return null;
-    try { return getWorkingBrain(workingBrainId); } catch { return null; }
+    try { return getWorkingBrainSummary(workingBrainId); } catch { return null; }
   },
   getSessionBinding: async ({ principal, sessionId, db } = {}) => {
     const owner = principalSubject(principal);
@@ -724,9 +724,14 @@ async function runCall(name,args,principal,env,fetcher,options={}){
         }
       }
     }
+    const HIGH_FREQ_COMPUTE_OPS = new Set([
+      'atax_compute_local_job_submit',
+      'atax_compute_local_job_status',
+    ]);
+    const isHighFreqComputeOp = HIGH_FREQ_COMPUTE_OPS.has(effectiveToolName);
     let cortexState = null;
     let explicitWbId = selectedWorkingBrain?.workingBrainId || null;
-    try {
+    if (!isHighFreqComputeOp) try {
       const isLightweightMetaOp =
         effectiveToolName === 'operations.list' ||
         effectiveToolName === 'state.get' ||
@@ -790,6 +795,7 @@ async function runCall(name,args,principal,env,fetcher,options={}){
     const wrapped = withPreemptiveGuidance(effectiveToolName, effectiveArgs, result, { queueState, cortexState });
     let payloadWithRef = wrapped.payload;
     const isEligibleForAutoContextRef =
+      !isHighFreqComputeOp &&
       effectiveToolName !== 'operations.list' &&
       effectiveToolName !== 'state.get' &&
       effectiveToolName !== 'atax_context_get' &&
@@ -832,7 +838,7 @@ async function runCall(name,args,principal,env,fetcher,options={}){
         console.warn('[mcp:context:register]', ctxErr instanceof Error ? ctxErr.message : String(ctxErr));
       }
     }
-    const guidanceUpdateTask = schedulePreemptiveGuidanceUpdate({
+    const guidanceUpdateTask = isHighFreqComputeOp ? undefined : schedulePreemptiveGuidanceUpdate({
       db,
       fetcher,
       principal,
@@ -855,7 +861,7 @@ async function runCall(name,args,principal,env,fetcher,options={}){
     }
     const responseWorkingBrainId = selectedWorkingBrain?.workingBrainId
       || (result && typeof result === 'object' ? result.working_brain?.id || result.session_binding?.working_brain_id || result.workingBrain?.id || result.workingBrainId : null);
-    if (responseWorkingBrainId && payloadWithRef && typeof payloadWithRef === 'object' && !Array.isArray(payloadWithRef)) {
+    if (!isHighFreqComputeOp && responseWorkingBrainId && payloadWithRef && typeof payloadWithRef === 'object' && !Array.isArray(payloadWithRef)) {
       const selectedRecord = selectedWorkingBrain?.workingBrain || getWorkingBrainSummary(responseWorkingBrainId);
       const actionId = payloadWithRef?.context_ref?.action_id || null;
       const contextCall = actionId
@@ -1230,7 +1236,7 @@ export function createHandler(fetcher=DEFAULT_FETCHER,configLoader=loadMcpRuntim
     const batch=Array.isArray(body)?body:[body];if(batch.length>30)return json(err(null,-32600,'Too many batch requests'),400);
     const sessionId=await resolveMcpSessionId(req,principal);
     env.__mcpRouteRpc=routeRpc;
-    const results=[];for(const msg of batch){const reply=await routeRpc(msg,principal,env,fetcher,ctx,{sessionId});if(reply!==undefined)results.push(reply);}
+    const results=[];for(const msg of batch){try{const reply=await routeRpc(msg,principal,env,fetcher,ctx,{sessionId});if(reply!==undefined)results.push(reply);}catch(rpcErr){const msgErr=rpcErr instanceof Error?rpcErr.message:String(rpcErr||'Internal MCP error');results.push(err(msg?.id??null,-32603,scrubSecrets(msgErr,env).slice(0,500)));}}
     if(!results.length)return new Response(null,{status:202,headers:safeHeaders});
     return json(Array.isArray(body)?results:results[0]);
   }
