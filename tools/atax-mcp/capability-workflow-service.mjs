@@ -15,6 +15,7 @@ import {
   MAX_CHECKPOINT_BYTES,
   MAX_SUBWORKFLOW_DEPTH,
   applyWorkflowEdit,
+  normalizeWorkflowTags,
   buildBoundedExecutionReceipt,
   containsEmbeddedCredentials,
   createSavedWorkflowRecord,
@@ -176,12 +177,17 @@ export function createWorkflowPersistenceStore() {
       const value = await db.rpc(rpcName, params);
       return { supported: true, value };
     } catch (err) {
-      // Allow graceful fallback if migration is not yet applied on a test fixture
       const msg = String(err?.message || '');
       if (msg.includes('owner authorization') || msg.includes('expired')) {
         throw err;
       }
-      return { supported: false, value: null };
+      const isMissingRpc =
+        /not mocked|unhandled rpc|unexpected rpc|PGRST202|does not exist|404/i.test(msg);
+      if (isMissingRpc) {
+        return { supported: false, value: null };
+      }
+      console.warn('[capability-workflow:rpc-error]', rpcName, msg);
+      throw err;
     }
   }
 
@@ -231,19 +237,38 @@ export function createWorkflowPersistenceStore() {
       return null;
     },
 
-    async listWorkflows(db, { ownerId, kind = null, limit = 50, nowMs = Date.now() }) {
+    async listWorkflows(db, { ownerId, kind = null, tags = null, query = '', limit = 50, nowMs = Date.now() }) {
       const merged = new Map();
+      const normTags = normalizeWorkflowTags(tags);
+      const qTokens = String(query || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const fetchLimit = (normTags.length > 0 || qTokens.length > 0) ? Math.max(limit, 100) : limit;
       const rpcRes = await tryRpc(db, 'atax_mcp_workflow_history_list_v1', {
         owner_subject_in: ownerId,
         kind_in: kind,
-        limit_in: limit,
+        limit_in: fetchLimit,
       });
       if (rpcRes.supported && Array.isArray(rpcRes.value)) {
         for (const row of rpcRes.value) {
           if (row?.id && (!row.ownerId || row.ownerId === ownerId) && !isTemporaryWorkflowExpired(row, nowMs)) {
-            merged.set(row.id, row);
+            merged.set(row.id, {
+              ...row,
+              tags: normalizeWorkflowTags(row.tags || row.definition?.tags),
+            });
           }
         }
+      }
+      // Backfill tags from table if SQL RPC omitted tags column
+      const missingTagsIds = Array.from(merged.values()).filter((r) => !Array.isArray(r.tags) || r.tags.length === 0).map((r) => r.id);
+      if (missingTagsIds.length > 0 && db && typeof db.request === 'function') {
+        try {
+          const rows = await db.request(`atax_capability_workflows?select=id,definition&owner_subject=eq.${encodeURIComponent(ownerId)}&limit=200`);
+          for (const r of (Array.isArray(rows) ? rows : [])) {
+            const existing = merged.get(r?.id);
+            if (existing) {
+              existing.tags = normalizeWorkflowTags(r?.tags || r?.definition?.tags);
+            }
+          }
+        } catch {}
       }
       for (const wf of workflows.values()) {
         if (wf.ownerId !== ownerId) continue;
@@ -257,6 +282,7 @@ export function createWorkflowPersistenceStore() {
           slug: wf.slug ?? null,
           name: wf.definition?.name || wf.name || wf.id,
           description: wf.definition?.description || wf.description || '',
+          tags: normalizeWorkflowTags(wf.tags || wf.definition?.tags),
           revision: wf.revision,
           status: wf.status,
           lastRunId: wf.lastRunId ?? null,
@@ -265,9 +291,28 @@ export function createWorkflowPersistenceStore() {
           expiresAt: wf.expiresAt ?? null,
         });
       }
-      return Array.from(merged.values())
-        .sort((a, b) => Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || ''))
-        .slice(0, limit);
+      let items = Array.from(merged.values());
+      if (normTags.length > 0 || qTokens.length > 0) {
+        items = items
+          .map((item) => {
+            const itemTags = normalizeWorkflowTags(item.tags);
+            const tagMatches = normTags.filter((t) => itemTags.includes(t)).length;
+            const hay = `${item.name || ''} ${item.description || ''} ${item.slug || ''} ${itemTags.join(' ')}`.toLowerCase();
+            const qMatches = qTokens.filter((tok) => hay.includes(tok)).length;
+            const score = tagMatches * 3 + qMatches;
+            return { item: { ...item, tags: itemTags }, score, tagMatches, qMatches };
+          })
+          .filter((entry) => {
+            if (normTags.length > 0 && entry.tagMatches === 0 && entry.qMatches === 0) return false;
+            if (qTokens.length > 0 && entry.qMatches === 0 && entry.tagMatches === 0) return false;
+            return true;
+          })
+          .sort((a, b) => b.score - a.score || Date.parse(b.item.updatedAt || '') - Date.parse(a.item.updatedAt || ''))
+          .map((entry) => entry.item);
+      } else {
+        items.sort((a, b) => Date.parse(b.updatedAt || '') - Date.parse(a.updatedAt || ''));
+      }
+      return items.slice(0, limit);
     },
 
     async recordRun(db, run) {
@@ -557,6 +602,7 @@ export function createCapabilityWorkflowService({
     kind = 'temporary',
     name = null,
     description = null,
+    tags = null,
     taskId = null,
     nowMs = Date.now(),
   }) {
@@ -566,6 +612,7 @@ export function createCapabilityWorkflowService({
       ...definition,
       ...(name ? { name } : {}),
       ...(description !== null && description !== undefined ? { description } : {}),
+      ...(Array.isArray(tags) ? { tags: normalizeWorkflowTags(tags) } : (Array.isArray(definition?.tags) ? { tags: normalizeWorkflowTags(definition.tags) } : {})),
       ...(taskId ? { taskId } : {}),
     };
 
@@ -587,6 +634,7 @@ export function createCapabilityWorkflowService({
       kind,
       name: normalizedDef.name || baseRecord.id,
       description: normalizedDef.description || '',
+      tags: normalizeWorkflowTags(normalizedDef.tags),
       ...(taskId ? { taskId } : {}),
     };
 
@@ -595,6 +643,7 @@ export function createCapabilityWorkflowService({
       workflowId: persisted.id,
       kind: persisted.kind,
       name: persisted.name || normalizedDef.name || persisted.id,
+      tags: normalizeWorkflowTags(persisted.tags || normalizedDef.tags),
       revision: persisted.revision,
       status: persisted.status,
       nodeCount: validation.stats.nodeCount,
@@ -980,6 +1029,7 @@ export function createCapabilityWorkflowService({
       kind: wf.kind,
       name: wf.definition?.name || wf.name || wf.id,
       description: wf.definition?.description || wf.description || '',
+      tags: normalizeWorkflowTags(wf.tags || wf.definition?.tags),
       revision: wf.revision,
       status: wf.status,
       definition: wf.definition,
@@ -1019,6 +1069,7 @@ export function createCapabilityWorkflowService({
       ...updated,
       name: updated.definition?.name || updated.name || updated.id,
       description: updated.definition?.description || updated.description || '',
+      tags: normalizeWorkflowTags(patch?.tags !== undefined ? patch.tags : (updated.definition?.tags || updated.tags)),
     });
     return {
       workflowId: persisted.id,
@@ -1068,11 +1119,13 @@ export function createCapabilityWorkflowService({
     };
   }
 
-  async function listWorkflowHistory({ db, principal, kind = null, limit = 50, nowMs = Date.now() }) {
+  async function listWorkflowHistory({ db, principal, kind = null, tags = null, query = '', limit = 50, nowMs = Date.now() }) {
     if (!principal?.id) throw new Error('Authenticated principal is required.');
     const workflows = await store.listWorkflows(db, {
       ownerId: principal.id,
       kind,
+      tags,
+      query,
       limit,
       nowMs,
     });
@@ -1082,7 +1135,7 @@ export function createCapabilityWorkflowService({
     };
   }
 
-  async function saveWorkflow({ db, principal, workflowId, name = null, description = null, slug = null, nowMs = Date.now() }) {
+  async function saveWorkflow({ db, principal, workflowId, name = null, description = null, slug = null, tags = null, nowMs = Date.now() }) {
     if (!principal?.id) throw new Error('Authenticated principal is required.');
     const source = await store.getWorkflow(db, { ownerId: principal.id, workflowId, nowMs });
     if (!source) {
@@ -1095,6 +1148,7 @@ export function createCapabilityWorkflowService({
       ...(name ? { name } : {}),
       ...(description !== null && description !== undefined ? { description } : {}),
       ...(slug ? { slug } : {}),
+      tags: normalizeWorkflowTags(Array.isArray(tags) ? tags : (source.tags || source.definition?.tags)),
       promotedFromWorkflowId: source.id,
     };
     const endpointResolver = await buildEndpointResolver({ db, principal });
@@ -1115,6 +1169,7 @@ export function createCapabilityWorkflowService({
       ...saved,
       name: promotedDef.name || saved.id,
       description: promotedDef.description || '',
+      tags: normalizeWorkflowTags(promotedDef.tags),
     });
     return {
       workflowId: persisted.id,
@@ -1122,6 +1177,7 @@ export function createCapabilityWorkflowService({
       kind: 'saved',
       name: persisted.name || promotedDef.name || persisted.id,
       slug: persisted.slug ?? null,
+      tags: normalizeWorkflowTags(persisted.tags || promotedDef.tags),
       revision: persisted.revision,
       createdAt: persisted.createdAt,
       expiresAt: null,
