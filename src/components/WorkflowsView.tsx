@@ -38,12 +38,10 @@ import {
   StickyNote,
   Terminal,
   Trash2,
-  Clock,
-  History,
-  Save,
   Workflow,
   X,
 } from 'lucide-react';
+import { TemporaryWorkflowsSection } from './TemporaryWorkflowsSection';
 import { StatusLed } from './StatusLed';
 import type {
   BranchingNodeItem,
@@ -2567,6 +2565,31 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
         </form>
       )}
 
+      <TemporaryWorkflowsSection
+        refreshTick={refreshTick}
+        onPromoteWorkflow={(twf) => {
+          const promoted = createWorkflowDefinition(
+            twf.name || twf.id,
+            twf.description || `Promoted from temporary workflow ${twf.id}`
+          );
+          const next = [...workflows, promoted];
+          setWorkflows(next);
+          saveWorkflows(next);
+          setWorkflowStack([promoted.id]);
+        }}
+      />
+
+      <section aria-label="Saved Workflows" className="space-y-3">
+        <div className="flex items-center gap-2">
+          <Workflow className="w-4 h-4 text-[var(--atax-theme-accent)]" aria-hidden="true" />
+          <h3 className="atax-text-label font-semibold uppercase tracking-wider text-[var(--atax-theme-text)]">
+            Saved Workflows
+          </h3>
+          <span className="text-[11px] font-mono text-[var(--atax-theme-text-muted)]">
+            reusable · {workflows.length}
+          </span>
+        </div>
+
       {workflows.length === 0 ? (
         <Surface variant="section" themeSurface={false} className="p-12 flex flex-col items-center justify-center gap-3">
           <Workflow className="w-10 h-10 text-[var(--atax-theme-accent)]" aria-hidden="true" />
@@ -2626,6 +2649,9 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
                   onClick={() => setWorkflowStack([wf.id])}
                   body={
                     <div className="relative h-full w-full flex flex-row items-center gap-2 px-2 py-1">
+                      <span className="absolute top-1 left-1 z-10">
+                        <StatusLed status={wf.status} size="sm" testId={`saved-wf-led-${wf.id}`} />
+                      </span>
                       <span
                         role="button"
                         tabIndex={0}
@@ -2664,6 +2690,7 @@ export function WorkflowsView({ refreshTick = 0, onLoadingChange }: WorkflowsVie
           />
         </Surface>
       )}
+      </section>
     </div>
   );
 }
