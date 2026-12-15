@@ -27,7 +27,7 @@ const POOL_WORKFLOW = [
   '',
   'jobs:',
   '  ci:',
-  "    runs-on: ${{ inputs.runner_os == 'macos-15' && 'macos-15' || 'ubuntu-latest' }}",
+  "    runs-on: ${{ inputs.runner_os == 'macos-15' && 'macos-15' || (inputs.runner_os == 'macos-15-intel' && 'macos-15-intel' || (inputs.runner_os == 'macos-14' && 'macos-14' || 'ubuntu-latest')) }}",
   '    timeout-minutes: 60',
   '    env:',
   '      FMRL_RUN_CONFIG: ${{ secrets.FMRL_RUN_CONFIG }}',
