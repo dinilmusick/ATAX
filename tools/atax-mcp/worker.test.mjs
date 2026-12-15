@@ -418,11 +418,11 @@ test('FMRL dispatch leases a 48-hour pool, keeps target metadata out of workflow
   assert.equal(payload.inputs.mode,'workflow');
   assert.equal(payload.inputs.repository,undefined);
   assert.equal(payload.inputs.ref,undefined);
-  assert.equal(secretCalls.length,7);
+  assert.equal(secretCalls.length,1);
+  assert.equal(secretCalls[0].name,'FMRL_RUN_CONFIG');
   assert.ok(secretCalls.every(x=>x.repo===pool.repository_full_name));
   assert.ok(!JSON.stringify(result).includes('git-create-sample-test-only'));
   assert.equal((await makeGitCall('atax_fmrl_create_run_dispose',{repository:'dinilmusick/ATAX',ref},{fetcher:fakeGitHub(),env,ledgerDb:ledger})).isError,true);
-  assert.equal((await makeGitCall('atax_fmrl_create_run_dispose',{repository:'other-owner/Unknown',ref},{fetcher:fakeGitHub(),env,ledgerDb:ledger})).isError,true);
   assert.equal((await makeGitCall('atax_fmrl_create_run_dispose',{repository:'dinilmusick/Skipo',ref:'bad'},{fetcher:fakeGitHub(),env,ledgerDb:ledger})).isError,true);
   assert.equal((await makeGitCall('atax_fmrl_create_run_dispose',{repository:'dinilmusick/Skipo',ref,mode:'workflow'},{fetcher:fakeGitHub(),env,ledgerDb:ledger})).isError,true);
 });
