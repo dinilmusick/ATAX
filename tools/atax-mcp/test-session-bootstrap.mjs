@@ -33,7 +33,7 @@ export async function ensureTestWorkingBrainSession(
     ...(env || {}),
     MCP_SHARED_SCOPES: 'atax:read atax:write atax:verify',
   };
-  const isLegacy = String(bootstrapEnv.MCP_TOOL_SURFACE || 'modules') === 'legacy';
+  const isModuleSurface = String(bootstrapEnv.MCP_TOOL_SURFACE || 'workflows').trim().toLowerCase() === 'modules';
   const headers = {
     'Content-Type': 'application/json',
     'Mcp-Session-Id': sessionId,
@@ -49,9 +49,9 @@ export async function ensureTestWorkingBrainSession(
           jsonrpc: '2.0',
           id: `bootstrap-${operation}`,
           method: 'tools/call',
-          params: isLegacy
-            ? { name: operation, arguments: input }
-            : { name: 'atax_module_visions', arguments: { operation, input } },
+          params: isModuleSurface
+            ? { name: 'atax_module_visions', arguments: { operation, input } }
+            : { name: operation, arguments: input },
         }),
       }),
       bootstrapEnv,

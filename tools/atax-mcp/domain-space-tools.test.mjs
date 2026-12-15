@@ -20,6 +20,7 @@ const env = {
   MCP_SHARED_TOKEN_SHA256: tokenSha,
   MCP_SHARED_SUBJECT: 'brain-agent-tester',
   MCP_SHARED_SCOPES: 'atax:read atax:write',
+  MCP_TOOL_SURFACE: 'modules',
 };
 
 const mockNodes = [

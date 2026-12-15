@@ -947,13 +947,15 @@ const MODULE_TOOLS = createModuleTools({
 });
 for (const moduleTool of MODULE_TOOLS) byName.set(moduleTool.name, moduleTool);
 function isWorkflowOnlySurface(env) {
-  return env?.MCP_TOOL_SURFACE === 'workflows' || env?.MCP_WORKFLOW_ONLY_EXECUTION === 'true';
+  if (env?.MCP_WORKFLOW_ONLY_EXECUTION === 'true') return true;
+  const surface = String(env?.MCP_TOOL_SURFACE || 'workflows').trim().toLowerCase();
+  return surface !== 'modules' && surface !== 'legacy';
 }
 function activePublicTools(env) {
   if (isWorkflowOnlySurface(env)) {
     return UNIFIED_WORKFLOW_SURFACE_TOOLS;
   }
-  if (env?.MCP_TOOL_SURFACE === 'legacy') {
+  if (String(env?.MCP_TOOL_SURFACE || '').trim().toLowerCase() === 'legacy') {
     return TOOLS.filter((entry) => !['atax_agents_spawn', 'atax_admin_sweep'].includes(entry.name));
   }
   return MODULE_TOOLS;

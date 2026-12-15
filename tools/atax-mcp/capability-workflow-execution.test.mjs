@@ -539,7 +539,6 @@ test('MCP enforcement: unified workflow surface hides and rejects isolated capab
     MCP_SHARED_SUBJECT: 'workflow-agent-1',
     MCP_OWNER_SUBJECT: 'workflow-agent-1',
     MCP_SHARED_SCOPES: 'atax:read atax:write atax:github:write',
-    MCP_TOOL_SURFACE: 'workflows',
   };
 
   const postMcp = async (method, params = {}, envOverride = workflowEnv) => {

@@ -16,6 +16,7 @@ const baseEnv = {
   MCP_SHARED_TOKEN_SHA256: tokenSha,
   MCP_SHARED_SUBJECT: 'pr1975-owner',
   MCP_SHARED_SCOPES: 'atax:read atax:write',
+  MCP_TOOL_SURFACE: 'modules',
 };
 
 function createTestHandler(extraEnv = {}) {

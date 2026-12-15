@@ -19,6 +19,7 @@ const VALID_ENV = {
   MCP_SHARED_TOKEN_SHA256: createHash('sha256').update(TEST_TOKEN).digest('hex'),
   MCP_SHARED_SUBJECT: 'owner-1',
   MCP_SHARED_SCOPES: 'atax:read atax:write atax:verify',
+  MCP_TOOL_SURFACE: 'modules',
 };
 
 test('Regression: atax_work_socket_discover_v1 and sibling WorkSocket RPCs are in CANONICAL_RPC_ALLOWLIST', async () => {
