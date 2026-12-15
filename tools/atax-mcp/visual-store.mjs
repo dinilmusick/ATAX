@@ -399,10 +399,11 @@ export function loadStoreFromDisk() {
   return storeState;
 }
 
-export function replaceVisualStateFromRemote(remoteState) {
+export function replaceVisualStateFromRemote(remoteState, options = {}) {
   invalidateVisualStoreCaches();
   storeState = normalizeFullState(remoteState);
   writeSnapshotToDisk();
+  if (options && options.returnClone === false) return null;
   return getVisualState();
 }
 
@@ -410,6 +411,8 @@ let _cacheRevision = '';
 const _fabricCache = new Map();
 const _brainDefCache = new Map();
 const _actionCortexIndexCache = new Map();
+let _brainsSummaryCache = null;
+let _workingBrainsSummaryCache = null;
 const MAX_VISUAL_CACHE_ENTRIES = 64;
 
 function ensureVisualCacheRevision() {
@@ -418,6 +421,8 @@ function ensureVisualCacheRevision() {
     _fabricCache.clear();
     _brainDefCache.clear();
     _actionCortexIndexCache.clear();
+    _brainsSummaryCache = null;
+    _workingBrainsSummaryCache = null;
     _cacheRevision = rev;
   }
 }
@@ -426,6 +431,8 @@ export function invalidateVisualStoreCaches() {
   _fabricCache.clear();
   _brainDefCache.clear();
   _actionCortexIndexCache.clear();
+  _brainsSummaryCache = null;
+  _workingBrainsSummaryCache = null;
   _cacheRevision = '';
 }
 
@@ -441,6 +448,10 @@ export function saveStoreToDisk() {
 
 // Initialize on module load
 loadStoreFromDisk();
+
+export function getVisualStateRef() {
+  return storeState;
+}
 
 export function getVisualState() {
   return JSON.parse(JSON.stringify(storeState));
@@ -3974,6 +3985,8 @@ function buildBrainSummary(brain) {
 }
 
 export function listBrains() {
+  ensureVisualCacheRevision();
+  if (_brainsSummaryCache) return _brainsSummaryCache.slice();
   const list = Array.isArray(storeState.brains) ? storeState.brains : [];
   const defaultEntry = list.find((b) => b.id === DEFAULT_BRAIN_ID) || {
     id: DEFAULT_BRAIN_ID,
@@ -3987,7 +4000,8 @@ export function listBrains() {
     updatedAt: storeState.updatedAt || new Date().toISOString(),
   };
   const customBrains = list.filter((b) => b.id !== DEFAULT_BRAIN_ID);
-  return [buildBrainSummary({ ...defaultEntry, isDefault: true }), ...customBrains.map(buildBrainSummary)];
+  _brainsSummaryCache = [buildBrainSummary({ ...defaultEntry, isDefault: true }), ...customBrains.map(buildBrainSummary)];
+  return _brainsSummaryCache.slice();
 }
 
 export function getBrain(id) {
@@ -4959,9 +4973,11 @@ function ensureWorkingBrainRecord(workingBrainId) {
 }
 
 export function listWorkingBrains() {
+  ensureVisualCacheRevision();
+  if (_workingBrainsSummaryCache) return _workingBrainsSummaryCache.slice();
   if (!Array.isArray(storeState.workingBrains)) storeState.workingBrains = [];
   if (storeState.workingBrains.length === 0 && storeState.workingBrain?.id) storeState.workingBrains.push(normalizeWorkingBrainRecord(storeState.workingBrain));
-  return (storeState.workingBrains || []).map((wb) => ({
+  _workingBrainsSummaryCache = (storeState.workingBrains || []).map((wb) => ({
     ...buildBrainSummary(wb),
     kind: 'working',
     autoMountMode: wb.autoMountMode || 'auto',
@@ -4971,6 +4987,7 @@ export function listWorkingBrains() {
     lastUsedPurpose: wb.lastUsedPurpose || null,
     usageHistoryCount: Array.isArray(wb.usageHistory) ? wb.usageHistory.length : 0,
   }));
+  return _workingBrainsSummaryCache.slice();
 }
 
 export function recordWorkingBrainUsage(workingBrainId, usage = {}) {
