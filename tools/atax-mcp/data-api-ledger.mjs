@@ -187,6 +187,16 @@ export const CANONICAL_RPC_ALLOWLIST = Object.freeze(new Set([
   // Mandatory Working Brain Session Binding (2)
   'atax_working_brain_session_get_v1',
   'atax_working_brain_session_select_v1',
+
+  // Unified Capability Workflow Execution & 24h Temporary Ledger (8)
+  'atax_mcp_workflow_record_upsert_v1',
+  'atax_mcp_workflow_record_get_v1',
+  'atax_mcp_workflow_history_list_v1',
+  'atax_mcp_workflow_run_record_v1',
+  'atax_mcp_workflow_runs_list_v1',
+  'atax_mcp_workflow_checkpoint_put_v1',
+  'atax_mcp_workflow_checkpoint_get_v1',
+  'atax_mcp_workflow_cleanup_expired_v1',
 ]));
 
 export const ALLOWED_RPCS = CANONICAL_RPC_ALLOWLIST;
