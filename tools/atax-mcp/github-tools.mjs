@@ -212,7 +212,10 @@ async function inspectRepository(a,_db,p,ctx){
 }
 function validateFmrlArgs(a,env){
   const controller=controllerRepo(env);
-  const repo=parseRepo(a.repository,env);
+  const match=String(a.repository||'').match(FULL_NAME);
+  if(!match)throw new Error('Invalid GitHub repository');
+  ensureName(match[2]);
+  const repo=`${match[1]}/${match[2]}`;
   if(repo===controller)throw new Error('ATAX itself is never a CI target');
   if(!REF.test(a.ref||''))throw new Error('FMRL requires exact lowercase 40-character Git commit SHA');
   if(a.workflow!==undefined && !/^[A-Za-z0-9_.-]{1,100}\.ya?ml$/.test(a.workflow))throw new Error('Invalid target workflow file');
