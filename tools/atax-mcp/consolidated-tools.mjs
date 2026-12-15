@@ -149,16 +149,22 @@ function resolveProxyToken(env, deployment) {
     }
   }
   const candidates = [
+    deployment.deployment_id,
+    deployment.app_url,
+    deployment.hostname,
     deployment.workerId,
     deployment.appUrl,
-    deployment.hostname,
   ].filter(Boolean);
+  const lowered = new Map(
+    Object.entries(perDeployment)
+      .filter(([, v]) => typeof v === 'string' && v.trim())
+      .map(([k, v]) => [k.trim().toLowerCase(), v.trim()]),
+  );
   for (const key of candidates) {
     const direct = perDeployment[key];
     if (typeof direct === 'string' && direct.trim()) return direct.trim();
-  }
-  for (const value of Object.values(perDeployment)) {
-    if (typeof value === 'string' && value.trim()) return value.trim();
+    const ci = lowered.get(String(key).trim().toLowerCase());
+    if (ci) return ci;
   }
   const shared = String(env?.ATAX_PROXY_SHARED_TOKEN || '').trim();
   return shared || null;
@@ -434,7 +440,7 @@ export function createConsolidatedTools({ tools, invokeTool, canUseScope }) {
         };
       }
 
-      const sessionId = String(input.session_id || '').trim().slice(0, 120) || `deployment-proxy-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      const sessionId = String(input.session_id || '').trim().slice(0, 120) || String(context.sessionId || '').trim().slice(0, 120) || `deployment-proxy-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
       const started = Date.now();
       try {
         const res = await fetcher(`${baseUrl}/mcp`, {
