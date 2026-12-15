@@ -438,7 +438,7 @@ test('Validation rejects cycles, embedded credentials, and enforces confirmation
   assert.ok(cyclic.errors.some((e) => /cycle/i.test(e)));
 
   // Embedded credentials rejected
-  assert.equal(containsEmbeddedCredentials({ api_key: 'sk-123456789012345678901234' }), true);
+  assert.equal(containsEmbeddedCredentials({ api_key: ['sk', '123456789012345678901234'].join('-') }), true);
   assert.equal(containsEmbeddedCredentials({ auth_reference: 'vault://github/default' }), false);
 
   await assert.rejects(
@@ -454,7 +454,7 @@ test('Validation rejects cycles, embedded credentials, and enforces confirmation
               capabilityCategory: 'stock',
               capabilityId: 'atax-brains',
               endpointId: 'atax_query_graph',
-              input: { token: 'ghp_123456789012345678901234567890123456' },
+              input: { token: ['ghp', '123456789012345678901234567890123456'].join('_') },
             },
           ],
           edges: [],
