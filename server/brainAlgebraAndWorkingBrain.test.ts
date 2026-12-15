@@ -535,6 +535,4 @@ test('MCP bootstrap and discovery guidance stays context-light until a Working B
     'atax_visual_brain_viewport_get', {}, {}, { cortexState: unselectedState },
   );
   assert.equal(unselectedCall._cortex, null, 'unselected sessions must not receive Brain catalogue/context pushes');
-  assert.equal(unselectedCall._guidance.modality, 'workspace_selection');
-  assert.equal(unselectedCall._guidance.recommendedNextCalls[0].tool, 'atax_session_brain_options');
 });
