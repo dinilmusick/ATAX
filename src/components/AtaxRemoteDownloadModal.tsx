@@ -49,10 +49,10 @@ interface DownloadsCatalogResponse {
   downloads: RemoteDownloadOption[];
 }
 
-const DEFAULT_REPO = 'dinilmusick/ATAX';
+const DEFAULT_REPO = 'dinilsdesktopapps/apps';
 const DEFAULT_MOBILE_REPO = 'dinilsmobileapps/apps';
-const DEFAULT_BASE = `https://github.com/${DEFAULT_REPO}/releases/latest/download`;
-const DEFAULT_CLI_URL = `${DEFAULT_BASE}/install-atax-remote.sh`;
+const DEFAULT_RELEASES_URL = `https://github.com/${DEFAULT_REPO}/releases`;
+const DEFAULT_CLI_URL = 'https://github.com/dinilsdesktopapps/atax-remote-apps/releases/latest/download/install-atax-remote.sh';
 const DEFAULT_CLI_CMD = `curl -fsSL ${DEFAULT_CLI_URL} | bash`;
 const DEFAULT_MOBILE_PORTAL_URL = `https://github.com/${DEFAULT_MOBILE_REPO}`;
 const DEFAULT_MOBILE_RELEASES_URL = `https://github.com/${DEFAULT_MOBILE_REPO}/releases`;
@@ -60,7 +60,7 @@ const DEFAULT_MOBILE_RELEASES_URL = `https://github.com/${DEFAULT_MOBILE_REPO}/r
 const FALLBACK_CATALOG: DownloadsCatalogResponse = {
   ok: true,
   repository: DEFAULT_REPO,
-  releasesUrl: `https://github.com/${DEFAULT_REPO}/releases`,
+  releasesUrl: DEFAULT_RELEASES_URL,
   mobileRepository: DEFAULT_MOBILE_REPO,
   mobilePortalUrl: DEFAULT_MOBILE_PORTAL_URL,
   mobileReleasesUrl: DEFAULT_MOBILE_RELEASES_URL,
@@ -78,8 +78,8 @@ const FALLBACK_CATALOG: DownloadsCatalogResponse = {
       downloadUrl: null,
       fallbackDownloadUrl: DEFAULT_CLI_URL,
       fallbackFilename: 'install-atax-remote.sh',
-      releasesUrl: `https://github.com/${DEFAULT_REPO}/releases`,
-      unavailableReason: 'Prebuilt macOS .app zip is not published yet — use the macOS installer script below.',
+      releasesUrl: DEFAULT_RELEASES_URL,
+      unavailableReason: `Prebuilt macOS .app zip is not published in ${DEFAULT_REPO} yet — use the macOS installer script below.`,
       sizeBytes: null,
       available: false,
       cliCommand: DEFAULT_CLI_CMD,
@@ -137,7 +137,7 @@ const FALLBACK_CATALOG: DownloadsCatalogResponse = {
       subtitle: 'One-command installer for Linux servers, Raspberry Pi, or headless macOS',
       filename: 'install-atax-remote.sh',
       downloadUrl: DEFAULT_CLI_URL,
-      releasesUrl: `https://github.com/${DEFAULT_REPO}/releases`,
+      releasesUrl: DEFAULT_RELEASES_URL,
       sizeBytes: null,
       available: true,
       cliCommand: DEFAULT_CLI_CMD,

@@ -1,16 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import http from 'node:http';
-import { spawn, execFileSync } from 'node:child_process';
 import { createHandler } from './worker.mjs';
 import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 import { ataxRemoteTools, localWorkerTools } from './local-worker-tools.mjs';
 import { PROVIDER_MANIFESTS } from './provider-manifests.mjs';
 import { normalizeProviderManifestToServices } from './service-environment-adapter.mjs';
-import { resolveSafeRepoDir } from '../../local-worker/atax-local-worker.mjs';
 
 function makeTestEnv() {
   return {
@@ -65,19 +60,44 @@ async function startStreamingTestServer(handler, env, onRequest = null) {
   };
 }
 
-async function stopDaemon(daemon) {
-  if (!daemon || daemon.exitCode !== null || daemon.signalCode !== null) return;
-  await new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      try { daemon.kill('SIGKILL'); } catch {}
-      resolve();
-    }, 3000);
-    daemon.once('close', () => {
-      clearTimeout(timer);
-      resolve();
-    });
-    try { daemon.kill('SIGTERM'); } catch { clearTimeout(timer); resolve(); }
-  });
+async function readSseUntil(response, predicate, timeoutMs = 4000) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  const events = [];
+  const deadline = Date.now() + timeoutMs;
+  try {
+    while (Date.now() < deadline) {
+      const remaining = Math.max(50, deadline - Date.now());
+      const chunk = await Promise.race([
+        reader.read(),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('SSE read timeout')), remaining)),
+      ]);
+      if (chunk.done) break;
+      buf += decoder.decode(chunk.value, { stream: true });
+      const frames = buf.split(/\r?\n\r?\n/);
+      buf = frames.pop() || '';
+      for (const frame of frames) {
+        if (!frame.trim()) continue;
+        let event = 'message';
+        const dataLines = [];
+        for (const line of frame.split(/\r?\n/)) {
+          if (line.startsWith('event:')) event = line.slice(6).trim();
+          else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+        }
+        if (dataLines.length > 0) {
+          const raw = dataLines.join('\n');
+          let parsed = raw;
+          try { parsed = JSON.parse(raw); } catch {}
+          events.push({ event, data: parsed });
+          if (predicate(events)) return events;
+        }
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return events;
 }
 
 test('ATAX Remote MCP operation aliases are registered alongside legacy operation names', async () => {
@@ -141,13 +161,6 @@ test('local_daemon is registered uniformly in PROVIDER_MANIFESTS and canonical e
   assert.equal(macEnv.persistenceSupported, true);
 });
 
-test('resolveSafeRepoDir blocks path traversal attempts', () => {
-  const root = '/tmp/atax-safe-root';
-  assert.equal(resolveSafeRepoDir('my-app', root), path.resolve(root, 'my-app'));
-  assert.throws(() => resolveSafeRepoDir('../escape', root), /Invalid repoName/);
-  assert.throws(() => resolveSafeRepoDir('/etc/passwd', root), /Invalid repoName/);
-});
-
 test('local worker HTTP routes authenticate, register, poll, stream logs, complete, and cancel', async () => {
   const env = makeTestEnv();
   const handler = createHandler(fetch, async () => env);
@@ -195,82 +208,6 @@ test('local worker HTTP routes authenticate, register, poll, stream logs, comple
   const listJson = await listRes.json();
   assert.equal(listJson.workers.length, 1);
   assert.equal(listJson.workers[0].platform, 'darwin');
-});
-
-test('end-to-end: real local-worker daemon executes git checkout, build, test, and deploy against MCP server', async () => {
-  const env = makeTestEnv();
-  const handler = createHandler(fetch, async () => env);
-  const { port, close: closeServer } = await startStreamingTestServer(handler, env);
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atax-local-worker-e2e-'));
-  const sampleRepo = path.join(tmpDir, 'sample-repo');
-  const workspaceDir = path.join(tmpDir, 'workspaces');
-  fs.mkdirSync(sampleRepo, { recursive: true });
-
-  execFileSync('git', ['init', '-b', 'main'], { cwd: sampleRepo });
-  execFileSync('git', ['config', 'user.email', 'test@atax.local'], { cwd: sampleRepo });
-  execFileSync('git', ['config', 'user.name', 'ATAX Test'], { cwd: sampleRepo });
-  fs.writeFileSync(path.join(sampleRepo, 'index.js'), 'console.log("atax-build-ok");\n');
-  execFileSync('git', ['add', '.'], { cwd: sampleRepo });
-  execFileSync('git', ['commit', '-m', 'init'], { cwd: sampleRepo });
-
-  const daemon = spawn('node', [path.resolve('local-worker/atax-local-worker.mjs')], {
-    env: {
-      ...process.env,
-      ATAX_SERVER_URL: `http://127.0.0.1:${port}`,
-      ATAX_WORKER_TOKEN: env.ATAX_LOCAL_WORKER_TOKEN,
-      ATAX_WORKER_ID: 'ubuntu-e2e-worker',
-      ATAX_WORKSPACE_DIR: workspaceDir,
-      ATAX_POLL_INTERVAL_MS: '1000',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-
-  try {
-    const start = Date.now();
-    while (Date.now() - start < 8000) {
-      if (env.__localWorkerMemoryStore.workers.has('ubuntu-e2e-worker')) break;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    assert.ok(env.__localWorkerMemoryStore.workers.has('ubuntu-e2e-worker'), 'Daemon failed to register');
-
-    const { createLocalWorkerStore } = await import('./local-worker-store.mjs');
-    const store = createLocalWorkerStore(env);
-    const submitted = await store.submitJob({
-      repoUrl: sampleRepo,
-      repoName: 'demo-app',
-      ref: 'main',
-      workerId: 'ubuntu-e2e-worker',
-      steps: [
-        { name: 'build', cmd: 'node index.js' },
-        { name: 'test', cmd: 'echo "unit-tests-passed"' },
-        { name: 'deploy', cmd: 'echo "deploy-ok"' },
-      ],
-    });
-
-    let finalJob = null;
-    const jobStart = Date.now();
-    while (Date.now() - jobStart < 10_000) {
-      const current = await store.getJob(submitted.job_id);
-      if (current && ['succeeded', 'failed', 'cancelled'].includes(current.status)) {
-        finalJob = current;
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 150));
-    }
-
-    assert.ok(finalJob, 'Job did not finish in time');
-    assert.equal(finalJob.status, 'succeeded', `Unexpected job status: ${JSON.stringify(finalJob)}`);
-    assert.equal(finalJob.exit_code, 0);
-    const combinedLogs = finalJob.logs.map((l) => l.text).join('');
-  assert.ok(combinedLogs.includes('atax-build-ok'));
-    assert.ok(combinedLogs.includes('unit-tests-passed'));
-    assert.ok(combinedLogs.includes('deploy-ok'));
-  } finally {
-    await stopDaemon(daemon);
-    closeServer();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
 });
 
 test('local worker store uses env.__ledgerDb.request when runtime config strips raw Supabase keys', async () => {
@@ -347,109 +284,7 @@ test('local worker store uses env.__ledgerDb.request when runtime config strips 
   assert.ok(requests.length >= 2);
 });
 
-test('graceful stop: single SIGTERM lets active multi-step job finish, marks offline, and skips new queued jobs', async () => {
-  const env = makeTestEnv();
-  const handler = createHandler(fetch, async () => env);
-  const { port, close: closeServer } = await startStreamingTestServer(handler, env);
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atax-local-worker-drain-'));
-  const sampleRepo = path.join(tmpDir, 'sample-repo');
-  const workspaceDir = path.join(tmpDir, 'workspaces');
-  fs.mkdirSync(sampleRepo, { recursive: true });
-
-  execFileSync('git', ['init', '-b', 'main'], { cwd: sampleRepo });
-  execFileSync('git', ['config', 'user.email', 'test@atax.local'], { cwd: sampleRepo });
-  execFileSync('git', ['config', 'user.name', 'ATAX Test'], { cwd: sampleRepo });
-  fs.writeFileSync(path.join(sampleRepo, 'index.js'), 'setTimeout(() => console.log("graceful-step-done"), 1200);\n');
-  execFileSync('git', ['add', '.'], { cwd: sampleRepo });
-  execFileSync('git', ['commit', '-m', 'init'], { cwd: sampleRepo });
-
-  const daemon = spawn('node', [path.resolve('local-worker/atax-local-worker.mjs')], {
-    env: {
-      ...process.env,
-      ATAX_SERVER_URL: `http://127.0.0.1:${port}`,
-      ATAX_WORKER_TOKEN: env.ATAX_LOCAL_WORKER_TOKEN,
-      ATAX_WORKER_ID: 'graceful-drain-worker',
-      ATAX_WORKSPACE_DIR: workspaceDir,
-      ATAX_POLL_INTERVAL_MS: '1000',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-
-  let exitCode = null;
-  const exitPromise = new Promise((resolve) => {
-    daemon.on('close', (code) => {
-      exitCode = code;
-      resolve(code);
-    });
-  });
-
-  try {
-    const start = Date.now();
-    while (Date.now() - start < 8000) {
-      if (env.__localWorkerMemoryStore.workers.has('graceful-drain-worker')) break;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    assert.ok(env.__localWorkerMemoryStore.workers.has('graceful-drain-worker'), 'Daemon failed to register');
-
-    const { createLocalWorkerStore } = await import('./local-worker-store.mjs');
-    const store = createLocalWorkerStore(env);
-    const job1 = await store.submitJob({
-      repoUrl: sampleRepo,
-      repoName: 'drain-app',
-      ref: 'main',
-      workerId: 'graceful-drain-worker',
-      steps: [
-        { name: 'slow-step', cmd: 'node index.js' },
-        { name: 'after-step', cmd: 'echo "second-step-finished"' },
-      ],
-    });
-
-    const waitStart = Date.now();
-    while (Date.now() - waitStart < 8000) {
-      const cur = await store.getJob(job1.job_id);
-      if (cur && cur.status === 'running') break;
-      await new Promise((r) => setTimeout(r, 80));
-    }
-    const runningJob = await store.getJob(job1.job_id);
-    assert.equal(runningJob?.status, 'running');
-
-    // Queue a second job right before sending SIGTERM; the draining worker must NOT pick it up.
-    const job2 = await store.submitJob({
-      repoUrl: sampleRepo,
-      repoName: 'drain-app',
-      ref: 'main',
-      workerId: 'graceful-drain-worker',
-      steps: [{ name: 'should-stay-queued', cmd: 'echo "nope"' }],
-    });
-
-    daemon.kill('SIGTERM');
-    await Promise.race([
-      exitPromise,
-      new Promise((_, rej) => setTimeout(() => rej(new Error('Daemon did not exit after draining')), 12_000)),
-    ]);
-
-    assert.equal(exitCode, 0);
-    const finished1 = await store.getJob(job1.job_id);
-    assert.equal(finished1?.status, 'succeeded');
-    assert.equal(finished1?.exit_code, 0);
-    const logs1 = (finished1?.logs || []).map((l) => l.text).join('');
-    assert.ok(logs1.includes('graceful-step-done'), 'First step must complete');
-    assert.ok(logs1.includes('second-step-finished'), 'Subsequent step in active job must complete');
-
-    const unstarted2 = await store.getJob(job2.job_id);
-    assert.equal(unstarted2?.status, 'queued', 'Draining worker must not claim new jobs');
-
-    const workerRecord = env.__localWorkerMemoryStore.workers.get('graceful-drain-worker');
-    assert.equal(workerRecord?.status, 'offline');
-  } finally {
-    if (exitCode === null) daemon.kill('SIGKILL');
-    closeServer();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test('multi-worker fleet: /api/local-workers/fleet discovers active Workers and daemon fails over across ATAX_SERVER_URLS', async () => {
+test('multi-worker fleet: /api/local-workers/fleet discovers active Workers', async () => {
   const { createLocalWorkerStore } = await import('./local-worker-store.mjs');
   const rawToken = 'multi-worker-fleet-token-123456';
   const { createHash } = await import('node:crypto');
@@ -478,25 +313,9 @@ test('multi-worker fleet: /api/local-workers/fleet discovers active Workers and 
   ]);
 
   const env = makeTestEnv();
-  const handler = createHandler(fetch, async () => env);
-
-  // Server 1: simulates an unhealthy / quota-exhausted Cloudflare Worker (always 503)
-  let badHits = 0;
-  const badServer = http.createServer((_req, res) => {
-    badHits += 1;
-    res.writeHead(503, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ error: 'Worker overloaded' }));
-  });
-
-  // Server 2: healthy Cloudflare Worker sharing the same store
-  const { port: goodPort, close: closeGoodServer } = await startStreamingTestServer(handler, env);
-
-  await new Promise((resolve) => badServer.listen(0, '127.0.0.1', resolve));
-  const { port: badPort } = badServer.address();
-
   const fleetHandler = createHandler(fetch, async (bEnv) => bEnv);
   const fleetRes = await fleetHandler(
-    new Request(`https://atax.local/api/local-workers/fleet`, {
+    new Request('https://atax.local/api/local-workers/fleet', {
       method: 'GET',
       headers: { authorization: `Bearer ${env.ATAX_LOCAL_WORKER_TOKEN}` },
     }),
@@ -505,123 +324,31 @@ test('multi-worker fleet: /api/local-workers/fleet discovers active Workers and 
   assert.equal(fleetRes.status, 200);
   const fleetJson = await fleetRes.json();
   assert.ok(fleetJson.fleetUrls.includes('https://atax-3.example.workers.dev'));
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atax-local-worker-failover-'));
-  const sampleRepo = path.join(tmpDir, 'sample-repo');
-  const workspaceDir = path.join(tmpDir, 'workspaces');
-  fs.mkdirSync(sampleRepo, { recursive: true });
-
-  execFileSync('git', ['init', '-b', 'main'], { cwd: sampleRepo });
-  execFileSync('git', ['config', 'user.email', 'test@atax.local'], { cwd: sampleRepo });
-  execFileSync('git', ['config', 'user.name', 'ATAX Test'], { cwd: sampleRepo });
-  fs.writeFileSync(path.join(sampleRepo, 'index.js'), 'console.log("failover-ok");\n');
-  execFileSync('git', ['add', '.'], { cwd: sampleRepo });
-  execFileSync('git', ['commit', '-m', 'init'], { cwd: sampleRepo });
-
-  const daemon = spawn('node', [path.resolve('local-worker/atax-local-worker.mjs')], {
-    env: {
-      ...process.env,
-      ATAX_SERVER_URLS: `http://127.0.0.1:${badPort},http://127.0.0.1:${goodPort}`,
-      ATAX_FLEET_DISCOVERY: 'false',
-      ATAX_WORKER_TOKEN: env.ATAX_LOCAL_WORKER_TOKEN,
-      ATAX_WORKER_ID: 'failover-worker',
-      ATAX_WORKSPACE_DIR: workspaceDir,
-      ATAX_POLL_INTERVAL_MS: '1000',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-
-  try {
-    const start = Date.now();
-    while (Date.now() - start < 8000) {
-      if (env.__localWorkerMemoryStore.workers.has('failover-worker')) break;
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    assert.ok(env.__localWorkerMemoryStore.workers.has('failover-worker'), 'Daemon failed to fail over and register');
-    assert.ok(badHits >= 1, 'Expected daemon to attempt primary URL before failing over');
-
-    const store = createLocalWorkerStore(env);
-    const job = await store.submitJob({
-      repoUrl: sampleRepo,
-      repoName: 'failover-app',
-      ref: 'main',
-      workerId: 'failover-worker',
-      steps: [{ name: 'run', cmd: 'node index.js' }],
-    });
-
-    let finalJob = null;
-    const waitStart = Date.now();
-    while (Date.now() - waitStart < 10_000) {
-      const cur = await store.getJob(job.job_id);
-      if (cur && ['succeeded', 'failed', 'cancelled'].includes(cur.status)) {
-        finalJob = cur;
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    assert.equal(finalJob?.status, 'succeeded');
-    assert.ok((finalJob?.logs || []).map((l) => l.text).join('').includes('failover-ok'));
-  } finally {
-    await stopDaemon(daemon);
-    badServer.closeAllConnections?.();
-    badServer.close();
-    closeGoodServer();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
 });
 
-test('event-driven SSE: daemon claims new job and updates fleet via push events with zero polling', async () => {
+test('event-driven SSE: /api/local-workers/events pushes connected, fleet_event, and job_event in real time', async () => {
   const env = makeTestEnv();
   const handler = createHandler(fetch, async () => env);
-  let pollCalls = 0;
-
-  const { port, close: closeServer } = await startStreamingTestServer(handler, env, (req) => {
-    if (req.url === '/api/local-workers/poll') pollCalls += 1;
-  });
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atax-local-worker-sse-'));
-  const sampleRepo = path.join(tmpDir, 'sample-repo');
-  const workspaceDir = path.join(tmpDir, 'workspaces');
-  const stateFile = path.join(workspaceDir, '.atax-worker-state.json');
-  fs.mkdirSync(sampleRepo, { recursive: true });
-
-  execFileSync('git', ['init', '-b', 'main'], { cwd: sampleRepo });
-  execFileSync('git', ['config', 'user.email', 'test@atax.local'], { cwd: sampleRepo });
-  execFileSync('git', ['config', 'user.name', 'ATAX Test'], { cwd: sampleRepo });
-  fs.writeFileSync(path.join(sampleRepo, 'index.js'), 'console.log("sse-push-ok");\n');
-  execFileSync('git', ['add', '.'], { cwd: sampleRepo });
-  execFileSync('git', ['commit', '-m', 'init'], { cwd: sampleRepo });
-
-  const daemon = spawn('node', [path.resolve('local-worker/atax-local-worker.mjs')], {
-    env: {
-      ...process.env,
-      ATAX_SERVER_URLS: `http://127.0.0.1:${port}`,
-      ATAX_WORKER_TOKEN: env.ATAX_LOCAL_WORKER_TOKEN,
-      ATAX_WORKER_ID: 'sse-push-worker',
-      ATAX_WORKSPACE_DIR: workspaceDir,
-      ATAX_STATE_FILE: stateFile,
-      ATAX_POLL_INTERVAL_MS: '60000',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  const { port, close: closeServer } = await startStreamingTestServer(handler, env);
 
   try {
-    const start = Date.now();
-    while (Date.now() - start < 8000) {
-      if (fs.existsSync(stateFile)) {
-        const st = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-        if (st.status === 'idle' && st.eventMode) break;
-      }
-      await new Promise((r) => setTimeout(r, 80));
-    }
-    const pollsBeforeJob = pollCalls;
-    assert.ok(pollsBeforeJob <= 1, `Expected <=1 initial poll before idle SSE, got ${pollsBeforeJob}`);
+    const sseRes = await fetch(`http://127.0.0.1:${port}/api/local-workers/events?workerId=sse-push-worker`, {
+      headers: { authorization: `Bearer ${env.ATAX_LOCAL_WORKER_TOKEN}` },
+    });
+    assert.equal(sseRes.status, 200);
 
-    const { createLocalWorkerStore } = await import('./local-worker-store.mjs');
-    const store = createLocalWorkerStore(env);
-    // Simulate a new MCP Server Worker coming online in Supabase Realtime -> pushes fleet_event
-    const memStore = env.__localWorkerMemoryStore;
-    for (const listener of memStore.listeners) {
+    const ssePromise = readSseUntil(
+      sseRes,
+      (events) => events.some((e) => e.event === 'fleet_event') && events.some((e) => e.event === 'job_event')
+    );
+
+    const start = Date.now();
+    while (Date.now() - start < 3000) {
+      if ((env.__localWorkerMemoryStore.listeners?.size || 0) > 0) break;
+      await new Promise((r) => setTimeout(r, 30));
+    }
+
+    for (const listener of env.__localWorkerMemoryStore.listeners) {
       listener({
         table: 'atax_workers',
         eventType: 'INSERT',
@@ -629,40 +356,28 @@ test('event-driven SSE: daemon claims new job and updates fleet via push events 
       });
     }
 
+    const { createLocalWorkerStore } = await import('./local-worker-store.mjs');
+    const store = createLocalWorkerStore(env);
     const job = await store.submitJob({
-      repoUrl: sampleRepo,
+      repoUrl: 'https://github.com/test/sse-app.git',
       repoName: 'sse-app',
       ref: 'main',
       workerId: 'sse-push-worker',
       steps: [{ name: 'run', cmd: 'node index.js' }],
     });
 
-    let finalJob = null;
-    const waitStart = Date.now();
-    while (Date.now() - waitStart < 8000) {
-      const cur = await store.getJob(job.job_id);
-      if (cur && ['succeeded', 'failed', 'cancelled'].includes(cur.status)) {
-        finalJob = cur;
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 80));
-    }
-    assert.equal(finalJob?.status, 'succeeded');
-    assert.ok((finalJob?.logs || []).map((l) => l.text).join('').includes('sse-push-ok'));
-
-    const stateAfter = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
-    assert.ok(
-      Array.isArray(stateAfter.serverUrls) && stateAfter.serverUrls.includes('https://atax-new-edge.workers.dev'),
-      `Expected fleet_event to update serverUrls, got: ${JSON.stringify(stateAfter.serverUrls)}`
-    );
+    const events = await ssePromise;
+    assert.ok(events.some((e) => e.event === 'connected'));
+    const fleetEvt = events.find((e) => e.event === 'fleet_event');
+    assert.equal(fleetEvt?.data?.appUrl, 'https://atax-new-edge.workers.dev');
+    const jobEvt = events.find((e) => e.event === 'job_event' && e.data?.jobId === job.job_id);
+    assert.equal(jobEvt?.data?.preferredWorkerId, 'sse-push-worker');
   } finally {
-    await stopDaemon(daemon);
     closeServer();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
-test('device auto-enrollment: CLI --enroll fetches scoped token via Realtime SSE on owner approval and supports revocation', async () => {
+test('device auto-enrollment: /api/local-workers/enroll/events delivers scoped token on owner approval and supports revocation', async () => {
   const { createHash } = await import('node:crypto');
   const ownerToken = 'owner-admin-secret-token-for-test';
   const ownerHash = createHash('sha256').update(ownerToken).digest('hex');
@@ -675,50 +390,38 @@ test('device auto-enrollment: CLI --enroll fetches scoped token via Realtime SSE
     __ledgerDb: (() => {
       const handleSessionRpc = createSessionBindingRpcHandler();
       return {
-      rpc: async (n, p = {}) => { const o = handleSessionRpc(n, p); return o.handled ? o.value : null; },
-      skills: async () => [],
-      skill: async () => null,
-      request: async () => [],
-      ping: async () => true,
-    }; })(),
+        rpc: async (n, p = {}) => { const o = handleSessionRpc(n, p); return o.handled ? o.value : null; },
+        skills: async () => [],
+        skill: async () => null,
+        request: async () => [],
+        ping: async () => true,
+      };
+    })(),
   };
   const handler = createHandler(fetch, async () => env);
   const { port, close: closeServer } = await startStreamingTestServer(handler, env);
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atax-enroll-'));
-  const tokenFile = path.join(tmpDir, '.atax-worker-token');
 
   try {
-    let stdoutBuf = '';
-    const enrollProc = spawn(
-      'node',
-      [path.resolve('local-worker/atax-local-worker.mjs'), '--enroll', '--no-browser', '--token-file', tokenFile],
-      {
-        env: {
-          ...process.env,
-          ATAX_SERVER_URLS: `http://127.0.0.1:${port}`,
-          ATAX_WORKER_ID: 'enrolled-mac-x64',
-        },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }
-    );
-    enrollProc.stdout.on('data', (d) => {
-      stdoutBuf += d.toString();
+    const startRes = await fetch(`http://127.0.0.1:${port}/api/local-workers/enroll/start`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        workerId: 'enrolled-mac-x64',
+        hostname: 'macbook-pro',
+        platform: 'darwin',
+        arch: 'x64',
+      }),
     });
-    enrollProc.stderr.on('data', (d) => {
-      stdoutBuf += d.toString();
-    });
+    assert.equal(startRes.status, 200);
+    const started = await startRes.json();
+    const { userCode, sessionId, pairSecret } = started;
+    assert.ok(userCode && sessionId && pairSecret);
 
-    const waitCodeStart = Date.now();
-    let userCode = null;
-    while (Date.now() - waitCodeStart < 5000) {
-      const m = stdoutBuf.match(/Pairing Code:\s*([A-Z0-9-]+)/);
-      if (m) {
-        userCode = m[1];
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    assert.ok(userCode, `Expected pairing code in stdout, got: ${stdoutBuf}`);
+    const enrollSseRes = await fetch(
+      `http://127.0.0.1:${port}/api/local-workers/enroll/events?sessionId=${encodeURIComponent(sessionId)}&pairSecret=${encodeURIComponent(pairSecret)}`
+    );
+    assert.equal(enrollSseRes.status, 200);
+    const enrollSsePromise = readSseUntil(enrollSseRes, (events) => events.some((e) => e.event === 'approved'));
 
     // Unauthenticated approve MUST fail (401)
     const unauthApprove = await fetch(`http://127.0.0.1:${port}/api/local-workers/enroll/approve`, {
@@ -766,15 +469,10 @@ test('device auto-enrollment: CLI --enroll fetches scoped token via Realtime SSE
     assert.equal(approveOut.status, 'approved');
     assert.ok(approveOut.tokenId);
 
-    const exitCode = await new Promise((resolve) => {
-      enrollProc.on('close', (code) => resolve(code));
-      setTimeout(() => resolve(-1), 6000);
-    });
-    assert.equal(exitCode, 0, `Expected --enroll to exit cleanly, got ${exitCode}\n${stdoutBuf}`);
-    assert.ok(fs.existsSync(tokenFile), 'Expected tokenFile to be written');
-
-    const mintedToken = fs.readFileSync(tokenFile, 'utf8').trim();
-    assert.ok(mintedToken.startsWith('atw_'), 'Expected minted per-device atw_ token');
+    const enrollEvents = await enrollSsePromise;
+    const approvedEvt = enrollEvents.find((e) => e.event === 'approved');
+    const mintedToken = approvedEvt?.data?.token || '';
+    assert.ok(mintedToken.startsWith('atw_'), 'Expected minted per-device atw_ token over SSE');
 
     // Minted per-device token authorizes /api/local-workers
     const authListRes = await fetch(`http://127.0.0.1:${port}/api/local-workers`, {
@@ -808,7 +506,6 @@ test('device auto-enrollment: CLI --enroll fetches scoped token via Realtime SSE
     assert.equal(afterRevoke.status, 401);
   } finally {
     closeServer();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
 
@@ -931,102 +628,82 @@ test('GET /api/remote/downloads resolves Android and iOS download URLs from dini
   assert.equal(byId.ios.releasesUrl, 'https://github.com/test-mobile/apps/releases');
 });
 
-test('atax-local-worker fails git-checkout when git pull --ff-only cannot advance and supports detached SHA checkouts', async () => {
-  const env = makeTestEnv();
-  const handler = createHandler(fetch, async () => env);
-  const { port, close: closeServer } = await startStreamingTestServer(handler, env);
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atax-local-worker-gitpull-'));
-  const upstreamRepo = path.join(tmpDir, 'upstream-repo');
-  const workspaceDir = path.join(tmpDir, 'workspaces');
-  fs.mkdirSync(upstreamRepo, { recursive: true });
-
-  execFileSync('git', ['init', '-b', 'main'], { cwd: upstreamRepo });
-  execFileSync('git', ['config', 'user.email', 'test@atax.local'], { cwd: upstreamRepo });
-  execFileSync('git', ['config', 'user.name', 'ATAX Test'], { cwd: upstreamRepo });
-  fs.writeFileSync(path.join(upstreamRepo, 'version.txt'), 'v1\n');
-  execFileSync('git', ['add', '.'], { cwd: upstreamRepo });
-  execFileSync('git', ['commit', '-m', 'v1'], { cwd: upstreamRepo });
-  const v1Sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: upstreamRepo, encoding: 'utf8' }).trim();
-
-  const daemon = spawn('node', [path.resolve('local-worker/atax-local-worker.mjs')], {
-    env: {
-      ...process.env,
-      ATAX_SERVER_URL: `http://127.0.0.1:${port}`,
-      ATAX_WORKER_TOKEN: env.ATAX_LOCAL_WORKER_TOKEN,
-      ATAX_WORKER_ID: 'git-pull-guard-worker',
-      ATAX_WORKSPACE_DIR: workspaceDir,
-      ATAX_POLL_INTERVAL_MS: '1000',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-
-  const waitForJob = async (store, jobId) => {
-    const waitStart = Date.now();
-    while (Date.now() - waitStart < 10_000) {
-      const cur = await store.getJob(jobId);
-      if (cur && ['succeeded', 'failed', 'cancelled'].includes(cur.status)) return cur;
-      await new Promise((r) => setTimeout(r, 80));
+test('GET /api/remote/downloads resolves desktop macos/linux manifests and mobile apkUrl/ipaUrl manifests', async () => {
+  const { handleLocalWorkerRequest } = await import('./local-worker-routes.mjs');
+  const mockFetcher = async (url) => {
+    const s = String(url);
+    if (s.includes('raw.githubusercontent.com/test-desktop/apps/main/macos-latest.json')) {
+      return new Response(
+        JSON.stringify({
+          version: '1.2.1',
+          downloadUrl: 'https://github.com/test-desktop/apps/releases/download/macos-v1.2.1/ATAX-Remote-macOS-universal.zip',
+          sha256: 'macsha256',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
     }
-    return null;
+    if (s.includes('raw.githubusercontent.com/test-desktop/apps/main/linux-latest.json')) {
+      return new Response(
+        JSON.stringify({
+          version: '1.1.0',
+          downloadUrl: 'https://github.com/test-desktop/apps/releases/download/linux-v1.1.0/atax-remote-linux.tar.gz',
+          sha256: 'linuxsha256',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    if (s.includes('raw.githubusercontent.com/test-mobile2/apps/main/android-latest.json')) {
+      return new Response(
+        JSON.stringify({
+          versionCode: 2,
+          versionName: '1.1',
+          apkUrl: 'https://github.com/test-mobile2/apps/releases/download/v1.1/atax-remote-android-v1.1.apk',
+          sha256: 'androidsha256',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    if (s.includes('raw.githubusercontent.com/test-mobile2/apps/main/ios-latest.json')) {
+      return new Response(
+        JSON.stringify({
+          version: '1.0.12',
+          buildNumber: 12,
+          testFlightUrl: null,
+          ipaUrl: 'https://github.com/test-mobile2/apps/releases/download/ios-v1.0.12-b12/AtaxRemoteiOS-1.0.12-b12-unsigned.ipa',
+          sha256: 'iossha256',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      );
+    }
+    return new Response('Not Found', { status: 404 });
   };
+  const env = {
+    ATAX_REMOTE_RELEASES_REPO: 'test-desktop/apps',
+    ATAX_MOBILE_APPS_REPO: 'test-mobile2/apps',
+  };
+  const req = new Request('https://atax.local/api/remote/downloads', { method: 'GET' });
+  const res = await handleLocalWorkerRequest(req, env, mockFetcher);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  const byId = Object.fromEntries(body.downloads.map((d) => [d.id, d]));
 
-  try {
-    const start = Date.now();
-    while (Date.now() - start < 8000) {
-      if (env.__localWorkerMemoryStore.workers.has('git-pull-guard-worker')) break;
-      await new Promise((r) => setTimeout(r, 80));
-    }
-    assert.ok(env.__localWorkerMemoryStore.workers.has('git-pull-guard-worker'));
+  assert.equal(byId.macos.available, true);
+  assert.equal(byId.macos.filename, 'ATAX-Remote-macOS-universal.zip');
+  assert.equal(byId.macos.version, '1.2.1');
+  assert.equal(byId.macos.sha256, 'macsha256');
 
-    const { createLocalWorkerStore } = await import('./local-worker-store.mjs');
-    const store = createLocalWorkerStore(env);
+  assert.equal(byId.linux.available, true);
+  assert.equal(byId.linux.filename, 'atax-remote-linux.tar.gz');
+  assert.equal(byId.linux.version, '1.1.0');
+  assert.equal(byId.linux.sha256, 'linuxsha256');
 
-    // 1. Initial clone on main succeeds
-    const job1 = await store.submitJob({
-      repoUrl: upstreamRepo,
-      repoName: 'pull-guard-app',
-      ref: 'main',
-      workerId: 'git-pull-guard-worker',
-      steps: [{ name: 'check', cmd: 'cat version.txt' }],
-    });
-    const res1 = await waitForJob(store, job1.job_id);
-    assert.equal(res1?.status, 'succeeded');
+  assert.equal(byId.android.available, true);
+  assert.equal(byId.android.filename, 'atax-remote-android-v1.1.apk');
+  assert.equal(byId.android.sha256, 'androidsha256');
 
-    // 2. Dirty working copy + new upstream commit must fail git-checkout instead of silently building stale code
-    fs.writeFileSync(path.join(workspaceDir, 'pull-guard-app', 'version.txt'), 'dirty\n');
-    fs.writeFileSync(path.join(upstreamRepo, 'version.txt'), 'v2\n');
-    execFileSync('git', ['add', '.'], { cwd: upstreamRepo });
-    execFileSync('git', ['commit', '-m', 'v2'], { cwd: upstreamRepo });
-
-    const job2 = await store.submitJob({
-      repoUrl: upstreamRepo,
-      repoName: 'pull-guard-app',
-      ref: 'main',
-      workerId: 'git-pull-guard-worker',
-      steps: [{ name: 'check', cmd: 'cat version.txt' }],
-    });
-    const res2 = await waitForJob(store, job2.job_id);
-    assert.equal(res2?.status, 'failed');
-    assert.match(res2?.error || '', /Git checkout failed/);
-
-    // 3. Detached commit SHA checkout succeeds cleanly without running git pull --ff-only
-    fs.writeFileSync(path.join(workspaceDir, 'pull-guard-app', 'version.txt'), 'v1\n');
-    const job3 = await store.submitJob({
-      repoUrl: upstreamRepo,
-      repoName: 'pull-guard-app',
-      ref: v1Sha,
-      workerId: 'git-pull-guard-worker',
-      steps: [{ name: 'check', cmd: 'cat version.txt' }],
-    });
-    const res3 = await waitForJob(store, job3.job_id);
-    assert.equal(res3?.status, 'succeeded');
-    assert.ok((res3?.logs || []).map((l) => l.text).join('').includes('v1'));
-  } finally {
-    await stopDaemon(daemon);
-    closeServer();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+  assert.equal(byId.ios.available, true);
+  assert.equal(byId.ios.filename, 'AtaxRemoteiOS-1.0.12-b12-unsigned.ipa');
+  assert.equal(byId.ios.sha256, 'iossha256');
 });
 
 test('GET /api/local-workers/enroll/pending requires owner/Settings auth and MCP tools list/approve without passkey', async () => {

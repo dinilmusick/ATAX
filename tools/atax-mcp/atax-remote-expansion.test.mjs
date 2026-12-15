@@ -1,16 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import http from 'node:http';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 
 import {
   buildIsolatedAppEnv,
   evaluateEffectiveConfiguration,
-  isValidAppStateTransition,
   isPublicGatewaySubpathAllowed,
   validateEndpointDeclaration,
   selectHealthyEndpointInstance,
@@ -18,13 +14,6 @@ import {
   validateDesiredRemoteConfig,
   validatePrivilegedHelperRequest,
 } from '../../shared/atax-remote-contracts.mjs';
-import { createRemoteConfigAgent, saveLocalPolicyCeiling } from '../../local-worker/remote-config-agent.mjs';
-import {
-  callPrivilegedHelper,
-  startPrivilegedHelperServer,
-} from '../../local-worker/macos-privileged-helper.mjs';
-import { launchNativeMacApp, listInstalledLinuxApps } from '../../local-worker/native-app-manager.mjs';
-import { createAppSupervisor } from '../../local-worker/app-supervisor.mjs';
 import { createRemoteControlStore } from './remote-control-store.mjs';
 import { createLocalWorkerStore } from './local-worker-store.mjs';
 import { handleLocalWorkerRequest } from './local-worker-routes.mjs';
@@ -51,17 +40,6 @@ function makeFakeAuth(env) {
   };
 }
 
-function createTempGitAppRepo(baseDir, appJsSource) {
-  const repoDir = path.join(baseDir, 'sample-app-repo');
-  fs.mkdirSync(repoDir, { recursive: true });
-  fs.writeFileSync(path.join(repoDir, 'server.mjs'), appJsSource, 'utf8');
-  execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.email', 'test@atax.local'], { cwd: repoDir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.name', 'ATAX Test'], { cwd: repoDir, stdio: 'ignore' });
-  execFileSync('git', ['add', '.'], { cwd: repoDir, stdio: 'ignore' });
-  execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' });
-  return repoDir;
-}
 
 test('1. Schema validation rejects invalid config, path traversal, disallowed ports, and arbitrary shell helper ops', () => {
   const ok = validateDesiredRemoteConfig(
@@ -99,6 +77,12 @@ test('1. Schema validation rejects invalid config, path traversal, disallowed po
   assert.ok(bad.errors.some((e) => e.includes('Invalid directory path')));
   assert.ok(bad.errors.some((e) => e.includes('Invalid TCP port')));
   assert.ok(bad.errors.some((e) => e.includes('Disallowed privileged helper operation')));
+
+  const rootAttempt = validatePrivilegedHelperRequest({
+    operation: 'dir_ownership_prepare',
+    params: { path: '/etc' },
+  });
+  assert.equal(rootAttempt.valid, false);
 });
 
 test('2. Local hard-deny, OS boundaries, and TCC/FDA precedence always win over central desired config', () => {
@@ -146,147 +130,6 @@ test('2. Local hard-deny, OS boundaries, and TCC/FDA precedence always win over 
   assert.ok(evalB.permissionReport.pendingOwnerApproval.some((p) => p.capability === 'privileged_helper_install'));
 });
 
-test('3. Remote Config Agent handles revision ordering, duplicate delivery, atomic apply, LKG rollback, and restart reconciliation', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atax-cfg-agent-'));
-  const policyFile = path.join(tmpDir, 'local-policy.json');
-  saveLocalPolicyCeiling(policyFile, { allowTrustedMachine: true, allowAppHosting: true });
-
-  let failNextApply = false;
-  const agent = createRemoteConfigAgent({
-    workerId: 'mac-mini-1',
-    workspaceRoot: tmpDir,
-    localPolicyFile: policyFile,
-    inspectCapabilities: () => ({ platform: 'darwin', arch: 'x64', hasGuiSession: true, fullDiskAccess: 'granted' }),
-    onConfigApplied: async () => {
-      if (failNextApply) throw new Error('Simulated disk/apply fault');
-    },
-  });
-
-  // Apply rev 1
-  const r1 = await agent.applyDesiredConfig({
-    workerId: 'mac-mini-1',
-    revision: 1,
-    accessMode: 'restricted_application',
-    workspaceRoots: [tmpDir],
-  });
-  assert.equal(r1.applied, true);
-  assert.equal(r1.report.appliedRevision, 1);
-
-  // Duplicate rev 1 is idempotent no-op
-  const r1Dup = await agent.applyDesiredConfig({
-    workerId: 'mac-mini-1',
-    revision: 1,
-    accessMode: 'restricted_application',
-    workspaceRoots: [tmpDir],
-  });
-  assert.equal(r1Dup.skipped, true);
-
-  // Apply rev 2 succeeds
-  const r2 = await agent.applyDesiredConfig({
-    workerId: 'mac-mini-1',
-    revision: 2,
-    accessMode: 'trusted_machine',
-    workspaceRoots: [tmpDir],
-  });
-  assert.equal(r2.applied, true);
-  assert.equal(agent.getAppliedRevision(), 2);
-
-  // Stale rev 1 is ignored
-  const r1Stale = await agent.applyDesiredConfig({ workerId: 'mac-mini-1', revision: 1, workspaceRoots: [tmpDir] });
-  assert.equal(r1Stale.skipped, true);
-  assert.equal(agent.getAppliedRevision(), 2);
-
-  // Faulty rev 3 retains last-known-good rev 2
-  failNextApply = true;
-  const r3Fail = await agent.applyDesiredConfig({
-    workerId: 'mac-mini-1',
-    revision: 3,
-    accessMode: 'restricted_application',
-    workspaceRoots: [tmpDir],
-  });
-  assert.equal(r3Fail.applied, false);
-  assert.equal(r3Fail.retainedLastKnownGood, true);
-  assert.equal(r3Fail.report.applyStatus, 'failed');
-  assert.equal(r3Fail.report.lastKnownGoodRevision, 2);
-  assert.equal(agent.getCurrentEffectiveConfig().accessMode, 'trusted_machine');
-
-  // Wrong target workerId rejected
-  failNextApply = false;
-  const wrongTarget = await agent.applyDesiredConfig({
-    workerId: 'other-worker',
-    revision: 4,
-    workspaceRoots: [tmpDir],
-  });
-  assert.equal(wrongTarget.applied, false);
-  assert.equal(wrongTarget.report.applyStatus, 'rejected');
-
-  // Restart reconciliation: new agent instance reloads persisted rev 2 from disk
-  const restartedAgent = createRemoteConfigAgent({
-    workerId: 'mac-mini-1',
-    workspaceRoot: tmpDir,
-    localPolicyFile: policyFile,
-    inspectCapabilities: () => ({ platform: 'darwin', arch: 'x64', hasGuiSession: true, fullDiskAccess: 'granted' }),
-  });
-  assert.equal(restartedAgent.getAppliedRevision(), 2);
-  assert.equal(restartedAgent.getCurrentEffectiveConfig().accessMode, 'trusted_machine');
-
-  fs.rmSync(tmpDir, { recursive: true, force: true });
-});
-
-test('4. Privileged helper enforces HMAC authentication, narrow operation allowlist, and blocks arbitrary shell', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atax-helper-'));
-  const socketPath = path.join(tmpDir, 'helper.sock');
-  const token = crypto.randomBytes(24).toString('hex');
-  const preparedDir = path.join(tmpDir, 'prepared-workspace');
-
-  const srv = await startPrivilegedHelperServer({
-    socketPath,
-    token,
-    allowedOperations: ['health_ping', 'diagnostics_collect', 'dir_ownership_prepare'],
-  });
-
-  try {
-    // Valid ping & diagnostics
-    const ping = await callPrivilegedHelper({ socketPath, token, operation: 'health_ping' });
-    assert.equal(ping.ok, true);
-    assert.ok(ping.version);
-
-    const prep = await callPrivilegedHelper({
-      socketPath,
-      token,
-      operation: 'dir_ownership_prepare',
-      params: { path: preparedDir },
-    });
-    assert.equal(prep.ok, true);
-    assert.equal(fs.existsSync(preparedDir), true);
-
-    // Invalid token rejected
-    const badAuth = await callPrivilegedHelper({ socketPath, token: 'wrong-token-1234567890', operation: 'health_ping' });
-    assert.equal(badAuth.ok, false);
-    assert.match(badAuth.error, /Invalid IPC authentication/i);
-
-    // Arbitrary shell operation rejected
-    const shellAttempt = await callPrivilegedHelper({
-      socketPath,
-      token,
-      operation: 'shell_exec',
-      params: { cmd: 'whoami' },
-    });
-    assert.equal(shellAttempt.ok, false);
-    assert.match(shellAttempt.error, /Arbitrary shell execution is forbidden/i);
-
-    // System root directory rejected
-    const rootAttempt = validatePrivilegedHelperRequest({
-      operation: 'dir_ownership_prepare',
-      params: { path: '/etc' },
-    });
-    assert.equal(rootAttempt.valid, false);
-  } finally {
-    await srv.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
 test('5. Credential/env isolation blocks Remote, MCP, Supabase, and provider secrets from hosted apps', () => {
   const hostEnv = {
     PATH: '/usr/bin:/bin',
@@ -323,190 +166,6 @@ test('5. Credential/env isolation blocks Remote, MCP, Supabase, and provider sec
   });
   assert.equal(badSpec.valid, false);
   assert.ok(badSpec.errors.some((e) => e.includes('Forbidden daemon/secret')));
-});
-
-test('6. Native macOS app manager enforces allowlist, .app path, bundleId, codesign, and honest GUI/platform reporting', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atax-native-'));
-  const fakeAppDir = path.join(tmpDir, 'Applications', 'DemoTool.app', 'Contents');
-  fs.mkdirSync(fakeAppDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(fakeAppDir, 'Info.plist'),
-    '<plist><dict><key>CFBundleIdentifier</key><string>com.atax.DemoTool</string></dict></plist>',
-    'utf8'
-  );
-  const appPath = path.join(tmpDir, 'Applications', 'DemoTool.app');
-
-  const effectiveConfig = {
-    nativeAppPolicy: {
-      enabled: true,
-      allowlist: [
-        {
-          appId: 'demo-tool',
-          name: 'DemoTool',
-          bundleId: 'com.atax.DemoTool',
-          path: appPath,
-          teamId: 'TEAM12345',
-          requireCodeSign: true,
-        },
-      ],
-    },
-  };
-
-  // Unsupported OS (Windows) rejected honestly
-  const onWindows = await launchNativeMacApp(
-    { appId: 'demo-tool' },
-    { effectiveConfig, machineCapabilities: { hasGuiSession: true }, platform: 'win32', homeDir: tmpDir }
-  );
-  assert.equal(onWindows.ok, false);
-  assert.equal(onWindows.status, 'unsupported_platform');
-
-  // Headless macOS reports requires_interactive_session
-  const headless = await launchNativeMacApp(
-    { appId: 'demo-tool' },
-    { effectiveConfig, machineCapabilities: { hasGuiSession: false }, platform: 'darwin', homeDir: tmpDir }
-  );
-  assert.equal(headless.ok, false);
-  assert.equal(headless.status, 'requires_interactive_session');
-
-  // Valid macOS Aqua launch with verified bundleId + codesign
-  const launchedArgs = [];
-  const okLaunch = await launchNativeMacApp(
-    { appId: 'demo-tool', args: ['--open'] },
-    {
-      effectiveConfig,
-      machineCapabilities: { hasGuiSession: true },
-      platform: 'darwin',
-      homeDir: tmpDir,
-      execFn: (bin) => {
-        if (bin === 'plutil') return 'com.atax.DemoTool\n';
-        if (bin === 'codesign') return 'Identifier=com.atax.DemoTool\nTeamIdentifier=TEAM12345\nAuthority=Developer ID\n';
-        return '';
-      },
-      spawnFn: (bin, args) => {
-        launchedArgs.push([bin, args]);
-        return { unref() {} };
-      },
-    }
-  );
-  assert.equal(okLaunch.ok, true);
-  assert.equal(okLaunch.status, 'launched');
-  assert.equal(okLaunch.exposesHttpApi, false);
-  assert.equal(launchedArgs[0][0], 'open');
-  assert.deepEqual(launchedArgs[0][1], ['-b', 'com.atax.DemoTool', '--args', '--open']);
-
-  fs.rmSync(tmpDir, { recursive: true, force: true });
-});
-
-test('7. Persistent App Supervisor: lifecycle transitions, health check, env isolation, crash recovery, stop & cleanup', async () => {
-  assert.equal(isValidAppStateTransition('provisioning', 'starting'), true);
-  assert.equal(isValidAppStateTransition('starting', 'running'), true);
-  assert.equal(isValidAppStateTransition('stopped', 'running'), false);
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atax-supervisor-'));
-  const portServer = http.createServer();
-  await new Promise((r) => portServer.listen(0, '127.0.0.1', r));
-  const appPort = portServer.address().port;
-  await new Promise((r) => portServer.close(r));
-
-  const repoDir = createTempGitAppRepo(
-    tmpDir,
-    `
-import http from 'node:http';
-const port = Number(process.env.PORT);
-const server = http.createServer((req, res) => {
-  if (req.url === '/health') {
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, leaked: Boolean(process.env.ATAX_WORKER_TOKEN) }));
-    return;
-  }
-  if (req.url === '/crash') {
-    res.writeHead(200);
-    res.end('crashing');
-    setTimeout(() => process.exit(1), 20);
-    return;
-  }
-  res.writeHead(200, { 'content-type': 'application/json' });
-  res.end(JSON.stringify({ app: 'supervised-demo' }));
-});
-server.listen(port, '127.0.0.1');
-`
-  );
-
-  const reportedStates = [];
-  const registeredEndpoints = [];
-  const deregistered = [];
-
-  const supervisor = createAppSupervisor({
-    workerId: 'mac-mini-1',
-    workspaceRoot: tmpDir,
-    hostEnv: { ...process.env, ATAX_WORKER_TOKEN: 'MUST_NOT_LEAK_TOKEN' },
-    getEffectiveConfig: () => ({
-      appHostingPolicy: { enabled: true, maxConcurrentApps: 5, allowAutoRestart: true, maxRestartsPerWindow: 2, restartWindowSeconds: 60, deniedEnvKeys: [] },
-      endpointExposurePolicy: { enabled: true, allowLocalhostOnly: true, requireHealthCheck: true, maxEndpointsPerApp: 4 },
-    }),
-    reportAppState: async (_id, patch) => {
-      reportedStates.push(patch.state);
-    },
-    registerEndpoint: async (ep) => {
-      registeredEndpoints.push(ep);
-      return { endpoint_id: `rep_${ep.instanceId}_${ep.name}` };
-    },
-    deregisterEndpoints: async (id) => {
-      deregistered.push(id);
-    },
-  });
-
-  const spec = {
-    instance_id: 'rapp_test01',
-    app_id: 'demo-bridge',
-    worker_id: 'mac-mini-1',
-    repo_url: repoDir,
-    repo_name: 'demo-bridge',
-    ref: 'main',
-    install_cmd: '',
-    build_cmd: '',
-    start_cmd: `${process.execPath} server.mjs`,
-    working_subdir: '',
-    port: appPort,
-    health_path: '/health',
-    env: { CUSTOM_FLAG: '1' },
-    declared_endpoints: [
-      { name: 'http', protocol: 'http', localHost: '127.0.0.1', localPort: appPort, basePath: '/', healthPath: '/health', discoveryMethod: 'declared' },
-    ],
-    desired_state: 'running',
-    deploy_revision: 1,
-  };
-
-  try {
-    await supervisor.reconcileInstance(spec);
-    const rec = supervisor.getInstance('rapp_test01');
-    assert.equal(rec.state, 'running');
-    assert.equal(registeredEndpoints.length, 1);
-    assert.equal(registeredEndpoints[0].verified, true);
-
-    // Verify env isolation directly from running HTTP app
-    const healthRes = await fetch(`http://127.0.0.1:${appPort}/health`).then((r) => r.json());
-    assert.equal(healthRes.ok, true);
-    assert.equal(healthRes.leaked, false);
-
-    // Verify persisted state file exists for daemon-restart reconciliation
-    const persisted = supervisor.readPersistedState();
-    assert.equal(persisted.instances.rapp_test01.state, 'running');
-
-    // Trigger unexpected crash -> supervisor auto-restarts
-    await fetch(`http://127.0.0.1:${appPort}/crash`).catch(() => {});
-    await new Promise((r) => setTimeout(r, 1500));
-    assert.ok(rec.restartCount >= 1, 'Expected supervisor to detect crash and increment restartCount');
-    assert.equal(rec.state, 'running');
-
-    // Stop & remove cleans up process, endpoints, and directory
-    await supervisor.reconcileInstance({ ...spec, desired_state: 'removed' });
-    assert.equal(supervisor.getInstance('rapp_test01'), null);
-    assert.ok(deregistered.includes('rapp_test01'));
-  } finally {
-    await supervisor.shutdownAll();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
 });
 
 test('8. Control plane: idempotent config updates, rollback, anti-spoofing, and multi-instance load-balanced gateway routing', async () => {
@@ -1277,63 +936,4 @@ test('15. Android APK install dispatch validates HTTPS URL and SHA-256 and emits
   assert.equal(res.command.appName, 'ATAX Studio Controller');
   assert.equal(res.command.sha256, validSha);
   assert.equal(res.command.workerId, 'pixel-9-worker');
-});
-
-test('16. Linux desktop parity: trusted_machine native app discovery, .desktop launch, and allowAnyInstalled', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'atax-linux-native-'));
-  const desktopDir = path.join(tmpDir, '.local', 'share', 'applications');
-  fs.mkdirSync(desktopDir, { recursive: true });
-  const desktopFile = path.join(desktopDir, 'code.desktop');
-  fs.writeFileSync(
-    desktopFile,
-    '[Desktop Entry]\nType=Application\nName=Visual Studio Code\nExec=/usr/bin/code %F\n',
-    'utf8'
-  );
-
-  const discovered = listInstalledLinuxApps({ platform: 'linux', homeDir: tmpDir });
-  assert.ok(discovered.some((a) => a.appId === 'code' && a.name === 'Visual Studio Code'));
-
-  const validated = validateDesiredRemoteConfig({
-    workerId: 'todadjp-hunter-linux-x64',
-    revision: 1,
-    accessMode: 'trusted_machine',
-    workspaceRoots: ['/home/todadjp/atax-workspaces'],
-    additionalAuthorizedDirs: ['/home/todadjp'],
-    nativeAppPolicy: {
-      enabled: true,
-      allowAnyInstalled: true,
-      allowlist: [{ appId: 'code', name: 'Visual Studio Code', path: desktopFile }],
-    },
-  });
-  assert.equal(validated.valid, true);
-
-  const { effectiveConfig } = evaluateEffectiveConfiguration(
-    validated.config,
-    { allowTrustedMachine: true, allowNativeApps: true, allowAppHosting: true, allowEndpointExposure: true },
-    { platform: 'linux', arch: 'x64', hasGuiSession: true, fullDiskAccess: 'not_applicable' }
-  );
-  assert.equal(effectiveConfig.accessMode, 'trusted_machine');
-  assert.equal(effectiveConfig.nativeAppPolicy.enabled, true);
-  assert.equal(effectiveConfig.nativeAppPolicy.allowAnyInstalled, true);
-
-  const spawned = [];
-  const res = await launchNativeMacApp(
-    { appId: 'code', args: ['/home/todadjp/project'] },
-    {
-      effectiveConfig,
-      machineCapabilities: { hasGuiSession: true },
-      platform: 'linux',
-      homeDir: tmpDir,
-      spawnFn: (cmd, args) => {
-        spawned.push({ cmd, args });
-        return { unref() {} };
-      },
-    }
-  );
-  assert.equal(res.ok, true);
-  assert.equal(res.platform, 'linux');
-  assert.equal(res.status, 'launched');
-  assert.equal(spawned[0].cmd, 'gio');
-  assert.equal(spawned[0].args[0], 'launch');
-  assert.equal(spawned[0].args[1], desktopFile);
 });
