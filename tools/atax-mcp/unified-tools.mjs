@@ -704,7 +704,7 @@ export const unifiedTools = [
       definition_id: { type: 'integer', minimum: 1, maximum: 10000000 },
       event: { type: 'string', enum: ['push', 'pull_request', 'workflow_dispatch'] },
       mode: { type: 'string', enum: ['direct', 'workflow', 'repair', 'artifact'] },
-      runner_os: { type: 'string', enum: ['ubuntu-latest', 'macos-15'] },
+      runner_os: { type: 'string', enum: ['ubuntu-latest', 'macos-15', 'macos-15-intel', 'macos-14'] },
       pipeline_parameters: { type: 'object' },
       local_runtime_available: { type: 'boolean' },
       local_runtime_authorized: { type: 'boolean' },
