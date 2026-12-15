@@ -264,6 +264,7 @@ export function createCapabilityWorkflowTools(service) {
         name: a.name || null,
         description: a.description ?? null,
         slug: a.slug || null,
+        tags: Array.isArray(a.tags) ? a.tags : null,
       })
     ),
 
