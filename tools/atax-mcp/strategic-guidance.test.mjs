@@ -148,7 +148,8 @@ test('non-vision MCP tool calls return focal_viewport _cortex (never full-brain 
   const sc = response.result.structuredContent;
   assert.equal(sc._cortex.contextMode, 'focal_viewport');
   assert.equal(sc._cortex.selectedWorkingBrainId, sgWb5.id);
-  assert.ok(Array.isArray(sc._cortex.availableWorkingBrains));
+  assert.equal(sc._cortex.availableWorkingBrains, undefined, 'ordinary tool responses must not repeat the full Working Brain catalogue');
+  assert.equal(sc._cortex.availableLongTermBrains, undefined, 'ordinary tool responses must not repeat the full Long-Term Brain catalogue');
   assert.ok(Array.isArray(sc._cortex.brainActions));
 
   // Action-aware _guidance must NOT fall back to generic atax_query_graph
