@@ -420,7 +420,7 @@ test('deployment proxy matches per-deployment tokens by deployment_id/app_url wi
   assert.equal(seenAuth.length, 1);
 });
 
-test('deployment proxy authenticates cross-worker calls using ATAX_PROXY_SHARED_TOKEN forwarded from bootstrapEnv', async () => {
+test('deployment proxy authenticates cross-worker calls using Supabase-backed ATAX_PROXY_SHARED_TOKEN (zero CF env vars)', async () => {
   const proxyToken = 'shared-proxy-secret-token-0123456789';
   const sharedLedger = ledger(upstream);
   const targetHandler = createRuntimeHandler(fetch, async () => ({
@@ -428,8 +428,10 @@ test('deployment proxy authenticates cross-worker calls using ATAX_PROXY_SHARED_
     MCP_SHARED_SUBJECT: 'target-operator',
     MCP_OWNER_SUBJECT: 'target-operator',
     MCP_SHARED_SCOPES: 'atax:read atax:write',
+    ATAX_PROXY_SHARED_TOKEN: proxyToken,
   }));
-  const targetEnv = { ATAX_PROXY_SHARED_TOKEN: proxyToken };
+  // Cloudflare Worker env only has Supabase URL/key — never ATAX_PROXY_SHARED_TOKEN
+  const targetEnv = {};
 
   const sourceHandler = createRuntimeHandler(
     async (url, init) => targetHandler(new Request(url, init), targetEnv),
@@ -439,9 +441,10 @@ test('deployment proxy authenticates cross-worker calls using ATAX_PROXY_SHARED_
       MCP_SHARED_SUBJECT: 'source-operator',
       MCP_OWNER_SUBJECT: 'source-operator',
       MCP_SHARED_SCOPES: 'atax:read atax:write',
+      ATAX_PROXY_SHARED_TOKEN: proxyToken,
     }),
   );
-  const sourceEnv = { ATAX_PROXY_SHARED_TOKEN: proxyToken };
+  const sourceEnv = {};
 
   const listRes = await sourceHandler(
     new Request('https://atax.local/mcp', {
@@ -499,4 +502,49 @@ test('deployment proxy authenticates cross-worker calls using ATAX_PROXY_SHARED_
   assert.equal(proxied.ok, true, JSON.stringify(proxied).slice(0, 400));
   assert.equal(proxied.result.endpoint, 'atax_core');
   assert.ok(Array.isArray(proxied.result.operations));
+});
+
+test('deployment proxy ignores Cloudflare bootstrapEnv ATAX_PROXY_SHARED_TOKEN when absent from Supabase runtime config', async () => {
+  const sharedLedger = ledger(upstream);
+  const handler = createRuntimeHandler(fetch, async () => ({
+    __ledgerDb: sharedLedger,
+    MCP_SHARED_TOKEN_SHA256: tokenSha,
+    MCP_SHARED_SUBJECT: 'source-operator',
+    MCP_OWNER_SUBJECT: 'source-operator',
+    MCP_SHARED_SCOPES: 'atax:read atax:write',
+  }));
+  await ensureTestWorkingBrainSession(handler, {}, { token, sessionId: 'no-cf-secret-session' });
+  const res = await handler(
+    new Request('https://atax.local/mcp', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+        'Mcp-Session-Id': 'no-cf-secret-session',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name: 'atax_deployment_proxy',
+          arguments: {
+            operation: 'proxy',
+            input: {
+              deployment: 'atax-dextro1n1laevo.workers.dev',
+              endpoint: 'atax_core',
+              operation: 'operations.list',
+              input: {},
+            },
+          },
+        },
+      }),
+    }),
+    { ATAX_PROXY_SHARED_TOKEN: 'cf-env-secret-must-be-ignored' },
+  );
+  const body = await res.json();
+  const proxied = body.result.structuredContent?.result ?? {};
+  assert.equal(proxied.proxy_configured, false);
+  assert.equal(proxied.reason, 'deployment_proxy_token_not_configured');
+  assert.match(proxied.note, /Supabase/i);
 });
