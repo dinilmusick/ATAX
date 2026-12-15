@@ -35,7 +35,7 @@ export const MAX_WORKFLOW_FAN_OUT = 16;
 export const MAX_SUBWORKFLOW_DEPTH = 4;
 export const MAX_CHECKPOINT_BYTES = 32 * 1024;
 export const MAX_RECEIPT_SUMMARY_CHARS = 512;
-export const DEFAULT_NODE_TIMEOUT_MS = 15_000;
+export const DEFAULT_NODE_TIMEOUT_MS = 30_000;
 export const DEFAULT_RUN_TIMEOUT_MS = 60_000;
 
 const COMPACT_ID_BODY_LENGTH = 12;
@@ -228,6 +228,20 @@ export function summarizeBoundedValue(value, maxChars = MAX_RECEIPT_SUMMARY_CHAR
   };
 }
 
+export function normalizeWorkflowTags(rawTags) {
+  if (!Array.isArray(rawTags)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of rawTags) {
+    const clean = String(raw ?? '').trim().toLowerCase().replace(/[^a-z0-9_.:-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
 export function createTemporaryWorkflowRecord({
   ownerId,
   definition,
@@ -246,6 +260,7 @@ export function createTemporaryWorkflowRecord({
     id,
     kind: 'temporary',
     ownerId,
+    tags: normalizeWorkflowTags(definition.tags),
     definition,
     revision: 1,
     status: 'draft',
@@ -275,6 +290,7 @@ export function createSavedWorkflowRecord({
     kind: 'saved',
     ownerId,
     slug: slug || definition.slug || null,
+    tags: normalizeWorkflowTags(definition.tags),
     definition,
     revision: 1,
     status: 'draft',
