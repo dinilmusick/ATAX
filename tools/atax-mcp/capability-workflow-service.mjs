@@ -521,7 +521,11 @@ export function createCapabilityWorkflowService({
 
   function definitionUsesCustomEndpoints(definition) {
     if (!definition || !Array.isArray(definition.nodes)) return true;
-    return definition.nodes.some((n) => n && n.category === 'custom');
+    return definition.nodes.some((n) => {
+      if (!n || typeof n !== 'object') return false;
+      const cat = n.capabilityCategory || n.category;
+      return cat === 'custom' || (!cat && n.kind !== 'subworkflow' && n.kind !== 'transform' && n.kind !== 'condition');
+    });
   }
 
   async function buildEndpointResolver({ db, principal, definition = null }) {
@@ -688,15 +692,24 @@ export function createCapabilityWorkflowService({
     }
     const endpointResolver = await buildEndpointResolver({ db, principal, definition: targetDef });
     const knownMap = new Map();
-    const referencedSubworkflowIds = Array.from(new Set(
-      (Array.isArray(targetDef?.nodes) ? targetDef.nodes : [])
-        .map((n) => (n && (n.kind === 'subworkflow' || n.type === 'subworkflow') ? (n.subworkflowId || n.workflowId || null) : null))
-        .filter(Boolean)
-    ));
-    if (referencedSubworkflowIds.length > 0) {
-      for (const subId of referencedSubworkflowIds.slice(0, 10)) {
-        const full = await store.getWorkflow(db, { ownerId: principal.id, workflowId: subId, nowMs }).catch(() => null);
-        if (full) knownMap.set(full.id, full);
+    const queue = [];
+    const seen = new Set();
+    const enqueueRefs = (def) => {
+      for (const n of Array.isArray(def?.nodes) ? def.nodes : []) {
+        const subId = n && (n.kind === 'subworkflow' || n.type === 'subworkflow') ? (n.subworkflowId || n.workflowId || null) : null;
+        if (subId && !seen.has(subId)) {
+          seen.add(subId);
+          queue.push(subId);
+        }
+      }
+    };
+    enqueueRefs(targetDef);
+    while (queue.length > 0 && knownMap.size < 15) {
+      const subId = queue.shift();
+      const full = await store.getWorkflow(db, { ownerId: principal.id, workflowId: subId, nowMs }).catch(() => null);
+      if (full) {
+        knownMap.set(full.id, full);
+        enqueueRefs(full.definition);
       }
     }
     return validateWorkflowDefinition(targetDef, {
