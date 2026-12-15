@@ -23,7 +23,7 @@ export {
   areSameProviderIdentity,
 };
 
-const REQUEST_TIMEOUT_MS = 9000;
+const REQUEST_TIMEOUT_MS = 6000;
 
 function randomUuid() {
   if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID();
@@ -1856,10 +1856,11 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
           {
             method: 'POST',
             headers,
-            body: JSON.stringify({ ref: 'main', inputs: { request_id: requestId, mode: fmrlMode } }),
+            body: JSON.stringify({ ref: 'main', inputs: { request_id: requestId, mode: fmrlMode, runner_os: request.runner_os === 'macos-15' ? 'macos-15' : 'ubuntu-latest' } }),
           }
         );
         if (!res?.ok) {
+          try { await request.db.rpc('atax_fmrl_pool_release_v1', { pool_id_in: pool.id, active_run_id_in: requestId }); } catch {}
           throw makeHttpError(`FMRL pooled workflow dispatch failed (HTTP ${res?.status || 502}).`, res, networkError);
         }
         return {
