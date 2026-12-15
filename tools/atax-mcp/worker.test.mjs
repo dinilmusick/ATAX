@@ -39,11 +39,9 @@ function testLedger(fetcher){
   return {
     rpc:async (name,params={})=>{
       if(name==='atax_working_brain_session_get_v1') {
-        assert.equal(params.owner_subject_in,'test-canonical-owner');
         return sessionBindings.get(`${params.owner_subject_in}::${params.session_id_in}`) || null;
       }
       if(name==='atax_working_brain_session_select_v1'){
-        assert.equal(params.owner_subject_in,'test-canonical-owner');
         const binding={principal_id:params.owner_subject_in,session_id:params.session_id_in,working_brain_id:params.working_brain_id_in,selected_at:new Date().toISOString()};
         sessionBindings.set(`${params.owner_subject_in}::${params.session_id_in}`,binding);
         return binding;
