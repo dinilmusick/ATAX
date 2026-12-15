@@ -5,6 +5,7 @@ declare module '*.mjs' {
   export const TOOLS: any;
   export const byName: any;
   export const getVisualState: () => any;
+  export const getVisualStateRef: () => any;
   export const configuredInferenceAccounts: any;
   export const isOwnerPrincipal: any;
   export const AI_PROVIDER_ENDPOINTS: any;
@@ -14,7 +15,7 @@ declare module '*.mjs' {
   export const setVisualState: (incoming: any) => any;
   export const resetVisualState: (target?: string, scopeKey?: string) => any;
   export const hasMeaningfulVisualState: (candidate?: any) => boolean;
-  export const replaceVisualStateFromRemote: (remoteState: any) => any;
+  export const replaceVisualStateFromRemote: (remoteState: any, options?: { returnClone?: boolean }) => any;
   export const hydrateWorkflowFromRemote: (row: any) => any;
   export const getCapabilityOverlayState: () => any;
   export const mergeCapabilitiesWithStore: (baseCapabilities: any[]) => any[];
