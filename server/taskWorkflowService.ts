@@ -170,7 +170,7 @@ export async function executeStoredTaskWorkflow(
       title: params.taskTitle || `Task ${taskId}`,
       status: 'active',
       evalScript: params.evalScript || '',
-      outputType: 'any',
+      outputType: 'any' as const,
     },
     scopeKey,
     checklistNodeId: getTaskChecklistNodeId(taskId),
