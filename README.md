@@ -128,52 +128,21 @@ WHERE id = true;
 - **Connected with 0 tools**: Check `MCP_ATAX_OWNER_JWT_SUBJECT` in `atax_private.mcp_server_settings` — ensure it matches the exact UUID in **Authentication → Users** with no `< >` brackets.
 - **Inspecting live Worker errors**: Run `npx wrangler tail --config wrangler.toml --format pretty` while clicking **Connect**.
 
-## Registering ATAX Remote Machines (`local-worker` compatibility package)
+## Registering ATAX Remote Machines
 
-ATAX can use your own **macOS** (Intel Monterey 12.7.6+ or Apple Silicon) and **Ubuntu / Linux** machines as persistent background compute workers via [`local-worker/setup.sh`](local-worker/setup.sh) — no port forwarding, public SSH, or Supabase credentials on the worker machine required.
+ATAX Remote worker apps are maintained in their dedicated platform repositories (separate from this control-plane repository):
 
-Run the universal setup script on any machine you want to register (no manual token required — automatically pairs via browser Google Sign-In or an ATAX MCP agent):
+- **Desktop & CLI (`dinilsdesktopapps`)**:
+  - Public binary/manifest portal: [`dinilsdesktopapps/apps`](https://github.com/dinilsdesktopapps/apps) (`macos-latest.json`, `linux-latest.json`) and [`dinilsdesktopapps/atax-remote-apps`](https://github.com/dinilsdesktopapps/atax-remote-apps)
+  - Private source repositories: `dinilsdesktopapps/atax-remote-macos`, `dinilsdesktopapps/atax-remote-linux`
+- **Mobile (`dinilsmobileapps`)**:
+  - Public APK/IPA/manifest portal: [`dinilsmobileapps/apps`](https://github.com/dinilsmobileapps/apps) (`android-latest.json`, `ios-latest.json`)
+  - Private source repositories: `dinilsmobileapps/atax-remote-android`, `dinilsmobileapps/atax-remote-ios`
 
-```bash
-# From an existing ATAX checkout:
-./local-worker/setup.sh
-
-# Or on a new machine without cloning first (auto-clones ~/ATAX, pairs, and starts):
-curl -fsSL https://raw.githubusercontent.com/dinilmusick/ATAX/main/local-worker/setup.sh | bash
-```
-
-The script automatically:
-1. Detects the OS and architecture (`darwin`/`linux`, `x64`/`arm64`) and generates a default worker ID (`<hostname>-<os>-<arch>`).
-2. Locates `git`, `curl`, and `node >= 18` (including `nvm`, `fnm`, `volta`, and Homebrew paths) and clones or fast-forwards `dinilmusick/ATAX` if needed.
-3. If no valid `~/.atax-worker-token` exists yet, initiates owner-verified device enrollment (`POST /api/local-workers/enroll/start`), opens `/worker/pair` for one-click Google Sign-In approval (or approves via MCP), fetches the minted scoped device token automatically over zero-polling Realtime SSE, saves it with `0600` permissions, and starts the OS background service (`launchd` on macOS, `systemd` on Linux).
-4. Subscribes with zero polling to Supabase Realtime push events (`GET /api/local-workers/events`) across all ATAX Cloudflare Workers: new ATAX Remote machines and new Cloudflare Workers (`public.atax_workers`) are pushed dynamically in real time while all Workers share the single canonical Supabase job & worker tables (`atax_local_workers`, `atax_local_worker_jobs`, `atax_local_worker_tokens`).
-
-Once installed, start, gracefully stop (drains active tasks to completion before stopping), restart, or inspect the worker at any time:
-
-```bash
-./local-worker/start-worker.sh          # Start the background worker daemon
-./local-worker/stop-worker.sh           # Finish active tasks first, then stop cleanly
-./local-worker/worker-ctl.sh status     # Check daemon + live server status
-./local-worker/worker-ctl.sh logs -f    # Follow live daemon logs
-```
-
-On **macOS**, `setup.sh` also installs a native Menu Bar controller (`/Applications/ATAX Worker.app`, click to toggle Start/Graceful Stop, right-click for menu/logs) and `/Applications/Toggle ATAX Worker.app` (pinnable to the Dock or Finder Toolbar).
-
-See [`local-worker/README.md`](local-worker/README.md) for all flags (`--server-url`, `--id`, `--dir`, `--workspace`, `--system`, `--no-menubar`, `--status`, `--uninstall`, `--force`).
-
-### Android Phones (`android-worker`)
-
-You can also register Android phones (Android 8.0+) as `local_daemon` workers via the native Jetpack Compose app in [`android-worker/`](android-worker/README.md):
-
-```bash
-cd android-worker
-./gradlew testDebugUnitTest assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-```
-
-The Android app runs as a background Foreground Service, connects via zero-polling Supabase Realtime push events (`/api/remote/events` (legacy `/api/local-workers/events` remains supported)), supports one-tap **Graceful Stop** (finishes active tasks cleanly before going offline), stores `ATAX_WORKER_TOKEN` encrypted via Android Keystore, and auto-discovers Cloudflare Workers dynamically.
-
-Once any macOS, Linux, or Android worker is online, ATAX agents can list connected machines and submit jobs using `atax_compute_remote_machines_list` and `atax_compute_remote_job_submit` in `atax_module_workers`.
+Installers and connected devices:
+1. Initiate owner-verified device enrollment (`POST /api/local-workers/enroll/start`), open `/worker/pair` for Google Sign-In approval (or approve via MCP), and receive a scoped device token (`atw_...`) over Realtime SSE.
+2. Subscribe with zero polling to Supabase Realtime push events (`GET /api/remote/events` / legacy `/api/local-workers/events`) across all ATAX Cloudflare Workers (`public.atax_workers`), backed by the canonical Supabase tables (`atax_local_workers`, `atax_local_worker_jobs`, `atax_local_worker_tokens`).
+3. Once any macOS, Linux, Android, or iOS worker is online, ATAX agents can list connected machines and dispatch work via `atax_compute_remote_machines_list` and `atax_compute_remote_job_submit` in `atax_module_workers`.
 
 ## Agent strategy-first workflow
 

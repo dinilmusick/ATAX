@@ -725,7 +725,7 @@ export function evaluateEffectiveConfiguration(desiredConfig, localCeiling = {},
     pendingOwnerApproval.push({
       capability: 'privileged_helper_install',
       reason: 'Privileged helper is enabled in policy but not installed or reachable on this machine.',
-      remediation: 'Run local-worker/macos/install-privileged-helper.sh as administrator.',
+      remediation: 'Run install-privileged-helper.sh from the desktop ATAX Remote repository as administrator.',
     });
   }
   const effectiveHelperOps = effectiveHelperEnabled
