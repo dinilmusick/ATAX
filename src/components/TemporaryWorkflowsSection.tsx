@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Clock, History, Save, X } from 'lucide-react';
-import { Button, IconButton, Surface } from './ui';
+import { IconButton } from './IconButton';
+import { Button } from './ui/Button';
+import { Surface } from './ui/Surface';
 import { StatusLed } from './StatusLed';
 import type { TemporaryWorkflowSummary } from '../types/substrate';
 
