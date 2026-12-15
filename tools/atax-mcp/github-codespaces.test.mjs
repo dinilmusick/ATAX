@@ -453,6 +453,7 @@ test('MCP Gateway: Codespaces tools live inside atax_module_settings without inc
     MCP_SHARED_TOKEN_SHA256: tokenSha,
     MCP_SHARED_SUBJECT: 'codespaces-tester',
     MCP_SHARED_SCOPES: 'atax:read atax:write atax:github:read atax:github:create atax:fmrl:execute',
+    MCP_TOOL_SURFACE: 'modules',
     GH_KEY_DINILMUSICK: 'ghp_secret_codespaces_test_token_1234567890',
     CODESPACES_EXEC_BRIDGE_TOKEN: 'bridge_super_secret_token_1234567890',
   };
@@ -545,6 +546,7 @@ test('Area F: atax_github_codespace_create deterministically blocks when an elig
     MCP_SHARED_TOKEN_SHA256: tokenSha,
     MCP_SHARED_SUBJECT: 'codespaces-local-guard-tester',
     MCP_SHARED_SCOPES: 'atax:read atax:write atax:github:read atax:github:create atax:fmrl:execute',
+    MCP_TOOL_SURFACE: 'modules',
     GH_KEY_DINILMUSICK: 'ghp_secret_codespaces_test_token_1234567890',
     __localWorkerMemoryStore: memStore,
   };
