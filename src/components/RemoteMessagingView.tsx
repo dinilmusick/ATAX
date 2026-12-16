@@ -1051,7 +1051,8 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
       brain: availableEntities.filter((e) => e.kind === 'brain').length,
       vision: availableEntities.filter((e) => e.kind === 'vision').length,
       goal: availableEntities.filter((e) => e.kind === 'goal').length,
-      task: availableEntities.filter((e) => e.kind === 'task').length,
+      storage_volume: availableEntities.filter((e) => e.kind === 'storage_volume').length,
+      capability_workflow: availableEntities.filter((e) => e.kind === 'capability_workflow').length,
     }),
     [availableEntities]
   );
@@ -1651,7 +1652,7 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
                             ['brain', 'Brains', entityCounts.brain],
                             ['vision', 'Visions', entityCounts.vision],
                             ['goal', 'Goals', entityCounts.goal],
-                            ['task', 'Tasks', entityCounts.task],
+                            ['capability_workflow', 'Workflows', entityCounts.capability_workflow],
                           ] as Array<[MentionCategoryTab, string, number]>
                         ).map(([tabId, label, count]) => (
                           <button
