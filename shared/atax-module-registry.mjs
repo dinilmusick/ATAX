@@ -78,6 +78,15 @@ export const ATAX_EXCLUDED_MCP_TOOLS = Object.freeze([
   // Prevent reintroducing whole-substrate or whole-Brain MCP payloads.
   'atax_brain_state_get',
   'atax_brain_definition_get',
+  // Retired legacy task-step and parallel task workflow tools (Capability Workflow-only).
+  'atax_brain_task_step_create',
+  'atax_brain_task_step_update',
+  'atax_brain_task_step_delete',
+  'atax_brain_task_workflow_execute',
+  'atax_visual_task_step_create',
+  'atax_visual_task_step_update',
+  'atax_visual_task_step_delete',
+  'atax_visual_task_workflow_execute',
 ]);
 
 export function getAtaxModule(id) {
