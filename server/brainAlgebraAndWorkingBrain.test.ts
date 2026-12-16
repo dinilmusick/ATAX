@@ -29,7 +29,7 @@ import {
   unmountBrainFromWorking,
   upsertWorkingBrainMask,
   deleteWorkingBrainMask,
-} from '../tools/atax-mcp/visual-store.mjs';
+} from '../tools/atax-mcp/brain-store.mjs';
 import { dispatchDomainSpaceRequest } from './domainSpaceService.ts';
 
 let workingBrainFixtureIndex = 0;
@@ -294,7 +294,7 @@ test('Cortex context-push engine matches task signals to Long-Term Brains and in
   assert.equal(wrapped._cortex.availableWorkingBrains, undefined, 'ordinary responses must not repeat the full Working Brain catalogue');
   assert.equal(wrapped._cortex.availableLongTermBrains, undefined, 'ordinary responses must not repeat the full Long-Term Brain catalogue');
   assert.equal(wrapped._cortex.recommendedBrainsToMount[0].brainId, 'brain-audio');
-  assert.equal(wrapped._cortex.recommendedBrainsToMount[0].suggestedCall.operation, 'atax_visual_brain_working_mount');
+  assert.equal(wrapped._cortex.recommendedBrainsToMount[0].suggestedCall.operation, 'atax_brain_brain_working_mount');
   assert.ok(wrapped._cortex.workflowHints.some((h: string) => h.includes('atax_compute_pr_verify')));
 });
 
@@ -533,7 +533,7 @@ test('MCP bootstrap and discovery guidance stays context-light until a Working B
   assert.deepEqual(selection._guidance.recommendedNextCalls, [], 'selection must not automatically inspect the viewport');
 
   const unselectedCall = withPreemptiveGuidance(
-    'atax_visual_brain_viewport_get', {}, {}, { cortexState: unselectedState },
+    'atax_brain_brain_viewport_get', {}, {}, { cortexState: unselectedState },
   );
   assert.equal(unselectedCall._cortex, null, 'unselected sessions must not receive Brain catalogue/context pushes');
 });
