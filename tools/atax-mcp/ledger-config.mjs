@@ -79,6 +79,7 @@ export async function loadMcpRuntimeConfig(bootstrapEnv,open=openLedger) {
       account.provider==='neon'?'NEON_KEY_':
       account.provider==='vercel'?'VERCEL_KEY_':
       account.provider==='supabase'?'SUPABASE_KEY_':
+      account.provider==='backblaze_b2'?'BACKBLAZE_B2_TOKEN_':
       INFERENCE_PROVIDERS.has(account.provider)?'AI_KEY_'+account.provider.replace(/-/g,'_')+'__':
       'FRNES_KEY_'+account.provider.replace(/-/g,'_')+'__';
     resolved[prefix+account.alias]=account.token;
@@ -100,7 +101,12 @@ export async function loadMcpRuntimeConfig(bootstrapEnv,open=openLedger) {
         resolved['VERCEL_TEAM_ID_'+account.alias]=account.accountId;
       }else if(account.provider==='supabase'){
         resolved['SUPABASE_ORG_SLUG_'+account.alias]=account.accountId;
+      }else if(account.provider==='backblaze_b2'){
+        resolved['BACKBLAZE_B2_KEY_ID_'+account.alias]=account.accountId;
       }
+    }
+    if(account.provider==='backblaze_b2'&&obj(account.metadata)){
+      try{resolved['BACKBLAZE_B2_METADATA_'+account.alias]=JSON.stringify(account.metadata);}catch{}
     }
   }
   if (cacheKey) {
