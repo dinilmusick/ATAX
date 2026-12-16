@@ -5140,7 +5140,10 @@ export function getWorkingBrainSummary(workingBrainId) {
 
 export function getWorkingBrain(workingBrainId) {
   const wb = ensureWorkingBrainRecord(workingBrainId);
-  const def = getBrainDefinition(wb.id);
+  // Working Brain reads expose compact metadata only. Do not build or attach a
+  // BrainDefinition here: its graph field contains the complete scoped graph.
+  const { fabric } = computeScopeFabricAndGhostWires(wb.scopeKey);
+  const distortion = extractSparseDistortionDelta(fabric);
   const summary = buildBrainSummary(wb);
   return {
     ...summary,
@@ -5151,7 +5154,7 @@ export function getWorkingBrain(workingBrainId) {
     lastUsedAt: wb.lastUsedAt || null,
     lastUsedPurpose: wb.lastUsedPurpose || null,
     usageHistory: Array.isArray(wb.usageHistory) ? wb.usageHistory : [],
-    distortion: def?.distortion || extractSparseDistortionDelta(null),
+    distortion,
   };
 }
 
