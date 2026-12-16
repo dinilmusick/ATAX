@@ -10,7 +10,7 @@ import {
 } from '../../shared/capability-endpoints.mjs';
 import { capabilityTools } from './capability-tools.mjs';
 import { unifiedTools } from './unified-tools.mjs';
-import { resetVisualState, createCapabilityInStore } from './brain-store.mjs';
+import { resetBrainState, createCapabilityInStore } from './brain-store.mjs';
 
 const byName = (list, name) => list.find((t) => t.name === name);
 
@@ -183,7 +183,7 @@ test('normalizeCapabilityEndpoints always provides default caveman definition en
 });
 
 test('atax_capability_endpoint_register MCP tool validates standardized endpoints and rejects conflicts', async () => {
-  resetVisualState();
+  resetBrainState();
   const upsert = byName(capabilityTools, 'atax_capability_upsert');
   const regEp = byName(capabilityTools, 'atax_capability_endpoint_register');
   const localDb = { __isLocalVisualOverlay: true };
@@ -234,7 +234,7 @@ test('atax_capability_endpoint_register MCP tool validates standardized endpoint
 });
 
 test('atax_capability_intent_resolve reads capabilities from Supabase ledger with zero hardcoded injection', async () => {
-  resetVisualState();
+  resetBrainState();
   const resolveIntent = byName(unifiedTools, 'atax_capability_intent_resolve');
 
   // Empty DB returns 0 evaluated capabilities (no hardcoded CANONICAL_CAPABILITIES or fmrl-cloud-dev injected)
