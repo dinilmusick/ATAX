@@ -10,6 +10,12 @@
  *  - Principal/tenant authorization, schema/cycle/fan-out validation, and deterministic expiry
  */
 import {
+  STORAGE_VOLUME_NODE_KIND,
+  assertStorageVolumeOperationAuthorized,
+  createStorageVolumeDescriptor,
+} from '../../shared/storage-volume-contract.mjs';
+import { CAPABILITY_WORKFLOW_ENTITY_KIND } from '../../shared/capability-workflow-identity-contract.mjs';
+import {
   DEFAULT_NODE_TIMEOUT_MS,
   DEFAULT_RUN_TIMEOUT_MS,
   MAX_CHECKPOINT_BYTES,
@@ -278,7 +284,6 @@ export function createWorkflowPersistenceStore() {
           id: wf.id,
           kind: wf.kind,
           ownerId: wf.ownerId,
-          taskId: wf.taskId ?? null,
           slug: wf.slug ?? null,
           name: wf.definition?.name || wf.name || wf.id,
           description: wf.definition?.description || wf.description || '',
@@ -450,6 +455,8 @@ export const defaultWorkflowPersistenceStore = createWorkflowPersistenceStore();
  * Stock Capability registry, Custom Capability resolver, and persistence store.
  */
 export function createCapabilityWorkflowService({
+  storageVolumeExecutor = null,
+  storageVolumeRegistry = null,
   getTools = () => [],
   invokeTool = async () => {
     throw new Error('Internal capability tool invoker not configured.');
@@ -629,17 +636,25 @@ export function createCapabilityWorkflowService({
     name = null,
     description = null,
     tags = null,
-    taskId = null,
     nowMs = Date.now(),
   }) {
     if (!principal?.id) throw new Error('Authenticated principal is required.');
+    if (kind === 'task' || (definition && definition.kind === 'task')) {
+      const err = new Error('Workflow kind "task" has been removed; Capability Workflow is the sole executable work entity.');
+      err.code = 'VALIDATION_FAILED';
+      throw err;
+    }
+    if (kind !== 'temporary' && kind !== 'saved') {
+      const err = new Error(`Invalid workflow kind "${kind}". Allowed: temporary, saved.`);
+      err.code = 'VALIDATION_FAILED';
+      throw err;
+    }
     const normalizedDef = {
       schemaVersion: 1,
       ...definition,
       ...(name ? { name } : {}),
       ...(description !== null && description !== undefined ? { description } : {}),
       ...(Array.isArray(tags) ? { tags: normalizeWorkflowTags(tags) } : (Array.isArray(definition?.tags) ? { tags: normalizeWorkflowTags(definition.tags) } : {})),
-      ...(taskId ? { taskId } : {}),
     };
 
     const endpointResolver = await buildEndpointResolver({ db, principal, definition: normalizedDef });
@@ -657,11 +672,11 @@ export function createCapabilityWorkflowService({
 
     const record = {
       ...baseRecord,
+      entityKind: CAPABILITY_WORKFLOW_ENTITY_KIND,
       kind,
       name: normalizedDef.name || baseRecord.id,
       description: normalizedDef.description || '',
       tags: normalizeWorkflowTags(normalizedDef.tags),
-      ...(taskId ? { taskId } : {}),
     };
 
     const persisted = await store.saveWorkflow(db, record);
@@ -981,6 +996,50 @@ export function createCapabilityWorkflowService({
         } else if (kind === 'script') {
           // Pure declarative transform for server-side workflow nodes
           output = nodeInput;
+        } else if (kind === STORAGE_VOLUME_NODE_KIND) {
+          const registryVol = storageVolumeRegistry instanceof Map
+            ? storageVolumeRegistry.get(node.volumeId)
+            : (typeof storageVolumeRegistry === 'function' ? await storageVolumeRegistry(node.volumeId, { principal }) : null);
+          const volume = registryVol || createStorageVolumeDescriptor({
+            volumeId: node.volumeId,
+            provider: node.provider,
+            accountAlias: node.accountAlias || null,
+            bucketOrRoot: node.bucketOrRoot || '',
+            basePath: node.basePath || '',
+            workerId: node.workerId || null,
+            permissions: node.permissions || [],
+          });
+          const runtimeOp = node.operation || nodeInput?.operation;
+          const runtimePath = nodeInput?.path !== undefined ? nodeInput.path : (node.path || '');
+          const grant = Array.isArray(context?.mentionGrants)
+            ? context.mentionGrants.find((g) => g && g.resourceKind === 'storage_volume' && g.resourceId === volume.volumeId) || null
+            : (context?.storageVolumeGrant || null);
+          const authz = assertStorageVolumeOperationAuthorized({
+            volume,
+            operation: runtimeOp,
+            path: runtimePath,
+            grant,
+          });
+          if (typeof storageVolumeExecutor !== 'function') {
+            const err = new Error(`No Storage Volume executor configured for provider "${volume.provider}".`);
+            err.code = 'STORAGE_VOLUME_EXECUTOR_UNAVAILABLE';
+            throw err;
+          }
+          const rawVolResult = await storageVolumeExecutor({
+            volume,
+            operation: authz.operation,
+            path: authz.resolvedPath,
+            content: nodeInput?.content ?? node.content ?? null,
+            principal,
+            context,
+          });
+          output = redactSecretFields(rawVolResult ?? {
+            ok: true,
+            volumeId: volume.volumeId,
+            provider: volume.provider,
+            operation: authz.operation,
+            path: authz.resolvedPath,
+          });
         }
 
         nodeOutputs.set(node.id, output);
