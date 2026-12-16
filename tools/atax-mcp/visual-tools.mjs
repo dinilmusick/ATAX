@@ -106,7 +106,7 @@ import {
   getAtaxCapabilitiesBackupPlan,
   saveTaskAsCapabilityWorkflow,
   convertVisionToSystemInStore,
-} from './visual-store.mjs';
+} from './brain-store.mjs';
 
 const one = (description, properties, required = []) => ({
   type: 'object',
@@ -264,14 +264,14 @@ async function persistVisualStateToSupabase(db) {
   try {
     await db.rpc('atax_mcp_workflow_upsert_v1', {
       payload: {
-        slug: '__atax_visual_substrate_state__',
+        slug: '__atax_brain_substrate_state__',
         name: 'ATAX Visual Substrate State',
         description: 'Persisted ATAX visual substrate configuration and annotations',
         status: 'archived',
         steps: [],
         edges: [],
         metadata: {
-          kind: 'atax_visual_substrate_state',
+          kind: 'atax_brain_substrate_state',
           version: 1,
           state: getVisualState(),
         },
@@ -361,7 +361,7 @@ function buildWorkflowExecutionGuidance(workflow, graph = null) {
       ...(status !== 'active' ? ['Workflow should be promoted from draft to active after verification.'] : []),
     ],
     requiredContext: [
-      'Explore relevant Vision/Goal/Task context and local guardrails via the focal viewport (atax_visual_brain_viewport_get / jump / step).',
+      'Explore relevant Vision/Goal/Task context and local guardrails via the focal viewport (atax_brain_brain_viewport_get / jump / step).',
       ...(aspectNodes.length > 0 ? [`Inspect ${aspectNodes.length} workflow aspect node(s) for domain parameters.`] : []),
     ],
     relevantBrains: wf.brainIds || ['visions:root'],
@@ -394,10 +394,10 @@ function buildWorkflowExecutionGuidance(workflow, graph = null) {
   };
 }
 
-export const visualTools = [
+export const brainTools = [
   // 1. Inspect live visual graph layout, hierarchy, and annotations
   tool(
-    'atax_visual_graph_inspect',
+    'atax_brain_graph_inspect',
     'Inspect visual canvas elements, layout coordinates, deadline highlights, branching nodes, variables, field breaks, eval gates, attached capabilities, workflows, and custom connections for a given scope (e.g. root, visions:root, systems, vision:<uuid>, goal:<uuid>, workflow:<id>)',
     'atax:read',
     one('inspect scope', {
@@ -670,7 +670,7 @@ export const visualTools = [
 
   // 2. Branching node creation
   tool(
-    'atax_visual_branching_node_create',
+    'atax_brain_branching_node_create',
     'Create a visual branching logic node: multi_in_single_out selector (funnel), single_in_multi_out router (prism), or fan_out fork (parallel broadcast manifold)',
     'atax:write',
     one('create branching node', {
@@ -716,7 +716,7 @@ export const visualTools = [
 
   // 3. Branching node update
   tool(
-    'atax_visual_branching_node_update',
+    'atax_brain_branching_node_update',
     'Update an existing branching logic node title, rule, port count, port labels, or coordinates',
     'atax:write',
     one('update branching node', {
@@ -755,7 +755,7 @@ export const visualTools = [
 
   // 4. Branching node delete
   tool(
-    'atax_visual_branching_node_delete',
+    'atax_brain_branching_node_delete',
     'Delete a visual branching logic node and any incident custom edges',
     'atax:write',
     one('delete branching node', {
@@ -768,7 +768,7 @@ export const visualTools = [
 
   // 5. Sticky note create
   tool(
-    'atax_visual_sticky_note_create',
+    'atax_brain_sticky_note_create',
     'Create a visual sticky note / memory / rule_set in the Working Brain (default) or specified scope with semantic domain_tags; automatically positions in 64D space and binds to nearby Visions/Goals by proximity',
     'atax:write',
     one('create sticky note', {
@@ -813,7 +813,7 @@ export const visualTools = [
 
   // 6. Sticky note update
   tool(
-    'atax_visual_sticky_note_update',
+    'atax_brain_sticky_note_update',
     'Update type, rules, text, color, position, or dimensions of an existing visual sticky note',
     'atax:write',
     one('update sticky note', {
@@ -855,7 +855,7 @@ export const visualTools = [
 
   // 7. Sticky note delete
   tool(
-    'atax_visual_sticky_note_delete',
+    'atax_brain_sticky_note_delete',
     'Delete a visual sticky note from the canvas',
     'atax:write',
     one('delete sticky note', {
@@ -868,7 +868,7 @@ export const visualTools = [
 
   // 8. Grouping box create
   tool(
-    'atax_visual_group_box_create',
+    'atax_brain_group_box_create',
     'Create a visual grouping box to enclose and organize nodes on the canvas',
     'atax:write',
     one('create grouping box', {
@@ -896,7 +896,7 @@ export const visualTools = [
 
   // 9. Grouping box update
   tool(
-    'atax_visual_group_box_update',
+    'atax_brain_group_box_update',
     'Update title, color, position, or dimensions of an existing visual grouping box',
     'atax:write',
     one('update grouping box', {
@@ -916,7 +916,7 @@ export const visualTools = [
 
   // 10. Grouping box delete
   tool(
-    'atax_visual_group_box_delete',
+    'atax_brain_group_box_delete',
     'Delete a visual grouping box from the canvas',
     'atax:write',
     one('delete grouping box', {
@@ -929,7 +929,7 @@ export const visualTools = [
 
   // 11. Custom flow edge create (voluntary wire — also distorts 64D semantic space & pulls connected nodes/tags closer!)
   tool(
-    'atax_visual_edge_create',
+    'atax_brain_edge_create',
     'Connect a voluntary wire between any two nodes (Vision<->Vision, Goal<->Goal, distant Sticky Note->Vision, distant Capability->Vision, Capability<->Capability, or flow control). In semantic scopes (including Working Brain), wiring pulls both nodes and their tags closer in 64D space, distorting the semantic fabric and updating proximity connections.',
     'atax:write',
     one('create flow edge', {
@@ -986,7 +986,7 @@ export const visualTools = [
 
   // 12. Custom flow edge delete
   tool(
-    'atax_visual_edge_delete',
+    'atax_brain_edge_delete',
     'Delete a custom visual flow edge connection by edge ID',
     'atax:write',
     one('delete flow edge', {
@@ -1012,7 +1012,7 @@ export const visualTools = [
 
   // 13. Custom flow edge list
   tool(
-    'atax_visual_edge_list',
+    'atax_brain_edge_list',
     'List all custom visual flow edges, optionally filtered by canvas scope',
     'atax:read',
     one('list flow edges', {
@@ -1026,7 +1026,7 @@ export const visualTools = [
 
   // 13b. Proximity edge break (explicit user/MCP suppression for sticky notes & capabilities)
   tool(
-    'atax_visual_proximity_edge_break',
+    'atax_brain_proximity_edge_break',
     'Explicitly break (suppress) a proximity-driven auto-connection between a Sticky Note or Capability and a Vision/Goal so proximity auto-connect will not immediately re-attach it until restored',
     'atax:write',
     one('break proximity edge', {
@@ -1053,7 +1053,7 @@ export const visualTools = [
 
   // 13c. Proximity edge restore (un-suppress so proximity auto-connect manages it again)
   tool(
-    'atax_visual_proximity_edge_restore',
+    'atax_brain_proximity_edge_restore',
     'Restore (un-suppress) a previously broken proximity connection so proximity auto-connect manages making and breaking it again',
     'atax:write',
     one('restore proximity edge', {
@@ -1082,7 +1082,7 @@ export const visualTools = [
 
   // 13d. List active & broken proximity connections and auto-connect status
   tool(
-    'atax_visual_proximity_edges_list',
+    'atax_brain_proximity_edges_list',
     'List active proximity-driven connections (Sticky Notes & Capabilities to Visions/Goals), explicitly broken/suppressed proximity edges, and auto-connect status',
     'atax:read',
     one('list proximity edges', {
@@ -1109,7 +1109,7 @@ export const visualTools = [
 
   // 14. Node position set
   tool(
-    'atax_visual_node_position_set',
+    'atax_brain_node_position_set',
     'Persist custom canvas coordinates for any node (visions, goals, tasks, systems, subsystems, or custom nodes), controlling exact spatial layout',
     'atax:write',
     one('set node position', {
@@ -1137,7 +1137,7 @@ export const visualTools = [
 
   // 15. Node position reset
   tool(
-    'atax_visual_node_position_reset',
+    'atax_brain_node_position_reset',
     'Reset a node position back to automatic layout coordinates',
     'atax:write',
     one('reset node position', {
@@ -1151,7 +1151,7 @@ export const visualTools = [
 
   // 16. Node body color set
   tool(
-    'atax_visual_node_color_set',
+    'atax_brain_node_color_set',
     'Set custom body color for an individual node or globally for a node archetype',
     'atax:write',
     one('set node color', {
@@ -1191,7 +1191,7 @@ export const visualTools = [
 
   // 17. Node deadline override set
   tool(
-    'atax_visual_deadline_set',
+    'atax_brain_deadline_set',
     'Set a deadline override on a node to update real-time urgency highlight (green: >50% remaining, yellow: 25-50%, orange: 5-25%, red: <=5% or overdue)',
     'atax:write',
     one('set node deadline', {
@@ -1208,7 +1208,7 @@ export const visualTools = [
 
   // 18. Custom domain node create
   tool(
-    'atax_visual_domain_node_create',
+    'atax_brain_domain_node_create',
     'Create a Vision, Goal, Task, System, or Subsystem in the Working Brain (default) or specified scope with semantic domain_tags; automatically positions in 64D space and binds matching Capabilities and Sticky-Note Memories by proximity',
     'atax:write',
     one('create domain node', {
@@ -1290,7 +1290,7 @@ export const visualTools = [
 
   // 19. Custom domain node update
   tool(
-    'atax_visual_domain_node_update',
+    'atax_brain_domain_node_update',
     'Update an existing custom domain node title, description, status, coordinates, or port definitions',
     'atax:write',
     one('update domain node', {
@@ -1340,7 +1340,7 @@ export const visualTools = [
 
   // 20. Custom domain node delete
   tool(
-    'atax_visual_domain_node_delete',
+    'atax_brain_domain_node_delete',
     'Delete a custom domain node and any connected custom flow edges',
     'atax:write',
     one('delete domain node', {
@@ -1355,7 +1355,7 @@ export const visualTools = [
 
   // 21. Node port schema get
   tool(
-    'atax_visual_node_ports_get',
+    'atax_brain_node_ports_get',
     'Retrieve input/output data types and field pieces configured for a node ID',
     'atax:read',
     one('get node ports', {
@@ -1368,7 +1368,7 @@ export const visualTools = [
 
   // 22. Node port schema set
   tool(
-    'atax_visual_node_ports_set',
+    'atax_brain_node_ports_set',
     'Set input/output data types and field pieces for any node ID (defaults to string fields when omitted)',
     'atax:write',
     one('set node ports', {
@@ -1390,7 +1390,7 @@ export const visualTools = [
 
   // 23. Scoped object variables list/create/update/delete
   tool(
-    'atax_visual_variable_list',
+    'atax_brain_variable_list',
     'List scoped object variables, optionally filtered by canvas scopeKey',
     'atax:read',
     one('list variables', {
@@ -1402,7 +1402,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_variable_create',
+    'atax_brain_variable_create',
     'Create a scoped variable node (definition, get, set, or both) on a visual graph',
     'atax:write',
     one('create variable', {
@@ -1438,7 +1438,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_variable_update',
+    'atax_brain_variable_update',
     'Update an existing scoped object variable node',
     'atax:write',
     one('update variable', {
@@ -1467,7 +1467,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_variable_delete',
+    'atax_brain_variable_delete',
     'Delete a scoped object variable node and cascade incident custom edges',
     'atax:write',
     one('delete variable', {
@@ -1478,7 +1478,7 @@ export const visualTools = [
 
   // 24. Field Break nodes
   tool(
-    'atax_visual_field_break_create',
+    'atax_brain_field_break_create',
     'Create a Field Break (Get/Split or Set/Assemble) node for dissecting or assembling structured handle fields',
     'atax:write',
     one('create field break', {
@@ -1506,7 +1506,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_field_break_update',
+    'atax_brain_field_break_update',
     'Update an existing Field Break node title, parent type, fields, or coordinates',
     'atax:write',
     one('update field break', {
@@ -1529,7 +1529,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_field_break_delete',
+    'atax_brain_field_break_delete',
     'Delete a Field Break node and cascade incident custom edges',
     'atax:write',
     one('delete field break', {
@@ -1540,7 +1540,7 @@ export const visualTools = [
 
   // 25. Eval Gate nodes
   tool(
-    'atax_visual_eval_node_create',
+    'atax_brain_eval_node_create',
     'Create a visual Eval Gate node on the canvas',
     'atax:write',
     one('create eval node', {
@@ -1566,7 +1566,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_eval_node_update',
+    'atax_brain_eval_node_update',
     'Update an Eval Gate node configuration or record pass/fail evaluation status',
     'atax:write',
     one('update eval node', {
@@ -1593,7 +1593,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_eval_node_delete',
+    'atax_brain_eval_node_delete',
     'Delete an Eval Gate node and cascade incident custom edges',
     'atax:write',
     one('delete eval node', {
@@ -1604,7 +1604,7 @@ export const visualTools = [
 
   // 26. Attached Capability/Workflow nodes (wired from capability handle on Vision/Goal/Task)
   tool(
-    'atax_visual_attached_capability_create',
+    'atax_brain_attached_capability_create',
     'Attach a capability or capability workflow node to a Vision/Goal/Task canvas scope',
     'atax:write',
     one('create attached capability', {
@@ -1632,7 +1632,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_attached_capability_delete',
+    'atax_brain_attached_capability_delete',
     'Remove an attached capability or workflow node and cascade incident custom edges',
     'atax:write',
     one('delete attached capability', {
@@ -1859,7 +1859,7 @@ export const visualTools = [
 
   // 27b. ScriptNodes (inbuilt <=200-line JS sandbox nodes inside task graphs)
   tool(
-    'atax_visual_script_node_create',
+    'atax_brain_script_node_create',
     'Create a visual ScriptNode for ATAX inbuilt sandboxed JavaScript execution (max 200 lines, no imports)',
     'atax:write',
     one('create script node', {
@@ -1885,7 +1885,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_script_node_update',
+    'atax_brain_script_node_update',
     'Update a ScriptNode title, code (enforcing <= 200 lines and no imports), or canvas coordinates',
     'atax:write',
     one('update script node', {
@@ -1906,7 +1906,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_script_node_delete',
+    'atax_brain_script_node_delete',
     'Delete a ScriptNode and remove references from task checklist steps and custom edges',
     'atax:write',
     one('delete script node', {
@@ -1917,7 +1917,7 @@ export const visualTools = [
 
   // 27c. Task Execution Checklist Steps (line-by-line atomic task steps + history)
   tool(
-    'atax_visual_task_step_create',
+    'atax_brain_task_step_create',
     'Create an atomic execution checklist step inside a task graph (attach capabilities, ScriptNodes, and external links)',
     'atax:write',
     one('create task checklist step', {
@@ -1947,7 +1947,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_task_step_update',
+    'atax_brain_task_step_update',
     'Update or check off a task checklist step, attach capabilities/ScriptNodes/links, or record completion actor',
     'atax:write',
     one('update task checklist step', {
@@ -1974,7 +1974,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_task_step_delete',
+    'atax_brain_task_step_delete',
     'Delete an atomic step from a task execution checklist',
     'atax:write',
     one('delete task checklist step', {
@@ -1985,7 +1985,7 @@ export const visualTools = [
 
   // 27d. Execute Task Code-Mode Node Workflow (for MCP client agents; returns final output & eval verdict without raw intermediate tool dumps)
   tool(
-    'atax_visual_task_workflow_execute',
+    'atax_brain_task_workflow_execute',
     'Execute a task visual Code-Mode node workflow inside ATAX Cloudflare-compatible AST sandbox, persisting wire traces and evaluator verdicts while returning only the final task output, step pass/fail summary, and exact failing node on error',
     'atax:write',
     one('execute task node workflow', {
@@ -2012,7 +2012,7 @@ export const visualTools = [
 
   // 29. Reset visual state
   tool(
-    'atax_visual_state_reset',
+    'atax_brain_state_reset',
     'Reset visual state elements (annotations, branching nodes, domain nodes, variables, field breaks, eval nodes, attached capabilities, workflows, custom edges, positions, or colors), optionally scoped',
     'atax:write',
     one('reset visual state', {
@@ -2058,7 +2058,7 @@ export const visualTools = [
 
   // Multi-Brain Graph CRUD (inside atax_module_visions; zero new top-level MCP endpoints)
   tool(
-    'atax_visual_brain_list',
+    'atax_brain_brain_list',
     'List all Brains (vision node graphs) with their scopeKey, node counts, and top semantic tags',
     'atax:read',
     one('list brains', {}, []),
@@ -2068,7 +2068,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_brain_create',
+    'atax_brain_brain_create',
     'Create a new Brain (isolated Vision node graph and 64D semantic space)',
     'atax:write',
     one('create brain', {
@@ -2085,7 +2085,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_brain_update',
+    'atax_brain_brain_update',
     'Update an existing Brain name, description, color, or tags',
     'atax:write',
     one('update brain', {
@@ -2102,7 +2102,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_brain_delete',
+    'atax_brain_brain_delete',
     'Delete a custom Brain and cascade all scoped nodes, sticky notes, and custom edges (cannot delete default Primary Brain)',
     'atax:write',
     one('delete brain', { id: S.text('Custom Brain ID to delete', 120) }, ['id']),
@@ -2113,7 +2113,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_brain_working_list',
+    'atax_brain_brain_working_list',
     'List all persistent Working Brains (independent peers) with their identity, description, metadata, mounted Long-Term Brains, and node counts. This catalogue does not select a Brain; bind the chosen entry to this MCP client session with atax_module_visions operation atax_session_brain_select (or the standalone session tool on a legacy surface).',
     'atax:read',
     one('list working brains', {}, []),
@@ -2128,7 +2128,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_brain_working_create',
+    'atax_brain_brain_working_create',
     'Create a new persistent Working Brain catalogue entry with a mandatory name and topic description. It is not selected. Prefer atax_session_brain_select with its create input to create and bind atomically; otherwise follow this operation with atax_session_brain_select using the returned workingBrain.id.',
     'atax:write',
     one('create working brain workspace', {
@@ -2148,7 +2148,7 @@ export const visualTools = [
     })
   ),
   tool(
-    'atax_visual_brain_working_update',
+    'atax_brain_brain_working_update',
     'Update an existing Working Brain name, description, color, tags, or auto_mount_mode using its explicit Working Brain ID.',
     'atax:write',
     one('update working brain workspace', {
@@ -2162,7 +2162,7 @@ export const visualTools = [
       auto_mount_mode: { type: 'string', enum: ['off', 'suggest', 'auto'], description: 'Updated auto-mount mode' },
     }, []),
     async (args) => {
-      const scope = resolveWbScope(args, 'atax_visual_brain_working_update');
+      const scope = resolveWbScope(args, 'atax_brain_brain_working_update');
       return updateWorkingBrain(scope.workingBrainId, {
         name: args.name,
         description: args.description,
@@ -2173,7 +2173,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_brain_working_select',
+    'atax_brain_brain_working_select',
     'Legacy validation/inspection helper only. It does not change the durable MCP session binding. Use atax_module_visions operation atax_session_brain_select (or the standalone session tool on a legacy surface) to bind a Working Brain to this client session; the server propagates the validated ID to brain-scoped calls.',
     'atax:write',
     one('select client working brain', {
@@ -2182,12 +2182,12 @@ export const visualTools = [
       working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
     }, []),
     async (args) => {
-      const scope = resolveWbScope(args, 'atax_visual_brain_working_select');
+      const scope = resolveWbScope(args, 'atax_brain_brain_working_select');
       return selectWorkingBrain(scope.workingBrainId);
     }
   ),
   tool(
-    'atax_visual_brain_working_get',
+    'atax_brain_brain_working_get',
     'Get a specific persistent Working Brain by explicit ID, including its lazy-mounted long-term Brain pointers, current focal exploration viewport, available Working Brains catalogue, and 30-day episodic history.',
     'atax:read',
     one('get working brain', {
@@ -2196,7 +2196,7 @@ export const visualTools = [
       working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
     }, []),
     async (args) => {
-      const scope = resolveWbScope(args, 'atax_visual_brain_working_get');
+      const scope = resolveWbScope(args, 'atax_brain_brain_working_get');
       const wb = scope.workingBrain;
       return {
         workingBrain: wb,
@@ -2207,7 +2207,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_brain_viewport_get',
+    'atax_brain_brain_viewport_get',
     'Inspect the local focal viewport inside an explicitly identified Working Brain (focused node, immediate 1-hop neighbors, local guardrails, and back/forward exploration trail).',
     'atax:read',
     one('get focal brain viewport', {
@@ -2217,7 +2217,7 @@ export const visualTools = [
       max_neighbors: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum number of 1-hop neighbors to return (default 6)' },
     }, []),
     async (args) => {
-      const scope = resolveWbScope(args, 'atax_visual_brain_viewport_get');
+      const scope = resolveWbScope(args, 'atax_brain_brain_viewport_get');
       return {
         workingBrainId: scope.workingBrainId,
         viewport: getWorkingBrainViewport({
@@ -2229,7 +2229,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_brain_viewport_step',
+    'atax_brain_brain_viewport_step',
     'Move the focal viewport cursor to a neighbor or specific node ID inside an explicitly identified Working Brain or its lazy-mounted Long-Term Brains.',
     'atax:write',
     one('step focal viewport to node', {
@@ -2240,7 +2240,7 @@ export const visualTools = [
       max_neighbors: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum number of 1-hop neighbors to return (default 6)' },
     }, ['target_id']),
     async (args) => {
-      const scope = resolveWbScope(args, 'atax_visual_brain_viewport_step');
+      const scope = resolveWbScope(args, 'atax_brain_brain_viewport_step');
       return stepWorkingBrainViewport(args.target_id, {
         workingBrainId: scope.workingBrainId,
         maxNeighbors: args.max_neighbors,
@@ -2248,7 +2248,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_brain_viewport_back',
+    'atax_brain_brain_viewport_back',
     'Move backward along an explicitly identified Working Brain focal exploration trail.',
     'atax:write',
     one('step focal viewport back', {
@@ -2259,7 +2259,7 @@ export const visualTools = [
       max_neighbors: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum number of 1-hop neighbors to return (default 6)' },
     }, []),
     async (args) => {
-      const scope = resolveWbScope(args, 'atax_visual_brain_viewport_back');
+      const scope = resolveWbScope(args, 'atax_brain_brain_viewport_back');
       return moveWorkingBrainViewportBack({
         steps: args.steps,
         workingBrainId: scope.workingBrainId,
@@ -2268,7 +2268,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_brain_viewport_forward',
+    'atax_brain_brain_viewport_forward',
     'Move forward along an explicitly identified Working Brain focal exploration trail.',
     'atax:write',
     one('step focal viewport forward', {
@@ -2279,7 +2279,7 @@ export const visualTools = [
       max_neighbors: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum number of 1-hop neighbors to return (default 6)' },
     }, []),
     async (args) => {
-      const scope = resolveWbScope(args, 'atax_visual_brain_viewport_forward');
+      const scope = resolveWbScope(args, 'atax_brain_brain_viewport_forward');
       return moveWorkingBrainViewportForward({
         steps: args.steps,
         workingBrainId: scope.workingBrainId,
@@ -2288,7 +2288,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_brain_viewport_jump',
+    'atax_brain_brain_viewport_jump',
     'Jump the focal viewport cursor inside an explicitly identified Working Brain to a matching keyword query, tag, brain_id, or node_id.',
     'atax:write',
     one('jump focal viewport', {
@@ -2302,7 +2302,7 @@ export const visualTools = [
       max_neighbors: { type: 'integer', minimum: 1, maximum: 10, description: 'Maximum number of 1-hop neighbors to return (default 6)' },
     }, []),
     async (args) => {
-      const scope = resolveWbScope(args, 'atax_visual_brain_viewport_jump');
+      const scope = resolveWbScope(args, 'atax_brain_brain_viewport_jump');
       return jumpWorkingBrainViewport(
         {
           query: args.query,
@@ -2318,7 +2318,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_brain_working_mount',
+    'atax_brain_brain_working_mount',
     'Mount a long-term Brain into an explicitly identified Working Brain to add (+weight) or subtract (-weight) its 64D semantic distortion.',
     'atax:write',
     one('mount brain into working brain', {
@@ -2330,7 +2330,7 @@ export const visualTools = [
       weight: { type: 'number', minimum: 0.1, maximum: 2.0, description: 'Distortion blend weight (default 1.0)' },
     }, ['brain_id']),
     async (args) => {
-      const scope = resolveWbScope(args, 'atax_visual_brain_working_mount');
+      const scope = resolveWbScope(args, 'atax_brain_brain_working_mount');
       return {
         mounted: true,
         workingBrainId: scope.workingBrainId,
@@ -2344,7 +2344,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_brain_working_unmount',
+    'atax_brain_brain_working_unmount',
     'Unmount a previously mounted long-term Brain from an explicitly identified Working Brain.',
     'atax:write',
     one('unmount brain from working brain', {
@@ -2354,7 +2354,7 @@ export const visualTools = [
       working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
     }, ['brain_id']),
     async (args) => {
-      const scope = resolveWbScope(args, 'atax_visual_brain_working_unmount');
+      const scope = resolveWbScope(args, 'atax_brain_brain_working_unmount');
       return {
         unmounted: true,
         workingBrainId: scope.workingBrainId,
@@ -2363,7 +2363,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_brain_working_eject',
+    'atax_brain_brain_working_eject',
     'Eject/archive an explicitly identified Working Brain into 30-day episodic history and reset or remove the workspace.',
     'atax:write',
     one('eject working brain', {
@@ -2376,7 +2376,7 @@ export const visualTools = [
       delete_workspace: S.bool('If true and multiple Working Brains exist, remove this workspace instead of resetting it'),
     }, []),
     async (args) => {
-      const scope = resolveWbScope(args, 'atax_visual_brain_working_eject');
+      const scope = resolveWbScope(args, 'atax_brain_brain_working_eject');
       return ejectWorkingBrain({
         workingBrainId: scope.workingBrainId,
         archiveName: args.archive_name,
@@ -2387,7 +2387,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_brain_working_promote',
+    'atax_brain_brain_working_promote',
     'Save an explicitly identified Working Brain as a new reusable Long-Term Brain preset, preserving its 64D semantic space, visions/goals, memories, voluntary wires, broken-proximity feedback, and mount lineage.',
     'atax:write',
     one('save working brain as long-term preset', {
@@ -2402,7 +2402,7 @@ export const visualTools = [
       trigger_threshold: { type: 'number', minimum: 0.15, maximum: 0.95, description: 'Optional custom 64D auto-mount resonance threshold (0.15..0.95)' },
     }, ['name']),
     async (args) => {
-      const scope = resolveWbScope(args, 'atax_visual_brain_working_promote');
+      const scope = resolveWbScope(args, 'atax_brain_brain_working_promote');
       return promoteWorkingBrainToLongTerm({
         name: args.name,
         workingBrainId: scope.workingBrainId,
@@ -2415,7 +2415,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_brain_working_route',
+    'atax_brain_brain_working_route',
     'Evaluate 64D semantic resonance across Long-Term Brains to auto-mount matching Persistent Brains into an explicitly identified Working Brain, decay/unmount stale auto-mounts, detect rule-set conflicts, or update auto_mount_mode.',
     'atax:write',
     one('route working brain mounts', {
@@ -2430,7 +2430,7 @@ export const visualTools = [
       override_signal_only: S.bool('Evaluate only the passed tags/text/focus_vision_id without merging existing Working Brain nodes'),
     }, []),
     async (args) => {
-      const scope = resolveWbScope(args, 'atax_visual_brain_working_route');
+      const scope = resolveWbScope(args, 'atax_brain_brain_working_route');
       if (args.auto_mount_mode) {
         setWorkingBrainAutoMountMode(args.auto_mount_mode, scope.workingBrainId);
       }
@@ -2446,7 +2446,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_brain_working_consolidate',
+    'atax_brain_brain_working_consolidate',
     'Explicitly merge new memories, rule sets, voluntary wires, broken-proximity feedback, and tags from an explicitly identified Working Brain into a specific existing Long-Term Brain preset.',
     'atax:write',
     one('update specific long-term brain preset from working brain', {
@@ -2457,12 +2457,12 @@ export const visualTools = [
       dry_run: S.bool('If true, return the diff preview without mutating the target Brain preset'),
     }, ['target_brain_id']),
     async (args) => {
-      const scope = resolveWbScope(args, 'atax_visual_brain_working_consolidate');
+      const scope = resolveWbScope(args, 'atax_brain_brain_working_consolidate');
       return consolidateWorkingBrainToLongTerm(args.target_brain_id, { dryRun: Boolean(args.dry_run), workingBrainId: scope.workingBrainId });
     }
   ),
   tool(
-    'atax_visual_brain_history_list',
+    'atax_brain_brain_history_list',
     'List ejected Working Brains stored in the rolling 30-day episodic memory history.',
     'atax:read',
     one('list episodic brain history', {}, []),
@@ -2472,7 +2472,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_brain_history_restore',
+    'atax_brain_brain_history_restore',
     'Restore an archived episodic Working Brain from the 30-day history into an explicitly identified Working Brain (or as a new independent Working Brain when omitted).',
     'atax:write',
     one('restore episodic brain', {
@@ -2483,14 +2483,14 @@ export const visualTools = [
     }, ['id']),
     async (args) => {
       const hasTarget = Boolean(args.workingBrainId || args.working_brain_id || args.working_brain);
-      const targetWbId = hasTarget ? resolveWbScope(args, 'atax_visual_brain_history_restore').workingBrainId : null;
+      const targetWbId = hasTarget ? resolveWbScope(args, 'atax_brain_brain_history_restore').workingBrainId : null;
       const res = restoreWorkingBrainFromHistory(args.id, targetWbId);
       if (!res) throw new Error(`Episodic brain not found: ${args.id}`);
       return res;
     }
   ),
   tool(
-    'atax_visual_brain_working_mask_upsert',
+    'atax_brain_brain_working_mask_upsert',
     'Create or update a Semantic Zone Mask in an explicitly identified Working Brain to amplify (>1.0), attenuate (<1.0), or mute (0.0) distortion intensity around anchor tags.',
     'atax:write',
     one('upsert working brain semantic zone mask', {
@@ -2507,7 +2507,7 @@ export const visualTools = [
       enabled: { type: 'boolean', description: 'Whether the mask is active (default true)' },
     }, ['anchor_tags']),
     async (args) => {
-      const scope = resolveWbScope(args, 'atax_visual_brain_working_mask_upsert');
+      const scope = resolveWbScope(args, 'atax_brain_brain_working_mask_upsert');
       return upsertWorkingBrainMask({
         id: args.id,
         workingBrainId: scope.workingBrainId,
@@ -2522,7 +2522,7 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_brain_working_mask_delete',
+    'atax_brain_brain_working_mask_delete',
     'Delete a Semantic Zone Mask from an explicitly identified Working Brain by mask ID.',
     'atax:write',
     one('delete working brain mask', {
@@ -2532,14 +2532,14 @@ export const visualTools = [
       working_brain: S.optText('Explicit Working Brain ID, scopeKey, or exact name (mandatory; no global active fallback)', 160),
     }, ['mask_id']),
     async (args) => {
-      const scope = resolveWbScope(args, 'atax_visual_brain_working_mask_delete');
+      const scope = resolveWbScope(args, 'atax_brain_brain_working_mask_delete');
       const res = deleteWorkingBrainMask(args.mask_id, scope.workingBrainId);
       if (!res) throw new Error(`Mask not found: ${args.mask_id}`);
       return res;
     }
   ),
   tool(
-    'atax_visual_task_save_as_workflow',
+    'atax_brain_task_save_as_workflow',
     'Save a Task (its steps, inline scripts, attached capabilities, branching logic, notes, edges, I/O ports, and domainTags) as a reusable Capability Workflow',
     'atax:write',
     one('save task as reusable capability workflow', {
@@ -2566,14 +2566,14 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_atax_github_account_get',
+    'atax_brain_atax_github_account_get',
     'Get the designated ATAX Storage GitHub Account and its 2-repo capability backup configuration (atax-skills-capabilities for skills-only capabilities, atax-capabilities for full capabilities & workflows)',
     'atax:read',
     one('get ATAX storage GitHub account', {}, []),
     async () => getAtaxGitHubAccount()
   ),
   tool(
-    'atax_visual_atax_github_account_set',
+    'atax_brain_atax_github_account_set',
     'Designate a user-added GitHub account as the ATAX Storage GitHub Account (or clear it with clear=true). Never auto-selects existing accounts without explicit selection.',
     'atax:write',
     one('set ATAX storage GitHub account', {
@@ -2599,14 +2599,14 @@ export const visualTools = [
     }
   ),
   tool(
-    'atax_visual_capabilities_backup_plan',
+    'atax_brain_capabilities_backup_plan',
     'Build the deterministic 2-repo backup plan (atax-skills-capabilities vs atax-capabilities) for all ATAX capabilities and capability workflows under the designated ATAX Storage GitHub Account',
     'atax:read',
     one('build ATAX capabilities backup plan', {}, []),
     async () => getAtaxCapabilitiesBackupPlan()
   ),
   tool(
-    'atax_visual_vision_convert_to_system',
+    'atax_brain_vision_convert_to_system',
     'Convert a Vision (and its nested Goals & Tasks) into a System with Subsystems & Internal Subsystems. Supports Multi-Brain scopes, ambient proximity-bound capabilities, external app linked_repo, or auto_create_in_atax_account=true to store in the designated ATAX GitHub Account and sync back into the global Capability Ledger.',
     'atax:write',
     one('convert vision hierarchy to system', {
@@ -2676,7 +2676,7 @@ export const visualTools = [
   ),
 ];
 
-export const visualResourceDefs = [
+export const brainResourceDefs = [
   {
     uri: 'atax://visual/state',
     name: 'Visual substrate configuration state',
