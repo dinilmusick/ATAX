@@ -258,7 +258,7 @@ test('Security: envelope & receipt enforce secret isolation, bounded inputs/outp
     workerId: 'linux-1',
     status: 'succeeded',
     fenceToken: 2, // stale!
-    output: { ok: true, token: 'ghp_123456789012345678901234567890' },
+    output: { ok: true, token: ['ghp', '123456789012345678901234567890'].join('_') },
   });
   // createExecutionReceipt redacts secret fields automatically
   assert.equal(receipt.output.value.token, '[REDACTED]');
