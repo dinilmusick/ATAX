@@ -34,6 +34,9 @@ import {
   validateWorkflowDefinition,
 } from '../../shared/capability-workflow-contract.mjs';
 import {
+  buildCapabilityDiscoveryExecutionContract,
+  buildEndpointAccountRouting,
+  buildEndpointConnectorPreference,
   buildStockCapabilityCatalog,
   resolveStockCapabilityEndpoint,
 } from '../../shared/stock-capabilities.mjs';
@@ -586,51 +589,245 @@ export function createCapabilityWorkflowService({
     };
   }
 
+  const DISCOVERY_STOP_WORDS = new Set([
+    'a', 'an', 'the', 'to', 'of', 'in', 'on', 'for', 'from', 'with', 'by', 'at', 'as',
+    'is', 'are', 'be', 'do', 'does', 'how', 'can', 'could', 'should', 'would', 'i', 'we',
+    'you', 'my', 'our', 'via', 'using', 'use', 'through', 'into', 'this', 'that', 'and', 'or',
+  ]);
+
+  const DISCOVERY_SYNONYMS = {
+    repo: ['repository', 'repositories'],
+    repos: ['repository', 'repositories'],
+    repository: ['repo', 'repos'],
+    repositories: ['repo', 'repos', 'repository'],
+    inspect: ['view', 'check', 'examine', 'metadata', 'details', 'lookup'],
+    read: ['get', 'fetch', 'view', 'contents', 'cat'],
+    get: ['read', 'fetch'],
+    file: ['files', 'contents', 'path', 'source'],
+    files: ['file', 'contents', 'directory', 'entries', 'tree'],
+    list: ['directory', 'entries', 'enumerate', 'ls', 'tree'],
+    source: ['code', 'file', 'files', 'repository'],
+    code: ['source', 'file', 'files', 'codebase', 'repository'],
+    codebase: ['source', 'code', 'repository', 'file'],
+    private: ['vault', 'account'],
+    github: ['gh', 'repository', 'repo'],
+    gh: ['github'],
+  };
+
+  const INACTIVE_CAPABILITY_STATUSES = new Set([
+    'inactive', 'disabled', 'deprecated', 'archived', 'stale', 'placeholder', 'draft', 'deleted',
+  ]);
+
+  const PLACEHOLDER_PATTERN = /\b(?:placeholder|stub|deprecated|legacy[-_\s]?github|obsolete)\b/i;
+
+  function isStaleOrPlaceholderEntry(entry) {
+    if (!entry || typeof entry !== 'object') return true;
+    const status = String(entry.status || 'active').trim().toLowerCase();
+    if (INACTIVE_CAPABILITY_STATUSES.has(status)) return true;
+    const text = `${entry.id || ''} ${entry.slug || ''} ${entry.name || ''} ${entry.description || ''}`;
+    return PLACEHOLDER_PATTERN.test(text);
+  }
+
+  function tokenizeDiscoveryQuery(raw) {
+    const cleaned = String(raw || '').toLowerCase().replace(/[^a-z0-9_.-]+/g, ' ').trim();
+    if (!cleaned) return [];
+    const tokens = cleaned
+      .split(/\s+/)
+      .flatMap((part) => part.split(/[_-]+/))
+      .map((t) => t.trim())
+      .filter((t) => t.length >= 2 && !DISCOVERY_STOP_WORDS.has(t));
+    return [...new Set(tokens)];
+  }
+
+  function scoreEndpointForQuery(ep, cap, rawQuery, tokens) {
+    const epName = `${ep.id || ''} ${ep.slug || ''} ${ep.name || ''}`.toLowerCase();
+    const epDesc = String(ep.description || '').toLowerCase();
+    const epKeywords = Array.isArray(ep.discoveryKeywords) ? ep.discoveryKeywords.join(' ').toLowerCase() : '';
+    const schemaProps = ep.inputSchema?.properties && typeof ep.inputSchema.properties === 'object'
+      ? Object.entries(ep.inputSchema.properties)
+          .map(([k, v]) => `${k} ${v?.description || ''}`)
+          .join(' ')
+          .toLowerCase()
+      : '';
+    const capText = `${cap.name || ''} ${cap.slug || ''} ${cap.description || ''}`.toLowerCase();
+    const epFull = `${epName} ${epDesc} ${epKeywords} ${schemaProps}`;
+
+    let score = 0;
+    let directHits = 0;
+    let synonymHits = 0;
+
+    if (rawQuery && epName.includes(rawQuery)) score += 60;
+    else if (rawQuery && (epDesc.includes(rawQuery) || epKeywords.includes(rawQuery))) score += 35;
+
+    for (const token of tokens) {
+      const inName = epName.includes(token);
+      const inKw = epKeywords.includes(token);
+      const inDesc = epDesc.includes(token);
+      const inSchema = schemaProps.includes(token);
+
+      if (inName) {
+        score += 22;
+        directHits += 1;
+      } else if (inKw) {
+        score += 18;
+        directHits += 1;
+      } else if (inDesc) {
+        score += 12;
+        directHits += 1;
+      } else if (inSchema) {
+        score += 5;
+        directHits += 1;
+      } else {
+        const syns = DISCOVERY_SYNONYMS[token] || [];
+        const matchedSyn = syns.some((syn) => epName.includes(syn) || epKeywords.includes(syn) || epDesc.includes(syn));
+        if (matchedSyn) {
+          score += 9;
+          synonymHits += 1;
+        } else if (capText.includes(token)) {
+          score += 2;
+        }
+      }
+    }
+
+    const totalHits = directHits + synonymHits;
+    if (tokens.length === 1) {
+      if (score === 0 && !epFull.includes(tokens[0])) return 0;
+      return score;
+    }
+
+    // Require strong multi-token relevance for natural-language queries
+    const minRequiredHits = tokens.length <= 2 ? tokens.length : Math.max(2, Math.ceil(tokens.length * 0.6));
+    if (rawQuery && epFull.includes(rawQuery)) return score;
+    if (directHits === 0 || totalHits < minRequiredHits) return 0;
+
+    // Bonus for stock first-class endpoints and high token coverage
+    if (totalHits === tokens.length) score += 20;
+    if (directHits === tokens.length) score += 15;
+    if (ep.category === 'stock') score += 4;
+    return score;
+  }
+
+  function buildExampleInputForEndpoint(ep) {
+    if (Array.isArray(ep.examples) && ep.examples.length > 0 && ep.examples[0]?.input && typeof ep.examples[0].input === 'object') {
+      return { ...ep.examples[0].input };
+    }
+    const props = ep.inputSchema?.properties && typeof ep.inputSchema.properties === 'object'
+      ? ep.inputSchema.properties
+      : {};
+    const required = Array.isArray(ep.inputSchema?.required) ? ep.inputSchema.required : [];
+    const input = {};
+    for (const key of required) {
+      input[key] = `<${key}>`;
+    }
+    if (Object.prototype.hasOwnProperty.call(props, 'account') && !Object.prototype.hasOwnProperty.call(input, 'account')) {
+      input.account = '<VAULT_ACCOUNT_ALIAS>';
+    }
+    return input;
+  }
+
   async function discoverCapabilities({ db, principal, category = 'all', query = '', capabilityId = null }) {
     const q = String(query || '').trim().toLowerCase();
+    const tokens = tokenizeDiscoveryQuery(q);
     const wantStock = category === 'all' || category === 'stock';
     const wantCustom = category === 'all' || category === 'custom';
 
     const stock = wantStock
       ? buildStockCapabilityCatalog({ tools: getTools(), principal, canUseScope })
       : [];
-    const custom = wantCustom
-      ? await loadCustomCapabilities({ db, principal, query: q || null })
+
+    const stockEndpointIds = new Set();
+    for (const cap of stock) {
+      for (const ep of cap.endpoints || []) {
+        if (ep.id) stockEndpointIds.add(String(ep.id).toLowerCase());
+        if (ep.slug) stockEndpointIds.add(String(ep.slug).toLowerCase());
+      }
+    }
+
+    const rawCustom = wantCustom
+      ? await loadCustomCapabilities({ db, principal, query: null })
       : [];
+
+    // Filter out stale, inactive, placeholder, or duplicate custom capabilities/endpoints
+    const custom = rawCustom
+      .filter((cap) => !isStaleOrPlaceholderEntry(cap))
+      .map((cap) => {
+        const cleanEndpoints = (cap.endpoints || []).filter((ep) => {
+          if (isStaleOrPlaceholderEntry(ep)) return false;
+          const idKey = String(ep.id || '').toLowerCase();
+          const slugKey = String(ep.slug || '').toLowerCase();
+          if (stockEndpointIds.has(idKey) || stockEndpointIds.has(slugKey)) return false;
+          return true;
+        });
+        return { ...cap, endpoints: cleanEndpoints, endpointCount: cleanEndpoints.length };
+      })
+      .filter((cap) => cap.endpoints.length > 0 || !q);
 
     let combined = [...stock, ...custom];
     if (capabilityId) {
       const target = String(capabilityId).trim();
       combined = combined.filter((c) => c.id === target || c.slug === target);
     }
+
+    let topRankedEndpoint = null;
+    let topRankedCap = null;
+    let topRankedScore = 0;
+
     if (q) {
-      combined = combined
-        .map((cap) => {
-          const capMatches = `${cap.name} ${cap.slug} ${cap.description}`.toLowerCase().includes(q);
-          const matchingEndpoints = (cap.endpoints || []).filter((ep) =>
-            `${ep.name} ${ep.slug} ${ep.description}`.toLowerCase().includes(q)
-          );
-          if (capMatches) return cap;
-          if (matchingEndpoints.length > 0) return { ...cap, endpoints: matchingEndpoints, endpointCount: matchingEndpoints.length };
-          return null;
-        })
-        .filter(Boolean);
+      const scoredCaps = [];
+      for (const cap of combined) {
+        const capMetaText = `${cap.name} ${cap.slug} ${cap.description}`.toLowerCase();
+        const capDirectMatch = capMetaText.includes(q);
+        const scoredEndpoints = (cap.endpoints || [])
+          .map((ep) => ({ ep, score: scoreEndpointForQuery(ep, cap, q, tokens) }))
+          .filter((item) => item.score > 0)
+          .sort((a, b) => b.score - a.score || String(a.ep.id).localeCompare(String(b.ep.id)));
+
+        if (scoredEndpoints.length > 0) {
+          const best = scoredEndpoints[0];
+          if (best.score > topRankedScore) {
+            topRankedScore = best.score;
+            topRankedEndpoint = best.ep;
+            topRankedCap = cap;
+          }
+          scoredCaps.push({
+            cap: {
+              ...cap,
+              endpoints: scoredEndpoints.map((item) => item.ep),
+              endpointCount: scoredEndpoints.length,
+            },
+            score: best.score + (capDirectMatch ? 10 : 0),
+          });
+        } else if (capDirectMatch) {
+          scoredCaps.push({ cap, score: 15 });
+        }
+      }
+      scoredCaps.sort((a, b) => b.score - a.score || (a.cap.category === 'stock' ? -1 : 1));
+      combined = scoredCaps.map((item) => item.cap);
     }
 
-    // Compact metadata by default; include full inputSchema when capabilityId is targeted
-    const includeFullSchemas = Boolean(capabilityId);
-    return {
-      categories: ['stock', 'custom'],
-      count: combined.length,
-      capabilities: combined.map((cap) => ({
-        id: cap.id,
-        slug: cap.slug,
-        category: cap.category,
-        name: cap.name,
-        description: cap.description,
-        status: cap.status || 'active',
-        endpointCount: (cap.endpoints || []).length,
-        endpoints: (cap.endpoints || []).map((ep) => ({
+    const executionContract = buildCapabilityDiscoveryExecutionContract();
+
+    const formattedCapabilities = combined.map((cap) => ({
+      id: cap.id,
+      slug: cap.slug,
+      category: cap.category,
+      name: cap.name,
+      description: cap.description,
+      status: cap.status || 'active',
+      endpointCount: (cap.endpoints || []).length,
+      endpoints: (cap.endpoints || []).map((ep, epIndex) => {
+        const accountRouting = ep.accountRouting ?? buildEndpointAccountRouting(ep);
+        const connectorPreference = ep.connectorPreference ?? buildEndpointConnectorPreference(ep);
+        const requiredInputs = Array.isArray(ep.inputSchema?.required) ? ep.inputSchema.required : [];
+        const workflowRef = ep.workflowRef || {
+          nodeKind: 'capability_endpoint',
+          capabilityCategory: cap.category,
+          capabilityId: cap.slug || cap.id,
+          endpointId: ep.id,
+        };
+        // Include full schemas when capabilityId is targeted OR for top 10 matches of a natural-language query
+        const includeEndpointSchema = Boolean(capabilityId) || (Boolean(q) && epIndex < 10);
+        return {
           id: ep.id,
           slug: ep.slug,
           name: ep.name,
@@ -638,11 +835,53 @@ export function createCapabilityWorkflowService({
           sideEffect: ep.sideEffect,
           confirmationRequired: Boolean(ep.confirmationRequired),
           scope: ep.scope,
-          ...(includeFullSchemas
+          workflowRef,
+          requiredInputs,
+          ...(accountRouting ? { accountRouting } : {}),
+          ...(connectorPreference ? { connectorPreference } : {}),
+          ...(Array.isArray(ep.examples) && ep.examples.length > 0 ? { examples: ep.examples } : {}),
+          ...(includeEndpointSchema
             ? { inputSchema: ep.inputSchema, outputSchema: ep.outputSchema }
             : { inputKeys: Object.keys(ep.inputSchema?.properties || {}) }),
-        })),
-      })),
+        };
+      }),
+    }));
+
+    let recommendedWorkflow = null;
+    if (q && topRankedEndpoint && topRankedCap) {
+      const topAccountRouting = topRankedEndpoint.accountRouting ?? buildEndpointAccountRouting(topRankedEndpoint);
+      const topConnectorPreference = topRankedEndpoint.connectorPreference ?? buildEndpointConnectorPreference(topRankedEndpoint);
+      recommendedWorkflow = {
+        mcpEndpoint: 'atax_capabilities',
+        composeOperation: 'atax_workflow_compose',
+        executeOperation: 'atax_workflow_execute',
+        ...(topAccountRouting ? { accountRouting: topAccountRouting } : {}),
+        ...(topConnectorPreference ? { connectorPreference: topConnectorPreference } : {}),
+        definition: {
+          name: `Run ${topRankedEndpoint.id}`,
+          schemaVersion: 1,
+          nodes: [
+            {
+              id: 'step_1',
+              kind: 'capability_endpoint',
+              capabilityCategory: topRankedCap.category,
+              capabilityId: topRankedCap.slug || topRankedCap.id,
+              endpointId: topRankedEndpoint.id,
+              input: buildExampleInputForEndpoint(topRankedEndpoint),
+            },
+          ],
+          edges: [],
+          outputNodeId: 'step_1',
+        },
+      };
+    }
+
+    return {
+      categories: ['stock', 'custom'],
+      count: formattedCapabilities.length,
+      executionContract,
+      ...(recommendedWorkflow ? { recommendedWorkflow } : {}),
+      capabilities: formattedCapabilities,
     };
   }
 
