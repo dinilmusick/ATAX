@@ -35,7 +35,7 @@ import { normalizeProviderManifestToServices } from './service-environment-adapt
 import { selectRotatedAccount } from './account-rotator.mjs';
 import { buildFmrlCloudWorkspacePlan, executeFmrlClosedLoop } from './fmrl-orchestrator.mjs';
 import { createLocalWorkerStore } from './local-worker-store.mjs';
-import { getVisualState, mergeCapabilitiesWithStore } from './visual-store.mjs';
+import { getVisualState, mergeCapabilitiesWithStore } from './brain-store.mjs';
 import { extractTagsFromText, tagSimilarity } from './domain-space-tools.mjs';
 
 const tool = (name, description, scope, inputSchema, invoke) => ({
