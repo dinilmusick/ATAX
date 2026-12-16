@@ -586,7 +586,7 @@ test('MCP enforcement: unified workflow surface hides and rejects isolated capab
   // Even on modules compatibility surface, atax_capability_endpoint_invoke is blocked
   const modEnv = { ...workflowEnv, MCP_TOOL_SURFACE: 'modules' };
   await postMcp('tools/call', {
-    name: 'atax_module_visions',
+    name: 'atax_module_brains',
     arguments: { operation: 'atax_session_brain_select', input: { create: { name: 'Test Brain' } } },
   }, modEnv);
   const directEndpointViaModule = await postMcp('tools/call', {
