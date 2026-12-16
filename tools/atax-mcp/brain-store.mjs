@@ -6540,10 +6540,10 @@ function buildViewportPayload(wb, focusItem, catalog, options = {}) {
       trailLength: vp.history.length,
       recentTrail,
       commands: {
-        step: 'atax_brain_brain_viewport_step',
-        back: 'atax_brain_brain_viewport_back',
-        forward: 'atax_brain_brain_viewport_forward',
-        jump: 'atax_brain_brain_viewport_jump',
+        step: 'atax_brain_viewport_step',
+        back: 'atax_brain_viewport_back',
+        forward: 'atax_brain_viewport_forward',
+        jump: 'atax_brain_viewport_jump',
       },
     },
     scopeStats: {
