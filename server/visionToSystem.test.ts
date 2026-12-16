@@ -9,7 +9,7 @@ import {
   DEFAULT_ATAX_CAPABILITIES_REPO,
 } from '../shared/vision-to-system.mjs';
 import {
-  resetVisualState,
+  resetBrainState,
   addCustomDomainNode,
   addAttachedCapability,
   addScriptNode,
@@ -332,11 +332,11 @@ test('convertVisionToSystemInStore persists converted System/Subsystems, remaps 
     addCustomDomainNode,
     addCustomEdge,
     convertVisionToSystemInStore,
-    getVisualState,
-    resetVisualState,
+    getBrainState,
+    resetBrainState,
   } = (await import('../tools/atax-mcp/brain-store.mjs')) as unknown as Record<string, (...args: any[]) => any>;
 
-  resetVisualState('all');
+  resetBrainState('all');
 
   const vision = addCustomDomainNode({
     id: 'custom-vision-store-1',
@@ -394,7 +394,7 @@ test('convertVisionToSystemInStore persists converted System/Subsystems, remaps 
     idPrefix: 'inv',
   });
 
-  const state = getVisualState();
+  const state = getBrainState();
   assert.equal(conversion.systemNode.id, 'sys-inv');
   assert.ok(state.customDomainNodes.some((n: { id: string }) => n.id === 'sys-inv'));
   assert.ok(!state.customDomainNodes.some((n: { id: string }) => n.id === vision.id));
@@ -405,11 +405,11 @@ test('convertVisionToSystemInStore persists converted System/Subsystems, remaps 
   assert.equal(state.attachedCapabilities.length, 0);
   assert.ok(!state.customEdges.some((e: { id: string }) => e.id === 'edge-store-cap'));
 
-  resetVisualState('all');
+  resetBrainState('all');
 });
 
 test('ATAX Storage GitHub Account starts unset (never auto-selects existing accounts) and classifies 2-repo backup cleanly', () => {
-  resetVisualState();
+  resetBrainState();
   const initial = getAtaxGitHubAccount();
   assert.equal(initial.configured, false);
   assert.equal(initial.alias, null);
@@ -455,7 +455,7 @@ test('ATAX Storage GitHub Account starts unset (never auto-selects existing acco
 });
 
 test('saveTaskAsCapabilityWorkflow preserves steps, scripts, attached capabilities, edges, I/O, and domainTags', () => {
-  resetVisualState();
+  resetBrainState();
   const goal = addCustomDomainNode({
     id: 'goal-ops',
     scopeKey: 'visions:vision:vis-ops',
@@ -527,7 +527,7 @@ test('saveTaskAsCapabilityWorkflow preserves steps, scripts, attached capabiliti
 });
 
 test('convertVisionToSystemInStore supports Multi-Brain scopes, ambient semcap:* edges, ATAX GitHub Account auto-repo, and Capability Ledger self-sync', () => {
-  resetVisualState();
+  resetBrainState();
   const customCap = createCapabilityInStore({
     slug: 'semantic-ocr',
     name: 'Semantic OCR',
@@ -606,7 +606,7 @@ test('convertVisionToSystemInStore supports Multi-Brain scopes, ambient semcap:*
 });
 
 test('domainSpaceService REST endpoints expose ATAX GitHub Account, backup plan, task-to-workflow, and vision-to-system', async () => {
-  resetVisualState();
+  resetBrainState();
   const getEmpty = await dispatchDomainSpaceRequest(
     new Request('http://localhost/api/domain-space/atax-github-account', { method: 'GET' }),
     {}
