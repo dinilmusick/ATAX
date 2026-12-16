@@ -85,7 +85,7 @@ async function substrateResponse(path: string, env: Record<string, unknown>) {
   const service = createSubstrateService(env as Record<string, string | undefined>);
   try {
     if (path === '/api/substrate/systems') return json(await service.getSystemsGraph());
-    if (path === '/api/substrate/visions-goals') return json(await service.getVisionsGoalsGraph());
+    if (path === '/api/substrate/brains-goals') return json(await service.getVisionsGoalsGraph());
     const taskWorkspaceRoute = /^\/api\/substrate\/tasks\/([^/]+)\/workspace$/i.exec(path);
     if (taskWorkspaceRoute) {
       return json(await service.getTaskWorkspace(decodeURIComponent(taskWorkspaceRoute[1])));
@@ -647,7 +647,7 @@ export function createDashboardWorker(
         }
       }
 
-      if (url.pathname === '/api/substrate/visions' || url.pathname.startsWith('/api/substrate/visions/')) {
+      if (url.pathname === '/api/substrate/brains' || url.pathname.startsWith('/api/substrate/brains/')) {
         const typedEnv = env as Record<string, string | undefined>;
         const conn = inspectSupabaseConnection(typedEnv);
         if (!conn.configured) {
@@ -655,7 +655,7 @@ export function createDashboardWorker(
         }
         try {
           const ledger = await openControlPlaneLedger(typedEnv);
-          if (url.pathname === '/api/substrate/visions' && request.method === 'GET') {
+          if (url.pathname === '/api/substrate/brains' && request.method === 'GET') {
             const status = url.searchParams.get('status')?.trim() || null;
             const rawLimit = Number(url.searchParams.get('limit'));
             const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(Math.trunc(rawLimit), 1), 500) : 100;
@@ -675,7 +675,7 @@ export function createDashboardWorker(
               confirm_in: true,
             }));
           }
-          if (url.pathname === '/api/substrate/visions' && request.method === 'DELETE') {
+          if (url.pathname === '/api/substrate/brains' && request.method === 'DELETE') {
             const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
             if (body.confirm !== true || typeof body.reason !== 'string' || !body.reason.trim()) {
               return json({ error: 'Explicit confirm: true and non-empty reason are required to clear all visions.' }, 400);
