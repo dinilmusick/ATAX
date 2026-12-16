@@ -1,0 +1,1146 @@
+/**
+ * tools/atax-mcp/distributed-workflow-dispatcher.mjs
+ *
+ * Durable coordinator-side dispatcher for ATAX Distributed Capability Workflow Delegation.
+ *
+ * Reuses:
+ *  - shared/distributed-workflow-contract.mjs (atax-workflow-execution-v1)
+ *  - tools/atax-mcp/fmrl-recursive-envelope.mjs (Recursive FMRL v2.1)
+ *  - existing aTax local worker registry (atax_local_workers) & deployment registry (atax_workers)
+ *
+ * No global scheduler: each workflow run coordinates its own ready-node dispatches
+ * using durable dispatch records, idempotency keys, monotonic fencing tokens, and leases.
+ */
+import {
+  DEFAULT_LEASE_SECONDS,
+  DEFAULT_MAX_ATTEMPTS,
+  DISTRIBUTED_WORKFLOW_PROTOCOL,
+  MAX_ALLOWED_ATTEMPTS,
+  TERMINAL_DISPATCH_STATUSES,
+  buildIdempotencyKey,
+  buildLogicalIdempotencyKey,
+  createDispatchId,
+  createExecutionEnvelope,
+  normalizeExecutionTarget,
+  selectExecutionPlacement,
+  validateExecutionEnvelope,
+  validateExecutionReceipt,
+  validateFmrlInheritance,
+} from '../../shared/distributed-workflow-contract.mjs';
+import {
+  FMRL_DEFAULT_MAX_DEPTH,
+  createRecursiveEnvelope,
+  spawnChildEnvelope,
+} from './fmrl-recursive-envelope.mjs';
+
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+function cloneJson(v) {
+  if (v === undefined) return undefined;
+  return JSON.parse(JSON.stringify(v));
+}
+
+function normalizeDbDispatchRow(row) {
+  if (!isObj(row)) return null;
+  return {
+    dispatchId: row.dispatchId || row.dispatch_id,
+    workflowId: row.workflowId || row.workflow_id,
+    runId: row.runId || row.run_id,
+    nodeId: row.nodeId || row.node_id,
+    ownerId: row.ownerId || row.owner_subject,
+    attempt: Number(row.attempt || 1),
+    idempotencyKey: row.idempotencyKey || row.idempotency_key,
+    logicalKey: row.logicalKey || row.logical_key,
+    targetClass: row.targetClass || row.target_class || 'remote_device',
+    targetWorkerId: row.targetWorkerId ?? row.target_worker_id ?? null,
+    status: row.status || 'pending',
+    fencingToken: Number(row.fencingToken ?? row.fencing_token ?? 1),
+    leaseExpiresAt: row.leaseExpiresAt ?? row.lease_expires_at ?? null,
+    envelope: row.envelope || {},
+    receipt: row.receipt ?? null,
+    fmrlCorrelationId: row.fmrlCorrelationId ?? row.fmrl_correlation_id ?? null,
+    fmrlDepth: Number(row.fmrlDepth ?? row.fmrl_depth ?? 0),
+    cancelRequested: Boolean(row.cancelRequested ?? row.cancel_requested ?? false),
+    cancelReason: row.cancelReason ?? row.cancel_reason ?? null,
+    errorCode: row.errorCode ?? row.error_code ?? null,
+    errorMessage: row.errorMessage ?? row.error_message ?? null,
+    createdAt: row.createdAt || row.created_at || new Date().toISOString(),
+    acceptedAt: row.acceptedAt ?? row.accepted_at ?? null,
+    heartbeatAt: row.heartbeatAt ?? row.heartbeat_at ?? null,
+    completedAt: row.completedAt ?? row.completed_at ?? null,
+    updatedAt: row.updatedAt || row.updated_at || new Date().toISOString(),
+  };
+}
+
+/**
+ * Durable dispatch store with Supabase SECURITY DEFINER RPC support and an
+ * isolated in-memory fallback for local tests / non-Supabase execution.
+ */
+export function createWorkflowDispatchStore() {
+  const byDispatchId = new Map();
+  const idByIdempotencyKey = new Map();
+  const listeners = new Set();
+
+  function emit(event) {
+    for (const fn of Array.from(listeners)) {
+      try {
+        fn(event);
+      } catch {
+        // ignore listener errors
+      }
+    }
+  }
+
+  async function tryRpc(db, rpcName, params) {
+    if (!db || typeof db.rpc !== 'function') return { supported: false, value: null };
+    try {
+      const value = await db.rpc(rpcName, params);
+      return { supported: true, value };
+    } catch (err) {
+      const msg = String(err?.message || '');
+      if (msg.includes('owner authorization')) throw err;
+      const isMissingRpc = /not mocked|unhandled rpc|unexpected rpc|PGRST202|does not exist|404/i.test(msg);
+      if (isMissingRpc) return { supported: false, value: null };
+      throw err;
+    }
+  }
+
+  return {
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+
+    async createDispatch(db, record, { nowMs = Date.now() } = {}) {
+      if (!record?.ownerId) throw new Error('ownerId is required to create a dispatch.');
+      if (!record?.dispatchId || !record?.idempotencyKey) {
+        throw new Error('dispatchId and idempotencyKey are required.');
+      }
+
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_dispatch_create_v1', {
+        owner_subject_in: record.ownerId,
+        payload: record,
+      });
+      if (rpcRes.supported && isObj(rpcRes.value)) {
+        const normalized = normalizeDbDispatchRow(rpcRes.value);
+        byDispatchId.set(normalized.dispatchId, cloneJson(normalized));
+        idByIdempotencyKey.set(normalized.idempotencyKey, normalized.dispatchId);
+        emit({ type: 'dispatch.created', dispatch: cloneJson(normalized) });
+        return normalized;
+      }
+
+      const existingId = idByIdempotencyKey.get(record.idempotencyKey);
+      if (existingId && byDispatchId.has(existingId)) {
+        const existing = byDispatchId.get(existingId);
+        if (existing.ownerId !== record.ownerId) {
+          const err = new Error('Dispatch owner authorization failed.');
+          err.code = 'UNAUTHORIZED';
+          throw err;
+        }
+        return cloneJson(existing);
+      }
+
+      const nowIso = new Date(nowMs).toISOString();
+      const created = normalizeDbDispatchRow({
+        ...record,
+        status: record.status || 'pending',
+        fencingToken: Number(record.fencingToken || 1),
+        cancelRequested: false,
+        createdAt: record.createdAt || nowIso,
+        updatedAt: nowIso,
+      });
+      byDispatchId.set(created.dispatchId, cloneJson(created));
+      idByIdempotencyKey.set(created.idempotencyKey, created.dispatchId);
+      emit({ type: 'dispatch.created', dispatch: cloneJson(created) });
+      return cloneJson(created);
+    },
+
+    async getDispatch(db, { dispatchId, ownerId = null }) {
+      const local = byDispatchId.get(dispatchId) || null;
+      if (local) {
+        if (ownerId && local.ownerId !== ownerId) {
+          const err = new Error('Dispatch owner authorization failed.');
+          err.code = 'UNAUTHORIZED';
+          throw err;
+        }
+        return cloneJson(local);
+      }
+      if (db && typeof db.request === 'function') {
+        try {
+          const rows = await db.request(
+            `workflow_node_dispatches?dispatch_id=eq.${encodeURIComponent(dispatchId)}&limit=1`
+          );
+          const row = Array.isArray(rows) ? rows[0] : null;
+          if (row) {
+            const norm = normalizeDbDispatchRow(row);
+            if (ownerId && norm.ownerId !== ownerId) {
+              const err = new Error('Dispatch owner authorization failed.');
+              err.code = 'UNAUTHORIZED';
+              throw err;
+            }
+            return norm;
+          }
+        } catch (err) {
+          if (err?.code === 'UNAUTHORIZED') throw err;
+        }
+      }
+      return null;
+    },
+
+    async listDispatchesForRun(db, { ownerId, runId }) {
+      if (!ownerId || !runId) return [];
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_dispatch_list_v1', {
+        owner_subject_in: ownerId,
+        run_id_in: runId,
+      });
+      if (rpcRes.supported && Array.isArray(rpcRes.value)) {
+        return rpcRes.value.map(normalizeDbDispatchRow).filter(Boolean);
+      }
+      const out = [];
+      for (const d of byDispatchId.values()) {
+        if (d.ownerId === ownerId && d.runId === runId) {
+          out.push(cloneJson(d));
+        }
+      }
+      out.sort((a, b) => Date.parse(a.createdAt || '') - Date.parse(b.createdAt || '') || a.attempt - b.attempt);
+      return out;
+    },
+
+    async claimDispatch(db, { workerId, dispatchId = null, leaseSeconds = DEFAULT_LEASE_SECONDS, nowMs = Date.now() }) {
+      if (!workerId) throw new Error('workerId is required to claim a dispatch.');
+      const clampedLease = Math.min(900, Math.max(10, Math.floor(Number(leaseSeconds) || DEFAULT_LEASE_SECONDS)));
+
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_dispatch_claim_v1', {
+        worker_id_in: workerId,
+        dispatch_id_in: dispatchId,
+        lease_seconds_in: clampedLease,
+      });
+      if (rpcRes.supported) {
+        if (!rpcRes.value) return null;
+        const norm = normalizeDbDispatchRow(rpcRes.value);
+        byDispatchId.set(norm.dispatchId, cloneJson(norm));
+        emit({ type: 'dispatch.claimed', dispatch: cloneJson(norm) });
+        return norm;
+      }
+
+      let candidate = null;
+      if (dispatchId) {
+        const d = byDispatchId.get(dispatchId);
+        if (
+          d &&
+          d.status === 'pending' &&
+          !d.cancelRequested &&
+          (!d.targetWorkerId || d.targetWorkerId === workerId)
+        ) {
+          candidate = d;
+        }
+      } else {
+        const pending = Array.from(byDispatchId.values())
+          .filter(
+            (d) =>
+              d.status === 'pending' &&
+              !d.cancelRequested &&
+              (!d.targetWorkerId || d.targetWorkerId === workerId)
+          )
+          .sort((a, b) => Date.parse(a.createdAt || '') - Date.parse(b.createdAt || ''));
+        candidate = pending[0] || null;
+      }
+
+      if (!candidate) return null;
+
+      const nowIso = new Date(nowMs).toISOString();
+      candidate.status = 'accepted';
+      candidate.targetWorkerId = workerId;
+      candidate.fencingToken = Number(candidate.fencingToken || 1) + 1;
+      candidate.leaseExpiresAt = new Date(nowMs + clampedLease * 1000).toISOString();
+      candidate.acceptedAt = candidate.acceptedAt || nowIso;
+      candidate.heartbeatAt = nowIso;
+      candidate.updatedAt = nowIso;
+      if (isObj(candidate.envelope)) {
+        candidate.envelope.fenceToken = candidate.fencingToken;
+      }
+
+      emit({ type: 'dispatch.claimed', dispatch: cloneJson(candidate) });
+      return cloneJson(candidate);
+    },
+
+    async heartbeatDispatch(db, { workerId, dispatchId, fencingToken, leaseSeconds = DEFAULT_LEASE_SECONDS, status = 'running', nowMs = Date.now() }) {
+      const clampedLease = Math.min(900, Math.max(10, Math.floor(Number(leaseSeconds) || DEFAULT_LEASE_SECONDS)));
+      const nextStatus = status === 'accepted' || status === 'running' ? status : 'running';
+
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_dispatch_heartbeat_v1', {
+        worker_id_in: workerId,
+        dispatch_id_in: dispatchId,
+        fencing_token_in: Number(fencingToken),
+        lease_seconds_in: clampedLease,
+        status_in: nextStatus,
+      });
+      if (rpcRes.supported && isObj(rpcRes.value)) {
+        const result = rpcRes.value;
+        if (result.ok && result.dispatch) {
+          const norm = normalizeDbDispatchRow(result.dispatch);
+          byDispatchId.set(norm.dispatchId, cloneJson(norm));
+          return { ok: true, cancelRequested: Boolean(result.cancelRequested), dispatch: norm };
+        }
+        return {
+          ok: false,
+          reason: result.reason || 'heartbeat_rejected',
+          cancelRequested: Boolean(result.cancelRequested),
+          status: result.status || null,
+        };
+      }
+
+      const d = byDispatchId.get(dispatchId);
+      if (!d) return { ok: false, reason: 'not_found', cancelRequested: false };
+      if (d.targetWorkerId !== workerId || Number(d.fencingToken) !== Number(fencingToken)) {
+        return {
+          ok: false,
+          reason: 'fencing_mismatch',
+          currentFencingToken: d.fencingToken,
+          status: d.status,
+          cancelRequested: Boolean(d.cancelRequested),
+        };
+      }
+      if (d.status !== 'accepted' && d.status !== 'running') {
+        return {
+          ok: false,
+          reason: 'already_terminal',
+          status: d.status,
+          cancelRequested: Boolean(d.cancelRequested),
+        };
+      }
+
+      const nowIso = new Date(nowMs).toISOString();
+      d.status = nextStatus;
+      d.leaseExpiresAt = new Date(nowMs + clampedLease * 1000).toISOString();
+      d.heartbeatAt = nowIso;
+      d.updatedAt = nowIso;
+      emit({ type: 'dispatch.heartbeat', dispatch: cloneJson(d) });
+      return { ok: true, cancelRequested: Boolean(d.cancelRequested), dispatch: cloneJson(d) };
+    },
+
+    async completeDispatch(db, { workerId, dispatchId, fencingToken, receipt, nowMs = Date.now() }) {
+      const existing = await this.getDispatch(db, { dispatchId });
+      if (!existing) {
+        return { accepted: false, reason: 'not_found' };
+      }
+
+      const validation = validateExecutionReceipt(receipt, {
+        expectedEnvelope: existing.envelope,
+        expectedWorkerId: existing.targetWorkerId,
+        expectedFenceToken: existing.fencingToken,
+        ownerSubject: existing.ownerId,
+      });
+      if (!validation.valid) {
+        // Distinguish fencing mismatch vs structural error
+        const isFenceErr = validation.errors.some((e) => /fenc/i.test(e));
+        return {
+          accepted: false,
+          reason: isFenceErr ? 'stale_fencing_token' : 'invalid_receipt',
+          errors: validation.errors,
+        };
+      }
+
+      const terminalStatus = receipt.status;
+      if (!TERMINAL_DISPATCH_STATUSES.includes(terminalStatus)) {
+        return { accepted: false, reason: 'non_terminal_status', errors: [`Receipt status "${terminalStatus}" is not terminal.`] };
+      }
+
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_dispatch_complete_v1', {
+        worker_id_in: workerId,
+        dispatch_id_in: dispatchId,
+        fencing_token_in: Number(fencingToken),
+        status_in: terminalStatus,
+        receipt_in: receipt,
+      });
+      if (rpcRes.supported && isObj(rpcRes.value)) {
+        if (rpcRes.value.accepted && rpcRes.value.dispatch) {
+          const norm = normalizeDbDispatchRow(rpcRes.value.dispatch);
+          byDispatchId.set(norm.dispatchId, cloneJson(norm));
+          emit({ type: 'dispatch.completed', dispatch: cloneJson(norm) });
+          return { accepted: true, duplicate: Boolean(rpcRes.value.duplicate), dispatch: norm };
+        }
+        return { accepted: false, reason: rpcRes.value.reason || 'rejected' };
+      }
+
+      const d = byDispatchId.get(dispatchId);
+      if (!d) return { accepted: false, reason: 'not_found' };
+      if (d.targetWorkerId !== workerId) {
+        return { accepted: false, reason: 'worker_mismatch' };
+      }
+      if (Number(d.fencingToken) !== Number(fencingToken)) {
+        return {
+          accepted: false,
+          reason: 'stale_fencing_token',
+          currentFencingToken: d.fencingToken,
+          status: d.status,
+        };
+      }
+      if (TERMINAL_DISPATCH_STATUSES.includes(d.status)) {
+        // Idempotent duplicate delivery of the same fenced receipt
+        return { accepted: true, duplicate: true, dispatch: cloneJson(d) };
+      }
+
+      const nowIso = new Date(nowMs).toISOString();
+      d.status = terminalStatus;
+      d.receipt = cloneJson(receipt);
+      d.errorCode = receipt.error?.code || null;
+      d.errorMessage = receipt.error?.message || null;
+      d.completedAt = nowIso;
+      d.updatedAt = nowIso;
+
+      emit({ type: 'dispatch.completed', dispatch: cloneJson(d) });
+      return { accepted: true, duplicate: false, dispatch: cloneJson(d) };
+    },
+
+    async cancelDispatches(db, { ownerId, runId, dispatchId = null, reason = 'cancelled_by_coordinator', nowMs = Date.now() }) {
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_dispatch_cancel_v1', {
+        owner_subject_in: ownerId,
+        run_id_in: runId,
+        dispatch_id_in: dispatchId,
+        reason_in: reason,
+      });
+      if (rpcRes.supported && isObj(rpcRes.value)) {
+        return rpcRes.value;
+      }
+
+      let cancelledCount = 0;
+      const nowIso = new Date(nowMs).toISOString();
+      for (const d of byDispatchId.values()) {
+        if (d.ownerId !== ownerId || d.runId !== runId) continue;
+        if (dispatchId && d.dispatchId !== dispatchId) continue;
+        if (d.status === 'pending' || d.status === 'accepted' || d.status === 'running') {
+          d.cancelRequested = true;
+          d.cancelReason = reason;
+          if (d.status === 'pending') {
+            d.status = 'cancelled';
+            d.completedAt = nowIso;
+          }
+          d.updatedAt = nowIso;
+          cancelledCount += 1;
+          emit({ type: 'dispatch.cancelled', dispatch: cloneJson(d) });
+        }
+      }
+      return { cancelledCount, runId };
+    },
+
+    async reconcileExpiredLeases(db, { runId = null, nowMs = Date.now() } = {}) {
+      const rpcRes = await tryRpc(db, 'atax_mcp_workflow_dispatch_reconcile_expired_v1', {
+        run_id_in: runId,
+      });
+      if (rpcRes.supported && Array.isArray(rpcRes.value)) {
+        return rpcRes.value.map(normalizeDbDispatchRow).filter(Boolean);
+      }
+
+      const expired = [];
+      const nowIso = new Date(nowMs).toISOString();
+      for (const d of byDispatchId.values()) {
+        if (runId && d.runId !== runId) continue;
+        if ((d.status === 'accepted' || d.status === 'running') && d.leaseExpiresAt) {
+          const expMs = Date.parse(d.leaseExpiresAt);
+          if (Number.isFinite(expMs) && expMs <= nowMs) {
+            d.status = 'expired';
+            // Bump fencing token so any late receipt from the expired lease is rejected
+            d.fencingToken = Number(d.fencingToken || 1) + 1;
+            d.errorCode = d.errorCode || 'LEASE_EXPIRED';
+            d.errorMessage = d.errorMessage || 'Execution lease expired before receipt was received.';
+            d.completedAt = nowIso;
+            d.updatedAt = nowIso;
+            expired.push(cloneJson(d));
+            emit({ type: 'dispatch.expired', dispatch: cloneJson(d) });
+          }
+        }
+      }
+      return expired;
+    },
+
+    countActiveForWorker(workerId) {
+      let count = 0;
+      for (const d of byDispatchId.values()) {
+        if (d.targetWorkerId === workerId && (d.status === 'accepted' || d.status === 'running')) {
+          count += 1;
+        }
+      }
+      return count;
+    },
+  };
+}
+
+export const defaultWorkflowDispatchStore = createWorkflowDispatchStore();
+
+/**
+ * Aggregates and normalizes execution targets from existing ATAX registries:
+ *  - `atax_local_workers` (Linux, macOS, Android, iOS Remote apps)
+ *  - `atax_workers` (peer ATAX deployments)
+ *  - optional `cloud_remote` targets (future Cloudflare / Vercel Remote deployments)
+ */
+export async function listNormalizedExecutionTargets({
+  localWorkerStore = null,
+  listDeployments = null,
+  cloudRemoteTargets = [],
+  dispatchStore = null,
+  nowMs = Date.now(),
+} = {}) {
+  const rawTargets = [];
+
+  if (localWorkerStore && typeof localWorkerStore.listWorkers === 'function') {
+    const devices = await localWorkerStore.listWorkers().catch(() => []);
+    for (const dev of Array.isArray(devices) ? devices : []) {
+      rawTargets.push({ ...dev, targetClass: dev.target_class || dev.targetClass || 'remote_device' });
+    }
+  }
+
+  if (typeof listDeployments === 'function') {
+    const deployments = await listDeployments().catch(() => []);
+    for (const dep of Array.isArray(deployments) ? deployments : []) {
+      rawTargets.push({ ...dep, targetClass: dep.target_class || dep.targetClass || 'atax_deployment' });
+    }
+  }
+
+  for (const ct of Array.isArray(cloudRemoteTargets) ? cloudRemoteTargets : []) {
+    rawTargets.push({ ...ct, targetClass: ct.target_class || ct.targetClass || 'cloud_remote' });
+  }
+
+  const normalized = [];
+  for (const raw of rawTargets) {
+    const target = normalizeExecutionTarget(raw, { nowMs });
+    if (!target) continue;
+    if (dispatchStore && typeof dispatchStore.countActiveForWorker === 'function') {
+      target.activeInvocations = Math.max(
+        target.activeInvocations,
+        dispatchStore.countActiveForWorker(target.workerId)
+      );
+    }
+    normalized.push(target);
+  }
+  return normalized;
+}
+
+/**
+ * Pull-based adapter for `remote_device` targets (Linux, macOS, Android, iOS).
+ * The coordinator persists the dispatch in `dispatchStore` and waits for the target
+ * to claim, heartbeat, and submit its fenced receipt (via HTTP routes or in-process runner).
+ */
+export function createRemoteDeviceTargetAdapter({
+  dispatchStore = defaultWorkflowDispatchStore,
+  pollIntervalMs = 50,
+} = {}) {
+  return {
+    targetClass: 'remote_device',
+
+    async execute({ db, dispatch, timeoutMs = 30_000, nowProvider = () => Date.now(), signal = null }) {
+      const deadlineMs = nowProvider() + Math.max(250, timeoutMs);
+
+      const checkState = async () => {
+        await dispatchStore.reconcileExpiredLeases(db, { runId: dispatch.runId, nowMs: nowProvider() });
+        const latest = await dispatchStore.getDispatch(db, {
+          dispatchId: dispatch.dispatchId,
+          ownerId: dispatch.ownerId,
+        });
+        if (!latest) return { done: true, error: Object.assign(new Error('Dispatch record disappeared.'), { code: 'DISPATCH_NOT_FOUND' }) };
+        if (TERMINAL_DISPATCH_STATUSES.includes(latest.status)) {
+          return { done: true, dispatch: latest };
+        }
+        return { done: false, dispatch: latest };
+      };
+
+      const initial = await checkState();
+      if (initial.done) {
+        if (initial.error) throw initial.error;
+        return initial.dispatch;
+      }
+
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        let timer = null;
+        let pollTimer = null;
+        let unsub = null;
+
+        const cleanup = () => {
+          if (timer) clearTimeout(timer);
+          if (pollTimer) clearInterval(pollTimer);
+          if (unsub) unsub();
+          if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+        };
+
+        const finish = (err, value) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          if (err) reject(err);
+          else resolve(value);
+        };
+
+        const onAbort = async () => {
+          await dispatchStore.cancelDispatches(db, {
+            ownerId: dispatch.ownerId,
+            runId: dispatch.runId,
+            dispatchId: dispatch.dispatchId,
+            reason: 'aborted_by_coordinator',
+            nowMs: nowProvider(),
+          }).catch(() => {});
+          const latest = await dispatchStore.getDispatch(db, {
+            dispatchId: dispatch.dispatchId,
+            ownerId: dispatch.ownerId,
+          }).catch(() => null);
+          finish(null, latest || { ...dispatch, status: 'cancelled' });
+        };
+
+        if (signal) {
+          if (signal.aborted) {
+            onAbort();
+            return;
+          }
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+
+        const inspect = async () => {
+          try {
+            const state = await checkState();
+            if (state.done) {
+              if (state.error) finish(state.error);
+              else finish(null, state.dispatch);
+              return;
+            }
+            if (nowProvider() >= deadlineMs) {
+              finish(null, { ...state.dispatch, status: 'timed_out', _coordinatorTimedOut: true });
+            }
+          } catch (err) {
+            finish(err);
+          }
+        };
+
+        unsub = dispatchStore.subscribe((evt) => {
+          if (evt?.dispatch?.dispatchId === dispatch.dispatchId) {
+            inspect();
+          }
+        });
+
+        pollTimer = setInterval(inspect, Math.max(10, pollIntervalMs));
+        timer = setTimeout(inspect, Math.max(20, deadlineMs - nowProvider()));
+      });
+    },
+  };
+}
+
+/**
+ * HTTP push adapter for peer `atax_deployment` or future `cloud_remote` targets
+ * implementing `POST <endpoint>/api/remote/dispatches/execute` with `atax-workflow-execution-v1`.
+ */
+export function createHttpPushTargetAdapter({
+  targetClass = 'atax_deployment',
+  fetcher = globalThis.fetch,
+  getAuthHeader = null,
+  dispatchStore = defaultWorkflowDispatchStore,
+} = {}) {
+  return {
+    targetClass,
+
+    async execute({ db, target, dispatch, envelope, timeoutMs = 30_000, nowProvider = () => Date.now(), signal = null }) {
+      const baseUrl = String(target?.appUrl || target?.endpointUrl || target?.endpointIdentity || '').trim().replace(/\/+$/, '');
+      if (!baseUrl.startsWith('https://') && !baseUrl.startsWith('http://')) {
+        const err = new Error(`Target "${target?.workerId}" does not expose a valid HTTP endpoint URL.`);
+        err.code = 'TARGET_ENDPOINT_MISSING';
+        throw err;
+      }
+
+      const claimed = await dispatchStore.claimDispatch(db, {
+        workerId: target.workerId,
+        dispatchId: dispatch.dispatchId,
+        leaseSeconds: envelope.leaseSeconds || DEFAULT_LEASE_SECONDS,
+        nowMs: nowProvider(),
+      });
+      const activeDispatch = claimed || dispatch;
+      const fencedEnvelope = { ...envelope, fenceToken: activeDispatch.fencingToken };
+
+      const authHeader = typeof getAuthHeader === 'function' ? await getAuthHeader(target) : null;
+      const controller = new AbortController();
+      const timeoutHandle = setTimeout(() => controller.abort(), Math.max(250, timeoutMs));
+      const onParentAbort = () => controller.abort();
+      if (signal) signal.addEventListener('abort', onParentAbort, { once: true });
+
+      try {
+        const res = await fetcher(`${baseUrl}/api/remote/dispatches/execute`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-atax-protocol': DISTRIBUTED_WORKFLOW_PROTOCOL,
+            ...(authHeader ? { authorization: authHeader } : {}),
+          },
+          body: JSON.stringify(fencedEnvelope),
+          signal: controller.signal,
+        });
+
+        const body = await res.json().catch(() => null);
+        if (!res.ok || !isObj(body)) {
+          return {
+            ...activeDispatch,
+            status: res.status === 408 || res.status === 504 ? 'timed_out' : 'failed',
+            errorCode: `HTTP_${res.status}`,
+            errorMessage: body?.error || `Remote target returned HTTP ${res.status}.`,
+          };
+        }
+
+        const completed = await dispatchStore.completeDispatch(db, {
+          workerId: target.workerId,
+          dispatchId: activeDispatch.dispatchId,
+          fencingToken: activeDispatch.fencingToken,
+          receipt: body,
+          nowMs: nowProvider(),
+        });
+        if (!completed.accepted) {
+          const err = new Error(`Receipt validation failed: ${(completed.errors || [completed.reason]).join('; ')}`);
+          err.code = 'INVALID_RECEIPT';
+          throw err;
+        }
+        return completed.dispatch;
+      } catch (err) {
+        if (err?.name === 'AbortError') {
+          return { ...activeDispatch, status: 'timed_out', _coordinatorTimedOut: true };
+        }
+        throw err;
+      } finally {
+        clearTimeout(timeoutHandle);
+        if (signal) signal.removeEventListener('abort', onParentAbort);
+      }
+    },
+  };
+}
+
+/**
+ * Main coordinator-side Distributed Workflow Dispatcher.
+ * Integrates fleet placement, Recursive FMRL v2.1, durable dispatch records,
+ * reconciliation before retry, and target adapters.
+ */
+export function createDistributedWorkflowDispatcher({
+  dispatchStore = defaultWorkflowDispatchStore,
+  listTargets = null,
+  adapters = null,
+  localWorkerStore = null,
+  listDeployments = null,
+  cloudRemoteTargets = [],
+  fetcher = globalThis.fetch,
+  getAuthHeader = null,
+  pollIntervalMs = 25,
+  nowProvider = () => Date.now(),
+} = {}) {
+  const adapterByClass = new Map();
+  const defaultAdapters = [
+    createRemoteDeviceTargetAdapter({ dispatchStore, pollIntervalMs }),
+    createHttpPushTargetAdapter({ targetClass: 'atax_deployment', fetcher, getAuthHeader, dispatchStore }),
+    createHttpPushTargetAdapter({ targetClass: 'cloud_remote', fetcher, getAuthHeader, dispatchStore }),
+  ];
+  for (const a of defaultAdapters) {
+    adapterByClass.set(a.targetClass, a);
+  }
+  if (adapters && typeof adapters === 'object') {
+    for (const [cls, adapter] of Object.entries(adapters)) {
+      if (adapter && typeof adapter.execute === 'function') {
+        adapterByClass.set(cls, adapter);
+      }
+    }
+  }
+
+  async function resolveTargets() {
+    if (typeof listTargets === 'function') {
+      const raw = await listTargets();
+      return (Array.isArray(raw) ? raw : [])
+        .map((t) => normalizeExecutionTarget(t, { nowMs: nowProvider() }))
+        .filter(Boolean);
+    }
+    return listNormalizedExecutionTargets({
+      localWorkerStore,
+      listDeployments,
+      cloudRemoteTargets,
+      dispatchStore,
+      nowMs: nowProvider(),
+    });
+  }
+
+  /**
+   * Resolves placement for a workflow node and, if remote, runs durable dispatch
+   * with FMRL v2.1 inheritance, reconciliation-before-retry, and receipt validation.
+   */
+  async function dispatchNode({
+    db,
+    principal,
+    workflow,
+    run,
+    node,
+    nodeInput,
+    placementPolicy = null,
+    fmrlParent = null,
+    timeoutMs = 30_000,
+    signal = null,
+  }) {
+    const effectivePlacement = {
+      ...(isObj(placementPolicy) ? placementPolicy : {}),
+      ...(isObj(node?.placement) ? node.placement : {}),
+    };
+    const mode = effectivePlacement.mode || 'local_only';
+
+    if (mode === 'local_only') {
+      return {
+        executedRemotely: false,
+        placement: { mode: 'local_only', decision: 'local', reason: 'explicit_local_only' },
+      };
+    }
+
+    // 1. Reconcile existing dispatches for (run.id, node.id) BEFORE creating any new dispatch
+    await dispatchStore.reconcileExpiredLeases(db, { runId: run.id, nowMs: nowProvider() });
+    const existingForRun = await dispatchStore.listDispatchesForRun(db, {
+      ownerId: principal.id,
+      runId: run.id,
+    });
+    const existingForNode = existingForRun.filter((d) => d.nodeId === node.id);
+
+    // If a previous attempt already succeeded (e.g., coordinator restarted after receipt arrived),
+    // reuse its validated receipt without re-executing!
+    const succeededAttempt = existingForNode.find((d) => d.status === 'succeeded' && isObj(d.receipt));
+    if (succeededAttempt) {
+      return {
+        executedRemotely: true,
+        reusedExistingReceipt: true,
+        dispatch: succeededAttempt,
+        receipt: succeededAttempt.receipt,
+        output: isObj(succeededAttempt.receipt.output) && Object.prototype.hasOwnProperty.call(succeededAttempt.receipt.output, 'value') ? succeededAttempt.receipt.output.value : succeededAttempt.receipt.output,
+        placement: {
+          mode,
+          decision: 'remote',
+          targetClass: succeededAttempt.targetClass,
+          workerId: succeededAttempt.targetWorkerId,
+          reason: 'reconciled_existing_succeeded_dispatch',
+        },
+      };
+    }
+
+    const targets = await resolveTargets();
+    const executionKind = node.kind === 'sub_workflow' ? 'sub_workflow' : 'workflow_node';
+    const maxAttempts = Math.min(
+      MAX_ALLOWED_ATTEMPTS,
+      Math.max(1, Number(effectivePlacement.maxAttempts) || DEFAULT_MAX_ATTEMPTS)
+    );
+    const leaseSeconds = Number(effectivePlacement.leaseSeconds) || DEFAULT_LEASE_SECONDS;
+
+    // Build / spawn FMRL v2.1 child envelope
+    const rootFmrl = fmrlParent || createRecursiveEnvelope({
+      runId: run.id,
+      parentRunId: 'root',
+      rootRunId: run.id,
+      depth: 0,
+      maxDepth: FMRL_DEFAULT_MAX_DEPTH,
+      cycleGuard: [workflow.id],
+      budgetRemaining: 100,
+      scarcityTierCap: 'tier_4_local_worker',
+    });
+
+    const subtaskKey = node.kind === 'sub_workflow' && node.subWorkflowId
+      ? node.subWorkflowId
+      : `${workflow.id}:${node.id}`;
+
+    const childFmrl = spawnChildEnvelope(rootFmrl, {
+      subtaskKey,
+      requestedTier: effectivePlacement.scarcityTierCap || null,
+      childRunId: `${run.id}:${node.id}`,
+    });
+    if (!childFmrl.ok) {
+      const err = new Error(`FMRL recursion policy rejected delegation: ${childFmrl.error || childFmrl.code}`);
+      err.code = childFmrl.code || 'FMRL_RECURSION_BLOCKED';
+      throw err;
+    }
+
+    const fmrlCheck = validateFmrlInheritance(childFmrl.envelope, rootFmrl);
+    if (!fmrlCheck.valid) {
+      const err = new Error(`FMRL inheritance violation: ${fmrlCheck.errors.join(' ')}`);
+      err.code = 'FMRL_INHERITANCE_INVALID';
+      throw err;
+    }
+
+    const failedWorkerIds = new Set(
+      existingForNode
+        .filter((d) => d.status === 'failed' || d.status === 'expired' || d.status === 'rejected')
+        .map((d) => d.targetWorkerId)
+        .filter(Boolean)
+    );
+
+    let lastFailure = null;
+    let startAttempt = existingForNode.length > 0
+      ? Math.max(...existingForNode.map((d) => Number(d.attempt || 1)))
+      : 0;
+
+    // Check if the latest attempt is still active (accepted/running with valid lease) -> await it first!
+    const inFlight = existingForNode.find((d) => d.status === 'accepted' || d.status === 'running' || d.status === 'pending');
+    if (inFlight) {
+      const adapter = adapterByClass.get(inFlight.targetClass);
+      if (adapter) {
+        const settled = await adapter.execute({
+          db,
+          target: targets.find((t) => t.workerId === inFlight.targetWorkerId) || { workerId: inFlight.targetWorkerId },
+          dispatch: inFlight,
+          envelope: inFlight.envelope,
+          timeoutMs,
+          nowProvider,
+          signal,
+        });
+        if (settled?.status === 'succeeded' && isObj(settled.receipt)) {
+          return {
+            executedRemotely: true,
+            reusedExistingReceipt: true,
+            dispatch: settled,
+            receipt: settled.receipt,
+            output: isObj(settled.receipt.output) && Object.prototype.hasOwnProperty.call(settled.receipt.output, 'value') ? settled.receipt.output.value : settled.receipt.output,
+            placement: {
+              mode,
+              decision: 'remote',
+              targetClass: settled.targetClass,
+              workerId: settled.targetWorkerId,
+              reason: 'reconciled_in_flight_dispatch',
+            },
+          };
+        }
+        if (settled?.status === 'cancelled') {
+          const err = new Error('Distributed dispatch was cancelled.');
+          err.code = 'DISPATCH_CANCELLED';
+          throw err;
+        }
+        lastFailure = {
+          code: settled?.errorCode || settled?.receipt?.error?.code || 'DISPATCH_FAILED',
+          message: settled?.errorMessage || settled?.receipt?.error?.message || `Dispatch ended with status ${settled?.status}.`,
+        };
+        if (inFlight.targetWorkerId) failedWorkerIds.add(inFlight.targetWorkerId);
+      }
+    }
+
+    for (let attempt = startAttempt + 1; attempt <= maxAttempts; attempt += 1) {
+      const currentTargets = attempt === startAttempt + 1 ? targets : await resolveTargets();
+      const placementResult = selectExecutionPlacement({
+        placement: { ...effectivePlacement, mode },
+        targets: currentTargets,
+        ownerSubject: principal.id,
+        estimatedDurationSeconds: effectivePlacement.estimatedDurationSeconds ?? Math.ceil((Number(timeoutMs) || 30_000) / 1000),
+        excludeWorkerIds: Array.from(failedWorkerIds),
+        nowMs: nowProvider(),
+      });
+
+      // If no alternative worker remained after exclusions, retry without exclusions if still allowed
+      let selected = placementResult;
+      if (!placementResult.ok && failedWorkerIds.size > 0) {
+        selected = selectExecutionPlacement({
+          placement: { ...effectivePlacement, mode },
+          targets: currentTargets,
+          ownerSubject: principal.id,
+          estimatedDurationSeconds: effectivePlacement.estimatedDurationSeconds ?? Math.ceil((Number(timeoutMs) || 30_000) / 1000),
+          excludeWorkerIds: [],
+          nowMs: nowProvider(),
+        });
+      }
+
+      if (selected.ok && selected.location === 'local') {
+        return {
+          executedRemotely: false,
+          placement: {
+            mode,
+            decision: 'local',
+            reason: selected.reason || 'fallback_local',
+          },
+        };
+      }
+
+      if (!selected.ok || !selected.target) {
+        const err = new Error(
+          `No eligible remote execution target for node "${node.id}" (mode=${mode}, reason=${selected.reason}).`
+        );
+        err.code = selected.code || 'NO_ELIGIBLE_REMOTE_TARGET';
+        err.placement = selected;
+        throw err;
+      }
+
+      const target = selected.target;
+      const adapter = adapterByClass.get(target.targetClass);
+      if (!adapter) {
+        const err = new Error(`No execution adapter registered for targetClass "${target.targetClass}".`);
+        err.code = 'TARGET_ADAPTER_MISSING';
+        throw err;
+      }
+
+      const dispatchId = createDispatchId();
+      const idempotencyKey = buildIdempotencyKey(run.id, node.id, attempt);
+      const logicalKey = buildLogicalIdempotencyKey(run.id, node.id);
+
+      const envelope = createExecutionEnvelope({
+        dispatchId,
+        workflowId: workflow.id,
+        workflowRevision: run.workflowRevision ?? workflow.revision ?? 1,
+        runId: run.id,
+        nodeId: node.id,
+        executionKind,
+        target: {
+          class: target.targetClass,
+          workerId: target.workerId,
+        },
+        attempt,
+        fenceToken: 1,
+        timeoutMs,
+        inputs: nodeInput,
+        inputMode: effectivePlacement.payloadMode || 'inline',
+        artifactRefs: Array.isArray(effectivePlacement.artifactRefs) ? effectivePlacement.artifactRefs : [],
+        nodeSpec: executionKind === 'sub_workflow'
+          ? {
+              kind: 'sub_workflow',
+              subWorkflowId: node.subWorkflowId,
+              label: node.label || node.id,
+              timeoutMs,
+            }
+          : {
+              kind: node.kind || 'capability_endpoint',
+              capabilityCategory: node.capabilityCategory || node.category || 'stock',
+              capabilityId: node.capabilityId || null,
+              endpointId: node.endpointId || null,
+              label: node.label || node.id,
+              timeoutMs,
+            },
+        policy: {
+          confirmationSatisfied: Boolean(effectivePlacement.confirmationSatisfied),
+          maxAttempts,
+          leaseSeconds,
+        },
+        fmrl: childFmrl.envelope,
+        ownerSubject: principal.id,
+        nowMs: nowProvider(),
+      });
+
+      const envValidation = validateExecutionEnvelope(envelope, {
+        parentFmrl: rootFmrl,
+        ownerSubject: principal.id,
+      });
+      if (!envValidation.valid) {
+        const err = new Error(`Invalid execution envelope for node "${node.id}": ${envValidation.errors.join(' ')}`);
+        err.code = 'INVALID_ENVELOPE';
+        err.validation = envValidation;
+        throw err;
+      }
+
+      const dispatchRecord = await dispatchStore.createDispatch(
+        db,
+        {
+          dispatchId,
+          workflowId: workflow.id,
+          runId: run.id,
+          nodeId: node.id,
+          ownerId: principal.id,
+          attempt,
+          idempotencyKey,
+          logicalKey,
+          targetClass: target.targetClass,
+          targetWorkerId: target.workerId,
+          status: 'pending',
+          fencingToken: 1,
+          envelope,
+          fmrlCorrelationId: childFmrl.envelope.rootRunId,
+          fmrlDepth: childFmrl.envelope.depth,
+        },
+        { nowMs: nowProvider() }
+      );
+
+      const settled = await adapter.execute({
+        db,
+        target,
+        dispatch: dispatchRecord,
+        envelope,
+        timeoutMs,
+        nowProvider,
+        signal,
+      });
+
+      // Reconcile dispatch state from durable store before deciding whether to retry
+      const reconciled = (await dispatchStore.getDispatch(db, {
+        dispatchId: dispatchRecord.dispatchId,
+        ownerId: principal.id,
+      })) || settled;
+
+      if (reconciled?.status === 'succeeded' && isObj(reconciled.receipt)) {
+        return {
+          executedRemotely: true,
+          dispatch: reconciled,
+          receipt: reconciled.receipt,
+          output: isObj(reconciled.receipt.output) && Object.prototype.hasOwnProperty.call(reconciled.receipt.output, 'value') ? reconciled.receipt.output.value : reconciled.receipt.output,
+          fmrl: childFmrl.envelope,
+          placement: {
+            mode,
+            decision: 'remote',
+            targetClass: target.targetClass,
+            workerId: target.workerId,
+            platform: target.platform,
+            score: selected.score ?? null,
+            attempt,
+            fencingToken: reconciled.fencingToken,
+          },
+        };
+      }
+
+      if (reconciled?.status === 'cancelled') {
+        const err = new Error(`Remote dispatch "${dispatchId}" for node "${node.id}" was cancelled.`);
+        err.code = 'DISPATCH_CANCELLED';
+        throw err;
+      }
+
+      // Never blindly retry a timed-out dispatch if it is still actively running with a valid lease!
+      if (settled?._coordinatorTimedOut) {
+        const leaseMs = reconciled?.leaseExpiresAt ? Date.parse(reconciled.leaseExpiresAt) : NaN;
+        if (
+          (reconciled?.status === 'accepted' || reconciled?.status === 'running') &&
+          Number.isFinite(leaseMs) &&
+          leaseMs > nowProvider()
+        ) {
+          const err = new Error(
+            `Remote dispatch "${dispatchId}" timed out at coordinator while worker lease is still active; reconciliation required before retry.`
+          );
+          err.code = 'DISPATCH_TIMEOUT_IN_FLIGHT';
+          err.dispatchId = dispatchId;
+          throw err;
+        }
+      }
+
+      const retryable =
+        reconciled?.status === 'expired' ||
+        reconciled?.status === 'rejected' ||
+        reconciled?.receipt?.error?.retryable === true ||
+        settled?._coordinatorTimedOut === true;
+
+      lastFailure = {
+        code: reconciled?.errorCode || reconciled?.receipt?.error?.code || 'REMOTE_EXECUTION_FAILED',
+        message: reconciled?.errorMessage || reconciled?.receipt?.error?.message || `Remote node "${node.id}" failed with status "${reconciled?.status || 'unknown'}".`,
+        dispatchId,
+        workerId: target.workerId,
+      };
+
+      failedWorkerIds.add(target.workerId);
+      if (!retryable || attempt >= maxAttempts) {
+        break;
+      }
+    }
+
+    const err = new Error(lastFailure?.message || `Remote execution failed for node "${node.id}".`);
+    err.code = lastFailure?.code || 'REMOTE_EXECUTION_FAILED';
+    err.dispatchId = lastFailure?.dispatchId || null;
+    err.workerId = lastFailure?.workerId || null;
+    throw err;
+  }
+
+  async function cancelRunDispatches({ db, principal, runId, reason = 'cancelled_by_user' }) {
+    if (!principal?.id || !runId) throw new Error('principal and runId are required.');
+    return dispatchStore.cancelDispatches(db, {
+      ownerId: principal.id,
+      runId,
+      reason,
+      nowMs: nowProvider(),
+    });
+  }
+
+  return {
+    dispatchStore,
+    resolveTargets,
+    dispatchNode,
+    cancelRunDispatches,
+  };
+}
