@@ -7,7 +7,7 @@ import {
   resolveAuthHeader,
 } from './capability-adapter.mjs';
 import { capabilityTools, sanitizeCapabilityBackupValue } from './capability-tools.mjs';
-import { resetVisualState, setAtaxGitHubAccount } from './visual-store.mjs';
+import { resetVisualState, setAtaxGitHubAccount } from './brain-store.mjs';
 
 function fakeDb(calls, handler) {
   return {
