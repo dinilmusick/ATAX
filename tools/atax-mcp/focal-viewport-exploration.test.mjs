@@ -19,7 +19,7 @@ import {
   jumpWorkingBrainViewport,
   routeWorkingBrainMounts,
   MAX_WORKING_BRAIN_MOUNTS,
-} from './visual-store.mjs';
+} from './brain-store.mjs';
 
 const token = 'focal-viewport-exploration-test-token-123456';
 const tokenSha = createHash('sha256').update(token).digest('hex');
@@ -188,7 +188,7 @@ test('Focal viewport MCP tools: get, step along edges/tags, back, forward, branc
   mountBrainIntoWorking({ workingBrainId: wb.id, brainId: lt.id, op: 'add' });
 
   // 1. Get initial focal viewport via MCP module tool
-  const getCall = await callVisions(handler, 'atax_visual_brain_viewport_get', {
+  const getCall = await callVisions(handler, 'atax_brain_brain_viewport_get', {
     working_brain: wb.id,
     max_neighbors: 4,
   });
@@ -202,7 +202,7 @@ test('Focal viewport MCP tools: get, step along edges/tags, back, forward, branc
   assert.ok(vp0.localGuardrails.some((g) => g.id === mRate.id));
 
   // 2. Step forward to the edge-connected guardrail node
-  const step1 = (await callVisions(handler, 'atax_visual_brain_viewport_step', {
+  const step1 = (await callVisions(handler, 'atax_brain_brain_viewport_step', {
     working_brain: wb.id,
     target_id: mRate.id,
   })).structuredContent.result;
@@ -212,7 +212,7 @@ test('Focal viewport MCP tools: get, step along edges/tags, back, forward, branc
   assert.equal(step1.viewport.navigation.canGoForward, false);
 
   // 3. Step back to vAuth
-  const back1 = (await callVisions(handler, 'atax_visual_brain_viewport_back', {
+  const back1 = (await callVisions(handler, 'atax_brain_brain_viewport_back', {
     working_brain: wb.id,
   })).structuredContent.result;
   assert.equal(back1.moved, 'back');
@@ -220,15 +220,15 @@ test('Focal viewport MCP tools: get, step along edges/tags, back, forward, branc
   assert.equal(back1.viewport.navigation.canGoForward, true);
 
   // 4. Step forward back to mRate
-  const fwd1 = (await callVisions(handler, 'atax_visual_brain_viewport_forward', {
+  const fwd1 = (await callVisions(handler, 'atax_brain_brain_viewport_forward', {
     working_brain: wb.id,
   })).structuredContent.result;
   assert.equal(fwd1.moved, 'forward');
   assert.equal(fwd1.viewport.focus.id, mRate.id);
 
   // 5. Go back and jump by query to JWKS Caching -> truncates forward branch cleanly
-  await callVisions(handler, 'atax_visual_brain_viewport_back', { working_brain: wb.id });
-  const jumpRes = (await callVisions(handler, 'atax_visual_brain_viewport_jump', {
+  await callVisions(handler, 'atax_brain_brain_viewport_back', { working_brain: wb.id });
+  const jumpRes = (await callVisions(handler, 'atax_brain_brain_viewport_jump', {
     working_brain: wb.id,
     query: 'JWKS signing keys',
   })).structuredContent.result;
@@ -304,15 +304,15 @@ test('Competing full-brain retrieval endpoints and flags are completely removed'
   const opNames = (opsList.structuredContent.result.operations || []).map((o) => o.name);
   assert.ok(!opNames.includes('atax_domain_space_wake'), 'atax_domain_space_wake must be removed');
   assert.ok(!opNames.includes('atax_domain_space_context_pack'), 'atax_domain_space_context_pack must be removed');
-  assert.ok(opNames.includes('atax_visual_brain_viewport_get'));
-  assert.ok(opNames.includes('atax_visual_brain_viewport_step'));
-  assert.ok(opNames.includes('atax_visual_brain_viewport_back'));
-  assert.ok(opNames.includes('atax_visual_brain_viewport_forward'));
-  assert.ok(opNames.includes('atax_visual_brain_viewport_jump'));
+  assert.ok(opNames.includes('atax_brain_brain_viewport_get'));
+  assert.ok(opNames.includes('atax_brain_brain_viewport_step'));
+  assert.ok(opNames.includes('atax_brain_brain_viewport_back'));
+  assert.ok(opNames.includes('atax_brain_brain_viewport_forward'));
+  assert.ok(opNames.includes('atax_brain_brain_viewport_jump'));
 
-  // 2. atax_visual_brain_working_get returns viewport only (never activeContext full-brain dump)
+  // 2. atax_brain_brain_working_get returns viewport only (never activeContext full-brain dump)
   const wbCreated = createWorkingBrain({ name: 'Viewport Removal Check', description: 'Explicit scope' }).workingBrain;
-  const wbGet = await callVisions(handler, 'atax_visual_brain_working_get', { working_brain: wbCreated.id });
+  const wbGet = await callVisions(handler, 'atax_brain_brain_working_get', { working_brain: wbCreated.id });
   assert.ok(wbGet.structuredContent.result.viewport);
   assert.equal(wbGet.structuredContent.result.activeContext, undefined);
   assert.equal(wbGet.structuredContent._cortex.contextMode, 'focal_viewport');
@@ -320,7 +320,7 @@ test('Competing full-brain retrieval endpoints and flags are completely removed'
   assert.equal(wbGet.structuredContent._cortex.workingBrain.activeVisions, undefined);
 
   // 3. Creating a Vision proactively recommends hierarchical external-agent delegation into child Goals
-  const vCreate = await callVisions(handler, 'atax_visual_domain_node_create', {
+  const vCreate = await callVisions(handler, 'atax_brain_domain_node_create', {
     scope_key: wbCreated.scopeKey,
     domain_kind: 'vision',
     title: 'Vision 1: Core Pipeline',
