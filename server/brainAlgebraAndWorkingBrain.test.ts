@@ -428,6 +428,7 @@ test('64D Auto-Mount Brain Router: resonance auto-mount, guardrail trigger, atte
 
     // 3. Primary Lifecycle: save useful Working Brain as a NEW reusable Long-Term Brain preset, then access it for future similar work
     const wb = getWorkingBrain(testWorkingBrainId);
+    assert.equal((wb as any).definition, undefined, 'Working Brain reads must never expose a whole BrainDefinition graph');
     const newMem = addStickyNote({
       scopeKey: wb.scopeKey,
       noteType: 'memory',
