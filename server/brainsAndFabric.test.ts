@@ -544,7 +544,7 @@ test('Capabilities exist ambiently in semantic space without spawning, connect/b
   );
 });
 
-test('Explicit breaking & restoring of proximity connections works via MCP visual-store and suppresses re-connection', () => {
+test('Explicit breaking & restoring of proximity connections works via MCP Brain store and suppresses re-connection', () => {
   assert.equal(getAutoConnectProximity(), true, 'Auto-connect proximity defaults to ON');
   setAutoConnectProximity(false);
   assert.equal(getAutoConnectProximity(), false);
