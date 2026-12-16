@@ -11,10 +11,10 @@ import { buildDelegationGuidance } from '../../shared/work-socket-delegation-con
 
 export const DUAL_MODALITY_INSTRUCTIONS =
   'ATAX is a persistent state substrate, focal-viewport multi-brain memory, governance plane, and agent handoff substrate. External MCP clients and transient agents created and scheduled by external orchestrators collaborate on Working Brains; ATAX itself does not spawn or schedule agents. Persistent Brains are frozen snapshots that can be mounted into a Working Brain with Vision flows reset for repeated/scheduled runs. Supabase is the canonical durable substrate; chat history is not canonical. ' +
-  'FIRST CONTACT & WORKSPACE SELECTION: Working Brains are persistent, user-named workspaces (each with a mandatory human-readable name and topic description) shared across MCP clients. On connect or first contact, inspect the catalogue with atax_module_visions operation atax_session_brain_options (or atax_visual_brain_working_list where that surface is exposed). Reuse the most relevant existing Working Brain when suitable; if the user\'s intent is ambiguous, ask the user which workspace to use. Bind the chosen workspace to the current MCP session with atax_module_visions operation atax_session_brain_select. If no existing workspace is suitable, create one through the create input of atax_module_visions operation atax_session_brain_select. Never use atax_visual_brain_working_select as a session selector; it only validates/inspects a Working Brain. Use atax_client_system_prompt_get when the user wants a copy-pasteable system prompt for their client. ' +
-  'FOCAL VIEWPORT EXPLORATION (SOLE BRAIN CONTEXT MECHANISM): Full-brain retrieval is disabled. Long-Term Brains are lazy-mounted by reference (zero node copying). Working Brains are independent peers with NO global active fallback. The selected Working Brain is durably bound to this MCP client session and the server propagates its validated ID to brain-scoped operations; any explicitly supplied ID must match the session binding. Selection does not hydrate the Brain. When an operation needs context, call atax_context_get using the returned action reference. The compact focal viewport (`_cortex.contextMode: "focal_viewport"`, `_cortex.workingBrain.viewport`) shows only the current focal node, 1-hop neighbors, local guardrails, and back/forward trail. Navigate step-by-step using `atax_visual_brain_viewport_get`, `atax_visual_brain_viewport_jump`, `atax_visual_brain_viewport_step`, `atax_visual_brain_viewport_back`, and `atax_visual_brain_viewport_forward`. ' +
+  'FIRST CONTACT & WORKSPACE SELECTION: Working Brains are persistent, user-named workspaces (each with a mandatory human-readable name and topic description) shared across MCP clients. On connect or first contact, inspect the catalogue with atax_module_visions operation atax_session_brain_options (or atax_brain_brain_working_list where that surface is exposed). Reuse the most relevant existing Working Brain when suitable; if the user\'s intent is ambiguous, ask the user which workspace to use. Bind the chosen workspace to the current MCP session with atax_module_visions operation atax_session_brain_select. If no existing workspace is suitable, create one through the create input of atax_module_visions operation atax_session_brain_select. Never use atax_brain_brain_working_select as a session selector; it only validates/inspects a Working Brain. Use atax_client_system_prompt_get when the user wants a copy-pasteable system prompt for their client. ' +
+  'FOCAL VIEWPORT EXPLORATION (SOLE BRAIN CONTEXT MECHANISM): Full-brain retrieval is disabled. Long-Term Brains are lazy-mounted by reference (zero node copying). Working Brains are independent peers with NO global active fallback. The selected Working Brain is durably bound to this MCP client session and the server propagates its validated ID to brain-scoped operations; any explicitly supplied ID must match the session binding. Selection does not hydrate the Brain. When an operation needs context, call atax_context_get using the returned action reference. The compact focal viewport (`_cortex.contextMode: "focal_viewport"`, `_cortex.workingBrain.viewport`) shows only the current focal node, 1-hop neighbors, local guardrails, and back/forward trail. Navigate step-by-step using `atax_brain_brain_viewport_get`, `atax_brain_brain_viewport_jump`, `atax_brain_brain_viewport_step`, `atax_brain_brain_viewport_back`, and `atax_brain_brain_viewport_forward`. ' +
   'HIERARCHICAL DELEGATION & CONTEXT-BUDGET CONTINUATION (EXTERNAL AGENTS ONLY): Operate within Conversation, Planning, or Work modalities without starting WorkSocket execution during pure conversation. Respect your assigned abstraction level: Vision agents decompose into Goals; Goal agents decompose into Tasks; Task agents execute bounded work and use canonical task atomisation when further subdivision is needed. Persist child WorkSockets, dependencies, and acceptance criteria so external orchestrators can assign transient agents. Monitor authoritative server-side budget (`atax_work_socket_delegation_budget_check`): below 80% continue; at or above 80% persist an append-only progress checkpoint (`atax_work_socket_delegation_checkpoint`) and release via `atax_work_socket_delegation_handoff` to prepare a bounded continuation envelope (`atax_work_socket_delegation_continuation`); at the hard limit stop admitting new context/output immediately. If a claim lease is lost, stop writing and record a former-lease handoff via `atax_work_socket_former_lease_handoff`. Always obtain independent verification. ' +
-  'PROACTIVE MEMORY: Treat `_cortex.brainActions` as high-signal persistence prompts: store verified discoveries/decisions via `atax_domain_space_memory_store`, record errors/dead-ends immediately via `atax_domain_space_record_failure`, and consolidate Working Brain findings via `atax_visual_brain_working_consolidate`. When an uncaptured topic cluster emerges, create and bind a topic-specific Working Brain through `atax_module_visions` operation `atax_session_brain_select` with `create`, or promote a valuable Working Brain via `atax_visual_brain_working_promote`. ' +
+  'PROACTIVE MEMORY: Treat `_cortex.brainActions` as high-signal persistence prompts: store verified discoveries/decisions via `atax_domain_space_memory_store`, record errors/dead-ends immediately via `atax_domain_space_record_failure`, and consolidate Working Brain findings via `atax_brain_brain_working_consolidate`. When an uncaptured topic cluster emerges, create and bind a topic-specific Working Brain through `atax_module_visions` operation `atax_session_brain_select` with `create`, or promote a valuable Working Brain via `atax_brain_brain_working_promote`. ' +
   'MANDATORY CAPABILITY WORKFLOW EXECUTION (DEFAULT): Isolated capability execution and legacy module wrappers are disabled by default. Discover capabilities with atax_capabilities_discover (metadata/schema only) and execute all work by composing and running a Capability Workflow via atax_workflow_compose and atax_workflow_execute (plus atax_workflow_inspect, atax_workflow_edit, atax_workflow_rerun, atax_workflow_checkpoint_get, and atax_workflow_save). ' +
   'PROGRESSIVE DISCLOSURE: this initialization message is intentionally compact. Read atax://documentation/intro for static orientation and atax://guidance/preemptive when the next strategic move is unclear.';
 
@@ -27,19 +27,19 @@ const META_OPS = new Set([
   'atax_context_action_register',
   'atax_session_brain_options',
   'atax_session_brain_select',
-  'atax_visual_brain_working_list',
-  'atax_visual_brain_working_select',
+  'atax_brain_brain_working_list',
+  'atax_brain_brain_working_select',
 ]);
 
 const MEMORY_WRITE_OPS = new Set([
   'atax_domain_space_memory_store',
   'atax_domain_space_record_failure',
-  'atax_visual_sticky_note_create',
-  'atax_visual_sticky_note_update',
-  'atax_visual_brain_working_consolidate',
-  'atax_visual_brain_working_promote',
-  'atax_visual_brain_working_create',
-  'atax_visual_brain_create',
+  'atax_brain_sticky_note_create',
+  'atax_brain_sticky_note_update',
+  'atax_brain_brain_working_consolidate',
+  'atax_brain_brain_working_promote',
+  'atax_brain_brain_working_create',
+  'atax_brain_brain_create',
 ]);
 
 function safeQueueStats(queueState = {}) {
@@ -184,7 +184,7 @@ function buildProactiveBrainActions(toolName, args = {}, result = null, cortexSt
   const unpromotedTotal = Number(actionCtx?.unpromotedWorkingCount?.total ?? 0);
 
   // 2. Working Brain accumulation -> consolidate or promote nudge
-  if (unpromotedTotal >= 3 && opName !== 'atax_visual_brain_working_consolidate' && opName !== 'atax_visual_brain_working_promote') {
+  if (unpromotedTotal >= 3 && opName !== 'atax_brain_brain_working_consolidate' && opName !== 'atax_brain_brain_working_promote') {
     const primaryMount = (working?.mounts || []).find((m) => m.op !== 'subtract') || null;
     if (primaryMount) {
       actions.push({
@@ -193,7 +193,7 @@ function buildProactiveBrainActions(toolName, args = {}, result = null, cortexSt
         reason: `Working Brain has ${unpromotedTotal} unpromoted item(s). Consolidate verified discoveries into "${primaryMount.name}" or promote to a new Long-Term Brain.`,
         suggestedCall: {
           module: 'atax_module_visions',
-          operation: 'atax_visual_brain_working_consolidate',
+          operation: 'atax_brain_brain_working_consolidate',
           input: { target_brain_id: primaryMount.brainId, dry_run: true },
         },
       });
@@ -204,7 +204,7 @@ function buildProactiveBrainActions(toolName, args = {}, result = null, cortexSt
         reason: `Working Brain has ${unpromotedTotal} unpromoted item(s) and no mounted Long-Term Brain. Promote this workspace to a reusable Long-Term Brain preset.`,
         suggestedCall: {
           module: 'atax_module_visions',
-          operation: 'atax_visual_brain_working_promote',
+          operation: 'atax_brain_brain_working_promote',
           input: { name: `${working?.name || 'Working Brain'} Snapshot`, tags: signalTags.slice(0, 6) },
         },
       });
@@ -238,7 +238,7 @@ function buildProactiveBrainActions(toolName, args = {}, result = null, cortexSt
       reason: `Topic "${topicLabel}" has zero resonance with existing Long-Term Brains. If this is an emerging project/domain, create a dedicated Working Brain or promote it as a new Long-Term Brain.`,
       suggestedCall: {
         module: 'atax_module_visions',
-        operation: 'atax_visual_brain_working_create',
+        operation: 'atax_brain_brain_working_create',
         input: {
           name: topicLabel.replace(/\b\w/g, (c) => c.toUpperCase()),
           description: `Workspace for ${topicLabel} discovered during ${opName}.`,
@@ -364,7 +364,7 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null, 
   }
   if (/brain_working_get|brain_viewport_/.test(operationLower)) {
     workflowHints.push(
-      'Focal Viewport Exploration is the sole brain context mechanism: inspect your local 1-hop neighborhood via atax_visual_brain_viewport_get, jump to an entry point via atax_visual_brain_viewport_jump, and step/back/forward along edges and tags.',
+      'Focal Viewport Exploration is the sole brain context mechanism: inspect your local 1-hop neighborhood via atax_brain_brain_viewport_get, jump to an entry point via atax_brain_brain_viewport_jump, and step/back/forward along edges and tags.',
     );
   }
   if (/github|pull_request|branch|file_put|file_patch/.test(opLower)) {
@@ -379,12 +379,12 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null, 
   }
   if (/brain|vision|domain_space|visual_/.test(opLower)) {
     workflowHints.push(
-      'Use Working Brain Algebra: mount Long-Term Brains (+add / -subtract with weights 0.1–2.0) and Semantic Zone Masks (atax_visual_brain_working_mask_upsert) to sculpt 64D context.',
+      'Use Working Brain Algebra: mount Long-Term Brains (+add / -subtract with weights 0.1–2.0) and Semantic Zone Masks (atax_brain_brain_working_mask_upsert) to sculpt 64D context.',
     );
   }
   if (working && (working.mounts || []).length === 0 && brains.length > 0) {
     workflowHints.push(
-      `Working Brain has 0 mounted Long-Term Brains (${brains.length} available). Mount a relevant Brain via atax_visual_brain_working_mount to activate distorted 64D context.`,
+      `Working Brain has 0 mounted Long-Term Brains (${brains.length} available). Mount a relevant Brain via atax_brain_brain_working_mount to activate distorted 64D context.`,
     );
   }
   if (workingBrains.length > 1) {
@@ -446,7 +446,7 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null, 
       matchedTerms: s.matchedTerms,
       suggestedCall: {
         module: 'atax_module_visions',
-        operation: 'atax_visual_brain_working_mount',
+        operation: 'atax_brain_brain_working_mount',
         input: { brain_id: s.brain.id, op: 'add', weight: 1.0 },
       },
     })),
@@ -487,7 +487,7 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
 
   // Workspace discovery and binding are control-plane operations, not context
   // hydration. Keep their guidance short and never suggest viewport inspection.
-  if (toolName === 'atax_session_brain_options' || toolName === 'atax_visual_brain_working_list') {
+  if (toolName === 'atax_session_brain_options' || toolName === 'atax_brain_brain_working_list') {
     return {
       modality: 'workspace_selection',
       systemNotice: 'Choose the most relevant existing Working Brain and bind it to this MCP client session with atax_session_brain_select. Ask the user only if the intended workspace is ambiguous. Selection does not hydrate Brain context.',
@@ -518,7 +518,7 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
           },
         },
         {
-          tool: 'atax_visual_brain_viewport_jump',
+          tool: 'atax_brain_brain_viewport_jump',
           reason: 'Jump the focal viewport to relevant failure memories or local guardrails for this provider/domain before retrying.',
           argumentsHint: { query: `${failure.provider} ${toolName}` },
         },
@@ -819,15 +819,15 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
   // 2b. Hierarchical External-Agent Delegation for Vision/Goal Creation
   if (
     toolName === 'atax_work_socket_upsert' ||
-    toolName === 'atax_visual_vision_create' ||
-    toolName === 'atax_visual_goal_create' ||
-    (toolName === 'atax_visual_domain_node_create' && ['vision', 'goal'].includes(String(args?.domain_kind || args?.domainKind || result?.node?.domainKind || '').toLowerCase()))
+    toolName === 'atax_brain_vision_create' ||
+    toolName === 'atax_brain_goal_create' ||
+    (toolName === 'atax_brain_domain_node_create' && ['vision', 'goal'].includes(String(args?.domain_kind || args?.domainKind || result?.node?.domainKind || '').toLowerCase()))
   ) {
     const createdNode = result?.node || result?.socket || result?.vision || result?.goal || {};
     const inferredKind =
-      toolName === 'atax_visual_vision_create'
+      toolName === 'atax_brain_vision_create'
         ? 'vision'
-        : toolName === 'atax_visual_goal_create'
+        : toolName === 'atax_brain_goal_create'
           ? 'goal'
           : String(args?.socket_type || args?.socketType || args?.domain_kind || args?.domainKind || createdNode.domainKind || createdNode.socketType || 'vision').toLowerCase();
     if (inferredKind === 'vision' || inferredKind === 'goal') {
@@ -888,7 +888,7 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
     };
   }
 
-  if (toolName.startsWith('atax_visual_brain_viewport_')) {
+  if (toolName.startsWith('atax_brain_brain_viewport_')) {
     const vp = result?.viewport || {};
     const firstNeighbor = Array.isArray(vp.neighbors) ? vp.neighbors[0] : null;
     return {
@@ -897,13 +897,13 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
       recommendedNextCalls: [
         ...(firstNeighbor?.id
           ? [{
-              tool: 'atax_visual_brain_viewport_step',
+              tool: 'atax_brain_brain_viewport_step',
               reason: `Step focus to local neighbor "${firstNeighbor.title || firstNeighbor.id}" (${firstNeighbor.relation || 'adjacent'}).`,
               argumentsHint: { target_id: firstNeighbor.id },
             }]
           : []),
         {
-          tool: 'atax_visual_brain_viewport_jump',
+          tool: 'atax_brain_brain_viewport_jump',
           reason: 'Jump the focal viewport to a different topic, tag, or Brain entry point.',
         },
       ],
@@ -1015,13 +1015,13 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
   }
 
   // 5. Cortex Brain Algebra & Hydration Operations
-  if (toolName === 'atax_visual_brain_working_mount' || toolName === 'atax_visual_brain_working_mask_upsert') {
+  if (toolName === 'atax_brain_brain_working_mount' || toolName === 'atax_brain_brain_working_mask_upsert') {
     return {
       modality: 'cortex_context_composition',
       systemNotice: `Working Brain updated (${(result?.workingBrain?.mounts || []).length} mounted Brain(s), ${(result?.workingBrain?.masks || []).filter((m) => m.enabled !== false).length} active mask(s)). Composed 64D context is now active for suggestions and inspection.`,
       recommendedNextCalls: [
         { tool: 'atax_domain_space_suggest_capabilities', reason: 'Query Capability & Workflow suggestions shaped by the composed Working Brain distortion.' },
-        { tool: 'atax_visual_brain_working_promote', reason: 'Save this composed Working Brain (weights + masks) as a permanent Long-Term Brain preset.' },
+        { tool: 'atax_brain_brain_working_promote', reason: 'Save this composed Working Brain (weights + masks) as a permanent Long-Term Brain preset.' },
       ],
     };
   }
@@ -1034,7 +1034,7 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
       recommendedNextCalls: [
         ...(topUnmounted
           ? [{
-              tool: 'atax_visual_brain_working_mount',
+              tool: 'atax_brain_brain_working_mount',
               reason: `Mount resonant Long-Term Brain "${topUnmounted.name}" to shape Working Brain context.`,
               argumentsHint: { brain_id: topUnmounted.brainId, op: 'add', weight: 1.0 },
             }]
@@ -1192,13 +1192,13 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
       systemNotice: `Knowledge persistence "${toolName}" completed. Independently inspect the saved Brain graph/definition to verify layout and structure.`,
       recommendedNextCalls: [
         {
-          tool: 'atax_visual_graph_inspect',
+          tool: 'atax_brain_graph_inspect',
           reason: 'Verify saved notes, visions, tags, and canvas layout after mutation.',
           argumentsHint: { scope_key: args?.scope_key || working?.scopeKey || 'visions:root' },
         },
         ...(Number(actionCtx?.unpromotedWorkingCount?.total ?? 0) >= 3
           ? [{
-              tool: 'atax_visual_brain_working_consolidate',
+              tool: 'atax_brain_brain_working_consolidate',
               reason: 'Consolidate accumulated Working Brain discoveries into a durable Long-Term Brain.',
               argumentsHint: { dry_run: true },
             }]
@@ -1221,7 +1221,7 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
   const nextCalls = [];
   if (actionCtx?.topResonantBrain && !actionCtx.topResonantBrain.isMounted) {
     nextCalls.push({
-      tool: 'atax_visual_brain_working_mount',
+      tool: 'atax_brain_brain_working_mount',
       reason: `Mount resonant Long-Term Brain "${actionCtx.topResonantBrain.name}" to enrich active Working Brain context.`,
       argumentsHint: { brain_id: actionCtx.topResonantBrain.brainId, op: 'add', weight: 1.0 },
     });
@@ -1238,7 +1238,7 @@ export function buildPreemptiveGuidance(toolName, args = {}, result = {}, queueS
   }
   if (nextCalls.length === 0) {
     nextCalls.push({
-      tool: 'atax_visual_brain_viewport_get',
+      tool: 'atax_brain_brain_viewport_get',
       reason: 'Inspect the local focal viewport (focused node, 1-hop neighbors, and local guardrails) for the active workspace.',
     });
   }
