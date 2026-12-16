@@ -96,7 +96,7 @@ Never merge the persistent matches into the Working Brain's mount list. The clie
 
 ## Integration map for the completing agent
 
-1. Inspect current implementations in `visual-tools.mjs`, `visual-store.mjs`, `context-tools.mjs`, `context-service.mjs`, `request-orchestration.mjs`, `agent-work-resolution.mjs`, `worker.mjs`, `shared/atax-module-registry.mjs`, and the existing Working Brain tests.
+1. Inspect current implementations in `brain-tools.mjs`, `brain-store.mjs`, `context-tools.mjs`, `context-service.mjs`, `request-orchestration.mjs`, `agent-work-resolution.mjs`, `worker.mjs`, `shared/atax-module-registry.mjs`, and the existing Working Brain tests.
 2. Remove implicit global active-Brain fallback from MCP request resolution. Keep UI's human-facing active Brain state separate from each MCP session's selected Brain.
 3. Add the mandatory bootstrap/selection guard at the shared dispatch boundary so no module accidentally bypasses it. Meta operations remain available to present the menu.
 4. Bind `atax_request`, `atax_request_commit`, action-context registration/retrieval, WorkSocket discovery/claim/commit, and internal trigger lineage to the selected Brain.
