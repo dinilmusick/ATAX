@@ -99,6 +99,12 @@ const ATAX_INTRO_DOCUMENTATION = {
     currentGuidance: 'Read atax://guidance/preemptive when the next strategic move is unclear. Guidance is durable navigational state and should not be repeatedly dumped into ordinary responses.',
     operationDocs: 'Before unfamiliar or mutating operations, inspect the registered module operation, its schema and operation-specific guidance. Load only the relevant skill or supporting documentation.',
   },
+  tokenManagement: {
+    rule: 'All provider credentials (GitHub, Cloudflare, Supabase, Vercel, Neon, Render, Fly.io, Gmail, AI inference) live in the ATAX Vault. NEVER ask the user to paste, provide, or manually refresh tokens or local CLI auth (such as gh auth refresh).',
+    discoverAccounts: 'Call atax_accounts_list or atax_provider_accounts_list to inspect configured provider aliases without exposing secrets.',
+    ciAndCloudProvisioning: 'Call atax_secret_write with source: { kind: "provider_account", provider, alias } to securely sync Vault tokens server-side into GitHub Actions (including FMRL pool repos), Dependabot, Cloudflare Workers, Vercel, or Supabase Edge.',
+    remoteWorkerBrokering: 'Compute jobs (atax_compute_remote_job_submit) run isolated without daemon secrets; private Git checkouts automatically use the daemon Vault-brokered /api/local-workers/git-auth endpoint. When an enrolled ATAX Remote process needs a Vault token in-memory (e.g. publishing GitHub releases or calling provider APIs), use atax_compute_remote_app_deploy with vaultBindings and a non-forbidden custom tokenEnvVar (e.g. RELEASE_PUBLISH_PAT; GH_TOKEN, ATAX_*, and SUPABASE_* are rejected by guardrails).',
+  },
   privateCi: 'Use the agent own container for development and local checks. For private-target remote CI, prefer ATAX FMRL disposable public bridge, poll to terminal state, and independently verify deletion/404. Never execute private target code in ATAX or private-repository GitHub Actions.',
 };
 
@@ -173,6 +179,12 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
       '- After explicit Working Brain selection, context-bearing responses may include a compact, session-scoped **Focal Viewport**. Before selection, do not hydrate or return any Working Brain content.',
       '- Contextual preemptive documentation is deterministic and action-aware. Opportunistic tips are a separate occasional, probabilistic and relevant advisory channel; they never mutate plans, change Brain selection, authorize actions or interrupt claimed work.',
       '- Treat `_cortex.brainActions` as high-signal persistence prompts: store verified discoveries/decisions with `atax_domain_space_memory_store`, record errors or dead-ends immediately with `atax_domain_space_record_failure`, consolidate Working Brain findings via `atax_brain_working_consolidate`, and create or promote a new Brain (`atax_brain_working_create` / `atax_brain_working_promote`) when an uncaptured topic emerges.',
+      '',
+      '## 8. Vault & Token Management (Never Ask Users for Tokens)',
+      '- All provider tokens (GitHub, Cloudflare, Supabase, Vercel, Neon, Render, Fly.io, Gmail, AI inference) are stored in the ATAX Vault. **Never** ask the user to provide, paste, or manually refresh tokens or local CLI auth (e.g. `gh auth refresh`).',
+      '- Inspect configured provider aliases via `atax_accounts_list` or `atax_provider_accounts_list`.',
+      '- Provision Vault tokens into GitHub Actions (including FMRL pool repos), Dependabot, Cloudflare Workers, Vercel, or Supabase Edge via `atax_secret_write` with `source: { kind: "provider_account", provider, alias }`.',
+      '- Broker Vault tokens in-memory to an enrolled ATAX Remote machine via `vaultBindings` on `atax_compute_remote_app_deploy` (using a non-forbidden custom `tokenEnvVar` such as `RELEASE_PUBLISH_PAT`, since `GH_TOKEN`/`ATAX_*`/`SUPABASE_*` are blocked by guardrails). Private Git checkouts on enrolled Remotes automatically use the daemon\'s Vault-brokered `/api/local-workers/git-auth` endpoint.',
     );
   }
 
