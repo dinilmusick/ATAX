@@ -1,7 +1,7 @@
 import { WorkingBrainScopeError } from './working-brain-scope.mjs';
 /**
  * tools/atax-mcp/brain-store.mjs
- * Persistent in-memory and disk-backed store for visual substrate state:
+ * Persistent in-memory and disk-backed store for Brain state:
  * - Annotations: Sticky Notes, Grouping Boxes
  * - Branching Logic: Multi-In Selector, Single-In Router, Fan-Out Fork
  * - Custom Flow Edges: handle-to-handle directed connections
@@ -209,7 +209,7 @@ function resolveStorePath() {
   if (storeFilePath) return storeFilePath;
   try {
     const cwd = process.cwd ? process.cwd() : '.';
-    storeFilePath = resolve(cwd, '.data', 'visual-substrate-store.json');
+    storeFilePath = resolve(cwd, '.data', 'brain-substrate-store.json');
     return storeFilePath;
   } catch {
     return null;
@@ -400,7 +400,7 @@ export function loadStoreFromDisk() {
 }
 
 export function replaceBrainStateFromRemote(remoteState, options = {}) {
-  invalidateVisualStoreCaches();
+  invalidateBrainStoreCaches();
   storeState = normalizeFullState(remoteState);
   writeSnapshotToDisk();
   if (options && options.returnClone === false) return null;
@@ -415,7 +415,7 @@ let _brainsSummaryCache = null;
 let _workingBrainsSummaryCache = null;
 const MAX_VISUAL_CACHE_ENTRIES = 64;
 
-function ensureVisualCacheRevision() {
+function ensureBrainCacheRevision() {
   const rev = String(storeState?.updatedAt || '');
   if (rev !== _cacheRevision) {
     _fabricCache.clear();
@@ -427,7 +427,7 @@ function ensureVisualCacheRevision() {
   }
 }
 
-export function invalidateVisualStoreCaches() {
+export function invalidateBrainStoreCaches() {
   _fabricCache.clear();
   _brainDefCache.clear();
   _actionCortexIndexCache.clear();
@@ -442,7 +442,7 @@ export function getBrainStateUpdatedAt() {
 
 export function saveStoreToDisk() {
   storeState.updatedAt = new Date().toISOString();
-  invalidateVisualStoreCaches();
+  invalidateBrainStoreCaches();
   writeSnapshotToDisk();
 }
 
@@ -2484,7 +2484,7 @@ export function listWorkflows() {
 export function hydrateWorkflowFromRemote(row) {
   if (!row || typeof row !== 'object') return null;
   const rawSlug = typeof row.slug === 'string' ? row.slug.trim() : '';
-  if (!rawSlug || rawSlug === '__atax_visual_substrate_state__') return null;
+  if (!rawSlug || rawSlug === '__atax_brain_substrate_state__') return null;
   const meta = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
   const wfMeta = meta.workflow && typeof meta.workflow === 'object' ? meta.workflow : {};
   const wfId = assertSafeKey(String(wfMeta.id || rawSlug), 'workflowId');
@@ -3985,7 +3985,7 @@ function buildBrainSummary(brain) {
 }
 
 export function listBrains() {
-  ensureVisualCacheRevision();
+  ensureBrainCacheRevision();
   if (_brainsSummaryCache) return _brainsSummaryCache.slice();
   const list = Array.isArray(storeState.brains) ? storeState.brains : [];
   const defaultEntry = list.find((b) => b.id === DEFAULT_BRAIN_ID) || {
@@ -4352,7 +4352,7 @@ export function computeScopeFabricAndGhostWires(scopeKey, externalNodes = [], op
     options.maxWires === undefined;
   let cacheKey = null;
   if (canCache) {
-    ensureVisualCacheRevision();
+    ensureBrainCacheRevision();
     cacheKey = `${key}|${options.useSemanticLayout === true ? '1' : '0'}|${options.includeCapabilities !== false ? '1' : '0'}`;
     const cached = _fabricCache.get(cacheKey);
     if (cached) return cached;
@@ -4973,7 +4973,7 @@ function ensureWorkingBrainRecord(workingBrainId) {
 }
 
 export function listWorkingBrains() {
-  ensureVisualCacheRevision();
+  ensureBrainCacheRevision();
   if (_workingBrainsSummaryCache) return _workingBrainsSummaryCache.slice();
   if (!Array.isArray(storeState.workingBrains)) storeState.workingBrains = [];
   if (storeState.workingBrains.length === 0 && storeState.workingBrain?.id) storeState.workingBrains.push(normalizeWorkingBrainRecord(storeState.workingBrain));
@@ -5095,7 +5095,7 @@ export function selectWorkingBrain(idOrName) {
 export function getBrainDefinition(idOrScopeKey) {
   const key = String(idOrScopeKey || '').trim();
   if (!key) return null;
-  ensureVisualCacheRevision();
+  ensureBrainCacheRevision();
   if (_brainDefCache.has(key)) return _brainDefCache.get(key);
 
   const wbList = Array.isArray(storeState.workingBrains) ? storeState.workingBrains : [];
@@ -6537,10 +6537,10 @@ function buildViewportPayload(wb, focusItem, catalog, options = {}) {
       trailLength: vp.history.length,
       recentTrail,
       commands: {
-        step: 'atax_visual_brain_viewport_step',
-        back: 'atax_visual_brain_viewport_back',
-        forward: 'atax_visual_brain_viewport_forward',
-        jump: 'atax_visual_brain_viewport_jump',
+        step: 'atax_brain_brain_viewport_step',
+        back: 'atax_brain_brain_viewport_back',
+        forward: 'atax_brain_brain_viewport_forward',
+        jump: 'atax_brain_brain_viewport_jump',
       },
     },
     scopeStats: {
