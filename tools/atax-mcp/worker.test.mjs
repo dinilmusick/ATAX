@@ -163,7 +163,7 @@ test('module surface exposes one tool per first-class dashboard tab', async()=>{
   const legacy=await call('atax_query_graph',{}, {env:moduleEnv});
   assert.equal(legacy.payload.result.isError,true);
   const state=await call('atax_module_brains',{operation:'state.get'},{env:moduleEnv});
-  assert.equal(state.payload.result.structuredContent.result.moduleId,'visions');
+  assert.equal(state.payload.result.structuredContent.result.moduleId,'brains');
 });
 
 test('tools: list includes pruned dual-modality tools and scope-gates writes',async()=>{
