@@ -18,13 +18,13 @@ test('one stable public module tool is generated for every first-class UI tab', 
 });
 
 test('adding internal operations does not increase the public module tool count', () => {
-  const tools = [tool('atax_visual_sticky_note_create', 'atax:write'), tool('atax_visual_sticky_note_delete', 'atax:write')];
+  const tools = [tool('atax_brain_sticky_note_create', 'atax:write'), tool('atax_brain_sticky_note_delete', 'atax:write')];
   const generated = createModuleTools({ tools, invokeTool: async () => ({}), canUseScope: () => true });
   assert.equal(generated.length, ATAX_MODULES.length);
   const visions = generated.find((entry) => entry.name === 'atax_module_visions');
   return visions.invoke({ operation: 'operations.list' }, {}, { scopes: new Set(['atax:read', 'atax:write']) }).then((result) => {
-    assert.ok(result.operations.some((entry) => entry.name === 'atax_visual_sticky_note_create'));
-    assert.ok(result.operations.some((entry) => entry.name === 'atax_visual_sticky_note_delete'));
+    assert.ok(result.operations.some((entry) => entry.name === 'atax_brain_sticky_note_create'));
+    assert.ok(result.operations.some((entry) => entry.name === 'atax_brain_sticky_note_delete'));
   });
 });
 
@@ -47,14 +47,14 @@ test('state.get is built into every module and reports source availability', asy
 test('agent spawning, autonomous sweep, and whole-Brain dump tools are excluded from every module', async () => {
   assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_agents_spawn'));
   assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_admin_sweep'));
-  assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_visual_state_get'));
-  assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_visual_brain_definition_get'));
+  assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_brain_state_get'));
+  assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_brain_brain_definition_get'));
   const generated = createModuleTools({
     tools: [
       tool('atax_agents_spawn'),
       tool('atax_admin_sweep'),
-      tool('atax_visual_state_get'),
-      tool('atax_visual_brain_definition_get'),
+      tool('atax_brain_state_get'),
+      tool('atax_brain_brain_definition_get'),
     ],
     invokeTool: async () => ({}),
     canUseScope: () => true,
@@ -64,21 +64,21 @@ test('agent spawning, autonomous sweep, and whole-Brain dump tools are excluded 
     const names = result.operations.map((operation) => operation.name);
     assert.ok(!names.includes('atax_agents_spawn'));
     assert.ok(!names.includes('atax_admin_sweep'));
-    assert.ok(!names.includes('atax_visual_state_get'));
-    assert.ok(!names.includes('atax_visual_brain_definition_get'));
+    assert.ok(!names.includes('atax_brain_state_get'));
+    assert.ok(!names.includes('atax_brain_brain_definition_get'));
   }
 });
 
 test('module dispatch enforces operation-level scopes and rejects unknown operations', async () => {
   const generated = createModuleTools({
-    tools: [tool('atax_visual_sticky_note_create', 'atax:write')],
+    tools: [tool('atax_brain_sticky_note_create', 'atax:write')],
     invokeTool: async () => ({ content: [{ type: 'text', text: 'should not run' }] }),
     canUseScope: (_principal, scope) => scope === 'atax:read',
   });
   const visions = generated.find((entry) => entry.name === 'atax_module_visions');
   const listed = await visions.invoke({ operation: 'operations.list' }, {}, {}, {});
-  assert.ok(!listed.operations.some((operation) => operation.name === 'atax_visual_sticky_note_create'));
-  const denied = await visions.invoke({ operation: 'atax_visual_sticky_note_create' }, {}, {}, {});
+  assert.ok(!listed.operations.some((operation) => operation.name === 'atax_brain_sticky_note_create'));
+  const denied = await visions.invoke({ operation: 'atax_brain_sticky_note_create' }, {}, {}, {});
   assert.equal(denied.isError, true);
   const unknown = await visions.invoke({ operation: 'not_registered' }, {}, {}, {});
   assert.equal(unknown.isError, true);
