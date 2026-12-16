@@ -101,8 +101,8 @@ async function post(method,params={},config={}){
   const targetEnv=config.env||env;
   const sessionId=config.sessionId||'worker-test-session';
   const isBootstrap=method==='tools/call' && (
-    ['atax_session_brain_options','atax_session_brain_select','atax_visual_brain_working_list'].includes(params?.name) ||
-    (params?.name==='atax_module_visions' && ['atax_session_brain_options','atax_session_brain_select','atax_visual_brain_working_list'].includes(params?.arguments?.operation))
+    ['atax_session_brain_options','atax_session_brain_select','atax_brain_brain_working_list'].includes(params?.name) ||
+    (params?.name==='atax_module_visions' && ['atax_session_brain_options','atax_session_brain_select','atax_brain_brain_working_list'].includes(params?.arguments?.operation))
   );
   if(method==='tools/call' && !config.skipSessionBootstrap && !isBootstrap){
     await ensureTestSession(targetEnv,sessionId);
@@ -187,7 +187,7 @@ test('Multi-Brain first-contact instructions and preemptive _guidance envelope a
   const init=await(await post('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'probe',version:'1'}})).json();
   assert.match(init.result.instructions,/FIRST CONTACT/i);
   assert.match(init.result.instructions,/Working Brain/i);
-  assert.match(init.result.instructions,/atax_visual_brain_viewport_get/i);
+  assert.match(init.result.instructions,/atax_brain_brain_viewport_get/i);
   assert.match(init.result.instructions,/atax_work_socket_delegation_handoff/i);
   const intro=await call('atax_intro_documentation');
   assert.equal(intro.status,200);
