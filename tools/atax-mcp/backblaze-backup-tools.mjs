@@ -684,6 +684,221 @@ export async function getGithubB2BackupStatus(args, env, principal, fetcher = fe
   };
 }
 
+function parseMultipartModules(bytes, contentType) {
+  const m = String(contentType || '').match(/boundary=(?:"([^"]+)"|([^;\s]+))/i);
+  if (!m) return [];
+  const boundary = m[1] || m[2];
+  const text = new TextDecoder('latin1').decode(bytes);
+  const delim = `--${boundary}`;
+  const rawParts = text.split(delim);
+  const parts = [];
+  for (let i = 1; i < rawParts.length; i += 1) {
+    let chunk = rawParts[i];
+    if (chunk.startsWith('--')) break;
+    if (chunk.startsWith('\r\n')) chunk = chunk.slice(2);
+    if (chunk.endsWith('\r\n')) chunk = chunk.slice(0, -2);
+    const sepIdx = chunk.indexOf('\r\n\r\n');
+    if (sepIdx < 0) continue;
+    const headerBlock = chunk.slice(0, sepIdx);
+    const bodyLatin1 = chunk.slice(sepIdx + 4);
+    const nameMatch = headerBlock.match(/name="([^"]+)"/i);
+    const fileMatch = headerBlock.match(/filename="([^"]+)"/i);
+    const ctMatch = headerBlock.match(/content-type:\s*([^\r\n]+)/i);
+    const fileName = (fileMatch && fileMatch[1]) || (nameMatch && nameMatch[1]) || `part_${i}`;
+    const partBytes = new Uint8Array(bodyLatin1.length);
+    for (let j = 0; j < bodyLatin1.length; j += 1) partBytes[j] = bodyLatin1.charCodeAt(j) & 0xff;
+    parts.push({
+      fileName,
+      contentType: ctMatch ? ctMatch[1].trim() : 'application/octet-stream',
+      bytes: partBytes,
+    });
+  }
+  return parts;
+}
+
+function looksMinifiedJs(text) {
+  const sample = String(text || '').slice(0, 16000);
+  if (!sample.trim()) return false;
+  const lines = sample.split('\n');
+  const avgLen = sample.length / Math.max(1, lines.length);
+  const maxLen = lines.reduce((m, l) => Math.max(m, l.length), 0);
+  return avgLen > 400 || maxLen > 4000;
+}
+
+function extractSourcesFromMap(bytes) {
+  try {
+    const parsed = JSON.parse(new TextDecoder('utf-8').decode(bytes));
+    if (!Array.isArray(parsed?.sources) || !Array.isArray(parsed?.sourcesContent)) return [];
+    const out = [];
+    for (let i = 0; i < parsed.sources.length; i += 1) {
+      const srcPath = String(parsed.sources[i] || '').replace(/^(\.\.\/)+/, '').replace(/^\/+/, '');
+      const content = parsed.sourcesContent[i];
+      if (!srcPath || typeof content !== 'string') continue;
+      if (srcPath.includes('node_modules/')) continue;
+      out.push({ path: srcPath, content });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export async function backupCloudflareWorkerToB2(args, env, principal, fetcher = fetch) {
+  const cfCred = resolveUnifiedCredential(env, principal, 'cloudflare', args.cloudflare_account || undefined);
+  const cfAccountId = String(args.account_id || cfCred.accountId || '').trim();
+  if (!cfAccountId) throw new Error(`Cloudflare account ${cfCred.alias} is missing account_id in ATAX Vault.`);
+  const b2Cred = resolveB2Credential(env, principal, args.b2_account || null);
+  const scriptId = String(args.script_id || '').trim();
+  if (!scriptId) throw new Error('script_id is required.');
+
+  const targetFolder = sanitizeSegment(args.target_folder || cfCred.alias, 'CLOUDFLARE');
+  const repoName = sanitizeSegment(args.repo_name || scriptId, scriptId);
+  const allowBuiltFallback = args.allow_built_fallback === true;
+  const nowIso = new Date().toISOString();
+
+  const cfHeaders = { Authorization: `Bearer ${cfCred.token}`, Accept: '*/*' };
+  let scriptRes = await fetcher(
+    `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/workers/scripts/${encodeURIComponent(scriptId)}/content`,
+    { method: 'GET', headers: cfHeaders }
+  );
+  if (!scriptRes.ok) {
+    scriptRes = await fetcher(
+      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}/workers/scripts/${encodeURIComponent(scriptId)}`,
+      { method: 'GET', headers: cfHeaders }
+    );
+  }
+  if (!scriptRes.ok) {
+    const errText = await scriptRes.text().catch(() => '');
+    throw new Error(`Cloudflare Worker script download failed for "${scriptId}" (HTTP ${scriptRes.status}${errText ? `: ${errText.slice(0, 160)}` : ''}).`);
+  }
+
+  const scriptContentType = scriptRes.headers?.get?.('content-type') || 'application/octet-stream';
+  const scriptBytes = new Uint8Array(await scriptRes.arrayBuffer());
+  const isMultipart = /multipart\/form-data/i.test(scriptContentType);
+  const rawParts = isMultipart
+    ? parseMultipartModules(scriptBytes, scriptContentType)
+    : [{ fileName: `${scriptId}.mjs`, contentType: scriptContentType, bytes: scriptBytes }];
+
+  const sourcemapFiles = [];
+  const codeParts = [];
+  for (const part of rawParts) {
+    if (part.fileName.endsWith('.map') || part.contentType.includes('sourcemap')) {
+      sourcemapFiles.push(...extractSourcesFromMap(part.bytes));
+    } else if (/\.(m?js|cjs|ts|tsx|jsx|json|txt|html|css|sql|toml)$/i.test(part.fileName) || /javascript|json|text/i.test(part.contentType)) {
+      const text = new TextDecoder('utf-8').decode(part.bytes);
+      codeParts.push({ ...part, minified: looksMinifiedJs(text), lineCount: text.split('\n').length });
+    }
+  }
+
+  const hasSourcemapSources = sourcemapFiles.length > 0;
+  const anyMinified = codeParts.some((p) => p.minified);
+  const hasMultipleUnminified = codeParts.length > 1 && !anyMinified;
+  const isSingleUnminified = codeParts.length === 1 && !anyMinified;
+
+  let sourceAssessment = 'bundled_build_output';
+  if (hasSourcemapSources) sourceAssessment = 'extracted_from_sourcemaps';
+  else if (hasMultipleUnminified || isSingleUnminified) sourceAssessment = 'unbundled_source_modules';
+
+  const moduleSummary = rawParts.map((p) => ({
+    fileName: p.fileName,
+    contentType: p.contentType,
+    size_bytes: p.bytes.byteLength,
+  }));
+
+  if (sourceAssessment === 'bundled_build_output' && !allowBuiltFallback) {
+    return {
+      ok: false,
+      status: 'built_code_only',
+      source_assessment: sourceAssessment,
+      cloudflare_account: cfCred.alias,
+      script_id: scriptId,
+      target_folder: `${targetFolder}/`,
+      repo_name: repoName,
+      uploaded: false,
+      reason: 'Cloudflare only has a bundled/minified build artifact for this Worker and no source maps were uploaded. Skipped upload because allow_built_fallback is false.',
+      modules_found: moduleSummary,
+    };
+  }
+
+  const auth = await authorizeB2(b2Cred, fetcher);
+  const bucket = await resolveOrCreateB2Bucket(auth, args.bucket_name || null, b2Cred.metadata, fetcher);
+  const uploadedFiles = [];
+
+  if (hasSourcemapSources) {
+    for (const sf of sourcemapFiles) {
+      const safePath = sf.path.split('/').filter(Boolean).map((s) => sanitizeSegment(s, 'file')).join('/');
+      const b2Path = `${targetFolder}/${repoName}/src/${safePath}`;
+      const up = await uploadB2Bytes(auth, bucket.bucketId, b2Path, new TextEncoder().encode(sf.content), 'text/plain; charset=utf-8', { source: 'cloudflare-sourcemap', 'script-id': scriptId }, fetcher);
+      uploadedFiles.push({ path: sf.path, b2_path: up.fileName, size_bytes: up.contentLength, sha1: up.contentSha1 });
+    }
+  } else {
+    for (const part of rawParts) {
+      const safePath = part.fileName.split('/').filter(Boolean).map((s) => sanitizeSegment(s, 'file')).join('/');
+      const b2Path = `${targetFolder}/${repoName}/${safePath}`;
+      const up = await uploadB2Bytes(auth, bucket.bucketId, b2Path, part.bytes, part.contentType, { source: 'cloudflare-worker-module', 'script-id': scriptId }, fetcher);
+      uploadedFiles.push({ path: part.fileName, b2_path: up.fileName, size_bytes: up.contentLength, sha1: up.contentSha1 });
+    }
+  }
+
+  const manifestPath = `${targetFolder}/manifest.json`;
+  const prevManifest = (await downloadB2Json(auth, bucket.bucketName, manifestPath, fetcher)) || {
+    schema: 'atax-github-b2-manifest-v1',
+    github_account: targetFolder,
+    folder: `${targetFolder}/`,
+    bucket: bucket.bucketName,
+    updated_at: null,
+    repositories: {},
+  };
+  const repoManifestMap = { ...(prevManifest.repositories || {}) };
+  const manifestKey = `${targetFolder.toLowerCase()}/${repoName}`;
+  const totalBytes = uploadedFiles.reduce((s, f) => s + (f.size_bytes || 0), 0);
+  repoManifestMap[manifestKey] = {
+    repository: manifestKey,
+    source: `cloudflare_worker:${sourceAssessment}`,
+    cloudflare_account: cfCred.alias,
+    script_id: scriptId,
+    name: repoName,
+    default_branch: 'cloudflare-source',
+    commit_sha: uploadedFiles[0]?.sha1 || null,
+    b2_path: `${targetFolder}/${repoName}/`,
+    size_bytes: totalBytes,
+    files_count: uploadedFiles.length,
+    backed_up_at: nowIso,
+  };
+  await uploadB2Bytes(
+    auth,
+    bucket.bucketId,
+    manifestPath,
+    new TextEncoder().encode(JSON.stringify({
+      schema: 'atax-github-b2-manifest-v1',
+      github_account: targetFolder,
+      folder: `${targetFolder}/`,
+      bucket: bucket.bucketName,
+      updated_at: nowIso,
+      total_repositories_in_manifest: Object.keys(repoManifestMap).length,
+      repositories: repoManifestMap,
+    }, null, 2)),
+    'application/json',
+    { 'github-account': targetFolder, kind: 'backup-manifest' },
+    fetcher
+  );
+
+  return {
+    ok: true,
+    status: 'completed',
+    source_assessment: sourceAssessment,
+    cloudflare_account: cfCred.alias,
+    script_id: scriptId,
+    target_folder: `${targetFolder}/`,
+    repo_name: repoName,
+    bucket: bucket.bucketName,
+    uploaded_count: uploadedFiles.length,
+    total_size_bytes: totalBytes,
+    uploaded_files: uploadedFiles.slice(0, 30),
+    manifest_path: manifestPath,
+  };
+}
+
 export const backblazeBackupTools = [
   tool(
     'atax_b2_buckets_list',
@@ -766,6 +981,26 @@ export const backblazeBackupTools = [
       ['github_account']
     ),
     async (a, _db, p, ctx) => backupGithubAccountToB2(a, ctx.env, p, ctx.fetcher)
+  ),
+
+  tool(
+    'atax_cloudflare_worker_b2_backup',
+    'Inspect a deployed Cloudflare Worker for original source code (unbundled modules or source maps) and back up source files into <target_folder>/<repo_name>/ in Backblaze B2. Refuses to upload minified/bundled build output unless allow_built_fallback is true.',
+    'atax:write',
+    schema(
+      {
+        script_id: { type: 'string', minLength: 1, maxLength: 128, description: 'Cloudflare Worker script ID (e.g. "kone").' },
+        cloudflare_account: { type: 'string', maxLength: 48, description: 'Cloudflare Vault alias (e.g. TODADJP).' },
+        account_id: { type: 'string', maxLength: 128, description: 'Optional Cloudflare account ID override.' },
+        target_folder: { type: 'string', maxLength: 64, description: 'Top-level B2 folder (e.g. "DEXTRO1N1LAEVO").' },
+        repo_name: { type: 'string', maxLength: 128, description: 'Subfolder/app name inside target_folder (e.g. "Kone").' },
+        allow_built_fallback: { type: 'boolean', description: 'If false (default), refuses to upload bundled/minified build output when no source maps or unbundled source exist.' },
+        b2_account: { type: 'string', maxLength: 48, description: 'Optional Backblaze B2 Vault alias (e.g. TODADJP).' },
+        bucket_name: { type: 'string', maxLength: 128, description: 'Optional B2 bucket name (default atax-github-backups).' },
+      },
+      ['script_id']
+    ),
+    async (a, _db, p, ctx) => backupCloudflareWorkerToB2(a, ctx.env, p, ctx.fetcher)
   ),
 
   tool(
