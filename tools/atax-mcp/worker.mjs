@@ -81,7 +81,7 @@ const ATAX_INTRO_DOCUMENTATION = {
     'Inspect available Working Brains and resolve the authenticated MCP session-bound Working Brain before any context-bearing operation; never inherit a global active/default Brain.',
     'Use semantic relevance to present matching Working Brains and ask the user to select one or create a topic-specific Brain when selection is ambiguous; reject conflicting caller-supplied Brain IDs.',
     'Read this orientation and hydrate the selected Working Brain and mounted Long-Term Brains.',
-    'Explore brain context EXCLUSIVELY through the Focal Viewport: call atax_brain_brain_viewport_get / atax_brain_brain_viewport_jump to position your flashlight, then navigate step-by-step via atax_brain_brain_viewport_step / back / forward. Full-brain retrieval is disabled.',
+    'Explore brain context EXCLUSIVELY through the Focal Viewport: call atax_brain_viewport_get / atax_brain_viewport_jump to position your flashlight, then navigate step-by-step via atax_brain_viewport_step / back / forward. Full-brain retrieval is disabled.',
     'Resolve exactly one public modality per request: Conversation, Planning or Work. Ask the user when intent is ambiguous; do not silently infer a modality.',
   ],
   brainDesign: [
@@ -112,7 +112,7 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
         const desc = wb.description ? ` — ${wb.description}` : '';
         return `- **${wb.name}** (\`${wb.id}\`)${desc}`;
       }).join('\n')
-    : '- (No named Working Brains created yet; ask the user to name one or create one with `atax_brain_brain_working_create`.)';
+    : '- (No named Working Brains created yet; ask the user to name one or create one with `atax_brain_working_create`.)';
 
   const ltLines = longTermBrains.length > 0
     ? longTermBrains.slice(0, 12).map((b) => `- **${b.name}**${b.description ? ` — ${b.description}` : ''}`).join('\n')
@@ -138,9 +138,9 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
     '',
     '## 3. Mandatory Working Brain Selection Protocol',
     'Working Brains are independent peers with NO global active Working Brain, NO authoritative default, NO implicit fallback, and NO semantic Working Brain router. Every MCP client must follow this mandatory protocol:',
-    '1. Retrieve the complete Working Brain catalogue (`atax_brain_brain_working_list` or `atax_session_brain_options`) and ask the user which workspace to use when ambiguous.',
+    '1. Retrieve the complete Working Brain catalogue (`atax_brain_working_list` or `atax_session_brain_options`) and ask the user which workspace to use when ambiguous.',
     '2. Prefer reusing an existing suitable Working Brain from the catalogue.',
-    '3. Create a new Working Brain (`atax_brain_brain_working_create`) only if no suitable existing Working Brain exists. Creating a Working Brain never globally activates it.',
+    '3. Create a new Working Brain (`atax_brain_working_create`) only if no suitable existing Working Brain exists. Creating a Working Brain never globally activates it.',
     '4. Retain the selected `workingBrainId` in your own client session or request state (and optionally bind via `atax_session_brain_select`).',
     '5. Supply that explicit `workingBrainId` (or `working_brain_id` / `working_brain`) on every brain-scoped operation. Missing IDs return `WORKING_BRAIN_SELECTION_REQUIRED` and unknown IDs fail closed.',
     '',
@@ -170,7 +170,7 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
       '## 7. Agent Guidance and Memory Consolidation',
       '- After explicit Working Brain selection, context-bearing responses may include a compact, session-scoped **Focal Viewport**. Before selection, do not hydrate or return any Working Brain content.',
       '- Contextual preemptive documentation is deterministic and action-aware. Opportunistic tips are a separate occasional, probabilistic and relevant advisory channel; they never mutate plans, change Brain selection, authorize actions or interrupt claimed work.',
-      '- Treat `_cortex.brainActions` as high-signal persistence prompts: store verified discoveries/decisions with `atax_domain_space_memory_store`, record errors or dead-ends immediately with `atax_domain_space_record_failure`, consolidate Working Brain findings via `atax_brain_brain_working_consolidate`, and create or promote a new Brain (`atax_brain_brain_working_create` / `atax_brain_brain_working_promote`) when an uncaptured topic emerges.',
+      '- Treat `_cortex.brainActions` as high-signal persistence prompts: store verified discoveries/decisions with `atax_domain_space_memory_store`, record errors or dead-ends immediately with `atax_domain_space_record_failure`, consolidate Working Brain findings via `atax_brain_working_consolidate`, and create or promote a new Brain (`atax_brain_working_create` / `atax_brain_working_promote`) when an uncaptured topic emerges.',
     );
   }
 
@@ -631,7 +631,7 @@ async function runCall(name,args,principal,env,fetcher,options={}){
       'health',
       'atax_session_brain_options',
       'atax_session_brain_select',
-      'atax_brain_brain_working_list',
+      'atax_brain_working_list',
     ]);
     if (!bootstrapOperations.has(effectiveToolName)) {
       if (!sessionId) {
@@ -753,15 +753,15 @@ async function runCall(name,args,principal,env,fetcher,options={}){
           effectiveToolName === 'atax_module_brains');
       const skipAutoRoute =
         !isVisionOrBrainOp ||
-        effectiveToolName.startsWith('atax_brain_brain_viewport_') ||
-        effectiveToolName === 'atax_brain_brain_working_eject' ||
-        effectiveToolName === 'atax_brain_brain_working_unmount' ||
-        effectiveToolName === 'atax_brain_brain_working_route' ||
-        effectiveToolName === 'atax_brain_brain_working_consolidate' ||
-        effectiveToolName === 'atax_brain_brain_working_select' ||
-        effectiveToolName === 'atax_brain_brain_working_create' ||
-        effectiveToolName === 'atax_brain_brain_working_list' ||
-        effectiveToolName === 'atax_brain_brain_working_update';
+        effectiveToolName.startsWith('atax_brain_viewport_') ||
+        effectiveToolName === 'atax_brain_working_eject' ||
+        effectiveToolName === 'atax_brain_working_unmount' ||
+        effectiveToolName === 'atax_brain_working_route' ||
+        effectiveToolName === 'atax_brain_working_consolidate' ||
+        effectiveToolName === 'atax_brain_working_select' ||
+        effectiveToolName === 'atax_brain_working_create' ||
+        effectiveToolName === 'atax_brain_working_list' ||
+        effectiveToolName === 'atax_brain_working_update';
       try {
         explicitWbId = extractExplicitWorkingBrainId(effectiveArgs);
       } catch {
@@ -811,7 +811,7 @@ async function runCall(name,args,principal,env,fetcher,options={}){
       effectiveToolName !== 'atax_context_get' &&
       effectiveToolName !== 'atax_context_action_register' &&
       effectiveToolName !== 'atax_session_brain_options' &&
-      effectiveToolName !== 'atax_brain_brain_working_list' &&
+      effectiveToolName !== 'atax_brain_working_list' &&
       !payloadWithRef?.context_ref;
     if (isEligibleForAutoContextRef && principal?.id) {
       try {
