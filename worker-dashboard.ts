@@ -21,13 +21,13 @@ import { inspectSupabaseConnection, createVaultService } from './server/supabase
 import { handleConsentApi, renderConsentPage } from './server/oauthConsent.ts';
 import { renderWorkerPairPage } from './server/workerPairPage.ts';
 import {
-  hydrateVisualStateFromSupabase,
+  hydrateBrainStateFromSupabase,
   hydrateWorkflowRecordsFromSupabase,
   persistCapabilityToSupabase,
-  persistVisualStateToSupabase,
+  persistBrainStateToSupabase,
   persistWorkflowRecordToSupabase,
   syncWorkflowRecordsDiffToSupabase,
-} from './server/visualStateSync.ts';
+} from './server/brainStateSync.ts';
 import { openControlPlaneLedger } from './tools/atax-mcp/data-api-ledger.mjs';
 import { loadMcpRuntimeConfig } from './tools/atax-mcp/ledger-config.mjs';
 import { createHandler as createMcpHandler, routeRpc as mcpRouteRpc } from './tools/atax-mcp/worker.mjs';
@@ -52,12 +52,12 @@ import {
   deleteWorkflowAspectNode,
   deleteWorkflowCapabilityNode,
   deleteWorkflowSubWorkflowNode,
-  getVisualState,
-  getVisualStateUpdatedAt,
+  getBrainState,
+  getBrainStateUpdatedAt,
   getWorkflowGraph,
   listWorkflows,
   mergeCapabilitiesWithStore,
-  setVisualState,
+  setBrainState,
   updateCapabilityInStore,
   updateWorkflow,
 } from './tools/atax-mcp/brain-store.mjs';
@@ -284,9 +284,9 @@ export function createDashboardWorker(
           url.pathname.includes('/messages/mentions') ||
           (url.pathname.endsWith('/messages') && request.method === 'POST')
         ) {
-          await hydrateVisualStateFromSupabase(typedEnv);
+          await hydrateBrainStateFromSupabase(typedEnv);
         }
-        const beforeUpdatedAt = getVisualStateUpdatedAt();
+        const beforeUpdatedAt = getBrainStateUpdatedAt();
         const mcpEnv = {
           ...env,
           __isSettingsSessionAuthenticated: () =>
@@ -312,13 +312,13 @@ export function createDashboardWorker(
         if (
           (url.pathname === '/mcp' || url.pathname.endsWith('/messages')) &&
           request.method === 'POST' &&
-          getVisualStateUpdatedAt() !== beforeUpdatedAt
+          getBrainStateUpdatedAt() !== beforeUpdatedAt
         ) {
           const persistCtx = ctx as { waitUntil?: (promise: Promise<unknown>) => void } | undefined;
           if (persistCtx && typeof persistCtx.waitUntil === 'function') {
-            persistCtx.waitUntil(persistVisualStateToSupabase(typedEnv).catch(() => undefined));
+            persistCtx.waitUntil(persistBrainStateToSupabase(typedEnv).catch(() => undefined));
           } else {
-            await persistVisualStateToSupabase(typedEnv);
+            await persistBrainStateToSupabase(typedEnv);
           }
         }
         return response;
@@ -421,20 +421,20 @@ export function createDashboardWorker(
 
       if (url.pathname === '/api/substrate/visual-state') {
         const typedEnv = env as Record<string, string | undefined>;
-        await hydrateVisualStateFromSupabase(typedEnv);
+        await hydrateBrainStateFromSupabase(typedEnv);
         if (request.method === 'POST') {
           try {
-            const beforeState = getVisualState();
+            const beforeState = getBrainState();
             const body = await request.json();
-            const updated = setVisualState(body);
+            const updated = setBrainState(body);
             await syncWorkflowRecordsDiffToSupabase(typedEnv, beforeState, updated);
-            await persistVisualStateToSupabase(typedEnv);
+            await persistBrainStateToSupabase(typedEnv);
             return json(updated);
           } catch {
             return json({ error: 'Invalid visual state' }, 400);
           }
         }
-        return json(getVisualState());
+        return json(getBrainState());
       }
 
       if (url.pathname.startsWith('/api/substrate/human-tasks/')) {
@@ -446,7 +446,7 @@ export function createDashboardWorker(
 
       if (url.pathname === '/api/substrate/capabilities' || url.pathname.startsWith('/api/substrate/capabilities/')) {
         const typedEnv = env as Record<string, string | undefined>;
-        await hydrateVisualStateFromSupabase(typedEnv);
+        await hydrateBrainStateFromSupabase(typedEnv);
         if (url.pathname === '/api/substrate/capabilities' && request.method === 'GET') {
           try {
             const service = createSubstrateService(typedEnv);
@@ -476,7 +476,7 @@ export function createDashboardWorker(
               ...(typeof canonical?.id === 'string' ? { id: canonical.id } : {}),
               ...(typeof canonical?.slug === 'string' ? { slug: canonical.slug } : {}),
             });
-            await persistVisualStateToSupabase(typedEnv);
+            await persistBrainStateToSupabase(typedEnv);
             return json({ capability }, 201);
           } catch (err) {
             return json({ error: err instanceof Error ? err.message : 'Unable to create capability.' }, 400);
@@ -489,7 +489,7 @@ export function createDashboardWorker(
             const body = (await request.json()) as Record<string, unknown>;
             await persistCapabilityToSupabase(typedEnv, 'update', id, body);
             const capability = updateCapabilityInStore(id, body);
-            await persistVisualStateToSupabase(typedEnv);
+            await persistBrainStateToSupabase(typedEnv);
             return json({ capability });
           } catch (err) {
             return json({ error: err instanceof Error ? err.message : 'Unable to update capability.' }, 400);
@@ -500,7 +500,7 @@ export function createDashboardWorker(
             const id = decodeURIComponent(capIdMatch[1]);
             await persistCapabilityToSupabase(typedEnv, 'delete', id);
             const result = deleteCapabilityFromStore(id);
-            await persistVisualStateToSupabase(typedEnv);
+            await persistBrainStateToSupabase(typedEnv);
             return json(result);
           } catch (err) {
             return json({ error: err instanceof Error ? err.message : 'Unable to delete capability.' }, 400);
@@ -510,7 +510,7 @@ export function createDashboardWorker(
 
       if (url.pathname === '/api/substrate/workflows' || url.pathname.startsWith('/api/substrate/workflows/')) {
         const typedEnv = env as Record<string, string | undefined>;
-        await hydrateVisualStateFromSupabase(typedEnv);
+        await hydrateBrainStateFromSupabase(typedEnv);
         await hydrateWorkflowRecordsFromSupabase(typedEnv);
         if (url.pathname === '/api/substrate/workflows/temporary' && request.method === 'GET') {
           const workflows = defaultWorkflowPersistenceStore
@@ -550,7 +550,7 @@ export function createDashboardWorker(
             const body = (await request.json()) as Record<string, unknown>;
             const workflow = createWorkflow(body);
             await persistWorkflowRecordToSupabase(typedEnv, workflow.id);
-            await persistVisualStateToSupabase(typedEnv);
+            await persistBrainStateToSupabase(typedEnv);
             return json({ workflow }, 201);
           } catch (err) {
             return json({ error: err instanceof Error ? err.message : 'Unable to create workflow.' }, 400);
@@ -565,19 +565,19 @@ export function createDashboardWorker(
             if (nodeKind === 'capability') {
               const node = addWorkflowCapabilityNode({ ...body, workflowId });
               await persistWorkflowRecordToSupabase(typedEnv, workflowId);
-              await persistVisualStateToSupabase(typedEnv);
+              await persistBrainStateToSupabase(typedEnv);
               return json({ nodeKind, node }, 201);
             }
             if (nodeKind === 'aspect') {
               const node = addWorkflowAspectNode({ ...body, workflowId });
               await persistWorkflowRecordToSupabase(typedEnv, workflowId);
-              await persistVisualStateToSupabase(typedEnv);
+              await persistBrainStateToSupabase(typedEnv);
               return json({ nodeKind, node }, 201);
             }
             if (nodeKind === 'sub_workflow') {
               const node = addWorkflowSubWorkflowNode({ ...body, workflowId });
               await persistWorkflowRecordToSupabase(typedEnv, workflowId);
-              await persistVisualStateToSupabase(typedEnv);
+              await persistBrainStateToSupabase(typedEnv);
               return json({ nodeKind, node }, 201);
             }
             return json({ error: `Unsupported workflow nodeKind: ${nodeKind}` }, 400);
@@ -594,19 +594,19 @@ export function createDashboardWorker(
             if (graph.capabilityNodes.some((n: { id: string }) => n.id === nodeId)) {
               const result = deleteWorkflowCapabilityNode(nodeId);
               await persistWorkflowRecordToSupabase(typedEnv, workflowId);
-              await persistVisualStateToSupabase(typedEnv);
+              await persistBrainStateToSupabase(typedEnv);
               return json(result);
             }
             if (graph.aspectNodes.some((n: { id: string }) => n.id === nodeId)) {
               const result = deleteWorkflowAspectNode(nodeId);
               await persistWorkflowRecordToSupabase(typedEnv, workflowId);
-              await persistVisualStateToSupabase(typedEnv);
+              await persistBrainStateToSupabase(typedEnv);
               return json(result);
             }
             if (graph.subWorkflowNodes.some((n: { id: string }) => n.id === nodeId)) {
               const result = deleteWorkflowSubWorkflowNode(nodeId);
               await persistWorkflowRecordToSupabase(typedEnv, workflowId);
-              await persistVisualStateToSupabase(typedEnv);
+              await persistBrainStateToSupabase(typedEnv);
               return json(result);
             }
             return json({ error: `Workflow node not found: ${nodeId}` }, 404);
@@ -628,7 +628,7 @@ export function createDashboardWorker(
             const body = (await request.json()) as Record<string, unknown>;
             const workflow = updateWorkflow(wfId, body);
             await persistWorkflowRecordToSupabase(typedEnv, workflow.id);
-            await persistVisualStateToSupabase(typedEnv);
+            await persistBrainStateToSupabase(typedEnv);
             return json({ workflow });
           } catch (err) {
             return json({ error: err instanceof Error ? err.message : 'Unable to update workflow.' }, 400);
@@ -639,7 +639,7 @@ export function createDashboardWorker(
             const wfId = decodeURIComponent(wfIdMatch[1]);
             const result = deleteWorkflow(wfId);
             await persistWorkflowRecordToSupabase(typedEnv, wfId, true);
-            await persistVisualStateToSupabase(typedEnv);
+            await persistBrainStateToSupabase(typedEnv);
             return json(result);
           } catch (err) {
             return json({ error: err instanceof Error ? err.message : 'Unable to delete workflow.' }, 400);
@@ -902,7 +902,7 @@ export function createDashboardWorker(
         if (request.method !== 'GET') return json({ error: 'Method not allowed' }, 405);
         try {
           const typedEnv = env as Record<string, string | undefined>;
-          await hydrateVisualStateFromSupabase(typedEnv);
+          await hydrateBrainStateFromSupabase(typedEnv);
           const q = String(url.searchParams.get('q') || '').trim();
           const kind = String(url.searchParams.get('kind') || '').trim() || null;
           const limit = Number(url.searchParams.get('limit') || 150);
@@ -1097,7 +1097,7 @@ export function createDashboardWorker(
             const groupInfo = isGroup ? await controlStore.getChatGroup(channelId) : null;
             if (isGroup && !groupInfo) return json({ error: `Group chat "${channelId}" not found` }, 404);
             if (/(^|\s)[@#][A-Za-z0-9._:/-]{2,128}/.test(msgBody) || (Array.isArray(payload.mentionedEntities) && payload.mentionedEntities.length > 0)) {
-              await hydrateVisualStateFromSupabase(typedEnv);
+              await hydrateBrainStateFromSupabase(typedEnv);
             }
             const extraMeta: Record<string, unknown> =
               payload.metadata && typeof payload.metadata === 'object' && !Array.isArray(payload.metadata)
@@ -1144,8 +1144,8 @@ export function createDashboardWorker(
               contentFormat: richMsg.contentFormat,
               metadata: extraMeta,
             });
-            await hydrateVisualStateFromSupabase(typedEnv);
-            const beforeChatVisualUpdatedAt = getVisualStateUpdatedAt();
+            await hydrateBrainStateFromSupabase(typedEnv);
+            const beforeChatVisualUpdatedAt = getBrainStateUpdatedAt();
             const chatMcpEnv = {
               ...typedEnv,
               __mcpRouteRpc: mcpRouteRpc,
@@ -1181,8 +1181,8 @@ export function createDashboardWorker(
               groupInfo,
               mcpRouteRpc,
             });
-            if (getVisualStateUpdatedAt() !== beforeChatVisualUpdatedAt) {
-              await persistVisualStateToSupabase(typedEnv);
+            if (getBrainStateUpdatedAt() !== beforeChatVisualUpdatedAt) {
+              await persistBrainStateToSupabase(typedEnv);
             }
             return json({
               ok: true,
