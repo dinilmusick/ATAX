@@ -629,9 +629,9 @@ test('visual MCP workflow CRUD, aspect split, sub-workflow cycle guard, and casc
   resetVisualState('all');
 });
 
-test('visual MCP ScriptNode (<=200L, no imports), TaskStep checklist CRUD, and task workspace inspect', async () => {
+test('visual MCP ScriptNode (<=200L, no imports) CRUD and retired legacy task-step tools', async () => {
   resetVisualState('all');
-  const scopeKey = 'visions:task:task-1';
+  const scopeKey = 'visions:workflow:wf-1';
 
   // Reject >200 lines
   const tooLong = Array.from({ length: 201 }, (_, i) => `const line${i} = ${i};`).join('\n');
@@ -665,38 +665,21 @@ test('visual MCP ScriptNode (<=200L, no imports), TaskStep checklist CRUD, and t
   assert.equal(snCreate.structuredContent.result.success, true);
   const scriptId = snCreate.structuredContent.result.scriptNode.id;
 
-  const stepCreate = await callTool('atax_visual_task_step_create', {
-    task_id: 'task-1',
-    title: 'Run quick JS verification step',
-    capability_slugs: ['atax-js-sandbox'],
-    script_node_ids: [scriptId],
-    links: [{ label: 'ATAX Docs', url: 'https://example.com/docs' }],
+  // Legacy task step tools are retired under Capability Workflow-only architecture
+  const legacyRes = await callTool('atax_visual_task_step_create', {
+    task_id: 'legacy-1',
+    title: 'Should fail',
   });
-  assert.equal(stepCreate.structuredContent.result.success, true);
-  const stepId = stepCreate.structuredContent.result.taskStep.id;
-
-  const stepDone = await callTool('atax_visual_task_step_update', {
-    id: stepId,
-    completed: true,
-    completed_by: 'agent-1',
-  });
-  assert.equal(stepDone.structuredContent.result.taskStep.completed, true);
-  assert.equal(stepDone.structuredContent.result.taskStep.completedBy, 'agent-1');
-  assert.ok(stepDone.structuredContent.result.taskStep.completedAt);
+  assert.equal(legacyRes.isError, true);
 
   const inspect = await callTool('atax_visual_graph_inspect', { scope_key: scopeKey });
   const result = inspect.structuredContent.result;
-  assert.equal(result.parentTask.id, 'task-1');
-  // Task internal graph never injects an inner task domain node
-  assert.equal(result.domainNodes.length, 0);
   assert.equal(result.scriptNodes.length, 1);
-  assert.equal(result.taskSteps.length, 1);
 
   await callTool('atax_visual_script_node_delete', { id: scriptId });
   const inspectAfterScriptDel = await callTool('atax_visual_graph_inspect', { scope_key: scopeKey });
-  assert.deepEqual(inspectAfterScriptDel.structuredContent.result.taskSteps[0].scriptNodeIds, []);
+  assert.equal(inspectAfterScriptDel.structuredContent.result.scriptNodes.length, 0);
 
-  await callTool('atax_visual_task_step_delete', { id: stepId });
   resetVisualState('all');
 });
 
