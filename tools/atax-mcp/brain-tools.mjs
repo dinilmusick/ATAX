@@ -1,7 +1,7 @@
 import { resolveExplicitWorkingBrain, WorkingBrainScopeError, WORKING_BRAIN_SELECTION_REQUIRED, WORKING_BRAIN_SELECTION_PROTOCOL } from './working-brain-scope.mjs';
 /**
  * tools/atax-mcp/brain-tools.mjs
- * MCP tools and resources for ATAX Visual Substrate & Control Plane:
+ * MCP tools and resources for the ATAX Brain graph and control plane:
  * - Graph Inspection (inspect rendered nodes, calculated deadline urgency, branching configs, connected edges)
  * - Branching Logic Nodes (Multi-In Selector, Single-In Router, Fan-Out Fork)
  * - Canvas Annotations (Sticky Notes, Grouping Boxes)
@@ -255,7 +255,7 @@ async function persistWorkflowToSupabase(db, workflowId, deleted = false) {
       },
     });
   } catch {
-    // Visual store keeps workflow state available even if Supabase RPC is unavailable
+    // Brain store keeps workflow state available even if Supabase RPC is unavailable
   }
 }
 
@@ -266,7 +266,7 @@ async function persistBrainStateToSupabase(db) {
       payload: {
         slug: '__atax_brain_substrate_state__',
         name: 'ATAX Brain State',
-        description: 'Persisted ATAX visual substrate configuration and annotations',
+        description: 'Persisted ATAX Brain configuration and annotations',
         status: 'archived',
         steps: [],
         edges: [],
@@ -278,7 +278,7 @@ async function persistBrainStateToSupabase(db) {
       },
     });
   } catch {
-    // Visual store keeps state available even if Supabase RPC is unavailable
+    // Brain store keeps state available even if Supabase RPC is unavailable
   }
 }
 
@@ -395,10 +395,10 @@ function buildWorkflowExecutionGuidance(workflow, graph = null) {
 }
 
 export const brainTools = [
-  // 1. Inspect live visual graph layout, hierarchy, and annotations
+  // 1. Inspect the Brain graph layout, hierarchy, and annotations
   tool(
     'atax_brain_graph_inspect',
-    'Inspect visual canvas elements, layout coordinates, deadline highlights, branching nodes, variables, field breaks, eval gates, attached capabilities, workflows, and custom connections for a given scope (e.g. root, visions:root, systems, vision:<uuid>, goal:<uuid>, workflow:<id>)',
+    'Inspect Brain graph elements, layout coordinates, deadline highlights, branching nodes, variables, field breaks, eval gates, attached capabilities, workflows, and custom connections for a given scope (e.g. root, visions:root, systems, vision:<uuid>, goal:<uuid>, workflow:<id>)',
     'atax:read',
     one('inspect scope', {
       scope_key: S.optText('Canvas scope: "root", "visions:root", "visions:brain:<id>", "systems", "vision:<id>", "goal:<id>", or "workflow:<id>"', 120),
@@ -589,7 +589,7 @@ export const brainTools = [
           }
         }
       } catch {
-        // Fallback: continue with visual state elements if substrate rpc is unavailable
+        // Fallback: continue with Brain graph elements if substrate RPC is unavailable
       }
 
       return {
@@ -671,7 +671,7 @@ export const brainTools = [
   // 2. Branching node creation
   tool(
     'atax_brain_branching_node_create',
-    'Create a visual branching logic node: multi_in_single_out selector (funnel), single_in_multi_out router (prism), or fan_out fork (parallel broadcast manifold)',
+    'Create a Brain branching logic node: multi_in_single_out selector (funnel), single_in_multi_out router (prism), or fan_out fork (parallel broadcast manifold)',
     'atax:write',
     one('create branching node', {
       kind: {
@@ -756,7 +756,7 @@ export const brainTools = [
   // 4. Branching node delete
   tool(
     'atax_brain_branching_node_delete',
-    'Delete a visual branching logic node and any incident custom edges',
+    'Delete a Brain branching logic node and any incident custom edges',
     'atax:write',
     one('delete branching node', {
       id: S.text('Branching node ID to remove', 120),
@@ -769,7 +769,7 @@ export const brainTools = [
   // 5. Sticky note create
   tool(
     'atax_brain_sticky_note_create',
-    'Create a visual sticky note / memory / rule_set in the Working Brain (default) or specified scope with semantic domain_tags; automatically positions in 64D space and binds to nearby Visions/Goals by proximity',
+    'Create a Brain sticky note / memory / rule_set in the Working Brain (default) or specified scope with semantic domain_tags; automatically positions in 64D space and binds to nearby Visions/Goals by proximity',
     'atax:write',
     one('create sticky note', {
       scope_key: S.optText('Canvas scope (defaults to active Working Brain when omitted or "working"; also accepts "visions:root", "visions:brain:<id>", "vision:<id>", "goal:<id>")', 120),
@@ -814,7 +814,7 @@ export const brainTools = [
   // 6. Sticky note update
   tool(
     'atax_brain_sticky_note_update',
-    'Update type, rules, text, color, position, or dimensions of an existing visual sticky note',
+    'Update type, rules, text, color, position, or dimensions of an existing Brain sticky note',
     'atax:write',
     one('update sticky note', {
       id: S.text('Sticky note ID', 120),
@@ -856,7 +856,7 @@ export const brainTools = [
   // 7. Sticky note delete
   tool(
     'atax_brain_sticky_note_delete',
-    'Delete a visual sticky note from the canvas',
+    'Delete a Brain sticky note',
     'atax:write',
     one('delete sticky note', {
       id: S.text('Sticky note ID to delete', 120),
@@ -869,7 +869,7 @@ export const brainTools = [
   // 8. Grouping box create
   tool(
     'atax_brain_group_box_create',
-    'Create a visual grouping box to enclose and organize nodes on the canvas',
+    'Create a grouping box in the Brain graph to enclose and organize nodes',
     'atax:write',
     one('create grouping box', {
       scope_key: S.text('Canvas scope (e.g. "root", "systems", "vision:<id>", "goal:<id>")', 120),
@@ -897,7 +897,7 @@ export const brainTools = [
   // 9. Grouping box update
   tool(
     'atax_brain_group_box_update',
-    'Update title, color, position, or dimensions of an existing visual grouping box',
+    'Update title, color, position, or dimensions of an existing Brain grouping box',
     'atax:write',
     one('update grouping box', {
       id: S.text('Grouping box ID', 120),
@@ -917,7 +917,7 @@ export const brainTools = [
   // 10. Grouping box delete
   tool(
     'atax_brain_group_box_delete',
-    'Delete a visual grouping box from the canvas',
+    'Delete a Brain grouping box',
     'atax:write',
     one('delete grouping box', {
       id: S.text('Grouping box ID to delete', 120),
@@ -987,7 +987,7 @@ export const brainTools = [
   // 12. Custom flow edge delete
   tool(
     'atax_brain_edge_delete',
-    'Delete a custom visual flow edge connection by edge ID',
+    'Delete a custom Brain graph edge by edge ID',
     'atax:write',
     one('delete flow edge', {
       id: S.text('Custom edge ID to remove', 120),
@@ -1013,7 +1013,7 @@ export const brainTools = [
   // 13. Custom flow edge list
   tool(
     'atax_brain_edge_list',
-    'List all custom visual flow edges, optionally filtered by canvas scope',
+    'List all custom Brain graph edges, optionally filtered by Brain scope',
     'atax:read',
     one('list flow edges', {
       scope_key: S.optText('Optional scope filter (e.g. "root", "systems", "vision:<id>")', 120),
@@ -1403,7 +1403,7 @@ export const brainTools = [
   ),
   tool(
     'atax_brain_variable_create',
-    'Create a scoped variable node (definition, get, set, or both) on a visual graph',
+    'Create a scoped variable node (definition, get, set, or both) on the Brain graph',
     'atax:write',
     one('create variable', {
       scope_key: S.text('Canvas scope key', 120),
@@ -1541,7 +1541,7 @@ export const brainTools = [
   // 25. Eval Gate nodes
   tool(
     'atax_brain_eval_node_create',
-    'Create a visual Eval Gate node on the canvas',
+    'Create an Eval Gate node in the Brain graph',
     'atax:write',
     one('create eval node', {
       scope_key: S.text('Canvas scope key', 120),
@@ -1644,7 +1644,7 @@ export const brainTools = [
   // 27. Capability Workflows CRUD & Graph Nodes
   tool(
     'atax_workflow_list',
-    'List all visual capability workflows with readiness status and structured execution guidance',
+    'List all capability workflows with readiness status and structured execution guidance',
     'atax:read',
     one('list workflows', {}),
     async (_args, db) => {
@@ -1860,7 +1860,7 @@ export const brainTools = [
   // 27b. ScriptNodes (inbuilt <=200-line JS sandbox nodes inside task graphs)
   tool(
     'atax_brain_script_node_create',
-    'Create a visual ScriptNode for ATAX inbuilt sandboxed JavaScript execution (max 200 lines, no imports)',
+    'Create a ScriptNode for ATAX inbuilt sandboxed JavaScript execution (max 200 lines, no imports)',
     'atax:write',
     one('create script node', {
       scope_key: S.text('Canvas scope key (e.g. visions:task:<taskId>)', 120),
@@ -1986,7 +1986,7 @@ export const brainTools = [
   // 27d. Execute Task Code-Mode Node Workflow (for MCP client agents; returns final output & eval verdict without raw intermediate tool dumps)
   tool(
     'atax_brain_task_workflow_execute',
-    'Execute a task visual Code-Mode node workflow inside ATAX Cloudflare-compatible AST sandbox, persisting wire traces and evaluator verdicts while returning only the final task output, step pass/fail summary, and exact failing node on error',
+    'Execute a task Code-Mode node workflow inside ATAX Cloudflare-compatible AST sandbox, persisting wire traces and evaluator verdicts while returning only the final task output, step pass/fail summary, and exact failing node on error',
     'atax:write',
     one('execute task node workflow', {
       task_id: S.text('Target Task ID whose node workflow should be executed', 120),
@@ -2010,12 +2010,12 @@ export const brainTools = [
     }
   ),
 
-  // 29. Reset visual state
+  // 29. Reset Brain graph state
   tool(
     'atax_brain_state_reset',
-    'Reset visual state elements (annotations, branching nodes, domain nodes, variables, field breaks, eval nodes, attached capabilities, workflows, custom edges, positions, or colors), optionally scoped',
+    'Reset Brain graph elements (annotations, branching nodes, domain nodes, variables, field breaks, eval nodes, attached capabilities, workflows, custom edges, positions, or colors), optionally scoped',
     'atax:write',
-    one('reset visual state', {
+    one('reset Brain graph', {
       target: {
         type: 'string',
         enum: [
@@ -2034,7 +2034,7 @@ export const brainTools = [
           'positions',
           'colors',
         ],
-        description: 'What portion of visual state to reset',
+        description: 'What portion of Brain graph state to reset',
       },
       scope_key: S.optText('Optional canvas scope key filter', 120),
     }),
@@ -2687,12 +2687,12 @@ export const brainResourceDefs = [
     uri: 'atax://brain/summary',
     name: 'Brain summary',
     mimeType: 'application/json',
-    description: 'Counts and summaries of active visual flows, branching decisions, workflows, notes, and groups',
+    description: 'Counts and summaries of Brain graph flows, branching decisions, workflows, notes, and groups',
   },
   {
     uri: 'atax://workflows/list',
     name: 'Capability workflows registry',
     mimeType: 'application/json',
-    description: 'List of all visual capability workflow definitions',
+    description: 'List of all capability workflow definitions',
   },
 ];
