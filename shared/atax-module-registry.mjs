@@ -75,6 +75,10 @@ export const ATAX_MODULES = Object.freeze([
 export const ATAX_EXCLUDED_MCP_TOOLS = Object.freeze([
   'atax_agents_spawn',
   'atax_admin_sweep',
+  'atax_visual_task_step_create',
+  'atax_visual_task_step_update',
+  'atax_visual_task_step_delete',
+  'atax_visual_task_workflow_execute',
 ]);
 
 export function getAtaxModule(id) {
