@@ -59,7 +59,7 @@ test('Remote messaging API enforces group membership for remote workers', async 
 
   const mockFetcher = async (url, init = {}) => {
     const u = new URL(String(url));
-    if (u.pathname.includes('/rest/v1/remote_chat_groups')) {
+    if (u.pathname.includes('/rest/v1/atax_remote_chat_groups')) {
       const groupFilter = u.searchParams.get('group_id');
       if (groupFilter === 'eq.grp_ops_1') {
         return new Response(JSON.stringify([groupRow]), {
@@ -72,7 +72,7 @@ test('Remote messaging API enforces group membership for remote workers', async 
         headers: { 'content-type': 'application/json' },
       });
     }
-    if (u.pathname.includes('/rest/v1/local_worker_messages')) {
+    if (u.pathname.includes('/rest/v1/atax_remote_messages')) {
       if ((init.method || 'GET').toUpperCase() === 'POST') {
         const body = JSON.parse(String(init.body || '{}'));
         return new Response(
