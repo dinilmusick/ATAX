@@ -52,7 +52,7 @@ import {
   getAtaxCapabilitiesBackupPlan,
   saveTaskAsCapabilityWorkflow,
   convertVisionToSystemInStore,
-} from '../tools/atax-mcp/visual-store.mjs';
+} from '../tools/atax-mcp/brain-store.mjs';
 import {
   DOMAIN_ENTITY_TYPES,
   DOMAIN_SPACE_PROJECTION_VERSION,
