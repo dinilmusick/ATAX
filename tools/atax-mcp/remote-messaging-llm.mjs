@@ -8,6 +8,13 @@
  * Never exposes raw vault API keys to clients.
  */
 
+import {
+  MENTION_RESOURCE_KINDS,
+  parseResourceMentions,
+  evaluateMentionAuthorization,
+  revokeMentionGrant,
+  assertMentionGrantAuthorized,
+} from '../../shared/mention-authorization-contract.mjs';
 import { loadMcpRuntimeConfig } from './ledger-config.mjs';
 import {
   AI_PROVIDER_ENDPOINTS,
@@ -38,7 +45,8 @@ const PROVIDER_LABELS = Object.freeze({
 
 export const CHAT_CONTEXT_PRIOR_LIMIT = 10;
 export const CHAT_CONTEXT_FORWARD_LIMIT = 10;
-export const MENTION_ENTITY_KINDS = Object.freeze(['brain', 'vision', 'goal', 'task']);
+export const MENTION_ENTITY_KINDS = MENTION_RESOURCE_KINDS;
+export { parseResourceMentions, evaluateMentionAuthorization, revokeMentionGrant, assertMentionGrantAuthorized };
 
 function getSupabaseRestConfig(env) {
   const url = String(env?.ATAX_SUPABASE_URL || env?.SUPABASE_URL || '').trim().replace(/\/+$/, '');
@@ -420,14 +428,14 @@ export async function listChatMentionEntities(
     }
   }
 
-  // 2. Custom Visions, Goals, and Tasks from Brain store
-  if (!cleanKind || cleanKind === 'vision' || cleanKind === 'goal' || cleanKind === 'task') {
+  // 2. Custom Visions, Goals, and Capability Workflows from Brain store
+  if (!cleanKind || cleanKind === 'vision' || cleanKind === 'goal' || cleanKind === 'capability_workflow') {
     try {
       const vs = getBrainState();
       const customNodes = Array.isArray(vs?.customDomainNodes) ? vs.customDomainNodes : [];
       for (const node of customNodes) {
         const nk = String(node?.domainKind || '').toLowerCase();
-        if (nk !== 'vision' && nk !== 'goal' && nk !== 'task') continue;
+        if (nk !== 'vision' && nk !== 'goal' && nk !== 'capability_workflow') continue;
         if (cleanKind && nk !== cleanKind) continue;
         const keyPart = cleanEntityHandlePart(node.readableKey || node.id);
         const handle = `${nk}:${keyPart}`;
@@ -456,7 +464,7 @@ export async function listChatMentionEntities(
   if (
     sb &&
     !runtimeEnv.__localWorkerMemoryStore &&
-    (!cleanKind || cleanKind === 'vision' || cleanKind === 'goal' || cleanKind === 'task')
+    (!cleanKind || cleanKind === 'vision' || cleanKind === 'goal' || cleanKind === 'capability_workflow')
   ) {
     try {
       const levelFilter = cleanKind ? `level=eq.${encodeURIComponent(cleanKind)}&` : '';
@@ -477,7 +485,7 @@ export async function listChatMentionEntities(
         if (Array.isArray(rows)) {
           for (const row of rows) {
             const nk = String(row?.level || '').toLowerCase();
-            if (nk !== 'vision' && nk !== 'goal' && nk !== 'task') continue;
+            if (nk !== 'vision' && nk !== 'goal' && nk !== 'capability_workflow') continue;
             if (cleanKind && nk !== cleanKind) continue;
             const nodeKey = String(row.node_key || row.id || '').trim();
             const handle = `${nk}:${cleanEntityHandlePart(nodeKey || row.id)}`;
@@ -512,7 +520,7 @@ export async function listChatMentionEntities(
       })
     : entities;
 
-  const kindOrder = { brain: 0, vision: 1, goal: 2, task: 3 };
+  const kindOrder = { agent: 0, atax: 1, brain: 2, vision: 3, goal: 4, storage_volume: 5, capability_workflow: 6 };
   filtered.sort((a, b) => {
     const ka = kindOrder[a.kind] ?? 9;
     const kb = kindOrder[b.kind] ?? 9;
@@ -542,7 +550,7 @@ export async function listChatMentionsCatalog(
     !cleanKind ||
     cleanKind === 'all' ||
     MENTION_ENTITY_KINDS.includes(cleanKind) ||
-    ['brains', 'visions', 'goals', 'tasks'].includes(cleanKind);
+    ['agents', 'brains', 'visions', 'goals', 'storage_volumes', 'volumes', 'workflows', 'capability_workflows'].includes(cleanKind);
   const entityKindFilter =
     cleanKind && cleanKind !== 'all' && cleanKind !== 'model' && cleanKind !== 'models'
       ? cleanKind.replace(/s$/, '')
@@ -571,7 +579,8 @@ export async function listChatMentionsCatalog(
     brains: entities.filter((e) => e.kind === 'brain').length,
     visions: entities.filter((e) => e.kind === 'vision').length,
     goals: entities.filter((e) => e.kind === 'goal').length,
-    tasks: entities.filter((e) => e.kind === 'task').length,
+    storage_volumes: entities.filter((e) => e.kind === 'storage_volume').length,
+    capability_workflows: entities.filter((e) => e.kind === 'capability_workflow').length,
     total: models.length + entities.length,
   };
 
@@ -1052,7 +1061,7 @@ export function buildRichChatSystemPrompt(
   }
   if (Array.isArray(mentionedEntities) && mentionedEntities.length > 0) {
     lines.push(
-      `The message references ${mentionedEntities.length} ATAX workspace entity/entities (Brains, Visions, Goals, or Tasks). Treat their exact IDs, handles, node keys, titles, and descriptions as authoritative references; do not silently drop or replace them.`
+      `The message references ${mentionedEntities.length} ATAX workspace entity/entities (Brains, Visions, Goals, Capability Workflows, or Storage Volumes). Treat their exact IDs, handles, node keys, titles, and descriptions as authoritative references; do not silently drop or replace them.`
     );
     for (const entity of mentionedEntities) {
       lines.push(
@@ -1069,7 +1078,7 @@ export function buildRichChatSystemPrompt(
       'ATAX MCP Tool Access (Live Canonical Pipeline):',
       'You have direct access to the exact same ATAX MCP module tools as an external MCP client. Whenever the user asks about Brains, Visions, Goals, Tasks, Sticky Notes, WorkSockets, Workers, Models, Skills, Workflows, Accounts, or Settings, CALL the appropriate ATAX MCP tool instead of guessing or saying you cannot access ATAX:',
       'MANDATORY SESSION BOOTSTRAP — before any context-bearing or operational tool call, call atax_module_brains with arguments {operation:"atax_session_brain_options",input:{}}; inspect the returned options, then call atax_module_brains with {operation:"atax_session_brain_select",input:{working_brain_id:"..."}} for an existing Brain or {operation:"atax_session_brain_select",input:{create:{name,description,domain_tags}}} to create and bind one. If the tool list exposes the session operations directly on a legacy surface, call those standalone tools instead. Prefer reusing the most relevant existing Working Brain; create a new topic-specific Working Brain only when none is suitable. Never assume a default or infer a global active Working Brain. This selection is scoped to your own chat MCP session.',
-      'If a referenced Brain is a Working Brain (subkind=working), select that exact Working Brain for this chat session through atax_module_brains/atax_session_brain_select. If multiple Working Brains are mentioned, bind only the one most relevant to this request; if no clear choice exists, ask the user rather than silently switching. If a referenced Brain is a Persistent Brain (subkind=long_term), select a suitable Working Brain first, then call atax_module_brains with operation=atax_brain_working_mount and the exact brain_id to mount/reference that Persistent Brain in the selected workspace. Resolve each #vision, #goal, and #task by its exact entity ID or node key using the available graph/read operations. Do not treat a display name alone as an entity identifier.',
+      'If a referenced Brain is a Working Brain (subkind=working), select that exact Working Brain for this chat session through atax_module_brains/atax_session_brain_select. If multiple Working Brains are mentioned, bind only the one most relevant to this request; if no clear choice exists, ask the user rather than silently switching. If a referenced Brain is a Persistent Brain (subkind=long_term), select a suitable Working Brain first, then call atax_module_brains with operation=atax_brain_working_mount and the exact brain_id to mount/reference that Persistent Brain in the selected workspace. Resolve each #vision, #goal, #capability_workflow, and #storage_volume by its exact entity ID or node key under the explicitly authorized scoped mention grants. Never assume ambient full-surface tool access. Do not treat a display name alone as an entity identifier.',
       ...mcpTools.map((t) => `- ${t.name}: ${t.description}`),
       'Each module tool takes `{ "operation": "<op_name>", "input": { ... } }`. Useful starting operations:',
       '- Brains & Visions (`atax_module_brains`): `state.get`, `operations.list`, `atax_brain_list`, `atax_brain_working_list`, `atax_brain_viewport_get`, `atax_query_graph`, `atax_domain_space_search`',
