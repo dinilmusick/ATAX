@@ -159,3 +159,33 @@ test('MCP Hybrid Browser Workspace session tools drive create, command, handoff,
   );
   assert.equal(closeRes.session.status, 'closed');
 });
+
+test('atax_browser_render auto-selects primary configured Cloudflare account when account is omitted', async () => {
+  const seenUrls = [];
+  const ctx = {
+    env: {
+      MCP_SHARED_TOKEN_SHA256: 'hash',
+      MCP_SHARED_SUBJECT: 'owner',
+      CF_KEY_ALPHA: 'cf_tok_alpha',
+      CF_KEY_TODADJP: 'cf_tok_todadjp',
+      CLOUDFLARE_ACCOUNT_ID_TODADJP: 'acc_todadjp_123',
+    },
+    fetcher: async (url) => {
+      seenUrls.push(String(url));
+      return new Response(JSON.stringify({success: true, result: '# Rendered OK'}), {
+        status: 200,
+        headers: {'content-type': 'application/json'},
+      });
+    },
+  };
+  const res = await findTool('atax_browser_render').invoke(
+    {url: 'https://atax.dextro1n1laevo.workers.dev/', mode: 'markdown'},
+    null,
+    {id: 'owner', authMethod: 'shared'},
+    ctx
+  );
+  assert.equal(res.account, 'TODADJP');
+  assert.equal(res.cloudflare_account_id, 'acc_todadjp_123');
+  assert.equal(res.result, '# Rendered OK');
+  assert.ok(seenUrls.some((u) => u.includes('/accounts/acc_todadjp_123/browser-rendering/markdown')));
+});
