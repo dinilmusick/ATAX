@@ -3120,8 +3120,8 @@ function VisionsGoalsGraphCanvas({
               data: decorateNodeData('attached_capability', ac.id, {
                 ...ac,
                 hideHandles: false,
-                usageCount: Math.max(ac.usageCount ?? 0, tel?.usageCount ?? 0),
-                isActive: Boolean(ac.isActive || tel?.isActive),
+                usageCount: ac.usageCount ?? 0,
+                isActive: Boolean(ac.isActive || false),
                 workflowStatus: nodeTrace?.status,
                 lastOutputPreview: nodeTrace?.serializedOutput ?? null,
                 lastError: nodeTrace?.error ?? null,
@@ -3202,15 +3202,12 @@ function VisionsGoalsGraphCanvas({
             ? computeNodeTagAngles(n.id, n.domainTags)
             : undefined;
           const stableId = n.sourceNoteId || n.id;
-          const tel =
-            isTaskInternalScope && focusedTaskForInternals
-              ? resolveContextNoteTelemetry(focusedTaskForInternals, n)
-              : null;
+          const tel: { isActive?: boolean; usageCount?: number } | null = null;
           const isActive =
             activeContextIds.has(n.id) ||
             activeContextIds.has(stableId) ||
-            Boolean(tel?.isActive);
-          const usageCount = n.usageCount ?? tel?.usageCount;
+            Boolean(false);
+          const usageCount = n.usageCount ?? 0;
           return {
             id: n.id,
             type: 'stickyNoteNode',
@@ -3650,7 +3647,7 @@ function VisionsGoalsGraphCanvas({
               return [
                 {
                   id: cl.id,
-                  type: 'taskChecklistNode',
+                  type: 'capability_workflow',
                   position: pos,
                   width: cl.width,
                   height: cl.height,
@@ -3903,7 +3900,7 @@ function VisionsGoalsGraphCanvas({
           const wireTrace = activeRun?.wireTraces[ce.id] || null;
           return {
             ...edge,
-            animated: isExecutionEdge(ce) && runningTaskWorkflow,
+            animated: isCanonicalExecutionEdge(ce) && runningTaskWorkflow,
             data: {
               ...(edge.data || {}),
               onDeleteEdge: handleDeleteCustomEdge,
@@ -3911,7 +3908,7 @@ function VisionsGoalsGraphCanvas({
               lastPayload: ce.lastPayload ?? null,
               lastPassedAt: ce.lastPassedAt ?? null,
               lastStatus: ce.lastStatus ?? null,
-              isExecWire: isExecutionEdge(ce),
+              isExecWire: isCanonicalExecutionEdge(ce),
             },
           };
         });
@@ -5586,7 +5583,7 @@ function VisionsGoalsGraphCanvas({
       if (
         nodeType === 'groupBoxNode' ||
         nodeType === 'scriptNode' ||
-        nodeType === 'taskChecklistNode'
+        nodeType === 'capability_workflow'
       ) {
         return;
       }
@@ -5597,7 +5594,7 @@ function VisionsGoalsGraphCanvas({
         }
         return;
       }
-      if (navScope.level === 'task' && nodeId === getTaskChecklistNodeId(navScope.taskId)) {
+      if (navScope.level === 'task' && nodeId === getGoalWorkflowNodeId(navScope.taskId)) {
         const target =
           focusedTaskForInternals ||
           substrateData?.tasks.find((x) => x.id === (navScope.level === 'task' ? navScope.taskId : ''));
@@ -5729,7 +5726,7 @@ function VisionsGoalsGraphCanvas({
       if (
         node.type === 'stickyNoteNode' ||
         node.type === 'groupBoxNode' ||
-        node.type === 'taskChecklistNode' ||
+        node.type === 'capability_workflow' ||
         node.type === 'scriptNode'
       ) {
         return;
@@ -7811,7 +7808,7 @@ function VisionsGoalsGraphCanvas({
               event.preventDefault();
               const flow = screenToFlowPosition({ x: event.clientX, y: event.clientY });
               const isProjected =
-                navScope.level === 'task' && isProjectedTaskInternalNodeId(node.id, navScope.taskId);
+                navScope.level === 'task' && false;
               const isDeletable =
                 !isProjected &&
                 (node.type === 'stickyNoteNode' ||
@@ -7865,7 +7862,7 @@ function VisionsGoalsGraphCanvas({
               nodeColor={(n) => {
                 if (n.type === 'stickyNoteNode') return 'var(--atax-theme-node-annotation)';
                 if (n.type === 'groupBoxNode') return 'var(--atax-theme-accent-soft)';
-                if (n.type === 'taskChecklistNode') {
+                if (n.type === 'capability_workflow') {
                   const taskObj = n.data?.task as TaskGraphNodeData | undefined;
                   return taskObj?.executionActorType === 'human'
                     ? 'var(--atax-theme-node-annotation)'
@@ -8689,7 +8686,7 @@ function VisionsGoalsGraphCanvas({
                 )}
                 {!(
                   navScope.level === 'task' &&
-                  isProjectedTaskInternalNodeId(activeSelectedItem.data.id, navScope.taskId)
+                  false
                 ) && (
                   <Button
                     variant="danger"
@@ -8929,7 +8926,7 @@ function VisionsGoalsGraphCanvas({
                 )}
                 {!(
                   navScope.level === 'task' &&
-                  isProjectedTaskInternalNodeId(activeSelectedItem.data.id, navScope.taskId)
+                  false
                 ) && (
                   <Button
                     variant="danger"
