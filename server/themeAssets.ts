@@ -193,12 +193,46 @@ async function walkThemeObjects(
   return files;
 }
 
+async function listThemeObjectsViaRpc(
+  env: Record<string, string | undefined>,
+  fetcher: typeof fetch,
+  prefix: string
+): Promise<StorageObject[] | null> {
+  const inspection = inspectSupabaseConnection(env);
+  if (!inspection.configured || !inspection.baseUrl || !inspection.apiKey) {
+    throw new VaultError('Supabase backend is not configured.', 503);
+  }
+  const url = `${inspection.baseUrl.replace(/\/$/, '')}/rest/v1/rpc/atax_list_theme_pack_objects`;
+  try {
+    const response = await fetcher(url, {
+      method: 'POST',
+      headers: {
+        apikey: inspection.apiKey,
+        authorization: `Bearer ${inspection.apiKey}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ p_prefix: prefix }),
+    });
+    if (!response.ok) return null;
+    const rows = (await response.json()) as StorageObject[];
+    return Array.isArray(rows) ? rows : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function discoverThemePacks(
   env: Record<string, string | undefined>,
   fetcher: typeof fetch = fetch
 ): Promise<DiscoveredThemePack[]> {
-  await ensureThemePackBucket(env, fetcher);
-  const objects = await walkThemeObjects(env, fetcher, `${THEME_PACK_ROOT}/`);
+  const rpcObjects = await listThemeObjectsViaRpc(env, fetcher, `${THEME_PACK_ROOT}/`);
+  let objects: StorageObject[];
+  if (rpcObjects !== null) {
+    objects = rpcObjects;
+  } else {
+    await ensureThemePackBucket(env, fetcher);
+    objects = await walkThemeObjects(env, fetcher, `${THEME_PACK_ROOT}/`);
+  }
   const packs = new Map<string, DiscoveredThemePack>();
 
   for (const object of objects) {
