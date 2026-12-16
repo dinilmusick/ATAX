@@ -15,7 +15,7 @@ import {
   getAgentAttention,
   getCoRecallEdges,
   computeScopeFabricAndGhostWires,
-  getVisualState,
+  getBrainState,
   listBrains,
   listWorkflows,
   resolveBrainScopeKey,
@@ -231,7 +231,7 @@ export function computeEffectiveSalience(note, nowMs = Date.now()) {
 }
 
 async function loadBrainSubstrate(db) {
-  const visual = getVisualState();
+  const brainState = getBrainState();
   let nodes = [];
   let capabilities = [];
 
@@ -331,7 +331,7 @@ async function loadBrainSubstrate(db) {
   }
 
   // Unify customDomainNodes from the 2D/3D canvas so custom Visions/Goals/Tasks & their edges participate in semantic space
-  const customDomainNodes = Array.isArray(visual.customDomainNodes) ? visual.customDomainNodes : [];
+  const customDomainNodes = Array.isArray(brainState.customDomainNodes) ? brainState.customDomainNodes : [];
   for (const cn of customDomainNodes) {
     if (!cn || !cn.id) continue;
     const idStr = String(cn.id);
@@ -915,7 +915,7 @@ export const domainSpaceTools = [
       const coord = projectTagsTo3D(domainTags, DOMAIN_SPACE_PROJECTION_VERSION, neuralVectors);
 
       // Scan existing memories in the same 3D neighborhood for overlap / potential contradiction
-      const existingNotes = (getVisualState().stickyNotes || []).filter(
+      const existingNotes = (getBrainState().stickyNotes || []).filter(
         (n) => !n.archived && !n.supersededBy && n.id !== args.supersedes_id,
       );
       const nearbyRelatedMemories = existingNotes
@@ -1105,8 +1105,8 @@ export const domainSpaceTools = [
         .sort((a, b) => b.score - a.score || b.fabricBoost - a.fabricBoost || a.capabilityName.localeCompare(b.capabilityName))
         .slice(0, limit);
 
-      const visualState = getVisualState();
-      const wfCapNodes = Array.isArray(visualState.workflowCapabilityNodes) ? visualState.workflowCapabilityNodes : [];
+      const brainState = getBrainState();
+      const wfCapNodes = Array.isArray(brainState.workflowCapabilityNodes) ? brainState.workflowCapabilityNodes : [];
       const workflowSuggestions = includeWorkflows
         ? listWorkflows()
             .map((wf) => {
@@ -1242,9 +1242,9 @@ export const domainSpaceTools = [
         };
       }
 
-      // If targeting a customDomainNode on the visual canvas, persist tags directly into visual-store
-      const visualCustom = (getVisualState().customDomainNodes || []).find((n) => n.id === args.entity_id);
-      if (visualCustom) {
+      // If targeting a customDomainNode on the Brain graph, persist tags directly into Brain store
+      const brainCustom = (getBrainState().customDomainNodes || []).find((n) => n.id === args.entity_id);
+      if (brainCustom) {
         const updated = updateCustomDomainNode(args.entity_id, {
           domainTags,
           domainCoordinate: coordinate,
@@ -1256,7 +1256,7 @@ export const domainSpaceTools = [
           domainTags,
           coordinate,
           persisted: true,
-          storage: 'visual_store',
+          storage: 'brain_store',
           updated,
         };
       }
@@ -1490,7 +1490,7 @@ export const domainSpaceTools = [
       dry_run: { type: 'boolean', description: 'Preview cluster without mutating sticky notes (default false)' },
     }),
     async (args) => {
-      const allNotes = getVisualState().stickyNotes || [];
+      const allNotes = getBrainState().stickyNotes || [];
       const activeMemories = allNotes.filter(isSubstantiveActiveMemory);
       const activeRuleSetCount = allNotes.filter(isSubstantiveActiveRuleSet).length;
       const emptyPlaceholderCount = allNotes.filter((n) => !n.archived && !n.supersededBy && isEmptyPlaceholderNote(n)).length;
@@ -1610,7 +1610,7 @@ export const domainSpaceTools = [
       const staleThreshold = Number.isFinite(Number(args.stale_salience_threshold))
         ? Number(args.stale_salience_threshold)
         : 0.35;
-      const notes = getVisualState().stickyNotes || [];
+      const notes = getBrainState().stickyNotes || [];
       const activeMemories = notes.filter(isSubstantiveActiveMemory);
       const activeRuleSets = notes.filter(isSubstantiveActiveRuleSet);
       const emptyPlaceholderCount = notes.filter((n) => !n.archived && !n.supersededBy && isEmptyPlaceholderNote(n)).length;
@@ -1750,7 +1750,7 @@ export const domainSpaceTools = [
     ),
     async (args) => {
       const action = args.action === 'unpromote' ? 'unpromote' : 'promote';
-      const note = (getVisualState().stickyNotes || []).find((n) => n.id === args.note_id);
+      const note = (getBrainState().stickyNotes || []).find((n) => n.id === args.note_id);
       if (!note) throw new Error(`Sticky note not found: ${args.note_id}`);
       const isRuleLike = note.noteType === 'rule_set' || note.noteType === 'guardrail';
       const kind = args.kind || (isRuleLike ? 'rule' : 'context');
@@ -1884,7 +1884,7 @@ export const domainSpaceTools = [
       ).slice(0, 12);
       const coord = projectTagsTo3D(tags);
 
-      const prior = (getVisualState().stickyNotes || []).find(
+      const prior = (getBrainState().stickyNotes || []).find(
         (n) => !n.archived && !n.supersededBy && n.sourceRef === sourceRef,
       );
       const created = addStickyNote({
