@@ -59,7 +59,7 @@ beforeEach(() => {
 
 test('Module registry renames Visions tab label to Brains while keeping fixed 7-endpoint MCP surface', () => {
   assert.equal(ATAX_MODULES.length, 7);
-  const brainsModule = ATAX_MODULES.find((m) => m.id === 'visions');
+  const brainsModule = ATAX_MODULES.find((m) => m.id === 'brains');
   assert.ok(brainsModule);
   assert.equal(brainsModule.label, 'Brains');
   assert.equal(brainsModule.toolName, 'atax_module_brains');
