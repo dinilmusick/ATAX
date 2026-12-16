@@ -176,6 +176,10 @@ test('theme discovery maps canonical filenames without a mapping manifest, inclu
   assert.equal(themes[1].assets[2].kind, 'font');
   assert.equal(themes[1].assets[2].role, 'display');
   assert.equal(themes[1].assets[3].kind, 'node-body');
+  assert.ok(themes[0].tokens?.dark?.canvas && themes[0].tokens?.light?.canvas);
+  assert.ok(themes[0].fontPack?.display && themes[0].fontPack?.mono);
+  assert.equal(themes[0].modeAssets?.dark?.['node-body:vision'], '/api/theme-assets/theme-packs/aurelkeep/dark/nodes/vision.body.png');
+  assert.equal(themes[1].completeness?.complete, false);
   assert.ok(requests.some((url) => url.includes('/object/list/atax-theme-packs')));
 });
 

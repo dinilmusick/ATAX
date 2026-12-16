@@ -1,4 +1,11 @@
 import { inspectSupabaseConnection, VaultError } from './supabaseVault.ts';
+import {
+  formatThemePackLabel,
+  resolveCanonicalThemePackMetadata,
+  type CanonicalFontPack,
+  type CanonicalThemeTokens,
+  type ThemePackCompleteness,
+} from '../src/theme/themePackCatalog.ts';
 
 export const THEME_PACK_BUCKET = 'atax-theme-packs';
 export const THEME_PACK_ROOT = 'theme-packs';
@@ -32,7 +39,13 @@ export interface ThemeAssetRecord {
 export interface DiscoveredThemePack {
   id: string;
   label: string;
+  description?: string;
   modes: ThemeMode[];
+  fontPack?: CanonicalFontPack;
+  tokens?: Record<ThemeMode, CanonicalThemeTokens>;
+  modeAssets?: Record<ThemeMode, Record<string, string>>;
+  assetUrls?: Record<string, string>;
+  completeness?: ThemePackCompleteness;
   assets: ThemeAssetRecord[];
 }
 
@@ -200,7 +213,7 @@ export async function discoverThemePacks(
     const packId = relative.split('/')[1];
     const pack = packs.get(packId) || {
       id: packId,
-      label: packId.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
+      label: formatThemePackLabel(packId),
       modes: [],
       assets: [],
     };
@@ -215,7 +228,12 @@ export async function discoverThemePacks(
     pack.assets.push(asset);
     packs.set(packId, pack);
   }
-  return [...packs.values()].sort((a, b) => a.id.localeCompare(b.id));
+  return [...packs.values()]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((pack) => ({
+      ...pack,
+      ...resolveCanonicalThemePackMetadata(pack.id, pack.assets, THEME_PACK_SPEC.requiredRoles),
+    }));
 }
 
 export function validateThemeAssetPath(rawPath: string): string {
