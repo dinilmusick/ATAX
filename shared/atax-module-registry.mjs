@@ -77,7 +77,7 @@ export const ATAX_EXCLUDED_MCP_TOOLS = Object.freeze([
   'atax_admin_sweep',
   // Prevent reintroducing whole-substrate or whole-Brain MCP payloads.
   'atax_brain_state_get',
-  'atax_brain_brain_definition_get',
+  'atax_brain_definition_get',
 ]);
 
 export function getAtaxModule(id) {
