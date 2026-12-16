@@ -218,6 +218,7 @@ function collectAllUnifiedEntries(env) {
   for(const [provider,prefixes] of Object.entries({...PREFIX,...EXTRA_PREFIX})) {
     for(const prefix of prefixes) for(const key of Object.keys(env||{})) {
       if(!key.startsWith(prefix))continue;
+      if(provider==='backblaze_b2'&&(key.startsWith('BACKBLAZE_B2_KEY_ID_')||key.startsWith('B2_KEY_ID_')))continue;
       const alias=key.slice(prefix.length);
       if(!ALIAS.test(alias)||typeof env[key]!=='string'||!env[key].trim())continue;
       let accountId=null;
@@ -228,12 +229,16 @@ function collectAllUnifiedEntries(env) {
       else if(provider==='gmail')accountId=env['GMAIL_EMAIL_'+alias]||null;
       else if(provider==='turso')accountId=env['TURSO_ORG_'+alias]||null;
       else if(provider==='backblaze_b2')accountId=env['BACKBLAZE_B2_KEY_ID_'+alias]||env['B2_KEY_ID_'+alias]||null;
+      let metadata=undefined;
+      if(provider==='backblaze_b2'&&typeof env['BACKBLAZE_B2_METADATA_'+alias]==='string'){
+        try{const parsed=JSON.parse(env['BACKBLAZE_B2_METADATA_'+alias]);if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))metadata=parsed;}catch{}
+      }
       else if(provider==='tigris')accountId=env['TIGRIS_ACCESS_KEY_ID_'+alias]||null;
       else if(provider==='firebase')accountId=env['FIREBASE_PROJECT_ID_'+alias]||null;
       else if(provider==='modal')accountId=env['MODAL_WORKSPACE_'+alias]||null;
       else if(provider==='blaxel')accountId=env['BLAXEL_WORKSPACE_'+alias]||null;
       else if(provider==='oracle_cloud')accountId=env['OCI_TENANCY_ID_'+alias]||env['ORACLE_CLOUD_TENANCY_ID_'+alias]||null;
-      upsert({provider,alias,token:env[key],accountId});
+      upsert({provider,alias,token:env[key],accountId,metadata});
     }
   }
   for(const key of Object.keys(env||{})) {
