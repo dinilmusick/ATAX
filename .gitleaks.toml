@@ -58,10 +58,10 @@ id = "generic-api-key"
   regexes = ['''sb_secret_test_key_0123456789abcdef''']
 
   [[rules.allowlists]]
-  description = "Visual state sync tests use a deterministic non-secret Supabase fixture"
+  description = "Brain state sync tests (including historical visualStateSync.test.ts) use a deterministic non-secret Supabase fixture"
   condition = "AND"
   regexTarget = "match"
-  paths = ['''server/visualStateSync\.test\.ts$''']
+  paths = ['''server/(?:brainStateSync|visualStateSync)\.test\.ts$''']
   regexes = ['''sb_secret_test_key_0123456789abcdef''']
 
   [[rules.allowlists]]

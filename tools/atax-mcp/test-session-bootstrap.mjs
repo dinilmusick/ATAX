@@ -44,7 +44,7 @@ export async function ensureTestWorkingBrainSession(
 
   const callOp = async (operation, input) => {
     const params = isModuleSurface
-      ? { name: 'atax_module_visions', arguments: { operation, input } }
+      ? { name: 'atax_module_brains', arguments: { operation, input } }
       : isConsolidatedSurface
         ? { name: 'atax_brains', arguments: { operation, input } }
         : { name: operation, arguments: input };

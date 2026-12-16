@@ -8,7 +8,7 @@ import {
   WORKING_BRAIN_SELECTION_PROTOCOL,
   resolveExplicitWorkingBrain,
 } from './working-brain-scope.mjs';
-import { listWorkingBrains, getWorkingBrain } from './visual-store.mjs';
+import { listWorkingBrains, getWorkingBrain } from './brain-store.mjs';
 
 const DEFAULT_TIMEOUT_MS = 15000;
 const MIN_TIMEOUT_MS = 1000;

@@ -79,7 +79,7 @@ All delegation and context-budget operations are exposed through the existing `a
 
 ### Deterministic Guidance Wiring
 
-- `tools/atax-mcp/preemptive-guidance.mjs` composes deterministic `delegationGuidance` via `buildDelegationGuidance` on `atax_upsert_node`, `atax_claim_socket`, `atax_commit_socket`, `atax_query_graph`, `atax_work_socket_discover`, `atax_request`, `atax_work_socket_upsert`, `atax_visual_vision_create`, `atax_visual_goal_create`, `atax_visual_domain_node_create`, and all 6 delegation operations.
+- `tools/atax-mcp/preemptive-guidance.mjs` composes deterministic `delegationGuidance` via `buildDelegationGuidance` on `atax_upsert_node`, `atax_claim_socket`, `atax_commit_socket`, `atax_query_graph`, `atax_work_socket_discover`, `atax_request`, `atax_work_socket_upsert`, `atax_brain_vision_create`, `atax_brain_goal_create`, `atax_brain_domain_node_create`, and all 6 delegation operations.
 - `tools/atax-mcp/request-orchestration.mjs` attaches `delegation_guidance` to `atax_request` responses aligned with PR #1968's Conversation / Planning / Work three-modality boundaries.
 - `tools/atax-mcp/worker.mjs` registers the 6 delegation operations and reconciles `ATAX_INTRO_DOCUMENTATION`, `DUAL_MODALITY_INSTRUCTIONS`, and `buildClientSystemPrompt` with the external-only agent architecture.
 - Canonical Supabase RPCs (`task_ledger_check_claim`, `task_ledger_heartbeat_claim`, `task_ledger_release_claim`, `task_ledger_record_handoff`) and tables (`public.task_events`, `public.socket_task_budgets`, `public.socket_usage_events`, `public.socket_overflow_reports`) are reused directly; no new database migration or parallel table is introduced.

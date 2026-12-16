@@ -10,7 +10,7 @@
  *   resolveEffectiveSocketRequirement, intelligenceFit, rankIntelligenceCandidates, validateDecompositionFlow
  * - `node-orchestrator.mjs`: discoverWorkSocketsProjection, NodeOrchestrator (atomic claim/commit)
  * - `domain-space-tools.mjs`: atax_domain_space_wake, atax_domain_space_context_pack
- * - `visual-store.mjs`: resolveApplicableConstraints
+ * - `brain-store.mjs`: resolveApplicableConstraints
  *
  * Architectural invariants:
  * - Read-only resolution NEVER claims or authorizes execution.
@@ -31,7 +31,7 @@ import {
   discoverWorkSocketsProjection,
 } from './node-orchestrator.mjs';
 import { domainSpaceTools } from './domain-space-tools.mjs';
-import { resolveApplicableConstraints } from './visual-store.mjs';
+import { resolveApplicableConstraints } from './brain-store.mjs';
 import {
   MAX_CONTEXT_CHARS_DEFAULT,
   MAX_CONTEXT_CHARS_LIMIT,

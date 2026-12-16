@@ -4,7 +4,7 @@
 
 The authenticated dashboard and remote MCP gateway share `shared/atax-module-registry.mjs`. The registry exposes **seven** stable public module tools aligned 1-to-1 with the first-class UI tabs in `src/App.tsx` (Systems are managed directly inside the Brains/Visions graph):
 
-- Brains (`visions`) → `atax_module_visions`
+- Brains (`visions`) → `atax_module_brains`
 - Compute Environments & Work Sockets (`worksockets`) → `atax_module_worksockets`
 - Active ATAX Deployments (`deployments`) → `atax_module_workers`
 - Intelligence Score Router (`intelligence`) → `atax_module_intelligence`
@@ -49,7 +49,7 @@ Every delegated operation enforces its own scope and schema validation. Read acc
 
 ATAX **never spawns or schedules agents**. External systems (such as ChatGPT or operator-invoked agents) own agent creation and scheduling and execute against ATAX through this contract:
 
-1. Orient via `atax_module_visions` (`atax_domain_space_context_pack`, `hydration_stage: "orientation"`).
+1. Orient via `atax_module_brains` (`atax_domain_space_context_pack`, `hydration_stage: "orientation"`).
 2. Inspect available work via `atax_module_worksockets` (`atax_work_socket_discover` / `atax_query_graph`).
 3. If no finite ledger WorkSocket is ready, select continuous improvement or system-health work from active Visions/Goals and open knowledge gaps.
 4. Hydrate task context (`hydration_stage: "task_hydration"`) including applicable `rule_set` constraints, memories, dependencies, and capabilities.

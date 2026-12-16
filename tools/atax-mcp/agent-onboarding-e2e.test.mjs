@@ -6,7 +6,7 @@ import { createHandler } from './worker.mjs';
 import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 import { openLedger } from './data-api-ledger.mjs';
 import { domainSpaceTools } from './domain-space-tools.mjs';
-import { addStickyNote, addCustomEdge, createWorkflow, addWorkflowCapabilityNode, listBrains } from './visual-store.mjs';
+import { addStickyNote, addCustomEdge, createWorkflow, addWorkflowCapabilityNode, listBrains } from './brain-store.mjs';
 import { buildEvalFixtureSubstrate, runSemanticEvaluationSuite, CONTEXT_CATEGORIES_14 } from './semantic-eval-harness.mjs';
 
 const TEST_TOKEN = 'e2e-agent-onboarding-token-123456';
@@ -139,7 +139,7 @@ test('Scenario A & B: WorkSocket discovery + progressive hydration onboarding on
   assert.equal(disc.sockets[0].claimable, true);
 
   // B: Canonical semantic roam + focal viewport hydration
-  const roamRes = await callMcp(handler, BASE_ENV, 'atax_module_visions', {
+  const roamRes = await callMcp(handler, BASE_ENV, 'atax_module_brains', {
     operation: 'atax_domain_space_roam',
     input: {
       query: 'Onboard onto FMRL workspace pool lifecycle and runtime provisioning',
@@ -192,7 +192,7 @@ test('Scenario G: Agent continuity — persisted memory is recalled in subsequen
   const mockFetcher = makeMockFetcher(fixture);
   const handler = createHandler(mockFetcher, async (env) => ({ ...env, __ledgerDb: await openLedger(env, mockFetcher) }));
 
-  const remRes = await callMcp(handler, BASE_ENV, 'atax_module_visions', {
+  const remRes = await callMcp(handler, BASE_ENV, 'atax_module_brains', {
     operation: 'atax_domain_space_memory_store',
     input: {
       name: 'FMRL Codespaces Warm Pool Continuity Note',
@@ -203,7 +203,7 @@ test('Scenario G: Agent continuity — persisted memory is recalled in subsequen
   });
   assert.equal(remRes.isError, undefined);
 
-  const packRes = await callMcp(handler, BASE_ENV, 'atax_module_visions', {
+  const packRes = await callMcp(handler, BASE_ENV, 'atax_module_brains', {
     operation: 'atax_domain_space_roam',
     input: { query: 'FMRL Codespaces devcontainer warm pool latency', domain_tags: ['fmrl', 'codespaces'] },
   });
@@ -224,7 +224,7 @@ test('Scenario H: Module state providers return deterministic non-null revisions
     'atax_module_skills',
     'atax_module_workflows',
     'atax_module_intelligence',
-    'atax_module_visions',
+    'atax_module_brains',
     'atax_module_settings',
   ]) {
     const res1 = await callMcp(handler, BASE_ENV, modTool, { operation: 'state.get' });
@@ -259,14 +259,14 @@ test('Scenario I: Security invariants — unknown op rejected, scope enforced, n
   assert.equal(unk.isError, true);
 
   // Write operation rejected for read-only principal
-  const denied = await callMcp(handler, readOnlyEnv, 'atax_module_visions', {
+  const denied = await callMcp(handler, readOnlyEnv, 'atax_module_brains', {
     operation: 'atax_upsert_node',
     input: { level: 'task', title: 'Should fail' },
   });
   assert.equal(denied.isError, true);
 
   // No-spawn invariant: autoDecompose: true rejected
-  const noSpawn = await callMcp(handler, BASE_ENV, 'atax_module_visions', {
+  const noSpawn = await callMcp(handler, BASE_ENV, 'atax_module_brains', {
     operation: 'atax_upsert_node',
     input: { level: 'vision', title: 'No spawn test', autoDecompose: true },
   });

@@ -1,7 +1,7 @@
 import { WorkingBrainScopeError } from './working-brain-scope.mjs';
 /**
  * MCP-facing operations for request-scoped context orchestration and delegated prompts.
- * Exposed through the existing atax_module_visions (Brains) module.
+ * Exposed through the existing atax_module_brains (Brains) module.
  */
 import {
   executeDelegatedPrompt,

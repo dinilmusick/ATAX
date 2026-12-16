@@ -52,10 +52,10 @@
       "y": -172,
       "id": "sticky-1796624500174-zu479",
       "name": "Semantic Space & MCP Invariants",
-      "text": "1. Keep all semantic domain space operations inside atax_module_visions (8-endpoint MCP surface).\n2. Set explicit canonical domain_tags on root Visions and high-priority Tasks to avoid auto-tag noise.\n3. Verify customDomainNodes and attachedCapabilities remain unified with WorkNodes in semantic retrieval.\n4. Require both fromSimilarity and toSimilarity thresholds in cross-domain bridge queries.",
+      "text": "1. Keep all semantic domain space operations inside atax_module_brains (8-endpoint MCP surface).\n2. Set explicit canonical domain_tags on root Visions and high-priority Tasks to avoid auto-tag noise.\n3. Verify customDomainNodes and attachedCapabilities remain unified with WorkNodes in semantic retrieval.\n4. Require both fromSimilarity and toSimilarity thresholds in cross-domain bridge queries.",
       "color": "#FED7AA",
       "rules": [
-        "Keep all semantic domain space operations inside atax_module_visions (8-endpoint MCP surface).",
+        "Keep all semantic domain space operations inside atax_module_brains (8-endpoint MCP surface).",
         "Set explicit canonical domain_tags on root Visions and high-priority Tasks to avoid auto-tag noise.",
         "Verify customDomainNodes and attachedCapabilities remain unified with WorkNodes in semantic retrieval.",
         "Require both fromSimilarity and toSimilarity thresholds in cross-domain bridge queries.",

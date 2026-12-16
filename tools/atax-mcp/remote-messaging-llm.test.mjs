@@ -153,7 +153,7 @@ test('mentioned models receive mandatory Working Brain bootstrap and exact entit
         { id: 'vision-456', kind: 'vision', handle: 'vision:vision-456', title: 'Mandatory selection' },
       ],
       mcpTools: [
-        { name: 'atax_module_visions', description: 'List and select Working Brains and read or mutate Brain and Vision data through named operations.' },
+        { name: 'atax_module_brains', description: 'List and select Working Brains and read or mutate Brain and Vision data through named operations.' },
       ],
     },
   );
@@ -264,7 +264,7 @@ test('mentioned model routes Working Brain selection through one durable chat se
       sessionId: options.sessionId || null,
     });
     if (message.method === 'tools/list') {
-      return { result: { tools: [{ name: 'atax_module_visions', description: 'Brain and Vision module operations.' }] } };
+      return { result: { tools: [{ name: 'atax_module_brains', description: 'Brain and Vision module operations.' }] } };
     }
     return {
       result: {
@@ -281,15 +281,15 @@ test('mentioned model routes Working Brain selection through one durable chat se
     capturedRequests.push(JSON.stringify(requestBody));
     inferenceRound += 1;
     const content = inferenceRound === 1
-      ? '```atax-mcp-call\n{"name":"atax_module_visions","arguments":{"operation":"atax_session_brain_options","input":{}}}\n```'
+      ? '```atax-mcp-call\n{"name":"atax_module_brains","arguments":{"operation":"atax_session_brain_options","input":{}}}\n```'
       : inferenceRound === 2
-        ? '```atax-mcp-call\n{"name":"atax_module_visions","arguments":{"operation":"atax_session_brain_select","input":{"working_brain_id":"working-123"}}}\n```'
+        ? '```atax-mcp-call\n{"name":"atax_module_brains","arguments":{"operation":"atax_session_brain_select","input":{"working_brain_id":"working-123"}}}\n```'
         : inferenceRound === 3
-          ? '```atax-mcp-call\n{"name":"atax_module_visions","arguments":{"operation":"atax_visual_brain_working_mount","input":{"brain_id":"persistent-789"}}}\n```'
+          ? '```atax-mcp-call\n{"name":"atax_module_brains","arguments":{"operation":"atax_brain_working_mount","input":{"brain_id":"persistent-789"}}}\n```'
           : inferenceRound === 4
-            ? '```atax-mcp-call\n{"name":"atax_module_visions","arguments":{"operation":"atax_visual_brain_viewport_jump","input":{"node_id":"vision-456"}}}\n```'
+            ? '```atax-mcp-call\n{"name":"atax_module_brains","arguments":{"operation":"atax_brain_viewport_jump","input":{"node_id":"vision-456"}}}\n```'
             : inferenceRound === 5
-              ? '```atax-mcp-call\n{"name":"atax_module_visions","arguments":{"operation":"atax_visual_brain_viewport_get","input":{}}}\n```'
+              ? '```atax-mcp-call\n{"name":"atax_module_brains","arguments":{"operation":"atax_brain_viewport_get","input":{}}}\n```'
               : 'I used the selected Working Brain session, mounted the Persistent Brain, and inspected the exact referenced Vision.';
     return new Response(
       JSON.stringify({ choices: [{ message: { content } }] }),
@@ -313,9 +313,9 @@ test('mentioned model routes Working Brain selection through one durable chat se
   assert.deepEqual(outcome.mcpToolsUsed.map((item) => item.operation), [
     'atax_session_brain_options',
     'atax_session_brain_select',
-    'atax_visual_brain_working_mount',
-    'atax_visual_brain_viewport_jump',
-    'atax_visual_brain_viewport_get',
+    'atax_brain_working_mount',
+    'atax_brain_viewport_jump',
+    'atax_brain_viewport_get',
   ]);
   assert.equal(routeCalls[0].method, 'tools/list');
   assert.deepEqual(routeCalls.slice(1).map((call) => call.method), ['tools/call', 'tools/call', 'tools/call', 'tools/call', 'tools/call']);

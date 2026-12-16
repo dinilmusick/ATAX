@@ -48,13 +48,13 @@ import {
   collectGlobalPromotions,
   computeScopeFabricAndGhostWires,
   getBrain,
-  getVisualState,
+  getBrainState,
   getWorkingBrain,
   listBrains,
   listWorkingBrainHistory,
   listWorkingBrains,
   recordWorkingBrainUsage,
-} from './visual-store.mjs';
+} from './brain-store.mjs';
 import {
   computeEffectiveSalience,
   distance3D,
@@ -79,7 +79,7 @@ const CONTEXT_BOILERPLATE_TAGS = new Set([
   'detail', 'details', 'item', 'items', 'true', 'false', 'null', 'undefined', 'error',
   'success', 'okay', 'operation', 'operations', 'input', 'inputs', 'output', 'outputs',
   'request', 'requests', 'module', 'tool', 'tools', 'call', 'calls', 'run', 'runs',
-  'atax_module_visions', 'atax_module_worksockets', 'atax_module_workers',
+  'atax_module_brains', 'atax_module_worksockets', 'atax_module_workers',
   'atax_module_intelligence', 'atax_module_skills', 'atax_module_workflows',
   'atax_module_settings', 'state.get', 'operations.list', 'something', 'anything',
   'everything', 'nothing', 'check', 'checking', 'look', 'looking', 'find', 'finding',
@@ -842,9 +842,9 @@ export async function retrieveContext({
   }
 
   // --- Cache Miss: Perform full 64D semantic resonance, composite Brain calculation, and spatial retrieval ---
-  const visualState = getVisualState();
+  const brainState = getBrainState();
   const tagsByScope = new Map();
-  for (const n of visualState.stickyNotes || []) {
+  for (const n of brainState.stickyNotes || []) {
     if (!n || n.archived || n.supersededBy || !n.scopeKey) continue;
     if (!Array.isArray(n.domainTags) || n.domainTags.length === 0) continue;
     let bucket = tagsByScope.get(n.scopeKey);
@@ -1069,7 +1069,7 @@ export async function retrieveContext({
   // Retrieve relevant raw context from notes, rule sets, visions/goals/tasks, capabilities, global promotions
   const candidateRuleSets = [];
   const candidateMemories = [];
-  for (const note of visualState.stickyNotes || []) {
+  for (const note of brainState.stickyNotes || []) {
     if (!note || note.archived || note.supersededBy) continue;
     if (!includedScopeWeight.has(note.scopeKey)) continue;
     const isRule = note.noteType === 'rule_set' || note.noteType === 'guardrail';
@@ -1094,7 +1094,7 @@ export async function retrieveContext({
   }
 
   const candidateWorkItems = [];
-  for (const node of visualState.customDomainNodes || []) {
+  for (const node of brainState.customDomainNodes || []) {
     if (!node || !includedScopeWeight.has(node.scopeKey)) continue;
     const textBlob = `${node.title || ''} ${node.description || ''}`;
     const evalRes = scoreItem(node.domainTags, textBlob, node.scopeKey, 1.0);
@@ -1142,7 +1142,7 @@ export async function retrieveContext({
   }
 
   const candidateCapabilities = [];
-  for (const cap of visualState.attachedCapabilities || []) {
+  for (const cap of brainState.attachedCapabilities || []) {
     if (!cap || !includedScopeWeight.has(cap.scopeKey)) continue;
     const textBlob = `${cap.name || ''} ${cap.slug || ''} ${cap.description || ''}`;
     const evalRes = scoreItem(cap.domainTags || [cap.slug], textBlob, cap.scopeKey, 1.0);

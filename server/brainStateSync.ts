@@ -1,25 +1,25 @@
 import { validateCapabilityEndpoint } from '../shared/capability-endpoints.mjs';
 import { openControlPlaneLedger, sanitizeErrorMessage, type LedgerDb } from '../tools/atax-mcp/data-api-ledger.mjs';
 import {
-  getVisualState,
-  getVisualStateRef,
+  getBrainState,
+  getBrainStateRef,
   getWorkflowGraph,
-  hasMeaningfulVisualState,
+  hasMeaningfulBrainState,
   hydrateWorkflowFromRemote,
-  replaceVisualStateFromRemote,
-} from '../tools/atax-mcp/visual-store.mjs';
+  replaceBrainStateFromRemote,
+} from '../tools/atax-mcp/brain-store.mjs';
 import { inspectSupabaseConnection } from './supabaseVault.ts';
 
-export const VISUAL_STATE_ROW_SLUG = '__atax_visual_substrate_state__';
+export const BRAIN_STATE_ROW_SLUG = '__atax_brain_substrate_state__';
 const SYNC_TTL_MS = 60_000;
 
-export type VisualSyncLedger = Pick<LedgerDb, 'request' | 'rpc'>;
-export type VisualSyncLedgerFactory = (
+export type BrainSyncLedger = Pick<LedgerDb, 'request' | 'rpc'>;
+export type BrainSyncLedgerFactory = (
   env?: Record<string, string | undefined>,
   fetcher?: typeof fetch
-) => Promise<VisualSyncLedger>;
+) => Promise<BrainSyncLedger>;
 
-export interface HydrateVisualStateResult {
+export interface HydrateBrainStateResult {
   hydrated: boolean;
   source: 'unconfigured' | 'cached' | 'remote' | 'local_pushed' | 'in_sync' | 'empty' | 'error';
   pushed: boolean;
@@ -28,9 +28,9 @@ export interface HydrateVisualStateResult {
 
 let lastCheckedAt = 0;
 let lastHostKey = '';
-let inFlightHydration: Promise<HydrateVisualStateResult> | null = null;
+let inFlightHydration: Promise<HydrateBrainStateResult> | null = null;
 
-export function resetVisualStateSyncCacheForTests(): void {
+export function resetBrainStateSyncCacheForTests(): void {
   lastCheckedAt = 0;
   lastHostKey = '';
   inFlightHydration = null;
@@ -42,9 +42,9 @@ function parseTimestamp(value: unknown): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-export async function persistVisualStateToSupabase(
+export async function persistBrainStateToSupabase(
   env: Record<string, string | undefined>,
-  opts: { fetcher?: typeof fetch; ledgerFactory?: VisualSyncLedgerFactory } = {}
+  opts: { fetcher?: typeof fetch; ledgerFactory?: BrainSyncLedgerFactory } = {}
 ): Promise<{ persisted: boolean; error?: string }> {
   const conn = inspectSupabaseConnection(env);
   if (!conn.configured) {
@@ -53,18 +53,18 @@ export async function persistVisualStateToSupabase(
 
   try {
     const ledger = await (opts.ledgerFactory ?? openControlPlaneLedger)(env, opts.fetcher);
-    const snapshot = getVisualStateRef();
+    const snapshot = getBrainStateRef();
     await ledger.rpc('atax_mcp_workflow_upsert_v1', {
       payload: {
-        slug: VISUAL_STATE_ROW_SLUG,
-        name: 'ATAX Visual Substrate State',
+        slug: BRAIN_STATE_ROW_SLUG,
+        name: 'ATAX Brain State',
         description:
-          'Shared canonical ATAX visual graph layout, sticky notes, group boxes, branching routers, attached capabilities, and workflows.',
+          'Shared canonical ATAX Brain graph layout, sticky notes, group boxes, branching routers, attached capabilities, and workflows.',
         status: 'archived',
         steps: [],
         edges: [],
         metadata: {
-          kind: 'atax_visual_substrate_state',
+          kind: 'atax_brain_substrate_state',
           version: 1,
           updatedAt: snapshot.updatedAt,
           state: snapshot,
@@ -76,7 +76,7 @@ export async function persistVisualStateToSupabase(
     return { persisted: true };
   } catch (err) {
     const message = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
-    console.warn('[visual-state-sync] Failed to persist visual state to Supabase:', message);
+    console.warn('[brain-state-sync] Failed to persist Brain state to Supabase:', message);
     return { persisted: false, error: message };
   }
 }
@@ -85,7 +85,7 @@ export async function persistWorkflowRecordToSupabase(
   env: Record<string, string | undefined>,
   workflowId: string,
   deleted = false,
-  opts: { fetcher?: typeof fetch; ledgerFactory?: VisualSyncLedgerFactory } = {}
+  opts: { fetcher?: typeof fetch; ledgerFactory?: BrainSyncLedgerFactory } = {}
 ): Promise<{ persisted: boolean; error?: string }> {
   const conn = inspectSupabaseConnection(env);
   if (!conn.configured || !workflowId) {
@@ -140,7 +140,7 @@ export async function persistWorkflowRecordToSupabase(
     return { persisted: true };
   } catch (err) {
     const message = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
-    console.warn('[visual-state-sync] Failed to persist workflow record to Supabase:', message);
+    console.warn('[brain-state-sync] Failed to persist workflow record to Supabase:', message);
     return { persisted: false, error: message };
   }
 }
@@ -149,7 +149,7 @@ export async function syncWorkflowRecordsDiffToSupabase(
   env: Record<string, string | undefined>,
   beforeState: Record<string, unknown>,
   afterState: Record<string, unknown>,
-  opts: { fetcher?: typeof fetch; ledgerFactory?: VisualSyncLedgerFactory } = {}
+  opts: { fetcher?: typeof fetch; ledgerFactory?: BrainSyncLedgerFactory } = {}
 ): Promise<void> {
   const conn = inspectSupabaseConnection(env);
   if (!conn.configured) return;
@@ -199,7 +199,7 @@ export async function syncWorkflowRecordsDiffToSupabase(
 
 export async function hydrateWorkflowRecordsFromSupabase(
   env: Record<string, string | undefined>,
-  opts: { fetcher?: typeof fetch; ledgerFactory?: VisualSyncLedgerFactory } = {}
+  opts: { fetcher?: typeof fetch; ledgerFactory?: BrainSyncLedgerFactory } = {}
 ): Promise<{ hydrated: boolean; count: number; error?: string }> {
   const conn = inspectSupabaseConnection(env);
   if (!conn.configured) {
@@ -239,7 +239,7 @@ export async function persistCapabilityToSupabase(
   action: 'create' | 'update' | 'delete',
   idOrSlug: string,
   body: Record<string, unknown> = {},
-  opts: { fetcher?: typeof fetch; ledgerFactory?: VisualSyncLedgerFactory } = {}
+  opts: { fetcher?: typeof fetch; ledgerFactory?: BrainSyncLedgerFactory } = {}
 ): Promise<Record<string, unknown> | null> {
   if (!inspectSupabaseConnection(env).configured) return null;
   try {
@@ -409,10 +409,10 @@ export async function persistCapabilityToSupabase(
   return null;
 }
 
-export async function hydrateVisualStateFromSupabase(
+export async function hydrateBrainStateFromSupabase(
   env: Record<string, string | undefined>,
-  opts: { force?: boolean; fetcher?: typeof fetch; ledgerFactory?: VisualSyncLedgerFactory } = {}
-): Promise<HydrateVisualStateResult> {
+  opts: { force?: boolean; fetcher?: typeof fetch; ledgerFactory?: BrainSyncLedgerFactory } = {}
+): Promise<HydrateBrainStateResult> {
   const conn = inspectSupabaseConnection(env);
   if (!conn.configured) {
     return { hydrated: false, source: 'unconfigured', pushed: false };
@@ -428,23 +428,23 @@ export async function hydrateVisualStateFromSupabase(
     return inFlightHydration;
   }
 
-  const run = async (): Promise<HydrateVisualStateResult> => {
+  const run = async (): Promise<HydrateBrainStateResult> => {
     try {
       const ledger = await (opts.ledgerFactory ?? openControlPlaneLedger)(env, opts.fetcher);
-      const localState = getVisualStateRef();
-      const localMeaningful = hasMeaningfulVisualState(localState);
+      const localState = getBrainStateRef();
+      const localMeaningful = hasMeaningfulBrainState(localState);
       const localTs = parseTimestamp(localState.updatedAt);
 
       let row: { slug?: string; metadata?: Record<string, unknown>; updated_at?: string } | null = null;
       if (localMeaningful && localTs > 0 && !opts.force) {
         const metaRows = (await ledger.request(
-          `capability_workflows?slug=eq.${encodeURIComponent(VISUAL_STATE_ROW_SLUG)}&select=slug,updated_at&limit=1`
+          `capability_workflows?slug=eq.${encodeURIComponent(BRAIN_STATE_ROW_SLUG)}&select=slug,updated_at&limit=1`
         )) as Array<{ slug?: string; metadata?: Record<string, unknown>; updated_at?: string }>;
         const headRow = Array.isArray(metaRows) ? metaRows[0] : null;
         if (!headRow) {
           lastHostKey = hostKey;
           lastCheckedAt = Date.now();
-          const pushResult = await persistVisualStateToSupabase(env, opts);
+          const pushResult = await persistBrainStateToSupabase(env, opts);
           return { hydrated: true, source: 'local_pushed', pushed: pushResult.persisted };
         }
         const headTs = parseTimestamp(headRow.updated_at);
@@ -452,7 +452,7 @@ export async function hydrateVisualStateFromSupabase(
           lastHostKey = hostKey;
           lastCheckedAt = Date.now();
           if (localTs > headTs) {
-            const pushResult = await persistVisualStateToSupabase(env, opts);
+            const pushResult = await persistBrainStateToSupabase(env, opts);
             return { hydrated: true, source: 'local_pushed', pushed: pushResult.persisted };
           }
           return { hydrated: true, source: 'in_sync', pushed: false };
@@ -462,7 +462,7 @@ export async function hydrateVisualStateFromSupabase(
 
       if (!row) {
         const rows = (await ledger.request(
-          `capability_workflows?slug=eq.${encodeURIComponent(VISUAL_STATE_ROW_SLUG)}&select=slug,metadata,updated_at&limit=1`
+          `capability_workflows?slug=eq.${encodeURIComponent(BRAIN_STATE_ROW_SLUG)}&select=slug,metadata,updated_at&limit=1`
         )) as Array<{ slug?: string; metadata?: Record<string, unknown>; updated_at?: string }>;
         row = Array.isArray(rows) ? rows[0] : null;
       }
@@ -484,7 +484,7 @@ export async function hydrateVisualStateFromSupabase(
 
       if (remoteState) {
         if (!localMeaningful || remoteTs > localTs) {
-          replaceVisualStateFromRemote({
+          replaceBrainStateFromRemote({
             ...remoteState,
             updatedAt:
               typeof remoteState.updatedAt === 'string' && remoteState.updatedAt.trim()
@@ -494,14 +494,14 @@ export async function hydrateVisualStateFromSupabase(
           return { hydrated: true, source: 'remote', pushed: false };
         }
         if (localMeaningful && localTs > remoteTs) {
-          const pushResult = await persistVisualStateToSupabase(env, opts);
+          const pushResult = await persistBrainStateToSupabase(env, opts);
           return { hydrated: true, source: 'local_pushed', pushed: pushResult.persisted };
         }
         return { hydrated: true, source: 'in_sync', pushed: false };
       }
 
       if (localMeaningful) {
-        const pushResult = await persistVisualStateToSupabase(env, opts);
+        const pushResult = await persistBrainStateToSupabase(env, opts);
         return { hydrated: true, source: 'local_pushed', pushed: pushResult.persisted };
       }
 

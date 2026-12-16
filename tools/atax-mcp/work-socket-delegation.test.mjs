@@ -17,7 +17,7 @@ import {
 } from './work-socket-delegation-service.mjs';
 import { buildPreemptiveGuidance } from './preemptive-guidance.mjs';
 import { routeRpc } from './worker.mjs';
-import { createWorkingBrain } from './visual-store.mjs';
+import { createWorkingBrain } from './brain-store.mjs';
 import { createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 
 function makeInMemoryHarness(overrides = {}) {
@@ -213,7 +213,7 @@ test('3. Goal-to-Task decomposition guidance keeps agent at Goal level and guide
   assert.ok(guidance.instructions.some((line) => /Goal level/i.test(line) && /Tasks/i.test(line)));
 
   const preemptive = buildPreemptiveGuidance(
-    'atax_visual_goal_create',
+    'atax_brain_goal_create',
     { title: 'Implement Context-Budget Metering' },
     { goal: { id: 'goal-200', title: 'Implement Context-Budget Metering' } },
   );
@@ -744,7 +744,7 @@ test('18. External-only agent lifecycle, three-modality guard, and MCP module ro
     jsonrpc: '2.0',
     id: 100,
     method: 'tools/call',
-    params: { name: 'atax_module_visions', arguments: { operation: 'atax_session_brain_select', input: { working_brain_id: wsdWb.id } } },
+    params: { name: 'atax_module_brains', arguments: { operation: 'atax_session_brain_select', input: { working_brain_id: wsdWb.id } } },
   }, principal, env, fetch, null, { sessionId: 'wsd-session-18' });
 
   const listOps = await routeRpc({

@@ -7,10 +7,10 @@ async function handleDomainSpaceRequest(request: Request, env: Record<string, st
   assert.ok(res, `Expected route match for ${request.url}`);
   return res;
 }
-import { resetVisualState } from '../tools/atax-mcp/visual-store.mjs';
+import { resetBrainState } from '../tools/atax-mcp/brain-store.mjs';
 
 test('working brains collection exposes every created brain without globally activating new ones', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const created: Array<Record<string, unknown>> = [];
   for (const item of [
     { name: 'ATAX Architecture', description: 'Core MCP and Working Brain design', tags: ['atax', 'mcp'] },
@@ -106,5 +106,5 @@ test('working brains collection exposes every created brain without globally act
   assert.equal(secondMounts.length, 1);
   assert.equal(secondMounts[0].brainId, ltId);
 
-  resetVisualState('all');
+  resetBrainState('all');
 });

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createHandler as createRuntimeHandler } from './worker.mjs';
-import { resetVisualState } from './visual-store.mjs';
+import { resetBrainState } from './brain-store.mjs';
 import { callInferenceProvider, inferenceTools } from './inference-tools.mjs';
 import { resetAccountUsage } from './weighted-rotation.mjs';
 import { agentBridgeTools } from './agent-bridge-tools.mjs';
@@ -68,7 +68,7 @@ async function callModule(handler, moduleTool, operation, input = {}, { sessionI
 }
 
 test('Missing workingBrainId returns structured WORKING_BRAIN_SELECTION_REQUIRED across brain-scoped MCP tools', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const handler = createTestHandler({
     __ataxAgentBridge: {
       listAgents: async () => [{ id: 'agent-live-1', status: 'online', online: true }],
@@ -78,25 +78,25 @@ test('Missing workingBrainId returns structured WORKING_BRAIN_SELECTION_REQUIRED
 
   // Establish a separate setup client's explicit Working Brain selection before creating a Persistent Brain.
   const setupSessionId = 'setup-client';
-  const setupSelection = await callModule(handler, 'atax_module_visions', 'atax_session_brain_select', {
+  const setupSelection = await callModule(handler, 'atax_module_brains', 'atax_session_brain_select', {
     create: { name: 'Selection Test Workspace', description: 'Fixture for selection-gate tests' },
   }, { sessionId: setupSessionId });
   assert.equal(setupSelection.structuredContent.result.selected, true);
 
   // Create a Persistent Brain so mount/unmount checks can distinguish selection from missing brain_id.
-  const lt = (await callModule(handler, 'atax_module_visions', 'atax_visual_brain_create', {
+  const lt = (await callModule(handler, 'atax_module_brains', 'atax_brain_create', {
     name: 'Core Docs',
     description: 'Docs preset',
   }, { sessionId: setupSessionId })).structuredContent.result.brain;
 
   const missingChecks = [
-    ['atax_module_visions', 'atax_visual_brain_working_get', {}],
-    ['atax_module_visions', 'atax_visual_brain_viewport_get', {}],
-    ['atax_module_visions', 'atax_visual_brain_working_mount', { brain_id: lt.id }],
-    ['atax_module_visions', 'atax_visual_brain_working_unmount', { brain_id: lt.id }],
-    ['atax_module_visions', 'atax_visual_brain_working_mask_upsert', { anchor_tags: ['mcp'] }],
-    ['atax_module_visions', 'atax_visual_brain_working_route', { tags: ['mcp'] }],
-    ['atax_module_visions', 'atax_context_get', { query: 'How do Working Brains work?' }],
+    ['atax_module_brains', 'atax_brain_working_get', {}],
+    ['atax_module_brains', 'atax_brain_viewport_get', {}],
+    ['atax_module_brains', 'atax_brain_working_mount', { brain_id: lt.id }],
+    ['atax_module_brains', 'atax_brain_working_unmount', { brain_id: lt.id }],
+    ['atax_module_brains', 'atax_brain_working_mask_upsert', { anchor_tags: ['mcp'] }],
+    ['atax_module_brains', 'atax_brain_working_route', { tags: ['mcp'] }],
+    ['atax_module_brains', 'atax_context_get', { query: 'How do Working Brains work?' }],
     ['atax_module_workers', 'atax_agent_message', { agentId: 'agent-live-1', message: 'Hello agent' }],
   ];
 
@@ -111,17 +111,17 @@ test('Missing workingBrainId returns structured WORKING_BRAIN_SELECTION_REQUIRED
   }
 
   // Selecting an unknown Working Brain must fail closed without changing the setup client's binding.
-  const unknownRes = await callModule(handler, 'atax_module_visions', 'atax_session_brain_select', {
+  const unknownRes = await callModule(handler, 'atax_module_brains', 'atax_session_brain_select', {
     working_brain_id: 'wb-does-not-exist-999',
   }, { sessionId: 'unknown-client' });
   assert.equal(unknownRes.isError, true);
   assert.equal(unknownRes.structuredContent?.result?.code, 'working_brain_not_found');
 
-  resetVisualState('all');
+  resetBrainState('all');
 });
 
 test('Two concurrent MCP clients operate on two distinct Working Brains with complete isolation', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const deliveredMessages = [];
   const handler = createTestHandler({
     __ataxAgentBridge: {
@@ -135,10 +135,10 @@ test('Two concurrent MCP clients operate on two distinct Working Brains with com
 
   // Create and select two Working Brains concurrently. Each model/client owns its own durable session binding.
   const [wbARes, wbBRes] = await Promise.all([
-    callModule(handler, 'atax_module_visions', 'atax_session_brain_select', {
+    callModule(handler, 'atax_module_brains', 'atax_session_brain_select', {
       create: { name: 'Client Alpha Workspace', description: 'Alpha work', domain_tags: ['alpha'] },
     }, { sessionId: 'mcp-client-alpha' }),
-    callModule(handler, 'atax_module_visions', 'atax_session_brain_select', {
+    callModule(handler, 'atax_module_brains', 'atax_session_brain_select', {
       create: { name: 'Client Beta Workspace', description: 'Beta work', domain_tags: ['beta'] },
     }, { sessionId: 'mcp-client-beta' }),
   ]);
@@ -146,13 +146,13 @@ test('Two concurrent MCP clients operate on two distinct Working Brains with com
   const wbAId = wbARes.structuredContent.result.working_brain.id;
   const wbBId = wbBRes.structuredContent.result.working_brain.id;
 
-  const ltA = (await callModule(handler, 'atax_module_visions', 'atax_visual_brain_create', {
+  const ltA = (await callModule(handler, 'atax_module_brains', 'atax_brain_create', {
     name: 'Preset Alpha',
     description: 'Alpha domain',
     tags: ['alpha'],
   }, { sessionId: 'mcp-client-alpha' })).structuredContent.result.brain;
 
-  const ltB = (await callModule(handler, 'atax_module_visions', 'atax_visual_brain_create', {
+  const ltB = (await callModule(handler, 'atax_module_brains', 'atax_brain_create', {
     name: 'Preset Beta',
     description: 'Beta domain',
     tags: ['beta'],
@@ -163,12 +163,12 @@ test('Two concurrent MCP clients operate on two distinct Working Brains with com
 
   // Concurrently mount different Persistent Brains & message agents on each Working Brain
   const [mountA, mountB, msgA, msgB] = await Promise.all([
-    callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_mount', {
+    callModule(handler, 'atax_module_brains', 'atax_brain_working_mount', {
       workingBrainId: wbAId,
       brain_id: ltA.id,
       op: 'add',
     }, { sessionId: 'mcp-client-alpha' }),
-    callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_mount', {
+    callModule(handler, 'atax_module_brains', 'atax_brain_working_mount', {
       workingBrainId: wbBId,
       brain_id: ltB.id,
       op: 'add',
@@ -194,8 +194,8 @@ test('Two concurrent MCP clients operate on two distinct Working Brains with com
 
   // Verify strict isolation of mounts and delivered messages
   const [getA, getB] = await Promise.all([
-    callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_get', { workingBrainId: wbAId }, { sessionId: 'mcp-client-alpha' }),
-    callModule(handler, 'atax_module_visions', 'atax_visual_brain_working_get', { workingBrainId: wbBId }, { sessionId: 'mcp-client-beta' }),
+    callModule(handler, 'atax_module_brains', 'atax_brain_working_get', { workingBrainId: wbAId }, { sessionId: 'mcp-client-alpha' }),
+    callModule(handler, 'atax_module_brains', 'atax_brain_working_get', { workingBrainId: wbBId }, { sessionId: 'mcp-client-beta' }),
   ]);
   assert.deepEqual(getA.structuredContent.result.workingBrain.mounts.map((m) => m.brainId), [ltA.id]);
   assert.deepEqual(getB.structuredContent.result.workingBrain.mounts.map((m) => m.brainId), [ltB.id]);
@@ -207,7 +207,7 @@ test('Two concurrent MCP clients operate on two distinct Working Brains with com
   assert.equal(betaDelivery.workingBrainId, wbBId);
   assert.equal(betaDelivery.sessionId, 'mcp-client-beta');
 
-  resetVisualState('all');
+  resetBrainState('all');
 });
 
 test('Agent bridge enforces bounded timeout and correlation IDs', async () => {
@@ -240,7 +240,7 @@ test('Cloudflare provider composes PR #1974 multi-message/toolCalls with AI Gate
         bindingCalls.push({ model, payload, options });
         return {
           response: '',
-          tool_calls: [{ id: 'cf_tc_1', name: 'atax_visual_brain_working_list', arguments: {} }],
+          tool_calls: [{ id: 'cf_tc_1', name: 'atax_brain_working_list', arguments: {} }],
           usage: { prompt_tokens: 42, completion_tokens: 18 },
         };
       },
@@ -253,7 +253,7 @@ test('Cloudflare provider composes PR #1974 multi-message/toolCalls with AI Gate
       model: '@cf/meta/llama-3.1-8b-instruct',
       system: 'Be concise.',
       messages: [{ role: 'user', content: 'List Working Brains.' }],
-      tools: [{ name: 'atax_visual_brain_working_list', description: 'List Working Brains', inputSchema: { type: 'object', properties: {} } }],
+      tools: [{ name: 'atax_brain_working_list', description: 'List Working Brains', inputSchema: { type: 'object', properties: {} } }],
     },
     fetch,
     env,
@@ -262,7 +262,7 @@ test('Cloudflare provider composes PR #1974 multi-message/toolCalls with AI Gate
   assert.equal(bindingCalls.length, 1);
   assert.deepEqual(bindingCalls[0].options, { gateway: { id: 'atax-prod-gw' } });
   assert.equal(out.toolCalls.length, 1);
-  assert.equal(out.toolCalls[0].name, 'atax_visual_brain_working_list');
+  assert.equal(out.toolCalls[0].name, 'atax_brain_working_list');
   // Tokens must NOT be falsely reported as Cloudflare neurons
   assert.equal(out.inputTokens, 42);
   assert.equal(out.outputTokens, 18);

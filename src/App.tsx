@@ -26,7 +26,7 @@ import { BrowserWorkspaceView } from './components/BrowserWorkspaceView';
 import { ATAXThemeProvider } from './theme/ATAXTheme';
 
 const TAB_ICONS = {
-  visions: Brain,
+  brains: Brain,
   worksockets: Activity,
   deployments: Server,
   intelligence: Gauge,
@@ -55,7 +55,7 @@ function HayateCrest() {
 }
 
 const VALID_TABS: readonly ActiveTab[] = [
-  'visions',
+  'brains',
   'worksockets',
   'deployments',
   'intelligence',
@@ -68,10 +68,11 @@ const VALID_TABS: readonly ActiveTab[] = [
 
 function readInitialUrlDeepLink() {
   if (typeof window === 'undefined') {
-    return { tab: 'visions' as ActiveTab, session: null, autolive: null as 'view' | 'interact' | null, providerSessionId: null, startUrl: null };
+    return { tab: 'brains' as ActiveTab, session: null, autolive: null as 'view' | 'interact' | null, providerSessionId: null, startUrl: null };
   }
   const params = new URLSearchParams(window.location.search);
-  const rawTab = params.get('tab') as ActiveTab | null;
+  const rawParam = params.get('tab');
+  const rawTab = (rawParam === 'visions' ? 'brains' : rawParam) as ActiveTab | null;
   const session = params.get('session');
   const rawAuto = params.get('autolive');
   const autolive: 'view' | 'interact' | null =
@@ -81,7 +82,7 @@ function readInitialUrlDeepLink() {
       ? rawTab
       : session
         ? 'browser'
-        : 'visions';
+        : 'brains';
   return {
     tab,
     session: session || null,
@@ -180,7 +181,7 @@ function AppContent() {
 
       {/* Main Content */}
       <main className={`${activeTab === 'messages' ? 'flex-1 min-h-0 overflow-hidden' : 'flex-1 py-5'} max-w-[1440px] w-full mx-auto px-4 sm:px-6 flex flex-col`}>
-        {activeTab === 'visions' && (
+        {activeTab === 'brains' && (
           <BrainsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}
         {activeTab === 'worksockets' && (

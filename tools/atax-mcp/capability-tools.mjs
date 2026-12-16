@@ -17,7 +17,7 @@ import {
   updateCapabilityInStore,
   upsertCapabilityEndpointInStore,
   getAtaxGitHubAccount,
-} from './visual-store.mjs';
+} from './brain-store.mjs';
 import {
   compressToCavemanSkillMd,
   DEFINITION_ENDPOINT_SLUG,
@@ -707,7 +707,7 @@ async function capabilityScriptRegister(a, db) {
         payload: res.script,
       });
     } catch {
-      // Visual store overlay keeps script registered cleanly
+      // Brain store overlay keeps script registered cleanly
     }
   }
   return { status: 'ok', ...res };
@@ -735,7 +735,7 @@ async function capabilityRepoRegister(a, db) {
         payload: res.repo,
       });
     } catch {
-      // Visual store overlay keeps repository registered cleanly
+      // Brain store overlay keeps repository registered cleanly
     }
   }
   return { status: 'ok', ...res };

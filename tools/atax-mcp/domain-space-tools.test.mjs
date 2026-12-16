@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createHandler as createRuntimeHandler } from './worker.mjs';
 import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
-import { addAttachedCapability, addCustomDomainNode, addCustomEdge, addStickyNote, resetVisualState } from './visual-store.mjs';
+import { addAttachedCapability, addCustomDomainNode, addCustomEdge, addStickyNote, resetBrainState } from './brain-store.mjs';
 import { distance3D, extractTagsFromText, normalizeSlug, projectTagsTo3D, tagSimilarity } from './domain-space-tools.mjs';
 import {
   analyzeSemanticDistortion,
@@ -119,14 +119,14 @@ async function rpc(handler, method, params = {}) {
 
 async function visionsOp(handler, operation, input = {}) {
   const res = await rpc(handler, 'tools/call', {
-    name: 'atax_module_visions',
+    name: 'atax_module_brains',
     arguments: { operation, input },
   });
   return res.result.structuredContent.result;
 }
 
 test('Virtual Brain MCP operations stay inside the 7-endpoint module surface and support full memory/roam/bridge/gap/consolidation lifecycle', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const handler = createTestHandler();
 
   // 1. Public MCP surface remains strictly 7 module endpoints
@@ -134,7 +134,7 @@ test('Virtual Brain MCP operations stay inside the 7-endpoint module surface and
   const publicTools = listed.result.tools.map((t) => t.name);
   assert.equal(publicTools.length, ATAX_MODULES.length);
   assert.equal(publicTools.length, 7);
-  assert.ok(publicTools.includes('atax_module_visions'));
+  assert.ok(publicTools.includes('atax_module_brains'));
 
   // 2. Store memories positioned automatically in 3D via domain_tags (with provenance + overlap detection)
   const m1 = await visionsOp(handler, 'atax_domain_space_memory_store', {
@@ -219,7 +219,7 @@ test('Virtual Brain MCP operations stay inside the 7-endpoint module surface and
   assert.equal(cons.ruleSet.noteType, 'rule_set');
   assert.equal(cons.archivedMemoryIds.length, 2);
 
-  resetVisualState('all');
+  resetBrainState('all');
 });
 
 test('Hybrid CF-native NLP pulls unmapped synonyms & morphological variants together and guards Workers AI quota', async () => {
@@ -290,7 +290,7 @@ test('Hybrid CF-native NLP pulls unmapped synonyms & morphological variants toge
 });
 
 test('Undistorted high-D context_pack and distortion_audit work inside the 7-endpoint MCP surface', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const handler = createTestHandler();
 
   // Public surface MUST stay strictly at 7 endpoints
@@ -305,7 +305,7 @@ test('Undistorted high-D context_pack and distortion_audit work inside the 7-end
   assert.ok(pack.visions.some((v) => v.id === 'vis-3d-space'));
   assert.ok(pack.capabilities.some((c) => c.readableKey === 'canvas-3d-billboard-engine'));
 
-  // 2. Distortion audit operation runs cleanly inside atax_module_visions
+  // 2. Distortion audit operation runs cleanly inside atax_module_brains
   const audit = await visionsOp(handler, 'atax_domain_space_distortion_audit', {
     portal_min_similarity: 0.25,
     portal_min_distance_2d: 150,
@@ -367,11 +367,11 @@ test('Undistorted high-D context_pack and distortion_audit work inside the 7-end
   assert.equal(nestedAudit.parentId, 'vis-3d-space');
   assert.equal(nestedAudit.evaluatedNodes, 2);
 
-  resetVisualState('all');
+  resetBrainState('all');
 });
 
 test('Audit regression fixes: tag hygiene, customDomainNodes, attachedCapabilities, full subtree scoping, memory count consistency, bridge/gap guards, 3D distortion, and telemetry', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
 
   // 1. Tag hygiene: strip trailing punctuation, prevent polysemous account->finance, enforce word boundaries
   assert.equal(normalizeSlug('accounts.'), 'accounts');
@@ -476,15 +476,15 @@ test('Audit regression fixes: tag hygiene, customDomainNodes, attachedCapabiliti
   assert.ok(audit.distortion3D && typeof audit.distortion3D.meanError === 'number');
   assert.ok(Array.isArray(audit.recommendedPositions));
 
-  // 7. atax_domain_space_tags_set persists tags on customDomainNodes in visual_store
+  // 7. atax_domain_space_tags_set persists tags on customDomainNodes in brain_store
   const customTagged = await visionsOp(handler, 'atax_domain_space_tags_set', {
     entity_type: 'vision',
     entity_id: cv1.id,
     domain_tags: ['workflow-automation', 'mcp-tools'],
   });
   assert.equal(customTagged.persisted, true);
-  assert.equal(customTagged.storage, 'visual_store');
+  assert.equal(customTagged.storage, 'brain_store');
   assert.deepEqual(customTagged.domainTags, ['workflow-automation', 'mcp-tools']);
 
-  resetVisualState('all');
+  resetBrainState('all');
 });

@@ -41,7 +41,7 @@ import {
   jumpWorkingBrainViewport,
   reconcileScopeSemanticSpace,
   ejectWorkingBrain,
-} from '../tools/atax-mcp/visual-store.mjs';
+} from '../tools/atax-mcp/brain-store.mjs';
 import { buildCortexContextPush } from '../tools/atax-mcp/preemptive-guidance.mjs';
 import { dispatchDomainSpaceRequest } from './domainSpaceService.ts';
 import { ATAX_MODULES } from '../shared/atax-module-registry.mjs';
@@ -59,10 +59,10 @@ beforeEach(() => {
 
 test('Module registry renames Visions tab label to Brains while keeping fixed 7-endpoint MCP surface', () => {
   assert.equal(ATAX_MODULES.length, 7);
-  const brainsModule = ATAX_MODULES.find((m) => m.id === 'visions');
+  const brainsModule = ATAX_MODULES.find((m) => m.id === 'brains');
   assert.ok(brainsModule);
   assert.equal(brainsModule.label, 'Brains');
-  assert.equal(brainsModule.toolName, 'atax_module_visions');
+  assert.equal(brainsModule.toolName, 'atax_module_brains');
 });
 
 test('64D spatial semantic fabric distorts when a tagged sticky note or vision moves close (without edges)', () => {
@@ -544,7 +544,7 @@ test('Capabilities exist ambiently in semantic space without spawning, connect/b
   );
 });
 
-test('Explicit breaking & restoring of proximity connections works via MCP visual-store and suppresses re-connection', () => {
+test('Explicit breaking & restoring of proximity connections works via MCP Brain store and suppresses re-connection', () => {
   assert.equal(getAutoConnectProximity(), true, 'Auto-connect proximity defaults to ON');
   setAutoConnectProximity(false);
   assert.equal(getAutoConnectProximity(), false);
@@ -720,7 +720,7 @@ test('Working Brain MCP semantic space: creating a Vision immediately binds matc
     // 3. Focal-viewport Working Brain context injection into _cortex.workingBrain
     const jumped = jumpWorkingBrainViewport({ nodeId: dogVision.id, targetId: dogVision.id, query: 'Dog Companion App' }, { workingBrainId: testWorkingBrainId, persist: false });
     const wbViewport = jumped.viewport || getWorkingBrainViewport({ workingBrainId: testWorkingBrainId, persist: false });
-    const cortex = buildCortexContextPush('atax_visual_domain_node_create', { title: 'Dog Companion App' }, {
+    const cortex = buildCortexContextPush('atax_brain_domain_node_create', { title: 'Dog Companion App' }, {
       workingBrain: getWorkingBrain(testWorkingBrainId),
       viewportContext: wbViewport,
       brains: [],

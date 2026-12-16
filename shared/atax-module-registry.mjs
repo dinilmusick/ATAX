@@ -1,13 +1,13 @@
 export const ATAX_MODULES = Object.freeze([
   {
-    id: 'visions',
+    id: 'brains',
     label: 'Brains',
     description: 'Multi-Brain vision graphs, system, goal, task, 64D spatial semantic fabric distortion, proximity ghost wires, capability/workflow auto-suggestions, and graph state operations.',
-    toolName: 'atax_module_visions',
-    toolPrefixes: ['atax_visual_', 'atax_domain_space_', 'atax_context_', 'atax_session_brain_', 'atax_working_brain_'],
+    toolName: 'atax_module_brains',
+    toolPrefixes: ['atax_brain_', 'atax_domain_space_', 'atax_context_', 'atax_session_brain_', 'atax_working_brain_'],
     toolNames: ['atax_query_graph', 'atax_upsert_node', 'atax_request', 'atax_request_commit'],
-    stateTools: ['atax_query_graph', 'atax_visual_state_get'],
-    frontendStatePath: '/api/substrate/visions-goals',
+    stateTools: ['atax_query_graph'],
+    frontendStatePath: '/api/substrate/brains-goals',
   },
   {
     id: 'worksockets',
@@ -52,7 +52,7 @@ export const ATAX_MODULES = Object.freeze([
   {
     id: 'workflows',
     label: 'Workflows',
-    description: 'Visual capability workflow definitions, graphs, and operations.',
+    description: 'Capability workflow definitions, graphs, and operations.',
     toolName: 'atax_module_workflows',
     toolPrefixes: ['atax_workflow_'],
     toolNames: [],
@@ -75,6 +75,9 @@ export const ATAX_MODULES = Object.freeze([
 export const ATAX_EXCLUDED_MCP_TOOLS = Object.freeze([
   'atax_agents_spawn',
   'atax_admin_sweep',
+  // Prevent reintroducing whole-substrate or whole-Brain MCP payloads.
+  'atax_brain_state_get',
+  'atax_brain_definition_get',
 ]);
 
 export function getAtaxModule(id) {

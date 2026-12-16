@@ -15,17 +15,17 @@ import {
   executeStoredTaskWorkflow,
   hasStoredTaskWorkflow,
 } from './taskWorkflowService.ts';
-import * as visualStoreMod from '../tools/atax-mcp/visual-store.mjs';
+import * as brainStoreMod from '../tools/atax-mcp/brain-store.mjs';
 
-const visualStore = visualStoreMod as unknown as {
+const brainStore = brainStoreMod as unknown as {
   addCustomEdge: (edge: Record<string, unknown>) => { id: string };
   addScriptNode: (item: Record<string, unknown>) => { id: string };
   addTaskStep: (item: Record<string, unknown>) => { id: string };
-  getVisualState: () => {
+  getBrainState: () => {
     customEdges: Array<{ id: string; lastStatus?: string; lastPayload?: string }>;
     taskSteps: Array<{ id: string; completed?: boolean; completedBy?: string }>;
   };
-  resetVisualState: (target?: string) => unknown;
+  resetBrainState: (target?: string) => unknown;
 };
 
 function makeSampleTask(overrides: Partial<TaskGraphNodeData> = {}): TaskGraphNodeData {
@@ -367,21 +367,21 @@ test('executeTaskWorkflow halts and pinpoints exact failed step when intra-task 
   assert.match(compiled, /runTaskWorkflow/);
 });
 
-test('executeStoredTaskWorkflow runs persisted task graph for MCP/periodic agents and writes wire traces to visual-store', async () => {
+test('executeStoredTaskWorkflow runs persisted task graph for MCP/periodic agents and writes wire traces to Brain store', async () => {
   const taskId = 'task-agent-stored-1';
   const scopeKey = `visions:task:${taskId}`;
-  visualStore.resetVisualState('all');
+  brainStore.resetBrainState('all');
 
   assert.equal(hasStoredTaskWorkflow(taskId), false);
 
-  const step = visualStore.addTaskStep({
+  const step = brainStore.addTaskStep({
     id: 'step-stored-1',
     taskId,
     scopeKey,
     title: 'Compute summary metric',
     order: 0,
   });
-  const script = visualStore.addScriptNode({
+  const script = brainStore.addScriptNode({
     id: 'script-stored-1',
     scopeKey,
     title: 'Compute 42',
@@ -389,7 +389,7 @@ test('executeStoredTaskWorkflow runs persisted task graph for MCP/periodic agent
     x: 400,
     y: 120,
   });
-  const edge = visualStore.addCustomEdge({
+  const edge = brainStore.addCustomEdge({
     id: 'edge-stored-exec',
     scopeKey,
     source: `task-checklist:${taskId}`,
@@ -416,7 +416,7 @@ test('executeStoredTaskWorkflow runs persisted task graph for MCP/periodic agent
   assert.equal(summary.taskEvalResult?.status, 'pass');
   assert.equal(summary.wireTraceCount, 1);
 
-  const persisted = visualStore.getVisualState();
+  const persisted = brainStore.getBrainState();
   const persistedEdge = persisted.customEdges.find((e) => e.id === edge.id);
   assert.equal(persistedEdge?.lastStatus, 'ok');
   assert.ok(persistedEdge?.lastPayload);
@@ -424,7 +424,7 @@ test('executeStoredTaskWorkflow runs persisted task graph for MCP/periodic agent
   assert.equal(persistedStep?.completed, true);
   assert.equal(persistedStep?.completedBy, 'mcp:test-agent');
 
-  visualStore.resetVisualState('all');
+  brainStore.resetBrainState('all');
 });
 
 test('Code-Mode ScriptNode invokes wired capability endpoints and capability workflows via in-cap:capabilities without leaking raw intermediates', async () => {

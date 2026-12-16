@@ -1,27 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  getVisualState,
-  resetVisualState,
-  setVisualState,
-} from '../tools/atax-mcp/visual-store.mjs';
+  getBrainState,
+  resetBrainState,
+  setBrainState,
+} from '../tools/atax-mcp/brain-store.mjs';
 import {
-  hydrateVisualStateFromSupabase,
-  persistVisualStateToSupabase,
-  resetVisualStateSyncCacheForTests,
+  hydrateBrainStateFromSupabase,
+  persistBrainStateToSupabase,
+  resetBrainStateSyncCacheForTests,
   syncWorkflowRecordsDiffToSupabase,
-  VISUAL_STATE_ROW_SLUG,
-  type VisualSyncLedger,
-} from './visualStateSync.ts';
+  BRAIN_STATE_ROW_SLUG,
+  type BrainSyncLedger,
+} from './brainStateSync.ts';
 
 const TEST_ENV = {
   ATAX_SUPABASE_URL: 'https://vcaerawuwffziufvpbvw.supabase.co',
   ATAX_SUPABASE_SECRET_KEY: 'sb_secret_test_key_0123456789abcdef',
 };
 
-test('hydrateVisualStateFromSupabase pulls remote state into an empty isolate', async () => {
-  resetVisualState('all');
-  resetVisualStateSyncCacheForTests();
+test('hydrateBrainStateFromSupabase pulls remote state into an empty isolate', async () => {
+  resetBrainState('all');
+  resetBrainStateSyncCacheForTests();
 
   const remoteSnapshot = {
     version: 1,
@@ -48,14 +48,14 @@ test('hydrateVisualStateFromSupabase pulls remote state into an empty isolate', 
     ],
   };
 
-  const fakeLedger: VisualSyncLedger = {
+  const fakeLedger: BrainSyncLedger = {
     request: async (path: string) => {
-      assert.match(path, new RegExp(VISUAL_STATE_ROW_SLUG));
+      assert.match(path, new RegExp(BRAIN_STATE_ROW_SLUG));
       return [
         {
-          slug: VISUAL_STATE_ROW_SLUG,
+          slug: BRAIN_STATE_ROW_SLUG,
           updated_at: '2026-12-01T10:00:00.000Z',
-          metadata: { kind: 'atax_visual_substrate_state', version: 1, state: remoteSnapshot },
+          metadata: { kind: 'atax_brain_substrate_state', version: 1, state: remoteSnapshot },
         },
       ];
     },
@@ -64,7 +64,7 @@ test('hydrateVisualStateFromSupabase pulls remote state into an empty isolate', 
     },
   };
 
-  const res = await hydrateVisualStateFromSupabase(TEST_ENV, {
+  const res = await hydrateBrainStateFromSupabase(TEST_ENV, {
     force: true,
     ledgerFactory: async () => fakeLedger,
   });
@@ -72,17 +72,17 @@ test('hydrateVisualStateFromSupabase pulls remote state into an empty isolate', 
   assert.equal(res.source, 'remote');
   assert.equal(res.pushed, false);
 
-  const local = getVisualState();
+  const local = getBrainState();
   assert.equal(local.attachedCapabilities.length, 1);
   assert.equal(local.attachedCapabilities[0].targetId, 'skill-cap:23');
   assert.equal(local.customEdges.length, 1);
 });
 
-test('hydrateVisualStateFromSupabase seeds Supabase when remote row is missing and local store has data', async () => {
-  resetVisualState('all');
-  resetVisualStateSyncCacheForTests();
+test('hydrateBrainStateFromSupabase seeds Supabase when remote row is missing and local store has data', async () => {
+  resetBrainState('all');
+  resetBrainStateSyncCacheForTests();
 
-  setVisualState({
+  setBrainState({
     stickyNotes: [
       {
         id: 'note-seed-1',
@@ -98,7 +98,7 @@ test('hydrateVisualStateFromSupabase seeds Supabase when remote row is missing a
   });
 
   const rpcCalls: Array<{ name: string; params: Record<string, unknown> }> = [];
-  const fakeLedger: VisualSyncLedger = {
+  const fakeLedger: BrainSyncLedger = {
     request: async () => [],
     rpc: async (name: string, params: Record<string, unknown> = {}) => {
       rpcCalls.push({ name, params });
@@ -106,7 +106,7 @@ test('hydrateVisualStateFromSupabase seeds Supabase when remote row is missing a
     },
   };
 
-  const res = await hydrateVisualStateFromSupabase(TEST_ENV, {
+  const res = await hydrateBrainStateFromSupabase(TEST_ENV, {
     force: true,
     ledgerFactory: async () => fakeLedger,
   });
@@ -116,15 +116,15 @@ test('hydrateVisualStateFromSupabase seeds Supabase when remote row is missing a
   assert.equal(rpcCalls.length, 1);
   assert.equal(rpcCalls[0].name, 'atax_mcp_workflow_upsert_v1');
   const payload = rpcCalls[0].params.payload as { slug: string; status: string; metadata: { state: { stickyNotes: Array<{ id: string }> } } };
-  assert.equal(payload.slug, VISUAL_STATE_ROW_SLUG);
+  assert.equal(payload.slug, BRAIN_STATE_ROW_SLUG);
   assert.equal(payload.status, 'archived');
   assert.equal(payload.metadata.state.stickyNotes[0].id, 'note-seed-1');
 });
 
-test('persistVisualStateToSupabase upserts latest visual store snapshot', async () => {
-  resetVisualState('all');
-  resetVisualStateSyncCacheForTests();
-  setVisualState({
+test('persistBrainStateToSupabase upserts latest Brain store snapshot', async () => {
+  resetBrainState('all');
+  resetBrainStateSyncCacheForTests();
+  setBrainState({
     workflows: [
       {
         id: 'wf-1',
@@ -138,7 +138,7 @@ test('persistVisualStateToSupabase upserts latest visual store snapshot', async 
   });
 
   const rpcCalls: Array<{ name: string; params: Record<string, unknown> }> = [];
-  const res = await persistVisualStateToSupabase(TEST_ENV, {
+  const res = await persistBrainStateToSupabase(TEST_ENV, {
     ledgerFactory: async () => ({
       request: async () => [],
       rpc: async (name: string, params: Record<string, unknown> = {}) => {
@@ -152,11 +152,11 @@ test('persistVisualStateToSupabase upserts latest visual store snapshot', async 
   assert.equal(rpcCalls[0].name, 'atax_mcp_workflow_upsert_v1');
 });
 
-test('hydrateVisualStateFromSupabase applies newer empty remote reset over stale local state', async () => {
-  resetVisualState('all');
-  resetVisualStateSyncCacheForTests();
+test('hydrateBrainStateFromSupabase applies newer empty remote reset over stale local state', async () => {
+  resetBrainState('all');
+  resetBrainStateSyncCacheForTests();
 
-  setVisualState({
+  setBrainState({
     stickyNotes: [
       {
         id: 'note-stale-1',
@@ -186,13 +186,13 @@ test('hydrateVisualStateFromSupabase applies newer empty remote reset over stale
     workflows: [],
   };
 
-  const fakeLedger: VisualSyncLedger = {
+  const fakeLedger: BrainSyncLedger = {
     request: async () => [
       {
-        slug: VISUAL_STATE_ROW_SLUG,
+        slug: BRAIN_STATE_ROW_SLUG,
         updated_at: newerResetTs,
         metadata: {
-          kind: 'atax_visual_substrate_state',
+          kind: 'atax_brain_substrate_state',
           version: 1,
           updatedAt: newerResetTs,
           state: emptyRemoteSnapshot,
@@ -204,19 +204,19 @@ test('hydrateVisualStateFromSupabase applies newer empty remote reset over stale
     },
   };
 
-  const res = await hydrateVisualStateFromSupabase(TEST_ENV, {
+  const res = await hydrateBrainStateFromSupabase(TEST_ENV, {
     ledgerFactory: async () => fakeLedger,
   });
   assert.equal(res.hydrated, true);
   assert.equal(res.source, 'remote');
-  assert.equal(getVisualState().stickyNotes.length, 0);
+  assert.equal(getBrainState().stickyNotes.length, 0);
 });
 
 test('syncWorkflowRecordsDiffToSupabase marks removed workflows deleted and upserts added workflows', async () => {
-  resetVisualState('all');
-  resetVisualStateSyncCacheForTests();
+  resetBrainState('all');
+  resetBrainStateSyncCacheForTests();
 
-  setVisualState({
+  setBrainState({
     workflows: [
       {
         id: 'wf-new',
@@ -235,7 +235,7 @@ test('syncWorkflowRecordsDiffToSupabase marks removed workflows deleted and upse
     {
       workflows: [{ id: 'wf-removed', name: 'Old Flow' }],
     },
-    getVisualState() as Record<string, unknown>,
+    getBrainState() as Record<string, unknown>,
     {
       ledgerFactory: async () => ({
         request: async () => [],

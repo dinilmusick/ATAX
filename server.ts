@@ -14,13 +14,13 @@ import {
 import { inspectSupabaseConnection } from './server/supabaseVault.ts';
 import { handleConsentApi, renderConsentPage } from './server/oauthConsent.ts';
 import {
-  hydrateVisualStateFromSupabase,
+  hydrateBrainStateFromSupabase,
   hydrateWorkflowRecordsFromSupabase,
   persistCapabilityToSupabase,
-  persistVisualStateToSupabase,
+  persistBrainStateToSupabase,
   persistWorkflowRecordToSupabase,
   syncWorkflowRecordsDiffToSupabase,
-} from './server/visualStateSync.ts';
+} from './server/brainStateSync.ts';
 import { openControlPlaneLedger } from './tools/atax-mcp/data-api-ledger.mjs';
 import { createHandler as createMcpHandler } from './tools/atax-mcp/worker.mjs';
 import { loadMcpRuntimeConfig } from './tools/atax-mcp/ledger-config.mjs';
@@ -35,14 +35,14 @@ import {
   deleteWorkflowAspectNode,
   deleteWorkflowCapabilityNode,
   deleteWorkflowSubWorkflowNode,
-  getVisualState,
+  getBrainState,
   getWorkflowGraph,
   listWorkflows,
   mergeCapabilitiesWithStore,
-  setVisualState,
+  setBrainState,
   updateCapabilityInStore,
   updateWorkflow,
-} from './tools/atax-mcp/visual-store.mjs';
+} from './tools/atax-mcp/brain-store.mjs';
 import { createSkillService } from './server/skills.ts';
 import {
   comparePrimitiveTypeFields,
@@ -360,7 +360,7 @@ app.get('/api/substrate/systems', (_req, res) => {
   void handleSubstrate(res, () => substrateService.getSystemsGraph(), 'Unable to query systems from Supabase.');
 });
 
-app.get('/api/substrate/visions-goals', (_req, res) => {
+app.get('/api/substrate/brains-goals', (_req, res) => {
   void handleSubstrate(
     res,
     () => substrateService.getVisionsGoalsGraph(),
@@ -368,7 +368,7 @@ app.get('/api/substrate/visions-goals', (_req, res) => {
   );
 });
 
-app.get('/api/substrate/visions', (req, res) => {
+app.get('/api/substrate/brains', (req, res) => {
   void handleSubstrate(
     res,
     async () => {
@@ -382,7 +382,7 @@ app.get('/api/substrate/visions', (req, res) => {
   );
 });
 
-app.delete('/api/substrate/visions/:id', async (req, res) => {
+app.delete('/api/substrate/brains/:id', async (req, res) => {
   const conn = inspectSupabaseConnection(process.env);
   if (!conn.configured) {
     res.status(503).json({ error: conn.error || 'Supabase backend is not connected.' });
@@ -411,7 +411,7 @@ app.delete('/api/substrate/visions/:id', async (req, res) => {
   }
 });
 
-app.delete('/api/substrate/visions', async (req, res) => {
+app.delete('/api/substrate/brains', async (req, res) => {
   const conn = inspectSupabaseConnection(process.env);
   if (!conn.configured) {
     res.status(503).json({ error: conn.error || 'Supabase backend is not connected.' });
@@ -772,7 +772,7 @@ app.get('/api/substrate/skills', (_req, res) => {
 
 app.get('/api/substrate/capabilities', async (_req, res) => {
   const typedEnv = process.env as Record<string, string | undefined>;
-  await hydrateVisualStateFromSupabase(typedEnv);
+  await hydrateBrainStateFromSupabase(typedEnv);
   const conn = inspectSupabaseConnection(process.env);
   if (!conn.configured) {
     res.status(503).json({ error: conn.error || 'Supabase backend is not connected.' });
@@ -794,7 +794,7 @@ app.get('/api/substrate/capabilities', async (_req, res) => {
 app.post('/api/substrate/capabilities', async (req, res) => {
   try {
     const typedEnv = process.env as Record<string, string | undefined>;
-    await hydrateVisualStateFromSupabase(typedEnv);
+    await hydrateBrainStateFromSupabase(typedEnv);
     const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
     if (!body.name || typeof body.name !== 'string' || !body.name.trim()) {
       res.status(400).json({ error: 'Capability name is required.' });
@@ -806,7 +806,7 @@ app.post('/api/substrate/capabilities', async (req, res) => {
       ...(typeof canonical?.id === 'string' ? { id: canonical.id } : {}),
       ...(typeof canonical?.slug === 'string' ? { slug: canonical.slug } : {}),
     });
-    await persistVisualStateToSupabase(typedEnv);
+    await persistBrainStateToSupabase(typedEnv);
     res.status(201).json({ capability: created });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create capability.' });
@@ -816,12 +816,12 @@ app.post('/api/substrate/capabilities', async (req, res) => {
 app.put('/api/substrate/capabilities/:id', async (req, res) => {
   try {
     const typedEnv = process.env as Record<string, string | undefined>;
-    await hydrateVisualStateFromSupabase(typedEnv);
+    await hydrateBrainStateFromSupabase(typedEnv);
     const id = decodeURIComponent(req.params.id);
     const body = req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
     await persistCapabilityToSupabase(typedEnv, 'update', id, body);
     const updated = updateCapabilityInStore(id, body);
-    await persistVisualStateToSupabase(typedEnv);
+    await persistBrainStateToSupabase(typedEnv);
     res.json({ capability: updated });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update capability.' });
@@ -831,11 +831,11 @@ app.put('/api/substrate/capabilities/:id', async (req, res) => {
 app.delete('/api/substrate/capabilities/:id', async (req, res) => {
   try {
     const typedEnv = process.env as Record<string, string | undefined>;
-    await hydrateVisualStateFromSupabase(typedEnv);
+    await hydrateBrainStateFromSupabase(typedEnv);
     const id = decodeURIComponent(req.params.id);
     await persistCapabilityToSupabase(typedEnv, 'delete', id);
     const result = deleteCapabilityFromStore(id);
-    await persistVisualStateToSupabase(typedEnv);
+    await persistBrainStateToSupabase(typedEnv);
     res.json(result);
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to delete capability.' });
@@ -844,7 +844,7 @@ app.delete('/api/substrate/capabilities/:id', async (req, res) => {
 
 app.get('/api/substrate/workflows', async (_req, res) => {
   const typedEnv = process.env as Record<string, string | undefined>;
-  await hydrateVisualStateFromSupabase(typedEnv);
+  await hydrateBrainStateFromSupabase(typedEnv);
   await hydrateWorkflowRecordsFromSupabase(typedEnv);
   const workflows = listWorkflows();
   res.json({ workflows, count: workflows.length });
@@ -853,12 +853,12 @@ app.get('/api/substrate/workflows', async (_req, res) => {
 app.post('/api/substrate/workflows', async (req, res) => {
   try {
     const typedEnv = process.env as Record<string, string | undefined>;
-    await hydrateVisualStateFromSupabase(typedEnv);
+    await hydrateBrainStateFromSupabase(typedEnv);
     await hydrateWorkflowRecordsFromSupabase(typedEnv);
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const workflow = createWorkflow(body);
     await persistWorkflowRecordToSupabase(typedEnv, workflow.id);
-    await persistVisualStateToSupabase(typedEnv);
+    await persistBrainStateToSupabase(typedEnv);
     res.status(201).json({ workflow });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to create workflow.' });
@@ -904,7 +904,7 @@ app.get('/api/substrate/workflows/temporary/:id/runs/:runId/checkpoints/:nodeId/
 app.get('/api/substrate/workflows/:id', async (req, res) => {
   try {
     const typedEnv = process.env as Record<string, string | undefined>;
-    await hydrateVisualStateFromSupabase(typedEnv);
+    await hydrateBrainStateFromSupabase(typedEnv);
     await hydrateWorkflowRecordsFromSupabase(typedEnv);
     const id = decodeURIComponent(req.params.id);
     res.json(getWorkflowGraph(id));
@@ -916,13 +916,13 @@ app.get('/api/substrate/workflows/:id', async (req, res) => {
 app.put('/api/substrate/workflows/:id', async (req, res) => {
   try {
     const typedEnv = process.env as Record<string, string | undefined>;
-    await hydrateVisualStateFromSupabase(typedEnv);
+    await hydrateBrainStateFromSupabase(typedEnv);
     await hydrateWorkflowRecordsFromSupabase(typedEnv);
     const id = decodeURIComponent(req.params.id);
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const workflow = updateWorkflow(id, body);
     await persistWorkflowRecordToSupabase(typedEnv, workflow.id);
-    await persistVisualStateToSupabase(typedEnv);
+    await persistBrainStateToSupabase(typedEnv);
     res.json({ workflow });
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update workflow.' });
@@ -932,12 +932,12 @@ app.put('/api/substrate/workflows/:id', async (req, res) => {
 app.delete('/api/substrate/workflows/:id', async (req, res) => {
   try {
     const typedEnv = process.env as Record<string, string | undefined>;
-    await hydrateVisualStateFromSupabase(typedEnv);
+    await hydrateBrainStateFromSupabase(typedEnv);
     await hydrateWorkflowRecordsFromSupabase(typedEnv);
     const id = decodeURIComponent(req.params.id);
     const result = deleteWorkflow(id);
     await persistWorkflowRecordToSupabase(typedEnv, id, true);
-    await persistVisualStateToSupabase(typedEnv);
+    await persistBrainStateToSupabase(typedEnv);
     res.json(result);
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to delete workflow.' });
@@ -947,7 +947,7 @@ app.delete('/api/substrate/workflows/:id', async (req, res) => {
 app.post('/api/substrate/workflows/:id/nodes', async (req, res) => {
   try {
     const typedEnv = process.env as Record<string, string | undefined>;
-    await hydrateVisualStateFromSupabase(typedEnv);
+    await hydrateBrainStateFromSupabase(typedEnv);
     await hydrateWorkflowRecordsFromSupabase(typedEnv);
     const workflowId = decodeURIComponent(req.params.id);
     const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -955,21 +955,21 @@ app.post('/api/substrate/workflows/:id/nodes', async (req, res) => {
     if (nodeKind === 'capability') {
       const node = addWorkflowCapabilityNode({ ...body, workflowId });
       await persistWorkflowRecordToSupabase(typedEnv, workflowId);
-      await persistVisualStateToSupabase(typedEnv);
+      await persistBrainStateToSupabase(typedEnv);
       res.status(201).json({ nodeKind, node });
       return;
     }
     if (nodeKind === 'aspect') {
       const node = addWorkflowAspectNode({ ...body, workflowId });
       await persistWorkflowRecordToSupabase(typedEnv, workflowId);
-      await persistVisualStateToSupabase(typedEnv);
+      await persistBrainStateToSupabase(typedEnv);
       res.status(201).json({ nodeKind, node });
       return;
     }
     if (nodeKind === 'sub_workflow') {
       const node = addWorkflowSubWorkflowNode({ ...body, workflowId });
       await persistWorkflowRecordToSupabase(typedEnv, workflowId);
-      await persistVisualStateToSupabase(typedEnv);
+      await persistBrainStateToSupabase(typedEnv);
       res.status(201).json({ nodeKind, node });
       return;
     }
@@ -982,7 +982,7 @@ app.post('/api/substrate/workflows/:id/nodes', async (req, res) => {
 app.delete('/api/substrate/workflows/:id/nodes/:nodeId', async (req, res) => {
   try {
     const typedEnv = process.env as Record<string, string | undefined>;
-    await hydrateVisualStateFromSupabase(typedEnv);
+    await hydrateBrainStateFromSupabase(typedEnv);
     await hydrateWorkflowRecordsFromSupabase(typedEnv);
     const workflowId = decodeURIComponent(req.params.id);
     const nodeId = decodeURIComponent(req.params.nodeId);
@@ -990,21 +990,21 @@ app.delete('/api/substrate/workflows/:id/nodes/:nodeId', async (req, res) => {
     if (graph.capabilityNodes.some((n: { id: string }) => n.id === nodeId)) {
       const result = deleteWorkflowCapabilityNode(nodeId);
       await persistWorkflowRecordToSupabase(typedEnv, workflowId);
-      await persistVisualStateToSupabase(typedEnv);
+      await persistBrainStateToSupabase(typedEnv);
       res.json(result);
       return;
     }
     if (graph.aspectNodes.some((n: { id: string }) => n.id === nodeId)) {
       const result = deleteWorkflowAspectNode(nodeId);
       await persistWorkflowRecordToSupabase(typedEnv, workflowId);
-      await persistVisualStateToSupabase(typedEnv);
+      await persistBrainStateToSupabase(typedEnv);
       res.json(result);
       return;
     }
     if (graph.subWorkflowNodes.some((n: { id: string }) => n.id === nodeId)) {
       const result = deleteWorkflowSubWorkflowNode(nodeId);
       await persistWorkflowRecordToSupabase(typedEnv, workflowId);
-      await persistVisualStateToSupabase(typedEnv);
+      await persistBrainStateToSupabase(typedEnv);
       res.json(result);
       return;
     }
@@ -1015,21 +1015,21 @@ app.delete('/api/substrate/workflows/:id/nodes/:nodeId', async (req, res) => {
 });
 
 app.get('/api/substrate/visual-state', async (_req, res) => {
-  await hydrateVisualStateFromSupabase(process.env as Record<string, string | undefined>);
-  res.json(getVisualState());
+  await hydrateBrainStateFromSupabase(process.env as Record<string, string | undefined>);
+  res.json(getBrainState());
 });
 
 app.post('/api/substrate/visual-state', async (req, res) => {
   try {
     const typedEnv = process.env as Record<string, string | undefined>;
-    await hydrateVisualStateFromSupabase(typedEnv);
-    const beforeState = getVisualState();
-    const updated = setVisualState(req.body);
+    await hydrateBrainStateFromSupabase(typedEnv);
+    const beforeState = getBrainState();
+    const updated = setBrainState(req.body);
     await syncWorkflowRecordsDiffToSupabase(typedEnv, beforeState, updated);
-    await persistVisualStateToSupabase(typedEnv);
+    await persistBrainStateToSupabase(typedEnv);
     res.json(updated);
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid visual state update' });
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid Brain state update' });
   }
 });
 
@@ -1080,16 +1080,16 @@ async function handleMcp(req: express.Request, res: express.Response) {
   const webRequest = toWebRequest(req, { pathOverride: path });
 
   try {
-    await hydrateVisualStateFromSupabase(process.env as Record<string, string | undefined>);
-    const beforeUpdatedAt = getVisualState().updatedAt;
+    await hydrateBrainStateFromSupabase(process.env as Record<string, string | undefined>);
+    const beforeUpdatedAt = getBrainState().updatedAt;
     const response = await mcpHandler(webRequest, {
       ...(process.env as Record<string, unknown>),
       __spawnAndRoamAgents: (opts: { maxAgents?: number; maxCyclesPerAgent?: number } = {}) =>
         spawnAndRoamAgents(process.env as Record<string, unknown>, opts),
     } as unknown as Record<string, string>);
-    const afterUpdatedAt = getVisualState().updatedAt;
+    const afterUpdatedAt = getBrainState().updatedAt;
     if (afterUpdatedAt !== beforeUpdatedAt) {
-      await persistVisualStateToSupabase(process.env as Record<string, string | undefined>);
+      await persistBrainStateToSupabase(process.env as Record<string, string | undefined>);
     }
     res.status(response.status);
     response.headers.forEach((v: string, k: string) => res.setHeader(k, v));
@@ -1163,7 +1163,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`ATAX Substrate server listening on http://0.0.0.0:${PORT}`);
-    void hydrateVisualStateFromSupabase(process.env as Record<string, string | undefined>, { force: true });
+    void hydrateBrainStateFromSupabase(process.env as Record<string, string | undefined>, { force: true });
   });
 }
 

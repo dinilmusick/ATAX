@@ -73,7 +73,7 @@ async function ensureTestSession(targetEnv=env, sessionId='worker-test-session')
   const selectionEnv={...targetEnv,MCP_SHARED_SCOPES:'atax:read atax:write atax:verify'};
   const moduleSurface = String(selectionEnv.MCP_TOOL_SURFACE || 'modules').toLowerCase() !== 'legacy';
   const optionsCall = moduleSurface
-    ? { name:'atax_module_visions', arguments:{ operation:'atax_session_brain_options', input:{} } }
+    ? { name:'atax_module_brains', arguments:{ operation:'atax_session_brain_options', input:{} } }
     : { name:'atax_session_brain_options', arguments:{} };
   const optionsResponse = await handler(new Request('https://atax.example/mcp',{
     method:'POST',
@@ -86,7 +86,7 @@ async function ensureTestSession(targetEnv=env, sessionId='worker-test-session')
     ? { working_brain_id: reusable.id }
     : { create:{name:`MCP Worker Test Workspace ${sessionId.slice(-12)}`,description:'Explicit session fixture for isolated worker tests'} };
   const selectionCall = moduleSurface
-    ? { name:'atax_module_visions', arguments:{ operation:'atax_session_brain_select', input:selectionInput } }
+    ? { name:'atax_module_brains', arguments:{ operation:'atax_session_brain_select', input:selectionInput } }
     : { name:'atax_session_brain_select', arguments:selectionInput };
   const response=await handler(new Request('https://atax.example/mcp',{
     method:'POST',
@@ -101,8 +101,8 @@ async function post(method,params={},config={}){
   const targetEnv=config.env||env;
   const sessionId=config.sessionId||'worker-test-session';
   const isBootstrap=method==='tools/call' && (
-    ['atax_session_brain_options','atax_session_brain_select','atax_visual_brain_working_list'].includes(params?.name) ||
-    (params?.name==='atax_module_visions' && ['atax_session_brain_options','atax_session_brain_select','atax_visual_brain_working_list'].includes(params?.arguments?.operation))
+    ['atax_session_brain_options','atax_session_brain_select','atax_brain_working_list'].includes(params?.name) ||
+    (params?.name==='atax_module_brains' && ['atax_session_brain_options','atax_session_brain_select','atax_brain_working_list'].includes(params?.arguments?.operation))
   );
   if(method==='tools/call' && !config.skipSessionBootstrap && !isBootstrap){
     await ensureTestSession(targetEnv,sessionId);
@@ -154,16 +154,16 @@ test('module surface exposes one tool per first-class dashboard tab', async()=>{
   const listed=await post('tools/list',{}, {env:moduleEnv});
   const names=(await listed.json()).result.tools.map((entry)=>entry.name);
   assert.deepEqual(names,[
-    'atax_module_visions','atax_module_worksockets',
+    'atax_module_brains','atax_module_worksockets',
     'atax_module_workers','atax_module_intelligence','atax_module_skills',
     'atax_module_workflows','atax_module_settings',
   ]);
-  const operations=await call('atax_module_visions',{operation:'operations.list'},{env:moduleEnv});
+  const operations=await call('atax_module_brains',{operation:'operations.list'},{env:moduleEnv});
   assert.ok(operations.payload.result.structuredContent.result.operations.some((entry)=>entry.name==='atax_upsert_node'));
   const legacy=await call('atax_query_graph',{}, {env:moduleEnv});
   assert.equal(legacy.payload.result.isError,true);
-  const state=await call('atax_module_visions',{operation:'state.get'},{env:moduleEnv});
-  assert.equal(state.payload.result.structuredContent.result.moduleId,'visions');
+  const state=await call('atax_module_brains',{operation:'state.get'},{env:moduleEnv});
+  assert.equal(state.payload.result.structuredContent.result.moduleId,'brains');
 });
 
 test('tools: list includes pruned dual-modality tools and scope-gates writes',async()=>{
@@ -187,7 +187,7 @@ test('Multi-Brain first-contact instructions and preemptive _guidance envelope a
   const init=await(await post('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:'probe',version:'1'}})).json();
   assert.match(init.result.instructions,/FIRST CONTACT/i);
   assert.match(init.result.instructions,/Working Brain/i);
-  assert.match(init.result.instructions,/atax_visual_brain_viewport_get/i);
+  assert.match(init.result.instructions,/atax_brain_viewport_get/i);
   assert.match(init.result.instructions,/atax_work_socket_delegation_handoff/i);
   const intro=await call('atax_intro_documentation');
   assert.equal(intro.status,200);

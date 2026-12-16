@@ -17,7 +17,7 @@ export const STOCK_CAPABILITY_GROUPS = Object.freeze([
   {
     id: 'stock-brains',
     slug: 'atax-brains',
-    legacyAdapterId: 'visions',
+    legacyAdapterId: 'brains',
     name: 'ATAX Brains & Context',
     description: 'Working Brains, spatial vision graphs, domain spaces, and focal context operations.',
   },
