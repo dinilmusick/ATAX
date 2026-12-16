@@ -165,21 +165,43 @@ function randomId(prefix) {
   return `${prefix}_${hex}`;
 }
 
+const MESSAGE_DELIVERY_ORDER = Object.freeze(['queued', 'dispatched', 'received', 'displayed', 'read']);
+
+function normalizeDeliveryStatus(raw, fallback = 'queued') {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'delivered') return 'received';
+  return MESSAGE_DELIVERY_ORDER.includes(val) ? val : fallback;
+}
+
 function normalizeRemoteMessageRow(row) {
   if (!row) return null;
   const metadata = row.metadata && typeof row.metadata === 'object' ? row.metadata : {};
   const contentFormat = normalizeMessageContentFormat(row.content_format || row.contentFormat, metadata);
   const channelId = row.worker_id || row.workerId;
+  const deliveryStatus = normalizeDeliveryStatus(
+    row.delivery_status || row.deliveryStatus || metadata.deliveryStatus,
+    'queued'
+  );
+  const deliveredAt = row.delivered_at || row.deliveredAt || metadata.deliveredAt || null;
+  const ackAt = row.ack_at || row.ackAt || metadata.ackAt || null;
+  const workerSessionId = row.worker_session_id || row.workerSessionId || metadata.workerSessionId || null;
+  const attempt = Math.max(1, Math.floor(Number(row.delivery_attempt ?? row.attempt ?? metadata.attempt ?? 1) || 1));
   return {
     id: row.id,
+    messageId: row.id,
     workerId: channelId,
     channelId,
+    workerSessionId,
     isGroup: isGroupChannelId(channelId),
     senderType: row.sender_type || row.senderType || 'mcp_agent',
     senderLabel: row.sender_label || row.senderLabel || '',
     body: row.body || '',
     contentFormat,
-    metadata: { ...metadata, contentFormat },
+    deliveryStatus,
+    deliveredAt,
+    ackAt,
+    attempt,
+    metadata: { ...metadata, contentFormat, deliveryStatus, ...(deliveredAt ? { deliveredAt } : {}), ...(ackAt ? { ackAt } : {}), ...(workerSessionId ? { workerSessionId } : {}), attempt },
     createdAt: row.created_at || row.createdAt || null,
     expiresAt: row.expires_at || row.expiresAt || null,
   };
@@ -1309,13 +1331,23 @@ export function createRemoteControlStore(env = {}, fetcher = fetch) {
       const createdAt = new Date(nowMs).toISOString();
       const expiresAt = new Date(nowMs + REMOTE_MESSAGE_TTL_MS).toISOString();
 
+      const initialDeliveryStatus = cleanSenderType === 'device_user' ? 'received' : 'queued';
       const row = {
         id: randomId('msg'),
         worker_id: workerId,
+        worker_session_id: safeMetadata.workerSessionId ? String(safeMetadata.workerSessionId).slice(0, 128) : null,
         sender_type: cleanSenderType,
         sender_label: cleanLabel,
         body: cleanBody,
-        metadata: safeMetadata,
+        delivery_status: initialDeliveryStatus,
+        delivered_at: cleanSenderType === 'device_user' ? createdAt : null,
+        ack_at: cleanSenderType === 'device_user' ? createdAt : null,
+        delivery_attempt: 1,
+        metadata: {
+          ...safeMetadata,
+          deliveryStatus: initialDeliveryStatus,
+          attempt: 1,
+        },
         created_at: createdAt,
         expires_at: expiresAt,
       };
@@ -1389,6 +1421,95 @@ export function createRemoteControlStore(env = {}, fetcher = fetch) {
       const list = Array.isArray(rows) ? rows : [];
       // Return in chronological order (oldest -> newest) for natural chat display
       return list.reverse().map(normalizeRemoteMessageRow);
+    },
+
+    async ackMessageDelivery(workerId, messageId, { status = 'received', workerSessionId = null, attempt = 1, nowMs = Date.now() } = {}) {
+      if (!isValidWorkerId(workerId)) {
+        throw Object.assign(new Error('Invalid workerId'), { status: 400 });
+      }
+      const cleanMsgId = String(messageId || '').trim();
+      if (!cleanMsgId) {
+        throw Object.assign(new Error('messageId is required'), { status: 400 });
+      }
+      const nextStatus = normalizeDeliveryStatus(status, 'received');
+      const ts = new Date(nowMs).toISOString();
+      const nextAttempt = Math.max(1, Math.floor(Number(attempt) || 1));
+      const cleanSession = workerSessionId ? String(workerSessionId).trim().slice(0, 128) : null;
+
+      const advanceStatus = (currentStatus) => {
+        const curIdx = MESSAGE_DELIVERY_ORDER.indexOf(normalizeDeliveryStatus(currentStatus, 'queued'));
+        const nextIdx = MESSAGE_DELIVERY_ORDER.indexOf(nextStatus);
+        return nextIdx >= curIdx ? nextStatus : MESSAGE_DELIVERY_ORDER[curIdx];
+      };
+
+      if (!cfg) {
+        const list = mem.messages.get(workerId) || [];
+        const hit = list.find((m) => m.id === cleanMsgId);
+        if (!hit) throw Object.assign(new Error('Message not found'), { status: 404 });
+        const finalStatus = advanceStatus(hit.delivery_status || hit.metadata?.deliveryStatus);
+        hit.delivery_status = finalStatus;
+        if (cleanSession) hit.worker_session_id = cleanSession;
+        hit.delivery_attempt = Math.max(Number(hit.delivery_attempt || 1), nextAttempt);
+        if (['received', 'displayed', 'read'].includes(finalStatus)) {
+          hit.delivered_at = hit.delivered_at || ts;
+          hit.ack_at = ts;
+        }
+        hit.metadata = {
+          ...(hit.metadata && typeof hit.metadata === 'object' ? hit.metadata : {}),
+          deliveryStatus: finalStatus,
+          ...(hit.delivered_at ? { deliveredAt: hit.delivered_at } : {}),
+          ...(hit.ack_at ? { ackAt: hit.ack_at } : {}),
+          ...(hit.worker_session_id ? { workerSessionId: hit.worker_session_id } : {}),
+          attempt: hit.delivery_attempt,
+        };
+        emitEvent(mem, {
+          table: 'atax_remote_messages',
+          eventType: 'UPDATE',
+          record: hit,
+          commitTimestamp: ts,
+        });
+        return normalizeRemoteMessageRow(hit);
+      }
+
+      const rows = await sbRequest(
+        cfg,
+        fetcher,
+        `atax_remote_messages?id=eq.${encodeURIComponent(cleanMsgId)}&worker_id=eq.${encodeURIComponent(workerId)}&limit=1`
+      );
+      const hit = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+      if (!hit) throw Object.assign(new Error('Message not found'), { status: 404 });
+      const finalStatus = advanceStatus(hit.delivery_status || hit.metadata?.deliveryStatus);
+      const deliveredAt = ['received', 'displayed', 'read'].includes(finalStatus) ? (hit.delivered_at || ts) : hit.delivered_at;
+      const ackAt = ['received', 'displayed', 'read'].includes(finalStatus) ? ts : hit.ack_at;
+      const finalAttempt = Math.max(Number(hit.delivery_attempt || 1), nextAttempt);
+      const finalSession = cleanSession || hit.worker_session_id || null;
+      const nextMeta = {
+        ...(hit.metadata && typeof hit.metadata === 'object' ? hit.metadata : {}),
+        deliveryStatus: finalStatus,
+        ...(deliveredAt ? { deliveredAt } : {}),
+        ...(ackAt ? { ackAt } : {}),
+        ...(finalSession ? { workerSessionId: finalSession } : {}),
+        attempt: finalAttempt,
+      };
+      const updated = await sbRequest(
+        cfg,
+        fetcher,
+        `atax_remote_messages?id=eq.${encodeURIComponent(cleanMsgId)}&worker_id=eq.${encodeURIComponent(workerId)}`,
+        {
+          method: 'PATCH',
+          prefer: 'return=representation',
+          body: {
+            delivery_status: finalStatus,
+            delivered_at: deliveredAt,
+            ack_at: ackAt,
+            worker_session_id: finalSession,
+            delivery_attempt: finalAttempt,
+            metadata: nextMeta,
+          },
+        }
+      );
+      const saved = Array.isArray(updated) && updated.length > 0 ? updated[0] : { ...hit, delivery_status: finalStatus, delivered_at: deliveredAt, ack_at: ackAt, worker_session_id: finalSession, delivery_attempt: finalAttempt, metadata: nextMeta };
+      return normalizeRemoteMessageRow(saved);
     },
 
     async voteOnMessagePoll(
