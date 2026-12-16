@@ -5,13 +5,16 @@
  * Persistence, authorization, and execution are supplied by the server adapters.
  */
 
+import { CAPABILITY_WORKFLOW_ENTITY_KIND } from './capability-workflow-identity-contract.mjs';
+import { STORAGE_VOLUME_NODE_KIND, validateStorageVolumeNode } from './storage-volume-contract.mjs';
+
 export const TEMPORARY_WORKFLOW_RETENTION_MS = 24 * 60 * 60 * 1000;
 export const WORKFLOW_ID_PREFIX = 'w_';
 export const WORKFLOW_RUN_ID_PREFIX = 'r_';
 export const WORKFLOW_CHECKPOINT_ID_PREFIX = 'c_';
 
 export const CAPABILITY_CATEGORIES = Object.freeze(['stock', 'custom']);
-export const WORKFLOW_KINDS = Object.freeze(['temporary', 'saved', 'task']);
+export const WORKFLOW_KINDS = Object.freeze(['temporary', 'saved']);
 export const WORKFLOW_STATUSES = Object.freeze([
   'draft',
   'queued',
@@ -27,6 +30,7 @@ export const WORKFLOW_NODE_KINDS = Object.freeze([
   'branch',
   'script',
   'eval',
+  STORAGE_VOLUME_NODE_KIND,
 ]);
 export const WORKFLOW_PLACEMENT_MODES = Object.freeze([
   'local_only',
@@ -269,8 +273,13 @@ export function createTemporaryWorkflowRecord({
   const createdAt = new Date(nowMs).toISOString();
   return {
     id,
+    entityKind: CAPABILITY_WORKFLOW_ENTITY_KIND,
     kind: 'temporary',
     ownerId,
+    stickyNotes: Array.isArray(definition.stickyNotes) ? [...definition.stickyNotes] : [],
+    annotations: Array.isArray(definition.annotations) ? [...definition.annotations] : [],
+    dependencies: Array.isArray(definition.dependencies) ? [...definition.dependencies] : [],
+    mentionGrants: Array.isArray(definition.mentionGrants) ? [...definition.mentionGrants] : [],
     tags: normalizeWorkflowTags(definition.tags),
     definition,
     revision: 1,
@@ -298,8 +307,13 @@ export function createSavedWorkflowRecord({
   const createdAt = new Date(nowMs).toISOString();
   return {
     id,
+    entityKind: CAPABILITY_WORKFLOW_ENTITY_KIND,
     kind: 'saved',
     ownerId,
+    stickyNotes: Array.isArray(definition.stickyNotes) ? [...definition.stickyNotes] : [],
+    annotations: Array.isArray(definition.annotations) ? [...definition.annotations] : [],
+    dependencies: Array.isArray(definition.dependencies) ? [...definition.dependencies] : [],
+    mentionGrants: Array.isArray(definition.mentionGrants) ? [...definition.mentionGrants] : [],
     slug: slug || definition.slug || null,
     tags: normalizeWorkflowTags(definition.tags),
     definition,
@@ -343,6 +357,11 @@ export function applyWorkflowEdit({
   const nextRevision = (Number.isInteger(workflow.revision) ? workflow.revision : 1) + 1;
   return {
     ...workflow,
+    entityKind: CAPABILITY_WORKFLOW_ENTITY_KIND,
+    ...(patch.stickyNotes !== undefined ? { stickyNotes: Array.isArray(patch.stickyNotes) ? [...patch.stickyNotes] : [] } : {}),
+    ...(patch.annotations !== undefined ? { annotations: Array.isArray(patch.annotations) ? [...patch.annotations] : [] } : {}),
+    ...(patch.dependencies !== undefined ? { dependencies: Array.isArray(patch.dependencies) ? [...patch.dependencies] : [] } : {}),
+    ...(patch.mentionGrants !== undefined ? { mentionGrants: Array.isArray(patch.mentionGrants) ? [...patch.mentionGrants] : [] } : {}),
     definition: nextDef,
     revision: nextRevision,
     updatedAt: new Date(nowMs).toISOString(),
@@ -436,6 +455,13 @@ export function validateWorkflowDefinition(definition, options = {}) {
 
   if (containsEmbeddedCredentials(definition)) {
     errors.push('Workflow definition must not embed raw credentials or secret-bearing configuration.');
+  }
+
+  if (definition.kind === 'task') {
+    errors.push('Workflow kind "task" has been removed; Capability Workflow is the sole executable work entity.');
+  }
+  if ('taskId' in definition || 'task_id' in definition || 'actions' in definition || 'actionList' in definition) {
+    errors.push('Parallel legacy identity or numbered action-list fields (taskId, task_id, actions, actionList) are forbidden in Capability Workflows.');
   }
 
   const rawNodes = Array.isArray(definition.nodes) ? definition.nodes : [];
@@ -568,6 +594,11 @@ export function validateWorkflowDefinition(definition, options = {}) {
       } else if (knownWorkflowsById) {
         const cycleErr = detectSubworkflowCycle(subId, new Set(selfWorkflowId ? [selfWorkflowId] : []), knownWorkflowsById, 1, maxSubworkflowDepth);
         if (cycleErr) errors.push(`Sub-workflow node "${id}": ${cycleErr}`);
+      }
+    } else if (kind === STORAGE_VOLUME_NODE_KIND) {
+      const volValidation = validateStorageVolumeNode(node);
+      if (!volValidation.valid) {
+        errors.push(...volValidation.errors);
       }
     }
   }
@@ -744,95 +775,3 @@ export function buildBoundedExecutionReceipt({
   };
 }
 
-export function adaptLegacyTaskGraphToWorkflow({
-  task,
-  attachedCapabilities = [],
-  scriptNodes = [],
-  evalNodes = [],
-  branchingNodes = [],
-  edges = [],
-}) {
-  const nodes = [];
-  const includedIds = new Set();
-
-  for (const cap of Array.isArray(attachedCapabilities) ? attachedCapabilities : []) {
-    if (!cap || !cap.id) continue;
-    includedIds.add(cap.id);
-    if (cap.kind === 'workflow') {
-      nodes.push({
-        id: cap.id,
-        kind: 'sub_workflow',
-        label: cap.title || cap.slug || cap.id,
-        subWorkflowId: cap.targetId || cap.slug || cap.id,
-      });
-    } else {
-      nodes.push({
-        id: cap.id,
-        kind: 'capability_endpoint',
-        label: cap.title || cap.slug || cap.id,
-        capabilityCategory: cap.capabilityCategory === 'stock' ? 'stock' : 'custom',
-        capabilityId: cap.slug || cap.targetId || cap.id,
-        endpointId: cap.endpointSlug || 'default',
-      });
-    }
-  }
-
-  for (const sc of Array.isArray(scriptNodes) ? scriptNodes : []) {
-    if (!sc || !sc.id) continue;
-    includedIds.add(sc.id);
-    nodes.push({
-      id: sc.id,
-      kind: 'script',
-      label: sc.title || sc.id,
-      code: sc.code || '',
-      language: sc.language || 'javascript',
-    });
-  }
-
-  for (const ev of Array.isArray(evalNodes) ? evalNodes : []) {
-    if (!ev || !ev.id) continue;
-    includedIds.add(ev.id);
-    nodes.push({
-      id: ev.id,
-      kind: 'eval',
-      label: ev.title || 'Task Evaluator Gate',
-      evaluatorScript: ev.evaluatorScript || 'nonempty',
-      expectedValue: ev.expectedValue ?? '',
-    });
-  }
-
-  for (const br of Array.isArray(branchingNodes) ? branchingNodes : []) {
-    if (!br || !br.id) continue;
-    includedIds.add(br.id);
-    nodes.push({
-      id: br.id,
-      kind: 'branch',
-      label: br.title || br.id,
-      branchKind: br.kind || 'single_in_multi_out',
-    });
-  }
-
-  const canonicalEdges = [];
-  for (const edge of Array.isArray(edges) ? edges : []) {
-    if (!edge || !edge.source || !edge.target) continue;
-    if (!includedIds.has(edge.source) || !includedIds.has(edge.target)) continue;
-    if (edge.source === edge.target) continue;
-    canonicalEdges.push({
-      id: edge.id || `${edge.source}->${edge.target}`,
-      source: edge.source,
-      target: edge.target,
-      ...(edge.sourceHandle ? { sourceHandle: edge.sourceHandle } : {}),
-      ...(edge.targetHandle ? { targetHandle: edge.targetHandle } : {}),
-    });
-  }
-
-  return {
-    schemaVersion: 1,
-    kind: 'task',
-    taskId: task?.id || null,
-    name: task?.title || `Task ${task?.id || 'Workflow'}`,
-    description: `Canonical Capability Workflow adapted from Task ${task?.readableKey || task?.id || ''}`.trim(),
-    nodes,
-    edges: canonicalEdges,
-  };
-}
