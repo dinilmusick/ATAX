@@ -414,7 +414,7 @@ const remoteToolNames = {
 
 const remoteDescriptions = {
   atax_compute_remote_machines_list: 'List connected ATAX Remote workers/machines and their online, idle, busy, and capability status.',
-  atax_compute_remote_job_submit: 'Submit a repository build, test, deployment, or command job to a connected ATAX Remote machine.',
+  atax_compute_remote_job_submit: 'Submit a repository build, test, deployment, or command job to a connected ATAX Remote machine. Private Git checkouts automatically use ATAX Vault-brokered /api/local-workers/git-auth; steps run isolated without daemon secrets (to broker a Vault token in-memory to a Remote process, use atax_compute_remote_app_deploy with vaultBindings—never ask the user for tokens).',
   atax_compute_remote_job_status: 'Inspect status, step results, exit code, and streamed logs for an ATAX Remote job.',
   atax_compute_remote_job_cancel: 'Cancel a queued or running job on an ATAX Remote machine.',
   atax_compute_remote_enrollments_list: 'List pending ATAX Remote desktop or Android device enrollment sessions awaiting approval.',
@@ -629,7 +629,7 @@ const remoteManagementTools = [
         vaultBindings: {
           type: 'array',
           maxItems: 16,
-          description: 'Owner-declared ATAX Vault credential bindings brokered on demand to the enrolled ATAX Remote app process in-memory (never persisted to disk or git).',
+          description: 'Owner-declared ATAX Vault credential bindings brokered on demand to the enrolled ATAX Remote app process in-memory (never persisted to disk or git). Use a non-forbidden custom tokenEnvVar (e.g. RELEASE_PUBLISH_PAT; GH_TOKEN, ATAX_*, and SUPABASE_* are rejected by guardrails). Never ask the user to supply or refresh tokens manually.',
           items: { type: 'object' },
         },
         declaredEndpoints: { type: 'array', items: { type: 'object' }, maxItems: 16 },
