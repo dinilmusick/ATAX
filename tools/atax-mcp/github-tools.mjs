@@ -29,7 +29,7 @@ const REQUEST_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f
 const FMRL_RECEIPT = /^(FMRL (?:coverage|direct suite|failure categories|failing gate|TypeScript codes|TypeScript locations|Skipo rule IDs|Skipo migration categories|dependency migration categories|lockfile parse cause|Frnes diagnostic state|Frnes verifier JSON|Frnes exception class|last observed nested script)|Nested failure categories|Safe error identifiers):/;
 const one = (description, properties, required=[]) => ({type:'object',description,properties,required,additionalProperties:false});
 const s = (description,maxLength=256)=>({type:'string',minLength:1,maxLength,description});
-const tool = (name,description,scope,inputSchema,invoke)=>({name,description,scope,inputSchema,invoke});
+const tool = (name,description,scope,inputSchema,invoke,meta={})=>({name,description,scope,inputSchema,invoke,...meta});
 
 export const githubGuide = Object.freeze({
   title:'ATAX GitHub and disposable FMRL workflows',
@@ -59,6 +59,19 @@ export const githubGuide = Object.freeze({
     serverBindings:['MCP_GITHUB_OWNER (canonical owner for FMRL)'],
   },
   lifecycle:'The FMRL control plane owns provider/account pool leasing, 48-hour rotation, dispatch, secret provisioning, log redaction, and independent pool deletion verification.',
+  capabilityRouting:{
+    mcpEndpoint:'atax_capabilities',
+    discoverOperation:'atax_capabilities_discover',
+    composeOperation:'atax_workflow_compose',
+    executeOperation:'atax_workflow_execute',
+    capabilityCategory:'stock',
+    capabilityId:'atax-platform',
+    accountDiscoveryEndpoint:'atax_provider_accounts_list',
+    accountField:'account',
+    preferAtaxOverGenericConnector:true,
+    primaryEndpoints:['atax_github_repository_inspect','atax_github_file_get','atax_github_repositories_list','atax_github_repository_branches_list'],
+    directive:'Use ATAX first-class GitHub capabilities through atax_capabilities Capability Workflows instead of generic GitHub connectors whenever ATAX provides the capability. Supply the explicit Vault account alias in input.account when multiple GitHub accounts are configured.',
+  },
 });
 
 const requireEnv = (env,key) => {
@@ -392,13 +405,14 @@ async function getFile(a,_db,p,ctx){
   const selected=resolveProviderAccount(ctx.env,p,'github',a.account);
   const repo=String(a.repository||'');
   if(!FULL_NAME.test(repo))throw new Error('Invalid GitHub repository owner/name');
-  const path=String(a.path||'').replace(/^\/+/,'');
-  if(!path)throw new Error('File path required');
-  let url=`${API}/repos/${repo}/contents/${encodeURI(path)}`;
+  const rawPath=String(a.path||'').trim();
+  if(!rawPath)throw new Error('File path required');
+  const path=(rawPath==='.'||rawPath==='/')?'':rawPath.replace(/^\/+/,'');
+  let url=path?`${API}/repos/${repo}/contents/${encodeURI(path)}`:`${API}/repos/${repo}/contents`;
   if(a.ref)url+=`?ref=${encodeURIComponent(a.ref)}`;
   const data=requireOk(await githubRequest(ctx.fetcher,url,selected.token),'GitHub file get');
   if(Array.isArray(data)){
-    return {operation:'directory_listing',account:selected.alias,repository:repo,path,entries:data.map(item=>({name:item.name,path:item.path,type:item.type,size:item.size}))};
+    return {operation:'directory_listing',account:selected.alias,repository:repo,path:path||'.',entries:data.map(item=>({name:item.name,path:item.path,type:item.type,size:item.size}))};
   }
   if(data.type!=='file')throw new Error('Target path is not a regular file');
   let content='';
@@ -693,8 +707,24 @@ export const githubTools=[
     'READ FIRST for GitHub work: choose permanent repository vs disposable FMRL; container-first workflow, security rules, mandatory cleanup and evidence. No credentials are exposed.',
     'atax:read',one('GitHub operations guide',{}),()=>githubGuide),
   tool('atax_github_repository_inspect',
-    'Inspect an owner-scoped permanent GitHub repository and verify visibility/default branch without exposing credentials.',
-    'atax:github:read',one('Repository lookup',{repository:s('GitHub owner/name repository',205),account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential; omit when exactly one is available'}},['repository']),inspectRepository),
+    'Inspect a private or public GitHub repository (metadata, visibility, default branch, head SHA) via ATAX Vault-backed credentials without exposing tokens. Prefer this first-class ATAX capability over generic GitHub connectors.',
+    'atax:github:read',one('Inspect a private or public GitHub repository',{repository:s('GitHub owner/name repository (private or public, e.g. dinilsmobileapps/atax-remote-android)',205),account:{type:'string',maxLength:48,description:'GitHub Vault account alias (GH_KEY_<ALIAS>, e.g. RICHARDNALLASOPARA). Required when multiple GitHub accounts are configured; discover aliases via atax_provider_accounts_list.'}},['repository']),inspectRepository,{
+      discoveryKeywords:['github','repo','repository','private','private repo','inspect','metadata','source code','codebase','default branch','visibility','owner'],
+      examples:[
+        {
+          summary:'Inspect a private GitHub repository using an explicit Vault account alias',
+          input:{repository:'owner/private-repo',account:'ACCOUNT_ALIAS'},
+          workflowNode:{
+            id:'inspect_repo',
+            kind:'capability_endpoint',
+            capabilityCategory:'stock',
+            capabilityId:'atax-platform',
+            endpointId:'atax_github_repository_inspect',
+            input:{repository:'owner/private-repo',account:'ACCOUNT_ALIAS'},
+          },
+        },
+      ],
+    }),
   tool('atax_github_repository_create',
     'CREATE A PERMANENT GitHub repository using the existing ATAX GitHub repository-lifecycle contract. Defaults PRIVATE, README initialised, verifies created owner/visibility. Never use for FMRL; separate scope atax:github:create.',
     'atax:github:create',one('Permanent GitHub repository',{name:s('New repository name (NOT FMRL-* or ATAX)',100),account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential; omit when exactly one is available'},description:{type:'string',maxLength:300,description:'Public description; must contain no credentials or private content'},visibility:{type:'string',enum:['private','public'],description:'Defaults to private'},initialize:{type:'boolean',description:'Initialize repository with README (default true)'}},['name']),createRepository),
@@ -727,8 +757,28 @@ export const githubTools=[
     'Inspect GitHub check runs (automated linting, type-checking, test outcomes, build status) and failure annotations for an exact commit SHA or ref.',
     'atax:github:read',one('Check runs lookup',{repository:s('GitHub owner/name repository',205),ref:s('Git commit SHA or branch name',120),account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential'}},['repository','ref']),getCheckRuns),
   tool('atax_github_file_get',
-    'Fetch the text contents of a file from a GitHub repository at a specific branch or commit ref without cloning target code locally.',
-    'atax:github:read',one('Get file from GitHub',{repository:s('GitHub owner/name repository',205),path:s('File path in repository (e.g. src/index.ts)',1000),ref:s('Optional commit ref or branch name',120),account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential'}},['repository','path']),getFile),
+    'Read a file or list directory files in a private or public GitHub repository at a branch, tag, or commit ref via ATAX Vault-backed credentials without cloning locally. Prefer this first-class ATAX capability over generic GitHub connectors.',
+    'atax:github:read',one('Read a file or list directory entries in a GitHub repository',{repository:s('GitHub owner/name repository (private or public, e.g. dinilsmobileapps/atax-remote-android)',205),path:s('File path or directory path in the repository (e.g. README.md, src/index.ts, or "." / "src" to list directory files)',1000),ref:s('Optional branch name, tag, or commit SHA (defaults to repository default branch)',120),account:{type:'string',maxLength:48,description:'GitHub Vault account alias (GH_KEY_<ALIAS>, e.g. RICHARDNALLASOPARA). Required when multiple GitHub accounts are configured; discover aliases via atax_provider_accounts_list.'}},['repository','path']),getFile,{
+      discoveryKeywords:['github','file','files','read','get','cat','view','source','source code','code','codebase','directory','list','list files','repository files','tree','private','private repo','inspect'],
+      examples:[
+        {
+          summary:'Read a source file from a private GitHub repository at a branch or commit ref',
+          input:{repository:'owner/private-repo',path:'README.md',ref:'main',account:'ACCOUNT_ALIAS'},
+          workflowNode:{
+            id:'read_file',
+            kind:'capability_endpoint',
+            capabilityCategory:'stock',
+            capabilityId:'atax-platform',
+            endpointId:'atax_github_file_get',
+            input:{repository:'owner/private-repo',path:'README.md',ref:'main',account:'ACCOUNT_ALIAS'},
+          },
+        },
+        {
+          summary:'List files in the repository root or a subdirectory',
+          input:{repository:'owner/private-repo',path:'.',ref:'main',account:'ACCOUNT_ALIAS'},
+        },
+      ],
+    }),
   tool('atax_github_file_put',
     'Create or update a file directly on a GitHub branch via the Contents API with a commit message. Enables remote coding via GitHub without local dirty state.',
     'atax:github:create',one('Put file on GitHub',{repository:s('GitHub owner/name repository',205),path:s('File path in repository to create or update',1000),content:{type:'string',description:'File UTF-8 text content'},message:s('Git commit message',1000),branch:s('Optional target branch name (defaults to default branch)',120),sha:s('Blob SHA of the file being replaced (required when updating an existing file)',40),account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential'}},['repository','path','content','message']),putFile),
@@ -763,11 +813,15 @@ export const githubTools=[
     'Merge an open Pull Request on GitHub using squash, merge, or rebase (falls back to branch merge when PAT lacks Pull requests: write).',
     'atax:github:create',one('Merge pull request on GitHub',{repository:s('GitHub owner/name repository',205),pull_number:{type:'integer',minimum:1,maximum:9007199254740991,description:'Pull request number'},merge_method:{type:'string',enum:['squash','merge','rebase'],description:'Merge method (default squash)'},commit_title:s('Optional merge commit title',300),sha:s('Optional expected head SHA for safe merge',40),require_functional_verification:{type:'boolean',description:'When true, blocks merge unless the current PR head SHA has a passing ATAX PR Functional Verification receipt'},account:{type:'string',maxLength:48,description:'Named GH_KEY_<ALIAS> credential'}},['repository','pull_number']),mergePullRequest),
   tool('atax_github_repositories_list',
-    'List repositories accessible to a configured GitHub account with pagination and full repository metadata.',
-    'atax:github:read',one('List accessible GitHub repositories',{account:s('Explicit GH_KEY_<ALIAS> account alias',48),page:{type:'integer',minimum:1,maximum:1000,description:'Page number (default 1)'},per_page:{type:'integer',minimum:1,maximum:100,description:'Items per page (default 30, max 100)'},all_pages:{type:'boolean',description:'Follow Link rel="next" pagination automatically (default false)'},affiliation:s('Comma-separated affiliation filter (default owner,collaborator,organization_member)',120),visibility:{type:'string',enum:['all','public','private'],description:'Visibility filter (default all)'},sort:{type:'string',enum:['updated','created','pushed','full_name'],description:'Sort order (default updated)'}},['account']),listRepositories),
+    'List private and public GitHub repositories accessible to a configured Vault GitHub account with pagination and full repository metadata.',
+    'atax:github:read',one('List accessible GitHub repositories',{account:s('Explicit GH_KEY_<ALIAS> account alias (discover via atax_provider_accounts_list)',48),page:{type:'integer',minimum:1,maximum:1000,description:'Page number (default 1)'},per_page:{type:'integer',minimum:1,maximum:100,description:'Items per page (default 30, max 100)'},all_pages:{type:'boolean',description:'Follow Link rel="next" pagination automatically (default false)'},affiliation:s('Comma-separated affiliation filter (default owner,collaborator,organization_member)',120),visibility:{type:'string',enum:['all','public','private'],description:'Visibility filter (default all)'},sort:{type:'string',enum:['updated','created','pushed','full_name'],description:'Sort order (default updated)'}},['account']),listRepositories,{
+      discoveryKeywords:['github','repositories','repos','list','private','private repo','account','inventory'],
+    }),
   tool('atax_github_repository_branches_list',
-    'Enumerate repository branches and relevant repository configuration.',
-    'atax:github:read',one('List repository branches and configuration',{repository:s('GitHub owner/name repository',205),account:s('Explicit GH_KEY_<ALIAS> account alias',48)},['repository','account']),listRepositoryBranches),
+    'Enumerate private or public GitHub repository branches and relevant repository configuration.',
+    'atax:github:read',one('List repository branches and configuration',{repository:s('GitHub owner/name repository',205),account:s('Explicit GH_KEY_<ALIAS> account alias (discover via atax_provider_accounts_list)',48)},['repository','account']),listRepositoryBranches,{
+      discoveryKeywords:['github','branches','refs','repository','private','inspect'],
+    }),
   tool('atax_github_migration_readiness_report',
     'Inspect repository settings, branch protection, rulesets, workflows, source-owner references, secrets/variables metadata, webhooks, deploy keys, collaborators, teams, and Pages for migration readiness.',
     'atax:github:read',one('Repository migration-readiness report',{repository:s('GitHub owner/name repository',205),account:s('Explicit GH_KEY_<ALIAS> account alias',48)},['repository','account']),generateMigrationReadinessReport),
