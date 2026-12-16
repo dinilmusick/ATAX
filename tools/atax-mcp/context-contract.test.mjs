@@ -1,4 +1,4 @@
-import { createWorkingBrain, resetVisualState } from './brain-store.mjs';
+import { createWorkingBrain, resetBrainState } from './brain-store.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -67,7 +67,7 @@ test('MCP context operations execute live registration, retrieval, and delegated
   const invalid = await get.invoke({}, null, principal, { env });
   assert.equal(invalid.isError, true);
 
-  resetVisualState('all');
+  resetBrainState('all');
   const contractWb = createWorkingBrain({ name: 'Contract Workspace', description: 'Context contract test workspace' }).workingBrain;
   const capture = await register.invoke(
     { action_name: 'test_action', action_result: { ok: true, count: 3 }, semantic_tags: ['cloudflare', 'concurrency'], working_brain_id: contractWb.id },
