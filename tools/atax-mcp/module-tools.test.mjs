@@ -44,11 +44,18 @@ test('state.get is built into every module and reports source availability', asy
   assert.deepEqual(state.data.atax_query_graph.data, { nodes: [] });
 });
 
-test('agent spawning and autonomous sweep are excluded from every module', async () => {
+test('agent spawning, autonomous sweep, and whole-Brain dump tools are excluded from every module', async () => {
   assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_agents_spawn'));
   assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_admin_sweep'));
+  assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_visual_state_get'));
+  assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_visual_brain_definition_get'));
   const generated = createModuleTools({
-    tools: [tool('atax_agents_spawn'), tool('atax_admin_sweep'), tool('atax_visual_state_get')],
+    tools: [
+      tool('atax_agents_spawn'),
+      tool('atax_admin_sweep'),
+      tool('atax_visual_state_get'),
+      tool('atax_visual_brain_definition_get'),
+    ],
     invokeTool: async () => ({}),
     canUseScope: () => true,
   });
@@ -57,6 +64,8 @@ test('agent spawning and autonomous sweep are excluded from every module', async
     const names = result.operations.map((operation) => operation.name);
     assert.ok(!names.includes('atax_agents_spawn'));
     assert.ok(!names.includes('atax_admin_sweep'));
+    assert.ok(!names.includes('atax_visual_state_get'));
+    assert.ok(!names.includes('atax_visual_brain_definition_get'));
   }
 });
 
