@@ -57,7 +57,7 @@ ATAX strictly separates GitHub into three independent execution planes:
 
 ## Standard FMRL Workflow
 
-1. **Wake Second Brain**: Call `atax_module_visions` → `atax_domain_space_wake` with the target repo/task to load guardrails, recent failure diagnostics, and relevant capabilities.
+1. **Wake Second Brain**: Call `atax_module_brains` → `atax_domain_space_wake` with the target repo/task to load guardrails, recent failure diagnostics, and relevant capabilities.
 2. **Plan Workload-Aware Workspace**: Call `atax_module_skills` → `atax_capability_fmrl_plan` with `{ repository, branch, ref, visibility, workload_type }` to inspect connected online local workers and select quota-rotated accounts across all planes.
 3. **Execute on the Optimal Plane**:
    - Standard file edits/commits: `atax_github_branch_create` + `atax_github_file_patch` / `atax_github_file_put_gitdata`.
