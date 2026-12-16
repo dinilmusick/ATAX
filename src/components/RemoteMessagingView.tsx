@@ -362,9 +362,8 @@ export function RemoteMessagingView({
   const [browserPaneOpen, setBrowserPaneOpen] = useState(Boolean(initialBrowserSessionId));
   const [browserSessionCounts, setBrowserSessionCounts] = useState<{
     total: number;
-    scoped: number;
-    intervention: number;
-  }>({ total: 0, scoped: 0, intervention: 0 });
+    matchingWorker: number;
+  }>({ total: 0, matchingWorker: 0 });
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -1489,13 +1488,13 @@ export function RemoteMessagingView({
                   >
                     <Globe className="w-3.5 h-3.5" />
                     <span>Browser</span>
-                    {browserSessionCounts.intervention > 0 ? (
-                      <span className="px-1 py-0.2 rounded-xs bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[10px]">
-                        {browserSessionCounts.intervention}
-                      </span>
-                    ) : browserSessionCounts.scoped > 0 ? (
+                    {browserSessionCounts.matchingWorker > 0 ? (
                       <span className="px-1 py-0.2 rounded-xs bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-[10px]">
-                        {browserSessionCounts.scoped}
+                        {browserSessionCounts.matchingWorker}
+                      </span>
+                    ) : browserSessionCounts.total > 0 ? (
+                      <span className="px-1 py-0.2 rounded-xs bg-slate-500/20 border border-slate-400/40 text-slate-300 text-[10px]">
+                        {browserSessionCounts.total}
                       </span>
                     ) : null}
                   </button>
