@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createHandler as createRuntimeHandler } from './worker.mjs';
-import { getVisualState, resetVisualState } from './visual-store.mjs';
+import { getVisualState, resetVisualState } from './brain-store.mjs';
 
 const token = 'test-visual-agent-token-123456';
 const tokenSha = createHash('sha256').update(token).digest('hex');
@@ -143,7 +143,7 @@ async function post(method, params = {}, config = {}) {
   if (
     !config.skipSessionBootstrap &&
     (method === 'tools/call' || method === 'resources/read' || method === 'prompts/get') &&
-    !(method === 'tools/call' && ['atax_session_brain_options', 'atax_session_brain_select', 'atax_visual_brain_working_list'].includes(params?.name))
+    !(method === 'tools/call' && ['atax_session_brain_options', 'atax_session_brain_select', 'atax_brain_brain_working_list'].includes(params?.name))
   ) {
     await ensureSessionSelected(handler, config.env || env, sessionId);
   }
@@ -161,40 +161,40 @@ test('visual MCP tools are registered in tools/list with proper schemas and scop
   const toolNames = new Set(tools.map((t) => t.name));
 
   const expectedVisualTools = [
-    'atax_visual_graph_inspect',
-    'atax_visual_branching_node_create',
-    'atax_visual_branching_node_update',
-    'atax_visual_branching_node_delete',
-    'atax_visual_sticky_note_create',
-    'atax_visual_sticky_note_update',
-    'atax_visual_sticky_note_delete',
-    'atax_visual_group_box_create',
-    'atax_visual_group_box_update',
-    'atax_visual_group_box_delete',
-    'atax_visual_edge_create',
-    'atax_visual_edge_delete',
-    'atax_visual_edge_list',
-    'atax_visual_node_position_set',
-    'atax_visual_node_position_reset',
-    'atax_visual_node_color_set',
-    'atax_visual_deadline_set',
-    'atax_visual_domain_node_create',
-    'atax_visual_domain_node_update',
-    'atax_visual_domain_node_delete',
-    'atax_visual_node_ports_get',
-    'atax_visual_node_ports_set',
-    'atax_visual_variable_list',
-    'atax_visual_variable_create',
-    'atax_visual_variable_update',
-    'atax_visual_variable_delete',
-    'atax_visual_field_break_create',
-    'atax_visual_field_break_update',
-    'atax_visual_field_break_delete',
-    'atax_visual_eval_node_create',
-    'atax_visual_eval_node_update',
-    'atax_visual_eval_node_delete',
-    'atax_visual_attached_capability_create',
-    'atax_visual_attached_capability_delete',
+    'atax_brain_graph_inspect',
+    'atax_brain_branching_node_create',
+    'atax_brain_branching_node_update',
+    'atax_brain_branching_node_delete',
+    'atax_brain_sticky_note_create',
+    'atax_brain_sticky_note_update',
+    'atax_brain_sticky_note_delete',
+    'atax_brain_group_box_create',
+    'atax_brain_group_box_update',
+    'atax_brain_group_box_delete',
+    'atax_brain_edge_create',
+    'atax_brain_edge_delete',
+    'atax_brain_edge_list',
+    'atax_brain_node_position_set',
+    'atax_brain_node_position_reset',
+    'atax_brain_node_color_set',
+    'atax_brain_deadline_set',
+    'atax_brain_domain_node_create',
+    'atax_brain_domain_node_update',
+    'atax_brain_domain_node_delete',
+    'atax_brain_node_ports_get',
+    'atax_brain_node_ports_set',
+    'atax_brain_variable_list',
+    'atax_brain_variable_create',
+    'atax_brain_variable_update',
+    'atax_brain_variable_delete',
+    'atax_brain_field_break_create',
+    'atax_brain_field_break_update',
+    'atax_brain_field_break_delete',
+    'atax_brain_eval_node_create',
+    'atax_brain_eval_node_update',
+    'atax_brain_eval_node_delete',
+    'atax_brain_attached_capability_create',
+    'atax_brain_attached_capability_delete',
     'atax_workflow_list',
     'atax_workflow_get',
     'atax_workflow_create',
@@ -206,27 +206,27 @@ test('visual MCP tools are registered in tools/list with proper schemas and scop
     'atax_workflow_aspect_node_delete',
     'atax_workflow_subworkflow_node_add',
     'atax_workflow_subworkflow_node_delete',
-    'atax_visual_script_node_create',
-    'atax_visual_script_node_update',
-    'atax_visual_script_node_delete',
-    'atax_visual_task_step_create',
-    'atax_visual_task_step_update',
-    'atax_visual_task_step_delete',
-    'atax_visual_state_reset',
+    'atax_brain_script_node_create',
+    'atax_brain_script_node_update',
+    'atax_brain_script_node_delete',
+    'atax_brain_task_step_create',
+    'atax_brain_task_step_update',
+    'atax_brain_task_step_delete',
+    'atax_brain_state_reset',
   ];
 
   for (const name of expectedVisualTools) {
     assert.ok(toolNames.has(name), `Expected ${name} in tools/list`);
   }
-  assert.ok(!toolNames.has('atax_visual_state_get'), 'Whole visual-store retrieval must not be exposed over MCP');
-  assert.ok(!toolNames.has('atax_visual_brain_definition_get'), 'Whole Brain graph definitions must not be exposed over MCP');
+  assert.ok(!toolNames.has('atax_brain_state_get'), 'Whole visual-store retrieval must not be exposed over MCP');
+  assert.ok(!toolNames.has('atax_brain_brain_definition_get'), 'Whole Brain graph definitions must not be exposed over MCP');
 });
 
 test('visual MCP lifecycle: branching nodes create, update, and delete', async () => {
   resetVisualState('all');
 
   // 1. Create Fan-Out Fork
-  const createFanOut = await callTool('atax_visual_branching_node_create', {
+  const createFanOut = await callTool('atax_brain_branching_node_create', {
     kind: 'fan_out',
     scope_key: 'root',
     x: 400,
@@ -243,7 +243,7 @@ test('visual MCP lifecycle: branching nodes create, update, and delete', async (
   assert.deepEqual(fanOutNode.portLabels, ['Shard A', 'Shard B', 'Shard C']);
 
   // 2. Create Multi-In Selector
-  const createMiso = await callTool('atax_visual_branching_node_create', {
+  const createMiso = await callTool('atax_brain_branching_node_create', {
     kind: 'multi_in_single_out',
     scope_key: 'root',
     x: 800,
@@ -254,7 +254,7 @@ test('visual MCP lifecycle: branching nodes create, update, and delete', async (
   assert.equal(misoNode.kind, 'multi_in_single_out');
 
   // 3. Connect custom flow edge from Fan-Out to Multi-In
-  const connectEdge = await callTool('atax_visual_edge_create', {
+  const connectEdge = await callTool('atax_brain_edge_create', {
     scope_key: 'root',
     source: fanOutNode.id,
     target: misoNode.id,
@@ -268,7 +268,7 @@ test('visual MCP lifecycle: branching nodes create, update, and delete', async (
   assert.equal(edge.target, misoNode.id);
 
   // 4. Update Multi-In Selector
-  const updateRes = await callTool('atax_visual_branching_node_update', {
+  const updateRes = await callTool('atax_brain_branching_node_update', {
     id: misoNode.id,
     title: 'Consensus Funnel',
     rule: 'Majority Vote',
@@ -280,7 +280,7 @@ test('visual MCP lifecycle: branching nodes create, update, and delete', async (
   assert.equal(updateRes.structuredContent.result.node.portCount, 2);
 
   // 5. Delete Fan-Out node -> edge must be cascaded
-  const delRes = await callTool('atax_visual_branching_node_delete', {
+  const delRes = await callTool('atax_brain_branching_node_delete', {
     id: fanOutNode.id,
   });
   assert.equal(delRes.isError, undefined);
@@ -288,7 +288,7 @@ test('visual MCP lifecycle: branching nodes create, update, and delete', async (
   assert.equal(delRes.structuredContent.result.removedEdgesCount, 1);
 
   // Verify custom edges list is now empty for root
-  const edgeList = await callTool('atax_visual_edge_list', { scope_key: 'root' });
+  const edgeList = await callTool('atax_brain_edge_list', { scope_key: 'root' });
   assert.equal(edgeList.structuredContent.result.edges.length, 0);
 });
 
@@ -296,7 +296,7 @@ test('visual MCP lifecycle: sticky notes and grouping boxes', async () => {
   resetVisualState('all');
 
   // Sticky Note
-  const stickyRes = await callTool('atax_visual_sticky_note_create', {
+  const stickyRes = await callTool('atax_brain_sticky_note_create', {
     scope_key: 'systems',
     text: 'Architecture Review Checklist',
     x: 100,
@@ -308,7 +308,7 @@ test('visual MCP lifecycle: sticky notes and grouping boxes', async () => {
   assert.equal(sticky.text, 'Architecture Review Checklist');
   assert.equal(sticky.color, '#BBF7D0');
 
-  const updateSticky = await callTool('atax_visual_sticky_note_update', {
+  const updateSticky = await callTool('atax_brain_sticky_note_update', {
     id: sticky.id,
     text: 'Updated Checklist Content',
     x: 120,
@@ -317,7 +317,7 @@ test('visual MCP lifecycle: sticky notes and grouping boxes', async () => {
   assert.equal(updateSticky.structuredContent.result.stickyNote.x, 120);
 
   // Grouping Box
-  const groupRes = await callTool('atax_visual_group_box_create', {
+  const groupRes = await callTool('atax_brain_group_box_create', {
     scope_key: 'systems',
     title: 'Core Services Group',
     color: '#38BDF8',
@@ -330,17 +330,17 @@ test('visual MCP lifecycle: sticky notes and grouping boxes', async () => {
   const group = groupRes.structuredContent.result.groupBox;
   assert.equal(group.title, 'Core Services Group');
 
-  const updateGroup = await callTool('atax_visual_group_box_update', {
+  const updateGroup = await callTool('atax_brain_group_box_update', {
     id: group.id,
     title: 'Ingestion Cluster',
   });
   assert.equal(updateGroup.structuredContent.result.groupBox.title, 'Ingestion Cluster');
 
   // Deletions
-  const delSticky = await callTool('atax_visual_sticky_note_delete', { id: sticky.id });
+  const delSticky = await callTool('atax_brain_sticky_note_delete', { id: sticky.id });
   assert.equal(delSticky.structuredContent.result.success, true);
 
-  const delGroup = await callTool('atax_visual_group_box_delete', { id: group.id });
+  const delGroup = await callTool('atax_brain_group_box_delete', { id: group.id });
   assert.equal(delGroup.structuredContent.result.success, true);
 });
 
@@ -348,7 +348,7 @@ test('visual MCP layout: positions, node body colors, and deadline overrides', a
   resetVisualState('all');
 
   // Set node position
-  const posRes = await callTool('atax_visual_node_position_set', {
+  const posRes = await callTool('atax_brain_node_position_set', {
     scope_key: 'root',
     node_id: 'vis-1',
     x: 450,
@@ -358,7 +358,7 @@ test('visual MCP layout: positions, node body colors, and deadline overrides', a
   assert.deepEqual(posRes.structuredContent.result.position, { x: 450, y: 320 });
 
   // Set node color preference
-  const colorRes = await callTool('atax_visual_node_color_set', {
+  const colorRes = await callTool('atax_brain_node_color_set', {
     color: '#0B2A30',
     node_id: 'vis-1',
   });
@@ -366,7 +366,7 @@ test('visual MCP layout: positions, node body colors, and deadline overrides', a
   assert.equal(colorRes.structuredContent.result.nodeColors.byNodeId['vis-1'], '#0B2A30');
 
   // Set deadline override (10 hours ago start, 1 minute left -> red)
-  const deadlineRes = await callTool('atax_visual_deadline_set', {
+  const deadlineRes = await callTool('atax_brain_deadline_set', {
     node_id: 'vis-1',
     start_at: new Date(Date.now() - 3600000 * 10).toISOString(),
     deadline_at: new Date(Date.now() + 60000).toISOString(),
@@ -375,7 +375,7 @@ test('visual MCP layout: positions, node body colors, and deadline overrides', a
   assert.equal(deadlineRes.structuredContent.result.highlightLevel, 'red');
 
   // Inspect visual graph for root
-  const inspectRes = await callTool('atax_visual_graph_inspect', { scope_key: 'root' });
+  const inspectRes = await callTool('atax_brain_graph_inspect', { scope_key: 'root' });
   assert.equal(inspectRes.isError, undefined);
   const graph = inspectRes.structuredContent.result;
   assert.equal(graph.scopeKey, 'root');
@@ -386,7 +386,7 @@ test('visual MCP layout: positions, node body colors, and deadline overrides', a
   assert.deepEqual(foundNode.position, { x: 450, y: 320 });
 
   // Reset position
-  const resetPos = await callTool('atax_visual_node_position_reset', {
+  const resetPos = await callTool('atax_brain_node_position_reset', {
     scope_key: 'root',
     node_id: 'vis-1',
   });
@@ -396,7 +396,7 @@ test('visual MCP layout: positions, node body colors, and deadline overrides', a
 test('visual MCP custom domain nodes create, inspect, and delete', async () => {
   resetVisualState('all');
 
-  const domainRes = await callTool('atax_visual_domain_node_create', {
+  const domainRes = await callTool('atax_brain_domain_node_create', {
     scope_key: 'root',
     domain_kind: 'vision',
     title: 'Autonomous Space Observatory',
@@ -409,14 +409,14 @@ test('visual MCP custom domain nodes create, inspect, and delete', async () => {
   assert.equal(node.title, 'Autonomous Space Observatory');
   assert.equal(node.domainKind, 'vision');
 
-  const delDomain = await callTool('atax_visual_domain_node_delete', { id: node.id });
+  const delDomain = await callTool('atax_brain_domain_node_delete', { id: node.id });
   assert.equal(delDomain.structuredContent.result.success, true);
 });
 
 test('visual MCP resources: atax://visual/state and atax://visual/summary', async () => {
   resetVisualState('all');
 
-  await callTool('atax_visual_sticky_note_create', {
+  await callTool('atax_brain_sticky_note_create', {
     scope_key: 'root',
     text: 'Note 1',
     x: 100,
@@ -438,7 +438,7 @@ test('visual MCP resources: atax://visual/state and atax://visual/summary', asyn
 
 test('visual MCP validation: rejects self-loops, invalid kinds, and prototype-polluting keys', async () => {
   // Self-loop edge creation
-  const selfLoop = await callTool('atax_visual_edge_create', {
+  const selfLoop = await callTool('atax_brain_edge_create', {
     scope_key: 'root',
     source: 'same-node',
     target: 'same-node',
@@ -446,7 +446,7 @@ test('visual MCP validation: rejects self-loops, invalid kinds, and prototype-po
   assert.equal(selfLoop.isError, true);
 
   // Invalid branching kind
-  const badKind = await callTool('atax_visual_branching_node_create', {
+  const badKind = await callTool('atax_brain_branching_node_create', {
     kind: 'invalid_kind',
     scope_key: 'root',
     x: 0,
@@ -455,7 +455,7 @@ test('visual MCP validation: rejects self-loops, invalid kinds, and prototype-po
   assert.equal(badKind.isError, true);
 
   // Prototype-polluting node ID rejected
-  const protoNode = await callTool('atax_visual_node_ports_set', {
+  const protoNode = await callTool('atax_brain_node_ports_set', {
     node_id: '__proto__',
     input_type: 'string',
   });
@@ -465,7 +465,7 @@ test('visual MCP validation: rejects self-loops, invalid kinds, and prototype-po
 test('visual MCP domain nodes default string ports, port schemas, variables, field breaks, evals, and attached capabilities', async () => {
   resetVisualState('all');
 
-  const createRes = await callTool('atax_visual_domain_node_create', {
+  const createRes = await callTool('atax_brain_domain_node_create', {
     scope_key: 'visions:root',
     domain_kind: 'task',
     title: 'Pipeline Task',
@@ -479,7 +479,7 @@ test('visual MCP domain nodes default string ports, port schemas, variables, fie
   assert.equal(node.inputFields[0].valueType, 'string');
   assert.equal(node.outputFields[0].valueType, 'string');
 
-  const updRes = await callTool('atax_visual_domain_node_update', {
+  const updRes = await callTool('atax_brain_domain_node_update', {
     id: node.id,
     title: 'Renamed Pipeline Task',
     status: 'completed',
@@ -487,16 +487,16 @@ test('visual MCP domain nodes default string ports, port schemas, variables, fie
   assert.equal(updRes.structuredContent.result.node.title, 'Renamed Pipeline Task');
   assert.equal(updRes.structuredContent.result.node.status, 'completed');
 
-  const portsSet = await callTool('atax_visual_node_ports_set', {
+  const portsSet = await callTool('atax_brain_node_ports_set', {
     node_id: node.id,
     input_type: 'json',
     input_fields: [{ id: 'fld_payload', name: 'payload', valueType: 'json' }],
   });
   assert.equal(portsSet.structuredContent.result.inputType, 'json');
-  const portsGet = await callTool('atax_visual_node_ports_get', { node_id: node.id });
+  const portsGet = await callTool('atax_brain_node_ports_get', { node_id: node.id });
   assert.equal(portsGet.structuredContent.result.inputFields[0].name, 'payload');
 
-  const varRes = await callTool('atax_visual_variable_create', {
+  const varRes = await callTool('atax_brain_variable_create', {
     scope_key: 'visions:root',
     owner_scope: 'vision',
     owner_id: 'root',
@@ -507,11 +507,11 @@ test('visual MCP domain nodes default string ports, port schemas, variables, fie
     y: 120,
   });
   const varId = varRes.structuredContent.result.variable.id;
-  await callTool('atax_visual_variable_update', { id: varId, value: '{"branch":"release"}' });
-  const varsList = await callTool('atax_visual_variable_list', { scope_key: 'visions:root' });
+  await callTool('atax_brain_variable_update', { id: varId, value: '{"branch":"release"}' });
+  const varsList = await callTool('atax_brain_variable_list', { scope_key: 'visions:root' });
   assert.equal(varsList.structuredContent.result.count, 1);
 
-  const fbRes = await callTool('atax_visual_field_break_create', {
+  const fbRes = await callTool('atax_brain_field_break_create', {
     scope_key: 'visions:root',
     direction: 'break_output',
     parent_type: 'json',
@@ -522,7 +522,7 @@ test('visual MCP domain nodes default string ports, port schemas, variables, fie
   });
   const fbId = fbRes.structuredContent.result.fieldBreakNode.id;
 
-  const evalRes = await callTool('atax_visual_eval_node_create', {
+  const evalRes = await callTool('atax_brain_eval_node_create', {
     scope_key: 'visions:root',
     title: 'Branch Guard',
     source_type: 'string',
@@ -531,10 +531,10 @@ test('visual MCP domain nodes default string ports, port schemas, variables, fie
     y: 120,
   });
   const evalId = evalRes.structuredContent.result.evalNode.id;
-  const evalUpd = await callTool('atax_visual_eval_node_update', { id: evalId, last_status: 'pass' });
+  const evalUpd = await callTool('atax_brain_eval_node_update', { id: evalId, last_status: 'pass' });
   assert.equal(evalUpd.structuredContent.result.evalNode.lastStatus, 'pass');
 
-  const attRes = await callTool('atax_visual_attached_capability_create', {
+  const attRes = await callTool('atax_brain_attached_capability_create', {
     scope_key: 'visions:root',
     kind: 'capability',
     target_id: 'cap-git',
@@ -545,17 +545,17 @@ test('visual MCP domain nodes default string ports, port schemas, variables, fie
   });
   const attId = attRes.structuredContent.result.attachedCapability.id;
 
-  const inspect = await callTool('atax_visual_graph_inspect', { scope_key: 'visions:root' });
+  const inspect = await callTool('atax_brain_graph_inspect', { scope_key: 'visions:root' });
   assert.equal(inspect.structuredContent.result.counts.objectVariables, 1);
   assert.equal(inspect.structuredContent.result.counts.fieldBreakNodes, 1);
   assert.equal(inspect.structuredContent.result.counts.evalNodes, 1);
   assert.equal(inspect.structuredContent.result.counts.attachedCapabilities, 1);
 
-  await callTool('atax_visual_attached_capability_delete', { id: attId });
-  await callTool('atax_visual_eval_node_delete', { id: evalId });
-  await callTool('atax_visual_field_break_delete', { id: fbId });
-  await callTool('atax_visual_variable_delete', { id: varId });
-  await callTool('atax_visual_domain_node_delete', { id: node.id });
+  await callTool('atax_brain_attached_capability_delete', { id: attId });
+  await callTool('atax_brain_eval_node_delete', { id: evalId });
+  await callTool('atax_brain_field_break_delete', { id: fbId });
+  await callTool('atax_brain_variable_delete', { id: varId });
+  await callTool('atax_brain_domain_node_delete', { id: node.id });
   resetVisualState('all');
 });
 
@@ -636,7 +636,7 @@ test('visual MCP ScriptNode (<=200L, no imports), TaskStep checklist CRUD, and t
 
   // Reject >200 lines
   const tooLong = Array.from({ length: 201 }, (_, i) => `const line${i} = ${i};`).join('\n');
-  const longRes = await callTool('atax_visual_script_node_create', {
+  const longRes = await callTool('atax_brain_script_node_create', {
     scope_key: scopeKey,
     title: 'Too Long',
     code: tooLong,
@@ -646,7 +646,7 @@ test('visual MCP ScriptNode (<=200L, no imports), TaskStep checklist CRUD, and t
   assert.equal(longRes.isError, true);
 
   // Reject imports
-  const importRes = await callTool('atax_visual_script_node_create', {
+  const importRes = await callTool('atax_brain_script_node_create', {
     scope_key: scopeKey,
     title: 'Import Script',
     code: `import path from 'node:path';\nreturn path.sep;`,
@@ -656,7 +656,7 @@ test('visual MCP ScriptNode (<=200L, no imports), TaskStep checklist CRUD, and t
   assert.equal(importRes.isError, true);
 
   // Valid standalone script <= 200 lines
-  const snCreate = await callTool('atax_visual_script_node_create', {
+  const snCreate = await callTool('atax_brain_script_node_create', {
     scope_key: scopeKey,
     title: 'Filter Open Items',
     code: `const items = [1, 2, 3];\nreturn items.length;`,
@@ -666,7 +666,7 @@ test('visual MCP ScriptNode (<=200L, no imports), TaskStep checklist CRUD, and t
   assert.equal(snCreate.structuredContent.result.success, true);
   const scriptId = snCreate.structuredContent.result.scriptNode.id;
 
-  const stepCreate = await callTool('atax_visual_task_step_create', {
+  const stepCreate = await callTool('atax_brain_task_step_create', {
     task_id: 'task-1',
     title: 'Run quick JS verification step',
     capability_slugs: ['atax-js-sandbox'],
@@ -676,7 +676,7 @@ test('visual MCP ScriptNode (<=200L, no imports), TaskStep checklist CRUD, and t
   assert.equal(stepCreate.structuredContent.result.success, true);
   const stepId = stepCreate.structuredContent.result.taskStep.id;
 
-  const stepDone = await callTool('atax_visual_task_step_update', {
+  const stepDone = await callTool('atax_brain_task_step_update', {
     id: stepId,
     completed: true,
     completed_by: 'agent-1',
@@ -685,7 +685,7 @@ test('visual MCP ScriptNode (<=200L, no imports), TaskStep checklist CRUD, and t
   assert.equal(stepDone.structuredContent.result.taskStep.completedBy, 'agent-1');
   assert.ok(stepDone.structuredContent.result.taskStep.completedAt);
 
-  const inspect = await callTool('atax_visual_graph_inspect', { scope_key: scopeKey });
+  const inspect = await callTool('atax_brain_graph_inspect', { scope_key: scopeKey });
   const result = inspect.structuredContent.result;
   assert.equal(result.parentTask.id, 'task-1');
   // Task internal graph never injects an inner task domain node
@@ -693,11 +693,11 @@ test('visual MCP ScriptNode (<=200L, no imports), TaskStep checklist CRUD, and t
   assert.equal(result.scriptNodes.length, 1);
   assert.equal(result.taskSteps.length, 1);
 
-  await callTool('atax_visual_script_node_delete', { id: scriptId });
-  const inspectAfterScriptDel = await callTool('atax_visual_graph_inspect', { scope_key: scopeKey });
+  await callTool('atax_brain_script_node_delete', { id: scriptId });
+  const inspectAfterScriptDel = await callTool('atax_brain_graph_inspect', { scope_key: scopeKey });
   assert.deepEqual(inspectAfterScriptDel.structuredContent.result.taskSteps[0].scriptNodeIds, []);
 
-  await callTool('atax_visual_task_step_delete', { id: stepId });
+  await callTool('atax_brain_task_step_delete', { id: stepId });
   resetVisualState('all');
 });
 
@@ -791,7 +791,7 @@ test('visual MCP workflows persist to and hydrate from Supabase RPCs across cold
   await callCold('atax_workflow_delete', { id: wfId });
   assert.equal(persistedRows.get(wfId).metadata.deleted, true);
 
-  // Verify atax_visual_state_reset(target='workflows') also marks workflow rows deleted so they do not resurrect
+  // Verify atax_brain_state_reset(target='workflows') also marks workflow rows deleted so they do not resurrect
   const created2 = await callCold('atax_workflow_create', {
     name: 'Resettable Flow',
     status: 'draft',
@@ -799,7 +799,7 @@ test('visual MCP workflows persist to and hydrate from Supabase RPCs across cold
   const wfId2 = created2.structuredContent.result.workflow.id;
   assert.equal(persistedRows.get(wfId2).metadata.deleted, undefined);
 
-  await callCold('atax_visual_state_reset', { target: 'workflows' });
+  await callCold('atax_brain_state_reset', { target: 'workflows' });
   assert.equal(persistedRows.get(wfId2).metadata.deleted, true);
 
   const listedAfterReset = await callCold('atax_workflow_list', {});
@@ -809,14 +809,14 @@ test('visual MCP workflows persist to and hydrate from Supabase RPCs across cold
 
 test('visual MCP inspect supports systems:root and systems:system:<id> with exact hierarchy parity', async () => {
   resetVisualState('all');
-  const rootRes = await callTool('atax_visual_graph_inspect', { scope_key: 'systems:root' });
+  const rootRes = await callTool('atax_brain_graph_inspect', { scope_key: 'systems:root' });
   assert.equal(rootRes.isError, undefined);
   const rootGraph = rootRes.structuredContent.result;
   assert.equal(rootGraph.domainNodes.length, 1);
   assert.equal(rootGraph.domainNodes[0].id, 'sys-1');
   assert.equal(rootGraph.domainNodes[0].kind, 'system');
 
-  const subRes = await callTool('atax_visual_graph_inspect', { scope_key: 'systems:system:sys-1' });
+  const subRes = await callTool('atax_brain_graph_inspect', { scope_key: 'systems:system:sys-1' });
   assert.equal(subRes.isError, undefined);
   const subGraph = subRes.structuredContent.result;
   assert.equal(subGraph.domainNodes.length, 1);
@@ -828,7 +828,7 @@ test('visual MCP inspect supports systems:root and systems:system:<id> with exac
 test('visual MCP sticky notes support note_type=rule_set with numbered rules and inherited constraints', async () => {
   resetVisualState('all');
 
-  const rootRulesRes = await callTool('atax_visual_sticky_note_create', {
+  const rootRulesRes = await callTool('atax_brain_sticky_note_create', {
     scope_key: 'visions:root',
     note_type: 'rule_set',
     name: 'Global Rules',
@@ -842,7 +842,7 @@ test('visual MCP sticky notes support note_type=rule_set with numbered rules and
   assert.deepEqual(rootSticky.rules, ['Stay within quota', 'Log all actions']);
   assert.equal(rootSticky.text, '1. Stay within quota\n2. Log all actions');
 
-  const goalRulesRes = await callTool('atax_visual_sticky_note_create', {
+  const goalRulesRes = await callTool('atax_brain_sticky_note_create', {
     scope_key: 'visions:goal:goal-1',
     note_type: 'rule_set',
     name: 'Goal Rules',
@@ -855,13 +855,13 @@ test('visual MCP sticky notes support note_type=rule_set with numbered rules and
   const goalSticky = goalRulesRes.structuredContent.result.stickyNote;
   assert.equal(goalSticky.text, '1. Verify output schema');
 
-  const updateRes = await callTool('atax_visual_sticky_note_update', {
+  const updateRes = await callTool('atax_brain_sticky_note_update', {
     id: goalSticky.id,
     rules: ['Verify output schema', 'Emit evidence'],
   });
   assert.equal(updateRes.structuredContent.result.stickyNote.text, '1. Verify output schema\n2. Emit evidence');
 
-  const inspectGoal = await callTool('atax_visual_graph_inspect', { scope_key: 'visions:goal:goal-1' });
+  const inspectGoal = await callTool('atax_brain_graph_inspect', { scope_key: 'visions:goal:goal-1' });
   const constraints = inspectGoal.structuredContent.result.constraints;
   assert.deepEqual(
     constraints.map((c) => c.statement),
