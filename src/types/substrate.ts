@@ -1,5 +1,5 @@
 export type ActiveTab =
-  | 'visions'
+  | 'brains'
   | 'worksockets'
   | 'deployments'
   | 'intelligence'
