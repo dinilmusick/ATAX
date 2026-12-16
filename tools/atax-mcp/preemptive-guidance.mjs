@@ -347,7 +347,7 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null, 
   const workflowHints = [];
   const opLower = String(toolName || '').toLowerCase();
   const operationLower = String(args?.operation || toolName || '').toLowerCase();
-  if (/visual_brain_create|brain_create/.test(operationLower)) {
+  if (/brain_create/.test(operationLower)) {
     workflowHints.push(
       'Brain creation is both semantic architecture and human-readable canvas design. Define scope, create a meaningful Vision, decompose into Goals/Tasks where warranted, add focused sticky notes, labeled group boxes and useful relationships, then inspect the saved Brain definition and canvas before reporting completion.',
     );
