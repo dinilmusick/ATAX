@@ -6,6 +6,7 @@ import {
   Globe,
   Brain,
   MessageSquare,
+  Monitor,
   RefreshCw,
   Server,
   Settings,
@@ -68,33 +69,43 @@ const VALID_TABS: readonly ActiveTab[] = [
 
 function readInitialUrlDeepLink() {
   if (typeof window === 'undefined') {
-    return { tab: 'brains' as ActiveTab, session: null, autolive: null as 'view' | 'interact' | null, providerSessionId: null, startUrl: null };
+    return { tab: 'brains' as ActiveTab | 'local', session: null, autolive: null as 'view' | 'interact' | null, providerSessionId: null, startUrl: null, isRemote: false, remoteWorkerId: null as string | null, remotePlatform: null as string | null, localUiUrl: null as string | null };
   }
   const params = new URLSearchParams(window.location.search);
   const rawParam = params.get('tab');
-  const rawTab = (rawParam === 'visions' ? 'brains' : rawParam) as ActiveTab | null;
+  const isRemote = params.get('mode') === 'remote';
+  const remoteWorkerId = params.get('workerId') || null;
+  const remotePlatform = params.get('platform') || null;
+  const localUiUrl = params.get('localUiUrl') || null;
+  const rawTab = (rawParam === 'visions' ? 'brains' : rawParam) as ActiveTab | 'local' | null;
   const session = params.get('session');
   const rawAuto = params.get('autolive');
   const autolive: 'view' | 'interact' | null =
     rawAuto === 'interact' ? 'interact' : rawAuto === 'view' ? 'view' : null;
-  const tab: ActiveTab =
-    rawTab && VALID_TABS.includes(rawTab)
+  const tab: ActiveTab | 'local' =
+    rawTab && (VALID_TABS.includes(rawTab as ActiveTab) || (rawTab === 'local' && (isRemote || Boolean(localUiUrl))))
       ? rawTab
       : session
         ? 'browser'
-        : 'brains';
+        : isRemote
+          ? 'messages'
+          : 'brains';
   return {
     tab,
     session: session || null,
     autolive,
     providerSessionId: params.get('providerSessionId') || null,
     startUrl: params.get('startUrl') || null,
+    isRemote,
+    remoteWorkerId,
+    remotePlatform,
+    localUiUrl,
   };
 }
 
 function AppContent() {
   const [deepLink] = useState(readInitialUrlDeepLink);
-  const [activeTab, setActiveTab] = useState<ActiveTab>(deepLink.tab);
+  const [activeTab, setActiveTab] = useState<ActiveTab | 'local'>(deepLink.tab);
   const [refreshTick, setRefreshTick] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const handleRefresh = useCallback(() => {
@@ -151,6 +162,17 @@ function AppContent() {
             >
               <Globe className="w-4 h-4" />
             </IconButton>
+            {(deepLink.isRemote || deepLink.localUiUrl) && (
+              <IconButton
+                key="local"
+                label={`This Device${deepLink.remotePlatform ? ` (${deepLink.remotePlatform})` : ''}`}
+                active={activeTab === 'local'}
+                variant="accent"
+                onClick={() => setActiveTab('local')}
+              >
+                <Monitor className="w-4 h-4" />
+              </IconButton>
+            )}
             {ATAX_MODULES.filter((m) => m.id === 'settings').map((module) => {
               const Icon = TAB_ICONS[module.id];
               return (
@@ -217,6 +239,26 @@ function AppContent() {
             refreshTick={refreshTick}
             onLoadingChange={handleLoadingChange}
           />
+        )}
+        {activeTab === 'local' && (
+          <div className="flex-1 min-h-0 flex flex-col gap-3">
+            {deepLink.localUiUrl ? (
+              <iframe
+                title="Local ATAX Remote Controls"
+                src={deepLink.localUiUrl}
+                className="w-full flex-1 min-h-[680px] rounded-sm border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)]"
+              />
+            ) : (
+              <div className="border border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas-panel)] p-6 rounded-sm">
+                <h2 className="font-display text-base font-bold uppercase tracking-wider text-[var(--atax-theme-node-text)] mb-2">
+                  Remote Worker Device
+                </h2>
+                <p className="text-xs font-mono text-[var(--atax-theme-text-muted)]">
+                  Worker ID: {deepLink.remoteWorkerId || 'Active Remote'} · Platform: {deepLink.remotePlatform || 'remote'}
+                </p>
+              </div>
+            )}
+          </div>
         )}
       </main>
     </div>

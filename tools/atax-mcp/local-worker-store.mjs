@@ -174,6 +174,29 @@ function enrichWorkerOnline(row, staleAfterSeconds = null) {
   };
 }
 
+function getDeviceFingerprint(row) {
+  const meta = row?.metadata && typeof row.metadata === 'object' ? row.metadata : {};
+  const fp = meta.deviceFingerprint || meta.machineId || meta.deviceId || row?.deviceFingerprint || row?.machineId || row?.deviceId || '';
+  return String(fp || '').trim().toLowerCase();
+}
+
+function isSamePhysicalDevice(a, b) {
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const fpA = getDeviceFingerprint(a);
+  const fpB = getDeviceFingerprint(b);
+  if (fpA && fpB) return fpA === fpB;
+  const hostA = String(a.hostname || a.device_name || '').trim().toLowerCase();
+  const hostB = String(b.hostname || b.device_name || '').trim().toLowerCase();
+  const platA = String(a.platform || '').trim().toLowerCase();
+  const platB = String(b.platform || '').trim().toLowerCase();
+  const archA = String(a.arch || '').trim().toLowerCase();
+  const archB = String(b.arch || '').trim().toLowerCase();
+  if (!hostA || !hostB || hostA !== hostB) return false;
+  if (platA !== platB) return false;
+  if (archA && archB && archA !== archB) return false;
+  return true;
+}
+
 export function deduplicateWorkers(workers = []) {
   if (!Array.isArray(workers) || workers.length <= 1) return Array.isArray(workers) ? workers : [];
   const byMachine = new Map();
@@ -295,10 +318,36 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
       };
 
       if (!cfg) {
+        for (const [existingId, existingRec] of Array.from(mem.workers.entries())) {
+          if (existingId !== workerId && isSamePhysicalDevice(existingRec, record)) {
+            mem.workers.delete(existingId);
+            emitMemoryEvent(mem, { table: 'atax_local_workers', eventType: 'DELETE', record: { worker_id: existingId } });
+          }
+        }
         mem.workers.set(workerId, record);
         const enriched = enrichWorkerOnline(record);
         emitMemoryEvent(mem, { table: 'atax_local_workers', eventType: 'UPSERT', record: enriched });
         return enriched;
+      }
+      try {
+        const existingWorkers = await sbRequest(
+          cfg,
+          fetcher,
+          'atax_local_workers?select=worker_id,hostname,platform,arch,metadata&limit=200'
+        );
+        if (Array.isArray(existingWorkers)) {
+          for (const existingRec of existingWorkers) {
+            const oldId = String(existingRec?.worker_id || '').trim();
+            if (oldId && oldId !== workerId && isSamePhysicalDevice(existingRec, record)) {
+              await sbRequest(cfg, fetcher, `atax_local_workers?worker_id=eq.${encodeURIComponent(oldId)}`, {
+                method: 'DELETE',
+                prefer: 'return=minimal',
+              }).catch(() => {});
+            }
+          }
+        }
+      } catch {
+        // Non-blocking cleanup: deduplicateWorkers() remains as read-time safeguard
       }
       const rows = await sbRequest(cfg, fetcher, 'atax_local_workers?on_conflict=worker_id', {
         method: 'POST',
@@ -898,6 +947,26 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
       };
 
       if (!cfg) {
+        const supersededWorkerIds = new Set();
+        for (const [oldTokId, oldTok] of mem.tokens.entries()) {
+          if (oldTok.revoked_at) continue;
+          const sameWorkerId = oldTok.worker_id === row.worker_id;
+          const sameDevice = row.hostname
+            && String(oldTok.device_name || '').trim().toLowerCase() === String(row.hostname).trim().toLowerCase()
+            && String(oldTok.platform || '').trim().toLowerCase() === String(row.platform || '').trim().toLowerCase();
+          if (sameWorkerId || sameDevice) {
+            oldTok.revoked_at = ts;
+            mem.tokens.set(oldTokId, oldTok);
+            if (oldTok.worker_id && oldTok.worker_id !== row.worker_id) {
+              supersededWorkerIds.add(oldTok.worker_id);
+            }
+          }
+        }
+        for (const oldWId of supersededWorkerIds) {
+          if (mem.workers.delete(oldWId)) {
+            emitMemoryEvent(mem, { table: 'atax_local_workers', eventType: 'DELETE', record: { worker_id: oldWId } });
+          }
+        }
         mem.tokens.set(tokenId, tokenRow);
         row.status = 'approved';
         row.issued_token = rawToken;
@@ -907,6 +976,43 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
         mem.enrollments.set(row.session_id, row);
         emitMemoryEvent(mem, { table: 'atax_worker_enrollments', eventType: 'UPDATE', record: { ...row } });
       } else {
+        try {
+          const existingTokens = await sbRequest(
+            cfg,
+            fetcher,
+            'atax_local_worker_tokens?select=token_id,worker_id,platform,device_name,revoked_at&revoked_at=is.null&limit=200'
+          );
+          if (Array.isArray(existingTokens)) {
+            const supersededWorkerIds = new Set();
+            for (const oldTok of existingTokens) {
+              const sameWorkerId = oldTok.worker_id === row.worker_id;
+              const sameDevice = row.hostname
+                && String(oldTok.device_name || '').trim().toLowerCase() === String(row.hostname).trim().toLowerCase()
+                && String(oldTok.platform || '').trim().toLowerCase() === String(row.platform || '').trim().toLowerCase();
+              if (sameWorkerId || sameDevice) {
+                await sbRequest(
+                  cfg,
+                  fetcher,
+                  `atax_local_worker_tokens?token_id=eq.${encodeURIComponent(oldTok.token_id)}`,
+                  { method: 'PATCH', prefer: 'return=minimal', body: { revoked_at: ts } }
+                ).catch(() => {});
+                if (oldTok.worker_id && oldTok.worker_id !== row.worker_id) {
+                  supersededWorkerIds.add(oldTok.worker_id);
+                }
+              }
+            }
+            for (const oldWId of supersededWorkerIds) {
+              await sbRequest(
+                cfg,
+                fetcher,
+                `atax_local_workers?worker_id=eq.${encodeURIComponent(oldWId)}`,
+                { method: 'DELETE', prefer: 'return=minimal' }
+              ).catch(() => {});
+            }
+          }
+        } catch {
+          // Non-blocking cleanup
+        }
         await sbRequest(cfg, fetcher, 'atax_local_worker_tokens', {
           method: 'POST',
           prefer: 'return=minimal',
