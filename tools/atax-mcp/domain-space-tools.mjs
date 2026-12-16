@@ -3,7 +3,7 @@
  * MCP Virtual Brain operations for the ATAX 3D Semantic Domain Space.
  *
  * All operations are registered under `atax_domain_space_*` and automatically
- * routed inside `atax_module_visions` (preserving the permanent 8-endpoint MCP surface).
+ * routed inside `atax_module_brains` (preserving the permanent 8-endpoint MCP surface).
  *
  * Zero external dependencies; Cloudflare Workers & Node.js compatible;
  * bit-for-bit identical deterministic 3D projection (`domain-space-proj-v1`) as src/utils/domainSpace.ts.
@@ -29,7 +29,7 @@ import {
   unpromoteStickyNoteGlobalRule,
   updateCustomDomainNode,
   updateStickyNote,
-} from './visual-store.mjs';
+} from './brain-store.mjs';
 import {
   SEMANTIC_PROJECTION_VERSION,
   SEMANTIC_WORLD_RADIUS,
