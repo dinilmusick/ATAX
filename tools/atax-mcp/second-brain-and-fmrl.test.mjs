@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createHandler as createRuntimeHandler } from './worker.mjs';
 import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
-import { resetVisualState } from './visual-store.mjs';
+import { resetVisualState } from './brain-store.mjs';
 import {
   createAccountRotatorState,
   executeWithAccountRotation,
@@ -146,7 +146,7 @@ test('Second-Brain Cortex: wake, guardrails, error-triggered failure memory, and
   assert.equal(listed.result.tools.length, 7);
 
   // Store a guardrail note
-  const guard = await callModule(handler, 'atax_module_visions', 'atax_domain_space_memory_store', {
+  const guard = await callModule(handler, 'atax_module_brains', 'atax_domain_space_memory_store', {
     name: 'FMRL Safety Guardrail',
     note_type: 'guardrail',
     text: '1. Always verify HTTP 404 after FMRL teardown\n2. Prefer external CI before FMRL bridge',
@@ -155,7 +155,7 @@ test('Second-Brain Cortex: wake, guardrails, error-triggered failure memory, and
   assert.equal(guard.memory.noteType, 'guardrail');
 
   // Record an error-triggered episodic diagnostic failure and supersede it with an updated failure
-  const f1 = await callModule(handler, 'atax_module_visions', 'atax_domain_space_record_failure', {
+  const f1 = await callModule(handler, 'atax_module_brains', 'atax_domain_space_record_failure', {
     provider: 'cloudflare',
     operation: 'atax_cloudflare_build_logs_get',
     account_alias: 'DEXTRO1N1LAEVO',
@@ -165,7 +165,7 @@ test('Second-Brain Cortex: wake, guardrails, error-triggered failure memory, and
   });
   assert.equal(f1.sourceRef, 'failure:cloudflare:atax_cloudflare_build_logs_get:DEXTRO1N1LAEVO');
 
-  const f2 = await callModule(handler, 'atax_module_visions', 'atax_domain_space_record_failure', {
+  const f2 = await callModule(handler, 'atax_module_brains', 'atax_domain_space_record_failure', {
     provider: 'cloudflare',
     operation: 'atax_cloudflare_build_logs_get',
     account_alias: 'DEXTRO1N1LAEVO',
@@ -176,7 +176,7 @@ test('Second-Brain Cortex: wake, guardrails, error-triggered failure memory, and
   assert.equal(f2.supersededId, f1.diagnostic.id, 'second failure for same provider+op+account must supersede prior diagnostic');
 
   // Roam the Second Brain cortex via canonical atax_domain_space_roam
-  const wake = await callModule(handler, 'atax_module_visions', 'atax_domain_space_roam', {
+  const wake = await callModule(handler, 'atax_module_brains', 'atax_domain_space_roam', {
     query: 'cloudflare deploy ci build logs',
     domain_tags: ['ci-cd', 'deploy'],
   });
@@ -338,13 +338,13 @@ test('Global Context & Global Rule inline promotion: single source of truth, unc
   assert.equal(listed.result.tools.length, 7);
 
   // 1. Store a normal context note and promote ONLY one highlighted section to Global Context
-  const ctxNote = await callModule(handler, 'atax_module_visions', 'atax_domain_space_memory_store', {
+  const ctxNote = await callModule(handler, 'atax_module_brains', 'atax_domain_space_memory_store', {
     name: 'Deployment Architecture Notes',
     note_type: 'context',
     text: 'Background draft notes. All production Workers deploy automatically from dinilmusick/ATAX main. Local scratchpad text.',
     domain_tags: ['ci-cd', 'deploy'],
   });
-  const promoCtx = await callModule(handler, 'atax_module_visions', 'atax_domain_space_global_promote', {
+  const promoCtx = await callModule(handler, 'atax_module_brains', 'atax_domain_space_global_promote', {
     note_id: ctxNote.memory.id,
     excerpt: 'All production Workers deploy automatically from dinilmusick/ATAX main.',
     label: 'Prod Deploy Source',
@@ -355,7 +355,7 @@ test('Global Context & Global Rule inline promotion: single source of truth, unc
   assert.equal(promoCtx.globalAudit.status, 'clean');
 
   // 2. Store a rule_set note with 2 rules and promote ONLY rule #1 to Global Rules
-  const rs1 = await callModule(handler, 'atax_module_visions', 'atax_domain_space_memory_store', {
+  const rs1 = await callModule(handler, 'atax_module_brains', 'atax_domain_space_memory_store', {
     name: 'CI Policy Rules',
     note_type: 'rule_set',
     text: '1. Always use external CI runners for private repository builds.\n2. Prefer squash merge for feature branches.',
@@ -365,7 +365,7 @@ test('Global Context & Global Rule inline promotion: single source of truth, unc
     ],
     domain_tags: ['ci-cd', 'github-vcs'],
   });
-  const promoRule1 = await callModule(handler, 'atax_module_visions', 'atax_domain_space_global_promote', {
+  const promoRule1 = await callModule(handler, 'atax_module_brains', 'atax_domain_space_global_promote', {
     note_id: rs1.memory.id,
     rule_number: 1,
     label: 'Private CI Policy',
@@ -375,7 +375,7 @@ test('Global Context & Global Rule inline promotion: single source of truth, unc
   assert.equal(promoRule1.ruleHighlight.ruleText, 'Always use external CI runners for private repository builds.');
 
   // 3. Inspect global promotions unconditionally via atax_domain_space_global_inspect
-  const globalState = await callModule(handler, 'atax_module_visions', 'atax_domain_space_global_inspect', {});
+  const globalState = await callModule(handler, 'atax_module_brains', 'atax_domain_space_global_inspect', {});
   assert.equal(globalState.globalContext.length, 1);
   assert.equal(globalState.globalContext[0].sourceNoteId, ctxNote.memory.id);
   assert.equal(globalState.globalRules.length, 1);
@@ -383,14 +383,14 @@ test('Global Context & Global Rule inline promotion: single source of truth, unc
   assert.equal(globalState.audit.status, 'clean');
 
   // 4. Promote a conflicting rule from a second rule_set -> inspect must flag contradiction
-  const rs2 = await callModule(handler, 'atax_module_visions', 'atax_domain_space_memory_store', {
+  const rs2 = await callModule(handler, 'atax_module_brains', 'atax_domain_space_memory_store', {
     name: 'Legacy CI Override',
     note_type: 'rule_set',
     text: '1. Never use external CI runners for private repository builds.',
     rules: ['Never use external CI runners for private repository builds.'],
     domain_tags: ['ci-cd', 'github-vcs'],
   });
-  const promoConflict = await callModule(handler, 'atax_module_visions', 'atax_domain_space_global_promote', {
+  const promoConflict = await callModule(handler, 'atax_module_brains', 'atax_domain_space_global_promote', {
     note_id: rs2.memory.id,
     rule_number: 1,
   });
@@ -399,13 +399,13 @@ test('Global Context & Global Rule inline promotion: single source of truth, unc
   assert.equal(promoConflict.globalAudit.conflicts[0].reason, 'opposite_directive_polarity');
 
   // 5. Inspect global state directly
-  const inspect = await callModule(handler, 'atax_module_visions', 'atax_domain_space_global_inspect', {});
+  const inspect = await callModule(handler, 'atax_module_brains', 'atax_domain_space_global_inspect', {});
   assert.equal(inspect.globalContext.length, 1);
   assert.equal(inspect.globalRules.length, 2);
   assert.equal(inspect.audit.status, 'conflicts_detected');
 
   // 6. Unpromote the conflicting rule -> audit returns to clean
-  const unpromo = await callModule(handler, 'atax_module_visions', 'atax_domain_space_global_promote', {
+  const unpromo = await callModule(handler, 'atax_module_brains', 'atax_domain_space_global_promote', {
     note_id: rs2.memory.id,
     action: 'unpromote',
     rule_number: 1,
@@ -415,14 +415,14 @@ test('Global Context & Global Rule inline promotion: single source of truth, unc
   assert.equal(unpromo.globalAudit.conflictCount, 0);
 
   // 7. Single source of truth: superseding the context note removes its global highlight automatically
-  await callModule(handler, 'atax_module_visions', 'atax_domain_space_memory_store', {
+  await callModule(handler, 'atax_module_brains', 'atax_domain_space_memory_store', {
     name: 'Deployment Architecture Notes v2',
     note_type: 'context',
     text: 'Updated architecture notes.',
     domain_tags: ['ci-cd', 'deploy'],
     supersedes_id: ctxNote.memory.id,
   });
-  const inspectAfterSupersede = await callModule(handler, 'atax_module_visions', 'atax_domain_space_global_inspect', {});
+  const inspectAfterSupersede = await callModule(handler, 'atax_module_brains', 'atax_domain_space_global_inspect', {});
   assert.equal(inspectAfterSupersede.globalContext.length, 0, 'superseded source note must not leak stale global highlights');
   assert.equal(inspectAfterSupersede.globalRules.length, 1);
 
