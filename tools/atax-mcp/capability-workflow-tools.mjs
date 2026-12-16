@@ -57,11 +57,10 @@ export function createCapabilityWorkflowTools(service) {
         {
           definition: { type: 'object', description: 'Canonical workflow definition containing nodes, edges, optional outputNodeId, and policy.' },
           workflow: { type: 'object', description: 'Alias for definition (backward-compatible).' },
-          kind: { type: 'string', enum: ['temporary', 'saved', 'task'], description: 'Workflow lifecycle kind (default: temporary).' },
+          kind: { type: 'string', enum: ['temporary', 'saved'], description: 'Workflow lifecycle kind (default: temporary).' },
           name: text('Optional workflow name', 200),
           description: text('Optional workflow description', 1000),
           tags: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 64 }, description: 'Semantic tags for discovering and reusing this workflow (e.g. ["ci", "macos", "release"])' },
-          task_id: text('Optional durable Task ID when kind is task', 120),
         },
         []
       ),
@@ -78,7 +77,6 @@ export function createCapabilityWorkflowTools(service) {
           name: a.name || null,
           description: a.description ?? null,
           tags: Array.isArray(a.tags) ? a.tags : null,
-          taskId: a.task_id || null,
         });
       }
     ),
@@ -228,7 +226,7 @@ export function createCapabilityWorkflowTools(service) {
       'List and search active temporary workflows and saved workflows owned by the authenticated principal, with optional tag and keyword filtering for reuse.',
       'atax:read',
       schema({
-        kind: { type: 'string', enum: ['temporary', 'saved', 'task'], description: 'Optional filter by workflow kind' },
+        kind: { type: 'string', enum: ['temporary', 'saved'], description: 'Optional filter by workflow kind' },
         tags: { type: 'array', maxItems: 20, items: { type: 'string', minLength: 1, maxLength: 64 }, description: 'Optional tags to match workflows for a specific type of work' },
         query: text('Optional keyword query across workflow name, description, slug, and tags', 160),
         limit: { type: 'integer', minimum: 1, maximum: 200 },
