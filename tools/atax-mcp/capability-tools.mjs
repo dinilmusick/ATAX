@@ -17,7 +17,7 @@ import {
   updateCapabilityInStore,
   upsertCapabilityEndpointInStore,
   getAtaxGitHubAccount,
-} from './visual-store.mjs';
+} from './brain-store.mjs';
 import {
   compressToCavemanSkillMd,
   DEFINITION_ENDPOINT_SLUG,
