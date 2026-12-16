@@ -212,13 +212,14 @@ test('visual MCP tools are registered in tools/list with proper schemas and scop
     'atax_visual_task_step_create',
     'atax_visual_task_step_update',
     'atax_visual_task_step_delete',
-    'atax_visual_state_get',
     'atax_visual_state_reset',
   ];
 
   for (const name of expectedVisualTools) {
     assert.ok(toolNames.has(name), `Expected ${name} in tools/list`);
   }
+  assert.ok(!toolNames.has('atax_visual_state_get'), 'Whole visual-store retrieval must not be exposed over MCP');
+  assert.ok(!toolNames.has('atax_visual_brain_definition_get'), 'Whole Brain graph definitions must not be exposed over MCP');
 });
 
 test('visual MCP lifecycle: branching nodes create, update, and delete', async () => {
@@ -407,9 +408,6 @@ test('visual MCP custom domain nodes create, inspect, and delete', async () => {
   const node = domainRes.structuredContent.result.node;
   assert.equal(node.title, 'Autonomous Space Observatory');
   assert.equal(node.domainKind, 'vision');
-
-  const stateRes = await callTool('atax_visual_state_get', {});
-  assert.equal(stateRes.structuredContent.result.customDomainNodes.length, 1);
 
   const delDomain = await callTool('atax_visual_domain_node_delete', { id: node.id });
   assert.equal(delDomain.structuredContent.result.success, true);
