@@ -34,6 +34,8 @@ import {attachContextRef, createActionContextRef} from './context-contract.mjs';
 import {registerActionContext} from './context-service.mjs';
 import {createModuleTools} from './module-tools.mjs';
 import {createCapabilityWorkflowService} from './capability-workflow-service.mjs';
+import {createDistributedWorkflowDispatcher, defaultWorkflowDispatchStore} from './distributed-workflow-dispatcher.mjs';
+import {createLocalWorkerStore} from './local-worker-store.mjs';
 import {createCapabilityWorkflowTools, WORKFLOW_SURFACE_ALLOWED_TOOLS} from './capability-workflow-tools.mjs';
 import {createConsolidatedTools, CONSOLIDATED_TOOL_NAMES} from './consolidated-tools.mjs';
 import {createWorkingBrainSessionService} from './working-brain-session-service.mjs';
@@ -959,10 +961,15 @@ async function runCall(name,args,principal,env,fetcher,options={}){
     };
   }
 }
+const distributedWorkflowDispatcher = createDistributedWorkflowDispatcher({
+  dispatchStore: defaultWorkflowDispatchStore,
+  localWorkerStore: createLocalWorkerStore({}, fetch),
+});
 const capabilityWorkflowService = createCapabilityWorkflowService({
   getTools: () => TOOLS,
   invokeTool: runCall,
   canUseScope: (principal, scope) => allowedScope(principal, scope),
+  dispatcher: distributedWorkflowDispatcher,
 });
 const CAPABILITY_WORKFLOW_TOOLS = createCapabilityWorkflowTools(capabilityWorkflowService);
 for (const wfTool of CAPABILITY_WORKFLOW_TOOLS) {
