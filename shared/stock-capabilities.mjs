@@ -61,9 +61,43 @@ export const STOCK_CAPABILITY_GROUPS = Object.freeze([
     slug: 'atax-platform',
     legacyAdapterId: 'settings',
     name: 'ATAX Platform Integrations',
-    description: 'Provider accounts, GitHub, Supabase, Vercel, Neon, Gmail, browser, and theme integrations.',
+    description: 'First-class provider integrations including private/public GitHub repository inspection, file reading/listing, branches, PRs, Vault provider accounts, Supabase, Vercel, Cloudflare, Neon, Gmail, browser, and themes.',
   },
 ]);
+
+export function buildCapabilityDiscoveryExecutionContract() {
+  return {
+    mode: 'capability_workflow_only',
+    mcpEndpoint: 'atax_capabilities',
+    discoverOperation: 'atax_capabilities_discover',
+    composeOperation: 'atax_workflow_compose',
+    validateOperation: 'atax_workflow_validate',
+    executeOperation: 'atax_workflow_execute',
+    nodeKind: 'capability_endpoint',
+    accountDiscovery: {
+      capabilityCategory: 'stock',
+      capabilityId: 'atax-platform',
+      endpointId: 'atax_provider_accounts_list',
+      alternativeEndpointId: 'atax_accounts_list',
+      accountField: 'account',
+      multiAccountRule: 'required_when_multiple_accounts_configured',
+    },
+    connectorPolicy: {
+      preferAtaxCapabilitiesOverGenericConnectors: true,
+      providers: ['github', 'cloudflare', 'supabase', 'vercel', 'neon', 'gmail'],
+      directive:
+        'Use ATAX first-class capabilities through atax_capabilities Capability Workflows rather than generic external connectors (such as generic GitHub connectors) whenever ATAX provides the capability. ATAX brokers Vault-backed private repository and multi-account credentials server-side.',
+    },
+    workflowNodeTemplate: {
+      id: '<step_id>',
+      kind: 'capability_endpoint',
+      capabilityCategory: 'stock',
+      capabilityId: '<capability.slug>',
+      endpointId: '<endpoint.id>',
+      input: {},
+    },
+  };
+}
 
 function matchesLegacyAdapter(adapter, toolName) {
   return adapter.toolNames.includes(toolName) || adapter.toolPrefixes.some((prefix) => toolName.startsWith(prefix));
@@ -78,7 +112,73 @@ function inferSideEffect(tool) {
   return 'read';
 }
 
+export function inferProviderForTool(toolName = '') {
+  const lower = String(toolName || '').toLowerCase();
+  if (lower.startsWith('atax_github_') || lower.startsWith('atax_fmrl_')) return 'github';
+  if (lower.startsWith('atax_cloudflare_')) return 'cloudflare';
+  if (lower.startsWith('atax_supabase_')) return 'supabase';
+  if (lower.startsWith('atax_vercel_')) return 'vercel';
+  if (lower.startsWith('atax_gmail_')) return 'gmail';
+  if (lower.startsWith('atax_neon_')) return 'neon';
+  return null;
+}
+
+export function buildEndpointAccountRouting(tool) {
+  const props = tool?.inputSchema?.properties && typeof tool.inputSchema.properties === 'object'
+    ? tool.inputSchema.properties
+    : {};
+  const required = Array.isArray(tool?.inputSchema?.required) ? tool.inputSchema.required : [];
+  const provider = inferProviderForTool(tool?.name || tool?.id);
+  const hasAccount = Object.prototype.hasOwnProperty.call(props, 'account');
+  const hasTransferAccounts =
+    Object.prototype.hasOwnProperty.call(props, 'source_account') &&
+    Object.prototype.hasOwnProperty.call(props, 'destination_account');
+
+  if (!hasAccount && !hasTransferAccounts) return null;
+
+  const discoverAccountsEndpoint = {
+    capabilityCategory: 'stock',
+    capabilityId: 'atax-platform',
+    endpointId: 'atax_provider_accounts_list',
+  };
+
+  if (hasTransferAccounts) {
+    return {
+      provider: provider || 'provider',
+      fields: ['source_account', 'destination_account'],
+      required: true,
+      requiredWhenMultipleAccounts: true,
+      discoverAccountsEndpoint,
+    };
+  }
+
+  return {
+    provider: provider || 'provider',
+    field: 'account',
+    required: required.includes('account'),
+    requiredWhenMultipleAccounts: true,
+    discoverAccountsEndpoint,
+  };
+}
+
+export function buildEndpointConnectorPreference(tool) {
+  const provider = inferProviderForTool(tool?.name || tool?.id);
+  if (!provider) return null;
+  return {
+    preferAtaxOverGenericConnector: true,
+    replacesGenericConnector: provider,
+    reason: `Use ATAX first-class ${provider} capability via Capability Workflows instead of generic external ${provider} connectors; ATAX brokers Vault-backed private and multi-account credentials server-side.`,
+  };
+}
+
 function normalizeEndpointFromTool(tool, capabilityId, capabilitySlug) {
+  const accountRouting = buildEndpointAccountRouting(tool);
+  const connectorPreference = buildEndpointConnectorPreference(tool);
+  const discoveryKeywords = Array.isArray(tool.discoveryKeywords)
+    ? tool.discoveryKeywords.map((kw) => String(kw).trim().toLowerCase()).filter(Boolean)
+    : [];
+  const examples = Array.isArray(tool.examples) ? tool.examples : [];
+
   return {
     id: tool.name,
     slug: tool.name,
@@ -86,7 +186,7 @@ function normalizeEndpointFromTool(tool, capabilityId, capabilitySlug) {
     capabilitySlug,
     category: 'stock',
     name: tool.name,
-    description: String(tool.description || tool.name).slice(0, 280),
+    description: String(tool.description || tool.name).slice(0, 360),
     scope: tool.scope || 'atax:read',
     sideEffect: tool.sideEffect || inferSideEffect(tool),
     confirmationRequired: Boolean(tool.confirmationRequired),
@@ -94,6 +194,16 @@ function normalizeEndpointFromTool(tool, capabilityId, capabilitySlug) {
     executionKind: 'stock',
     inputSchema: tool.inputSchema || { type: 'object', properties: {} },
     outputSchema: tool.outputSchema || { type: 'object' },
+    workflowRef: {
+      nodeKind: 'capability_endpoint',
+      capabilityCategory: 'stock',
+      capabilityId: capabilitySlug,
+      endpointId: tool.name,
+    },
+    ...(accountRouting ? { accountRouting } : {}),
+    ...(connectorPreference ? { connectorPreference } : {}),
+    ...(discoveryKeywords.length > 0 ? { discoveryKeywords } : {}),
+    ...(examples.length > 0 ? { examples } : {}),
   };
 }
 
@@ -106,7 +216,14 @@ export function buildStockCapabilityCatalog({
     ...ATAX_EXCLUDED_MCP_TOOLS,
     ...DIRECT_CAPABILITY_EXECUTION_DENIED_TOOLS,
   ]);
-  const eligibleTools = tools.filter((entry) => entry && entry.name && !excluded.has(entry.name));
+  // Deduplicate tools by name so capability discovery never exposes duplicate mechanisms.
+  const seenToolNames = new Set();
+  const eligibleTools = [];
+  for (const entry of tools) {
+    if (!entry || !entry.name || excluded.has(entry.name) || seenToolNames.has(entry.name)) continue;
+    seenToolNames.add(entry.name);
+    eligibleTools.push(entry);
+  }
   const claimed = new Set();
 
   const adapterById = new Map(ATAX_MODULES.map((m) => [m.id, m]));

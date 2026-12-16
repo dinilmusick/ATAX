@@ -33,12 +33,12 @@ export function createCapabilityWorkflowTools(service) {
   return [
     tool(
       'atax_capabilities_discover',
-      'Discover Stock Capabilities and Custom Capabilities with compact metadata and endpoint schemas. Read-only discovery; execute endpoints via Capability Workflows.',
+      'Discover first-class Stock Capabilities (including private/public GitHub repo inspection, file reading/listing, Vault provider accounts, Cloudflare, Supabase, Vercel, Gmail) and Custom Capabilities using natural-language or keyword queries. Returns machine-readable executionContract, workflowRef, accountRouting, connectorPreference (prefer ATAX capabilities over generic external connectors), and recommendedWorkflow. Read-only discovery; execute endpoints via atax_workflow_compose and atax_workflow_execute.',
       'atax:read',
       schema({
         category: { type: 'string', enum: ['all', 'stock', 'custom'], description: 'Filter by capability category (stock | custom | all).' },
-        query: text('Optional keyword filter across capability or endpoint names and descriptions', 160),
-        capability_id: text('Optional exact capability ID or slug to retrieve full endpoint input/output schemas', 120),
+        query: text('Optional natural-language or keyword query (e.g. "inspect a private GitHub repo", "read a GitHub file", "list repository files", "inspect source code", "provider accounts").', 160),
+        capability_id: text('Optional exact capability ID or slug (e.g. "atax-platform") to retrieve full endpoint input/output schemas', 120),
       }),
       async (a, db, p) => service.discoverCapabilities({
         db,

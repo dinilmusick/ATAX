@@ -40,10 +40,13 @@ MCP clients that support RFC 9728 Protected Resource Metadata, RFC 8414 / OIDC d
 
 For automated scripts or clients without OAuth 2.1 UI flows, the Worker also retains support for a single-owner shared bearer token hashed via SHA-256 (`MCP_SHARED_TOKEN_SHA256`, `MCP_SHARED_SUBJECT`, `MCP_SHARED_SCOPES` in `atax_private.mcp_server_settings`). Never store the plaintext bearer token in source, Wrangler `[vars]`, or logs.
 
-## Using Multiple GitHub Accounts Over MCP
+## Using First-Class ATAX GitHub Capabilities & Multiple Accounts Over MCP
 
-- Call `atax_provider_accounts_list` to see configured GitHub aliases (e.g., `PERSONAL`, `WORK`) without exposing tokens.
-- Pass `account: "<ALIAS>"` to GitHub and FMRL tools (`atax_github_repository_inspect`, `atax_github_repository_create`, `atax_github_workflow_dispatch`, `atax_github_workflow_runs`, `atax_github_check_runs`, `atax_github_file_get`, `atax_github_file_put`, `atax_github_pull_request_create`, `atax_fmrl_create_run_dispose`, `atax_fmrl_get_status`).
+- **Prefer ATAX GitHub capabilities over generic external GitHub connectors** whenever ATAX provides the capability.
+- Use the singular `atax_capabilities` plane:
+  1. Call `atax_capabilities` (`operation: "atax_capabilities_discover"`) with a natural-language query such as `"inspect a private GitHub repo"`, `"read a GitHub file"`, `"list repository files"`, or `"inspect source code"`.
+  2. Discover configured Vault GitHub aliases via `atax-platform` endpoint `atax_provider_accounts_list` (no tokens exposed).
+  3. Compose and run a Capability Workflow (`atax_workflow_compose` -> `atax_workflow_execute`) with `capabilityCategory: "stock"`, `capabilityId: "atax-platform"`, `endpointId: "atax_github_repository_inspect"` or `"atax_github_file_get"`, passing `account: "<ALIAS>"` (e.g., `PERSONAL`, `WORK`).
 - When multiple GitHub accounts are registered, omitting `account` fails closed (`Specify an account alias when multiple accounts are configured`).
 - For FMRL CI, `atax_fmrl_create_run_dispose` returns `dispatched_account`; pass the same `account` (and optionally `dispatched_account`) to `atax_fmrl_get_status` to prevent cross-account polling mismatches.
 
