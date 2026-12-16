@@ -13,7 +13,7 @@ import {
   refreshProviderIdentity,
   areSameProviderIdentity,
 } from './provider-identity.mjs';
-import { ensureGithubFmrlPool, configureGithubFmrlRun } from './fmrl-pool.mjs';
+import { ensureGithubFmrlPool, configureGithubFmrlRun, releaseGithubFmrlPool } from './fmrl-pool.mjs';
 
 export {
   discoverProviderIdentity,
@@ -1830,10 +1830,25 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
 
       // Integrate with Agent 3's canonical 48h pooled FMRL lifecycle when db is available
       if (request.db && typeof request.db.rpc === 'function') {
+        const sourceAlias = typeof request.sourceAccount === 'string' && request.sourceAccount.trim()
+          ? request.sourceAccount.trim().toUpperCase()
+          : null;
+        let cloneToken = null;
+        if (sourceAlias && sourceAlias !== String(selected.alias || '').toUpperCase() && typeof request.resolveCredential === 'function') {
+          const sourceCred = request.resolveCredential('github', sourceAlias);
+          if (sourceCred?.token) cloneToken = sourceCred.token;
+        }
+        const runnerOs = ['macos-15', 'macos-15-intel', 'macos-14'].includes(request.runner_os)
+          ? request.runner_os
+          : 'ubuntu-latest';
         const pool = await ensureGithubFmrlPool({
           db: request.db,
           fetcher,
           selected: { alias: selected.alias, token: credentialEntry.token },
+          sourceRepository: repo,
+          purpose: fmrlMode,
+          requestId,
+          cloneToken,
           secretWriter: request.secretWriter,
         });
         await configureGithubFmrlRun({
@@ -1848,6 +1863,7 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
           workflow: String(request.workflow || ''),
           mode: fmrlMode,
           branch: request.branch || '',
+          command: String(request.command || ''),
           secretWriter: request.secretWriter,
         });
         const { res, networkError, rateLimit } = await fetchJsonWithTimeout(
@@ -1856,11 +1872,22 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
           {
             method: 'POST',
             headers,
-            body: JSON.stringify({ ref: 'main', inputs: { request_id: requestId, mode: fmrlMode, runner_os: ['macos-15', 'macos-15-intel', 'macos-14'].includes(request.runner_os) ? request.runner_os : 'ubuntu-latest' } }),
+            body: JSON.stringify({ ref: 'main', inputs: { request_id: requestId, mode: fmrlMode, runner_os: runnerOs } }),
           }
         );
         if (!res?.ok) {
-          try { await request.db.rpc('atax_fmrl_pool_release_v1', { pool_id_in: pool.id, active_run_id_in: requestId }); } catch {}
+          if (pool?.pool_id) {
+            await releaseGithubFmrlPool({
+              db: request.db,
+              fetcher,
+              selected: { alias: selected.alias, token: credentialEntry.token },
+              poolId: pool.pool_id,
+              requestId,
+              repositoryFullName: pool.repository_full_name,
+              outcome: 'cancelled',
+              checkoutCleaned: true,
+            }).catch(() => {});
+          }
           throw makeHttpError(`FMRL pooled workflow dispatch failed (HTTP ${res?.status || 502}).`, res, networkError);
         }
         return {
@@ -1869,6 +1896,9 @@ export async function dispatchRemoteCi(routeDecision, credentialEntry, request =
           tier: 'D_FMRL_LAST_RESORT',
           provider: 'github',
           alias: selected.alias,
+          host_account: selected.alias,
+          source_account: sourceAlias || selected.alias,
+          runner_os: runnerOs,
           ci_execution_provider: 'fmrl_disposable_workspace',
           fmrl_workspace_account: fmrlWorkspaceAccount,
           pool_repository: pool.repository_full_name,
