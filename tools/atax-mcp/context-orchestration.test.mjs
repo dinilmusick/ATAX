@@ -22,7 +22,7 @@ import {
   listWorkingBrainHistory,
   mountBrainIntoWorking,
   promoteWorkingBrainToLongTerm,
-  resetVisualState,
+  resetBrainState,
   updateBrain,
 } from './brain-store.mjs';
 import { computeBrainResonance64 } from '../../shared/semantic-nlp-kernel.mjs';
@@ -227,7 +227,7 @@ test('action references enforce four-hour expiry, principal ownership, and cross
 });
 
 test('composite Brain composition, spatial cutoff, budget cap, cache hits, and cache invalidation', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const env = { __forceEnvContextStore: true };
   const principal = { id: 'owner-ctx', clientId: 'client-a' };
 
@@ -628,7 +628,7 @@ test('Supabase RPC adapter path routes register, getAction, getCache, and putCac
 });
 
 test('Cross-request context_ref.action_id persists via default createHandler() across separate HTTP /mcp requests', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const actions = new Map();
   const cache = new Map();
   const rpcCalls = [];
