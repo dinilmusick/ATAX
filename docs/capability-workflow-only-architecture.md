@@ -1,6 +1,6 @@
 # Capability Workflow-Only Architecture
 
-Status: **Foundational contract and implementation handoff**
+Status: **Implemented (ATAX v2 — Capability Workflow-Only Architecture)**
 
 ## Decision
 
