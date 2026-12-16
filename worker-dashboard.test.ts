@@ -172,45 +172,13 @@ test('handleConsentApi proxies details and approve/deny to Supabase GoTrue with 
   assert.equal(calls[1].body, JSON.stringify({ action: 'approve' }));
 });
 
-test('production Worker human task routes dispatch without falling through to generic 404', async () => {
-  const humanTaskId = '11111111-1111-4111-8111-111111111111';
-
-  const unconfigured = await worker.fetch(
-    new Request(`https://atax.example/api/substrate/human-tasks/${humanTaskId}/workspace`),
+test('production Worker removes legacy /api/substrate/human-tasks/* routes', async () => {
+  const legacyId = '11111111-1111-4111-8111-111111111111';
+  const res = await worker.fetch(
+    new Request(`https://atax.example/api/substrate/human-tasks/${legacyId}/workspace`),
     {}
   );
-  assert.equal(unconfigured.status, 503);
-
-  const configuredEnv = {
-    ATAX_SUPABASE_URL: 'https://vcaerawuwffziufvpbvw.supabase.co',
-    ATAX_SUPABASE_SECRET_KEY: 'sb_secret_test_key_0123456789abcdef',
-  };
-
-  const unauthenticated = await worker.fetch(
-    new Request(`https://atax.example/api/substrate/human-tasks/${humanTaskId}/workspace`),
-    configuredEnv
-  );
-  assert.equal(unauthenticated.status, 401);
-  const unauthBody = await unauthenticated.json() as { error?: string };
-  assert.match(String(unauthBody.error), /Authenticated human session/);
-
-  const unknownAction = await worker.fetch(
-    new Request(`https://atax.example/api/substrate/human-tasks/${humanTaskId}/execute`),
-    configuredEnv
-  );
-  assert.equal(unknownAction.status, 404);
-
-  const crossOrigin = await worker.fetch(
-    new Request(`https://atax.example/api/substrate/human-tasks/${humanTaskId}/claim`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', origin: 'https://evil.example' },
-      body: '{}',
-    }),
-    configuredEnv
-  );
-  assert.equal(crossOrigin.status, 403);
-  const crossOriginBody = await crossOrigin.json() as { error?: string };
-  assert.match(String(crossOriginBody.error), /Cross-origin/);
+  assert.equal(res.status, 404);
 });
 
 test('production Worker /api/substrate/visual-state responds to GET and POST', async () => {
@@ -236,15 +204,13 @@ test('production Worker /api/substrate/visual-state responds to GET and POST', a
   assert.ok(postState.stickyNotes.some((n) => n.id === 'test-sticky'));
 });
 
-test('production Worker /api/substrate/tasks/:taskId/workspace routes through substrate service', async () => {
+test('production Worker removes legacy /api/substrate/tasks/:taskId/workspace route', async () => {
   const realWorker = createDashboardWorker();
-  const unconfigured = await realWorker.fetch(
-    new Request('https://atax.example/api/substrate/tasks/task-123/workspace'),
+  const res = await realWorker.fetch(
+    new Request('https://atax.example/api/substrate/tasks/legacy-123/workspace'),
     {}
   );
-  assert.equal(unconfigured.status, 503);
-  const body = await unconfigured.json() as { error?: string };
-  assert.match(String(body.error), /ATAX_SUPABASE_URL|Supabase/i);
+  assert.equal(res.status, 404);
 });
 
 test('production Worker theme routes reject traversal and never leak Supabase secret', async () => {
