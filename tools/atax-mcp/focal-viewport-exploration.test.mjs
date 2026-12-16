@@ -4,8 +4,8 @@ import { createHash } from 'node:crypto';
 import { createHandler as createRuntimeHandler } from './worker.mjs';
 import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
 import {
-  resetVisualState,
-  getVisualState,
+  resetBrainState,
+  getBrainState,
   createBrain,
   createWorkingBrain,
   mountBrainIntoWorking,
@@ -60,7 +60,7 @@ async function rpc(handler, method, params = {}) {
             jsonrpc: '2.0',
             id: 'bind-explicit',
             method: 'tools/call',
-            params: { name: 'atax_module_visions', arguments: { operation: 'atax_session_brain_select', input: { working_brain_id: explicitWb } } },
+            params: { name: 'atax_module_brains', arguments: { operation: 'atax_session_brain_select', input: { working_brain_id: explicitWb } } },
           }),
         }),
         env,
@@ -82,14 +82,14 @@ async function rpc(handler, method, params = {}) {
 
 async function callVisions(handler, operation, input = {}) {
   const res = await rpc(handler, 'tools/call', {
-    name: 'atax_module_visions',
+    name: 'atax_module_brains',
     arguments: { operation, input },
   });
   return res.result;
 }
 
 test('Lazy mounts never copy Long-Term Brain nodes into Working Brain scope and enforce generous safety cap', () => {
-  resetVisualState('all');
+  resetBrainState('all');
 
   const lt1 = createBrain({ name: 'Audio DSP', tags: ['audio', 'dsp'] });
   const lt2 = createBrain({ name: 'UI Design', tags: ['ui', 'design'] });
@@ -116,13 +116,13 @@ test('Lazy mounts never copy Long-Term Brain nodes into Working Brain scope and 
   });
 
   const wb = createWorkingBrain({ name: 'Live Studio Workspace', description: 'Testing lazy mounts' }).workingBrain;
-  const beforeNodes = getVisualState().customDomainNodes.length;
-  const beforeNotes = getVisualState().stickyNotes.length;
+  const beforeNodes = getBrainState().customDomainNodes.length;
+  const beforeNotes = getBrainState().stickyNotes.length;
 
   mountBrainIntoWorking({ workingBrainId: wb.id, brainId: lt1.id, op: 'add', weight: 1.0 });
   mountBrainIntoWorking({ workingBrainId: wb.id, brainId: lt2.id, op: 'add', weight: 0.9 });
 
-  const afterState = getVisualState();
+  const afterState = getBrainState();
   // Lazy mounts must NOT clone Long-Term Brain nodes/notes into wb.scopeKey
   assert.equal(afterState.customDomainNodes.length, beforeNodes);
   assert.equal(afterState.stickyNotes.length, beforeNotes);
@@ -147,11 +147,11 @@ test('Lazy mounts never copy Long-Term Brain nodes into Working Brain scope and 
     /mount limit reached/i,
   );
 
-  resetVisualState('all');
+  resetBrainState('all');
 });
 
 test('Focal viewport MCP tools: get, step along edges/tags, back, forward, branch truncation, and jump', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const handler = createTestHandler();
 
   const lt = createBrain({ name: 'Platform Brain', tags: ['cloudflare', 'mcp'] });
@@ -237,11 +237,11 @@ test('Focal viewport MCP tools: get, step along edges/tags, back, forward, branc
   assert.equal(jumpRes.viewport.navigation.canGoForward, false);
   assert.ok(jumpRes.viewport.neighbors.some((n) => n.id === vAuth.id && n.relation === 'parent_vision'));
 
-  resetVisualState('all');
+  resetBrainState('all');
 });
 
 test('Cloudflare Worker CPU budget: viewport & lightweight routing stay fast across 15 mounted brains and 300+ nodes', () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const wb = createWorkingBrain({ name: 'Scale Stress Workspace' }).workingBrain;
 
   const brainIds = [];
@@ -270,7 +270,7 @@ test('Cloudflare Worker CPU budget: viewport & lightweight routing stay fast acr
 
   // Verify 0 nodes were copied into wb.scopeKey
   assert.equal(
-    getVisualState().customDomainNodes.filter((n) => n.scopeKey === wb.scopeKey).length,
+    getBrainState().customDomainNodes.filter((n) => n.scopeKey === wb.scopeKey).length,
     0,
   );
 
@@ -292,11 +292,11 @@ test('Cloudflare Worker CPU budget: viewport & lightweight routing stay fast acr
   assert.ok(Array.isArray(routeRes.scoredBrains));
   assert.ok(routeMs < 25, `Expected lightweight brain routing to stay fast (<25ms), got ${routeMs.toFixed(2)}ms`);
 
-  resetVisualState('all');
+  resetBrainState('all');
 });
 
 test('Competing full-brain retrieval endpoints and flags are completely removed', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const handler = createTestHandler();
 
   // 1. atax_domain_space_wake and atax_domain_space_context_pack must NOT be registered
@@ -332,5 +332,5 @@ test('Competing full-brain retrieval endpoints and flags are completely removed'
   assert.equal(vCreate.structuredContent._guidance.delegationGuidance.childLevel, 'goal');
   assert.equal(vCreate.structuredContent._guidance.delegationGuidance.ataxSpawnsAgents, false);
 
-  resetVisualState('all');
+  resetBrainState('all');
 });
