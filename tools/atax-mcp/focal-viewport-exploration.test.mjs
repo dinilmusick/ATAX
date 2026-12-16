@@ -334,3 +334,153 @@ test('Competing full-brain retrieval endpoints and flags are completely removed'
 
   resetBrainState('all');
 });
+
+test('Regression guard: consolidated surface exposes focal viewport + trail and blocks all full-Brain dumps and obsolete visual operations', async () => {
+  resetBrainState('all');
+  const handler = createTestHandler();
+  const consolidatedEnv = { ...env, MCP_TOOL_SURFACE: 'consolidated' };
+  const sessionId = 'consolidated-focal-guard-session';
+
+  const send = async (method, params = {}) => {
+    const res = await handler(
+      new Request('https://atax.example/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+          'Mcp-Session-Id': sessionId,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      }),
+      consolidatedEnv,
+    );
+    return res.json();
+  };
+
+  // 1. Create and bind a Working Brain with nodes connected in a trail
+  const ltBrain = createBrain({ name: 'Trail Architecture Brain', tags: ['trail', 'architecture'] });
+  const n1 = addCustomDomainNode({
+    scopeKey: ltBrain.scopeKey,
+    domainKind: 'vision',
+    title: 'Trail Root Vision',
+    domainTags: ['trail', 'architecture'],
+  });
+  const n2 = addCustomDomainNode({
+    scopeKey: ltBrain.scopeKey,
+    domainKind: 'goal',
+    parentId: n1.id,
+    title: 'Trail Child Goal',
+    domainTags: ['trail', 'goal'],
+  });
+  const secretNote = addStickyNote({
+    scopeKey: ltBrain.scopeKey,
+    name: 'Unlinked Deep Note',
+    text: 'Must never leak via full-brain dump',
+    domainTags: ['isolated-deep-tag'],
+  });
+  assert.ok(secretNote.id);
+
+  const wb = createWorkingBrain({ name: 'Consolidated Trail Workspace', description: 'Focal trail guard' }).workingBrain;
+  mountBrainIntoWorking({ workingBrainId: wb.id, brainId: ltBrain.id, op: 'add' });
+
+  await send('tools/call', {
+    name: 'atax_brains',
+    arguments: { operation: 'atax_session_brain_select', input: { working_brain_id: wb.id } },
+  });
+
+  // 2. Consolidated atax_brains exposes all 5 focal viewport + trail operations and zero obsolete/full-dump operations
+  const opsRes = await send('tools/call', {
+    name: 'atax_brains',
+    arguments: { operation: 'operations.list', input: {} },
+  });
+  const brainOpNames = (opsRes.result.structuredContent.result.operations || []).map((o) => o.name);
+  for (const requiredOp of [
+    'atax_brain_viewport_get',
+    'atax_brain_viewport_step',
+    'atax_brain_viewport_back',
+    'atax_brain_viewport_forward',
+    'atax_brain_viewport_jump',
+  ]) {
+    assert.ok(brainOpNames.includes(requiredOp), `atax_brains must expose ${requiredOp}`);
+  }
+  for (const forbiddenOp of [
+    'atax_brain_state_get',
+    'atax_brain_definition_get',
+    'atax_visual_state_get',
+    'atax_visual_brain_definition_get',
+    'atax_domain_space_wake',
+    'atax_domain_space_context_pack',
+  ]) {
+    assert.ok(!brainOpNames.includes(forbiddenOp), `atax_brains must NOT expose ${forbiddenOp}`);
+  }
+  assert.ok(!brainOpNames.some((name) => name.startsWith('atax_visual_')), 'No obsolete atax_visual_* operation may remain');
+
+  // 3. Direct calls to excluded full-Brain dump operations are rejected on atax_brains
+  for (const forbiddenOp of ['atax_brain_state_get', 'atax_brain_definition_get', 'atax_visual_state_get']) {
+    const blocked = await send('tools/call', {
+      name: 'atax_brains',
+      arguments: { operation: forbiddenOp, input: {} },
+    });
+    assert.equal(blocked.result.isError, true, `${forbiddenOp} must be rejected on atax_brains`);
+  }
+
+  // 4. Stock capability discovery (atax_capabilities) also excludes full-Brain dumps and obsolete visual endpoints
+  const discoverRes = await send('tools/call', {
+    name: 'atax_capabilities',
+    arguments: { operation: 'atax_capabilities_discover', input: { category: 'stock' } },
+  });
+  const allStockEndpoints = (discoverRes.result.structuredContent.result.capabilities || [])
+    .flatMap((cap) => (cap.endpoints || []).map((ep) => ep.id));
+  assert.ok(allStockEndpoints.includes('atax_query_graph'), 'stock-brains must retain canonical atax_query_graph');
+  assert.ok(!allStockEndpoints.includes('atax_brain_state_get'), 'stock catalog must exclude atax_brain_state_get');
+  assert.ok(!allStockEndpoints.includes('atax_brain_definition_get'), 'stock catalog must exclude atax_brain_definition_get');
+  assert.ok(!allStockEndpoints.some((id) => id.startsWith('atax_visual_')), 'stock catalog must not expose atax_visual_*');
+
+  // 5. Focal viewport + Trail navigation works end-to-end on consolidated atax_brains
+  const jump1 = await send('tools/call', {
+    name: 'atax_brains',
+    arguments: { operation: 'atax_brain_viewport_jump', input: { node_id: n1.id } },
+  });
+  assert.equal(jump1.result.structuredContent.result.viewport.focus.id, n1.id);
+
+  const step2 = await send('tools/call', {
+    name: 'atax_brains',
+    arguments: { operation: 'atax_brain_viewport_step', input: { target_id: n2.id } },
+  });
+  assert.equal(step2.result.structuredContent.result.viewport.focus.id, n2.id);
+  assert.equal(step2.result.structuredContent.result.viewport.navigation.canGoBack, true);
+
+  const back1 = await send('tools/call', {
+    name: 'atax_brains',
+    arguments: { operation: 'atax_brain_viewport_back', input: { steps: 1 } },
+  });
+  assert.equal(back1.result.structuredContent.result.viewport.focus.id, n1.id);
+  assert.equal(back1.result.structuredContent.result.viewport.navigation.canGoForward, true);
+
+  const fwd1 = await send('tools/call', {
+    name: 'atax_brains',
+    arguments: { operation: 'atax_brain_viewport_forward', input: { steps: 1 } },
+  });
+  assert.equal(fwd1.result.structuredContent.result.viewport.focus.id, n2.id);
+
+  // 6. Resources use atax://brain/* only (never atax://visual/*) and return metadata/summary only (never full Brain dumps)
+  const resourcesList = await send('resources/list', {});
+  const uris = (resourcesList.result.resources || []).map((r) => r.uri);
+  assert.ok(uris.includes('atax://brain/state'));
+  assert.ok(uris.includes('atax://brain/summary'));
+  assert.ok(!uris.some((uri) => uri.startsWith('atax://visual/')), 'Obsolete atax://visual/* resources must not be exposed');
+
+  const stateRes = await send('resources/read', { uri: 'atax://brain/state' });
+  const parsedState = JSON.parse(stateRes.result.contents[0].text);
+  assert.equal(parsedState.contextMode, 'lazy');
+  assert.equal(parsedState.stickyNotes, undefined);
+  assert.equal(parsedState.customDomainNodes, undefined);
+  assert.equal(parsedState.customEdges, undefined);
+
+  const summaryRes = await send('resources/read', { uri: 'atax://brain/summary' });
+  const parsedSummary = JSON.parse(summaryRes.result.contents[0].text);
+  assert.equal(parsedSummary.stickyNotes, undefined);
+  assert.equal(parsedSummary.customDomainNodes, undefined);
+
+  resetBrainState('all');
+});
