@@ -219,7 +219,7 @@ test('brain MCP tools are registered in tools/list with proper schemas and scope
     assert.ok(toolNames.has(name), `Expected ${name} in tools/list`);
   }
   assert.ok(!toolNames.has('atax_brain_state_get'), 'Whole brain-store retrieval must not be exposed over MCP');
-  assert.ok(!toolNames.has('atax_brain_brain_definition_get'), 'Whole Brain graph definitions must not be exposed over MCP');
+  assert.ok(!toolNames.has('atax_brain_definition_get'), 'Whole Brain graph definitions must not be exposed over MCP');
 });
 
 test('brain MCP lifecycle: branching nodes create, update, and delete', async () => {
