@@ -431,7 +431,7 @@ export function createDashboardWorker(
             await persistBrainStateToSupabase(typedEnv);
             return json(updated);
           } catch {
-            return json({ error: 'Invalid visual state' }, 400);
+            return json({ error: 'Invalid Brain state' }, 400);
           }
         }
         return json(getBrainState());
