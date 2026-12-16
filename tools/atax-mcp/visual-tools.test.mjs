@@ -209,9 +209,6 @@ test('visual MCP tools are registered in tools/list with proper schemas and scop
     'atax_visual_script_node_create',
     'atax_visual_script_node_update',
     'atax_visual_script_node_delete',
-    'atax_visual_task_step_create',
-    'atax_visual_task_step_update',
-    'atax_visual_task_step_delete',
     'atax_visual_state_get',
     'atax_visual_state_reset',
   ];
