@@ -1057,6 +1057,65 @@ export async function discoverProviderIdentity(
   }
 
   // -------------------------------------------------------------------------
+  // 6b. Backblaze B2
+  // -------------------------------------------------------------------------
+  if (provider === 'backblaze_b2') {
+    const authUrl = 'https://api.backblazeb2.com/b2api/v3/b2_authorize_account';
+    const keyId = nonEmptyStr(accountId || meta.key_id);
+    if (!keyId) {
+      return failResult(400, 'Backblaze B2 account is missing Application Key ID (provider_account_id).', {
+        apiReachable: false,
+        statusCategory: 'invalid_credential',
+      });
+    }
+    const basic = typeof btoa === 'function'
+      ? btoa(`${keyId}:${token}`)
+      : Buffer.from(`${keyId}:${token}`).toString('base64');
+    const authCall = await fetchJson(fetcher, authUrl, {
+      method: 'GET',
+      headers: { authorization: `Basic ${basic}`, accept: 'application/json' },
+    });
+    if (authCall.networkError || !authCall.res) {
+      return failResult(502, 'Upstream Backblaze B2 probe timed out or could not be reached.', {
+        apiReachable: false,
+        statusCategory: 'api_failure',
+      });
+    }
+    if (!authCall.res.ok) {
+      const msg = providerErrorMessage(authCall.data, builder.secrets);
+      return failResult(
+        authCall.res.status,
+        `Provider rejected credential (HTTP ${authCall.res.status})${msg ? `: ${msg}` : '.'}`,
+        { apiReachable: true, statusCategory: classifyHttpFailure(authCall.res.status) }
+      );
+    }
+    const b2 = authCall.data || {};
+    const storageApi = b2.apiInfo?.storageApi || {};
+    const bucketName = nonEmptyStr(storageApi.allowed?.bucketName || storageApi.bucketName || meta.bucket_name);
+    if (b2.accountId) builder.setField('provider_account_id', idStr(b2.accountId), { endpoint: authUrl });
+    builder.setField('account_name', bucketName || idStr(b2.accountId) || alias, { endpoint: authUrl });
+    for (const f of ['canonical_username', 'primary_email', 'display_name', 'organization_name']) {
+      builder.setUnavailable(f, 'unsupported', 'Backblaze B2 b2_authorize_account does not expose user profile fields.', {
+        endpoint: authUrl,
+      });
+    }
+    const verifiedIdentity = bucketName ? `${b2.accountId} (${bucketName})` : idStr(b2.accountId) || alias;
+    return {
+      ok: true,
+      provider,
+      alias,
+      statusCode: authCall.res.status,
+      summary: `Verified Backblaze B2 account ${b2.accountId}${bucketName ? ` (bucket: ${bucketName})` : ''}.`,
+      checkedAt,
+      apiReachable: true,
+      authVerified: true,
+      verifiedIdentity,
+      computeSupported,
+      inferenceSupported,
+      identity: builder.build('verified'),
+    };
+  }
+
   // 7. Supabase
   // -------------------------------------------------------------------------
   if (provider === 'supabase') {
