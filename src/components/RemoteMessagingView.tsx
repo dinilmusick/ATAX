@@ -10,6 +10,7 @@ import {
   ClipboardList,
   CornerUpLeft,
   Eye,
+  Globe,
   Hash,
   Loader2,
   MessageSquare,
@@ -37,10 +38,15 @@ import {
   type ChatQuestionnaireQuestion,
   type MentionedEntityRef,
 } from './RichChatMessage';
+import { BrowserWorkspaceView } from './BrowserWorkspaceView';
 
 interface RemoteMessagingViewProps {
   refreshTick?: number;
   onLoadingChange?: (loading: boolean) => void;
+  initialBrowserSessionId?: string | null;
+  initialBrowserAutoLive?: 'view' | 'interact' | null;
+  initialBrowserProviderSessionId?: string | null;
+  initialBrowserStartUrl?: string | null;
 }
 
 interface RemoteMessageMetadata {
@@ -273,7 +279,14 @@ function detectActiveMentionQuery(
   return { start, trigger, query };
 }
 
-export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: RemoteMessagingViewProps) {
+export function RemoteMessagingView({
+  refreshTick = 0,
+  onLoadingChange,
+  initialBrowserSessionId = null,
+  initialBrowserAutoLive = null,
+  initialBrowserProviderSessionId = null,
+  initialBrowserStartUrl = null,
+}: RemoteMessagingViewProps) {
   const [workers, setWorkers] = useState<LocalComputeWorkerRecord[]>([]);
   const [workersLoading, setWorkersLoading] = useState(true);
   const [workersError, setWorkersError] = useState<string | null>(null);
@@ -344,6 +357,14 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
   const [manageGroupOpen, setManageGroupOpen] = useState(false);
   const [editGroupTopic, setEditGroupTopic] = useState('');
   const [editGroupMembers, setEditGroupMembers] = useState<string[]>([]);
+
+  // Integrated Browser Session Pane associated with the active conversation/worker
+  const [browserPaneOpen, setBrowserPaneOpen] = useState(Boolean(initialBrowserSessionId));
+  const [browserSessionCounts, setBrowserSessionCounts] = useState<{
+    total: number;
+    scoped: number;
+    intervention: number;
+  }>({ total: 0, scoped: 0, intervention: 0 });
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -1457,6 +1478,29 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
                   )}
                   <button
                     type="button"
+                    data-testid="remote-messaging-browser-toggle"
+                    onClick={() => setBrowserPaneOpen((prev) => !prev)}
+                    title={browserPaneOpen ? 'Hide browser session pane' : 'Open browser session pane in this conversation'}
+                    className={`px-2.5 py-1.5 rounded-xs border text-xs font-mono inline-flex items-center gap-1.5 transition cursor-pointer ${
+                      browserPaneOpen
+                        ? 'border-[var(--atax-theme-accent)] bg-[var(--atax-theme-accent)]/15 text-[var(--atax-theme-accent)]'
+                        : 'border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] hover:border-[var(--atax-theme-accent)] hover:text-[var(--atax-theme-accent)]'
+                    }`}
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    <span>Browser</span>
+                    {browserSessionCounts.intervention > 0 ? (
+                      <span className="px-1 py-0.2 rounded-xs bg-amber-500/20 border border-amber-400/50 text-amber-300 text-[10px]">
+                        {browserSessionCounts.intervention}
+                      </span>
+                    ) : browserSessionCounts.scoped > 0 ? (
+                      <span className="px-1 py-0.2 rounded-xs bg-emerald-500/15 border border-emerald-400/40 text-emerald-300 text-[10px]">
+                        {browserSessionCounts.scoped}
+                      </span>
+                    ) : null}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => selectedChannelId && void fetchMessagesForChannel(selectedChannelId)}
                     title="Refresh conversation"
                     className="p-1.5 rounded-xs border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] hover:text-[var(--atax-theme-accent)] hover:border-[var(--atax-theme-accent)] transition-colors cursor-pointer"
@@ -1542,6 +1586,9 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
                 </form>
               )}
 
+              {/* Active Conversation Body + Optional Split Browser Session Pane */}
+              <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+                <div className="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden">
               {/* Message Thread */}
               <div data-testid="remote-messaging-thread" className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-6 py-4 space-y-3">
                 {chatError && (
@@ -2009,6 +2056,28 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
                     Send
                   </button>
                 </form>
+              </div>
+                </div>
+
+                {browserPaneOpen && (
+                  <aside
+                    data-testid="remote-messaging-browser-pane"
+                    className="w-full lg:w-[46%] lg:min-w-[400px] lg:max-w-[640px] h-[48vh] lg:h-full border-t lg:border-t-0 lg:border-l border-[var(--atax-theme-node-border)] bg-[var(--atax-theme-canvas)] flex flex-col min-h-0 overflow-hidden shrink-0"
+                  >
+                    <BrowserWorkspaceView
+                      embedded
+                      refreshTick={refreshTick}
+                      scopedWorkerId={selectedWorker ? getWorkerId(selectedWorker) : null}
+                      scopedChannelTitle={activeHeaderTitle}
+                      initialSessionId={initialBrowserSessionId}
+                      initialAutoLive={initialBrowserAutoLive}
+                      initialProviderSessionId={initialBrowserProviderSessionId}
+                      initialStartUrl={initialBrowserStartUrl}
+                      onClosePane={() => setBrowserPaneOpen(false)}
+                      onSessionCountChange={setBrowserSessionCounts}
+                    />
+                  </aside>
+                )}
               </div>
             </>
           )}
