@@ -2,7 +2,7 @@ import nacl from './vendor/sealed-box.mjs';
 
 const API = 'https://api.github.com';
 const WORKFLOW_PATH = '.github/workflows/fmrl-pool.yml';
-const DEFAULT_POOL_TTL_HOURS = 48;
+const DEFAULT_POOL_TTL_HOURS = 168;
 const MAX_POOL_TTL_HOURS = 720;
 const NAME_SAFE = /^[A-Za-z0-9_.-]{1,100}$/;
 
@@ -423,7 +423,8 @@ export async function ensureGithubFmrlPool({
       repository_full_name_in: created.full_name,
       ...(sourceRepository ? { source_repository_in: sourceRepository } : {}),
       ...(purpose && purpose !== 'ci' ? { purpose_in: purpose } : {}),
-      ...(sourceRepository ? { security_config_hash_in: securityHash, owner_login_in: identity.login, ttl_hours_in: effectiveTtl } : {}),
+      ttl_hours_in: effectiveTtl,
+      ...(sourceRepository ? { security_config_hash_in: securityHash, owner_login_in: identity.login } : {}),
       ...(requestId ? { request_id_in: requestId } : {}),
     });
   } catch (err) {
