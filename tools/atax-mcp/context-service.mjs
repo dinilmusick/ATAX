@@ -54,7 +54,7 @@ import {
   listWorkingBrainHistory,
   listWorkingBrains,
   recordWorkingBrainUsage,
-} from './visual-store.mjs';
+} from './brain-store.mjs';
 import {
   computeEffectiveSalience,
   distance3D,
@@ -79,7 +79,7 @@ const CONTEXT_BOILERPLATE_TAGS = new Set([
   'detail', 'details', 'item', 'items', 'true', 'false', 'null', 'undefined', 'error',
   'success', 'okay', 'operation', 'operations', 'input', 'inputs', 'output', 'outputs',
   'request', 'requests', 'module', 'tool', 'tools', 'call', 'calls', 'run', 'runs',
-  'atax_module_visions', 'atax_module_worksockets', 'atax_module_workers',
+  'atax_module_brains', 'atax_module_worksockets', 'atax_module_workers',
   'atax_module_intelligence', 'atax_module_skills', 'atax_module_workflows',
   'atax_module_settings', 'state.get', 'operations.list', 'something', 'anything',
   'everything', 'nothing', 'check', 'checking', 'look', 'looking', 'find', 'finding',
