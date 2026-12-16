@@ -231,3 +231,15 @@ regexTarget = "match"
 commits = ["c8244d3132d42e5e847c2793a7bb300e3ebad217"]
 paths = ['''tools/atax-mcp/capability-workflow-execution\.test\.mjs$''']
 regexes = ['''(?:sk[-]123456789012345678901234|ghp[_]123456789012345678901234567890123456)''']
+
+[[allowlists]]
+description = "Historical distributed-workflow-contract test commit used deterministic synthetic secret fixture; current tests use inert placeholders"
+condition = "AND"
+commits = ["acad55e10366bf80558cf3c82041267e2d0e1ccc"]
+paths = ['''tools/atax-mcp/distributed-workflow-contract\.test\.mjs$''']
+
+[[allowlists]]
+description = "Historical storage-volume-workflow test commit used deterministic synthetic secret fixture; current tests use inert placeholders"
+condition = "AND"
+commits = ["f6ba8ce8ae9b97f90e24cd1788f3373d393fedf4"]
+paths = ['''tools/atax-mcp/storage-volume-workflow\.test\.mjs$''']
