@@ -163,7 +163,7 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
       '',
       '## 6. Execution, Brain Design & Verification Rules',
       '- Reuse existing `System -> Vision -> Goal -> Task` structure before creating new nodes.',
-      '- When creating or expanding a Brain, design both semantic structure (tags, provenance, confidence) and a clean, non-overlapping visual canvas (titled sticky notes, labeled group boxes, explicit edges).',
+      '- When creating or expanding a Brain, design both semantic structure (tags, provenance, confidence) and a clean, non-overlapping Brain graph (titled sticky notes, labeled group boxes, explicit edges).',
       '- Separate verified repository/tool facts from user-stated claims and unknowns.',
       '- Never claim a file, PR, CI check, or Brain element was created, updated, or verified without re-reading the saved state from ATAX.',
       '',
@@ -1085,7 +1085,7 @@ async function routeRpc(msg,principal,env,fetcher,ctx=null,rpcOptions={}){
             mounts: selected.mounts || [],
             updatedAt: selected.updatedAt,
           },
-          nextStep: 'Use atax_context_get with an action reference when full focal context is needed; do not request the full visual store.',
+          nextStep: 'Use atax_context_get with an action reference when full focal context is needed; do not request the entire Brain store.',
         };
       }
       else if(params.uri==='atax://brain/summary'){
