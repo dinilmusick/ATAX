@@ -40,7 +40,7 @@ test('state.get is built into every module and reports source availability', asy
   const visions = generated.find((entry) => entry.name === 'atax_module_visions');
   const state = await visions.invoke({ operation: 'state.get' }, {}, {}, { env: {}, fetcher: fetch });
   assert.equal(state.moduleId, 'visions');
-  assert.equal(state.status, 'partial');
+  assert.equal(state.status, 'ok');
   assert.deepEqual(state.data.atax_query_graph.data, { nodes: [] });
 });
 
