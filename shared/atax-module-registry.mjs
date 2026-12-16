@@ -52,7 +52,7 @@ export const ATAX_MODULES = Object.freeze([
   {
     id: 'workflows',
     label: 'Workflows',
-    description: 'Visual capability workflow definitions, graphs, and operations.',
+    description: 'Capability workflow definitions, graphs, and operations.',
     toolName: 'atax_module_workflows',
     toolPrefixes: ['atax_workflow_'],
     toolNames: [],
