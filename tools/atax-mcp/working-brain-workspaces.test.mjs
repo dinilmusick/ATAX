@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createHandler as createRuntimeHandler } from './worker.mjs';
-import { resetVisualState, setVisualState, getVisualState } from './brain-store.mjs';
+import { resetBrainState, setBrainState, getBrainState } from './brain-store.mjs';
 
 const token = 'working-brain-workspaces-test-token-123456';
 const tokenSha = createHash('sha256').update(token).digest('hex');
@@ -67,7 +67,7 @@ async function callModule(handler, moduleTool, operation, input = {}, session = 
 }
 
 test('Multiple named Working Brains: bind per-client sessions, isolate mounts, and migrate legacy state', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const handler = createTestHandler();
 
   // Strictly 7 public MCP module tools preserved
@@ -104,10 +104,10 @@ test('Multiple named Working Brains: bind per-client sessions, isolate mounts, a
   assert.equal(wb1.description, 'Recovering the KONE live music performance platform');
   assert.equal(wb2.name, 'ULTRST Armada');
 
-  // Resource reads are session-bound, and the visual/state resource exposes metadata only.
-  const unselectedResource = await rpc(handler, 'resources/read', { uri: 'atax://visual/state' }, 'unselected-client');
+  // Resource reads are session-bound, and the Brain state resource exposes metadata only.
+  const unselectedResource = await rpc(handler, 'resources/read', { uri: 'atax://brain/state' }, 'unselected-client');
   assert.equal(unselectedResource.error?.data?.code, 'WORKING_BRAIN_SELECTION_REQUIRED');
-  const selectedResource = await rpc(handler, 'resources/read', { uri: 'atax://visual/state' }, 'client-kone');
+  const selectedResource = await rpc(handler, 'resources/read', { uri: 'atax://brain/state' }, 'client-kone');
   const selectedVisualState = JSON.parse(selectedResource.result.contents[0].text);
   assert.equal(selectedVisualState.selectedWorkingBrainId, wb1.id);
   assert.equal(selectedVisualState.contextMode, 'lazy');
@@ -166,7 +166,7 @@ test('Multiple named Working Brains: bind per-client sessions, isolate mounts, a
   assert.equal(updRes.structuredContent.result.workingBrain.description, 'Updated KONE live music performance workspace');
 
   // Legacy single-workingBrain state migrates into the collection without inventing a global active Brain.
-  setVisualState({
+  setBrainState({
     workingBrain: {
       id: 'working-legacy-1',
       name: 'Legacy Workspace',
@@ -177,16 +177,16 @@ test('Multiple named Working Brains: bind per-client sessions, isolate mounts, a
     },
     workingBrains: [],
   });
-  const migratedState = getVisualState();
+  const migratedState = getBrainState();
   assert.equal(migratedState.workingBrains.length, 1);
   assert.equal(migratedState.workingBrains[0].name, 'Legacy Workspace');
   assert.equal('activeWorkingBrainId' in migratedState, false);
 
-  resetVisualState('all');
+  resetBrainState('all');
 });
 
 test('Client system prompt endpoint: returns ready-to-copy prompt with workspace selection rule, workspaces, and global rules', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const handler = createTestHandler();
 
   // Create and bind a named Working Brain for this prompt-client session.
@@ -236,5 +236,5 @@ test('Client system prompt endpoint: returns ready-to-copy prompt with workspace
   const promptGet = await rpc(handler, 'prompts/get', { name: 'atax-system-prompt' }, 'prompt-client');
   assert.match(promptGet.result.messages[0].content.text, /ATAX Core/);
 
-  resetVisualState('all');
+  resetBrainState('all');
 });
