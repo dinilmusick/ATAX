@@ -10,7 +10,7 @@ import {
 } from '../../shared/capability-endpoints.mjs';
 import { capabilityTools } from './capability-tools.mjs';
 import { unifiedTools } from './unified-tools.mjs';
-import { resetVisualState, createCapabilityInStore } from './visual-store.mjs';
+import { resetVisualState, createCapabilityInStore } from './brain-store.mjs';
 
 const byName = (list, name) => list.find((t) => t.name === name);
 
