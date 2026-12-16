@@ -21,6 +21,7 @@ import {
   REMOTE_MESSAGE_CONTENT_FORMATS,
 } from '../../shared/atax-remote-contracts.mjs';
 import { REMOTE_ACCESS_MODES, isValidWorkerId } from '../../shared/atax-remote-contracts.mjs';
+import { DEFAULT_DEVICE_STALE_SECONDS, normalizeExecutionTarget } from '../../shared/distributed-workflow-contract.mjs';
 
 const schema = (properties, required = []) => ({
   type: 'object',
@@ -73,7 +74,7 @@ function assertTargetChannelId(args) {
 export const localWorkerTools = [
   tool(
     'atax_compute_local_workers_list',
-    'List connected ATAX Remote machines (macOS, Linux, Android, etc.), including online/idle/busy status and machine capabilities.',
+    'List connected ATAX Remote workers/machines (macOS, Linux, Android, etc.), including online/idle/busy status and machine capabilities.',
     'atax:read',
     schema({
       staleAfterSeconds: {
@@ -403,7 +404,7 @@ const remoteToolNames = {
 };
 
 const remoteDescriptions = {
-  atax_compute_remote_machines_list: 'List connected ATAX Remote machines and their online, idle, busy, and capability status.',
+  atax_compute_remote_machines_list: 'List connected ATAX Remote workers/machines and their online, idle, busy, and capability status.',
   atax_compute_remote_job_submit: 'Submit a repository build, test, deployment, or command job to a connected ATAX Remote machine.',
   atax_compute_remote_job_status: 'Inspect status, step results, exit code, and streamed logs for an ATAX Remote job.',
   atax_compute_remote_job_cancel: 'Cancel a queued or running job on an ATAX Remote machine.',
@@ -1336,6 +1337,135 @@ const remoteManagementTools = [
         limit: args.limit ?? 25,
       });
       return { ok: true, workerId, count: commands.length, commands };
+    }
+  ),
+  tool(
+    'atax_remote_workers_availability',
+    'Fetch a fresh, heartbeat-verified list of available ATAX remote workers (macOS, Linux, Windows, Android, iOS) with live freshness, concurrency capacity, platform, and capability metadata so MCP clients can plan execution accordingly.',
+    'atax:read',
+    schema({
+      staleAfterSeconds: {
+        type: 'integer',
+        minimum: 15,
+        maximum: 3600,
+        description: 'Maximum heartbeat age in seconds before a remote worker is treated as stale/unavailable (default: 120).',
+      },
+      onlyAvailable: {
+        type: 'boolean',
+        description: 'When true, return only currently fresh, online, non-busy remote workers in the workers array (summary counts still reflect the full fleet).',
+      },
+      platform: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 40,
+        description: 'Optional platform filter (e.g. macos, linux, windows, android, ios).',
+      },
+      capability: {
+        type: 'string',
+        minLength: 1,
+        maxLength: 80,
+        description: 'Optional capability filter (e.g. shell, docker, browser, gpu).',
+      },
+    }),
+    async (args, _db, _principal, ctx) => {
+      const staleAfterSeconds = Math.max(
+        15,
+        Math.min(3600, Math.floor(Number(args?.staleAfterSeconds ?? DEFAULT_DEVICE_STALE_SECONDS) || DEFAULT_DEVICE_STALE_SECONDS))
+      );
+      const onlyAvailable = Boolean(args?.onlyAvailable);
+      const platformFilter = String(args?.platform || '').trim().toLowerCase();
+      const capabilityFilter = String(args?.capability || '').trim().toLowerCase();
+
+      const store = createLocalWorkerStore(ctx.env, ctx.fetcher);
+      const nowMs = Date.now();
+      const checkedAt = new Date(nowMs).toISOString();
+      const rawWorkers = await store.listWorkers({ staleAfterSeconds });
+
+      const evaluated = [];
+      for (const row of Array.isArray(rawWorkers) ? rawWorkers : []) {
+        const normalized = normalizeExecutionTarget(
+          { ...row, targetClass: 'remote_device', staleAfterSeconds },
+          { nowMs }
+        );
+        if (!normalized) continue;
+        const effectiveAvailabilityState =
+          !normalized.heartbeatFresh &&
+          !['offline', 'disabled', 'draining'].includes(normalized.availabilityState)
+            ? 'stale'
+            : normalized.availabilityState;
+        const available = Boolean(
+          normalized.online &&
+            normalized.heartbeatFresh &&
+            !normalized.draining &&
+            !normalized.disabled &&
+            effectiveAvailabilityState !== 'busy' &&
+            normalized.activeInvocations < normalized.maxConcurrency
+        );
+        evaluated.push({
+          workerId: normalized.workerId,
+          hostname: normalized.hostname,
+          platform: normalized.platform,
+          arch: normalized.arch,
+          status: normalized.status,
+          availabilityState: effectiveAvailabilityState,
+          online: normalized.online,
+          available,
+          heartbeatFresh: normalized.heartbeatFresh,
+          heartbeatAgeSeconds: normalized.heartbeatAgeSeconds,
+          lastHeartbeatAt: normalized.lastHeartbeatAt,
+          capabilities: normalized.capabilities,
+          maxConcurrency: normalized.maxConcurrency,
+          activeInvocations: normalized.activeInvocations,
+          currentJobId: row?.current_job_id || null,
+          maxExecutionSeconds: normalized.maxExecutionSeconds,
+          backgroundRestricted: normalized.backgroundRestricted,
+          draining: normalized.draining,
+          disabled: normalized.disabled,
+          targetClass: normalized.targetClass,
+          endpointIdentity: normalized.endpointIdentity,
+        });
+      }
+
+      const normalizePlatformAlias = (val) => {
+        const lower = String(val || '').trim().toLowerCase();
+        if (lower === 'darwin' || lower === 'osx') return 'macos';
+        if (lower === 'win32') return 'windows';
+        return lower;
+      };
+      const normalizedPlatformFilter = normalizePlatformAlias(platformFilter);
+      const platformMatched = normalizedPlatformFilter
+        ? evaluated.filter((w) => normalizePlatformAlias(w.platform) === normalizedPlatformFilter)
+        : evaluated;
+      const capabilityMatched = capabilityFilter
+        ? platformMatched.filter((w) =>
+            w.capabilities.some((c) => String(c || '').toLowerCase() === capabilityFilter)
+          )
+        : platformMatched;
+
+      const onlineCount = capabilityMatched.filter((w) => w.online).length;
+      const availableCount = capabilityMatched.filter((w) => w.available).length;
+      const busyCount = capabilityMatched.filter(
+        (w) => w.online && (w.availabilityState === 'busy' || w.activeInvocations >= w.maxConcurrency)
+      ).length;
+      const staleCount = capabilityMatched.filter((w) => w.availabilityState === 'stale').length;
+      const offlineCount = capabilityMatched.filter(
+        (w) => w.availabilityState === 'offline' || w.availabilityState === 'disabled'
+      ).length;
+
+      const workers = onlyAvailable ? capabilityMatched.filter((w) => w.available) : capabilityMatched;
+
+      return {
+        checkedAt,
+        staleAfterSeconds,
+        backend: store.backend,
+        totalCount: capabilityMatched.length,
+        onlineCount,
+        availableCount,
+        busyCount,
+        staleCount,
+        offlineCount,
+        workers,
+      };
     }
   ),
 ];
