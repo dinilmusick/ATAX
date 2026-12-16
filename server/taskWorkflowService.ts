@@ -16,7 +16,7 @@ import type {
   TaskChecklistStepItem,
   TaskWorkflowRunResult,
 } from '../src/types/substrate.ts';
-import * as visualStoreMod from '../tools/atax-mcp/visual-store.mjs';
+import * as visualStoreMod from '../tools/atax-mcp/brain-store.mjs';
 import {
   hydrateVisualStateFromSupabase,
   persistVisualStateToSupabase,
