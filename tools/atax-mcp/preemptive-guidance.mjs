@@ -11,10 +11,10 @@ import { buildDelegationGuidance } from '../../shared/work-socket-delegation-con
 
 export const DUAL_MODALITY_INSTRUCTIONS =
   'ATAX is a persistent state substrate, focal-viewport multi-brain memory, governance plane, and agent handoff substrate. External MCP clients and transient agents created and scheduled by external orchestrators collaborate on Working Brains; ATAX itself does not spawn or schedule agents. Persistent Brains are frozen snapshots that can be mounted into a Working Brain with Vision flows reset for repeated/scheduled runs. Supabase is the canonical durable substrate; chat history is not canonical. ' +
-  'FIRST CONTACT & WORKSPACE SELECTION: Working Brains are persistent, user-named workspaces (each with a mandatory human-readable name and topic description) shared across MCP clients. On connect or first contact, inspect the catalogue with atax_module_visions operation atax_session_brain_options (or atax_brain_working_list where that surface is exposed). Reuse the most relevant existing Working Brain when suitable; if the user\'s intent is ambiguous, ask the user which workspace to use. Bind the chosen workspace to the current MCP session with atax_module_visions operation atax_session_brain_select. If no existing workspace is suitable, create one through the create input of atax_module_visions operation atax_session_brain_select. Never use atax_brain_working_select as a session selector; it only validates/inspects a Working Brain. Use atax_client_system_prompt_get when the user wants a copy-pasteable system prompt for their client. ' +
+  'FIRST CONTACT & WORKSPACE SELECTION: Working Brains are persistent, user-named workspaces (each with a mandatory human-readable name and topic description) shared across MCP clients. On connect or first contact, inspect the catalogue with atax_module_brains operation atax_session_brain_options (or atax_brain_working_list where that surface is exposed). Reuse the most relevant existing Working Brain when suitable; if the user\'s intent is ambiguous, ask the user which workspace to use. Bind the chosen workspace to the current MCP session with atax_module_brains operation atax_session_brain_select. If no existing workspace is suitable, create one through the create input of atax_module_brains operation atax_session_brain_select. Never use atax_brain_working_select as a session selector; it only validates/inspects a Working Brain. Use atax_client_system_prompt_get when the user wants a copy-pasteable system prompt for their client. ' +
   'FOCAL VIEWPORT EXPLORATION (SOLE BRAIN CONTEXT MECHANISM): Full-brain retrieval is disabled. Long-Term Brains are lazy-mounted by reference (zero node copying). Working Brains are independent peers with NO global active fallback. The selected Working Brain is durably bound to this MCP client session and the server propagates its validated ID to brain-scoped operations; any explicitly supplied ID must match the session binding. Selection does not hydrate the Brain. When an operation needs context, call atax_context_get using the returned action reference. The compact focal viewport (`_cortex.contextMode: "focal_viewport"`, `_cortex.workingBrain.viewport`) shows only the current focal node, 1-hop neighbors, local guardrails, and back/forward trail. Navigate step-by-step using `atax_brain_viewport_get`, `atax_brain_viewport_jump`, `atax_brain_viewport_step`, `atax_brain_viewport_back`, and `atax_brain_viewport_forward`. ' +
   'HIERARCHICAL DELEGATION & CONTEXT-BUDGET CONTINUATION (EXTERNAL AGENTS ONLY): Operate within Conversation, Planning, or Work modalities without starting WorkSocket execution during pure conversation. Respect your assigned abstraction level: Vision agents decompose into Goals; Goal agents decompose into Tasks; Task agents execute bounded work and use canonical task atomisation when further subdivision is needed. Persist child WorkSockets, dependencies, and acceptance criteria so external orchestrators can assign transient agents. Monitor authoritative server-side budget (`atax_work_socket_delegation_budget_check`): below 80% continue; at or above 80% persist an append-only progress checkpoint (`atax_work_socket_delegation_checkpoint`) and release via `atax_work_socket_delegation_handoff` to prepare a bounded continuation envelope (`atax_work_socket_delegation_continuation`); at the hard limit stop admitting new context/output immediately. If a claim lease is lost, stop writing and record a former-lease handoff via `atax_work_socket_former_lease_handoff`. Always obtain independent verification. ' +
-  'PROACTIVE MEMORY: Treat `_cortex.brainActions` as high-signal persistence prompts: store verified discoveries/decisions via `atax_domain_space_memory_store`, record errors/dead-ends immediately via `atax_domain_space_record_failure`, and consolidate Working Brain findings via `atax_brain_working_consolidate`. When an uncaptured topic cluster emerges, create and bind a topic-specific Working Brain through `atax_module_visions` operation `atax_session_brain_select` with `create`, or promote a valuable Working Brain via `atax_brain_working_promote`. ' +
+  'PROACTIVE MEMORY: Treat `_cortex.brainActions` as high-signal persistence prompts: store verified discoveries/decisions via `atax_domain_space_memory_store`, record errors/dead-ends immediately via `atax_domain_space_record_failure`, and consolidate Working Brain findings via `atax_brain_working_consolidate`. When an uncaptured topic cluster emerges, create and bind a topic-specific Working Brain through `atax_module_brains` operation `atax_session_brain_select` with `create`, or promote a valuable Working Brain via `atax_brain_working_promote`. ' +
   'MANDATORY CAPABILITY WORKFLOW EXECUTION (DEFAULT): Isolated capability execution and legacy module wrappers are disabled by default. Discover capabilities with atax_capabilities_discover (metadata/schema only) and execute all work by composing and running a Capability Workflow via atax_workflow_compose and atax_workflow_execute (plus atax_workflow_inspect, atax_workflow_edit, atax_workflow_rerun, atax_workflow_checkpoint_get, and atax_workflow_save). ' +
   'PROGRESSIVE DISCLOSURE: this initialization message is intentionally compact. Read atax://documentation/intro for static orientation and atax://guidance/preemptive when the next strategic move is unclear.';
 
@@ -165,7 +165,7 @@ function buildProactiveBrainActions(toolName, args = {}, result = null, cortexSt
       priority: 'high',
       reason: `Capture this ${failure.provider} failure dead-end in ATAX failure memory so future agents avoid repeating it.`,
       suggestedCall: {
-        module: 'atax_module_visions',
+        module: 'atax_module_brains',
         operation: 'atax_domain_space_record_failure',
         input: {
           provider: failure.provider,
@@ -192,7 +192,7 @@ function buildProactiveBrainActions(toolName, args = {}, result = null, cortexSt
         priority: 'medium',
         reason: `Working Brain has ${unpromotedTotal} unpromoted item(s). Consolidate verified discoveries into "${primaryMount.name}" or promote to a new Long-Term Brain.`,
         suggestedCall: {
-          module: 'atax_module_visions',
+          module: 'atax_module_brains',
           operation: 'atax_brain_working_consolidate',
           input: { target_brain_id: primaryMount.brainId, dry_run: true },
         },
@@ -203,7 +203,7 @@ function buildProactiveBrainActions(toolName, args = {}, result = null, cortexSt
         priority: 'medium',
         reason: `Working Brain has ${unpromotedTotal} unpromoted item(s) and no mounted Long-Term Brain. Promote this workspace to a reusable Long-Term Brain preset.`,
         suggestedCall: {
-          module: 'atax_module_visions',
+          module: 'atax_module_brains',
           operation: 'atax_brain_working_promote',
           input: { name: `${working?.name || 'Working Brain'} Snapshot`, tags: signalTags.slice(0, 6) },
         },
@@ -218,7 +218,7 @@ function buildProactiveBrainActions(toolName, args = {}, result = null, cortexSt
       priority: 'medium',
       reason: `High resonance with Brain "${topBrain.name}" (score ${topBrain.score}). Store durable facts, decisions, or invariants discovered from "${opName}".`,
       suggestedCall: {
-        module: 'atax_module_visions',
+        module: 'atax_module_brains',
         operation: 'atax_domain_space_memory_store',
         input: {
           scope_key: topBrain.scopeKey || working?.scopeKey || 'visions:root',
@@ -237,7 +237,7 @@ function buildProactiveBrainActions(toolName, args = {}, result = null, cortexSt
       priority: 'low',
       reason: `Topic "${topicLabel}" has zero resonance with existing Long-Term Brains. If this is an emerging project/domain, create a dedicated Working Brain or promote it as a new Long-Term Brain.`,
       suggestedCall: {
-        module: 'atax_module_visions',
+        module: 'atax_module_brains',
         operation: 'atax_brain_working_create',
         input: {
           name: topicLabel.replace(/\b\w/g, (c) => c.toUpperCase()),
@@ -445,7 +445,7 @@ export function buildCortexContextPush(toolName, args = {}, cortexState = null, 
       name: s.brain.name,
       matchedTerms: s.matchedTerms,
       suggestedCall: {
-        module: 'atax_module_visions',
+        module: 'atax_module_brains',
         operation: 'atax_brain_working_mount',
         input: { brain_id: s.brain.id, op: 'add', weight: 1.0 },
       },
