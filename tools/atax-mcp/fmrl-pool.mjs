@@ -305,7 +305,7 @@ async function deleteRepoAllow404(fetcher, repository, token) {
 
 async function retirePoolWith404({ db, fetcher, repositoryFullName, poolId, token }) {
   await deleteRepoAllow404(fetcher, repositoryFullName, token);
-  await verify404(fetcher, repositoryFullName);
+  await verify404(fetcher, repositoryFullName, token, true);
   await db.rpc('atax_fmrl_pool_retire_v1', { pool_id_in: poolId });
 }
 
@@ -429,7 +429,7 @@ export async function ensureGithubFmrlPool({
   } catch (err) {
     try {
       await deleteRepoAllow404(fetcher, created.full_name, selected.token);
-      await verify404(fetcher, created.full_name);
+      await verify404(fetcher, created.full_name, selected.token, true);
     } catch {}
     throw err;
   }
