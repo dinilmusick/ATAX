@@ -1,4 +1,4 @@
-import { createWorkingBrain, resetVisualState } from './visual-store.mjs';
+import { createWorkingBrain, resetVisualState } from './brain-store.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
