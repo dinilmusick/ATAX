@@ -65,7 +65,7 @@ POST   /api/settings/providers/:provider/:alias/test
 PATCH  /api/settings/providers/:provider/:alias/enabled
 DELETE /api/settings/providers/:provider/:alias
 GET    /api/substrate/systems
-GET    /api/substrate/visions-goals
+GET    /api/substrate/brains-goals
 GET    /api/substrate/skills
 ```
 All routes must authenticate and authorize server-side. Enforce input schema, size limits, per-actor rate limits, replay protection, same-site sessions and audit logs. Do not turn a credential-setting route into a generic network proxy.
