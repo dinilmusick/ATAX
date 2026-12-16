@@ -1278,16 +1278,48 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
               }));
               return;
             }
+            if (table === 'atax_remote_job_cancel') {
+              const targetW = rec?.workerId || rec?.worker_id || null;
+              if (workerId && targetW && targetW !== workerId) return;
+              safeSend(encodeSse('remote_job_cancel', {
+                jobId: rec?.jobId || rec?.job_id || null,
+                executionId: rec?.executionId || rec?.execution_id || null,
+                leaseId: rec?.leaseId || rec?.lease_id || null,
+                workerId: targetW,
+                workerSessionId: rec?.workerSessionId || rec?.worker_session_id || null,
+                reason: rec?.reason || rec?.cancel_reason || 'cancelled_by_request',
+                deadline: rec?.deadline || rec?.cancel_deadline_at || null,
+                ts: change.commitTimestamp || new Date().toISOString(),
+              }));
+              return;
+            }
             if (table === 'atax_local_worker_jobs') {
               const pref = rec?.preferred_worker_id || null;
               const owner = rec?.worker_id || null;
               if (workerId && pref && pref !== workerId && owner !== workerId) return;
+              const isCancelling = Boolean(rec?.cancel_requested) || rec?.status === 'cancelling';
+              if (isCancelling && (!workerId || !owner || owner === workerId)) {
+                safeSend(encodeSse('remote_job_cancel', {
+                  jobId: rec?.job_id || null,
+                  executionId: rec?.execution_id || null,
+                  leaseId: rec?.lease_id || null,
+                  workerId: owner,
+                  workerSessionId: rec?.worker_session_id || null,
+                  reason: rec?.cancel_reason || 'cancelled_by_request',
+                  deadline: rec?.cancel_deadline_at || null,
+                  ts: change.commitTimestamp || new Date().toISOString(),
+                }));
+              }
               safeSend(encodeSse('job_event', {
                 table,
                 eventType: change.eventType || 'UPDATE',
                 jobId: rec?.job_id || null,
+                executionId: rec?.execution_id || null,
+                leaseId: rec?.lease_id || null,
+                workerSessionId: rec?.worker_session_id || null,
                 status: rec?.status || null,
                 cancelRequested: Boolean(rec?.cancel_requested),
+                cancelDeadlineAt: rec?.cancel_deadline_at || null,
                 preferredWorkerId: pref,
                 workerId: owner,
                 ts: change.commitTimestamp || new Date().toISOString(),
@@ -1370,13 +1402,19 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
               const contentFormat = normalizeMessageContentFormat(rec?.content_format || rec?.contentFormat, meta);
               safeSend(encodeSse('remote_message', {
                 id: rec?.id || null,
+                messageId: rec?.id || null,
                 workerId: msgWorkerId,
                 channelId: msgWorkerId,
+                workerSessionId: rec?.worker_session_id || rec?.workerSessionId || meta.workerSessionId || null,
                 isGroup: isGroupChannelId(msgWorkerId),
                 senderType: rec?.sender_type || rec?.senderType || 'mcp_agent',
                 senderLabel: rec?.sender_label || rec?.senderLabel || '',
                 body: rec?.body || '',
                 contentFormat,
+                deliveryStatus: rec?.delivery_status || rec?.deliveryStatus || meta.deliveryStatus || 'dispatched',
+                deliveredAt: rec?.delivered_at || rec?.deliveredAt || meta.deliveredAt || null,
+                ackAt: rec?.ack_at || rec?.ackAt || meta.ackAt || null,
+                attempt: Number(rec?.delivery_attempt ?? rec?.attempt ?? meta.attempt ?? 1) || 1,
                 metadata: { ...meta, contentFormat },
                 createdAt: rec?.created_at || rec?.createdAt || change.commitTimestamp || new Date().toISOString(),
                 expiresAt: rec?.expires_at || rec?.expiresAt || null,
@@ -1458,6 +1496,13 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
                   } else if (event === 'atax_remote_android_command' && payload) {
                     handleChange({
                       table: 'atax_remote_android_commands',
+                      eventType: 'INSERT',
+                      record: payload,
+                      commitTimestamp: new Date().toISOString(),
+                    });
+                  } else if (event === 'atax_remote_job_cancel' && payload) {
+                    handleChange({
+                      table: 'atax_remote_job_cancel',
                       eventType: 'INSERT',
                       record: payload,
                       commitTimestamp: new Date().toISOString(),
@@ -1892,19 +1937,40 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       return json({ ok: true, capabilities });
     }
 
+    const msgAckMatch = url.pathname.match(/^\/api\/local-workers\/messages\/([a-zA-Z0-9._-]+)\/ack$/);
+    if (req.method === 'POST' && msgAckMatch) {
+      const body = await readJson(req);
+      const targetWorkerId = String(body.workerId || authResult.boundWorkerId || '').trim();
+      if (!targetWorkerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(targetWorkerId);
+      const message = await controlStore.ackMessageDelivery(targetWorkerId, msgAckMatch[1], {
+        status: body.deliveryStatus || body.status || 'received',
+        workerSessionId: body.workerSessionId || body.sessionId || null,
+        attempt: body.attempt ?? 1,
+      });
+      return json({ ok: true, message });
+    }
+
     if (req.method === 'POST' && url.pathname === '/api/local-workers/heartbeat') {
       const body = await readJson(req);
       if (!body.workerId) return json({ error: 'workerId is required' }, 400);
       assertWorkerIdentity(String(body.workerId));
       const worker = await store.heartbeatWorker(String(body.workerId), {
         status: body.status,
+        sessionId: body.sessionId || body.workerSessionId,
+        connectionState: body.connectionState,
+        executionState: body.executionState,
         currentJobId: body.currentJobId,
+        currentExecutionId: body.currentExecutionId,
+        currentPhase: body.currentPhase,
+        lastProgressAt: body.lastProgressAt,
         availabilityState: body.availabilityState,
         activeInvocations: body.activeInvocations,
         maxConcurrency: body.maxConcurrency,
         foreground: body.foreground,
         backgroundRestricted: body.backgroundRestricted,
         maxExecutionSeconds: body.maxExecutionSeconds,
+        leaseSeconds: body.leaseSeconds,
       });
       return json({ ok: true, worker });
     }
@@ -1989,8 +2055,41 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       const body = await readJson(req);
       if (!body.workerId) return json({ error: 'workerId is required' }, 400);
       assertWorkerIdentity(String(body.workerId));
-      const result = await store.pollNextJob(String(body.workerId));
+      const result = await store.pollNextJob(String(body.workerId), {
+        sessionId: body.sessionId || body.workerSessionId || undefined,
+        leaseSeconds: body.leaseSeconds,
+        supportLeasedState: Boolean(body.supportLeasedState),
+      });
       return json({ ok: true, ...result });
+    }
+
+    const jobStateMatch = url.pathname.match(/^\/api\/local-workers\/jobs\/([a-zA-Z0-9_-]+)\/state$/);
+    if (req.method === 'POST' && jobStateMatch) {
+      const body = await readJson(req);
+      if (!body.workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(String(body.workerId));
+      const res = await store.transitionJobState(jobStateMatch[1], String(body.workerId), {
+        status: body.status,
+        sessionId: body.sessionId || body.workerSessionId || null,
+        executionId: body.executionId || null,
+        leaseId: body.leaseId || null,
+        phase: body.phase || null,
+        leaseSeconds: body.leaseSeconds,
+      });
+      return json(res);
+    }
+
+    const cancelAckMatch = url.pathname.match(/^\/api\/local-workers\/jobs\/([a-zA-Z0-9_-]+)\/cancel-ack$/);
+    if (req.method === 'POST' && cancelAckMatch) {
+      const body = await readJson(req);
+      if (!body.workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(String(body.workerId));
+      const res = await store.ackCancelJob(cancelAckMatch[1], String(body.workerId), {
+        sessionId: body.sessionId || body.workerSessionId || null,
+        executionId: body.executionId || null,
+        leaseId: body.leaseId || null,
+      });
+      return json(res);
     }
 
     const stepMatch = url.pathname.match(/^\/api\/local-workers\/jobs\/([a-zA-Z0-9_-]+)\/step$/);

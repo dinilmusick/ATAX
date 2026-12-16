@@ -281,7 +281,16 @@ export const localWorkerTools = [
         ref: job.ref,
         exitCode: job.exit_code,
         error: job.error,
+        workerSessionId: job.worker_session_id || null,
+        executionId: job.execution_id || null,
+        leaseId: job.lease_id || null,
+        leaseExpiresAt: job.lease_expires_at || null,
         cancelRequested: job.cancel_requested,
+        cancelRequestedAt: job.cancel_requested_at || null,
+        cancelDeadlineAt: job.cancel_deadline_at || null,
+        cancelAckAt: job.cancel_ack_at || null,
+        cancelReason: job.cancel_reason || null,
+        lastProgressAt: job.last_progress_at || null,
         stepResults: job.step_results || [],
         logs,
         logMeta: {
@@ -1379,6 +1388,7 @@ const remoteManagementTools = [
       const store = createLocalWorkerStore(ctx.env, ctx.fetcher);
       const nowMs = Date.now();
       const checkedAt = new Date(nowMs).toISOString();
+      await store.reconcileStaleJobs({ nowMs, staleAfterSeconds }).catch(() => {});
       const rawWorkers = await store.listWorkers({ staleAfterSeconds });
 
       const evaluated = [];
@@ -1403,10 +1413,14 @@ const remoteManagementTools = [
         );
         evaluated.push({
           workerId: normalized.workerId,
+          workerSessionId: normalized.workerSessionId || row?.worker_session_id || null,
           hostname: normalized.hostname,
           platform: normalized.platform,
           arch: normalized.arch,
           status: normalized.status,
+          connectionState: normalized.connectionState,
+          executionState: normalized.executionState,
+          canReceiveMessages: normalized.canReceiveMessages,
           availabilityState: effectiveAvailabilityState,
           online: normalized.online,
           available,
@@ -1417,6 +1431,9 @@ const remoteManagementTools = [
           maxConcurrency: normalized.maxConcurrency,
           activeInvocations: normalized.activeInvocations,
           currentJobId: row?.current_job_id || null,
+          currentExecutionId: normalized.currentExecutionId || row?.current_execution_id || null,
+          currentPhase: normalized.currentPhase || row?.current_phase || null,
+          lastProgressAt: normalized.lastProgressAt || row?.last_progress_at || null,
           maxExecutionSeconds: normalized.maxExecutionSeconds,
           backgroundRestricted: normalized.backgroundRestricted,
           draining: normalized.draining,
@@ -1454,14 +1471,18 @@ const remoteManagementTools = [
 
       const workers = onlyAvailable ? capabilityMatched.filter((w) => w.available) : capabilityMatched;
 
+      const connectedCount = capabilityMatched.filter((w) => w.connectionState === 'connected').length;
+      const suspendedCount = capabilityMatched.filter((w) => w.executionState === 'suspended').length;
       return {
         checkedAt,
         staleAfterSeconds,
         backend: store.backend,
         totalCount: capabilityMatched.length,
+        connectedCount,
         onlineCount,
         availableCount,
         busyCount,
+        suspendedCount,
         staleCount,
         offlineCount,
         workers,

@@ -74,6 +74,9 @@ interface RemoteWorkerMessageItem {
   senderLabel?: string;
   body: string;
   contentFormat?: 'plain_text' | 'markdown' | 'html' | string;
+  deliveryStatus?: 'queued' | 'dispatched' | 'received' | 'displayed' | 'read' | string;
+  deliveredAt?: string | null;
+  ackAt?: string | null;
   metadata?: RemoteMessageMetadata;
   createdAt?: string;
 }
@@ -138,6 +141,64 @@ function deduplicateWorkers(workers: LocalComputeWorkerRecord[]): LocalComputeWo
     }
   }
   return Array.from(map.values());
+}
+
+function resolveWorkerUiState(worker: LocalComputeWorkerRecord & {
+  connectionState?: string;
+  connection_state?: string;
+  executionState?: string;
+  execution_state?: string;
+}): { label: string; badgeClass: string; dotClass: string } {
+  const conn = String(worker.connectionState || worker.connection_state || (worker.online ? 'connected' : 'offline')).toLowerCase();
+  const exec = String(worker.executionState || worker.execution_state || worker.status || '').toLowerCase();
+  const rawStatus = String(worker.status || '').toLowerCase();
+  if (rawStatus === 'cancelling') {
+    return {
+      label: 'cancelling',
+      badgeClass: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
+      dotClass: 'bg-amber-400',
+    };
+  }
+  if (conn === 'stale') {
+    return {
+      label: 'stale',
+      badgeClass: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
+      dotClass: 'bg-amber-400',
+    };
+  }
+  if (conn === 'offline' || exec === 'disabled') {
+    return {
+      label: exec === 'disabled' ? 'disabled' : 'offline',
+      badgeClass: 'border-zinc-500/40 bg-zinc-500/10 text-zinc-400',
+      dotClass: 'bg-zinc-500',
+    };
+  }
+  if (exec === 'busy' || rawStatus === 'busy') {
+    return {
+      label: 'busy',
+      badgeClass: 'border-sky-500/40 bg-sky-500/10 text-sky-300',
+      dotClass: 'bg-sky-400',
+    };
+  }
+  if (exec === 'suspended') {
+    return {
+      label: 'connected · suspended',
+      badgeClass: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
+      dotClass: 'bg-emerald-400',
+    };
+  }
+  if (exec === 'draining') {
+    return {
+      label: 'draining',
+      badgeClass: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
+      dotClass: 'bg-amber-400',
+    };
+  }
+  return {
+    label: 'connected',
+    badgeClass: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300',
+    dotClass: 'bg-emerald-400',
+  };
 }
 
 function WorkerPlatformIcon({ platform, className }: { platform?: string; className?: string }) {
@@ -1353,17 +1414,22 @@ export function RemoteMessagingView({ refreshTick = 0, onLoadingChange }: Remote
                         <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-xs border border-indigo-400/35 bg-indigo-500/10 text-indigo-300">
                           {selectedGroup.memberWorkerIds.length} remote{selectedGroup.memberWorkerIds.length === 1 ? '' : 's'}
                         </span>
-                      ) : selectedWorker ? (
-                        <span
-                          className={`text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-xs border ${
-                            selectedWorker.online
-                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                              : 'border-zinc-500/40 bg-zinc-500/10 text-zinc-400'
-                          }`}
-                        >
-                          {selectedWorker.online ? selectedWorker.status || 'online' : 'offline'}
-                        </span>
-                      ) : null}
+                      ) : selectedWorker ? (() => {
+                        const uiState = resolveWorkerUiState(selectedWorker as LocalComputeWorkerRecord & {
+                          connectionState?: string;
+                          connection_state?: string;
+                          executionState?: string;
+                          execution_state?: string;
+                        });
+                        return (
+                          <span
+                            data-testid="remote-worker-lifecycle-badge"
+                            className={`text-[10px] font-mono uppercase px-1.5 py-0.5 rounded-xs border ${uiState.badgeClass}`}
+                          >
+                            {uiState.label}
+                          </span>
+                        );
+                      })() : null}
                     </div>
                     <p className="text-[11px] font-mono text-[var(--atax-theme-text)]/60 truncate">
                       {selectedGroup
