@@ -9,6 +9,13 @@
 
 const MAX_LOG_ENTRIES = 400;
 const MAX_LOG_TEXT_CHARS = 8192;
+export const ACTIVE_JOB_STATUSES = Object.freeze(['leased', 'starting', 'running', 'cancelling']);
+export const TERMINAL_JOB_STATUSES = Object.freeze(['succeeded', 'failed', 'cancelled', 'orphaned']);
+export const CONNECTION_STATES = Object.freeze(['connected', 'stale', 'offline']);
+export const EXECUTION_STATES = Object.freeze(['available', 'busy', 'suspended', 'draining', 'disabled']);
+const DEFAULT_LEASE_SECONDS = 90;
+const DEFAULT_CANCEL_GRACE_MS = 15_000;
+const DEFAULT_STALE_HEARTBEAT_SECONDS = 120;
 
 const fallbackMemoryStore = {
   workers: new Map(),
@@ -160,17 +167,68 @@ function sanitizePublicEnrollment(row) {
   };
 }
 
-function enrichWorkerOnline(row, staleAfterSeconds = null) {
+function normalizeConnectionState(raw, { isOffline = false, heartbeatFresh = true } = {}) {
+  if (isOffline) return 'offline';
+  const explicit = String(raw || '').trim().toLowerCase();
+  if (explicit === 'offline') return 'offline';
+  if (!heartbeatFresh) return 'stale';
+  if (CONNECTION_STATES.includes(explicit)) return explicit;
+  return 'connected';
+}
+
+function normalizeExecutionState(raw, row = {}) {
+  const meta = row?.metadata && typeof row.metadata === 'object' ? row.metadata : {};
+  const explicit = String(
+    raw || row?.execution_state || meta.executionState || meta.execution_state || ''
+  ).trim().toLowerCase();
+  if (EXECUTION_STATES.includes(explicit)) return explicit;
+  const avail = String(meta.availabilityState || meta.availability_state || '').trim().toLowerCase();
+  if (EXECUTION_STATES.includes(avail)) return avail;
+  if (avail === 'foreground_active' || avail === 'foreground_service' || avail === 'bg_task_bounded') {
+    return row?.current_job_id || row?.status === 'busy' ? 'busy' : 'available';
+  }
+  if (row?.current_job_id || row?.status === 'busy') return 'busy';
+  const plat = String(row?.platform || '').trim().toLowerCase();
+  if ((plat === 'android' || plat === 'ios') && meta.foreground === false) return 'suspended';
+  return 'available';
+}
+
+function enrichWorkerOnline(row, staleAfterSeconds = null, nowMs = Date.now()) {
   const lastMs = row?.last_heartbeat_at ? Date.parse(row.last_heartbeat_at) : 0;
-  const ageSeconds = lastMs ? Math.max(0, Math.round((Date.now() - lastMs) / 1000)) : null;
-  const withinStale = staleAfterSeconds === null || staleAfterSeconds === undefined
+  const ageSeconds = lastMs ? Math.max(0, Math.round((nowMs - lastMs) / 1000)) : null;
+  const effectiveStale = staleAfterSeconds === null || staleAfterSeconds === undefined
+    ? null
+    : Math.max(1, Number(staleAfterSeconds) || DEFAULT_STALE_HEARTBEAT_SECONDS);
+  const withinStale = effectiveStale === null
     ? true
-    : ageSeconds !== null && ageSeconds <= staleAfterSeconds;
-  const online = row.status !== 'offline' && withinStale;
+    : ageSeconds !== null && ageSeconds <= effectiveStale;
+  const isOffline = row?.status === 'offline';
+  const online = !isOffline && withinStale;
+  const connectionState = normalizeConnectionState(
+    row?.connection_state || row?.metadata?.connectionState,
+    { isOffline, heartbeatFresh: withinStale }
+  );
+  const executionState = normalizeExecutionState(row?.execution_state, row);
+  const workerSessionId = row?.worker_session_id || row?.metadata?.workerSessionId || row?.metadata?.sessionId || null;
+  const currentExecutionId = row?.current_execution_id || row?.metadata?.currentExecutionId || null;
+  const currentPhase = row?.current_phase || row?.metadata?.currentPhase || null;
+  const lastProgressAt = row?.last_progress_at || row?.metadata?.lastProgressAt || null;
   return {
     ...row,
     online,
     heartbeat_age_seconds: ageSeconds,
+    connection_state: connectionState,
+    connectionState,
+    execution_state: executionState,
+    executionState,
+    worker_session_id: workerSessionId,
+    workerSessionId,
+    current_execution_id: currentExecutionId,
+    currentExecutionId,
+    current_phase: currentPhase,
+    currentPhase,
+    last_progress_at: lastProgressAt,
+    lastProgressAt,
   };
 }
 
@@ -288,8 +346,26 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
       if (!/^[a-zA-Z0-9._-]{2,80}$/.test(workerId)) {
         throw new Error('workerId must be 2-80 chars of letters, digits, ., _, or -');
       }
+      const workerSessionId = String(
+        payload.sessionId || payload.workerSessionId || payload.worker_session_id || randomId('wsess')
+      ).trim().slice(0, 128);
+      const rawExecState = normalizeExecutionState(payload.executionState || payload.execution_state, {
+        platform: payload.platform,
+        status: 'idle',
+        metadata: {
+          ...(payload.metadata && typeof payload.metadata === 'object' ? payload.metadata : {}),
+          ...(payload.availabilityState ? { availabilityState: String(payload.availabilityState) } : {}),
+          ...(payload.foreground !== undefined ? { foreground: Boolean(payload.foreground) } : {}),
+        },
+      });
       const record = {
         worker_id: workerId,
+        worker_session_id: workerSessionId,
+        connection_state: 'connected',
+        execution_state: rawExecState,
+        current_execution_id: null,
+        current_phase: null,
+        last_progress_at: ts,
         hostname: String(payload.hostname || '').slice(0, 128),
         platform: String(payload.platform || '').slice(0, 32),
         arch: String(payload.arch || '').slice(0, 32),
@@ -301,9 +377,13 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
         capabilities: Array.isArray(payload.capabilities) ? payload.capabilities.slice(0, 32).map(String) : [],
         metadata: {
           ...(payload.metadata && typeof payload.metadata === 'object' ? payload.metadata : {}),
+          workerSessionId,
+          connectionState: 'connected',
+          executionState: rawExecState,
           ...(payload.targetClass ? { targetClass: String(payload.targetClass) } : {}),
           ...(Array.isArray(payload.protocolVersions) ? { protocolVersions: payload.protocolVersions.map(String) } : {}),
           ...(payload.availabilityState ? { availabilityState: String(payload.availabilityState) } : {}),
+          ...(payload.foreground !== undefined ? { foreground: Boolean(payload.foreground) } : {}),
           ...(payload.backgroundRestricted !== undefined ? { backgroundRestricted: Boolean(payload.backgroundRestricted) } : {}),
           ...(payload.maxConcurrency !== undefined ? { maxConcurrency: Math.max(1, Math.floor(Number(payload.maxConcurrency) || 1)) } : {}),
           ...(payload.activeInvocations !== undefined ? { activeInvocations: Math.max(0, Math.floor(Number(payload.activeInvocations) || 0)) } : {}),
@@ -325,7 +405,8 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
           }
         }
         mem.workers.set(workerId, record);
-        const enriched = enrichWorkerOnline(record);
+        await this.reconcileStaleJobs({ workerId }).catch(() => {});
+        const enriched = enrichWorkerOnline(mem.workers.get(workerId) || record);
         emitMemoryEvent(mem, { table: 'atax_local_workers', eventType: 'UPSERT', record: enriched });
         return enriched;
       }
@@ -354,12 +435,22 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
         prefer: 'resolution=merge-duplicates,return=representation',
         body: record,
       });
+      await this.reconcileStaleJobs({ workerId }).catch(() => {});
       return enrichWorkerOnline(Array.isArray(rows) ? rows[0] : record);
     },
 
     async heartbeatWorker(workerId, patch = {}) {
       const ts = nowIso();
+      const sessionId = patch.sessionId || patch.workerSessionId || patch.worker_session_id || undefined;
+      const connState = patch.connectionState || patch.connection_state || (patch.status === 'offline' ? 'offline' : 'connected');
+      const execState = patch.executionState || patch.execution_state || undefined;
       const metaPatch = {
+        ...(sessionId ? { workerSessionId: String(sessionId).trim().slice(0, 128) } : {}),
+        ...(connState && CONNECTION_STATES.includes(String(connState).toLowerCase()) ? { connectionState: String(connState).toLowerCase() } : {}),
+        ...(execState && EXECUTION_STATES.includes(String(execState).toLowerCase()) ? { executionState: String(execState).toLowerCase() } : {}),
+        ...(patch.currentExecutionId !== undefined ? { currentExecutionId: patch.currentExecutionId || null } : {}),
+        ...(patch.currentPhase !== undefined ? { currentPhase: patch.currentPhase ? String(patch.currentPhase).slice(0, 80) : null } : {}),
+        ...(patch.lastProgressAt !== undefined ? { lastProgressAt: patch.lastProgressAt || ts } : {}),
         ...(patch.availabilityState ? { availabilityState: String(patch.availabilityState) } : {}),
         ...(patch.activeInvocations !== undefined ? { activeInvocations: Math.max(0, Math.floor(Number(patch.activeInvocations) || 0)) } : {}),
         ...(patch.maxConcurrency !== undefined ? { maxConcurrency: Math.max(1, Math.floor(Number(patch.maxConcurrency) || 1)) } : {}),
@@ -371,26 +462,56 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
       const update = {
         last_heartbeat_at: ts,
         updated_at: ts,
+        connection_state: CONNECTION_STATES.includes(String(connState).toLowerCase()) ? String(connState).toLowerCase() : 'connected',
         ...(patch.status ? { status: patch.status } : {}),
+        ...(sessionId ? { worker_session_id: String(sessionId).trim().slice(0, 128) } : {}),
+        ...(execState && EXECUTION_STATES.includes(String(execState).toLowerCase()) ? { execution_state: String(execState).toLowerCase() } : {}),
         ...(patch.currentJobId !== undefined ? { current_job_id: patch.currentJobId } : {}),
+        ...(patch.currentExecutionId !== undefined ? { current_execution_id: patch.currentExecutionId || null } : {}),
+        ...(patch.currentPhase !== undefined ? { current_phase: patch.currentPhase ? String(patch.currentPhase).slice(0, 80) : null } : {}),
+        ...(patch.lastProgressAt !== undefined ? { last_progress_at: patch.lastProgressAt || ts } : {}),
       };
       if (!cfg) {
         const existing = mem.workers.get(workerId);
         if (!existing) throw Object.assign(new Error('Worker not registered'), { status: 404 });
+        const sessionRotated = Boolean(sessionId && existing.worker_session_id && existing.worker_session_id !== sessionId);
+        const nextMeta = hasMetaPatch ? { ...(existing.metadata || {}), ...metaPatch } : existing.metadata;
         const next = {
           ...existing,
           ...update,
-          ...(hasMetaPatch ? { metadata: { ...(existing.metadata || {}), ...metaPatch } } : {}),
+          metadata: nextMeta,
+          ...(execState ? {} : { execution_state: normalizeExecutionState(undefined, { ...existing, ...update, metadata: nextMeta }) }),
         };
         mem.workers.set(workerId, next);
-        const enriched = enrichWorkerOnline(next);
+        // Renew active job lease if heartbeat matches active job & session
+        if (next.current_job_id && !sessionRotated) {
+          const activeJob = mem.jobs.get(next.current_job_id);
+          if (activeJob && ACTIVE_JOB_STATUSES.includes(activeJob.status) && activeJob.worker_id === workerId) {
+            if (!sessionId || !activeJob.worker_session_id || activeJob.worker_session_id === sessionId) {
+              const leaseSeconds = Math.max(15, Math.min(600, Number(patch.leaseSeconds || DEFAULT_LEASE_SECONDS) || DEFAULT_LEASE_SECONDS));
+              activeJob.lease_expires_at = new Date(Date.now() + leaseSeconds * 1000).toISOString();
+              if (patch.lastProgressAt) activeJob.last_progress_at = patch.lastProgressAt;
+              activeJob.updated_at = ts;
+              mem.jobs.set(activeJob.job_id, activeJob);
+            }
+          }
+        }
+        if (sessionRotated) {
+          await this.reconcileStaleJobs({ workerId }).catch(() => {});
+        }
+        const enriched = enrichWorkerOnline(mem.workers.get(workerId) || next);
         emitMemoryEvent(mem, { table: 'atax_local_workers', eventType: 'UPDATE', record: enriched });
         return enriched;
       }
+      const existingRows = await sbRequest(cfg, fetcher, `atax_local_workers?select=metadata,worker_session_id,current_job_id,platform,status&worker_id=eq.${encodeURIComponent(workerId)}&limit=1`).catch(() => []);
+      const existingRow = Array.isArray(existingRows) ? existingRows[0] : null;
+      const sessionRotated = Boolean(sessionId && existingRow?.worker_session_id && existingRow.worker_session_id !== sessionId);
       if (hasMetaPatch) {
-        const existingRows = await sbRequest(cfg, fetcher, `atax_local_workers?select=metadata&worker_id=eq.${encodeURIComponent(workerId)}&limit=1`).catch(() => []);
-        const prevMeta = (Array.isArray(existingRows) && existingRows[0]?.metadata && typeof existingRows[0].metadata === 'object') ? existingRows[0].metadata : {};
+        const prevMeta = (existingRow?.metadata && typeof existingRow.metadata === 'object') ? existingRow.metadata : {};
         update.metadata = { ...prevMeta, ...metaPatch };
+      }
+      if (!update.execution_state && existingRow) {
+        update.execution_state = normalizeExecutionState(undefined, { ...existingRow, ...update });
       }
       const rows = await sbRequest(
         cfg,
@@ -401,7 +522,30 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
       if (!Array.isArray(rows) || rows.length === 0) {
         throw Object.assign(new Error('Worker not registered'), { status: 404 });
       }
-      return enrichWorkerOnline(rows[0]);
+      const updatedWorker = rows[0];
+      if (updatedWorker.current_job_id && !sessionRotated) {
+        const leaseSeconds = Math.max(15, Math.min(600, Number(patch.leaseSeconds || DEFAULT_LEASE_SECONDS) || DEFAULT_LEASE_SECONDS));
+        const leaseExpiresAt = new Date(Date.now() + leaseSeconds * 1000).toISOString();
+        const sessionFilter = sessionId ? `&worker_session_id=eq.${encodeURIComponent(sessionId)}` : '';
+        await sbRequest(
+          cfg,
+          fetcher,
+          `atax_local_worker_jobs?job_id=eq.${encodeURIComponent(updatedWorker.current_job_id)}&worker_id=eq.${encodeURIComponent(workerId)}&status=in.(leased,starting,running,cancelling)${sessionFilter}`,
+          {
+            method: 'PATCH',
+            prefer: 'return=minimal',
+            body: {
+              lease_expires_at: leaseExpiresAt,
+              ...(patch.lastProgressAt ? { last_progress_at: patch.lastProgressAt } : {}),
+              updated_at: ts,
+            },
+          }
+        ).catch(() => {});
+      }
+      if (sessionRotated) {
+        await this.reconcileStaleJobs({ workerId }).catch(() => {});
+      }
+      return enrichWorkerOnline(updatedWorker);
     },
 
     async listWorkers({ staleAfterSeconds = null, includeDuplicates = false } = {}) {
@@ -442,8 +586,17 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
         env: input.env && typeof input.env === 'object' ? input.env : {},
         preferred_worker_id: input.workerId ? String(input.workerId).trim() : null,
         worker_id: null,
+        worker_session_id: null,
+        execution_id: null,
+        lease_id: null,
+        lease_expires_at: null,
         status: 'queued',
         cancel_requested: false,
+        cancel_requested_at: null,
+        cancel_deadline_at: null,
+        cancel_ack_at: null,
+        cancel_reason: null,
+        last_progress_at: null,
         step_results: [],
         logs: [],
         exit_code: null,
