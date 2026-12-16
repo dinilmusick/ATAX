@@ -35,7 +35,7 @@ import { normalizeProviderManifestToServices } from './service-environment-adapt
 import { selectRotatedAccount } from './account-rotator.mjs';
 import { buildFmrlCloudWorkspacePlan, executeFmrlClosedLoop } from './fmrl-orchestrator.mjs';
 import { createLocalWorkerStore } from './local-worker-store.mjs';
-import { getVisualState, mergeCapabilitiesWithStore } from './brain-store.mjs';
+import { getBrainState, mergeCapabilitiesWithStore } from './brain-store.mjs';
 import { extractTagsFromText, tagSimilarity } from './domain-space-tools.mjs';
 
 const tool = (name, description, scope, inputSchema, invoke) => ({
@@ -1074,7 +1074,7 @@ export const unifiedTools = [
           ),
         });
       }
-      for (const ac of getVisualState().attachedCapabilities || []) {
+      for (const ac of getBrainState().attachedCapabilities || []) {
         if (!ac || ac.kind !== 'capability') continue;
         const slug = String(ac.targetSlug || ac.targetId || '');
         if (!slug || seen.has(slug)) continue;
