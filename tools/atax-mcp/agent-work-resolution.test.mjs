@@ -1,4 +1,4 @@
-import { createWorkingBrain, resetVisualState } from './brain-store.mjs';
+import { createWorkingBrain, resetBrainState } from './brain-store.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -466,7 +466,7 @@ test('10. expired lease blocks stale holder and allows atomic recovery with rota
 
 // 11. Request continuation across independent sessions
 test('11. request continuation restores durable work lineage across independent sessions and isolates principals', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const audioWb = createWorkingBrain({ name: 'Working Audio', description: 'Audio DSP workspace' }).workingBrain;
   const { graphNodes, taskReadyId } = buildSampleHierarchy();
   const sharedEnv = { __forceEnvContextStore: true };
@@ -524,7 +524,7 @@ test('11. request continuation restores durable work lineage across independent 
 
 // 12. Evidence and independent verification
 test('12. execution commit records non-self-verified evidence and atax_request_commit enforces independent verification', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const wb = createWorkingBrain({ name: 'Evidence Test Brain', description: 'Evidence fixture' }).workingBrain;
   const { graphNodes } = buildSampleHierarchy();
   const sharedEnv = { __forceEnvContextStore: true };
@@ -605,7 +605,7 @@ test('14. hydrate/inspect never invoke WorkSocket discovery and existing 7 MCP m
     },
   };
 
-  resetVisualState('all');
+  resetBrainState('all');
   const wb14 = createWorkingBrain({ name: 'Hydrate Test Brain', description: 'Hydrate fixture' }).workingBrain;
   const hydrated = await ataxRequest({
     intent: 'Hydrate context only',
