@@ -121,7 +121,7 @@ test('hydrateBrainStateFromSupabase seeds Supabase when remote row is missing an
   assert.equal(payload.metadata.state.stickyNotes[0].id, 'note-seed-1');
 });
 
-test('persistBrainStateToSupabase upserts latest visual store snapshot', async () => {
+test('persistBrainStateToSupabase upserts latest Brain store snapshot', async () => {
   resetBrainState('all');
   resetBrainStateSyncCacheForTests();
   setBrainState({
