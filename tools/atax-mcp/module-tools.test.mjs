@@ -48,13 +48,13 @@ test('agent spawning, autonomous sweep, and whole-Brain dump tools are excluded 
   assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_agents_spawn'));
   assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_admin_sweep'));
   assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_brain_state_get'));
-  assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_brain_brain_definition_get'));
+  assert.ok(ATAX_EXCLUDED_MCP_TOOLS.includes('atax_brain_definition_get'));
   const generated = createModuleTools({
     tools: [
       tool('atax_agents_spawn'),
       tool('atax_admin_sweep'),
       tool('atax_brain_state_get'),
-      tool('atax_brain_brain_definition_get'),
+      tool('atax_brain_definition_get'),
     ],
     invokeTool: async () => ({}),
     canUseScope: () => true,
@@ -65,7 +65,7 @@ test('agent spawning, autonomous sweep, and whole-Brain dump tools are excluded 
     assert.ok(!names.includes('atax_agents_spawn'));
     assert.ok(!names.includes('atax_admin_sweep'));
     assert.ok(!names.includes('atax_brain_state_get'));
-    assert.ok(!names.includes('atax_brain_brain_definition_get'));
+    assert.ok(!names.includes('atax_brain_definition_get'));
   }
 });
 
