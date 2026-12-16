@@ -42,7 +42,7 @@ import {
   setVisualState,
   updateCapabilityInStore,
   updateWorkflow,
-} from './tools/atax-mcp/visual-store.mjs';
+} from './tools/atax-mcp/brain-store.mjs';
 import { createSkillService } from './server/skills.ts';
 import {
   comparePrimitiveTypeFields,
