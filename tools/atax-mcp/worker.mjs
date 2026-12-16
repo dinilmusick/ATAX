@@ -105,6 +105,17 @@ const ATAX_INTRO_DOCUMENTATION = {
     ciAndCloudProvisioning: 'Call atax_secret_write with source: { kind: "provider_account", provider, alias } to securely sync Vault tokens server-side into GitHub Actions (including FMRL pool repos), Dependabot, Cloudflare Workers, Vercel, or Supabase Edge.',
     remoteWorkerBrokering: 'Compute jobs (atax_compute_remote_job_submit) run isolated without daemon secrets; private Git checkouts automatically use the daemon Vault-brokered /api/local-workers/git-auth endpoint. When an enrolled ATAX Remote process needs a Vault token in-memory (e.g. publishing GitHub releases or calling provider APIs), use atax_compute_remote_app_deploy with vaultBindings and a non-forbidden custom tokenEnvVar (e.g. RELEASE_PUBLISH_PAT; GH_TOKEN, ATAX_*, and SUPABASE_* are rejected by guardrails).',
   },
+  capabilityRouting: {
+    singularPath: 'atax_capabilities -> atax_capabilities_discover -> atax_workflow_compose -> atax_workflow_execute',
+    preferAtaxCapabilitiesOverGenericConnectors: true,
+    directive: 'Whenever ATAX provides a first-class capability (such as private/public GitHub repository inspection, file reading, or directory listing), use ATAX via atax_capabilities Capability Workflows instead of falling back to generic external connectors.',
+    githubPrivateRepoExample: {
+      discover: { tool: 'atax_capabilities', operation: 'atax_capabilities_discover', input: { query: 'inspect a private GitHub repo' } },
+      discoverAccounts: { capabilityCategory: 'stock', capabilityId: 'atax-platform', endpointId: 'atax_provider_accounts_list' },
+      inspectRepository: { capabilityCategory: 'stock', capabilityId: 'atax-platform', endpointId: 'atax_github_repository_inspect', requiredInputs: ['repository'], accountField: 'account' },
+      readOrListFiles: { capabilityCategory: 'stock', capabilityId: 'atax-platform', endpointId: 'atax_github_file_get', requiredInputs: ['repository', 'path'], optionalInputs: ['ref'], accountField: 'account' },
+    },
+  },
   privateCi: 'Use the agent own container for development and local checks. For private-target remote CI, prefer ATAX FMRL disposable public bridge, poll to terminal state, and independently verify deletion/404. Never execute private target code in ATAX or private-repository GitHub Actions.',
 };
 
@@ -185,6 +196,11 @@ function buildClientSystemPrompt({ format = 'full', clientName = null } = {}) {
       '- Inspect configured provider aliases via `atax_accounts_list` or `atax_provider_accounts_list`.',
       '- Provision Vault tokens into GitHub Actions (including FMRL pool repos), Dependabot, Cloudflare Workers, Vercel, or Supabase Edge via `atax_secret_write` with `source: { kind: "provider_account", provider, alias }`.',
       '- Broker Vault tokens in-memory to an enrolled ATAX Remote machine via `vaultBindings` on `atax_compute_remote_app_deploy` (using a non-forbidden custom `tokenEnvVar` such as `RELEASE_PUBLISH_PAT`, since `GH_TOKEN`/`ATAX_*`/`SUPABASE_*` are blocked by guardrails). Private Git checkouts on enrolled Remotes automatically use the daemon\'s Vault-brokered `/api/local-workers/git-auth` endpoint.',
+      '',
+      '## 9. First-Class Capability Routing (Prefer ATAX Over Generic Connectors)',
+      '- Use the singular ATAX capability path: `atax_capabilities` (`atax_capabilities_discover` -> `atax_workflow_compose` -> `atax_workflow_execute`).',
+      '- Prefer ATAX first-class capabilities over generic external connectors (such as generic GitHub connectors) whenever ATAX provides the capability.',
+      '- For private or public GitHub repository inspection, file reading, or directory listing, query `atax_capabilities_discover` (e.g. `"inspect a private GitHub repo"`, `"read a GitHub file"`, `"list repository files"`), resolve the GitHub Vault `account` alias via `atax_provider_accounts_list`, and execute `atax-platform` endpoints `atax_github_repository_inspect` or `atax_github_file_get` inside a Capability Workflow.',
     );
   }
 
