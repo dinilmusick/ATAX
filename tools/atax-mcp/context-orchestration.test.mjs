@@ -24,7 +24,7 @@ import {
   promoteWorkingBrainToLongTerm,
   resetVisualState,
   updateBrain,
-} from './visual-store.mjs';
+} from './brain-store.mjs';
 import { computeBrainResonance64 } from '../../shared/semantic-nlp-kernel.mjs';
 import { EPISODIC_RETENTION_DAYS } from '../../shared/brain-definition.mjs';
 
@@ -494,7 +494,7 @@ test('End-to-end MCP Worker: automatic context_ref, concurrent multi-client isol
       id: 4,
       method: 'tools/call',
       params: {
-        name: 'atax_module_visions',
+        name: 'atax_module_brains',
         arguments: {
           operation: 'atax_context_get',
           input: { action_id: refA.action_id },
@@ -517,7 +517,7 @@ test('End-to-end MCP Worker: automatic context_ref, concurrent multi-client isol
       id: 5,
       method: 'tools/call',
       params: {
-        name: 'atax_module_visions',
+        name: 'atax_module_brains',
         arguments: {
           operation: 'atax_context_get',
           input: { action_id: refA.action_id },
@@ -719,7 +719,7 @@ test('Cross-request context_ref.action_id persists via default createHandler() a
     id: 102,
     method: 'tools/call',
     params: {
-      name: 'atax_module_visions',
+      name: 'atax_module_brains',
       arguments: { operation: 'atax_context_get', input: { action_id: actionId } },
     },
   }, { 'x-atax-client-id': 'gemini-prod-client', 'Mcp-Session-Id': 'gemini-prod-client' });
