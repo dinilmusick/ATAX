@@ -866,7 +866,7 @@ export async function executeCiWithFailover({
 
     acquireCiAccountLease(allocationState, candidate.provider, candidate.alias, nowMs);
     try {
-      const dispatchResult = await dispatchFn(candidateDecision, cred, request, fetcher);
+      const dispatchResult = await dispatchFn(candidateDecision, cred, { ...request, resolveCredential: request.resolveCredential || resolveCredential }, fetcher);
       recordCiAllocationOutcome(
         allocationState,
         candidate.provider,

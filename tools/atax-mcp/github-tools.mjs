@@ -251,17 +251,24 @@ async function executeSkill(a,db,principal,ctx){
 }
 async function dispatchFmrl(a,db,principal,ctx){
   const repository=validateFmrlArgs(a,ctx.env);
-  const selected=resolveProviderAccount(ctx.env,principal,'github',a.account);
+  const hostAlias=a.host_account||a.account;
+  const sourceAlias=a.source_account||a.account||hostAlias;
+  const selected=resolveProviderAccount(ctx.env,principal,'github',hostAlias);
+  const sourceSelected=sourceAlias&&String(sourceAlias).toUpperCase()!==selected.alias
+    ? resolveProviderAccount(ctx.env,principal,'github',sourceAlias)
+    : selected;
+  const cloneToken=sourceSelected.alias!==selected.alias?sourceSelected.token:null;
   const requestId=crypto.randomUUID();
   const mode=a.mode||'direct';
   const branch=String(a.branch||'').trim();
+  const command=typeof a.command==='string'?a.command.trim():'';
   if(!['direct','workflow'].includes(mode)) throw new Error('Pooled FMRL supports direct or workflow execution; use the canonical repair path for lockfile writeback.');
   if(mode==='workflow'&&!a.workflow) throw new Error('Pooled workflow mode requires a target workflow file');
   if(branch&&!BRANCH_NAME.test(branch)) throw new Error('Invalid FMRL target branch');
   const runnerOs=['macos-15','macos-15-intel','macos-14'].includes(a.runner_os)?a.runner_os:'ubuntu-latest';
-  const pool=await ensureGithubFmrlPool({db,fetcher:ctx.fetcher,selected,sourceRepository:repository,purpose:mode,requestId,env:ctx.env});
+  const pool=await ensureGithubFmrlPool({db,fetcher:ctx.fetcher,selected,sourceRepository:repository,purpose:mode,requestId,env:ctx.env,cloneToken,secretWriter:ctx.env.__testFmrlSecretWriter});
   try{
-    await configureGithubFmrlRun({db,fetcher:ctx.fetcher,selected,pool,requestId,repository,ref:a.ref,event:a.event||'push',workflow:a.workflow||'',mode,branch,secretWriter:ctx.env.__testFmrlSecretWriter});
+    await configureGithubFmrlRun({db,fetcher:ctx.fetcher,selected,pool,requestId,repository,ref:a.ref,event:a.event||'push',workflow:a.workflow||'',mode,branch,command,secretWriter:ctx.env.__testFmrlSecretWriter});
     const res=await githubRequest(ctx.fetcher,`${API}/repos/${pool.repository_full_name}/actions/workflows/fmrl-pool.yml/dispatches`,selected.token,{method:'POST',body:{ref:'main',inputs:{request_id:requestId,mode,runner_os:runnerOs}}});
     requireOk(res,'FMRL pooled workflow dispatch');
   }catch(err){
@@ -270,13 +277,17 @@ async function dispatchFmrl(a,db,principal,ctx){
     }
     throw err;
   }
-  return {request_id:requestId,account:selected.alias,dispatched_account:selected.alias,pool_repository:pool.repository_full_name,pool_expires_at:pool.expires_at,state:'dispatch_accepted_not_executed',execution:'fmrl_pooled_48h',next_tool:'atax_fmrl_get_status',important:'Poll until terminal. The pool is reusable for 48 hours from creation and is rotated only at expiry.'};
+  return {request_id:requestId,account:selected.alias,dispatched_account:selected.alias,host_account:selected.alias,source_account:sourceSelected.alias,runner_os:runnerOs,pool_repository:pool.repository_full_name,pool_expires_at:pool.expires_at,state:'dispatch_accepted_not_executed',execution:'fmrl_pooled_48h',next_tool:'atax_fmrl_get_status',important:'Poll until terminal. The pool is reusable for 48 hours from creation and is rotated only at expiry.'};
 }
 async function getFmrlStatus(a,db,principal,ctx){
   if(!REQUEST_ID.test(a.request_id))throw new Error('Invalid FMRL correlation request_id');
-  const selected=resolveProviderAccount(ctx.env,principal,'github',a.account);
   const record=await db.rpc('atax_fmrl_run_get_v1',{request_id_in:a.request_id});
-  if(!record)return {request_id:a.request_id,account:selected.alias,state:'unknown_request',next:'Retry with the exact request_id returned by FMRL dispatch.'};
+  if(!record){
+    const fallbackAlias=a.account?resolveProviderAccount(ctx.env,principal,'github',a.account).alias:null;
+    return {request_id:a.request_id,account:fallbackAlias,state:'unknown_request',next:'Retry with the exact request_id returned by FMRL dispatch.'};
+  }
+  const effectiveAccount=a.account||record.account_alias;
+  const selected=resolveProviderAccount(ctx.env,principal,'github',effectiveAccount);
   if(String(record.account_alias).toUpperCase()!==selected.alias)throw new Error('FMRL status account mismatch');
   const poolRepository=record.repository_full_name;
   const token=selected.token;
@@ -306,10 +317,25 @@ async function getFmrlStatus(a,db,principal,ctx){
       }catch{}
     }
   }
-  const result={request_id:a.request_id,account:selected.alias,pool_repository:poolRepository,pool_expires_at:record.pool_expires_at,run_id:run.id,state,conclusion:run.conclusion||null,run_url:run.html_url||null,cleanup_verified:cleanupVerified,pool_lifecycle:'configurable_ttl_reuse'};
+  let executedStepsCount=null;
+  if(terminal){
+    try{
+      const jobsCheck=await githubRequest(ctx.fetcher,`${API}/repos/${poolRepository}/actions/runs/${run.id}/jobs?per_page=50`,token);
+      if(jobsCheck.ok){
+        const allSteps=(jobsCheck.data?.jobs||[]).flatMap(j=>j.steps||[]);
+        executedStepsCount=allSteps.length;
+      }
+    }catch{}
+  }
+  const actionsCancelledZeroSteps=terminal && run.conclusion==='cancelled' && executedStepsCount===0;
+  const result={request_id:a.request_id,account:selected.alias,host_account:selected.alias,pool_repository:poolRepository,pool_expires_at:record.pool_expires_at,run_id:run.id,state,conclusion:run.conclusion||null,run_url:run.html_url||null,cleanup_verified:cleanupVerified,pool_lifecycle:'configurable_ttl_reuse',...(actionsCancelledZeroSteps?{actions_cancelled_zero_steps:true}:{})};
   await db.rpc('atax_fmrl_run_update_v1',{request_id_in:a.request_id,status_in:state,github_run_id_in:run.id,conclusion_in:run.conclusion||null});
   if(!terminal){result.next='Poll this tool; pooled FMRL run is not terminal.';return result;}
-  result.next=run.conclusion==='success'?'Persist exact CI evidence and independently verify the result.':'CI failed; persist the failure as a blocker and do not claim success.';
+  result.next=run.conclusion==='success'
+    ?'Persist exact CI evidence and independently verify the result.'
+    :actionsCancelledZeroSteps
+      ?'Host GitHub account Actions cancelled with 0 steps (likely billing/Actions disabled on host_account). Retry atax_fmrl_create_run_dispose with a different healthy host_account while keeping source_account.'
+      :'CI failed; persist the failure as a blocker and do not claim success.';
   return result;
 }
 async function dispatchWorkflow(a,_db,p,ctx){
@@ -736,7 +762,7 @@ export const githubTools=[
     'atax:github:read',one('Verify upstream repository fork',{repository:s('Upstream GitHub owner/name repository',205),account:s('Explicit GH_KEY_<ALIAS> destination account alias',48)},['repository','account']),verifyRepositoryFork),
   tool('atax_fmrl_create_run_dispose',
     'DISPOSABLE PRIVATE-TARGET CI FALLBACK, NOT permanent repo creation. Container first; only if local execution unavailable/insufficient. Dispatch canonical ATAX private-repo-ci.yml controller which provisions a public FMRL-* bridge, checks out exact private SHA inside isolated runner, runs checks, ALWAYS deletes FMRL even after failure and independently verifies 404. Returns correlation request_id, NOT job success. Never execute target code in ATAX. Requires atax:fmrl:execute scope.',
-    'atax:fmrl:execute',one('Dispatch FMRL remote CI',{repository:s('Private repository owner/name under the canonical owner (NOT ATAX)',205),ref:s('Exact 40-character lowercase target commit SHA',40),account:{type:'string',maxLength:48,description:'Named GitHub account authorized for the ATAX controller'},event:{type:'string',enum:['push','pull_request','workflow_dispatch'],description:'Target event; default push'},workflow:{type:'string',maxLength:105,description:'Optional workflow filename ending .yml or .yaml'},mode:{type:'string',enum:['direct','workflow','repair','artifact'],description:'Optional FMRL execution mode; default direct'},branch:{type:'string',maxLength:180,description:'Target PR head branch (required for repair and artifact modes)'},runner_os:{type:'string',enum:['ubuntu-latest','macos-15','macos-15-intel','macos-14'],description:'Optional FMRL runner OS; default ubuntu-latest (macos-15, macos-15-intel, macos-14 allowed for macOS builds)'}},['repository','ref']),dispatchFmrl),
+    'atax:fmrl:execute',one('Dispatch FMRL remote CI',{repository:s('Private repository owner/name under the canonical owner (NOT ATAX)',205),ref:s('Exact 40-character lowercase target commit SHA',40),account:{type:'string',maxLength:48,description:'Named GitHub account authorized for the ATAX controller'},event:{type:'string',enum:['push','pull_request','workflow_dispatch'],description:'Target event; default push'},workflow:{type:'string',maxLength:105,description:'Optional workflow filename ending .yml or .yaml'},mode:{type:'string',enum:['direct','workflow','repair','artifact'],description:'Optional FMRL execution mode; default direct'},branch:{type:'string',maxLength:180,description:'Target PR head branch (required for repair and artifact modes)'},host_account:{type:'string',maxLength:48,description:'Optional healthy GitHub account alias that hosts/runs the disposable FMRL-POOL-* workflow (defaults to account)'},source_account:{type:'string',maxLength:48,description:'Optional GitHub account alias with read/clone access to the private target repository (defaults to account)'},command:{type:'string',maxLength:4000,description:'Optional secret-bound shell command to run inside the cloned target repository in direct mode'},runner_os:{type:'string',enum:['ubuntu-latest','macos-15','macos-15-intel','macos-14'],description:'Optional FMRL runner OS; default ubuntu-latest (macos-15, macos-15-intel, macos-14 allowed for macOS builds)'}},['repository','ref']),dispatchFmrl),
   tool('atax_skill_execute', 'Execute a published executable skill in a disposable FMRL workspace. Resolves the immutable repository revision and command from the canonical skill manifest, uses the referenced authorized GitHub account for private targets, and returns a correlation request for FMRL status polling.', 'atax:fmrl:execute', one('Execute executable skill',{slug:s('Published skill slug',120),account:{type:'string',maxLength:48,description:'Optional named GH_KEY_<ALIAS> credential; must match the skill manifest when the skill pins one'}},['slug']),executeSkill),
   tool('atax_fmrl_get_status',
     'POLL one FMRL controller dispatch by correlation request_id until terminal. Reports exact controller result, confirms provisioning+cleanup steps, independently reads the public bridge for HTTP 404, and BLOCKS acceptance without verified deletion. Never infer CI success from dispatch acceptance.',

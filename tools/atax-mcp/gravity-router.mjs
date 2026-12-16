@@ -755,10 +755,12 @@ export function routeCicdExecution(accounts = [], request = {}, nowMs = Date.now
   // Tier D: Disposable public FMRL-* GitHub repository as LAST RESORT
   let fmrlEval = { selected: null, candidates: [] };
   if (visibility === 'private' || request.forceFmrl) {
-    const fmrlAccounts = request.fmrlAccount
-      ? githubAccounts.filter(
-          (a) => a.alias.toUpperCase() === String(request.fmrlAccount.alias || '').toUpperCase()
-        )
+    const fmrlAccountAlias =
+      typeof request.fmrlAccount === 'string'
+        ? request.fmrlAccount.trim().toUpperCase()
+        : String(request.fmrlAccount?.alias || '').trim().toUpperCase();
+    const fmrlAccounts = fmrlAccountAlias
+      ? githubAccounts.filter((a) => a.alias.toUpperCase() === fmrlAccountAlias)
       : githubAccounts;
     fmrlEval = selectBestAccountForCapability(
       fmrlAccounts,
