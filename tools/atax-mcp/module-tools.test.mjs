@@ -30,7 +30,7 @@ test('adding internal operations does not increase the public module tool count'
 
 test('state.get is built into every module and reports source availability', async () => {
   const generated = createModuleTools({
-    tools: [tool('atax_query_graph')],
+    tools: [tool('atax_query_graph'), tool('atax_skills_search')],
     invokeTool: async () => ({ structuredContent: { result: { nodes: [] } } }),
     canUseScope: () => true,
   });
@@ -40,8 +40,14 @@ test('state.get is built into every module and reports source availability', asy
   const brainsModule = generated.find((entry) => entry.name === 'atax_module_brains');
   const state = await brainsModule.invoke({ operation: 'state.get' }, {}, {}, { env: {}, fetcher: fetch });
   assert.equal(state.moduleId, 'brains');
-  assert.equal(state.status, 'partial');
+  assert.equal(state.status, 'ready');
   assert.deepEqual(state.data.atax_query_graph.data, { nodes: [] });
+  assert.equal(state.data.atax_brain_state_get, undefined);
+
+  const skillsModule = generated.find((entry) => entry.name === 'atax_module_skills');
+  const skillsState = await skillsModule.invoke({ operation: 'state.get' }, {}, {}, { env: {}, fetcher: fetch });
+  assert.equal(skillsState.moduleId, 'skills');
+  assert.equal(skillsState.status, 'partial');
 });
 
 test('agent spawning, autonomous sweep, and whole-Brain dump tools are excluded from every module', async () => {
