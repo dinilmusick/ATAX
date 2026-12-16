@@ -199,11 +199,11 @@ let storeFilePath = null;
 
 function resolveStorePath() {
   if (typeof process !== 'undefined') {
-    if (process.env?.ATAX_VISUAL_STORE_PATH === ':memory:' || process.env?.NODE_TEST_CONTEXT) {
+    if (process.env?.ATAX_BRAIN_STORE_PATH === ':memory:' || process.env?.NODE_TEST_CONTEXT) {
       return null;
     }
-    if (process.env?.ATAX_VISUAL_STORE_PATH) {
-      return resolve(process.env.ATAX_VISUAL_STORE_PATH);
+    if (process.env?.ATAX_BRAIN_STORE_PATH) {
+      return resolve(process.env.ATAX_BRAIN_STORE_PATH);
     }
   }
   if (storeFilePath) return storeFilePath;
@@ -386,11 +386,14 @@ export function loadStoreFromDisk() {
   const file = resolveStorePath();
   if (!file) return storeState;
   try {
-    if (existsSync(file)) {
-      const raw = readFileSync(file, 'utf8');
+    const legacyFile = resolve(process.cwd ? process.cwd() : '.', '.data', 'visual-substrate-store.json');
+    const sourceFile = existsSync(file) ? file : (existsSync(legacyFile) ? legacyFile : null);
+    if (sourceFile) {
+      const raw = readFileSync(sourceFile, 'utf8');
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object') {
         storeState = normalizeFullState(parsed);
+        if (sourceFile !== file) writeSnapshotToDisk();
       }
     }
   } catch (err) {
@@ -413,7 +416,7 @@ const _brainDefCache = new Map();
 const _actionCortexIndexCache = new Map();
 let _brainsSummaryCache = null;
 let _workingBrainsSummaryCache = null;
-const MAX_VISUAL_CACHE_ENTRIES = 64;
+const MAX_BRAIN_CACHE_ENTRIES = 64;
 
 function ensureBrainCacheRevision() {
   const rev = String(storeState?.updatedAt || '');
@@ -4559,7 +4562,7 @@ export function computeScopeFabricAndGhostWires(scopeKey, externalNodes = [], op
     inheritedFromParentGoal,
   };
   if (cacheKey) {
-    if (_fabricCache.size >= MAX_VISUAL_CACHE_ENTRIES) _fabricCache.clear();
+    if (_fabricCache.size >= MAX_BRAIN_CACHE_ENTRIES) _fabricCache.clear();
     _fabricCache.set(cacheKey, computedResult);
   }
   return computedResult;
@@ -5121,7 +5124,7 @@ export function getBrainDefinition(idOrScopeKey) {
   const graphSlice = collectGraphSliceForScope(scopeKey);
   const { fabric } = computeScopeFabricAndGhostWires(scopeKey);
   const def = buildBrainDefinition({ ...longTerm, kind: 'long_term' }, graphSlice, fabric);
-  if (_brainDefCache.size >= MAX_VISUAL_CACHE_ENTRIES) _brainDefCache.clear();
+  if (_brainDefCache.size >= MAX_BRAIN_CACHE_ENTRIES) _brainDefCache.clear();
   _brainDefCache.set(key, def);
   return def;
 }
@@ -5908,7 +5911,7 @@ function tokenizeActionCortexText(raw) {
 function collectActionCortexSignalTokens({ toolName = '', args = null, result = null, extraTokens = null } = {}) {
   const parts = [];
   if (typeof toolName === 'string' && toolName.trim()) {
-    parts.push(toolName.replace(/^atax_(?:module_|visual_|domain_space_|context_)?/i, '').replace(/[_-]+/g, ' '));
+    parts.push(toolName.replace(/^atax_(?:module_|brain_|domain_space_|context_)?/i, '').replace(/[_-]+/g, ' '));
   }
   const collect = (val, depth = 0) => {
     if (depth > 2 || val == null) return;
