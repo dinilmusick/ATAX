@@ -16,7 +16,7 @@ import {
 
 export interface MentionedEntityRef {
   id: string;
-  kind: 'brain' | 'vision' | 'goal' | 'task' | string;
+  kind: 'agent' | 'atax' | 'brain' | 'vision' | 'goal' | 'storage_volume' | 'capability_workflow' | string;
   subkind?: string | null;
   handle: string;
   title: string;
