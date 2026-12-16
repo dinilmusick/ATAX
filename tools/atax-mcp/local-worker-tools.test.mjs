@@ -775,3 +775,129 @@ test('GET /api/local-workers/enroll/pending requires owner/Settings auth and MCP
   assert.equal(mcpApproved.status, 'approved');
   assert.equal(mcpApproved.workerId, 'pixel-9-phone');
 });
+
+test('atax_remote_workers_availability returns heartbeat-verified fresh availability, stale detection, and filters', async () => {
+  const availabilityTool = ataxRemoteTools.find((t) => t.name === 'atax_remote_workers_availability');
+  assert.ok(availabilityTool, 'atax_remote_workers_availability should be registered in ataxRemoteTools');
+
+  const now = Date.now();
+  const freshIso = new Date(now - 15_000).toISOString();
+  const staleIso = new Date(now - 600_000).toISOString();
+
+  const memStore = {
+    workers: new Map([
+      [
+        'mac-studio-fresh',
+        {
+          worker_id: 'mac-studio-fresh',
+          hostname: 'mac-studio.local',
+          platform: 'darwin',
+          arch: 'arm64',
+          status: 'idle',
+          last_heartbeat_at: freshIso,
+          capabilities: ['shell', 'docker', 'xcode'],
+          metadata: { maxConcurrency: 2, activeInvocations: 0 },
+        },
+      ],
+      [
+        'linux-box-busy',
+        {
+          worker_id: 'linux-box-busy',
+          hostname: 'linux-box',
+          platform: 'linux',
+          arch: 'x64',
+          status: 'busy',
+          current_job_id: 'ljob_running_1',
+          last_heartbeat_at: freshIso,
+          capabilities: ['shell', 'gpu'],
+          metadata: { maxConcurrency: 1, activeInvocations: 1 },
+        },
+      ],
+      [
+        'linux-box-stale',
+        {
+          worker_id: 'linux-box-stale',
+          hostname: 'stale-box',
+          platform: 'linux',
+          arch: 'x64',
+          status: 'online',
+          last_heartbeat_at: staleIso,
+          capabilities: ['shell'],
+        },
+      ],
+      [
+        'win-box-offline',
+        {
+          worker_id: 'win-box-offline',
+          hostname: 'win-box',
+          platform: 'win32',
+          arch: 'x64',
+          status: 'offline',
+          last_heartbeat_at: freshIso,
+          capabilities: ['shell'],
+        },
+      ],
+    ]),
+    jobs: new Map(),
+    tokens: new Map(),
+    enrollments: new Map(),
+    listeners: new Set(),
+  };
+
+  const env = { __localWorkerMemoryStore: memStore };
+  const ctx = { env, fetcher: fetch };
+
+  const full = await availabilityTool.invoke({}, null, { id: 'agent-1', scopes: new Set(['atax:read']) }, ctx);
+  assert.equal(full.staleAfterSeconds, 120);
+  assert.equal(full.totalCount, 4);
+  assert.equal(full.onlineCount, 2);
+  assert.equal(full.availableCount, 1);
+  assert.equal(full.busyCount, 1);
+  assert.equal(full.staleCount, 1);
+  assert.equal(full.offlineCount, 1);
+  assert.equal(full.workers.length, 4);
+
+  const byId = Object.fromEntries(full.workers.map((w) => [w.workerId, w]));
+  assert.equal(byId['mac-studio-fresh'].available, true);
+  assert.equal(byId['mac-studio-fresh'].heartbeatFresh, true);
+  assert.equal(byId['mac-studio-fresh'].platform, 'darwin');
+
+  assert.equal(byId['linux-box-busy'].online, true);
+  assert.equal(byId['linux-box-busy'].available, false);
+  assert.equal(byId['linux-box-busy'].currentJobId, 'ljob_running_1');
+
+  assert.equal(byId['linux-box-stale'].online, false);
+  assert.equal(byId['linux-box-stale'].available, false);
+  assert.equal(byId['linux-box-stale'].heartbeatFresh, false);
+  assert.equal(byId['linux-box-stale'].availabilityState, 'stale');
+
+  assert.equal(byId['win-box-offline'].online, false);
+  assert.equal(byId['win-box-offline'].available, false);
+
+  const onlyAvail = await availabilityTool.invoke(
+    { onlyAvailable: true },
+    null,
+    { id: 'agent-1', scopes: new Set(['atax:read']) },
+    ctx
+  );
+  assert.equal(onlyAvail.totalCount, 4);
+  assert.equal(onlyAvail.availableCount, 1);
+  assert.deepEqual(onlyAvail.workers.map((w) => w.workerId), ['mac-studio-fresh']);
+
+  const linuxGpu = await availabilityTool.invoke(
+    { platform: 'linux', capability: 'gpu' },
+    null,
+    { id: 'agent-1', scopes: new Set(['atax:read']) },
+    ctx
+  );
+  assert.equal(linuxGpu.totalCount, 1);
+  assert.deepEqual(linuxGpu.workers.map((w) => w.workerId), ['linux-box-busy']);
+
+  const macosWorkers = await availabilityTool.invoke(
+    { platform: 'macos' },
+    null,
+    { id: 'agent-1', scopes: new Set(['atax:read']) },
+    ctx
+  );
+  assert.deepEqual(macosWorkers.workers.map((w) => w.workerId), ['mac-studio-fresh']);
+});
