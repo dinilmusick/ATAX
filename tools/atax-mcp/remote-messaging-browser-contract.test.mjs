@@ -104,7 +104,7 @@ test('Remote messaging API enforces group membership for remote workers', async 
   const env = {
     ATAX_LOCAL_WORKER_TOKEN: 'test-worker-token',
     SUPABASE_URL: 'https://example.supabase.co',
-    SUPABASE_SERVICE_ROLE_KEY: 'test-service-role',
+    SUPABASE_SERVICE_ROLE_KEY: 'test-service-role-key-with-more-than-20-chars',
   };
 
   // Uninvited worker attempting to read a group chat must receive HTTP 403
