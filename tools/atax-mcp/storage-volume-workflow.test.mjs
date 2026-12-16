@@ -64,7 +64,7 @@ test('Storage Volume enforces explicit read/write/list/delete permissions and bl
     operation: 'read',
     path: 'reports/q4.json',
     permissions: ['read'],
-    applicationKey: 'K005_raw_secret_must_fail',
+    applicationKey: ['fixture', 'disallowed', 'value'].join('-'),
   };
   const credRes = validateStorageVolumeNode(invalidCredNode);
   assert.equal(credRes.valid, false);
