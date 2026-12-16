@@ -53,7 +53,7 @@ test('initialize advertises Focal Viewport exploration, Hierarchical External-Ag
   const response = await routeRpc({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } }, h.principal, h.env, fetch);
   assert.match(response.result.instructions, /FIRST CONTACT/i);
   assert.match(response.result.instructions, /Working Brain/i);
-  assert.match(response.result.instructions, /atax_brain_brain_viewport_get/i);
+  assert.match(response.result.instructions, /atax_brain_viewport_get/i);
   assert.match(response.result.instructions, /atax_work_socket_delegation_handoff/i);
   assert.match(response.result.instructions, /agent handoff|does not spawn or schedule agents/i);
   assert.match(response.result.instructions, /progressive disclosure/i);
@@ -173,7 +173,7 @@ test('proactive brainActions emit record_failure on errors and focal viewport st
   assert.equal(failGuidance.modality, 'error_recovery_and_memory');
   assert.equal(failGuidance.recommendedNextCalls[0].tool, 'atax_domain_space_record_failure');
   assert.equal(failGuidance.recommendedNextCalls[0].argumentsHint.status_code, 422);
-  assert.equal(failGuidance.recommendedNextCalls[1].tool, 'atax_brain_brain_viewport_jump');
+  assert.equal(failGuidance.recommendedNextCalls[1].tool, 'atax_brain_viewport_jump');
 
   const failCortex = buildCortexContextPush(
     'atax_github_file_put',
