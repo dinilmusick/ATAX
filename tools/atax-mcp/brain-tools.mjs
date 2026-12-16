@@ -1,6 +1,6 @@
 import { resolveExplicitWorkingBrain, WorkingBrainScopeError, WORKING_BRAIN_SELECTION_REQUIRED, WORKING_BRAIN_SELECTION_PROTOCOL } from './working-brain-scope.mjs';
 /**
- * tools/atax-mcp/visual-tools.mjs
+ * tools/atax-mcp/brain-tools.mjs
  * MCP tools and resources for ATAX Visual Substrate & Control Plane:
  * - Graph Inspection (inspect rendered nodes, calculated deadline urgency, branching configs, connected edges)
  * - Branching Logic Nodes (Multi-In Selector, Single-In Router, Fan-Out Fork)
