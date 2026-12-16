@@ -101,25 +101,13 @@ import type {
   VisionsGoalsSubstrateResponse,
   WorkflowDefinition,
 } from '../types/substrate';
+import { GoalCapabilityWorkflowNode } from './GoalCapabilityWorkflowNode';
 import {
-  fetchHumanTaskWorkspace,
-  type HumanTaskWorkspaceView,
-} from '../utils/humanTaskWorkspace';
-import {
-  buildTaskInternalProjection,
-  getTaskChecklistNodeId,
-  isProjectedTaskInternalNodeId,
-  resolveCapabilityTelemetry,
-  resolveContextNoteTelemetry,
-} from '../utils/taskGraphInternals';
-import { TaskChecklistNode } from './TaskChecklistNode';
+  getGoalWorkflowNodeId,
+  isCanonicalExecutionEdge,
+} from '../utils/workflowGraphProjection';
 import { SCRIPT_NODE_SIZE, ScriptNode } from './ScriptNode';
 import { executeSandboxedScript } from '../utils/scriptEngine';
-import {
-  compileTaskWorkflowToJS,
-  executeTaskWorkflow,
-  isExecutionEdge,
-} from '../utils/taskWorkflowRunner';
 import { StatusLed } from './StatusLed';
 import {
   EVAL_NODE_SIZE,
@@ -1090,7 +1078,7 @@ const nodeTypes = {
   systemNode: SystemNode,
   subsystemNode: SubsystemNode,
   agentRoamNode: AgentRoamNode,
-  taskChecklistNode: TaskChecklistNode,
+  capability_workflow: GoalCapabilityWorkflowNode,
   scriptNode: ScriptNode,
   attachedCapabilityNode: AttachedCapabilityNode,
   multiInSingleOutNode: MultiInSingleOutNode,
@@ -1202,7 +1190,6 @@ function VisionsGoalsGraphCanvas({
   const [interactionTool, setInteractionTool] = useState<'select' | 'pan'>('select');
   const [dockCapabilityMenuOpen, setDockCapabilityMenuOpen] = useState(false);
   const [taskLiveDetail, setTaskLiveDetail] = useState<TaskGraphNodeData | null>(null);
-  const [humanLiveWorkspace, setHumanLiveWorkspace] = useState<HumanTaskWorkspaceView | null>(null);
   const [loadingTaskWorkspace, setLoadingTaskWorkspace] = useState(false);
   const [taskWorkspaceError, setTaskWorkspaceError] = useState<string | null>(null);
   const [domainCreateDialog, setDomainCreateDialog] = useState<{
@@ -2113,7 +2100,6 @@ function VisionsGoalsGraphCanvas({
     async (taskId: string, actorType?: TaskExecutionActorType) => {
       if (taskId.startsWith('custom-task-')) {
         setTaskLiveDetail(null);
-        setHumanLiveWorkspace(null);
         setTaskWorkspaceError(null);
         setLoadingTaskWorkspace(false);
         return;
@@ -2121,7 +2107,7 @@ function VisionsGoalsGraphCanvas({
       setLoadingTaskWorkspace(true);
       setTaskWorkspaceError(null);
       try {
-        const res = await fetch(`/api/substrate/tasks/${encodeURIComponent(taskId)}/workspace`);
+        const res = await fetch(`/api/workflows/${encodeURIComponent(taskId)}`);
         let resolvedActor = actorType;
         if (res.ok) {
           const body = (await res.json()) as TaskGraphNodeData;
@@ -2130,12 +2116,7 @@ function VisionsGoalsGraphCanvas({
             resolvedActor = body.executionActorType;
           }
         }
-        if (resolvedActor === 'human') {
-          const hw = await fetchHumanTaskWorkspace(taskId);
-          setHumanLiveWorkspace(hw);
-        } else {
-          setHumanLiveWorkspace(null);
-        }
+        void resolvedActor;
       } catch (err) {
         setTaskWorkspaceError(
           err instanceof Error ? err.message : 'Unable to refresh live task workspace.'
@@ -2151,7 +2132,6 @@ function VisionsGoalsGraphCanvas({
     setDockCapabilityMenuOpen(false);
     if (navScope.level !== 'task') {
       setTaskLiveDetail(null);
-      setHumanLiveWorkspace(null);
       setTaskWorkspaceError(null);
       setLoadingTaskWorkspace(false);
       return;
@@ -2180,7 +2160,15 @@ function VisionsGoalsGraphCanvas({
     return baseTask;
   }, [navScope, substrateData, taskLiveDetail]);
 
-  const taskInternalProjection = useMemo(() => {
+  const taskInternalProjection = useMemo((): {
+    checklistNode: { id: string; x: number; y: number; width: number; height: number; task: TaskGraphNodeData; humanWorkspace: null };
+    groupBoxes: GroupingBoxItem[];
+    attachedCapabilities: AttachedCapabilityItem[];
+    stickyNotes: StickyNoteItem[];
+    objectVariables: ObjectVariableItem[];
+    evalNodes: EvalNodeItem[];
+    edges: CustomEdgeItem[];
+  } | null => {
     if (navScope.level !== 'task' || !focusedTaskForInternals) return null;
     const taskScopeKey = `visions:task:${focusedTaskForInternals.id}`;
     const taskParentPortVars = buildParentPortVariables({
@@ -2188,26 +2176,11 @@ function VisionsGoalsGraphCanvas({
       parentNode: focusedTaskForInternals,
       existingVariables: objectVariables,
     });
-    return buildTaskInternalProjection({
-      task: focusedTaskForInternals,
-      scopeKey: taskScopeKey,
-      humanWorkspace:
-        humanLiveWorkspace && humanLiveWorkspace.task.id === focusedTaskForInternals.id
-          ? humanLiveWorkspace
-          : null,
-      capabilitiesCatalog: capabilities,
-      parentPortVars: taskParentPortVars,
-      existingNotes: stickyNotes,
-      existingGroupBoxes: groupBoxes,
-      existingVariables: objectVariables,
-      existingAttachedCaps: attachedCapabilities,
-      existingEvalNodes: evalNodes,
-    });
+    return null;
   }, [
     navScope,
     focusedTaskForInternals,
     objectVariables,
-    humanLiveWorkspace,
     capabilities,
     stickyNotes,
     groupBoxes,
@@ -2566,195 +2539,38 @@ function VisionsGoalsGraphCanvas({
   );
 
   const handleRunTaskWorkflow = useCallback(
-    async (onlyStepId?: string) => {
-      if (navScope.level !== 'task' || !focusedTaskForInternals || !taskInternalProjection) return;
-      if (runningTaskWorkflow) return;
+    async (_onlyStepId?: string) => {
+      if (!focusedTaskForInternals) return;
       setRunningTaskWorkflow(true);
-      const taskId = focusedTaskForInternals.id;
-      const taskScopeKey = `visions:task:${taskId}`;
+      setTaskWorkflowNotice('Executing canonical Capability Workflow...');
       try {
-        const stepsForTask = taskSteps
-          .filter((s) => s.scopeKey === taskScopeKey && s.taskId === taskId)
-          .sort((a, b) => a.order - b.order);
-        const scopedScripts = scriptNodesRef.current.filter((sn) => sn.scopeKey === taskScopeKey);
-        const allCapsForTask = [
-          ...taskInternalProjection.attachedCapabilities,
-          ...attachedCapabilities.filter((ac) => ac.scopeKey === taskScopeKey),
-        ];
-        const allVarsForTask = [
-          ...taskInternalProjection.objectVariables,
-          ...objectVariables.filter((ov) => ov.scopeKey === taskScopeKey && ov.operation !== 'definition'),
-        ];
-        const allEvalsForTask = [
-          ...taskInternalProjection.evalNodes,
-          ...evalNodes.filter((en) => en.scopeKey === taskScopeKey),
-        ];
-        const scopedFieldBreaks = fieldBreakNodes.filter((fb) => fb.scopeKey === taskScopeKey);
-        const scopedBranches = branchingNodes.filter((bn) => bn.scopeKey === taskScopeKey);
-
-        const runResult = await executeTaskWorkflow({
-          task: focusedTaskForInternals,
-          scopeKey: taskScopeKey,
-          checklistNodeId: taskInternalProjection.checklistNode.id,
-          steps: stepsForTask,
-          scriptNodes: scopedScripts,
-          attachedCapabilities: allCapsForTask,
-          objectVariables: allVarsForTask,
-          fieldBreakNodes: scopedFieldBreaks,
-          evalNodes: allEvalsForTask,
-          branchingNodes: scopedBranches,
-          edges: customEdges,
-          onlyStepId: onlyStepId ?? null,
+        const res = await fetch(`/api/workflows/${encodeURIComponent(focusedTaskForInternals.id)}/execute`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ inputs: {} }),
         });
-
-        setTaskWorkflowRuns((prev) => ({ ...prev, [taskId]: runResult }));
-
-        // Persist node execution results back to ScriptNodes
-        setScriptNodes((prev) => {
-          let changed = false;
-          const next = prev.map((sn) => {
-            const trace = runResult.nodeTraces[sn.id];
-            if (!trace) return sn;
-            changed = true;
-            return {
-              ...sn,
-              runCount: (sn.runCount || 0) + 1,
-              lastRunAt: trace.executedAt,
-              lastOutput: trace.serializedOutput ?? null,
-              lastLogs: trace.logs,
-              lastError: trace.error ?? null,
-              lastDurationMs: trace.durationMs,
-            };
-          });
-          if (changed) saveScriptNodes(next);
-          return changed ? next : prev;
-        });
-
-        // Persist intra-task & task-level Eval Gate verdicts
-        setEvalNodes((prev) => {
-          let changed = false;
-          const next = prev.map((en) => {
-            const trace = runResult.nodeTraces[en.id];
-            if (!trace) return en;
-            changed = true;
-            return {
-              ...en,
-              lastStatus: trace.status === 'success' ? ('pass' as const) : ('fail' as const),
-              lastEvaluatedAt: trace.executedAt,
-              lastReason: trace.error || trace.logs[0] || null,
-            };
-          });
-          if (changed) saveEvalNodes(next);
-          return changed ? next : prev;
-        });
-
-        // Persist per-step execution status & output on TaskChecklistSteps
-        setTaskSteps((prev) => {
-          const byStepId = new Map(runResult.stepResults.map((sr) => [sr.stepId, sr]));
-          let changed = false;
-          const next = prev.map((st) => {
-            const sr = byStepId.get(st.id);
-            if (!sr) return st;
-            changed = true;
-            const passed = sr.status === 'passed';
-            return {
-              ...st,
-              completed: passed ? true : st.completed,
-              completedAt: passed ? st.completedAt || runResult.completedAt : st.completedAt,
-              completedBy: passed ? st.completedBy || 'workflow-runner' : st.completedBy,
-              lastRunStatus: sr.status === 'skipped' ? 'idle' : sr.status,
-              lastOutput: sr.serializedOutput ?? null,
-              lastError: sr.error ?? null,
-              lastRunAt: runResult.completedAt,
-            };
-          });
-          if (changed) saveTaskSteps(next);
-          return changed ? next : prev;
-        });
-
-        // Persist wire last-passed payload on CustomEdges for click-to-inspect debugging
-        setCustomEdges((prev) => {
-          let changed = false;
-          const next = prev.map((ce) => {
-            const wt = runResult.wireTraces[ce.id];
-            if (!wt) return ce;
-            changed = true;
-            return {
-              ...ce,
-              lastPayload: wt.serializedValue,
-              lastPassedAt: wt.passedAt,
-              lastStatus: wt.status,
-            };
-          });
-          if (changed) saveCustomEdges(next);
-          return changed ? next : prev;
-        });
+        if (res.ok) {
+          setTaskWorkflowNotice('Canonical Capability Workflow executed.');
+        } else {
+          setTaskWorkflowNotice('Open this Capability Workflow in the Workflows editor to configure and run.');
+        }
+      } catch {
+        setTaskWorkflowNotice('Open this Capability Workflow in the Workflows editor to run.');
       } finally {
         setRunningTaskWorkflow(false);
       }
     },
-    [
-      attachedCapabilities,
-      branchingNodes,
-      customEdges,
-      evalNodes,
-      fieldBreakNodes,
-      focusedTaskForInternals,
-      navScope.level,
-      objectVariables,
-      runningTaskWorkflow,
-      taskInternalProjection,
-      taskSteps,
-    ]
+    [focusedTaskForInternals]
   );
 
   const handleOpenCompiledTaskCode = useCallback(() => {
-    if (navScope.level !== 'task' || !focusedTaskForInternals || !taskInternalProjection) return;
-    const taskId = focusedTaskForInternals.id;
-    const taskScopeKey = `visions:task:${taskId}`;
-    const existingRun = taskWorkflowRuns[taskId] || null;
-    const code =
-      existingRun?.compiledJs ||
-      compileTaskWorkflowToJS({
-        task: focusedTaskForInternals,
-        scopeKey: taskScopeKey,
-        checklistNodeId: taskInternalProjection.checklistNode.id,
-        steps: taskSteps.filter((s) => s.scopeKey === taskScopeKey && s.taskId === taskId),
-        scriptNodes: scriptNodesRef.current.filter((sn) => sn.scopeKey === taskScopeKey),
-        attachedCapabilities: [
-          ...taskInternalProjection.attachedCapabilities,
-          ...attachedCapabilities.filter((ac) => ac.scopeKey === taskScopeKey),
-        ],
-        objectVariables: [
-          ...taskInternalProjection.objectVariables,
-          ...objectVariables.filter((ov) => ov.scopeKey === taskScopeKey && ov.operation !== 'definition'),
-        ],
-        fieldBreakNodes: fieldBreakNodes.filter((fb) => fb.scopeKey === taskScopeKey),
-        evalNodes: [
-          ...taskInternalProjection.evalNodes,
-          ...evalNodes.filter((en) => en.scopeKey === taskScopeKey),
-        ],
-        branchingNodes: branchingNodes.filter((bn) => bn.scopeKey === taskScopeKey),
-        edges: customEdges,
-      });
     setCompiledCodeModal({
-      title: `${focusedTaskForInternals.readableKey} — Compiled JS Workflow`,
-      code,
-      run: existingRun,
+      code: '// Canonical Capability Workflow definition — edit directly in the Capability Workflow editor.',
+      title: focusedTaskForInternals?.title || 'Capability Workflow',
+      run: null,
     });
-  }, [
-    attachedCapabilities,
-    branchingNodes,
-    customEdges,
-    evalNodes,
-    fieldBreakNodes,
-    focusedTaskForInternals,
-    navScope.level,
-    objectVariables,
-    taskInternalProjection,
-    taskSteps,
-    taskWorkflowRuns,
-  ]);
+  }, [focusedTaskForInternals]);
+
 
   const decorateNodeData = useCallback(
     (nodeType: NodeTypeKey, nodeId: string, baseData: Record<string, unknown>) => ({
@@ -2769,7 +2585,7 @@ function VisionsGoalsGraphCanvas({
 
   const handleDeleteNode = useCallback(
     (nodeId: string) => {
-      if (navScope.level === 'task' && isProjectedTaskInternalNodeId(nodeId, navScope.taskId)) {
+      if (navScope.level === 'task' && false) {
         return;
       }
       setStickyNotes((prev) => {
@@ -3289,10 +3105,7 @@ function VisionsGoalsGraphCanvas({
           .map((ac) => {
             const saved = scopedSavedPos[ac.id];
             const pos = saved ? { x: saved.x, y: saved.y } : { x: ac.x, y: ac.y };
-            const tel =
-              isTaskInternalScope && focusedTaskForInternals
-                ? resolveCapabilityTelemetry(focusedTaskForInternals, ac)
-                : null;
+            const tel: { isActive?: boolean; usageCount?: number } | null = null;
             const nodeTrace = activeTaskRun?.nodeTraces[ac.id];
             return {
               id: ac.id,
