@@ -714,6 +714,8 @@ export const unifiedTools = [
       force_fmrl: { type: 'boolean' },
       preferred_providers: { type: 'array', items: { type: 'string', maxLength: 64 }, maxItems: 20 },
       fmrl_account: { type: 'string', maxLength: 48 },
+      source_account: { type: 'string', maxLength: 48 },
+      command: { type: 'string', maxLength: 4000 },
       resolve_identities: { type: 'boolean' },
       explicit_account: {
         type: 'object',
@@ -742,11 +744,9 @@ export const unifiedTools = [
         if (!p.scopes?.has('atax:fmrl:execute') && !p.scopes?.has('atax:admin')) {
           throw new Error('atax:fmrl:execute scope required for disposable FMRL last-resort fallback');
         }
-        const owner = String(ctx.env.MCP_GITHUB_OWNER || '').trim();
-        if (!owner) throw new Error('MCP_GITHUB_OWNER not configured for FMRL controller');
-        const repo = String(a.repository || '');
-        if (!repo.startsWith(`${owner}/`) || repo === `${owner}/ATAX`) {
-          throw new Error('FMRL requires a non-ATAX repository under the configured canonical owner');
+        const repo = String(a.repository || '').trim();
+        if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || /\/ATAX$/i.test(repo)) {
+          throw new Error('FMRL requires a valid non-ATAX owner/name repository');
         }
         if (!/^[0-9a-f]{40}$/.test(String(a.ref || ''))) {
           throw new Error('FMRL requires exact 40-character lowercase target commit SHA');
@@ -766,6 +766,8 @@ export const unifiedTools = [
           event: a.event,
           mode: a.mode,
           runner_os: a.runner_os,
+          sourceAccount: a.source_account,
+          command: a.command,
           parameters: a.pipeline_parameters,
           owner: ctx.env.MCP_GITHUB_OWNER,
           db,
@@ -1210,6 +1212,12 @@ export const unifiedTools = [
       allow_busy_local_worker_queue: { type: 'boolean' },
       force_codespaces: { type: 'boolean' },
       workflow: { type: 'string', maxLength: 160, description: 'Optional CI workflow filename' },
+      fmrl_account: { type: 'string', maxLength: 48, description: 'Optional healthy GitHub host account alias for FMRL pool execution' },
+      source_account: { type: 'string', maxLength: 48, description: 'Optional GitHub source account alias with clone access to the private repository' },
+      runner_os: { type: 'string', enum: ['ubuntu-latest', 'macos-15', 'macos-15-intel', 'macos-14'], description: 'Optional FMRL runner OS' },
+      force_fmrl: { type: 'boolean', description: 'Optional flag to route directly to Tier D FMRL' },
+      ci_mode: { type: 'string', enum: ['direct', 'workflow'], description: 'Optional FMRL CI mode (direct or workflow)' },
+      command: { type: 'string', maxLength: 4000, description: 'Optional secret-bound command for FMRL direct mode' },
       preview_url: { type: 'string', maxLength: 2048, description: 'Optional preview URL for headless browser verification' },
       required_secret_keys: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 120 } },
       refresh_stale_quotas: { type: 'boolean', description: 'Refresh stale/unavailable quota snapshots before routing' },
@@ -1239,6 +1247,12 @@ export const unifiedTools = [
         forceCodespaces: Boolean(a.force_codespaces),
         localWorkers,
         workflow: a.workflow || null,
+        fmrlAccount: a.fmrl_account || null,
+        sourceAccount: a.source_account || null,
+        runnerOs: a.runner_os || null,
+        forceFmrl: Boolean(a.force_fmrl),
+        ciMode: a.ci_mode || null,
+        command: a.command || null,
         previewUrl: a.preview_url || null,
         requiredSecretKeys: Array.isArray(a.required_secret_keys) ? a.required_secret_keys : [],
         refreshStaleQuotas: a.refresh_stale_quotas ?? mode === 'preflight_refresh',
