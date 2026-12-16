@@ -21,8 +21,8 @@ test('adding internal operations does not increase the public module tool count'
   const tools = [tool('atax_brain_sticky_note_create', 'atax:write'), tool('atax_brain_sticky_note_delete', 'atax:write')];
   const generated = createModuleTools({ tools, invokeTool: async () => ({}), canUseScope: () => true });
   assert.equal(generated.length, ATAX_MODULES.length);
-  const visions = generated.find((entry) => entry.name === 'atax_module_visions');
-  return visions.invoke({ operation: 'operations.list' }, {}, { scopes: new Set(['atax:read', 'atax:write']) }).then((result) => {
+  const brainsModule = generated.find((entry) => entry.name === 'atax_module_brains');
+  return brainsModule.invoke({ operation: 'operations.list' }, {}, { scopes: new Set(['atax:read', 'atax:write']) }).then((result) => {
     assert.ok(result.operations.some((entry) => entry.name === 'atax_brain_sticky_note_create'));
     assert.ok(result.operations.some((entry) => entry.name === 'atax_brain_sticky_note_delete'));
   });
@@ -37,9 +37,9 @@ test('state.get is built into every module and reports source availability', asy
   for (const entry of generated) {
     assert.equal(entry.inputSchema.properties.operation.type, 'string');
   }
-  const visions = generated.find((entry) => entry.name === 'atax_module_visions');
-  const state = await visions.invoke({ operation: 'state.get' }, {}, {}, { env: {}, fetcher: fetch });
-  assert.equal(state.moduleId, 'visions');
+  const brainsModule = generated.find((entry) => entry.name === 'atax_module_brains');
+  const state = await brainsModule.invoke({ operation: 'state.get' }, {}, {}, { env: {}, fetcher: fetch });
+  assert.equal(state.moduleId, 'brains');
   assert.equal(state.status, 'partial');
   assert.deepEqual(state.data.atax_query_graph.data, { nodes: [] });
 });
@@ -75,12 +75,12 @@ test('module dispatch enforces operation-level scopes and rejects unknown operat
     invokeTool: async () => ({ content: [{ type: 'text', text: 'should not run' }] }),
     canUseScope: (_principal, scope) => scope === 'atax:read',
   });
-  const visions = generated.find((entry) => entry.name === 'atax_module_visions');
-  const listed = await visions.invoke({ operation: 'operations.list' }, {}, {}, {});
+  const brainsModule = generated.find((entry) => entry.name === 'atax_module_brains');
+  const listed = await brainsModule.invoke({ operation: 'operations.list' }, {}, {}, {});
   assert.ok(!listed.operations.some((operation) => operation.name === 'atax_brain_sticky_note_create'));
-  const denied = await visions.invoke({ operation: 'atax_brain_sticky_note_create' }, {}, {}, {});
+  const denied = await brainsModule.invoke({ operation: 'atax_brain_sticky_note_create' }, {}, {}, {});
   assert.equal(denied.isError, true);
-  const unknown = await visions.invoke({ operation: 'not_registered' }, {}, {}, {});
+  const unknown = await brainsModule.invoke({ operation: 'not_registered' }, {}, {}, {});
   assert.equal(unknown.isError, true);
 });
 
@@ -91,10 +91,10 @@ test('vision upsert cannot trigger autonomous decomposition', async () => {
     invokeTool: async (_name, input) => { received = input; return { ok: true }; },
     canUseScope: () => true,
   });
-  const visions = generated.find((entry) => entry.name === 'atax_module_visions');
-  const denied = await visions.invoke({ operation: 'atax_upsert_node', input: { autoDecompose: true } }, {}, {}, {});
+  const brainsModule = generated.find((entry) => entry.name === 'atax_module_brains');
+  const denied = await brainsModule.invoke({ operation: 'atax_upsert_node', input: { autoDecompose: true } }, {}, {}, {});
   assert.equal(denied.isError, true);
-  await visions.invoke({ operation: 'atax_upsert_node', input: { level: 'task' } }, {}, {}, {});
+  await brainsModule.invoke({ operation: 'atax_upsert_node', input: { level: 'task' } }, {}, {}, {});
   assert.equal(received.autoDecompose, false);
 });
 
