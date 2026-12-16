@@ -7,7 +7,7 @@ async function handleDomainSpaceRequest(request: Request, env: Record<string, st
   assert.ok(res, `Expected route match for ${request.url}`);
   return res;
 }
-import { resetVisualState } from '../tools/atax-mcp/visual-store.mjs';
+import { resetVisualState } from '../tools/atax-mcp/brain-store.mjs';
 
 test('working brains collection exposes every created brain without globally activating new ones', async () => {
   resetVisualState('all');
