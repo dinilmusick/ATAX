@@ -74,7 +74,6 @@ import {
   createBrain,
   updateBrain,
   deleteBrain,
-  getBrainDefinition,
   listWorkingBrains,
   createWorkingBrain,
   updateWorkingBrain,
@@ -2011,17 +2010,6 @@ export const visualTools = [
     }
   ),
 
-  // 28. Full visual state retrieve
-  tool(
-    'atax_visual_state_get',
-    'Retrieve the entire visual substrate state including all sticky notes, grouping boxes, branching nodes, domain nodes, variables, field breaks, eval gates, attached capabilities, workflows, custom edges, positions, port schemas, node colors, and deadline overrides',
-    'atax:read',
-    one('get visual state', {}),
-    async () => {
-      return getVisualState();
-    }
-  ),
-
   // 29. Reset visual state
   tool(
     'atax_visual_state_reset',
@@ -2122,17 +2110,6 @@ export const visualTools = [
       const deleted = deleteBrain(args.id);
       if (!deleted) throw new Error(`Brain not found: ${args.id}`);
       return { deleted: true, id: args.id, brains: listBrains() };
-    }
-  ),
-  tool(
-    'atax_visual_brain_definition_get',
-    'Get the singular modular BrainDefinition (layout, mounts, and sparse 64D distortion delta) for any long-term, working, or episodic Brain',
-    'atax:read',
-    one('get brain definition', { id: S.text('Brain ID, scopeKey, or "working"', 120) }, ['id']),
-    async (args) => {
-      const definition = getBrainDefinition(args.id);
-      if (!definition) throw new Error(`Brain not found: ${args.id}`);
-      return { definition };
     }
   ),
   tool(
