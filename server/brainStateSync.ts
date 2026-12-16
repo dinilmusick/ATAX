@@ -59,7 +59,7 @@ export async function persistBrainStateToSupabase(
         slug: BRAIN_STATE_ROW_SLUG,
         name: 'ATAX Brain State',
         description:
-          'Shared canonical ATAX visual graph layout, sticky notes, group boxes, branching routers, attached capabilities, and workflows.',
+          'Shared canonical ATAX Brain graph layout, sticky notes, group boxes, branching routers, attached capabilities, and workflows.',
         status: 'archived',
         steps: [],
         edges: [],
