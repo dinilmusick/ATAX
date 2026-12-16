@@ -258,3 +258,25 @@ The delegation layer is complete only when:
 6. Complete multi-target failure/recovery tests and document verified platform coverage.
 
 The completing agent owns implementation, migrations, tests, deployment verification, and a final evidence-backed handoff. This foundational PR intentionally does not claim those implementation tasks are complete.
+
+## Implementation Reference (PR #1991)
+
+### Modules & Schema
+- **Transport-Neutral Protocol & Placement Contract**: `shared/distributed-workflow-contract.mjs` (`atax-workflow-execution-v1`, target normalization with honest Android/iOS background restriction modeling, FMRL v2.1 monotonicity validator, envelope/receipt builders and validators, proportional least-used fleet placement).
+- **Capability Workflow Contract Integration**: `shared/capability-workflow-contract.mjs` (optional `node.placement`, `definition.policy.placement`, `definition.policy.maxParallelNodes`, and bounded distributed/FMRL step metadata on receipts).
+- **Durable Dispatch Migration & Atomic RPCs**: `supabase/migrations/20261216053000_distributed_workflow_dispatches.sql` (`workflow_node_dispatches` table, optional execution profile columns on `atax_local_workers`, `ON CONFLICT DO UPDATE` fix on `atax_mcp_workflow_run_record_v1`, and 7 `SECURITY DEFINER` RPCs for idempotent create, `FOR UPDATE SKIP LOCKED` claim, fenced heartbeat, fenced idempotent completion, cancellation, listing, and lease expiration reconciliation).
+- **Coordinator Dispatcher**: `tools/atax-mcp/distributed-workflow-dispatcher.mjs` (`createWorkflowDispatchStore`, `listNormalizedExecutionTargets`, `createRemoteDeviceTargetAdapter`, `createHttpPushTargetAdapter`, `createDistributedWorkflowDispatcher`).
+- **Capability Workflow Engine**: `tools/atax-mcp/capability-workflow-service.mjs` (parallel DAG ready-node wave scheduling, fleet placement, durable dispatch lifecycle, Recursive FMRL v2.1 sub-workflow delegation, `resumeWorkflowRun`, and `cancelWorkflowRun`).
+- **Authenticated Remote Dispatch HTTP Endpoints**: `tools/atax-mcp/local-worker-routes.mjs` & `tools/atax-mcp/local-worker-store.mjs` (`POST /api/remote/dispatches/poll`, `POST /api/remote/dispatches/:dispatchId/accept`, `POST /api/remote/dispatches/:dispatchId/heartbeat`, `POST /api/remote/dispatches/:dispatchId/receipt`, `GET /api/remote/dispatches/:dispatchId`, plus execution profile fields on `/api/remote/register` and `/api/remote/heartbeat`).
+- **Remote Platform Parity Engine & Adapters**:
+  - `tools/remote-workflow-executor/remote-workflow-executor.mjs`
+  - `tools/remote-workflow-executor/adapters/linux-adapter.mjs`
+  - `tools/remote-workflow-executor/adapters/macos-adapter.mjs`
+  - `tools/remote-workflow-executor/adapters/android-adapter.mjs` (enforces `foreground_active`, `foreground_service`, `bg_task_bounded`, `suspended`)
+  - `tools/remote-workflow-executor/adapters/ios-adapter.mjs` (enforces `foreground_active`, `bg_task_bounded` 25s limit, `suspended`)
+  - `tools/remote-workflow-executor/adapters/cloud-remote-adapter.mjs` (future-ready interface for Cloudflare Workers and Vercel Remote targets)
+
+### Verification Suites
+- `tools/atax-mcp/distributed-workflow-contract.test.mjs` — fleet normalization, placement, security, secret/Brain-dump/artifact guards, FMRL v2.1 inheritance.
+- `tools/atax-mcp/distributed-workflow-execution.test.mjs` — E2E multi-target acceptance (local + parallel Linux & macOS + dependent merge), nested `sub_workflow` FMRL rollup, idempotency, lease expiry, late receipt rejection, failover retry, coordinator restart (`resumeWorkflowRun`), cancellation, and partial failure isolation.
+- `tools/atax-mcp/remote-platform-parity.test.mjs` — Linux/macOS HTTP `/api/remote/dispatches/*` parity, Android/iOS background restriction parity, and future Cloudflare/Vercel `cloud_remote` fleet parity.
