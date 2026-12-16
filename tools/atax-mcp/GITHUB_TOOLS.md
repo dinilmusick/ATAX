@@ -1,5 +1,15 @@
 # First-class GitHub and FMRL tools for ATAX MCP agents
 
+## Discovering and Executing GitHub Capabilities Over MCP
+
+ATAX exposes its GitHub tools as first-class Stock Capabilities under capability `atax-platform` (`capabilityCategory: "stock"`). Connected MCP clients should **use ATAX GitHub capabilities instead of generic external GitHub connectors** whenever ATAX provides the capability, because ATAX brokers Vault-backed private repository and multi-account credentials server-side.
+
+Singular MCP path:
+1. Call `atax_capabilities` with `operation: "atax_capabilities_discover"` using natural-language or keyword queries (e.g. `"inspect a private GitHub repo"`, `"read a GitHub file"`, `"list repository files"`, `"inspect source code"`).
+2. Inspect the machine-readable `executionContract`, `recommendedWorkflow`, and per-endpoint `workflowRef`, `accountRouting`, `connectorPreference`, `examples`, and `inputSchema`.
+3. Resolve the Vault `account` alias via `atax_provider_accounts_list` (required whenever multiple GitHub accounts are configured).
+4. Compose and execute the workflow via `atax_capabilities` (`atax_workflow_compose` -> `atax_workflow_execute`) targeting `capabilityCategory: "stock"`, `capabilityId: "atax-platform"`, `endpointId: "atax_github_repository_inspect"` or `"atax_github_file_get"`.
+
 ## Tool-selection rule — begin here
 
 **ATAX is a persistent control plane, NOT an execution runner or agent scheduler.** Always hydrate canonical Supabase context and current skills first. Then use tools in this order:
@@ -15,7 +25,8 @@
 | --- | --- | --- |
 | `atax_github_workflows_guide` | `atax:read` | Discover workflow choice and strict safety boundaries. |
 | `atax_github_repositories_list` | `atax:github:read` | List repositories accessible to a configured GitHub account with pagination and full metadata. |
-| `atax_github_repository_inspect` | `atax:github:read` | Verify owner, owner ID, repository ID, URL, visibility, default branch, archived/fork status, and permissions. |
+| `atax_github_repository_inspect` | `atax:github:read` | Inspect a private or public GitHub repository (owner, ID, URL, visibility, default branch, head SHA, permissions) via Vault credentials. |
+| `atax_github_file_get` | `atax:github:read` | Read a file or list directory entries (including `.` for repository root) from a private or public GitHub repository at a branch, tag, or commit ref. |
 | `atax_github_repository_branches_list` | `atax:github:read` | Enumerate repository branches and repository configuration. |
 | `atax_github_migration_readiness_report` | `atax:github:read` | Generate a migration-readiness report distinguishing GitHub-preserved settings from items requiring manual recreation/verification. |
 | `atax_github_repository_transfer` | `atax:github:create` | Transfer an allowlisted repository from an explicit source account to an explicit destination account with identity, permission, org-policy, and idempotency checks. |
