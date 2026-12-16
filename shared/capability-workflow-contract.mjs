@@ -28,6 +28,17 @@ export const WORKFLOW_NODE_KINDS = Object.freeze([
   'script',
   'eval',
 ]);
+export const WORKFLOW_PLACEMENT_MODES = Object.freeze([
+  'local_only',
+  'remote_preferred',
+  'remote_required',
+  'automatic',
+]);
+export const WORKFLOW_TARGET_CLASSES = Object.freeze([
+  'remote_device',
+  'atax_deployment',
+  'cloud_remote',
+]);
 
 export const MAX_WORKFLOW_NODES = 64;
 export const MAX_WORKFLOW_EDGES = 192;
@@ -440,6 +451,39 @@ export function validateWorkflowDefinition(definition, options = {}) {
     errors.push(`Workflow exceeds maximum edge limit (${maxEdges}).`);
   }
 
+  const validatePlacementObject = (placement, label) => {
+    if (placement === undefined || placement === null) return;
+    if (typeof placement !== 'object' || Array.isArray(placement)) {
+      errors.push(`${label} placement must be an object.`);
+      return;
+    }
+    if (placement.mode !== undefined && !WORKFLOW_PLACEMENT_MODES.includes(placement.mode)) {
+      errors.push(`${label} placement.mode "${placement.mode}" is invalid. Allowed: ${WORKFLOW_PLACEMENT_MODES.join(', ')}.`);
+    }
+    if (placement.targetClass !== undefined && placement.targetClass !== null && !WORKFLOW_TARGET_CLASSES.includes(placement.targetClass)) {
+      errors.push(`${label} placement.targetClass "${placement.targetClass}" is invalid.`);
+    }
+    if (placement.requiredCapabilities !== undefined && !Array.isArray(placement.requiredCapabilities)) {
+      errors.push(`${label} placement.requiredCapabilities must be an array of strings.`);
+    }
+    if (placement.leaseSeconds !== undefined && (!Number.isFinite(placement.leaseSeconds) || placement.leaseSeconds < 10 || placement.leaseSeconds > 900)) {
+      errors.push(`${label} placement.leaseSeconds must be between 10 and 900.`);
+    }
+    if (placement.maxAttempts !== undefined && (!Number.isInteger(placement.maxAttempts) || placement.maxAttempts < 1 || placement.maxAttempts > 5)) {
+      errors.push(`${label} placement.maxAttempts must be an integer between 1 and 5.`);
+    }
+  };
+
+  if (definition.policy && typeof definition.policy === 'object' && !Array.isArray(definition.policy)) {
+    validatePlacementObject(definition.policy.placement, 'Workflow policy');
+    if (definition.policy.maxParallelNodes !== undefined) {
+      const mpn = definition.policy.maxParallelNodes;
+      if (!Number.isInteger(mpn) || mpn < 1 || mpn > MAX_WORKFLOW_FAN_OUT) {
+        errors.push(`Workflow policy.maxParallelNodes must be an integer between 1 and ${MAX_WORKFLOW_FAN_OUT}.`);
+      }
+    }
+  }
+
   const nodeMap = new Map();
   for (let i = 0; i < rawNodes.length; i += 1) {
     const node = rawNodes[i];
@@ -480,6 +524,8 @@ export function validateWorkflowDefinition(definition, options = {}) {
     if (node.timeoutMs !== undefined && (!Number.isFinite(node.timeoutMs) || node.timeoutMs < 100 || node.timeoutMs > 300_000)) {
       errors.push(`Node "${id}" timeoutMs must be between 100 and 300000.`);
     }
+
+    validatePlacementObject(node.placement, `Node "${id}"`);
 
     if (kind === 'capability_endpoint') {
       const category = node.capabilityCategory || node.category || 'stock';
@@ -643,6 +689,8 @@ export function buildBoundedExecutionReceipt({
   finalOutput = undefined,
   checkpoints = [],
   failure = null,
+  distributed = null,
+  fmrl = null,
 }) {
   const startedMs = Date.parse(run.startedAt || '');
   const completedMs = run.completedAt ? Date.parse(run.completedAt) : Date.now();
@@ -663,6 +711,11 @@ export function buildBoundedExecutionReceipt({
       ...(step.endpointId ? { endpointId: step.endpointId } : {}),
       status: step.status,
       durationMs: step.durationMs ?? 0,
+      ...(step.placement ? { placement: step.placement } : {}),
+      ...(step.dispatchId ? { dispatchId: step.dispatchId } : {}),
+      ...(step.workerId ? { workerId: step.workerId } : {}),
+      ...(step.targetClass ? { targetClass: step.targetClass } : {}),
+      ...(Number.isInteger(step.attempt) ? { attempt: step.attempt } : {}),
       ...(step.error ? { error: String(step.error).slice(0, 240) } : {}),
     })),
     finalOutputSummary: summarizeBoundedValue(finalOutput),
@@ -686,6 +739,8 @@ export function buildBoundedExecutionReceipt({
     completedAt: run.completedAt,
     durationMs,
     expiresAt: workflow.expiresAt ?? null,
+    ...(distributed ? { distributed } : {}),
+    ...(fmrl ? { fmrl } : {}),
   };
 }
 
