@@ -6,7 +6,7 @@ export const ATAX_MODULES = Object.freeze([
     toolName: 'atax_module_visions',
     toolPrefixes: ['atax_visual_', 'atax_domain_space_', 'atax_context_', 'atax_session_brain_', 'atax_working_brain_'],
     toolNames: ['atax_query_graph', 'atax_upsert_node', 'atax_request', 'atax_request_commit'],
-    stateTools: ['atax_query_graph', 'atax_visual_state_get'],
+    stateTools: ['atax_query_graph'],
     frontendStatePath: '/api/substrate/visions-goals',
   },
   {
@@ -75,6 +75,9 @@ export const ATAX_MODULES = Object.freeze([
 export const ATAX_EXCLUDED_MCP_TOOLS = Object.freeze([
   'atax_agents_spawn',
   'atax_admin_sweep',
+  // Prevent reintroducing whole-substrate or whole-Brain MCP payloads.
+  'atax_visual_state_get',
+  'atax_visual_brain_definition_get',
 ]);
 
 export function getAtaxModule(id) {
