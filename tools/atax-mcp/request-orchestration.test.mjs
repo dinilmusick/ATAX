@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ataxRequest, requestOrchestrationTool } from './request-orchestration.mjs';
-import { createWorkingBrain } from './visual-store.mjs';
+import { createWorkingBrain } from './brain-store.mjs';
 
 const principal = { id: 'request-envelope-test-owner', clientId: 'request-envelope-test-client' };
 const testWorkingBrainId = createWorkingBrain({ name: 'Request Envelope Test Brain', description: 'Fixture' }).workingBrain.id;
