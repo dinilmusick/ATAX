@@ -31,6 +31,12 @@ import {
   buildStockCapabilityCatalog,
   resolveStockCapabilityEndpoint,
 } from '../../shared/stock-capabilities.mjs';
+import {
+  FMRL_DEFAULT_MAX_DEPTH,
+  buildRecursiveReceipt,
+  createRecursiveEnvelope,
+  spawnChildEnvelope,
+} from './fmrl-recursive-envelope.mjs';
 
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -321,7 +327,13 @@ export function createWorkflowPersistenceStore() {
         payload: run,
       });
       const existing = runsByWorkflow.get(run.workflowId) || [];
-      existing.unshift(JSON.parse(JSON.stringify(run)));
+      const copy = JSON.parse(JSON.stringify(run));
+      const idx = existing.findIndex((r) => r.id === run.id);
+      if (idx >= 0) {
+        existing[idx] = copy;
+      } else {
+        existing.unshift(copy);
+      }
       runsByWorkflow.set(run.workflowId, existing);
       const wf = workflows.get(run.workflowId);
       if (wf) {
@@ -458,6 +470,7 @@ export function createCapabilityWorkflowService({
   listCustomCapabilities = null,
   canUseScope = () => true,
   store = defaultWorkflowPersistenceStore,
+  dispatcher = null,
 } = {}) {
   async function loadCustomCapabilities({ db, principal, query = null }) {
     if (typeof listCustomCapabilities === 'function') {
@@ -731,6 +744,8 @@ export function createCapabilityWorkflowService({
     timeoutMs = DEFAULT_RUN_TIMEOUT_MS,
     nowMs = Date.now(),
     context = {},
+    resumeRunId = null,
+    prehydratedOutputs = null,
     _depth = 0,
     _visitedSubworkflows = new Set(),
   }) {
@@ -777,8 +792,17 @@ export function createCapabilityWorkflowService({
       throw err;
     }
 
-    const run = createWorkflowRunRecord({ workflow, ownerId: principal.id, nowMs });
+    const run = createWorkflowRunRecord({
+      workflow,
+      ownerId: principal.id,
+      nowMs,
+      ...(resumeRunId ? { idFactory: () => resumeRunId.replace(/^r_/, '') } : {}),
+    });
+    if (resumeRunId) run.id = resumeRunId;
     run.status = 'running';
+
+    // Persist running state before node checkpoints/dispatches to satisfy FK constraints
+    await store.recordRun(db, run);
 
     const nodes = workflow.definition.nodes || [];
     const edges = workflow.definition.edges || [];
@@ -786,22 +810,91 @@ export function createCapabilityWorkflowService({
     const nodeOutputs = new Map();
     const nodeSummaries = [];
     const recordedCheckpoints = [];
+    const fmrlChildren = [];
+    const completedNodes = new Set();
     const runStartMs = Date.now();
     const effectiveRunTimeout = Math.min(Math.max(Number(timeoutMs) || DEFAULT_RUN_TIMEOUT_MS, 500), 300_000);
+    const policyPlacement = isObj(workflow.definition.policy?.placement) ? workflow.definition.policy.placement : null;
+    const maxParallelNodes = Math.max(
+      1,
+      Math.min(16, Number(workflow.definition.policy?.maxParallelNodes) || 8)
+    );
+    const activeDispatcher = context.dispatcher || dispatcher || null;
+
+    // Initialize or inherit Recursive FMRL v2.1 envelope
+    const fmrlEnvelope = context.fmrlEnvelope || createRecursiveEnvelope({
+      runId: run.id,
+      parentRunId: 'root',
+      rootRunId: run.id,
+      depth: _depth,
+      maxDepth: Number.isInteger(workflow.definition.policy?.maxDepth)
+        ? workflow.definition.policy.maxDepth
+        : FMRL_DEFAULT_MAX_DEPTH,
+      cycleGuard: [workflow.id],
+      budgetRemaining: Number(workflow.definition.policy?.budgetRemaining ?? 100),
+      scarcityTierCap: workflow.definition.policy?.scarcityTierCap || 'tier_4_local_worker',
+    });
+
+    // Hydrate pre-completed node outputs if resuming after coordinator restart
+    if (prehydratedOutputs instanceof Map) {
+      for (const [nId, val] of prehydratedOutputs.entries()) {
+        if (nodeById.has(nId)) {
+          nodeOutputs.set(nId, val);
+          completedNodes.add(nId);
+          const n = nodeById.get(nId);
+          nodeSummaries.push({
+            nodeId: nId,
+            kind: n.kind || 'capability_endpoint',
+            ...(n.capabilityId ? { capabilityId: n.capabilityId } : {}),
+            ...(n.endpointId ? { endpointId: n.endpointId } : {}),
+            status: 'completed',
+            durationMs: 0,
+            placement: 'reconciled',
+          });
+        }
+      }
+    }
+
+    // Build dependency map (from edges + inputBindings.fromNode) for DAG wave scheduling
+    const depsByNode = new Map();
+    for (const n of nodes) {
+      depsByNode.set(n.id, new Set());
+    }
+    for (const edge of edges) {
+      if (depsByNode.has(edge.target) && nodeById.has(edge.source)) {
+        depsByNode.get(edge.target).add(edge.source);
+      }
+    }
+    for (const n of nodes) {
+      if (isObj(n.inputBindings)) {
+        for (const binding of Object.values(n.inputBindings)) {
+          if (isObj(binding) && typeof binding.fromNode === 'string' && nodeById.has(binding.fromNode)) {
+            depsByNode.get(n.id).add(binding.fromNode);
+          }
+        }
+      }
+    }
 
     let failure = null;
     let finalStatus = 'completed';
+    let anyRemoteExecution = false;
+    const remoteTargetsUsed = new Set();
+    const dispatchIds = [];
+    const runAbortController = new AbortController();
 
-    for (const nodeId of validation.topologicalOrder) {
+    async function executeSingleNode(nodeId) {
       const elapsed = Date.now() - runStartMs;
       if (elapsed > effectiveRunTimeout) {
-        finalStatus = 'failed';
-        failure = {
-          nodeId,
-          code: 'RUN_TIMEOUT',
-          message: `Workflow run exceeded timeout (${effectiveRunTimeout}ms).`,
+        return {
+          ok: false,
+          status: 'failed',
+          failure: {
+            nodeId,
+            code: 'RUN_TIMEOUT',
+            message: `Workflow run exceeded timeout (${effectiveRunTimeout}ms).`,
+          },
+          summary: null,
         };
-        break;
       }
 
       const node = nodeById.get(nodeId);
@@ -827,160 +920,241 @@ export function createCapabilityWorkflowService({
 
       try {
         let output;
+        let stepMeta = { placement: 'local' };
         const nodeTimeout = Math.min(
           Number(node.timeoutMs) || DEFAULT_NODE_TIMEOUT_MS,
           Math.max(250, effectiveRunTimeout - (Date.now() - runStartMs))
         );
 
+        // Pre-flight capability authorization & confirmation check before local OR remote execution
+        let resolvedEndpoint = null;
         if (kind === 'capability_endpoint') {
           const category = node.capabilityCategory || node.category || 'stock';
-          const resolved = endpointResolver({
+          resolvedEndpoint = endpointResolver({
             category,
             capabilityId: node.capabilityId,
             endpointId: node.endpointId,
           });
-          if (!resolved) {
+          if (!resolvedEndpoint) {
             const err = new Error(`Unknown ${category} capability endpoint "${node.capabilityId}/${node.endpointId}".`);
             err.code = 'ENDPOINT_NOT_FOUND';
             throw err;
           }
-          if (resolved.status && resolved.status !== 'active') {
+          if (resolvedEndpoint.status && resolvedEndpoint.status !== 'active') {
             const err = new Error(`Capability endpoint "${node.capabilityId}/${node.endpointId}" is not active.`);
             err.code = 'CAPABILITY_INACTIVE';
             throw err;
           }
-          if (resolved.scope && !canUseScope(principal, resolved.scope)) {
-            const err = new Error(`Principal not authorized for endpoint scope "${resolved.scope}".`);
+          if (resolvedEndpoint.scope && !canUseScope(principal, resolvedEndpoint.scope)) {
+            const err = new Error(`Principal not authorized for endpoint scope "${resolvedEndpoint.scope}".`);
             err.code = 'SCOPE_DENIED';
             throw err;
           }
-          if (resolved.confirmationRequired && !confirmed && node.confirmed !== true) {
-            finalStatus = 'blocked';
-            failure = {
+          if (resolvedEndpoint.confirmationRequired && !confirmed && node.confirmed !== true) {
+            const blockedFailure = {
               nodeId: node.id,
               code: 'CONFIRMATION_REQUIRED',
               message: `Endpoint "${node.capabilityId}/${node.endpointId}" requires explicit confirmation before executing side effects.`,
             };
-            nodeSummaries.push({
-              nodeId: node.id,
-              kind,
-              capabilityId: node.capabilityId,
-              endpointId: node.endpointId,
+            return {
+              ok: false,
               status: 'blocked',
-              durationMs: Date.now() - nodeStart,
-              error: failure.message,
-            });
-            break;
+              failure: blockedFailure,
+              summary: {
+                nodeId: node.id,
+                kind,
+                capabilityId: node.capabilityId,
+                endpointId: node.endpointId,
+                status: 'blocked',
+                durationMs: Date.now() - nodeStart,
+                error: blockedFailure.message,
+              },
+            };
           }
+        }
 
-          if (category === 'stock') {
-            output = await withTimeout(async () => {
-              const rawRes = await invokeTool(
-                resolved.id,
-                nodeInput,
-                principal,
-                env,
-                fetcher,
-                {
-                  skipEnvelope: true,
-                  internalWorkflowExecution: true,
-                  workflowId: workflow.id,
-                  runId: run.id,
-                  nodeId: node.id,
-                  sessionId: context.sessionId || null,
-                  clientSessionId: context.clientSessionId || null,
-                  executionCtx: context.executionCtx || null,
-                }
-              );
-              return unwrapInnerResult(rawRes);
-            }, nodeTimeout, `Stock endpoint ${node.capabilityId}/${node.endpointId}`);
-          } else {
-            // Custom capability endpoint execution
-            output = await withTimeout(async () => {
-              if (typeof invokeCustomEndpoint === 'function') {
-                return await invokeCustomEndpoint({
-                  capabilityId: node.capabilityId,
-                  endpointId: node.endpointId,
-                  endpoint: resolved,
-                  input: nodeInput,
-                  principal,
-                  db,
-                  env,
-                  fetcher,
-                  confirmed: Boolean(confirmed || node.confirmed),
-                });
-              }
-              const rawRes = await invokeTool(
-                'atax_capability_endpoint_invoke',
-                {
-                  capability: node.capabilityId,
-                  endpoint: node.endpointId,
-                  input: nodeInput,
-                  confirmed: Boolean(confirmed || node.confirmed),
-                },
-                principal,
-                env,
-                fetcher,
-                {
-                  skipEnvelope: true,
-                  internalWorkflowExecution: true,
-                  workflowId: workflow.id,
-                  runId: run.id,
-                  nodeId: node.id,
-                  sessionId: context.sessionId || null,
-                  clientSessionId: context.clientSessionId || null,
-                  executionCtx: context.executionCtx || null,
-                }
-              );
-              return unwrapInnerResult(rawRes);
-            }, nodeTimeout, `Custom endpoint ${node.capabilityId}/${node.endpointId}`);
-          }
-        } else if (kind === 'sub_workflow') {
-          if (_visitedSubworkflows.has(node.subWorkflowId) || node.subWorkflowId === workflow.id) {
-            const err = new Error(`Sub-workflow cycle detected on "${node.subWorkflowId}".`);
-            err.code = 'SUBWORKFLOW_CYCLE';
-            throw err;
-          }
-          const nextVisited = new Set(_visitedSubworkflows);
-          nextVisited.add(workflow.id);
-          const subReceipt = await executeWorkflow({
+        // Distributed fleet placement & delegation when dispatcher is configured
+        const effectiveNodePlacement = {
+          ...(policyPlacement || {}),
+          ...(isObj(node.placement) ? node.placement : {}),
+        };
+        const wantsDistributed = Boolean(
+          activeDispatcher &&
+          effectiveNodePlacement.mode &&
+          effectiveNodePlacement.mode !== 'local_only' &&
+          (kind === 'capability_endpoint' || kind === 'sub_workflow')
+        );
+
+        let handledRemotely = false;
+        if (wantsDistributed) {
+          const remoteRes = await activeDispatcher.dispatchNode({
             db,
             principal,
-            env,
-            fetcher,
-            workflowId: node.subWorkflowId,
-            inputs: nodeInput,
-            confirmed,
+            workflow,
+            run,
+            node,
+            nodeInput,
+            placementPolicy: {
+              ...policyPlacement,
+              confirmationSatisfied: Boolean(confirmed || node.confirmed),
+            },
+            fmrlParent: fmrlEnvelope,
             timeoutMs: nodeTimeout,
-            nowMs: Date.now(),
-            context,
-            _depth: _depth + 1,
-            _visitedSubworkflows: nextVisited,
+            signal: runAbortController.signal,
           });
-          if (subReceipt.status !== 'completed') {
-            const err = new Error(subReceipt.failure?.message || `Sub-workflow "${node.subWorkflowId}" ended with status ${subReceipt.status}.`);
-            err.code = subReceipt.failure?.code || 'SUBWORKFLOW_FAILED';
-            throw err;
+
+          if (remoteRes.executedRemotely) {
+            handledRemotely = true;
+            anyRemoteExecution = true;
+            output = remoteRes.output;
+            if (remoteRes.placement?.workerId) remoteTargetsUsed.add(remoteRes.placement.workerId);
+            if (remoteRes.dispatch?.dispatchId) dispatchIds.push(remoteRes.dispatch.dispatchId);
+            stepMeta = {
+              placement: 'remote',
+              dispatchId: remoteRes.dispatch?.dispatchId,
+              workerId: remoteRes.placement?.workerId,
+              targetClass: remoteRes.placement?.targetClass,
+              attempt: remoteRes.dispatch?.attempt || remoteRes.placement?.attempt || 1,
+            };
+            if (remoteRes.fmrl) {
+              fmrlChildren.push(
+                buildRecursiveReceipt({
+                  envelope: remoteRes.fmrl,
+                  status: 'completed',
+                  verificationEvidence: [`dispatch:${remoteRes.dispatch?.dispatchId}`, `worker:${remoteRes.placement?.workerId}`],
+                  children: Array.isArray(remoteRes.receipt?.children) ? remoteRes.receipt.children : [],
+                })
+              );
+            }
           }
-          output = subReceipt.finalOutputSummary;
-        } else if (kind === 'branch') {
-          const field = node.conditionField ? readPath(nodeInput, node.conditionField) : nodeInput;
-          const passed = node.equals !== undefined ? field === node.equals : Boolean(field);
-          output = { passed, value: field, branch: passed ? 'true' : 'false' };
-        } else if (kind === 'eval') {
-          const value = node.field ? readPath(nodeInput, node.field) : nodeInput;
-          const passed = node.expectedValue !== undefined && node.expectedValue !== ''
-            ? String(value ?? '') === String(node.expectedValue)
-            : value !== null && value !== undefined && value !== '' && value !== false;
-          if (!passed) {
-            const err = new Error(`Eval gate "${node.label || node.id}" did not pass.`);
-            err.code = 'EVAL_FAILED';
-            throw err;
+        }
+
+        if (!handledRemotely) {
+          if (kind === 'capability_endpoint') {
+            const category = node.capabilityCategory || node.category || 'stock';
+            if (category === 'stock') {
+              output = await withTimeout(async () => {
+                const rawRes = await invokeTool(
+                  resolvedEndpoint.id,
+                  nodeInput,
+                  principal,
+                  env,
+                  fetcher,
+                  {
+                    skipEnvelope: true,
+                    internalWorkflowExecution: true,
+                    workflowId: workflow.id,
+                    runId: run.id,
+                    nodeId: node.id,
+                    sessionId: context.sessionId || null,
+                    clientSessionId: context.clientSessionId || null,
+                    executionCtx: context.executionCtx || null,
+                  }
+                );
+                return unwrapInnerResult(rawRes);
+              }, nodeTimeout, `Stock endpoint ${node.capabilityId}/${node.endpointId}`);
+            } else {
+              output = await withTimeout(async () => {
+                if (typeof invokeCustomEndpoint === 'function') {
+                  return await invokeCustomEndpoint({
+                    capabilityId: node.capabilityId,
+                    endpointId: node.endpointId,
+                    endpoint: resolvedEndpoint,
+                    input: nodeInput,
+                    principal,
+                    db,
+                    env,
+                    fetcher,
+                    confirmed: Boolean(confirmed || node.confirmed),
+                  });
+                }
+                const rawRes = await invokeTool(
+                  'atax_capability_endpoint_invoke',
+                  {
+                    capability: node.capabilityId,
+                    endpoint: node.endpointId,
+                    input: nodeInput,
+                    confirmed: Boolean(confirmed || node.confirmed),
+                  },
+                  principal,
+                  env,
+                  fetcher,
+                  {
+                    skipEnvelope: true,
+                    internalWorkflowExecution: true,
+                    workflowId: workflow.id,
+                    runId: run.id,
+                    nodeId: node.id,
+                    sessionId: context.sessionId || null,
+                    clientSessionId: context.clientSessionId || null,
+                    executionCtx: context.executionCtx || null,
+                  }
+                );
+                return unwrapInnerResult(rawRes);
+              }, nodeTimeout, `Custom endpoint ${node.capabilityId}/${node.endpointId}`);
+            }
+          } else if (kind === 'sub_workflow') {
+            if (_visitedSubworkflows.has(node.subWorkflowId) || node.subWorkflowId === workflow.id) {
+              const err = new Error(`Sub-workflow cycle detected on "${node.subWorkflowId}".`);
+              err.code = 'SUBWORKFLOW_CYCLE';
+              throw err;
+            }
+            const childFmrlRes = spawnChildEnvelope(fmrlEnvelope, {
+              subtaskKey: node.subWorkflowId,
+              requestedTier: effectiveNodePlacement.scarcityTierCap || null,
+            });
+            if (!childFmrlRes.ok) {
+              const err = new Error(childFmrlRes.error || `FMRL recursion limit reached (${childFmrlRes.code}).`);
+              err.code = childFmrlRes.code || 'FMRL_MAX_DEPTH_REACHED';
+              throw err;
+            }
+            const nextVisited = new Set(_visitedSubworkflows);
+            nextVisited.add(workflow.id);
+            const subReceipt = await executeWorkflow({
+              db,
+              principal,
+              env,
+              fetcher,
+              workflowId: node.subWorkflowId,
+              inputs: nodeInput,
+              confirmed,
+              timeoutMs: nodeTimeout,
+              nowMs: Date.now(),
+              context: { ...context, fmrlEnvelope: childFmrlRes.envelope, dispatcher: activeDispatcher },
+              _depth: _depth + 1,
+              _visitedSubworkflows: nextVisited,
+            });
+            if (subReceipt.status !== 'completed') {
+              const err = new Error(subReceipt.failure?.message || `Sub-workflow "${node.subWorkflowId}" ended with status ${subReceipt.status}.`);
+              err.code = subReceipt.failure?.code || 'SUBWORKFLOW_FAILED';
+              throw err;
+            }
+            output = subReceipt.finalOutputSummary;
+            fmrlChildren.push(
+              subReceipt.fmrl || buildRecursiveReceipt({
+                envelope: childFmrlRes.envelope,
+                status: 'completed',
+                verificationEvidence: [`subworkflow:${node.subWorkflowId}`, `run:${subReceipt.runId}`],
+              })
+            );
+          } else if (kind === 'branch') {
+            const field = node.conditionField ? readPath(nodeInput, node.conditionField) : nodeInput;
+            const passed = node.equals !== undefined ? field === node.equals : Boolean(field);
+            output = { passed, value: field, branch: passed ? 'true' : 'false' };
+          } else if (kind === 'eval') {
+            const value = node.field ? readPath(nodeInput, node.field) : nodeInput;
+            const passed = node.expectedValue !== undefined && node.expectedValue !== ''
+              ? String(value ?? '') === String(node.expectedValue)
+              : value !== null && value !== undefined && value !== '' && value !== false;
+            if (!passed) {
+              const err = new Error(`Eval gate "${node.label || node.id}" did not pass.`);
+              err.code = 'EVAL_FAILED';
+              throw err;
+            }
+            output = { passed: true, value };
+          } else if (kind === 'script') {
+            output = nodeInput;
           }
-          output = { passed: true, value };
-        } else if (kind === 'script') {
-          // Pure declarative transform for server-side workflow nodes
-          output = nodeInput;
         }
 
         nodeOutputs.set(node.id, output);
@@ -1001,31 +1175,105 @@ export function createCapabilityWorkflowService({
           recordedCheckpoints.push(cp);
         }
 
-        nodeSummaries.push({
-          nodeId: node.id,
-          kind,
-          ...(node.capabilityId ? { capabilityId: node.capabilityId } : {}),
-          ...(node.endpointId ? { endpointId: node.endpointId } : {}),
+        return {
+          ok: true,
           status: 'completed',
-          durationMs: Date.now() - nodeStart,
-        });
-      } catch (err) {
-        finalStatus = 'failed';
-        const safeMsg = redactSecretFields(String(err?.message || 'Node execution failed.'));
-        failure = {
-          nodeId: node.id,
-          code: err?.code || 'NODE_EXECUTION_FAILED',
-          message: safeMsg,
+          summary: {
+            nodeId: node.id,
+            kind,
+            ...(node.capabilityId ? { capabilityId: node.capabilityId } : {}),
+            ...(node.endpointId ? { endpointId: node.endpointId } : {}),
+            status: 'completed',
+            durationMs: Date.now() - nodeStart,
+            ...(anyRemoteExecution || stepMeta.placement === 'remote' ? stepMeta : {}),
+          },
         };
-        nodeSummaries.push({
-          nodeId: node.id,
-          kind,
-          ...(node.capabilityId ? { capabilityId: node.capabilityId } : {}),
-          ...(node.endpointId ? { endpointId: node.endpointId } : {}),
+      } catch (err) {
+        const safeMsg = redactSecretFields(String(err?.message || 'Node execution failed.'));
+        return {
+          ok: false,
           status: 'failed',
-          durationMs: Date.now() - nodeStart,
-          error: safeMsg,
-        });
+          failure: {
+            nodeId: node.id,
+            code: err?.code || 'NODE_EXECUTION_FAILED',
+            message: safeMsg,
+          },
+          summary: {
+            nodeId: node.id,
+            kind,
+            ...(node.capabilityId ? { capabilityId: node.capabilityId } : {}),
+            ...(node.endpointId ? { endpointId: node.endpointId } : {}),
+            status: 'failed',
+            durationMs: Date.now() - nodeStart,
+            ...(err?.dispatchId ? { dispatchId: err.dispatchId } : {}),
+            ...(err?.workerId ? { workerId: err.workerId } : {}),
+            error: safeMsg,
+          },
+        };
+      }
+    }
+
+    // Execute DAG in parallel ready-node waves
+    const remaining = new Set(validation.topologicalOrder.filter((id) => !completedNodes.has(id)));
+    while (remaining.size > 0) {
+      const ready = [];
+      for (const nodeId of validation.topologicalOrder) {
+        if (!remaining.has(nodeId)) continue;
+        const deps = depsByNode.get(nodeId);
+        let allSatisfied = true;
+        if (deps) {
+          for (const dep of deps) {
+            if (!completedNodes.has(dep)) {
+              allSatisfied = false;
+              break;
+            }
+          }
+        }
+        if (allSatisfied) {
+          ready.push(nodeId);
+          if (ready.length >= maxParallelNodes) break;
+        }
+      }
+
+      if (ready.length === 0) {
+        finalStatus = 'failed';
+        failure = {
+          nodeId: Array.from(remaining)[0] || null,
+          code: 'DAG_DEADLOCK',
+          message: 'No ready workflow nodes could be scheduled.',
+        };
+        break;
+      }
+
+      const waveResults = ready.length === 1
+        ? [await executeSingleNode(ready[0])]
+        : await Promise.all(ready.map((nodeId) => executeSingleNode(nodeId)));
+
+      let waveFailed = false;
+      for (let i = 0; i < ready.length; i += 1) {
+        const nodeId = ready[i];
+        const res = waveResults[i];
+        remaining.delete(nodeId);
+        if (res.summary) nodeSummaries.push(res.summary);
+        if (res.ok) {
+          completedNodes.add(nodeId);
+        } else if (!waveFailed) {
+          waveFailed = true;
+          finalStatus = res.status || 'failed';
+          failure = res.failure;
+        }
+      }
+
+      if (waveFailed) {
+        runAbortController.abort();
+        if (activeDispatcher && typeof activeDispatcher.cancelRunDispatches === 'function') {
+          await activeDispatcher.cancelRunDispatches({
+            db,
+            principal,
+            runId: run.id,
+            reason: `sibling_node_${finalStatus}`,
+          }).catch(() => {});
+        }
         break;
       }
     }
@@ -1042,6 +1290,24 @@ export function createCapabilityWorkflowService({
     run.failure = failure;
     run.durationMs = Math.max(0, Date.now() - runStartMs);
 
+    const distributedSummary = anyRemoteExecution
+      ? {
+          remoteNodeCount: nodeSummaries.filter((s) => s.placement === 'remote').length,
+          localNodeCount: nodeSummaries.filter((s) => s.placement !== 'remote').length,
+          targetsUsed: Array.from(remoteTargetsUsed),
+          dispatchIds,
+        }
+      : null;
+
+    const fmrlReceipt = (anyRemoteExecution || fmrlChildren.length > 0)
+      ? buildRecursiveReceipt({
+          envelope: fmrlEnvelope,
+          status: finalStatus === 'completed' ? 'completed' : 'failed',
+          verificationEvidence: dispatchIds.map((id) => `dispatch:${id}`),
+          children: fmrlChildren,
+        })
+      : null;
+
     const receipt = buildBoundedExecutionReceipt({
       workflow,
       run,
@@ -1049,11 +1315,78 @@ export function createCapabilityWorkflowService({
       finalOutput,
       checkpoints: recordedCheckpoints,
       failure,
+      distributed: distributedSummary,
+      fmrl: fmrlReceipt,
     });
     run.finalOutputSummary = receipt.finalOutputSummary;
 
     await store.recordRun(db, run);
     return receipt;
+  }
+
+  /**
+   * Resumes a workflow run after a coordinator restart by reconciling durable
+   * dispatch records and hydrating already-completed node outputs without
+   * re-executing completed nodes.
+   */
+  async function resumeWorkflowRun({
+    db,
+    principal,
+    env = {},
+    fetcher = globalThis.fetch,
+    workflowId,
+    runId,
+    inputs = {},
+    confirmed = false,
+    timeoutMs = DEFAULT_RUN_TIMEOUT_MS,
+    nowMs = Date.now(),
+    context = {},
+  }) {
+    if (!principal?.id) throw new Error('Authenticated principal is required.');
+    if (!workflowId || !runId) throw new Error('workflowId and runId are required to resume a workflow run.');
+
+    const activeDispatcher = context.dispatcher || dispatcher || null;
+    const prehydratedOutputs = new Map();
+
+    if (activeDispatcher?.dispatchStore) {
+      await activeDispatcher.dispatchStore.reconcileExpiredLeases(db, { runId, nowMs });
+      const dispatches = await activeDispatcher.dispatchStore.listDispatchesForRun(db, {
+        ownerId: principal.id,
+        runId,
+      });
+      for (const d of dispatches) {
+        if (d.status === 'succeeded' && isObj(d.receipt)) {
+          const val = isObj(d.receipt.output) && Object.prototype.hasOwnProperty.call(d.receipt.output, 'value')
+            ? d.receipt.output.value
+            : d.receipt.output;
+          prehydratedOutputs.set(d.nodeId, val);
+        }
+      }
+    }
+
+    return executeWorkflow({
+      db,
+      principal,
+      env,
+      fetcher,
+      workflowId,
+      inputs,
+      confirmed,
+      timeoutMs,
+      nowMs,
+      context,
+      resumeRunId: runId,
+      prehydratedOutputs,
+    });
+  }
+
+  async function cancelWorkflowRun({ db, principal, runId, reason = 'cancelled_by_user', context = {} }) {
+    if (!principal?.id || !runId) throw new Error('principal and runId are required.');
+    const activeDispatcher = context.dispatcher || dispatcher || null;
+    if (!activeDispatcher || typeof activeDispatcher.cancelRunDispatches !== 'function') {
+      return { cancelledCount: 0, runId };
+    }
+    return activeDispatcher.cancelRunDispatches({ db, principal, runId, reason });
   }
 
   async function inspectWorkflow({ db, principal, workflowId, nowMs = Date.now() }) {
@@ -1243,5 +1576,7 @@ export function createCapabilityWorkflowService({
     listWorkflowHistory,
     saveWorkflow,
     cleanupExpiredWorkflows,
+    resumeWorkflowRun,
+    cancelWorkflowRun,
   };
 }
