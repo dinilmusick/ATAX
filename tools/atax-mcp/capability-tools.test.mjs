@@ -7,7 +7,7 @@ import {
   resolveAuthHeader,
 } from './capability-adapter.mjs';
 import { capabilityTools, sanitizeCapabilityBackupValue } from './capability-tools.mjs';
-import { resetVisualState, setAtaxGitHubAccount } from './brain-store.mjs';
+import { resetBrainState, setAtaxGitHubAccount } from './brain-store.mjs';
 
 function fakeDb(calls, handler) {
   return {
@@ -172,7 +172,7 @@ test('resolveAuthHeader resolves AI inference vault keys for capability endpoint
 });
 
 test('atax_capability_mcp_server_sync discovers tools from remote MCP server without leaking auth', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   setAtaxGitHubAccount({ alias: 'THESHROOMROOM', owner: 'ataversebydinil' });
   const calls = [];
   const syncTool = capabilityTools.find((t) => t.name === 'atax_capability_mcp_server_sync');
@@ -238,7 +238,7 @@ test('atax_capability_mcp_server_sync discovers tools from remote MCP server wit
   assert.equal(calls[1].name, 'atax_mcp_capability_server_sync_tools_v1');
   assert.equal(calls[1].params.tools_in[0].name, 'list_issues');
   assert.equal(JSON.stringify(calls[1]).includes('lin-secret-token-12345'), false);
-  resetVisualState('all');
+  resetBrainState('all');
 });
 
 test('atax_capability_task_hydrate calls canonical hydration RPC', async () => {
@@ -251,7 +251,7 @@ test('atax_capability_task_hydrate calls canonical hydration RPC', async () => {
 });
 
 test('capability script and repository register/remove tools persist cleanly in store', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const scriptReg = capabilityTools.find((t) => t.name === 'atax_capability_script_register');
   const scriptDel = capabilityTools.find((t) => t.name === 'atax_capability_script_remove');
   const repoReg = capabilityTools.find((t) => t.name === 'atax_capability_repo_register');
@@ -277,11 +277,11 @@ test('capability script and repository register/remove tools persist cleanly in 
 
   const rd = await repoDel.invoke({ capability: 'deploy-ops', repo: 'acme/deploy-ops' }, overlayDb);
   assert.equal(rd.removed, true);
-  resetVisualState('all');
+  resetBrainState('all');
 });
 
 test('no hardcoded builtin capabilities are injected without DB seed or store registration', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const searchTool = capabilityTools.find((t) => t.name === 'atax_capabilities_search');
   const serversTool = capabilityTools.find((t) => t.name === 'atax_capability_mcp_servers_list');
   const overlayDb = { __isLocalVisualOverlay: true, rpc: async () => ({}) };
@@ -294,11 +294,11 @@ test('no hardcoded builtin capabilities are injected without DB seed or store re
 
   const servers = await serversTool.invoke({ capability: 'tldraw' }, overlayDb);
   assert.deepEqual(servers, []);
-  resetVisualState('all');
+  resetBrainState('all');
 });
 
 test('automatic capability backup covers create, update, idempotency, UUID delete, failure propagation, and secret safety', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   setAtaxGitHubAccount({ alias: 'THESHROOMROOM', owner: 'ataversebydinil' });
   const upsertTool = capabilityTools.find((t) => t.name === 'atax_capability_upsert');
   const deleteTool = capabilityTools.find((t) => t.name === 'atax_capability_delete');
@@ -438,6 +438,6 @@ test('automatic capability backup covers create, update, idempotency, UUID delet
     /raw secret material/
   );
 
-  resetVisualState('all');
+  resetBrainState('all');
 });
 
