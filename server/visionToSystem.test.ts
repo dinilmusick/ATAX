@@ -23,7 +23,7 @@ import {
   getAtaxCapabilitiesBackupPlan,
   saveTaskAsCapabilityWorkflow,
   convertVisionToSystemInStore,
-} from '../tools/atax-mcp/visual-store.mjs';
+} from '../tools/atax-mcp/brain-store.mjs';
 import { dispatchDomainSpaceRequest } from './domainSpaceService.ts';
 import { validateVisionsGraphConnection } from '../src/utils/executionProjection.ts';
 
@@ -334,7 +334,7 @@ test('convertVisionToSystemInStore persists converted System/Subsystems, remaps 
     convertVisionToSystemInStore,
     getVisualState,
     resetVisualState,
-  } = (await import('../tools/atax-mcp/visual-store.mjs')) as unknown as Record<string, (...args: any[]) => any>;
+  } = (await import('../tools/atax-mcp/brain-store.mjs')) as unknown as Record<string, (...args: any[]) => any>;
 
   resetVisualState('all');
 
