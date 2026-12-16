@@ -390,7 +390,7 @@ async function loadBrainSubstrate(db) {
       coordinate: projectTagsTo3D(domainTags),
     });
   }
-  const attachedCaps = Array.isArray(visual.attachedCapabilities) ? visual.attachedCapabilities : [];
+  const attachedCaps = Array.isArray(brainState.attachedCapabilities) ? brainState.attachedCapabilities : [];
   for (const ac of attachedCaps) {
     if (!ac || ac.kind !== 'capability') continue;
     const idStr = String(ac.targetId || ac.id || '');
@@ -413,7 +413,7 @@ async function loadBrainSubstrate(db) {
   }
 
   // Normalize Memory / Context / Rule Sticky Notes
-  const stickyNotes = Array.isArray(visual.stickyNotes) ? visual.stickyNotes : [];
+  const stickyNotes = Array.isArray(brainState.stickyNotes) ? brainState.stickyNotes : [];
   const noteEntities = stickyNotes.map((note) => {
     const explicit = Array.isArray(note.domainTags) ? note.domainTags : [];
     const derived = explicit.length > 0 ? [] : extractTagsFromText(`${note.name || ''} ${note.text || ''}`, 6);
@@ -445,8 +445,8 @@ async function loadBrainSubstrate(db) {
     };
   });
 
-  const customEdges = Array.isArray(visual.customEdges) ? visual.customEdges : [];
-  const coRecallEdges = Array.isArray(visual.coRecallEdges) ? visual.coRecallEdges : [];
+  const customEdges = Array.isArray(brainState.customEdges) ? brainState.customEdges : [];
+  const coRecallEdges = Array.isArray(brainState.coRecallEdges) ? brainState.coRecallEdges : [];
 
   return { entities, capEntities, noteEntities, customEdges, coRecallEdges };
 }
