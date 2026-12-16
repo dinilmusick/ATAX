@@ -36,7 +36,7 @@ const POOL_WORKFLOW = [
   '        shell: bash',
   '        run: |',
   '          set -euo pipefail',
-  "          node -e 'const c=JSON.parse(process.env.FMRL_RUN_CONFIG||\"{}\"); const fs=require(\"fs\"); fs.appendFileSync(process.env.GITHUB_ENV, \"TARGET_REPOSITORY=\"+(c.repository||\"\")+\"\\nTARGET_REF=\"+(c.ref||\"\")+\"\\nFMRL_EXECUTION_MODE=\"+(c.mode||\"direct\")+\"\\nTARGET_EVENT=\"+(c.event||\"push\")+\"\\nTARGET_WORKFLOW=\"+(c.workflow||\"\")+\"\\n\");'",
+  "          node -e 'const c=JSON.parse(process.env.FMRL_RUN_CONFIG||\"{}\"); const fs=require(\"fs\"); fs.appendFileSync(process.env.GITHUB_ENV, \"TARGET_REPOSITORY=\"+(c.repository||\"\")+\"\\nTARGET_REF=\"+(c.ref||\"\")+\"\\nFMRL_EXECUTION_MODE=\"+(c.mode||\"direct\")+\"\\nTARGET_EVENT=\"+(c.event||\"push\")+\"\\nTARGET_WORKFLOW=\"+(c.workflow||\"\")+\"\\nFMRL_DIRECT_COMMAND_B64=\"+(c.command_b64||\"\")+\"\\n\");'",
   '          source "$GITHUB_ENV" || true',
   '          [[ "$TARGET_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]',
   '          [[ "$TARGET_REF" =~ ^[0-9a-f]{40}$ ]]',
@@ -81,23 +81,50 @@ const POOL_WORKFLOW = [
   '        shell: bash',
   '        run: |',
   '          set -euo pipefail',
+  '          RUNNER_KIND="unknown"',
   '          set +e',
   '          (',
   '            set -euo pipefail',
   '            cd target',
-  '            test -f package.json',
-  '            if [[ -f pnpm-lock.yaml ]]; then corepack enable; pnpm install --frozen-lockfile; PM=pnpm; elif [[ -f package-lock.json ]]; then npm ci --include=optional --no-audit --no-fund; PM=npm; else exit 2; fi',
-  '            for gate in lint typecheck build test; do',
-  '              if node -e "const s=require(\'./package.json\').scripts||{}; process.exit(s[process.argv[1]]?0:1)" "$gate"; then',
-  '                "$PM" run "$gate"',
+  '            if [[ -n "${FMRL_DIRECT_COMMAND_B64:-}" ]]; then',
+  '              cmd="$(node -e "process.stdout.write(Buffer.from(process.env.FMRL_DIRECT_COMMAND_B64, \\"base64\\").toString(\\"utf8\\"))")"',
+  '              bash -eo pipefail -c "$cmd"',
+  '            elif [[ -f package.json ]]; then',
+  '              if [[ -f pnpm-lock.yaml ]]; then corepack enable; pnpm install --frozen-lockfile; PM=pnpm; elif [[ -f package-lock.json ]]; then npm ci --include=optional --no-audit --no-fund; PM=npm; else exit 2; fi',
+  '              for gate in lint typecheck build test; do',
+  '                if node -e "const s=require(\'./package.json\').scripts||{}; process.exit(s[process.argv[1]]?0:1)" "$gate"; then',
+  '                  "$PM" run "$gate"',
+  '                fi',
+  '              done',
+  '            elif [[ -f Package.swift ]]; then',
+  '              swift build && swift test',
+  '            elif [[ "$(uname -s)" == "Darwin" && ( -d macos/tests || -f macos/install-macos-menubar.sh ) ]]; then',
+  '              if [[ -f macos/tests/WorkspaceTests.swift ]]; then',
+  '                swiftc -framework Foundation -framework AppKit -framework Security -framework WebKit -framework SwiftUI \\',
+  '                  $(find macos -maxdepth 1 -name "*.swift" ! -name "AtaxRemoteApp.swift" | sort) \\',
+  '                  macos/tests/WorkspaceTests.swift -o /tmp/fmrl-macos-tests && /tmp/fmrl-macos-tests',
   '              fi',
-  '            done',
+  '              if [[ -f macos/install-macos-menubar.sh ]]; then',
+  '                bash macos/install-macos-menubar.sh --bundle-only /tmp/fmrl-macos-dist',
+  '              fi',
+  '            elif [[ -f Cargo.toml ]]; then',
+  '              cargo test',
+  '            elif [[ -f go.mod ]]; then',
+  '              go test ./...',
+  '            elif [[ -f pyproject.toml || -f pytest.ini ]]; then',
+  '              pytest',
+  '            elif [[ -f Makefile ]]; then',
+  '              make test',
+  '            else',
+  '              exit 2',
+  '            fi',
   '          ) >/tmp/fmrl-direct-raw.log 2>&1',
   '          status=$?',
   '          set -e',
-  '          echo "FMRL direct suite: $([[ $status == 0 ]] && echo PASS || echo FAIL); exit=$status"',
-  '          echo "FMRL coverage: frozen install plus portable package scripts; NOT full workflow parity"',
-  '          rm -f /tmp/fmrl-direct-raw.log',
+  '          echo "FMRL direct suite: $([[ $status == 0 ]] && echo PASS || echo FAIL); exit=$status; os=$(uname -s)"',
+  '          echo "FMRL coverage: polyglot direct gates (custom command, Node, Swift/macOS, Rust, Go, Python, Make); raw target output suppressed"',
+  '          rm -f /tmp/fmrl-direct-raw.log /tmp/fmrl-macos-tests',
+  '          rm -rf /tmp/fmrl-macos-dist',
   '          exit "$status"',
   '      - name: Execute requested target workflow',
   "        if: env.FMRL_EXECUTION_MODE == 'workflow'",
@@ -107,6 +134,53 @@ const POOL_WORKFLOW = [
   '          test -n "$TARGET_WORKFLOW"',
   '          test -f "target/.github/workflows/$TARGET_WORKFLOW"',
   '          cd target',
+  '          if [[ "$(uname -s)" == "Darwin" ]]; then',
+  '            set +e',
+  '            python3 - ".github/workflows/$TARGET_WORKFLOW" >/tmp/fmrl-nested-raw.log 2>&1 <<\'PYEOF\'',
+  'import re, subprocess, sys',
+  'text = open(sys.argv[1], "r", encoding="utf-8").read().splitlines()',
+  'scripts = []',
+  'i = 0',
+  'while i < len(text):',
+  '    m = re.match(r"^(\\s*)run:\\s*(.*)$", text[i])',
+  '    if m:',
+  '        indent = len(m.group(1))',
+  '        rest = m.group(2).strip()',
+  '        if rest in ("|", "|-", "|+", ">", ">-", ">+"):',
+  '            block = []',
+  '            i += 1',
+  '            block_indent = None',
+  '            while i < len(text):',
+  '                line = text[i]',
+  '                if line.strip() == "":',
+  '                    block.append("")',
+  '                    i += 1',
+  '                    continue',
+  '                cur_indent = len(line) - len(line.lstrip(" "))',
+  '                if cur_indent <= indent:',
+  '                    break',
+  '                if block_indent is None:',
+  '                    block_indent = cur_indent',
+  '                block.append(line[block_indent:] if len(line) >= block_indent else line.lstrip(" "))',
+  '                i += 1',
+  '            scripts.append("\\n".join(block).strip())',
+  '            continue',
+  '        elif rest:',
+  '            scripts.append(rest)',
+  '    i += 1',
+  'if not scripts:',
+  '    sys.exit(2)',
+  'for idx, script in enumerate(scripts, 1):',
+  '    res = subprocess.run(["/bin/bash", "-euo", "pipefail", "-c", script])',
+  '    if res.returncode != 0:',
+  '        sys.exit(res.returncode)',
+  'PYEOF',
+  '            nested_status=$?',
+  '            set -e',
+  '            echo "FMRL nested macOS native workflow: $([[ $nested_status == 0 ]] && echo PASS || echo FAIL); exit=$nested_status; raw target output suppressed"',
+  '            rm -f /tmp/fmrl-nested-raw.log',
+  '            exit "$nested_status"',
+  '          fi',
   '          curl -fsSL --retry 5 --retry-delay 3 --connect-timeout 20 --max-time 180 https://github.com/nektos/act/releases/download/v0.2.89/act_Linux_x86_64.tar.gz -o /tmp/act.tar.gz',
   '          echo "0191d6f1f3b716b5c55820032605d05fc3c1cdbf581ebeff655019e5dd1524c0  /tmp/act.tar.gz" | sha256sum -c -',
   '          tar -xzf /tmp/act.tar.gz -C /tmp act',
@@ -193,11 +267,12 @@ async function verify404(fetcher, repository, independentToken = null, preDelete
   throw new Error('FMRL pool deletion was not independently verified (HTTP ' + response.status + ')');
 }
 
-async function putFile(fetcher, repository, path, content, token, message) {
+async function putFile(fetcher, repository, path, content, token, message, sha = null) {
   await gh(fetcher, API + '/repos/' + repository + '/contents/' + path, token, 'PUT', {
     message,
     content: Buffer.from(content, 'utf8').toString('base64'),
     branch: 'main',
+    ...(sha ? { sha } : {}),
   });
 }
 
@@ -260,6 +335,25 @@ export async function ensureGithubFmrlPool({
   if (leased?.status === 'active') {
     if (sourceRepository && leased.source_repository && leased.source_repository.toLowerCase() !== sourceRepository.toLowerCase()) {
       throw new Error('FMRL pool source repository isolation violation');
+    }
+    if (leased.repository_full_name && leased.security_config_hash && leased.security_config_hash !== securityHash) {
+      try {
+        const existingWf = await gh(fetcher, API + '/repos/' + leased.repository_full_name + '/contents/' + WORKFLOW_PATH, selected.token);
+        if (existingWf?.sha) {
+          await putFile(
+            fetcher,
+            leased.repository_full_name,
+            WORKFLOW_PATH,
+            POOL_WORKFLOW,
+            selected.token,
+            'chore: upgrade ATAX FMRL pooled CI bridge workflow',
+            existingWf.sha
+          );
+        }
+      } catch {}
+    }
+    if (leased.repository_full_name && cloneToken) {
+      await secretWriter(fetcher, leased.repository_full_name, selected.token, 'FMRL_PRIVATE_REPO_TOKEN', cloneToken);
     }
     return leased;
   }
@@ -400,6 +494,7 @@ export async function configureGithubFmrlRun({
   workflow,
   mode,
   branch,
+  command = '',
   secretWriter = putSecret,
 }) {
   if (!NAME_SAFE.test(pool.repository_full_name.split('/').pop() || '')) {
@@ -408,6 +503,7 @@ export async function configureGithubFmrlRun({
   if (pool.source_repository && pool.source_repository.toLowerCase() !== repository.toLowerCase()) {
     throw new Error('Refusing to configure FMRL run: pool is bound to a different source repository');
   }
+  const cleanCommand = typeof command === 'string' ? command.trim() : '';
   const runConfig = JSON.stringify({
     repository,
     ref,
@@ -415,6 +511,7 @@ export async function configureGithubFmrlRun({
     workflow: workflow || '',
     mode: mode || 'direct',
     branch: branch || '',
+    command_b64: cleanCommand ? Buffer.from(cleanCommand, 'utf8').toString('base64') : '',
     request_id: requestId,
   });
   await secretWriter(fetcher, pool.repository_full_name, selected.token, 'FMRL_RUN_CONFIG', runConfig);
