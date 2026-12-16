@@ -8,7 +8,7 @@ import {
   addStickyNote,
   mountBrainIntoWorking,
   getWorkingBrainViewport,
-  resetVisualState,
+  resetBrainState,
 } from './brain-store.mjs';
 import { buildCortexContextPush, buildPreemptiveGuidance } from './preemptive-guidance.mjs';
 import { createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
@@ -95,7 +95,7 @@ test('intro and guidance resources are discoverable', async () => {
 });
 
 test('non-vision MCP tool calls return focal_viewport _cortex (never full-brain dumps), action-aware _guidance, and materialize preemptive guidance via waitUntil', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const cfBrain = createBrain({
     name: 'Cloud Deployment Platforms',
     description: 'Cloudflare Workers Free-plan limits and deployment rules',
@@ -125,7 +125,7 @@ test('non-vision MCP tool calls return focal_viewport _cortex (never full-brain 
   const waitUntilPromises = [];
   const execCtx = { waitUntil: (p) => waitUntilPromises.push(p) };
 
-  await routeRpc({ jsonrpc: '2.0', id: 'sel5', method: 'tools/call', params: { name: 'atax_module_visions', arguments: { operation: 'atax_session_brain_select', input: { working_brain_id: sgWb5.id } } } }, h.principal, h.env, fetch, null, { sessionId: 'sg-session-5' });
+  await routeRpc({ jsonrpc: '2.0', id: 'sel5', method: 'tools/call', params: { name: 'atax_module_brains', arguments: { operation: 'atax_session_brain_select', input: { working_brain_id: sgWb5.id } } } }, h.principal, h.env, fetch, null, { sessionId: 'sg-session-5' });
   const response = await routeRpc(
     {
       jsonrpc: '2.0',
@@ -166,7 +166,7 @@ test('non-vision MCP tool calls return focal_viewport _cortex (never full-brain 
 });
 
 test('proactive brainActions emit record_failure on errors and focal viewport stays fast under Cloudflare 10ms CPU budget', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
 
   // 1. Failure nudge recommends record_failure + focal viewport jump (not wake/context_pack)
   const failGuidance = buildPreemptiveGuidance('atax_github_file_put', { repository: 'dinilmusick/ATAX' }, { ok: false, status_code: 422, error: 'Validation failed' }, {}, {});
