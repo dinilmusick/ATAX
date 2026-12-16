@@ -580,6 +580,11 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       const linuxManifest = desktopState?.linuxManifest || null;
       const macosManifestUrlValue = pickHttpUrl(macosManifest?.downloadUrl);
       const linuxManifestUrlValue = pickHttpUrl(linuxManifest?.downloadUrl);
+      const linuxInstallScriptUrlValue = pickHttpUrl(linuxManifest?.installScriptUrl);
+      const linuxInstallCommandValue =
+        typeof linuxManifest?.installCommand === 'string' && linuxManifest.installCommand.trim()
+          ? linuxManifest.installCommand.trim()
+          : null;
 
       const cliAsset = linuxManifestUrlValue
         ? {
@@ -612,9 +617,13 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       const linuxVersion = linuxManifest?.version ? String(linuxManifest.version) : null;
       const linuxSha256 = typeof linuxManifest?.sha256 === 'string' && linuxManifest.sha256.trim() ? linuxManifest.sha256.trim() : null;
 
+      const installScriptAsset = resolveAsset('install-atax-remote.sh', {
+        allowUncheckedFallback: true,
+        fallbackUrl: cliFallbackDownloadUrl,
+      });
       const legacyAndroidAsset = resolveAsset('ATAX-Remote-Android.apk');
-      const cliUrl = cliAsset.downloadUrl || cliFallbackDownloadUrl;
-      const cliCommand = `curl -fsSL ${cliUrl} | bash`;
+      const cliUrl = linuxInstallScriptUrlValue || installScriptAsset.downloadUrl || cliFallbackDownloadUrl;
+      const cliCommand = linuxInstallCommandValue || `curl -fsSL ${cliUrl} | bash`;
 
       const androidManifest = mobileState?.androidManifest || null;
       const iosManifest = mobileState?.iosManifest || null;
