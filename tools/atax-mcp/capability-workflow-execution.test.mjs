@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
   TEMPORARY_WORKFLOW_RETENTION_MS,
-  adaptLegacyTaskGraphToWorkflow,
   boundPayloadForCheckpoint,
   containsEmbeddedCredentials,
   isCompactRunId,
@@ -597,26 +596,13 @@ test('MCP enforcement: unified workflow surface hides and rejects isolated capab
   assert.match(directEndpointViaModule.result.content[0].text, /WORKFLOW_ONLY_EXECUTION_REQUIRED/);
 });
 
-test('Legacy Task graph compatibility adapter produces canonical task Capability Workflow', () => {
-  const adapted = adaptLegacyTaskGraphToWorkflow({
-    task: { id: 'task-42', readableKey: 'TASK-42', title: 'Ship Release' },
-    attachedCapabilities: [
-      { id: 'cap-1', kind: 'capability', slug: 'github', endpointSlug: 'create-pr', title: 'Create PR' },
-    ],
-    scriptNodes: [{ id: 'sc-1', title: 'Format Notes', code: 'return input;' }],
-    evalNodes: [{ id: 'ev-1', title: 'Task Evaluator Gate', evaluatorScript: 'nonempty' }],
-    edges: [
-      { id: 'e1', source: 'cap-1', target: 'sc-1' },
-      { id: 'e2', source: 'sc-1', target: 'ev-1' },
-    ],
+test('Canonical Capability Workflow rejects legacy task kind and parallel identity fields', () => {
+  const res = validateWorkflowDefinition({
+    kind: 'task',
+    taskId: 'task-42',
+    nodes: [{ id: 'sc-1', kind: 'script', label: 'Format Notes', code: 'return input;' }],
+    edges: [],
   });
-
-  assert.equal(adapted.kind, 'task');
-  assert.equal(adapted.taskId, 'task-42');
-  assert.equal(adapted.nodes.length, 3);
-  assert.equal(adapted.edges.length, 2);
-
-  const validation = validateWorkflowDefinition(adapted);
-  assert.equal(validation.valid, true);
-  assert.deepEqual(validation.topologicalOrder, ['cap-1', 'sc-1', 'ev-1']);
+  assert.equal(res.valid, false);
+  assert.ok(res.errors.some((e) => /sole executable work entity|removed|forbidden/i.test(e)));
 });
