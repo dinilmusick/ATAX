@@ -11,7 +11,7 @@ import {
   resetBrainStateSyncCacheForTests,
   syncWorkflowRecordsDiffToSupabase,
   BRAIN_STATE_ROW_SLUG,
-  type VisualSyncLedger,
+  type BrainSyncLedger,
 } from './brainStateSync.ts';
 
 const TEST_ENV = {
@@ -48,7 +48,7 @@ test('hydrateBrainStateFromSupabase pulls remote state into an empty isolate', a
     ],
   };
 
-  const fakeLedger: VisualSyncLedger = {
+  const fakeLedger: BrainSyncLedger = {
     request: async (path: string) => {
       assert.match(path, new RegExp(BRAIN_STATE_ROW_SLUG));
       return [
@@ -98,7 +98,7 @@ test('hydrateBrainStateFromSupabase seeds Supabase when remote row is missing an
   });
 
   const rpcCalls: Array<{ name: string; params: Record<string, unknown> }> = [];
-  const fakeLedger: VisualSyncLedger = {
+  const fakeLedger: BrainSyncLedger = {
     request: async () => [],
     rpc: async (name: string, params: Record<string, unknown> = {}) => {
       rpcCalls.push({ name, params });
@@ -186,7 +186,7 @@ test('hydrateBrainStateFromSupabase applies newer empty remote reset over stale 
     workflows: [],
   };
 
-  const fakeLedger: VisualSyncLedger = {
+  const fakeLedger: BrainSyncLedger = {
     request: async () => [
       {
         slug: BRAIN_STATE_ROW_SLUG,
