@@ -1,4 +1,4 @@
-import {resolveProviderAccount} from './provider-accounts.mjs';
+import {availableAccounts, resolveProviderAccount} from './provider-accounts.mjs';
 
 /**
  * Browser-environment UI debugging, console inspection & rendering tools for ATAX MCP.
@@ -68,8 +68,23 @@ async function resolveCloudflareAccountId(ctx, selected, requestedAccountId) {
   return payload.result[0].id;
 }
 
+function resolveCloudflareBrowserAccount(env, principal, requestedAccount) {
+  if (typeof requestedAccount === 'string' && requestedAccount.trim()) {
+    return resolveProviderAccount(env, principal, 'cloudflare', requestedAccount.trim());
+  }
+  const aliases = availableAccounts(env, principal, 'cloudflare');
+  if (aliases.length === 0) {
+    return resolveProviderAccount(env, principal, 'cloudflare', undefined);
+  }
+  const withBoundId = aliases.find(
+    (alias) => typeof env?.[`CLOUDFLARE_ACCOUNT_ID_${alias}`] === 'string' && env[`CLOUDFLARE_ACCOUNT_ID_${alias}`].trim().length > 0
+  );
+  const chosen = withBoundId || (aliases.includes('TODADJP') ? 'TODADJP' : aliases[0]);
+  return resolveProviderAccount(env, principal, 'cloudflare', chosen);
+}
+
 async function browserRender(a, _db, p, ctx) {
-  const selected = resolveProviderAccount(ctx.env, p, 'cloudflare', a.account);
+  const selected = resolveCloudflareBrowserAccount(ctx.env, p, a.account);
   const accountId = await resolveCloudflareAccountId(ctx, selected, a.account_id);
   const targetUrl = assertPublicHttpsUrl(a.url);
   const mode = a.mode || 'content';
