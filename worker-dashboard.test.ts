@@ -267,9 +267,9 @@ test('production Worker theme routes reject traversal and never leak Supabase se
   assert.equal(themesUnconfigured.status, 503);
 });
 
-test('production Worker /api/substrate/visions routes fail closed when unconfigured and enforce clear confirmation', async () => {
+test('production Worker /api/substrate/brains routes fail closed when unconfigured and enforce clear confirmation', async () => {
   const realWorker = createDashboardWorker();
-  const unconfigured = await realWorker.fetch(new Request('https://atax.example/api/substrate/visions'), {});
+  const unconfigured = await realWorker.fetch(new Request('https://atax.example/api/substrate/brains'), {});
   assert.equal(unconfigured.status, 503);
 
   const env = {
@@ -277,7 +277,7 @@ test('production Worker /api/substrate/visions routes fail closed when unconfigu
     ATAX_SUPABASE_SECRET_KEY: 'sb_secret_test_key_0123456789abcdef',
   };
   const missingConfirm = await realWorker.fetch(
-    new Request('https://atax.example/api/substrate/visions', {
+    new Request('https://atax.example/api/substrate/brains', {
       method: 'DELETE',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ confirm: false, reason: 'test' }),
