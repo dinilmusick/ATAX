@@ -1072,7 +1072,7 @@ async function routeRpc(msg,principal,env,fetcher,ctx=null,rpcOptions={}){
       else if(params.uri==='atax://guides/github-workflows')result=githubGuide;
       else if(params.uri==='atax://guides/theme-packs')result=THEME_PACK_GUIDE;
       else if(params.uri==='atax://skills/catalog')result=await db.request('skills?select=id,slug,name,description,status,current_version_id&status=eq.active&limit=200');
-      else if(params.uri==='atax://visual/state') {
+      else if(params.uri==='atax://brain/state') {
         const selected = getWorkingBrain(selectedWorkingBrain.workingBrainId);
         result = {
           selectedWorkingBrainId: selected.id,
@@ -1088,7 +1088,7 @@ async function routeRpc(msg,principal,env,fetcher,ctx=null,rpcOptions={}){
           nextStep: 'Use atax_context_get with an action reference when full focal context is needed; do not request the full visual store.',
         };
       }
-      else if(params.uri==='atax://visual/summary'){
+      else if(params.uri==='atax://brain/summary'){
         const vState=getBrainState();
         result={
           selectedWorkingBrainId: selectedWorkingBrain.workingBrainId,
