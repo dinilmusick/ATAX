@@ -5,7 +5,7 @@
  * Zero external dependencies; works identically in Cloudflare Workers, Node.js, and Express.
  */
 
-import { resolveApplicableConstraints } from './visual-store.mjs';
+import { resolveApplicableConstraints } from './brain-store.mjs';
 import { validateDecompositionFlow } from './intelligence-routing.mjs';
 
 const VALID_LEVELS = new Set(['vision', 'goal', 'task']);
