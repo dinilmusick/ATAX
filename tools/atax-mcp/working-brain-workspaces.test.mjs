@@ -108,10 +108,10 @@ test('Multiple named Working Brains: bind per-client sessions, isolate mounts, a
   const unselectedResource = await rpc(handler, 'resources/read', { uri: 'atax://brain/state' }, 'unselected-client');
   assert.equal(unselectedResource.error?.data?.code, 'WORKING_BRAIN_SELECTION_REQUIRED');
   const selectedResource = await rpc(handler, 'resources/read', { uri: 'atax://brain/state' }, 'client-kone');
-  const selectedVisualState = JSON.parse(selectedResource.result.contents[0].text);
-  assert.equal(selectedVisualState.selectedWorkingBrainId, wb1.id);
-  assert.equal(selectedVisualState.contextMode, 'lazy');
-  assert.equal('stickyNotes' in selectedVisualState, false);
+  const selectedBrainState = JSON.parse(selectedResource.result.contents[0].text);
+  assert.equal(selectedBrainState.selectedWorkingBrainId, wb1.id);
+  assert.equal(selectedBrainState.contextMode, 'lazy');
+  assert.equal('stickyNotes' in selectedBrainState, false);
 
   // Create Persistent Brains inside their respective selected sessions.
   const ltAudio = (await callModule(handler, 'atax_module_brains', 'atax_brain_create', {
