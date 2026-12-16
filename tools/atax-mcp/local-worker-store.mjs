@@ -664,27 +664,209 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
       }
     },
 
-    async getJob(jobId) {
-      if (!cfg) return mem.jobs.get(jobId) || null;
-      const rows = await sbRequest(
+    async releaseWorkerSlotIfMatches(workerId, jobId) {
+      if (!workerId) return;
+      const ts = nowIso();
+      if (!cfg) {
+        const w = mem.workers.get(workerId);
+        if (!w) return;
+        if (jobId && w.current_job_id && w.current_job_id !== jobId) return;
+        w.current_job_id = null;
+        w.current_execution_id = null;
+        w.current_phase = null;
+        if (w.status === 'busy') w.status = 'idle';
+        if (w.execution_state === 'busy') {
+          w.execution_state = normalizeExecutionState(undefined, { ...w, status: w.status, current_job_id: null, execution_state: null });
+        }
+        if (w.metadata && typeof w.metadata === 'object') {
+          w.metadata = {
+            ...w.metadata,
+            activeInvocations: 0,
+            currentExecutionId: null,
+            currentPhase: null,
+            executionState: w.execution_state,
+          };
+        }
+        w.updated_at = ts;
+        mem.workers.set(workerId, w);
+        emitMemoryEvent(mem, { table: 'atax_local_workers', eventType: 'UPDATE', record: enrichWorkerOnline(w) });
+        return;
+      }
+      const existingRows = await sbRequest(
         cfg,
         fetcher,
-        `atax_local_worker_jobs?job_id=eq.${encodeURIComponent(jobId)}&limit=1`
-      );
-      return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+        `atax_local_workers?select=worker_id,status,current_job_id,execution_state,platform,metadata&worker_id=eq.${encodeURIComponent(workerId)}&limit=1`
+      ).catch(() => []);
+      const w = Array.isArray(existingRows) ? existingRows[0] : null;
+      if (!w) return;
+      if (jobId && w.current_job_id && w.current_job_id !== jobId) return;
+      const nextStatus = w.status === 'busy' ? 'idle' : w.status;
+      const nextExec = w.execution_state === 'busy'
+        ? normalizeExecutionState(undefined, { ...w, status: nextStatus, current_job_id: null, execution_state: null })
+        : w.execution_state;
+      await sbRequest(
+        cfg,
+        fetcher,
+        `atax_local_workers?worker_id=eq.${encodeURIComponent(workerId)}`,
+        {
+          method: 'PATCH',
+          prefer: 'return=minimal',
+          body: {
+            status: nextStatus,
+            current_job_id: null,
+            current_execution_id: null,
+            current_phase: null,
+            execution_state: nextExec,
+            metadata: {
+              ...(w.metadata && typeof w.metadata === 'object' ? w.metadata : {}),
+              activeInvocations: 0,
+              currentExecutionId: null,
+              currentPhase: null,
+              executionState: nextExec,
+            },
+            updated_at: ts,
+          },
+        }
+      ).catch(() => {});
     },
 
-    async pollNextJob(workerId) {
+    async reconcileStaleJobs({ workerId = null, nowMs = Date.now(), staleAfterSeconds = DEFAULT_STALE_HEARTBEAT_SECONDS } = {}) {
+      const ts = new Date(nowMs).toISOString();
+      const reapedJobs = [];
+      let activeJobs = [];
+      const workersById = new Map();
+
+      if (!cfg) {
+        activeJobs = Array.from(mem.jobs.values()).filter(
+          (j) => ACTIVE_JOB_STATUSES.includes(j.status) && (!workerId || j.worker_id === workerId)
+        );
+        for (const [id, w] of mem.workers.entries()) workersById.set(id, w);
+      } else {
+        const wFilter = workerId ? `&worker_id=eq.${encodeURIComponent(workerId)}` : '';
+        const jobRows = await sbRequest(
+          cfg,
+          fetcher,
+          `atax_local_worker_jobs?select=*&status=in.(leased,starting,running,cancelling)${wFilter}&limit=100`
+        ).catch(() => []);
+        activeJobs = Array.isArray(jobRows) ? jobRows : [];
+        if (activeJobs.length > 0) {
+          const workerRows = await sbRequest(cfg, fetcher, 'atax_local_workers?select=*&limit=200').catch(() => []);
+          for (const w of Array.isArray(workerRows) ? workerRows : []) {
+            if (w?.worker_id) workersById.set(w.worker_id, w);
+          }
+        }
+      }
+
+      for (const job of activeJobs) {
+        const worker = job.worker_id ? workersById.get(job.worker_id) || null : null;
+        const workerLastHbMs = worker?.last_heartbeat_at ? Date.parse(worker.last_heartbeat_at) : 0;
+        const workerStale = !worker || worker.status === 'offline' || (workerLastHbMs > 0 && (nowMs - workerLastHbMs) / 1000 > staleAfterSeconds);
+        const cancelDeadlineMs = job.cancel_deadline_at ? Date.parse(job.cancel_deadline_at) : NaN;
+        const leaseExpiresMs = job.lease_expires_at ? Date.parse(job.lease_expires_at) : NaN;
+        const sessionMismatch = Boolean(
+          job.worker_session_id &&
+          worker?.worker_session_id &&
+          worker.worker_session_id !== job.worker_session_id
+        );
+
+        let targetStatus = null;
+        let reason = null;
+
+        if ((job.cancel_requested || job.status === 'cancelling') && Number.isFinite(cancelDeadlineMs) && nowMs >= cancelDeadlineMs) {
+          targetStatus = 'cancelled';
+          reason = 'Cancellation grace period exceeded; finalized by server watchdog';
+        } else if (sessionMismatch) {
+          targetStatus = job.cancel_requested ? 'cancelled' : 'orphaned';
+          reason = 'Worker session rotated; previous execution fenced by server watchdog';
+        } else if (Number.isFinite(leaseExpiresMs) && nowMs >= leaseExpiresMs && workerStale) {
+          targetStatus = job.cancel_requested ? 'cancelled' : 'orphaned';
+          reason = 'Worker lease expired with stale heartbeat; reclaimed by server watchdog';
+        } else if (!worker && job.worker_id && Number.isFinite(Date.parse(job.updated_at || job.started_at || '')) && (nowMs - Date.parse(job.updated_at || job.started_at)) / 1000 > staleAfterSeconds) {
+          targetStatus = job.cancel_requested ? 'cancelled' : 'orphaned';
+          reason = 'Worker disappeared; reclaimed by server watchdog';
+        }
+
+        if (!targetStatus) continue;
+
+        const patch = {
+          status: targetStatus,
+          error: job.error || reason,
+          finished_at: ts,
+          updated_at: ts,
+        };
+        if (!cfg) {
+          Object.assign(job, patch);
+          mem.jobs.set(job.job_id, job);
+          emitMemoryEvent(mem, { table: 'atax_local_worker_jobs', eventType: 'UPDATE', record: job });
+        } else {
+          await sbRequest(
+            cfg,
+            fetcher,
+            `atax_local_worker_jobs?job_id=eq.${encodeURIComponent(job.job_id)}&status=in.(leased,starting,running,cancelling)`,
+            { method: 'PATCH', prefer: 'return=minimal', body: patch }
+          ).catch(() => {});
+        }
+        if (job.worker_id) {
+          await this.releaseWorkerSlotIfMatches(job.worker_id, job.job_id);
+        }
+        reapedJobs.push({ jobId: job.job_id, workerId: job.worker_id, status: targetStatus, reason });
+      }
+
+      return { reapedCount: reapedJobs.length, reapedJobs };
+    },
+
+    async getJob(jobId, { reconcile = true, nowMs = Date.now() } = {}) {
+      let job = null;
+      if (!cfg) {
+        job = mem.jobs.get(jobId) || null;
+      } else {
+        const rows = await sbRequest(
+          cfg,
+          fetcher,
+          `atax_local_worker_jobs?job_id=eq.${encodeURIComponent(jobId)}&limit=1`
+        );
+        job = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+      }
+      if (job && reconcile && ACTIVE_JOB_STATUSES.includes(job.status)) {
+        const res = await this.reconcileStaleJobs({ workerId: job.worker_id || null, nowMs }).catch(() => ({ reapedCount: 0 }));
+        if (res.reapedCount > 0) {
+          return this.getJob(jobId, { reconcile: false, nowMs });
+        }
+      }
+      return job;
+    },
+
+    async pollNextJob(workerId, options = {}) {
       const ts = nowIso();
-      const worker = await this.heartbeatWorker(workerId);
+      const sessionId = options.sessionId || options.workerSessionId || undefined;
+      const leaseSeconds = Math.max(15, Math.min(600, Number(options.leaseSeconds || DEFAULT_LEASE_SECONDS) || DEFAULT_LEASE_SECONDS));
+      await this.reconcileStaleJobs({ workerId }).catch(() => {});
+      const worker = await this.heartbeatWorker(workerId, { ...(sessionId ? { sessionId } : {}), leaseSeconds });
 
       if (worker.current_job_id) {
-        const running = await this.getJob(worker.current_job_id);
-        if (running && running.status === 'running' && running.cancel_requested) {
-          return { job: null, cancelJobId: running.job_id };
+        const running = await this.getJob(worker.current_job_id, { reconcile: false });
+        if (running && ACTIVE_JOB_STATUSES.includes(running.status)) {
+          if (running.cancel_requested || running.status === 'cancelling') {
+            return {
+              job: null,
+              cancelJobId: running.job_id,
+              cancelExecutionId: running.execution_id || null,
+              cancelLeaseId: running.lease_id || null,
+              cancelDeadlineAt: running.cancel_deadline_at || null,
+              cancelReason: running.cancel_reason || null,
+            };
+          }
+          return { job: null, cancelJobId: null };
         }
-        return { job: null, cancelJobId: null };
+        // Dangling worker.current_job_id pointing to a terminal or missing job — release it cleanly
+        await this.releaseWorkerSlotIfMatches(workerId, worker.current_job_id);
       }
+
+      const executionId = randomId('lexec');
+      const leaseId = randomId('llease');
+      const leaseExpiresAt = new Date(Date.now() + leaseSeconds * 1000).toISOString();
+      const activeSessionId = sessionId || worker.worker_session_id || null;
+      const initialStatus = options.supportLeasedState ? 'leased' : 'running';
 
       let candidate = null;
       if (!cfg) {
@@ -697,12 +879,25 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
           .sort((a, b) => a.created_at.localeCompare(b.created_at));
         candidate = queued[0] || null;
         if (!candidate) return { job: null, cancelJobId: null };
-        candidate.status = 'running';
+        candidate.status = initialStatus;
         candidate.worker_id = workerId;
+        candidate.worker_session_id = activeSessionId;
+        candidate.execution_id = executionId;
+        candidate.lease_id = leaseId;
+        candidate.lease_expires_at = leaseExpiresAt;
         candidate.started_at = ts;
+        candidate.last_progress_at = ts;
         candidate.updated_at = ts;
         mem.jobs.set(candidate.job_id, candidate);
-        await this.heartbeatWorker(workerId, { status: 'busy', currentJobId: candidate.job_id });
+        await this.heartbeatWorker(workerId, {
+          status: 'busy',
+          executionState: 'busy',
+          currentJobId: candidate.job_id,
+          currentExecutionId: executionId,
+          activeInvocations: 1,
+          sessionId: activeSessionId,
+          lastProgressAt: ts,
+        });
         return { job: candidate, cancelJobId: null };
       }
 
@@ -718,88 +913,60 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
         {
           method: 'PATCH',
           prefer: 'return=representation',
-          body: { status: 'running', worker_id: workerId, started_at: ts, updated_at: ts },
+          body: {
+            status: initialStatus,
+            worker_id: workerId,
+            worker_session_id: activeSessionId,
+            execution_id: executionId,
+            lease_id: leaseId,
+            lease_expires_at: leaseExpiresAt,
+            started_at: ts,
+            last_progress_at: ts,
+            updated_at: ts,
+          },
         }
       );
       const claimed = Array.isArray(claimedRows) && claimedRows.length > 0 ? claimedRows[0] : null;
       if (!claimed) return { job: null, cancelJobId: null };
-      await this.heartbeatWorker(workerId, { status: 'busy', currentJobId: claimed.job_id });
+      await this.heartbeatWorker(workerId, {
+        status: 'busy',
+        executionState: 'busy',
+        currentJobId: claimed.job_id,
+        currentExecutionId: executionId,
+        activeInvocations: 1,
+        sessionId: activeSessionId,
+        lastProgressAt: ts,
+      });
       return { job: claimed, cancelJobId: null };
     },
 
-    async recordJobStep(jobId, workerId, stepEntry) {
-      const job = await this.getJob(jobId);
+    async transitionJobState(jobId, workerId, { status, sessionId = null, executionId = null, leaseId = null, phase = null, leaseSeconds = DEFAULT_LEASE_SECONDS } = {}) {
+      const job = await this.getJob(jobId, { reconcile: false });
       if (!job) throw Object.assign(new Error('Job not found'), { status: 404 });
       if (job.worker_id && job.worker_id !== workerId) {
         throw Object.assign(new Error('Job owned by another worker'), { status: 403 });
       }
-      const nextSteps = [
-        ...(Array.isArray(job.step_results) ? job.step_results : []),
-        {
-          step: String(stepEntry.step || 'step').slice(0, 80),
-          status: String(stepEntry.status || 'started').slice(0, 32),
-          exitCode: stepEntry.exitCode ?? null,
-          ts: nowIso(),
-        },
-      ].slice(-100);
-
-      if (!cfg) {
-        job.step_results = nextSteps;
-        job.updated_at = nowIso();
-        mem.jobs.set(jobId, job);
-        return { ok: true, cancelRequested: Boolean(job.cancel_requested) };
+      if (TERMINAL_JOB_STATUSES.includes(job.status)) {
+        return { ok: false, fenced: true, status: job.status, cancelRequested: Boolean(job.cancel_requested) };
       }
-      await sbRequest(cfg, fetcher, `atax_local_worker_jobs?job_id=eq.${encodeURIComponent(jobId)}`, {
-        method: 'PATCH',
-        body: { step_results: nextSteps, updated_at: nowIso() },
-      });
-      return { ok: true, cancelRequested: Boolean(job.cancel_requested) };
-    },
-
-    async appendJobLog(jobId, workerId, entry) {
-      const job = await this.getJob(jobId);
-      if (!job) throw Object.assign(new Error('Job not found'), { status: 404 });
-      if (job.worker_id && job.worker_id !== workerId) {
-        throw Object.assign(new Error('Job owned by another worker'), { status: 403 });
+      if (leaseId && job.lease_id && job.lease_id !== leaseId) {
+        throw Object.assign(new Error('Stale leaseId; execution fenced'), { status: 409 });
       }
-      const nextLogs = [
-        ...(Array.isArray(job.logs) ? job.logs : []),
-        {
-          ts: nowIso(),
-          step: String(entry.step || 'step').slice(0, 80),
-          stream: entry.stream === 'stderr' ? 'stderr' : 'stdout',
-          text: String(entry.text || '').slice(0, MAX_LOG_TEXT_CHARS),
-        },
-      ].slice(-MAX_LOG_ENTRIES);
-
-      if (!cfg) {
-        job.logs = nextLogs;
-        job.updated_at = nowIso();
-        mem.jobs.set(jobId, job);
-        return { ok: true, cancelRequested: Boolean(job.cancel_requested) };
+      if (executionId && job.execution_id && job.execution_id !== executionId) {
+        throw Object.assign(new Error('Stale executionId; execution fenced'), { status: 409 });
       }
-      await sbRequest(cfg, fetcher, `atax_local_worker_jobs?job_id=eq.${encodeURIComponent(jobId)}`, {
-        method: 'PATCH',
-        body: { logs: nextLogs, updated_at: nowIso() },
-      });
-      return { ok: true, cancelRequested: Boolean(job.cancel_requested) };
-    },
-
-    async completeJob(jobId, workerId, result) {
-      const job = await this.getJob(jobId);
-      if (!job) throw Object.assign(new Error('Job not found'), { status: 404 });
-      if (job.worker_id && job.worker_id !== workerId) {
-        throw Object.assign(new Error('Job owned by another worker'), { status: 403 });
+      if (sessionId && job.worker_session_id && job.worker_session_id !== sessionId) {
+        throw Object.assign(new Error('Stale workerSessionId; execution fenced'), { status: 409 });
       }
-      const status = ['succeeded', 'failed', 'cancelled'].includes(result.status)
-        ? result.status
-        : 'failed';
+      const allowedTransitions = new Set(['leased', 'starting', 'running', 'cancelling']);
+      const nextStatus = status && allowedTransitions.has(status) ? status : job.status;
+      const effectiveStatus = job.cancel_requested ? 'cancelling' : nextStatus;
       const ts = nowIso();
+      const leaseExpiresAt = new Date(Date.now() + Math.max(15, Math.min(600, Number(leaseSeconds) || DEFAULT_LEASE_SECONDS)) * 1000).toISOString();
       const patch = {
-        status,
-        exit_code: result.exitCode ?? null,
-        error: result.error ? String(result.error).slice(0, 1000) : null,
-        finished_at: ts,
+        status: effectiveStatus,
+        lease_expires_at: leaseExpiresAt,
+        last_progress_at: ts,
         updated_at: ts,
       };
       if (!cfg) {
@@ -811,29 +978,204 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
           body: patch,
         });
       }
-      await this.heartbeatWorker(workerId, { status: 'idle', currentJobId: null }).catch(() => {});
-      return { job_id: jobId, ...patch };
+      if (phase) {
+        await this.heartbeatWorker(workerId, { currentPhase: phase, lastProgressAt: ts, ...(sessionId ? { sessionId } : {}) }).catch(() => {});
+      }
+      return { ok: true, job_id: jobId, status: effectiveStatus, lease_expires_at: leaseExpiresAt, cancelRequested: Boolean(job.cancel_requested) };
     },
 
-    async cancelJob(jobId) {
-      const job = await this.getJob(jobId);
+    async ackCancelJob(jobId, workerId, { sessionId = null, executionId = null, leaseId = null } = {}) {
+      const job = await this.getJob(jobId, { reconcile: false });
+      if (!job) throw Object.assign(new Error('Job not found'), { status: 404 });
+      if (job.worker_id && job.worker_id !== workerId) {
+        throw Object.assign(new Error('Job owned by another worker'), { status: 403 });
+      }
+      if (leaseId && job.lease_id && job.lease_id !== leaseId) {
+        throw Object.assign(new Error('Stale leaseId; cancel ACK fenced'), { status: 409 });
+      }
+      if (executionId && job.execution_id && job.execution_id !== executionId) {
+        throw Object.assign(new Error('Stale executionId; cancel ACK fenced'), { status: 409 });
+      }
+      if (sessionId && job.worker_session_id && job.worker_session_id !== sessionId) {
+        throw Object.assign(new Error('Stale workerSessionId; cancel ACK fenced'), { status: 409 });
+      }
+      const ts = nowIso();
+      if (TERMINAL_JOB_STATUSES.includes(job.status)) {
+        return { ok: true, idempotent: true, job_id: jobId, status: job.status, cancel_ack_at: job.cancel_ack_at || ts };
+      }
+      const patch = {
+        status: 'cancelling',
+        cancel_requested: true,
+        cancel_ack_at: job.cancel_ack_at || ts,
+        last_progress_at: ts,
+        updated_at: ts,
+      };
+      if (!cfg) {
+        Object.assign(job, patch);
+        mem.jobs.set(jobId, job);
+        emitMemoryEvent(mem, { table: 'atax_local_worker_jobs', eventType: 'UPDATE', record: job });
+      } else {
+        await sbRequest(cfg, fetcher, `atax_local_worker_jobs?job_id=eq.${encodeURIComponent(jobId)}`, {
+          method: 'PATCH',
+          body: patch,
+        });
+      }
+      return { ok: true, job_id: jobId, status: 'cancelling', cancel_ack_at: patch.cancel_ack_at };
+    },
+
+    async recordJobStep(jobId, workerId, stepEntry) {
+      const job = await this.getJob(jobId, { reconcile: false });
+      if (!job) throw Object.assign(new Error('Job not found'), { status: 404 });
+      if (job.worker_id && job.worker_id !== workerId) {
+        throw Object.assign(new Error('Job owned by another worker'), { status: 403 });
+      }
+      const ts = nowIso();
+      const nextSteps = [
+        ...(Array.isArray(job.step_results) ? job.step_results : []),
+        {
+          step: String(stepEntry.step || 'step').slice(0, 80),
+          status: String(stepEntry.status || 'started').slice(0, 32),
+          exitCode: stepEntry.exitCode ?? null,
+          ts,
+        },
+      ].slice(-100);
+      const leaseExpiresAt = new Date(Date.now() + DEFAULT_LEASE_SECONDS * 1000).toISOString();
+
+      if (!cfg) {
+        job.step_results = nextSteps;
+        job.last_progress_at = ts;
+        if (ACTIVE_JOB_STATUSES.includes(job.status)) job.lease_expires_at = leaseExpiresAt;
+        job.updated_at = ts;
+        mem.jobs.set(jobId, job);
+        return { ok: true, cancelRequested: Boolean(job.cancel_requested) };
+      }
+      await sbRequest(cfg, fetcher, `atax_local_worker_jobs?job_id=eq.${encodeURIComponent(jobId)}`, {
+        method: 'PATCH',
+        body: {
+          step_results: nextSteps,
+          last_progress_at: ts,
+          ...(ACTIVE_JOB_STATUSES.includes(job.status) ? { lease_expires_at: leaseExpiresAt } : {}),
+          updated_at: ts,
+        },
+      });
+      return { ok: true, cancelRequested: Boolean(job.cancel_requested) };
+    },
+
+    async appendJobLog(jobId, workerId, entry) {
+      const job = await this.getJob(jobId, { reconcile: false });
+      if (!job) throw Object.assign(new Error('Job not found'), { status: 404 });
+      if (job.worker_id && job.worker_id !== workerId) {
+        throw Object.assign(new Error('Job owned by another worker'), { status: 403 });
+      }
+      const ts = nowIso();
+      const nextLogs = [
+        ...(Array.isArray(job.logs) ? job.logs : []),
+        {
+          ts,
+          step: String(entry.step || 'step').slice(0, 80),
+          stream: entry.stream === 'stderr' ? 'stderr' : 'stdout',
+          text: String(entry.text || '').slice(0, MAX_LOG_TEXT_CHARS),
+        },
+      ].slice(-MAX_LOG_ENTRIES);
+      const leaseExpiresAt = new Date(Date.now() + DEFAULT_LEASE_SECONDS * 1000).toISOString();
+
+      if (!cfg) {
+        job.logs = nextLogs;
+        job.last_progress_at = ts;
+        if (ACTIVE_JOB_STATUSES.includes(job.status)) job.lease_expires_at = leaseExpiresAt;
+        job.updated_at = ts;
+        mem.jobs.set(jobId, job);
+        return { ok: true, cancelRequested: Boolean(job.cancel_requested) };
+      }
+      await sbRequest(cfg, fetcher, `atax_local_worker_jobs?job_id=eq.${encodeURIComponent(jobId)}`, {
+        method: 'PATCH',
+        body: {
+          logs: nextLogs,
+          last_progress_at: ts,
+          ...(ACTIVE_JOB_STATUSES.includes(job.status) ? { lease_expires_at: leaseExpiresAt } : {}),
+          updated_at: ts,
+        },
+      });
+      return { ok: true, cancelRequested: Boolean(job.cancel_requested) };
+    },
+
+    async completeJob(jobId, workerId, result = {}) {
+      const job = await this.getJob(jobId, { reconcile: false });
+      if (!job) throw Object.assign(new Error('Job not found'), { status: 404 });
+      if (job.worker_id && job.worker_id !== workerId) {
+        throw Object.assign(new Error('Job owned by another worker'), { status: 403 });
+      }
+      const sessionId = result.sessionId || result.workerSessionId || result.worker_session_id || null;
+      const executionId = result.executionId || result.execution_id || null;
+      const leaseId = result.leaseId || result.lease_id || null;
+
+      const fenceMismatch =
+        (leaseId && job.lease_id && job.lease_id !== leaseId) ||
+        (executionId && job.execution_id && job.execution_id !== executionId) ||
+        (sessionId && job.worker_session_id && job.worker_session_id !== sessionId);
+
+      // Fenced + idempotent completion: never allow a stale worker/lease to overwrite or resurrect a terminal job
+      if (TERMINAL_JOB_STATUSES.includes(job.status)) {
+        const terminalFenced =
+          Boolean(fenceMismatch) ||
+          job.status === 'orphaned' ||
+          (job.status === 'cancelled' && result.status && result.status !== 'cancelled');
+        return {
+          job_id: jobId,
+          status: job.status,
+          exit_code: job.exit_code ?? null,
+          error: job.error ?? null,
+          finished_at: job.finished_at ?? null,
+          idempotent: true,
+          accepted: !terminalFenced,
+          fenced: terminalFenced,
+        };
+      }
+      if (fenceMismatch) {
+        throw Object.assign(new Error('Stale execution/session/lease fenced; completion rejected'), { status: 409 });
+      }
+
+      const status = ['succeeded', 'failed', 'cancelled'].includes(result.status)
+        ? result.status
+        : 'failed';
+      const ts = nowIso();
+      const patch = {
+        status,
+        exit_code: result.exitCode ?? null,
+        error: result.error ? String(result.error).slice(0, 1000) : null,
+        finished_at: ts,
+        last_progress_at: ts,
+        updated_at: ts,
+      };
+      if (!cfg) {
+        Object.assign(job, patch);
+        mem.jobs.set(jobId, job);
+        emitMemoryEvent(mem, { table: 'atax_local_worker_jobs', eventType: 'UPDATE', record: job });
+      } else {
+        await sbRequest(
+          cfg,
+          fetcher,
+          `atax_local_worker_jobs?job_id=eq.${encodeURIComponent(jobId)}&status=in.(leased,starting,running,cancelling)`,
+          { method: 'PATCH', body: patch }
+        );
+      }
+      await this.releaseWorkerSlotIfMatches(workerId, jobId);
+      return { job_id: jobId, accepted: true, fenced: false, idempotent: false, ...patch };
+    },
+
+    async cancelJob(jobId, { reason = 'cancelled_by_request', gracePeriodMs = DEFAULT_CANCEL_GRACE_MS } = {}) {
+      const job = await this.getJob(jobId, { reconcile: true });
       if (!job) throw Object.assign(new Error('Job not found'), { status: 404 });
       const ts = nowIso();
       if (job.status === 'queued') {
-        const patch = { status: 'cancelled', cancel_requested: true, finished_at: ts, updated_at: ts };
-        if (!cfg) {
-          Object.assign(job, patch);
-          mem.jobs.set(jobId, job);
-        } else {
-          await sbRequest(cfg, fetcher, `atax_local_worker_jobs?job_id=eq.${encodeURIComponent(jobId)}`, {
-            method: 'PATCH',
-            body: patch,
-          });
-        }
-        return { job_id: jobId, status: 'cancelled' };
-      }
-      if (job.status === 'running') {
-        const patch = { cancel_requested: true, updated_at: ts };
+        const patch = {
+          status: 'cancelled',
+          cancel_requested: true,
+          cancel_requested_at: ts,
+          cancel_reason: String(reason || 'cancelled_by_request').slice(0, 200),
+          finished_at: ts,
+          updated_at: ts,
+        };
         if (!cfg) {
           Object.assign(job, patch);
           mem.jobs.set(jobId, job);
@@ -844,7 +1186,67 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
             body: patch,
           });
         }
-        return { job_id: jobId, status: 'cancelling', worker_id: job.worker_id };
+        return { job_id: jobId, status: 'cancelled' };
+      }
+      if (ACTIVE_JOB_STATUSES.includes(job.status)) {
+        const graceMs = Math.max(1000, Math.min(300_000, Number(gracePeriodMs) || DEFAULT_CANCEL_GRACE_MS));
+        const cancelDeadlineAt = job.cancel_deadline_at || new Date(Date.now() + graceMs).toISOString();
+        const cancelReason = String(reason || job.cancel_reason || 'cancelled_by_request').slice(0, 200);
+        const patch = {
+          status: 'cancelling',
+          cancel_requested: true,
+          cancel_requested_at: job.cancel_requested_at || ts,
+          cancel_deadline_at: cancelDeadlineAt,
+          cancel_reason: cancelReason,
+          updated_at: ts,
+        };
+        if (!cfg) {
+          Object.assign(job, patch);
+          mem.jobs.set(jobId, job);
+          emitMemoryEvent(mem, { table: 'atax_local_worker_jobs', eventType: 'UPDATE', record: job });
+          emitMemoryEvent(mem, {
+            table: 'atax_remote_job_cancel',
+            eventType: 'INSERT',
+            record: {
+              jobId: job.job_id,
+              executionId: job.execution_id || null,
+              leaseId: job.lease_id || null,
+              workerId: job.worker_id || null,
+              workerSessionId: job.worker_session_id || null,
+              reason: cancelReason,
+              deadline: cancelDeadlineAt,
+              requestedAt: patch.cancel_requested_at,
+            },
+          });
+        } else {
+          await sbRequest(cfg, fetcher, `atax_local_worker_jobs?job_id=eq.${encodeURIComponent(jobId)}`, {
+            method: 'PATCH',
+            body: patch,
+          });
+          if (typeof env?.__ledgerDb?.broadcastRealtimeEvent === 'function') {
+            await env.__ledgerDb.broadcastRealtimeEvent('atax_remote_job_cancel', {
+              jobId: job.job_id,
+              executionId: job.execution_id || null,
+              leaseId: job.lease_id || null,
+              workerId: job.worker_id || null,
+              workerSessionId: job.worker_session_id || null,
+              reason: cancelReason,
+              deadline: cancelDeadlineAt,
+              requestedAt: patch.cancel_requested_at,
+            }).catch(() => {});
+          }
+        }
+        return {
+          job_id: jobId,
+          status: 'cancelling',
+          worker_id: job.worker_id,
+          worker_session_id: job.worker_session_id || null,
+          execution_id: job.execution_id || null,
+          lease_id: job.lease_id || null,
+          cancel_requested_at: patch.cancel_requested_at,
+          cancel_deadline_at: cancelDeadlineAt,
+          cancel_reason: cancelReason,
+        };
       }
       return { job_id: jobId, status: job.status, note: `Job already ${job.status}` };
     },
