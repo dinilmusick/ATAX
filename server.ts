@@ -7,10 +7,6 @@ import { fileURLToPath } from 'node:url';
 import { createSettingsControlPlane, dispatchSettingsRequest } from './server/settingsControlPlane.ts';
 import { createSubstrateService } from './server/supabaseSubstrate.ts';
 import { createSubstrateEventsResponse } from './server/supabaseRealtimeBridge.ts';
-import {
-  createHumanTaskWorkspaceService,
-  dispatchHumanTaskRequest,
-} from './server/humanTaskWorkspace.ts';
 import { inspectSupabaseConnection } from './server/supabaseVault.ts';
 import { handleConsentApi, renderConsentPage } from './server/oauthConsent.ts';
 import {
@@ -318,27 +314,6 @@ app.all('/api/oauth/consent', (req, res) => {
 
 const substrateService = createSubstrateService(process.env);
 const skillService = createSkillService(process.env);
-const humanTaskService = createHumanTaskWorkspaceService(process.env);
-
-async function handleHumanTask(req: express.Request, res: express.Response) {
-  const request = toWebRequest(req, { forceJsonBody: true });
-
-  try {
-    const result = await dispatchHumanTaskRequest(request, humanTaskService);
-    if (!result) {
-      res.status(404).json({ error: 'Not found' });
-      return;
-    }
-    res.status(result.status).json(result.body);
-  } catch (err) {
-    res.status(502).json({ error: err instanceof Error ? err.message : 'Human task request failed.' });
-  }
-}
-
-app.all('/api/substrate/human-tasks/:taskId/:action', (req, res) => {
-  void handleHumanTask(req, res);
-});
-
 async function handleSubstrate(
   res: express.Response,
   load: () => Promise<unknown>,
@@ -433,14 +408,6 @@ app.delete('/api/substrate/brains', async (req, res) => {
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to clear visions.' });
   }
-});
-
-app.get('/api/substrate/tasks/:taskId/workspace', (req, res) => {
-  void handleSubstrate(
-    res,
-    () => substrateService.getTaskWorkspace(req.params.taskId),
-    'Unable to query task workspace from Supabase.'
-  );
 });
 
 app.get('/api/substrate/worksockets', (_req, res) => {
