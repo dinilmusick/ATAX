@@ -86,7 +86,7 @@ function readInitialUrlDeepLink() {
     rawTab && (VALID_TABS.includes(rawTab as ActiveTab) || (rawTab === 'local' && (isRemote || Boolean(localUiUrl))))
       ? rawTab
       : session
-        ? 'browser'
+        ? 'messages'
         : isRemote
           ? 'messages'
           : 'brains';
@@ -222,7 +222,14 @@ function AppContent() {
           <WorkflowsView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
         )}
         {activeTab === 'messages' && (
-          <RemoteMessagingView refreshTick={refreshTick} onLoadingChange={handleLoadingChange} />
+          <RemoteMessagingView
+            refreshTick={refreshTick}
+            onLoadingChange={handleLoadingChange}
+            initialBrowserSessionId={deepLink.session}
+            initialBrowserAutoLive={deepLink.autolive}
+            initialBrowserProviderSessionId={deepLink.providerSessionId}
+            initialBrowserStartUrl={deepLink.startUrl}
+          />
         )}
         {activeTab === 'browser' && (
           <BrowserWorkspaceView
