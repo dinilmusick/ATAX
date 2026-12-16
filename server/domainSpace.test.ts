@@ -25,7 +25,7 @@ import { dispatchDomainSpaceRequest } from './domainSpaceService.ts';
 import {
   getVisualState,
   setVisualState,
-} from '../tools/atax-mcp/visual-store.mjs';
+} from '../tools/atax-mcp/brain-store.mjs';
 import type { CapabilityRecord, VisionGraphNodeData } from '../src/types/substrate';
 
 function makeVision(overrides: Partial<VisionGraphNodeData> & { id: string }): VisionGraphNodeData {
