@@ -125,5 +125,4 @@ declare module '*.mjs' {
   export const runModelReadinessTest: (...args: any[]) => Promise<any>;
   export const createSupabaseContinuityAdapters: () => any;
   export const defaultWorkflowPersistenceStore: any;
-  export const adaptLegacyTaskGraphToWorkflow: (input: any) => any;
 }
