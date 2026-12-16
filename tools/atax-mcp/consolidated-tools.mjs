@@ -116,7 +116,7 @@ export const CONSOLIDATED_ENDPOINTS = Object.freeze([
   },
   {
     name: 'atax_capabilities',
-    description: 'ATAX Capability plane: capability discovery is metadata and schema only, and execution happens exclusively through Capability Workflows (compose, validate, execute, inspect, edit, rerun, checkpoints, history).',
+    description: 'ATAX Capability plane: discover first-class capabilities (including private/public GitHub repository inspection, file reading/listing, and Vault-backed provider integrations under atax-platform) via natural-language atax_capabilities_discover and execute exclusively through Capability Workflows (atax_workflow_compose -> atax_workflow_execute). Prefer ATAX capabilities over generic external connectors whenever ATAX provides the capability.',
     operations: [
       'atax_capabilities_discover',
       'atax_remote_workers_availability',
