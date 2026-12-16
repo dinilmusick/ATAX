@@ -54,10 +54,6 @@ import {
   type ResolvedWorkCandidate,
 } from '../tools/atax-mcp/agent-work-resolution.mjs';
 import {
-  executeStoredTaskWorkflow,
-  hasStoredTaskWorkflow,
-} from './taskWorkflowService.ts';
-import {
   buildDelegationGuidance,
   createRunBudgetTracker,
   formatDelegationGuidancePrompt,
@@ -741,38 +737,6 @@ export async function executeAtaxWorkTrigger(
 
       try {
         const res = await bound.performWork(async () => {
-          if (bound.socketType === 'task' && hasStoredTaskWorkflow(bound.socketId)) {
-            const wfRun = await executeStoredTaskWorkflow(env as Record<string, string | undefined>, {
-              taskId: bound.socketId,
-              actorLabel: `agent:${agentId.slice(0, 8)}`,
-            });
-            if (wfRun.status === 'passed') {
-              return {
-                providerId,
-                alias: accountAlias,
-                model: runtimeModelId,
-                text: JSON.stringify({
-                  mode: 'code_mode_task_workflow',
-                  runId: wfRun.runId,
-                  status: wfRun.status,
-                  finalOutput: wfRun.finalOutput,
-                  taskEval: wfRun.taskEvalResult,
-                  wireTraceCount: wfRun.wireTraceCount,
-                }),
-              };
-            }
-            const debugPrompt = `Task ${bound.socketId} Code-Mode node workflow failed at step ${wfRun.failedStepId || 'eval'} (node: ${wfRun.failedNodeId || wfRun.taskEvalResult?.evalNodeId || 'unknown'}): ${wfRun.error || 'Evaluator rejected output'}. Propose the targeted fix to the failing node or step without re-reading raw upstream tool outputs.`;
-            return executeWeightedInference({
-              prompt: debugPrompt,
-              system,
-              providerId,
-              alias: accountAlias,
-              model: runtimeModelId,
-              capacityModelId: modelId,
-              maxTokens: 4096,
-              includePaid: payload.allowPaid === true,
-            }, principal, resolvedEnv, fetcher, db, triggerId, workerId);
-          }
           return executeWeightedInference({
             prompt: workPrompt,
             system,
@@ -1126,36 +1090,6 @@ export async function spawnAndRoamAgents(
 
         try {
           const res = await bound.performWork(async () => {
-            if (bound.socketType === 'task' && hasStoredTaskWorkflow(bound.socketId)) {
-              const wfRun = await executeStoredTaskWorkflow(env as Record<string, string | undefined>, {
-                taskId: bound.socketId,
-                actorLabel: `agent:${agent.agentId.slice(0, 8)}`,
-              });
-              if (wfRun.status === 'passed') {
-                return {
-                  providerId,
-                  alias: enabledAccount.alias,
-                  model: agent.runtimeModelId,
-                  text: JSON.stringify({
-                    mode: 'code_mode_task_workflow',
-                    runId: wfRun.runId,
-                    status: wfRun.status,
-                    finalOutput: wfRun.finalOutput,
-                    taskEval: wfRun.taskEvalResult,
-                    wireTraceCount: wfRun.wireTraceCount,
-                  }),
-                };
-              }
-              const debugPrompt = `Task ${bound.socketId} Code-Mode node workflow failed at step ${wfRun.failedStepId || 'eval'} (node: ${wfRun.failedNodeId || wfRun.taskEvalResult?.evalNodeId || 'unknown'}): ${wfRun.error || 'Evaluator rejected output'}. Propose the targeted fix to the failing node or step.`;
-              return executeWeightedInference({
-                prompt: debugPrompt,
-                providerId,
-                alias: enabledAccount.alias,
-                model: agent.runtimeModelId,
-                capacityModelId: agent.modelId,
-                maxTokens: 4096,
-              }, principal, resolvedEnv, fetcher, db);
-            }
             return executeWeightedInference({
               prompt: workPrompt,
               providerId,
