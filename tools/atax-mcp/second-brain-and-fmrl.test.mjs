@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createHandler as createRuntimeHandler } from './worker.mjs';
 import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
-import { resetVisualState } from './brain-store.mjs';
+import { resetBrainState } from './brain-store.mjs';
 import {
   createAccountRotatorState,
   executeWithAccountRotation,
@@ -138,7 +138,7 @@ async function callModule(handler, moduleTool, operation, input = {}) {
 }
 
 test('Second-Brain Cortex: wake, guardrails, error-triggered failure memory, and Hebbian co-recall stay inside 7-endpoint surface', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const handler = createTestHandler();
 
   // Strictly 7 public MCP module tools preserved
@@ -189,7 +189,7 @@ test('Second-Brain Cortex: wake, guardrails, error-triggered failure memory, and
   assert.ok(!wake.memories.some((d) => d.id === f1.diagnostic.id), 'superseded diagnostic must not surface');
   assert.ok(wake.tasks.some((t) => t.id === 'task-fmrl-blocked'));
 
-  resetVisualState('all');
+  resetBrainState('all');
 });
 
 test('Universal Account Rotator: passive header harvesting, 429 failover, operate vs provision eligibility, and resource affinity', async () => {
@@ -277,7 +277,7 @@ test('Universal Account Rotator: passive header harvesting, 429 failover, operat
 });
 
 test('Unified Capability Intent Resolver, Multi-Cloud FMRL Plan, and FMRL CLI Runner work end-to-end', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const handler = createTestHandler();
 
   // 1. One-shot capability intent resolution inside atax_module_skills
@@ -326,11 +326,11 @@ test('Unified Capability Intent Resolver, Multi-Cloud FMRL Plan, and FMRL CLI Ru
   const direct = buildFmrlCloudWorkspacePlan([], { repository: 'dinilmusick/ATAX' });
   assert.equal(direct.stages.length, 5);
 
-  resetVisualState('all');
+  resetBrainState('all');
 });
 
 test('Global Context & Global Rule inline promotion: single source of truth, unconditional wake recall, and conflict/redundancy audit', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const handler = createTestHandler();
 
   // Strictly 7 public MCP module tools preserved
@@ -426,5 +426,5 @@ test('Global Context & Global Rule inline promotion: single source of truth, unc
   assert.equal(inspectAfterSupersede.globalContext.length, 0, 'superseded source note must not leak stale global highlights');
   assert.equal(inspectAfterSupersede.globalRules.length, 1);
 
-  resetVisualState('all');
+  resetBrainState('all');
 });
