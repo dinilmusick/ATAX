@@ -14,8 +14,8 @@ declare module '*.mjs' {
   export const loadMcpRuntimeConfig: any;
   export const setBrainState: (incoming: any) => any;
   export const resetBrainState: (target?: string, scopeKey?: string) => any;
-  export const hasMeaningfulVisualState: (candidate?: any) => boolean;
-  export const replaceVisualStateFromRemote: (remoteState: any, options?: { returnClone?: boolean }) => any;
+  export const hasMeaningfulBrainState: (candidate?: any) => boolean;
+  export const replaceBrainStateFromRemote: (remoteState: any, options?: { returnClone?: boolean }) => any;
   export const hydrateWorkflowFromRemote: (row: any) => any;
   export const getCapabilityOverlayState: () => any;
   export const mergeCapabilitiesWithStore: (baseCapabilities: any[]) => any[];
