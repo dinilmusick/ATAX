@@ -467,3 +467,87 @@ export const SubWorkflowCallNode = React.memo(function SubWorkflowCallNode({
     </div>
   );
 });
+
+
+export const STORAGE_VOLUME_NODE_SIZE = { width: 312, height: 176 };
+
+export interface StorageVolumeWorkflowNodeData extends Record<string, unknown> {
+  id: string;
+  label?: string;
+  volumeId: string;
+  provider: 'backblaze_b2' | 'cloudflare_r2' | 'remote_macos' | 'remote_linux' | 's3_compatible' | 'supabase_storage' | 'google_drive' | 'custom';
+  operation: 'read' | 'write' | 'list' | 'delete';
+  permissions: Array<'read' | 'write' | 'list' | 'delete'>;
+  path?: string;
+  basePath?: string;
+  accountAlias?: string | null;
+}
+
+const VOLUME_PROVIDER_LABELS: Record<string, string> = {
+  backblaze_b2: 'Backblaze B2',
+  cloudflare_r2: 'Cloudflare R2',
+  remote_macos: 'Remote macOS',
+  remote_linux: 'Remote Linux',
+  s3_compatible: 'S3 Compatible',
+  supabase_storage: 'Supabase Storage',
+  google_drive: 'Google Drive',
+  custom: 'Custom Volume',
+};
+
+export const StorageVolumeWorkflowNode = React.memo(function StorageVolumeWorkflowNode({
+  data,
+  selected,
+}: NodeProps) {
+  const item = data as unknown as StorageVolumeWorkflowNodeData;
+  const providerLabel = VOLUME_PROVIDER_LABELS[item.provider] || item.provider || 'Storage Volume';
+  const perms = Array.isArray(item.permissions) ? item.permissions : [];
+
+  return (
+    <div
+      data-testid="storage-volume-workflow-node"
+      data-volume-id={item.volumeId}
+      className={`rounded-xl border bg-slate-950/95 text-slate-100 shadow-lg ${
+        selected ? 'border-indigo-400 ring-2 ring-indigo-400/40' : 'border-indigo-800/70'
+      }`}
+      style={{ width: STORAGE_VOLUME_NODE_SIZE.width, minHeight: STORAGE_VOLUME_NODE_SIZE.height }}
+    >
+      <Handle type="target" position={Position.Left} className="!h-3 !w-3 !bg-indigo-400" />
+      <Handle type="source" position={Position.Right} className="!h-3 !w-3 !bg-emerald-400" />
+      <div className="flex items-center justify-between border-b border-slate-800 px-3 py-2">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-indigo-300">
+          Storage Volume
+        </span>
+        <span className="rounded bg-indigo-950 px-1.5 py-0.5 text-[10px] font-medium text-indigo-200 border border-indigo-800/60">
+          {providerLabel}
+        </span>
+      </div>
+      <div className="space-y-1.5 px-3 py-2.5">
+        <div className="truncate text-sm font-semibold text-white">
+          {item.label || item.volumeId}
+        </div>
+        <div className="truncate font-mono text-[11px] text-slate-400">
+          {item.operation || 'read'} · /{item.path || item.basePath || ''}
+        </div>
+        <div className="flex flex-wrap gap-1 pt-1">
+          {perms.map((perm) => (
+            <span
+              key={perm}
+              className={`rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                perm === 'delete'
+                  ? 'bg-rose-950/80 text-rose-300 border border-rose-800/60'
+                  : perm === 'write'
+                    ? 'bg-amber-950/80 text-amber-300 border border-amber-800/60'
+                    : 'bg-emerald-950/80 text-emerald-300 border border-emerald-800/60'
+              }`}
+            >
+              {perm}
+            </span>
+          ))}
+        </div>
+        <div className="pt-1 text-[10px] text-slate-500">
+          Vault-isolated · no credentials exposed
+        </div>
+      </div>
+    </div>
+  );
+});
