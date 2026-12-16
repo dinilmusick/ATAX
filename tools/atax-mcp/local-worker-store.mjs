@@ -276,7 +276,19 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
         status: 'idle',
         current_job_id: null,
         capabilities: Array.isArray(payload.capabilities) ? payload.capabilities.slice(0, 32).map(String) : [],
-        metadata: payload.metadata && typeof payload.metadata === 'object' ? payload.metadata : {},
+        metadata: {
+          ...(payload.metadata && typeof payload.metadata === 'object' ? payload.metadata : {}),
+          ...(payload.targetClass ? { targetClass: String(payload.targetClass) } : {}),
+          ...(Array.isArray(payload.protocolVersions) ? { protocolVersions: payload.protocolVersions.map(String) } : {}),
+          ...(payload.availabilityState ? { availabilityState: String(payload.availabilityState) } : {}),
+          ...(payload.backgroundRestricted !== undefined ? { backgroundRestricted: Boolean(payload.backgroundRestricted) } : {}),
+          ...(payload.maxConcurrency !== undefined ? { maxConcurrency: Math.max(1, Math.floor(Number(payload.maxConcurrency) || 1)) } : {}),
+          ...(payload.activeInvocations !== undefined ? { activeInvocations: Math.max(0, Math.floor(Number(payload.activeInvocations) || 0)) } : {}),
+          ...(payload.runtime ? { runtime: String(payload.runtime) } : {}),
+          ...(payload.runtimeVersion ? { runtimeVersion: String(payload.runtimeVersion) } : {}),
+          ...(payload.maxExecutionSeconds !== undefined ? { maxExecutionSeconds: Number(payload.maxExecutionSeconds) } : {}),
+          ...(payload.ownerSubject ? { ownerSubject: String(payload.ownerSubject) } : {}),
+        },
         connected_at: ts,
         last_heartbeat_at: ts,
         updated_at: ts,
@@ -298,6 +310,15 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
 
     async heartbeatWorker(workerId, patch = {}) {
       const ts = nowIso();
+      const metaPatch = {
+        ...(patch.availabilityState ? { availabilityState: String(patch.availabilityState) } : {}),
+        ...(patch.activeInvocations !== undefined ? { activeInvocations: Math.max(0, Math.floor(Number(patch.activeInvocations) || 0)) } : {}),
+        ...(patch.maxConcurrency !== undefined ? { maxConcurrency: Math.max(1, Math.floor(Number(patch.maxConcurrency) || 1)) } : {}),
+        ...(patch.foreground !== undefined ? { foreground: Boolean(patch.foreground) } : {}),
+        ...(patch.backgroundRestricted !== undefined ? { backgroundRestricted: Boolean(patch.backgroundRestricted) } : {}),
+        ...(patch.maxExecutionSeconds !== undefined ? { maxExecutionSeconds: Number(patch.maxExecutionSeconds) } : {}),
+      };
+      const hasMetaPatch = Object.keys(metaPatch).length > 0;
       const update = {
         last_heartbeat_at: ts,
         updated_at: ts,
@@ -307,11 +328,20 @@ export function createLocalWorkerStore(env = {}, fetcher = fetch) {
       if (!cfg) {
         const existing = mem.workers.get(workerId);
         if (!existing) throw Object.assign(new Error('Worker not registered'), { status: 404 });
-        const next = { ...existing, ...update };
+        const next = {
+          ...existing,
+          ...update,
+          ...(hasMetaPatch ? { metadata: { ...(existing.metadata || {}), ...metaPatch } } : {}),
+        };
         mem.workers.set(workerId, next);
         const enriched = enrichWorkerOnline(next);
         emitMemoryEvent(mem, { table: 'atax_local_workers', eventType: 'UPDATE', record: enriched });
         return enriched;
+      }
+      if (hasMetaPatch) {
+        const existingRows = await sbRequest(cfg, fetcher, `atax_local_workers?select=metadata&worker_id=eq.${encodeURIComponent(workerId)}&limit=1`).catch(() => []);
+        const prevMeta = (Array.isArray(existingRows) && existingRows[0]?.metadata && typeof existingRows[0].metadata === 'object') ? existingRows[0].metadata : {};
+        update.metadata = { ...prevMeta, ...metaPatch };
       }
       const rows = await sbRequest(
         cfg,

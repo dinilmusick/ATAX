@@ -12,6 +12,7 @@
  * Runs identically on Cloudflare Workers (no Durable Objects required) and Node.js.
  */
 import { createLocalWorkerStore } from './local-worker-store.mjs';
+import { defaultWorkflowDispatchStore } from './distributed-workflow-dispatcher.mjs';
 import { createRemoteControlStore, isGroupChannelId, REMOTE_MESSAGE_TTL_DAYS } from './remote-control-store.mjs';
 import {
   listChatMentionModels,
@@ -1889,8 +1890,90 @@ export async function handleLocalWorkerRequest(req, env, fetcher, authenticate, 
       const worker = await store.heartbeatWorker(String(body.workerId), {
         status: body.status,
         currentJobId: body.currentJobId,
+        availabilityState: body.availabilityState,
+        activeInvocations: body.activeInvocations,
+        maxConcurrency: body.maxConcurrency,
+        foreground: body.foreground,
+        backgroundRestricted: body.backgroundRestricted,
+        maxExecutionSeconds: body.maxExecutionSeconds,
       });
       return json({ ok: true, worker });
+    }
+
+    // --- Distributed Capability Workflow Dispatch Endpoints (/api/remote/dispatches/*) ---
+    const dispatchStore = env?.__workflowDispatchStore || defaultWorkflowDispatchStore;
+    const dispatchDb = env?.__ledgerDb || null;
+
+    if (req.method === 'POST' && url.pathname === '/api/local-workers/dispatches/poll') {
+      const body = await readJson(req);
+      const workerId = String(body.workerId || authResult.boundWorkerId || '').trim();
+      if (!workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(workerId);
+      const dispatch = await dispatchStore.claimDispatch(dispatchDb, {
+        workerId,
+        leaseSeconds: body.leaseSeconds,
+      });
+      return json({ ok: true, dispatch: dispatch || null });
+    }
+
+    const dispatchAcceptMatch = url.pathname.match(/^\/api\/local-workers\/dispatches\/([a-zA-Z0-9_-]+)\/accept$/);
+    if (req.method === 'POST' && dispatchAcceptMatch) {
+      const body = await readJson(req);
+      const workerId = String(body.workerId || authResult.boundWorkerId || '').trim();
+      if (!workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(workerId);
+      const dispatch = await dispatchStore.claimDispatch(dispatchDb, {
+        workerId,
+        dispatchId: dispatchAcceptMatch[1],
+        leaseSeconds: body.leaseSeconds,
+      });
+      if (!dispatch) return json({ ok: false, error: 'Dispatch unavailable or already claimed' }, 409);
+      return json({ ok: true, dispatch });
+    }
+
+    const dispatchHbMatch = url.pathname.match(/^\/api\/local-workers\/dispatches\/([a-zA-Z0-9_-]+)\/heartbeat$/);
+    if (req.method === 'POST' && dispatchHbMatch) {
+      const body = await readJson(req);
+      const workerId = String(body.workerId || authResult.boundWorkerId || '').trim();
+      if (!workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(workerId);
+      const res = await dispatchStore.heartbeatDispatch(dispatchDb, {
+        workerId,
+        dispatchId: dispatchHbMatch[1],
+        fencingToken: body.fenceToken ?? body.fencingToken,
+        leaseSeconds: body.leaseSeconds,
+        status: body.status || 'running',
+      });
+      return json(res, res.ok ? 200 : 409);
+    }
+
+    const dispatchReceiptMatch = url.pathname.match(/^\/api\/local-workers\/dispatches\/([a-zA-Z0-9_-]+)\/receipt$/);
+    if (req.method === 'POST' && dispatchReceiptMatch) {
+      const body = await readJson(req);
+      const workerId = String(body.workerId || body.receipt?.workerId || authResult.boundWorkerId || '').trim();
+      if (!workerId) return json({ error: 'workerId is required' }, 400);
+      assertWorkerIdentity(workerId);
+      const receipt = body.receipt && typeof body.receipt === 'object' ? body.receipt : body;
+      const fencingToken = body.fenceToken ?? body.fencingToken ?? receipt.fenceToken;
+      const res = await dispatchStore.completeDispatch(dispatchDb, {
+        workerId,
+        dispatchId: dispatchReceiptMatch[1],
+        fencingToken,
+        receipt,
+      });
+      return json(res, res.accepted ? 200 : 409);
+    }
+
+    const dispatchGetMatch = url.pathname.match(/^\/api\/local-workers\/dispatches\/([a-zA-Z0-9_-]+)$/);
+    if (req.method === 'GET' && dispatchGetMatch) {
+      const dispatch = await dispatchStore.getDispatch(dispatchDb, {
+        dispatchId: dispatchGetMatch[1],
+      });
+      if (!dispatch) return json({ error: 'Dispatch not found' }, 404);
+      if (authResult.boundWorkerId && dispatch.targetWorkerId && dispatch.targetWorkerId !== authResult.boundWorkerId) {
+        return json({ error: 'Worker not authorized for this dispatch' }, 403);
+      }
+      return json({ ok: true, dispatch });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/local-workers/poll') {
