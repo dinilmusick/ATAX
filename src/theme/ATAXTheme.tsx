@@ -7,6 +7,10 @@ import {
   hslToHex,
   MAX_THEME_SATURATION,
 } from './themeColors';
+import {
+  CANONICAL_FONT_PACKS,
+  CURATED_THEME_PACKS,
+} from './themePackCatalog';
 
 export type ATAXThemeId = string;
 export type ATAXThemeMode = 'light' | 'dark';
@@ -73,6 +77,7 @@ export interface ATAXThemeDefinition {
   description: string;
   spriteIcons: Partial<Record<SpriteRoleKey, SpriteIconPackId>>;
   tokens: ATAXThemeTokens;
+  tokensByMode?: Record<ATAXThemeMode, ATAXThemeTokens>;
 }
 
 export const ATAX_FONT_PACKS: Record<string, ATAXFontPack> = {
@@ -130,6 +135,8 @@ export const ATAX_FONT_PACKS: Record<string, ATAXFontPack> = {
     googleFontsUrl:
       'https://fonts.googleapis.com/css2?family=Oxanium:wght@600;700&family=Source+Sans+3:wght@400;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap',
   },
+  'verdant-grove': CANONICAL_FONT_PACKS['verdant-grove'],
+  'nordic-fjord': CANONICAL_FONT_PACKS['nordic-fjord'],
 };
 
 const DERIVED_FONT_PACK_KEYS = ['obsidian', 'cyber', 'foundry', 'citadel'] as const;
@@ -830,6 +837,26 @@ export const ATAX_THEMES: Record<ATAXThemeId, ATAXThemeDefinition> = {
       'dark'
     ),
   },
+  'verdant-grove': {
+    id: 'verdant-grove',
+    mode: 'dark',
+    fontPack: CURATED_THEME_PACKS['verdant-grove'].fontPack,
+    label: CURATED_THEME_PACKS['verdant-grove'].label,
+    description: CURATED_THEME_PACKS['verdant-grove'].description,
+    spriteIcons: DEFAULT_NODE_SPRITE_ICONS,
+    tokens: CURATED_THEME_PACKS['verdant-grove'].tokens.dark,
+    tokensByMode: CURATED_THEME_PACKS['verdant-grove'].tokens,
+  },
+  'nordic-fjord': {
+    id: 'nordic-fjord',
+    mode: 'dark',
+    fontPack: CURATED_THEME_PACKS['nordic-fjord'].fontPack,
+    label: CURATED_THEME_PACKS['nordic-fjord'].label,
+    description: CURATED_THEME_PACKS['nordic-fjord'].description,
+    spriteIcons: DEFAULT_NODE_SPRITE_ICONS,
+    tokens: CURATED_THEME_PACKS['nordic-fjord'].tokens.dark,
+    tokensByMode: CURATED_THEME_PACKS['nordic-fjord'].tokens,
+  },
 };
 
 interface ATAXThemeContextValue {
@@ -861,13 +888,18 @@ function readStoredMode(): ATAXThemeMode {
 function remoteThemeDefinition(pack: {
   id: string;
   label: string;
+  description?: string;
   modes: ATAXThemeMode[];
+  fontPack?: ATAXFontPack;
+  tokens?: Record<ATAXThemeMode, ATAXThemeTokens>;
+  modeAssets?: Record<ATAXThemeMode, Record<string, string>>;
+  assetUrls?: Record<string, string>;
   assets: Array<{ mode: ATAXThemeMode; kind: 'node-body' | 'icon' | 'ui' | 'font'; role: string; url: string }>;
 }): ATAXThemeDefinition {
   const bundled = ATAX_THEMES[pack.id];
   const modeAssets: Record<ATAXThemeMode, Record<string, string>> = {
-    light: {},
-    dark: {},
+    light: { ...(pack.modeAssets?.light || {}) },
+    dark: { ...(pack.modeAssets?.dark || {}) },
   };
   for (const asset of pack.assets) {
     modeAssets[asset.mode][`${asset.kind}:${asset.role}`] = asset.url;
@@ -876,14 +908,22 @@ function remoteThemeDefinition(pack: {
   const activeAssets =
     Object.keys(modeAssets[preferredMode]).length > 0
       ? modeAssets[preferredMode]
-      : modeAssets[preferredMode === 'dark' ? 'light' : 'dark'];
+      : Object.keys(modeAssets[preferredMode === 'dark' ? 'light' : 'dark']).length > 0
+        ? modeAssets[preferredMode === 'dark' ? 'light' : 'dark']
+        : pack.assetUrls || {};
+  const serverTokensByMode =
+    pack.tokens?.dark && pack.tokens?.light ? pack.tokens : undefined;
 
   if (bundled) {
     return {
       ...bundled,
       id: pack.id,
       label: pack.label,
+      description: pack.description || bundled.description,
+      fontPack: pack.fontPack || bundled.fontPack,
       mode: preferredMode,
+      tokens: serverTokensByMode?.[preferredMode] || bundled.tokens,
+      tokensByMode: serverTokensByMode || bundled.tokensByMode,
       modeAssets,
       assetUrls: activeAssets,
     };
@@ -892,12 +932,13 @@ function remoteThemeDefinition(pack: {
   return {
     id: pack.id,
     label: pack.label,
-    description: `Supabase theme pack: ${pack.label}`,
+    description: pack.description || `Supabase theme pack: ${pack.label}`,
     mode: preferredMode,
-    fontPack: selectFontPackForTheme(pack.id),
-    isDerived: true,
+    fontPack: pack.fontPack || selectFontPackForTheme(pack.id),
+    isDerived: !serverTokensByMode,
     spriteIcons: DEFAULT_NODE_SPRITE_ICONS,
-    tokens: deriveThemeTokensFromId(pack.id, preferredMode),
+    tokens: serverTokensByMode?.[preferredMode] || deriveThemeTokensFromId(pack.id, preferredMode),
+    tokensByMode: serverTokensByMode,
     modeAssets,
     assetUrls: activeAssets,
   };
@@ -916,9 +957,11 @@ export function applyModeToTheme(
         ? fallbackAssets
         : theme.assetUrls || {};
 
-  const rawTokens: ATAXThemeTokens = theme.isDerived
-    ? deriveThemeTokensFromId(theme.id, mode)
-    : mode === 'dark'
+  const rawTokens: ATAXThemeTokens = theme.tokensByMode?.[mode]
+    ? theme.tokensByMode[mode]
+    : theme.isDerived
+      ? deriveThemeTokensFromId(theme.id, mode)
+      : mode === 'dark'
       ? theme.tokens
       : {
           ...theme.tokens,
@@ -999,7 +1042,12 @@ export function ATAXThemeProvider({ children }: { children: React.ReactNode }) {
         themes?: Array<{
           id: string;
           label: string;
+          description?: string;
           modes: ATAXThemeMode[];
+          fontPack?: ATAXFontPack;
+          tokens?: Record<ATAXThemeMode, ATAXThemeTokens>;
+          modeAssets?: Record<ATAXThemeMode, Record<string, string>>;
+          assetUrls?: Record<string, string>;
           assets: Array<{ mode: ATAXThemeMode; kind: 'node-body' | 'icon' | 'ui' | 'font'; role: string; url: string }>;
         }>;
       };
