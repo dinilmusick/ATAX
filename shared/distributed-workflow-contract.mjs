@@ -295,6 +295,20 @@ export function normalizeExecutionTarget(raw, { nowMs = Date.now() } = {}) {
   const mobileExecutable = !backgroundRestricted || ['available', 'foreground_active', 'foreground_service', 'bg_task_bounded'].includes(availabilityState);
   const statusOnline = !['offline', 'disabled', 'draining', 'stale', 'suspended'].includes(rawStatus) &&
     !['offline', 'disabled', 'draining', 'stale', 'suspended'].includes(availabilityState);
+  const explicitConnectionState = String(raw.connectionState || raw.connection_state || meta.connectionState || '').trim().toLowerCase();
+  const connectionState = rawStatus === 'offline' || explicitConnectionState === 'offline'
+    ? 'offline'
+    : heartbeatFresh
+      ? 'connected'
+      : 'stale';
+  const explicitExecutionState = String(raw.executionState || raw.execution_state || meta.executionState || '').trim().toLowerCase();
+  const executionState = ['available', 'busy', 'suspended', 'draining', 'disabled'].includes(explicitExecutionState)
+    ? explicitExecutionState
+    : ['busy', 'suspended', 'draining', 'disabled'].includes(availabilityState)
+      ? availabilityState
+      : activeInvocations >= maxConcurrency || rawStatus === 'busy'
+        ? 'busy'
+        : 'available';
   const online = Boolean(
     (raw.online !== undefined ? raw.online : true) &&
       heartbeatFresh &&
@@ -318,6 +332,13 @@ export function normalizeExecutionTarget(raw, { nowMs = Date.now() } = {}) {
     protocolVersions,
     capabilities,
     status: rawStatus,
+    connectionState,
+    executionState,
+    canReceiveMessages: connectionState === 'connected',
+    workerSessionId: raw.workerSessionId || raw.worker_session_id || meta.workerSessionId || null,
+    currentExecutionId: raw.currentExecutionId || raw.current_execution_id || meta.currentExecutionId || null,
+    currentPhase: raw.currentPhase || raw.current_phase || meta.currentPhase || null,
+    lastProgressAt: raw.lastProgressAt || raw.last_progress_at || meta.lastProgressAt || null,
     availabilityState,
     backgroundRestricted,
     maxExecutionSeconds: maxExecutionSeconds !== null ? Number(maxExecutionSeconds) : null,
