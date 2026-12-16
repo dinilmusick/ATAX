@@ -14,6 +14,7 @@ import {
   ShieldAlert,
   Smartphone,
   Trash2,
+  X,
   XCircle,
 } from 'lucide-react';
 import { Button } from './ui/Button';
@@ -94,6 +95,11 @@ interface BrowserWorkspaceViewProps {
   initialAutoLive?: 'view' | 'interact' | null;
   initialProviderSessionId?: string | null;
   initialStartUrl?: string | null;
+  embedded?: boolean;
+  scopedWorkerId?: string | null;
+  scopedChannelTitle?: string | null;
+  onClosePane?: () => void;
+  onSessionCountChange?: (counts: { total: number; matchingWorker: number }) => void;
 }
 
 export function BrowserWorkspaceView({
@@ -103,6 +109,11 @@ export function BrowserWorkspaceView({
   initialAutoLive = null,
   initialProviderSessionId = null,
   initialStartUrl = null,
+  embedded = false,
+  scopedWorkerId = null,
+  scopedChannelTitle = null,
+  onClosePane,
+  onSessionCountChange,
 }: BrowserWorkspaceViewProps) {
   const [sessions, setSessions] = useState<BrowserSessionSummary[]>([]);
   const [workers, setWorkers] = useState<BrowserWorkerInfo[]>([]);
@@ -170,10 +181,41 @@ export function BrowserWorkspaceView({
           }
         }
       }
+      if (scopedWorkerId) {
+        list = [...list].sort((a, b) => {
+          const aMatch = a.workerId === scopedWorkerId || a.lease?.workerId === scopedWorkerId;
+          const bMatch = b.workerId === scopedWorkerId || b.lease?.workerId === scopedWorkerId;
+          if (aMatch !== bMatch) return aMatch ? -1 : 1;
+          return 0;
+        });
+      }
       setSessions(list);
+      onSessionCountChange?.({
+        total: list.filter((s) => s.status !== 'closed' && s.status !== 'failed').length,
+        matchingWorker: scopedWorkerId
+          ? list.filter(
+              (s) =>
+                s.status !== 'closed' &&
+                s.status !== 'failed' &&
+                (s.workerId === scopedWorkerId || s.lease?.workerId === scopedWorkerId)
+            ).length
+          : 0,
+      });
       setWorkers(Array.isArray(workerData.workers) ? (workerData.workers as BrowserWorkerInfo[]) : []);
       if (initialSessionId && list.some((s) => s.sessionId === initialSessionId)) {
         setSelectedId(initialSessionId);
+      } else if (
+        scopedWorkerId &&
+        (!selectedId || !list.some((s) => s.sessionId === selectedId))
+      ) {
+        const matched = list.find(
+          (s) => s.workerId === scopedWorkerId || s.lease?.workerId === scopedWorkerId
+        );
+        if (matched) {
+          setSelectedId(matched.sessionId);
+        } else if (list.length > 0) {
+          setSelectedId(list[0].sessionId);
+        }
       } else if (list.length > 0 && !selectedId) {
         setSelectedId(list[0].sessionId);
       }
@@ -182,7 +224,15 @@ export function BrowserWorkspaceView({
     } finally {
       onLoadingChange?.(false);
     }
-  }, [onLoadingChange, selectedId, initialSessionId, initialProviderSessionId, initialStartUrl]);
+  }, [
+    onLoadingChange,
+    selectedId,
+    initialSessionId,
+    initialProviderSessionId,
+    initialStartUrl,
+    scopedWorkerId,
+    onSessionCountChange,
+  ]);
 
   const loadSessionDetail = useCallback(async (sessionId: string) => {
     try {
@@ -226,13 +276,19 @@ export function BrowserWorkspaceView({
       if (preferredPlatform !== 'auto') {
         requirements.preferredPlatform = preferredPlatform;
       }
+      if (scopedWorkerId) {
+        requirements.preferredWorkerId = scopedWorkerId;
+      }
+      const defaultIntent = scopedChannelTitle
+        ? `Chat browser session (${scopedChannelTitle})`
+        : 'Interactive browser session';
       const res = await fetch('/api/browser/sessions', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           startUrl: startUrl.trim() || undefined,
-          currentIntent: intentInput.trim() || 'Interactive browser session',
+          currentIntent: intentInput.trim() || defaultIntent,
           requirements,
         }),
       });
@@ -420,26 +476,48 @@ export function BrowserWorkspaceView({
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="font-display text-base uppercase tracking-wider font-bold flex items-center gap-2">
-            <Globe className="w-4 h-4 text-[var(--atax-theme-accent)]" />
-            Hybrid Browser Workspace
+    <div
+      data-testid={embedded ? 'chat-browser-pane' : 'browser-workspace-root'}
+      className={embedded ? 'h-full min-h-0 flex flex-col gap-3 p-3 overflow-y-auto' : 'flex flex-col gap-4'}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h1 className={`font-display ${embedded ? 'text-xs' : 'text-base'} uppercase tracking-wider font-bold flex items-center gap-2`}>
+            <Globe className="w-4 h-4 text-[var(--atax-theme-accent)] shrink-0" />
+            <span className="truncate">
+              {embedded
+                ? scopedChannelTitle
+                  ? `Browser · ${scopedChannelTitle}`
+                  : 'Chat Browser Session'
+                : 'Hybrid Browser Workspace'}
+            </span>
           </h1>
-          <p className="text-xs text-[var(--atax-theme-text-muted)]">
-            ATAX Remote workers (macOS, Linux, Android) with Cloudflare Browser Run fallback, fenced failover, and human handoff.
-          </p>
+          {!embedded && (
+            <p className="text-xs text-[var(--atax-theme-text-muted)]">
+              ATAX Remote workers (macOS, Linux, Android) with Cloudflare Browser Run fallback, fenced failover, and human handoff.
+            </p>
+          )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           <Button variant="secondary" onClick={() => void loadOverview()} disabled={busy}>
-            <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
+            <RefreshCw className="w-3.5 h-3.5 mr-1" />
             Refresh
           </Button>
           <Button variant="primary" onClick={() => setShowCreate((v) => !v)} disabled={busy}>
-            <Plus className="w-3.5 h-3.5 mr-1.5" />
+            <Plus className="w-3.5 h-3.5 mr-1" />
             New Session
           </Button>
+          {embedded && onClosePane && (
+            <button
+              type="button"
+              onClick={onClosePane}
+              title="Close browser pane"
+              aria-label="Close browser pane"
+              className="p-1.5 rounded-xs border border-[var(--atax-theme-node-border)] text-[var(--atax-theme-text)] hover:text-[var(--atax-theme-accent)] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -500,9 +578,9 @@ export function BrowserWorkspaceView({
         </Surface>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+      <div className={embedded ? 'flex flex-col gap-3' : 'grid grid-cols-1 lg:grid-cols-12 gap-4'}>
         {/* Left: Sessions & Workers */}
-        <div className="lg:col-span-4 flex flex-col gap-3">
+        <div className={embedded ? 'flex flex-col gap-3' : 'lg:col-span-4 flex flex-col gap-3'}>
           <Surface className="p-3">
             <h2 className="text-xs font-mono uppercase tracking-wider text-[var(--atax-theme-text-muted)] mb-2">
               Sessions ({sessions.length})
@@ -593,7 +671,7 @@ export function BrowserWorkspaceView({
         </div>
 
         {/* Right: Active Session Live View & Human Intervention */}
-        <div className="lg:col-span-8 flex flex-col gap-3">
+        <div className={embedded ? 'flex flex-col gap-3' : 'lg:col-span-8 flex flex-col gap-3'}>
           {!selectedSession ? (
             <Surface className="p-8 text-center text-xs text-[var(--atax-theme-text-muted)]">
               Select a browser session on the left or create a new session to open Live View and intervention controls.
