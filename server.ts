@@ -1029,7 +1029,7 @@ app.post('/api/substrate/visual-state', async (req, res) => {
     await persistBrainStateToSupabase(typedEnv);
     res.json(updated);
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid visual state update' });
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Invalid Brain state update' });
   }
 });
 
