@@ -1,9 +1,5 @@
 import { createSettingsControlPlane, dispatchSettingsRequest, jsonHeaders } from './server/settingsControlPlane.ts';
 import { downloadThemeAsset } from './server/themeAssets.ts';
-import {
-  createHumanTaskWorkspaceService,
-  dispatchHumanTaskRequest,
-} from './server/humanTaskWorkspace.ts';
 import { createSubstrateService } from './server/supabaseSubstrate.ts';
 import { createSubstrateEventsResponse } from './server/supabaseRealtimeBridge.ts';
 import { canonicalizeAppUrl, createAtaxWorkerRegistry } from './server/ataxWorkerRegistry';
@@ -15,7 +11,6 @@ import {
   type PeriodicAttendanceOptions,
   type TargetedHandoffTriggerPayload,
 } from './server/agentHandoffRunner';
-import { executeStoredTaskWorkflow } from './server/taskWorkflowService.ts';
 import { defaultWorkflowPersistenceStore } from './tools/atax-mcp/capability-workflow-service.mjs';
 import { inspectSupabaseConnection, createVaultService } from './server/supabaseVault.ts';
 import { handleConsentApi, renderConsentPage } from './server/oauthConsent.ts';
@@ -86,10 +81,6 @@ async function substrateResponse(path: string, env: Record<string, unknown>) {
   try {
     if (path === '/api/substrate/systems') return json(await service.getSystemsGraph());
     if (path === '/api/substrate/brains-goals') return json(await service.getVisionsGoalsGraph());
-    const taskWorkspaceRoute = /^\/api\/substrate\/tasks\/([^/]+)\/workspace$/i.exec(path);
-    if (taskWorkspaceRoute) {
-      return json(await service.getTaskWorkspace(decodeURIComponent(taskWorkspaceRoute[1])));
-    }
     if (path === '/api/substrate/worksockets') return json(await service.getWorkSockets());
     const suitabilityRoute = /^\/api\/substrate\/worksockets\/([0-9a-f-]{36})\/suitability$/i.exec(path);
     if (suitabilityRoute) return json(await service.getWorkSocketSuitability(suitabilityRoute[1]));
@@ -297,13 +288,6 @@ export function createDashboardWorker(
             executeTargetedAgentHandoff(env, handoffPayload),
           __handoffPeriodicAttend: (opts: PeriodicAttendanceOptions = {}) =>
             runPeriodicAttendanceCycle(env, opts),
-          __executeTaskWorkflow: (opts: {
-            taskId: string;
-            onlyStepId?: string | null;
-            taskTitle?: string;
-            evalScript?: string;
-            actorLabel?: string;
-          }) => executeStoredTaskWorkflow(typedEnv, opts),
           __getBrowserControlPlane: (preferredCloudflareAccount?: string) =>
             ensureBrowserRuntime(typedEnv, undefined, preferredCloudflareAccount),
           __appOrigin: canonicalizeAppUrl(String(typedEnv.APP_URL || url.origin)),
@@ -437,12 +421,6 @@ export function createDashboardWorker(
         return json(getBrainState());
       }
 
-      if (url.pathname.startsWith('/api/substrate/human-tasks/')) {
-        const service = createHumanTaskWorkspaceService(env as Record<string, string | undefined>);
-        const result = await dispatchHumanTaskRequest(request, service);
-        if (!result) return json({ error: 'Not found' }, 404);
-        return json(result.body, result.status);
-      }
 
       if (url.pathname === '/api/substrate/capabilities' || url.pathname.startsWith('/api/substrate/capabilities/')) {
         const typedEnv = env as Record<string, string | undefined>;
@@ -1157,13 +1135,6 @@ export function createDashboardWorker(
                 executeTargetedAgentHandoff(env, handoffPayload),
               __handoffPeriodicAttend: (opts: PeriodicAttendanceOptions = {}) =>
                 runPeriodicAttendanceCycle(env, opts),
-              __executeTaskWorkflow: (opts: {
-                taskId: string;
-                onlyStepId?: string | null;
-                taskTitle?: string;
-                evalScript?: string;
-                actorLabel?: string;
-              }) => executeStoredTaskWorkflow(typedEnv, opts),
               __getBrowserControlPlane: (preferredCloudflareAccount?: string) =>
                 ensureBrowserRuntime(typedEnv, undefined, preferredCloudflareAccount),
               __appOrigin: canonicalizeAppUrl(String(typedEnv.APP_URL || url.origin)),
