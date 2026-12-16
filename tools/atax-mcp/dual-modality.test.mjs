@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { createHandler } from './worker.mjs';
 import { ensureTestWorkingBrainSession } from './test-session-bootstrap.mjs';
 import { createNodeOrchestrator } from './node-orchestrator.mjs';
-import { addStickyNote, resetVisualState } from './visual-store.mjs';
+import { addStickyNote, resetVisualState } from './brain-store.mjs';
 
 const token = 'dual-modality-test-token-1234567890';
 const tokenSha = createHash('sha256').update(token).digest('hex');
