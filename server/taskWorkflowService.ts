@@ -16,13 +16,13 @@ import type {
   TaskChecklistStepItem,
   TaskWorkflowRunResult,
 } from '../src/types/substrate.ts';
-import * as visualStoreMod from '../tools/atax-mcp/brain-store.mjs';
+import * as brainStoreMod from '../tools/atax-mcp/brain-store.mjs';
 import {
   hydrateBrainStateFromSupabase,
   persistBrainStateToSupabase,
 } from './brainStateSync.ts';
 
-const visualStore = visualStoreMod as unknown as {
+const brainStore = brainStoreMod as unknown as {
   getBrainState: () => Record<string, unknown>;
   recordTaskWorkflowRunInStore: (runResult: TaskWorkflowRunResult, actorLabel?: string) => unknown;
 };
@@ -80,7 +80,7 @@ export function hasStoredTaskWorkflow(taskId: string): boolean {
   const cleanId = String(taskId || '').trim();
   if (!cleanId) return false;
   const scopeKey = `visions:task:${cleanId}`;
-  const state = visualStore.getBrainState() as Record<string, unknown[]>;
+  const state = brainStore.getBrainState() as Record<string, unknown[]>;
   const steps = ((state.taskSteps || []) as TaskChecklistStepItem[]).filter(
     (s: TaskChecklistStepItem) => s.scopeKey === scopeKey && s.taskId === cleanId
   );
@@ -99,7 +99,7 @@ export function hasStoredTaskWorkflow(taskId: string): boolean {
  * an MCP client agent or a periodically spawned ATAX agent.
  *
  * Persists every wire's last passed payload, node execution trace, step result, and
- * evaluator verdict back to the visual store (and Supabase when configured), while
+ * evaluator verdict back to the Brain store (and Supabase when configured), while
  * returning a context-clean summary so the agent never has to read raw intermediate
  * tool payloads unless debugging a specific failed wire.
  */
@@ -117,7 +117,7 @@ export async function executeStoredTaskWorkflow(
     await hydrateBrainStateFromSupabase(env).catch(() => undefined);
   }
 
-  const state = visualStore.getBrainState() as Record<string, unknown[]>;
+  const state = brainStore.getBrainState() as Record<string, unknown[]>;
   const steps: TaskChecklistStepItem[] = ((state.taskSteps || []) as TaskChecklistStepItem[])
     .filter((s: TaskChecklistStepItem) => s.scopeKey === scopeKey && s.taskId === taskId)
     .sort((a: TaskChecklistStepItem, b: TaskChecklistStepItem) => a.order - b.order);
@@ -191,7 +191,7 @@ export async function executeStoredTaskWorkflow(
   const canonicalWorkflow = compileTaskToCanonicalWorkflow(graphInput);
   const runResult = await executeTaskWorkflow(graphInput);
 
-  visualStore.recordTaskWorkflowRunInStore(runResult, params.actorLabel || 'agent-workflow-runner');
+  brainStore.recordTaskWorkflowRunInStore(runResult, params.actorLabel || 'agent-workflow-runner');
   if (!params.skipRemoteSync) {
     await persistBrainStateToSupabase(env).catch(() => undefined);
   }
