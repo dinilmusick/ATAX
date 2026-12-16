@@ -1,6 +1,6 @@
 import { WorkingBrainScopeError } from './working-brain-scope.mjs';
 /**
- * tools/atax-mcp/visual-store.mjs
+ * tools/atax-mcp/brain-store.mjs
  * Persistent in-memory and disk-backed store for visual substrate state:
  * - Annotations: Sticky Notes, Grouping Boxes
  * - Branching Logic: Multi-In Selector, Single-In Router, Fan-Out Fork
@@ -216,7 +216,7 @@ function resolveStorePath() {
   }
 }
 
-export function hasMeaningfulVisualState(candidate = storeState) {
+export function hasMeaningfulBrainState(candidate = storeState) {
   if (!candidate || typeof candidate !== 'object') return false;
   const arrayFields = [
     'stickyNotes',
@@ -394,17 +394,17 @@ export function loadStoreFromDisk() {
       }
     }
   } catch (err) {
-    console.warn('[visual-store] Error loading store from disk:', err?.message || err);
+    console.warn('[brain-store] Error loading store from disk:', err?.message || err);
   }
   return storeState;
 }
 
-export function replaceVisualStateFromRemote(remoteState, options = {}) {
+export function replaceBrainStateFromRemote(remoteState, options = {}) {
   invalidateVisualStoreCaches();
   storeState = normalizeFullState(remoteState);
   writeSnapshotToDisk();
   if (options && options.returnClone === false) return null;
-  return getVisualState();
+  return getBrainState();
 }
 
 let _cacheRevision = '';
@@ -436,7 +436,7 @@ export function invalidateVisualStoreCaches() {
   _cacheRevision = '';
 }
 
-export function getVisualStateUpdatedAt() {
+export function getBrainStateUpdatedAt() {
   return storeState?.updatedAt || null;
 }
 
@@ -449,16 +449,16 @@ export function saveStoreToDisk() {
 // Initialize on module load
 loadStoreFromDisk();
 
-export function getVisualStateRef() {
+export function getBrainStateRef() {
   return storeState;
 }
 
-export function getVisualState() {
+export function getBrainState() {
   return JSON.parse(JSON.stringify(storeState));
 }
 
-export function setVisualState(incoming) {
-  if (!incoming || typeof incoming !== 'object') return getVisualState();
+export function setBrainState(incoming) {
+  if (!incoming || typeof incoming !== 'object') return getBrainState();
   storeState = {
     ...storeState,
     stickyNotes: Array.isArray(incoming.stickyNotes) ? incoming.stickyNotes : storeState.stickyNotes,
@@ -525,7 +525,7 @@ export function setVisualState(incoming) {
     updatedAt: new Date().toISOString(),
   };
   saveStoreToDisk();
-  return getVisualState();
+  return getBrainState();
 }
 
 // ---------------- CAPABILITY OVERLAY ----------------
@@ -3729,7 +3729,7 @@ export function setNodeDeadline(nodeId, deadlineAt, startAt) {
   return { success: true, nodeId: cleanNode, ...record };
 }
 
-export function resetVisualState(target = 'all', scopeKey) {
+export function resetBrainState(target = 'all', scopeKey) {
   if (target === 'all') {
     storeState = defaultState();
   } else if (target === 'annotations') {
