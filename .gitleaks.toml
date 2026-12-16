@@ -241,5 +241,5 @@ paths = ['''tools/atax-mcp/distributed-workflow-contract\.test\.mjs$''']
 [[allowlists]]
 description = "Historical storage-volume-workflow test commit used deterministic synthetic secret fixture; current tests use inert placeholders"
 condition = "AND"
-commits = ["f6ba8ce8ae9b97f90e24cd1788f3373d393fedf4"]
+commits = ["f6ba8ce8ae9b97f90e24cd1788f3373d393fedf4", "ffb1a44a23d9b5892c49fc088a9ff3280f5206f1"]
 paths = ['''tools/atax-mcp/storage-volume-workflow\.test\.mjs$''']
