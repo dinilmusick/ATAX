@@ -10,7 +10,7 @@ import {
 } from './fmrl-pool.mjs';
 
 test('resolvePoolTtlHours supports configurable retention and rejects invalid values', () => {
-  assert.equal(resolvePoolTtlHours({}), 48);
+  assert.equal(resolvePoolTtlHours({}), 168);
   assert.equal(resolvePoolTtlHours({ FMRL_POOL_TTL_HOURS: '12' }), 12);
   assert.equal(resolvePoolTtlHours({ FMRL_RETENTION_HOURS: '6' }), 6);
   assert.equal(resolvePoolTtlHours({ FMRL_POOL_TTL_HOURS: '12' }, 24), 24);
@@ -64,7 +64,36 @@ test('configureGithubFmrlRun refuses cross-source repository reuse', async () =>
   );
 });
 
-test('releaseGithubFmrlPool deletes and verifies 404 when CI or checkout cleanup fails', async () => {
+test('releaseGithubFmrlPool reuses active pool on normal CI failure when checkout cleanup succeeded', async () => {
+  const calls = [];
+  const fetcher = async (url, options = {}) => {
+    calls.push(`${options.method || 'GET'} ${url}`);
+    throw new Error('Must not delete active pool on normal CI failure with clean checkout');
+  };
+  const db = {
+    rpc: async (name) => {
+      calls.push(`RPC ${name}`);
+      if (name === 'atax_fmrl_pool_release_v1') {
+        return { status: 'active', pool_id: 'pool-1', repository_full_name: 'dinilmusick/FMRL-POOL-PERSONAL-1' };
+      }
+      throw new Error('Unexpected RPC: ' + name);
+    },
+  };
+  const res = await releaseGithubFmrlPool({
+    db,
+    fetcher,
+    selected: { alias: 'PERSONAL', token: 'tok' },
+    poolId: 'pool-1',
+    requestId: '22222222-2222-4222-8222-222222222222',
+    repositoryFullName: 'dinilmusick/FMRL-POOL-PERSONAL-1',
+    outcome: 'failure',
+    checkoutCleaned: true,
+  });
+  assert.equal(res.status, 'active');
+  assert.deepEqual(calls, ['RPC atax_fmrl_pool_release_v1']);
+});
+
+test('releaseGithubFmrlPool deletes and verifies 404 when pool is retiring (expired or unverified checkout cleanup)', async () => {
   const calls = [];
   const fetcher = async (url, options = {}) => {
     const method = options.method || 'GET';
