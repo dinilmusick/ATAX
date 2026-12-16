@@ -1,4 +1,4 @@
-import { createWorkingBrain, resetVisualState } from './visual-store.mjs';
+import { createWorkingBrain, resetVisualState } from './brain-store.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -642,7 +642,7 @@ test('14. hydrate/inspect never invoke WorkSocket discovery and existing 7 MCP m
   assert.equal(modules.length, ATAX_MODULES.length);
   assert.equal(modules.length, 7);
 
-  const visionsMod = modules.find((m) => m.name === 'atax_module_visions');
+  const visionsMod = modules.find((m) => m.name === 'atax_module_brains');
   const worksocketsMod = modules.find((m) => m.name === 'atax_module_worksockets');
   const visionsOps = (await visionsMod.invoke({ operation: 'operations.list' }, null, PRINCIPAL_A, {})).operations.map((o) => o.name);
   const wsOps = (await worksocketsMod.invoke({ operation: 'operations.list' }, null, PRINCIPAL_A, {})).operations.map((o) => o.name);
