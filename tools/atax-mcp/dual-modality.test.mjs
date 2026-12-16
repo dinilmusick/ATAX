@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { createHandler } from './worker.mjs';
 import { ensureTestWorkingBrainSession } from './test-session-bootstrap.mjs';
 import { createNodeOrchestrator } from './node-orchestrator.mjs';
-import { addStickyNote, resetVisualState } from './brain-store.mjs';
+import { addStickyNote, resetBrainState } from './brain-store.mjs';
 
 const token = 'dual-modality-test-token-1234567890';
 const tokenSha = createHash('sha256').update(token).digest('hex');
@@ -265,7 +265,7 @@ test('4. Deprecated/redundant MCP tools are removed and all responses conform to
 });
 
 test('5. Parent Vision -> Goal -> Task rule_set sticky note constraints are inherited when claiming sockets', async () => {
-  resetVisualState('all');
+  resetBrainState('all');
   const orchestrator = createNodeOrchestrator();
   const callMcp = makeMcpCaller(orchestrator);
 
@@ -343,5 +343,5 @@ test('5. Parent Vision -> Goal -> Task rule_set sticky note constraints are inhe
   assert.equal(goalResult.claimed, true);
   assert.deepEqual(goalResult.constraints, ['Follow vision policy', 'Follow goal policy']);
 
-  resetVisualState('all');
+  resetBrainState('all');
 });
