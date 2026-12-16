@@ -18,12 +18,12 @@ import type {
 } from '../src/types/substrate.ts';
 import * as visualStoreMod from '../tools/atax-mcp/brain-store.mjs';
 import {
-  hydrateVisualStateFromSupabase,
-  persistVisualStateToSupabase,
-} from './visualStateSync.ts';
+  hydrateBrainStateFromSupabase,
+  persistBrainStateToSupabase,
+} from './brainStateSync.ts';
 
 const visualStore = visualStoreMod as unknown as {
-  getVisualState: () => Record<string, unknown>;
+  getBrainState: () => Record<string, unknown>;
   recordTaskWorkflowRunInStore: (runResult: TaskWorkflowRunResult, actorLabel?: string) => unknown;
 };
 
@@ -80,7 +80,7 @@ export function hasStoredTaskWorkflow(taskId: string): boolean {
   const cleanId = String(taskId || '').trim();
   if (!cleanId) return false;
   const scopeKey = `visions:task:${cleanId}`;
-  const state = visualStore.getVisualState() as Record<string, unknown[]>;
+  const state = visualStore.getBrainState() as Record<string, unknown[]>;
   const steps = ((state.taskSteps || []) as TaskChecklistStepItem[]).filter(
     (s: TaskChecklistStepItem) => s.scopeKey === scopeKey && s.taskId === cleanId
   );
@@ -114,10 +114,10 @@ export async function executeStoredTaskWorkflow(
   const scopeKey = `visions:task:${taskId}`;
 
   if (!params.skipRemoteSync) {
-    await hydrateVisualStateFromSupabase(env).catch(() => undefined);
+    await hydrateBrainStateFromSupabase(env).catch(() => undefined);
   }
 
-  const state = visualStore.getVisualState() as Record<string, unknown[]>;
+  const state = visualStore.getBrainState() as Record<string, unknown[]>;
   const steps: TaskChecklistStepItem[] = ((state.taskSteps || []) as TaskChecklistStepItem[])
     .filter((s: TaskChecklistStepItem) => s.scopeKey === scopeKey && s.taskId === taskId)
     .sort((a: TaskChecklistStepItem, b: TaskChecklistStepItem) => a.order - b.order);
@@ -193,7 +193,7 @@ export async function executeStoredTaskWorkflow(
 
   visualStore.recordTaskWorkflowRunInStore(runResult, params.actorLabel || 'agent-workflow-runner');
   if (!params.skipRemoteSync) {
-    await persistVisualStateToSupabase(env).catch(() => undefined);
+    await persistBrainStateToSupabase(env).catch(() => undefined);
   }
 
   const failedStep = runResult.stepResults.find((sr) => sr.status === 'failed') || null;
