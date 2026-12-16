@@ -4,7 +4,7 @@ Status: **Implemented** (durable Supabase schema/RPCs, automatic action-referenc
 
 ## Contract
 
-ATAX exposes three production operations through the existing `atax_module_visions` (Brains) MCP module without increasing the seven top-level MCP module tools:
+ATAX exposes three production operations through the existing `atax_module_brains` (Brains) MCP module without increasing the seven top-level MCP module tools:
 
 - `atax_context_action_register`: registers a bounded, secret-scrubbed request-scoped action record with normalized semantic tags and returns a unique four-hour `context_ref` bound to the authenticated principal/client.
 - `atax_context_get`: lazily retrieves bounded, request-scoped context using **exactly one** of `action_id` or natural-language `query`.
