@@ -1293,7 +1293,7 @@ export interface WorkflowDefinition {
   id: string;
   name: string;
   description: string;
-  kind?: 'temporary' | 'saved' | 'task';
+  kind?: 'temporary' | 'saved';
   revision?: number;
   status: 'draft' | 'active' | 'archived' | 'queued' | 'running' | 'completed' | 'failed' | 'blocked' | 'expired';
   lastRunId?: string | null;
@@ -1337,7 +1337,7 @@ export interface WorkflowRunSummary {
 
 export interface TemporaryWorkflowSummary {
   id: string;
-  kind: 'temporary' | 'saved' | 'task';
+  kind: 'temporary' | 'saved';
   name: string;
   description: string;
   revision: number;
@@ -1658,3 +1658,50 @@ export interface PredictiveCapabilitySuggestion {
 
 
 export type ActiveWorkersSubstrateResponse = ActiveAtaxDeploymentsSubstrateResponse;
+
+export type StorageVolumeProvider =
+  | 'backblaze_b2'
+  | 'cloudflare_r2'
+  | 'remote_macos'
+  | 'remote_linux'
+  | 's3_compatible'
+  | 'supabase_storage'
+  | 'google_drive'
+  | 'custom';
+
+export type StorageVolumeOperation = 'read' | 'write' | 'list' | 'delete';
+
+export interface StorageVolumeWorkflowNodeConfig {
+  id: string;
+  kind: 'storage_volume';
+  label?: string;
+  volumeId: string;
+  provider: StorageVolumeProvider;
+  operation: StorageVolumeOperation;
+  permissions: StorageVolumeOperation[];
+  path?: string;
+  basePath?: string;
+  accountAlias?: string | null;
+}
+
+export type MentionResourceKind =
+  | 'agent'
+  | 'atax'
+  | 'brain'
+  | 'vision'
+  | 'goal'
+  | 'storage_volume'
+  | 'capability_workflow';
+
+export interface MentionAuthorizationGrant {
+  grantId: string;
+  runId: string;
+  actorId: string;
+  resourceKind: MentionResourceKind;
+  resourceId: string;
+  operations: string[];
+  issuedAt: string;
+  expiresAt: string;
+  revokedAt: string | null;
+  exposesCredentials: false;
+}
