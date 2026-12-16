@@ -100,6 +100,7 @@ export const CONSOLIDATED_ENDPOINTS = Object.freeze([
       'atax_work_socket_agent_status',
       'atax_work_socket_periodic_attend',
       'atax_github_codespace_exec',
+      'atax_remote_workers_availability',
       'atax_compute_local_job_submit',
       'atax_compute_local_job_status',
       'atax_compute_local_job_cancel',
@@ -113,6 +114,7 @@ export const CONSOLIDATED_ENDPOINTS = Object.freeze([
     description: 'ATAX Capability plane: capability discovery is metadata and schema only, and execution happens exclusively through Capability Workflows (compose, validate, execute, inspect, edit, rerun, checkpoints, history).',
     operations: [
       'atax_capabilities_discover',
+      'atax_remote_workers_availability',
       'atax_workflow_compose',
       'atax_workflow_validate',
       'atax_workflow_execute',
