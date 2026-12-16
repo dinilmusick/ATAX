@@ -13,11 +13,11 @@ import { inspectSupabaseConnection } from './supabaseVault.ts';
 export const BRAIN_STATE_ROW_SLUG = '__atax_brain_substrate_state__';
 const SYNC_TTL_MS = 60_000;
 
-export type VisualSyncLedger = Pick<LedgerDb, 'request' | 'rpc'>;
-export type VisualSyncLedgerFactory = (
+export type BrainSyncLedger = Pick<LedgerDb, 'request' | 'rpc'>;
+export type BrainSyncLedgerFactory = (
   env?: Record<string, string | undefined>,
   fetcher?: typeof fetch
-) => Promise<VisualSyncLedger>;
+) => Promise<BrainSyncLedger>;
 
 export interface HydrateBrainStateResult {
   hydrated: boolean;
@@ -44,7 +44,7 @@ function parseTimestamp(value: unknown): number {
 
 export async function persistBrainStateToSupabase(
   env: Record<string, string | undefined>,
-  opts: { fetcher?: typeof fetch; ledgerFactory?: VisualSyncLedgerFactory } = {}
+  opts: { fetcher?: typeof fetch; ledgerFactory?: BrainSyncLedgerFactory } = {}
 ): Promise<{ persisted: boolean; error?: string }> {
   const conn = inspectSupabaseConnection(env);
   if (!conn.configured) {
@@ -57,7 +57,7 @@ export async function persistBrainStateToSupabase(
     await ledger.rpc('atax_mcp_workflow_upsert_v1', {
       payload: {
         slug: BRAIN_STATE_ROW_SLUG,
-        name: 'ATAX Visual Substrate State',
+        name: 'ATAX Brain State',
         description:
           'Shared canonical ATAX visual graph layout, sticky notes, group boxes, branching routers, attached capabilities, and workflows.',
         status: 'archived',
@@ -76,7 +76,7 @@ export async function persistBrainStateToSupabase(
     return { persisted: true };
   } catch (err) {
     const message = sanitizeErrorMessage(err instanceof Error ? err.message : String(err));
-    console.warn('[brain-state-sync] Failed to persist visual state to Supabase:', message);
+    console.warn('[brain-state-sync] Failed to persist Brain state to Supabase:', message);
     return { persisted: false, error: message };
   }
 }
@@ -85,7 +85,7 @@ export async function persistWorkflowRecordToSupabase(
   env: Record<string, string | undefined>,
   workflowId: string,
   deleted = false,
-  opts: { fetcher?: typeof fetch; ledgerFactory?: VisualSyncLedgerFactory } = {}
+  opts: { fetcher?: typeof fetch; ledgerFactory?: BrainSyncLedgerFactory } = {}
 ): Promise<{ persisted: boolean; error?: string }> {
   const conn = inspectSupabaseConnection(env);
   if (!conn.configured || !workflowId) {
@@ -149,7 +149,7 @@ export async function syncWorkflowRecordsDiffToSupabase(
   env: Record<string, string | undefined>,
   beforeState: Record<string, unknown>,
   afterState: Record<string, unknown>,
-  opts: { fetcher?: typeof fetch; ledgerFactory?: VisualSyncLedgerFactory } = {}
+  opts: { fetcher?: typeof fetch; ledgerFactory?: BrainSyncLedgerFactory } = {}
 ): Promise<void> {
   const conn = inspectSupabaseConnection(env);
   if (!conn.configured) return;
@@ -199,7 +199,7 @@ export async function syncWorkflowRecordsDiffToSupabase(
 
 export async function hydrateWorkflowRecordsFromSupabase(
   env: Record<string, string | undefined>,
-  opts: { fetcher?: typeof fetch; ledgerFactory?: VisualSyncLedgerFactory } = {}
+  opts: { fetcher?: typeof fetch; ledgerFactory?: BrainSyncLedgerFactory } = {}
 ): Promise<{ hydrated: boolean; count: number; error?: string }> {
   const conn = inspectSupabaseConnection(env);
   if (!conn.configured) {
@@ -239,7 +239,7 @@ export async function persistCapabilityToSupabase(
   action: 'create' | 'update' | 'delete',
   idOrSlug: string,
   body: Record<string, unknown> = {},
-  opts: { fetcher?: typeof fetch; ledgerFactory?: VisualSyncLedgerFactory } = {}
+  opts: { fetcher?: typeof fetch; ledgerFactory?: BrainSyncLedgerFactory } = {}
 ): Promise<Record<string, unknown> | null> {
   if (!inspectSupabaseConnection(env).configured) return null;
   try {
@@ -411,7 +411,7 @@ export async function persistCapabilityToSupabase(
 
 export async function hydrateBrainStateFromSupabase(
   env: Record<string, string | undefined>,
-  opts: { force?: boolean; fetcher?: typeof fetch; ledgerFactory?: VisualSyncLedgerFactory } = {}
+  opts: { force?: boolean; fetcher?: typeof fetch; ledgerFactory?: BrainSyncLedgerFactory } = {}
 ): Promise<HydrateBrainStateResult> {
   const conn = inspectSupabaseConnection(env);
   if (!conn.configured) {
