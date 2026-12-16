@@ -60,7 +60,7 @@ import {
   setVisualState,
   updateCapabilityInStore,
   updateWorkflow,
-} from './tools/atax-mcp/visual-store.mjs';
+} from './tools/atax-mcp/brain-store.mjs';
 import {
   createRemoteControlStore,
   isGroupChannelId,
