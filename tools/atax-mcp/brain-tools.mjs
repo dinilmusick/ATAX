@@ -8,7 +8,7 @@ import { resolveExplicitWorkingBrain, WorkingBrainScopeError, WORKING_BRAIN_SELE
  * - Custom Directed Flow Connections (edge create, delete, list)
  * - Node Drag Layout Coordinates & Custom Body Colors
  * - Custom Domain Node Authoring
- * - Visual Substrate Resources (atax://visual/state, atax://visual/summary, atax://visual/systems, atax://visual/visions)
+ * - Brain Resources (atax://brain/state, atax://brain/summary, atax://brain/systems, atax://brain/visions)
  */
 
 import {
@@ -43,7 +43,7 @@ import {
   deleteWorkflowCapabilityNode,
   deleteWorkflowSubWorkflowNode,
   getNodePortSchema,
-  getVisualState,
+  getBrainState,
   getWorkflowGraph,
   hydrateWorkflowFromRemote,
   breakProximityEdge,
@@ -55,7 +55,7 @@ import {
   listObjectVariables,
   listWorkflows,
   resetNodePosition,
-  resetVisualState,
+  resetBrainState,
   resolveApplicableConstraints,
   setNodeColor,
   setNodeDeadline,
@@ -210,7 +210,7 @@ function calculateDeadlineHighlight(startAt, deadlineAt, status = 'active') {
 }
 
 async function persistWorkflowToSupabase(db, workflowId, deleted = false) {
-  if (!db?.rpc || db.__isLocalVisualOverlay || !workflowId) return;
+  if (!db?.rpc || db.__isLocalBrainOverlay || !workflowId) return;
   try {
     if (deleted) {
       await db.rpc('atax_mcp_workflow_upsert_v1', {
@@ -259,13 +259,13 @@ async function persistWorkflowToSupabase(db, workflowId, deleted = false) {
   }
 }
 
-async function persistVisualStateToSupabase(db) {
-  if (!db?.rpc || db.__isLocalVisualOverlay) return;
+async function persistBrainStateToSupabase(db) {
+  if (!db?.rpc || db.__isLocalBrainOverlay) return;
   try {
     await db.rpc('atax_mcp_workflow_upsert_v1', {
       payload: {
         slug: '__atax_brain_substrate_state__',
-        name: 'ATAX Visual Substrate State',
+        name: 'ATAX Brain State',
         description: 'Persisted ATAX visual substrate configuration and annotations',
         status: 'archived',
         steps: [],
@@ -273,7 +273,7 @@ async function persistVisualStateToSupabase(db) {
         metadata: {
           kind: 'atax_brain_substrate_state',
           version: 1,
-          state: getVisualState(),
+          state: getBrainState(),
         },
       },
     });
@@ -283,7 +283,7 @@ async function persistVisualStateToSupabase(db) {
 }
 
 async function hydrateWorkflowsFromSupabase(db) {
-  if (!db?.rpc || db.__isLocalVisualOverlay) return;
+  if (!db?.rpc || db.__isLocalBrainOverlay) return;
   try {
     const rows = await db.rpc('atax_mcp_workflows_list_v1', {});
     if (!Array.isArray(rows)) return;
@@ -409,7 +409,7 @@ export const brainTools = [
       if (scopeKey.startsWith('workflow:')) {
         await hydrateWorkflowsFromSupabase(db);
       }
-      const state = getVisualState();
+      const state = getBrainState();
       const scopeBranching = state.branchingNodes.filter((n) => n.scopeKey === scopeKey);
       const scopeSticky = state.stickyNotes.filter((n) => n.scopeKey === scopeKey);
       const scopeGroups = state.groupBoxes.filter((b) => b.scopeKey === scopeKey);
@@ -1348,7 +1348,7 @@ export const brainTools = [
     }, ['id']),
     async (args, db) => {
       const result = deleteCustomDomainNode(args.id);
-      await persistVisualStateToSupabase(db);
+      await persistBrainStateToSupabase(db);
       return result;
     }
   ),
@@ -2003,7 +2003,7 @@ export const brainTools = [
           evalScript: args.eval_script,
           actorLabel: principal?.id ? `mcp:${principal.id}` : 'mcp-agent',
         });
-        await persistVisualStateToSupabase(db);
+        await persistBrainStateToSupabase(db);
         return summary;
       }
       throw new Error('Task workflow execution engine is not bound in this runtime.');
@@ -2047,16 +2047,16 @@ export const brainTools = [
         target === 'workflows' && scopeKey && scopeKey.startsWith('workflow:')
           ? [scopeKey.slice('workflow:'.length)]
           : workflowsBefore;
-      const result = resetVisualState(target, scopeKey);
+      const result = resetBrainState(target, scopeKey);
       for (const wfId of clearedWorkflowIds) {
         await persistWorkflowToSupabase(db, wfId, true);
       }
-      await persistVisualStateToSupabase(db);
+      await persistBrainStateToSupabase(db);
       return result;
     }
   ),
 
-  // Multi-Brain Graph CRUD (inside atax_module_visions; zero new top-level MCP endpoints)
+  // Multi-Brain Graph CRUD (inside atax_module_brains; zero new top-level MCP endpoints)
   tool(
     'atax_brain_brain_list',
     'List all Brains (vision node graphs) with their scopeKey, node counts, and top semantic tags',
@@ -2114,7 +2114,7 @@ export const brainTools = [
   ),
   tool(
     'atax_brain_brain_working_list',
-    'List all persistent Working Brains (independent peers) with their identity, description, metadata, mounted Long-Term Brains, and node counts. This catalogue does not select a Brain; bind the chosen entry to this MCP client session with atax_module_visions operation atax_session_brain_select (or the standalone session tool on a legacy surface).',
+    'List all persistent Working Brains (independent peers) with their identity, description, metadata, mounted Long-Term Brains, and node counts. This catalogue does not select a Brain; bind the chosen entry to this MCP client session with atax_module_brains operation atax_session_brain_select (or the standalone session tool on a legacy surface).',
     'atax:read',
     one('list working brains', {}, []),
     async () => {
@@ -2174,7 +2174,7 @@ export const brainTools = [
   ),
   tool(
     'atax_brain_brain_working_select',
-    'Legacy validation/inspection helper only. It does not change the durable MCP session binding. Use atax_module_visions operation atax_session_brain_select (or the standalone session tool on a legacy surface) to bind a Working Brain to this client session; the server propagates the validated ID to brain-scoped calls.',
+    'Legacy validation/inspection helper only. It does not change the durable MCP session binding. Use atax_module_brains operation atax_session_brain_select (or the standalone session tool on a legacy surface) to bind a Working Brain to this client session; the server propagates the validated ID to brain-scoped calls.',
     'atax:write',
     one('select client working brain', {
       workingBrainId: S.optText('Explicit Working Brain ID (mandatory unless working_brain_id or working_brain is provided)', 160),
@@ -2561,7 +2561,7 @@ export const brainTools = [
         status: args.status || 'active',
         domainTags: args.domain_tags,
       });
-      await persistVisualStateToSupabase(db);
+      await persistBrainStateToSupabase(db);
       return res;
     }
   ),
@@ -2594,7 +2594,7 @@ export const brainTools = [
               capabilitiesRepo: args.capabilities_repo,
             }
       );
-      await persistVisualStateToSupabase(db);
+      await persistBrainStateToSupabase(db);
       return res;
     }
   ),
@@ -2667,7 +2667,7 @@ export const brainTools = [
         }
       }
 
-      await persistVisualStateToSupabase(db);
+      await persistBrainStateToSupabase(db);
       return {
         ...result,
         supabaseSyncedSlugs,
@@ -2678,14 +2678,14 @@ export const brainTools = [
 
 export const brainResourceDefs = [
   {
-    uri: 'atax://visual/state',
-    name: 'Visual substrate configuration state',
+    uri: 'atax://brain/state',
+    name: 'Brain state',
     mimeType: 'application/json',
     description: 'Session-bound Working Brain identity and metadata only; full graph/context hydration remains lazy and must use atax_context_get action references',
   },
   {
-    uri: 'atax://visual/summary',
-    name: 'Visual substrate summary overview',
+    uri: 'atax://brain/summary',
+    name: 'Brain summary',
     mimeType: 'application/json',
     description: 'Counts and summaries of active visual flows, branching decisions, workflows, notes, and groups',
   },
