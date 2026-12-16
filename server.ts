@@ -360,7 +360,7 @@ app.get('/api/substrate/systems', (_req, res) => {
   void handleSubstrate(res, () => substrateService.getSystemsGraph(), 'Unable to query systems from Supabase.');
 });
 
-app.get('/api/substrate/visions-goals', (_req, res) => {
+app.get('/api/substrate/brains-goals', (_req, res) => {
   void handleSubstrate(
     res,
     () => substrateService.getVisionsGoalsGraph(),
@@ -368,7 +368,7 @@ app.get('/api/substrate/visions-goals', (_req, res) => {
   );
 });
 
-app.get('/api/substrate/visions', (req, res) => {
+app.get('/api/substrate/brains', (req, res) => {
   void handleSubstrate(
     res,
     async () => {
@@ -382,7 +382,7 @@ app.get('/api/substrate/visions', (req, res) => {
   );
 });
 
-app.delete('/api/substrate/visions/:id', async (req, res) => {
+app.delete('/api/substrate/brains/:id', async (req, res) => {
   const conn = inspectSupabaseConnection(process.env);
   if (!conn.configured) {
     res.status(503).json({ error: conn.error || 'Supabase backend is not connected.' });
@@ -411,7 +411,7 @@ app.delete('/api/substrate/visions/:id', async (req, res) => {
   }
 });
 
-app.delete('/api/substrate/visions', async (req, res) => {
+app.delete('/api/substrate/brains', async (req, res) => {
   const conn = inspectSupabaseConnection(process.env);
   if (!conn.configured) {
     res.status(503).json({ error: conn.error || 'Supabase backend is not connected.' });
