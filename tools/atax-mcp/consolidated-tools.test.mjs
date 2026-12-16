@@ -548,3 +548,39 @@ test('deployment proxy ignores Cloudflare bootstrapEnv ATAX_PROXY_SHARED_TOKEN w
   assert.equal(proxied.reason, 'deployment_proxy_token_not_configured');
   assert.match(proxied.note, /Supabase/i);
 });
+
+test('consolidated atax_capabilities and atax_work_socket expose atax_remote_workers_availability', async () => {
+  const generated = createConsolidatedTools({
+    tools: [
+      unitTool('atax_capabilities_discover'),
+      unitTool('atax_remote_workers_availability'),
+      unitTool('atax_compute_local_job_submit', 'atax:write'),
+    ],
+    invokeTool: async (name, args) => ({ structuredContent: { result: { ok: true, tool: name, args } } }),
+    canUseScope: () => true,
+  });
+
+  for (const endpointName of ['atax_capabilities', 'atax_work_socket']) {
+    const endpoint = generated.find((entry) => entry.name === endpointName);
+    assert.ok(endpoint, `Expected ${endpointName} consolidated endpoint`);
+    const listed = await endpoint.invoke(
+      { operation: 'operations.list' },
+      {},
+      { scopes: new Set(['atax:read']) },
+      {}
+    );
+    assert.ok(
+      listed.operations.some((op) => op.name === 'atax_remote_workers_availability'),
+      `Expected ${endpointName} to list atax_remote_workers_availability`
+    );
+    const res = await endpoint.invoke(
+      { operation: 'atax_remote_workers_availability', input: { onlyAvailable: true } },
+      {},
+      { scopes: new Set(['atax:read']) },
+      { env: {}, fetcher: fetch }
+    );
+    assert.equal(res.ok, true);
+    assert.equal(res.tool, 'atax_remote_workers_availability');
+    assert.deepEqual(res.args, { onlyAvailable: true });
+  }
+});
