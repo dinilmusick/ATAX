@@ -277,7 +277,7 @@ async function dispatchFmrl(a,db,principal,ctx){
     }
     throw err;
   }
-  return {request_id:requestId,account:selected.alias,dispatched_account:selected.alias,host_account:selected.alias,source_account:sourceSelected.alias,runner_os:runnerOs,pool_repository:pool.repository_full_name,pool_expires_at:pool.expires_at,state:'dispatch_accepted_not_executed',execution:'fmrl_pooled_48h',next_tool:'atax_fmrl_get_status',important:'Poll until terminal. The pool is reusable for 48 hours from creation and is rotated only at expiry.'};
+  return {request_id:requestId,account:selected.alias,dispatched_account:selected.alias,host_account:selected.alias,source_account:sourceSelected.alias,runner_os:runnerOs,pool_repository:pool.repository_full_name,pool_expires_at:pool.expires_at,state:'dispatch_accepted_not_executed',execution:'fmrl_pooled_168h',next_tool:'atax_fmrl_get_status',important:'Poll until terminal. The pool is reusable for 7 days (168 hours) from creation and is rotated only at expiry or unverified checkout cleanup.'};
 }
 async function getFmrlStatus(a,db,principal,ctx){
   if(!REQUEST_ID.test(a.request_id))throw new Error('Invalid FMRL correlation request_id');
@@ -309,6 +309,7 @@ async function getFmrlStatus(a,db,principal,ctx){
       const steps=(jobsData.jobs||[]).flatMap(j=>j.steps||[]);
       const cleanupStep=steps.find(s=>String(s.name||'').toLowerCase().includes('remove private checkout'));
       if(cleanupStep){checkoutCleaned=cleanupStep.conclusion==='success';}
+      else if(run.conclusion==='cancelled' && steps.length===0){checkoutCleaned=true;}
     }catch{}
     cleanupVerified=checkoutCleaned;
     if(record.pool_id){
