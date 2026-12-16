@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createHandler as createRuntimeHandler } from './worker.mjs';
 import { ensureTestWorkingBrainSession, createSessionBindingRpcHandler } from './test-session-bootstrap.mjs';
-import { addAttachedCapability, addCustomDomainNode, addCustomEdge, addStickyNote, resetVisualState } from './visual-store.mjs';
+import { addAttachedCapability, addCustomDomainNode, addCustomEdge, addStickyNote, resetVisualState } from './brain-store.mjs';
 import { distance3D, extractTagsFromText, normalizeSlug, projectTagsTo3D, tagSimilarity } from './domain-space-tools.mjs';
 import {
   analyzeSemanticDistortion,
@@ -119,7 +119,7 @@ async function rpc(handler, method, params = {}) {
 
 async function visionsOp(handler, operation, input = {}) {
   const res = await rpc(handler, 'tools/call', {
-    name: 'atax_module_visions',
+    name: 'atax_module_brains',
     arguments: { operation, input },
   });
   return res.result.structuredContent.result;
@@ -134,7 +134,7 @@ test('Virtual Brain MCP operations stay inside the 7-endpoint module surface and
   const publicTools = listed.result.tools.map((t) => t.name);
   assert.equal(publicTools.length, ATAX_MODULES.length);
   assert.equal(publicTools.length, 7);
-  assert.ok(publicTools.includes('atax_module_visions'));
+  assert.ok(publicTools.includes('atax_module_brains'));
 
   // 2. Store memories positioned automatically in 3D via domain_tags (with provenance + overlap detection)
   const m1 = await visionsOp(handler, 'atax_domain_space_memory_store', {
@@ -305,7 +305,7 @@ test('Undistorted high-D context_pack and distortion_audit work inside the 7-end
   assert.ok(pack.visions.some((v) => v.id === 'vis-3d-space'));
   assert.ok(pack.capabilities.some((c) => c.readableKey === 'canvas-3d-billboard-engine'));
 
-  // 2. Distortion audit operation runs cleanly inside atax_module_visions
+  // 2. Distortion audit operation runs cleanly inside atax_module_brains
   const audit = await visionsOp(handler, 'atax_domain_space_distortion_audit', {
     portal_min_similarity: 0.25,
     portal_min_distance_2d: 150,
