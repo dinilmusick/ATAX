@@ -5152,7 +5152,6 @@ export function getWorkingBrain(workingBrainId) {
     lastUsedPurpose: wb.lastUsedPurpose || null,
     usageHistory: Array.isArray(wb.usageHistory) ? wb.usageHistory : [],
     distortion: def?.distortion || extractSparseDistortionDelta(null),
-    definition: def,
   };
 }
 
